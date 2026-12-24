@@ -132,7 +132,22 @@ export async function recoverInstalledClawHubRelease(
   const versions = new Set<string>();
   let match: ClawHubReleasePresentation | undefined;
   let filesOnly: string | undefined;
-  let packageResponse: Record<string, unknown> | undefined;
+  const icon = (value: unknown) =>
+    typeof value === "string"
+      ? normalizeCatalogIconUrl(resolveClawHubImageUrl(value, baseUrl) ?? value)
+      : undefined;
+  let registryPackage: Record<string, unknown> | undefined;
+  const readPackage = async () => {
+    const response = asRecord(await fetchClawHubJson<unknown>({ ...requests, path }));
+    const pkg = asRecord(response.package);
+    if (pkg.name !== packageName) {
+      return undefined;
+    }
+    if (artwork) {
+      artwork.publisherIcon = icon(asRecord(response.owner).image);
+    }
+    return pkg;
+  };
   try {
     if (lookup.pinned) {
       if (!lookup.version || !isExactRegistryVersion(lookup.version)) {
@@ -140,6 +155,13 @@ export async function recoverInstalledClawHubRelease(
       }
       versions.add(lookup.version);
     } else {
+      // Publisher identity does not depend on a complete release history.
+      if (artwork) {
+        registryPackage = await readPackage();
+        if (!registryPackage) {
+          return undefined;
+        }
+      }
       const cursors = new Set<string>();
       const listed = new Set<string>();
       let cursor: string | undefined;
@@ -187,10 +209,8 @@ export async function recoverInstalledClawHubRelease(
         }
         cursor = page.nextCursor || undefined;
       } while (cursor);
-      packageResponse = asRecord(await fetchClawHubJson<unknown>({ ...requests, path }));
-      const registryPackage = asRecord(packageResponse.package);
-      const publicationCount = asRecord(registryPackage.stats).versions;
-      if (registryPackage.name !== packageName || publicationCount !== listed.size) {
+      registryPackage ??= await readPackage();
+      if (!registryPackage || asRecord(registryPackage.stats).versions !== listed.size) {
         return undefined;
       }
     }
@@ -231,7 +251,12 @@ export async function recoverInstalledClawHubRelease(
       ) {
         filesOnly = version;
       }
-      if (typeof digest !== "string" || normalizeClawHubSha256Integrity(digest) !== integrity) {
+      const candidate = typeof digest === "string" ? normalizeClawHubSha256Integrity(digest) : null;
+      // A files-only ZIP can still deliver the same bytes as another publication.
+      if (!candidate && !lookup.pinned) {
+        return undefined;
+      }
+      if (candidate !== integrity) {
         continue;
       }
       if (match) {
@@ -250,18 +275,9 @@ export async function recoverInstalledClawHubRelease(
     return match;
   }
   try {
-    const response =
-      packageResponse ?? asRecord(await fetchClawHubJson<unknown>({ ...requests, path }));
-    const pkg = asRecord(response.package);
-    if (pkg.name === packageName) {
-      const url = (value: unknown) =>
-        typeof value === "string"
-          ? normalizeCatalogIconUrl(resolveClawHubImageUrl(value, baseUrl) ?? value)
-          : undefined;
-      if (pkg.latestVersion === (match?.version ?? filesOnly)) {
-        artwork.packageIcon = url(pkg.icon);
-      }
-      artwork.publisherIcon = url(asRecord(response.owner).image);
+    const pkg = registryPackage ?? (await readPackage());
+    if (pkg && pkg.latestVersion === (match?.version ?? filesOnly)) {
+      artwork.packageIcon = icon(pkg.icon);
     }
   } catch {
     return match;

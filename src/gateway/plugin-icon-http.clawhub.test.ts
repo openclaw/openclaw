@@ -80,7 +80,11 @@ beforeEach(() => {
     "fetch",
     vi.fn((input: Parameters<typeof fetch>[0], init?: RequestInit) => {
       const url = new URL(input instanceof Request ? input.url : input);
-      if (url.href === metadataUrl || url.href === `${metadataUrl}/versions/1.0.0`) {
+      if (
+        url.href === metadataUrl ||
+        url.href === `${metadataUrl}/versions/1.0.0` ||
+        `${url.origin}${url.pathname}` === `${metadataUrl}/versions`
+      ) {
         return mocks.fetchMetadata(input, init);
       }
       if (url.origin === `http://127.0.0.1:${port}`) {
@@ -437,4 +441,42 @@ it("serves installed artwork before legacy discovery and switches to prepared re
   ]);
   expect((await request()).status).toBe(200);
   expect(mocks.readRemoteMediaBuffer).toHaveBeenCalledWith(expect.objectContaining({ url }));
+});
+
+it("serves only publisher art when public history omits an installed candidate", async () => {
+  mocks.resolveIconSource.mockResolvedValue([
+    {
+      ...source,
+      legacyRelease: {
+        baseUrl: source.baseUrl,
+        packageName,
+        version: "1.0.0",
+        integrity: "a".repeat(64),
+        pinned: false,
+      },
+    },
+  ]);
+  mocks.fetchMetadata.mockImplementation(async (input) =>
+    new URL(input instanceof Request ? input.url : input).pathname.endsWith("/versions")
+      ? Response.json({ items: [{ version: "1.0.0" }], nextCursor: null })
+      : Response.json({
+          package: {
+            name: packageName,
+            latestVersion: "1.0.0",
+            icon: packageUrl,
+            stats: { versions: 2 },
+          },
+          owner: { image: publisherUrl },
+        }),
+  );
+  const result = await request();
+  expect(
+    mocks.fetchMetadata.mock.calls.map(
+      ([input]) => (input instanceof Request ? input.url : String(input)).split("?")[0],
+    ),
+  ).toEqual([metadataUrl, `${metadataUrl}/versions`]);
+  expect(result.status).toBe(200);
+  expect(mocks.readRemoteMediaBuffer.mock.calls.map(([params]) => params.url)).toEqual([
+    publisherUrl,
+  ]);
 });

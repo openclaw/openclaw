@@ -393,3 +393,42 @@ it.each([2, undefined])(
     }
   },
 );
+
+it.each(["1.2.3", "1.2.5"])(
+  "keeps local presentation when eligible ZIP %s has no digest",
+  async (unknown) => {
+    const digest = "a".repeat(64);
+    const read = vi.spyOn(client, "fetchClawHubJson").mockImplementation(async ({ path }) => {
+      if (path?.endsWith("/versions")) {
+        return { items: [{ version: "1.2.3" }, { version: "1.2.5" }], nextCursor: null };
+      }
+      if (!path?.includes("/versions/")) {
+        return { package: { ...pkg, stats: { versions: 2 } } };
+      }
+      const candidateVersion = path.split("/").at(-1);
+      return {
+        package: pkg,
+        version: {
+          version: candidateVersion,
+          pluginManifestSummary: summary,
+          ...(candidateVersion === unknown
+            ? { files: [{ path: "plugin.json" }] }
+            : { sha256hash: digest }),
+        },
+      };
+    });
+    try {
+      expect(
+        await recoverInstalledClawHubRelease({
+          baseUrl: registry,
+          packageName,
+          version: "1.2.3",
+          integrity: digest,
+          pinned: false,
+        }),
+      ).toBeUndefined();
+    } finally {
+      read.mockRestore();
+    }
+  },
+);
