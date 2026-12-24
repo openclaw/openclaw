@@ -122,7 +122,8 @@ export function renderPluginDetailShell(props: {
       class={[
         "plugin-catalog-detail plugin-catalog-detail--rail",
         {
-          "plugin-catalog-detail--no-sidebar": !props.sidebar,
+          // Installed metadata can arrive after the example buttons are already visible.
+          "plugin-catalog-detail--no-sidebar": !props.sidebar && !installed(),
         },
       ]}
       aria-labelledby={titleId()}
@@ -155,13 +156,14 @@ export function renderPluginDetailShell(props: {
       </div>
       <div class="plugin-catalog-detail__content">
         <div class="plugin-catalog-detail__main">
+          {installed() ? props.recommendations : undefined}
           {props.notices ? (
             <div class="plugin-catalog-detail__notices">{props.notices}</div>
           ) : undefined}
           {props.summary ? (
             <p class="plugin-catalog-detail__summary">{props.summary}</p>
           ) : undefined}
-          {props.recommendations}
+          {installed() ? undefined : props.recommendations}
           <section class="plugin-catalog-detail__panel">{props.panel}</section>
           {installed() ? undefined : readme()}
         </div>

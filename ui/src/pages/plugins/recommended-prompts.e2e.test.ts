@@ -869,22 +869,31 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
     }
   });
   it.each([
-    [400, false],
-    [1280, false],
-    [400, true],
-    [1280, true],
+    [400, "readme"],
+    [1280, "readme"],
+    [400, "summary"],
+    [1280, "summary"],
+    [400, "sidebar"],
+    [1280, "sidebar"],
   ] as const)(
-    "keeps a visible installed example stationary when the README arrives at %ipx (long description: %s)",
-    async (width, expands) => {
+    "keeps a visible installed example stationary when details arrive at %ipx: %s",
+    async (width, scenario) => {
+      const sidebar = scenario === "sidebar";
+      const expands = scenario !== "readme";
       const context = await newContext({ width, height: 1100 });
       const page = await context.newPage();
       const verified = cachedInstalled([prompts[1]]);
       const plugin = expands
-        ? { ...verified, clawhubRelease: undefined, clawhubFamily: "bundle-plugin" as const }
+        ? {
+            ...verified,
+            version: sidebar ? undefined : verified.version,
+            clawhubRelease: undefined,
+            clawhubFamily: "bundle-plugin" as const,
+          }
         : verified;
       const longDescription =
         "Find shared calendar availability for a project review, compare working hours across time zones, and suggest times when everyone on the team can join.";
-      const remote = publishedRelease(plugin.version, [prompts[1]]);
+      const remote = publishedRelease(verified.version, [prompts[1]]);
       const gateway = await installMockGateway(page, {
         featureMethods: methods,
         methodResponses: {
@@ -908,9 +917,12 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
       try {
         await page.goto(new URL("/new", server.baseUrl).href);
         await waitForControlUiRoute(page, { routeId: "new-session" });
+        if (sidebar) {
+          await gateway.deferNext("plugins.inspect");
+        }
         await gateway.deferNext("plugins.catalog.get");
         await navigate(page, "/settings/plugins/calendar-plus");
-        await gateway.waitForRequest("plugins.catalog.get");
+        await gateway.waitForRequest(sidebar ? "plugins.inspect" : "plugins.catalog.get");
         const example = recommendation(page);
         await example.waitFor();
         await page.evaluate(() => document.fonts.ready.then(() => undefined));
@@ -920,7 +932,7 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
         const readme = page.getByText("Calendar workflows", { exact: true });
         expect(await readme.count()).toBe(0);
         const dir = capture
-          ? createControlUiE2eArtifactDir(`late-${expands ? "summary" : "readme"}-${width}`)
+          ? createControlUiE2eArtifactDir(`late-${scenario}-${width}`)
           : undefined;
         const frame = async (stage: string) => {
           if (dir) {
@@ -934,6 +946,16 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
           }
         };
         await frame("pending");
+        let loading = before;
+        if (sidebar) {
+          expect(await page.locator(".plugin-catalog-detail__sidebar").count()).toBe(0);
+          await gateway.resolveDeferred("plugins.inspect");
+          await gateway.waitForRequest("plugins.catalog.get");
+          await page.locator(".plugin-catalog-detail__sidebar").waitFor();
+          await settleLaunch(page);
+          loading = await example.boundingBox();
+          await frame("loading");
+        }
         if (expands) {
           await gateway.setMethodResponse("plugins.inspect", {
             ...calendarInspection,
@@ -950,8 +972,9 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
         const after = await example.boundingBox();
         await frame("resolved");
         if (dir) {
-          writeFileSync(`${dir}/geometry.json`, JSON.stringify({ width, before, after }));
+          writeFileSync(`${dir}/geometry.json`, JSON.stringify({ width, before, loading, after }));
         }
+        expect(loading).toEqual(before);
         expect(after).toEqual(before);
         expect((await readme.boundingBox())?.y).toBeGreaterThan(before!.y + before!.height);
       } finally {

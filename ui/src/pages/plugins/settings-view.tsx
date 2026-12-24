@@ -463,6 +463,20 @@ function PluginOverview(props: DetailProps): JSX.Element {
       ),
     };
   }
+  const renderExamples = () => (
+    <PluginRecommendedPrompts
+      id={plugin().id}
+      name={plugin().name}
+      prompts={props.prompts}
+      iconUrl={props.iconUrls[plugin().id] ?? catalogIcon().src}
+      registerIcon={props.registerIcon}
+      onIconError={() => props.onIconError(plugin().id)}
+      busy={Boolean(props.busy[pluginRowKey(plugin().id)]) || props.promptBusy}
+      disabled={Boolean(props.promptBlockedReason)}
+      disabledReason={props.promptBlockedReason}
+      onSelect={props.onSelectPrompt}
+    />
+  );
   const signInServer = createMemo(() =>
     props.canMcpLogin && props.onMcpLogin
       ? props.inspection?.mcpAuth?.find((entry) => entry.state !== "authorized")?.serverName
@@ -495,22 +509,11 @@ function PluginOverview(props: DetailProps): JSX.Element {
           />
         }
         identity={renderPluginPublisher(catalog(), props.inspection?.overview?.publisherName)}
+        recommendations={examplesFirst() ? renderExamples() : undefined}
         footer={
           <>
-            {examplesFirst() ? undefined : renderSummary()}
-            <PluginRecommendedPrompts
-              id={plugin().id}
-              name={plugin().name}
-              prompts={props.prompts}
-              iconUrl={props.iconUrls[plugin().id] ?? catalogIcon().src}
-              registerIcon={props.registerIcon}
-              onIconError={() => props.onIconError(plugin().id)}
-              busy={Boolean(props.busy[pluginRowKey(plugin().id)]) || props.promptBusy}
-              disabled={Boolean(props.promptBlockedReason)}
-              disabledReason={props.promptBlockedReason}
-              onSelect={props.onSelectPrompt}
-            />
-            {examplesFirst() ? renderSummary() : undefined}
+            {renderSummary()}
+            {examplesFirst() ? undefined : renderExamples()}
           </>
         }
         titleAction={
