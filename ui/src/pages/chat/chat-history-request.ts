@@ -1,4 +1,5 @@
 import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "@openclaw/gateway-client/browser";
+import { racePromiseWithAbortSignal } from "@openclaw/retry";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import {
@@ -69,7 +70,7 @@ type SharedChatHistoryRequest = {
   controller: AbortController;
   deadline: AbortController;
   retrying?: boolean;
-  consumers: Set<SharedChatHistoryConsumer>;
+  subscribers: Set<SharedChatHistoryConsumer>;
   promise: Promise<SharedChatHistoryResponse>;
 };
 
@@ -152,7 +153,7 @@ export function requestSharedHistory(
   owners.set(owner, requests);
   let shared = requests.get(requestKey);
   const existingOwner =
-    shared && [...shared.consumers].some((entry) => entry.owner === consumerOwner);
+    shared && [...shared.subscribers].some((entry) => entry.owner === consumerOwner);
   const consumer: SharedChatHistoryConsumer = {
     owner: consumerOwner,
     ...consumerObservation,
@@ -174,13 +175,13 @@ export function requestSharedHistory(
         : undefined;
     const controller = new AbortController();
     const deadline = new AbortController();
-    const consumers = new Set([consumer]);
+    const subscribers = new Set([consumer]);
     const attempt = async (signal: AbortSignal, afterTimeout: boolean) => {
       const initial = prepared;
       prepared = undefined;
       let retain = false;
       const retry = afterTimeout && method === "chat.history";
-      for (const entry of consumers) {
+      for (const entry of subscribers) {
         entry.run = initial?.owner === entry.owner ? initial.run : entry.captureRun?.(retry);
         retain ||= retry && Boolean(entry.run);
       }
@@ -199,25 +200,16 @@ export function requestSharedHistory(
             }),
       );
       if (!(isHistoryCursor(response) && response.kind === "reset") && historyState) {
-        if (
-          response.metadata &&
-          response.stateRevision?.commands &&
-          response.stateRevision.commands === historyState.stateRevision.commands
-        ) {
+        const unchanged = (key: keyof ChatHistoryState["stateRevision"]) =>
+          response.stateRevision?.[key] &&
+          response.stateRevision[key] === historyState.stateRevision[key];
+        if (response.metadata && unchanged("commands")) {
           response.metadata.commands ??= historyState.commands;
         }
-        if (
-          response.stateRevision?.pendingInputs &&
-          response.stateRevision.pendingInputs === historyState.stateRevision.pendingInputs
-        ) {
+        if (unchanged("pendingInputs")) {
           response.pendingInputs ??= historyState.pendingInputs;
         }
-        if (
-          response.stateRevision?.sessionInfo &&
-          response.stateRevision.sessionInfo === historyState.stateRevision.sessionInfo &&
-          !response.sessionInfo &&
-          historyState.sessionInfo
-        ) {
+        if (unchanged("sessionInfo") && !response.sessionInfo && historyState.sessionInfo) {
           response.sessionInfo = {
             ...historyState.sessionInfo,
             snapshotAt: response.sessionInfoSnapshotAt,
@@ -230,13 +222,13 @@ export function requestSharedHistory(
       method,
       controller: deadline,
       signal: controller.signal,
-      isCurrent: () => [...consumers].some((entry) => entry.isCurrent()),
+      isCurrent: () => [...subscribers].some((entry) => entry.isCurrent()),
       request: attempt,
       onRetry: () => {
         if (shared) {
           shared.retrying = true;
         }
-        for (const entry of consumers) {
+        for (const entry of subscribers) {
           entry.onRetry?.();
         }
       },
@@ -245,20 +237,15 @@ export function requestSharedHistory(
         requests.delete(requestKey);
       }
     });
-    shared = { controller, deadline, consumers, promise };
+    shared = { controller, deadline, subscribers, promise };
     requests.set(requestKey, shared);
   }
   const pending = shared;
-  const result = subscribeToSharedRequest(
-    { controller: pending.controller, promise: pending.promise, subscribers: pending.consumers },
-    consumer,
-    consumer.signal,
-    () => {
-      if (pending.consumers.size === 0 && requests.get(requestKey) === pending) {
-        requests.delete(requestKey);
-      }
-    },
-  ).then((response) =>
+  const result = subscribeToSharedRequest(pending, consumer, consumer.signal, () => {
+    if (pending.subscribers.size === 0 && requests.get(requestKey) === pending) {
+      requests.delete(requestKey);
+    }
+  }).then((response) =>
     response.observation
       ? { ...response, observation: { ...response.observation, run: consumer.run } }
       : response,
@@ -266,11 +253,7 @@ export function requestSharedHistory(
   if (pending.retrying) {
     consumer.onRetry?.();
   }
-  return subscribeToSharedRequest(
-    { promise: result, subscribers: new Set<SharedChatHistoryConsumer>() },
-    consumer,
-    pending.deadline.signal,
-  );
+  return racePromiseWithAbortSignal(result, pending.deadline.signal, (signal) => signal.reason);
 }
 
 type OlderHistorySelector = { cursor: string } | { messageId: string; sessionId: string };

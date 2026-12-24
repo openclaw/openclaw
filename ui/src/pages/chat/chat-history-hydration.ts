@@ -3,6 +3,7 @@ import {
   readSessionMessageIdentity,
 } from "@openclaw/gateway-client/browser";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { racePromiseWithAbortSignal } from "@openclaw/retry";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import {
   claimControlUiAppOpen,
@@ -16,7 +17,6 @@ import {
 import { isMissingOperatorReadScopeError } from "../../lib/gateway-errors.ts";
 import { formatMissingOperatorReadScopeMessage } from "../../lib/permission-error.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
-import { subscribeToSharedRequest } from "../../lib/shared-request-subscription.ts";
 import {
   assistantMessageCanOwnTurnActions,
   hasTerminalRunOutcome,
@@ -98,15 +98,13 @@ import {
 import { persistedCurrentToolStreamIds } from "./tool-stream-identity.ts";
 import { resetToolStream } from "./tool-stream-state.ts";
 
-const rejectedCursors = new WeakMap<
-  NonNullable<ChatState["chatHistoryCursor"]>,
-  {
-    client: NonNullable<ChatState["client"]>;
-    connectionEpoch: number;
-    projection: ReturnType<typeof getChatSessionProjection>;
-    failure?: Extract<ReturnType<typeof chatHistoryRequests>["historyLoad"], { phase: "failed" }>;
-  }
->();
+type RejectedCursor = {
+  client: NonNullable<ChatState["client"]>;
+  connectionEpoch: number;
+  projection: ReturnType<typeof getChatSessionProjection>;
+  failure?: Extract<ReturnType<typeof chatHistoryRequests>["historyLoad"], { phase: "failed" }>;
+};
+const rejectedCursors = new WeakMap<NonNullable<ChatState["chatHistoryCursor"]>, RejectedCursor>();
 
 function hasCompletedReply(messages: unknown[] | undefined, runId: string, delta = false): boolean {
   const unwrap = (entry: unknown) => (delta ? asOptionalRecord(entry)?.message : entry);
@@ -204,6 +202,7 @@ export async function hydrateChatHistory(
   const originalLeaf = state.chatDisplayedLeafEntryId;
   const originalCursor = state.chatHistoryCursor;
   let recovery: { promise: ChatHistoryRecovery; run: NonNullable<typeof turn> } | undefined;
+  let rejection: RejectedCursor | undefined;
   let beforeReset = recovered?.beforeReset;
   let beforeCursorRead = recovered?.beforeCursorRead;
   let recovering = false;
@@ -294,10 +293,10 @@ export async function hydrateChatHistory(
     const openingStartedAt = performance.now();
     let admission = requests.subscriptionReady;
     while (admission) {
-      const ready = await subscribeToSharedRequest(
-        { promise: admission, subscribers: new Set<AbortController>() },
-        read,
+      const ready = await racePromiseWithAbortSignal(
+        admission,
         read.signal,
+        (signal) => signal.reason,
       );
       if (!isCurrent()) {
         return undefined;
@@ -335,17 +334,17 @@ export async function hydrateChatHistory(
     }
     let cursor = readChatHistoryCursor(state);
     const receipt = state.chatHistoryCursor;
-    const rejected = receipt && rejectedCursors.get(receipt);
-    if (
-      retry &&
-      rejected?.failure === retry &&
-      rejected.client === client &&
-      rejected.connectionEpoch === connectionEpoch
-    ) {
-      beforeReset ??= rejected.projection;
-      cursor = undefined;
+    const prior = receipt && rejectedCursors.get(receipt);
+    if (prior?.client === client && prior.connectionEpoch === connectionEpoch) {
+      rejection = prior;
+      if (retry && prior.failure === retry) {
+        beforeReset ??= prior.projection;
+        cursor = undefined;
+      }
     }
-    beforeCursorRead ??= cursor === undefined ? undefined : getChatSessionProjection(state);
+    if (cursor !== undefined) {
+      beforeCursorRead ??= rejection?.projection ?? getChatSessionProjection(state);
+    }
     const compactReceipt = matchesOpeningReceipt(true);
     const compactOpening = shouldRequestCompactOpening(state, compactReceipt);
     let compactPageRequested = compactOpening && (cursor === undefined || compactReceipt);
@@ -379,15 +378,11 @@ export async function hydrateChatHistory(
     }
     if (isHistoryCursor(response) && response.kind === "reset") {
       delete requests.sendTarget;
-      if (receipt && beforeCursorRead) {
-        const prior = rejectedCursors.get(receipt);
-        if (prior?.client === client && prior.connectionEpoch === connectionEpoch) {
-          beforeCursorRead = prior.projection;
-        } else {
-          rejectedCursors.set(receipt, { client, connectionEpoch, projection: beforeCursorRead });
-        }
+      beforeReset = rejection?.projection ?? beforeCursorRead;
+      if (!rejection && receipt && beforeReset) {
+        rejection = { client, connectionEpoch, projection: beforeReset };
+        rejectedCursors.set(receipt, rejection);
       }
-      beforeReset = beforeCursorRead;
       response = await request();
       if (!isCurrent()) {
         return undefined;
@@ -820,13 +815,8 @@ export async function hydrateChatHistory(
         (err instanceof GatewayRequestError && err.retryable),
     } as const;
     const waiting = suppressed ? ({ phase: "idle" } as const) : failure;
-    if (beforeReset && originalCursor) {
-      rejectedCursors.set(originalCursor, {
-        client,
-        connectionEpoch,
-        projection: beforeReset,
-        failure,
-      });
+    if (beforeReset && rejection) {
+      rejection.failure = failure;
     }
     setChatHistoryLoad(state, waiting);
     if (timedOutTurn && recovery) {

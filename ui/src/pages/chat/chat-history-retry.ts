@@ -1,5 +1,4 @@
 import { GatewayProtocolRequestTimeoutError } from "@openclaw/gateway-client/browser";
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { sleepWithAbort } from "@openclaw/retry";
 import {
   monotonicDeadlineAfter,
@@ -15,6 +14,7 @@ import {
 import {
   isGatewayAccessDeniedError,
   isGatewaySessionTargetChangedError,
+  isRetryableGatewayReadError,
 } from "../../lib/gateway-errors.ts";
 
 export const CHAT_HISTORY_RETRY_WINDOW_MS = 60_000;
@@ -92,21 +92,11 @@ export function isRetryableChatReadError(
   err: unknown,
   method: string,
 ): err is RetryableChatReadError {
-  if (err instanceof GatewayProtocolRequestTimeoutError) {
-    return err.method === method;
-  }
-  if (method === "sessions.messages.subscribe" && isChatSubscriptionTargetChanged(err)) {
-    return true;
-  }
-  if (
-    !(err instanceof GatewayRequestError) ||
-    err.gatewayCode !== "UNAVAILABLE" ||
-    !err.retryable
-  ) {
-    return false;
-  }
-  const detailMethod = asOptionalRecord(err.details)?.method;
-  return typeof detailMethod !== "string" || detailMethod === method;
+  return (
+    (method === "sessions.messages.subscribe" && isChatSubscriptionTargetChanged(err)) ||
+    ((err instanceof GatewayRequestError || err instanceof GatewayProtocolRequestTimeoutError) &&
+      isRetryableGatewayReadError(err, method))
+  );
 }
 
 export function isChatSubscriptionTargetChanged(error: unknown): boolean {
