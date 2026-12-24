@@ -28,16 +28,19 @@ Install the Auto Review skill in one of these places:
 
 - `~/.agents/skills/autoreview` for the Gateway user, if the Gateway uses its default state directory
 - A managed skill installation
-- A skill library
+- A skill library for the Python skill. Native executables can exceed the library's 1 MiB per-file limit.
 
 The sandbox must:
 
-- Run a POSIX system with `/usr/bin/python3`.
+- Run a POSIX system. A native skill needs an executable built for the sandbox OS and architecture. The Python skill needs `/usr/bin/python3`.
 - Mount the skill read-only. SSH sandboxes do not support this.
 - Have no write access to the original skill, directly or through a symlink.
 
 A skill named `autoreview` inside the repository does not count. If the tool is unavailable,
 check these points. Do not give the agent host shell access instead.
+
+The plugin verifies the native skill's build receipt in the sandbox before it starts a review.
+If verification fails, reinstall the skill for that sandbox. The Gateway still selects and runs the reviewer.
 
 ## Inputs and results
 

@@ -55,6 +55,8 @@ type Response = { pass: number; status: string; output: string | null; model: st
 let response: Response | undefined;
 let cwd: string | undefined;
 let helperArgv: readonly string[] | undefined;
+let guestKind: "python" | "native" | "invalid";
+let guestCommands: string[][];
 let context: OpenClawPluginToolContext<2>;
 function json(data: unknown, code = 0, stderr = "") {
   return { code, stdout: JSON.stringify(data), stderr };
@@ -80,6 +82,8 @@ beforeEach(() => {
   response = undefined;
   cwd = undefined;
   helperArgv = undefined;
+  guestKind = "python";
+  guestCommands = [];
   admitted.mockClear();
   command.mockReset().mockImplementation(async (_argv, options) => {
     assert(typeof options !== "number");
@@ -103,14 +107,18 @@ beforeEach(() => {
       workspaceDir: "/guest/current-repo",
       installedSkillRoots: { autoreview: "/protected/autoreview" },
       async run({ argv, input, signal }) {
-        if (argv.includes("--native-handoff")) {
+        if (argv[0] === "/bin/sh") {
+          return {code: guestKind === "invalid" ? 1 : 0, stdout: guestKind, stderr: ""};
+        }
+        guestCommands.push([...argv]);
+        if (argv.includes("--native-handoff") || (argv[1] === "guest" && argv[2] === "run")) {
           helperArgv = argv;
           return Promise.race([
             helperKillError ? rejectOnAbort(signal, helperKillError) : helper.promise,
             rejectOnAbort(signal),
           ]);
         }
-        if (argv.includes("--native-submit")) {
+        if (argv.includes("--native-submit") || (argv[1] === "guest" && argv[2] === "respond")) {
           response = JSON.parse(input!);
           const done = response?.status === "done";
           if (
@@ -134,13 +142,34 @@ beforeEach(() => {
           return rejectOnAbort(signal);
         }
         return json(
-          argv.some((arg) => arg.endsWith("/1.request.json"))
+          (argv[1] === "guest" ? argv[2] === "request" && argv[4] === "1" : argv.some((arg) => arg.endsWith("/1.request.json")))
             ? request
             : { ...request, pass: 2, ...next },
         );
       },
     },
   };
+});
+
+it("uses the selected native guest for capture, reads and response delivery", async () => {
+  guestKind = "native";
+  await execute({mode:"commit", commit:"HEAD", sourceContextFiles:["policy.md"]});
+  expect(guestCommands.map(argv => argv.slice(0,3))).toEqual(
+    ["run","request","respond"].map(command => ["/protected/autoreview/scripts/autoreview","guest",command]),
+  );
+  const directory = guestCommands[0]![3]!;
+  expect(guestCommands[0]!.slice(4)).toEqual(["--mode","commit","--commit","HEAD","--source-context-file","policy.md"]);
+  expect(guestCommands[1]!.slice(3)).toEqual([directory,"1"]);
+  expect(guestCommands[2]!.slice(3)).toEqual([directory,"1"]);
+  expect(response?.model).toBe("fixture/preferred");
+});
+
+it("reports an incompatible guest before attempting model admission", async () => {
+  guestKind = "invalid";
+  await expect(execute()).rejects.toThrow("sandbox OS and architecture");
+  expect(guestCommands).toEqual([]);
+  expect(admitted).not.toHaveBeenCalled();
+  expect(command).not.toHaveBeenCalled();
 });
 
 it("preserves settings, isolation, and complete output", async () => {
