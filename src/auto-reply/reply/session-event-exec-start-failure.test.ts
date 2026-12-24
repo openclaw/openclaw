@@ -59,6 +59,28 @@ it.for([
   { scenario: "string rewrite", attempts: 2, rewrite: "string" },
   { scenario: "restart after string rewrite", attempts: 2, rewrite: "string", restart: true },
   { scenario: "restart after block rewrite", attempts: 2, rewrite: "blocks", restart: true },
+  {
+    scenario: "hook activated after restart",
+    attempts: 2,
+    rewrite: "string",
+    restart: true,
+    lateHook: true,
+  },
+  { scenario: "restart after metadata rewrite", attempts: 2, rewrite: "metadata", restart: true },
+  {
+    scenario: "restart after legacy fold",
+    attempts: 1,
+    rewrite: "string",
+    restart: true,
+    legacy: "RESULT_A\nRESULT_B",
+  },
+  {
+    scenario: "restart after legacy staging",
+    attempts: 1,
+    rewrite: "string",
+    restart: true,
+    legacy: "hook:RESULT_A",
+  },
   { scenario: "retry", attempts: 2 },
   { scenario: "success without a native phase", attempts: 1 },
   { scenario: "setup fails after start", attempts: 2 },
@@ -72,7 +94,7 @@ it.for([
   { scenario: "failure after commit", attempts: 1 },
   { scenario: "started without commit", attempts: 1, endCause: "failed" },
 ])("saved exec result: $scenario", async (test, { signal, onTestFinished }) => {
-  const { scenario, attempts, endCause, rewrite, recovered } = test;
+  const { scenario, attempts, endCause, rewrite, recovered, legacy } = test;
   const lostFoldReply = recovered || scenario === "fold committed without acknowledgement";
   await withOpenClawTestState(
     { label: "owed-start-failure", env: { OPENCLAW_TEST_FAST: "0" } },
@@ -100,14 +122,21 @@ it.for([
         sessionStartedAt: Date.now(),
         permissionMode: "full",
       });
-      if (rewrite) {
+      const hookInputs: unknown[] = [];
+      const installHook = () => {
         const registry = createEmptyPluginRegistry();
         registry.typedHooks.push({
           hookName: "before_message_write",
           pluginId: "rewrite",
           source: "test",
           handler: ({ message }: PluginHookBeforeMessageWriteEvent) => {
+            if (message.role === "user") {
+              hookInputs.push(message.content);
+            }
             if (message.role === "user" && typeof message.content === "string") {
+              if (rewrite === "metadata") {
+                return { message: { ...message, timestamp: message.timestamp + 1 } };
+              }
               const text = `hook:${message.content}`;
               return {
                 message: {
@@ -121,6 +150,9 @@ it.for([
         });
         initializeGlobalHookRunner(registry);
         onTestFinished(resetGlobalHookRunner);
+      };
+      if (rewrite && !test.lateHook) {
+        installHook();
       }
       const controller = new AbortController();
       model.mockReset().mockImplementation(async (params) => {
@@ -148,7 +180,7 @@ it.for([
         }
         if (scenario === "success without a native phase") {
           await params.userTurnTranscriptRecorder?.persistApproved();
-        } else if (endCause || (calls === 1 && !lostFoldReply)) {
+        } else if (endCause || (calls === 1 && !lostFoldReply && !legacy)) {
           if (restart) {
             markGatewayRestartDraining();
           }
@@ -176,14 +208,14 @@ it.for([
         }));
         for (const item of owed) {
           await owedStore.owe(item);
-          if (recovered && item === owed[0]) {
+          if (legacy || (recovered && item === owed[0])) {
             const staged = await stageSessionPendingInput(
               { ...scope, sessionId, storePath: target.storePath },
               {
                 runId: "earlier-turn",
                 message: {
                   role: "user",
-                  content: item.text,
+                  content: legacy ?? item.text,
                   timestamp: Date.now(),
                   idempotencyKey: item.id,
                   provenance: { kind: "internal_system", sourceTool: "exec" },
@@ -211,13 +243,18 @@ it.for([
           }
         };
         const completed = vi.fn();
-        const wakes = owed.map((item) =>
-          execNotify.wakeOwedExec(item, options, onWake, 1, completed),
-        );
-        await withinTest(Promise.all(wakes), signal);
+        if (!legacy) {
+          const wakes = owed.map((item) =>
+            execNotify.wakeOwedExec(item, options, onWake, 1, completed),
+          );
+          await withinTest(Promise.all(wakes), signal);
+        }
         if (restart) {
-          expect(calls).toBe(1);
+          expect(calls).toBe(legacy ? 0 : 1);
           resetGatewayWorkAdmission();
+          if (test.lateHook) {
+            installHook();
+          }
           using wake = vi.spyOn(execNotify, "wakeOwedExec");
           await continueSessionQueuedInputs(restart.context, restart.target, {
             signal,
@@ -236,6 +273,21 @@ it.for([
         const messages = (await loadTranscriptEvents({ ...scope, sessionId })).map(
           readTranscriptEventMessage,
         );
+        if (restart) {
+          expect(hookInputs).toEqual(
+            rewrite === "metadata" ? ["RESULT_A", "RESULT_A"] : [legacy ?? "RESULT_A"],
+          );
+          expect(items).toEqual([]);
+          expect(calls).toBe(attempts);
+          expect(messages.filter((m) => m?.role === "user").map((m) => m?.content)).toEqual([
+            rewrite === "blocks"
+              ? [{ type: "text", text: "hook:RESULT_A" }]
+              : rewrite === "metadata"
+                ? "RESULT_A"
+                : `hook:${legacy ?? "RESULT_A"}`,
+          ]);
+          return;
+        }
         const transcript = messages.map((message) => JSON.stringify(message ?? ""));
         expect({
           attempts: calls,
@@ -246,15 +298,6 @@ it.for([
           delivered: endCause ? [] : rewrite ? ["hook:RESULT_A", ...results.slice(1)] : results,
           rows: endCause ? [{ state: "cancelled", endCause }] : [],
         });
-        if (restart) {
-          expect(
-            messages
-              .filter((message) => message?.role === "user")
-              .map((message) => message?.content),
-          ).toEqual([
-            rewrite === "blocks" ? [{ type: "text", text: "hook:RESULT_A" }] : "hook:RESULT_A",
-          ]);
-        }
       } finally {
         await drainGlobalSingletonLifecycleState("restart");
         resetSystemEventsForTest();

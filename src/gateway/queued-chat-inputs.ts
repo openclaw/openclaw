@@ -345,9 +345,9 @@ export async function continueSessionQueuedInputs(
     assertCurrent();
     const message = parseSessionPendingInputMessage(row.message_json);
     const owedKind = readOwedKind(row.message_json);
-    const stagedExec = owedKind && row.run_id !== row.idempotency_key;
+    const stagedExec = owedKind && asOptionalRecord(message)?.execWritePrepared === true;
     const owedText =
-      stagedExec && Array.isArray(message.content)
+      owedKind && Array.isArray(message.content)
         ? extractTextFromChatContent(message.content, {
             joinWith: "\n",
             normalizeText: (text) => text,
