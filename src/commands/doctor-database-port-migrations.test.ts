@@ -274,6 +274,20 @@ describe("database port legacy import preflight", () => {
           family === "agent" ? await fs.realpath(former.databasePath) : "ready",
         );
 
+        openOpenClawStateDatabase({ env: state.env })
+          .db.prepare(
+            "INSERT INTO subagent_runs (run_id, child_session_key, requester_session_key, requester_store_path, created_at) VALUES (?, ?, ?, ?, 1)",
+          )
+          .run("former", "agent:main:run", former.key, await fs.realpath(former.databasePath));
+        expect(await port()).toContain(await fs.realpath(former.databasePath));
+        await doctor();
+        expect(await port()).toContain(await fs.realpath(former.databasePath));
+        await fs.rename(state.agentDir("former"), state.path("former-backup"));
+        await doctor();
+        expect(await port()).toBe("ready");
+        await fs.rename(state.path("former-backup"), state.agentDir("former"));
+        expect(await port()).toContain(await fs.realpath(former.databasePath));
+
         writeConfigMachineState("tui.lastSession.main", former.key, { env: state.env });
         await doctor();
         seedClaim({
@@ -286,11 +300,6 @@ describe("database port legacy import preflight", () => {
         expect(refusal).toContain(await fs.realpath(former.databasePath));
         expect(refusal).toContain("move it out of the state directory, run openclaw doctor --fix");
 
-        openOpenClawStateDatabase({ env: state.env })
-          .db.prepare(
-            "INSERT INTO subagent_runs (run_id, child_session_key, requester_session_key, requester_store_path, created_at) VALUES (?, ?, ?, ?, 1)",
-          )
-          .run("former", "agent:main:run", former.key, await fs.realpath(former.databasePath));
         await close();
         await fs.rename(state.agentDir("former"), state.path("former-backup"));
         expect(await port()).toContain("found unrepaired");

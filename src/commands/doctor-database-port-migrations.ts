@@ -41,7 +41,7 @@ class DatabasePortReservedIncognitoKeysError extends DatabasePortError {
   constructor(formerDirectoryDatabase?: string) {
     super(
       formerDirectoryDatabase
-        ? `Database port cannot adopt ${formerDirectoryDatabase}: it is under a former agent directory and has reserved-incognito session keys, which Doctor does not rename there. To port without its sessions, back up that agent directory, move it out of the state directory, run openclaw doctor --fix, then retry adoption.`
+        ? `Database port cannot adopt ${formerDirectoryDatabase}: it is under a former agent directory, and its sessions or saved references to them use reserved-incognito session keys, which Doctor does not rename there. To port without its sessions, back up that agent directory, move it out of the state directory, run openclaw doctor --fix, then retry adoption.`
         : "Database port found unrepaired reserved-incognito session keys. Run openclaw doctor --fix on the SQLite installation, then retry adoption.",
     );
   }
@@ -55,6 +55,7 @@ function assertDatabasePortReservedIncognitoKeysRepaired(params: {
   const formerSessions = new Map<string, string>();
   let agentKeysPending = false;
   const sharedKeys = new Set<string>();
+  const referencedStores = new Set<string>();
   const statePaths: string[] = [];
   const agentPaths: string[] = [];
   let pending = false;
@@ -83,6 +84,13 @@ function assertDatabasePortReservedIncognitoKeysRepaired(params: {
     );
     pending ||= state.renames.length > 0;
     state.reservedKeys.forEach((key) => sharedKeys.add(key));
+    state.otherStoresWithReservedKeys.forEach((storePath) => referencedStores.add(storePath));
+  }
+  const referencedFormerStore = agentPaths.find((pathname) =>
+    referencedStores.has(resolveIdentityPathViaExistingAncestorSync(pathname)),
+  );
+  if (referencedFormerStore) {
+    throw new DatabasePortReservedIncognitoKeysError(referencedFormerStore);
   }
   if (params.includeAgents || sharedKeys.size > 0) {
     for (const pathname of agentPaths) {

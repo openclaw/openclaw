@@ -95,7 +95,7 @@ function collectSharedStateSessionKeys(
 ) {
   const db = getNodeSqliteKysely<DynamicSharedStateDatabase>(database);
   const keys = new Set<string>();
-  const keysOfOtherStores = new Set<string>();
+  const keysByOtherStore = new Map<string, Set<string>>();
   for (const { table, column, json, storePathColumn } of listSharedStateSessionKeyColumns(
     database,
   )) {
@@ -112,8 +112,12 @@ function collectSharedStateSessionKeys(
     ).rows as Array<{ value: unknown; storePath?: unknown }>;
     for (const { value, storePath } of rows) {
       if (!json && typeof value === "string") {
-        const isOtherStore = typeof storePath === "string" && !isCurrentStore(storePath);
-        (isOtherStore ? keysOfOtherStores : keys).add(value);
+        if (typeof storePath !== "string" || isCurrentStore(storePath)) {
+          keys.add(value);
+          continue;
+        }
+        const storeKeys = keysByOtherStore.get(storePath) ?? new Set();
+        keysByOtherStore.set(storePath, storeKeys.add(value));
       } else if (json && typeof value === "string") {
         try {
           collectJsonStringValues(JSON.parse(value), keys);
@@ -127,7 +131,7 @@ function collectSharedStateSessionKeys(
       keys.add(sessionKey);
     }
   }
-  return { keys, keysOfOtherStores };
+  return { keys, keysByOtherStore };
 }
 
 export function rewriteSharedStateSessionKeys(
@@ -257,10 +261,14 @@ export function readReservedIncognitoKeyRepairState(
   database: EngineConnection,
   isCurrentStore: (storePath: string) => boolean,
 ) {
-  const { keys, keysOfOtherStores } = collectSharedStateSessionKeys(database, isCurrentStore);
+  const { keys, keysByOtherStore } = collectSharedStateSessionKeys(database, isCurrentStore);
+  const otherStores = [...keysByOtherStore];
   return {
-    occupiedKeys: new Set([...keys, ...keysOfOtherStores]),
+    occupiedKeys: new Set([...keys, ...otherStores.flatMap(([, storeKeys]) => [...storeKeys])]),
     reservedKeys: [...keys].filter(isIncognitoSessionKey),
+    otherStoresWithReservedKeys: otherStores.flatMap(([storePath, storeKeys]) =>
+      [...storeKeys].some(isIncognitoSessionKey) ? [storePath] : [],
+    ),
     renames: readRepairJournal(database),
   };
 }

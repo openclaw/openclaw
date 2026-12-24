@@ -1,6 +1,10 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { InferResult } from "kysely";
-import { iterateSqliteQuerySync, sqliteStringSet } from "../../infra/kysely-sync.js";
+import {
+  executeSqliteQueryTakeFirstSync,
+  iterateSqliteQuerySync,
+  sqliteStringSet,
+} from "../../infra/kysely-sync.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
@@ -334,6 +338,24 @@ export function assertDoctorSessionRowsValid(scope: DoctorSessionScanScope): voi
     (database) => scanCanonicalSqliteSessionEntries(database, undefined, undefined, true),
     toDatabaseOptions(resolved),
   );
+}
+
+export function loadDoctorSessionEntryTolerant(
+  scope: DoctorSessionScanScope,
+  sessionKey: string,
+): SessionEntry | undefined {
+  if (isInternalSessionEffectsKey(sessionKey)) {
+    return undefined;
+  }
+  const resolved = resolveSqliteScope({ ...scope, sessionKey: "" });
+  const result = withOpenClawAgentDatabaseReadOnly((database) => {
+    const row = executeSqliteQueryTakeFirstSync(
+      database.db,
+      canonicalRepairQuery(database).where("session_nodes.session_key", "=", sessionKey),
+    );
+    return row && (parseSessionEntryJson(row) ?? hydrateCanonicalRepairEntry(row));
+  }, toDatabaseOptions(resolved));
+  return result.found ? result.value : undefined;
 }
 
 export function scanDoctorSessionEntriesTolerant(

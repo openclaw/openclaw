@@ -22,6 +22,7 @@ import {
 } from "../../../config/sessions/session-accessor.js";
 import {
   assertDoctorSessionRowsValid,
+  loadDoctorSessionEntryTolerant,
   type DoctorSessionScanScope,
 } from "../../../config/sessions/session-accessor.sqlite-canonical-inventory.js";
 import { SessionCanonicalKeyMigrationRequiredError } from "../../../config/sessions/session-canonical-key-error.js";
@@ -628,25 +629,24 @@ export async function listDeferredGoogleAdaptiveStores(params: {
     ),
   });
   return stores.flatMap(({ agentId, scope, storePath }) => {
-    const store: Record<string, SessionEntry> = {};
+    const googleDefaultModelRef = resolveGoogleSessionDefaultModelRef(cfg, agentId);
+    let found = false;
     scanDoctorSessionEntriesTolerant(scope, ({ entry, sessionKey }) => {
-      store[sessionKey] = entry;
+      const inheritsFrom = (sourceCfg: OpenClawConfig) =>
+        repairCodexSessionStoreRoutes({
+          store: { [sessionKey]: structuredClone(entry) },
+          googleAdaptiveInheritedOnly: true,
+          googleDefaultModelRef,
+          cfg,
+          preMigrationCfg: sourceCfg,
+          env,
+          agentId,
+          resolveGoogleAdaptiveRoute,
+          loadSessionEntry: (key) => loadDoctorSessionEntryTolerant(scope, key),
+        }).length > 0;
+      found ||= inheritsFrom(preMigrationCfg) && !inheritsFrom(cfg);
     });
-    const findInheritedSessions = (sourceCfg: OpenClawConfig) =>
-      repairCodexSessionStoreRoutes({
-        store: structuredClone(store),
-        googleAdaptiveInheritedOnly: true,
-        googleDefaultModelRef: resolveGoogleSessionDefaultModelRef(cfg, agentId),
-        cfg,
-        preMigrationCfg: sourceCfg,
-        env,
-        agentId,
-        resolveGoogleAdaptiveRoute,
-      });
-    const repairableAfterMigration = new Set(findInheritedSessions(cfg));
-    return findInheritedSessions(preMigrationCfg).some((key) => !repairableAfterMigration.has(key))
-      ? [storePath]
-      : [];
+    return found ? [storePath] : [];
   });
 }
 

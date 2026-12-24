@@ -598,9 +598,15 @@ describe("google adaptive session and persisted config migration", () => {
       authProfileOverride: "google:api",
       modelOverride: "gemini-3.1-flash-lite",
     },
+    {
+      name: "does not defer",
+      authProfileOverride: "google:api",
+      modelOverride: "gemini-3.1-flash-lite",
+      parentSessionKey: "agent:main:retained",
+    },
   ])(
-    "$name the config migration when a former directory with an outdated key pins $authProfileOverride and $modelOverride",
-    async ({ authProfileOverride, modelOverride }) => {
+    "$name the config migration when a former directory with an outdated key pins $authProfileOverride and $modelOverride with parent $parentSessionKey",
+    async ({ authProfileOverride, modelOverride, parentSessionKey }) => {
       const state = await makeState("google-adaptive-former-");
       const configPath = path.join(state.stateDir, "openclaw.json");
       const model = "google/gemini-3.5-flash-lite";
@@ -655,7 +661,9 @@ describe("google adaptive session and persisted config migration", () => {
             sessionId: claim.key,
             updatedAt: 1,
             ...(authProfileOverride && { authProfileOverride }),
-            ...(modelOverride && { providerOverride: "google", modelOverride }),
+            ...(parentSessionKey && claim.key !== parentSessionKey
+              ? { parentSessionKey }
+              : modelOverride && { providerOverride: "google", modelOverride }),
           },
         });
       }
