@@ -211,7 +211,7 @@ export class InvalidBatchRecords extends Error {
     readonly keys: string[],
     issues: string[],
   ) {
-    super(`Batch validation failed for ${keys.join(", ")}: ${issues.join(", ")}`);
+    super(`Batch validation failed for ${keys.join(", ") || "corrections"}: ${issues.join(", ")}`);
   }
 }
 
@@ -618,6 +618,7 @@ export class StorageIngestion extends StorageLifecycle {
         return new Set(eligible(scan, withdrawn, false).map((r) => r.id));
       };
       const remaining = corrections.length ? activeIds(data) : new Set<string>();
+      const problems: string[] = [];
       const changes = corrections.map(({ target, quote, by, byHash }) => {
         const before = assertLifecycleTarget(data.records, target, true);
         if (before.kind !== "claim" || !remaining.delete(before.id)) {
@@ -628,7 +629,7 @@ export class StorageIngestion extends StorageLifecycle {
           throw new Error("The saved outcome changed. Read it again before correcting.");
         }
         if (!quote.trim() || before.body.trim() !== quote.trim()) {
-          throw new Error("The quote does not match the full old claim. Check its correctionRef.");
+          problems.push("The quote does not match the full old claim. Check its correctionRef.");
         }
         const redirects = mergeRedirects(data.records);
         const previous = claimSubjects(before, redirects);
@@ -640,7 +641,7 @@ export class StorageIngestion extends StorageLifecycle {
           (previous.length && next.length && !previous.some((id) => next.includes(id))) ||
           (oldKind !== newKind && !fulfilled)
         ) {
-          throw new Error("The claims appear unrelated. Check the subject and claim kind.");
+          problems.push("The claims appear unrelated. Check the subject and claim kind.");
         }
         return { before, after: lifecycleRecord(before, "superseded", target, actor, by) };
       });
@@ -654,15 +655,13 @@ export class StorageIngestion extends StorageLifecycle {
           invalid.set(record.path, drafts[i]!.key);
         }
       }
-      if (invalid.size) {
-        throw new InvalidBatchRecords(
-          [...invalid.values()],
-          preview.issues
-            .filter((issue) => invalid.has(issue.path))
-            .map(({ code, message }) =>
-              code === "invalid-temporal" ? `${code}: ${message}` : code,
-            ),
-        );
+      if (invalid.size || problems.length) {
+        for (const { path, code, message } of preview.issues) {
+          if (invalid.has(path)) {
+            problems.push(code === "invalid-temporal" ? `${code}: ${message}` : code);
+          }
+        }
+        throw new InvalidBatchRecords([...invalid.values()], problems);
       }
       const active = activeIds(preview);
       if (corrections.some(({ by }) => !active.has(by))) {

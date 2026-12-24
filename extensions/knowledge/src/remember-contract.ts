@@ -212,8 +212,7 @@ export const FinishConversationInput = Type.Object(
 );
 export type FinishConversationInput = Static<typeof FinishConversationInput>;
 
-const refreshInstruction =
-  "For recoverBoundary alone, reuse sessionKey, through and lessons: [].";
+const refreshInstruction = "For recoverBoundary alone, reuse sessionKey, through and lessons: [].";
 
 export const conversationTools = {
   plan_conversations: {
