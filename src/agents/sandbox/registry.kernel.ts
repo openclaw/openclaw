@@ -763,24 +763,29 @@ function readSharedWorkspaceMigrationsInDatabase(
   ).rows.map((row) => parseSharedWorkspaceMigration(row.report_json));
 }
 
+function readSharedWorkspaceFilesMigrationStatusInDatabase(
+  { key }: { key: string },
+  db: EngineConnection,
+) {
+  const migration = readSharedWorkspaceFilesMigrationInDatabase(db, key);
+  return {
+    type: "sandboxRegistry.workspaceFilesMigrated" as const,
+    completed: migration !== undefined && migration.phase !== "pending",
+    migration,
+    candidates: migration
+      ? []
+      : executeSqliteQuerySync(
+          db,
+          getNodeSqliteKysely<Pick<DB, "migration_sources">>(db)
+            .selectFrom("migration_sources")
+            .select(["source_key", "report_json"])
+            .where("migration_kind", "=", "sandbox-shared-files-v1"),
+        ).rows.map((row) => parseSharedWorkspaceFilesMigration(row.source_key, row.report_json)),
+  };
+}
+
 export const sandboxRegistryReadOperations = {
-  "sandboxRegistry.workspaceFilesMigrated": ({ key }: { key: string }, db: EngineConnection) => {
-    const migration = readSharedWorkspaceFilesMigrationInDatabase(db, key);
-    return {
-      type: "sandboxRegistry.workspaceFilesMigrated" as const,
-      completed: migration !== undefined && migration.phase !== "pending",
-      migration,
-      candidates: migration
-        ? []
-        : executeSqliteQuerySync(
-            db,
-            getNodeSqliteKysely<Pick<DB, "migration_sources">>(db)
-              .selectFrom("migration_sources")
-              .select(["source_key", "report_json"])
-              .where("migration_kind", "=", "sandbox-shared-files-v1"),
-          ).rows.map((row) => parseSharedWorkspaceFilesMigration(row.source_key, row.report_json)),
-    };
-  },
+  "sandboxRegistry.workspaceFilesMigrated": readSharedWorkspaceFilesMigrationStatusInDatabase,
   "sandboxRegistry.workspaceMigrations": (
     { rootDir, retained }: { rootDir?: string; retained?: boolean },
     db: EngineConnection,

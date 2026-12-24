@@ -195,6 +195,7 @@ jobs:
           test "$status" = 1
           grep -F 'expected true to be false' "$RUNNER_TEMP/work-count-before.log"
           mount_sources=(src/agents/sandbox/host-paths.ts src/agents/sandbox/shared-workspace-migration.ts)
+          git cat-file -e "a6a69a3fe27ff34d088a9aca7f3d4498ae26818b^{commit}" || git fetch --no-tags --depth=1 origin a6a69a3fe27ff34d088a9aca7f3d4498ae26818b
           git restore --source=a6a69a3fe27ff34d088a9aca7f3d4498ae26818b --worktree -- "${mount_sources[@]}"
           set +e
           NO_COLOR=1 FORCE_COLOR=0 node scripts/run-vitest.mjs src/agents/sandbox/shared-workspace-migration.test.ts --maxWorkers=1 -t 'compares a legacy bind with the visible nested Gateway mount' > "$RUNNER_TEMP/mounts-before.log" 2>&1
@@ -205,6 +206,7 @@ jobs:
           test "$status" = 1
           grep -F 'expected false to be true' "$RUNNER_TEMP/mounts-before.log"
           link_sources=(src/agents/sandbox/registry.kernel.ts src/agents/sandbox/shared-workspace-files.ts src/agents/sandbox/shared-workspace-migration.types.ts)
+          git cat-file -e "3599b986daeac51c4af2ccefe51fb649c5927bf3^{commit}" || git fetch --no-tags --depth=1 origin 3599b986daeac51c4af2ccefe51fb649c5927bf3
           git restore --source=3599b986daeac51c4af2ccefe51fb649c5927bf3 --worktree -- "${link_sources[@]}"
           set +e
           NO_COLOR=1 FORCE_COLOR=0 node scripts/run-vitest.mjs src/agents/sandbox/shared-workspace-files.test.ts --maxWorkers=1 -t 'moves files without exposing private workspaces' > "$RUNNER_TEMP/links-before.log" 2>&1
@@ -233,6 +235,7 @@ jobs:
           main=4c83574fef79d7cc472e20962caf8a30545f11cd
           git cat-file -e "$main^{commit}" || git fetch --no-tags --depth=1 origin "$main"
           pnpm check:updater-size --base "$main" --no-merge-base
+          pnpm check:database-worker-ratchet --base "$main" --no-merge-base
           pnpm docs:budget --base "$main" --no-merge-base
           pnpm runtime:scripts:check
           git diff --check
