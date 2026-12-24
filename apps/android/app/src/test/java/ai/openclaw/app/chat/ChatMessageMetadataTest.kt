@@ -85,6 +85,57 @@ class ChatMessageMetadataTest {
     }
 
   @Test
+  fun confirmedStopSurvivesRefreshAndDiskRecreation() =
+    runTest {
+      val history = """{
+      "sessionId":"stopped-reply",
+      "messages":[
+        {"role":"user","content":"Write a script","timestamp":1000,"openclawAbort":{"aborted":true}},
+        {"role":"assistant","content":"Stopped by the person","timestamp":2000,"stopReason":"stop","openclawAbort":{"aborted":true,"origin":"rpc","runId":"r1"}},
+        {"role":"assistant","content":"Timed out","timestamp":3000,"stopReason":"aborted"},
+        {"role":"assistant","content":"Not stopped","timestamp":4000,"stopReason":"stop","openclawAbort":{"aborted":false}},
+        {"role":"assistant","content":"Finished","timestamp":5000,"stopReason":"stop"}
+      ]
+    }"""
+      val controller =
+        backgroundScope.createChatController(requestGateway = { method, _ ->
+          if (method == "chat.history") history else emptyChatGatewayResponse(method)
+        })
+
+      fun verify(messages: List<ChatMessage>) {
+        assertEquals(5, messages.size)
+        assertEquals(listOf("Stopped by the person"), messages.filter { it.interrupted }.map(::chatText))
+      }
+      controller.load("main")
+      runCurrent()
+      verify(controller.messages.value)
+      controller.refresh()
+      runCurrent()
+      verify(controller.messages.value)
+
+      val context = RuntimeEnvironment.getApplication()
+      val name = "stopped-reply-${UUID.randomUUID()}.db"
+      try {
+        GatewayCacheDatabase.open(context, name).let { database ->
+          try {
+            RoomChatTranscriptCache(database).saveTranscript("fixture", "main", "main", controller.messages.value)
+          } finally {
+            database.close()
+          }
+        }
+        GatewayCacheDatabase.open(context, name).let { database ->
+          try {
+            verify(RoomChatTranscriptCache(database).loadTranscript("fixture", "main", "main"))
+          } finally {
+            database.close()
+          }
+        }
+      } finally {
+        context.deleteDatabase(name)
+      }
+    }
+
+  @Test
   fun absentInvalidSyntheticAndErrorFactsAreNotReplacedWithSessionUsage() =
     runTest {
       val rows =
