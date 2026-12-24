@@ -66,13 +66,15 @@ const nodeCleanup = vi.hoisted(() => ({
   closeSupervisor: vi.fn(async () => {}),
   closeState: vi.fn(async (_dir: string) => {}),
 }));
-vi.mock("../../../../src/node-host/node-worker-supervisor.js", () => ({
+vi.mock("../../../../src/node-host/node-worker-supervisor.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../../src/node-host/node-worker-supervisor.js")>()),
   createNodeWorkerSupervisor: () => ({
     initialize: async () => {},
     close: nodeCleanup.closeSupervisor,
   }),
 }));
-vi.mock("../../../../src/test-utils/database-cleanup.js", () => ({
+vi.mock("../../../../src/test-utils/database-cleanup.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../../src/test-utils/database-cleanup.js")>()),
   closeStateDatabaseInDirForTest: nodeCleanup.closeState,
 }));
 

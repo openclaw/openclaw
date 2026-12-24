@@ -7,6 +7,7 @@ import { saveExecApprovals } from "../infra/exec-approvals-store.test-support.js
 import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
 import { resolveExecutablePath } from "../infra/executable-path.js";
 import { pathLooksMutableForShellPayload } from "../infra/system-run-mutable-file-policy.js";
+import { clearActivePluginRegistry } from "../plugins/runtime.js";
 import type { ProcessSupervisor } from "../process/supervisor/types.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { wrapToolWithAbortSignal } from "./agent-tools.abort.js";
@@ -63,9 +64,14 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
   });
 
   afterEach(async () => {
-    resetProcessRegistryForTests();
-    await closeStateDatabaseForTest();
-    vi.unstubAllEnvs();
+    try {
+      resetProcessRegistryForTests();
+      // Registry retirement can still read plugin metadata from this fixture's state database.
+      await clearActivePluginRegistry();
+      await closeStateDatabaseForTest();
+    } finally {
+      vi.unstubAllEnvs();
+    }
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
 

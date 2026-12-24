@@ -7,6 +7,7 @@ import { probeTreeClone } from "@openclaw/fs-safe/copy";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferredCore } from "../shared/deferred.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { registerNodeSqliteDisposeCallback } from "./kysely-sync-cache-state.js";
 import { requireNodeSqlite } from "./node-sqlite.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
@@ -884,16 +885,20 @@ describe("sqlite WAL maintenance", () => {
     ["shared", "dispose", "open"],
     ["agent", "close", "exited"],
     ["shared", "close", "exited"],
+    ["heartbeat", "close", "exited"],
     ["shared", "checkpoint", "exited"],
     ["shared", "dispose", "exited"],
   ] as const)(
     "preserves the replacement WAL family through containment and reopen for %s on %s (peer %s)",
     async (thread, action, peer) => {
       const tempDir = tempDirs.make("openclaw-sqlite-wal-replacement-");
-      const databasePath = path.join(tempDir, "state.sqlite");
+      const databasePath =
+        thread === "heartbeat"
+          ? resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: tempDir })
+          : path.join(tempDir, "state.sqlite");
       const staleCloseMarker = path.join(tempDir, "stale-close-marker");
       const { DatabaseSync } = requireNodeSqlite();
-      const registered = thread === "agent" || thread === "shared";
+      const registered = thread === "agent" || thread === "shared" || thread === "heartbeat";
       if (!registered) {
         const seed = new DatabaseSync(databasePath);
         seed.exec(
@@ -1033,7 +1038,7 @@ describe("sqlite WAL maintenance", () => {
           databaseLabel:
             thread === "agent"
               ? "openclaw-agent:main"
-              : thread === "shared"
+              : registered
                 ? "openclaw-state"
                 : "replacement-family-test",
           pid: stale.child.pid,

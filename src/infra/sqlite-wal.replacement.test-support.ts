@@ -26,6 +26,7 @@ assert.ok(
     role === "stale" ||
     role === "current" ||
     role === "startup" ||
+    role === "heartbeat" ||
     role === "agent" ||
     role === "shared",
 );
@@ -49,6 +50,43 @@ if (role === "worker") {
   });
   stale.prepare("INSERT INTO events VALUES (?)").run("stale");
   process.stdout.write("stale-ready\n");
+} else if (role === "heartbeat") {
+  const { acquireGatewayOwnerLease } = await import("./gateway-owner-lease.js");
+  const { resolveOpenClawStateDirForDatabasePath } =
+    await import("../state/openclaw-state-db.paths.js");
+  const { closeOpenClawStateDatabaseByPathAsync, openOpenClawStateDatabase } =
+    await import("../state/openclaw-state-db.js");
+  const env = {
+    ...process.env,
+    OPENCLAW_STATE_DIR: resolveOpenClawStateDirForDatabasePath(databasePath),
+  };
+  const managed = openOpenClawStateDatabase({ env });
+  assert.equal(managed.path, databasePath);
+  const lease = acquireGatewayOwnerLease({
+    env,
+    port: 18789,
+    mode: "foreground",
+    supervisor: null,
+  });
+  await lease.ready;
+  await closeOpenClawStateDatabaseByPathAsync(databasePath);
+  // Retire the seed writer before replacement. The heartbeat is the last handle
+  // and has to close safely before Gateway release opens its own connection.
+  {
+    using seed = new DatabaseSync(databasePath);
+    // sqlite-allow-raw -- Checkpoint only the seed so the worker retains an old WAL frame.
+    assert.equal(seed.prepare("PRAGMA journal_mode").get()?.journal_mode, "wal");
+    seed.exec("CREATE TABLE events (value TEXT PRIMARY KEY);");
+    seed.prepare("INSERT INTO events VALUES (?)").run("base");
+    seed.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+    seed.prepare("INSERT INTO events VALUES (?)").run("stale");
+  }
+  const nextMessage = once(process, "message");
+  process.stdout.write("stale-ready\n");
+  const [message] = await nextMessage;
+  assert.equal(message, "close");
+  await lease.release();
+  process.send?.("survived");
 } else if (role === "startup") {
   const { withOpenClawStateStartupMigrationCheckpointDatabase } =
     await import("../state/openclaw-state-db.js");
