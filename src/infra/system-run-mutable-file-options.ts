@@ -134,14 +134,19 @@ const NODE_VALUE_OPTIONS = new Set([
   "--trace-event-file-pattern",
   "--experimental-test-isolation",
   "--test-concurrency",
+  "--test-coverage-branches",
+  "--test-coverage-functions",
+  "--test-coverage-lines",
   "--test-isolation",
   "--test-name-pattern",
+  "--test-random-seed",
   "--test-shard",
   "--test-skip-pattern",
   "--test-timeout",
 ]);
 const NODE_SCRIPT_FLAGS = new Set([
   "--cpu-prof",
+  "--experimental-test-coverage",
   "--heap-prof",
   "--trace-gc",
   "--trace-gc-nvp",
@@ -203,6 +208,9 @@ export function resolveNodeEntry(
       continue;
     }
     const value = parsed.hasInlineValue ? parsed.inlineValue : argv[i + 1];
+    if (option === "--stack-size" && parsed.hasInlineValue && /^\d+$/u.test(parsed.inlineValue)) {
+      continue;
+    }
     const kind = runtimeOptionKind(option, false, value);
     const standardStream =
       option === "--test-reporter-destination" && (value === "stdout" || value === "stderr");

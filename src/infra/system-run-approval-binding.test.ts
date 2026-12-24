@@ -1393,7 +1393,56 @@ describe("mutable file operand binding", () => {
     },
   );
 
-  it("refuses Windows mount paths forwarded through a positional shell command", async () => {
+  it.runIf(process.platform !== "win32")(
+    "refuses an interpreter hidden behind a mutable forwarded alias",
+    async () => {
+      await withTempDir("forwarded-alias-", async (cwd) => {
+        await fsp.writeFile(path.join(cwd, "python3"), "", { mode: 0o755 });
+        await fsp.symlink("python3", path.join(cwd, "runner"));
+        await fsp.writeFile(path.join(cwd, "job.py"), "first");
+        const shellCommand = '"$0" "$@"';
+        const argv = ["/bin/sh", "-c", shellCommand, "./runner", "./job.py"];
+        await expect(
+          prepareSystemRunMutableFileBinding({
+            command: { kind: "argv", argv, shellCommand },
+            cwd,
+          }),
+        ).resolves.toMatchObject({ ok: false, reason: "unsupported-command-shape" });
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "keeps a Zsh positional target literal only when quoting or options prevent glob substitution",
+    async () => {
+      await withTempDir("forwarded-glob-", async (dir) => {
+        const cwd = await fsp.realpath(dir);
+        const file = path.join(cwd, "<1-9>");
+        await fsp.writeFile(file, "first", { mode: 0o755 });
+        await fsp.writeFile(path.join(cwd, "7"), "other", { mode: 0o755 });
+        const command = (shellCommand: string, ...options: string[]) => ({
+          kind: "argv" as const,
+          argv: ["/bin/zsh", "-f", ...options, "-c", shellCommand, "./<1-9>"],
+          shellCommand,
+        });
+        await expect(
+          prepareSystemRunMutableFileBinding({ command: command("$0", "-o", "GLOB_SUBST"), cwd }),
+        ).resolves.toMatchObject({
+          ok: false,
+          message: "SYSTEM_RUN_DENIED: shell expansion can change which command or script runs",
+        });
+        for (const request of [
+          command('"$0"', "-o", "GLOB_SUBST"),
+          command("$0", "-oglobsubst", "+o", "globsubst"),
+        ]) {
+          const binding = await bind(request, cwd);
+          expect(scriptPaths(binding)).toEqual([file]);
+        }
+      });
+    },
+  );
+
+  it("refuses Windows mount paths and bare names forwarded through a positional shell command", async () => {
     await withTempDir("forwarded-mount-", async (root) => {
       const cwd = fs.realpathSync(root);
       const file = path.join(cwd, "job.sh");
@@ -1406,12 +1455,21 @@ describe("mutable file operand binding", () => {
       });
       await withMockedPlatform("win32", async () => {
         const rooted = file.replaceAll("\\", "/").replace(/^[a-z]:/iu, "");
-        await expect(
-          prepareSystemRunMutableFileBinding({ command: command(rooted), cwd }),
-        ).resolves.toEqual({
-          ok: false,
-          message: "SYSTEM_RUN_DENIED: shell expansion can change which command or script runs",
-        });
+        for (const ext of [".cmd", ".exe"]) {
+          fs.writeFileSync(path.join(cwd, "report" + ext), ext, { mode: 0o755 });
+        }
+        for (const target of [rooted, "report"]) {
+          await expect(
+            prepareSystemRunMutableFileBinding({
+              command: command(target),
+              cwd,
+              env: { PATH: cwd, PATHEXT: ".CMD;.EXE" },
+            }),
+          ).resolves.toEqual({
+            ok: false,
+            message: "SYSTEM_RUN_DENIED: shell expansion can change which command or script runs",
+          });
+        }
         const binding = await bind(command("./job.sh"), cwd);
         expect(scriptPaths(binding)).toEqual([file]);
         fs.writeFileSync(file, "false\n");
@@ -1429,6 +1487,11 @@ describe("mutable file operand binding", () => {
       const group = "@(one).test.mjs";
       fs.writeFileSync(path.join(cwd, group), "");
       for (const flags of [
+        ["--stack-size=8192"],
+        ["--stack_size=8192"],
+        ["--test", "--experimental-test-coverage", "--test-coverage-lines=80"],
+        ["--test", "--test-coverage-branches", "80", "--test-coverage-functions=90"],
+        ["--test", "--test-random-seed", "17"],
         ["--test"],
         ["--test", "--test-name-pattern=smoke"],
         ["--test", "--test-name-pattern", "smoke"],
@@ -1458,6 +1521,11 @@ describe("mutable file operand binding", () => {
       }
       for (const tail of [
         [],
+        ["--stack-size", "8192", "./one.test.mjs"],
+        ["--stack-size=8192", "--import", "./other.mjs", "./one.test.mjs"],
+        ["--test-coverage-lines", "./one.test.mjs"],
+        ["--test-coverage-lines=80", "./one.test.mjs", "./other.mjs"],
+        ["--experimental-test-coverage", "--import", "./other.mjs", "./one.test.mjs"],
         ["--test-name-pattern", "smoke", "--import", "./other.mjs", "./one.test.mjs"],
         ["--test-skip-pattern", "slow", "--import", "./other.mjs", "./one.test.mjs"],
         ["--test-skip-pattern=slow", "./one.test.mjs", "./other.mjs"],

@@ -814,7 +814,7 @@ async function resolveSegmentSatisfaction(params: {
 function canDelegateGitShellArgv(argv: string[]): boolean {
   const executable = argv[0] ?? "";
   return (
-    (executable.includes("/") || /^[a-z]:\\/iu.test(executable)) &&
+    /^(?:[a-z]:[\\/]|[.\w~]+\/)/iu.test(executable) &&
     argv.every(
       (word) => !/[:/]/u.test(word) || /^(?:[a-z]:[\\/]|(?:\w+=)?[.\w~]+\/)[^:]*$/iu.test(word),
     )

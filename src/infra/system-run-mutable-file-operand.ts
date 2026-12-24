@@ -13,7 +13,11 @@ import { inspectEnvInvocation, isEnvAssignmentToken } from "./command-carriers.j
 import { explainShellCommand } from "./command-explainer/extract.js";
 import { MAX_DISPATCH_WRAPPER_DEPTH } from "./dispatch-wrapper-resolution.js";
 import { hasBlockingRisk } from "./exec-authorization-risks.js";
-import { isPosixScriptShell, resolveCommandResolutionFromArgv } from "./exec-command-resolution.js";
+import {
+  isPosixScriptShell,
+  resolveCommandResolutionFromArgv,
+  resolveExecutableRealPath,
+} from "./exec-command-resolution.js";
 import { isInterpreterLikeSafeBin } from "./exec-safe-bin-runtime-policy.js";
 import {
   POSIX_PARSEABLE_SHELL_WRAPPERS,
@@ -479,19 +483,26 @@ async function resolveMutableFileOperand(
     ) {
       return "unsupported-forwarding";
     }
-    if (
-      forwarded.length === 1 ||
-      (plan.wrapperChain.length === 0 && !isMutableScriptRunner(target))
-    ) {
+    if (forwarded.length === 1) {
       return executableOperand;
-    }
-    if (!operand.exactTail) {
-      return "unstable";
     }
     for (const [file] of plan.dispatchChain.slice(1)) {
       if (!file || !path.isAbsolute(file) || (await pathLooksMutableForShellPayload(file))) {
         return "unsupported-forwarding";
       }
+    }
+    if (!isMutableScriptRunner(target)) {
+      const selected = plan.wrapperChain.length ? plan.argv[0] : operand.filePath;
+      const physical = await resolveExecutableRealPath(selected);
+      if (!physical || isMutableScriptRunner(normalizeExecutableToken(physical))) {
+        return "unsupported-forwarding";
+      }
+      if (plan.wrapperChain.length === 0) {
+        return executableOperand;
+      }
+    }
+    if (!operand.exactTail) {
+      return "unstable";
     }
     const flag = plan.argv[1];
     const inline =

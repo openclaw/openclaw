@@ -124,6 +124,7 @@ export function createShellOptionScanner(argv: readonly string[], posix = true) 
   const shell = normalizeExecutableToken(argv[0] ?? "");
   let shOptionLetters = false;
   let magicEqualSubst = false;
+  let globSubst = false;
   let extendedGlob = false;
   let changesQuoting = false;
   let prefixEnd = 1;
@@ -167,6 +168,8 @@ export function createShellOptionScanner(argv: readonly string[], posix = true) 
           shOptionLetters = enabled;
         } else if (option === "magicequalsubst") {
           magicEqualSubst = enabled;
+        } else if (option === "globsubst") {
+          globSubst = enabled;
         } else if (option === "extendedglob") {
           extendedGlob = enabled;
         } else if (option === "rcquotes") {
@@ -179,6 +182,7 @@ export function createShellOptionScanner(argv: readonly string[], posix = true) 
       terminator,
       enabledOption,
       changesQuoting,
+      globSubst,
       zshExpansion: magicEqualSubst || extendedGlob ? { magicEqualSubst, extendedGlob } : undefined,
     };
   };
@@ -305,6 +309,7 @@ function scanInlineCommand(
   positionalIndex?: number;
   unsafeStartup?: boolean;
   changesQuoting?: boolean;
+  globSubst?: boolean;
   zshExpansion?: { magicEqualSubst: boolean; extendedGlob: boolean };
   postCommandOptions?: boolean;
   keywordMode?: boolean;
@@ -377,6 +382,7 @@ function scanInlineCommand(
           valueTokenIndex: i,
           keywordMode,
           changesQuoting: option.changesQuoting,
+          globSubst: option.globSubst,
           zshExpansion: option.zshExpansion,
           startup,
           unsafeStartup,
@@ -415,6 +421,7 @@ function scanInlineCommand(
         startup,
         unsafeStartup,
         changesQuoting: option.changesQuoting,
+        globSubst: option.globSubst,
         zshExpansion: option.zshExpansion,
         postCommandOptions: commandIndex !== firstValue,
         keywordMode,
@@ -487,7 +494,7 @@ export function parseShellPositionalCarrier(command: string) {
 
 export function resolveShellPositionalTarget(
   argv: readonly string[],
-  inline: { command: string | null; valueTokenIndex: number | null },
+  inline: ReturnType<typeof resolvePosixInlineCommand>,
   carrier = inline.command ? parseShellPositionalCarrier(inline.command) : null,
 ): { argvIndex: number; exactTail: boolean } | "unstable" | null {
   if (!carrier || inline.valueTokenIndex === null) {
@@ -501,7 +508,7 @@ export function resolveShellPositionalTarget(
     (carrier.execTerminator &&
       !["bash", "zsh"].includes(normalizeExecutableToken(argv[0] ?? ""))) ||
     (execOptions && token.startsWith("-")) ||
-    (!slots[0]?.quoted && /[\s*?[]/u.test(token))
+    (!slots[0]?.quoted && (inline.globSubst || /[\s*?[]/u.test(token)))
   ) {
     return "unstable";
   }
