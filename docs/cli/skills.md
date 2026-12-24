@@ -124,6 +124,13 @@ for the operation or supply a credential bound to it.
 
 The skills table renders horizontal tabs as single spaces so descriptions
 stay aligned with the neighboring columns.
+Pass `--json` before or after `update` to get `{ ok, results }` without prompts.
+When `--all` finds no tracked skills, `results` is empty. A single untracked skill
+produces a failed entry, a local-change refusal includes `code: "force_required"`
+with a `--force` recovery `hint`, and an interrupted batch reports
+`{ ok: false, interrupted: true, results }` while keeping the signal exit code.
+Command-level errors return `{ ok: false, error }`.
+
 JSON output preserves tabs and line endings in descriptions and paths as escaped
 characters.
 
