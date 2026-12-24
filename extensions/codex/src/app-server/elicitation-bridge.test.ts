@@ -393,6 +393,22 @@ describe("Codex app-server elicitation bridge", () => {
       verified: true,
     },
     {
+      name: "verified approval declared for future tool calls",
+      schema: approvalSchema("Approve access", {
+        description: "Your approval is for future tool calls.",
+      }),
+      content: undefined,
+      verified: true,
+    },
+    {
+      name: "verified separate consent denied for future tool calls",
+      schema: approvalSchema("Approve access", {
+        description: "No separate consent is required for future tool calls.",
+      }),
+      content: undefined,
+      verified: true,
+    },
+    {
       name: "verified separate consent for future tool calls",
       schema: approvalSchema("Approve this tool call", {
         description: "Separate consent is required for future tool calls.",

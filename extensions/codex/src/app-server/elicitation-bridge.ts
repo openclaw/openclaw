@@ -87,6 +87,13 @@ const MAX_DISPLAY_VALUE_ARRAY_ITEMS = 8;
 const MAX_DISPLAY_VALUE_OBJECT_KEYS = 8;
 const MAX_DISPLAY_VALUE_DEPTH = 3;
 const DISPLAY_TEXT_SCAN_MAX_LENGTH = 4096;
+const FUTURE_CALLS = "(?:future|subsequent|later) (?:tool )?(?:calls|requests|actions|operations)";
+const SEPARATE_CONSENT =
+  "(?:separate|fresh|new|additional|independent) (?:user )?(?:consent|approval|authorization|permission)";
+const RECONFIRMATION_NOTICE = new RegExp(
+  `^(?:${FUTURE_CALLS} (?:will )?(?:require|need) ${SEPARATE_CONSENT}|${SEPARATE_CONSENT} (?:is required for ${FUTURE_CALLS}|for ${FUTURE_CALLS} is required))$`,
+  "i",
+);
 
 export async function routeCodexAppServerElicitationRequest(params: {
   requestParams: JsonValue | undefined;
@@ -860,16 +867,16 @@ function isApprovalField(property: ApprovalPropertyContext): boolean {
 }
 
 function isPersistField(property: ApprovalPropertyContext): boolean {
-  const haystack = propertyText(property).toLowerCase();
-  const title = readNonBlankString(property.schema.title)?.toLowerCase() ?? "";
-  return (
-    /\b(persist|persistent|permanent|permanently|remember|session|always|scope|ongoing|forever|unlimited|duration)\b|\b(?:all|every) (?:tool )?(?:calls?|requests?|actions?|operations?|time)\b|\bdon't ask (?:me )?again\b/.test(
-      haystack,
-    ) ||
-    /\b(future|subsequent|later)\b/.test(title) ||
-    /\b(?:allow|approve|authorize|permit|grant(?: access)?(?: to)?|applies to|apply to|covers?|this (?:approval|consent|permission|access) is for) (?:all |any )?(?:future|subsequent|later) (?:tool )?(?:calls|requests|actions|operations)\b/.test(
-      haystack,
-    )
+  const persistence =
+    /\b(persist|persistent|permanent|permanently|remember|session|always|scope|future|subsequent|ongoing|forever|unlimited|duration|later)\b|\b(?:all|every) (?:tool )?(?:calls?|requests?|actions?|operations?|time)\b|\bdon't ask (?:me )?again\b/i;
+  return [
+    property.name,
+    readNonBlankString(property.schema.title),
+    readNonBlankString(property.schema.description),
+  ].some((text) =>
+    text
+      ?.split(/[.!?;]/)
+      .some((clause) => persistence.test(clause) && !RECONFIRMATION_NOTICE.test(clause.trim())),
   );
 }
 
