@@ -17,6 +17,7 @@ import { contradictsCitedPassage } from "./claim-polarity.js";
 import { BatchInput, batchInputErrors } from "./ingestion-contract.js";
 import { assertLifecycleTarget, lifecycleRecord } from "./lifecycle.js";
 import { mergeRedirects, referenceIds } from "./merge.js";
+import type { LoadedRecord } from "./model.js";
 import {
   SavePage,
   ClaimInput,
@@ -619,14 +620,22 @@ export class StorageIngestion extends StorageLifecycle {
       };
       const remaining = corrections.length ? activeIds(data) : new Set<string>();
       const problems: string[] = [];
-      const changes = corrections.map(({ target, quote, by, byHash }) => {
-        const before = assertLifecycleTarget(data.records, target, true);
+      const changes = corrections.flatMap(({ target, quote, by, byHash }) => {
+        let before: LoadedRecord;
+        try {
+          before = assertLifecycleTarget(data.records, target, true);
+        } catch {
+          problems.push("Lifecycle conflict. Read the current claim and retry.");
+          return [];
+        }
         if (before.kind !== "claim" || !remaining.delete(before.id)) {
-          throw new Error("Each correction must target a distinct current claim.");
+          problems.push("Each correction must target a distinct current claim.");
+          return [];
         }
         const replacement = (byHash ? data.records : records).find((r) => r.id === by);
         if (replacement?.kind !== "claim" || (byHash && replacement.hash !== byHash)) {
-          throw new Error("The saved outcome changed. Read it again before correcting.");
+          problems.push("The saved outcome changed. Read it again before correcting.");
+          return [];
         }
         if (!quote.trim() || before.body.trim() !== quote.trim()) {
           problems.push("The quote does not match the full old claim. Check its correctionRef.");
@@ -656,8 +665,8 @@ export class StorageIngestion extends StorageLifecycle {
         }
       }
       if (invalid.size || problems.length) {
-        for (const { path, code, message } of preview.issues) {
-          if (invalid.has(path)) {
+        for (const { path: file, code, message } of preview.issues) {
+          if (invalid.has(file)) {
             problems.push(code === "invalid-temporal" ? `${code}: ${message}` : code);
           }
         }

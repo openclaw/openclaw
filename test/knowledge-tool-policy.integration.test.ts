@@ -1797,6 +1797,7 @@ it("selects only granted operations, including the overlapping oldest-first sinc
 
 it("persists observed listing activity through the plugin-harness tool surface", async () => {
   const f = await register();
+  const format = "Send the report as a PDF.";
   const promiseText = "Jo will send the plan by May 15, 2027.";
   const old = `We picked acrylic. ${promiseText}`;
   const sent = "Jo sent the plan.";
@@ -1825,10 +1826,11 @@ it("persists observed listing activity through the plugin-harness tool surface",
   const src = "agent:main:readable";
   const msgs = [
     "We chose glass for underwater legibility. The travel plan is open. It is still pending approval.",
+    format,
     sent,
   ].map((content, i) => ({
     role: content === sent ? "assistant" : "user",
-    timestamp: 1002 + i,
+    timestamp: 1001 + i,
     content,
   }));
   let listedAt = 1046;
@@ -1940,12 +1942,14 @@ it("persists observed listing activity through the plugin-harness tool surface",
   await expect(
     fin(s1, [
       lesson,
+      { kind: "preference", text: format, excerpt: format },
       {
         ...fulfilled,
         replaces: [{ ...target, correctionRef: promise.correctionRef.replace(":1:", ":2:") }],
       },
     ]),
   ).rejects.toThrow(/Lifecycle conflict/);
+  expect(await hits("PDF")).toHaveLength(1);
   expect(await hits("acrylic")).toHaveLength(2);
   expect(await hits("glass")).toHaveLength(0);
   const pub = (await fin(s1, [lesson, fulfilled])) as {
