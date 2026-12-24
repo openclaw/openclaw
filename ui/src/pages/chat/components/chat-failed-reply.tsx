@@ -289,12 +289,14 @@ function RunFailure(props: ChatNoticeProps & { failure: RunFailureNotice }) {
             onSettled(arm);
           }
         }
-        admitted.push({
-          id: "schedule_retry",
-          label: t("chat.recovery.tryAt", { time: retryTime() }),
-          title: retryDate(),
-          run: () => timer.prepare(initialRunId, deadline, retry)?.(),
-        });
+        if (timer.prepare(initialRunId, deadline, retry)) {
+          admitted.push({
+            id: "schedule_retry",
+            label: t("chat.recovery.tryAt", { time: retryTime() }),
+            title: retryDate(),
+            run: () => timer.prepare(initialRunId, deadline, retry)?.(),
+          });
+        }
       } else if (!futureReset || !claudeRateLimit()) {
         admitted.push({ id: "retry", run: retry });
       }
