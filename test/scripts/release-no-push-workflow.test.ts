@@ -470,11 +470,11 @@ describe("release validation no-push transport", () => {
     ).toBeUndefined();
   });
 
-  it("limits beta.2 and beta.3 hosted routing to self-contained FRV across replacement SHAs", () => {
+  it("limits 2026.12.21 stable, beta.2 and beta.3 hosted routing to self-contained FRV across replacement SHAs", () => {
     const release = readWorkflow(RELEASE_CHECKS);
     const scope = step(
       job(release, "resolve_target"),
-      "Select hosted lanes for self-contained beta.2 and beta.3 qualification",
+      "Select hosted lanes for self-contained 2026.12.21 stable, beta.2 and beta.3 qualification",
     );
     const direct = step(
       job(readWorkflow(FULL_RELEASE), "npm_telegram"),
@@ -484,10 +484,17 @@ describe("release validation no-push transport", () => {
     if (!hostedExpression) {
       throw new Error("Dispatch npm Telegram E2E must declare BETA2_HOSTED");
     }
+    expect(scope.env?.RELEASE_PROFILE).toBe("${{ inputs.release_profile }}");
     const root = tempDirs.make("beta2-routing-");
     mkdirSync(join(root, "source"));
     const output = join(root, "output");
     for (const [digit, version, profile, ref, hosted] of [
+      ["4", "2026.12.21", "stable", "release/2026.12.21", true],
+      ["5", "2026.12.21", "stable", "refs/heads/release/2026.12.21", true],
+      ["6", "2026.12.22", "stable", "release/2026.12.21", false],
+      ["7", "2026.12.21", "beta", "release/2026.12.21", false],
+      ["8", "2026.12.21", "full", "release/2026.12.21", false],
+      ["9", "2026.12.21", "stable", "release/2026.12.22", false],
       ["a", "2026.12.21-beta.2", "beta", "release/2026.12.21", true],
       ["b", "2026.12.21-beta.2", "beta", "refs/heads/release/2026.12.21", true],
       ["c", "2026.12.21-beta.3", "beta", "release/2026.12.21", true],
@@ -523,11 +530,14 @@ describe("release validation no-push transport", () => {
         const result = runWorkflowShellScript(scope.run!, {
           cwd: root,
           linuxWorkflow: true,
-          env: { ...process.env, GITHUB_OUTPUT: output },
+          env: { ...process.env, GITHUB_OUTPUT: output, RELEASE_PROFILE: profile },
         });
         expect(result.status, result.stderr).toBe(0);
       }
       expect(readFileSync(output, "utf8")).toBe(hosted ? "hosted=true\n" : "");
+      const split = { ...context, github: { ...context.github, sha: "0".repeat(40) } };
+      expect(runInNewContext(hostedExpression.slice(3, -2), split)).toBe(false);
+      expect(runInNewContext(scope.if!, split)).toBe(false);
       context.inputs.dispatch_id = "manual";
       expect(runInNewContext(scope.if!, context)).toBe(false);
     }

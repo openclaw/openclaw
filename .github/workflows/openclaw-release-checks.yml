@@ -736,15 +736,21 @@ jobs:
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
-      - name: Select hosted lanes for self-contained beta.2 and beta.3 qualification
+      - name: Select hosted lanes for self-contained 2026.12.21 stable, beta.2 and beta.3 qualification
         id: beta2_routing
         if: >-
           github.repository == 'openclaw/openclaw' && github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/release-ci/') &&
-          (inputs.target_context_ref == 'release/2026.12.21' || inputs.target_context_ref == 'refs/heads/release/2026.12.21') && inputs.release_profile == 'beta' &&
+          (inputs.target_context_ref == 'release/2026.12.21' || inputs.target_context_ref == 'refs/heads/release/2026.12.21') &&
+          (inputs.release_profile == 'beta' || inputs.release_profile == 'stable') &&
           startsWith(inputs.dispatch_id, 'full-release-validation-') &&
           inputs.expected_sha == github.sha && steps.ref.outputs.sha == github.sha
+        env:
+          RELEASE_PROFILE: ${{ inputs.release_profile }}
         run: |
-          if jq -e '.version == "2026.12.21-beta.2" or .version == "2026.12.21-beta.3"' source/package.json >/dev/null; then
+          if jq -e --arg profile "$RELEASE_PROFILE" '
+            ($profile == "beta" and (.version == "2026.12.21-beta.2" or .version == "2026.12.21-beta.3")) or
+            ($profile == "stable" and .version == "2026.12.21")
+          ' source/package.json >/dev/null; then
             echo 'hosted=true' >> "$GITHUB_OUTPUT"
           fi
 
