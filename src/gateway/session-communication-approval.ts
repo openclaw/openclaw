@@ -18,13 +18,10 @@ import {
   type SessionSharingTarget,
 } from "./session-sharing-policy.js";
 
-function canApproveSessionCommunication(params: {
-  client: GatewayClient | null;
-  endpoint: CommunicationEndpoint;
-  context: Pick<GatewayRequestContext, "getRuntimeConfig">;
-  target?: Pick<SessionSharingTarget, "agentId" | "canonicalKey" | "entry"> | null;
-}): boolean {
-  const { client, endpoint } = params;
+export function isCurrentHumanOperator(
+  client: GatewayClient | null,
+  context: Pick<GatewayRequestContext, "getRuntimeConfig">,
+): client is GatewayClient {
   if (
     !client ||
     (client.connect.role ?? "operator") !== "operator" ||
@@ -37,8 +34,18 @@ function canApproveSessionCommunication(params: {
   ) {
     return false;
   }
+  return !authorizeCurrentOperatorRoleScopes(client, context.getRuntimeConfig());
+}
+
+function canApproveSessionCommunication(params: {
+  client: GatewayClient | null;
+  endpoint: CommunicationEndpoint;
+  context: Pick<GatewayRequestContext, "getRuntimeConfig">;
+  target?: Pick<SessionSharingTarget, "agentId" | "canonicalKey" | "entry"> | null;
+}): boolean {
+  const { client, endpoint } = params;
   try {
-    if (authorizeCurrentOperatorRoleScopes(client, params.context.getRuntimeConfig())) {
+    if (!isCurrentHumanOperator(client, params.context)) {
       return false;
     }
     const scopes = client.connect.scopes ?? [];

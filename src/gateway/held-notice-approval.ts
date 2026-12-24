@@ -6,12 +6,11 @@ import { sha256Hex } from "../infra/crypto-digest.js";
 import type { HeldNoticeApprovalCommand } from "../infra/session-delivery-queue.held.worker.js";
 import { createSqliteWorkerWriteAdmission } from "../infra/sqlite-worker-store.js";
 import { operatorScopeSatisfied } from "../shared/operator-scope-compat.js";
-import {
-  authorizeCurrentOperatorRoleScopes,
-  resolveOperatorRolePolicy,
-} from "./operator-role-policy.js";
+import { hasCurrentGatewayOperatorAccess } from "./operator-access-policy.js";
+import { resolveOperatorRoleAgents } from "./operator-role-policy.js";
 import { questionShapeError } from "./question-validation.js";
 import type { GatewayClient, GatewayRequestContext } from "./server-methods/types.js";
+import { isCurrentHumanOperator } from "./session-communication-approval.js";
 
 type ReviewContext = {
   gateway: GatewayRequestContext;
@@ -38,27 +37,16 @@ async function reviewHeldNotice(
     try {
       assertCurrent();
       if (
-        !client ||
-        client.invalidated ||
+        !isCurrentHumanOperator(client, gateway) ||
         client.connectionSignal?.aborted ||
-        (client.connect.role ?? "operator") !== "operator" ||
         client.authenticatedUserProfile?.profileId !== params.actor ||
-        client.internal?.syntheticClient ||
-        client.internal?.agentRuntimeIdentity ||
-        client.internal?.agentToolCaller ||
-        client.internal?.operatorRunAuthority ||
-        client.internal?.approvalRuntime ||
-        !operatorScopeSatisfied("operator.admin", client.connect.scopes ?? [])
+        !operatorScopeSatisfied("operator.admin", client.connect.scopes ?? []) ||
+        !hasCurrentGatewayOperatorAccess(client.internal?.operatorAccessAuthority)
       ) {
         return false;
       }
-      client.internal?.operatorAccessAuthority?.assertCurrent();
-      const cfg = gateway.getRuntimeConfig();
-      if (authorizeCurrentOperatorRoleScopes(client, cfg)) {
-        return false;
-      }
-      const agents = resolveOperatorRolePolicy(client, cfg)?.agents;
-      return !agents || agents === "*" || params.agents.every((agent) => agents.includes(agent));
+      const agents = resolveOperatorRoleAgents(client, gateway.getRuntimeConfig());
+      return !agents || params.agents.every((agent) => agents.includes(agent));
     } catch {
       return false;
     }
