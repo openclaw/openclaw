@@ -16,10 +16,12 @@ export function loadCliDotEnv(opts?: { loadGlobalEnv?: boolean }) {
   if (opts?.loadGlobalEnv === false) {
     return;
   }
-  const loaded = loadGlobalRuntimeDotEnvFiles({
-    stateEnvPath: path.join(resolveStateDir(process.env), ".env"),
-  });
-  recordDoctorDotEnvOverrides([...loaded.stateEnvAppliedKeys, ...loaded.gatewayEnvAppliedKeys]);
+  const stateDir = resolveStateDir(process.env);
+  const loaded = loadGlobalRuntimeDotEnvFiles({ stateEnvPath: path.join(stateDir, ".env") });
+  recordDoctorDotEnvOverrides(stateDir, [
+    ...loaded.stateEnvAppliedKeys,
+    ...loaded.gatewayEnvAppliedKeys,
+  ]);
 }
 
 export async function loadCliDotEnvForEarlyDiagnostic(

@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { resolveStateDir } from "../config/state-dir.js";
 import { formatRecoveryCommand } from "./command-format.js";
 import { isValidProfileName } from "./profile-name.js";
 
@@ -8,19 +9,29 @@ export function withDoctorRecoveryContext<T>(run: () => T): T {
   return recovery.run({}, run);
 }
 
-export function recordDoctorDotEnvOverrides(appliedKeys: readonly string[]): void {
+export function recordDoctorDotEnvOverrides(
+  stateDir: string,
+  appliedKeys: readonly string[],
+): void {
   const current = recovery.getStore();
-  const profile = process.env.OPENCLAW_PROFILE?.trim();
-  if (!current || !profile || !isValidProfileName(profile)) {
+  if (!current || appliedKeys.length === 0) {
     return;
   }
+  const profile = process.env.OPENCLAW_PROFILE?.trim();
+  if (!profile || !isValidProfileName(profile)) {
+    return;
+  }
+  const keys =
+    process.platform === "win32" ? appliedKeys.map((key) => key.toUpperCase()) : appliedKeys;
+  const profileFromFile = keys.includes("OPENCLAW_PROFILE");
   if (
-    appliedKeys.includes("OPENCLAW_STATE_DIR") ||
-    appliedKeys.includes("OPENCLAW_CONFIG_PATH") ||
-    (profile === "dev" && appliedKeys.includes("OPENCLAW_GATEWAY_PORT"))
+    profileFromFile ||
+    stateDir !== resolveStateDir() ||
+    keys.includes("OPENCLAW_CONFIG_PATH") ||
+    (profile === "dev" && keys.includes("OPENCLAW_GATEWAY_PORT"))
   ) {
     current.profile = profile;
-    current.profileFromFile = appliedKeys.includes("OPENCLAW_PROFILE");
+    current.profileFromFile = profileFromFile;
   }
 }
 

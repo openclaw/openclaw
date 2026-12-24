@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resolveStateDir } from "../config/state-dir.js";
 import {
   formatDoctorRecoveryCommand,
   withDoctorRecoveryContext,
@@ -56,12 +57,30 @@ describe("shouldLoadCliDotEnv gateway.env fallback", () => {
     });
   }
 
-  it("keeps the profile unset when the same .env selects the profile and state", () => {
+  it("keeps the profile unset when the original state's .env selects it", () => {
     vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
-    writeHomeFile(".openclaw/.env", "OPENCLAW_PROFILE=work\nOPENCLAW_STATE_DIR=custom-state\n");
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "home", ".openclaw"));
+    writeHomeFile(".openclaw/.env", "OPENCLAW_PROFILE=work\n");
     expect(doctorHint()).toBe(
       "openclaw doctor --fix (only in the same shell and directory with OPENCLAW_PROFILE unset)",
     );
+  });
+
+  it("follows a profile's .env home only when the invocation did not pin the state directory", () => {
+    vi.stubEnv("OPENCLAW_PROFILE", "work");
+    vi.stubEnv("OPENCLAW_HOME", undefined);
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+    const alternate = path.join(root, "alternate");
+    writeHomeFile(".openclaw-work/.env", `OPENCLAW_HOME=${alternate}\n`);
+    expect(doctorHint()).toBe(
+      "openclaw doctor --fix (only in the same shell and directory with OPENCLAW_PROFILE=work)",
+    );
+    expect(resolveStateDir()).toBe(path.join(alternate, ".openclaw-work"));
+
+    vi.stubEnv("OPENCLAW_HOME", undefined);
+    applyCliProfileEnv({ profile: "work" });
+    expect(doctorHint()).toBe("openclaw --profile work doctor --fix");
+    expect(resolveStateDir()).toBe(path.join(root, "home", ".openclaw-work"));
   });
 
   it.each([
