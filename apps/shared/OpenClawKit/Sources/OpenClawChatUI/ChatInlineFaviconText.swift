@@ -1,5 +1,9 @@
 import SwiftUI
 
+extension EnvironmentValues {
+    @Entry var openClawChatFaviconHosts: Set<String>?
+}
+
 extension ChatMarkdownInlineChips {
     @MainActor static func text(
         _ render: @escaping @MainActor ((URL) -> CGImage?) -> Text,
@@ -30,6 +34,7 @@ struct ChatInlineFaviconText: View {
 private struct ChatInlineFaviconRun: View {
     let render: @MainActor ((URL) -> CGImage?) -> Text
     @Environment(\.openClawChatGateway) private var gateway
+    @Environment(\.openClawChatFaviconHosts) private var allowedHosts
     @State private var loaded: (scope: Scope, images: [String: CGImage])?
 
     private struct Scope: Equatable {
@@ -48,6 +53,7 @@ private struct ChatInlineFaviconRun: View {
         let text = self.render { url in
             guard let gateway, let context = gateway.faviconContext(),
                   let host = url.host?.lowercased(), url.user == nil, url.password == nil,
+                  self.allowedHosts?.contains(host) != false,
                   host.contains("."), !host.contains(":"), !host.hasSuffix(".local"),
                   !host.allSatisfy({ $0.isNumber || $0 == "." }),
                   OpenClawChatSessionLink.parse(url, context: context) == nil

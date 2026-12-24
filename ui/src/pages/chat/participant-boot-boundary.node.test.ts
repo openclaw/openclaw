@@ -16,6 +16,7 @@ it("keeps optional participant presentation and copy behind Chat and Home lazy b
     sharing: path.join(root, "pages/chat/components/chat-session-sharing.solid.tsx"),
   };
   const deferred = [
+    "pages/chat/chat-view-notices-content.tsx",
     "pages/chat/session-approval-notice.tsx",
     "pages/chat/components/chat-invite-access.tsx",
     "pages/chat/components/chat-guest-welcome-status.tsx",

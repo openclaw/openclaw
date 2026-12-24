@@ -142,6 +142,7 @@ local.gatewayUrl
 local.lobsterPetSounds
 local.lobsterPetVisits
 local.locale
+local.openGitHubLinksExternally
 local.openLinksExternally
 local.openLinksInControlUiBrowser
 local.realtimeTalkInputDeviceId

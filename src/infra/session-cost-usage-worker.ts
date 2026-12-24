@@ -590,11 +590,10 @@ export async function executeUsageCostWorker(
   );
   const supersededArchiveKey = archiveIndex?.currentKey;
   const archiveUpdates =
-    usesSqliteUsageTables && supersededArchiveKey
+    usesSqliteUsageTables && archiveIndex
       ? operation.sessionFiles
         ? await readCacheOrEmpty(
-            (db) =>
-              readSessionUsageArchiveUpdatesInDatabase(db, supersededArchiveKey, checkProgress),
+            (db) => readSessionUsageArchiveUpdatesInDatabase(db, archiveIndex, checkProgress),
             () => new Map<string, number>(),
           )
         : fullRefreshSqlite?.nonSqliteUpdates
