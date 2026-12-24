@@ -497,6 +497,23 @@ it("does not scan after transport errors", async () => {
   await expectFailure(["show", "job-000", "--json"], "Gateway transport is unavailable");
   expect(listRequests()).toHaveLength(0);
 });
+it("keeps the selected profile in the commands after disabling an automation", async () => {
+  Object.defineProperty(process.stderr, "isTTY", { value: true, configurable: true });
+  const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+  vi.stubEnv("OPENCLAW_PROFILE", "work");
+  try {
+    await runCron(["disable", "job-1"]);
+    expectIncludes(
+      stderr.mock.calls.flat().join(" "),
+      "'openclaw --profile work cron list'",
+      "openclaw --profile work cron list --all",
+      "openclaw --profile work cron enable <id>",
+    );
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
 it("reports visibility and scheduler hints when toggling jobs", async () => {
   Object.defineProperty(process.stderr, "isTTY", { value: true, configurable: true });
   const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
