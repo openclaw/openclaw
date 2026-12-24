@@ -18,7 +18,10 @@ import {
   captureSessionTranscriptTargetBinding,
   sameSessionTranscriptTargetBinding,
 } from "../../config/sessions/transcript-target-binding.js";
-import { ownedTranscriptWriteContext } from "../../config/sessions/transcript-write-context-store.js";
+import {
+  matchesTranscriptWriter,
+  ownedTranscriptWriteContext,
+} from "../../config/sessions/transcript-write-context-store.js";
 import {
   assertSessionTranscriptInitialWriter,
   captureOwnedTranscriptWriteAssertion,
@@ -123,8 +126,10 @@ export class SessionManagerPersistence extends SessionManagerNativePersistence {
         (entry.type === "custom_message" && entry.customType === RUNTIME_CONTEXT_CUSTOM_TYPE)) &&
       appendIntent === "active-branch" &&
       moved &&
-      moved.operation.sessionId === sessionId &&
-      moved.backendRunId === captured.expectedWriterRunId;
+      matchesTranscriptWriter(captured, {
+        sessionId: moved.operation.sessionId,
+        backendRunId: moved.backendRunId,
+      });
     if (sharedAppend) {
       delete captured.expectedWriterRunId;
     }

@@ -225,13 +225,19 @@ function applyPageGatewayEvent(
             incoming?.state === "final" && sessionMatches
               ? separateBoundedNotice(state, incoming)
               : incoming;
-          if (
-            terminalPayload &&
-            sessionMatches &&
-            chatBackgroundRuns(state)?.some((run) => run.runId === terminalPayload.runId)
-          ) {
-            refreshChatEventHistory(state, isPresented(), true);
-            return;
+          if (terminalPayload && sessionMatches) {
+            if (isPresented()) {
+              refreshSessionWorkspace(
+                state,
+                isSidebarSlotVisible(state.sidebarLayout, "workspace"),
+              );
+            } else {
+              retireSessionWorkspaceCheckout(state);
+            }
+            if (chatBackgroundRuns(state)?.some((run) => run.runId === terminalPayload.runId)) {
+              refreshChatEventHistory(state, isPresented(), true);
+              return;
+            }
           }
           const recoveryRunId =
             (payload?.state === "error" || payload?.state === "final") &&
@@ -297,20 +303,8 @@ function applyPageGatewayEvent(
           } else {
             replayPendingSessionMessageReload(state, payload, isPresented);
           }
-          if (terminalPayload) {
-            if (resumeOutbox) {
-              void resumeStoredChatOutboxes(state, event);
-            }
-            if (sessionMatches) {
-              if (isPresented()) {
-                refreshSessionWorkspace(
-                  state,
-                  isSidebarSlotVisible(state.sidebarLayout, "workspace"),
-                );
-              } else {
-                retireSessionWorkspaceCheckout(state);
-              }
-            }
+          if (terminalPayload && resumeOutbox) {
+            void resumeStoredChatOutboxes(state, event);
           }
           if (sessionMatches) {
             chatRunPresentation(state).publish(

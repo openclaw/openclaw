@@ -406,7 +406,7 @@ describe("embedded run ownership", () => {
     unused(firstAbort, secondAbort);
   });
 
-  it("separates Stop and writer ownership after moving a request to the background", async () => {
+  it("keeps Stop scoped to the selected request after a move", () => {
     const abort = vi.fn();
     const first = {
       ...createRunHandle({ runId: "first", abort }),
@@ -417,18 +417,6 @@ describe("embedded run ownership", () => {
     expect(resolveRunByFile(sessionKey)).toBeUndefined();
     const second = createRunHandle({ runId: "second" });
     const current = setActiveEmbeddedRun(sessionId, second, sessionKey, sessionKey);
-    const { claimAgentSessionWriter } = await import("./run/session-bootstrap.js");
-    await expect(
-      claimAgentSessionWriter({
-        sessionKey,
-        sessionId,
-        runId: "first",
-        replyOperation: moved,
-        prompt: "Inventory",
-        workspaceDir: "/workspace",
-        timeoutMs: 30_000,
-      }),
-    ).rejects.toThrow("session writer claim changed");
     expect(resolveActiveEmbeddedRunOwnerByRunId("first")?.stop()).toBe("aborted");
     expect(abort).toHaveBeenCalledOnce();
     clearActiveEmbeddedRun(sessionId, first);

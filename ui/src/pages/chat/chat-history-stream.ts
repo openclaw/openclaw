@@ -118,7 +118,7 @@ export function applyHistoryRun(
       (item) => item.sendState === "sending" && item.sendRunId && item.sendRunId !== runId,
     );
   const activeRunIds = Array.isArray(sessionInfo?.activeRunIds)
-    ? sessionInfo.activeRunIds.filter((id) => !backgroundRuns?.some((run) => run.runId === id))
+    ? sessionInfo.activeRunIds.filter((id) => !backgroundRuns?.some(({ runId }) => runId === id))
     : undefined;
   const soleActiveRunId = activeRunIds?.length === 1 ? activeRunIds[0] : undefined;
   const inFlightRunId =

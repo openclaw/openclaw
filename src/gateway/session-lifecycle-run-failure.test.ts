@@ -990,7 +990,7 @@ describe("durable pre-reply run failure", () => {
       },
       content: "Choose another model.",
       details: {
-        desktopNotice: "Change the model.",
+        desktopNotice: "“Check inventory” — Change the model.",
         cause: { provider: "openai", failoverReason: "model_not_found" },
       },
     },
@@ -1008,6 +1008,7 @@ describe("durable pre-reply run failure", () => {
       name: "timeout",
       data: { phase: "end", aborted: true, stopReason: "timeout", error: undefined },
       content: renderAssistantRequestFailureCopy({ reason: "timeout" }),
+      details: { desktopNotice: expect.stringContaining("Check inventory") },
     },
   ])("records a background $name once and preserves the foreground writer", async (sample) => {
     const { data, content, details, display = true } = sample;

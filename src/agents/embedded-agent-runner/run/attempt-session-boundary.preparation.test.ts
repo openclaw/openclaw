@@ -28,7 +28,7 @@ it("freezes foreign input exclusion across reload and provider conversion", asyn
   const correction = {
     ...foreign,
     idempotencyKey: "correction:user",
-    __openclaw: { steerTargetRunId: "background" },
+    __openclaw: { steerTargetRunId: "backend" },
   };
   const next = { ...foreign, idempotencyKey: "next:user" };
   const command = attachSessionTranscriptRunId(
@@ -45,7 +45,7 @@ it("freezes foreign input exclusion across reload and provider conversion", asyn
   const reconcile = await prepareForeignPendingUserTurns(
     { getSessionTarget: () => target },
     undefined,
-    ["background"],
+    ["background", "backend"],
   );
   entries.set("foreign-entry", "foreign:user");
   const first = await reconcile?.(activeSession, next.idempotencyKey);
@@ -65,7 +65,7 @@ it("freezes foreign input exclusion across reload and provider conversion", asyn
     { getSessionTarget: () => target },
     undefined,
     [],
-    "background",
+    ["background", "backend"],
   );
   activeSession.agent.state.messages = [moved, correction, command, next];
   await retry?.(activeSession, moved.idempotencyKey);

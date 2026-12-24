@@ -1,6 +1,7 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { acknowledgeInternalToolResult } from "../../packages/agent-core/src/internal-hooks.js";
 import { publishTranscriptUpdate } from "../config/sessions/session-accessor.js";
+import { selectBySessionId } from "../config/sessions/session-entry-view.js";
 import type { TranscriptEntryAnchor } from "../config/sessions/transcript-entry-anchor.js";
 import {
   readShellResultObservation,
@@ -532,7 +533,7 @@ export function installSessionToolResultGuard(
       const operation = ownedTranscriptWriteContext.getStore()?.replyOperation;
       const replyToId = getBackgroundSessionOperation(operation)?.replyToId;
       const sanitized = sanitizeToolCallInputs([
-        replyToId && operation?.sessionId === sessionManager.getSessionId()
+        replyToId && selectBySessionId(operation, sessionManager.getSessionId())
           ? { ...message, openclawDelivery: { ...message.openclawDelivery, replyToId } }
           : message,
       ]);

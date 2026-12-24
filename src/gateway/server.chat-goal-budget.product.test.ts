@@ -145,7 +145,7 @@ it(
       history.messages
         .filter((message) => message.role === "assistant")
         .map((message) => message.usage?.output),
-    ).toEqual([50, 4_950, 50, 4_950, 50, 4_950]);
+    ).toEqual([50, 50, 4_900, 50, 4_950, 50, 4_950]);
     expect(loadSessionEntry(scope)).toMatchObject({
       totalTokens: 44_850,
       goal: { status: "budget_limited", tokensUsed: 135_000, continuationTurns: 2 },

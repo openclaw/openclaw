@@ -199,18 +199,21 @@ export async function loadChatHistory(
         if (opts.deferBranches !== true) {
           void refreshChatBranches(state, { ifStale: true });
         }
-        setChatHistoryLoad(state, {
-          phase: "committed",
-          sessions,
-          client,
-          connectionEpoch,
-          sessionKey,
-          requestAgentId,
-          sessionInfo: result.sessionInfo,
-          backgroundRuns: result.backgroundRuns,
-          deltaCursor: result.deltaCursor,
-          sessionId: historySessionId(result) ?? (creationPending ? undefined : null),
-        });
+        setChatHistoryLoad(
+          state,
+          {
+            phase: "committed",
+            sessions,
+            client,
+            connectionEpoch,
+            sessionKey,
+            requestAgentId,
+            sessionInfo: result.sessionInfo,
+            deltaCursor: result.deltaCursor,
+            sessionId: historySessionId(result) ?? (creationPending ? undefined : null),
+          },
+          result.backgroundRuns,
+        );
       } else if (targetIsCurrent() && !connectionIsCurrent()) {
         setChatHistoryLoad(state, {
           phase: "pending-connection",

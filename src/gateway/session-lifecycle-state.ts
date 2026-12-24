@@ -395,6 +395,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
         expectedWriterRunId: background ? undefined : persisted?.activeWriterRunId,
       },
       ...failedRun,
+      requestLabel: params.event.data?.stopReason === "restart" ? undefined : background?.label,
       assertCommitAllowed: params.assertCommitAllowed,
     };
     await measureDiagnosticsTimelineSpan(

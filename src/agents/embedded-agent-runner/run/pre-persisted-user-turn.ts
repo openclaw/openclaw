@@ -620,7 +620,7 @@ export async function prepareForeignPendingUserTurns(
   sessionManager: { getSessionTarget: () => SessionManagerPersistenceTarget | undefined },
   signal?: AbortSignal,
   backgroundRunIds: readonly string[] = [],
-  continuingRunId?: string,
+  continuingRuns?: readonly string[],
 ): Promise<
   | ((
       activeSession: ForeignPendingUserTurnSession,
@@ -653,13 +653,16 @@ export async function prepareForeignPendingUserTurns(
     for (const [id, key] of liveEntries) {
       entries.set(id, key);
     }
-    if (continuingRunId) {
+    if (continuingRuns?.length) {
       const messages = activeSession.agent.state.messages;
-      const key = buildRunUserTurnIdempotencyKey(continuingRunId);
-      const question = messages.findLastIndex((message) => readUserIdempotencyKey(message) === key);
+      const questions = new Set(continuingRuns.map(buildRunUserTurnIdempotencyKey));
+      const question = messages.findLastIndex((message) =>
+        questions.has(readUserIdempotencyKey(message) ?? ""),
+      );
       if (question >= 0) {
         activeSession.agent.state.messages = messages.filter(
-          (message, index) => index <= question || inputRunId(message) === continuingRunId,
+          (message, index) =>
+            index <= question || continuingRuns.includes(inputRunId(message) ?? ""),
         );
       }
     }

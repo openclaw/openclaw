@@ -2,6 +2,7 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeNullableString,
 } from "@openclaw/normalization-core/string-coerce";
+import type { ChatBackgroundListResult } from "../../../../packages/gateway-protocol/src/schema/chat-background.js";
 import { plainTextProviderRejection } from "../../../../src/shared/provider-rejection-text.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow, SessionRunStatus, SessionsListResult } from "../../api/types.ts";
@@ -42,7 +43,6 @@ import {
   type ChatAbortTargetState,
   type PendingChatAbort,
 } from "./chat-abort-request.ts";
-import { chatHistoryRequests } from "./chat-history-state.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { setChatQueuePaused } from "./chat-queue-pause.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
@@ -233,7 +233,13 @@ export function setChatRunError(
   });
 }
 
+export type ChatBackgroundWork = ChatBackgroundListResult & {
+  sessionId: string;
+  sessionKey: string;
+};
+
 type SessionRunHost = {
+  chatBackgroundWork?: ChatBackgroundWork;
   currentSessionId?: string | null;
   chatPendingInputs?: import("./chat-pending-inputs.types.ts").ChatPendingInputView;
   chatRunId?: string | null;
@@ -250,10 +256,10 @@ function hasSessionRun(
     return true;
   }
   const { sessionKey, chatPendingInputs } = host;
-  const history = host.currentSessionId && chatHistoryRequests(host).acceptedHistory;
+  const history = host.chatBackgroundWork;
   const moved =
     history && history.sessionId === host.currentSessionId && history.sessionKey === sessionKey
-      ? history.backgroundRuns
+      ? history.runs
       : undefined;
   const key = normalizeDefaultMainSessionAliasForUi(sessionKey);
   const parked =

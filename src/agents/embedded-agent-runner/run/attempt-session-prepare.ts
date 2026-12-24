@@ -14,6 +14,7 @@ import {
 import { trackSteeredRecording } from "../../../sessions/reply-operation-steered-input.js";
 import {
   otherBackgroundRequests,
+  backgroundRequestRunIds,
   getBackgroundSessionOwner,
 } from "../../../sessions/session-controller.background.js";
 import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-input.types.js";
@@ -258,9 +259,7 @@ export async function prepareEmbeddedAttemptSessionBoundary(
   const peers = preserveExactPrompt
     ? []
     : Array.from(otherBackgroundRequests(attempt.replyOperation));
-  const omittedRuns = peers.flatMap(({ runId, backendRunId }) =>
-    backendRunId && backendRunId !== runId ? [runId, backendRunId] : [runId],
-  );
+  const omittedRuns = [...new Set(peers.flatMap((peer) => peer.runIds))];
   const instruction =
     "These earlier requests were running in the background in this chat when the turn started. Refer to them when relevant. Do not repeat them. If the user asks to cancel one, direct them to Stop beside that request.";
   const requests = peers.length ? JSON.stringify(peers.map((peer) => peer.text)) : undefined;
@@ -279,7 +278,7 @@ export async function prepareEmbeddedAttemptSessionBoundary(
         sessionManager,
         input.abortSignal,
         omittedRuns,
-        moved?.backendRunId,
+        moved && backgroundRequestRunIds(moved.operation),
       );
   if (!preserveExactPrompt) {
     recordPrepWait?.("stream-setup.foreign-pending-user-turns", foreignStartedAt);

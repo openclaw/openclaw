@@ -30,16 +30,23 @@ export function getBackgroundSessionOperation(operation?: ReplyOperation) {
   return operation && background.get(operation)?.run;
 }
 
+export function backgroundRequestRunIds(operation: ReplyOperation) {
+  const moved = background.get(operation);
+  if (!moved?.live) {
+    return [];
+  }
+  return moved.live.backendRunId ? [moved.run.runId, moved.live.backendRunId] : [moved.run.runId];
+}
+
 export function* otherBackgroundRequests(operation?: ReplyOperation) {
   const entry = operation && controllerEntryByOperation.get(operation);
   for (const candidate of entry?.lifecycle?.operations ?? []) {
+    if (candidate === operation) {
+      break;
+    }
     const moved = background.get(candidate);
-    if (
-      candidate !== operation &&
-      moved?.live &&
-      selectBySessionId(candidate, operation?.sessionId)
-    ) {
-      yield { ...moved.run, backendRunId: moved.live.backendRunId, text: moved.live.text };
+    if (moved?.live && selectBySessionId(candidate, operation?.sessionId)) {
+      yield { runIds: backgroundRequestRunIds(candidate), text: moved.live.text };
     }
   }
 }
