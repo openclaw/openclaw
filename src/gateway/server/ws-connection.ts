@@ -14,7 +14,7 @@ import { readPreparedGatewayIngressAttribution } from "../ingress-attribution.js
 import { recordOpenClawIdTunnelActivity } from "../openclaw-id/tunnel-principal.js";
 import { MAX_PAYLOAD_BYTES } from "../payload-limits.js";
 import { MAX_PREAUTH_PAYLOAD_BYTES } from "../server-constants.js";
-import { startWebSocketKeepalive } from "../websocket-keepalive.js";
+import { startGatewayConnectionKeepalive } from "../websocket-keepalive.js";
 import { attachGatewayConnection, type GatewayConnectionOptions } from "./connection.js";
 import type { PreauthConnectionBudget } from "./preauth-connection-budget.js";
 import { takePublicWorkerIngress } from "./public-worker-ingress-context.js";
@@ -122,7 +122,7 @@ export function attachGatewayWsConnectionHandler(params: AttachGatewayWsConnecti
           operator &&
           isBrowserOperatorUiClient(client.connect.client) &&
           !isBrowserCopilotClient(client.connect.client);
-        const stopKeepalive = startWebSocketKeepalive(
+        const stopKeepalive = startGatewayConnectionKeepalive(
           socket,
           onHeartbeatTimeout,
           upgradeReq.socket,

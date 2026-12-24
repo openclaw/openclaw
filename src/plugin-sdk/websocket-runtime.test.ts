@@ -6,7 +6,7 @@ expectTypeOf<Parameters<WebSocketKeepaliveSocket["ping"]>[0]>().toEqualTypeOf<un
 expectTypeOf<Parameters<WebSocketKeepaliveSocket["on"]>[0]>().toEqualTypeOf<"pong">();
 expectTypeOf<Parameters<WebSocketKeepaliveSocket["off"]>[0]>().toEqualTypeOf<"pong" | "close">();
 
-it.each([undefined, { controlUiOperator: false }] as const)(
+it.each([undefined, { controlUiOperator: false, uploadGrace: true }] as const)(
   "keeps legacy adapters on empty pings and pong/close listeners (options: %j)",
   (options) => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "performance"] });

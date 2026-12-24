@@ -37,8 +37,8 @@ type UploadTransport = KeepaliveTransport & Partial<Pick<Socket, "bytesRead">>;
 export function startWebSocketKeepalive(
   socket: ControlUiKeepaliveSocket,
   onMissedPong: MissedPongHandler | undefined,
-  transport: UploadTransport | undefined,
-  options: { controlUiOperator?: boolean; uploadGrace?: boolean },
+  transport: KeepaliveTransport | undefined,
+  options: { controlUiOperator?: boolean },
 ): () => void;
 export function startWebSocketKeepalive(
   socket: WebSocketKeepaliveSocket,
@@ -49,12 +49,24 @@ export function startWebSocketKeepalive(
 export function startWebSocketKeepalive(
   socket: WebSocketKeepaliveSocket,
   onMissedPong?: MissedPongHandler,
-  transport?: UploadTransport,
-  options?: { controlUiOperator?: boolean; uploadGrace?: boolean },
+  transport?: KeepaliveTransport,
+  options?: { controlUiOperator?: boolean },
 ): () => void {
-  const controlUiSocket = options?.controlUiOperator
-    ? (socket as ControlUiKeepaliveSocket) // SAFETY: Only the wider socket overload permits a true opt-in.
-    : undefined;
+  return startGatewayConnectionKeepalive(
+    socket as ControlUiKeepaliveSocket, // SAFETY: Only the wider socket overload permits a true opt-in.
+    onMissedPong,
+    transport,
+    { controlUiOperator: options?.controlUiOperator },
+  );
+}
+
+export function startGatewayConnectionKeepalive(
+  socket: ControlUiKeepaliveSocket,
+  onMissedPong: MissedPongHandler | undefined,
+  transport: UploadTransport | undefined,
+  options: { controlUiOperator?: boolean; uploadGrace?: boolean },
+): () => void {
+  const controlUiSocket = options.controlUiOperator ? socket : undefined;
   const ping: ControlUiKeepaliveSocket["ping"] = controlUiSocket
     ? (data, mask, callback) => controlUiSocket.ping(data, mask, callback)
     : (_data, mask, callback) => socket.ping(undefined, mask, callback);
@@ -132,7 +144,7 @@ export function startWebSocketKeepalive(
       stop();
       return;
     }
-    const bytesRead = (options?.uploadGrace && transport?.bytesRead) || 0;
+    const bytesRead = (options.uploadGrace && transport?.bytesRead) || 0;
     const uploadExtensionMs = bytesRead > lastBytesRead ? UPLOAD_PONG_EXTENSION_MS : 0;
     lastBytesRead = bytesRead;
     if (awaitingPong && onMissedPong) {
