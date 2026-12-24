@@ -1,7 +1,7 @@
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { note } from "../../../../packages/terminal-core/src/note.js";
-import { formatCliCommand, formatRecoveryCommand } from "../../../cli/command-format.js";
+import { formatCliCommand, formatDoctorRecoveryCommand } from "../../../cli/command-format.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { isJobEnabled } from "../../../cron/service/jobs-scheduling.js";
 import { resolveCronJobsStorePath } from "../../../cron/store.js";
@@ -188,7 +188,7 @@ async function dockerStreamCleanupFindings(
         ...source,
         requirement: "cron-sandbox-stream-cleanup-readable",
         message: `Doctor could not read the Docker stream cleanup records. ${errorMessage(err)}`,
-        fixHint: `Check read access to the Gateway state database and rerun ${formatRecoveryCommand("openclaw doctor --lint --only core/doctor/legacy-cron-store", env)}. If the read still fails, report the error.`,
+        fixHint: `Check read access to the Gateway state database and rerun ${formatDoctorRecoveryCommand("openclaw doctor --lint --only core/doctor/legacy-cron-store", env)}. If the read still fails, report the error.`,
       },
     ];
   }
@@ -211,7 +211,7 @@ function legacyCronStoreFinding(params: {
     ...(params.details && { details: params.details }),
     fixHint:
       params.fixHint ??
-      `Run ${formatRecoveryCommand("openclaw doctor --fix", params.env)} to normalize legacy cron storage.`,
+      `Run ${formatDoctorRecoveryCommand("openclaw doctor --fix", params.env)} to normalize legacy cron storage.`,
   };
 }
 
@@ -255,7 +255,7 @@ export async function collectLegacyCronStoreHealthFindings(params: {
         path: storePath,
         requirement: "cron-store-readable",
         fixHint: [
-          `Fix the file's permissions or contents and re-run ${formatRecoveryCommand("openclaw doctor", env)}.`,
+          `Fix the file's permissions or contents and re-run ${formatDoctorRecoveryCommand("openclaw doctor", env)}.`,
           "Later health checks will continue.",
           `Details: ${errorMessage(err)}`,
         ].join(" "),
@@ -367,7 +367,7 @@ export async function maybeRepairLegacyCronStore(params: {
       [
         `Unable to read cron job store at ${shortenHomePath(storePath)}.`,
         `- ${reason}`,
-        `Fix the file's permissions or contents and re-run ${formatRecoveryCommand("openclaw doctor")}; later health checks will continue.`,
+        `Fix the file's permissions or contents and re-run ${formatDoctorRecoveryCommand("openclaw doctor")}; later health checks will continue.`,
       ].join("\n"),
       "Cron",
     );
@@ -431,7 +431,7 @@ export async function maybeRepairLegacyCronStore(params: {
       [
         noteHeading,
         ...storagePreviewLines,
-        `Repair with ${formatRecoveryCommand("openclaw doctor --fix")} to finish the migration.`,
+        `Repair with ${formatDoctorRecoveryCommand("openclaw doctor --fix")} to finish the migration.`,
       ].join("\n"),
       "Cron",
     );
@@ -529,7 +529,7 @@ export async function maybeRepairLegacyCronStore(params: {
     [
       noteHeading,
       ...previewLines,
-      `Repair with ${formatRecoveryCommand("openclaw doctor --fix")} to normalize the store before the next scheduler run.`,
+      `Repair with ${formatDoctorRecoveryCommand("openclaw doctor --fix")} to normalize the store before the next scheduler run.`,
     ].join("\n"),
     "Cron",
   );

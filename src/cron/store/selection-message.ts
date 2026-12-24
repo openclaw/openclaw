@@ -1,4 +1,4 @@
-import { formatRecoveryCommand } from "../../cli/command-format.js";
+import { formatDoctorRecoveryCommand } from "../../cli/command-format.js";
 import type { CronStorePartitionInventory } from "../../state/openclaw-state-db-cron-identity-migration.js";
 
 export const CRON_PARTITION_SELECTION_PROMPT = "Select the default cron partition";
@@ -10,11 +10,11 @@ export function formatCronPartitionSelectionMessage(
   const inventory = partitions.length
     ? partitions.map((partition) => JSON.stringify(partition)).join("; ")
     : "(no persisted cron partitions)";
-  const repair = formatRecoveryCommand("openclaw doctor --fix", env);
+  const repair = formatDoctorRecoveryCommand("openclaw doctor --fix", env);
   return `Default cron partition selection is unresolved; cron is paused. Run ${repair} in an interactive terminal and complete the "${CRON_PARTITION_SELECTION_PROMPT}" selection step. Partition inventory: ${inventory}`;
 }
 
 export function formatCronPartitionFixHint(env: NodeJS.ProcessEnv): string {
-  const repair = formatRecoveryCommand("openclaw doctor --fix", env);
+  const repair = formatDoctorRecoveryCommand("openclaw doctor --fix", env);
   return `Run ${repair} in an interactive terminal and complete ${CRON_PARTITION_SELECTION_PROMPT}. --yes does not choose a partition.`;
 }

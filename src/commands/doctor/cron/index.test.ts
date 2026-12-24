@@ -1048,10 +1048,16 @@ it("reports a moved partition, refuses --yes guessing, and binds only an explici
   vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
   for (const [profile, container, repair] of [
     [undefined, undefined, "openclaw doctor --fix"],
+    ["dev", undefined, "openclaw doctor --fix"],
     ["default", undefined, "openclaw --profile default doctor --fix"],
     ["work", "claw-work", "openclaw --container claw-work doctor --fix"],
   ] as const) {
-    const env = { ...process.env, OPENCLAW_PROFILE: profile, OPENCLAW_CONTAINER_HINT: container };
+    const env = {
+      ...process.env,
+      OPENCLAW_PROFILE: profile,
+      OPENCLAW_GATEWAY_PORT: undefined,
+      OPENCLAW_CONTAINER_HINT: container,
+    };
     const findings = await collectLegacyCronStoreHealthFindings({ cfg: {}, env });
     expect(findings).toEqual([
       expect.objectContaining({

@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { listAgentIds } from "../agents/agent-scope-config.js";
-import { formatRecoveryCommand } from "../cli/command-format.js";
+import { formatDoctorRecoveryCommand } from "../cli/command-format.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   createDefaultProactiveJob,
@@ -459,7 +459,7 @@ export async function collectHeartbeatCadenceMigrationFindings(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<readonly HealthFinding[]> {
   const storePath = resolveCronJobsStorePathFromConfig(cfg, env);
-  const repair = formatRecoveryCommand("openclaw doctor --fix", env);
+  const repair = formatDoctorRecoveryCommand("openclaw doctor --fix", env);
   try {
     if (!(await hasPendingHeartbeatCadenceMigration(cfg, env))) {
       return [];

@@ -1,6 +1,6 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { note } from "../../../../packages/terminal-core/src/note.js";
-import { formatRecoveryCommand } from "../../../cli/command-format.js";
+import { formatDoctorRecoveryCommand } from "../../../cli/command-format.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import {
   resolveCronStoreSelectionAsync,
@@ -64,7 +64,7 @@ export async function maybeRepairCronStoreSelection(params: {
   }
   const maintenance = getOpenClawDatabaseMaintenanceScope();
   if (!maintenance?.ownsSchemaMaintenance) {
-    const repair = formatRecoveryCommand("openclaw doctor --fix", env);
+    const repair = formatDoctorRecoveryCommand("openclaw doctor --fix", env);
     note(`Selection requires offline Doctor maintenance. Run ${repair} again.`, "Cron");
     return false;
   }

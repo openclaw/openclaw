@@ -266,25 +266,38 @@ describe("heartbeat cadence Doctor cutover", () => {
     },
   );
 
-  it("previews without creating state, identity, or changing the input config", async () => {
-    const f = fixture();
-    const input = structuredClone(f.cfg);
-    const env = { ...f.env, OPENCLAW_PROFILE: "work", OPENCLAW_CONTAINER_HINT: undefined };
-    expect(await collectHeartbeatCadenceMigrationFindings(f.cfg, env)).toEqual([
-      expect.objectContaining({
-        requirement: "heartbeat-retirement",
-        fixHint: "Run openclaw --profile work doctor --fix before starting the Gateway.",
-      }),
-    ]);
-    expect(
-      await maybeMigrateHeartbeatCadenceToCron({ cfg: f.cfg, env: f.env, shouldRepair: false }),
-    ).toMatchObject({ changes: [] });
-    expect(f.cfg).toEqual(input);
-    await expect(fs.access(resolveOpenClawStateSqlitePath(f.env))).rejects.toMatchObject({
-      code: "ENOENT",
-    });
-    expect(await fs.readdir(f.root)).toEqual([]);
-  });
+  it.each([
+    ["work", undefined, undefined, "openclaw --profile work doctor --fix"],
+    ["dev", undefined, undefined, "openclaw doctor --fix"],
+    ["dev", "19001", undefined, "openclaw --profile dev doctor --fix"],
+    ["dev", undefined, "claw-work", "openclaw --container claw-work doctor --fix"],
+  ] as const)(
+    "previews without creating state for %s (port %s, container %s)",
+    async (profile, port, container, repair) => {
+      const f = fixture();
+      const input = structuredClone(f.cfg);
+      const env = {
+        ...f.env,
+        OPENCLAW_PROFILE: profile,
+        OPENCLAW_GATEWAY_PORT: port,
+        OPENCLAW_CONTAINER_HINT: container,
+      };
+      expect(await collectHeartbeatCadenceMigrationFindings(f.cfg, env)).toEqual([
+        expect.objectContaining({
+          requirement: "heartbeat-retirement",
+          fixHint: `Run ${repair} before starting the Gateway.`,
+        }),
+      ]);
+      expect(
+        await maybeMigrateHeartbeatCadenceToCron({ cfg: f.cfg, env, shouldRepair: false }),
+      ).toMatchObject({ changes: [] });
+      expect(f.cfg).toEqual(input);
+      await expect(fs.access(resolveOpenClawStateSqlitePath(f.env))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+      expect(await fs.readdir(f.root)).toEqual([]);
+    },
+  );
 
   it("keeps deferred heartbeat repairs on the selected profile without changing state", async () => {
     const f = fixture();

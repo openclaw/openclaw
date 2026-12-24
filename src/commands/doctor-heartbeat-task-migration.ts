@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { note } from "../../packages/terminal-core/src/note.js";
 import { listAgentIds, tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
-import { formatRecoveryCommand } from "../cli/command-format.js";
+import { formatDoctorRecoveryCommand } from "../cli/command-format.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { tryResolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
@@ -69,7 +69,7 @@ export async function collectHeartbeatTaskMigrationFindings(
   const MIGRATION_FINDING_DEFAULTS = {
     checkId: "core/doctor/heartbeat-task-cron-migration",
     severity: "warning",
-    fixHint: `Run ${formatRecoveryCommand("openclaw doctor --fix", env)} to convert heartbeat tasks into automations.`,
+    fixHint: `Run ${formatDoctorRecoveryCommand("openclaw doctor --fix", env)} to convert heartbeat tasks into automations.`,
   } as const;
   const storePath = resolveCronJobsStorePathFromConfig(cfg, env);
   const findings: HealthFinding[] = [];

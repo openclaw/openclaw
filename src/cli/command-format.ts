@@ -23,6 +23,14 @@ export function formatRecoveryCommand(
   return formatCommand(command, env, selected);
 }
 
+export function formatDoctorRecoveryCommand(
+  command: string,
+  env: Record<string, string | undefined> = process.env,
+): string {
+  const inheritedDev = env.OPENCLAW_PROFILE?.trim() === "dev" && !env.OPENCLAW_GATEWAY_PORT?.trim();
+  return inheritedDev ? formatCommand(command, env, null) : formatRecoveryCommand(command, env);
+}
+
 export function formatNonDevRecoveryCommand(
   command: string,
   env: Record<string, string | undefined> = process.env,
