@@ -62,6 +62,7 @@ vi.mock("../infra/worker-task-server.js", async (importOriginal) => ({
 }));
 import "./openclaw-state-read.worker.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
+import { openExistingSqliteWorkerBackend } from "./openclaw-state.worker.js";
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
@@ -236,9 +237,13 @@ it("rejects a replacement content marker with a newer version after warm reads",
   expect(version).toThrow(/newer schema version/iu);
 });
 
-it("observes peer commits and closes only the invalidated physical identity", () => {
+it("observes peer commits and retires only the closing state worker's reader", async () => {
   const first = fixture();
   const second = fixture();
+  const backend = openExistingSqliteWorkerBackend(undefined, {
+    databasePath: first.pathname,
+    existingIdentity: readDatabasePathIdentitySync(first.pathname).key,
+  });
   expect(first.value()).toBe(1);
   const reader = first.read(({ db }) => db);
   const siblingReader = second.read(({ db }) => db);
@@ -249,7 +254,7 @@ it("observes peer commits and closes only the invalidated physical identity", ()
     expect(first.read(({ db }) => db)).toBe(reader);
     expect(peer.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get()?.busy).toBe(0);
   }
-  closeRetainedOpenClawStateReadConnections(readDatabasePathIdentitySync(first.pathname).key);
+  await backend.close();
   expect(reader.isOpen).toBe(false);
   expect(siblingReader.isOpen).toBe(true);
   expect(first.value()).toBe(2);

@@ -31,6 +31,7 @@ import {
 } from "./openclaw-state-db-cache.js";
 import type { OpenClawStateDatabase } from "./openclaw-state-db-contract.js";
 import type { ExistingOpenClawStateWriter } from "./openclaw-state-db-existing-write.js";
+import { closeRetainedOpenClawStateReadConnections } from "./openclaw-state-db-read-connection.js";
 import { ensureSecretStoreSchema } from "./openclaw-state-db-schema-additive.js";
 import {
   openOpenClawStateDatabase,
@@ -504,6 +505,9 @@ function createSharedStateWorkerBackend(
       try {
         publicationSourceReader?.close();
         updateRunWriter?.close();
+        if (existingIdentity) {
+          closeRetainedOpenClawStateReadConnections(existingIdentity);
+        }
       } finally {
         await borrow?.releaseAsync();
       }
