@@ -1,6 +1,5 @@
 import type { Client } from "pg";
 import { racePromiseWithAbortSignal } from "../abort-signal.js";
-import { hasErrnoCode } from "../errno.js";
 import { quoteSqliteIdentifier as quote } from "../sqlite-schema-sql.js";
 import { POSTGRES_LOCK_TIMEOUT_MS, POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS } from "./policy.js";
 import { listDatabaseEngineStores } from "./registry.js";
@@ -8,24 +7,6 @@ import { isValidSchemaMinReader } from "./schema-floor.js";
 import type { DatabaseEngineInput } from "./types.js";
 
 export class DatabasePortDataError extends Error {}
-
-function isCancellationCapacityError(error: unknown) {
-  if (hasErrnoCode(error, "53300")) {
-    return true;
-  }
-  if (!(error instanceof Error)) {
-    return false;
-  }
-  return (
-    error.message === "Query read timeout" ||
-    (hasErrnoCode(error, "08P01") &&
-      [
-        "no more connections allowed (max_client_conn)",
-        "client connections exceeded (max_db_client_connections)",
-        "client connections exceeded (max_user_client_connections)",
-      ].includes(error.message))
-  );
-}
 
 export async function withPostgresConnection<T>(
   input: NonNullable<DatabaseEngineInput>,
@@ -109,7 +90,7 @@ export async function withPostgresConnection<T>(
         backend = work;
       } catch (error) {
         signal.throwIfAborted();
-        if (!allowSingleConnection || !isCancellationCapacityError(error)) {
+        if (!allowSingleConnection) {
           throw error;
         }
         await client.query("SET lock_timeout = '1s'");
