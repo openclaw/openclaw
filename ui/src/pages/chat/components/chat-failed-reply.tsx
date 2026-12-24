@@ -1,18 +1,18 @@
 import { createMemo, onSettled, Show } from "solid-js";
+import { readStandaloneClaudeLimitReset } from "../../../../../src/shared/claude-cli-usage-limit.js";
 import {
   describeRunFailureRecovery,
   ERROR_DETAILS_SEPARATOR,
 } from "../../../../../src/shared/provider-run-failure-presentation.js";
+import { CLAUDE_FIVE_HOUR_LIMIT_CODE } from "../../../../../src/shared/provider-run-failure-shape.js";
 import {
   HARNESS_UPDATE_REQUIRED_CODE,
   requestedFailureRecoveries,
   type RunFailureRecovery,
 } from "../../../../../src/shared/run-failure-notice.js";
-import { handleCopyButton } from "../../../components/copy-button-state.ts";
 import { registerChatSystemNoticeEnglish } from "../../../i18n/locales/en-chat-system-notice.ts";
 import { getLocale, registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { readVisibleTime } from "../../../lib/reactive/visible-clock.ts";
-import { resolveFailedInputText } from "../chat-failed-input.ts";
 import type { ChatNoticeProps } from "./chat-divider.tsx";
 import { readChatFailurePresentation } from "./chat-failure-presentation.ts";
 import {
@@ -62,20 +62,11 @@ function RunFailure(props: ChatNoticeProps) {
       ? recovery
       : undefined;
   };
-  const submittedText = () => {
-    const recovery = activeRecovery();
-    const history = recovery?.historyState;
-    return props.allowTextRecovery &&
-      recovery?.connected &&
-      recovery.userId &&
-      recovery.messages &&
-      history?.currentSessionId &&
-      history.sessionKey === recovery.sessionKey &&
-      history.currentSessionId === recovery.selectedSession?.sessionId
-      ? resolveFailedInputText(recovery.messages, failure().runId, recovery.userId)
-      : undefined;
-  };
-  const matchedText = createMemo(submittedText);
+  const claudeRateLimit = () =>
+    failure().cause?.provider === "claude-cli" &&
+    failure().cause?.failoverReason === "rate_limit" &&
+    (!failure().cause?.code || failure().cause?.code === CLAUDE_FIVE_HOUR_LIMIT_CODE) &&
+    !failure().summaryAsTitle;
   const resetAt = () => failure().cause?.rateLimitResetAt;
   const resetPending = createMemo(() => {
     const deadline = resetAt();
@@ -86,18 +77,47 @@ function RunFailure(props: ChatNoticeProps) {
       deadline > readVisibleTime(1_000)
     );
   });
-  const retryTime = createMemo(() =>
-    new Date(resetAt() ?? 0).toLocaleTimeString(getLocale(), {
-      hour: "numeric",
-      minute: "2-digit",
-    }),
-  );
+  const retryDay = createMemo(() => {
+    const deadline = resetAt();
+    if (deadline === undefined || !resetPending()) {
+      return undefined;
+    }
+    const today = new Date(readVisibleTime(1_000));
+    const reset = new Date(deadline);
+    return reset.toDateString() === today.toDateString()
+      ? undefined
+      : reset.getFullYear() === today.getFullYear()
+        ? "day"
+        : "year";
+  });
+  const retryTime = createMemo(() => {
+    const day = retryDay();
+    const reset = new Date(resetAt() ?? 0);
+    const locale = getLocale();
+    const time = reset.toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" });
+    if (!day) {
+      return time;
+    }
+    const date = reset.toLocaleDateString(locale, {
+      weekday: "short",
+      month: "short",
+      day: "numeric",
+      year: day === "year" ? "numeric" : undefined,
+    });
+    return `${time} (${date})`;
+  });
   const retryDate = createMemo(() => new Date(resetAt() ?? 0).toLocaleString(getLocale()));
   const waiting = () => {
     const timer = activeRecovery()?.retryTimer;
     const deadline = resetAt();
     return timer?.runId === failure().runId && deadline !== undefined
-      ? { resetAt: deadline, time: retryTime(), title: retryDate(), cancel: timer.cancel }
+      ? {
+          resetAt: deadline,
+          time: retryTime(),
+          dated: Boolean(retryDay()),
+          title: retryDate(),
+          cancel: timer.cancel,
+        }
       : undefined;
   };
   const modelsAction = createMemo(() => {
@@ -203,7 +223,7 @@ function RunFailure(props: ChatNoticeProps) {
           title: retryDate(),
           run: () => timer.prepare(initialRunId, deadline, retry)?.(),
         });
-      } else {
+      } else if (!futureReset || !claudeRateLimit()) {
         admitted.push({ id: "retry", run: retry });
       }
     }
@@ -211,7 +231,22 @@ function RunFailure(props: ChatNoticeProps) {
   });
   const description = () => {
     const presentation = resolvedPresentation();
+    if (claudeRateLimit()) {
+      return undefined;
+    }
     return actions().length ? describeRunFailureRecovery(presentation) : presentation?.description;
+  };
+  const detail = () => failure().summary.split(ERROR_DETAILS_SEPARATOR)[1];
+  const oldLimit = createMemo(() => {
+    const text = detail();
+    return claudeRateLimit() && text ? readStandaloneClaudeLimitReset(text) : undefined;
+  });
+  const claudeLimitTitle = () => {
+    const old = oldLimit();
+    return failure().cause?.code === CLAUDE_FIVE_HOUR_LIMIT_CODE ||
+      (old?.kind ?? old?.plan)?.toLowerCase() === "5-hour"
+      ? t("chat.recovery.claudeFiveHourLimit")
+      : t("chat.recovery.claudeRateLimit");
   };
   return (
     <Show
@@ -225,26 +260,16 @@ function RunFailure(props: ChatNoticeProps) {
         data-run-failure={failure().runId}
       >
         <ChatRunFailureNotice
-          copySubmittedText={
-            matchedText()
-              ? (event) => {
-                  const text = submittedText();
-                  if (
-                    text &&
-                    event.currentTarget instanceof HTMLButtonElement &&
-                    event.currentTarget.isConnected
-                  ) {
-                    void handleCopyButton(event, text, t("chat.messages.copyMessageText"), {
-                      label: event.currentTarget,
-                    });
-                  }
-                }
-              : undefined
-          }
           feedback={feedback()}
-          title={retiredTitle() ?? readChatFailureTitle(failure(), resolvedPresentation())}
+          title={
+            retiredTitle() ??
+            (claudeRateLimit()
+              ? claudeLimitTitle()
+              : readChatFailureTitle(failure(), resolvedPresentation()))
+          }
+          card={claudeRateLimit()}
           description={description()}
-          details={failure().summary.split(ERROR_DETAILS_SEPARATOR)[1]}
+          details={oldLimit() ? undefined : detail()}
           repeatCount={props.item.repeatCount}
           actions={actions()}
           waiting={waiting()}

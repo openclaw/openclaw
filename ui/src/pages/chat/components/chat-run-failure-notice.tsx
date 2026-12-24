@@ -28,33 +28,32 @@ function recoveryLabel(action: ChatRunFailureAction) {
 }
 
 export function ChatRunFailureNotice(props: {
-  copySubmittedText?: (event: MouseEvent) => void;
   feedback?: ControlUiSurfaceProps["run-failure-feedback"];
   title: string;
   description?: string;
+  card?: boolean;
   details?: string;
   files?: string;
   repeatCount?: number;
   actions: readonly ChatRunFailureAction[];
-  waiting?: { resetAt: number; time: string; title: string; cancel: () => void };
+  waiting?: { resetAt: number; time: string; dated: boolean; title: string; cancel: () => void };
   onFocusComposer?: () => void;
 }) {
-  const waiting = () => (props.description ? props.waiting : undefined);
+  const isCard = () => Boolean(props.card || props.description);
+  const waiting = () => (isCard() ? props.waiting : undefined);
   return (
     <openclaw-chat-run-failure-notice style={{ display: "contents" }}>
-      <div
-        class={["chat-run-failure", { "chat-run-failure--card": Boolean(props.description) }]}
-        role="status"
-      >
+      <div class={["chat-run-failure", { "chat-run-failure--card": isCard() }]} role="status">
         <div class="chat-run-failure__body">
           <ChatRunFailureHeading
             repeatCount={props.repeatCount}
             waiting={Boolean(waiting())}
-            title={
-              <Show when={waiting()} fallback={props.title}>
+            title={props.title}
+            waitingTitle={
+              <Show when={waiting()}>
                 {(wait) => (
                   <Show
-                    when={wait().resetAt - readVisibleTime(1_000) <= 60_000}
+                    when={!wait().dated && wait().resetAt - readVisibleTime(1_000) <= 60_000}
                     fallback={t("chat.recovery.tryingAt", { time: wait().time })}
                   >
                     <ChatRetryStatus retryAt={wait().resetAt} />
@@ -74,18 +73,7 @@ export function ChatRunFailureNotice(props: {
               {props.details}
             </p>
           </Show>
-          <Show when={Boolean(props.description) && props.copySubmittedText}>
-            {(copy) => (
-              <button
-                type="button"
-                class="btn btn--sm chat-run-failure__action"
-                onClick={(event) => copy()(event)}
-              >
-                {t("chat.messages.copyMessageText")}
-              </button>
-            )}
-          </Show>
-          <Show when={props.description && (waiting() || props.actions.length > 0)}>
+          <Show when={isCard() && (waiting() || props.actions.length > 0)}>
             <div class="chat-run-failure__actions">
               <For
                 each={

@@ -46,6 +46,7 @@ import {
 } from "../../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { getOpenClawStateWorkerOwner } from "../../../state/openclaw-state-worker-owner.js";
+import { expectLiveObjects } from "../../../test-utils/retention.js";
 import { createTestAdmittedRunContext } from "../../admitted-run-context.test-support.js";
 import {
   createCronCreatorAuthorityCapability,
@@ -271,6 +272,7 @@ vi.mock("../announce/subagent-announce.js", () => ({
 // mock-isolation: Lifecycle cases control retry timing, persistence, and attachment cleanup without touching real session files.
 vi.mock("./subagent-registry-helpers.js", () => ({
   ANNOUNCE_COMPLETION_HARD_EXPIRY_MS: 30 * 60_000,
+  FROZEN_RESULT_TEXT_MAX_BYTES: 100 * 1024,
   GATEWAY_ADMISSION_RETRY_DELAY_MS: 1_000,
   MIN_ANNOUNCE_RETRY_DELAY_MS: 1_000,
   PROVISIONAL_KILL_RECONCILIATION_MS: 5 * 60_000,
@@ -1205,6 +1207,48 @@ describe("subagent registry lifecycle hardening", () => {
       controller.clearRuntimeState();
       settle.mockReset().mockImplementation(settleNormally);
       vi.useRealTimers();
+    }
+  });
+
+  it("releases earlier attempts' async scopes while history retries wait for the requester", async () => {
+    // Fake timers drop the async context a real timer inherits, so shorten the real retry delay instead.
+    const setTimer = globalThis.setTimeout;
+    vi.stubGlobal("setTimeout", (run: () => void, delayMs?: number) =>
+      setTimer(run, delayMs === 1_000 ? 0 : delayMs),
+    );
+    const entry = createRunEntry({
+      endedAt: Date.now() - 1_000,
+      expectsCompletionMessage: true,
+      outcome: { status: "ok" },
+      endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
+      delivery: { status: "pending", deadlineAt: Date.now() + 3_600_000 },
+    });
+    const controller = createLifecycleController({ entry });
+    const settle = completionDeliveryMocks.settleSubagentCompletionInHistory;
+    const settleNormally = settle.getMockImplementation()!;
+    const lastAttempt = createEnteredGate();
+    const scopes: WeakRef<AbortSignal>[] = [];
+    settle.mockImplementation(async () => {
+      const signal = getAsyncWorkSignal();
+      if (signal) {
+        scopes.push(new WeakRef(signal));
+      }
+      if (scopes.length === 8) {
+        await lastAttempt.wait();
+        throw new Error("retry stopped by the test");
+      }
+      return "requesterBusy";
+    });
+    try {
+      await controller.finalizeResumedAnnounceGiveUp({ entry });
+      await lastAttempt.entered;
+      await expectLiveObjects(scopes, 1);
+    } finally {
+      vi.unstubAllGlobals();
+      // A cleared controller does not arm another retry when this attempt fails.
+      controller.clearRuntimeState();
+      lastAttempt.release();
+      settle.mockReset().mockImplementation(settleNormally);
     }
   });
 
@@ -4082,6 +4126,55 @@ describe("requester settle wake trigger", () => {
     },
   );
 
+  it("does not pause a terminal discard again", () => {
+    const entry = createRunEntry({ endedAt: 4_000, delivery: { status: "discarded" } });
+    expect(markSubagentRunPausedAfterYield({ entry })).toBe(false);
+    expect(entry.delivery?.status).toBe("discarded");
+  });
+
+  it.each(["keep", "delete"] as const)(
+    "disarms a discarded wait before %s cleanup",
+    async (cleanup) => {
+      const entry = createRunEntry({
+        cleanup,
+        endedAt: 4_000,
+        pauseReason: "sessions_yield",
+        waitForMessage: true,
+        requesterSettleWake: { status: "pending", attemptCount: 0 },
+      });
+      const sibling = createRunEntry({
+        runId: "sibling",
+        childSessionKey: "agent:main:subagent:sibling",
+        endedAt: 3_000,
+        cleanupCompletedAt: 3_500,
+        requesterSettleWake: { status: "pending", attemptCount: 0 },
+      });
+      const runs = new Map([entry, sibling].map((run) => [run.runId, run]));
+      const woken: string[] = [];
+      const settleWake = async (params: RequesterSettleWakeParams) => {
+        woken.push(params.settledEntry.runId);
+        await completeSettledEntry(params);
+        return true;
+      };
+      let settled = entry;
+      await finishCleanup(createSettleWakeController(entry, settleWake, runs), entry, {
+        cleanup,
+        finalizeDelivery(draft) {
+          draft.delivery = { status: "discarded", discardReason: "expired" };
+          settled = draft;
+        },
+      });
+      expect(runs.has(entry.runId)).toBe(cleanup === "keep");
+      expect(settled.pauseReason).toBeUndefined();
+      expect(settled.waitForMessage).toBeUndefined();
+      expect(settled.requesterSettleWake).toBeUndefined();
+      await waitForLifecycleState(() =>
+        expect(runs.get(sibling.runId)?.requesterSettleWake).toBeUndefined(),
+      );
+      expect(woken).toEqual([sibling.runId]);
+    },
+  );
+
   it.each(["wake", "discard", "provisional kill"] as const)(
     "settles keep-cleanup bookkeeping for %s",
     async (mode) => {
@@ -4607,6 +4700,29 @@ describe("requester settle wake trigger", () => {
       }),
     ).rejects.toThrow("bookkeeping write failed");
     expect(readLifecycleRun(entry)).toEqual(before);
+  });
+
+  it("keeps the final reply's route notice when it joins an early reply", async () => {
+    const terminalReply = {
+      disposition: "visible",
+      text: "final answer",
+      modelRouteChange: "Model route changed: requested/model → actual/model.",
+    } as const;
+    const entry = createRunEntry({
+      expectsCompletionMessage: true,
+      completion: { required: true, resultText: "early answer" },
+    });
+    const controller = createLifecycleController({ entry });
+
+    await completeAndJoinCleanup(controller, entry, { terminalReply });
+
+    expect(readLifecycleRun(entry).completion).toMatchObject({
+      resultText: "early answer\n\nfinal answer",
+      terminalReply,
+    });
+    expect(loadPendingFinalDeliveryPayload(readLifecycleRun(entry)).terminalReply).toEqual(
+      terminalReply,
+    );
   });
 
   it.each([true, false])(

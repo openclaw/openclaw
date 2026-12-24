@@ -932,6 +932,41 @@ it("keeps closed-world MCP discovery clean and marks declarations with other sou
   }
 });
 
+it("finds MCP tools by a Chinese word inside a longer phrase", async () => {
+  const h = harness([
+    materializedMcpTool({
+      name: "netdisk__quota",
+      serverName: "netdisk",
+      toolName: "quota",
+      description: "百度网盘容量配额(查询)",
+    }),
+    materializedMcpTool({
+      name: "weather__forecast",
+      serverName: "weather",
+      toolName: "forecast",
+      description: "查询天气预报",
+    }),
+  ]);
+
+  const result = await h.run(`
+    const found = {};
+    for (const query of ["百度网盘容量配额", "百度网盘", "天气", "导航"]) {
+      found[query] = (await catalog.search(query)).map((tool) => tool.callableName);
+    }
+    return found;
+  `);
+
+  expect(resultDetails(result)).toMatchObject({
+    status: "completed",
+    value: {
+      百度网盘容量配额: ["MCP.netdisk.quota"],
+      百度网盘: ["MCP.netdisk.quota"],
+      天气: ["MCP.weather.forecast"],
+      导航: [],
+    },
+  });
+});
+
 it("bounds MCP discovery and wraps remote metadata before any tool executes", async () => {
   const { catalogRef, tools } = createCodeModeHarness();
   const config = { tools: { codeMode: { enabled: true, maxSearchLimit: 3 } } };
@@ -1252,7 +1287,7 @@ describe("Code Mode participant cells under QuickJS", () => {
     expect(nodes.execute).not.toHaveBeenCalled();
   });
 
-  it("refuses participant store and load without touching the owner's saved values", async () => {
+  it("keeps participant store and load separate from the owner's saved values", async () => {
     const participant = participantCells([], ["fixture_allowed"]);
     const { owner } = participant;
     const manager = SessionManager.inMemory();
@@ -1261,12 +1296,17 @@ describe("Code Mode participant cells under QuickJS", () => {
     expect(await owner.complete('await store("note", "owner secret"); return true;')).toMatchObject(
       { status: "completed", value: true },
     );
-    const refusal = "store/load is unavailable on a participant's turn";
-    const loaded = await participant(attempt('load("note")'));
-    expect(loaded.value).toEqual({ error: expect.stringContaining(refusal) });
+    const loaded = await participant('return (await load("note")) ?? "missing";');
+    expect(loaded).toMatchObject({ status: "completed", value: "missing" });
     expect(JSON.stringify(loaded)).not.toContain("owner secret");
-    const stored = await participant(attempt('store("note", "participant")'));
-    expect(stored.value).toEqual({ error: expect.stringContaining(refusal) });
+    expect(await participant('await store("note", "participant"); return true;')).toMatchObject({
+      status: "completed",
+      value: true,
+    });
+    expect(await participant('return await load("note");')).toMatchObject({
+      status: "completed",
+      value: "participant",
+    });
     expect(await owner.complete('return await load("note");')).toMatchObject({
       status: "completed",
       value: "owner secret",

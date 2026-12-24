@@ -1,5 +1,6 @@
 import type { SessionsListResult } from "../api/types.ts";
 import type { SidebarSessionsGrouping } from "../lib/sessions/grouping.ts";
+import type { SidebarRouteSelection } from "./app-sidebar-route-selection.ts";
 import type { SidebarSessionNavigationState } from "./app-sidebar-session-navigation-logic.ts";
 import type {
   SidebarSessionProjection,
@@ -22,6 +23,7 @@ export interface SessionOrganizerDependencies {
   zonedVisibleSections(rows: SidebarRecentSession[]): SidebarVisibleSections;
   isSessionChildrenExpanded(session: SidebarRecentSession): boolean;
   isSessionChildrenFullyShown(key: string): boolean;
+  sidebarRouteSelection(): SidebarRouteSelection;
   readonly sessionData: Pick<
     SessionDataOwner,
     | "beginSessionMutation"

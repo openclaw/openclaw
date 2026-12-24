@@ -1,4 +1,5 @@
 import type { Node as TreeSitterNode } from "web-tree-sitter";
+import { isInterpreterLikeAllowlistPattern } from "../command-analysis/inline-eval.js";
 import {
   detectCarriedShellBuiltinArgv,
   detectCarrierInlineEvalArgv as detectSharedCarrierInlineEvalArgv,
@@ -6,8 +7,23 @@ import {
   detectInlineEvalArgv,
   detectShellWrapperThroughCarrierArgv,
 } from "../command-analysis/risks.js";
-import { SOURCE_EXECUTABLES } from "../command-carriers.js";
+import {
+  resolveCommandBuiltinTargetIndex,
+  resolveOptionCarrier,
+  SOURCE_EXECUTABLES,
+} from "../command-carriers.js";
 import { normalizeExecutableToken } from "../exec-wrapper-resolution.js";
+import {
+  isDangerousHostInheritedEnvVarName,
+  isHostExecutionEnvVarName,
+  isNoPagerOverride,
+} from "../host-env-security.js";
+import {
+  advancePosixInlineOptionScan,
+  POSIX_INLINE_COMMAND_FLAGS,
+  resolveInlineCommandMatch,
+  resolvePosixShellOptions,
+} from "../shell-inline-command.js";
 import {
   extractShellWrapperCommand,
   extractShellWrapperInlineCommand,
@@ -43,6 +59,7 @@ type MutableExplanation = {
   risks: CommandRisk[];
   hasParseError: boolean;
   remainingNodes: number;
+  assignmentScopes: Set<string | undefined>;
 };
 
 type CommandArgument = {
@@ -58,15 +75,82 @@ type CommandArgv = {
   dynamicArguments: CommandArgument[];
 };
 
+type VariableAttribute = {
+  array?: boolean;
+  exported?: boolean;
+  written?: boolean;
+  readOnly?: boolean;
+  type?: "integer" | "reference";
+};
+type ShellVariables = Map<string, VariableAttribute | undefined>;
+type ShellOptions = ReturnType<typeof resolvePosixShellOptions>;
+type ChildShellOptions = ShellOptions & { importsFunctions: boolean };
+type FunctionLocals = {
+  variables: ShellVariables;
+  conditional?: Set<string>;
+  options?: ShellOptions;
+};
+type FunctionDefinition = {
+  body: FunctionAction[];
+  prior?: FunctionDefinition;
+  exported?: boolean;
+};
+type ShellAttributes = ShellOptions & {
+  definitions: Map<string, FunctionDefinition>;
+  variables: ShellVariables;
+  shadowed: Map<string, FunctionLocals>;
+};
+
+type FunctionAction =
+  | { expansionFailure: "required" | "nounset" }
+  | {
+      update: (
+        shell: ShellAttributes,
+        conditional: boolean,
+        locals?: FunctionLocals,
+      ) => void | boolean;
+      builtin?: string;
+      conditional: boolean;
+    }
+  | {
+      step: RecordedCommandStep | null;
+      declaration?: boolean;
+      conditional: boolean;
+      returns?: boolean;
+      exits?: boolean;
+      handler?: string;
+      trapBody?: FunctionAction[];
+      traps?: string[];
+    }
+  | {
+      body: FunctionAction[];
+      name?: string;
+      exitTrap?: boolean;
+      conditional?: boolean;
+      options?: ChildShellOptions;
+      loop?: boolean;
+      subshell?: boolean;
+    };
+
 type WalkState = {
   allowLiteralControlArguments: boolean;
   parse: BashCommandParser;
   wrapperPayloadDepth: number;
   spanBase: SpanBase;
+  shellArgv: readonly string[];
+  env?: NodeJS.ProcessEnv;
+  outerWrapper?: RecordedCommandStep;
+  handlerOwner?: RecordedCommandStep;
+  actions: FunctionAction[];
+  inFunction?: boolean;
+  assignmentContext?: RecordedCommandStep["assignmentContext"];
+  unknownInheritedEnv?: boolean;
   parentCommandId?: string;
 };
 
 type WalkFrame = {
+  loop?: FunctionAction[];
+  conditional: boolean;
   node: TreeSitterNode;
   context: CommandContext;
   state: WalkState;
@@ -211,7 +295,8 @@ function argvFromCommand(
       appendTestCommandArguments(child, parsed, state);
     } else if (
       COMMAND_ARGUMENT_NODE_TYPES.has(child.type) ||
-      (node.type === "declaration_command" && child.type === "variable_assignment")
+      (node.type === "declaration_command" &&
+        (child.type === "variable_assignment" || child.type === "variable_name"))
     ) {
       appendCommandArgument(child, parsed, state);
     }
@@ -269,21 +354,509 @@ function isCommandLikeNode(node: TreeSitterNode): boolean {
   );
 }
 
-function isDynamicStandaloneAssignment(node: TreeSitterNode): boolean {
-  if (node.type !== "variable_assignment") {
-    return false;
-  }
-  const parentType = node.parent?.type;
-  if (parentType === "command" || parentType === "declaration_command") {
-    return false;
-  }
-  const value = node.childForFieldName("value");
+const BASH_READONLY_TARGETS = new Set([
+  "BASHOPTS",
+  "BASH_VERSINFO",
+  "EUID",
+  "PPID",
+  "SHELLOPTS",
+  "UID",
+]);
+const BASH_INTEGER_TARGETS = new Set([
+  "BASHPID",
+  "HISTCMD",
+  "LINENO",
+  "OPTIND",
+  "RANDOM",
+  "SECONDS",
+  "SRANDOM",
+]);
+const ZSH_SPECIAL_TARGETS = new Set([
+  "COLUMNS",
+  "EGID",
+  "EUID",
+  "FUNCNEST",
+  "GID",
+  "HISTSIZE",
+  "KEYTIMEOUT",
+  "LINES",
+  "LISTMAX",
+  "MAILCHECK",
+  "OPTIND",
+  "RANDOM",
+  "SAVEHIST",
+  "SECONDS",
+  "SHLVL",
+  "TRY_BLOCK_ERROR",
+  "TRY_BLOCK_INTERRUPT",
+  "UID",
+]);
+
+function inheritedExport(name: string, state: WalkState) {
   return (
-    node.childForFieldName("name")?.type === "subscript" ||
-    (value?.type === "array" &&
-      value.namedChildren.some((entry) => /^\s*\[[\s\S]*\]\+?=/u.test(entry.text))) ||
-    node.descendantsOfType(["arithmetic_expansion", "expansion"]).length > 0
+    state.env?.[name] !== undefined ||
+    (state.unknownInheritedEnv === true &&
+      (!state.env || !isDangerousHostInheritedEnvVarName(name)))
   );
+}
+
+function possibleOptions(active: ShellOptions, saved?: ShellOptions): ShellOptions {
+  return {
+    autoExport: active.autoExport || Boolean(saved?.autoExport),
+    errexit: active.errexit || Boolean(saved?.errexit),
+    nounset: active.nounset || Boolean(saved?.nounset),
+  };
+}
+
+function possibleVariable(
+  current?: VariableAttribute,
+  outer?: VariableAttribute,
+): VariableAttribute | undefined {
+  if (!current || !outer) {
+    return current ?? outer;
+  }
+  return {
+    array: current.array || outer.array,
+    exported: current.exported || outer.exported,
+    written: current.written || outer.written,
+    readOnly: current.readOnly || outer.readOnly,
+    type: outer.type === "reference" ? outer.type : (current.type ?? outer.type),
+  };
+}
+
+function isReadOnlyTarget(shell: string, name: string, variable: VariableAttribute | undefined) {
+  return (
+    variable?.readOnly ||
+    ((!shell || shell === "bash" || shell === "sh") && BASH_READONLY_TARGETS.has(name))
+  );
+}
+
+function variableState(shell: ShellAttributes, name: string, global = false) {
+  const local = shell.variables.get(name);
+  const owner = shell.shadowed.get(name);
+  if (!owner) {
+    return local;
+  }
+  const outer = owner.variables.get(name);
+  return owner.conditional?.has(name) ? possibleVariable(local, outer) : global ? outer : local;
+}
+
+function recordDeclaration(
+  argv: string[],
+  index: number,
+  { expanded, unknown, dynamicOption }: ReturnType<typeof declarationRisks>,
+  shell: ShellAttributes,
+  conditional: boolean,
+  locals: FunctionLocals | undefined,
+  state: WalkState,
+  output: MutableExplanation,
+) {
+  const wrapper = state.outerWrapper;
+  if (wrapper && unknown) {
+    wrapper.assignment = "opaque";
+  }
+  const owner = normalizeExecutableToken(state.shellArgv[0] ?? "");
+  const declaration = argv[index] !== "export";
+  let functions = false;
+  let global = false;
+  let array = false;
+  let readOnly = argv[index] === "readonly";
+  let attribute: "integer" | "reference" | undefined;
+  let enabled: boolean | undefined = declaration ? undefined : true;
+  let start = index + 1;
+  for (; start < argv.length; start++) {
+    const option = argv[start] ?? "";
+    if (!/^[+-][a-zA-Z]+$/u.test(option)) {
+      break;
+    }
+    functions ||= option.includes("f") || option.includes("F");
+    if (declaration) {
+      if (option.startsWith("-")) {
+        global ||= option.includes("g");
+        array ||= option.includes("a") || option.includes("A");
+        readOnly ||= option.includes("r");
+        if (option.includes("n")) {
+          attribute = "reference";
+        } else if (option.includes("i")) {
+          attribute = "integer";
+        }
+      }
+      if (option.includes("x")) {
+        enabled = option.startsWith("-");
+      }
+    } else if (option.includes("n")) {
+      enabled = false;
+    }
+  }
+  if (functions || dynamicOption) {
+    const exported = dynamicOption || enabled;
+    if (exported === undefined || (!exported && (conditional || unknown))) {
+      return;
+    }
+    if (unknown) {
+      output.remainingNodes -= shell.definitions.size;
+    }
+    for (const name of unknown ? shell.definitions.keys() : argv.slice(start)) {
+      const definition = shell.definitions.get(name);
+      if (definition) {
+        shell.definitions.set(name, { ...definition, exported });
+      }
+    }
+    if (functions) {
+      return;
+    }
+  }
+  for (const token of argv.slice(start)) {
+    if (token === "-" && argv[index] === "local" && locals) {
+      locals.options = possibleOptions(shell, locals.options);
+      continue;
+    }
+    const name = token.split(/\+?=/u, 1)[0];
+    if (!name) {
+      continue;
+    }
+    if (wrapper && name.includes("[")) {
+      wrapper.assignment = "opaque";
+      continue;
+    }
+    const variables = (global && shell.shadowed.get(name)?.variables) || shell.variables;
+    const previous = variableState(shell, name, global);
+    const isArray = array || previous?.array || /^\w+\+?=\(/u.test(token);
+    if (wrapper && isArray && expanded.has(token)) {
+      wrapper.assignment = "opaque";
+    }
+    const effect = assignmentEffect(name, owner);
+    const type = previous?.type === "reference" ? previous.type : (attribute ?? previous?.type);
+    if (!effect && !type && !isArray && !readOnly) {
+      continue;
+    }
+    const wasExported = previous?.exported ?? inheritedExport(name, state);
+    if (
+      declaration &&
+      argv[index] !== "readonly" &&
+      !global &&
+      locals &&
+      !locals.variables.has(name)
+    ) {
+      locals.variables.set(name, conditional && !previous ? { exported: wasExported } : previous);
+      if (conditional) {
+        (locals.conditional ??= new Set()).add(name);
+      }
+      if (!shell.shadowed.has(name)) {
+        shell.shadowed.set(name, locals);
+      }
+    }
+    const written = token.includes("=");
+    const immutable = readOnly || previous?.readOnly;
+    if (type) {
+      const evaluates =
+        type === "integer"
+          ? !/^[+-]?[0-9]+$/u.test(token.slice(token.indexOf("=") + 1))
+          : previous?.type === "reference";
+      if (wrapper && (effect || (written && evaluates) || (type === "reference" && enabled))) {
+        wrapper.assignment = "opaque";
+      }
+      variables.set(name, { ...previous, type, array: isArray, readOnly: immutable });
+      continue;
+    }
+    if (!effect) {
+      variables.set(name, { array: isArray, readOnly: immutable });
+      continue;
+    }
+    const exported = enabled ?? (wasExported || (written && shell.autoExport));
+    const special = effect !== "external" && effect !== "search" && name !== "ZDOTDIR";
+    if (wrapper && ((written && (special || exported)) || (enabled && previous?.written))) {
+      wrapper.assignment = "opaque";
+    }
+    variables.set(name, {
+      array: isArray,
+      exported: exported || (conditional && wasExported),
+      written: written || previous?.written,
+      readOnly: immutable,
+    });
+  }
+}
+
+function assignmentEffect(name: string, shell: string) {
+  if (
+    name === "PATH" ||
+    ((name === "BASH_CMDS" || name === "BASH_ALIASES") && shell !== "dash" && shell !== "zsh") ||
+    ((name === "path" || name === "functions") && shell !== "bash" && shell !== "dash")
+  ) {
+    return "path";
+  }
+  if (name === "AWKPATH") {
+    return "search";
+  }
+  if (name === "HOME") {
+    return "home";
+  }
+  if (name === "PS4" || (name === "PROMPT4" && shell !== "bash" && shell !== "dash")) {
+    return "trace";
+  }
+  if (
+    shell !== "dash" &&
+    ((shell !== "zsh" && BASH_INTEGER_TARGETS.has(name)) ||
+      (shell !== "bash" && ZSH_SPECIAL_TARGETS.has(name)))
+  ) {
+    return "integer";
+  }
+  if (isHostExecutionEnvVarName(name)) {
+    return name === "ZDOTDIR" ? "home" : "external";
+  }
+  return undefined;
+}
+
+function hasArrayKey(value: TreeSitterNode | null) {
+  return (
+    value?.type === "array" &&
+    value.namedChildren.some((entry) => /^\s*\[[\s\S]*\]\+?=/u.test(entry.text))
+  );
+}
+
+function shoptSetArguments(args: string[]) {
+  let index = 0;
+  let flags = "";
+  while (/^-[opqsu]+$/u.test(args[index] ?? "")) {
+    flags += args[index++];
+  }
+  if (!flags.includes("o") || flags.includes("s") === flags.includes("u")) {
+    return [];
+  }
+  const mode = flags.includes("s") ? "-o" : "+o";
+  return args
+    .slice(index)
+    .flatMap((name) =>
+      name === "errexit" || name === "allexport" || name === "nounset" ? [mode, name] : [],
+    );
+}
+
+function zshSetArguments(args: string[], set: boolean) {
+  const patterns = args.some((arg) => /^[+-][^-]*m/u.test(arg));
+  return args.flatMap((arg) => {
+    if (/^[+-]/u.test(arg)) {
+      return arg === "--" || arg === "-o"
+        ? []
+        : [(arg.startsWith("-") === set ? "-" : "+") + arg.slice(1)];
+    }
+    const option = arg.replaceAll("_", "").toLowerCase();
+    if (patterns) {
+      if (!/^[a-z]*\*?$/u.test(option)) {
+        return ["-aeu"];
+      }
+      return ["allexport", "errexit", "unset"]
+        .filter((name) =>
+          option.endsWith("*") ? name.startsWith(option.slice(0, -1)) : name === option,
+        )
+        .map((name) => (set !== (name === "unset") ? "-" : "+") + name[0]);
+    }
+    if (option === "unset") {
+      return [set ? "+o" : "-o", "nounset"];
+    }
+    const negative = option.startsWith("no") && option !== "nounset";
+    return [set !== negative ? "-o" : "+o", negative ? option.slice(2) : option];
+  });
+}
+
+function hasDynamicOption(parsed: CommandArgv, index: number, shell?: string) {
+  const first = parsed.dynamicArguments[0];
+  if (!first || first.node.type === "variable_assignment") {
+    return false;
+  }
+  const dynamic = parsed.arguments.indexOf(first);
+  const builtin = parsed.argv[index];
+  if (builtin === "shopt" || builtin === "setopt" || builtin === "unsetopt") {
+    return dynamic >= index;
+  }
+  for (let i = index; i < dynamic;) {
+    const option = parsed.arguments[i]?.value ?? "";
+    if (option === "--" || !/^[+-]/u.test(option)) {
+      return false;
+    }
+    i += shell !== undefined ? advancePosixInlineOptionScan(option, shell) : 1;
+  }
+  return dynamic >= index;
+}
+
+function declarationRisks(parsed: CommandArgv, index: number) {
+  let unknown = parsed.dynamicArguments.some((arg) => arg.node.type !== "variable_assignment");
+  const expanded = new Set<string>();
+  for (const { node, value } of parsed.arguments) {
+    const initializer =
+      node.type === "variable_assignment" ? node.childForFieldName("value") : null;
+    if (initializer?.type === "array") {
+      unknown ||= hasArrayKey(initializer);
+      continue;
+    }
+    const word = initializer && shellWordValue(initializer);
+    const text = word?.value ?? value.replace(/^\w+\+?=/u, "");
+    const compound = text.startsWith("(");
+    unknown ||= compound && /[(\s]\[/u.test(text) && /\]\+?=/u.test(text);
+    if (word?.kind === "dynamic" || (compound && /[$<>]\(|\$\{|\$\[|`/u.test(text))) {
+      expanded.add(value);
+    }
+  }
+  return { unknown, expanded, dynamicOption: hasDynamicOption(parsed, index) };
+}
+
+function recordExpansionFailure(node: TreeSitterNode, calls: FunctionAction[]) {
+  if (!node.text.includes("$")) {
+    return;
+  }
+  let readsParameter = false;
+  for (const part of node.descendantsOfType([
+    "simple_expansion",
+    "expansion",
+    "arithmetic_expansion",
+  ])) {
+    if (part.type === "arithmetic_expansion") {
+      if (/^\$\(\(\s*(?:0|[1-9]\d*)(?:\s*[-+*]\s*(?:0|[1-9]\d*))*\s*\)\)$/u.test(part.text)) {
+        continue;
+      }
+      calls.push({ expansionFailure: "required" });
+      return;
+    }
+    const operator = part.childForFieldName("operator")?.text;
+    if (operator === ":?" || operator === "?") {
+      calls.push({ expansionFailure: "required" });
+      return;
+    }
+    readsParameter ||= !operator || !/^:?[+-]$/u.test(operator);
+  }
+  if (readsParameter) {
+    calls.push({ expansionFailure: "nounset" });
+  }
+}
+
+function recordStandaloneAssignment(
+  node: TreeSitterNode,
+  state: WalkState,
+  span: SourceSpan,
+  output: MutableExplanation,
+  calls: FunctionAction[],
+  conditional: boolean,
+): void {
+  const parentType = node.parent?.type;
+  const wrapper = state.outerWrapper;
+  if (parentType === "command" || parentType === "declaration_command") {
+    if (parentType === "command" && wrapper) {
+      calls.push({
+        conditional,
+        update() {
+          if (state.assignmentContext || output.assignmentScopes.has(state.parentCommandId)) {
+            wrapper.assignment = "opaque";
+          }
+        },
+      });
+    }
+    return;
+  }
+  const loop = node.type === "for_statement";
+  const name = node.childForFieldName(loop ? "variable" : "name");
+  const value = loop ? null : node.childForFieldName("value");
+  const expansions = ["arithmetic_expansion", "expansion"];
+  if (state.outerWrapper) {
+    expansions.push("command_substitution", "process_substitution");
+  }
+  const dynamic =
+    name?.type !== "variable_name" ||
+    hasArrayKey(value) ||
+    (!loop && node.descendantsOfType(expansions).length > 0);
+  const target = name?.type === "subscript" ? name.firstNamedChild?.text : name?.text;
+  if (!loop || dynamic) {
+    output.risks.push({ kind: "dynamic-assignment", span });
+  }
+  const shell = normalizeExecutableToken(state.shellArgv[0] ?? "");
+  const effect = target && assignmentEffect(target, shell);
+  if (!target) {
+    state.assignmentContext ??= { kind: "inert" };
+    return;
+  }
+  const word = value && shellWordValue(value);
+  const direct = !dynamic && node.text.startsWith(target + "=");
+  const literal = direct && word?.kind === "literal";
+  const selfRead =
+    direct &&
+    (target === "HOME" || target === "PATH") &&
+    state.env?.[target] &&
+    (value?.text === "$" + target || value?.text === '"$' + target + '"');
+  const label = literal && effect === "trace" && /^[A-Za-z0-9_ .:-]*$/u.test(word.value);
+  const numeric = literal && shell === "bash" && /^[+-]?[0-9]+$/u.test(word.value);
+  const inert =
+    selfRead ||
+    (numeric && effect === "integer") ||
+    ((shell === "bash" || shell === "dash") && label) ||
+    (direct && (!value || literal) && isNoPagerOverride(target, word?.value ?? ""));
+  const bindable =
+    literal &&
+    parentType === "program" &&
+    state.wrapperPayloadDepth <= 1 &&
+    node.parent?.namedChildCount === 2 &&
+    node.nextNamedSibling?.type === "command" &&
+    (effect === "path" ||
+      effect === "home" ||
+      label ||
+      (effect === "integer" && /^[0-9]+(?:[+*/%-][0-9]+)*$/u.test(word.value)));
+  const prior = state.assignmentContext;
+  const context: NonNullable<WalkState["assignmentContext"]> = { kind: "inert" };
+  state.assignmentContext = context;
+  const array = value?.type === "array";
+  for (const input of loop ? node.childrenForFieldName("value") : [node]) {
+    recordExpansionFailure(input, calls);
+  }
+  calls.push({
+    conditional,
+    update(attributes) {
+      if (prior) {
+        Object.assign(context, prior);
+      }
+      const previous = variableState(attributes, target);
+      if (isReadOnlyTarget(shell, target, previous)) {
+        return true;
+      }
+      if (array && !previous?.array) {
+        attributes.variables.set(target, { ...previous, array: true });
+      }
+      const type = previous?.type;
+      if (!effect && type !== "reference" && (type !== "integer" || numeric)) {
+        return false;
+      }
+      const exported =
+        attributes.autoExport || (previous?.exported ?? inheritedExport(target, state));
+      if (
+        target === "PATH" ||
+        effect === "external" ||
+        effect === "search" ||
+        target === "ZDOTDIR"
+      ) {
+        attributes.variables.set(target, {
+          ...previous,
+          array: array || previous?.array,
+          exported,
+          written: true,
+        });
+        if (effect !== "path" && (!exported || effect === "search")) {
+          return false;
+        }
+      }
+      if (!wrapper) {
+        output.shapes.add("top-level-special-assignment");
+      }
+      if (!inert) {
+        context.kind = bindable ? "effect" : "opaque";
+        context.path ||= effect === "path";
+        context.home ||= effect === "home" && (!state.env || exported);
+      }
+      if (wrapper) {
+        if (!wrapper.assignment || wrapper.assignment === "inert" || context.kind === "opaque") {
+          wrapper.assignment = context.kind;
+        }
+      } else if (loop && context.kind === "opaque" && !dynamic) {
+        output.risks.push({ kind: "dynamic-assignment", span });
+      }
+      return false;
+    },
+  });
 }
 
 function recordShape(node: TreeSitterNode, output: MutableExplanation): void {
@@ -314,6 +887,7 @@ const STATEMENT_SHAPES = new Map<string, CommandShape>([
   ["pipeline", "pipeline"],
   ["if_statement", "if"],
   ["for_statement", "for"],
+  ["c_style_for_statement", "for"],
   ["while_statement", "while"],
   ["case_statement", "case"],
   ["subshell", "subshell"],
@@ -385,28 +959,20 @@ function payloadBaseFromArgument(argument: CommandArgument, payload: string): Sp
   };
 }
 
-function payloadBaseFromArguments(
-  payload: string,
-  argumentsList: CommandArgument[],
-): SpanBase | null {
-  const exactArgument = argumentsList.find((argument) => argument.value === payload);
-  if (exactArgument) {
-    return payloadBaseFromArgument(exactArgument, payload);
-  }
-  for (const argument of argumentsList) {
-    const base = payloadBaseFromArgument(argument, payload);
-    if (base) {
-      return base;
-    }
-  }
-  return null;
-}
+type WrapperPayload = {
+  command: string;
+  shellArgv: readonly string[];
+  spanBase: SpanBase;
+  clearsEnvironment?: boolean;
+};
 
 function recordCommandRisks(
   parsed: CommandArgv,
-  span: SourceSpan,
+  target: number,
+  step: RecordedCommandStep,
   output: MutableExplanation,
-): { command: string; spanBase: SpanBase } | null {
+): WrapperPayload | null {
+  const { span } = step;
   const { argv, dynamicArguments } = parsed;
   const executable = argv[0];
   if (!executable) {
@@ -431,20 +997,39 @@ function recordCommandRisks(
     });
   }
 
-  const shellWrapper = extractShellWrapperCommand(argv);
-  const shellWrapperPayload = shellWrapper.command ?? extractShellWrapperInlineCommand(argv);
-  let wrapperPayload: { command: string; spanBase: SpanBase } | null = null;
+  const invocation = target ? argv.slice(target) : argv;
+  const exec = invocation[0] === "exec" ? resolveOptionCarrier(invocation) : null;
+  const shellArgv = exec?.argv ?? invocation;
+  const shellWrapper = extractShellWrapperCommand(shellArgv);
+  const shellWrapperPayload = shellWrapper.command ?? extractShellWrapperInlineCommand(shellArgv);
+  let wrapperPayload: WrapperPayload | null = null;
   if (shellWrapper.isWrapper && shellWrapperPayload) {
-    const transportArgv = resolveShellWrapperTransportArgv(argv) ?? argv;
+    const transportArgv = resolveShellWrapperTransportArgv(shellArgv) ?? shellArgv;
     const shellExecutable = transportArgv[0] ?? executable;
     const commandFlag = shellCommandFlag(transportArgv, 1) ?? shellCommandFlag(argv, 1);
-    if (
-      !dynamicArguments.some((argument) => argument.value === shellWrapperPayload) &&
+    const { valueTokenIndex } = resolveInlineCommandMatch(
+      transportArgv,
+      POSIX_INLINE_COMMAND_FLAGS,
+      { allowCombinedC: true },
+    );
+    const payloadArgument =
+      valueTokenIndex === null
+        ? parsed.arguments.find((argument) => argument.value === shellWrapperPayload)
+        : parsed.arguments[argv.length - transportArgv.length + valueTokenIndex - 1];
+    if (payloadArgument && dynamicArguments.includes(payloadArgument)) {
+      step.dynamicShellPayload = true;
+    } else if (
+      payloadArgument &&
       canParseShellWrapperPayload(transportArgv, commandFlag?.flag ?? null)
     ) {
-      const spanBase = payloadBaseFromArguments(shellWrapperPayload, parsed.arguments);
+      const spanBase = payloadBaseFromArgument(payloadArgument, shellWrapperPayload);
       if (spanBase) {
-        wrapperPayload = { command: shellWrapperPayload, spanBase };
+        wrapperPayload = {
+          command: shellWrapperPayload,
+          shellArgv: transportArgv,
+          clearsEnvironment: exec?.clearsEnvironment,
+          spanBase,
+        };
       }
     }
     if (isShellWrapperExecutable(executable)) {
@@ -509,6 +1094,8 @@ function visitNode(
   output: MutableExplanation,
   context: CommandContext,
   state: WalkState,
+  conditional: boolean,
+  calls: FunctionAction[],
 ): CommandContext {
   recordShape(node, output);
 
@@ -545,14 +1132,54 @@ function visitNode(
     output.risks.push({ kind: "redirect", span });
   } else if (node.type === "ERROR") {
     output.risks.push({ kind: "syntax-error", span });
-  } else if (isDynamicStandaloneAssignment(node)) {
-    output.risks.push({ kind: "dynamic-assignment", span });
+  } else if (node.type === "variable_assignment" || node.type === "for_statement") {
+    recordStandaloneAssignment(node, state, span, output, calls, conditional);
+  } else if (
+    node.type === "unset_command" &&
+    node.firstChild?.text === "unset" &&
+    node.namedChildren.every((child) => child.type === "variable_name" || child.text === "-v")
+  ) {
+    const owner = normalizeExecutableToken(state.shellArgv[0] ?? "");
+    for (const child of node.namedChildren) {
+      if (child.type === "variable_name") {
+        const name = child.text;
+        calls.push({
+          conditional,
+          builtin: "unset",
+          update(shell, uncertain) {
+            if (isReadOnlyTarget(owner, name, variableState(shell, name))) {
+              return true;
+            }
+            if (!uncertain && isHostExecutionEnvVarName(name)) {
+              shell.variables.set(name, { exported: false });
+            }
+            return false;
+          },
+        });
+      }
+    }
   }
 
   if (isCommandLikeNode(node)) {
     const nameNode = node.type === "command" ? node.childForFieldName("name") : null;
     const parsed = argvFromCommand(node, nameNode, state);
     if (node.type === "command" && nameNode && !parsed) {
+      const handler = state.handlerOwner;
+      const outer = state.outerWrapper;
+      if (handler || outer) {
+        calls.push({
+          conditional,
+          update() {
+            if (handler) {
+              handler.unresolvedHandler = true;
+            }
+            if (outer) {
+              outer.dynamicShellPayload = true;
+            }
+          },
+        });
+      }
+      calls.push({ step: null, conditional: true });
       output.risks.push({
         kind: "dynamic-executable",
         span: spanFromNode(nameNode, state.spanBase),
@@ -571,18 +1198,134 @@ function visitNode(
             ? spanFromNode(nameNode, state.spanBase)
             : (parsed.arguments[0]?.span ?? span),
       };
+      if (node.parent?.type === "pipeline" && node.previousNamedSibling) {
+        step.pipeInput = true;
+      }
       if (nameNode) {
+        step.argvSource = [nameNode.text, ...parsed.arguments.map((argument) => argument.text)];
         step.argvSpans = [
           step.executableSpan,
           ...parsed.arguments.map((argument) => argument.span),
         ];
       }
+      if (state.assignmentContext) {
+        step.assignmentContext = state.assignmentContext;
+      }
+      if (/[=#^]/u.test(step.text)) {
+        step.zshEquals =
+          !state.shellArgv[0] || normalizeExecutableToken(state.shellArgv[0]) === "zsh";
+      }
       if (state.parentCommandId) {
         step.parentCommandId = state.parentCommandId;
       }
       if (step.executable) {
+        recordExpansionFailure(node, calls);
+        let index = 0;
+        while (step.argv[index] === "command" || step.argv[index] === "builtin") {
+          const next = resolveCommandBuiltinTargetIndex(step.argv, index);
+          if (next === null) {
+            break;
+          }
+          index = next;
+        }
+        const builtin = step.argv[index];
+        if (
+          state.handlerOwner &&
+          hasDynamicOption(parsed, index) &&
+          isInterpreterLikeAllowlistPattern(builtin)
+        ) {
+          step.unresolvedHandler = true;
+        }
+        const shellName = normalizeExecutableToken(state.shellArgv[0] ?? "");
+        const declaration =
+          builtin === "export" ||
+          builtin === "declare" ||
+          builtin === "typeset" ||
+          builtin === "local" ||
+          builtin === "readonly";
+        if (declaration) {
+          const risks = declarationRisks(parsed, index);
+          calls.push({
+            conditional,
+            builtin: step.executable,
+            update(shell, uncertain, locals) {
+              recordDeclaration(step.argv, index, risks, shell, uncertain, locals, state, output);
+            },
+          });
+        } else if (
+          builtin === "set" ||
+          builtin === "shopt" ||
+          (shellName === "zsh" && (builtin === "setopt" || builtin === "unsetopt"))
+        ) {
+          const dynamicOption = hasDynamicOption(parsed, index, shellName);
+          const args = step.argv.slice(index + 1);
+          const options = [
+            state.shellArgv[0] ?? "",
+            ...(builtin === "set"
+              ? args
+              : builtin === "shopt"
+                ? shoptSetArguments(args)
+                : zshSetArguments(args, builtin === "setopt")),
+          ];
+          calls.push({
+            conditional,
+            builtin: step.executable,
+            update(shell, uncertain) {
+              const next = dynamicOption
+                ? { autoExport: true, errexit: true, nounset: true }
+                : resolvePosixShellOptions(options, shell);
+              Object.assign(shell, uncertain ? possibleOptions(next, shell) : next);
+            },
+          });
+        }
+        const returns =
+          builtin === "return" ||
+          (index > 0 && parsed.dynamicArguments.some((arg) => arg === parsed.arguments[index - 1]));
+        let wrapperPayload = recordCommandRisks(parsed, index, step, output);
+        const outer = state.outerWrapper;
+        if (builtin === "eval") {
+          calls.push({ step: null, conditional: true });
+        }
+        if (outer && (step.dynamicShellPayload || parsed.dynamicArguments.length)) {
+          calls.push({
+            conditional,
+            update() {
+              outer.dynamicShellPayload = true;
+            },
+          });
+        }
+        let trapBody: FunctionAction[] | undefined;
+        if (builtin === "trap" && step.argv.length > index + 2) {
+          const first = index + (step.argv[index + 1] === "--" ? 2 : 1);
+          const argument = parsed.arguments[first - 1];
+          const handler = step.argv[first];
+          if (
+            argument &&
+            handler &&
+            handler !== "-" &&
+            !/^[a-zA-Z_][a-zA-Z_0-9]*$/u.test(handler)
+          ) {
+            const spanBase = payloadBaseFromArgument(argument, handler);
+            if (spanBase) {
+              wrapperPayload = { command: handler, shellArgv: state.shellArgv, spanBase };
+              trapBody = [];
+            }
+          }
+          calls.push({
+            step,
+            conditional,
+            returns,
+            handler,
+            trapBody,
+            traps: step.argv.slice(first + 1),
+          });
+        } else {
+          calls.push({ step, conditional, declaration, returns, exits: builtin === "exit" });
+        }
+        if (state.inFunction) {
+          step.functionInvoked = false;
+        }
         output.commands.push(step);
-        const wrapperPayload = recordCommandRisks(parsed, span, output);
         if (wrapperPayload && state.wrapperPayloadDepth >= MAX_WRAPPER_PAYLOAD_DEPTH) {
           throw new CommandExplanationWorkLimitError(
             "Shell wrapper nesting exceeds the command explanation work limit",
@@ -604,11 +1347,28 @@ function visitNode(
                 span: spanFromNode(wrapperTree.rootNode, wrapperSpanBase),
               });
             }
+            const actions: FunctionAction[] = trapBody ?? [];
+            if (!trapBody) {
+              const child = normalizeExecutableToken(wrapperPayload.shellArgv[0] ?? "");
+              calls.push({
+                body: actions,
+                options: {
+                  ...resolvePosixShellOptions(wrapperPayload.shellArgv),
+                  importsFunctions:
+                    !wrapperPayload.clearsEnvironment && (child === "bash" || child === "sh"),
+                },
+              });
+            }
             walk(wrapperPayload.command, wrapperTree.rootNode, output, "wrapper-payload", {
               ...state,
+              actions,
+              inFunction: Boolean(trapBody) || state.inFunction,
+              handlerOwner: trapBody ? step : state.handlerOwner,
               wrapperPayloadDepth: state.wrapperPayloadDepth + 1,
               spanBase: wrapperSpanBase,
               parentCommandId: commandId,
+              shellArgv: wrapperPayload.shellArgv,
+              outerWrapper: state.outerWrapper ?? step,
             });
           } finally {
             wrapperTree.delete();
@@ -642,6 +1402,271 @@ function hasOnlyLiteralControlArguments(source: string, root: TreeSitterNode): b
   return !SHELL_CONTROL_CHARACTERS.test(source.slice(checkedThrough));
 }
 
+function applyShellActions(
+  actions: FunctionAction[],
+  output: MutableExplanation,
+  initial: ShellOptions,
+) {
+  type Handler = string | FunctionAction[] | undefined;
+  type Scope = ShellAttributes & {
+    traps: Map<string, Handler>;
+    inspected: Set<FunctionAction[]>;
+  };
+  type Loop = { scope: Scope; calls: Set<string | undefined>; outer?: Loop };
+  type Frame = {
+    body: FunctionAction[];
+    index: number;
+    scope: Scope;
+    conditional: boolean;
+    loop?: Loop;
+    enclosing?: Frame;
+    endScope?: boolean;
+    locals?: FunctionLocals;
+  };
+  const newScope = (parent?: Scope, options?: ChildShellOptions): Scope => ({
+    definitions: new Map(
+      options && parent
+        ? [...parent.definitions].filter(([, def]) => options.importsFunctions && def.exported)
+        : parent?.definitions,
+    ),
+    inspected: new Set(),
+    autoExport: options?.autoExport ?? parent?.autoExport ?? initial.autoExport,
+    errexit: options?.errexit ?? parent?.errexit ?? initial.errexit,
+    nounset: options?.nounset ?? parent?.nounset ?? initial.nounset,
+    variables: new Map(parent?.variables),
+    shadowed: new Map(),
+    traps: new Map(),
+  });
+  const pending: Frame[] = [
+    { body: actions, index: 0, scope: newScope(), conditional: false, endScope: true },
+  ];
+  const inspectTrap = (scope: Scope, handler: Handler, loop?: Loop) => {
+    const body = Array.isArray(handler) ? handler : [{ step: null, handler, conditional: true }];
+    output.remainingNodes -= body.length;
+    pending.push({
+      body,
+      index: 0,
+      scope: Array.isArray(handler) ? { ...scope, traps: new Map() } : scope,
+      loop,
+      conditional: true,
+    });
+  };
+  inspect: for (
+    let frame = pending.at(-1);
+    frame && output.remainingNodes >= 0;
+    frame = pending.at(-1)
+  ) {
+    const action = frame.body[frame.index++];
+    if (!action) {
+      pending.pop();
+      if (frame.locals) {
+        const { variables, options } = frame.locals;
+        if (options) {
+          Object.assign(frame.scope, possibleOptions(frame.scope, options));
+        }
+        for (const [name, previous] of variables) {
+          if (frame.scope.shadowed.get(name) === frame.locals) {
+            frame.scope.shadowed.delete(name);
+          }
+          const restored = frame.locals.conditional?.has(name)
+            ? possibleVariable(frame.scope.variables.get(name), previous)
+            : previous;
+          if (restored) {
+            frame.scope.variables.set(name, restored);
+          } else {
+            frame.scope.variables.delete(name);
+          }
+        }
+        if (variables.size || options) {
+          frame.scope.inspected.clear();
+        }
+      }
+      if (frame.endScope) {
+        for (const handler of frame.scope.traps.values()) {
+          inspectTrap(frame.scope, handler);
+        }
+      }
+      continue;
+    }
+    const { scope, loop } = frame;
+    const { definitions, inspected } = scope;
+    if ("expansionFailure" in action) {
+      if (scope.traps.has("EXIT") && (action.expansionFailure === "required" || scope.nounset)) {
+        inspectTrap(scope, scope.traps.get("EXIT"), loop);
+      }
+      continue;
+    }
+    const conditional = frame.conditional || Boolean(action.conditional);
+    if ("update" in action) {
+      const shadowed = action.builtin !== undefined && definitions.has(action.builtin);
+      const failed = action.update(
+        scope,
+        conditional || shadowed,
+        (frame.enclosing ?? frame).locals,
+      );
+      inspected.clear();
+      if (failed && scope.errexit && scope.traps.has("EXIT")) {
+        inspectTrap(scope, scope.traps.get("EXIT"), loop);
+      }
+    } else if ("step" in action) {
+      if (
+        action.step &&
+        !action.declaration &&
+        !action.step.assignmentContext?.path &&
+        variableState(scope, "PATH")?.written
+      ) {
+        action.step.assignmentContext = { kind: "opaque", path: true };
+      }
+      if (action.step && variableState(scope, "AWKPATH")?.exported) {
+        action.step.changedAwkPath = true;
+      }
+      if (
+        scope.traps.has("EXIT") &&
+        (action.exits || (scope.errexit && action.step && !action.traps))
+      ) {
+        inspectTrap(scope, scope.traps.get("EXIT"), loop);
+      }
+      if (action.traps) {
+        inspected.clear();
+        const uncertain = conditional || (action.step && definitions.has(action.step.executable));
+        const handler = action.handler ?? "";
+        for (const token of action.traps) {
+          const signal = token === "0" ? "EXIT" : token;
+          if (!handler || handler === "-") {
+            if (!uncertain) {
+              scope.traps.delete(signal);
+            }
+          } else {
+            const simple = /^[a-zA-Z_][a-zA-Z_0-9]*$/u.test(handler);
+            const previous = scope.traps.get(signal);
+            if (
+              uncertain &&
+              (Array.isArray(previous) || (action.trapBody && scope.traps.has(signal)))
+            ) {
+              inspectTrap(scope, previous, loop);
+            }
+            const target = action.trapBody ?? (simple && !uncertain ? handler : undefined);
+            scope.traps.set(signal, target);
+            if (signal !== "EXIT") {
+              inspectTrap(scope, target, loop);
+            }
+          }
+        }
+      }
+      if (action.step?.functionInvoked === false) {
+        action.step.functionInvoked = true;
+      }
+      for (let active = loop; active; active = active.outer) {
+        if (--output.remainingNodes < 0) {
+          break inspect;
+        }
+        active.calls.add(action.step?.executable);
+      }
+      if (!action.step || action.returns) {
+        (frame.enclosing ?? frame).conditional = true;
+      }
+      const name = action.step?.executable ?? action.handler;
+      const targets = name ? [definitions.get(name)] : definitions.values();
+      for (const target of targets) {
+        for (let def = target; def; def = def.prior) {
+          if (--output.remainingNodes < 0) {
+            break inspect;
+          }
+          if (!inspected.has(def.body)) {
+            inspected.add(def.body);
+            output.remainingNodes -= def.body.length;
+            pending.push({
+              body: def.body,
+              locals: { variables: new Map() },
+              index: 0,
+              scope,
+              loop,
+              conditional: conditional || Boolean(target?.prior),
+            });
+          }
+        }
+      }
+    } else if (action.name) {
+      const previous = definitions.get(action.name);
+      definitions.set(action.name, {
+        body: action.body,
+        prior: conditional ? previous : undefined,
+        exported: scope.autoExport || previous?.exported,
+      });
+      if (action.exitTrap) {
+        scope.traps.set("EXIT", conditional ? undefined : action.name);
+      }
+      inspected.clear();
+      for (const [signal, handler] of scope.traps) {
+        if (--output.remainingNodes < 0) {
+          break inspect;
+        }
+        if (signal !== "EXIT") {
+          inspectTrap(scope, handler, loop);
+        }
+      }
+      if (loop?.scope === scope && (loop.calls.has(action.name) || loop.calls.has(undefined))) {
+        output.remainingNodes -= action.body.length;
+        inspected.add(action.body);
+        pending.push({
+          body: action.body,
+          index: 0,
+          scope,
+          conditional: true,
+          loop,
+          locals: { variables: new Map() },
+        });
+      }
+    } else if (action.loop) {
+      const nested = loop?.scope === scope;
+      const iteration: Frame = {
+        body: action.body,
+        index: 0,
+        scope,
+        conditional: true,
+        enclosing: frame.enclosing ?? frame,
+        loop: nested ? loop : { scope, calls: new Set(), outer: loop },
+      };
+      inspected.clear();
+      output.remainingNodes -= action.body.length;
+      pending.push(iteration);
+      if (!nested) {
+        output.remainingNodes -= action.body.length;
+        pending.push({ ...iteration });
+      }
+    } else {
+      if (action.subshell && scope.errexit && scope.traps.has("EXIT")) {
+        inspectTrap(scope, scope.traps.get("EXIT"), loop);
+      }
+      output.remainingNodes -= action.body.length + scope.variables.size + definitions.size;
+      pending.push({
+        body: action.body,
+        index: 0,
+        scope: newScope(scope, action.options),
+        endScope: true,
+        loop: action.options ? undefined : loop,
+        conditional: false,
+      });
+    }
+  }
+  if (output.remainingNodes < 0) {
+    if (output.assignmentScopes.has(undefined)) {
+      output.shapes.add("top-level-special-assignment");
+    }
+    for (const step of output.commands) {
+      if (
+        step.context === "top-level" &&
+        (output.assignmentScopes.has(step.id) || isShellWrapperExecutable(step.executable))
+      ) {
+        step.assignment = "opaque";
+      }
+      if (step.functionInvoked === false) {
+        step.functionInvoked = true;
+      }
+    }
+  }
+}
+
 function walk(
   source: string,
   root: TreeSitterNode,
@@ -657,16 +1682,87 @@ function walk(
   output.remainingNodes -= root.descendantCount;
 
   const initialRiskCount = output.risks.length;
-  const pending: WalkFrame[] = [{ node: root, context: rootContext, state: rootState }];
+  const pending: (WalkFrame | { deferred: FunctionAction[]; target: FunctionAction[] })[] = [
+    { node: root, context: rootContext, state: rootState, conditional: false },
+  ];
   for (let frame = pending.pop(); frame; frame = pending.pop()) {
-    const { node, context, state } = frame;
-    const childContext = visitNode(source, node, output, context, state);
+    if ("deferred" in frame) {
+      frame.target.push(...frame.deferred);
+      continue;
+    }
+    const { node, context } = frame;
+    let state = frame.state;
+    let loop = frame.loop;
+    if (node.nextSibling?.type === "&") {
+      const actions: FunctionAction[] = [];
+      (loop ?? state.actions).push({ body: actions });
+      state = { ...state, actions };
+      loop = undefined;
+    }
+    if (
+      !loop &&
+      (node.type === "while_statement" ||
+        node.type === "for_statement" ||
+        node.type === "c_style_for_statement")
+    ) {
+      loop = [];
+      state.actions.push({ body: loop, loop: true });
+    }
+    let conditional =
+      frame.conditional ||
+      node.type === "list" ||
+      node.type === "pipeline" ||
+      node.type === "if_statement" ||
+      node.type === "case_statement" ||
+      Boolean(loop);
+    if (
+      node.type === "function_definition" ||
+      node.type === "command_substitution" ||
+      node.type === "process_substitution" ||
+      node.type === "subshell"
+    ) {
+      const name =
+        node.type === "function_definition" ? node.childForFieldName("name")?.text : undefined;
+      const actions: FunctionAction[] = [];
+      (loop ?? state.actions).push({
+        name,
+        exitTrap:
+          name === "TRAPEXIT" && normalizeExecutableToken(state.shellArgv[0] ?? "") === "zsh",
+        body: actions,
+        conditional,
+        subshell: node.type === "subshell" || node.type === "command_substitution",
+      });
+      loop = undefined;
+      state = {
+        ...state,
+        actions,
+        inFunction: state.inFunction || Boolean(name),
+      };
+      conditional = false;
+    }
+    const target = loop ?? state.actions;
+    const deferred = node.type === "command" ? [] : undefined;
+    const childContext = visitNode(
+      source,
+      node,
+      output,
+      context,
+      state,
+      conditional,
+      deferred ?? target,
+    );
+    if (deferred?.length) {
+      pending.push({ deferred, target });
+    }
     for (let index = node.namedChildren.length - 1; index >= 0; index -= 1) {
       const child = node.namedChildren[index];
       if (child) {
-        pending.push({ node: child, context: childContext, state });
+        pending.push({ node: child, context: childContext, state, conditional, loop });
       }
     }
+  }
+  if (rootState.assignmentContext) {
+    output.assignmentScopes.add(rootState.parentCommandId);
   }
   if (
     SHELL_CONTROL_CHARACTERS.test(source) &&
@@ -680,7 +1776,17 @@ function walk(
 
 export async function explainShellCommand(
   source: string,
-  { allowLiteralControlArguments = true } = {},
+  {
+    allowLiteralControlArguments = true,
+    shellArgv = [],
+    env,
+    unknownInheritedEnv,
+  }: {
+    allowLiteralControlArguments?: boolean;
+    shellArgv?: readonly string[];
+    env?: NodeJS.ProcessEnv;
+    unknownInheritedEnv?: boolean;
+  } = {},
 ): Promise<CommandExplanation> {
   assertExplainableShellSource(source);
   const parse = await getBashParserForCommandExplanation();
@@ -693,20 +1799,38 @@ export async function explainShellCommand(
       risks: [],
       hasParseError: tree.rootNode.hasError,
       remainingNodes: MAX_COMMAND_EXPLANATION_NODES,
+      assignmentScopes: new Set(),
     };
+    const actions: FunctionAction[] = [];
     walk(source, tree.rootNode, output, "top-level", {
+      actions,
       allowLiteralControlArguments,
       parse,
+      shellArgv,
+      env,
+      unknownInheritedEnv,
       wrapperPayloadDepth: 0,
       spanBase: ROOT_SPAN_BASE,
     });
-    const topLevelCommands = output.commands.filter((command) => command.context === "top-level");
+    applyShellActions(actions, output, resolvePosixShellOptions(shellArgv));
+    const topLevelCommands: RecordedCommandStep[] = [];
+    const nestedCommands: RecordedCommandStep[] = [];
+    for (const step of output.commands) {
+      if (
+        output.assignmentScopes.has(step.parentCommandId) &&
+        (step.context === "top-level" || step.context === "wrapper-payload")
+      ) {
+        step.assignmentContext ??= { kind: "inert" };
+        output.assignmentScopes.add(step.id);
+      }
+      (step.context === "top-level" ? topLevelCommands : nestedCommands).push(step);
+    }
     const operators = resolveCommandOperators(source, output.commands, output.operatorSources);
     return {
       ok: !output.hasParseError,
       shapes: [...output.shapes],
       topLevelCommands,
-      nestedCommands: output.commands.filter((command) => command.context !== "top-level"),
+      nestedCommands,
       operators,
       risks: output.risks,
     };

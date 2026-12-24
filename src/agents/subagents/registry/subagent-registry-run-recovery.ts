@@ -1,5 +1,5 @@
 import { matchesPersistedClientRunId } from "../../../config/sessions/terminal-status.js";
-import { captureQueuedOperatorRecoverySource } from "../../../gateway/operator-run-recovery-source.js";
+import { captureOrdinaryOperatorRecoverySource } from "../../../gateway/operator-run-recovery-source.js";
 import type { GatewayContextResolver } from "../../../gateway/server-methods/types.js";
 import { captureOperatorToolGatewayContinuationContext } from "../../../gateway/server-plugin-in-process-dispatch.js";
 import {
@@ -41,6 +41,7 @@ import {
   SubagentRegistryMutationRejectedError,
 } from "./subagent-registry-persistence.js";
 import { getLatestSubagentRunByChildSessionKeyFromRuns } from "./subagent-registry-queries.js";
+import { getHeldSubagentReply } from "./subagent-registry-run-pause.js";
 import { SubagentWaitManager } from "./subagent-registry-run-wait.js";
 import type {
   RequesterSettleWakeState,
@@ -427,7 +428,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
       ? await captureOperatorToolGatewayContinuationContext(undefined, { retainRequester: true })
       : undefined;
     const newTaskSource = preserveCompletedRun
-      ? (captureQueuedOperatorRecoverySource(authority?.operatorAuthority) ?? {
+      ? (captureOrdinaryOperatorRecoverySource(authority?.operatorAuthority) ?? {
           kind: "unavailable" as const,
           reason: "no-source" as const,
         })
@@ -599,6 +600,12 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
             completion: {
               required: source.expectsCompletionMessage === true,
               reviewedFinal: replaceParams.reviewedFinal || undefined,
+              ...(!preserveFrozenResultFallback && getHeldSubagentReply(source)
+                ? {
+                    resultText: source.completion?.resultText,
+                    capturedAt: source.completion?.capturedAt,
+                  }
+                : {}),
               fallbackResultText: preserveFrozenResultFallback
                 ? source.completion?.resultText
                 : undefined,

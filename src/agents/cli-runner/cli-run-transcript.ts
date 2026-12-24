@@ -18,6 +18,7 @@ import type { CapturedSessionEntryReadSource } from "../../config/sessions/sessi
 import { bindCliDeliveryMirrorCheckpoint } from "../../config/sessions/session-message-rewrite.js";
 import { resolvePersistedSessionStoreOwnerForTarget } from "../../config/sessions/session-store-owner.js";
 import { withSessionTranscriptHydrationCaller } from "../../config/sessions/session-transcript-hydration-caller.js";
+import { adoptCommittedTranscriptTurnWriter } from "../../config/sessions/session-transcript-turn-state.js";
 import {
   captureOwnedTranscriptWriteAssertion,
   SessionTranscriptWriterClaimReboundError,
@@ -175,6 +176,8 @@ export async function persistApprovedCliUserTurnTranscript(
   if (!persisted && !recorder.hasPersisted() && (await recorder.resolveMessage())) {
     recorder.markBlocked();
   }
+  // A passing before_agent_run gate can defer the writer claim until this commit.
+  adoptCommittedTranscriptTurnWriter(params.sessionEntry, persisted?.sessionEntry);
   const replayPrompt = params.imagePrompt ?? params.prompt;
   if (
     recorder.hasPersisted() &&
@@ -218,8 +221,8 @@ export async function buildCliAssistantTranscriptUsage(params: {
     if (parentCost) {
       counters.cost = parentCost;
     }
-    let measured = Boolean(parentCost);
-    let partial = params.childUsage.incomplete || !parentCost;
+    let measured = parentCost !== undefined && parentCost.status !== "unavailable";
+    let partial = params.childUsage.incomplete || !parentCost || parentCost.status !== undefined;
     counters.contextUsage ??= { state: "unavailable" };
     let unmeasured = unmeasuredCacheInput(counters);
     for (const { model, usage } of params.childUsage.calls) {
@@ -238,7 +241,8 @@ export async function buildCliAssistantTranscriptUsage(params: {
         counters.cacheWrite1h = (counters.cacheWrite1h ?? 0) + usage.cacheWrite1h;
       }
       if (cost) {
-        measured = true;
+        measured ||= cost.status !== "unavailable";
+        partial ||= cost.status !== undefined;
         counters.cost.total += cost.total;
       } else {
         partial = true;
@@ -258,7 +262,12 @@ export async function buildCliAssistantTranscriptUsage(params: {
     agentDir: params.agentDir,
   });
   const cost = rates ? estimateTranscriptUsageCost(counters, rates) : undefined;
-  return cost ? { usage: { ...counters, cost }, costUsd: cost.total } : { usage: counters };
+  return cost
+    ? {
+        usage: { ...counters, cost },
+        ...(cost.status ? {} : { costUsd: cost.total }),
+      }
+    : { usage: counters };
 }
 
 export async function persistCliAssistantTranscript(params: {

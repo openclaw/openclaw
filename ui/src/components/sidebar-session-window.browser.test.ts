@@ -136,3 +136,37 @@ it("keeps enlarged child groups apart when child loading settles after reopening
     await waitForSolid(separated);
   }
 });
+
+it("remeasures mounted rows when content above an overflowing list resizes", async () => {
+  const keys = Array.from({ length: 40 }, (_, i) => `agent:main:dashboard:task-${i}`);
+  const { sidebar } = await mountSidebar(
+    createGateway(createTestGatewayClient(async () => ({}))),
+    createSessionsHarness("main", keys).sessions,
+  );
+  sidebar.style.cssText = "display:block;width:320px;height:700px";
+  const scroller = sidebar.querySelector<HTMLElement>(".sidebar-shell__body")!;
+  scroller.style.cssText = "height:600px;flex:none;overflow:auto";
+  sidebar.connected = true;
+  const mounted = () => sidebar.querySelectorAll("[data-session-window-key]").length;
+  const settledCount = async () => {
+    let previous = -1;
+    await waitForSolid(async () => {
+      const count = mounted();
+      const stable = count === previous;
+      previous = count;
+      await new Promise<void>((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+      });
+      expect(stable && count > 0 && count < keys.length).toBe(true);
+    });
+    return previous;
+  };
+  const initial = await settledCount();
+  const width = scroller.clientWidth;
+  const list = sidebar.querySelector<HTMLElement>(".sidebar-recent-sessions")!;
+  list.style.paddingTop = "300px";
+  await waitForSolid(() => expect(mounted()).toBeLessThan(initial));
+  list.style.paddingTop = "";
+  await waitForSolid(() => expect(mounted()).toBe(initial));
+  expect(scroller.clientWidth).toBe(width);
+});

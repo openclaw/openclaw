@@ -248,7 +248,7 @@ describe("device worker placement dispatch", () => {
     await expect(
       harness.service.dispatch(request, (placement) => states.push(placement.state)),
     ).rejects.toThrow(
-      "device worker node offline-device requires an update before it can host sessions; run openclaw update, then reconnect it (for a headless node, run openclaw node restart)",
+      "device worker node offline-device requires an update before it can host sessions; stop the node, run openclaw update, then start the node again. If the update succeeds but the device is still refused, this Gateway may need a newer release than the device's update channel offers",
     );
 
     expect(states).toEqual(["requested", "failed"]);
@@ -259,7 +259,7 @@ describe("device worker placement dispatch", () => {
       state: "failed",
       environmentId: null,
       recoveryError: expect.stringContaining("run openclaw update"),
-      terminalReason: expect.stringContaining("run openclaw node restart"),
+      terminalReason: expect.stringContaining("run openclaw update, then start the node again"),
       terminalAtMs: 1_000,
     });
   });
@@ -280,6 +280,12 @@ describe("device worker placement dispatch", () => {
       nodeDeviceId: "device-1",
       sshEndpoint: null,
       sharedHost: true,
+      bootstrapReceipt: {
+        bundleHash: "a".repeat(64),
+        openclawVersion: VERSION,
+        protocolFeatures: [] as string[],
+        installKind: "bundle",
+      },
     } as const;
     vi.mocked(harness.environments.createWithRequest).mockResolvedValue(nodeEnvironment);
     vi.mocked(harness.environments.get).mockImplementation((environmentId) => {
@@ -289,6 +295,7 @@ describe("device worker placement dispatch", () => {
       return vi.mocked(harness.environments.attachSession).mock.calls.length > 0
         ? {
             ...harness.attached,
+            bootstrapReceipt: nodeEnvironment.bootstrapReceipt,
             providerId: "device",
             profileId: "device:device-1",
             nodeDeviceId: "device-1",
@@ -627,7 +634,7 @@ describe("device worker placement dispatch", () => {
   });
 
   it.each([
-    ["a node without sandbox exec", {}, "run openclaw update, then reconnect"],
+    ["a node without sandbox exec", {}, "run openclaw update, then start the node again"],
     [
       "a container-isolated node",
       { sandboxExecIsolation: "container" as const },
@@ -658,46 +665,34 @@ describe("device worker placement dispatch", () => {
     ).resolves.toMatchObject({ ok: true });
   });
 
-  it("never hands a descriptor to a same-version local worker with the older strict parser", async () => {
+  it("refuses a cloud node whose installed build lacks the current launch contract", async () => {
     const harness = await createHarness(database, placementStore);
     bindDeviceWorkerAvailability(harness.environments, async () => ({
       available: true,
       node: deviceProof(),
     }));
+    const request = prepareCloudNodeDispatch(harness);
     vi.mocked(harness.environments.createWithRequest).mockResolvedValue({
       ...harness.ready,
-      providerId: "device",
-      profileId: "device:device-1",
-      profileSnapshot: { install: "bundle", settings: { device: "device-1" } },
-      leaseId: "device-lease-1",
+      providerId: "generic-cloud-node",
+      nodeDeviceId: "device-1",
       sshEndpoint: null,
       bootstrapReceipt: {
         bundleHash: "a".repeat(64),
         openclawVersion: VERSION,
         protocolFeatures: [WORKER_EXECUTION_CONTEXT_PROTOCOL_FEATURE],
-        installKind: "local",
+        installKind: "bundle",
       },
-      sharedHost: true,
-      tunnelStatus: "stopped",
     });
-    const request = {
-      ...OPENCLAW_REQUEST,
-      profileId: "device:device-1",
-      deviceId: "device-1",
-      inheritedProfile: {
-        providerId: "device",
-        profileSnapshot: { install: "bundle" as const, settings: { device: "device-1" } },
-      },
-    };
 
     await expect(harness.service.dispatch(request)).rejects.toThrow(
       "current worker launch contract",
     );
 
     expect(harness.environments.startTunnel).not.toHaveBeenCalled();
-    expect(harness.environments.destroy).toHaveBeenCalledWith(harness.ready.environmentId);
     expect(harness.placements.current()).toMatchObject({ state: "failed" });
   });
+
   it("adopts an offline paired-device placement without eagerly starting its tunnel", async () => {
     const harness = await createHarness(database, placementStore);
     await harness.environments.attachSession({

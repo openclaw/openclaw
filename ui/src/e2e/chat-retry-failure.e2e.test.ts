@@ -1245,7 +1245,7 @@ suite.define(() => {
       ]);
       await chat(gateway, runId, "error", { errorMessage: summary });
       await gateway.setMethodDelay("sessions.abort", null);
-      const offer = page.getByRole("button", { name: /^Try at / });
+      const offer = page.getByRole("button", { name: /^Try again at / });
       await offer.waitFor();
       await gateway.setMethodDelay("sessions.messages.subscribe", "forever");
       await offer.click();
@@ -1279,7 +1279,7 @@ suite.define(() => {
       expect(await card.locator(".chat-run-failure__retry").allTextContents()).toEqual([
         "Try again",
       ]);
-      expect(await card.getByRole("button", { name: /^Try at / }).count()).toBe(0);
+      expect(await card.getByRole("button", { name: /^Try again at / }).count()).toBe(0);
       expect(await retry.evaluate((button) => button.classList.contains("primary"))).toBe(true);
       await retry.click();
       await expect.poll(async () => (await gateway.getRequests("chat.send")).length).toBe(2);
@@ -1289,7 +1289,54 @@ suite.define(() => {
     });
   });
 
-  it.each(["automatic", "return", "continue", "expire", "same provider", "no reset"] as const)(
+  it("opens model choices from a failed reply with the phone composer at rest", async () => {
+    await suite.withPage(
+      { viewport: { width: 360, height: 820 }, isMobile: true, hasTouch: true },
+      async ({ page }) => {
+        const runId = "limited-reply";
+        const now = Date.now();
+        const cause = { provider: "fixture", model: "example", failoverReason: "rate_limit" };
+        const gateway = await installMockGateway(page, {
+          sessionKey,
+          sessions: [
+            {
+              key: sessionKey,
+              status: "failed",
+              lastRunId: runId,
+              modelProvider: "fixture",
+              model: "example",
+            },
+          ],
+          models: [{ id: "example", name: "Example", provider: "fixture", available: true }],
+          historyMessages: [
+            message("user", prompt, now - 1, ["input", 1, runId]),
+            message("custom", summary, now, ["failure", 2, runId], {
+              customType: "run-failed-before-reply",
+              openclawRunError: { runId, summary, cause },
+            }),
+          ],
+        });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+        await page.locator('[data-composer-resting="true"]').waitFor();
+        await page.getByRole("button", { name: "Choose another model", exact: true }).tap();
+        await page
+          .locator(".chat-controls__model-menu [data-chat-model-option]:visible")
+          .first()
+          .waitFor();
+        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+      },
+    );
+  });
+
+  it.each([
+    "automatic",
+    "Claude automatic",
+    "return",
+    "continue",
+    "expire",
+    "same provider",
+    "no reset",
+  ] as const)(
     "offers immediate recovery only on a confirmed replacement route during a limit: %s",
     async (finish) => {
       await suite.withPage({ locale: "en-US" }, async ({ page }) => {
@@ -1297,7 +1344,12 @@ suite.define(() => {
         const resetAt = now + 30 * 60_000;
         const knownReset = finish !== "no reset";
         await page.clock.install({ time: now });
-        const limited = { modelProvider: "fixture", model: "example" };
+        const claude = finish === "Claude automatic";
+        const limited = {
+          modelProvider: claude ? "anthropic" : "fixture",
+          model: "example",
+          ...(claude && { agentRuntime: { id: "claude-cli", source: "session" as const } }),
+        };
         const sibling = { modelProvider: "fixture", model: "example-small" };
         const alternate = { modelProvider: "alternate", model: "replacement" };
         const row = { key: sessionKey, kind: "direct" as const, sessionId: "route-fixture" };
@@ -1337,7 +1389,8 @@ suite.define(() => {
         const { runId } = await openRun(page, gateway);
         await page.getByRole("button", { name: "Stop", exact: true }).waitFor();
         const cause = {
-          provider: limited.modelProvider,
+          provider: claude ? "claude-cli" : limited.modelProvider,
+          ...(claude && { providerErrorCode: "claude_five_hour_limit" }),
           model: limited.model,
           failoverReason: "rate_limit",
           ...(knownReset ? { rateLimitResetAt: resetAt } : {}),
@@ -1368,14 +1421,14 @@ suite.define(() => {
         await chat(gateway, runId, "error", { errorMessage: summary, errorDetail: cause });
         const failure = page.locator(".chat-run-failure-row");
         const picker = failure.getByRole("button", { name: "Choose another model", exact: true });
-        const offer = failure.getByRole("button", { name: /^Try at / });
+        const offer = failure.getByRole("button", { name: /^Try again at / });
         const proceed = failure.getByRole("button", { name: "Continue", exact: true });
         const actions = failure.locator(".chat-run-failure__action");
         const scheduled = async () => {
           await offer.waitFor();
           expect(await actions.allTextContents()).toEqual([
             "Choose another model",
-            expect.stringMatching(/^Try at /),
+            expect.stringMatching(/^Try again at /),
           ]);
           expect(await offer.evaluate((button) => button.classList.contains("primary"))).toBe(true);
         };
@@ -1422,12 +1475,16 @@ suite.define(() => {
         if (knownReset) {
           await cancel.waitFor();
           expect(await actions.allTextContents()).toEqual(["Choose another model", "Cancel"]);
-          if (finish === "automatic") {
+          if (finish === "automatic" || claude) {
             await page.clock.fastForward(29 * 60_000);
             expect(await gateway.getRequests("chat.send")).toHaveLength(1);
             await page.clock.fastForward(61_000);
             expect(await gateway.waitForRequest("chat.send", { after: 1 })).toMatchObject({
-              params: { idempotencyKey: "retry:" + runId },
+              params: {
+                idempotencyKey: "retry:" + runId,
+                message:
+                  "Continue from where you stopped. Check which actions already completed before retrying anything.",
+              },
             });
             await failure.waitFor({ state: "detached" });
             await page.clock.fastForward(30 * 60_000);
@@ -1574,14 +1631,14 @@ suite.define(() => {
       const row = page.locator(".chat-run-failure-row");
       const card = row.locator(".chat-run-failure--card");
       const description = card.locator(".chat-run-failure__description");
-      const offer = card.getByRole("button", { name: /^Try at / });
+      const offer = card.getByRole("button", { name: /^Try again at / });
       const cancel = card.getByRole("button", { name: "Cancel", exact: true });
       const draft = page.locator(".agent-chat__input textarea");
       const expectOffer = async () => {
         await offer.waitFor();
         expect(await card.locator(".chat-run-failure__action").allTextContents()).toEqual([
           "Choose another model",
-          expect.stringMatching(/^Try at /),
+          expect.stringMatching(/^Try again at /),
         ]);
         expect(await offer.evaluate((button) => button.classList.contains("primary"))).toBe(true);
       };

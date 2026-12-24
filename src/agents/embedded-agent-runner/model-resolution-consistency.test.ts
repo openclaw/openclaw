@@ -444,10 +444,11 @@ describe("embedded model resolution consistency", () => {
       baseUrl: "https://chatgpt.example/codex",
       compat,
     };
-    const { modelThinkingCapability: capability } = prepareModelRunCapabilities(
-      [[prepared], [configured]],
-      [PROVIDER, STATIC_MODEL_ID, "codex"],
-    );
+    const { modelThinkingCapability: capability } = prepareModelRunCapabilities({
+      entry: prepared,
+      configuredEntry: configured,
+      agentRuntime: "codex",
+    });
     expect(capability).toEqual({
       provider: PROVIDER,
       modelId: STATIC_MODEL_ID,

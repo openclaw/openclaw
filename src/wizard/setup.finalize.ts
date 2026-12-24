@@ -31,6 +31,8 @@ import {
 import type { OnboardOptions } from "../commands/onboard-types.js";
 import type { requestOnboardingWelcome } from "../commands/onboard-welcome.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { detectServiceContainer } from "../daemon/container-host.js";
+import { hasOrphanedGatewayStartupEntry } from "../daemon/schtasks-layout.js";
 import { isGatewayServiceInstalled } from "../daemon/service-load-state.js";
 import {
   describeGatewayServiceRestart,
@@ -59,6 +61,7 @@ import {
   resolveGatewayLocalPassword,
 } from "./setup.finalize-gateway-auth.js";
 import { resolveWebSearchCredentialSummary } from "./setup.finalize-search.js";
+import { resolveOnboardingContainerBlock } from "./setup.gateway-service-offer.js";
 import { getLocalizedGatewayDaemonRuntimeOptions } from "./setup.service-runtime.js";
 import type { GatewayWizardSettings, WizardFlow } from "./setup.types.js";
 
@@ -117,8 +120,11 @@ export type GatewayServiceSetupOutcome =
       status: "ready";
       action: "installed" | "started" | "reused" | "restarted" | "restart-scheduled";
     }
-  | { status: "skipped"; reason: "explicit" | "systemd-unavailable" | "external" }
-  | { status: "failed"; error: string };
+  | {
+      status: "skipped";
+      reason: "explicit" | "systemd-unavailable" | "external" | "container-host";
+    }
+  | { status: "failed"; error: string; reason?: "container-host" };
 
 function buildGatewayRecoveryProjection(params: {
   gateway: GatewayServiceSetupOutcome;
@@ -132,6 +138,14 @@ function buildGatewayRecoveryProjection(params: {
   const notDetected = t("wizard.finalize.gatewayNotDetected");
   if (params.reachable && gateway.status !== "failed") {
     return { detail: t("wizard.finalize.gatewayReachable"), summary: t("wizard.guided.complete") };
+  }
+  if (gateway.status !== "ready" && gateway.reason === "container-host") {
+    const lines = [
+      ...(params.reachable ? [] : [notDetected]),
+      ...(gateway.status === "failed" ? [gateway.error] : []),
+      t("wizard.finalize.startGatewayNow", { command: formatCliCommand("openclaw gateway run") }),
+    ];
+    return { detail: lines.join("\n"), summary: lines.join(" ") };
   }
   if (gateway.status === "ready") {
     const service = params.serviceLabel ?? t("wizard.finalize.gatewayService");
@@ -171,9 +185,13 @@ function buildGatewayRecoveryProjection(params: {
       notDetected,
       t("wizard.finalize.noBackgroundGatewayExpected"),
       startGuidance,
-      t("wizard.finalize.rerunInstallDaemon", {
-        command: formatCliCommand("openclaw onboard --install-daemon"),
-      }),
+      ...(detectServiceContainer(process.env)
+        ? []
+        : [
+            t("wizard.finalize.rerunInstallDaemon", {
+              command: formatCliCommand("openclaw onboard --install-daemon"),
+            }),
+          ]),
       t("wizard.finalize.skipHealthNextTime", {
         command: formatCliCommand("openclaw onboard --skip-health"),
       }),
@@ -217,6 +235,24 @@ export async function ensureGatewayServiceForOnboarding(params: {
       ),
       containerWithoutUserSystemd ? t("wizard.finalize.containerRuntimeTitle") : "Systemd",
     );
+  }
+
+  const containerBlock =
+    linuxWithoutUserSystemd || opts.installDaemon === false
+      ? undefined
+      : await resolveOnboardingContainerBlock();
+  if (containerBlock) {
+    await prompter.note(
+      [containerBlock.message, ...containerBlock.hints].join("\n"),
+      t("wizard.finalize.gatewayService"),
+    );
+    return {
+      gateway:
+        opts.installDaemon === true
+          ? { status: "failed", error: containerBlock.message, reason: "container-host" }
+          : { status: "skipped", reason: "container-host" },
+      containerWithoutUserSystemd,
+    };
   }
 
   if (process.platform === "linux" && systemdAvailable && opts.installDaemon !== false) {
@@ -311,7 +347,10 @@ export async function ensureGatewayServiceForOnboarding(params: {
           { value: "skip", label: t("common.skip") },
         ],
       }));
-    if (action === "restart") {
+    if (
+      action === "restart" &&
+      !(process.platform === "win32" && (await hasOrphanedGatewayStartupEntry(process.env)))
+    ) {
       let restartDoneMessage = t("wizard.finalize.gatewayService");
       const progress = prompter.progress(t("wizard.finalize.gatewayService"));
       try {
@@ -330,7 +369,7 @@ export async function ensureGatewayServiceForOnboarding(params: {
       } finally {
         progress.stop(restartDoneMessage);
       }
-    } else if (action === "reinstall") {
+    } else if (action !== "skip") {
       shouldInstall = true;
     }
   }
@@ -426,9 +465,9 @@ export async function ensureGatewayServiceForOnboarding(params: {
 
 export async function finalizeSetupWizard(
   options: FinalizeOnboardingOptions,
-): Promise<{ launchedTui: boolean }> {
+): Promise<{ launchedTui: boolean; requestedServiceFailed?: true }> {
   const { flow, opts, baseConfig, nextConfig, settings, prompter, runtime } = options;
-  let gatewayProbe: { ok: boolean; detail?: string } = { ok: true };
+  let gatewayProbe: { ok: boolean; detail?: string } = { ok: false };
   let gatewayHealthCheckFailed = false;
   let resolvedGatewayPassword = "";
   let sessionGateway: OnboardingGatewayProcess | undefined;
@@ -470,8 +509,10 @@ export async function finalizeSetupWizard(
     });
   }
 
+  const requestedServiceFailed = opts.installDaemon === true && gateway.status === "failed";
   const startedService = gateway.status === "ready" && gateway.action !== "reused";
   const skipHealth = opts.skipHealth && !sessionGateway;
+  const skipGatewayCheck = skipHealth && opts.skipUi === true && gateway.status === "skipped";
   const setupSignal = getAsyncWorkSignal();
   try {
     if (!skipHealth) {
@@ -597,7 +638,7 @@ export async function finalizeSetupWizard(
     };
     const displayLinks = await resolveAdvertisedControlUiLinks(controlUiLinkOptions);
     const probeLinks = resolveLocalControlUiProbeLinks(controlUiLinkOptions);
-    if (skipHealth || (!gatewayProbe.ok && gateway.status !== "failed")) {
+    if (!skipGatewayCheck && (skipHealth || (!gatewayProbe.ok && gateway.status !== "failed"))) {
       const probeOptions = {
         url: probeLinks.wsUrl,
         token: settings.authMode === "token" ? settings.gatewayToken : undefined,
@@ -616,7 +657,10 @@ export async function finalizeSetupWizard(
     const controlUiEnabled =
       nextConfig.gateway?.controlUi?.enabled ?? baseConfig.gateway?.controlUi?.enabled ?? true;
     let dashboardReady = controlUiEnabled && opts.skipUi === true;
-    if (!opts.skipUi && controlUiEnabled && gatewayProbe.ok) {
+    // A failed reinstall can leave the old Gateway reachable. Waiting for its
+    // dashboard delays recovery and cancellation can discard the failure.
+    const shouldLaunchTui = !opts.skipUi && !requestedServiceFailed;
+    if (shouldLaunchTui && controlUiEnabled && gatewayProbe.ok) {
       let progress: ReturnType<WizardPrompter["progress"]> | undefined;
       try {
         const target = await resolveControlUiHandoffTarget({
@@ -656,11 +700,13 @@ export async function finalizeSetupWizard(
         progress?.stop();
       }
     }
-    const gatewayStatusLine = gatewayProbe.ok
-      ? t("wizard.finalize.gatewayReachable")
-      : t("wizard.finalize.gatewayNotDetectedStatus", {
-          detail: gatewayProbe.detail ? ` (${gatewayProbe.detail})` : "",
-        });
+    const gatewayStatusLine = skipGatewayCheck
+      ? undefined
+      : gatewayProbe.ok
+        ? t("wizard.finalize.gatewayReachable")
+        : t("wizard.finalize.gatewayNotDetectedStatus", {
+            detail: gatewayProbe.detail ? ` (${gatewayProbe.detail})` : "",
+          });
     const windowsFirewallLines = formatWindowsGatewayFirewallGuidance({
       bind: settings.bind,
     });
@@ -721,7 +767,6 @@ export async function finalizeSetupWizard(
     );
 
     let launchedTui = false;
-    const shouldLaunchTui = !opts.skipUi;
     const requestWelcome = gatewayProbe.ok ? options.requestWelcome : undefined;
 
     if (shouldLaunchTui) {
@@ -881,6 +926,10 @@ export async function finalizeSetupWizard(
 
     await prompter.note(t("wizard.finalize.whatNow"), t("wizard.finalize.whatNowTitle"));
 
+    if (skipGatewayCheck) {
+      return { launchedTui: false };
+    }
+
     await prompter.outro(
       !gatewayProbe.ok || gateway.status === "failed"
         ? buildGatewayRecoveryProjection({
@@ -921,15 +970,7 @@ export async function finalizeSetupWizard(
             ? {
                 config: nextConfig,
                 boundGateway: {
-                  url: usesLocalPassword
-                    ? resolveLocalControlUiProbeLinks({
-                        bind: nextConfig.gateway?.bind ?? "loopback",
-                        port: settings.port,
-                        customBindHost: nextConfig.gateway?.customBindHost,
-                        basePath: undefined,
-                        tlsEnabled: nextConfig.gateway?.tls?.enabled === true,
-                      }).wsUrl
-                    : displayLinks.wsUrl,
+                  url: probeLinks.wsUrl,
                   ...(settings.authMode === "token" && settings.gatewayToken
                     ? { token: settings.gatewayToken }
                     : {}),
@@ -953,7 +994,7 @@ export async function finalizeSetupWizard(
       launchedTui = true;
     }
 
-    return { launchedTui };
+    return { launchedTui, ...(requestedServiceFailed ? { requestedServiceFailed } : {}) };
   } finally {
     readinessAbort.abort();
     if (sessionGateway) {

@@ -11,6 +11,7 @@ import {
 } from "../plugins/hook-agent-context.js";
 import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import { chatRef } from "../sessions/chat-ref.js";
+import { isHostGeneratedInputProvenance } from "../sessions/input-provenance.js";
 import { sleep } from "../utils/sleep.js";
 import {
   hasAcceptedSessionSpawn,
@@ -19,7 +20,7 @@ import {
 import { bindOperatorModelExecution, readRunOperatorAuthority } from "./admitted-run-context.js";
 import type { CliOutput } from "./cli-output-contracts.js";
 import { isClaudeForegroundAgentToolName } from "./cli-output-records.js";
-import { resolveCliAssistantRows } from "./cli-runner/assistant-identity.js";
+import { resolveCliAssistantRows } from "./cli-runner/assistant-rows.js";
 import { runCliBeforeAgentReply } from "./cli-runner/before-agent-reply.js";
 import { readClaudeChildUsage } from "./cli-runner/claude-child-usage.js";
 import { acceptsCliLiveSession } from "./cli-runner/cli-live-session-registry.js";
@@ -692,9 +693,16 @@ async function runPreparedCliAgentOwned(
           runParams: params,
           ...resolveCliAssistantRows({
             output,
+            preserveNativeWrites:
+              params.privateCompletion ||
+              isHostGeneratedInputProvenance(params.inputProvenance) ||
+              hookRunner?.hasHooks("before_message_write"),
             deliveryText:
               !params.privateCompletion && output.preToolText?.length
-                ? (preparedReply.textParts?.join("\n\n") ?? assistantText)
+                ? ((
+                    (assistantText ? output.streamedTextParts : undefined) ??
+                    preparedReply.textParts
+                  )?.join("\n\n") ?? assistantText)
                 : undefined,
             finalMessageText: preparedReply.nativeFinalText,
             cliSessionId: effectiveCliSessionId,
@@ -728,6 +736,18 @@ async function runPreparedCliAgentOwned(
           usedHistoryPrompt,
           userTurnHandled,
         });
+        const { status: costStatus, total: costTotal } = pricedUsage.usage.cost;
+        if (
+          runResult.meta.agentMeta?.usage &&
+          (costStatus === "partial" || costStatus === "unavailable")
+        ) {
+          // Raw usage would be priced again later, without the child calls or their missing prices.
+          runResult.meta.agentMeta.usage = {
+            ...runResult.meta.agentMeta.usage,
+            cost: costTotal > 0 ? { total: costTotal } : undefined,
+            costStatus: costTotal > 0 ? "partial" : "unavailable",
+          };
+        }
         if (childUsage && runResult.meta.agentMeta) {
           const { totalTokens: _pricedTotal, ...buckets } = pricedUsage.usage;
           const parent = output.diagnosticUsage;

@@ -52,7 +52,9 @@ chosen agent and model: native search, a managed provider, disabled, or unavaila
 - **Test search** runs a query through the managed provider (normal billing). **Test in chat** opens an unsent chat to check native search.
 
 When no managed provider is configured, `web_search` is left out of the agent's tools, and turns
-without native search get a short setup hint instead.
+without native search direct you to **Plugins** in the Control UI to choose a web search plugin.
+When a public HTTPS link is available, the hint opens the Web category with the web-search filter. Otherwise, it names the Plugins page without a link. A Control UI without capability filters shows the full Web category.
+In a terminal, run `openclaw configure --section web`. If the Control UI is disabled, the hint gives only this command.
 
 ## Choosing a provider
 
@@ -166,13 +168,12 @@ type WebSearchOutput =
     };
 ```
 
-External plugin payloads that match neither `results` nor `answer` pass through as `raw`.
+`raw` is used for external plugins with another format.
 Provider-specific fields such as scores and excerpts are dropped; use the provider's own tool when
 you need them.
 
-Provider text is wrapped as untrusted external content. URLs must be http(s), and `published` must
-be an ISO date. Structured results share a 20,000-character budget; truncated output sets
-`truncated: true`.
+Provider text is marked as untrusted external content. Results share a 20,000-character budget;
+cut output sets `truncated: true`.
 
 If a provider signs in through a model auth profile (for example Grok through xAI OAuth) and the
 sign-in expires, send `/login <id>` from a private chat or Control UI session, or run
@@ -210,6 +211,22 @@ auto-detection; select them with `tools.web.search.provider` or `openclaw config
   SecretRef is resolved.
 </Note>
 
+## Native Anthropic web search
+
+Claude models using the direct Anthropic Messages API (provider `anthropic`, API `anthropic-messages`)
+use Anthropic's hosted `web_search` automatically. No separate search-provider key is needed;
+Anthropic charges per search on its API. If a search fee is not included in the reported cost,
+OpenClaw marks the token-cost estimate as partial. If your organization disables web search in
+Claude Console, ordinary chat can still answer without hosted search.
+This applies to Anthropic's official API endpoint, not compatible proxies, Bedrock, or Vertex.
+[ClawRouter Claude routes](/providers/clawrouter#hosted-web-search) use hosted search only when the
+catalog for your key includes it on the selected Messages route.
+
+Set `tools.web.search.provider` to a managed provider such as `brave` to use it instead.
+Set `tools.web.search.enabled: false` or deny `web_search` in
+[tool policy](/gateway/sandbox-vs-tool-policy-vs-elevated) to remove both options. Sandbox network
+settings do not disable hosted search: Anthropic runs the search on its servers.
+
 ## Native OpenAI web search
 
 Direct OpenAI Responses models (`api: "openai-responses"`, provider `openai`, no base URL or an official
@@ -219,21 +236,20 @@ managed search instead, or `tools.web.search.enabled: false` to disable both.
 
 Denying `web_search` in [tool policy](/gateway/sandbox-vs-tool-policy-vs-elevated) (for example
 `tools.deny: ["web_search"]`) also removes the hosted tool. Sandbox network settings such as
-`network: "none"` do not, because hosted search runs on OpenAI's servers. The hosted tool can add
-input tokens to each request (about 4.4k in one measurement on `gpt-6.2-sol`), so deny it on agents that
-don't need it.
+`network: "none"` do not, because hosted search runs on OpenAI's servers. The hosted tool adds
+input tokens to each request, so deny it on agents that don't need it.
 
 ## Native Codex web search
 
 The Codex app-server runtime uses Codex's hosted `web_search` automatically when web search is enabled and
-no managed provider is selected. The two are never offered together. Configure hosted search with
+no managed provider is selected. Configure hosted search with
 `tools.web.search.openaiCodex.*`:
 
 | Key              | Effect                                                                                                                                                                     |
 | ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `enabled`        | `false` opts out of Codex-hosted search; managed providers stay available. `true` also enables hosted search for `openai/*` models with `api: "openai-chatgpt-responses"`. |
 | `mode`           | `"cached"` (default) or `"live"`. Unrestricted app-server turns resolve `"cached"` to live access.                                                                         |
-| `allowedDomains` | Restricts hosted `web_search` and managed `web_fetch` on turns with native hosted search, and blocks automatic managed fallback.                                           |
+| `allowedDomains` | Restricts hosted `web_search`, and `web_fetch` on turns with hosted search, to these domains. Also turns off automatic fallback to a managed provider.                     |
 | `contextSize`    | Search context size hint: `"low"`, `"medium"`, or `"high"`.                                                                                                                |
 | `userLocation`   | Approximate `country`, `region`, `city`, and `timezone`.                                                                                                                   |
 
@@ -279,16 +295,11 @@ On Claude Code (`claude-cli`) turns, native `WebSearch` is billed to the Claude 
 Native `WebFetch` is unavailable; use `web_fetch`. See
 [CLI backends](/gateway/cli-backends#keeping-claude-code-orchestration-tools-on-managed-turns).
 
-Other external harnesses own their native tools.
-
 ## Network safety
 
-Managed `web_search` calls block private, loopback, link-local, and metadata destinations. For the provider's
-own hostname only, fake-IP DNS answers from Surge, Clash, and sing-box in `198.18.0.0/15` and `fc00::/7` are
-allowed. Codex Hosted Search uses Codex's own network access.
-
-For `web_fetch`, enable `tools.web.fetch.ssrfPolicy.allowRfc2544BenchmarkRange` and
-`tools.web.fetch.ssrfPolicy.allowIpv6UniqueLocalRange` only when a trusted proxy owns those ranges.
+Managed `web_search` calls block private, loopback, link-local, and metadata destinations. They still
+work behind fake-IP proxies such as Surge, Clash, and sing-box. For `web_fetch` behind such a proxy, see
+[Limits and safety](/tools/web-fetch#limits-and-safety). Codex Hosted Search uses Codex's own network access.
 
 ## Config
 

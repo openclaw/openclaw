@@ -7,11 +7,9 @@ title: "Microsoft Teams authentication"
 sidebarTitle: "Authentication"
 ---
 
-Federated authentication for the Teams bot, and how it compares with a client secret.
-
 ## Federated authentication (certificate plus managed identity)
 
-For production, OpenClaw supports **federated authentication** as an alternative to client secrets, via `channels.msteams.authType: "federated"`. Two methods:
+By default, the bot signs in with a client secret (`appPassword`). To use a certificate or an Azure managed identity instead, set `channels.msteams.authType: "federated"`.
 
 ### Option A: Certificate-based authentication
 
@@ -48,17 +46,10 @@ Use a PEM certificate registered with your Entra ID app registration.
 
 Use Azure Managed Identity for passwordless authentication on Azure infrastructure (AKS, App Service, Azure VMs).
 
-**How it works:**
-
-1. The bot pod/VM has a managed identity (system- or user-assigned).
-2. A federated identity credential links the managed identity to the Entra ID app registration.
-3. At runtime, OpenClaw uses `@azure/identity` to acquire tokens from the Azure IMDS endpoint.
-4. The token is passed to the Teams SDK for bot authentication.
-
 **Prerequisites:**
 
-- Azure infrastructure with managed identity enabled (AKS workload identity, App Service, VM).
-- Federated identity credential created on the Entra ID app registration.
+- Azure infrastructure with a system- or user-assigned managed identity.
+- A federated identity credential on the Entra ID app registration that links it to the managed identity.
 - Network access to IMDS (`169.254.169.254:80`) from the pod/VM.
 
 **Config (system-assigned managed identity):**
@@ -131,6 +122,4 @@ For AKS deployments using workload identity:
 | **Certificate**      | `authType: "federated"` + `certificatePath`    | No shared secret over network      | Certificate management overhead       |
 | **Managed Identity** | `authType: "federated"` + `useManagedIdentity` | Passwordless, no secrets to manage | Azure infrastructure required         |
 
-`certificateThumbprint` can be set alongside `certificatePath` but is not read by the auth path; it is accepted for forward compatibility only.
-
-**Default:** when `authType` is unset, OpenClaw uses client-secret authentication (`appPassword`). Existing configs keep working unchanged.
+`certificateThumbprint` is accepted but not used.

@@ -6,7 +6,7 @@ import { readGatewayOperatorAccess } from "../../app/operator-access.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { registerOpenClawIdEnglish } from "../../i18n/locales/en-openclaw-id.ts";
 import { pauseOwnerApprovalNotifications } from "../../lib/openclaw-id/owner-approval-notifications.ts";
-import type { FormerPeople } from "../../lib/openclaw-id/remote-setup.ts";
+import { canSetUpRemoteAccess, type FormerPeople } from "../../lib/openclaw-id/remote-setup.ts";
 import type { OpenClawIdStatusResult } from "../../lib/openclaw-id/types.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
@@ -28,7 +28,7 @@ export function remoteSetupAction(gateway: ApplicationGateway) {
   return menus.get(gateway)?.();
 }
 function remoteSetupMode(status: OpenClawIdStatusResult) {
-  if (status.channel !== "local_operator" || status.status.state === "off") {
+  if (!canSetUpRemoteAccess(status) || status.status.state === "off") {
     return null;
   }
   if (status.pendingSetup) {
@@ -43,7 +43,7 @@ function remoteSetupMode(status: OpenClawIdStatusResult) {
   return !status.link.linked &&
     status.protocol?.active === null &&
     status.protocol.offered === "v2" &&
-    status.remoteAccessSetup === "local"
+    status.remoteAccessSetup !== null
     ? "setup"
     : null;
 }
@@ -166,8 +166,8 @@ export function RemoteSetupBanner(props: {
       (mode === "resume" ||
         mode === "people" ||
         (mode === "upgrade" &&
-          ((status.upgrade?.state !== "available" && status.upgrade?.state !== "unavailable") ||
-            interrupted(status.upgrade.hostname))))
+          status.upgrade?.state !== "unavailable" &&
+          (status.upgrade?.state !== "available" || interrupted(status.upgrade.hostname))))
     ) {
       void open();
     }

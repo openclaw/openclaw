@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { migrateWorkerPlacementExecutionMode } from "../../commands/doctor-worker-placement-execution-mode.js";
 import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
@@ -50,7 +51,7 @@ async function fixture() {
       environmentId,
       providerId: "synthetic",
       profileId: "retained",
-      profileSnapshot: { install: "bundle", settings: {} },
+      profileSnapshot: { install: "bundle", settings: {}, executionMode: "worker-turn" },
       provisionOperationId: "original-provision",
       retention: {
         version: 1,
@@ -168,6 +169,7 @@ async function fixture() {
       ),
     );
   return {
+    env: options.env,
     get database() {
       return database;
     },
@@ -305,4 +307,38 @@ it("repairs only the selected stranded binding and rolls back stale authority or
   const repaired = f.current();
   expect(() => f.restore({ expected: selected })).toThrow("selection changed");
   expect(f.current()).toEqual(repaired);
+});
+
+it("restores an old chat over its failed placement, then the Gateway start migrates it", async () => {
+  const f = await fixture();
+  const setProfileMode = (mode: string) =>
+    f.write(() =>
+      f.database.db
+        .prepare(
+          "UPDATE worker_environments SET profile_snapshot_json = json_set(profile_snapshot_json, '$.executionMode', ?) WHERE environment_id = ?",
+        )
+        .run(mode, environmentId),
+    );
+  f.write(() =>
+    f.database.db
+      .prepare(
+        "UPDATE worker_session_placements SET state = 'failed', recovery_error = 'worker lost', terminal_at_ms = 1500 WHERE session_id = ?",
+      )
+      .run(identity.sessionId),
+  );
+  expect(f.source.placement).toMatchObject({ state: "active", executionMode: "worker-turn" });
+  setProfileMode("remote-exec");
+  expect(() => f.restore()).toThrow("different resource owner");
+  setProfileMode("worker-turn");
+  f.restore();
+  expect(f.current().placement).toMatchObject({ state: "active", executionMode: "worker-turn" });
+  await migrateWorkerPlacementExecutionMode(f.env, {
+    config: {},
+    refusedOnly: true,
+    resolveRemoteExecProviders: async (providers) => new Set(providers),
+  });
+  expect(f.current()).toMatchObject({
+    placement: { state: "active", executionMode: "remote-exec" },
+    environment: { profileSnapshot: { executionMode: "remote-exec" } },
+  });
 });

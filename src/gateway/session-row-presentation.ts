@@ -10,6 +10,7 @@ import { resolveActiveSessionAgentStatus } from "../sessions/session-agent-statu
 import { isSubagentSessionKey } from "../sessions/session-key-utils.js";
 import { freezeTrustedJsonSnapshot } from "../shared/immutable-data.js";
 import { isSessionWorking } from "../shared/session-run-state.js";
+import { sessionToolInventoryPages } from "../shared/session-tool-list-page.js";
 import { prepareOperatorModelPresentation } from "./operator-model-presentation.js";
 import { serializedJsonArrayBytes } from "./serialized-json.js";
 import { gatewayClientSessionCreator } from "./server-methods/gateway-client-identity.js";
@@ -425,6 +426,7 @@ export function prepareProjectedSessionPresentation(
     opts: SessionsListParams,
     kind: "rows" | "selection" | "partitions" | "activity-facets",
     personalPins?: PersonalPinOrder,
+    searchIdentity?: string,
   ) => {
     const { source: _source, ifRowsRevision: _ifRowsRevision, ...query } = opts;
     if (kind !== "rows") {
@@ -448,14 +450,16 @@ export function prepareProjectedSessionPresentation(
       // oxlint-disable-next-line unicorn/no-array-sort -- Object.entries creates a private array.
       Object.entries(query).sort(([left], [right]) => left.localeCompare(right)),
       ...(kind === "activity-facets" ? [kind] : []),
+      ...(searchIdentity === undefined ? [] : [searchIdentity]),
     ]);
   };
   const listView = (
     opts: SessionsListParams,
     kind: "rows" | "selection" | "activity-facets",
     personalPins?: PersonalPinOrder,
+    searchIdentity?: string,
   ): SessionListView => {
-    const key = listViewKey(opts, kind, personalPins);
+    const key = listViewKey(opts, kind, personalPins, searchIdentity);
     return publicationState?.lists.get(key) ?? { key, refs: 0, bytes: 0, historyRefs: 0 };
   };
   const viewerFacts: Partial<GatewaySessionRow> = {};
@@ -532,11 +536,13 @@ export function prepareProjectedSessionPresentation(
     if (readableTarget && !sharing.canReadTarget(readableTarget)) {
       return null;
     }
+    const run = active(record);
     const yieldWait = readSessionRowYieldWait(
       record.materialized,
       readBackgroundActivity(record.materialized.source.backgroundProcessScope),
+      now,
+      run?.active,
     );
-    const run = active(record);
     const preparedFacts = record.facts?.present();
     const childOwnerSessionKeys = resolveSessionChildOwners({
       key: record.key,
@@ -652,7 +658,8 @@ export function prepareProjectedSessionPresentation(
       facts[23] = yieldWait.background.count;
       facts[24] = yieldWait.background.waiting;
       facts[25] = yieldWait.subagent;
-      facts.length = 26;
+      facts[26] = yieldWait.goalRunState;
+      facts.length = 27;
       if (run?.runIds) {
         for (const id of run.runIds) {
           facts.push(id);
@@ -924,17 +931,19 @@ export function prepareProjectedSessionPresentation(
       select: (retained?: SessionListPartitionStore, invited?: boolean) => SessionEntrySelection,
       personalPins?: PersonalPinOrder,
       activityFacetRevision?: object,
-      partitionsAvailable?: boolean,
+      sharePartitions?: boolean,
+      // Computed only once the request can use the cache: it may build the model vocabulary.
+      readSearchIdentity?: () => string | undefined,
     ) {
-      if (
-        (opts.search && !opts.searchTitlesOnly) ||
-        opts.spawnedBy ||
-        opts.activeOnly ||
-        opts.activityPulseBoundaries
-      ) {
+      if (opts.spawnedBy || opts.activeOnly || opts.activityPulseBoundaries) {
         return select();
       }
-      const view = listView(opts, "selection", personalPins);
+      const searchIdentity =
+        opts.search && !opts.searchTitlesOnly ? readSearchIdentity?.() : undefined;
+      if (opts.search && !opts.searchTitlesOnly && searchIdentity === undefined) {
+        return select();
+      }
+      const view = listView(opts, "selection", personalPins, searchIdentity);
       if (
         view.selectedAt !== undefined &&
         (now < view.selectedAt || now > (view.activityExpiresAt ?? Infinity))
@@ -946,14 +955,16 @@ export function prepareProjectedSessionPresentation(
         : undefined;
       if (
         !view.selection ||
+        (view.selection.offset > 0 &&
+          !view.selection.hasMore &&
+          sessionToolInventoryPages.has(opts)) ||
         view.activityFacetRevision !== activityFacetRevision ||
         view.rosterFactsRevision !== rosterFactsRevision
       ) {
         view.selection = undefined;
         view.invited = entryFilter !== undefined && sharing.sessionCap === "invited";
         const sharedPartitions =
-          partitionsAvailable &&
-          !opts.search &&
+          sharePartitions &&
           !activityFacetRevision &&
           !opts.includeOwnerSessionCounts &&
           publicationState !== undefined;
@@ -963,7 +974,7 @@ export function prepareProjectedSessionPresentation(
               listViewKey(opts, "partitions", personalPins),
             )
           : activityFacetRevision
-            ? listView(opts, "activity-facets", personalPins)
+            ? listView(opts, "activity-facets", personalPins, searchIdentity)
             : view;
         const partitionsAt = sharedPartitions
           ? partitionView.partitionsAt

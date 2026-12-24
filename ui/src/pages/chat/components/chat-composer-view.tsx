@@ -20,10 +20,7 @@ import { useOptionalApplication } from "../../../lib/reactive/context.ts";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { createLayoutMeasurement } from "../../../lib/reactive/layout-measurement.ts";
-import type {
-  BindComposerActionMenu,
-  ComposerMenuAction,
-} from "../../../plugins/control-ui-actions.ts";
+import type { BindPluginActions, PluginActionItem } from "../../../plugins/control-ui-actions.ts";
 import type { ChatComposerPlusMenuView } from "../composer-capability-types.ts";
 import "../../../styles/chat/composer-context-strip.css";
 import { visibleChatActivityPills } from "./chat-activity-pills-visibility.ts";
@@ -61,9 +58,6 @@ type ChatComposerViewContext = ReturnType<typeof createChatComposerContext>;
 const McpAppCatalog = lazy(() => import("../../../components/mcp-app-catalog.tsx"), {
   export: "McpAppCatalog",
 });
-const WorktreeRestoreNotice = lazy(() => import("./chat-worktree-restore-notice.tsx"), {
-  export: "ChatWorktreeRestoreNotice",
-});
 const SlashMenu = lazy(() => import("./chat-composer-slash-menu.tsx"), { export: "SlashMenu" });
 const SkillMenu = lazy(() => import("./chat-composer-skill-menu.tsx"), { export: "SkillMenu" });
 const HumanMentionMenuView = lazy(() => import("./chat-composer-mention-menu.tsx"), {
@@ -88,7 +82,6 @@ export function renderChatComposerView(
   state: ChatComposerState,
 ) {
   const footerControl = createFooterControlRef();
-  let restoreFocusFor: string | undefined;
   const ComposerTextarea = (view: ComposerTextareaProps) =>
     renderComposerTextarea(context, props, state, view);
   const inputHandle = createChatAttachmentInputHandle();
@@ -103,8 +96,8 @@ export function renderChatComposerView(
       () => placeholderElement,
     );
   const [readPluginActions, setReadPluginActions] =
-    createSignal<() => readonly ComposerMenuAction[]>();
-  const bindActionMenu: BindComposerActionMenu = (read) => {
+    createSignal<() => readonly PluginActionItem[]>();
+  const bindActionMenu: BindPluginActions = (read) => {
     setReadPluginActions(() => read);
     return () => setReadPluginActions(undefined);
   };
@@ -186,15 +179,13 @@ export function renderChatComposerView(
         isGatewayMethodAdvertised(gateway.read().snapshot, "mcp.app.discover") === true),
   );
   const memberWelcome = createMemberWelcomeSlot(() => application);
-  const removedWorkspace = createMemo(() =>
-    props.selectedSession?.worktreeState && props.selectedSession.worktreeState !== "ready"
-      ? props.selectedSession.worktree?.id
-      : undefined,
+  const workspaceUnavailable = createMemo(
+    () => props.selectedSession?.worktreeState === "unavailable",
   );
   const showComposerInput = createMemo(
     () =>
       !memberWelcome.active() &&
-      !removedWorkspace() &&
+      !workspaceUnavailable() &&
       props.disabledBanner?.kind !== "composer-replacement",
   );
   const disabledReasonId = () => paneDomId(props.paneId, "disabled-reason");
@@ -341,6 +332,15 @@ export function renderChatComposerView(
       }}
     </Show>
   );
+  const activityPills = (
+    <Show when={visibleChatActivityPills(props.mobileActivityPills)}>
+      {(activities) => (
+        <ChatLazyBoundary>
+          <ChatActivityPills {...activities()} onLayout={props.onActivityPillsLayout} />
+        </ChatLazyBoundary>
+      )}
+    </Show>
+  );
   const fallbackStatus = createMemo(() => renderFallbackIndicatorSolid(props.fallbackStatus));
   return (
     <div
@@ -356,6 +356,7 @@ export function renderChatComposerView(
     >
       {lifecycle}
       <div class="agent-chat__composer-float" ref={[elementRef(props.onComposerFloatRef)]}>
+        {props.mobileComposer ? null : activityPills}
         <div class="chat-footer__context" ref={(element) => (state.composerContext = element)}>
           {props.footerContent}
           <ComposerTaskSlot
@@ -422,6 +423,7 @@ export function renderChatComposerView(
                 <ChatLazyBoundary>
                   <ChatGoal
                     goal={goal()}
+                    goalRunState={props.selectedSession?.goalRunState}
                     sessionId={props.currentSessionId ?? undefined}
                     resuming={resuming()}
                     resumeBusy={props.goalResumeBusy}
@@ -461,13 +463,7 @@ export function renderChatComposerView(
             }}
           </Show>
         </div>
-        <Show when={visibleChatActivityPills(props.mobileActivityPills)}>
-          {(activities) => (
-            <ChatLazyBoundary>
-              <ChatActivityPills {...activities()} onLayout={props.onActivityPillsLayout} />
-            </ChatLazyBoundary>
-          )}
-        </Show>
+        {props.mobileComposer ? activityPills : null}
         {props.mobileApprovalContent}
       </div>
       <Show when={props.mobileComposer}>
@@ -626,8 +622,6 @@ export function renderChatComposerView(
               >
                 <Show when={context().draftKey} keyed>
                   {(scopeKey) => {
-                    state.restoreComposerFocus ||= restoreFocusFor === scopeKey;
-                    restoreFocusFor = undefined;
                     return (
                       <ComposerTextarea
                         scopeKey={scopeKey}
@@ -781,15 +775,13 @@ export function renderChatComposerView(
       ) : memberWelcome.active() ? (
         memberWelcome.step()
       ) : (
-        <Show when={removedWorkspace()} keyed fallback={disabledBanner}>
-          <ChatLazyBoundary>
-            <WorktreeRestoreNotice
-              {...props}
-              onRestore={() => {
-                restoreFocusFor = context().draftKey;
-              }}
-            />
-          </ChatLazyBoundary>
+        <Show when={workspaceUnavailable()} fallback={disabledBanner}>
+          <div
+            class="agent-chat__workspace-removed agent-chat__disabled-banner agent-chat__disabled-banner--replacement callout"
+            role="status"
+          >
+            <div class="callout__content">{t("chat.composer.workspaceUnavailableDetail")}</div>
+          </div>
         </Show>
       )}
     </div>
