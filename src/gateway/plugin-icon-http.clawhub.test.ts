@@ -830,6 +830,62 @@ it("overlaps publisher metadata with a stalled image after a fast exact lookup",
   ]);
 });
 
+it("budgets for package artwork discovered after the recovered image starts", async () => {
+  const releaseUrl = "https://cdn.example.test/recovered.png";
+  const integrity = "a".repeat(64);
+  mocks.resolveIconSource.mockResolvedValue([
+    {
+      ...source,
+      legacyRelease: {
+        baseUrl: source.baseUrl,
+        packageName,
+        version: "1.0.0",
+        integrity,
+        pinned: true,
+      },
+    },
+  ]);
+  const delay = (ms: number) =>
+    new Promise<void>((resolve) => {
+      setTimeout(resolve, ms);
+    });
+  mocks.fetchMetadata.mockImplementation(async (input) => {
+    if ((input instanceof Request ? input.url : String(input)) === metadataUrl) {
+      await delay(1_500);
+      return Response.json({
+        package: { name: packageName, latestVersion: "1.0.0", icon: packageUrl },
+        owner: { image: publisherUrl },
+      });
+    }
+    await delay(800);
+    return Response.json({
+      package: { name: packageName, family: "bundle-plugin" },
+      version: { version: "1.0.0", sha256hash: integrity, icon: releaseUrl },
+    });
+  });
+  mocks.readRemoteMediaBuffer.mockImplementation(async ({ url, requestInit }) => {
+    if (url === releaseUrl) {
+      const signal: AbortSignal = requestInit.signal;
+      await new Promise<void>((resolve) => {
+        signal.addEventListener("abort", () => resolve(), { once: true });
+      });
+      throw signal.reason;
+    }
+    if (url !== packageUrl) {
+      throw new Error("publisher unavailable");
+    }
+    await delay(1_800);
+    requestInit.signal.throwIfAborted();
+    return imageResult;
+  });
+  expect((await request()).status).toBe(200);
+  expectPublicVersionAndPublisher();
+  expect(mocks.readRemoteMediaBuffer.mock.calls.map(([params]) => params.url)).toEqual([
+    releaseUrl,
+    packageUrl,
+  ]);
+}, 12_000);
+
 it("starts publisher metadata before a slow pin settles without fetching unverified artwork", async () => {
   const pin = Promise.withResolvers<Response>();
   const started = Promise.withResolvers<void>();

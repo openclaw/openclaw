@@ -324,10 +324,43 @@ async function loadPluginIcon(
   // Leave transport headroom and reserve time for distinct fallback images.
   const deadline = performance.now() + 9_500;
   const attempted = new Set<string>();
+  const readPackage = (source: ManagedPluginClawHubIconSource) =>
+    fetchClawHubJson<unknown>({
+      baseUrl: source.baseUrl,
+      skipAuth: true,
+      timeoutMs: PLUGIN_ICON_REQUEST_TIMEOUT_MS,
+      path: `/api/v1/packages/${encodeURIComponent(source.packageName)}`,
+      retryTransientReads: false,
+    });
+  const pending = new Map<ManagedPluginClawHubIconSource, Promise<unknown>>();
+  // Overlap metadata only. Keep release and local artwork first within the UI's 10s budget.
+  const startFallback = async (
+    primary: Promise<unknown>,
+    fallback?: ManagedPluginClawHubIconSource,
+  ) => {
+    if (
+      fallback &&
+      !pending.has(fallback) &&
+      (await raceWithTimeout(
+        primary.then(() => false),
+        1_000,
+        () => true,
+      ))
+    ) {
+      pending.set(
+        fallback,
+        readPackage(fallback).catch(() => null),
+      );
+    }
+  };
   const loadArtwork = async (
     candidates: (string | undefined)[],
     requireHttps: boolean | undefined,
-    pendingPackage?: Promise<string[]>,
+    fallback?: {
+      source: ManagedPluginClawHubIconSource;
+      verifiedVersion?: string;
+      publisherOnly?: boolean;
+    },
   ) => {
     const urls = [...new Set(candidates.map((url) => url && catalogImageUrl(url)))].filter(
       (url): url is string => Boolean(url && !attempted.has(url)),
@@ -340,11 +373,33 @@ async function loadPluginIcon(
       const controller = new AbortController();
       attempted.add(iconUrl);
       const loading = loadCatalogIcon({ iconUrl, requireHttps, signal: controller.signal });
-      // Start the release image immediately. A slow or invalid package must not
-      // delay success or take time away from the only eligible image.
-      const extra = pendingPackage
-        ? await Promise.race([pendingPackage, loading.then(() => [])])
-        : [];
+      // The package read can start during either discovery or this download.
+      // Budget from the same read, but never hold a completed image for metadata.
+      let extra: string[] = [];
+      if (fallback) {
+        await startFallback(loading, fallback.source);
+        const metadata = pending.get(fallback.source);
+        if (metadata) {
+          const eligible = metadata
+            .then((value) =>
+              packageArtwork(
+                fallback.source,
+                value,
+                fallback.verifiedVersion,
+                fallback.publisherOnly,
+              ),
+            )
+            .catch(() => []);
+          extra = await raceWithTimeout(
+            Promise.race([eligible, loading.then(() => [])]),
+            Math.max(
+              0,
+              Math.min(deadline, started + PLUGIN_ICON_REQUEST_TIMEOUT_MS) - performance.now(),
+            ),
+            () => [],
+          );
+        }
+      }
       const fallbacks = new Set([
         ...urls.slice(index + 1),
         ...extra.filter((url) => !attempted.has(url)),
@@ -364,43 +419,20 @@ async function loadPluginIcon(
     }
     return null;
   };
-  const readPackage = (source: ManagedPluginClawHubIconSource) =>
-    fetchClawHubJson<unknown>({
-      baseUrl: source.baseUrl,
-      skipAuth: true,
-      timeoutMs: PLUGIN_ICON_REQUEST_TIMEOUT_MS,
-      path: `/api/v1/packages/${encodeURIComponent(source.packageName)}`,
-      retryTransientReads: false,
-    });
-  const pending = new Map<ManagedPluginClawHubIconSource, Promise<unknown>>();
-  // Overlap metadata only. Keep release and local artwork first within the UI's 10s budget.
-  const withFallback = async <T>(
-    primary: Promise<T>,
-    fallback?: ManagedPluginClawHubIconSource,
-  ) => {
-    if (
-      fallback &&
-      !pending.has(fallback) &&
-      (await raceWithTimeout(
-        primary.then(() => false),
-        1_000,
-        () => true,
-      ))
-    ) {
-      pending.set(
-        fallback,
-        readPackage(fallback).catch(() => null),
-      );
-    }
-    return primary;
-  };
   for (const [index, source] of sources.entries()) {
     if (source.kind !== "clawhub") {
       if (source.kind === "clawhub-release" && source.iconUrl) {
         const next = sources[index + 1];
-        const icon = await withFallback(
-          loadArtwork([source.iconUrl], true),
-          next?.kind === "clawhub" ? next : undefined,
+        const icon = await loadArtwork(
+          [source.iconUrl],
+          true,
+          next?.kind === "clawhub"
+            ? {
+                source: next,
+                verifiedVersion: next.verifiedVersion,
+                publisherOnly: next.publisherOnly,
+              }
+            : undefined,
         );
         if (icon) {
           return icon;
@@ -419,36 +451,30 @@ async function loadPluginIcon(
           if (file) {
             return file;
           }
-          const { release, artwork } = await withFallback(
-            prepareInstalledClawHubRelease(source.legacyRelease),
-            source.legacyRelease.pinned ? source : undefined,
-          );
+          const preparation = prepareInstalledClawHubRelease(source.legacyRelease);
+          if (source.legacyRelease.pinned) {
+            await startFallback(preparation, source);
+          }
+          const { release, artwork } = await preparation;
           const lookup = artwork.packageLookup;
-          const fallback =
-            lookup &&
-            pending
-              .get(source)
-              ?.then((value) =>
-                packageArtwork(source, value, lookup.verifiedVersion, !lookup.verifiedVersion),
-              )
-              .catch(() => []);
-          // A fast lookup can still return a slow image. Share the same package
-          // read across both phases without requesting fallback media early.
-          const icon = await withFallback(
-            loadArtwork(
-              [release?.iconUrl, artwork.packageIcon, artwork.publisherIcon],
-              true,
-              fallback,
-            ),
-            lookup ? source : undefined,
+          const icon = await loadArtwork(
+            [release?.iconUrl, artwork.packageIcon, artwork.publisherIcon],
+            true,
+            lookup
+              ? {
+                  source,
+                  verifiedVersion: lookup.verifiedVersion,
+                  publisherOnly: !lookup.verifiedVersion,
+                }
+              : undefined,
           );
           if (icon) {
             return icon;
           }
-          if (!artwork.packageLookup) {
+          if (!lookup) {
             continue;
           }
-          verifiedVersion = artwork.packageLookup.verifiedVersion;
+          verifiedVersion = lookup.verifiedVersion;
           publisherOnly = !verifiedVersion;
         }
         const value = await (pending.get(source) ?? readPackage(source));
