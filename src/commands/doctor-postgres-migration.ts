@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { readBackupEngineInProcess } from "../infra/database-engine/physical-store-inspection.js";
 import type { DatabaseEngineInput } from "../infra/database-engine/types.js";
-import { formatErrorMessage } from "../infra/errors.js";
+import { extractErrorCode, formatErrorMessage } from "../infra/errors.js";
 import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
 import {
   type DoctorPostgresRetention,
@@ -27,6 +27,15 @@ import {
 } from "./doctor-migration-backup-names.js";
 
 const DAY_MS = 86_400_000;
+
+function retirementDeferral(error: unknown) {
+  if (error instanceof PostgresRetirementDeferredError) {
+    return error.message;
+  }
+  return extractErrorCode(error) === "53300"
+    ? "Automatic PostgreSQL retirement deferred: no connection is available"
+    : undefined;
+}
 
 async function selectExpiredServerCaptures(params: {
   sourcePath: string;
@@ -105,7 +114,7 @@ async function selectExpiredServerCaptures(params: {
       });
     } catch (error) {
       warn(directory, error);
-      if (error instanceof PostgresRetirementDeferredError) {
+      if (retirementDeferral(error)) {
         return undefined;
       }
     }
@@ -182,9 +191,10 @@ export async function backupDoctorPostgresMigration(
     if (error instanceof CaptureCustodyError) {
       throw error;
     }
-    deferred ||= error instanceof PostgresRetirementDeferredError;
+    const deferral = retirementDeferral(error);
+    deferred ||= deferral !== undefined;
     cleanupWarnings.push(
-      `PostgreSQL recovery cleanup pending for ${target}: ${formatErrorMessage(error)}. The next Doctor capture of this store retries it.`,
+      `PostgreSQL recovery cleanup pending for ${target}: ${deferral ?? formatErrorMessage(error)}. The next Doctor capture of this store retries it.`,
     );
   };
   const retention = input.serverRecoveryCaptures ? ensureDoctorPostgresRetention() : undefined;

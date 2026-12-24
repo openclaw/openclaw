@@ -1102,6 +1102,7 @@ it
     "initial prune",
     "verification with signal",
     "verification without signal",
+    "verification without a work connection",
     "after verification",
   ])(
   "defers automatic retirement on one connection and retries on the next capture (%s)",
@@ -1125,7 +1126,8 @@ it
         const expired = await capture();
         await dateCapture(expired.directory, "2000-01-01T00:00:00.000Z");
         const run = () => withDoctorRetention({ maxAgeDays: 1 }, capture);
-        const limit = () => admin.query(`ALTER ROLE "${role}" CONNECTION LIMIT 2`);
+        const noSlot = phase === "verification without a work connection";
+        const limit = () => admin.query(`ALTER ROLE "${role}" CONNECTION LIMIT ${noSlot ? 1 : 2}`);
         const older = [expired];
         let staged: string | undefined;
         const verify = databaseBackup.verifyPostgresCaptureRows;
@@ -1178,7 +1180,7 @@ it
           check.mockRestore();
           await scope?.close();
         }
-        expect(saved.cleanupWarnings[0]).toContain("second connection");
+        expect(saved.cleanupWarnings[0]).toContain(noSlot ? "no connection" : "second connection");
         expect(saved.cleanupWarnings[0]).toContain("next Doctor capture");
         expect(saved.changes).toEqual([
           expect.stringContaining("Saved pre-migration PostgreSQL backup"),
