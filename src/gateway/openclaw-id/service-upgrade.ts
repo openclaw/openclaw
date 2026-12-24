@@ -138,7 +138,7 @@ export async function stageUpgrade(params: {
   scheduler: () => ResetScheduler | undefined;
   effects: () => Promise<OpenClawIdEffects> | undefined;
   warn: (message: string) => void;
-  loadKey: () => Promise<unknown>;
+  loadKey: () => Promise<void>;
   setHold: (reason: string | undefined) => void;
   switchNow: () => Promise<boolean>;
   discard: () => Promise<void>;

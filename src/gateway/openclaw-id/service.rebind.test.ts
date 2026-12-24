@@ -215,14 +215,15 @@ describe("re-bind committed settlement", () => {
   );
 });
 
-it("reports a committed move when the real service records a tunnel startup failure", async () => {
+it.each([
+  [new Error("tunnel startup failed"), "Check the Gateway log"],
+  [Object.assign(new Error("mkdir '/private/run'"), { code: "ENOSPC" }), "out of disk space"],
+])("reports a committed move when the tunnel can't start: %s", async (failure, guidance) => {
   const claw = await linkedClaw();
   await claw.authority.recordDiscovery({ owner_account_id: "owner", published_binding_seq: 1 });
   const nextEndpoint = formatIrohEndpointKey(randomBytes(32)) as IrohEndpointKey;
   vi.spyOn(tunnelRuntime, "stageEndpointKey").mockResolvedValue(nextEndpoint);
-  const start = vi
-    .spyOn(tunnelRuntime, "startTunnelRuntime")
-    .mockRejectedValue(new Error("tunnel startup failed"));
+  const start = vi.spyOn(tunnelRuntime, "startTunnelRuntime").mockRejectedValue(failure);
   const binding = await signStatement(
     "ServerBinding",
     {
@@ -234,7 +235,7 @@ it("reports a committed move when the real service records a tunnel startup fail
     claw.root,
   );
   const { service, log } = serviceFor(claw.authority, config);
-  const reason = expect.stringContaining("Check the Gateway log");
+  const reason = expect.stringContaining(guidance);
   try {
     await expect(service.rebind("commit", "local_operator", { binding })).resolves.toMatchObject({
       ok: true,
@@ -246,7 +247,7 @@ it("reports a committed move when the real service records a tunnel startup fail
     });
     expect(start).toHaveBeenCalledOnce();
     expect(service.status()).toEqual({ state: "failed", reason });
-    expect(log.warn).toHaveBeenCalledWith(expect.stringContaining("tunnel startup failed"));
+    expect(log.warn).toHaveBeenCalledWith(expect.stringContaining(failure.message));
     expect((await claw.store.read())?.binding).toEqual(binding);
     expect(publicationPending(await claw.store.read())).toBe(true);
   } finally {

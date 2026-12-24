@@ -114,7 +114,9 @@ function authorityFailureStatus(error: unknown) {
         ? error.guidance
         : hasErrnoCode(error, "EACCES") || hasErrnoCode(error, "EPERM")
           ? "The Gateway's user can't access an OpenClaw ID file or folder. The Gateway log says which one. Allow access, then restart the Gateway."
-          : "OpenClaw ID couldn't start on the Gateway. Check the Gateway log for the cause, fix it, then restart the Gateway.";
+          : hasErrnoCode(error, "ENOSPC")
+            ? "The Gateway computer is out of disk space. Free some up, then restart the Gateway."
+            : "OpenClaw ID couldn't start on the Gateway. Check the Gateway log for the cause, fix it, then restart the Gateway.";
   return { state: "failed" as const, reason };
 }
 
@@ -1441,7 +1443,16 @@ export function createOpenClawIdService(params: {
           scheduler: () => params.resetScheduler?.(),
           warn: params.log.warn,
           effects: getEffects,
-          loadKey: gatewayKey.load,
+          async loadKey() {
+            try {
+              await gatewayKey.load();
+            } catch (error) {
+              params.log.warn(
+                `openclaw-id: can't upgrade without the Gateway key: ${String(error)}`,
+              );
+              throw error;
+            }
+          },
           setHold(reason) {
             upgradeHold = reason;
           },
