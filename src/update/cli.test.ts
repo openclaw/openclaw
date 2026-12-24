@@ -1166,14 +1166,26 @@ it.each([true, false])(
 
 it.each([
   ["another-update", /openclaw update status/, null],
-  ["run-cli", /pending.*activat.*openclaw update status.*lock failed/i, "lockTrial"],
-  ["run-cli", /pending.*activat.*openclaw update status.*read failed/i, "readTrial"],
   [
     "run-cli",
-    /Gateway.*running.*pending.*start.*activat.*openclaw update status.*unlink failed/i,
+    /pending.*activat.*openclaw update status.*restart.*working Node\.js.*lock failed/i,
+    "lockTrial",
+  ],
+  [
+    "run-cli",
+    /pending.*activat.*openclaw update status.*restart.*working Node\.js.*read failed/i,
+    "readTrial",
+  ],
+  [
+    "run-cli",
+    /Gateway.*running.*pending.*start.*activat.*openclaw update status.*restart.*working Node\.js.*unlink failed/i,
     "removeTrial",
   ],
-  ["run-cli", /Gateway.*running.*openclaw update status.*history unavailable/i, null],
+  [
+    "run-cli",
+    /Gateway.*running.*history.*recovery.*openclaw update status.*restart.*working Node\.js.*history unavailable/i,
+    null,
+  ],
 ] as const)(
   "keeps a recovery path for trial %s on error %s",
   async (runId, message, failedStep) => {

@@ -405,7 +405,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
           const detail = cleared
             ? "Update history may need recovery on the next start."
             : "An update may still be pending. Starting the Gateway may activate the prepared release.";
-          const message = `The Gateway is still running. ${detail} Check \`openclaw update status\` before restarting.`;
+          const message = `The Gateway is still running, but its launcher can no longer run Node.js. ${detail} Check \`openclaw update status\` before restarting the Gateway with a working Node.js installation.`;
           throw new Error(`${message} ${formatErrorMessage(cause)}`, { cause });
         }
         await using lock = await lockTrial(runId).catch(fail);
