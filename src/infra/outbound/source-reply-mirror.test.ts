@@ -118,6 +118,50 @@ it.each([
   }
 });
 
+it.each([
+  ["a top-level send in an unthreaded chat", "off", false, {}, {}, true],
+  ["a send into another thread", "off", false, { threadId: "2" }, { threadId: "2" }, false],
+  ["a send under the inbound message", "off", false, { threadId: "1" }, { threadId: "1" }, true],
+  ["a top-level send from a thread", "all", true, { topLevel: true }, {}, false],
+  ["a top-level send when replies thread", "all", false, { topLevel: true }, {}, false],
+  ["a top-level send without a thread policy", "off", undefined, {}, {}, false],
+] as const)(
+  "classifies %s",
+  (_name, replyToMode, sameChannelThreadRequired, thread, receipt, expected) => {
+    const params = source("slack", "C123", {
+      actionParams: { target: "C123", message: "answer", ...thread },
+      toolContext: {
+        currentThreadTs: "1",
+        currentMessageId: "1",
+        replyToMode,
+        sameChannelThreadRequired,
+      },
+    });
+    const delivered = { ok: true, messageId: "9", channelId: "C123", receipt };
+    expect(isDeliveredCurrentSourceReply({ ...params, deliveredPayload: delivered })).toBe(
+      expected,
+    );
+  },
+);
+
+it.each([
+  ["a post in the current Mattermost thread", "root-1", "root-1", true],
+  ["a channel post from a Mattermost thread", "root-1", undefined, false],
+  ["a post in an unthreaded Mattermost chat", undefined, undefined, true],
+  ["a thread post from an unthreaded Mattermost chat", undefined, "root-1", false],
+] as const)("classifies %s", (_name, currentThreadTs, threadId, expected) => {
+  const params = source("mattermost", "channel:C1", {
+    toolContext: {
+      currentThreadTs,
+      currentMessageId: "post-1",
+      replyToMode: currentThreadTs ? "all" : "off",
+      sameChannelThreadRequired: Boolean(currentThreadTs),
+    },
+    deliveredPayload: { ok: true, messageId: "post-2", receipt: { threadId } },
+  });
+  expect(isDeliveredCurrentSourceReply(params)).toBe(expected);
+});
+
 it("classifies replies starting a thread on the inbound message", () => {
   const params = source("slack", "C123", {
     action: "reply",

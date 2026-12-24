@@ -759,9 +759,14 @@ describe("message tool group thread replies", () => {
     expect(received).toEqual([expect.objectContaining({ message: "", location })]);
   });
 
-  it.each(["telegram", "slack", "discord"] as const)(
-    "labels source replies and observes only successful final text in the originating %s thread",
-    async (channel) => {
+  it.each([
+    ["telegram", undefined, undefined],
+    ["slack", "all", true],
+    ["slack", "off", false],
+    ["discord", undefined, undefined],
+  ] as const)(
+    "labels source replies and observes only successful final text in the originating %s thread (replies %s)",
+    async (channel, replyToMode, sameChannelThreadRequired) => {
       const sourceThread = channel === "discord" ? "123" : "42";
       registerMessageChannel({
         ...createChannelTestPluginBase({ id: channel }),
@@ -852,6 +857,8 @@ describe("message tool group thread replies", () => {
         currentChannelId: "123",
         currentMessagingTarget: "123",
         currentThreadTs: sourceThread,
+        replyToMode,
+        sameChannelThreadRequired,
       });
       const participant = { agentId: "reviewer", name: "Reviewer" };
       await withGroupThreadTurn(
