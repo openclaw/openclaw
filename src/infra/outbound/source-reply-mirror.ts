@@ -25,12 +25,14 @@ import { resolveMirroredTranscriptText } from "../../config/sessions/transcript-
 import { getOwnedSessionTranscriptWriterFence } from "../../config/sessions/transcript-write-context.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { OutboundMediaAccess } from "../../media/load-options.js";
+import { extractOriginalFilename, getMediaDir } from "../../media/store.js";
 import { normalizeConversationPeerId } from "../../routing/conversation-ref.js";
 import { normalizeAccountId, parseSessionDeliveryRoute } from "../../routing/session-key.js";
 import { readAssistantDisplayContent } from "../../shared/assistant-display-content.js";
 import { withChannelReadAuthority } from "../../shared/channel-read-authority.js";
 import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
 import { readTrimmedStringAlias } from "../../utils/string-readers.js";
+import { isPathInside } from "../path-guards.js";
 import type { MessageActionResult } from "./message-action-contracts.js";
 import { resolveImplicitMessageActionTarget } from "./message-action-normalization.js";
 import { createOutboundPayloadPlan, projectOutboundPayloadPlanForMirror } from "./payloads.js";
@@ -543,6 +545,20 @@ export async function mirrorDeliveredSourceReplyToTranscript(
     { cfg: params.cfg, surface: params.channel },
   );
   const mirror = projectOutboundPayloadPlanForMirror(plan);
+  if (destination && mirror.mediaUrls.length) {
+    const mediaDir = getMediaDir();
+    mirror.mediaUrls = mirror.mediaUrls.map((url) => {
+      const sandbox = !url.includes("://") && /(?:^|[\\/])media[\\/]inbound[\\/]/.test(url);
+      if (!sandbox && !/^media:\/\/inbound\//i.test(url)) {
+        return isPathInside(mediaDir, url) ? extractOriginalFilename(url) : url;
+      }
+      try {
+        return extractOriginalFilename(decodeURIComponent(url));
+      } catch {
+        return extractOriginalFilename(url);
+      }
+    });
+  }
   if (!mirror.text && mirror.mediaUrls.length === 0) {
     return false;
   }

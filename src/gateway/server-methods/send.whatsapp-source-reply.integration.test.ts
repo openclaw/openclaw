@@ -351,7 +351,7 @@ it.each(["webchat", "telegram"] as const)("mirrors sends from %s", async (provid
         expect(respond.mock.calls[0]?.[0]).toBe(true);
         for (const rows of [live, await readAssistantMessages(mainKey, mainId)]) {
           expect(rows).toMatchObject([
-            sentRow("whatsapp", expect.stringContaining("WA-MAIN"), otherPeer),
+            sentRow("whatsapp", "WA-MAIN\nsample.txt", otherPeer),
             sentRow(channel, tg.message),
             ...targets.map((to) => sentRow(channel, tg.message, to)),
             sentRow(channel, tg.message, subject),

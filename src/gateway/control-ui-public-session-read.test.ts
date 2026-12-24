@@ -113,6 +113,19 @@ async function seed(messages: unknown[], target = locator) {
 }
 
 describe("anonymous published session reader", () => {
+  it("shows only own-chat sends on public links", () => {
+    const kind = "message-tool-send";
+    const own = { role: "assistant", content: "Public answer", openclawDeliveryMirror: { kind } };
+    const other = {
+      role: "assistant",
+      content: "Private note\nsample.txt",
+      openclawDeliveryMirror: { kind, channel: "telegram", recipient: "Ivan" },
+    };
+    const items = projectPublicSessionItems([other, own]);
+    expect(items).toMatchObject([{ kind: "message", text: "Public answer", message: own }]);
+    expect(JSON.stringify(items)).not.toMatch(/Private note|Ivan|sample\.txt/);
+  });
+
   it.each([
     ["single", "clear", false],
     ["batched", "clear", false],

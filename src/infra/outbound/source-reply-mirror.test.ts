@@ -233,6 +233,24 @@ it.each([
   },
 );
 
+const suffix = "---12345678-1234-4123-8123-123456789abc.pdf";
+it.each([
+  [`media://inbound/report${suffix}`, "report.pdf"],
+  [`media://inbound/${encodeURIComponent("報告")}${suffix}`, "報告.pdf"],
+  [`/workspace/media/inbound/report${suffix}`, "report.pdf"],
+  [`https://example.test/media/inbound/report${suffix}`, `report${suffix}`],
+])("shows the forwarded filename for %s", async (mediaUrl, text) => {
+  await mirrorDeliveredSourceReplyToTranscript({
+    ...direct,
+    channel: "telegram",
+    toolContext: { currentChannelProvider: "webchat" },
+    sentTo: { target: "456" },
+    deliveredPayload: { ok: true, messageId: "sent" },
+    deliveredPayloads: [{ mediaUrl }],
+  });
+  expect(transcriptMocks.append).toHaveBeenCalledWith(expect.objectContaining({ text }));
+});
+
 it.each([
   ["with a platform receipt", { ok: true, messageId: "sent-1" }, true],
   ["without a platform receipt", { ok: true }, false],
