@@ -754,7 +754,9 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
       });
       const { baseSessionKey, runId } = parseCronRunScopeSuffix(key);
       if (baseSessionKey && runId) {
-        const unrecorded = params.getSessionRowProjection?.()?.isConfirmedAbsent({ key, agentId });
+        const unrecorded =
+          agentId !== undefined &&
+          params.getSessionRowProjection?.()?.isConfirmedAbsent({ key, agentId });
         params.broadcast(
           "sessions.processes.changed",
           { ...target, sessionKey: baseSessionKey },
