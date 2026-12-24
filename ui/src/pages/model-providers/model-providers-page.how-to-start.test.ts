@@ -361,11 +361,11 @@ it("does not repeat the free sign-in among the local models", async () => {
     load();
     await waitForSolid(() => expect(container.querySelector(question)).not.toBeNull());
     await clickAnswer(container, "Run a model on this computer");
-    await waitForSolid(() => {
-      expect(container.querySelector(question)).toBeNull();
-      expect(container.textContent).toContain("Example other setup");
-    });
-    expect(container.textContent).not.toContain("Example free models");
+    // The local models open above the question, so closing them returns to it.
+    const localModels = () => container.querySelector(".model-setup-discovery")?.textContent;
+    await waitForSolid(() => expect(localModels()).toContain("Example other setup"));
+    expect(localModels()).not.toContain("Example free models");
+    expect(container.querySelector(question)).not.toBeNull();
   } finally {
     unmount();
   }
