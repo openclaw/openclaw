@@ -673,9 +673,7 @@ export function planCronJobMutation(
           acceptingPendingOwner ||
           (previousJob?.openClawIdSuspension && options.reauthorizeOpenClawId)
             ? undefined
-            : previousJob?.operatorSource
-              ? previousJob
-              : previousAuthorityJob,
+            : previousAuthorityJob,
         captured: options.operatorSource,
         capturedFresh: mutation.kind === "add" || options.operatorSourceCaptured === true,
         directGatewayCapture: options.directGatewayCapture,

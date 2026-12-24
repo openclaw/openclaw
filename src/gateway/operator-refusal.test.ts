@@ -84,7 +84,7 @@ const SENTENCES = {
   "automation-owner-catalog-unavailable":
     "OpenClaw did not start this request. The automation's human owner could not be checked because the profile catalog is not ready. Retry when the Gateway is ready.",
   "automation-execution-source-required":
-    "OpenClaw did not start this request. Changing this automation's execution requires authenticated authority from its original requester. Retry from the original signed-in account, or choose “Save using my account” in Automations if that action is available to you.",
+    "OpenClaw did not start this request. Changing this automation's execution requires authenticated authority from its original requester. Retry from the original signed-in account. For a chat-linked automation, use its original chat. You can also choose “Save using my account” in Automations if available.",
   "automation-owner-removed":
     "OpenClaw did not start this request. The automation's human owner no longer exists. Ask an administrator to select a new owner on the Automations page before running it again.",
   "workspace-not-owned":

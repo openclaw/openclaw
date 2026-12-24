@@ -171,7 +171,7 @@ const refusalCauses = {
   "automation-execution-source-required": {
     why: "Changing this automation's execution requires authenticated authority from its original requester.",
     nextStep:
-      "Retry from the original signed-in account, or choose “Save using my account” in Automations if that action is available to you.",
+      "Retry from the original signed-in account. For a chat-linked automation, use its original chat. You can also choose “Save using my account” in Automations if available.",
   },
   "automation-owner-removed": {
     why: "The automation's human owner no longer exists.",

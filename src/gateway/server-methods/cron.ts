@@ -23,6 +23,7 @@ import {
   resolveCronJobConfigRevision,
 } from "../../cron/config-revision.js";
 import { resolveCronDeliveryFailurePreview } from "../../cron/delivery-preview.js";
+import { resolveScheduledPrincipal } from "../../cron/execution-context.js";
 import {
   assertCronOwnerAccountReplacementSupported,
   clearCronOwnerAccountPins,
@@ -856,6 +857,18 @@ export const cronHandlers: GatewayRequestHandlers = {
         !transferredCreator &&
         (!keepExecutionSource || captureNativeStreamSource)
       ) {
+        const ownerEditPrincipal =
+          !sealed &&
+          executionChanged &&
+          callerScope?.manageAll &&
+          !creatorScope &&
+          currentJob.ownerProfileId &&
+          inheritedSignIn?.profileId === currentJob.ownerProfileId
+            ? resolveScheduledPrincipal(currentJob, {
+                trigger: "cron",
+                agentId: callerScope.agentId,
+              })
+            : undefined;
         operatorCapture ??= await captureCronCreatorSession(
           nextJob,
           creatorScope,
@@ -877,12 +890,9 @@ export const cronHandlers: GatewayRequestHandlers = {
             captureIndependentOperatorSource:
               takingOwnership ||
               acceptingPendingOwner ||
-              (!sealed &&
-                executionChanged &&
-                callerScope?.manageAll &&
-                !creatorScope &&
-                currentJob.ownerProfileId &&
-                inheritedSignIn?.profileId === currentJob.ownerProfileId) ||
+              (ownerEditPrincipal &&
+                "kind" in ownerEditPrincipal &&
+                ownerEditPrincipal.kind === "operator") ||
               (personalEdit &&
                 !currentJob.owner?.sessionKey &&
                 client?.internal?.operatorRunAuthority?.recoverySnapshot)
