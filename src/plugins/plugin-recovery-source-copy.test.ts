@@ -7,6 +7,7 @@ import { hashPluginSourceFile, pluginSourceStatIdentity } from "./plugin-source-
 import type { PluginCapturedSourceFact } from "./plugin-source-verification.js";
 
 const temp = useAutoCleanupTempDirTracker((cleanup) => afterEach(cleanup));
+afterEach(() => vi.restoreAllMocks());
 
 it("recreates a directory link outside the plugin as a junction", () => {
   const root = temp.make("plugin-recovery-copy-");
@@ -30,6 +31,51 @@ it("recreates a directory link outside the plugin as a junction", () => {
   const link = path.join(destination, "node_modules/openclaw");
   expect(symlink).toHaveBeenCalledWith(host, link, "junction");
   expect(fs.realpathSync(link)).toBe(fs.realpathSync(host));
+});
+
+it("copies each file with its mode and no later metadata change", () => {
+  const root = fs.realpathSync(temp.make("plugin-recovery-copy-files-"));
+  const boundary = path.join(root, "plugin");
+  const files: Array<[string, number]> = [
+    ["index.js", 0o600],
+    ["bin/run.js", 0o700],
+  ];
+  fs.mkdirSync(path.join(boundary, "bin"), { recursive: true });
+  for (const [name, mode] of files) {
+    fs.writeFileSync(path.join(boundary, name), name);
+    fs.chmodSync(path.join(boundary, name), mode);
+  }
+  const fchmod = vi.spyOn(fs, "fchmodSync");
+  const destination = path.join(root, "copy");
+  const steps = copyPluginRecoveryFiles(
+    { rootDir: boundary, boundaryRoot: boundary, measureBytes: false },
+    destination,
+  );
+  const leftToTreeCopy: string[] = [];
+  for (let step = steps.next(); !step.done; step = steps.next()) {
+    const [from, to, options] = step.value;
+    fs.cpSync(from, to, {
+      ...options,
+      filter: (source, target) => {
+        const accepted = options!.filter!(source, target);
+        if (accepted) {
+          leftToTreeCopy.push(path.relative(boundary, source));
+        }
+        return accepted;
+      },
+    });
+  }
+
+  // The tree copy truncates, chowns, chmods and stamps every file it handles.
+  expect(leftToTreeCopy.toSorted()).toEqual(["", "bin"]);
+  expect(fchmod).not.toHaveBeenCalled();
+  for (const [name, mode] of files) {
+    const copy = path.join(destination, name);
+    expect(fs.readFileSync(copy, "utf8")).toBe(name);
+    if (process.platform !== "win32") {
+      expect(fs.statSync(copy).mode & 0o777).toBe(mode);
+    }
+  }
 });
 
 it.runIf(process.platform !== "win32")(

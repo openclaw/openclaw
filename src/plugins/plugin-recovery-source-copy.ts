@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { copyFileDescriptorSync } from "@openclaw/fs-safe/advanced";
 import { relativePluginPathInsideRootSync } from "./path-safety.js";
 import type { PluginSourceCaptureStorage } from "./plugin-instance-invocation.types.js";
 import {
@@ -11,7 +12,11 @@ import type {
   PluginNativeNamespaceFact,
 } from "./plugin-source-admission.types.js";
 import type { pluginSourceCaptureDirectory } from "./plugin-source-capture-context.js";
-import { hashPluginSourceFile, pluginSourceStatIdentity } from "./plugin-source-file.js";
+import {
+  hashPluginSourceFile,
+  pluginSourceStatIdentity,
+  SMALL_SOURCE_COPY_BYTES,
+} from "./plugin-source-file.js";
 import type { PluginCapturedSourceFact } from "./plugin-source-verification.js";
 
 export type PluginRecoveryCopyInput = {
@@ -27,6 +32,23 @@ export type PluginRecoveryCaptureInput = PluginRecoveryCopyInput & {
   storage: PluginSourceCaptureStorage;
   directory?: ReturnType<typeof pluginSourceCaptureDirectory.getStore>;
 };
+function copySmallFile(from: string, to: string, mode: number): void {
+  const source = fs.openSync(from, "r");
+  try {
+    const target = fs.openSync(to, "wx", mode);
+    try {
+      copyFileDescriptorSync(source, target);
+      if ((fs.fstatSync(target).mode & 0o777) !== mode) {
+        fs.fchmodSync(target, mode);
+      }
+    } finally {
+      fs.closeSync(target);
+    }
+  } finally {
+    fs.closeSync(source);
+  }
+}
+
 export function* copyPluginRecoveryFiles(
   input: PluginRecoveryCopyInput,
   directory: string,
@@ -68,6 +90,10 @@ export function* copyPluginRecoveryFiles(
               );
               return false;
             }
+          }
+          if (entry.isFile() && entry.size <= SMALL_SOURCE_COPY_BYTES) {
+            copySmallFile(from, to, entry.mode & 0o777);
+            return false;
           }
           return true;
         }

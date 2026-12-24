@@ -98,7 +98,7 @@ export function createPluginSourceDirectoryCapture(
 }
 
 const scratch = Buffer.allocUnsafe(64 * 1024);
-const SMALL_SOURCE_COPY_BYTES = 64 * 1024;
+export const SMALL_SOURCE_COPY_BYTES = 64 * 1024;
 
 export const pluginSourceStatIdentity = (
   stat: fs.BigIntStats,
@@ -219,7 +219,7 @@ export function copyPluginSourceFile(
           fs.realpathSync.native(path.dirname(target)) === path.dirname(target)
         ) {
           const hashCopiedContent = options.hashCopiedContent;
-          using copied = createFileSync(target, { mode: 0o600 });
+          using copied = createFileSync(target, { mode });
           const identity = fs.fstatSync(copied.fd, { bigint: true });
           const bytes = copyFileDescriptorSync(fd, copied.fd, {
             maxBytes: Number(admitted.size),
@@ -230,7 +230,9 @@ export function copyPluginSourceFile(
           if (metrics) {
             metrics.copiedBytes += bytes;
           }
-          fs.fchmodSync(copied.fd, mode);
+          if (Number(identity.mode & 0o777n) !== mode) {
+            fs.fchmodSync(copied.fd, mode);
+          }
           const named = fs.lstatSync(target, { bigint: true });
           const current = fs.fstatSync(copied.fd, { bigint: true });
           if (
