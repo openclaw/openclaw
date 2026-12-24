@@ -24,7 +24,7 @@ export async function createInvite(
       invite,
       expires: String(expires),
     }).toString();
-    return { link: link.href, expires };
+    return { link: link.href, expires, to };
   } catch (error) {
     if (error instanceof ReefRelayError && error.status === 404) {
       return { error: "upgrade" };

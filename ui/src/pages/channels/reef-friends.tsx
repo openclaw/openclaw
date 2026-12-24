@@ -17,7 +17,7 @@ import {
 } from "../../lib/sessions/route-navigation.ts";
 
 type Friend = { peer: string; chat?: { key: string; agentId: string; shared: boolean } };
-type Invite = { link: string; expires: number };
+type Invite = { link: string; expires: number; to: string };
 type InviteError = { error: "handle" | "recipient" | "relay" | "upgrade" | "invalid" };
 
 export function ReefFriends(props: {
@@ -26,14 +26,13 @@ export function ReefFriends(props: {
   reviews?: ReefReview[];
 }) {
   const app = useApplication();
-  const arrival = projectOwner(
-    app.router,
-    (router) => new URLSearchParams(router.getState().location.search).get("reefInvite") ?? "",
-    Object.is,
-  );
   const hash = projectOwner(app.router, (router) => router.getState().location.hash, Object.is);
-  const [input, setInput] = createSignal(() => arrival.read());
-  const [invite, setInvite] = createSignal<Invite>();
+  const arrival = createMemo(() => new URLSearchParams(hash.read().slice(1)).get("reefInvite") ?? "");
+  const [input, setInput] = createSignal(() => arrival());
+  const [invite, setInvite] = createSignal<Invite | undefined>(() => {
+    arrival();
+    return undefined;
+  });
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
   const [failure, setFailure] = createSignal<{ message: string; text: string }>();
@@ -70,18 +69,8 @@ export function ReefFriends(props: {
   function clearInvite() {
     change("");
     const location = app.router.getState().location;
-    const params = new URLSearchParams(location.search);
-    if (params.has("reefInvite")) {
-      params.delete("reefInvite");
-      void app.router.navigate(
-        "channels",
-        app,
-        { history: "replace" },
-        {
-          ...location,
-          search: params.size ? "?" + params.toString() : "",
-        },
-      );
+    if (arrival()) {
+      void app.router.navigate("channels", app, { history: "replace" }, { ...location, hash: "" });
     }
   }
 
@@ -307,7 +296,7 @@ export function ReefFriends(props: {
         {(link) => (
           <SettingsRow
             info
-            title={t("channels.reef.share", { peer: input().trim().replace(/^@/, "") })}
+            title={t("channels.reef.share", { peer: link().to })}
             description={t("channels.reef.expires", {
               time: new Date(link().expires * 1000).toLocaleTimeString([], {
                 hour: "numeric",

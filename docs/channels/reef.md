@@ -144,7 +144,7 @@ Both people need Reef on the same relay. In **Settings → Channels → Reef fri
 
 1. Your friend opens the link and chooses **Open in OpenClaw**, or pastes the link into **Reef friends**. They check your handle and approve.
 2. In **Inbox → Approvals**, open their request. Compare the displayed fingerprint with the one your friend sees in `openclaw reef status` before approving. When an admin chooses **Decline**, Reef blocks that friend. With pairing access alone, **Dismiss** clears the request locally. It can reappear when Reef syncs.
-3. Choose **Open chat** beside their handle. Each friend gets a separate chat by default. Earlier messages stay in their original chats. An explicit `session.dmScope` still applies.
+3. Choose **Open chat** beside their handle. If you already use Reef, your conversations continue in the same chats after an update. When you first register Reef, OpenClaw creates a Reef binding for separate friend chats unless you already set `session.dmScope` or a Reef binding.
 
 If **Reef friends** is missing, update OpenClaw. If the relay needs an update, use a friend code.
 

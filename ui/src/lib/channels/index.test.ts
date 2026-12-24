@@ -486,6 +486,7 @@ describe("channels controller DM pairing", () => {
   it("does not bring back a handled Reef review from an older list or a different account", async () => {
     const review = { id: "held", peer: "mira", direction: "outbound", reason: "Private details" };
     const late = Promise.withResolvers<(typeof review)[]>();
+    const pairingRead = Promise.withResolvers<typeof pendingPairing>();
     let reads = 0;
     const { channels, update, setScopes } = createHarness(async (method) => {
       if (method === "reef.reviews.list") {
@@ -494,7 +495,7 @@ describe("channels controller DM pairing", () => {
       if (method === "reef.reviews.decide") {
         return reads === 1 ? { decided: false, error: "Retry approval" } : { decided: true };
       }
-      return emptyPairing;
+      return reads === 2 ? pairingRead.promise : emptyPairing;
     });
     update({
       hello: {
@@ -508,9 +509,11 @@ describe("channels controller DM pairing", () => {
       error: "Retry approval",
     });
     expect(channels.state.reefReviews).toEqual([review]);
-    await channels.refreshPairing();
-    expect(channels.state.pairingLoading).toBe(false);
+    const refresh = channels.refreshPairing();
     await channels.decideReefReview(review.id, false);
+    pairingRead.resolve(pendingPairing);
+    await refresh;
+    expect(channels.state.pairingSnapshot?.requests).toHaveLength(1);
     late.resolve([review]);
     await late.promise;
     expect(channels.state.reefReviews).toEqual([]);

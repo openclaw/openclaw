@@ -385,10 +385,26 @@ describe("Reef worker outbound composition", () => {
     expect(await trusted.readOutboundDelivery("alice", id)).toBeUndefined();
   });
 
+  it("keeps a lost send response distinct from a refusal without approving twice", async () => {
+    const { digest } = await requestReview();
+    fetcher.mockRejectedValueOnce(new Error("Connection lost"));
+    await expect(flow.decideReview(digest, true)).rejects.toThrow("confirm the send");
+    expect((await stores.reviews.observeDecision(digest)).value).toEqual({
+      approved: true,
+      sendFailure: "unconfirmed",
+    });
+    expect(await makeFlow().decideReview(digest, true)).toBeUndefined();
+    expect(fetcher).toHaveBeenCalledOnce();
+  });
+
   it("stops retrying a reviewed turn when the relay refuses the message", async () => {
     const { id, digest } = await requestReview();
     fetcher.mockResolvedValueOnce(Response.json({ error: "not_friends" }, { status: 403 }));
     await expect(flow.decideReview(digest, true)).rejects.toThrow("Reef rejected");
+    expect((await stores.reviews.observeDecision(digest)).value).toEqual({
+      approved: true,
+      sendFailure: "rejected",
+    });
     await expect(send(id)).rejects.toSatisfy(isPermanentReefOutboundRejection);
     const changed = makeFlow();
     changed.options.config = { ...cfg, guard: { ...cfg.guard!, policyVersion: "v2" } };

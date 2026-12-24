@@ -141,10 +141,14 @@ type RegisterOptions = {
   json: boolean;
 };
 
-async function writeReefRegistration(candidate: ReefChannelConfig): Promise<void> {
+async function writeReefRegistration(candidate: ReefChannelConfig, fresh: boolean): Promise<void> {
   await mutateConfigFile({
     afterWrite: { mode: "auto" },
-    mutate(draft: OpenClawConfig) {
+    async mutate(draft: OpenClawConfig) {
+      if (fresh) {
+        const { configureNewReefChats } = await import("./setup.js");
+        await configureNewReefChats(draft);
+      }
       draft.channels = {
         ...draft.channels,
         reef: candidate,
@@ -333,7 +337,7 @@ async function runRegister(output: ReefCliOutput, options: RegisterOptions): Pro
   });
 
   try {
-    await writeReefRegistration(candidate);
+    await writeReefRegistration(candidate, !identity);
   } catch (error) {
     throw new Error(
       `Handle @${handle} is claimed, but writing the local config failed: ${error instanceof Error ? error.message : String(error)}. Fix the local issue and rerun the exact same command — the retry reuses the stored session and recognizes the existing claim.`,

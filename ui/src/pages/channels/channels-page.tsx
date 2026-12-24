@@ -737,7 +737,7 @@ export function ChannelsPage() {
       if (state.location !== location) {
         if (
           state.location.hash.startsWith("#channelsPage.") ||
-          new URLSearchParams(state.location.search).has("reefInvite")
+          state.location.hash.startsWith("#reefInvite=")
         ) {
           setSelectedChannel(null);
           setPairingFilter(null, null);

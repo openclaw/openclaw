@@ -113,21 +113,25 @@ function ReviewStatus(props: { id: string }) {
       .catch(() => null);
     return result?.status;
   });
-  return (
-    <Loading fallback={t("common.loading")}>
-      {t(
-        status() === "approved"
-          ? "chat.toolCards.reviewApproved"
-          : status() === "denied"
-            ? "chat.toolCards.reviewDenied"
-            : status() === "none"
-              ? "chat.toolCards.reviewHeld"
-              : status() === "pending"
-                ? "chat.toolCards.waitingForReview"
-                : "chat.toolCards.reviewUnavailable",
-      )}
-    </Loading>
-  );
+  const label = () => {
+    switch (status()) {
+      case "approved":
+        return t("chat.toolCards.reviewApproved");
+      case "rejected":
+        return t("chat.toolCards.reviewRejected");
+      case "unconfirmed":
+        return t("chat.toolCards.reviewUnconfirmed");
+      case "denied":
+        return t("chat.toolCards.reviewDenied");
+      case "none":
+        return t("chat.toolCards.reviewHeld");
+      case "pending":
+        return t("chat.toolCards.waitingForReview");
+      default:
+        return t("chat.toolCards.reviewUnavailable");
+    }
+  };
+  return <Loading fallback={t("common.loading")}>{label()}</Loading>;
 }
 
 function ToolRowContent(props: {

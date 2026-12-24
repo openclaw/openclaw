@@ -12,17 +12,16 @@ import {
   replaceSessionEntry,
 } from "./session-accessor.js";
 
-it.each(["main", undefined] as const)("keeps routed DM history (%s)", async (dmScope) => {
+it("preserves binding-routed DM sessions and history across cleanup and reopening", async () => {
   await withOpenClawTestState({}, async (state) => {
     const cfg: OpenClawConfig = {
       agents: { entries: { main: {}, other: {} } },
       session: {
-        dmScope,
+        dmScope: "main",
         identityLinks: { Alice: ["discord:123"], Current: ["matrix:@current:example.org"] },
         maintenance: { mode: "enforce", maxDiskBytes: false, archiveDashboardAfter: false },
       },
       bindings: [
-        { agentId: "other", match: { channel: "reef", peer: { kind: "direct", id: "leo" } } },
         { agentId: "main", match: { channel: "signal" }, session: { dmScope: "per-peer" } },
         {
           agentId: "main",
@@ -78,7 +77,6 @@ it.each(["main", undefined] as const)("keeps routed DM history (%s)", async (dmS
       "matrix:direct:retired",
       "imessage:direct:bob",
     ];
-    (dmScope === "main" ? retired : retained).push("reef:direct:mira", "reef:direct:leo");
     for (const key of [...retained, ...retired]) {
       await replaceSessionEntry(scope(key), { sessionId: sessionId(key), updatedAt: Date.now() });
       appendUserMessage(

@@ -27,7 +27,7 @@ import type { ReefKeys } from "./types.js";
 
 export type ReefInboxCursorRecord = ReefIdentityBinding & { cursor: number };
 const REEF_INBOX_CURSOR_KEY = "current";
-type ReefReviewDecision = "none" | "pending" | { approved: boolean };
+type ReefReviewDecision = ReturnType<typeof reefReviewDecision>;
 
 export { ReefReviewCapacityError };
 
@@ -42,6 +42,10 @@ export type ReefStateOperations = {
   "review.decide": {
     input: { digest: string; approved: boolean; pendingOnly?: boolean };
     output: ReviewRequest | undefined;
+  };
+  "review.sendFailure": {
+    input: { digest: string; failure: NonNullable<ReefReviewRecord["sendFailure"]> };
+    output: undefined;
   };
   "review.lookup": { input: { digest: string }; output: ReefReviewDecision };
   "review.list": { input: undefined; output: ReviewRequest[] };
@@ -176,6 +180,18 @@ export function runReefStateOperation(
       return requestReefReview(tx, 0, command.input.maxEntries, command.input.review);
     case "review.decide":
       return decideReefReview(tx, 0, command.input);
+    case "review.sendFailure": {
+      const { digest, failure } = command.input;
+      const current = parseReefReviewRecord(tx.lookup(0, digest));
+      if (
+        current?.approved &&
+        current.review.direction === "outbound" &&
+        current.review.approvalDigest === digest
+      ) {
+        tx.set(0, digest, { ...current, sendFailure: failure });
+      }
+      return undefined;
+    }
     case "review.lookup":
       return lookupReefReviewDecision(tx, 0, command.input.digest);
     case "review.list":

@@ -26,6 +26,25 @@ import {
 
 type Prompt = Pick<WizardPrompter, "note" | "text" | "select" | "confirm">;
 
+export async function configureNewReefChats(cfg: OpenClawConfig): Promise<void> {
+  if (
+    cfg.session?.dmScope ||
+    ReefChannelConfigSchema.safeParse(cfg.channels?.reef).data?.handle ||
+    cfg.bindings?.some((binding) => binding.match.channel.trim().toLowerCase() === "reef")
+  ) {
+    return;
+  }
+  const { resolveDefaultAgentId } = await import("openclaw/plugin-sdk/agent-scope-runtime");
+  cfg.bindings = [
+    ...(cfg.bindings ?? []),
+    {
+      agentId: resolveDefaultAgentId(cfg),
+      match: { channel: "reef" },
+      session: { dmScope: "per-channel-peer" },
+    },
+  ];
+}
+
 const reefSetupAdapter = {
   applyAccountConfig: ({
     cfg,
@@ -253,7 +272,11 @@ export const reefSetupWizard = {
       fingerprint(keys.signing.publicKey, keys.encryption.publicKey),
       "Reef safety fingerprint — share out of band",
     );
-    const nextConfig = { ...cfg, channels: { ...cfg.channels, reef } } as OpenClawConfig;
+    const nextConfig = { ...cfg };
+    if (!identity) {
+      await configureNewReefChats(nextConfig);
+    }
+    nextConfig.channels = { ...cfg.channels, reef };
     return {
       cfg:
         authMode === "oauth"

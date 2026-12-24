@@ -235,7 +235,9 @@ export class ReefMessageFlow {
       assertOwnerCurrent?.();
       this.options.authoritySignal?.throwIfAborted();
       if (dispatched) {
-        if (error instanceof ReefRelayError && !isRetryableReefRelayFailure(error)) {
+        const rejected = error instanceof ReefRelayError && !isRetryableReefRelayFailure(error);
+        await reviews.recordSendFailure(digest, rejected ? "rejected" : "unconfirmed");
+        if (rejected) {
           const delivery = await this.options.trust.readOutboundDelivery(peer, review.id);
           await delivery?.discard();
           throw new ReefReviewSendError(

@@ -58,7 +58,11 @@ it.each([
   }
 });
 
-it("keeps a held send out of the sent state in live and saved chat", async () => {
+it.each([
+  ["denied", "Denied · Not sent"],
+  ["rejected", "Not sent. Check your friendship before sending again."],
+  ["unconfirmed", "Send unconfirmed. Check with your friend before sending again."],
+])("keeps a %s send out of the sent state in live and saved chat", async (status, title) => {
   const args = { action: "send", channel: "reef", target: "leo" };
   const reviewId = "a".repeat(64);
   const result = jsonResult({ status: "review_pending", delivered: false, reviewId });
@@ -79,7 +83,7 @@ it("keeps a held send out of the sent state in live and saved chat", async () =>
         typeof params === "object" &&
         "id" in params &&
         params.id === reviewId
-          ? { status: "denied" }
+          ? { status }
           : undefined,
       ),
       phase: "connected",
@@ -97,7 +101,7 @@ it("keeps a held send out of the sent state in live and saved chat", async () =>
     { wrapper },
   );
   await waitForSolid(() =>
-    expect(textOf(history.container, ".chat-tool-row__title")).toBe("Denied · Not sent"),
+    expect(textOf(history.container, ".chat-tool-row__title")).toBe(title),
   );
   publish(createApplicationGatewaySnapshot());
   await waitForSolid(() =>

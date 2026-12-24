@@ -1,7 +1,6 @@
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createTestPluginServiceScheduler } from "openclaw/plugin-sdk/plugin-test-api";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
-import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReefPeerIdentity } from "./friend-types.js";
 import {
@@ -96,23 +95,12 @@ function createNoticeStore() {
 }
 
 it("keeps non-waking owner notices passive", async () => {
-  const runtime = createPluginRuntimeMock();
-  vi.mocked(runtime.channel.routing.resolveAgentRoute).mockImplementation(resolveAgentRoute);
+  const runtime = ownerNoticeRuntime();
   const notify = createReefOwnerNoticeHandler({ runtime, cfg: {}, handle: "bob" });
   await notify({ text: "owner notice", peer: "alice", contextKey: "reef:owner:alice" });
   expect(runtime.system.enqueueSystemEvent).toHaveBeenCalledWith("owner notice", {
-    sessionKey: "agent:main:main",
+    sessionKey: "agent:main:reef:direct:alice",
     contextKey: "reef:owner:alice",
-  });
-  const scoped = createReefOwnerNoticeHandler({
-    runtime,
-    cfg: { session: { dmScope: "per-channel-peer" } },
-    handle: "bob",
-  });
-  await scoped({ text: "scoped notice", contextKey: "reef:bob" });
-  expect(runtime.system.enqueueSystemEvent).toHaveBeenLastCalledWith("scoped notice", {
-    sessionKey: "agent:main:reef:direct:bob",
-    contextKey: "reef:bob",
   });
   expect(runtime.system.captureSessionEventTarget).not.toHaveBeenCalled();
   expect(runtime.system.enqueueSessionEvent).not.toHaveBeenCalled();

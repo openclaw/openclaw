@@ -4,7 +4,7 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import { formatErrorMessageWithCode } from "../../infra/errors.js";
 import { getLogger } from "../../logging/logger.js";
 import { peerKindMatches } from "../../routing/peer-kind-match.js";
-import { resolveAgentRoute, resolveChannelDmScope } from "../../routing/resolve-route.js";
+import { resolveAgentRoute } from "../../routing/resolve-route.js";
 import { normalizeAccountId, normalizeAgentId } from "../../routing/session-key.js";
 import type { createAgentDeletionDatabaseCleanup } from "../../state/agent-deletion-cleanup.js";
 import { listRouteBindings } from "../bindings.js";
@@ -94,18 +94,6 @@ function isMainScopeStaleDirectSessionKey(params: {
     return false;
   }
   const { parts, dmScope } = direct;
-  const keyPeerId = parts.at(-1)!;
-  if (dmScope === "per-channel-peer" && resolveChannelDmScope(params.cfg, parts[0]!) === dmScope) {
-    const route = resolveAgentRoute({
-      cfg: params.cfg,
-      channel: parts[0]!,
-      defaultAgentId: params.targetAgentId,
-      peer: { kind: "direct", id: keyPeerId },
-    });
-    if (route.agentId !== params.targetAgentId || route.sessionKey === params.key) {
-      return false;
-    }
-  }
 
   const bindings = listRouteBindings(params.cfg);
   const accountIds = new Set(
@@ -115,6 +103,7 @@ function isMainScopeStaleDirectSessionKey(params: {
   while (accountIds.has(wildcardAccount)) {
     wildcardAccount += "-next";
   }
+  const keyPeerId = parts.at(-1)!;
   return !bindings.some((binding) => {
     if (
       binding.session?.dmScope !== dmScope ||

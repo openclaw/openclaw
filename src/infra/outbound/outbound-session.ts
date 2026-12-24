@@ -35,11 +35,7 @@ import { mergeSessionEntry, type SessionEntry } from "../../config/sessions/type
 import { resolveStateDir } from "../../config/state-dir.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import {
-  resolveAgentRoute,
-  resolveChannelDmScope,
-  type RoutePeer,
-} from "../../routing/resolve-route.js";
+import { resolveAgentRoute, type RoutePeer } from "../../routing/resolve-route.js";
 import { normalizeAgentId, resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { isGatewayExternallySupervised } from "../gateway-supervision.js";
@@ -204,7 +200,7 @@ export async function resolveOutboundSessionRoute(
   });
   const isDirect = namedRoute.peer.kind === "direct";
   const globalScope = isDirect
-    ? resolveChannelDmScope(params.cfg, params.channel)
+    ? (params.cfg.session?.dmScope ?? "main")
     : (params.cfg.session?.groupScope ?? "per-group");
   const bindingScope = isDirect ? bindingRoute.dmScope : bindingRoute.groupScope;
   if (normalizeAgentId(bindingRoute.agentId) !== normalizeAgentId(params.agentId)) {

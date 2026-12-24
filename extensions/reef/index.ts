@@ -119,7 +119,9 @@ function registerReefFullRuntime(api: OpenClawPluginApi): void {
       const { reviews, flow } = getActiveReef();
       const receipt = await reviews.observeDecision(id);
       if (typeof receipt.value === "object") {
-        return { status: receipt.value.approved ? "approved" : "denied" };
+        return {
+          status: receipt.value.sendFailure ?? (receipt.value.approved ? "approved" : "denied"),
+        };
       }
       if (receipt.value === "pending" && params.preview === true) {
         const text = await flow.reviewMessage(id);

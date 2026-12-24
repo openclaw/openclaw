@@ -61,7 +61,7 @@ final class DeepLinkHandler {
         self.gatewaySetup = gatewaySetup
     }
 
-    nonisolated static func reefInviteSearch(_ url: URL) -> String? {
+    nonisolated static func reefInviteFragment(_ url: URL) -> String? {
         guard let link = URLComponents(url: url, resolvingAgainstBaseURL: false),
               link.scheme == "openclaw", link.host == "reef", link.path == "/invite",
               link.user == nil, link.password == nil, link.port == nil, link.fragment == nil,
@@ -72,12 +72,12 @@ final class DeepLinkHandler {
               invite.path == "/invite", invite.fragment != nil,
               let query = link.percentEncodedQuery
         else { return nil }
-        return "?" + query
+        return "#" + query
     }
 
     func handle(url: URL) async {
-        if let search = Self.reefInviteSearch(url) {
-            await DashboardManager.shared.show(atPath: "/settings/channels", search: search)
+        if let fragment = Self.reefInviteFragment(url) {
+            await DashboardManager.shared.show(atPath: "/settings/channels", fragment: fragment)
             return
         }
         if let link = CatalogInstallDeepLink(url: url) {

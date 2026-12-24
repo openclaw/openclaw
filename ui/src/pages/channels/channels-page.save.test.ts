@@ -356,9 +356,8 @@ describe("ChannelsPage channel links", () => {
       router.navigateLocation(
         {
           pathname: "/channels",
-          search:
-            "?" + new URLSearchParams({ reefInvite: `https://reef.test/invite#from=${peer}` }),
-          hash: "",
+          search: "",
+          hash: `#${new URLSearchParams({ reefInvite: `https://reef.test/invite#from=${peer}` }).toString()}`,
         },
         context,
       );

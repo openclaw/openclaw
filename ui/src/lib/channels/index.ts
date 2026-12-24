@@ -209,6 +209,7 @@ export function createChannelCapability(gateway: {
     whatsappBusy: false,
   };
   let pairingGeneration = 0;
+  let reviewGeneration = 0;
 
   function invalidatePairingRefresh(): void {
     state.pairingRefreshSeq += 1;
@@ -236,15 +237,17 @@ export function createChannelCapability(gateway: {
       isGatewayMethodAdvertised(gateway.snapshot, "reef.reviews.list") &&
       channelSnapshotAllowsScope(gateway.snapshot, "operator.admin")
     ) {
+      const generation = reviewGeneration;
+      const reviewsCurrent = () => isCurrent() && generation === reviewGeneration;
       void client.request<ReefReview[]>("reef.reviews.list", {}).then(
         (reviews) => {
-          if (isCurrent()) {
+          if (reviewsCurrent()) {
             state.reefReviews = reviews;
             publish();
           }
         },
         () => {
-          if (isCurrent() && !options.background) {
+          if (reviewsCurrent() && !options.background) {
             showToast({ severity: "error", message: t("channels.reef.failed") });
           }
         },
@@ -595,7 +598,7 @@ export function createChannelCapability(gateway: {
       if (result.error && !result.decided) {
         return result;
       }
-      invalidatePairingRefresh();
+      reviewGeneration += 1;
       state.reefReviews = state.reefReviews?.filter((review) => review.id !== id);
       publish();
       return result;

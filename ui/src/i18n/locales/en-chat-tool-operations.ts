@@ -86,6 +86,8 @@ const enChatToolOperations = {
       reviewUnavailable: "Review status unavailable",
       reviewDenied: "Denied · Not sent",
       reviewApproved: "Approved",
+      reviewRejected: "Not sent. Check your friendship before sending again.",
+      reviewUnconfirmed: "Send unconfirmed. Check with your friend before sending again.",
       reviewHeld: "Review closed",
       conversationDelivery: {
         sent: "Sent to conversation",
