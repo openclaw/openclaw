@@ -436,7 +436,11 @@ export function* loadOpenClawPluginsSteps(
       // Retention includes the committed install; same-version reinstalls can replace its code.
       const installOwner = resolvePluginCandidateInstallOwner(candidate);
       const policyId = normalizePluginPolicyId(manifest.id);
-      const { config: pluginConfig, ...entryPolicy } = context.normalized.entries[policyId] ?? {};
+      const {
+        config: pluginConfig,
+        enabled: _enabled,
+        ...entryPolicy
+      } = context.normalized.entries[policyId] ?? {};
       const preparedConfig: PreparedPluginConfig = { input: JSON.stringify(pluginConfig) };
       const degradedPlugin = findActiveDegradedPlugin(manifest.id);
       const identityInputs = [
