@@ -18,14 +18,7 @@ import { truncateUtf16Safe } from "../../utils.js";
 
 type DeliveryPayload = Pick<
   ReplyPayload,
-  | "text"
-  | "mediaUrl"
-  | "mediaUrls"
-  | "presentation"
-  | "interactive"
-  | "channelData"
-  | "isError"
-  | "isStatusNotice"
+  "text" | "mediaUrl" | "mediaUrls" | "presentation" | "interactive" | "channelData" | "isError"
 >;
 
 type CronPayloadOutcome = {
@@ -151,7 +144,6 @@ function isNonTerminalToolErrorWarning(payload: object | undefined): boolean {
 function isSuccessfulCronPayload(payload: DeliveryPayload | undefined): boolean {
   return (
     payload?.isError !== true &&
-    payload?.isStatusNotice !== true &&
     (isDeliverablePayload(payload) || payloadHasStructuredDeliveryContent(payload))
   );
 }
@@ -169,6 +161,7 @@ export function pickLastCronTextErrorPayload(
 
 export function resolveCronPayloadOutcome(params: {
   payloads: DeliveryPayload[];
+  notices?: DeliveryPayload[];
   runLevelError?: unknown;
   failureSignal?: CronFailureSignal | undefined;
   finalAssistantVisibleText?: string | undefined;
@@ -267,7 +260,7 @@ export function resolveCronPayloadOutcome(params: {
   const resolvedDeliveryPayloads = finalDeliveryPayload
     ? [finalDeliveryPayload]
     : selectedDeliveryPayloads.length > 0
-      ? selectedDeliveryPayloads
+      ? [...(params.notices ?? []), ...selectedDeliveryPayloads]
       : synthesizedText
         ? [{ text: synthesizedText }]
         : [];

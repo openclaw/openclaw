@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { createAutomationResultRecorder } from "../../infra/agent-run-registry.automation.js";
 import { makeIsolatedAgentJobFixture, makeIsolatedAgentParamsFixture } from "./job-fixtures.js";
 import { setupRunCronIsolatedAgentTurnSuite } from "./run.suite-helpers.js";
@@ -46,10 +47,23 @@ describe("isolated automation result settlement", () => {
   });
 
   it.each([
-    { label: "reply", payloads: [{ text: "Report sent." }], summary: "Report sent." },
-    { label: "failure", payloads: [{ text: "Failed.", isError: true }], summary: "Failed." },
-    { label: "no reply", payloads: [], summary: undefined },
-  ])("keeps a workspace conflict notice apart from the $label", async ({ payloads, summary }) => {
+    { label: "reply", payloads: [{ text: "Report sent." }], text: "Report sent." },
+    { label: "failure", payloads: [{ text: "Failed.", isError: true }], text: "Failed." },
+    {
+      label: "failed message",
+      payloads: [
+        setReplyPayloadMetadata(
+          { text: "Message failed", isError: true },
+          { toolErrorWarning: { toolName: "message" } },
+        ),
+      ],
+      text: "Message failed",
+    },
+    { label: "no reply", payloads: [], text: undefined },
+  ])("keeps a workspace conflict notice apart from the $label", async ({ payloads, text }) => {
+    const { resolveCronPayloadOutcome } =
+      await vi.importActual<typeof import("./helpers.js")>("./helpers.js");
+    h.resolveCronPayloadOutcomeMock.mockImplementation(resolveCronPayloadOutcome);
     h.mockRunCronFallbackPassthrough();
     const conflictNotice = "Cloud result applied with 1 conflict(s).";
     h.runEmbeddedAgentMock.mockResolvedValueOnce({
@@ -57,7 +71,9 @@ describe("isolated automation result settlement", () => {
       meta: { agentMeta: {} },
     });
     const result = await runCronIsolatedAgentTurn(makeIsolatedAgentParamsFixture());
-    expect(result.summary).toBe(summary);
+    expect(result.status).toBe(payloads.some((payload) => "isError" in payload) ? "error" : "ok");
+    expect(result.summary).toBe(text);
+    expect(result.outputText).toBe(text);
     expect(result.conflictNotice).toBe(conflictNotice);
   });
 

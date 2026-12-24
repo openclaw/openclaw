@@ -39,16 +39,15 @@ describe("cron delivery outcomes", () => {
     });
   });
 
-  it("does not count a status notice as the message a failed send left undelivered", () => {
-    const failedSend = setReplyPayloadMetadata(
-      { text: "Message failed", isError: true },
-      { toolErrorWarning: { toolName: "message" } },
-    );
-    const outcome = resolveCronPayloadOutcome({
-      payloads: [{ text: "Workspace conflict", isStatusNotice: true }, failedSend],
-    });
-    expect(outcome.hasFatalErrorPayload).toBe(true);
-    expect(outcome.outputText).toBe("Message failed");
+  it("delivers a notice before the reply without selecting it as the result", () => {
+    const notices = [{ text: "Workspace conflict" }];
+    const reply = { text: "Report sent." };
+    const replied = resolveCronPayloadOutcome({ payloads: [reply], notices });
+    expect(replied.deliveryPayloads).toEqual([...notices, reply]);
+    expect(replied.outputText).toBe("Report sent.");
+    const quiet = resolveCronPayloadOutcome({ payloads: [], notices });
+    expect(quiet.deliveryPayloads).toEqual([]);
+    expect(quiet.outputText).toBeUndefined();
   });
 
   it("keeps media visible even when its text is a silent acknowledgement", () => {

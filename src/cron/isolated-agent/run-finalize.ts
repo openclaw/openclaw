@@ -32,7 +32,7 @@ import type {
 } from "../types.js";
 import { resolveCronChannelOutputPolicy } from "./channel-output-policy.js";
 import type { DispatchCronDeliveryState } from "./delivery-dispatch-types.js";
-import { pickSummaryFromOutput, resolveCronPayloadOutcome } from "./helpers.js";
+import { resolveCronPayloadOutcome } from "./helpers.js";
 import { buildCronDeliveryTrace, loadCronDeliveryRuntime } from "./run-delivery-trace.js";
 import type { PreparedCronRunContext } from "./run-prepare.js";
 import {
@@ -91,25 +91,14 @@ export async function finalizeCronRun(params: {
   const replyDisposition = finalRunResult.meta?.terminalReply?.disposition ?? "empty";
   const pendingContinuation = hasPendingAutomationContinuation(finalRunResult.meta);
   const includeReasoning = prepared.agentPayload?.includeReasoning === true;
-  const payloads = (finalRunResult.payloads ?? []).filter(
+  const visiblePayloads = (finalRunResult.payloads ?? []).filter(
     (payload) => !shouldSuppressReasoningPayload(payload),
   );
-  const conflictNotice = payloads.find(
-    (payload) => payload.isStatusNotice && !payload.isError,
-  )?.text;
+  const notices = visiblePayloads.filter((payload) => payload.isStatusNotice && !payload.isError);
+  const payloads = visiblePayloads.filter((payload) => !notices.includes(payload));
+  const conflictNotice = notices[0]?.text;
   const finishRun: typeof prepared.withRunSession = (outcome) =>
-    prepared.withRunSession(
-      conflictNotice
-        ? {
-            ...outcome,
-            conflictNotice,
-            summary:
-              outcome.summary === pickSummaryFromOutput(conflictNotice)
-                ? undefined
-                : outcome.summary,
-          }
-        : outcome,
-    );
+    prepared.withRunSession(conflictNotice ? { ...outcome, conflictNotice } : outcome);
   const cleanupRunSession = async (reason: string) => {
     await cleanupCronRunSessionAfterRun({
       job: prepared.input.job,
@@ -249,6 +238,7 @@ export async function finalizeCronRun(params: {
   }
   const cronPayloadOutcome = resolveCronPayloadOutcome({
     payloads,
+    notices,
     terminalReplyDisposition: replyDisposition,
     runLevelError: finalRunResult.meta?.error,
     failureSignal: finalRunResult.meta?.failureSignal,
