@@ -1,12 +1,10 @@
 import fs from "node:fs/promises";
-import { verifyEd25519SignatureBytes } from "../../infra/ed25519-signature.js";
 import { readResponseWithLimit } from "../../infra/http-response-body.js";
 import { fetchWithSsrFGuard } from "../../infra/net/fetch-guard.js";
+import { verifyMacGatewayArchive } from "./mac-gateway-archive.js";
 
 const feed = "https://raw.githubusercontent.com/openclaw/openclaw/main/appcast.xml";
 const sparkleKey = "AGCY8w5vHirVfGGDGc8Szc5iuOqupZSh9pMj/Qs67XI=";
-
-declare const Bun: { mmap(path: string, options: { shared: false }): Uint8Array };
 
 async function* boundedArchive(reader: ReadableStreamDefaultReader<Uint8Array>, size: number) {
   let remaining = size;
@@ -94,18 +92,12 @@ export async function downloadMacGatewayRelease(
     await archive.release();
   }
   guard.beforeRequest();
-  const bytes =
-    process.versions.bun && typeof Bun.mmap === "function"
-      ? Bun.mmap(destination, { shared: false })
-      : await fs.readFile(destination, { signal });
-  if (
-    bytes.byteLength !== size ||
-    !verifyEd25519SignatureBytes({
-      publicKey: sparkleKey,
-      payload: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength),
-      signatureBase64Url: signature,
-    })
-  ) {
+  const verified = await verifyMacGatewayArchive(
+    { path: destination, size, publicKey: sparkleKey, signatureBase64Url: signature },
+    signal,
+  );
+  guard.beforeRequest();
+  if (!verified) {
     throw new Error("Invalid Mac release signature or length");
   }
 }

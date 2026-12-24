@@ -57,13 +57,10 @@ vi.mock("../../infra/net/fetch-guard.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../infra/net/fetch-guard.js")>()),
   fetchWithSsrFGuard: mac.fetch,
 }));
-vi.mock("../../infra/ed25519-signature.js", async (importOriginal) => {
-  const original = await importOriginal<typeof import("../../infra/ed25519-signature.js")>();
+vi.mock("./mac-gateway-archive.js", async (importOriginal) => {
+  const original = await importOriginal<typeof import("./mac-gateway-archive.js")>();
   return {
-    ...original,
-    verifyEd25519SignatureBytes: mac.verify.mockImplementation(
-      original.verifyEd25519SignatureBytes,
-    ),
+    verifyMacGatewayArchive: mac.verify.mockImplementation(original.verifyMacGatewayArchive),
   };
 });
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -492,6 +489,21 @@ it("provisions the serving release once after confirmed setup without launching 
   await rollback.release();
 });
 
+it("removes the staged archive without extracting if consent ends during verification", async () => {
+  releaseFixture();
+  const { options, controller } = fixture();
+  mac.verify.mockImplementationOnce(async () => {
+    controller.abort();
+    return true;
+  });
+  await expect(acquireMacGatewayDesktop(options)).rejects.toMatchObject({ name: "AbortError" });
+  expect(mac.run).not.toHaveBeenCalled();
+  expect(mac.rename).not.toHaveBeenCalled();
+  expect(mac.cleanup).toHaveBeenCalledOnce();
+  const fs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+  await expect(fs.stat(mac.cleanup.mock.calls[0]![0])).rejects.toMatchObject({ code: "ENOENT" });
+});
+
 it("authenticates the exact Sparkle archive before extraction and installs only the helper", async () => {
   const cleanup = releaseFixture();
   mac.verify.mockReturnValueOnce(true);
@@ -503,11 +515,15 @@ it("authenticates the exact Sparkle archive before extraction and installs only 
     releaseUrl,
   ]);
   expect(cleanup).toHaveBeenCalledTimes(2);
-  expect(mac.verify).toHaveBeenCalledWith({
-    publicKey: "AGCY8w5vHirVfGGDGc8Szc5iuOqupZSh9pMj/Qs67XI=",
-    signatureBase64Url: signature,
-    payload: Buffer.from("ZIP"),
-  });
+  expect(mac.verify).toHaveBeenCalledWith(
+    {
+      publicKey: "AGCY8w5vHirVfGGDGc8Szc5iuOqupZSh9pMj/Qs67XI=",
+      signatureBase64Url: signature,
+      path: expect.stringMatching(/release[.]zip$/u),
+      size: 3,
+    },
+    options.signal,
+  );
   expect(mac.run).toHaveBeenCalledAfter(mac.verify);
   expect(mac.run.mock.calls[0]?.[1].at(-1)).toBe(
     "OpenClaw.app/Contents/Helpers/OpenClawGatewayDesktop.app",
