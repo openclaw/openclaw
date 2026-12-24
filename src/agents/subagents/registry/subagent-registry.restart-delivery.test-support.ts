@@ -290,7 +290,7 @@ export function registerRequesterRestartDeliveryTests<Response>({
       onTestFinished(() => releaseSessionControllerClaim(claim));
     }
     const context = createGatewayContext();
-    for (const child of children) {
+    for (const child of facts.sibling ? [...children, sibling] : children) {
       bindGatewayContextResolver(subagentRuns.get(child.runId)!, context.resolveGatewayContext);
     }
     await registry.initSubagentRegistry();
