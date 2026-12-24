@@ -106,7 +106,12 @@ it("shows a consult delivery caption until its own saved reply appears", async (
         role: "assistant",
         content: "I’ll check the headlines.",
         stopReason: "stop",
-        __openclaw: { id: "progress", runId: "current-consult" },
+        openclawStreamFallback: {
+          source: "segment",
+          itemId: "progress",
+          replacementText: "I’ll check the headlines.",
+        },
+        __openclaw: { id: "current-reply", runId: "current-consult" },
       },
       {
         role: "assistant",
@@ -577,3 +582,49 @@ it("keeps an unsaved voice caption above messages typed after it", async () => {
     "Typed follow-up.",
   ]);
 });
+
+it.each(["direct", "gateway", "other", "ambiguous"])(
+  "only hides a verified readback while its own answer streams (%s)",
+  async (source) => {
+    await page.viewport(390, 844);
+    fixture = createComposerContainer();
+    fixture.style.cssText = "display:block;height:844px;width:100%";
+    document.body.append(fixture);
+    const paneId = "voice-stream-" + source;
+    const delivery = updateRealtimeTalkConversation(createRealtimeTalkConversationState(), {
+      role: "assistant",
+      text: "Here is what I found.",
+      final: false,
+      consultDelivery: { runId: "consult", messageId: "answer" },
+    });
+    const props = createChatProps({
+      paneId,
+      sessionKey: paneId,
+      transcript: createChatTranscript(() => paneId, { canFollowEnd: () => true }),
+      realtimeTalkActive: true,
+      runActive: true,
+      runId: source === "direct" ? "consult" : source === "other" ? "another" : null,
+      selectedSession: {
+        key: paneId,
+        kind: "direct",
+        updatedAt: 1,
+        hasActiveRun: true,
+        activeRunIds: source === "ambiguous" ? ["consult", "another"] : ["consult"],
+      },
+      messages: [],
+      streamSegments:
+        source === "ambiguous" ? [{ text: "Earlier activity", ts: 3, runId: "consult" }] : [],
+      stream: "Read the linked report.",
+      readRealtimeTalkConversation: () => delivery.entries,
+    });
+    const caption = () => fixture!.querySelector(".agent-chat__voice-turn-text")?.textContent;
+    renderChatPropsInto(fixture, props);
+    await expect.poll(() => fixture!.textContent).toContain("Read the linked report.");
+    expect(caption()).toBe(
+      source === "direct" || source === "gateway" ? undefined : "Here is what I found.",
+    );
+    props.stream = null;
+    renderChatPropsInto(fixture, props);
+    await expect.poll(caption).toBe("Here is what I found.");
+  },
+);

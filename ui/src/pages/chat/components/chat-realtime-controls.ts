@@ -20,6 +20,7 @@ export function projectRealtimeTalkConversation(
     mediaReadAllowed?: boolean;
     show: boolean;
   },
+  liveAnswerRunId?: () => string | undefined,
 ) {
   const presentation = createMemo(() => projectPresentation(props.transcriptVisible ?? true));
   const presented = () => presentation().read();
@@ -37,7 +38,10 @@ export function projectRealtimeTalkConversation(
       if (replacement) {
         replaced.add(replacement);
       }
-      return { entry, replacement: replacement ?? entry.findConsultReply?.(props.messages) };
+      return {
+        entry,
+        replacement: replacement ?? entry.findConsultReply?.(props.messages, liveAnswerRunId?.()),
+      };
     });
     return { turns, replaced };
   }, presented);

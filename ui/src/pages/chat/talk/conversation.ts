@@ -1,3 +1,4 @@
+import { readAssistantStreamSegmentIdentity } from "@openclaw/gateway-client/browser";
 import { commonPrefixLength } from "@openclaw/normalization-core/string-normalization";
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { readSessionTranscriptRunId } from "../../../../../src/sessions/transcript-events.js";
@@ -25,7 +26,11 @@ function findConsultReply(messages: readonly unknown[], delivery: RealtimeTalkCo
     const byId = new Map<string, string>();
     for (const message of messages) {
       const runId = readSessionTranscriptRunId(message);
-      if (!runId || resolveMessageRole(message) !== "assistant") {
+      if (
+        !runId ||
+        resolveMessageRole(message) !== "assistant" ||
+        readAssistantStreamSegmentIdentity(message)
+      ) {
         continue;
       }
       const id = persistedMessageEntryId(message);
@@ -85,7 +90,16 @@ export function updateRealtimeTalkConversation(
   entries[entryIndex] = {
     ...entries[entryIndex]!,
     ...(update.transcriptId ? { transcriptId: update.transcriptId } : {}),
-    ...(delivery ? { findConsultReply: (messages) => findConsultReply(messages, delivery) } : {}),
+    // A verified readback can reach the browser before the matching saved row.
+    // Keep the caption available if that run loses its visible text.
+    ...(delivery
+      ? {
+          findConsultReply: (messages, liveAnswerRunId) =>
+            liveAnswerRunId === delivery.runId
+              ? delivery.messageId
+              : findConsultReply(messages, delivery),
+        }
+      : {}),
   };
   return { ...next, entries };
 }
