@@ -26,6 +26,10 @@ import { usageOverviewRowKey } from "../../shared/usage-overview.js";
 import type { SessionUsageEntry } from "../../shared/usage-types.js";
 import { runTasksWithConcurrency } from "../../utils/run-with-concurrency.js";
 import { listGatewayAgentsBasic } from "../agent-list.js";
+import {
+  readGatewayDeviceRevocationSignal,
+  retainGatewayDeviceRevocation,
+} from "../device-revocation.js";
 import type { GatewayRequestHandlers } from "./types.js";
 import type { UsageOverviewUsage } from "./usage-overview-report.js";
 
@@ -307,19 +311,24 @@ export function withUsageRequestBudget(
   options: { cancelOnReply?: boolean } = {},
 ): GatewayRequestHandlers[string] {
   return async (request) => {
+    const authority =
+      request.req.method === "sessions.usage" ? request.hasCurrentClientAuthority : undefined;
     const parent = AbortSignal.any(
-      [getAsyncWorkSignal(), request.signal].filter(
+      [getAsyncWorkSignal(), request.signal, readGatewayDeviceRevocationSignal(authority)].filter(
         (signal): signal is AbortSignal => signal !== undefined,
       ),
     );
-    await runWithUsageRequestBudget(parent, (budget) => handler(request, budget), options);
+    await runWithUsageRequestBudget(parent, (budget) => handler(request, budget), {
+      ...options,
+      releaseDevice: retainGatewayDeviceRevocation(authority),
+    });
   };
 }
 
 export async function runWithUsageRequestBudget<T>(
   parent: AbortSignal,
   run: (budget: UsageRequestBudget) => Promise<T>,
-  options: { cancelOnReply?: boolean } = {},
+  options: { cancelOnReply?: boolean; releaseDevice?: () => void } = {},
 ): Promise<T> {
   const caller = new AsyncWorkScope();
   const data = new AsyncWorkScope();
@@ -384,6 +393,7 @@ export async function runWithUsageRequestBudget<T>(
         },
       ),
     ).finally(() => {
+      options.releaseDevice?.();
       parent.removeEventListener("abort", cancel);
       outerSignal?.removeEventListener("abort", cancelOuter);
     });
