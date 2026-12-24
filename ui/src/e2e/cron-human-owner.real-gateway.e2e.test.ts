@@ -604,6 +604,9 @@ suite.define(() => {
     await prompt.fill(handoffPrompt + " Report only changes.");
     const saveUsingOwnAccount = admin.locator('[data-test-id="cron-save-own-account"]');
     expect(await saveUsingOwnAccount.textContent()).toContain("Save using my account");
+    expect(await admin.locator(".cron-account-save").textContent()).toContain(
+      "You’ll own this automation.",
+    );
     await saveUsingOwnAccount.click();
     await expect
       .poll(async () => (await rpc<CronJob>(admin, "cron.get", { id: created.id })).ownerProfileId)

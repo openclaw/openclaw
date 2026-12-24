@@ -208,7 +208,7 @@ const enCron = {
       pendingOwnerAuthorization: "The owner must authorize future runs using their account.",
       authorizeOwnerExecution: "Authorize future runs",
       saveUsingOwnAccountHelp:
-        "Future runs use your account and permissions. Connected apps may need reauthorization. This does not run the automation now.",
+        "You’ll own this automation. Future runs use your account and permissions. Connected apps may need reauthorization. Use Start now for an immediate run.",
       saveUsingOwnAccountReauthorize:
         "Saved using your account. If the recorded session and account are still authorized for you, ask Codex there to save the tool permissions again. Otherwise, pause this automation, then recreate it from a fresh authenticated Codex turn using your account. Keep the original paused when you enable the replacement.",
       cancelTransfer: "Cancel transfer",
