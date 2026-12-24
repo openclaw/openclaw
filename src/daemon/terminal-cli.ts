@@ -13,9 +13,11 @@ import { resolvePathViaExistingAncestorSync } from "../infra/boundary-path.js";
 import { ignoreMissingPath, isMissingPathError } from "../infra/errno.js";
 import { isExecutableFileAsync, resolveExecutablePathAsync } from "../infra/executable-path.js";
 import {
+  GIT_RELEASE_LAUNCHER,
   resolveGitReleaseEntrypointForForwardingTree,
   resolveGitReleaseEntrypointForLauncher,
   resolveGitReleaseLauncherForEntrypoint,
+  resolveGitReleasePrefix,
 } from "../infra/git-release-paths.js";
 import { resolveRequiredHomeDir } from "../infra/home-dir.js";
 import { readPackageName } from "../infra/package-json.js";
@@ -173,9 +175,21 @@ export async function installGatewayTerminalCli(params: {
     const commandEntrypoint = index === undefined ? undefined : command.programArguments[index];
     const forwardedEntrypoint =
       commandEntrypoint && resolveGitReleaseEntrypointForForwardingTree(commandEntrypoint);
-    const releaseLauncher =
+    const candidateLauncher =
       (forwardedEntrypoint && resolveGitReleaseLauncherForEntrypoint(forwardedEntrypoint)) ??
       commandEntrypoint;
+    const expectedLauncher = path.resolve(resolveGitReleasePrefix(env), GIT_RELEASE_LAUNCHER);
+    const physicalLauncher =
+      candidateLauncher &&
+      candidateLauncher !== expectedLauncher &&
+      path.basename(candidateLauncher) === GIT_RELEASE_LAUNCHER
+        ? await fs.realpath(candidateLauncher).catch(ignoreMissingPath)
+        : undefined;
+    const releaseLauncher =
+      physicalLauncher &&
+      physicalLauncher === (await fs.realpath(expectedLauncher).catch(ignoreMissingPath))
+        ? expectedLauncher
+        : candidateLauncher;
     const { isManagedReleaseLauncher } = await import("../update/launcher.js");
     const usesReleaseLauncher =
       releaseLauncher !== undefined && (await isManagedReleaseLauncher(releaseLauncher, env));
