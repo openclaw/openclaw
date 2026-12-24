@@ -5,7 +5,6 @@ import {
   hasCommittedSourceReplyDeliveryEvidence,
   hasCompletedSourceReplyDeliveryEvidence,
   hasVisibleOutboundDeliveryEvidence,
-  resolveExplicitFinalSourceReplyDeliveryEvidence,
   resolveSourceReplyDelivery,
 } from "../../agents/embedded-agent-runner/delivery-evidence.js";
 import {
@@ -13,7 +12,6 @@ import {
   MISSING_REPLY_NOTICE_TEXT,
   isRequiredReplyExpectation,
   isSyntheticSourceReplyTurn,
-  resolveClaimedReplyExpectation,
   resolveReplyCompletion,
   resolveReplyExpectation,
   shouldDeliverMissingReplyNotice,
@@ -23,7 +21,6 @@ import {
   hasBillableUsage,
   toDiagnosticUsage,
 } from "../../agents/usage.js";
-import { normalizeChatType } from "../../channels/chat-type.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
 import { emitTrustedDiagnosticEvent, isDiagnosticsEnabled } from "../../infra/diagnostic-events.js";
 import {
@@ -33,7 +30,6 @@ import {
 import { hasUnansweredSteeredUserInput } from "../../sessions/reply-operation-steered-input.js";
 import { getReplyOperationSessionReader } from "../../sessions/session-controller.state.js";
 import { formatUltrafastFallbackNotice } from "../../shared/fast-mode.js";
-import { isProviderErrorDetailsEnabled } from "../../shared/provider-run-failure-presentation.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { estimateAggregateUsageCostAsync } from "../../utils/usage-format.js";
@@ -41,6 +37,7 @@ import {
   buildFallbackClearedNotice,
   buildFallbackNotice,
   buildProviderPolicyRetryNotice,
+  resolveFallbackNoticeAudience,
 } from "../fallback-state.js";
 import {
   getReplyPayloadMetadata,
@@ -70,18 +67,23 @@ import type { AccountedAgentTurn } from "./agent-runner-result-accounting.js";
 import type { FinalizeReplyAgentRunInput } from "./agent-runner-result.types.js";
 import { resolveResponseUsageLine } from "./agent-runner-usage-line.js";
 import {
+  canCompleteMessagingToolDuplicate,
   resolveAutomationReplyState,
   retainAutomationReasoningWithFinal,
 } from "./automation-reply-payloads.js";
 import { attachMcpAppChannelAction, attachMcpConnectChannelAction } from "./mcp-channel-actions.js";
 import { normalizeReplyPayload } from "./normalize-reply.js";
+import { resolveSessionReplyMessageId } from "./reply-message-id.js";
 import {
   recordReplyOperationAgentTurn,
   resolveReplyOperationRunState,
 } from "./reply-operation-run-state.js";
 import { createReplyToModeFilterForChannel } from "./reply-threading.js";
 import { resolveReplyRunTrigger } from "./reply-turn-kind.js";
-import { resolveSourceReplyExpectation } from "./source-reply-delivery-mode.js";
+import {
+  resolveEffectiveRunTerminalReplyExpectation,
+  resolveSourceReplyExpectation,
+} from "./source-reply-delivery-mode.js";
 import { resolveStrandedReplyRecovery } from "./stranded-reply-recovery.js";
 import { buildWaitingStatusPayload, prepareWaitingStatusContinuation } from "./waiting-status.js";
 export async function prepareReplyAgentPayloads(state: {
@@ -138,8 +140,8 @@ export async function prepareReplyAgentPayloads(state: {
     replyOperation,
     scheduledAutomation: followupRun.run.scheduledAutomation !== undefined,
     config: cfg,
-    terminalReplyExpectation:
-      followupRun.run.terminalReplyExpectation ??
+    terminalReplyExpectation: resolveEffectiveRunTerminalReplyExpectation(
+      followupRun.run,
       resolveSourceReplyExpectation({
         ctx: {
           ...sessionCtx,
@@ -149,6 +151,7 @@ export async function prepareReplyAgentPayloads(state: {
         cfg,
         scheduledAutomation: followupRun.run.scheduledAutomation !== undefined,
       }),
+    ),
     trigger: resolveReplyRunTrigger(context),
     currentInboundEventKind: followupRun.currentInboundEventKind,
   } satisfies Parameters<typeof shouldDeliverMissingReplyNotice>[0];
@@ -161,7 +164,7 @@ export async function prepareReplyAgentPayloads(state: {
         runResult.meta.error.message.startsWith(MISSING_REPLY_NOTICE_TEXT)));
   const replyOperationRunState = resolveReplyOperationRunState(opts);
   const {
-    blocked,
+    resolveCompletion,
     successfulTerminal,
     authoredSilence,
     pendingContinuation,
@@ -193,12 +196,6 @@ export async function prepareReplyAgentPayloads(state: {
     messagingToolSentTargets: runResult.messagingToolSentTargets,
   });
   const completedSourceReplyDelivery = hasCompletedSourceReplyDeliveryEvidence(runResult);
-  const canCompleteFromMessagingToolDuplicate =
-    runResult.sourceReplyDeliveryState === undefined &&
-    (resolveExplicitFinalSourceReplyDeliveryEvidence(runResult) === undefined ||
-      (successfulTerminal &&
-        !pendingContinuation &&
-        followupRun.run.sourceReplyDeliveryMode !== "message_tool_only"));
   const hasVisibleMessageDelivery =
     successfulSourceReplyDelivery ||
     hasCommittedSourceReplyDeliveryEvidence(runResult) ||
@@ -212,34 +209,28 @@ export async function prepareReplyAgentPayloads(state: {
     sourceReplyDeliveryState: runResult.sourceReplyDeliveryState,
   });
   const sourceReplyDelivery = resolveSourceReplyDelivery(runResult, terminalReplyDelivery);
-  let completion = resolveReplyCompletion(
-    resolveClaimedReplyExpectation(terminalReplyExpectation, runResult.meta),
-    blocked
-      ? "blocked"
-      : authoredSilence
-        ? "silent"
-        : sourceReplyDelivery !== "missing"
-          ? sourceReplyDelivery
-          : automationNoChange
-            ? "silent"
-            : pendingContinuation
-              ? "pending"
-              : "empty",
-  );
+  let completion = resolveCompletion(terminalReplyExpectation, sourceReplyDelivery);
   const explicitSilence = completion.outcome === "silent";
   if (replyOperationRunState) {
     replyOperationRunState.replyCompletion = completion;
   }
-  const onDeliveredTerminalDuplicate = canCompleteFromMessagingToolDuplicate
-    ? () => {
-        if (completion.outcome !== "blocked") {
-          completion = resolveReplyCompletion(terminalReplyExpectation, "delivered");
-          if (replyOperationRunState) {
-            replyOperationRunState.replyCompletion = completion;
-          }
-        }
+  const onDeliveredTerminalDuplicate = () => {
+    if (
+      canCompleteMessagingToolDuplicate({
+        result: runResult,
+        completion,
+        successfulTerminal,
+        pendingContinuation,
+        sourceReplyDeliveryMode: followupRun.run.sourceReplyDeliveryMode,
+        steeredInputUnanswered: hasUnansweredSteeredUserInput(replyOperation),
+      })
+    ) {
+      completion = resolveReplyCompletion(terminalReplyExpectation, "delivered");
+      if (replyOperationRunState) {
+        replyOperationRunState.replyCompletion = completion;
       }
-    : undefined;
+    }
+  };
   const fallbackFailureKnown =
     fallbackAttempts.length > 0 || configuredFallbackModel.persistedAutoFallback;
   const hasSpecificFallbackFailure = fallbackTransition.fallbackActive && fallbackFailureKnown;
@@ -265,6 +256,7 @@ export async function prepareReplyAgentPayloads(state: {
   const needsMissingNotice =
     completion.outcome === "missing" &&
     missingReplyNoticeAllowed &&
+    runResult.meta.suppressErrorNotice !== true &&
     !strandedFinal &&
     !hasSpecificFallbackFailure;
   const additionalPayload =
@@ -303,14 +295,14 @@ export async function prepareReplyAgentPayloads(state: {
     });
     return recovery.kind === "diagnostic" ? recovery.payload : undefined;
   };
-  if (sourceReplyDelivery === "delivered") {
+  if (sourceReplyDelivery === "delivered" && (successfulTerminal || completedSourceReplyDelivery)) {
     await opts?.onObservedReplyDelivery?.();
   }
   const recorder = followupRun.userTurnTranscriptRecorder;
   const currentMessageId =
     isInternalMessageChannel(replyToChannel) && recorder
       ? recorder.getAdmissionReceipt()?.entryId
-      : (sessionCtx.MessageSidFull ?? sessionCtx.MessageSid);
+      : resolveSessionReplyMessageId(sessionCtx);
   const applyDeliveredReplyToMode = createReplyToModeFilterForChannel(replyToMode, replyToChannel);
   const isGeneratedToolWarning = (payload: ReplyPayload) =>
     getReplyPayloadMetadata(payload)?.toolErrorWarning !== undefined;
@@ -352,7 +344,7 @@ export async function prepareReplyAgentPayloads(state: {
   };
   const returnSilentFallbackFailureIfNeeded = async (): Promise<ReplyPayload | undefined> => {
     // The first private final still has a delivery retry, even on a fallback model.
-    if (strandedFinal || backgroundMissingReply) {
+    if (strandedFinal || backgroundMissingReply || runResult.meta.suppressErrorNotice === true) {
       return undefined;
     }
     const silentFallbackFailurePayload = buildSilentFallbackFailurePayload({
@@ -418,16 +410,10 @@ export async function prepareReplyAgentPayloads(state: {
       ? providerPolicyRetry
       : undefined;
   const providerPolicyRetrySucceeded = successfulProviderPolicyRetry !== undefined;
-  const chatType = normalizeChatType(sessionCtx.ChatType);
-  const groupAudience = chatType === "group" || chatType === "channel";
-  const noticeMode = cfg.messages?.modelFallbackNotices ?? "direct";
-  const noticeAudience =
-    followupRun.currentInboundEventKind !== "room_event" &&
-    !isSyntheticSourceReplyTurn(replyPolicy) &&
-    (noticeMode === "all" ||
-      (noticeMode === "direct" &&
-        !groupAudience &&
-        followupRun.providerFailureAudience !== "member"));
+  const { visible: noticeAudience, includeErrorDetails } = resolveFallbackNoticeAudience(
+    cfg,
+    context,
+  );
   const fallbackNoticeChanged =
     !fallbackExhausted &&
     !preserveUserFacingSessionState &&
@@ -470,10 +456,7 @@ export async function prepareReplyAgentPayloads(state: {
             ...models,
             attempts: fallbackAttempts,
             cfg,
-            includeErrorDetails: isProviderErrorDetailsEnabled(
-              cfg,
-              groupAudience ? "group" : "direct",
-            ),
+            includeErrorDetails,
           })
         : buildFallbackClearedNotice({ selectedProvider, selectedModel, previousActiveModel });
     }
@@ -483,7 +466,7 @@ export async function prepareReplyAgentPayloads(state: {
       ? runResult.meta.agentMeta?.ultrafastFallback
       : undefined;
   const fallbackNoticePayloads: ReplyPayload[] = [
-    ...(fallbackNoticeText
+    ...(fallbackNoticeText && fallbackNoticeText !== context.execution.fallback.liveNotice
       ? [
           {
             text: fallbackNoticeText,

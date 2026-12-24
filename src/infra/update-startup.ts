@@ -49,6 +49,7 @@ import { canRunDevGitCampaign, resolveDevGitUpdate } from "./update-startup-refr
 import {
   getUpdateAvailable,
   getUpdateSchedule,
+  resolveHostUpdateSchedule,
   retireUpdateTarget,
   setUpdateAvailableCache,
   setUpdateScheduleCache,
@@ -71,7 +72,12 @@ type UpdateCheckState = {
 };
 
 export async function getUpdateEffectiveChannel(): Promise<UpdateChannel> {
-  const { status } = await currentUpdateCheckLifecycle().initialize();
+  const lifecycle = currentUpdateCheckLifecycle();
+  const host = resolveHostUpdateSchedule(null, lifecycle.installStatus?.status);
+  if (host) {
+    return host.channel;
+  }
+  const { status } = await lifecycle.initialize();
   return resolveEffectiveUpdateChannel({
     currentVersion: VERSION,
     installKind: status.installKind,
@@ -269,6 +275,11 @@ async function runGatewayUpdateCheckOwned(
   const packageRefreshRevision = lifecycle.packageRefreshRevision;
   const cfg = params.getConfig();
   const configChannel = normalizeUpdateChannel(cfg.update?.channel);
+  const host = resolveHostUpdateSchedule(configChannel, lifecycle.installStatus?.status);
+  if (host) {
+    retireUpdateTarget(host, updateCampaign, params);
+    return;
+  }
   const configuredSchedule = cfg.update?.auto?.schedule;
   const runAuto: AutoUpdateRunner = async (runParams) => {
     const { runAutoUpdateCommand } = await import("./update-startup-auto-run.js");
@@ -535,7 +546,8 @@ async function runGatewayUpdateCheckOwned(
     (shouldRunAutoUpdate &&
       scheduledWindow !== undefined &&
       (!lastCheckedAt || lastCheckedAt < scheduledWindow));
-  if (!keepManualPackageResult) {
+  // Dev Git discovery below publishes or retires its own availability.
+  if (!keepManualPackageResult && !isDevGit) {
     setAvailable(persistedAvailable);
     if (persistedAvailable) {
       setSchedule({
@@ -584,8 +596,15 @@ async function runGatewayUpdateCheckOwned(
     if (!updateCampaign.reconcileTarget(target)) {
       return;
     }
-    setAvailable(available);
-    setSchedule({ ...(getUpdateSchedule() ?? initialSchedule), target });
+    const autoCampaign = shouldRunAutoUpdate && canRunDevGitCampaign(git);
+    if (!autoCampaign) {
+      updateCampaign.clear();
+    }
+    // An open campaign keeps the commit and preview it announced until it ends.
+    if (!updateCampaign.getState()) {
+      setAvailable(available);
+      setSchedule({ ...(getUpdateSchedule() ?? initialSchedule), target });
+    }
 
     if (autoEnabled && autoDisabledByExternalSupervisor) {
       params.log.info("auto-update delegated to external supervisor", {
@@ -594,12 +613,8 @@ async function runGatewayUpdateCheckOwned(
         reason: EXTERNAL_SUPERVISOR_UPDATE_REQUIRED_REASON,
       });
     }
-    if (shouldRunAutoUpdate && canRunDevGitCampaign(git)) {
-      if (!recentAttempt) {
-        await announceUpdate(target, installStatus, "dev", "dev");
-      }
-    } else {
-      updateCampaign.clear();
+    if (autoCampaign && !recentAttempt) {
+      await announceUpdate(target, installStatus, "dev", "dev");
     }
     await writeState(nextState);
     return;

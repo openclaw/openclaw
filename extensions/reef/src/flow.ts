@@ -69,6 +69,10 @@ function rejectOutcome(outcome: ReefOutboundFailure, peer: string, id: string): 
       );
     case "unapproved":
       throw new ReefOutboundRejectedError(`Reef peer @${peer} is not approved with current keys`);
+    case "review-expired":
+      throw new ReefOutboundRejectedError(
+        "This approval no longer applies. Send the message again for a new review.",
+      );
     case "peer-changed":
       throw new ReefPeerTrustChangedError(peer);
     case "duplicate":
@@ -188,7 +192,6 @@ export class ReefMessageFlow {
     const common = {
       peer,
       peerKey,
-      deliveryKey: `${peerKey}:${id}`,
       audit: {
         head: 2,
         migration: 3,
@@ -205,6 +208,7 @@ export class ReefMessageFlow {
           input: {
             ...common,
             id,
+            resumeReview: context.messageId === undefined,
             from,
             body,
             senderSigningKeyLength,
@@ -239,7 +243,7 @@ export class ReefMessageFlow {
       ) {
         try {
           envelope = seal({
-            id,
+            id: prepared.binding.id,
             from,
             to: prepared.binding.to,
             body,
@@ -265,11 +269,13 @@ export class ReefMessageFlow {
         },
         {
           writeStores: envelope
-            ? [1, 2, 4]
+            ? prepared.afterApproval
+              ? [1, 2, 4, 5]
+              : [1, 2, 4]
             : !prepared.afterApproval && verdict.decision === "review"
               ? [2, 4, 5]
               : [2, 4],
-          watchStores: [0, 5],
+          watchStores: [0],
         },
       );
       recording.assertCurrent();
@@ -277,7 +283,7 @@ export class ReefMessageFlow {
         throw compositionFailure.error;
       }
       if (recording.value.kind !== "recorded") {
-        return rejectOutcome(recording.value, peer, id);
+        return rejectOutcome(recording.value, peer, prepared.binding.id);
       }
       if (!envelope) {
         throw new Error("Reef outbound state recorded without a sealed envelope");
@@ -289,7 +295,7 @@ export class ReefMessageFlow {
         recording.assertCurrent();
       });
       signal?.throwIfAborted();
-      return id;
+      return envelope.id;
     } finally {
       this.pendingOutbound.delete(pendingKey);
     }

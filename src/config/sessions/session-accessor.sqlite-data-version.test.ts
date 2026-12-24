@@ -198,6 +198,46 @@ it("reopens pre-device-folder entries through the codec, full accessor, and list
   expect(continued!.updatedAt).toBeGreaterThanOrEqual(previousEntry.updatedAt);
   expect(continued?.deviceFolder).toBeUndefined();
 });
+it("reads archived and pinned windows with a single scan of session nodes", () => {
+  const { scope, put } = createFixture("agent:main:archived");
+  const database = openOpenClawAgentDatabase(scope);
+  for (const name of ["archived", "pinned", "active", "excluded"]) {
+    const key = `agent:main:${name}`;
+    put(key, { sessionId: name, previousSessionId: `previous-${name}` });
+    database.db
+      .prepare(
+        "INSERT INTO session_windows (session_id, session_key, created_at, updated_at) VALUES (?, ?, 1, 1)",
+      )
+      .run(`history-${name}`, key);
+  }
+  database.db
+    .prepare("UPDATE session_nodes SET archived_at = 1 WHERE session_key IN (?, ?)")
+    .run(scope.sessionKey, "agent:main:excluded");
+  database.db
+    .prepare("UPDATE session_nodes SET pinned_at = 1 WHERE session_key = ?")
+    .run("agent:main:pinned");
+  const observe = observeSqliteReadSql(requireNodeSqlite().StatementSync.prototype);
+  using _ = { [Symbol.dispose]: observe.restore };
+  expect(readReferencedSessionIds(database, new Set(["agent:main:excluded"]))).toEqual(
+    new Set([
+      "archived",
+      "pinned",
+      "active",
+      "previous-archived",
+      "previous-pinned",
+      "previous-active",
+      "history-archived",
+      "history-pinned",
+    ]),
+  );
+  const reads = observe.queries.filter((sql) => sql.includes("session_nodes"));
+  expect(reads).toHaveLength(1);
+  const plan = database.db.prepare(`EXPLAIN QUERY PLAN ${reads[0]}`).all();
+  expect(plan.filter((row) => /SCAN session_nodes\b/i.test(String(row.detail)))).toHaveLength(1);
+  expect(plan).toContainEqual(
+    expect.objectContaining({ detail: expect.stringMatching(/SEARCH session_windows\b/i) }),
+  );
+});
 it("reads retained candidate windows freshly and honors owner exclusions", () => {
   const scope = createSessionScope("reference-window-candidates");
   const database = openOpenClawAgentDatabase(scope);

@@ -3,9 +3,15 @@ import { asPositiveSafeInteger } from "@openclaw/normalization-core/number-coerc
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { commonPrefixLength } from "@openclaw/normalization-core/string-normalization";
-import { resolveVendorModelFacts } from "../agents/bundled-model-identity-facts.js";
+import {
+  resolveOpenAICompatibleModelDefaults,
+  resolveVendorModelFacts,
+} from "../agents/bundled-model-identity-facts.js";
 import { resolveDefaultModelMaxTokens } from "../agents/defaults.js";
-import { modelTransportRoutesMatch } from "../agents/model-compat-catalog.js";
+import {
+  modelTransportRoutesMatch,
+  modelTransportRoutesPhysicallyMatch,
+} from "../agents/model-compat-catalog.js";
 import { copyProfileDefaultOrigin } from "../plugins/provider-manifest-defaults.js";
 import { asBoolean } from "../utils/boolean.js";
 import { readParsedField } from "../utils/string-readers.js";
@@ -27,7 +33,7 @@ export type ProjectedUpstreamProviderCatalogModel = ModelDefinitionConfig & {
   provider: string;
   api: NonNullable<ModelDefinitionConfig["api"]>;
   baseUrl: string;
-  input: Array<"text" | "image">;
+  input: ModelDefinitionConfig["input"];
 };
 
 export function readLiveModelCatalogId(row: unknown): string | undefined {
@@ -274,7 +280,7 @@ export function readEligibleOpenAICompatibleLiveModelId(
   return id;
 }
 
-function readLiveModelMaxTokens(record: Record<string, unknown>) {
+export function readLiveModelMaxTokens(record: Record<string, unknown>) {
   return readLiveModelPositiveIntegerFromRecords(
     [
       record,
@@ -305,6 +311,7 @@ type LiveCatalogCandidate = {
   id: string;
   chat: boolean | undefined;
   servingTokens: number | undefined;
+  audioDecision?: boolean;
   peers?: Record<string, unknown>[];
 };
 
@@ -337,6 +344,7 @@ export function selectLiveCatalogRows(
     prefer?: (model: Record<string, unknown>) => boolean;
   },
 ) {
+  const acceptedRows: OpenAICompatibleModelDiscoveryRow[] = [];
   const selected = new Map<string, LiveCatalogCandidate>();
   for (const source of rows) {
     const { model } = source;
@@ -344,6 +352,7 @@ export function selectLiveCatalogRows(
     if (!id || options?.accept?.(model) === false) {
       continue;
     }
+    acceptedRows.push(source);
     const next: LiveCatalogCandidate = {
       source,
       id,
@@ -377,6 +386,19 @@ export function selectLiveCatalogRows(
     chosen.peers = peers;
     selected.set(id, chosen);
   }
+  const eligibleCapabilities = collectEligibleLiveModelCapabilities(
+    acceptedRows.map(({ model }) => model),
+    (row) => {
+      const record = asOptionalRecord(row);
+      return record ? readEligibleOpenAICompatibleLiveModelId(record) : undefined;
+    },
+  );
+  for (const candidate of selected.values()) {
+    const decision = eligibleCapabilities.get(candidate.id)?.audioDecision;
+    if (candidate.chat !== false && decision !== undefined) {
+      candidate.audioDecision = decision;
+    }
+  }
   return [...selected.values()];
 }
 
@@ -404,7 +426,201 @@ export function projectLiveCatalogRow({
     const { parameterCount: _count, ...model } = selected.model;
     selected.model = model;
   }
+  if (entry.chat !== false && entry.audioDecision !== undefined) {
+    selected.model = applySelectedLiveModelAudioDecision(selected.model, entry.audioDecision);
+  }
   return selected;
+}
+
+export function applySelectedLiveModelAudioDecision<T extends Record<string, unknown>>(
+  model: T,
+  audioDecision: boolean | undefined,
+): T {
+  if (audioDecision === undefined || readLiveModelChatCapability(model) === false) {
+    return model;
+  }
+  const currentDecision = readLiveModelAudioInputDecision(model);
+  if (!audioDecision && currentDecision !== false) {
+    return {
+      ...model,
+      inference: { ...asOptionalRecord(model.inference), audioInput: false },
+    };
+  }
+  if (audioDecision && currentDecision === undefined) {
+    return {
+      ...model,
+      inference: { ...asOptionalRecord(model.inference), audioInput: true },
+    };
+  }
+  return model;
+}
+
+export type EligibleLiveModelCapabilities = {
+  chat: boolean | undefined;
+  audioDecision: boolean | undefined;
+};
+
+type LiveModelSelection<T> = EligibleLiveModelCapabilities & { representative: T };
+
+function selectLiveModelCandidate<T>(
+  byId: Map<string, LiveModelSelection<T>>,
+  id: string,
+  row: unknown,
+  representative: T,
+  tie: "first" | "last",
+) {
+  const rowChat = readLiveModelChatCapability(row);
+  const rowAudio = rowChat === false ? undefined : readLiveModelAudioInputDecision(row);
+  const existing = byId.get(id);
+  if (!existing) {
+    byId.set(id, { chat: rowChat, audioDecision: rowAudio, representative });
+    return;
+  }
+  const chat =
+    existing.chat === true || rowChat === true
+      ? true
+      : existing.chat === false || rowChat === false
+        ? false
+        : undefined;
+  const audioDecision =
+    existing.audioDecision === false || rowAudio === false
+      ? false
+      : existing.audioDecision === true || rowAudio === true
+        ? true
+        : undefined;
+  byId.set(id, {
+    chat,
+    audioDecision,
+    representative:
+      existing.chat === chat && (rowChat !== chat || tie === "first")
+        ? existing.representative
+        : representative,
+  });
+}
+
+export function collectEligibleLiveModelCapabilities<T>(
+  rows: readonly T[],
+  readId: (row: unknown) => string | undefined,
+) {
+  const byId = new Map<string, LiveModelSelection<T>>();
+  for (const row of rows) {
+    const record = asOptionalRecord(row);
+    if (!record || readEligibleOpenAICompatibleLiveModelId(record) === undefined) {
+      continue;
+    }
+    const id = readId(row);
+    if (!id) {
+      continue;
+    }
+    selectLiveModelCandidate(byId, id, row, row, "first");
+  }
+  return byId;
+}
+
+function readLiveModelAudioCapability(
+  capabilities: Record<string, unknown> | undefined,
+): boolean | undefined {
+  return (
+    readLiveModelCatalogBooleanField(capabilities?.audio_input, "supported") ??
+    readLiveModelCatalogBooleanField(capabilities, ["audio_input", "audioInput", "audio"])
+  );
+}
+
+export function readLiveModelAudioInputDecision(row: unknown): boolean | undefined {
+  const record = asOptionalRecord(row);
+  if (!record) {
+    return undefined;
+  }
+  const recordInference = asOptionalRecord(record.inference);
+  if (recordInference?.audioInput === false) {
+    return false;
+  }
+  const capabilities = asOptionalRecord(record.capabilities);
+  const architecture = asOptionalRecord(record.architecture);
+  const modelInfo = asOptionalRecord(record.model_info);
+  const modalities = readLiveModelStringArray(
+    [record, asOptionalRecord(record.modalities), architecture, capabilities, modelInfo],
+    ["input_modalities", "inputModalities", "input"],
+  );
+  const listedAudio = readLiveModelAudioCapability(capabilities);
+  if (listedAudio === false) {
+    return false;
+  }
+  if (modalities.length > 0) {
+    return modalities.includes("audio");
+  }
+  return listedAudio ?? (recordInference?.audioInput === true ? true : undefined);
+}
+
+export function applyAudioInputModality(
+  base: ModelDefinitionConfig["input"],
+  allowAudio: boolean,
+  stripAudio = false,
+): ModelDefinitionConfig["input"] {
+  if (allowAudio) {
+    return base.includes("audio") ? base : [...base, "audio"];
+  }
+  if (stripAudio && base.includes("audio")) {
+    const filtered = base.filter((modality) => modality !== "audio");
+    return filtered.length > 0 ? filtered : ["text"];
+  }
+  return base;
+}
+
+function reconcileModelAudioInference(
+  base: ModelDefinitionConfig["inference"],
+  chat: boolean,
+  options: { deny: boolean; clearDenial: boolean },
+): ModelDefinitionConfig["inference"] {
+  if (options.deny) {
+    return { ...base, chat, audioInput: false };
+  }
+  if (options.clearDenial && base?.audioInput === false) {
+    const { audioInput: _audioInput, ...rest } = base;
+    if (chat && rest.chatEvidence === undefined && rest.decision === undefined) {
+      return undefined;
+    }
+    return { ...rest, chat };
+  }
+  return base;
+}
+
+export function resolveListedModelDefaults(id: string, record: Record<string, unknown>) {
+  const defaults = resolveOpenAICompatibleModelDefaults(id);
+  if (!defaults) {
+    return undefined;
+  }
+  const capabilities = asOptionalRecord(record.capabilities);
+  const modalities = readLiveModelStringArray(
+    [
+      record,
+      asOptionalRecord(record.architecture),
+      capabilities,
+      asOptionalRecord(record.model_info),
+    ],
+    ["input_modalities", "inputModalities", "input"],
+  );
+  const baseInput: ModelDefinitionConfig["input"] =
+    readLiveModelCatalogBooleanField(capabilities?.image_input, "supported") === false ||
+    (modalities.length && !modalities.includes("image"))
+      ? ["text"]
+      : defaults.input;
+  const audioDecision = readLiveModelAudioInputDecision(record);
+  const input = applyAudioInputModality(baseInput, audioDecision === true, audioDecision === false);
+  const disabled =
+    (Array.isArray(record.supported_parameters) &&
+      !record.supported_parameters.some(
+        (value) =>
+          value === "reasoning" || value === "include_reasoning" || value === "reasoning_effort",
+      )) ||
+    readLiveModelCatalogBooleanField(capabilities?.thinking, "supported") === false ||
+    readLiveModelCatalogBooleanField(record, [
+      "reasoning",
+      "supports_reasoning",
+      "supportsReasoning",
+      "thinking",
+    ]) === false;
+  return disabled ? { input, reasoning: false } : { ...defaults, input };
 }
 
 function buildOpenAICompatibleLiveModel(
@@ -439,22 +655,56 @@ function buildOpenAICompatibleLiveModel(
       NON_TEXT_MODEL_ID_PATTERN.test(id) ||
       unknownModelChatEvidence === "unlikely");
 
+  const inputModalities = readLiveModelStringArray(
+    [record, architecture, capabilities, modelInfo],
+    ["input_modalities", "inputModalities", "input"],
+  );
+  const audioDecision = readLiveModelAudioInputDecision(record);
+  const exactRouteAllowsAudio = (exact?.api ?? fallback.api) !== "anthropic-messages";
+  const allowExactAudio = chat && exactRouteAllowsAudio && audioDecision === true;
+
   let configured: ModelDefinitionConfig | undefined;
   if (exact && metadataPolicy !== "account") {
     const contextWindow = exact.contextWindow ?? readLiveModelContextWindow(record);
     const resolvedParameterCount = exact.parameterCount ?? parameterCount;
+    const exactRouteMatches = modelTransportRoutesPhysicallyMatch(fallback, exact);
+    const exactInput = Array.isArray(exact.input)
+      ? exactRouteMatches
+        ? applyAudioInputModality(exact.input, allowExactAudio, audioDecision === false)
+        : exact.input
+      : undefined;
+    const audioDenied = exactRouteMatches && chat && audioDecision === false;
+    const clearExactAudioDenial =
+      exactRouteMatches && allowExactAudio && exact.inference?.audioInput === false;
+    const chatChanged = chat !== (exact.inference?.chat ?? true);
+    const inferenceChanged =
+      chatChanged ||
+      (audioDenied && exact.inference?.audioInput !== false) ||
+      clearExactAudioDenial;
+    const nextExactInference = inferenceChanged
+      ? reconcileModelAudioInference(
+          chatChanged ? { ...exact.inference, chat } : exact.inference,
+          chat,
+          { deny: audioDenied, clearDenial: clearExactAudioDenial },
+        )
+      : exact.inference;
     const classified =
-      chat !== (exact.inference?.chat ?? true) ||
+      inferenceChanged ||
       contextWindow !== exact.contextWindow ||
-      resolvedParameterCount !== exact.parameterCount
-        ? {
-            ...exact,
-            inference: { ...exact.inference, chat },
-            ...(contextWindow !== undefined ? { contextWindow } : {}),
-            ...(resolvedParameterCount !== undefined
-              ? { parameterCount: resolvedParameterCount }
-              : {}),
-          }
+      resolvedParameterCount !== exact.parameterCount ||
+      exactInput !== exact.input
+        ? (() => {
+            const { inference: _existingInference, ...exactWithoutInference } = exact;
+            return {
+              ...exactWithoutInference,
+              ...(exactInput !== undefined ? { input: exactInput } : {}),
+              ...(nextExactInference ? { inference: nextExactInference } : {}),
+              ...(contextWindow !== undefined ? { contextWindow } : {}),
+              ...(resolvedParameterCount !== undefined
+                ? { parameterCount: resolvedParameterCount }
+                : {}),
+            };
+          })()
         : exact;
     if (metadataPolicy !== "configured") {
       return classified;
@@ -469,12 +719,15 @@ function buildOpenAICompatibleLiveModel(
   ) {
     return undefined;
   }
+  const defaults =
+    chat && !exact && fallback.api === "openai-completions"
+      ? resolveListedModelDefaults(id, record)
+      : undefined;
   const template =
-    exact ?? (metadataPolicy ? undefined : findLiveModelTemplate(id, fallback.models));
-  const inputModalities = readLiveModelStringArray(
-    [record, architecture, capabilities, modelInfo],
-    ["input_modalities", "inputModalities", "input"],
-  );
+    exact ?? (metadataPolicy || defaults ? undefined : findLiveModelTemplate(id, fallback.models));
+  const effectiveRouteAllowsAudio =
+    (exact?.api ?? template?.api ?? fallback.api) !== "anthropic-messages";
+  const allowListedAudio = chat && effectiveRouteAllowsAudio && audioDecision === true;
   const contextWindow =
     configured?.contextWindow ??
     readLiveModelContextWindow(record) ??
@@ -505,18 +758,44 @@ function buildOpenAICompatibleLiveModel(
       : undefined;
   const reasoning =
     listedThinking !== false &&
-    (explicitReasoning ??
+    (defaults?.reasoning ??
+      explicitReasoning ??
       listedThinking ??
       (featureNames.some((feature) => /reason|think/.test(feature)) ||
         template?.reasoning === true ||
         (metadataPolicy !== "account" && resolveVendorModelFacts({ id })?.reasoning === true)));
   const hasListedImage = inputModalities.length ? inputModalities.includes("image") : listedImage;
-  const input: ModelDefinitionConfig["input"] =
-    hasListedImage === true && listedImage !== false
+  const baseInput: ModelDefinitionConfig["input"] =
+    defaults?.input ??
+    (hasListedImage === true && listedImage !== false
       ? ["text", "image"]
       : metadataPolicy === "account" && (hasListedImage === false || listedImage === false)
         ? ["text"]
-        : (template?.input ?? ["text"]);
+        : (template?.input ?? ["text"]));
+  const effectiveRoute = {
+    api: exact?.api ?? template?.api ?? fallback.api,
+    baseUrl: exact?.baseUrl ?? fallback.baseUrl,
+  };
+  const effectiveRouteMatches = modelTransportRoutesPhysicallyMatch(fallback, effectiveRoute);
+  const input = effectiveRouteMatches
+    ? applyAudioInputModality(
+        baseInput,
+        allowListedAudio,
+        audioDecision === false || !effectiveRouteAllowsAudio || (!exact && audioDecision !== true),
+      )
+    : exact
+      ? (exact.input ?? baseInput)
+      : applyAudioInputModality(baseInput, false, true);
+  const baseInference =
+    !chat || (exact?.inference && advertisedChatCapability !== undefined)
+      ? { ...exact?.inference, chat }
+      : unlikely
+        ? UNLIKELY_CHAT_INFERENCE
+        : exact?.inference;
+  const inference = reconcileModelAudioInference(baseInference, chat, {
+    deny: effectiveRouteMatches && chat && audioDecision === false,
+    clearDenial: effectiveRouteMatches && allowListedAudio,
+  });
 
   const discovered = {
     reasoning: configured?.reasoning ?? reasoning,
@@ -532,18 +811,18 @@ function buildOpenAICompatibleLiveModel(
     return { ...configured, ...discovered };
   }
 
+  const { inference: _exactInference, ...exactWithoutInference } = exact ?? {};
   return {
-    ...exact,
+    ...exactWithoutInference,
+    ...(reasoning && defaults
+      ? { compat: defaults.compat, thinkingLevelMap: defaults.thinkingLevelMap }
+      : {}),
     id,
     name:
       readLiveModelCatalogStringField(record, ["display_name", "displayName", "name"]) ??
       exact?.name ??
       id,
-    ...(!chat || (exact?.inference && advertisedChatCapability !== undefined)
-      ? { inference: { ...exact?.inference, chat } }
-      : unlikely
-        ? { inference: UNLIKELY_CHAT_INFERENCE }
-        : {}),
+    ...(inference ? { inference } : {}),
     ...(parameterCount !== undefined ? { parameterCount } : {}),
     ...(template?.api ? { api: template.api } : {}),
     ...discovered,
@@ -584,21 +863,61 @@ export function buildOpenAICompatibleLiveModels(
   const chatKindFields = new Set(
     listing.flatMap(({ kinds }) => kinds.filter((kind) => kind.chat).map((kind) => kind.field)),
   );
-  const models = listing
-    .map(({ row, kinds }) =>
-      buildOpenAICompatibleLiveModel(
-        row,
-        fallback,
-        acceptUnknownModel,
-        kinds.some((kind) => !kind.chat && chatKindFields.has(kind.field)),
-        unknownModelChatEvidence,
-        metadataPolicy,
-      ),
-    )
-    .filter((model): model is ModelDefinitionConfig => Boolean(model));
-  return [...new Map(models.map((model) => [model.id, model])).values()].toSorted((a, b) =>
-    a.id.localeCompare(b.id),
-  );
+  const byId = new Map<string, LiveModelSelection<ModelDefinitionConfig>>();
+  for (const { row, kinds } of listing) {
+    const model = buildOpenAICompatibleLiveModel(
+      row,
+      fallback,
+      acceptUnknownModel,
+      kinds.some((kind) => !kind.chat && chatKindFields.has(kind.field)),
+      unknownModelChatEvidence,
+      metadataPolicy,
+    );
+    if (model) {
+      selectLiveModelCandidate(byId, model.id, row, model, "last");
+    }
+  }
+  const reconciled = new Map<string, ModelDefinitionConfig>();
+  for (const [id, { representative: model, audioDecision }] of byId) {
+    const decision = metadataPolicy === "account" ? undefined : audioDecision;
+    if (
+      model.inference?.chat === false ||
+      decision === undefined ||
+      !modelTransportRoutesPhysicallyMatch(fallback, model)
+    ) {
+      reconciled.set(id, model);
+      continue;
+    }
+    const routeAllowsAudio = (model.api ?? fallback.api) !== "anthropic-messages";
+    const currentInput = Array.isArray(model.input) ? model.input : undefined;
+    if (!decision && model.inference?.audioInput !== false) {
+      reconciled.set(id, {
+        ...model,
+        ...(currentInput !== undefined
+          ? { input: applyAudioInputModality(currentInput, false, true) }
+          : {}),
+        inference: { ...model.inference, chat: true, audioInput: false },
+      });
+    } else if (
+      decision &&
+      routeAllowsAudio &&
+      (!currentInput?.includes("audio") || model.inference?.audioInput === false)
+    ) {
+      const nextInference = reconcileModelAudioInference(model.inference, true, {
+        deny: false,
+        clearDenial: true,
+      });
+      const { inference: _existingInference, ...modelWithoutInference } = model;
+      reconciled.set(id, {
+        ...modelWithoutInference,
+        input: applyAudioInputModality(currentInput ?? ["text"], true),
+        ...(nextInference ? { inference: nextInference } : {}),
+      });
+    } else {
+      reconciled.set(id, model);
+    }
+  }
+  return [...reconciled.values()].toSorted((a, b) => a.id.localeCompare(b.id));
 }
 
 const UPSTREAM_PROVIDER_API_BY_PACKAGE = new Map<
@@ -664,6 +983,10 @@ export function projectUpstreamProviderCatalogModel(params: {
   if (Array.isArray(modalities?.input) && modalities.input.includes("image")) {
     input.push("image");
   }
+  const audioDecision = readLiveModelAudioInputDecision(model);
+  if (chat && api !== "anthropic-messages" && audioDecision === true) {
+    input.push("audio");
+  }
   const reasoningOptions = Array.isArray(model.reasoning_options)
     ? model.reasoning_options
     : undefined;
@@ -685,14 +1008,20 @@ export function projectUpstreamProviderCatalogModel(params: {
       : undefined;
   const contextTokens = readLiveModelCatalogPositiveSafeIntegerField(limit, "input");
   const parameterCount = readLiveModelCatalogPositiveSafeIntegerField(model, "parameterCount");
+  const audioDenied = audioDecision === false;
+  const inference = !chat
+    ? { chat: false }
+    : unlikely
+      ? audioDenied
+        ? { ...UNLIKELY_CHAT_INFERENCE, audioInput: false }
+        : UNLIKELY_CHAT_INFERENCE
+      : audioDenied
+        ? { chat: true, audioInput: false }
+        : undefined;
   return {
     id,
     name: readLiveModelCatalogStringField(model, "name") ?? id,
-    ...(!chat
-      ? { inference: { chat: false } }
-      : unlikely
-        ? { inference: UNLIKELY_CHAT_INFERENCE }
-        : {}),
+    ...(inference ? { inference } : {}),
     ...(parameterCount !== undefined ? { parameterCount } : {}),
     provider: params.providerId,
     api,

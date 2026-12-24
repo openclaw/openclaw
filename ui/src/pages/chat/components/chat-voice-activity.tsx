@@ -132,7 +132,7 @@ export function ChatVoiceStatus(props: {
 }) {
   return (
     <Show
-      when={props.status === "connecting"}
+      when={props.status === "connecting" || (props.status === "idle" && props.detail)}
       fallback={
         <Show when={props.status === "error" && props.detail}>
           <InlineAlert

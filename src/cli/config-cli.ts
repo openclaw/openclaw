@@ -31,6 +31,7 @@ import {
 } from "../runtime.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { formatConcreteConfigPath, parseConcreteConfigPathTokens } from "../shared/dot-path.js";
+import { withLiveStateReads } from "../state/artifact-preserving-state-reads.js";
 import { shortenHomePath } from "../utils.js";
 import { formatCliCommand } from "./command-format.js";
 import type {
@@ -39,6 +40,7 @@ import type {
   ConfigUnsetOptions,
 } from "./config-cli-input.js";
 import { getAtPath, isConfigSchemaPath, parseConfigSetPath } from "./config-cli-path.js";
+import { resolveStoredAgentsEntryKey } from "./config-cli-roster.js";
 import { isConfigMachineOutput, isConfigSetJsonParseOnly } from "./config-output-mode.js";
 import type { ConfigSetOptions } from "./config-set-input.js";
 import { formatCliJsonFailure } from "./failure-output.js";
@@ -217,10 +219,12 @@ export async function runConfigGet(opts: { path: string; json?: boolean; runtime
     const { readConfigFileSnapshotWithPluginMetadata } = await import("../config/config.js");
     const { ensureValidConfigSnapshotForCli } = await import("./config-cli-validation.js");
     const needsPluginSchema = ["plugins", "channels", "agents"].includes(parsedPath[0] ?? "");
-    const read = await readConfigFileSnapshotWithPluginMetadata({
-      observe: false,
-      completePluginMetadata: needsPluginSchema,
-    });
+    const read = await withLiveStateReads(() =>
+      readConfigFileSnapshotWithPluginMetadata({
+        observe: false,
+        completePluginMetadata: needsPluginSchema,
+      }),
+    );
     const { snapshot, pluginMetadataSnapshot } = read;
     ensureValidConfigSnapshotForCli(snapshot, runtime, { json: opts.json });
     if (needsPluginSchema && !pluginMetadataSnapshot) {
@@ -238,7 +242,7 @@ export async function runConfigGet(opts: { path: string; json?: boolean; runtime
       runtimeSchema?.uiHints ??
       (await import("../config/schema-base.js")).computeBaseConfigUiHints();
     const redacted = redactConfigObject(snapshot.config, uiHints);
-    const res = getAtPath(redacted, parsedPath);
+    const res = getAtPath(redacted, resolveStoredAgentsEntryKey(redacted, parsedPath));
     if (res.outOfRange) {
       const { offset, index, length } = res.outOfRange;
       const arrayPath = formatConcreteConfigPath(parsedPath.slice(0, offset), redacted);
@@ -499,7 +503,7 @@ export function registerConfigCli(program: Command) {
       const runtime = opts.runtime ?? defaultRuntime;
       try {
         const { readBestEffortRuntimeConfigSchema } = await import("../config/runtime-schema.js");
-        const schema = (await readBestEffortRuntimeConfigSchema()).schema as {
+        const schema = (await withLiveStateReads(readBestEffortRuntimeConfigSchema)).schema as {
           properties?: Record<string, unknown>;
         };
         writeRuntimeJson(runtime, {
@@ -525,10 +529,10 @@ export function registerConfigCli(program: Command) {
         const { readConfigFileSnapshotWithPluginMetadata } = await import("../config/config.js");
         const { finishConfigValidationForCli } = await import("./config-cli-validation.js");
         const { formatInvalidConfigRepairHint } = await import("./config-recovery-hints.js");
-        const selected = await readConfigSnapshotForEngineSelection();
-        const snapshot =
-          isConfigReadFailure(selected) ||
-          selected.issues.some((issue) => issue.errorCode === "CONFIG_SOURCE_INVALID")
+        const snapshot = await withLiveStateReads(async () => {
+          const selected = await readConfigSnapshotForEngineSelection();
+          return isConfigReadFailure(selected) ||
+            selected.issues.some((issue) => issue.errorCode === "CONFIG_SOURCE_INVALID")
             ? selected
             : await finishConfigValidationForCli(
                 await readConfigFileSnapshotWithPluginMetadata({
@@ -537,6 +541,7 @@ export function registerConfigCli(program: Command) {
                   completePluginMetadata: false,
                 }),
               );
+        });
         outputPath = snapshot.path;
         const shortPath = shortenHomePath(outputPath);
         if (!snapshot.exists) {

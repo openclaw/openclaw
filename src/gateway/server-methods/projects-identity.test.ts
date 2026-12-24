@@ -1,5 +1,6 @@
 import { expect, test, vi } from "vitest";
 import * as registry from "../../projects/project-registry.js";
+import { expectRpcSuccess } from "../rpc-frame.test-support.js";
 import { projectsHandlers } from "./projects.js";
 import { invokeProjectMethod } from "./projects.test-support.js";
 
@@ -40,23 +41,20 @@ test("projects.list projects raw Enterprise origins into read-safe identity with
     },
   });
   const write = await invoke(["operator.write"]);
-  expect(write).toMatchObject({
-    ok: true,
-    payload: {
-      projects: [
-        {
-          id: "console",
-          repoRoot: "/private/console",
-          originUrl: "ghe.example.test:Acme/Console.git",
-          repositoryIdentity: "acme/console",
-        },
-        {
-          id: "credentials",
-          repoRoot: "/private/credentials",
-          originUrl: "https://ghe.example.test/acme/private.git",
-        },
-      ],
-    },
+  expectRpcSuccess(write, {
+    projects: [
+      {
+        id: "console",
+        repoRoot: "/private/console",
+        originUrl: "ghe.example.test:Acme/Console.git",
+        repositoryIdentity: "acme/console",
+      },
+      {
+        id: "credentials",
+        repoRoot: "/private/credentials",
+        originUrl: "https://ghe.example.test/acme/private.git",
+      },
+    ],
   });
   vi.unstubAllGlobals();
 });

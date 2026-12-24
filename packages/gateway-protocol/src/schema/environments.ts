@@ -1,6 +1,7 @@
 import { Type, type Static } from "typebox";
 import { NODE_WORKER_CAPACITY_MAX } from "../worker-capacity.js";
 import { closedObject } from "./closed-object.js";
+import { NodeUpdateStatusSchema } from "./nodes.js";
 import { NonEmptyString } from "./primitives.js";
 
 export {
@@ -187,6 +188,8 @@ function createEnvironmentSummaryProperties() {
     desktop: Type.Optional(Type.Boolean()),
     desktopAvailability: Type.Optional(DesktopAvailabilitySchema),
     issues: Type.Optional(Type.Array(RuntimeTargetIssueSchema, { minItems: 1, maxItems: 8 })),
+    updateSupported: Type.Optional(Type.Literal(true)),
+    updateStatus: Type.Optional(NodeUpdateStatusSchema),
     worker: Type.Optional(WorkerEnvironmentMetadataSchema),
     preparation: Type.Optional(
       closedObject({
@@ -224,6 +227,7 @@ export const EnvironmentSummarySchema = closedObject({
 });
 
 export const EnvironmentsListParamsSchema = closedObject({
+  agentId: Type.Optional(NonEmptyString),
   runtimeId: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
   projection: Type.Optional(Type.Literal("profiles")),
   includeProfiles: Type.Optional(Type.Boolean()),

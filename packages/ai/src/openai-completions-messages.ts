@@ -1,3 +1,4 @@
+import type { ContentChunk } from "@mistralai/mistralai/models/components";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type {
@@ -24,7 +25,13 @@ import {
   formatReplayToolResult,
   formatReplayToolResults,
 } from "./providers/tool-result-text.js";
-import type { ResolvedOpenAICompletionsCompat } from "./transports/openai-completions-compat.js";
+import {
+  allowsNativeToolReplay,
+  resolveCompletionsReasoningField,
+  type ResolvedOpenAICompletionsCompat,
+} from "./transports/openai-completions-compat.js";
+import { observesStreamedReasoning } from "./transports/openai-completions-reasoning-replay.js";
+import { replayCompletionsToolCall } from "./transports/openai-completions-replay.js";
 import {
   isRuntimeContextMessage,
   runtimeContextContentToText,
@@ -49,6 +56,8 @@ export function convertMessages(
   compat: ResolvedOpenAICompletionsCompat,
   options: {
     cacheOptOutIndexes?: Set<number>;
+    replayMistralThinking?: boolean;
+    googleEndpoint?: boolean;
     preserveSystemPromptCacheBoundary?: boolean;
     supportsTools?: boolean;
     strictMessageKeys?: boolean;
@@ -56,7 +65,10 @@ export function convertMessages(
   } = {},
 ): ChatCompletionMessageParam[] {
   const params: ChatCompletionMessageParam[] = [];
-  const nativeToolProtocol = options.supportsTools !== false && !options.strictMessageKeys;
+  const nativeToolProtocol = allowsNativeToolReplay(
+    options.supportsTools,
+    options.strictMessageKeys,
+  );
   const nativeToolCalls = new Map<string, boolean>();
 
   const normalizeToolCallId = (id: string): string => {
@@ -138,6 +150,15 @@ export function convertMessages(
                 text: sanitizeSurrogates(item.text),
               } satisfies ChatCompletionContentPartText;
             }
+            if (item.type === "audio") {
+              return {
+                type: "input_audio",
+                input_audio: {
+                  data: item.data,
+                  format: item.mimeType === "audio/wav" ? "wav" : "mp3",
+                },
+              } satisfies ChatCompletionContentPart;
+            }
             if (item.type === "video") {
               return {
                 type: "video_url",
@@ -165,16 +186,35 @@ export function convertMessages(
       };
 
       const assistantTexts: string[] = [];
+      const mistralContent: ContentChunk[] | undefined =
+        options.replayMistralThinking &&
+        model.reasoning &&
+        !compat.requiresThinkingAsText &&
+        msg.provider === model.provider &&
+        msg.api === model.api &&
+        msg.model === model.id
+          ? []
+          : undefined;
+      const appendText = (text: string) => {
+        assistantTexts.push(text);
+        mistralContent?.push({ type: "text", text });
+      };
       const nonEmptyThinkingBlocks: ThinkingContent[] = [];
       let replaySignature: string | undefined;
       const toolCalls: ToolCall[] = [];
       msg.content.forEach((block) => {
         if (block.type === "text" && block.text.trim().length > 0) {
-          assistantTexts.push(sanitizeSurrogates(block.text));
+          appendText(sanitizeSurrogates(block.text));
         } else if (block.type === "thinking") {
           replaySignature ??= block.thinkingSignature;
           if (block.thinking.trim().length > 0) {
             nonEmptyThinkingBlocks.push(block);
+            if (!block.redacted && !block.thinkingSignature) {
+              mistralContent?.push({
+                type: "thinking",
+                thinking: [{ type: "text", text: sanitizeSurrogates(block.thinking) }],
+              });
+            }
           }
         } else if (block.type === "toolCall") {
           const native =
@@ -185,11 +225,13 @@ export function convertMessages(
           if (nativeToolProtocol && native) {
             toolCalls.push(block);
           } else {
-            assistantTexts.push(formatReplayToolCall(block));
+            appendText(formatReplayToolCall(block));
           }
         }
       });
-      if (nonEmptyThinkingBlocks.length > 0 && compat.requiresThinkingAsText) {
+      if (mistralContent?.some((part) => part.type === "thinking")) {
+        Object.assign(assistantMsg, { content: mistralContent });
+      } else if (nonEmptyThinkingBlocks.length > 0 && compat.requiresThinkingAsText) {
         const thinkingText = nonEmptyThinkingBlocks
           .map((block) => sanitizeSurrogates(block.thinking))
           .join("\n\n");
@@ -210,29 +252,43 @@ export function convertMessages(
           Object.assign(assistantMsg, { reasoning_opaque: opaque.reasoning_opaque });
         }
         if (nonEmptyThinkingBlocks.length > 0) {
-          let signature = opaque ? opaque.field : nonEmptyThinkingBlocks.at(0)?.thinkingSignature;
-          if (model.provider === "opencode-go" && signature === "reasoning") {
-            signature = "reasoning_content";
-          }
-          if (signature && signature.length > 0) {
-            (assistantMsg as typeof assistantMsg & Record<string, unknown>)[signature] =
-              nonEmptyThinkingBlocks.map((block) => block.thinking).join("\n");
+          const replayField = (field: string | undefined) =>
+            resolveCompletionsReasoningField(model.provider, field);
+          const signature = replayField(
+            opaque ? opaque.field : nonEmptyThinkingBlocks.at(0)?.thinkingSignature,
+          );
+          const observed = observesStreamedReasoning(model);
+          const thinking = msg.content.filter((block) => block.type === "thinking");
+          const fieldOf = (block: ThinkingContent) =>
+            replayField(
+              readReasoningOpaqueSignature(block.thinkingSignature)?.field ??
+                block.thinkingSignature,
+            );
+          const fields = observed ? [...new Set(thinking.map(fieldOf))] : [signature];
+          for (const field of fields) {
+            const value = observed
+              ? thinking
+                  .filter((block) => fieldOf(block) === field)
+                  .map((block) => block.thinking)
+                  .join("")
+              : nonEmptyThinkingBlocks.map((block) => block.thinking).join("\n");
+            if (field && (!observed || value.trim())) {
+              (assistantMsg as typeof assistantMsg & Record<string, unknown>)[field] = value;
+            }
           }
         }
       }
 
       if (toolCalls.length > 0) {
-        assistantMsg.tool_calls = toolCalls.map((toolCall) => ({
-          id: toolCall.id,
-          type: "function" as const,
-          function: {
-            name: toolCall.name,
-            arguments: JSON.stringify(toolCall.arguments),
-          },
-        }));
+        const sameRoute =
+          msg.api === model.api && msg.provider === model.provider && msg.model === model.id;
+        const google = model.provider === "google" || options.googleEndpoint === true;
+        assistantMsg.tool_calls = toolCalls.map((toolCall) =>
+          replayCompletionsToolCall(toolCall, model, google, sameRoute),
+        );
         const reasoningDetails = toolCalls.flatMap((toolCall) => {
           const signature = toolCall.thoughtSignature;
-          if (!signature) {
+          if (!signature || toolCall.thoughtSignatureFormat) {
             return [];
           }
           try {

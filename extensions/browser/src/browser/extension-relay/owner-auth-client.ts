@@ -30,7 +30,7 @@ export async function authenticateRelayOwner(params: {
   const ws = new WebSocket(
     `ws://127.0.0.1:${params.port}${resource}`,
     BROWSER_RELAY_EXTENSION_SUBPROTOCOL,
-    { maxPayload: 64 * 1024 * 1024 },
+    { maxPayload: 64 * 1024 * 1024, headers: { "X-OpenClaw-Relay-Status": "3" } },
   );
   ws.once("close", () =>
     disconnected.abort(new Error("Relay owner authentication connection closed")),

@@ -23,6 +23,7 @@ import { runInNewContext } from "node:vm";
 import JSZip from "jszip";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { measureInstalledPackageTree } from "../../scripts/check-openclaw-installed-package-budget.mts";
 import { listFirstHopSourceVersions } from "../../scripts/e2e/lib/update-first-hop-package-fixtures.mjs";
 import { buildFullReleaseCandidateBinding } from "../../scripts/full-release-candidate-contract.mjs";
 import { runManagedCommand } from "../../scripts/lib/managed-child-process.mts";
@@ -31,8 +32,11 @@ import {
   updateFirstHopCompatLaneName,
 } from "../../scripts/lib/update-first-hop-lanes.mjs";
 import { parseUpgradeSurvivorScenarios } from "../../scripts/lib/upgrade-survivor-policy.mjs";
-import { measureInstalledPackageTree } from "../../scripts/measure-installed-package.mts";
-import { createReleaseWorkflowMatrixPlan } from "../../scripts/plan-release-workflow-matrix.mjs";
+import {
+  createReleaseCheckSelection,
+  createReleaseWorkflowMatrixPlan,
+} from "../../scripts/plan-release-workflow-matrix.mjs";
+import { planTargetedDockerLaneGroups } from "../../scripts/plan-targeted-docker-lane-groups.mjs";
 import { shellEscape } from "../../src/shared/shell-quote.js";
 import { withEnv } from "../../src/test-utils/env.js";
 import { createBoundedChildOutput } from "../helpers/bounded-child-output.js";
@@ -4024,6 +4028,10 @@ fi
 }
 
 function runReleaseSurvivorProfileStep(params: {
+  workflowSha?: string;
+  rerunGroup?: string;
+  phase?: string;
+  supportsReleaseUpdate?: boolean;
   candidateVersion?: string;
   published?: boolean;
   soak?: boolean;
@@ -4068,9 +4076,14 @@ if (tool === "gh") {
       GITHUB_OUTPUT: output,
       GITHUB_REPOSITORY: "openclaw/openclaw",
       CANDIDATE_PUBLISHED: String(params.published ?? false),
+      GITHUB_SHA: params.workflowSha ?? "a".repeat(40),
+      RELEASE_PHASE: params.phase ?? "candidate",
+      PACKAGE_ACCEPTANCE_LANES: createReleaseCheckSelection({
+        rerunGroup: params.rerunGroup ?? "all",
+      }).package_acceptance_lanes,
       CANDIDATE_SOURCE_SHA: "a".repeat(40),
       CANDIDATE_VERSION: params.candidateVersion ?? "2026.9.3",
-      CANDIDATE_REF: params.ref ?? "main",
+      CANDIDATE_REF: params.ref ?? "a".repeat(40),
       PACKAGE_ACCEPTANCE_PACKAGE_SPEC: params.override ?? "",
       TARGET_CONTEXT_REF: params.context ?? "",
       RUN_RELEASE_SOAK: String(params.soak ?? false),
@@ -4083,6 +4096,9 @@ if (tool === "gh") {
               "run.sh",
               "legacy-operator-state.mjs",
               "custom-plugin-siblings.mjs",
+              "release-update.mjs",
+              "schema-downgrade-source.mjs",
+              ...(params.supportsReleaseUpdate === false ? [] : ["release-fixture.mjs"]),
               ...(params.supportsPackageRecovery === false
                 ? []
                 : ["package-activation-recovery.mjs"]),
@@ -8223,8 +8239,21 @@ NODE
       "uses: ./.release-harness/.github/actions/setup-pnpm-store-cache",
       "package-manager-file: .release-harness/package.json",
       "working-directory: .release-harness",
-      "pnpm install --frozen-lockfile --prefer-offline --ignore-scripts",
     ]);
+    const harness = parse(setupReleaseHarnessAction) as { runs: { steps: WorkflowStep[] } };
+    const install = workflowStep(harness.runs, "Install trusted release harness dependencies");
+    const script = `pnpm() { echo "$@"; }\n${install.run}`;
+    const firstHop = "update-first-hop-compat-2026.11.7";
+    for (const lanes of [firstHop, `${firstHop} release-update-survivor`, ""]) {
+      const args = execFileSync("bash", ["-eu", "-c", script], {
+        encoding: "utf8",
+        env: { PATH: process.env.PATH, DOCKER_E2E_LANES: lanes },
+      });
+      expect(args.trim()).toBe(
+        "install --frozen-lockfile --prefer-offline --ignore-scripts" +
+          (lanes === firstHop ? " --filter openclaw..." : ""),
+      );
+    }
 
     const setupNodeAction = readFileSync(".github/actions/setup-node-env/action.yml", "utf8");
     expect(setupNodeAction).toContain("Normalize container toolcache");
@@ -8508,15 +8537,15 @@ test "$package_manager" = "pnpm@12.1.0"
     expect(JSON.stringify(npm12Job)).not.toContain("secrets.");
   });
 
-  it("measures the installed package tree immediately after npm 12 installation", () => {
+  it("checks the installed package tree budget immediately after npm 12 installation", () => {
     const job = packageAcceptance.job("npm_12_install_sh");
     const install = workflowStep(job, "Run install.sh with npm 12");
-    const measurement = workflowStep(job, "Measure installed package tree");
+    const budget = workflowStep(job, "Check installed package tree budget");
     const steps = job.steps ?? [];
-    expect(steps.indexOf(measurement)).toBe(steps.indexOf(install) + 1);
-    expect(measurement.shell).toBe("bash");
-    expect(measurement.run).toBe(
-      'set -euo pipefail\nnode scripts/measure-installed-package.mts "$RUNNER_TEMP/openclaw-npm12-prefix/lib/node_modules/openclaw"\n',
+    expect(steps.indexOf(budget)).toBe(steps.indexOf(install) + 1);
+    expect(budget.shell).toBe("bash");
+    expect(budget.run).toBe(
+      'set -euo pipefail\nnode scripts/check-openclaw-installed-package-budget.mts "$RUNNER_TEMP/openclaw-npm12-prefix/lib/node_modules/openclaw"\n',
     );
   });
 
@@ -8621,10 +8650,10 @@ test "$package_manager" = "pnpm@12.1.0"
     expect(existsSync(report + ".partial")).toBe(false);
   });
 
-  it("uploads only a complete npm 12 inventory after measuring the tree", () => {
+  it("uploads only a complete npm 12 inventory after an unchanged failing budget gate", () => {
     const job = packageAcceptance.job("npm_12_install_sh");
     const install = workflowStep(job, "Run install.sh with npm 12");
-    const measurement = workflowStep(job, "Measure installed package tree");
+    const budget = workflowStep(job, "Check installed package tree budget");
     const upload = workflowStep(job, "Upload npm 12 installed tree inventory");
     expect(install.id).toBe("npm12_install");
     expect(upload.if).toBe("always() && steps.npm12_install.outcome == 'success'");
@@ -8646,8 +8675,8 @@ test "$package_manager" = "pnpm@12.1.0"
       "if-no-files-found": "error",
       "retention-days": 7,
     });
-    expect(job.steps?.indexOf(upload)).toBe((job.steps?.indexOf(measurement) ?? -1) + 1);
-    expect(measurement["continue-on-error"]).toBeUndefined();
+    expect(job.steps?.indexOf(upload)).toBe((job.steps?.indexOf(budget) ?? -1) + 1);
+    expect(budget["continue-on-error"]).toBeUndefined();
     const directory = tempDirs.make("npm12-inventory-incomplete-");
     const root = join(directory, "package");
     const report = join(directory, "inventory.jsonl");
@@ -10472,7 +10501,6 @@ describe("package artifact reuse", () => {
       ref: "${{ github.sha }}",
       "persist-credentials": false,
     });
-    expect(stateVerifier.with?.["sparse-checkout"]).toBeUndefined();
     expect(discovery.outputs?.state).toBe("${{ steps.discover.outputs.state }}");
     expect(workflowStep(discovery, "Discover trusted release candidate").run).toContain(
       "full-release-candidate-reuse.mjs discover",
@@ -10905,6 +10933,7 @@ describe("package artifact reuse", () => {
   it("separates daily live checks from the secretless weekly upgrade survivors", () => {
     const workflow = readWorkflow(SCHEDULED_LIVE_CHECKS_WORKFLOW);
     const daily = workflowJob(SCHEDULED_LIVE_CHECKS_WORKFLOW, "live_and_openwebui_checks");
+    const weeklyPlan = workflowJob(SCHEDULED_LIVE_CHECKS_WORKFLOW, "plan_weekly_upgrade_survivors");
     const weekly = workflowJob(SCHEDULED_LIVE_CHECKS_WORKFLOW, "weekly_upgrade_survivors");
 
     expect(workflow.on?.schedule).toEqual([{ cron: "23 4 * * *" }, { cron: "41 6 * * 1" }]);
@@ -10915,9 +10944,10 @@ describe("package artifact reuse", () => {
       enable_prepublish_plugin_registry: true,
       ref: "${{ github.sha }}",
     });
-    expect(weekly.if).toBe(
+    expect(weeklyPlan.if).toBe(
       "github.repository == 'openclaw/openclaw' && github.event_name == 'schedule' && github.event.schedule == '41 6 * * 1'",
     );
+    expect(weekly.needs).toBe("plan_weekly_upgrade_survivors");
     expect(weekly.permissions).toEqual({
       actions: "read",
       contents: "read",
@@ -10931,7 +10961,7 @@ describe("package artifact reuse", () => {
       include_openwebui: false,
       include_live_suites: false,
       allow_unreleased_changelog: true,
-      docker_lanes: "update-migration",
+      docker_lanes: "${{ needs.plan_weekly_upgrade_survivors.outputs.lanes }}",
       published_upgrade_survivor_baselines: "2026.7.1 2026.8.1",
       published_upgrade_survivor_scenarios: "base mobile-pairing-reconnect watchos-direct-node",
       shared_image_artifact_namespace: "scheduled-upgrade-survivors",
@@ -10940,7 +10970,44 @@ describe("package artifact reuse", () => {
     expect(weekly.secrets).toBeUndefined();
     expect(weekly.with).not.toHaveProperty("docker_e2e_bare_image");
     expect(weekly.with).not.toHaveProperty("docker_e2e_functional_image");
-    expect(weekly.with).toHaveProperty("allow_frozen_target_scenario_omissions", true);
+    expect(weekly.with).not.toHaveProperty("allow_frozen_target_scenario_omissions");
+
+    const workdir = tempDirs.make("weekly-upgrade-plan-");
+    const outputPath = join(workdir, "output");
+    const summaryPath = join(workdir, "summary");
+    const result = runWorkflowShellScript(
+      workflowScript(
+        SCHEDULED_LIVE_CHECKS_WORKFLOW,
+        "plan_weekly_upgrade_survivors",
+        "Select weekly upgrade cells",
+      ),
+      {
+        cwd: workdir,
+        env: { ...process.env, GITHUB_OUTPUT: outputPath, GITHUB_STEP_SUMMARY: summaryPath },
+      },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    const groups = planTargetedDockerLaneGroups({
+      lanes: readWorkflowOutputs(outputPath).lanes,
+      upgradeSurvivorBaselines: String(weekly.with?.published_upgrade_survivor_baselines),
+      upgradeSurvivorScenarios: String(weekly.with?.published_upgrade_survivor_scenarios),
+    });
+    expect(
+      groups.map((group) => [
+        group.published_upgrade_survivor_baselines,
+        group.published_upgrade_survivor_scenarios,
+      ]),
+    ).toEqual([
+      ["openclaw@2026.7.1", "base"],
+      ["openclaw@2026.7.1", "mobile-pairing-reconnect"],
+      ["openclaw@2026.8.1", "base"],
+      ["openclaw@2026.8.1", "mobile-pairing-reconnect"],
+      ["openclaw@2026.8.1", "watchos-direct-node"],
+    ]);
+    expect(groups.map((group) => group.timeout_minutes)).toEqual([90, 90, 90, 90, 90]);
+    expect(readFileSync(summaryPath, "utf8")).toContain(
+      "`2026.7.1` / `watchos-direct-node`: **NOT RUN**",
+    );
   });
 
   it.each([false, true])(
@@ -11146,6 +11213,8 @@ describe("package artifact reuse", () => {
       "OPENCLAW_LIVE_OWNER_ASSIGNMENT",
       "OPENCLAW_LIVE_RESEARCH_ACCEPTANCE",
       "OPENCLAW_LIVE_CODEX_HARNESS_AUTH",
+      "OPENCLAW_LIVE_KNOWLEDGE_SCRIBE_MODEL",
+      "OPENCLAW_LIVE_KNOWLEDGE_RESTART_MODEL",
       "OPENCLAW_LIVE_CODEX_HARNESS_MODEL",
     ];
     const result = spawnSync("bash", ["-c", ["node() { env; };", suite.command].join("\n")], {
@@ -11168,6 +11237,8 @@ describe("package artifact reuse", () => {
       OPENCLAW_LIVE_OWNER_ASSIGNMENT: "1",
       OPENCLAW_LIVE_RESEARCH_ACCEPTANCE: "1",
       OPENCLAW_LIVE_CODEX_HARNESS_AUTH: "api-key",
+      OPENCLAW_LIVE_KNOWLEDGE_SCRIBE_MODEL: "openai/gpt-5.6-luna",
+      OPENCLAW_LIVE_KNOWLEDGE_RESTART_MODEL: "openai/gpt-5.6-luna",
       OPENCLAW_LIVE_CODEX_HARNESS_MODEL: "openai/gpt-5.6-luna",
     });
     expect(suite.profiles).toBe("stable full");
@@ -11310,7 +11381,7 @@ describe("package artifact reuse", () => {
       "command: OPENCLAW_LIVE_CODEX_HARNESS=1 OPENCLAW_LIVE_CODEX_HARNESS_AUTH=api-key node .release-harness/scripts/test-live-shard.mjs native-live-src-gateway-backends",
       "suite_id: native-live-src-infra",
       "command: OPENCLAW_LIVE_APNS_REACHABILITY=1 OPENCLAW_LIVE_SESSION_EVENT_WAKE=1 node .release-harness/scripts/test-live-shard.mjs native-live-src-infra",
-      "command: OPENCLAW_LIVE_CODEX_NODE_EXEC_TIMEOUT=1 OPENCLAW_LIVE_CODEX_GOAL_RESUME=1 OPENCLAW_LIVE_OWNER_ASSIGNMENT=1 OPENCLAW_LIVE_RESEARCH_ACCEPTANCE=1 OPENCLAW_LIVE_CODEX_HARNESS_AUTH=api-key OPENCLAW_LIVE_CODEX_HARNESS_MODEL=openai/gpt-5.6-luna node .release-harness/scripts/test-live-shard.mjs native-live-test",
+      "command: OPENCLAW_LIVE_CODEX_NODE_EXEC_TIMEOUT=1 OPENCLAW_LIVE_CODEX_GOAL_RESUME=1 OPENCLAW_LIVE_OWNER_ASSIGNMENT=1 OPENCLAW_LIVE_RESEARCH_ACCEPTANCE=1 OPENCLAW_LIVE_CODEX_HARNESS_AUTH=api-key OPENCLAW_LIVE_KNOWLEDGE_SCRIBE_MODEL=openai/gpt-5.6-luna OPENCLAW_LIVE_KNOWLEDGE_RESTART_MODEL=openai/gpt-5.6-luna OPENCLAW_LIVE_CODEX_HARNESS_MODEL=openai/gpt-5.6-luna node .release-harness/scripts/test-live-shard.mjs native-live-test",
       "suite_id: native-live-src-gateway-profiles-anthropic-smoke",
       "suite_id: native-live-src-gateway-profiles-anthropic-opus",
       "suite_id: native-live-src-gateway-profiles-anthropic-sonnet-haiku",
@@ -12560,11 +12631,49 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
   );
 
   it.each([false, true])(
+    "selects one source-bound Gateway update outside published baseline expansion (soak=%s)",
+    (soak) => {
+      const { result, output } = runReleaseSurvivorProfileStep({ soak });
+      expect(result.status, result.stderr).toBe(0);
+      const groups = planTargetedDockerLaneGroups({
+        lanes: output.package_acceptance_lanes,
+        upgradeSurvivorBaselines: "2026.8.1 2026.9.1",
+        upgradeSurvivorScenarios: output.scenarios,
+      });
+      expect(groups.filter((group) => group.docker_lanes === "release-update-survivor")).toEqual([
+        { docker_lanes: "release-update-survivor", label: "release-update-survivor" },
+      ]);
+    },
+  );
+
+  it.each([
+    { name: "missing fixture", supportsReleaseUpdate: false },
+    { name: "different ref", ref: "b".repeat(40) },
+    { name: "different tooling", workflowSha: "b".repeat(40) },
+    { name: "different version", candidateVersion: "2026.9.3-beta.1" },
+    { name: "published", published: true },
+    { name: "override", override: "openclaw@next" },
+    { name: "historical", candidateVersion: "2026.8.2" },
+    { name: "extended stable", context: "refs/heads/extended-stable/2026.9.33" },
+    { name: "tag", context: "refs/tags/v2026.9.3" },
+    { name: "qualified smoke", rerunGroup: "qualified-package" },
+    { name: "unbound source", phase: "all" },
+  ])("preserves the package lane list for $name", (params) => {
+    const { result, output } = runReleaseSurvivorProfileStep(params);
+    expect(result.status, result.stderr).toBe(0);
+    expect(output.package_acceptance_lanes).toBe(
+      createReleaseCheckSelection({ rerunGroup: params.rerunGroup ?? "all" })
+        .package_acceptance_lanes,
+    );
+  });
+
+  it.each([false, true])(
     "selects the candidate-compatible upgrade survivor profile for current source (soak=%s)",
     (soak) => {
       const { result, output, calls } = runReleaseSurvivorProfileStep({ soak });
       expect(result.status, result.stderr).toBe(0);
       expect(output).toEqual({
+        package_acceptance_lanes: `${createReleaseCheckSelection().package_acceptance_lanes} release-update-survivor`,
         baselines: "supported-lines",
         scenarios: soak
           ? parseUpgradeSurvivorScenarios("reported-issues").join(" ")
@@ -12612,7 +12721,11 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
   ])("keeps the candidate-compatible upgrade survivor predecessor for $name", (params) => {
     const { result, output } = runReleaseSurvivorProfileStep(params);
     expect(result.status, result.stderr).toBe(0);
-    expect(output).toEqual({ baselines: "", scenarios: "base" });
+    expect(output).toEqual({
+      baselines: "",
+      scenarios: "base",
+      package_acceptance_lanes: createReleaseCheckSelection().package_acceptance_lanes,
+    });
   });
 
   it("does not send recovery scenarios to a current-line source without the recovery harness", () => {
@@ -12761,8 +12874,11 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
       "package_sha256: ${{ needs.resolve_target.outputs.package_acceptance_package_spec == '' && needs.prepare_release_package.outputs.package_sha256 || '' }}",
       "suite_profile: custom",
     ]);
+    expect(releaseChecks.job("prepare_release_package").outputs?.package_acceptance_lanes).toBe(
+      "${{ steps.upgrade_survivor_profile.outputs.package_acceptance_lanes }}",
+    );
     expect(packageAcceptanceJob.with?.docker_lanes).toBe(
-      "${{ needs.resolve_target.outputs.package_acceptance_lanes }}",
+      "${{ needs.prepare_release_package.outputs.package_acceptance_lanes }}",
     );
     const selection = runReleaseChecksInputValidation("full", "false", "package");
     expect(selection.result.status, selection.result.stderr).toBe(0);
@@ -14072,10 +14188,22 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
       "${{ steps.plugin_compatibility.outputs.required }}",
     );
     expect(pluginCompatibilityJob.needs).toEqual(["resolve_target"]);
+    expect(workflowStep(pluginCompatibilityJob, "Checkout target source").with).toEqual({
+      ref: "${{ needs.resolve_target.outputs.sha }}",
+      "fetch-depth": 1,
+      "persist-credentials": false,
+      submodules: false,
+    });
     expect(pluginCompatibilityJob.if).toBe("inputs.rerun_group != 'build-only'");
     expect(enforcePluginCompatibility.if).toBe(
       "needs.resolve_target.outputs.plugin_compatibility_required == 'true'",
     );
+    const mockExports = workflowStep(pluginCompatibilityJob, "Check target mock exports");
+    expect(mockExports.env).toMatchObject({
+      TARGET_SHA: "${{ needs.resolve_target.outputs.sha }}",
+    });
+    expect(mockExports.run).toContain('pnpm check:test-mock-exports --base "$TARGET_SHA"');
+    expect(mockExports.if).toBeUndefined();
     expect(enforcePluginCompatibility.run).toBe("pnpm plugins:boundary-report:ci");
     for (const jobName of [
       "normal_ci",

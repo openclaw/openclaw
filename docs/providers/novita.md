@@ -22,10 +22,6 @@ auth, and config; Novita-specific values are below. Create an API key at
 | Base URL        | `https://api.novita.ai/openai/v1`           |
 | Default model   | `novita/deepseek/deepseek-v4-pro`           |
 
-Chat completions sent to the Novita endpoint use `system` messages and
-`max_tokens`, including for reasoning models. This applies to catalog,
-configured, and discovered models without per-model compatibility settings.
-
 ## Model catalog
 
 - `novita/moonshotai/kimi-k3`
@@ -35,17 +31,14 @@ configured, and discovered models without per-model compatibility settings.
 - `novita/deepseek/deepseek-v4-pro`
 - `novita/qwen/qwen3.7-max`
 
-`novita/minimax/minimax-m2.7` stays selectable as a deprecated compatibility
-entry but is hidden from model pickers. This is a starting point, not a live
-catalog: your account, region, or Novita's offering can add, remove, or
-restrict routes. Check `openclaw models list --provider novita` before setting
-a long-lived default.
+This list is a starting point. Novita can add, remove, or restrict models by
+account or region. Run `openclaw models list --provider novita` to see what is
+available.
 
 ## Video generation
 
 The same plugin and `NOVITA_API_KEY` support the
-[video generation tool](/tools/video-generation) through Novita's native
-asynchronous API at `https://api.novita.ai`.
+[video generation tool](/tools/video-generation).
 
 | Model                         | Modes                      | Duration | Resolution  |
 | ----------------------------- | -------------------------- | -------- | ----------- |
@@ -55,13 +48,11 @@ asynchronous API at `https://api.novita.ai`.
 | `minimax-hailuo-2.3-i2v`      | One image to video         | 6/10s    | 768P, 1080P |
 | `minimax-hailuo-2.3-fast-i2v` | One image to video         | 6/10s    | 768P, 1080P |
 
-- Supplying one image with a `-t2v` model selects the same family's `-i2v`
-  route. Both families accept remote image URLs and local image files (sent as
-  data URIs). Video reference inputs are unsupported.
+- If you supply one image with a `-t2v` model, OpenClaw uses the same family's
+  `-i2v` model. Both families accept remote image URLs and local image files.
+  Video reference inputs are not supported.
 - Hailuo supports 1080P only for 6-second videos; use 768P for 10 seconds.
-- Other Novita video model ids go out unchanged with the Hailuo-style request
-  body (Wan-style when the id starts with `wan`); Novita's own error reaches
-  you if it does not serve one.
+- OpenClaw passes other Novita video model ids through unchanged.
 - Wan defaults to silent output; set `audio: true` to generate audio. It also
   accepts one remote HTTP(S) audio reference. Text-to-video supports `16:9`,
   `9:16`, `1:1`, `4:3`, and `3:4`; image-to-video inherits the source aspect

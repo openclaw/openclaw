@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { Stream } from "openai/streaming";
 import type { Model } from "openclaw/plugin-sdk/llm";
@@ -457,6 +458,48 @@ describe("buildGuardedModelFetch", () => {
         capture.cleanup();
         setLoggerOverride(null);
       }
+    },
+  );
+
+  it.each(["passthrough", "observe", "sanitize"])(
+    "stops upstream reads while the SSE consumer pauses (%s)",
+    async (mode) => {
+      const event = "data: 1\n\n";
+      const chunk = new TextEncoder().encode(event);
+      const count = 16;
+      let pulls = 0;
+      const source = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            controller.enqueue(chunk);
+            if (++pulls === count) {
+              controller.close();
+            }
+          },
+        },
+        { highWaterMark: 0 },
+      );
+      const release = mockResponse(
+        new Response(source, { headers: { "content-type": "text/event-stream" } }),
+      );
+      const response = await request(streaming, model, {
+        sanitizeSse: mode === "sanitize",
+        onSseComment: mode === "observe" ? vi.fn() : undefined,
+      });
+      const decoder = new TextDecoder();
+      let body = "";
+      for await (const bytes of response.body!) {
+        if (!body) {
+          await nextTurn();
+          const paused = pulls;
+          expect(paused).toBeLessThan(count);
+          await nextTurn();
+          expect(pulls).toBe(paused);
+        }
+        body += decoder.decode(bytes);
+      }
+      expect(body).toBe(event.repeat(count));
+      expect(release).toHaveBeenCalledOnce();
     },
   );
 

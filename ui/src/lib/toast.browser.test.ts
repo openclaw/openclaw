@@ -183,10 +183,14 @@ describe.skipIf(navigator.userAgent.toLowerCase().includes("jsdom"))("toast brow
     expect(block.action.classList.contains("app-toast__action--primary")).toBe(true);
   });
 
-  it.each([390, 1440])("keeps text outside the dismiss hit area at width %i", async (width) => {
+  it.each([
+    ["shell--settings", 390, 38],
+    ["shell--settings", 1440, 22],
+    ["shell--embed-settings", 390, 44],
+  ] as const)("keeps text clear of dismiss in %s at %i", async (shellClass, width, minSize) => {
     await useViewport(width, width === 390 ? 844 : 1050);
     const shell = document.body.appendChild(document.createElement("div"));
-    shell.className = "shell shell--settings";
+    shell.className = `shell ${shellClass}`;
     const host = shell.appendChild(document.createElement("openclaw-toast-host"));
     for (const [message, wraps] of [
       ["Saved", false],
@@ -206,8 +210,8 @@ describe.skipIf(navigator.userAgent.toLowerCase().includes("jsdom"))("toast brow
       await settleAnimations(host);
       const button = rect(dismiss);
       const hitSlop = getComputedStyle(dismiss, "::after");
-      expect(button.width).toBeGreaterThanOrEqual(width === 390 ? 38 : 22);
-      expect(button.height).toBeGreaterThanOrEqual(width === 390 ? 38 : 22);
+      expect(button.width).toBeGreaterThanOrEqual(minSize);
+      expect(button.height).toBeGreaterThanOrEqual(minSize);
       expect(hitSlop.left).toBe("-4px");
       expect(document.elementFromPoint(button.left - 2, button.top + button.height / 2)).toBe(
         dismiss,
@@ -454,6 +458,8 @@ describe.skipIf(navigator.userAgent.toLowerCase().includes("jsdom"))("toast brow
     );
     for (const { toast, action, dismiss } of [center, arrival]) {
       expect(dismiss.offsetHeight).toBe(22);
+      expect(dismiss.offsetTop).toBe(-8);
+      expect(dismiss.offsetLeft + dismiss.offsetWidth).toBe(toast.offsetWidth + 8);
       if (width === 390) {
         expect(getComputedStyle(dismiss).opacity).toBe("1");
       }

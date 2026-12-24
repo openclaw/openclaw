@@ -37,6 +37,7 @@ export function sessionInfoUiEquals(left: SessionInfo, right: SessionInfo): bool
     left.verboseLevel === right.verboseLevel &&
     left.traceLevel === right.traceLevel &&
     left.reasoningLevel === right.reasoningLevel &&
+    left.effectiveQueueMode === right.effectiveQueueMode &&
     left.model === right.model &&
     left.modelProvider === right.modelProvider &&
     left.agentRuntime?.id === right.agentRuntime?.id &&

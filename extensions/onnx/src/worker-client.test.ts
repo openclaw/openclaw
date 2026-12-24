@@ -17,6 +17,7 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
     await Promise.all(clients.splice(0).map((client) => client.stop()));
     cleanup();
+    vi.unstubAllGlobals();
     vi.unstubAllEnvs();
   }),
 );
@@ -48,7 +49,7 @@ process.on('disconnect', () => process.exit(0));
 process.on('message', async (request) => {
   if (request.kind !== 'classify') {
     if (request.kind === 'init') eventsPath = join(request.config.modelDir, 'events.jsonl');
-    record({ kind: request.kind });
+    record({ kind: request.kind, mode: process.env.BUN_BE_BUN });
     if (request.kind === 'init' && ${options.holdInit === true}) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
     if (request.kind === 'warm') process.send({ kind: 'warmed' });
     return;
@@ -107,6 +108,17 @@ process.on('message', async (request) => {
     release: () => fs.writeFileSync(path.join(dir, "release"), ""),
   };
 }
+
+it.each([false, true])("selects standalone ONNX mode (embedded: %s)", async (embedded) => {
+  vi.stubGlobal("__openclawStandaloneRootUrl", "file:///runtime/");
+  vi.stubGlobal(
+    "__openclawStandaloneIsEmbeddedModule",
+    (file: string) => embedded && file.endsWith("worker.mjs"),
+  );
+  const worker = fixture();
+  await worker.classify("hello");
+  expect(worker.events("init")[0]).toMatchObject({ mode: embedded ? "0" : "1" });
+});
 
 const input = (text: string) => [{ text, labels: ["yes", "no"], task: "test" }];
 

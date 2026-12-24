@@ -1,3 +1,7 @@
+import {
+  GATEWAY_CLIENT_CAPS,
+  hasGatewayClientCap,
+} from "../../packages/gateway-protocol/src/client-info.js";
 import type {
   UpdateAvailable,
   UpdateScheduleState,
@@ -129,6 +133,21 @@ export function projectUpdateAvailable(
     latestVersion: updateAvailable.latestVersion,
     channel: updateAvailable.channel,
   };
+}
+
+export function supportsHostUpdateInstall(caps?: string[]): boolean {
+  return hasGatewayClientCap(caps, GATEWAY_CLIENT_CAPS.UPDATE_HOST_INSTALL);
+}
+
+export function projectUpdateSchedule(
+  schedule: UpdateScheduleState,
+  caps?: string[],
+): UpdateScheduleState {
+  if (schedule.install?.kind !== "host" || supportsHostUpdateInstall(caps)) {
+    return schedule;
+  }
+  const { install: _install, ...legacy } = schedule;
+  return legacy;
 }
 
 export type GatewayUpdateAvailableEventPayload = {

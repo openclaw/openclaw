@@ -659,7 +659,7 @@ describe("session organizer destructive confirmations", () => {
 
   it("keeps a retired scope from navigating when the worktree prompt is cancelled", async () => {
     const h = worktreeHarness("cleanup-failed");
-    const active = makeRow(0, { active: true });
+    const active = { ...makeRow(0, {}), active: true };
 
     const pending = h.remove(active);
     await answer();
@@ -775,7 +775,11 @@ describe("session organizer destructive confirmations", () => {
             ? 'Automations linked to "Batch 0" may keep running after deletion.'
             : "Automations linked to 2 of these conversations may keep running after deletion.",
         );
-      expect.soft(document.body.textContent).toContain("Disable or remove them separately.");
+      expect
+        .soft(document.body.textContent)
+        .toContain(
+          "In Automations, disable jobs to stop future runs. To remove copied chat text, edit or delete the reminder.",
+        );
       expect(document.body.textContent).toContain("Nightly digest");
       expect(document.body.textContent).not.toContain("job-1");
       expect(document.body.querySelector(".exec-approval-skip")).toBeNull();

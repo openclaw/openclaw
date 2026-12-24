@@ -516,12 +516,6 @@
           "group": "macOS-kompanjonapp",
           "pages": [
             {
-              "group": "Konfiguration",
-              "pages": [
-                "sv/platforms/mac/dev-setup"
-              ]
-            },
-            {
               "group": "Körmiljö",
               "pages": [
                 "sv/platforms/mac/bundled-gateway"
@@ -736,7 +730,8 @@
                 {
                   "group": "Uppdatering",
                   "pages": [
-                    "sv/cli/update/status-and-history"
+                    "sv/cli/update/repair-and-recovery",
+                    "sv/cli/update/how-updates-run"
                   ]
                 }
               ]
@@ -828,24 +823,6 @@
           ]
         },
         {
-          "group": "Referens för Codex körmiljö",
-          "pages": [
-            "sv/plugins/codex-harness-reference",
-            {
-              "group": "Referens för Codex harness",
-              "pages": [
-                "sv/plugins/codex-harness-reference/supervision"
-              ]
-            },
-            {
-              "group": "Körmiljö för Codex harness",
-              "pages": [
-                "sv/plugins/codex-harness-runtime/recovery"
-              ]
-            }
-          ]
-        },
-        {
           "group": "Pluginreferens",
           "pages": [
             "sv/plugins/plugin-inventory"
@@ -926,7 +903,6 @@
         {
           "group": "Teknisk referens",
           "pages": [
-            "sv/agent-runtime-architecture",
             {
               "group": "Fördjupning i sessionshantering",
               "pages": [
@@ -963,18 +939,6 @@
           "pages": [
             "sv/releases/index"
           ]
-        },
-        {
-          "group": "Utgivningsprocess",
-          "pages": [
-            "sv/reference/RELEASING",
-            {
-              "group": "Fullständig utgåvevalidering",
-              "pages": [
-                "sv/reference/full-release-validation/dispatch"
-              ]
-            }
-          ]
         }
       ]
     },
@@ -990,24 +954,6 @@
         {
           "group": "Testning och CI",
           "pages": [
-            {
-              "group": "CI",
-              "pages": [
-                "sv/ci/pipeline",
-                {
-                  "group": "Omfattning och routning",
-                  "pages": [
-                    "sv/ci/scope-and-routing/selection"
-                  ]
-                },
-                {
-                  "group": "Utgåvevalidering",
-                  "pages": [
-                    "sv/ci/release-validation/full-release-validation"
-                  ]
-                }
-              ]
-            },
             {
               "group": "QA-verktyg",
               "pages": [

@@ -27,6 +27,7 @@ import {
 import type { resolveSqliteTranscriptReadScope } from "./session-accessor.sqlite-read-scope.js";
 import { readLatestActiveBoundaryMetadata } from "./session-accessor.sqlite-reset-window.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope-helpers.js";
+import { readCacheTtlProjectionPrefix } from "./session-cache-ttl-prefix.js";
 import { isIndexedSessionEntry } from "./session-entry-codec.js";
 import {
   MODEL_CONTEXT_PAGE_SIZE,
@@ -42,11 +43,21 @@ import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
 import { parseSessionTranscriptTreeEntry } from "./transcript-tree.js";
 
 export const MODEL_CONTEXT_PAYLOAD_BATCH_SIZE = 400;
+const MAX_VERIFIED_PREFIXES = 512;
 
-const verifiedMessagePrefixes = createSqliteQueryCache(
-  () =>
-    new Map<string, { token: string; start: number; version: SessionTranscriptContextVersion }>(),
-);
+type VerifiedPrefix = {
+  token: string;
+  start: number;
+  version: SessionTranscriptContextVersion;
+  thinking?: {
+    event_seq: number;
+    active_position: number;
+    event_id: string;
+    event_type: "thinking_level_change";
+  };
+};
+
+const verifiedPrefixes = createSqliteQueryCache(() => new Map<string, VerifiedPrefix>());
 
 function readCompactedModelContextPageSequences(
   database: Pick<OpenClawAgentDatabase, "db">,
@@ -107,7 +118,8 @@ export function readCompactedModelContextNavigation(
     sequences?: number[],
   ) => Iterable<ModelContextNavigationRow>,
   options: {
-    kind: "model" | "messages";
+    kind: "model" | "fork" | "messages";
+    prefixToken: string | undefined;
     through?: TranscriptEntryAnchor;
     fence?: ReturnType<typeof resolveSqliteSessionTranscriptReadFence>;
   },
@@ -273,19 +285,29 @@ export function readCompactedModelContextNavigation(
           return undefined;
         }
       }
+      // A turn fence or anchor checks different ancestry. Only share complete prefix
+      // checks when the session token still matches the one captured before the snapshot.
       const token =
-        kind === "messages" &&
+        !fence &&
+        !through &&
+        options.prefixToken !== undefined &&
         projection.version.generation !== null &&
-        !hasUncommittedSqliteWrites(database.db)
-          ? readSqliteDatabaseScopedWriteToken(database.db, [sqliteSessionIdWriteScope(sessionId)])
+        !hasUncommittedSqliteWrites(database.db) &&
+        options.prefixToken ===
+          readSqliteDatabaseScopedWriteToken(database.db, [sqliteSessionIdWriteScope(sessionId)])
+          ? options.prefixToken
           : undefined;
-      const verified =
-        token === undefined ? undefined : verifiedMessagePrefixes(database.db).get(sessionId);
+      const prefixes = token === undefined ? undefined : verifiedPrefixes(database.db);
+      const verified = prefixes?.get(sessionId);
       const reusePrefix =
         verified !== undefined &&
         verified.token === token &&
         verified.start === start &&
         sameSessionTranscriptContextVersion(verified.version, projection.version);
+      if (reusePrefix && prefixes && verified) {
+        prefixes.delete(sessionId);
+        prefixes.set(sessionId, verified);
+      }
       const dependency = /* kysely-allow-raw: fixed stored dependency navigation column. */ sql.ref(
         "facts.dependency_navigation_json",
       );
@@ -336,7 +358,7 @@ export function readCompactedModelContextNavigation(
           ),
       );
       const pending = new Map<string, (typeof window)[number]>();
-      let thinking: (typeof window)[number] | undefined;
+      let thinking = reusePrefix ? verified.thinking : undefined;
       for (const row of reusePrefix ? [] : prefix) {
         if (
           row.event_id === null ||
@@ -350,7 +372,12 @@ export function readCompactedModelContextNavigation(
           continue;
         }
         if (row.event_type === "thinking_level_change") {
-          thinking = row;
+          thinking = {
+            event_seq: row.event_seq,
+            active_position: row.active_position,
+            event_id: row.event_id,
+            event_type: row.event_type,
+          };
           continue;
         }
         if (row.dependency_navigation_json === null) {
@@ -370,6 +397,16 @@ export function readCompactedModelContextNavigation(
         }
         for (const id of placement?.resultEntryIds ?? []) {
           pending.delete(id);
+        }
+      }
+      if (kind === "fork") {
+        // Kept tool results can depend on projections saved before the compaction.
+        const anchor = { activePosition: start, id: "", entry: {} };
+        const cached = readCacheTtlProjectionPrefix(projection, anchor)?.entries ?? [];
+        const ids = cached.flatMap(({ id }) => (typeof id === "string" ? [id] : []));
+        const saved = activeRows.where("identity.event_id", "in", ids);
+        for (const row of iterateSqliteQuerySync(database.db, saved)) {
+          pending.set(row.event_id!, row);
         }
       }
       if (window.some((row) => row.event_type === "thinking_level_change")) {
@@ -423,14 +460,13 @@ export function readCompactedModelContextNavigation(
         entry.parentId = entries.at(-1)?.id ?? null;
         entries.push(entry);
       }
-      if (!hasModel) {
+      if (!hasModel || (kind === "fork" && !window.some((row) => row.event_type === "message"))) {
         return undefined;
       }
-      if (token !== undefined && !reusePrefix && pending.size === 0) {
-        const prefixes = verifiedMessagePrefixes(database.db);
+      if (token !== undefined && !reusePrefix && pending.size === 0 && prefixes) {
         prefixes.delete(sessionId);
-        prefixes.set(sessionId, { token, start, version: projection.version });
-        pruneMapToMaxSize(prefixes, 64);
+        prefixes.set(sessionId, { token, start, version: projection.version, thinking });
+        pruneMapToMaxSize(prefixes, MAX_VERIFIED_PREFIXES);
       }
       return {
         rows,

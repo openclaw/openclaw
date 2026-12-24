@@ -92,6 +92,7 @@ export type Fixture = {
   resetParent: () => Promise<unknown>;
   reloadPlugin: () => Promise<void>;
   onExecutionStarted?: (info: CronAgentExecutionStarted) => void;
+  onScheduledResult?: () => void;
 };
 
 export async function withCommandPlugin(
@@ -235,6 +236,7 @@ export async function withCommandPlugin(
             },
           });
           scheduledResults.push(result);
+          fixtureRef?.onScheduledResult?.();
           return result;
         },
       });

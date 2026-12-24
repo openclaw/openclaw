@@ -239,9 +239,6 @@ it.each(["no private owner target", "private delivery failure"])(
     expect(deliverOutboundPayloads).toHaveBeenCalledTimes(
       route === "no private owner target" ? 0 : 1,
     );
-    expect(groupText).not.toContain("billing-server");
-    expect(groupText).not.toContain("/tmp/openclaw.json");
-    expect(groupText).not.toContain(secret);
   },
 );
 

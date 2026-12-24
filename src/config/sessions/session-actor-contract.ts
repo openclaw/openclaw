@@ -258,6 +258,7 @@ export type SessionActorWorkerInput<Phase extends SessionActorPhase> = SessionAc
   SessionActorPhaseInputs[Phase] & {
     target: SessionActorTarget;
     entryReference?: string;
+    hotStateReference?: true;
     reusePreparedAppendMessage?: true;
   };
 

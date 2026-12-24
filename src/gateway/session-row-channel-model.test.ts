@@ -20,6 +20,12 @@ it.each<{ name: string; key: string; entry: Partial<SessionEntry>; model: string
     model: "gpt-5.6-luna",
   },
   {
+    name: "the mapped channel after an explicit default reset",
+    key: channelKey,
+    entry: { groupId: "chan-alpha", modelOverrideSource: "default" },
+    model: "gpt-5.6-luna",
+  },
+  {
     name: "a thread under the mapped channel",
     key: `${channelKey}:thread:root-1`,
     entry: { groupId: "chan-alpha", parentSessionKey: channelKey },

@@ -9,14 +9,26 @@ import { readStandaloneInstaller } from "../../scripts/lib/standalone-installers
 import { requireNodeTool } from "../helpers/node-toolchain.js";
 
 it.each([
-  { cold: true, beta: true, strict: false, project: false, archive: false },
-  { cold: false, beta: true, strict: false, project: false, archive: false },
-  { cold: true, beta: false, strict: false, project: false, archive: false },
-  { cold: true, beta: true, strict: true, project: false, archive: false },
-  { cold: false, beta: true, strict: false, project: true, archive: false },
-  { cold: false, beta: true, strict: false, project: false, archive: true },
+  { cold: true, beta: true, strict: false, project: false, archive: false, pin: "" },
+  { cold: false, beta: true, strict: false, project: false, archive: false, pin: "" },
+  { cold: true, beta: false, strict: false, project: false, archive: false, pin: "" },
+  { cold: true, beta: true, strict: true, project: false, archive: false, pin: "" },
+  { cold: false, beta: true, strict: false, project: true, archive: false, pin: "" },
+  { cold: false, beta: true, strict: false, project: false, archive: true, pin: "" },
+  { cold: false, beta: true, strict: false, project: false, archive: false, pin: "flag" },
+  { cold: false, beta: true, strict: false, project: false, archive: false, pin: "env" },
+  { cold: false, beta: true, strict: false, project: false, archive: false, pin: "tag-latest" },
+  { cold: false, beta: true, strict: false, project: false, archive: false, pin: "tag-beta" },
+  ...["2026.12.17_preview", "2026.12.17-preview..1", "2026.12.17-rc.01"].map((tag) => ({
+    cold: false,
+    beta: true,
+    strict: false,
+    project: false,
+    archive: false,
+    pin: `tag-${tag}`,
+  })),
 ])(
-  "admits the selected --beta target with $cold cold, $beta beta, $strict strict, $project project, $archive archive",
+  "admits the selected --beta target with $cold cold, $beta beta, $strict strict, $project project, $archive archive, pin $pin",
   async (testCase) => {
     const root = mkdtempSync(join(tmpdir(), "openclaw-install-beta-"));
     const latest = "2026.10.9";
@@ -43,6 +55,9 @@ it.each([
           name: "openclaw",
           "dist-tags": {
             latest,
+            "2026.12.17_preview": latest,
+            "2026.12.17-preview..1": latest,
+            "2026.12.17-rc.01": latest,
             ...(testCase.beta ? { beta: testCase.archive ? archiveVersion : beta } : {}),
           },
           versions: {
@@ -100,7 +115,7 @@ it.each([
       check_git() { return 0; }; fix_npm_permissions() { :; }
       prepare_git_wrapper_backup_for_npm() { :; }
       install_openclaw_npm() { printf 'ACTUAL_INSTALL_SPEC=%s\\n' "$1"; exit 86; }
-      parse_args --install-method npm --beta --no-onboard --no-prompt
+      parse_args --install-method npm --beta --no-onboard --no-prompt${testCase.pin === "flag" ? ` --version ${latest}` : testCase.pin.startsWith("tag-") ? ` --version ${testCase.pin.slice(4)}` : ""}
       configure_verbose
       main
     `,
@@ -119,6 +134,7 @@ it.each([
             NPM_CONFIG_USERCONFIG: join(root, "npmrc"),
             NPM_CONFIG_GLOBALCONFIG: join(root, "global-npmrc"),
             TERM: "dumb",
+            ...(testCase.pin === "env" ? { OPENCLAW_VERSION: latest } : {}),
           },
           stdio: ["ignore", "pipe", "pipe"],
         },
@@ -140,8 +156,18 @@ it.each([
         expect(output).not.toContain("ACTUAL_INSTALL_SPEC=");
       } else {
         expect(output).toContain(
-          `ACTUAL_INSTALL_SPEC=openclaw@${testCase.beta && !testCase.archive ? beta : "latest"}`,
+          `ACTUAL_INSTALL_SPEC=openclaw@${testCase.pin === "flag" || testCase.pin === "env" ? latest : testCase.beta && !testCase.archive ? beta : "latest"}`,
         );
+      }
+      if (testCase.pin === "flag" || testCase.pin === "env") {
+        expect(output).toContain(`Explicit version ${latest} takes precedence over --beta`);
+        expect(output).toMatch(
+          new RegExp(`Requested version:[^\\n]*${latest.replace(/\./g, "\\.")}`),
+        );
+        expect(output).not.toContain("Beta channel");
+      } else if (testCase.pin) {
+        expect(output).not.toContain("takes precedence over --beta");
+        expect(output).toContain("Beta channel");
       }
       expect(projectRequests).toEqual([]);
       expect(output.includes("PROVISION_NODE")).toBe(testCase.cold);

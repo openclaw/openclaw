@@ -11,6 +11,7 @@ import * as watcherModule from "../gateway/update-run-watcher.js";
 import * as windowsBoot from "../gateway/windows-boot-plugin-command.js";
 import { listDirectoryTreeStrict } from "../infra/directory-walk.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import { createGatewayUpdateLifecycle } from "../infra/update-check-lifecycle.js";
 import * as installStatus from "../infra/update-install-status.js";
 import * as pluginRecords from "../plugins/installed-plugin-index-records.js";
 import * as pluginLease from "../plugins/plugin-lifecycle-lease.js";
@@ -22,6 +23,7 @@ import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
+import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import { schedulePluginMaintenance } from "./gateway-trial.js";
@@ -206,14 +208,19 @@ it("converges plugins after a ready Gateway has migrated the deferred serving st
         killed: false,
         termination: "exit",
       }));
+      const scheduler = createTestGatewayScheduler();
+      const lifecycle = createGatewayUpdateLifecycle(scheduler);
       try {
+        await lifecycle.initialize();
         schedulePluginMaintenance({});
         await Promise.all(backgroundWork);
         expect(run).toHaveBeenCalledOnce();
+        expect(installation).toHaveBeenCalledOnce();
         const result = await run.mock.results[0]?.value;
         expect(result && JSON.parse(result.stdout)).toMatchObject({ status: "ok", changed: false });
       } finally {
         await Promise.all(backgroundWork);
+        await Promise.all([lifecycle.stop(), scheduler.stop()]);
         run.mockRestore();
         installation.mockRestore();
         reload.mockRestore();
@@ -222,6 +229,24 @@ it("converges plugins after a ready Gateway has migrated the deferred serving st
     },
   );
 });
+
+it.each([
+  { nixMode: "1", scheduled: 0 },
+  { nixMode: undefined, scheduled: 1 },
+])(
+  "schedules boot plugin maintenance $scheduled time(s) with OPENCLAW_NIX_MODE=$nixMode",
+  ({ nixMode, scheduled }) => {
+    vi.stubEnv("OPENCLAW_NIX_MODE", nixMode);
+    const wake = vi.spyOn(watcherModule, "wakeUpdateRunWatcher").mockReturnValue(true);
+    try {
+      schedulePluginMaintenance({});
+      expect(wake).toHaveBeenCalledTimes(scheduled);
+    } finally {
+      wake.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  },
+);
 
 it("closes the ClawHub request and releases the lease on CLI interruption", async ({ signal }) => {
   await withOpenClawTestState(

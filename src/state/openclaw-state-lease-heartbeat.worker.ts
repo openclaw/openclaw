@@ -115,6 +115,9 @@ async function startHeartbeat(
     const database = openTrackedStateDatabase(params.path, {
       existingOnly: true,
       expectedIdentity: params.expectedIdentity,
+      // FULL fsynced every renew COMMIT while it held the state write lock. A renewal lost on
+      // power loss only leaves the previous, still-future expiry; the next tick renews again.
+      synchronous: "NORMAL",
     });
     try {
       // SQLite applies its checkpoint threshold per connection, including the heartbeat writer.
@@ -291,7 +294,9 @@ async function startHeartbeat(
             logger: {
               warn(message, meta) {
                 if (message === "slow SQLite transaction hold" && meta) {
-                  port.postMessage({ slowHold: meta } satisfies LeaseHeartbeatReply);
+                  port.postMessage({
+                    slowHold: { ...meta, leaseHeartbeatPhase: path },
+                  } satisfies LeaseHeartbeatReply);
                 }
               },
             },

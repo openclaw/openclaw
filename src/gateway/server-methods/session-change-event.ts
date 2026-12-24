@@ -236,7 +236,11 @@ function broadcastSessionsChanged(
         : [],
     ...resolvePrivateSessionEventBroadcastScope(payload.sessionKey, scope),
     ...(read && projection
-      ? { prepareSessionProjection: prepareSessionEventProjection(projection, read) }
+      ? {
+          prepareSessionProjection: prepareSessionEventProjection(projection, read, {
+            reuseEnvelope: true,
+          }),
+        }
       : {}),
   };
   const query = snapshotTarget(payload, scope);

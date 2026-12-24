@@ -249,6 +249,7 @@ export function createControlledWorkerCompiler(
   directory: string,
   env: NodeJS.ProcessEnv,
   runtime: "node" | "bun" = "node",
+  declarations: string[] = [],
 ) {
   const input = writeFixture(directory, "worker-input.mjs", "export const fixture = true;\n");
   const receipt = path.join(directory, "fixture-compilers.jsonl");
@@ -264,7 +265,7 @@ export function createControlledWorkerCompiler(
     }
   `,
   );
-  const args = (generation: string) => [compiler, generation, input, receipt];
+  const args = (generation: string) => [compiler, generation, input, receipt, ...declarations];
   return {
     args,
     intercept(generation: string, onLaunch?: () => void) {
@@ -349,7 +350,7 @@ export function fixtureFileBeforeSettlement(
   return Promise.race([receipts.waitFor(filename, expected ?? "written"), settled]);
 }
 
-function writeWorkerProbe(
+export function writeWorkerProbe(
   directory: string,
   source: string,
   provide = "",

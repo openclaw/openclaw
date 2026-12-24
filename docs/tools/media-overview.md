@@ -8,74 +8,54 @@ title: "Media overview"
 sidebarTitle: "Media overview"
 ---
 
-OpenClaw generates images, videos, and music, understands inbound media
-(images, audio, video), and speaks replies aloud with text-to-speech. All
-media capabilities are tool-driven: the agent decides when to use them based
-on the conversation, and each tool only appears when at least one backing
-provider is configured.
+OpenClaw generates images, videos, and music, understands inbound media, and speaks
+replies aloud. The agent decides when to use each tool. A tool appears only when at
+least one provider for it is configured.
 
-Live speech uses the Talk session contract instead of the one-shot media tool
-path. Talk has three modes: provider-native `realtime`, local or streaming
-`stt-tts`, and `transcription` for observe-only speech capture. Those modes
-share provider catalogs, event envelopes, and cancellation semantics with
-telephony, meetings, browser realtime, and native push-to-talk clients.
+For live voice conversations, use [Talk mode](/nodes/talk).
 
 ## Capabilities
 
 <CardGroup cols={2}>
   <Card title="Image generation" href="/tools/image-generation" icon="image">
-    Create and edit images from text prompts or reference images via
-    `image_generate`. Async in chat sessions — runs in the background and
-    posts the result when ready.
+    Create and edit images from text prompts or reference images with
+    `image_generate`.
   </Card>
   <Card title="Video generation" href="/tools/video-generation" icon="video">
-    Text-to-video, image-to-video, and video-to-video via `video_generate`.
-    Async — runs in the background and posts the result when ready.
+    Text-to-video, image-to-video, and video-to-video with `video_generate`.
   </Card>
   <Card title="Music generation" href="/tools/music-generation" icon="music">
-    Generate music or audio tracks via `music_generate`. Async in chat
-    sessions on the shared media-generation task lifecycle.
+    Generate music or audio tracks with `music_generate`.
   </Card>
   <Card title="Text-to-speech" href="/tools/tts" icon="microphone">
-    Convert outbound replies to spoken audio via the `tts` tool plus
-    `tts` config. Synchronous.
+    Convert replies to spoken audio with the `tts` tool or `tts` config.
   </Card>
   <Card title="Media understanding" href="/nodes/media-understanding" icon="eye">
-    Summarize inbound images, audio, and video using vision-capable model
-    providers and dedicated media-understanding plugins.
+    Summarize inbound images, audio, and video.
   </Card>
   <Card title="Speech-to-text" href="/nodes/audio" icon="ear-listen">
-    Transcribe inbound voice messages through batch STT or Voice Call
-    streaming STT providers.
+    Transcribe inbound voice messages and Voice Call audio.
   </Card>
   <Card title="Media playback" href="/nodes/media-playback" icon="play">
-    Play assistant audio and video inline across the Control UI and native
-    apps, with managed access and portable playback renditions.
+    Play audio and video inline in the Control UI and native apps.
   </Card>
 </CardGroup>
 
 ## Local media files
 
-`view_image`, `pdf`, and reference inputs for `image_generate`, `music_generate`,
-and `video_generate` use the task's working directory for relative paths. A task
-running in a Git worktree can read media from that worktree even when the agent's
-default workspace is elsewhere.
+`view_image`, `pdf`, and reference inputs for `image_generate`, `music_generate`, and
+`video_generate` resolve relative paths from the task's working directory, including a
+Git worktree.
 
-Workspace-only access follows the session's approved filesystem root, which can
-include parent directories of the current working directory. Host tools can also
-read the Gateway's media store, including browser screenshots and staged inbound
-attachments. Paths and symlinks outside these roots are rejected. Sandboxed tools
-read through the sandbox filesystem; selecting a host worktree does not grant
-access outside the sandbox.
-
-Without workspace-only access, unsandboxed media tools can also load other host
-files when the current turn's tool policy allows `read`. Denying `read` keeps
-these tools within their existing media, workspace, and approved attachment roots.
+| Session                             | Readable files                                                                                                                    |
+| ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| Workspace-only access               | The session's approved root, plus the Gateway's media store (browser screenshots, inbound attachments). Other paths are rejected. |
+| Sandboxed                           | The sandbox filesystem only                                                                                                       |
+| Unsandboxed, without workspace-only | Also other host files, when tool policy allows `read`                                                                             |
 
 ## Provider capability matrix
 
-Provider tables are generated from plugin manifests and distinguish included
-plugins from plugins you install separately:
+These pages list the providers for each capability:
 
 - [Image generation](/tools/image-generation#supported-providers)
 - [Video generation](/tools/video-generation#supported-providers)
@@ -95,6 +75,7 @@ These repository plugins serve realtime transcription, and availability on your 
 | ------------ | ------------------------------------------- | ------------------------------------------------------------- |
 | `deepgram`   | [deepgram](/plugins/reference/deepgram)     | Included in OpenClaw                                          |
 | `elevenlabs` | [elevenlabs](/plugins/reference/elevenlabs) | Included in OpenClaw                                          |
+| `google`     | [google](/plugins/reference/google)         | Included in OpenClaw                                          |
 | `mistral`    | [mistral](/plugins/reference/mistral)       | [Install separately](/plugins/reference/mistral#distribution) |
 | `openai`     | [openai](/plugins/reference/openai)         | Included in OpenClaw                                          |
 | `xai`        | [xai](/plugins/reference/xai)               | Included in OpenClaw                                          |
@@ -120,57 +101,27 @@ These repository plugins serve realtime voice, and availability on your host dep
 
 <!-- openclaw-plugin-inventory:realtime-voice-end -->
 
-Realtime voice means provider-native bidirectional audio for Talk `realtime` mode.
-Realtime transcription is one-way audio-to-text, including Voice Call streaming STT.
+Realtime voice is two-way audio for Talk `realtime` mode. Realtime transcription is
+one-way audio-to-text.
 
 ## Async vs synchronous
 
-| Capability     | Mode         | Why                                                                                                  |
-| -------------- | ------------ | ---------------------------------------------------------------------------------------------------- |
-| Image          | Asynchronous | Provider processing can outlive a chat turn; generated attachments use the shared completion path.   |
-| Text-to-speech | Synchronous  | Provider responses return in seconds; attached to the reply audio.                                   |
-| Video          | Asynchronous | Provider processing takes 30 s to several minutes; slow queues can run up to the configured timeout. |
-| Music          | Asynchronous | Same provider-processing characteristic as video.                                                    |
+Image, video, and music generation run in the background in chat sessions. The tool
+returns a task id, and the agent keeps responding to other messages. When the provider
+finishes, the agent posts the result. If the agent cannot reply, OpenClaw sends the media
+directly. Video can take from 30 seconds to several minutes.
 
-For async tools, OpenClaw submits the request to the provider, returns a task
-id immediately, and tracks the job in the media runtime. The agent continues
-responding to other messages while the job runs. When the provider finishes,
-OpenClaw wakes the agent with the generated media paths so it can tell the
-user through the session's normal visible-reply mode: automatic final reply
-delivery when configured, or `message(action="send")` when the session requires
-the message tool. If the requester session is inactive or its active wake
-fails, and some generated media is still missing from the completion reply,
-OpenClaw sends a direct fallback with only the missing media, without duplicate
-sends on retries. Media
-already delivered by the completion reply is not posted again.
-
-If completion delivery cannot be confirmed and the original session still exists,
-OpenClaw tries to retain the generated media references in that session's history.
-Completion stays bound to the original session and storage location; a replacement
-session never receives it. Transient queue admission failures use a bounded retry.
-If both queue admission and history storage remain unavailable, the completion
-ends with a diagnostic and process-local media references; durable recovery is
-not guaranteed. The local history notice does not resend media to the channel.
+Text-to-speech is synchronous and attaches audio to the reply.
 
 ## Speech-to-text and Voice Call
 
-Every configured provider whose plugin supports audio transcription can
-transcribe inbound audio through the batch `tools.media.audio` path. The
-[media-understanding provider matrix](/nodes/media-understanding#provider-support-matrix)
-lists the bundled ones; `openclaw capability audio providers` lists the ones
-on a host. Channel plugins that preflight a
-voice note for mention gating or command parsing mark the transcribed
-attachment on the inbound context, so the shared media-understanding pass
-reuses that transcript instead of making a second STT call for the same
-audio.
+Any configured provider that supports audio transcription can transcribe voice messages
+through `tools.media.audio`. To list the providers on your host, run
+`openclaw capability audio providers`. See the
+[provider matrix](/nodes/media-understanding#provider-support-matrix).
 
-Plugins declaring realtime transcription can stream live audio to text without
-waiting for a completed recording. See [Realtime transcription](#realtime-transcription).
-
-For live user conversations, prefer [Talk mode](/nodes/talk). Batch audio
-attachments stay on the media path; browser realtime, native push-to-talk,
-telephony, and meeting audio should use Talk events and the session-scoped
-catalogs returned by the Gateway.
+For live audio, use a [realtime transcription](#realtime-transcription) provider or
+[Talk mode](/nodes/talk).
 
 ## Provider mappings (how vendors split across surfaces)
 

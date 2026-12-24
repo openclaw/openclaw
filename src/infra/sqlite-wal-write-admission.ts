@@ -11,6 +11,8 @@ import type {
 export type SqliteWalPeriodicRequest = {
   maxPages: number;
   continuation?: boolean;
+  scheduled?: boolean;
+  emergency?: boolean;
   checkpointMode: SqliteWalCheckpointMode;
   checkpoint?: SqliteWalCheckpointSnapshot;
 };
@@ -18,6 +20,7 @@ export type SqliteWalPeriodicRequest = {
 export type SqliteWalPeriodicResult = {
   reclaimedPages: number;
   checkpoint?: SqliteWalCheckpointSnapshot;
+  deferred?: boolean;
 };
 
 type MaintenanceAdmission = {
@@ -105,7 +108,7 @@ export function createSqliteWalMaintenanceScheduler(
           }
           const reclaimed = result?.reclaimedPages ?? 0;
           remaining -= reclaimed;
-          if (reclaimed <= 0 || remaining <= 0) {
+          if (result?.deferred || reclaimed <= 0 || remaining <= 0) {
             return;
           }
           continuation = true;
