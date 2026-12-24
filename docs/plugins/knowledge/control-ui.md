@@ -11,8 +11,8 @@ sidebarTitle: "Control UI"
 The Knowledge page and chat panel. Part of the
 [Knowledge plugin](/plugins/knowledge) guide.
 
-You cannot edit records here. **Ask** starts a new session with the selected agent and
-sends your request with the record attached. The Scribes tab starts and controls scribes.
+Apart from restoring an earlier version of a page, you cannot edit records here. **Ask**
+starts a new session with the selected agent and sends your request with the record attached. The Scribes tab starts and controls scribes.
 The page does not need the **Custom plugin UI** Labs setting.
 
 ## Knowledge page
