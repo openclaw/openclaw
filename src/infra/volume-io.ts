@@ -14,14 +14,14 @@ type Slot = { volume: string; start: () => void };
 
 const volumeIo = resolveGlobalSingleton(Symbol.for("openclaw.volumeIo"), () => {
   const threads = Number(process.env.UV_THREADPOOL_SIZE) || DEFAULT_IO_THREADS;
-  const mountPoints: string[] = [];
+  const mounts: { point: string; device: string }[] = [];
   return {
     perVolume: Math.max(1, Math.floor(threads / 2)),
     total: Math.max(1, threads - 1),
     running: new Set<Slot>(),
     waiting: new Set<Slot>(),
-    stateVolumeDirectories: new LruCache<true>(1_024),
-    mountPoints,
+    stateVolumeDirectories: new LruCache<string>(1_024),
+    mounts,
     mountTable: "",
     stateVolume: "",
     readAt: Number.NEGATIVE_INFINITY,
@@ -30,9 +30,9 @@ const volumeIo = resolveGlobalSingleton(Symbol.for("openclaw.volumeIo"), () => {
 
 function volumeOf(filePath: string): string {
   return (
-    volumeIo.mountPoints.find(
-      (mount) => mount === "/" || filePath === mount || filePath.startsWith(`${mount}/`),
-    ) ??
+    volumeIo.mounts.find(
+      ({ point }) => point === "/" || filePath === point || filePath.startsWith(`${point}/`),
+    )?.device ??
     (process.platform === "darwin" ? /^\/Volumes\/[^/]+/u.exec(filePath)?.[0] : undefined) ??
     path.parse(filePath).root
   );
@@ -59,11 +59,14 @@ function refreshVolumes(): void {
   if (!mountTable || mountTable !== volumeIo.mountTable) {
     volumeIo.stateVolumeDirectories.clear();
     volumeIo.mountTable = mountTable;
-    volumeIo.mountPoints = mountTable
+    volumeIo.mounts = mountTable
       .split("\n")
-      .flatMap((line) => line.split(" ", 5)[4] ?? [])
-      .map(decodeMountInfoPath)
-      .toSorted((left, right) => right.length - left.length);
+      .flatMap((line) => {
+        const [, device, point] = /^\S+ \S+ (\S+) \S+ (\S+)/u.exec(line) ?? [];
+        return device && point ? [{ device, point: decodeMountInfoPath(point) }] : [];
+      })
+      .toReversed()
+      .toSorted((left, right) => right.point.length - left.point.length);
   }
   volumeIo.stateVolume = volumeOf(resolveStateDir());
 }
@@ -124,7 +127,7 @@ export async function runVolumeIo<T>(
 
 export function isOnStateVolume(filePath: string): boolean {
   refreshVolumes();
-  return volumeIo.stateVolumeDirectories.get(path.dirname(filePath)) === true;
+  return volumeIo.stateVolumeDirectories.get(path.dirname(filePath)) === volumeOf(filePath);
 }
 
 export async function runKnownDirectoryIo<T>(
@@ -151,7 +154,7 @@ export async function runRealPathIo<T>(
       const device = (await stat(directory).catch(() => undefined))?.dev;
       const stateDevice = statSync(resolveStateDir(), { throwIfNoEntry: false })?.dev;
       if (device !== undefined && device === stateDevice) {
-        volumeIo.stateVolumeDirectories.set(directory, true);
+        volumeIo.stateVolumeDirectories.set(directory, volumeOf(directory));
       }
       return result;
     },
