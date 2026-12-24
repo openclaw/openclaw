@@ -1,18 +1,24 @@
 /* @vitest-environment jsdom */
 
+import { createComponent, createSignal, flush } from "solid-js";
 import { expect, it, vi } from "vitest";
 import type { ModelAuthStatusResult } from "../../api/types.ts";
+import { ApplicationProvider } from "../../lib/reactive/context.ts";
 import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { capability, loginOption } from "../../test-helpers/model-providers.ts";
+import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { loginHarness } from "./model-providers-page.login.test-support.ts";
 import {
   appendPage,
   createAuthStatus,
+  createEmptyModelProvidersRouteData,
   type ModelProvidersPageTestElement,
   submitCredential,
   unmountPage,
 } from "./model-providers-page.test-support.tsx";
+import { ModelProvidersPage } from "./model-providers-page.tsx";
+import type { ModelProvidersRouteData } from "./route.ts";
 
 useMockCleanup({ clearBody: true });
 
@@ -118,14 +124,48 @@ it("asks again after a saved free sign-in fails its first reply, and retries dir
         "The model check failed.",
       ),
     );
-    [...page.querySelectorAll<HTMLElement>(".model-setup-wizard button")]
-      .find((button) => button.textContent?.trim() === "Close")!
-      .click();
+    page.querySelector<HTMLElement>('.model-setup-wizard button[aria-label="Close"]')!.click();
     await waitForSolid(() => expect(page.querySelector(".model-setup-wizard")).toBeNull());
 
     await answerQuestion(page, "No, start free");
     await waitForSolid(() => expect(logins()).toEqual([freeSignIn, freeSignIn]));
   } finally {
     unmountPage(page);
+  }
+});
+
+it("keeps the first-run page in place when its data arrives", async () => {
+  const { context } = startHarness();
+  const previousUrl = window.location.href;
+  window.history.replaceState(null, "", "/settings/model-providers?firstRun=1");
+  const [routeData, setRouteData] = createSignal<ModelProvidersRouteData>();
+  const container = document.body.appendChild(document.createElement("div"));
+  const view = mountSolid(
+    () =>
+      createComponent(ApplicationProvider, {
+        value: context,
+        host: container,
+        get children() {
+          return createComponent(ModelProvidersPage, {
+            get routeData() {
+              return routeData();
+            },
+          });
+        },
+      }),
+    { container },
+  );
+  try {
+    const content = () =>
+      container.querySelector("openclaw-model-providers-page")!.firstElementChild;
+    await waitForSolid(() => expect(content()).not.toBeNull());
+    const before = content();
+    setRouteData({ ...createEmptyModelProvidersRouteData(context), firstRun: true });
+    flush();
+    await waitForSolid(() => expect(container.querySelector(question)).not.toBeNull());
+    expect(content()).toBe(before);
+  } finally {
+    view.unmount();
+    window.history.replaceState(null, "", previousUrl);
   }
 });
