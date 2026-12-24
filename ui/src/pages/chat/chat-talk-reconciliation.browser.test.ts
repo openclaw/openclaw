@@ -202,6 +202,15 @@ it("keeps a spoken response collapsed inside its saved consult answer", async ()
   search.setQuery(compileTranscriptSearch("visit the library café"));
   renderChatPropsInto(fixture, props);
   await expect.poll(() => fixture!.querySelector(summary)?.closest("details")?.open).toBe(true);
+  await expect
+    .poll(() =>
+      Array.from(CSS.highlights.get("openclaw-chat-search") ?? [])
+        .filter((range) =>
+          fixture!.querySelector(summary)?.closest("details")?.contains(range.startContainer),
+        )
+        .map((range) => range.toString().normalize("NFC")),
+    )
+    .toEqual(["visit the library café"]);
   expect(fixture.querySelectorAll(".chat-group.assistant")).toHaveLength(1);
   expect(fixture.querySelectorAll(".chat-text a")).toHaveLength(2);
 });

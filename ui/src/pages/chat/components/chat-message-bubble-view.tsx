@@ -219,7 +219,9 @@ export function GroupedMessage(props: {
                           label={t("chat.messages.spokenResponse")}
                           open={props.options.searchResult}
                         >
-                          <span ref={elementRef(registerChatSearchTextBlock)}>{text()}</span>
+                          <span class="chat-text" ref={elementRef(registerChatSearchTextBlock)}>
+                            {text()}
+                          </span>
                         </ChatBubbleActivity>
                       )}
                     </Show>
