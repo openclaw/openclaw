@@ -385,6 +385,14 @@ describe("Codex app-server elicitation bridge", () => {
       verified: true,
     },
     {
+      name: "verified approval explicitly for future tool calls",
+      schema: approvalSchema("Approve access", {
+        description: "This approval is for future tool calls.",
+      }),
+      content: undefined,
+      verified: true,
+    },
+    {
       name: "verified separate consent for future tool calls",
       schema: approvalSchema("Approve this tool call", {
         description: "Separate consent is required for future tool calls.",
@@ -1154,6 +1162,13 @@ describe("Codex app-server elicitation bridge", () => {
       name: "declines plugin-scoped elicitations when policy context is missing",
       request: {
         requestParams: buildPluginApprovalElicitation(),
+        getActiveMcpToolCall: (server) => ({
+          id: "active",
+          server,
+          tool: "create",
+          arguments: {},
+          pluginId: "google-calendar@fixture",
+        }),
       },
     },
     {

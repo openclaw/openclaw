@@ -867,7 +867,7 @@ function isPersistField(property: ApprovalPropertyContext): boolean {
       haystack,
     ) ||
     /\b(future|subsequent|later)\b/.test(title) ||
-    /\b(?:allow|approve|authorize|permit|grant(?: access)?(?: to)?|applies to|apply to|covers?) (?:all |any )?(?:future|subsequent|later) (?:tool )?(?:calls|requests|actions|operations)\b/.test(
+    /\b(?:allow|approve|authorize|permit|grant(?: access)?(?: to)?|applies to|apply to|covers?|(?:approval|consent|permission|access) (?:is )?for) (?:all |any )?(?:future|subsequent|later) (?:tool )?(?:calls|requests|actions|operations)\b/.test(
       haystack,
     )
   );
