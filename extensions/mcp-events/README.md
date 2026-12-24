@@ -16,11 +16,11 @@ OpenAI's versioned MCP Events webhook profile for MCP 2.0 (protocol version
 
    For an MCP server on the same host or private network, set
    `allowPrivateCallbackOrigin: true` to trust the `callbackOrigin` hostname when
-   it resolves to a private address, such as a LAN or tailnet address. A
-   hostname that resolves to a loopback, link-local, or cloud metadata address
-   is still refused; a loopback name you write yourself, such as `localhost`, is
-   accepted. The server must also allow that private callback origin. It is off
-   by default. HTTPS, the origin form, and the signed challenge still apply.
+   it resolves to a private address, such as a LAN or tailnet address.
+   Link-local and cloud metadata addresses are always refused. A loopback
+   address is refused unless the hostname itself is a loopback name, such as
+   `localhost`. The server must also allow that private callback origin. It is
+   off by default. HTTPS, the origin form, and the signed challenge still apply.
 
 3. Create an automation with an authored agent-turn instruction and this schedule:
 

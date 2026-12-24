@@ -30,7 +30,7 @@
       "allowPrivateCallbackOrigin": {
         "type": "boolean",
         "default": false,
-        "description": "Trust the callbackOrigin hostname when it resolves to a private address, such as a LAN or tailnet address, for MCP servers on the same host or private network. A hostname that resolves to a loopback, link-local or cloud metadata address is still refused, unless the hostname itself is a loopback name such as localhost."
+        "description": "Trust the callbackOrigin hostname when it resolves to a private address, such as a LAN or tailnet address, for MCP servers on the same host or private network. Link-local and cloud metadata addresses are always refused. A loopback address is refused unless the hostname itself is a loopback name such as localhost."
       }
     }
   },
