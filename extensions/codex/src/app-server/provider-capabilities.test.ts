@@ -350,7 +350,7 @@ describe("usesCodexDirectToolEndpoint", () => {
           requireBundledCatalogFor: { start: appServer.start, client: harness.client },
           modelProvider: "openai",
           cwd: "/fixture",
-          request: vi.fn().mockResolvedValue({ config: {}, origins: {} }),
+          request: vi.fn().mockRejectedValue(new Error("config/read timed out")),
         }),
       ).resolves.toBe(true);
     } finally {

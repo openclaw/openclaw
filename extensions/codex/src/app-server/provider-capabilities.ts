@@ -216,17 +216,19 @@ export async function usesCodexDirectToolEndpoint(params: {
   ) {
     return false;
   }
+  const catalog = params.requireBundledCatalogFor;
+  if (catalog?.client.hasObservedCustomModelCatalog) {
+    return true;
+  }
   try {
     const { config, origins } = await params.request<CodexConfigReadResponse>({
       method: "config/read",
       requestParams: { cwd: params.cwd, includeLayers: false },
     });
-    const catalog = params.requireBundledCatalogFor;
     const features = isJsonObject(config.features) ? config.features : undefined;
     if (
       catalog &&
-      (catalog.client.hasObservedCustomModelCatalog ||
-        config.model_catalog_json != null ||
+      (config.model_catalog_json != null ||
         config.openai_base_url === "" ||
         (config.openai_base_url == null &&
           features?.api_key_model_discovery !== false &&
