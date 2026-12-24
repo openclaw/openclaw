@@ -48,7 +48,7 @@ export const DISCOVERY_V2_UNSUPPORTED =
   "Discovery doesn't support OpenClaw ID v2 yet. Ask the Discovery operator to turn on v2, then try again.";
 
 export const DISCOVERY_V2_SETUP_UNSUPPORTED =
-  "Your Discovery server doesn't support OpenClaw ID v2 yet. Update it, or choose v1 in Settings.";
+  "Your Discovery server doesn't support OpenClaw ID v2 yet. Update it to continue.";
 
 const setupSteps = {
   account_session: "Discovery didn't accept the OpenClaw ID sign-in. Sign in again and retry.",

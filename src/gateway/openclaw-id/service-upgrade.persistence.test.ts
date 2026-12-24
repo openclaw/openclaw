@@ -1470,6 +1470,43 @@ it("offers v2 setup as soon as the last pending unlink settles without restartin
   }
 });
 
+it("offers v1 by default only while an unlink is pending", async ({ state: _state }) => {
+  const { owner, restart } = await start();
+  await owner.stop();
+  const previous = await linkedClaw();
+  const statement = await signStatement(
+    "ClawUnlink",
+    { claw_id: previous.clawId, binding_seq: 1 },
+    previous.device,
+  );
+  const pending_unlinks = [
+    { statement, hostname: previous.prep.hostname, discovery_url: config.discoveryUrl },
+  ];
+  const token_bindings = [
+    { device_id: "phone", role: "operator", peer_key: previous.w1, bound_at: 1 },
+  ];
+  const offer = async (leftover: object, protocol?: "v1" | "v2") => {
+    await writeStoredClaw({ ...emptyRecord(previous.clawId), ...leftover });
+    const service = restart(protocol);
+    try {
+      return await service.protocolStatus(false, true);
+    } finally {
+      await service.stop();
+    }
+  };
+  const pending = await offer({ pending_unlinks });
+  expect(pending.protocol.offered).toBe("v1");
+  expect(pending).not.toHaveProperty("setupProblem");
+  expect(await offer({ pending_unlinks }, "v2")).toMatchObject({
+    protocol: { offered: "v2" },
+    setupProblem: "Finish pending unlinks before setting up remote access.",
+  });
+  expect(await offer({ token_bindings })).toMatchObject({
+    protocol: { offered: "v2" },
+    setupProblem: expect.stringContaining("still removing device access"),
+  });
+});
+
 it("offers first setup over a prepared v1 record without losing pending unlinks", async ({
   state: _state,
 }) => {

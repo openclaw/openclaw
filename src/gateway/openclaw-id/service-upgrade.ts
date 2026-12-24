@@ -85,8 +85,10 @@ export async function describeProtocol(
   const problem =
     starting && findProblem
       ? active === null && pending
-        ? "Finish pending unlinks before setting up remote access, or choose v1 in Settings."
-        : await findProblem()
+        ? "Finish pending unlinks before setting up remote access."
+        : active === null && record?.token_bindings?.length
+          ? "OpenClaw is still removing device access from the claw you unlinked. Restart the Gateway, then try again."
+          : await findProblem()
       : undefined;
   const state =
     record?.upgrade?.state ?? (blocked ? "failed" : problem ? "unavailable" : "available");

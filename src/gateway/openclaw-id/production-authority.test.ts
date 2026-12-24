@@ -163,8 +163,8 @@ it("sets up a new claw on v2 when no protocol is configured", async ({ state }) 
     expect(ready).not.toHaveProperty("setupProblem");
     expect(await owner.localSetup()).not.toBeNull();
     network.mockResolvedValue(new Response(null, { status: 404 }));
-    expect((await requestStatus(owner, settings)).setupProblem).toMatch(
-      /Discovery server doesn't support OpenClaw ID v2 yet.*choose v1 in Settings/,
+    expect((await requestStatus(owner, settings)).setupProblem).toBe(
+      "Your Discovery server doesn't support OpenClaw ID v2 yet. Update it to continue.",
     );
   } finally {
     await owner.stop();
