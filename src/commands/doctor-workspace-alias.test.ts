@@ -96,41 +96,43 @@ async function repointAlias(params: { seedAttestedFile?: boolean; name?: string 
 it.each([
   { cli: "openclaw" },
   { cli: "openclaw --profile work", profile: "work", state: "~/.openclaw-work/" },
-  { cli: "openclaw --profile work", profile: "work", symlink: true },
+  { cli: "openclaw --profile work", profile: "work", symlink: "home" as const },
   { cli: "openclaw --profile default", profile: "work", override: "default" },
-  { cli: "openclaw --profile dev", profile: "dev" },
+  { cli: "openclaw --profile dev", override: "dev" },
   { cli: "openclaw --container demo", container: "demo" },
+  { profile: "dev" },
   { profile: "work", state: "~/custom-state" },
-  { profile: "work", config: "~/custom.json" },
-])("repair hint for %o", async ({ cli, profile, container, override, state, config, symlink }) => {
-  const env = { OPENCLAW_PROFILE: profile };
+  { profile: "work", symlink: "config" as const },
+])("repair hint for %o", async ({ cli, profile, container, override, state, symlink }) => {
+  const env: NodeJS.ProcessEnv = { OPENCLAW_PROFILE: profile };
   if (override) {
     applyCliProfileEnv({ profile: override, env });
   }
-  let stateDir = state;
-  if (symlink) {
+  let [stateDir, configPath]: (string | undefined)[] = [state];
+  if (symlink === "home") {
     const realHome = testState!.path("real-home");
-    stateDir = path.join(realHome, `.openclaw-${profile}`);
-    fs.mkdirSync(stateDir, { recursive: true });
+    fs.mkdirSync((stateDir = path.join(realHome, `.openclaw-${profile}`)), { recursive: true });
     link(realHome, testState!.path("home-link"));
     vi.stubEnv("OPENCLAW_HOME", testState!.path("home-link"));
+  } else if (symlink === "config") {
+    configPath = await testState!.writeText("config-dir/work.json", "{}\n");
+    const profileConfig = path.join(testState!.home, `.openclaw-${profile}`, "openclaw.json");
+    fs.mkdirSync(path.dirname(profileConfig), { recursive: true });
+    (process.platform === "win32" ? fs.copyFileSync : fs.symlinkSync)(configPath, profileConfig);
   }
   vi.stubEnv("OPENCLAW_PROFILE", env.OPENCLAW_PROFILE);
+  vi.stubEnv("OPENCLAW_GATEWAY_PORT", env.OPENCLAW_GATEWAY_PORT);
   vi.stubEnv("OPENCLAW_CONTAINER_HINT", container);
   vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
-  vi.stubEnv("OPENCLAW_CONFIG_PATH", config);
+  vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
   const note = vi.spyOn(notes, "note").mockImplementation(() => {});
   const cfg = buildAliasCfg((await repointAlias()).alias);
-  const [finding] = await collectRepointedWorkspaceAliasFindings(cfg);
-  const hint = finding!.fixHint;
-  if (cli) {
-    expect(hint).toContain(
-      `\`${cli} doctor --fix\` and confirm the move, or use \`${cli} doctor --fix --force\``,
-    );
-  } else {
-    expect(hint).toContain("same selection and environment");
-    expect(hint).not.toContain("--profile");
-  }
+  const hint = (await collectRepointedWorkspaceAliasFindings(cfg))[0]!.fixHint;
+  const expected = cli
+    ? `\`${cli} doctor --fix\` and confirm the move, or use \`${cli} doctor --fix --force\``
+    : "same selection and environment";
+  expect(hint).toContain(expected);
+  expect(hint.includes("--profile")).toBe(Boolean(cli?.includes("--profile")));
   await expect(runWorkspaceRepair(cfg, buildPrompter())).rejects.toThrow(hint);
   expect(note).toHaveBeenCalledWith(expect.stringContaining(hint), "Workspace");
 });
