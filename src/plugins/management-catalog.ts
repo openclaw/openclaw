@@ -89,6 +89,7 @@ export type ManagedPluginClawHubIconSource = {
   legacyRelease?: ClawHubReleaseLookup;
   file?: ManagedPluginIconSource;
   publisherOnly?: boolean;
+  verifiedVersion?: string;
 };
 
 type ManagedPluginIconCandidate =
@@ -142,8 +143,9 @@ export function resolvePluginIconSource(params: {
   return undefined;
 }
 
-function installedPublisherSource(
+function installedPackageArtSource(
   installRecord?: PluginInstallRecord,
+  verifiedVersion?: string,
 ): ManagedPluginClawHubIconSource | undefined {
   if (
     installRecord?.source !== "clawhub" ||
@@ -160,7 +162,7 @@ function installedPublisherSource(
     kind: "clawhub",
     baseUrl: resolveClawHubBaseUrl(installRecord.clawhubUrl),
     packageName: installRecord.clawhubPackage,
-    publisherOnly: true,
+    ...(verifiedVersion ? { verifiedVersion } : { publisherOnly: true }),
   };
 }
 
@@ -209,11 +211,11 @@ export async function resolvePluginIconSources(params: {
         file,
       });
     }
-    const publisher =
+    const packageArt =
       (release || (!installRecord?.integrity && !installRecord?.clawhubReleasePresentation)) &&
-      installedPublisherSource(installRecord);
-    if (publisher) {
-      candidates.push(publisher);
+      installedPackageArtSource(installRecord, legacy ? release?.version : undefined);
+    if (packageArt) {
+      candidates.push(packageArt);
     }
     return candidates;
   }
@@ -737,7 +739,7 @@ export function resolveInstalledPluginPresentation(params: {
       lookup ||
       ((release ||
         (!params.installRecord?.integrity && !params.installRecord?.clawhubReleasePresentation)) &&
-        installedPublisherSource(params.installRecord)),
+        installedPackageArtSource(params.installRecord)),
     ),
     legacyRelease,
   };

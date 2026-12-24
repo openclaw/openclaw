@@ -513,3 +513,31 @@ it.each([packageName, "@other/calendar"])(
     expectPublicVersionAndPublisher();
   },
 );
+
+it.each([
+  ["1.0.0", undefined, packageUrl],
+  ["1.0.0", publisherUrl, packageUrl],
+  ["2.0.0", publisherUrl, publisherUrl],
+  [undefined, publisherUrl, publisherUrl],
+  ["2.0.0", undefined, undefined],
+] as const)(
+  "keeps prepared package art scoped to the installed release (latest %s, avatar %s)",
+  async (latestVersion, avatar, expectedUrl) => {
+    mocks.resolveIconSource.mockResolvedValue([{ ...source, verifiedVersion: "1.0.0" }]);
+    mocks.fetchMetadata.mockImplementation(async () =>
+      Response.json({
+        package: { name: packageName, latestVersion, icon: packageUrl },
+        owner: { image: avatar },
+      }),
+    );
+    const response = await request();
+    expect(response.status).toBe(expectedUrl ? 200 : 404);
+    expectPublicMetadataRequest();
+    expect(mocks.readRemoteMediaBuffer.mock.calls.map(([params]) => params.url)).toEqual(
+      expectedUrl ? [expectedUrl] : [],
+    );
+    if (expectedUrl) {
+      expect(response.headers.get("cache-control")).toBe("private, no-cache");
+    }
+  },
+);

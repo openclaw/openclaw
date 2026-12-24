@@ -151,30 +151,42 @@ it("keeps the publisher last if saved and installed artwork cannot load", async 
   ]);
 });
 
-it("uses the installed file without repeating an already prepared iconless lookup", async () => {
-  const integrity = "a".repeat(64);
-  const legacy = { ...receipt, integrity, clawhubReleasePresentation: undefined };
-  const [cold] = await sources(legacy);
-  if (cold?.kind !== "clawhub" || !cold.legacyRelease) {
-    throw new Error("Missing legacy lookup");
-  }
-  const fetch = vi
-    .spyOn(client, "fetchClawHubJson")
-    .mockResolvedValueOnce({ items: [{ version }], nextCursor: null })
-    .mockResolvedValueOnce({ package: { name: packageName, stats: { versions: 1 } } })
-    .mockResolvedValue({
-      package: { name: packageName, family: "bundle-plugin" },
-      version: { version, sha256hash: integrity },
+it.each([false, true])(
+  "uses the installed file without repeating an already prepared iconless lookup (pinned: %s)",
+  async (pinned) => {
+    const integrity = "a".repeat(64);
+    const legacy = {
+      ...receipt,
+      spec: pinned ? `clawhub:${packageName}@${version}` : undefined,
+      integrity,
+      clawhubReleasePresentation: undefined,
+    };
+    const [cold] = await sources(legacy);
+    if (cold?.kind !== "clawhub" || !cold.legacyRelease) {
+      throw new Error("Missing legacy lookup");
+    }
+    const fetch = vi.spyOn(client, "fetchClawHubJson").mockImplementation(async ({ path }) => {
+      if (path?.endsWith("/versions")) {
+        return { items: [{ version }], nextCursor: null };
+      }
+      if (!path?.includes("/versions/")) {
+        return { package: { name: packageName, stats: { versions: 1 } } };
+      }
+      return {
+        package: { name: packageName, family: "bundle-plugin" },
+        version: { version, sha256hash: integrity },
+      };
     });
-  await prepareInstalledClawHubRelease(cold.legacyRelease);
-  const publisher = { kind: "clawhub", baseUrl, packageName, publisherOnly: true };
-  expect(await sources(legacy)).toEqual([
-    { kind: "clawhub-release", installRecordHash: expect.any(String), iconUrl: undefined, file },
-    publisher,
-  ]);
-  expect(await sources(legacy, { file: false })).toEqual([publisher]);
-  expect(fetch).toHaveBeenCalledTimes(3);
-});
+    await prepareInstalledClawHubRelease(cold.legacyRelease);
+    const prepared = { kind: "clawhub", baseUrl, packageName, verifiedVersion: version };
+    expect(await sources(legacy)).toEqual([
+      { kind: "clawhub-release", installRecordHash: expect.any(String), iconUrl: undefined, file },
+      prepared,
+    ]);
+    expect(await sources(legacy, { file: false })).toEqual([prepared]);
+    expect(fetch).toHaveBeenCalledTimes(pinned ? 1 : 3);
+  },
+);
 
 it("keeps publisher-only fallback for a legacy receipt without a digest", async () => {
   const legacy = { ...receipt, clawhubReleasePresentation: undefined };

@@ -333,15 +333,22 @@ async function loadPluginIcon(
         if (owner != null && !isRecord(owner)) {
           throw new Error("Malformed ClawHub plugin icon response: expected an owner object.");
         }
-        const packageIcon = source.publisherOnly
-          ? undefined
-          : readClawHubStringField(value.package, "icon", "plugin icon");
+        // Prepared legacy releases need the same current-version check as cold reads.
+        const packageIcon =
+          source.publisherOnly ||
+          (source.verifiedVersion !== undefined &&
+            value.package.latestVersion !== source.verifiedVersion)
+            ? undefined
+            : readClawHubStringField(value.package, "icon", "plugin icon");
         const image = owner ? readClawHubStringField(owner, "image", "plugin owner") : undefined;
         const urls = [packageIcon, image].flatMap((url) =>
           url ? [resolveClawHubImageUrl(url, source.baseUrl) ?? url] : [],
         );
         for (const iconUrl of urls) {
-          const icon = await loadCatalogIcon({ iconUrl });
+          const icon = await loadCatalogIcon({
+            iconUrl,
+            requireHttps: source.verifiedVersion !== undefined || undefined,
+          });
           if (icon) {
             return icon;
           }
@@ -489,7 +496,8 @@ export async function handlePluginIconHttpRequest(
       pluginIcon.some(
         (source) =>
           source.kind === "clawhub-release" ||
-          (source.kind === "clawhub" && (source.legacyRelease || source.publisherOnly)),
+          (source.kind === "clawhub" &&
+            (source.legacyRelease || source.verifiedVersion || source.publisherOnly)),
       )
         ? "private, no-cache"
         : undefined,
