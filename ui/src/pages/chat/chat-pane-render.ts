@@ -56,7 +56,7 @@ import {
   dismissChatError,
   resolveChatPaneFollowUpMode,
 } from "./chat-pane-state.ts";
-import { readRunStart, recordRunStart, soleRunningRun } from "./chat-progress.ts";
+import { soleRunningRun } from "./chat-progress.ts";
 import type { ChatProviderReviewOwner } from "./chat-provider-review-controller.tsx";
 import { createChatQuestionActions } from "./chat-question-actions.ts";
 import { parkedChatQueueRows } from "./chat-queue-pause.ts";
@@ -210,9 +210,10 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
     });
     const rowRun = soleRunningRun(selectedSession);
     const runId = projectionRunId ?? rowRun?.runId ?? null;
-    if (rowRun && runId === rowRun.runId) {
-      recordRunStart(runId, rowRun.startedAt, "row");
-    }
+    const streamStartedAt =
+      rowRun && runId === rowRun.runId
+        ? Math.min(rowRun.startedAt, state.chatStreamStartedAt ?? rowRun.startedAt)
+        : state.chatStreamStartedAt;
     const historyHasMore = catalogKey
       ? Boolean(this.history.catalogCursor)
       : chatHistoryOlderSelector(state) !== null;
@@ -520,7 +521,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         return catalog ? null : state.chatStream;
       },
       reasoning: catalog ? null : state.chatReasoning,
-      streamStartedAt: catalog ? null : (readRunStart(runId) ?? state.chatStreamStartedAt),
+      streamStartedAt: catalog ? null : streamStartedAt,
       runId: catalog ? null : runId,
       runUsageById: catalog ? undefined : state.chatRunUsageById,
       sendShortcut: state.settings.chatSendShortcut,

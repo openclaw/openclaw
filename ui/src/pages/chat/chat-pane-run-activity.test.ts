@@ -148,6 +148,23 @@ function timerPane(runId: string, rowStart?: number) {
   return { state, pane, clock, history, elapsed, delta };
 }
 
+it.each([false, true])("times history before the list (delta first: %s)", async (first) => {
+  const { state, history, delta, elapsed } = timerPane("history-" + first);
+  history.sessionInfo!.startedAt = 25_000;
+  if (first) {
+    delta();
+  }
+  await loadChatHistory(state);
+  expect(await elapsed()).toBe("1m 15s");
+});
+
+it("counts from first render when the row clock is ahead", async () => {
+  const { clock, elapsed } = timerPane("ahead", 160_000);
+  await elapsed("1s");
+  clock.mockReturnValue(105_000);
+  await elapsed("5s");
+});
+
 it("times an untimed snapshot from the row through a delta and a saved step", async () => {
   const runId = "persisting";
   const { state, elapsed, delta } = timerPane(runId, 95_000);
@@ -206,32 +223,13 @@ it.each([
   [95_000, "5s"],
   [100_100, "1s"],
 ] as const)("keeps server start %i across untimed refresh", async (start, expected) => {
-  const { state, history, elapsed } = timerPane("reload-" + start, 25_000);
-  await elapsed("1m 15s");
+  const { state, history, elapsed } = timerPane("reload-" + start);
   history.inFlightRun!.startedAt = start;
   await loadChatHistory(state);
   await elapsed(expected);
   delete history.inFlightRun!.startedAt;
   await loadChatHistory(state);
   await elapsed(expected);
-});
-
-it("uses the snapshot after reloading a follow-up queued 47 minutes earlier", async () => {
-  const { state, clock, history, elapsed } = timerPane("queued");
-  clock.mockReturnValue(2_850_000);
-  history.inFlightRun!.startedAt = 2_845_000;
-  state.chatQueue = [
-    {
-      id: "queued",
-      text: "Check",
-      createdAt: 25_000,
-      sendRunId: "queued",
-      sendState: "sending",
-      sendAttempts: 1,
-    },
-  ];
-  await loadChatHistory(state);
-  await elapsed("5s");
 });
 
 it("keeps the initial chat submission ahead of a later row start", async () => {

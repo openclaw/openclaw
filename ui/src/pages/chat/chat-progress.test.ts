@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import {
   clearWorkingProgress,
-  recordRunStart,
   resetWorkingProgress,
   resolveWorkingProgress,
 } from "./chat-progress.ts";
@@ -47,20 +46,6 @@ describe("resolveWorkingProgress", () => {
   afterEach(() => {
     resetWorkingProgress();
     vi.useRealTimers();
-  });
-
-  it.each([
-    ["row", "server", 200],
-    ["server", "row", 100],
-    ["server", "sent", 200],
-    ["sent", "server", 100],
-    ["row", "sent", 200],
-    ["sent", "row", 100],
-    ["server", "server", 200],
-  ] as const)("orders %s then %s by source, not age", (first, second, expected) => {
-    recordRunStart("run", 100, first);
-    recordRunStart("run", 200, second);
-    expect(progress("run", 50, [], [], []).startedAt).toBe(expected);
   });
 
   it.each([

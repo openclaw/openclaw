@@ -51,25 +51,6 @@ export function resolveLegacyCompactionMatch(
   };
 }
 
-const priority = { row: 1, server: 2, sent: 3 };
-type StartSource = keyof typeof priority;
-const runStarts = new Map<string, { startedAt: number; source: StartSource }>();
-
-export function recordRunStart(runId: string, startedAt: number, source: StartSource) {
-  const previous = runStarts.get(runId);
-  if (
-    startedAt > 0 &&
-    Number.isFinite(startedAt) &&
-    (!previous || priority[source] >= priority[previous.source])
-  ) {
-    setSessionCacheValue(runStarts, runId, { startedAt: Math.min(startedAt, Date.now()), source });
-  }
-}
-
-export function readRunStart(runId: string | null | undefined) {
-  return runId ? getSessionCacheValue(runStarts, runId)?.startedAt : undefined;
-}
-
 export function soleRunningRun(row?: GatewaySessionRow | null) {
   return row?.status === "running" &&
     row.endedAt == null &&
@@ -228,7 +209,7 @@ export function resolveWorkingProgress(
           ? (item.sendRunId ?? item.pendingRunId) === explicitRunId
           : item === queuedProgress,
       )
-      .map((item) => item.createdAt),
+      .map((item) => Math.max(item.createdAt, item.sendRequestStartedAtMs ?? 0)),
     ...currentSegments
       .filter((segment) => !explicitRunId || segment.runId === explicitRunId)
       .map((segment) => segment.ts),
@@ -236,8 +217,7 @@ export function resolveWorkingProgress(
       .filter((message) => !explicitRunId || message?.runId === explicitRunId)
       .map((message) => message?.["__openclawToolStreamReceivedAt"]),
   ].filter((value): value is number => typeof value === "number" && Number.isFinite(value));
-  const startedAt =
-    readRunStart(explicitRunId) ?? (candidates.length > 0 ? Math.min(...candidates) : Date.now());
+  const startedAt = Math.min(Date.now(), ...candidates);
   const key =
     compatibleCached?.key ??
     `stream-working:${JSON.stringify([
@@ -258,7 +238,6 @@ export function clearWorkingProgress(sessionKey: string): void {
 }
 
 export function resetWorkingProgress(): void {
-  runStarts.clear();
   workingProgressBySession.clear();
   idleObservedAtBySession.clear();
   anonymousWorkingProgressId = 0;
