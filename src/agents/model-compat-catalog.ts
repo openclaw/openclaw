@@ -125,7 +125,6 @@ export function withConfiguredStreamingUsage(
   params: {
     provider?: string;
     owners?: PluginMetadataSnapshotOwnerMaps;
-    catalogCompat?: ModelCompatConfig;
     configuredCompat?: ModelCompatConfig;
   },
 ): ModelCompatConfig | undefined {
@@ -133,7 +132,6 @@ export function withConfiguredStreamingUsage(
   if (
     typeof value !== "boolean" ||
     !params.provider ||
-    params.catalogCompat?.supportsUsageInStreaming !== undefined ||
     compat?.supportsUsageInStreaming === value ||
     resolvePluginOwners(params.owners)?.providerRequests?.get(normalizeProviderId(params.provider))
       ?.openAICompletions?.honorConfiguredStreamingUsage !== true

@@ -109,12 +109,18 @@ describe.each(Object.entries(entryPoints))("configured streaming usage: %s", (_,
     },
   );
 
-  it("keeps a capability the live row declares", () => {
+  it("keeps the configured value over a published row that carries the default", () => {
     const live = liveRow(litellm, { supportsUsageInStreaming: false });
 
     expect(withCurrent(() => resolve(configured({ supportsUsageInStreaming: true }), live))).toBe(
-      false,
+      true,
     );
+  });
+
+  it("leaves the row value in place when the config states none", () => {
+    const live = liveRow(litellm, { supportsUsageInStreaming: true });
+
+    expect(withCurrent(() => resolve(configured(), live))).toBe(true);
   });
 
   it("leaves the catalog in charge for a provider that does not honor it", () => {
