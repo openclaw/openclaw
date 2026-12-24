@@ -171,6 +171,7 @@ it("keeps delivered replies and omits the closing note after a final source send
         "lookup",
         "assistant",
         [
+          ...blocks("Closing text before the search."),
           { type: "server_tool_use", id: "search", name: "WebSearch", input: { query: "notes" } },
           { type: "web_search_tool_result", tool_use_id: "search", content: [] },
         ],
@@ -181,8 +182,23 @@ it("keeps delivered replies and omits the closing note after a final source send
       ...sourceSend("progress", timestamp + 20, false),
       ...sourceSend("mixed", timestamp + 25, true, { narration: "Sending the answer." }),
       ...sourceSend("failed", timestamp + 30, true, { isError: true }),
+      native("read-prompt", "user", "Read and answer", timestamp + 35),
+      native("read", "assistant", [{ type: "tool_use", id: "read", name: "Read" }], timestamp + 36),
+      ...sourceSend("interleaved", timestamp + 37, true)
+        .slice(1)
+        .toSpliced(
+          1,
+          0,
+          native(
+            "read-result",
+            "user",
+            [{ type: "tool_result", tool_use_id: "read", content: "Notes" }],
+            timestamp + 38,
+          ),
+        ),
     ]);
-    const visible = ids(await (await historyReader(scope.sessionKey))({}));
+    const page = await (await historyReader(scope.sessionKey))({});
+    const visible = ids(page);
     expect(visible).toEqual(
       expect.arrayContaining([
         "mirror",
@@ -193,11 +209,15 @@ it("keeps delivered replies and omits the closing note after a final source send
         "mixed",
         "progress-note",
         "failed-note",
+        "interleaved-note",
       ]),
     );
     for (const note of ["sent-note", "resumed-note", "mixed-note"]) {
       expect(visible).not.toContain(note);
     }
+    const lookup = JSON.stringify(messageWithId(page, "lookup"));
+    expect(lookup).toContain("WebSearch");
+    expect(lookup).not.toContain("Closing text before the search.");
   }));
 
 it("keeps an imported command visible when its delivery is on an earlier page", () =>

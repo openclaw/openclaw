@@ -170,7 +170,7 @@ export async function visitClaudeCliSessionMessages(
     (decoded, lineNumber, lineChars) => {
       let parsedMessage: Message | null = null;
       try {
-        const entry =
+        let entry =
           lineChars > OVERSIZED_JSONL_LINE_CHARS ? projectOversizedClaudeEntry(decoded) : decoded;
         if (!entry) {
           return;
@@ -190,20 +190,31 @@ export async function visitClaudeCliSessionMessages(
         }
         if (entry.isSidechain !== true) {
           const nativeContent = decoded.message?.content;
-          for (const value of Array.isArray(nativeContent) ? nativeContent : []) {
+          const blocks: unknown[] = Array.isArray(nativeContent) ? nativeContent : [];
+          let visibleFrom = 0;
+          for (const [index, value] of blocks.entries()) {
             const block = asOptionalRecord(value);
             if (block && isClaudeToolUseBlockType(block.type)) {
+              if (sourceReplyDelivered) {
+                visibleFrom = index;
+              }
               finalSourceSendId = readFinalSourceSendId(block);
               sourceReplyDelivered = false;
             } else if (block?.type === "tool_result") {
-              sourceReplyDelivered =
-                finalSourceSendId !== undefined &&
-                block.tool_use_id === finalSourceSendId &&
-                isSourceReplyReceipt(block);
+              if (block.tool_use_id !== finalSourceSendId) {
+                finalSourceSendId = undefined;
+              }
+              sourceReplyDelivered = finalSourceSendId !== undefined && isSourceReplyReceipt(block);
             }
           }
           if (sourceReplyDelivered && entry.type === "assistant") {
             return;
+          }
+          if (visibleFrom > 0 && entry === decoded) {
+            entry = {
+              ...decoded,
+              message: { ...decoded.message, content: blocks.slice(visibleFrom) },
+            };
           }
         }
         parsedMessage = parseClaudeCliHistoryEntry(
@@ -214,7 +225,7 @@ export async function visitClaudeCliSessionMessages(
           { reseedMode: "recover", reseedState },
         );
         const meta = asOptionalRecord(parsedMessage?.["__openclaw"]);
-        if (meta && entry !== decoded) {
+        if (meta && lineChars > OVERSIZED_JSONL_LINE_CHARS) {
           const key = readOversizedImageTurnKey(decoded);
           if (key) {
             meta.cliImageTurnKey = key;
