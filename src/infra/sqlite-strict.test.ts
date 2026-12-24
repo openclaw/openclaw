@@ -415,13 +415,19 @@ describe("migrateSqliteSchemaToStrict", () => {
     },
   );
 
-  it.each(["REPLACE", "IGNORE"])(
-    "rolls back when a TEXT conversion collides under ON CONFLICT %s",
-    (policy) => {
+  it.each([
+    ["REPLACE", false],
+    ["REPLACE", true],
+    ["IGNORE", false],
+    ["IGNORE", true],
+  ] as const)(
+    "rolls back when a TEXT conversion collides under ON CONFLICT %s (catalog=%s)",
+    (policy, useCatalog) => {
       const schema = `CREATE TABLE dedupe (id INTEGER PRIMARY KEY, key TEXT UNIQUE ON CONFLICT ${policy});`;
       using database = createDatabase(schema);
       database.exec("INSERT INTO dedupe VALUES (1, 'dup'), (2, CAST('dup' AS BLOB))");
-      expect(() => migrate(database, strictSchema(schema))).toThrow(
+      const target = strictSchema(schema);
+      expect(() => migrate(database, target, catalogMigrationOptions(target, useCatalog))).toThrow(
         "Failed migrating SQLite table dedupe",
       );
       expect(strictFlags(database, "dedupe")).toEqual([0]);

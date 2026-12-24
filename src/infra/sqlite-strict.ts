@@ -448,23 +448,31 @@ export function migrateSqliteSchemaToStrictInTransaction(
       ? [{ name: table.rowidAlias, type: "INTEGER" }, ...table.columns]
       : table.columns;
     const targets = columns.map(({ name }) => quoteSqliteIdentifier(name));
-    // Older stores can hold text as bytes. Convert only TEXT destinations and
-    // abort on collisions even if the table would normally replace or skip a row.
+    // Older stores can hold text as bytes. Leave other destinations to STRICT validation.
     const values = columns.map(({ type }, i) =>
       type.toUpperCase() === "TEXT" ? `CAST(${targets[i]} AS TEXT)` : targets[i],
     );
+    const source = quoteSqliteIdentifier(table.name);
+    const target = quoteSqliteIdentifier(migrationTable);
     try {
       db.exec(
-        `INSERT OR ABORT INTO ${quoteSqliteIdentifier(migrationTable)} (${targets.join(", ")}) ` +
-          `SELECT ${values.join(", ")} FROM ${quoteSqliteIdentifier(table.name)};`,
+        `INSERT INTO ${target} (${targets.join(", ")}) SELECT ${values.join(", ")} FROM ${source};`,
       );
+      // IGNORE can skip a normalized key and REPLACE can evict an earlier row.
+      // With no triggers on the empty target, either collision leaves it short.
+      const complete = db
+        .prepare(
+          `SELECT 1 WHERE (SELECT COUNT(*) FROM ${source}) = (SELECT COUNT(*) FROM ${target})`,
+        )
+        .get();
+      if (!complete) {
+        throw new Error("SQLite STRICT copy changed the row count");
+      }
     } catch (error) {
       throw new Error(`Failed migrating SQLite table ${table.name} to STRICT`, { cause: error });
     }
-    db.exec(`DROP TABLE ${quoteSqliteIdentifier(table.name)};`);
-    db.exec(
-      `ALTER TABLE ${quoteSqliteIdentifier(migrationTable)} RENAME TO ${quoteSqliteIdentifier(table.name)};`,
-    );
+    db.exec(`DROP TABLE ${source};`);
+    db.exec(`ALTER TABLE ${target} RENAME TO ${source};`);
     restoreAutoincrementHighWater(db, table.name, previousHighWater);
   }
 
