@@ -145,7 +145,7 @@ function tryReserveSlot(
             }
           }
         }
-        const ordinarySlotPossible = extra && (foreground ? hostFree : free) >= floor;
+        const ordinarySlotPossible = extra && hostFree >= floor;
         if (exitingProcesses.size || ordinarySlotPossible) {
           return "memory";
         }

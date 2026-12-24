@@ -337,23 +337,27 @@ describe("plugin-owned CLI execution host boundary", () => {
     expect(launched).toHaveBeenCalledOnce();
   });
 
-  it("checks container headroom before the seventeenth launch even if the host has free memory", async () => {
+  it("bounds the internal wait while container headroom is low or unknown", async () => {
+    vi.useFakeTimers();
     setCapacity(64, 16);
     const { context: owner } = await createExecution();
     await fillLiveSessions(owner);
     const { context } = await createExecution();
-    const execute = vi.fn(async function* () {
-      yield SUCCESS_RESULT;
-    });
-    hostMemory.availableBytes.mockReturnValueOnce(LOW_MEMORY).mockReturnValueOnce(undefined);
-    for (let attempt = 0; attempt < 2; attempt++) {
-      await expect(runPlugin(context, execute, { liveSession: true })).rejects.toMatchObject({
-        code: "cli_live_session_host_memory",
-      });
-    }
-    expect(execute).not.toHaveBeenCalled();
-    await runPlugin(context, execute, { liveSession: true });
-    expect(execute).toHaveBeenCalledOnce();
+    context.params.trigger = "cron";
+    const launched = vi.fn();
+    hostMemory.availableBytes.mockReturnValue(LOW_MEMORY);
+    const result = runTurn(context, launched, { liveSession: true }).catch(
+      (error: unknown) => error,
+    );
+    await vi.advanceTimersByTimeAsync(1_000);
+    hostMemory.availableBytes.mockReturnValue(undefined);
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(await result).toMatchObject({ code: "cli_live_session_limit" });
+    hostMemory.availableBytes.mockReturnValue(3 * 1024 ** 3);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(launched).not.toHaveBeenCalled();
+    await runTurn(context, launched, { liveSession: true });
+    expect(launched).toHaveBeenCalledOnce();
   });
 
   it("rechecks an old unconfirmed exit when only launch memory blocks a waiter", async () => {
@@ -391,28 +395,31 @@ describe("plugin-owned CLI execution host boundary", () => {
     }
   });
 
-  it("keeps a user queued for ordinary capacity below the extra process floor", async () => {
-    vi.useFakeTimers();
-    setCapacity(64, 16, "host");
-    hostMemory.freeBytes.mockReturnValue(10 * 1024 ** 3);
-    hostMemory.availableBytes.mockReturnValue(LOW_MEMORY);
-    const { context: owner } = await createExecution();
-    const [first] = await fillLiveSessions(owner);
-    assert(first);
-    const { context } = await createExecution();
-    context.params.trigger = "user";
-    const launched = vi.fn();
-    const settled = vi.fn();
-    const result = runTurn(context, launched, { liveSession: true })
-      .catch((error: unknown) => error)
-      .finally(settled);
-    await vi.advanceTimersByTimeAsync(1_100);
-    expect(settled).not.toHaveBeenCalled();
-    expect(launched).not.toHaveBeenCalled();
-    first.handle.close("abort");
-    await expect(result).resolves.toBeUndefined();
-    expect(launched).toHaveBeenCalledOnce();
-  });
+  it.each(["user", "cron"] as const)(
+    "keeps a %s turn queued for ordinary capacity below the extra process floor",
+    async (trigger) => {
+      vi.useFakeTimers();
+      setCapacity(64, 16, "host");
+      hostMemory.freeBytes.mockReturnValue(10 * 1024 ** 3);
+      hostMemory.availableBytes.mockReturnValue(LOW_MEMORY);
+      const { context: owner } = await createExecution();
+      const [first] = await fillLiveSessions(owner);
+      assert(first);
+      const { context } = await createExecution();
+      context.params.trigger = trigger;
+      const launched = vi.fn();
+      const settled = vi.fn();
+      const result = runTurn(context, launched, { liveSession: true })
+        .catch((error: unknown) => error)
+        .finally(settled);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(settled).not.toHaveBeenCalled();
+      expect(launched).not.toHaveBeenCalled();
+      first.handle.close("abort");
+      await expect(result).resolves.toBeUndefined();
+      expect(launched).toHaveBeenCalledOnce();
+    },
+  );
 
   it("checks process headroom for extra launches even when sizing comes from host RAM", async () => {
     vi.useFakeTimers();
