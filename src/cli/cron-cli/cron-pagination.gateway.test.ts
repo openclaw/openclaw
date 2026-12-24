@@ -564,7 +564,7 @@ it.each([
   const { args, cancel } = testCase;
   const scope = new AsyncWorkScope();
   const reason = new DOMException("CLI stopping (SIGINT)", "AbortError");
-  installGateway([createJob(0)], {
+  installGateway([createJob(0, { state: { nextRunAtMs: Date.now() + 75 * 60_000 } })], {
     beforeStatus: () => {
       if (cancel) {
         scope.beginClose(reason);
@@ -575,6 +575,7 @@ it.each([
   });
   await scope.track(() => runCron(args));
   expect(output("log").includes("job-000")).toBe(!cancel);
+  expect(output("log").includes("in 1h")).toBe(!cancel);
   expect(runtime.error).not.toHaveBeenCalled();
 });
 
