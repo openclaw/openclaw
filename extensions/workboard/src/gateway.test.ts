@@ -851,7 +851,8 @@ describe("workboard card list revisions", () => {
   it("answers unchanged for boards with session references until the readable set changes", async () => {
     const one = facts("one");
     let readable = [one, facts("two")];
-    const { invoke, store } = createGateway({ gateway: referenceGateway(() => readable) });
+    const readReferences = vi.fn(() => readable);
+    const { invoke, store } = createGateway({ gateway: referenceGateway(readReferences) });
     await store.upsertBoard({
       id: "picked",
       kind: "sessions",
@@ -865,7 +866,9 @@ describe("workboard card list revisions", () => {
       revision: first.revision,
     });
     readable = [one];
+    readReferences.mockClear();
     const changed = await list({ sinceRevision: first.revision });
+    expect(readReferences).toHaveBeenCalledOnce();
     expect(changed.unchanged).toBeUndefined();
     expect(
       changed.boards.find((board: { id: string }) => board.id === "picked").sessions.scope,

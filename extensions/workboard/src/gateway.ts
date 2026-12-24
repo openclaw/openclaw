@@ -454,18 +454,16 @@ export function registerWorkboardGatewayMethods(params: {
 
   register("workboard.cards.list", READ_SCOPE, async ({ params: input }) => {
     const { sessionKey, after } = cardsListFilterSchema.parse(input);
-    const since = input.sinceRevision;
-    if (after === undefined && isRecord(since)) {
-      const current = await store.currentCardList(input.boardId, sessionKey, since);
-      if (current) {
-        const { revision } = await presentCardList(current);
-        if (since.references === revision.references) {
-          return { unchanged: true, revision };
-        }
-      }
+    const since =
+      after === undefined && isRecord(input.sinceRevision) ? input.sinceRevision : undefined;
+    const current = since && (await store.currentCardList(input.boardId, sessionKey, since));
+    const presented = current && (await presentCardList(current));
+    if (presented && since.references === presented.revision.references) {
+      return { unchanged: true, revision: presented.revision };
     }
     const result = await store.listCards(input.boardId, sessionKey, after);
-    const { boards, revision } = await presentCardList(result);
+    const { boards, revision } =
+      presented && current.boards === result.boards ? presented : await presentCardList(result);
     return boards === result.boards ? result : { ...result, boards, revision };
   });
   for (const method of ["create", "captureSession"] as const) {
