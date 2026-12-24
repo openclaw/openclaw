@@ -28,8 +28,10 @@ import { throwExpectedCliError } from "../cli/expected-cli-error.js";
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
 import { canonicalizeMainSessionAlias, resolveSessionStorePathCore } from "../config/sessions.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import { resolvePersistedSessionStoreOwnerForTarget } from "../config/sessions/session-store-owner.js";
 import {
   buildAgentMainSessionKey,
+  normalizeAgentId,
   normalizeAgentIdStrict,
   normalizeMainKey,
   parseAgentSessionKey,
@@ -90,12 +92,28 @@ export async function sandboxExplainCommand(
   const storePath = resolveSessionStorePathCore(cfg.session?.store, {
     agentId: resolvedAgentId,
   });
+  const canonicalSessionKey =
+    sessionKey === "global"
+      ? sessionKey
+      : canonicalizeMainSessionAlias({ cfg, agentId: resolvedAgentId, sessionKey });
+  const globalRowOwner =
+    canonicalSessionKey === "global"
+      ? resolvePersistedSessionStoreOwnerForTarget({
+          config: cfg,
+          sessionKey: "global",
+          storePath,
+        })
+      : { kind: "none" as const };
+  const lookupSessionKey =
+    canonicalSessionKey === "global" &&
+    (globalRowOwner.kind === "retired" ||
+      (globalRowOwner.kind === "configured" &&
+        globalRowOwner.agentId !== normalizeAgentId(resolvedAgentId)))
+      ? sessionKey
+      : canonicalSessionKey;
   const sessionEntry = await readSessionEntryReadOnlyInWorker({
     agentId: resolvedAgentId,
-    sessionKey:
-      sessionKey === "global"
-        ? sessionKey
-        : canonicalizeMainSessionAlias({ cfg, agentId: resolvedAgentId, sessionKey }),
+    sessionKey: lookupSessionKey,
     storePath,
   });
 

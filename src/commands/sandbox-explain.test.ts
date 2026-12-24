@@ -436,21 +436,40 @@ describe("sandbox explain command", () => {
     },
   );
 
-  it("keeps the qualified agent when another agent owns the shared store", async () => {
-    const store = path.join(sessionDirs.make(), "shared.sqlite");
-    mockCfg = {
-      agents: {
-        ownership: "explicit",
-        entries: { alpha: {}, builder: {} },
-        defaults: { sessionStore: { agentId: "alpha" }, sandbox: { mode: "all" } },
-      },
-      session: { scope: "global", store },
-    };
-    expect(await explain({ session: "agent:builder:main" })).toMatchObject({
-      agentId: "builder",
-      sessionKey: "agent:builder:main",
-      mainSessionKey: "global",
-      sandbox: { sessionIsSandboxed: true },
+  it("keeps a fixed store's global override scoped to its owning agent", async () => {
+    await withOpenClawTestState({ label: "sandbox-explain-fixed-owner" }, async (state) => {
+      const store = state.statePath("shared.sqlite");
+      const seed = (agentId: string, sessionKey: string, sessionId: string) =>
+        replaceSessionEntry(
+          { agentId, storePath: store, sessionKey },
+          { sessionId, updatedAt: 1, sandboxMode: "off" },
+        );
+      await seed("alpha", "global", "alpha-global");
+      const setOwner = (agentId: string) => {
+        mockCfg = {
+          agents: {
+            ownership: "explicit",
+            entries: { alpha: {}, builder: {} },
+            defaults: { sessionStore: { agentId }, sandbox: { mode: "all" } },
+          },
+          session: { scope: "global", store },
+        };
+      };
+      setOwner("alpha");
+      const check = (agentId: string, sessionIsSandboxed: boolean) =>
+        expect(explain({ session: `agent:${agentId}:main` })).resolves.toMatchObject({
+          agentId,
+          sessionKey: `agent:${agentId}:main`,
+          mainSessionKey: "global",
+          sandbox: { sessionIsSandboxed },
+        });
+      await check("builder", true);
+      await check("alpha", false);
+      setOwner("retired");
+      await check("builder", true);
+      await seed("builder", "agent:builder:main", "builder-main");
+      setOwner("alpha");
+      await check("builder", false);
     });
   });
 
