@@ -133,6 +133,9 @@ if (backend === "docker") {
 const storageRoot = path.join(engineHome, "storage");
 const storageRunRoot = path.join(runtime, "storage");
 if (backend === "podman") {
+  const userBus = `/run/user/${process.getuid()}/bus`;
+  assert((await fs.stat(userBus).catch(() => null))?.isSocket(), "Podman needs a systemd user bus");
+  env.DBUS_SESSION_BUS_ADDRESS = `unix:path=${userBus}`;
   env.CONTAINERS_CONF = path.join(engineHome, "containers.conf");
   env.CONTAINERS_STORAGE_CONF = path.join(engineHome, "storage.conf");
   await fs.writeFile(env.CONTAINERS_CONF, "[engine]\nremote=false\n");
@@ -178,6 +181,8 @@ if (backend === "podman") {
     await assertPrivatePodmanStore(JSON.parse(engine(["info", "--format", "json"])));
     engine(["system", "reset", "--force"]);
   };
+  assert.equal(engineInfo.host.cgroupManager, "systemd", "Podman needs systemd cgroups");
+  assert.equal(engineInfo.host.cgroupVersion, "v2", "Rootless Podman needs cgroups v2");
 }
 const json = (text) => {
   const results = parseJsonOutputValues(text);

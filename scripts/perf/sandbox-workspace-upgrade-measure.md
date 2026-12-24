@@ -29,6 +29,9 @@ request from dispatch until its response arrives. Every timed Files response
 must identify the expected workspace root and contain the seeded file. The native Docker and rootless
 Podman chat timing ends when the run settles. Response history
 is verified outside the timed interval.
+Rootless Podman needs a running systemd user manager on the disposable host and
+cgroups v2 so the Gateway can pause active workspaces. The workload uses that
+user's D-Bus socket and keeps its Podman storage and runtime directory private.
 It records both verified package digests, checks a seeded file in every managed
 worktree, and verifies that each previously running runtime is still running
 after every sample. It compares health latency during first and warm chats
