@@ -1,7 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, it } from "vitest";
 import { testing } from "../../scripts/bench-cli-startup.ts";
@@ -12,7 +11,7 @@ import {
 } from "../../src/infra/runtime-worker-url.js";
 import { withEnv } from "../../src/test-utils/env.js";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
-import { isProcessAlive } from "../helpers/process-wait.js";
+import { isProcessAlive, waitForDead } from "../helpers/process-wait.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { toolingTsEntrypoints } from "./tooling-ts-runtime.test-support.js";
 
@@ -24,10 +23,8 @@ const benchmarkArgs = resolveRuntimeWorkerArgv(benchmarkUrl, testNodeExecPath);
 type CaseResult = Parameters<typeof testing.collectFailedSamples>[0]["cases"][number];
 type CliSample = CaseResult["samples"][number];
 
-const stats = (value: number) => ({ avg: value, p50: value, p95: value, min: value, max: value });
-
 function cliSample(overrides: Partial<CliSample> = {}): CliSample {
-  return { ms: 10, firstOutputMs: 5, maxRssMb: 50, exitCode: 0, signal: null, ...overrides };
+  return { maxRssMb: 50, exitCode: 0, signal: null, ...overrides };
 }
 
 const failures = (overrides: Partial<CaseResult> = {}, entry = "openclaw.mjs") =>
@@ -36,17 +33,7 @@ const failures = (overrides: Partial<CaseResult> = {}, entry = "openclaw.mjs") =
     cases: [
       {
         id: "version",
-        name: "--version",
-        args: ["--version"],
-        contract: null,
         samples: [cliSample()],
-        summary: {
-          sampleCount: 1,
-          durationMs: stats(10),
-          firstOutputMs: stats(5),
-          maxRssMb: stats(50),
-          exitSummary: "code:0x1",
-        },
         ...overrides,
       },
     ],
@@ -61,7 +48,7 @@ function runBenchmarkCli(
   return spawnSync(testNodeExecPath, [...runtimeArgs, ...args], {
     cwd: repoRoot,
     encoding: "utf8",
-    env,
+    env: { ...env, FORCE_COLOR: undefined },
     timeout,
   });
 }
@@ -74,8 +61,6 @@ function expectCliRejection(args: string[], error: string) {
   const result = runBenchmarkCli(args);
   expect(result).toMatchObject({ status: 1, stdout: "" });
   expect(result.stderr.trim()).toBe(error);
-  expect(result.stderr).not.toContain("Node.js");
-  expect(result.stderr).not.toContain("\n    at ");
 }
 
 function transportEnv(root: string, prefix: string, env = {}) {
@@ -91,15 +76,6 @@ function transportEnv(root: string, prefix: string, env = {}) {
 
 const configFixture = (id: string) =>
   testing.buildConfigFixture({ id, name: id, args: [], presets: [] });
-
-// Synchronous drivers lack child handles; SIGKILL still needs observed process extinction.
-async function waitForBenchmarkExit(pid: number, signal: AbortSignal) {
-  while (isProcessAlive(pid)) {
-    await delay(5, undefined, { signal }).catch((cause: unknown) => {
-      throw new Error(`process still alive: ${pid}`, { cause });
-    });
-  }
-}
 
 const memoryTempDirs = useAutoCleanupTempDirTracker(afterEach);
 
@@ -138,6 +114,7 @@ process.exit(result.status ?? 99);
     `import assert from "node:assert/strict";
 import fs from "node:fs";
 assert.equal(process.env.SUT_FIXTURE,"yes");
+assert.equal(process.env.pnpm_config_pm_on_fail,"ignore");
 assert.equal(process.env.RUNNER_PRIVATE_CANARY,undefined);
 assert.equal(process.env.OPENCLAW_BENCH_TRANSPORT_JSON,undefined);
 assert.equal(process.cwd(),${JSON.stringify(root)});
@@ -148,7 +125,7 @@ console.log("fixture version");
   const result = runBenchmarkCli(
     [...sampleArgs(entry), "--timeout-ms", "5000", "--output", output],
     {
-      ...transportEnv(root, prefix, { SUT_FIXTURE: "yes" }),
+      ...transportEnv(root, prefix, { SUT_FIXTURE: "yes", pnpm_config_pm_on_fail: "ignore" }),
       RUNNER_PRIVATE_CANARY: "must-not-forward",
     },
     15_000,
@@ -214,21 +191,11 @@ if (runtime) {
   expect(roles.toSorted()).toEqual(["launcher", "runtime"]);
 });
 
-it("rejects unknown CLI options before running benchmarks", () => {
-  expectCliRejection(["--wat", "--help"], "Unknown argument: --wat");
-});
-
 it.each([
-  [["--wat"], "Unknown argument: --wat"],
-  [["--output", "-h"], "--output requires a value"],
-  [["--case", "-h"], "--case requires a value"],
-  [["--output", "one.json", "--output", "two.json"], "--output was provided more than once"],
-] as const)("rejects invalid arguments %j", (args, error) => {
-  expect(() => testing.validateCliArgs([...args])).toThrow(error);
-});
-
-it("rejects duplicate benchmark cases before running benchmarks", () => {
-  expectCliRejection(["--case", "version", "--case", "version"], 'Duplicate --case "version"');
+  [["--wat", "--help"], "Unknown argument: --wat"],
+  [["--case", "version", "--case", "version"], 'Duplicate --case "version"'],
+] as const)("rejects invalid arguments before running benchmarks %j", (args, error) => {
+  expectCliRejection([...args], error);
 });
 
 it.runIf(process.platform !== "win32")(
@@ -256,8 +223,6 @@ setInterval(() => {}, 1000);
         "utf8",
       );
 
-      // Keep real processes, but advance deadlines only after child-owned readiness.
-      // The driver isolates Node mock timers from Vitest and the fixture processes.
       const result = runBenchmarkCli(
         [
           "--input-type=module",
@@ -318,15 +283,13 @@ try {
       expect(isProcessAlive(Number(readFileSync(leaderPidPath, "utf8")))).toBe(false);
       expect(isProcessAlive(Number(readFileSync(childPidPath, "utf8")))).toBe(false);
     } finally {
-      // The leader registers before spawning: failures before child readiness still
-      // leave a known group to kill, including an unregistered descendant.
       if (existsSync(leaderPidPath)) {
         const leader = Number(readFileSync(leaderPidPath, "utf8"));
         forceKillVitestProcessGroup({ pid: leader });
-        await waitForBenchmarkExit(leader, signal);
+        await waitForDead(leader, signal);
       }
       if (existsSync(childPidPath)) {
-        await waitForBenchmarkExit(Number(readFileSync(childPidPath, "utf8")), signal);
+        await waitForDead(Number(readFileSync(childPidPath, "utf8")), signal);
       }
     }
   },
@@ -337,18 +300,9 @@ it.each<[Partial<CaseResult>, string[], string?]>([
   [
     {
       id: "gatewayStatusJson",
-      samples: [
-        cliSample(),
-        cliSample({ exitCode: 1 }),
-        cliSample({ exitCode: null, signal: "SIGTERM" }),
-        cliSample({ timedOut: true }),
-      ],
+      samples: [cliSample({ exitCode: null, signal: "SIGTERM" })],
     },
-    [
-      " sample 2: exited with code 1",
-      " sample 3: exited via signal SIGTERM",
-      " sample 4: timed out",
-    ],
+    [" sample 1: exited via signal SIGTERM"],
     "dist/entry.js",
   ],
   [

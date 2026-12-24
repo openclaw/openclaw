@@ -20,10 +20,10 @@ import {
   canReuseSqliteSchemaInTransaction,
   createSqliteTableContractReader,
   runSqliteImmediateTransactionSync,
+  tableExists,
   type SqliteTableContractReader,
 } from "./openclaw-runtime-sqlite.js";
 
-// Pre-v23 rebuild admission still recognizes the triggers installed by shipped schemas.
 const LEGACY_CHUNK_REVISION_TRIGGERS = ["insert", "update", "delete"].map((event) => ({
   name: `memory_index_chunks_revision_after_${event}`,
   sql: `CREATE TRIGGER IF NOT EXISTS memory_index_chunks_revision_after_${event}
@@ -71,16 +71,12 @@ function storageShape(
     `memory storage ${table}`,
     memorySchemaSource(schema, chunks ? MEMORY_EMBEDDING_CACHE_TABLE : table),
     {
-      // Current tables are not rebuilt; preserve the agent owner's compatible
-      // nullable additions while refusing every extra column on conversion input.
       allowCompatibleAdditiveColumns: shape === "binary",
       allowedMissingIndexes: indexes.map((index) => index.name),
       optionalCanonicalTriggerGroups: chunks
         ? [
             { tableName: table, triggers: LEGACY_CHUNK_REVISION_TRIGGERS },
-            ...(shape === "binary"
-              ? [{ tableName: table, triggers: MEMORY_CHUNK_FTS_TRIGGER_DEFINITIONS }]
-              : []),
+            { tableName: table, triggers: MEMORY_CHUNK_FTS_TRIGGER_DEFINITIONS },
           ]
         : [],
     },
@@ -91,7 +87,12 @@ function storageShape(
       db,
       table,
       indexes.map((index) => index.name),
-      chunks ? LEGACY_CHUNK_REVISION_TRIGGERS.map((trigger) => trigger.name) : [],
+      chunks
+        ? [
+            ...LEGACY_CHUNK_REVISION_TRIGGERS.map((trigger) => trigger.name),
+            ...MEMORY_CHUNK_FTS_TRIGGER_DEFINITIONS.map((trigger) => trigger.name),
+          ]
+        : [],
     );
   }
   return shape;
@@ -104,8 +105,6 @@ function assertKnownRebuildDependents(
   triggers: string[],
 ): void {
   const known = new Set([...indexes, ...triggers]);
-  // Follow the agent identity migration's refusal policy: a new representation
-  // cannot silently delete or reinterpret database-local dependents.
   const dependent = db
     .prepare(`
     SELECT type, name, tbl_name FROM main.sqlite_schema
@@ -146,7 +145,6 @@ function assertKnownRebuildDependents(
 }
 
 function storageShapes(db: DatabaseSync, cacheTable: string) {
-  // Both checks are read-only; a later migration stage takes a new catalog snapshot.
   const readTable = canReuseSqliteSchemaInTransaction(db)
     ? createSqliteTableContractReader(db)
     : undefined;
@@ -172,8 +170,6 @@ function copyMemoryStorageRows(db: DatabaseSync, table: string, sql: string): vo
   rows.setReadBigInts(true);
   const copy = db.prepare(sql);
   copy.setReadBigInts(true);
-  // node:sqlite retains UDF argument handles until its native call returns.
-  // Copy one row per call, keeping other persisted fields inside SQLite.
   for (const row of rows.iterate()) {
     if (typeof row.storage_rowid !== "bigint") {
       throw new Error("Invalid memory storage identity during migration");
@@ -192,8 +188,6 @@ function markInvalidMemoryEmbeddings(db: DatabaseSync, sql: string): void {
     )`);
   dirtySource.setReadBigInts(true);
   let invalid = false;
-  // Project validity instead of filtering on the UDF: each native step must
-  // return even when every embedding is valid.
   for (const row of rows.iterate()) {
     if (row.valid === 0) {
       if (typeof row.storage_rowid !== "bigint") {
@@ -209,6 +203,9 @@ function markInvalidMemoryEmbeddings(db: DatabaseSync, sql: string): void {
       VALUES ('memory_vector_rebuild_v1', '1')
       ON CONFLICT(key) DO UPDATE SET value = excluded.value;
     `);
+    if (tableExists(db, "memory_index_state")) {
+      db.exec("UPDATE main.memory_index_state SET revision = revision + 1 WHERE id = 1");
+    }
   }
 }
 
@@ -234,8 +231,6 @@ function copyLegacyMemoryEmbeddingCache(
   renewAuthority: () => void,
 ): string | undefined {
   const maxEmbeddingBytes = 1024 * 1024;
-  // Byte length also covers multibyte text and embedded NULs. Never hand an
-  // oversized TEXT value to node:sqlite's string conversion, including via a UDF.
   const rows = db.prepare(`
     SELECT rowid AS storage_rowid,
       CASE WHEN length(CAST(embedding AS BLOB)) <= ${maxEmbeddingBytes}
@@ -280,7 +275,6 @@ function copyLegacyMemoryEmbeddingCache(
     : undefined;
 }
 
-/** Only migrations/imports interpret the retired JSON representation. */
 export function registerMemoryEmbeddingMigrationFunctions(
   db: DatabaseSync,
   renewAuthority?: () => void,
@@ -290,10 +284,9 @@ export function registerMemoryEmbeddingMigrationFunctions(
     if (!renewAuthority) {
       return;
     }
-    const now = performance.now();
-    if (now - renewedAt >= 1_000) {
+    if (performance.now() - renewedAt >= 1_000) {
       renewAuthority();
-      renewedAt = now;
+      renewedAt = performance.now();
     }
   };
   db.function("openclaw_memory_embedding_from_json", { deterministic: true }, (raw) => {
@@ -334,20 +327,21 @@ function replaceStorageTable(db: DatabaseSync, table: string, objects: string[])
   }
 }
 
-/** Record regeneration debt after a legacy import has verified its canonical copy. */
 export function markInvalidImportedMemoryEmbeddings(db: DatabaseSync, schema: string): void {
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/u.test(schema)) {
     throw new Error("Invalid legacy memory schema identifier");
   }
-  markInvalidMemoryEmbeddings(
-    db,
-    `
+  runSqliteImmediateTransactionSync(db, () =>
+    markInvalidMemoryEmbeddings(
+      db,
+      `
     SELECT chunk.rowid AS storage_rowid,
            openclaw_memory_embedding_json_valid(legacy.embedding) AS valid
     FROM ${schema}.chunks AS legacy
     JOIN main.memory_index_chunks AS chunk ON chunk.id = legacy.id
     WHERE length(chunk.embedding) = 0
   `,
+    ),
   );
 }
 
@@ -360,11 +354,6 @@ function columns(db: DatabaseSync, table: string): Map<string, string> {
   );
 }
 
-/**
- * Convert only memory storage, without provider calls. The agent migration owner
- * supplies its admitted transaction with foreign keys disabled before BEGIN.
- * Standalone/shadow index owners receive the same atomic conversion here.
- */
 export function migrateMemoryIndexStorage(
   db: DatabaseSync,
   options: {
@@ -403,9 +392,8 @@ export function migrateMemoryIndexStorage(
         assertBinaryEmbeddings(db, cacheTable);
       }
       if (migrateChunks) {
+        dropMemoryChunkFtsTriggers(db);
         ensureMemoryRecallMetadataSchema(db);
-        // Keep text and provenance searchable, but never invent a vector from
-        // malformed legacy JSON. Source sync owns regeneration of these rows.
         markInvalidMemoryEmbeddings(
           db,
           `
@@ -414,7 +402,6 @@ export function migrateMemoryIndexStorage(
           FROM memory_index_chunks
         `,
         );
-        dropMemoryChunkFtsTriggers(db);
         db.exec(
           MEMORY_INDEX_CHUNKS_SCHEMA_SQL.replace(
             "CREATE TABLE IF NOT EXISTS",
@@ -470,8 +457,6 @@ export function migrateMemoryIndexStorage(
     });
   } finally {
     if (options.renewAuthority) {
-      // The connection may outlive its admitted migration. Later imports must
-      // not retain the finished owner's renewal capability.
       registerMemoryEmbeddingMigrationFunctions(db);
     }
     if (migrateChunks && foreignKeys) {

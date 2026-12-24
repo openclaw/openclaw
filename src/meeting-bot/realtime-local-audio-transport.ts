@@ -59,8 +59,6 @@ function attachStderrLineLogger(params: {
   }
   const debug = (message: string) => params.logger.debug?.(message);
   if (!(params.stderr instanceof Readable)) {
-    // Injected adapters do not promise stream completion; retain their
-    // per-chunk behavior so diagnostics after child exit stay visible.
     params.stderr.on("data", (chunk) => {
       debug(`${params.prefix}: ${String(chunk).trim()}`);
     });
@@ -102,7 +100,6 @@ export function createLocalMeetingRealtimeAudioTransport(params: {
       stdio: ["ignore", "pipe", "pipe"],
     });
   } catch (error) {
-    // Output spawn errors can arrive after input construction has already failed.
     outputProcess.on("error", () => {});
     void terminateMeetingBridgeProcess(outputProcess, {
       graceMs: LOCAL_BRIDGE_TERMINATION_GRACE_MS,
@@ -253,7 +250,7 @@ export function createLocalMeetingRealtimeAudioTransport(params: {
         return;
       }
       const command = splitCommandArgv(params.bargeInInputCommand ?? [], "audio bridge command");
-      const bargeInGate = createSpeechThresholdGate({
+      const gate = createSpeechThresholdGate({
         rmsThreshold: params.bargeInRmsThreshold,
         peakThreshold: params.bargeInPeakThreshold,
         cooldownMs: params.bargeInCooldownMs,
@@ -267,7 +264,7 @@ export function createLocalMeetingRealtimeAudioTransport(params: {
           return;
         }
         const stats = readPcm16AudioStats(audio);
-        if (!bargeInGate.accept(stats, { nowMs: Date.now(), onTrigger: () => onBargeIn(audio) })) {
+        if (!gate.accept(stats, { nowMs: performance.now(), onTrigger: () => onBargeIn(audio) })) {
           return;
         }
         params.logger.debug?.(

@@ -1,16 +1,20 @@
 import { sameQueuedDeliveryVersion } from "../../lib/chat/outbox-store-codec.ts";
 import { formatUiError } from "../../lib/format-error.ts";
-import { visibleSessionMatches } from "../../lib/sessions/index.ts";
+import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { setChatError } from "./chat-history-state.ts";
+import { getChatPendingInputs } from "./chat-pending-inputs.ts";
 import {
   keepVolatileQueuedMessage,
   readChatQueueForScope,
   readQueuedMessageById,
 } from "./chat-queue.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
-import { waitForQueuedChatHistory } from "./chat-send-queue-state.ts";
+import type { ChatPageHost } from "./chat-state-host.ts";
+import { reportChatComposerDraftStorageError } from "./composer-persistence-feedback.ts";
+import { admitChatSubmission } from "./history-merge.ts";
 import { takeInitialTurnHandoff } from "./initial-turn-handoff.ts";
+import { adoptStartedChatRun } from "./run-lifecycle.ts";
 
 export function admitInitialTurnHandoff(host: ChatHost, sessionKey: string): boolean {
   const handoff = takeInitialTurnHandoff(host, sessionKey);
@@ -22,6 +26,7 @@ export function admitInitialTurnHandoff(host: ChatHost, sessionKey: string): boo
   const alreadyQueued = queue.some((entry) => entry.id === item.id);
   if (!alreadyQueued) {
     keepVolatileQueuedMessage(host, sessionKey, item, item.agentId, { retryable: true });
+    reportChatComposerDraftStorageError(host);
   }
   if (retryAfter) {
     const expected = readQueuedMessageById(host, item.id);
@@ -39,7 +44,10 @@ export function admitInitialTurnHandoff(host: ChatHost, sessionKey: string): boo
         const composerOwner = host.captureComposerRecoveryOwner?.();
         const canDispatch = () =>
           isCurrent() && ownsConnection() && composerOwner?.resolveOwner() === host;
-        const { retryQueuedChatMessage } = await import("./chat-send-actions.ts");
+        const [{ retryQueuedChatMessage }, { waitForQueuedChatHistory }] = await Promise.all([
+          import("./chat-send-actions.ts"),
+          import("./chat-send-queue-state.ts"),
+        ]);
         const current = readQueuedMessageById(host, item.id);
         if (
           !expected ||
@@ -53,10 +61,9 @@ export function admitInitialTurnHandoff(host: ChatHost, sessionKey: string): boo
         if (history && !(await history)) {
           return;
         }
-        // History publication can wake another queue writer before this continuation.
         const retained = readQueuedMessageById(host, item.id);
         if (retained && sameQueuedDeliveryVersion(expected, retained) && canDispatch()) {
-          await retryQueuedChatMessage(host, item.id, canDispatch);
+          await retryQueuedChatMessage(host, item.id, { source: "automatic", canDispatch });
         }
       })
       .catch((error: unknown) => {
@@ -66,4 +73,36 @@ export function admitInitialTurnHandoff(host: ChatHost, sessionKey: string): boo
       });
   }
   return !alreadyQueued;
+}
+
+export function readAcknowledgedInitialRun(host: Parameters<typeof adoptStartedChatRun>[0]) {
+  const initial = host.chatSubmissions?.readInitial(
+    host.sessionKey,
+    host.client ?? null,
+    host.currentSessionId,
+  );
+  return initial?.pending
+    ? {
+        id: initial.pendingRunId,
+        startedAt: initial.message.timestamp,
+        sessionId: initial.sessionId,
+      }
+    : undefined;
+}
+
+export function admitInitialChatTurn(
+  host: ChatPageHost,
+  run: ReturnType<typeof readAcknowledgedInitialRun>,
+): boolean {
+  admitInitialTurnHandoff(host, host.sessionKey);
+  const admitted = admitChatSubmission(host, getChatPendingInputs(host)?.page.items);
+  if (
+    run &&
+    !host.chatRunId &&
+    (!run.sessionId || !host.currentSessionId || run.sessionId === host.currentSessionId)
+  ) {
+    adoptStartedChatRun(host, run.id, run.startedAt);
+    return admitted || host.chatRunId === run.id;
+  }
+  return admitted;
 }

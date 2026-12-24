@@ -1,5 +1,6 @@
 import { listen } from "../lib/reactive/listener.ts";
 import { isTooltipTriggerElement } from "./tooltip-content.ts";
+import { observeTooltipContent } from "./tooltip-mutations.ts";
 import { TooltipOwner, consumeTooltipEscape, type TooltipPolicyProps } from "./tooltip-owner.ts";
 
 export { consumeTooltipEscape };
@@ -13,7 +14,7 @@ export interface TooltipRuntime {
 
 const SKIP_DELAY = 300;
 
-export class TooltipProvider extends HTMLElement {
+class TooltipProvider extends HTMLElement {
   delayed = true;
   #focusInput: "keyboard" | "pointer" = "keyboard";
   #skipDelayTimer: number | null = null;
@@ -22,8 +23,6 @@ export class TooltipProvider extends HTMLElement {
   connectedCallback() {
     this.style.display = "contents";
     this.#focusInput = "keyboard";
-    // Pointer focus can arrive after an action re-renders. Keep modality at
-    // the provider so delayed focus cannot reopen the action's tooltip.
     this.#stopListeners = [
       listen(this.ownerDocument, "keydown", this.#handleDocumentKeyDown, true),
       listen(this.ownerDocument, "pointerdown", this.#handleDocumentPointerDown, true),
@@ -74,7 +73,7 @@ export class TooltipProvider extends HTMLElement {
 
 const defaults = {
   content: "",
-  placement: "top",
+  placement: undefined,
   closeDelay: 100,
   hoverDismissDelay: undefined,
   delay: undefined,
@@ -100,7 +99,6 @@ const attributes = new Map([
 type MountTooltipView = typeof import("./solid/tooltip.tsx").mountTooltipView;
 let viewImport: Promise<MountTooltipView> | undefined;
 
-/** Policy and descriptions are eager; presentation loads only for actual reveal intent. */
 export class TooltipElement extends HTMLElement implements TooltipPolicyProps {
   static observedAttributes = [...attributes.keys()];
   declare content: string;
@@ -122,7 +120,7 @@ export class TooltipElement extends HTMLElement implements TooltipPolicyProps {
   readonly #surface: HTMLDivElement;
   readonly #rich: HTMLSpanElement;
   readonly #owner: TooltipOwner;
-  readonly #children: MutationObserver;
+  #stopChildren: (() => void) | undefined;
   #stopListeners: (() => void)[] = [];
   #runtime: TooltipRuntime | undefined;
   #pendingUpdate: Promise<boolean> | undefined;
@@ -176,7 +174,6 @@ export class TooltipElement extends HTMLElement implements TooltipPolicyProps {
       requestOpen: (open) => this.#requestOpen(open),
     });
     this.#surface.id = this.#owner.id;
-    this.#children = new MutationObserver(() => this.#owner.refresh());
   }
 
   get updateComplete(): Promise<boolean> {
@@ -190,23 +187,31 @@ export class TooltipElement extends HTMLElement implements TooltipPolicyProps {
     this.#stopListeners = [
       listen(this.#triggerSlot, "slotchange", () => this.#owner.refresh()),
       listen(this.#contentSlot, "slotchange", () => this.#owner.contentChanged()),
-      listen(this.#rich, "pointerenter", (event) => this.#owner.handleContentPointerEnter(event)),
-      listen(this.#rich, "pointerleave", (event) => this.#owner.handleContentPointerLeave(event)),
+      listen(this.#surface, "pointerenter", (event) =>
+        this.#owner.handleContentPointerEnter(event),
+      ),
+      listen(this.#surface, "pointerleave", (event) =>
+        this.#owner.handleContentPointerLeave(event),
+      ),
       listen(this.#rich, "focusin", () => this.#owner.handleFocusIn()),
       listen(this.#rich, "focusout", (event) => this.#owner.handleFocusOut(event)),
     ];
-    this.#children.observe(this, { childList: true });
+    this.#stopChildren = observeTooltipContent(
+      this.ownerDocument,
+      [this],
+      () => this.#owner.refresh(),
+      { subtree: false },
+    );
     this.#owner.refresh();
   }
 
-  connectedMoveCallback() {
-    // Native atomic parking preserves the owner and its current presentation.
-  }
+  connectedMoveCallback() {}
 
   disconnectedCallback() {
     this.#wanted = false;
     this.#stopListeners.splice(0).forEach((stop) => stop());
-    this.#children.disconnect();
+    this.#stopChildren?.();
+    this.#stopChildren = undefined;
     this.#owner.dispose();
     this.#runtime?.dispose();
     this.#runtime = undefined;
@@ -266,7 +271,6 @@ export class TooltipElement extends HTMLElement implements TooltipPolicyProps {
       return true;
     }
     this.#owner.pendingOpen();
-    // Even a cached view mounts after the caller's Solid focus effect has finished.
     viewImport ??= import("./solid/tooltip.tsx")
       .then((module) => module.mountTooltipView)
       .catch((error: unknown) => {

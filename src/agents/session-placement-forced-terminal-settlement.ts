@@ -1,13 +1,10 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import type { SessionSourceAssertion } from "../config/sessions/session-source-authority.js";
-import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { AsyncContext } from "../shared/async-context.js";
 
-// Carry exact turn cleanup to its reply and backend owners; never recover by session id.
-const forcedTerminalSettlement = resolveGlobalSingleton(
-  Symbol.for("openclaw.sessionPlacementForcedTerminalSettlement"),
-  () =>
-    new AsyncLocalStorage<{ settle: () => Promise<void>; assertCurrent: SessionSourceAssertion }>(),
-);
+const forcedTerminalSettlement = new AsyncContext<{
+  settle: () => Promise<void>;
+  assertCurrent: SessionSourceAssertion;
+}>(Symbol.for("openclaw.sessionPlacementForcedTerminalSettlement"));
 
 export function withSessionPlacementForcedTerminalSettlement<T>(
   settle: () => Promise<void>,
@@ -29,7 +26,6 @@ export function resolveSessionPlacementTurnSettlementAssertion():
   return forcedTerminalSettlement.getStore()?.assertCurrent;
 }
 
-/** A new admission must acquire its own claim, never inherit its invoker's. */
 export function withoutSessionPlacementForcedTerminalSettlement<T>(
   task: () => Promise<T>,
 ): Promise<T> {

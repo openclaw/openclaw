@@ -1,10 +1,25 @@
 import { jsonSchemaValuesEqual } from "@openclaw/normalization-core/json-schema";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveDefaultCronStaggerMs } from "../../../../src/cron/stagger.js";
+import { parseOffsetlessIsoDateTimeInTimeZone } from "../../../../src/infra/format-time/parse-offsetless-zoned-datetime.js";
 import type { CronJob } from "../../api/types.ts";
 import { t } from "../../i18n/index.ts";
+import { registerCronEnglish } from "../../i18n/locales/en-cron.ts";
 import { parseCronDurationMs } from "./decimal.ts";
 import type { CronFormState } from "./types.ts";
+
+registerCronEnglish();
+
+export function resolveCronScheduleAt(form: CronFormState): string | undefined {
+  if (form.scheduleAt && form.scheduleAt === form.originalScheduleAt?.local) {
+    return form.originalScheduleAt.at;
+  }
+  const parsed = parseOffsetlessIsoDateTimeInTimeZone(
+    form.scheduleAt,
+    Intl.DateTimeFormat().resolvedOptions().timeZone,
+  );
+  return parsed.ok ? parsed.iso : undefined;
+}
 
 export function formatDateTimeLocal(input: string): string {
   const ms = Date.parse(input);
@@ -20,10 +35,6 @@ export function formatDateTimeLocal(input: string): string {
   return `${year}-${month}-${day}T${hour}:${minute}`;
 }
 
-// Render everyMs back to the largest unit that divides it exactly, falling through
-// to decimal seconds. Sub-second remainders are built from BigInt quotient/remainder,
-// not float division, so every accepted millisecond round-trips losslessly
-// through parseCronDurationMs when the job is resaved.
 export function parseEverySchedule(
   everyMs: number,
 ): Pick<CronFormState, "everyAmount" | "everyUnit"> {
@@ -89,7 +100,7 @@ export function hasUnchangedCronSchedule(form: CronFormState, job: CronJob): boo
     }
   }
   if (schedule.kind === "at") {
-    return form.scheduleAt === formatDateTimeLocal(schedule.at);
+    return resolveCronScheduleAt(form) === schedule.at;
   }
   if (schedule.kind === "every") {
     return parseCronDurationMs(form.everyAmount, form.everyUnit) === schedule.everyMs;
@@ -124,11 +135,11 @@ export function buildCronSchedule(form: CronFormState, previous?: CronJob["sched
     };
   }
   if (form.scheduleKind === "at") {
-    const ms = Date.parse(form.scheduleAt);
-    if (!Number.isFinite(ms)) {
+    const at = resolveCronScheduleAt(form);
+    if (!at) {
       throw new Error(t("cron.errors.invalidRunTime"));
     }
-    return { kind: "at" as const, at: new Date(ms).toISOString() };
+    return { kind: "at" as const, at };
   }
   if (form.scheduleKind === "every") {
     const everyMs = parseCronDurationMs(form.everyAmount, form.everyUnit);
@@ -146,10 +157,9 @@ export function buildCronSchedule(form: CronFormState, previous?: CronJob["sched
   if (form.scheduleExact) {
     staggerMs = 0;
   } else if (!staggerAmount) {
-    // Same-expression updates preserve omitted windows; new defaults must stay unspecified.
     const clearsSavedWindow =
       previous?.kind === "cron" && previous.expr === expr && previous.staggerMs !== undefined;
-    staggerMs = resolveDefaultCronStaggerMs(expr) ?? (clearsSavedWindow ? 0 : undefined);
+    staggerMs = clearsSavedWindow ? (resolveDefaultCronStaggerMs(expr) ?? 0) : undefined;
   } else {
     staggerMs = parseCronDurationMs(staggerAmount, form.staggerUnit, true);
     if (staggerMs === undefined) {

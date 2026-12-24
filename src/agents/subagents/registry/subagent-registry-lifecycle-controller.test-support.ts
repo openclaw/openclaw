@@ -1,12 +1,16 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { onTestFinished, vi } from "vitest";
+import { expect, onTestFinished, vi } from "vitest";
 import { getRuntimeConfig } from "../../../config/config.js";
 import { ensureSessionEntrySync } from "../../../config/sessions/session-accessor.js";
 import type { SqliteWorkerCommand } from "../../../infra/sqlite-worker-contract.js";
+import { createDeferredCore } from "../../../shared/deferred.js";
 import type { OpenClawStateWorkerOperations } from "../../../state/openclaw-state-worker-contract.js";
 import * as stateWorker from "../../../state/openclaw-state-worker-store.js";
 import { resolveSubagentRequesterAgentId } from "../../subagent-requester-owner.js";
-import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpers.js";
+import {
+  acknowledgeMockSubagentRegistryWrite,
+  createSubagentRunRecord,
+} from "../../subagent-test-fixtures.test-helpers.js";
 import { resolveRequesterStoreKey } from "../announce/subagent-requester-store-key.js";
 import {
   SubagentLifecycleController,
@@ -16,7 +20,7 @@ import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
 import { getLatestSubagentRunByChildSessionKeyFromRuns } from "./subagent-registry-queries.js";
 import { saveSubagentRegistryChangesToSqlite } from "./subagent-registry-state.fixture.test-support.js";
 import { rowToSubagentRunRecord } from "./subagent-registry.store.codec.js";
-import type { SubagentRunRecord } from "./subagent-registry.types.js";
+import type { SubagentCompletionRequest, SubagentRunRecord } from "./subagent-registry.types.js";
 import {
   getSubagentRunRuntimeKey,
   copySubagentRunRuntimeOwner,
@@ -33,12 +37,8 @@ export function createRunEntry(overrides: RunEntryOverrides = {}): SubagentRunRe
   const { startedAt = 2_000, endedAt, outcome, execution, ...recordOverrides } = overrides;
   return createSubagentRunRecord({
     runId: "run-1",
-    childSessionKey: "agent:main:subagent:child",
     childSessionIdentity: { sessionId: "session-id", lifecycleRevision: "session-revision" },
-    requesterSessionKey: "agent:main:main",
-    requesterDisplayKey: "main",
     task: "finish the task",
-    cleanup: "keep",
     createdAt: 1_000,
     ...recordOverrides,
     execution: execution
@@ -52,10 +52,6 @@ export function createRunEntry(overrides: RunEntryOverrides = {}): SubagentRunRe
   });
 }
 
-type RequesterSettleWakeParams = Parameters<
-  SubagentLifecycleOptions["maybeWakeRequesterAfterAllChildrenSettled"]
->[0];
-
 export type LifecycleFixtureWrite = {
   runIds: readonly string[];
   postimages: ReadonlyMap<string, SubagentRunRecord | null>;
@@ -66,6 +62,55 @@ export type LifecycleControllerFixtureOptions = {
   beforeWrite?: (write: LifecycleFixtureWrite) => void | Promise<void>;
   realWorker?: boolean;
 } & Partial<SubagentLifecycleOptions>;
+
+export type LifecycleTestDrivers = {
+  createRunEntry: typeof createRunEntry;
+  createLifecycleController: (
+    options: LifecycleControllerFixtureOptions,
+  ) => SubagentLifecycleController;
+  waitForLifecycleState: <T>(assertion: () => T | Promise<T>) => Promise<T>;
+};
+export type CompleteLifecycleRun = (
+  controller: SubagentLifecycleController,
+  entry: SubagentRunRecord,
+  options?: Omit<Partial<SubagentCompletionRequest>, "runId">,
+) => Promise<void>;
+
+export function expectUndefinedFields<T>(record: T | undefined, keys: readonly (keyof T)[]) {
+  for (const key of keys) {
+    expect(record?.[key], String(key)).toBeUndefined();
+  }
+}
+
+export function createSubagentTestGate() {
+  const entered = createDeferredCore();
+  const released = createDeferredCore();
+  const work: Promise<unknown>[] = [];
+  const drain = async () => {
+    const results = await Promise.allSettled(work);
+    const failed = results.find((result) => result.status === "rejected");
+    if (failed) {
+      throw failed.reason;
+    }
+  };
+  return {
+    entered: entered.promise,
+    async wait() {
+      entered.resolve();
+      await released.promise;
+    },
+    release: () => released.resolve(),
+    track<T>(pending: Promise<T>): Promise<T> {
+      work.push(pending);
+      return pending;
+    },
+    drain,
+    async [Symbol.asyncDispose]() {
+      released.resolve();
+      await drain();
+    },
+  };
+}
 
 type FixtureOwner = {
   runs: Map<string, SubagentRunRecord>;
@@ -92,8 +137,6 @@ function installPolicyWorkerStub(fallbackOwner?: FixtureOwner) {
       context.admission.assertCurrent();
       options?.assertCurrent?.();
       return operation({
-        // Controller policy cases persist payloads for later selected reads.
-        // Native FIFO/CAS/event authority belongs to the registered worker suites.
         execute: vi
           .fn()
           .mockImplementation(
@@ -132,10 +175,7 @@ function installPolicyWorkerStub(fallbackOwner?: FixtureOwner) {
                 ),
                 [...postimages.keys()],
               );
-              return {
-                writeId: write.writeId,
-                notices: [],
-              };
+              await acknowledgeMockSubagentRegistryWrite(options?.createAdmission, write.writeId);
             },
           ),
       });
@@ -146,7 +186,6 @@ function installPolicyWorkerStub(fallbackOwner?: FixtureOwner) {
   });
 }
 
-/** A single-owner policy harness may run callbacks through fake timers without caller ALS. */
 export function installLifecycleWorkerAckFixture(runs: Map<string, SubagentRunRecord>): void {
   installPolicyWorkerStub({ runs });
 }
@@ -225,19 +264,14 @@ export function createLifecycleControllerFixture(
     if (row.completion && row.delivery) {
       continue;
     }
-    runs.set(
-      row.runId,
-      copySubagentRunRuntimeOwner(
-        row,
-        createSubagentRunRecord({
-          ...row,
-          completion: row.completion ?? { required: row.expectsCompletionMessage === true },
-          delivery: row.delivery ?? {
-            status: row.expectsCompletionMessage === false ? "not_required" : "pending",
-          },
-        }),
-      ),
-    );
+    const prepared = createSubagentRunRecord({
+      ...row,
+      completion: row.completion ?? { required: row.expectsCompletionMessage === true },
+      delivery: row.delivery ?? {
+        status: row.expectsCompletionMessage === false ? "not_required" : "pending",
+      },
+    });
+    runs.set(row.runId, copySubagentRunRuntimeOwner(row, prepared));
   }
   const params: SubagentLifecycleOptions = {
     runs,
@@ -254,28 +288,25 @@ export function createLifecycleControllerFixture(
     emitSubagentProgressEndedForRun: vi.fn(async () => {}),
     notifyContextEngineSubagentEnded: vi.fn(async () => {}),
     retireSupersededRun: vi.fn(async () => {}),
+    adoptDescendantReview: vi.fn(async () => {}),
     resumeSubagentRun: vi.fn(),
     confirmProvisionalKill: vi.fn(),
     callGateway: dependencies.callGateway,
     captureSubagentCompletionReply: vi.fn(async () => "final completion reply"),
     cleanupBrowserSessionsForLifecycleEnd: dependencies.cleanupBrowserSessionsForLifecycleEnd,
     runSubagentAnnounceFlow: vi.fn(async () => "delivered" as const),
-    maybeWakeRequesterAfterAllChildrenSettled: vi.fn(
-      async (wakeParams: {
-        settledEntry: SubagentRunRecord;
-        completeBatch: RequesterSettleWakeParams["completeBatch"];
-      }) => {
-        await wakeParams.completeBatch([wakeParams.settledEntry]);
-        return false;
-      },
-    ),
+    maybeWakeRequesterAfterAllChildrenSettled: vi.fn<
+      SubagentLifecycleOptions["maybeWakeRequesterAfterAllChildrenSettled"]
+    >(async ({ completeBatch, settledEntry }) => {
+      await completeBatch([settledEntry]);
+      return false;
+    }),
     warn: vi.fn(),
+    ...overrides,
   };
-  Object.assign(params, overrides);
   installPolicyWorkerStub();
   const owner: FixtureOwner = { runs, beforeWrite, realWorker };
-  fixtureOwners.set(entry, owner);
-  for (const row of initialRows) {
+  for (const row of [entry, ...initialRows]) {
     fixtureOwners.set(row, owner);
   }
   const recordOwners = () => {
@@ -309,7 +340,6 @@ export function createLifecycleControllerFixture(
     controller.startSubagentAnnounceCleanupFlow,
   );
   controller.completeCleanupBookkeeping = runOwned(controller.completeCleanupBookkeeping);
-  controller.refreshFrozenResultFromSession = runOwned(controller.refreshFrozenResultFromSession);
   controller.finalizeResumedAnnounceGiveUp = runOwned(controller.finalizeResumedAnnounceGiveUp);
   controller.markRequesterTurnYielded = runOwned(controller.markRequesterTurnYielded);
   controller.settleRequesterTurnAfterSessionSpawns = runOwned(

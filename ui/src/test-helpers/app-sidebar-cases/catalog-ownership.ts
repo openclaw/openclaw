@@ -38,8 +38,12 @@ describe("AppSidebar session catalog ownership", () => {
     await publish();
     sidebar.setSessionOwnerFilter(ada.id);
     await settleRoster(sidebar);
+    await publish();
+    await waitForFast(() => expect(sidebar.sessionData.sessionsLoading).toBe(false));
+    await settleRoster(sidebar);
     expect(sidebar.textContent).toContain("Own session");
     expect(sidebar.textContent).not.toContain("Excluded session");
+    await publish();
     const prepare = vi.spyOn(getAppSidebarOwner(sidebar.hostElement)!, "prepareRender");
 
     excluded.sessions[0]!.name = "Excluded latest title";
@@ -82,7 +86,6 @@ describe("AppSidebar session catalog ownership", () => {
     const dom = domProbe(sidebar);
     const row = { threadId: "other", name: "Other", sessionKey: adopted ? catalogKey : undefined };
     const page = catalogPage([row]);
-    // Adoption replaces creator provenance with the loaded session's owner.
     page.catalogs[0]!.hosts[0]!.sessions[0]!.createdActor = adopted ? ada : bob;
     page.catalogs[0]!.hosts[0]!.nextCursor = "more-owner-filtered-sessions";
     page.catalogs[0]!.error = { code: "UNAVAILABLE", message: "Another host is unavailable" };
@@ -98,12 +101,19 @@ describe("AppSidebar session catalog ownership", () => {
     await sidebar.updateComplete;
     await waitForFast(() => expect(sidebar.sessionData.sessionsLoading).toBe(false));
     await sidebar.updateComplete;
+    expect(
+      sidebar.sessionData.sessionCatalogs
+        .flatMap((catalog) => catalog.hosts)
+        .flatMap((host) => host.sessions),
+    ).toHaveLength(1);
     expect(dom.query(`[data-session-key="${ownKey}"]`)).not.toBeNull();
     expect(dom.query('[data-session-section="catalog:codex"]')).toBeNull();
     expect(header()).toBeNull();
 
     sidebar.setSessionOwnerFilter(null);
     await sidebar.updateComplete;
+    sidebar.sessionData.sessionCatalogs = page.catalogs;
+    sidebar.sessionData.requestSessionDataUpdate();
     await waitForFast(() => expect(sidebar.sessionData.sessionsLoading).toBe(false));
     await sidebar.updateComplete;
     expect(dom.query('[data-session-section="catalog:codex"]')).not.toBeNull();

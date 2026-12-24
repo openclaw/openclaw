@@ -5,6 +5,11 @@ import { readProviderJsonResponse } from "../agents/provider-http-errors.js";
 import { cancelUnreadResponseBody } from "../infra/http-body.js";
 import { retainSafeHeadersForCrossOriginRedirect } from "../infra/net/redirect-headers.js";
 import {
+  getProviderCatalogDiscoveryBudget,
+  resolveProviderCatalogDiscoveryTimeoutMs,
+  withProviderCatalogDiscoveryBudget,
+} from "../plugins/provider-catalog-expiry.js";
+import {
   isUpstreamProviderCatalogModel,
   readLiveModelCatalogId,
   readLiveModelCatalogStringField,
@@ -67,10 +72,7 @@ export type LiveModelRowProjection<T extends ModelDefinitionConfig = ModelDefini
   fallback: ModelProviderConfig,
 ) => readonly T[];
 
-// Bound untrusted catalogs above known provider sizes without allowing unbounded JSON reads.
 const LIVE_MODEL_CATALOG_BODY_MAX_BYTES = 4 * 1024 * 1024;
-// Shared upstream feeds cover many providers and already exceed the ordinary
-// single-provider ceiling; bound this explicitly without weakening that limit.
 const UPSTREAM_PROVIDER_CATALOG_BODY_MAX_BYTES = 8 * 1024 * 1024;
 const LIVE_MODEL_CATALOG_MAX_PAGES = 50;
 
@@ -98,7 +100,6 @@ function selectLiveModelCatalogRequestApiKey(
   ctx: LiveModelCatalogHeaderContext,
 ): string | undefined {
   return (
-    // Explicit discovery credentials are resolved bytes; only apiKey can be a placeholder.
     readLiveModelCatalogString(ctx.discoveryApiKey) ??
     normalizeLiveModelCatalogRequestApiKey(ctx.apiKey)
   );
@@ -147,48 +148,58 @@ async function readLiveModelCatalogJson(
   });
 }
 
-/** Loads one provider from a shared public metadata feed only when explicitly requested. */
 export async function getCachedUpstreamProviderCatalog(
   params: GetCachedUpstreamProviderCatalogParams,
 ): Promise<UpstreamProviderCatalog | undefined> {
-  const body = await getCachedLiveCatalogValue({
-    // Provider ids intentionally stay out of this key: sibling providers share
-    // one upstream document and must not download it once per provider.
-    keyParts: ["upstream-provider-catalog", params.endpoint],
-    ttlMs: params.ttlMs ?? 300_000,
-    signal: params.signal,
-    load: async (signal) => {
-      const timeoutMs = params.timeoutMs ?? 15_000;
-      const { response, release } = await (params.fetchGuard ?? fetchWithSsrFGuard)({
-        url: params.endpoint,
-        init: { headers: { Accept: "application/json" } },
-        signal,
-        timeoutMs,
-        policy: ssrfPolicyFromHttpBaseUrlAllowedHostname(params.endpoint),
-        requireHttps: true,
-        auditContext: "upstream-provider-catalog-discovery",
-      });
-      try {
-        if (!response.ok) {
-          await cancelUnreadResponseBody(response);
-          throw new LiveModelCatalogHttpError("upstream-provider-catalog", response.status);
-        }
-        const catalog = asOptionalRecord(
-          await readLiveModelCatalogJson(response, {
-            label: "upstream-provider-catalog",
+  const body = await withProviderCatalogDiscoveryBudget(
+    params.timeoutMs === 0
+      ? null
+      : (params.timeoutMs ?? getProviderCatalogDiscoveryBudget()?.timeoutMs ?? 15_000),
+    () =>
+      getCachedLiveCatalogValue({
+        keyParts: ["upstream-provider-catalog", params.endpoint],
+        ttlMs: params.ttlMs ?? 300_000,
+        signal: params.signal,
+        load: async (signal) => {
+          const budget = getProviderCatalogDiscoveryBudget();
+          const remainingMs = budget
+            ? budget.deadlineMs - performance.now()
+            : (params.timeoutMs ?? 15_000);
+          const timeoutMs = remainingMs === Infinity ? 0 : Math.floor(remainingMs);
+          if (timeoutMs <= 0 && remainingMs !== Infinity) {
+            throw new Error("Upstream provider catalog acquisition deadline exceeded");
+          }
+          const { response, release } = await (params.fetchGuard ?? fetchWithSsrFGuard)({
+            url: params.endpoint,
+            init: { headers: { Accept: "application/json" } },
+            signal,
             timeoutMs,
-            maxBytes: UPSTREAM_PROVIDER_CATALOG_BODY_MAX_BYTES,
-          }),
-        );
-        if (!catalog) {
-          throw new Error("Upstream provider catalog response must be an object");
-        }
-        return catalog;
-      } finally {
-        await release();
-      }
-    },
-  });
+            policy: ssrfPolicyFromHttpBaseUrlAllowedHostname(params.endpoint),
+            requireHttps: true,
+            auditContext: "upstream-provider-catalog-discovery",
+          });
+          try {
+            if (!response.ok) {
+              await cancelUnreadResponseBody(response);
+              throw new LiveModelCatalogHttpError("upstream-provider-catalog", response.status);
+            }
+            const catalog = asOptionalRecord(
+              await readLiveModelCatalogJson(response, {
+                label: "upstream-provider-catalog",
+                timeoutMs,
+                maxBytes: UPSTREAM_PROVIDER_CATALOG_BODY_MAX_BYTES,
+              }),
+            );
+            if (!catalog) {
+              throw new Error("Upstream provider catalog response must be an object");
+            }
+            return catalog;
+          } finally {
+            await release();
+          }
+        },
+      }),
+  );
 
   const provider = asOptionalRecord(body[params.providerId]);
   const models = asOptionalRecord(provider?.models);
@@ -235,7 +246,6 @@ function resolveLiveModelCatalogNextPage(
       return { status: "next", url: nextUrl.toString() };
     }
   }
-  // Malformed or cross-origin next URLs may still have a usable same-origin cursor.
   let hasMore = false;
   if (record && record.has_more !== false) {
     const nextCursor = readLiveModelCatalogString(record.next_cursor);
@@ -307,7 +317,11 @@ export async function fetchLiveProviderModelRows(
   params: FetchLiveProviderModelRowsParams,
 ): Promise<readonly unknown[]> {
   const fetchGuard = params.fetchGuard ?? fetchWithSsrFGuard;
-  const timeoutMs = params.timeoutMs ?? 5_000;
+  const budget = getProviderCatalogDiscoveryBudget();
+  const timeoutMs = Math.min(
+    resolveProviderCatalogDiscoveryTimeoutMs(params.providerId, params.timeoutMs),
+    budget ? budget.deadlineMs - performance.now() : Infinity,
+  );
   const startedAt = performance.now();
   const rows: unknown[] = [];
   const seenPageUrls = new Set<string>();
@@ -370,18 +384,22 @@ export function liveModelCatalogAuthCacheKey(
 export async function getCachedLiveProviderModelRows(
   params: CachedLiveProviderModelRowsParams,
 ): Promise<readonly unknown[]> {
-  return await getCachedLiveCatalogValue({
-    keyParts: params.cacheKeyParts ?? [
-      params.providerId,
-      "model-rows",
-      params.endpoint,
-      liveModelCatalogAuthCacheKey(params),
-    ],
-    ttlMs: params.ttlMs,
-    signal: params.signal,
-    load: async (signal) => await fetchLiveProviderModelRows({ ...params, signal }),
-    shouldCache: params.shouldCacheRows,
-  });
+  return await withProviderCatalogDiscoveryBudget(
+    resolveProviderCatalogDiscoveryTimeoutMs(params.providerId, params.timeoutMs),
+    () =>
+      getCachedLiveCatalogValue({
+        keyParts: params.cacheKeyParts ?? [
+          params.providerId,
+          "model-rows",
+          params.endpoint,
+          liveModelCatalogAuthCacheKey(params),
+        ],
+        ttlMs: params.ttlMs,
+        signal: params.signal,
+        load: async (signal) => await fetchLiveProviderModelRows({ ...params, signal }),
+        shouldCache: params.shouldCacheRows,
+      }),
+  );
 }
 
 export async function fetchLiveProviderModelIds(

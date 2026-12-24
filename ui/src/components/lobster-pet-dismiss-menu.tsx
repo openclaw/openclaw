@@ -1,4 +1,4 @@
-import { createUniqueId, onCleanup } from "solid-js";
+import { createUniqueId, onSettled } from "solid-js";
 import { t } from "../i18n/index.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import type { JSX } from "../types/solid-elements.d.ts";
@@ -14,11 +14,14 @@ export function LobsterPetDismissMenu(params: {
   const id = createUniqueId();
   let menu!: MenuHandle;
   let removeListeners: (() => void) | undefined;
-  onCleanup(() => removeListeners?.());
+  onSettled(() => () => removeListeners?.());
   return (
     <div
       class="lobster-pet-dismiss-menu__position"
-      style={`--lobster-pet-menu-x: ${params.position.x}px; --lobster-pet-menu-y: ${params.position.y}px;`}
+      style={{
+        "--lobster-pet-menu-x": `${params.position.x}px`,
+        "--lobster-pet-menu-y": `${params.position.y}px`,
+      }}
     >
       <Menu
         id={id}
@@ -35,7 +38,6 @@ export function LobsterPetDismissMenu(params: {
           const stopClose = listen(handle.overlay.surface, "overlay-after-hide", () =>
             params.onClose(),
           );
-          // setReturnTarget would incorrectly count this outside element as inside the menu.
           const stopFocus = listen(trigger, "focus", () => {
             const focusRoot = trigger.getRootNode();
             const focused =
@@ -66,7 +68,6 @@ export function LobsterPetDismissMenu(params: {
         ]}
         onSelect={(item, event) => {
           event.preventDefault();
-          // Restore focus through the owner before dismissal removes this menu.
           if (menu.close()) {
             params.onDismiss(item.id === "dismiss-permanently");
           }

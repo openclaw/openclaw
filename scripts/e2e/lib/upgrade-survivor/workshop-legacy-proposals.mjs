@@ -7,7 +7,7 @@ import { readDatabase } from "./observations.mjs";
 
 const NOW = "2026-07-29T00:00:00.000Z";
 const WORKSHOP_ROOT = "agents/main/agent/workshop-skills";
-const EXPORT_ROOT = `${WORKSHOP_ROOT}/.archive/.retired-proposals`;
+const EXPORT_ROOT = `${WORKSHOP_ROOT}/.drafts`;
 const PROPOSALS_DIR = "skill-workshop/proposals";
 export const RETIRED_WORKSHOP_TABLES = [
   "skill_workshop_collection_reviews",
@@ -15,7 +15,6 @@ export const RETIRED_WORKSHOP_TABLES = [
   "skill_workshop_proposal_rollbacks",
   "skill_workshop_proposals",
 ];
-// Every proposal shape the published build can hold: SQLite rows (incl. a generation draft) and a pre-SQLite JSON bundle.
 const PROPOSALS = [
   {
     key: "survivor-pending",
@@ -47,7 +46,6 @@ function databasePath(stateDir) {
   return path.join(stateDir, "state", "openclaw.sqlite");
 }
 
-/** Independently seed published-build proposal state, without importing candidate code. */
 export function seedWorkshopLegacyProposals(stateDir, artifactRoot) {
   assert.equal(
     readJson(path.join(artifactRoot, "workshop-baseline-doctor.json")).status,
@@ -117,7 +115,6 @@ export function seedWorkshopLegacyProposals(stateDir, artifactRoot) {
           );
       }
       if (status === "applied") {
-        // Applied proposals already live as Workshop skills; retirement must leave them alone.
         put(`${WORKSHOP_ROOT}/${key}/SKILL.md`, draft);
         put(`${WORKSHOP_ROOT}/${key}/references/proof.md`, supportBytes);
         database
@@ -213,7 +210,6 @@ export function captureWorkshopLegacyState(stateDir, fixture) {
   });
 }
 
-/** Pending/quarantined drafts are exported, applied skills stay live, retired storage is gone. */
 export function assertWorkshopProposalsRetired(fixture, current) {
   assert(current, "Missing Doctor Workshop exit snapshot");
   assert.deepEqual(current.tables, {}, "Doctor left retired Workshop tables behind");

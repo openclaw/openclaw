@@ -3,6 +3,8 @@ import path from "node:path";
 import type { SQLInputValue } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { readSessionArchiveText } from "../../../test/helpers/session-archive.js";
+import { listDirectoryTreeStrictSync } from "../../infra/directory-walk.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import * as queue from "../../shared/store-writer-queue.js";
 import { closeCachedOpenClawAgentDatabase } from "../../state/openclaw-agent-db-lifecycle.js";
@@ -23,7 +25,6 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
-import { readSessionArchiveContentSync } from "./archive-compression.js";
 import { drainSessionDiskBudgetWorkers } from "./disk-budget-runtime.js";
 import * as diskBudget from "./disk-budget.js";
 import { appendTranscriptMessage, resetSessionEntryLifecycle } from "./session-accessor.js";
@@ -65,7 +66,6 @@ afterEach(async () => {
 });
 
 function readRow(databasePath: string, sql: string, ...values: SQLInputValue[]) {
-  // Independent read-only evidence must not register, lease, or warm an agent owner.
   const database = openNodeSqliteDatabase(databasePath, { readOnly: true });
   try {
     return database.prepare(sql).get(...values);
@@ -148,7 +148,6 @@ it.each([
         ? path.join(state.sessionsDir(), "sessions.json")
         : state.path("custom", layout === "shared" ? "shared.sqlite" : "sessions.json");
     fs.mkdirSync(path.dirname(storePath), { recursive: true });
-    // The exact shared locator has a main schema owner but secondary logical rows.
     if (layout === "shared") {
       openOpenClawAgentDatabase({ agentId: "main", path: storePath, env: state.env });
     }
@@ -175,7 +174,6 @@ it.each([
         buildNextEntry: () => ({ sessionId: currentId, updatedAt: 2 }),
       });
     } else {
-      // Referenced generations must use entry eviction, not unreferenced-history reclamation.
       replaceSessionEntrySync(scope, {
         sessionId: originalId,
         updatedAt: 1,
@@ -193,7 +191,6 @@ it.each([
     const databasePath = target.path;
     assertHistory(databasePath, originalId);
     assertCurrent(databasePath, protectedKey, currentId);
-    // Forget cached reads without revoking the active sweep's database workers.
     const databaseOptions = {
       agentId: target.agentId ?? "main",
       path: databasePath,
@@ -265,7 +262,7 @@ it.each([
       const result = await publish(...args);
       const saved = result.find((archive) => archive.sessionId === originalId);
       if (saved) {
-        expect(readSessionArchiveContentSync(saved.archivedPath)).toContain(marker);
+        expect(readSessionArchiveText(saved.archivedPath)).toContain(marker);
         order.push("archive file published");
       }
       return result;
@@ -289,7 +286,6 @@ it.each([
     let moveRelativeCwd: (() => void) | undefined;
     let sweep: Promise<unknown>;
     if (trigger === "patch") {
-      // The ordinary patch kick has no force flag; advance past the 30-minute seed throttle.
       vi.spyOn(Date, "now").mockReturnValue(Date.now() + 31 * 60 * 1000);
       const updaterStarted = createDeferred();
       const finishUpdater = createDeferred();
@@ -305,7 +301,6 @@ it.each([
       );
       work.push(patch);
       await awaitGateBeforeSettlement(updaterStarted.promise, patch, "Patch ended before updater");
-      // The patch must forward A to its late kick, even with ambient B.
       vi.stubEnv("OPENCLAW_STATE_DIR", successor);
       finishUpdater.resolve();
       await expect(patch).resolves.toMatchObject({
@@ -348,7 +343,6 @@ it.each([
     await awaitGateBeforeSettlement(measured.promise, sweep, "Sweep ended before measurement");
     vi.stubEnv("OPENCLAW_STATE_DIR", successor);
     moveRelativeCwd?.();
-    // Drop A's reopened handle/validation before the real measurement returns.
     forgetCachedDatabase();
     release.resolve();
     if (trigger === "inspect") {
@@ -370,7 +364,6 @@ it.each([
       );
     }
     expect(capEntryCalls).toBe(victim === "cap-entry" ? 1 : 0);
-    // A one-byte high water can legitimately prune the new derived archive afterward.
     expect(historyRow(databasePath, "session_windows", originalId)).toEqual(
       trigger === "inspect" ? { session_id: originalId } : undefined,
     );
@@ -380,8 +373,10 @@ it.each([
     assertCurrent(databasePath, protectedKey, currentId);
     expect(readRow(databasePath, "SELECT agent_id FROM schema_meta")).toEqual({ agent_id: "main" });
 
-    // Do not open B to inspect it: that would create the failure under test.
-    const successorFiles = fs.readdirSync(successor, { recursive: true }).map(String).toSorted();
+    const successorFiles = listDirectoryTreeStrictSync(successor)
+      .map((walkEntry) => walkEntry.relativePath)
+      .map(String)
+      .toSorted();
     const successorStatePath = resolveOpenClawStateSqlitePath({
       OPENCLAW_STATE_DIR: trigger === "relative-kick" ? path.join(successor, "state") : successor,
     });

@@ -1,6 +1,10 @@
-import { createMemo, createStore, For, onCleanup, onSettled, Show } from "solid-js";
+import { createMemo, createStore, For, onSettled, Show } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
-import { t } from "../../../lib/reactive/i18n.ts";
+import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
+import { registerChatMediaEnglish } from "../../../i18n/locales/en-chat-media.ts";
+import { elementRef } from "../../../lib/reactive/element-ref.ts";
+import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
+import { observeResize } from "../../../lib/reactive/observers.ts";
 import { projectOwner } from "../../../lib/reactive/projection.ts";
 import type { SolidBridgeElement } from "../../../lib/solid-bridge.ts";
 import { defineSolidBridge } from "../../../lib/solid-bridge.ts";
@@ -11,7 +15,6 @@ import {
 } from "./chat-attachment-card.ts";
 import { attachmentContextCopyRef } from "./chat-attachment-context-copy.ts";
 import { safeMediaAttachmentHref } from "./chat-attachment-href.ts";
-import { createChatAttachmentViewportRef } from "./chat-attachment-viewport.ts";
 import {
   canResumeChatAudioPlayback,
   claimChatAudioPlayback,
@@ -30,6 +33,10 @@ import {
 import { buildChatMediaFetchHeaders, type ChatMediaPlaybackMode } from "./chat-media-playback.ts";
 import { ChatMediaSourceOwner } from "./chat-media-source.ts";
 import { readResponseBytesWithinLimit } from "./chat-response-bytes.ts";
+
+registerEnglishCatalog(registerChatComposerEnglish);
+
+registerEnglishCatalog(registerChatMediaEnglish);
 
 const SEEK_STEP_SECONDS = 5;
 const WAVEFORM_FETCH_TIMEOUT_MS = 30_000;
@@ -50,6 +57,8 @@ type ChatAudioPlayerProps = {
   sizeBytes?: number;
   serverDurationMs?: number;
   voiceNote: boolean;
+  recording: boolean;
+  caption?: string;
   onExpand?: () => void;
   onMediaLoaded?: () => void;
 };
@@ -78,19 +87,21 @@ function ChatAudioPlayerContent(
   });
   const sourceController = new ChatMediaSourceOwner();
   const sourceState = projectOwner(sourceController, (owner) => owner);
-  const cancelPendingResume = () => sourceController.cancelPendingResume();
+  const cancelPendingResume = () => {
+    sourceController.cancelPendingResume();
+    setState((draft) => Object.assign(draft, { playing: false }));
+  };
   let mediaElement: HTMLAudioElement | null = null;
-  let waveformElement: HTMLElement | null = null;
-  let waveformResizeObserver: ResizeObserver | null = null;
+  let fallbackDownload: HTMLAnchorElement | undefined;
+  const setFallbackDownload = (element: HTMLAnchorElement) => (fallbackDownload = element);
   let releaseWaveformBlob: (() => void) | undefined;
   let waveformController: AbortController | null = null;
   let waveformAttempted = false;
-  let waveformVisible = false;
+  let waveformRequested = false;
   let active = true;
-  let sourceSyncQueued = false;
   function handleInputsChanged(key: keyof ChatAudioPlayerProps): void {
     if (key === "sizeBytes" || key === "serverDurationMs") {
-      queueSourceSync();
+      sourceController.queueSync(syncSource);
       return;
     }
     if (key !== "src" && key !== "sourceIdentity" && key !== "playback" && key !== "authToken") {
@@ -110,6 +121,7 @@ function ChatAudioPlayerContent(
       releaseWaveformBlob?.();
       releaseWaveformBlob = undefined;
       waveformAttempted = false;
+      waveformRequested = false;
       setState((draft) =>
         Object.assign(draft, { waveformPeaks: null, currentTime: 0, duration: 0, buffered: 0 }),
       );
@@ -118,24 +130,34 @@ function ChatAudioPlayerContent(
         releaseChatAudioPlayback(mediaElement);
       }
     }
-    queueSourceSync();
-  }
-  function queueSourceSync(): void {
-    if (sourceSyncQueued) {
-      return;
-    }
-    sourceSyncQueued = true;
-    // Native callers assign related properties together; consume their complete source once.
-    queueMicrotask(() => {
-      sourceSyncQueued = false;
-      syncSource();
-    });
+    sourceController.queueSync(syncSource);
   }
   onSettled(() => {
     inputHandlers.set(host, handleInputsChanged);
+    const stopFocusRecovery = sourceState.subscribe(() => {
+      if (sourceController.readiness !== "unavailable") {
+        return;
+      }
+      const document = host.ownerDocument;
+      const focused = document.activeElement;
+      if (!host.contains(focused)) {
+        return;
+      }
+      onSettled(() => {
+        if (
+          host.isConnected &&
+          fallbackDownload?.isConnected &&
+          sourceController.readiness === "unavailable" &&
+          (document.activeElement === focused || document.activeElement === document.body)
+        ) {
+          fallbackDownload.focus({ preventScroll: true });
+        }
+      });
+    });
     syncSource();
     return () => {
       active = false;
+      stopFocusRecovery();
       inputHandlers.delete(host);
       sourceState.dispose();
       sourceController.cancel();
@@ -145,22 +167,6 @@ function ChatAudioPlayerContent(
   const setMedia = (element: HTMLAudioElement) => {
     mediaElement = element;
     syncSource();
-  };
-
-  const setWaveform = (waveform: HTMLDivElement) => {
-    waveformResizeObserver?.disconnect();
-    waveformResizeObserver = null;
-    waveformElement = waveform;
-    updateWaveformWidth(waveform.getBoundingClientRect().width);
-    if (typeof ResizeObserver === "undefined") {
-      return;
-    }
-    waveformResizeObserver = new ResizeObserver(([entry]) => {
-      if (entry && waveformElement === entry.target) {
-        updateWaveformWidth(entry.contentRect.width);
-      }
-    });
-    waveformResizeObserver.observe(waveform);
   };
 
   function updateWaveformWidth(width: number): void {
@@ -177,7 +183,6 @@ function ChatAudioPlayerContent(
     if (!media || !active || !host.isConnected || releaseWaveformBlob) {
       return;
     }
-    // The bridge holds current synchronous inputs for ref, event, and async callbacks.
     const pending = sourceController.sync(
       media,
       host.src,
@@ -185,11 +190,11 @@ function ChatAudioPlayerContent(
       host.playback,
       host.authToken,
     );
-    if (!pending && waveformVisible) {
+    if (!pending && waveformRequested) {
       void prepareWaveformAudio().catch(() => undefined);
     }
     void pending?.then(() => {
-      if (active && host.isConnected && waveformVisible) {
+      if (active && host.isConnected && waveformRequested) {
         void prepareWaveformAudio().catch(() => undefined);
       }
     });
@@ -236,7 +241,7 @@ function ChatAudioPlayerContent(
         applyPreparedAudio(cacheKey, cached);
       }
     }
-    sourceController.applyPendingSource(media);
+    sourceController.resumeBufferedAudio(media, Boolean(releaseWaveformBlob));
   }
 
   async function prepareWaveformAudio(): Promise<void> {
@@ -252,7 +257,12 @@ function ChatAudioPlayerContent(
       return;
     }
     const { serverDurationMs, sizeBytes, authToken } = host;
-    const durationSeconds = serverDurationMs !== undefined ? serverDurationMs / 1_000 : undefined;
+    const durationSeconds =
+      serverDurationMs !== undefined
+        ? serverDurationMs / 1_000
+        : host.recording && Number.isFinite(media.duration) && media.duration > 0
+          ? media.duration
+          : undefined;
     if (
       durationSeconds === undefined ||
       !shouldFetchChatAudioWaveform({ sizeBytes, durationSeconds })
@@ -308,8 +318,6 @@ function ChatAudioPlayerContent(
     if (shouldFetchChatAudioWaveform({ sizeBytes: bytes.byteLength, durationSeconds })) {
       let context: AudioContext | null = null;
       try {
-        // Duration is trusted only from the server-side ffprobe metadata.
-        // A 16 kHz decode bounds PCM; >20% duration mismatches are discarded.
         context = new AudioContextConstructor({ sampleRate: CHAT_AUDIO_WAVEFORM_SAMPLE_RATE });
         const decoded = await context.decodeAudioData(bytes.slice(0));
         const decodedDuration = Number.isFinite(decoded.duration) ? decoded.duration : undefined;
@@ -321,7 +329,6 @@ function ChatAudioPlayerContent(
           acceptedDecodedDuration = decodedDuration;
         }
       } catch {
-        // A playable browser source can still use the fetched Blob when Web Audio cannot decode it.
       } finally {
         await context?.close().catch(() => undefined);
       }
@@ -348,18 +355,41 @@ function ChatAudioPlayerContent(
     if (!media || sourceController.readiness !== "ready") {
       return;
     }
-    if (media.paused) {
+    if (media.paused && !(sourceController.willResumePlayback && state.playing)) {
       adoptPreparedAudioForPlayback();
       claimChatAudioPlayback(media, cancelPendingResume);
-      // Invoke play in the click task so strict browser media policies retain user activation.
+      const requestedSource = resolveWaveformCacheKey();
       const playback = media.play();
-      const failed = () => {
+      const failed = (error: unknown) => {
+        // Replacing src aborts the previous play request while the renewed seek owns the resume.
+        if (
+          error instanceof DOMException &&
+          error.name === "AbortError" &&
+          sourceController.willResumePlayback
+        ) {
+          return;
+        }
         releaseChatAudioPlayback(media);
         setState((draft) => Object.assign(draft, { playing: false }));
       };
-      void playback.then(() => prepareWaveformAudio().catch(() => undefined)).catch(failed);
+      void playback
+        .then(() => {
+          if (
+            !active ||
+            !host.isConnected ||
+            mediaElement !== media ||
+            requestedSource !== resolveWaveformCacheKey()
+          ) {
+            return;
+          }
+          waveformRequested = true;
+          void prepareWaveformAudio().catch(() => undefined);
+        })
+        .catch(failed);
     } else {
+      sourceController.cancelPendingResume();
       media.pause();
+      setState((draft) => Object.assign(draft, { playing: false }));
     }
   }
 
@@ -370,7 +400,9 @@ function ChatAudioPlayerContent(
     }
     const duration = Number.isFinite(media.duration) ? media.duration : state.duration;
     if (sourceController.seek(media, Math.min(nextTime, duration || nextTime))) {
-      setState((draft) => Object.assign(draft, { currentTime: media.currentTime }));
+      setState((draft) =>
+        Object.assign(draft, { currentTime: sourceController.playbackTime(media) }),
+      );
     }
   }
 
@@ -399,7 +431,9 @@ function ChatAudioPlayerContent(
     ) {
       event.preventDefault();
       const direction = event.key === "ArrowLeft" || event.key === "ArrowDown" ? -1 : 1;
-      seekTo((mediaElement?.currentTime ?? 0) + direction * SEEK_STEP_SECONDS);
+      if (mediaElement) {
+        seekTo(sourceController.playbackTime(mediaElement) + direction * SEEK_STEP_SECONDS);
+      }
     }
   }
 
@@ -412,7 +446,17 @@ function ChatAudioPlayerContent(
     });
   }
 
-  const progress = () => (state.duration > 0 ? Math.min(1, state.currentTime / state.duration) : 0);
+  const displayedDuration = () => {
+    const serverDuration = props.serverDurationMs;
+    return (
+      state.duration ||
+      (serverDuration !== undefined && Number.isFinite(serverDuration)
+        ? Math.max(0, serverDuration / 1000)
+        : 0)
+    );
+  };
+  const progress = () =>
+    displayedDuration() > 0 ? Math.min(1, state.currentTime / displayedDuration()) : 0;
   const downloadHref = () => safeMediaAttachmentHref(props.src);
   const card = (): AttachmentCardHeaderOptions => ({
     kind: "audio",
@@ -424,7 +468,7 @@ function ChatAudioPlayerContent(
     voiceNote: props.voiceNote,
   });
   const timeLabel = () =>
-    `${formatChatMediaTime(state.currentTime)} / ${formatChatMediaTime(state.duration)}`;
+    `${formatChatMediaTime(state.currentTime)} / ${formatChatMediaTime(displayedDuration())}`;
   const Seek = () => {
     const displayedPeaks = createMemo(() =>
       resampleChatAudioWaveformPeaks(state.waveformPeaks, state.waveformWidth),
@@ -437,9 +481,9 @@ function ChatAudioPlayerContent(
         ]}
         type="range"
         min="0"
-        max={String(state.duration || 0)}
+        max={String(displayedDuration())}
         step="0.01"
-        value={String(Math.min(state.currentTime, state.duration || state.currentTime))}
+        value={String(Math.min(state.currentTime, displayedDuration() || state.currentTime))}
         aria-label={t("chat.mediaPlayer.seek")}
         aria-valuetext={timeLabel()}
         style={{
@@ -450,13 +494,19 @@ function ChatAudioPlayerContent(
       />
     );
     const Waveform = () => {
-      onCleanup(() => {
-        waveformResizeObserver?.disconnect();
-        waveformResizeObserver = null;
-        waveformElement = null;
+      const waveformRef = elementRef((waveform: HTMLDivElement) => {
+        updateWaveformWidth(waveform.getBoundingClientRect().width);
+        if (typeof ResizeObserver === "undefined") {
+          return undefined;
+        }
+        return observeResize([waveform], ([entry]) => {
+          if (entry) {
+            updateWaveformWidth(entry.contentRect.width);
+          }
+        });
       });
       return (
-        <div class="chat-audio-player__waveform" ref={setWaveform}>
+        <div class="chat-audio-player__waveform" ref={[waveformRef]}>
           <svg
             viewBox={`0 0 ${displayedPeaks().length} 24`}
             preserveAspectRatio="none"
@@ -464,8 +514,8 @@ function ChatAudioPlayerContent(
           >
             <For each={displayedPeaks()} keyed={false}>
               {(peak, index) => {
-                // Voice notes retain measured relative peaks in a calmer visual range.
-                const height = () => (props.voiceNote ? 6 + peak() * 8 : Math.max(2, peak() * 20));
+                const height = () =>
+                  props.voiceNote && !props.recording ? 6 + peak() * 8 : Math.max(2, peak() * 20);
                 return (
                   <rect
                     class={{ "is-played": index / displayedPeaks().length < progress() }}
@@ -493,12 +543,8 @@ function ChatAudioPlayerContent(
     const copyRef = attachmentContextCopyRef(() =>
       props.voiceNote ? null : { name: props.label, href: downloadHref() },
     );
-    const viewport = createChatAttachmentViewportRef(() => {
-      waveformVisible = true;
-      void prepareWaveformAudio().catch(() => undefined);
-    });
-    onCleanup(() => {
-      waveformVisible = false;
+    const playerRef = elementRef<HTMLDivElement>(() => () => {
+      waveformRequested = false;
       waveformController?.abort();
       waveformController = null;
       waveformAttempted = false;
@@ -508,7 +554,6 @@ function ChatAudioPlayerContent(
       mediaElement = null;
       if (media) {
         releaseChatAudioPlayback(media);
-        // Clear the departed node while retaining unavailable readiness until the source changes.
         sourceController.reset(media);
       }
     });
@@ -516,9 +561,12 @@ function ChatAudioPlayerContent(
       <div
         class={[
           "chat-assistant-attachment-card chat-assistant-attachment-card--audio",
-          { "chat-assistant-attachment-card--voice-note": props.voiceNote },
+          {
+            "chat-assistant-attachment-card--voice-note": props.voiceNote,
+            "chat-voice-clip": props.recording,
+          },
         ]}
-        ref={[viewport, copyRef]}
+        ref={[copyRef, playerRef]}
         data-openable={!props.voiceNote && props.onExpand ? "" : undefined}
         onClick={(event) =>
           openAttachmentCardFromClick(event, props.voiceNote ? undefined : props.onExpand)
@@ -528,7 +576,10 @@ function ChatAudioPlayerContent(
           <AttachmentCardHeader {...card()} visualMode="preview-with-favicon" />
         </Show>
         <Show
-          when={sourceState.read().readiness !== "preparing"}
+          when={
+            sourceState.read().readiness !== "preparing" &&
+            sourceState.read().readiness !== "checking"
+          }
           fallback={
             <div class="chat-assistant-attachment-card__reason chat-media-preparing">
               {t("chat.mediaPlayer.preparing")}
@@ -552,25 +603,42 @@ function ChatAudioPlayerContent(
               <Icon name={state.playing ? "pause" : "play"} />
             </button>
             <div class="chat-audio-player__time" aria-live="off">
-              <span>{timeLabel()}</span>
+              <span>
+                {props.recording
+                  ? formatChatMediaTime(state.currentTime || displayedDuration())
+                  : timeLabel()}
+              </span>
             </div>
             <div class="chat-audio-player__timeline">
               <Seek />
             </div>
-            <button
-              type="button"
-              class="chat-audio-player__volume"
-              aria-label={t(state.muted ? "chat.mediaPlayer.unmute" : "chat.mediaPlayer.mute")}
-              onClick={toggleMuted}
-            >
-              <Icon name={state.muted ? "volumeX" : "volume2"} />
-            </button>
+            <Show when={!props.recording}>
+              <button
+                type="button"
+                class="chat-audio-player__volume"
+                aria-label={t(state.muted ? "chat.mediaPlayer.unmute" : "chat.mediaPlayer.mute")}
+                onClick={toggleMuted}
+              >
+                <Icon name={state.muted ? "volumeX" : "volume2"} />
+              </button>
+            </Show>
           </div>
+        </Show>
+        <Show when={props.recording && props.caption}>
+          {(caption) => (
+            <div
+              class="chat-voice-clip__caption"
+              dir="auto"
+              aria-label={t("chat.composer.voiceTranscript")}
+            >
+              {caption()}
+            </div>
+          )}
         </Show>
         <audio
           class="chat-audio-player__media"
           preload="metadata"
-          muted={state.muted}
+          muted={!props.recording && state.muted}
           ref={setMedia}
           onLoadedMetadata={(event) => {
             const media = event.currentTarget;
@@ -580,6 +648,10 @@ function ChatAudioPlayerContent(
               draft.duration = duration;
               draft.currentTime = media.currentTime;
             });
+            if (host.recording && !waveformAttempted && !releaseWaveformBlob) {
+              waveformRequested = true;
+              void prepareWaveformAudio().catch(() => undefined);
+            }
             updateBuffered(media, duration);
             props.onMediaLoaded?.();
           }}
@@ -590,7 +662,7 @@ function ChatAudioPlayerContent(
             });
           }}
           onTimeUpdate={(event) => {
-            const currentTime = event.currentTarget.currentTime;
+            const currentTime = sourceController.playbackTime(event.currentTarget);
             setState((draft) => Object.assign(draft, { currentTime }));
             updateBuffered(event.currentTarget);
           }}
@@ -616,34 +688,47 @@ function ChatAudioPlayerContent(
     );
   };
   return (
-    <Show
-      when={sourceState.read().readiness !== "unavailable"}
-      fallback={
-        <Show when={props.voiceNote} fallback={<CompactAttachmentCard {...card()} />}>
-          <div class="chat-assistant-attachment-card chat-assistant-attachment-card--voice-note">
-            <div class="chat-audio-player" role="group" aria-label={t("chat.messages.voiceNote")}>
-              <span class="chat-assistant-attachment-card__reason" role="status">
-                {t("chat.attachments.previewUnavailable")}
-              </span>
-              <Show when={downloadHref()}>
-                <a
-                  class="chat-assistant-attachment-card__action"
-                  href={downloadHref()}
-                  download={props.label}
-                  target="_blank"
-                  rel="noreferrer"
-                  aria-label={t("chat.mediaPlayer.download", { filename: props.label })}
-                >
-                  <Icon name="download" />
-                </a>
-              </Show>
+    <>
+      <Show when={!props.voiceNote}>
+        <span class="sr-only" role="status" aria-live="polite" aria-atomic="true">
+          {sourceState.read().readiness === "unavailable"
+            ? `${props.label}: ${t("chat.attachments.previewUnavailable")}`
+            : ""}
+        </span>
+      </Show>
+      <Show
+        when={sourceState.read().readiness !== "unavailable"}
+        fallback={
+          <Show
+            when={props.voiceNote}
+            fallback={<CompactAttachmentCard {...card()} downloadRef={setFallbackDownload} />}
+          >
+            <div class="chat-assistant-attachment-card chat-assistant-attachment-card--voice-note">
+              <div class="chat-audio-player" role="group" aria-label={t("chat.messages.voiceNote")}>
+                <span class="chat-assistant-attachment-card__reason" role="status">
+                  {t("chat.attachments.previewUnavailable")}
+                </span>
+                <Show when={downloadHref()}>
+                  <a
+                    class="chat-assistant-attachment-card__action"
+                    ref={setFallbackDownload}
+                    href={downloadHref()}
+                    download={props.label}
+                    target="_blank"
+                    rel="noreferrer"
+                    aria-label={t("chat.mediaPlayer.download", { filename: props.label })}
+                  >
+                    <Icon name="download" />
+                  </a>
+                </Show>
+              </div>
             </div>
-          </div>
-        </Show>
-      }
-    >
-      <Player />
-    </Show>
+          </Show>
+        }
+      >
+        <Player />
+      </Show>
+    </>
   );
 }
 
@@ -659,6 +744,8 @@ defineSolidBridge("openclaw-chat-audio-player", ChatAudioPlayerContent, {
     sizeBytes: { default: undefined, type: Number },
     serverDurationMs: { default: undefined, type: Number },
     voiceNote: { default: false },
+    recording: { default: false },
+    caption: { default: undefined, attribute: false },
     onExpand: { default: undefined, attribute: false },
     onMediaLoaded: { default: undefined, attribute: false },
   },

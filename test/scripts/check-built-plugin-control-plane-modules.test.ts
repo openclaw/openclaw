@@ -71,14 +71,11 @@ childProcess.spawn = function(executable, args, ...rest) {
   return Reflect.apply(spawn, this, [executable, args, ...rest]);
 };
 syncBuiltinESMExports();
-assert.equal(compilerStarts, 0, "native compiler started before the checker");
 await import(${JSON.stringify(checkerUrl.href)});
-assert.equal(compilerStarts, 0, "native compiler started by the checker import");
 const { listCoreRuntimePostBuildOutputs } = await import(${JSON.stringify(resolveRuntimeWorkerUrl(toolingMtsEntrypoints.runtimePostbuild).href)});
 listCoreRuntimePostBuildOutputs({ rootDir: ${JSON.stringify(rootDir)} });
-assert.equal(compilerStarts, 0, "native compiler started by runtime postbuild inventory checks");
 await import(${JSON.stringify(resolveRuntimeWorkerUrl(toolingMtsEntrypoints.runNode).href)});
-assert.equal(compilerStarts, 0, "native compiler started by the development runner import");
+assert.equal(compilerStarts, 0, "native compiler started by imports or runtime inventory checks");
 const { API } = await import("typescript/sync");
 const api = new API();
 try {
@@ -186,8 +183,6 @@ try {
   );
 
   it("ignores lazy .cjs edges and non-doctor contract surfaces", () => {
-    // A function-local require is never paid at enumeration time, and the general contract
-    // surface may legitimately spawn commands (matrix probes its SDK packages).
     const rootDir = makeRoot(".cjs", {
       "doctor-contract-api": 'exports.load = () => require("execa");',
       "contract-api": 'require("execa"); exports.a = 1;',

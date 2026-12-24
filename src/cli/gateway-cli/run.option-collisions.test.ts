@@ -1,24 +1,42 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { Command } from "commander";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { captureAgentLifecycleBinding } from "../../agents/agent-lifecycle-binding.js";
 import { CONFIG_AUDIT_STORE_LABEL } from "../../config/io.audit.js";
 import type { ConfigSnapshotReadOptions } from "../../config/io.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../../config/types.js";
 import { GATEWAY_SERVICE_RUNTIME_PID_ENV } from "../../daemon/constants.js";
 import type { GatewayServerOptions } from "../../gateway/server-public.js";
 import { createNewerSqliteSchemaVersionError } from "../../infra/sqlite-user-version.js";
+import { findStartupMaintenanceRequiredError } from "../../infra/startup-maintenance-required.js";
 import { SUPERVISOR_HINT_ENV_VARS } from "../../infra/supervisor-markers.js";
+import { redactSensitiveText } from "../../logging/redact.js";
+import {
+  agentConfig,
+  closeDatabases,
+  databaseFixture,
+  execSql,
+} from "../../state/database-preflight-fixtures.test-support.js";
+import { openOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly-open.js";
+import { OPENCLAW_AGENT_SCHEMA_V25_SQL } from "../../state/openclaw-agent-schema-v25.test-support.js";
 import { OpenClawDatabaseSchemaPreflightError } from "../../state/openclaw-database-preflight.js";
 import { OpenClawStateDatabaseSchemaMigrationRequiredError } from "../../state/openclaw-state-db-schema-migration-required.js";
+import {
+  encodeOpenClawStateWorkerError,
+  hydrateOpenClawStateWorkerError,
+  retainOpenClawStateWorkerErrorPayload,
+} from "../../state/openclaw-state-worker-error.js";
+import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import {
   captureEnv,
   deleteTestEnvValue,
   setTestEnvValue,
   withEnvAsync,
 } from "../../test-utils/env.js";
-import { getFreePort } from "../../test-utils/ports.js";
 import { withTempSecretFiles } from "../../test-utils/secret-file-fixture.js";
 import { withMockedPlatform } from "../../test-utils/vitest-spies.js";
 import { VERSION } from "../../version.js";
@@ -29,9 +47,13 @@ import {
 } from "./run-cleanup-receipt.test-support.js";
 import {
   failedGatewayRunConfigSnapshot,
+  completeGatewayRunSnapshot as completeSnapshot,
+  registerGatewayRunConfigGuardTests,
   gatewayRunReadFailures,
   type RuntimeDotEnvLoadResult,
 } from "./run-config.test-support.js";
+import { registerGatewayLockFailureTests } from "./run-lock-failure.test-support.js";
+import { registerGatewayRunStartupRecoveryTests } from "./run-startup-recovery.test-support.js";
 import { installGatewayRunRuntimeHooks } from "./runtime-hooks.js";
 
 const mocks = vi.hoisted(() => ({
@@ -156,9 +178,6 @@ const withoutGatewayAuthEnv = {
 };
 
 const { runtimeErrors, defaultRuntime, resetRuntimeCapture } = createCliRuntimeCapture();
-// gateway run exports --token/--password into process.env as a side effect
-// (see runGatewayCli auth wiring); snapshot and clear them so shared vitest
-// workers do not leak credentials into later files' gateway connects.
 const serviceEnvSnapshot = captureEnv([
   "OPENCLAW_SERVICE_MARKER",
   "OPENCLAW_SERVICE_KIND",
@@ -189,8 +208,7 @@ vi.mock("../../config/paths.js", async (importOriginal) => ({
   normalizeStateDirEnv: mocks.normalizeStateDirEnv,
   pinRuntimePaths: mocks.pinRuntimePaths,
   resolveConfigPath: () => "/tmp/openclaw-test-missing-config.json",
-  resolveStateDir: () => "/tmp",
-  resolveGatewayPort: (cfg?: { gateway?: { port?: number } }) => cfg?.gateway?.port ?? 18789,
+  resolveStateDir: (env?: NodeJS.ProcessEnv) => env?.OPENCLAW_STATE_DIR ?? "/tmp",
 }));
 
 vi.mock("../../utils.js", async (importOriginal) => ({
@@ -219,32 +237,6 @@ vi.mock("../../infra/shell-env.js", () => ({
   resolveShellEnvFallbackTimeoutMs: () => 15_000,
   shouldDeferShellEnvFallback: mocks.shouldDeferShellEnvFallback,
   shouldEnableShellEnvFallback: mocks.shouldEnableShellEnvFallback,
-}));
-
-vi.mock("../../gateway/auth.js", () => ({
-  resolveGatewayAuth: (params: {
-    authConfig?: { mode?: string; token?: unknown; password?: unknown };
-    authOverride?: { mode?: string; token?: unknown; password?: unknown };
-    env?: NodeJS.ProcessEnv;
-  }) => {
-    const mode = params.authOverride?.mode ?? params.authConfig?.mode ?? "token";
-    const token =
-      (typeof params.authOverride?.token === "string" ? params.authOverride.token : undefined) ??
-      (typeof params.authConfig?.token === "string" ? params.authConfig.token : undefined) ??
-      params.env?.OPENCLAW_GATEWAY_TOKEN;
-    const password =
-      (typeof params.authOverride?.password === "string"
-        ? params.authOverride.password
-        : undefined) ??
-      (typeof params.authConfig?.password === "string" ? params.authConfig.password : undefined) ??
-      params.env?.OPENCLAW_GATEWAY_PASSWORD;
-    return {
-      mode,
-      token,
-      password,
-      allowTailscale: false,
-    };
-  },
 }));
 
 vi.mock("../../gateway/net.js", async (importOriginal) => {
@@ -279,6 +271,9 @@ vi.mock("../../gateway/net.js", async (importOriginal) => {
 // mock-isolation: Record stale-process recovery without signaling processes.
 vi.mock("../../infra/restart-stale-pids.js", () => ({
   cleanStaleGatewayProcessesSync: mocks.cleanStaleGatewayProcessesSync,
+  cleanStaleGatewayProcesses: async (
+    ...args: Parameters<typeof mocks.cleanStaleGatewayProcessesSync>
+  ) => mocks.cleanStaleGatewayProcessesSync(...args),
 }));
 
 // mock-isolation: Control restart decisions without reading service history.
@@ -289,6 +284,9 @@ vi.mock("../../daemon/restart-storm.js", () => ({
 // mock-isolation: Prevent real Gateway process discovery.
 vi.mock("../../infra/gateway-processes.js", () => ({
   findVerifiedGatewayListenerPidsOnPortSync: mocks.findVerifiedGatewayListenerPidsOnPortSync,
+  findVerifiedGatewayListenerPidsOnPort: async (
+    ...args: Parameters<typeof mocks.findVerifiedGatewayListenerPidsOnPortSync>
+  ) => mocks.findVerifiedGatewayListenerPidsOnPortSync(...args),
   formatGatewayPidList: (pids: number[]) => pids.join(", "),
 }));
 
@@ -308,8 +306,9 @@ vi.mock("../../gateway/ws-logging.js", () => ({
 // mock-isolation: Keep verbose-mode changes local to the CLI fixture.
 vi.mock("../../globals.js", () => ({ setVerbose: (_enabled: boolean) => undefined }));
 
-vi.mock("../../infra/ports-inspect.js", () => ({
-  inspectPortUsage: async () => ({ status: "free" }),
+vi.mock("../../infra/ports-inspect.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../infra/ports-inspect.js")>()),
+  inspectPortUsage: vi.fn(async () => ({ status: "free" })),
 }));
 
 vi.mock("../../infra/ports-format.js", () => ({ formatPortDiagnostics: () => [] }));
@@ -365,7 +364,8 @@ vi.mock("../../runtime.js", async (importOriginal) => ({
   defaultRuntime,
 }));
 
-vi.mock("../command-format.js", () => ({
+vi.mock("../command-format.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../command-format.js")>()),
   formatCliCommand: (cmd: string) => cmd,
 }));
 
@@ -396,6 +396,7 @@ vi.mock("./run-loop.js", () => ({ runGatewayLoop: mocks.runGatewayLoop }));
 describe("gateway run option collisions", () => {
   let addGatewayRunCommand: typeof import("./run-command.js").addGatewayRunCommand;
   let sharedProgram: Command;
+  const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
   beforeAll(async () => {
     ({ addGatewayRunCommand } = await import("./run-command.js"));
@@ -435,7 +436,7 @@ describe("gateway run option collisions", () => {
     shouldEnableShellEnvFallback.mockReset().mockReturnValue(false);
   });
 
-  function configSnapshot(
+  function runtimeSnapshot(
     config: Record<string, unknown>,
     overrides: Record<string, unknown> = {},
   ) {
@@ -444,27 +445,17 @@ describe("gateway run option collisions", () => {
       sourceConfig: config,
       exists: true,
       valid: true,
-      path: "/tmp/openclaw.json",
       ...overrides,
     };
   }
 
-  function completeSnapshot(config: OpenClawConfig, overrides: Partial<ConfigFileSnapshot> = {}) {
-    return {
-      path: "/tmp/openclaw.json",
-      exists: true,
-      valid: true,
-      parsed: config,
-      raw: JSON.stringify(config),
-      runtimeConfig: config,
-      resolved: config,
-      sourceConfig: config,
-      config,
-      issues: [],
-      legacyIssues: [],
-      warnings: [],
-      ...overrides,
-    } satisfies ConfigFileSnapshot;
+  const configSnapshot = (
+    config: Record<string, unknown>,
+    overrides: Record<string, unknown> = {},
+  ) => runtimeSnapshot(config, { path: "/tmp/openclaw.json", ...overrides });
+
+  function localConfig(envVars?: Record<string, string>) {
+    return { gateway: { mode: "local" }, ...(envVars ? { env: { vars: envVars } } : {}) };
   }
 
   const bootstrapParams = { opts: {}, runtime: defaultRuntime };
@@ -489,6 +480,7 @@ describe("gateway run option collisions", () => {
     return await prepareGatewayRunBootstrap({ opts: { reset: true }, runtime: defaultRuntime });
   }
 
+  registerGatewayRunConfigGuardTests({ ...mocks, configState, runUnconfigured });
   function callArg(mock: { mock: { calls: unknown[][] } }, index = 0, argIndex = 0): unknown {
     const call = mock.mock.calls[index];
     if (!call) {
@@ -497,8 +489,8 @@ describe("gateway run option collisions", () => {
     return call[argIndex];
   }
 
-  function gatewayStartOptions(index = 0) {
-    expect(startGatewayServer.mock.calls[index]?.[0]).toBe(18789);
+  function gatewayStartOptions(index = 0, port = 18789) {
+    expect(startGatewayServer.mock.calls[index]?.[0]).toBe(port);
     return callArg(startGatewayServer, index, 1) as GatewayServerOptions;
   }
 
@@ -560,7 +552,6 @@ describe("gateway run option collisions", () => {
       }
 
       expect(loadShellEnvFallback).toHaveBeenCalledWith({
-        enabled: true,
         env: process.env,
         expectedKeys: ["OPENCLAW_GATEWAY_TOKEN"],
         logger: expect.any(Object),
@@ -593,15 +584,11 @@ describe("gateway run option collisions", () => {
           env: { vars: { OPENCLAW_DEFER_SHELL_ENV_FALLBACK: "1" } },
           gateway: { mode: "local" },
         };
-        configState.snapshot = {
-          config: invalidConfig,
-          exists: true,
+        configState.snapshot = configSnapshot(invalidConfig, {
           issues: [{ path: "gateway", message: "invalid" }],
           parsed: invalidConfig,
-          path: "/tmp/openclaw.json",
-          sourceConfig: invalidConfig,
           valid: false,
-        };
+        });
         shouldEnableShellEnvFallback.mockImplementation(
           (env?: NodeJS.ProcessEnv) => env?.OPENCLAW_LOAD_SHELL_ENV === "1",
         );
@@ -664,10 +651,7 @@ describe("gateway run option collisions", () => {
   it("rejects an invalid final config after a prepared config selected runtime paths", async () => {
     const selectedStateDir = "/tmp/openclaw-prepared-selected-state";
     await withEnvAsync({ OPENCLAW_STATE_DIR: undefined }, async () => {
-      const selectedConfig = {
-        env: { vars: { OPENCLAW_STATE_DIR: selectedStateDir } },
-        gateway: { mode: "local" },
-      };
+      const selectedConfig = localConfig({ OPENCLAW_STATE_DIR: selectedStateDir });
       configState.snapshot = configSnapshot(selectedConfig, { parsed: selectedConfig });
       const { applyFinalGatewayRunConfigEnv } = await import("./pre-bootstrap.js");
       await selectAndPrepareConfig();
@@ -698,20 +682,12 @@ describe("gateway run option collisions", () => {
         OPENCLAW_RAW_STREAM: undefined,
       },
       async () => {
-        const oldConfig = {
-          env: {
-            vars: {
-              OPENCLAW_GATEWAY_TOKEN: "old-token",
-              OPENCLAW_PROXY_URL: "http://127.0.0.1:19876",
-              OPENCLAW_RAW_STREAM: "1",
-            },
-          },
-          gateway: { mode: "local" },
-        };
-        const newConfig = {
-          env: { vars: { OPENCLAW_GATEWAY_TOKEN: "new-token" } },
-          gateway: { mode: "local" },
-        };
+        const oldConfig = localConfig({
+          OPENCLAW_GATEWAY_TOKEN: "old-token",
+          OPENCLAW_PROXY_URL: "http://127.0.0.1:19876",
+          OPENCLAW_RAW_STREAM: "1",
+        });
+        const newConfig = localConfig({ OPENCLAW_GATEWAY_TOKEN: "new-token" });
         configState.snapshot = configSnapshot(oldConfig, { hash: "old" });
         await selectAndPrepareConfig();
         expect(pinRuntimePaths).toHaveBeenCalledWith(process.env);
@@ -734,30 +710,69 @@ describe("gateway run option collisions", () => {
     );
   });
 
-  it("forwards parent-captured options to `gateway run` subcommand", async () => {
-    await runGatewayCli([
-      "gateway",
-      "--ambient-channels",
-      "run",
-      "--token",
-      "tok_run",
-      "--bind",
-      "lan",
-      "--allow-unconfigured",
-      "--ws-log",
-      "full",
-      "--force",
-    ]);
+  it("forwards parent options and admits the worker-messages-as-user agent before gateway start", async () => {
+    const fleet = databaseFixture(tempDirs.make("gateway-worker-messages-as-user-"));
+    const config = agentConfig(["research", "sibling"], "research");
+    let binding: Awaited<ReturnType<typeof captureAgentLifecycleBinding>>;
+    try {
+      const paths = [fleet.agent("research").path, fleet.agent("sibling").path];
+      closeDatabases();
+      await closeStateDatabaseForTest();
+      for (const pathname of paths) {
+        execSql(pathname, "PRAGMA journal_mode=DELETE;");
+      }
+      beforeRun.mockImplementationOnce(() => fleet.ready(config));
+      startGatewayServer.mockImplementationOnce(async () => {
+        binding = await captureAgentLifecycleBinding(() => config, "research", {
+          env: fleet.env,
+        });
+        return { close: vi.fn(async () => {}) };
+      });
+      await withEnvAsync(fleet.env, async () => {
+        await runGatewayCli([
+          "gateway",
+          "--ambient-channels",
+          "--dangerously-allow-worker-messages-as-user",
+          "research",
+          "run",
+          "--token",
+          "tok_run",
+          "--bind",
+          "lan",
+          "--allow-unconfigured",
+          "--ws-log",
+          "full",
+          "--force",
+        ]);
 
-    expect(callArg(forceFreePortAndWait, 0, 0)).toBe(18789);
-    expect(callArg(waitForPortBindable, 0, 0)).toBe(18789);
-    expect(setGatewayWsLogStyle).toHaveBeenCalledWith("full");
-    expect(gatewayStartOptions()).toMatchObject({
-      auth: { token: "tok_run" },
-      bind: "lan",
-      ambientEnvTriggers: "allow",
+        expect(callArg(forceFreePortAndWait, 0, 0)).toBe(18789);
+        expect(callArg(forceFreePortAndWait, 0, 1)).toMatchObject({ requiredHosts: ["0.0.0.0"] });
+        expect(callArg(waitForPortBindable, 0, 0)).toBe(18789);
+        expect(setGatewayWsLogStyle).toHaveBeenCalledWith("full");
+        expect(gatewayStartOptions()).toMatchObject({
+          auth: { token: "tok_run" },
+          bind: "lan",
+          dangerouslyAllowWorkerMessagesAsUser: "research",
+          ambientEnvTriggers: "allow",
+        });
+        expect(normalizeStateDirEnv).toHaveBeenCalledWith(process.env);
+      });
+      expect(binding).toEqual({ agentId: "research", provenance: null });
+    } finally {
+      closeDatabases();
+      await closeStateDatabaseForTest();
+    }
+  });
+
+  it("includes the required loopback alias in custom force preflight", async () => {
+    configState.snapshot = configSnapshot({
+      gateway: { mode: "local", customBindHost: "192.0.2.1" },
     });
-    expect(normalizeStateDirEnv).toHaveBeenCalledWith(process.env);
+    await runGatewayCli(["gateway", "run", "--bind", "custom", "--token", "tok_run", "--force"]);
+    expect(callArg(forceFreePortAndWait, 0, 1)).toMatchObject({
+      requiredHosts: ["192.0.2.1", "127.0.0.1"],
+    });
+    expect(callArg(waitForPortBindable, 0, 1)).toMatchObject({ host: "192.0.2.1" });
   });
 
   it("refuses non-interactive --force when a verified gateway appears before signaling", async () => {
@@ -832,12 +847,7 @@ describe("gateway run option collisions", () => {
     ["--force", 1, "force-kill gateway port listeners"],
     ["service", 78, "start the gateway service"],
   ] as const)("blocks %s from an older binary with newer config", async (mode, code, action) => {
-    configState.snapshot = {
-      exists: true,
-      valid: true,
-      config: { meta: { lastTouchedVersion: "9999.1.1" } },
-      sourceConfig: { meta: { lastTouchedVersion: "9999.1.1" } },
-    };
+    configState.snapshot = runtimeSnapshot({ meta: { lastTouchedVersion: "9999.1.1" } });
 
     await withEnvAsync(
       { OPENCLAW_SERVICE_MARKER: mode === "service" ? "gateway" : undefined },
@@ -879,22 +889,14 @@ describe("gateway run option collisions", () => {
         OPENCLAW_WORKSPACE_DIR: undefined,
       },
       async () => {
-        configState.snapshot = {
-          exists: true,
-          valid: true,
-          config: { gateway: { mode: "local" } },
-          sourceConfig: {
-            env: {
-              vars: {
-                OPENCLAW_CONFIG_PATH: "/tmp/openclaw-reset/openclaw.json",
-                OPENCLAW_GATEWAY_TOKEN: "old-token",
-                OPENCLAW_HOME: "/tmp/openclaw-reset-home",
-                OPENCLAW_STATE_DIR: "/tmp/openclaw-reset",
-              },
-            },
-            gateway: { mode: "local" },
-          },
-        };
+        configState.snapshot = runtimeSnapshot(localConfig(), {
+          sourceConfig: localConfig({
+            OPENCLAW_CONFIG_PATH: "/tmp/openclaw-reset/openclaw.json",
+            OPENCLAW_GATEWAY_TOKEN: "old-token",
+            OPENCLAW_HOME: "/tmp/openclaw-reset-home",
+            OPENCLAW_STATE_DIR: "/tmp/openclaw-reset",
+          }),
+        });
         ensureDevGatewayConfig.mockImplementationOnce(async () => {
           expect(process.env.OPENCLAW_CONFIG_PATH).toBeUndefined();
           expect(process.env.OPENCLAW_HOME).toBeUndefined();
@@ -902,12 +904,7 @@ describe("gateway run option collisions", () => {
           expect(process.env.OPENCLAW_STATE_DIR).toBeUndefined();
           expect(process.env.OPENCLAW_GATEWAY_TOKEN).toBeUndefined();
           expect(process.env.OPENCLAW_WORKSPACE_DIR).toBe("/tmp/openclaw-reset-workspace");
-          configState.snapshot = {
-            exists: true,
-            valid: true,
-            config: { gateway: { mode: "local" } },
-            sourceConfig: { gateway: { mode: "local" } },
-          };
+          configState.snapshot = runtimeSnapshot(localConfig());
         });
         loadGlobalRuntimeDotEnvFiles.mockImplementation(() => {
           process.env.OPENCLAW_GATEWAY_TOKEN ??= "trusted-token";
@@ -921,7 +918,7 @@ describe("gateway run option collisions", () => {
         await runUnconfigured("--dev", "--reset");
 
         expect(ensureDevGatewayConfig).toHaveBeenCalledWith({ reset: true });
-        expect(gatewayStartOptions().ambientEnvTriggers).toBe("suppress");
+        expect(gatewayStartOptions(0, 19001).ambientEnvTriggers).toBe("suppress");
         expect(process.env.OPENCLAW_GATEWAY_TOKEN).toBe("trusted-token");
         expect(loadGlobalRuntimeDotEnvFiles).toHaveBeenCalled();
       },
@@ -975,32 +972,19 @@ describe("gateway run option collisions", () => {
     async (selected) => {
       await withEnvAsync({ OPENCLAW_STATE_DIR: undefined }, async () => {
         if (selected) {
-          const guardedConfig = {
-            env: { vars: { OPENCLAW_STATE_DIR: "/tmp/openclaw-guarded-state" } },
-            gateway: { mode: "local" },
-          };
+          const guardedConfig = localConfig({ OPENCLAW_STATE_DIR: "/tmp/openclaw-guarded-state" });
           configState.snapshot = configSnapshot(guardedConfig, { hash: "guarded" });
           await selectAndPrepareConfig();
           expect(process.env.OPENCLAW_STATE_DIR).toBe("/tmp/openclaw-guarded-state");
         }
-        const finalConfig = {
-          env: {
-            vars: {
-              OPENCLAW_STATE_DIR: selected
-                ? "/tmp/openclaw-final-state"
-                : "/tmp/openclaw-late-selection",
-            },
-          },
-          gateway: { mode: "local" },
-        };
+        const finalConfig = localConfig({
+          OPENCLAW_STATE_DIR: selected
+            ? "/tmp/openclaw-final-state"
+            : "/tmp/openclaw-late-selection",
+        });
         configState.snapshot = selected
           ? configSnapshot(finalConfig, { hash: "final" })
-          : {
-              exists: true,
-              valid: true,
-              config: { gateway: { mode: "local" } },
-              sourceConfig: finalConfig,
-            };
+          : runtimeSnapshot(localConfig(), { sourceConfig: finalConfig });
         await expect(runGatewayCli(["gateway", "run"])).rejects.toThrow("__exit__:1");
         expect(process.env.OPENCLAW_STATE_DIR).toBe(
           selected ? "/tmp/openclaw-guarded-state" : undefined,
@@ -1028,96 +1012,34 @@ describe("gateway run option collisions", () => {
     await withEnvAsync(withoutGatewayAuthEnv, () =>
       expectExit(78, ...(bind === "auto" ? [] : ["--bind", "lan"])),
     );
-    expect(runtimeErrors.join("\n")).toContain(`Refusing to bind gateway to ${bind} without auth.`);
+    const errors = redactSensitiveText(runtimeErrors.join("\n"), { mode: "tools" });
+    expect(errors).toContain(`Refusing to bind gateway to ${bind} without auth.`);
+    if (bind === "auto") {
+      expect(errors).toContain(
+        "To start with auth, set OPENCLAW_GATEWAY_TOKEN or OPENCLAW_GATEWAY_PASSWORD, or pass --token/--password.",
+      );
+    }
     expect(startGatewayServer).not.toHaveBeenCalled();
   });
 
-  it("refreshes config and crash-loop state for each boot iteration", async () => {
-    let firstBootRecovery: GatewayServerOptions["tryRecoverChannelAutostartSuppression"];
-    bootLifecycle.nextBootId.mockReturnValueOnce("boot-1").mockReturnValueOnce("boot-2");
-    runGatewayLoop.mockImplementationOnce(async ({ beginBoot, start }: GatewayLoopParams) => {
-      await beginBoot?.(1000);
-      await start({ startupStartedAt: 1000 });
-      firstBootRecovery = gatewayStartOptions(0).tryRecoverChannelAutostartSuppression;
-      await beginBoot?.(2000);
-      await start({ startupStartedAt: 2000 });
-    });
-    bootLifecycle.decisions.push(bootDecision(true), bootDecision(false, true));
-
-    await runUnconfigured();
-
-    expect(bootLifecycle.inspect).toHaveBeenCalledTimes(2);
-    expect(bootLifecycle.inspect.mock.calls.map((call) => call[1])).toEqual([1000, 2000]);
-    expect(bootLifecycle.begin.mock.calls.map((call) => call[1])).toEqual([1000, 2000]);
-    expect(writeDiagnosticStabilityBundleForFailureSync).toHaveBeenCalledTimes(1);
-    expect(gatewayStartOptions(0).channelAutostartSuppression).toMatchObject({
-      reason: "crash-loop-breaker",
-    });
-    expect(gatewayStartOptions(0).channelAutostartSuppression?.message).toContain(
-      bootLifecycle.manualChannelStartHint,
-    );
-    expect(gatewayStartOptions(1).channelAutostartSuppression).toBeUndefined();
-    expect(startGatewayServer).toHaveBeenCalledTimes(2);
-    expect(gatewayStartOptions(0).startupStartedAt).toBe(1000);
-    expect(gatewayStartOptions(0).startupConfigSnapshotRead).toEqual({
-      snapshot: configState.snapshot,
-    });
-    expect(gatewayStartOptions(1).startupConfigSnapshotRead).toBeUndefined();
-    expect(gatewayStartOptions(1).startupStartedAt).toBe(2000);
-    bootLifecycle.decisions.push(bootDecision(false, true));
-    await expect(firstBootRecovery?.(new AbortController().signal)).rejects.toThrow(
-      "replaced boot",
-    );
-    expect(bootLifecycle.inspect).toHaveBeenCalledTimes(2);
-    expect(bootLifecycle.recover).not.toHaveBeenCalled();
-    expect(gatewayLogMessages.some((message) => message.includes("breaker recovered"))).toBe(true);
+  registerGatewayRunStartupRecoveryTests({
+    startGatewayServer,
+    configState,
+    bootLifecycle,
+    bootDecision,
+    runGatewayLoop,
+    gatewayStartOptions,
+    runUnconfigured,
+    writeDiagnosticStabilityBundleForFailureSync,
+    gatewayLogMessages,
+    triageAfterFailure,
+    detectRespawnSupervisor,
+    expectExit,
+    defaultRuntime,
+    runtimeErrors,
+    runGatewayCli,
+    withoutSupervisorEnv,
   });
-
-  it.each([
-    { supervised: false, transition: false, recorded: true, attempts: 1 },
-    { supervised: true, transition: false, recorded: true, attempts: 0 },
-    { supervised: true, transition: true, recorded: true, attempts: 0, cleanupFailure: "wrapped" },
-  ])(
-    "triages failed starts once with supervisor transition gating: %j",
-    async ({ supervised, transition, recorded, attempts, cleanupFailure }) => {
-      triageAfterFailure.mockClear();
-      detectRespawnSupervisor.mockReturnValue(supervised ? "systemd" : null);
-      bootLifecycle.nextBootId.mockReturnValueOnce(recorded ? "boot-id" : undefined);
-      bootLifecycle.decisions.push(bootDecision(transition));
-      let failure: Error = new Error("configured plugin crashed during startup");
-      if (cleanupFailure) {
-        const { GatewayStartupCleanupError } = await import("../../gateway/server-shutdown.js");
-        failure = new GatewayStartupCleanupError(
-          failure,
-          new Error("required cleanup unconfirmed"),
-        );
-        if (cleanupFailure === "wrapped") {
-          failure = new Error("startup wrapper failed", { cause: failure });
-        }
-      }
-      runGatewayLoop.mockImplementationOnce(async (params: GatewayLoopParams) => {
-        await params.beginBoot?.(1000);
-        // Repeated in-process failures and the terminal catch share one handoff.
-        await params.onRestartStartupFailure?.(failure, new AbortController().signal);
-        await params.onRestartStartupFailure?.(failure, new AbortController().signal);
-        throw failure;
-      });
-      await expectExit(1);
-      expect(triageAfterFailure).toHaveBeenCalledTimes(attempts);
-      if (attempts) {
-        expect(triageAfterFailure).toHaveBeenCalledWith(
-          defaultRuntime,
-          expect.objectContaining({
-            kind: "gateway-startup",
-            error: failure.message,
-            gateway: "verify-running",
-          }),
-          expect.any(AbortSignal),
-        );
-      }
-      expect(runtimeErrors.join("\n")).toContain(failure.message);
-    },
-  );
 
   it("retains the actual legacy-session refusal without triage on restart", async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "gateway-legacy-refusal-"));
@@ -1156,28 +1078,13 @@ describe("gateway run option collisions", () => {
     }
   });
 
-  it("skips failure bundles but exits nonzero for unconfirmed gateway lock conflicts", async () => {
-    const port = await getFreePort();
-    configState.snapshot = {
-      config: { gateway: { port } },
-      exists: false,
-      sourceConfig: {},
-      valid: true,
-    };
-    const err = Object.assign(new Error(`gateway already running on port ${port}`), {
-      name: "GatewayLockError",
-    });
-    startGatewayServer.mockRejectedValueOnce(err);
-
-    await withEnvAsync(withoutSupervisorEnv, async () => {
-      await expectExit(1);
-    });
-
-    expect(writeDiagnosticStabilityBundleForFailureSync).not.toHaveBeenCalled();
-    expect(startGatewayServer).toHaveBeenCalledWith(port, expect.any(Object));
-    expect(runtimeErrors.join("\n")).toContain(`gateway already running on port ${port}`);
-    expect(runtimeErrors.join("\n")).toContain("gateway stop");
-    expect(triageAfterFailure).not.toHaveBeenCalled();
+  registerGatewayLockFailureTests({
+    ...mocks,
+    expectExit,
+    configState,
+    withoutSupervisorEnv,
+    runtimeErrors,
+    writeDiagnosticStabilityBundleForFailureSync,
   });
 
   it("exits 78 and parks launchd for a repairable shared-state schema", async () => {
@@ -1186,7 +1093,7 @@ describe("gateway run option collisions", () => {
       try {
         await start();
       } catch (error) {
-        completeBoot?.({ outcome: "startup_failed", reason: "schema migration required" });
+        await completeBoot?.({ outcome: "startup_failed", reason: "schema migration required" });
         throw error;
       }
     });
@@ -1215,6 +1122,67 @@ describe("gateway run option collisions", () => {
     );
   });
 
+  it.each(["bootstrap", "server"] as const)(
+    "parks an older agent schema refused during %s after worker transport",
+    async (phase) => {
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-old-agent-schema-"));
+      const pathname = path.join(root, "openclaw-agent.sqlite");
+      try {
+        {
+          using database = new DatabaseSync(pathname);
+          database.exec(OPENCLAW_AGENT_SCHEMA_V25_SQL);
+          database.exec("PRAGMA user_version = 25");
+          database.exec(
+            "INSERT INTO schema_meta VALUES ('primary', 'agent', 25, 'main', '2026.10.9', 1, 1)",
+          );
+        }
+        const original = await fs.readFile(pathname);
+        let refusal: unknown;
+        try {
+          const opened = openOpenClawAgentDatabaseReadOnly({
+            agentId: "main",
+            path: pathname,
+            env: { OPENCLAW_STATE_DIR: root },
+          });
+          if (opened.found) {
+            opened.database.close();
+          }
+        } catch (error) {
+          refusal = error;
+        }
+        expect(refusal).toBeInstanceOf(Error);
+        expect(String(refusal)).toContain("uses schema version 25");
+        const wrapped = new Error("agent startup failed", { cause: refusal });
+        const received = new Error("worker failed");
+        retainOpenClawStateWorkerErrorPayload(
+          received,
+          structuredClone(encodeOpenClawStateWorkerError(wrapped, { includeOrdinary: true })),
+        );
+        const failure = hydrateOpenClawStateWorkerError(received, { includeOrdinary: true });
+        if (phase === "bootstrap") {
+          beforeRun.mockRejectedValueOnce(failure);
+        } else {
+          startGatewayServer.mockRejectedValueOnce(failure);
+        }
+        parkCurrentLaunchAgentForMaintenance.mockResolvedValueOnce(true);
+
+        await expectExit(78);
+
+        expect(parkCurrentLaunchAgentForMaintenance).toHaveBeenCalledOnce();
+        expect(findStartupMaintenanceRequiredError(failure)?.kind).toBe("state-migrations");
+        expect(triageAfterFailure).not.toHaveBeenCalled();
+        expect(startGatewayServer).toHaveBeenCalledTimes(phase === "server" ? 1 : 0);
+        expect(runtimeErrors.join("\n")).toContain("uses schema version 25");
+        expect(runtimeErrors.join("\n")).toMatch(
+          /Stop the service.*then run openclaw doctor --fix, then start it again/s,
+        );
+        expect(await fs.readFile(pathname)).toEqual(original);
+      } finally {
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+
   it.each([
     { phase: "server", kind: "state" },
     { phase: "bootstrap", kind: "reader" },
@@ -1233,7 +1201,7 @@ describe("gateway run option collisions", () => {
               path: "/tmp/newer.sqlite",
               foundVersion: 999,
               supportedVersion: 998,
-              writerAppVersion: "2026.9.4",
+              writerAppVersion: "9999.1.1",
             },
           ])
         : readerError;
@@ -1242,7 +1210,11 @@ describe("gateway run option collisions", () => {
     } else {
       startGatewayServer.mockRejectedValueOnce(error);
     }
-    parkCurrentLaunchAgentForMaintenance.mockResolvedValueOnce(true);
+    if (kind === "state") {
+      parkCurrentLaunchAgentForMaintenance.mockResolvedValueOnce(true);
+    } else {
+      parkCurrentLaunchAgentForMaintenance.mockRejectedValueOnce(new Error("Parking unavailable"));
+    }
     const restoreHooks = installGatewayRunRuntimeHooks({ refreshManagedProxy });
     try {
       await expectExit(78);
@@ -1253,12 +1225,16 @@ describe("gateway run option collisions", () => {
     expect(parkCurrentLaunchAgentForMaintenance).toHaveBeenCalledOnce();
     expect(offerInvalidConfigRecovery).not.toHaveBeenCalled();
     if (error instanceof OpenClawDatabaseSchemaPreflightError) {
-      expect(gatewayErrorMessages).toEqual([`${error.message} Parked the managed LaunchAgent.`]);
-      expect(gatewayErrorMessages[0]).toContain(
-        "uses schema 999; this build supports 998; writer build 2026.9.4",
+      expect(runtimeErrors).toEqual([
+        `Gateway failed to start: ${error.message} Parked the managed LaunchAgent.`,
+      ]);
+      expect(runtimeErrors[0]).toMatch(
+        /schema 999;.*was written by OpenClaw 9999\.1\.1;.*openclaw update/s,
       );
-      expect(runtimeErrors).toEqual([`Gateway failed to start: ${error.message}`]);
     } else {
+      expect(runtimeErrors).toContain(
+        "Failed to park the managed LaunchAgent: Parking unavailable",
+      );
       expect(runtimeErrors.join("\n")).toContain("newer");
       expect(runtimeErrors.join("\n")).toContain("restore your pre-update backup");
       expect(runtimeErrors.join("\n")).toMatch(
@@ -1284,7 +1260,7 @@ describe("gateway run option collisions", () => {
   it.each(gatewayRunReadFailures())("preserves $label", async (fixture) => {
     if (fixture.stage === "runtime") {
       const config: OpenClawConfig = { gateway: { mode: "local", auth: { mode: "none" } } };
-      configState.snapshot = { config, exists: true, sourceConfig: config, valid: true };
+      configState.snapshot = runtimeSnapshot(config);
       runGatewayLoop.mockImplementationOnce(async ({ start }: GatewayLoopParams) => {
         await start();
         await start();
@@ -1363,16 +1339,15 @@ describe("gateway run option collisions", () => {
     const options = gatewayStartOptions();
     expect(options.auth?.mode).toBe("password");
     expect(options.auth?.password).toBe("pw_from_file"); // pragma: allowlist secret
-    expect(runtimeErrors).not.toContain(
-      "Warning: --password can be exposed via process listings. Prefer --password-file or OPENCLAW_GATEWAY_PASSWORD.",
-    );
+    expect(runtimeErrors.join("\n")).not.toContain("process listings");
   });
 
   it("warns when gateway password is passed inline", async () => {
     await runUnconfigured("--auth", "password", "--password", "pw_inline");
 
-    expect(runtimeErrors).toContain(
-      "Warning: --password can be exposed via process listings. Prefer --password-file or OPENCLAW_GATEWAY_PASSWORD.",
+    const errors = runtimeErrors.map((message) => redactSensitiveText(message, { mode: "tools" }));
+    expect(errors).toContain(
+      "Warning: process listings can expose the value of --password. Prefer --password-file or OPENCLAW_GATEWAY_PASSWORD.",
     );
   });
 
@@ -1387,4 +1362,3 @@ describe("gateway run option collisions", () => {
     expect(runtimeErrors[0]).toContain("Use either --password or --password-file.");
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

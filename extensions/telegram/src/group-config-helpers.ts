@@ -12,6 +12,15 @@ import type {
   TelegramTopicConfig,
 } from "openclaw/plugin-sdk/config-contracts";
 
+export type TelegramGroupConfigResolver = (
+  chatId: string | number,
+  messageThreadId: number | undefined,
+  cfg: OpenClawConfig,
+) => {
+  groupConfig?: TelegramGroupConfig | TelegramDirectConfig;
+  topicConfig?: TelegramTopicConfig;
+};
+
 export function resolveTelegramScopedGroupConfig(
   telegramCfg: TelegramAccountConfig,
   chatId: string | number,
@@ -19,7 +28,6 @@ export function resolveTelegramScopedGroupConfig(
 ) {
   const chatIdStr = String(chatId);
   const scopedConfigs = chatIdStr.startsWith("-") ? telegramCfg.groups : telegramCfg.direct;
-  // Whole-entry selection: an exact chat hides every wildcard field.
   const groupKey = [chatIdStr, "*"].find((key) => Object.hasOwn(scopedConfigs ?? {}, key));
   const groupConfig = groupKey ? scopedConfigs?.[groupKey] : undefined;
   const topics = messageThreadId == null ? undefined : groupConfig?.topics;

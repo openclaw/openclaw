@@ -13,7 +13,6 @@ type UpdateStepAdvisory =
   | { kind: "candidate-runtime-unavailable" | "recoverable-maintenance"; message: string };
 
 export type UpdateStepResult = {
-  /** Stable public identifier; released recovery keys retain their persisted spelling. */
   name: string;
   command: string;
   cwd: string;
@@ -26,15 +25,11 @@ export type UpdateStepResult = {
   outputLimitExceeded?: boolean;
   termination?: "exit" | "timeout" | "no-output-timeout" | "signal";
   advisory?: UpdateStepAdvisory;
-  /** Complete owner-classified warnings when one step reports several outcomes. */
   warnings?: string[];
-  /** Owner-selected informational messages, retained separately from warnings and raw output. */
   diagnostics?: string[];
-  /** Suggested operator actions, distinct from executed update steps. */
   recoverySteps?: readonly UpdateRecoveryStep[];
   failureFacts?: UpdateFailureFact[];
   doctorLintFindings?: UpdateDoctorLintFinding[];
-  /** Null records an observed Doctor without a usable selector report. */
   deferredInspectionCheckIds?: string[] | null;
   configChanges?: UpdateDoctorConfigChange[];
   configWriteRefusal?: UpdateDoctorConfigWriteRefusal;

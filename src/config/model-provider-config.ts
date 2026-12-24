@@ -1,7 +1,9 @@
+import { THINKING_PROFILE_COMPAT_FIELDS } from "@openclaw/model-catalog-core/model-catalog-types";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { stripSelfProviderModelPrefix } from "@openclaw/model-catalog-core/provider-model-id-normalization";
 import { asOptionalRecord as readRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ProviderRouteOverridePresence } from "../plugin-sdk/provider-model-types.js";
+import { mergeProviderModelRows } from "./model-provider-rows.js";
 import type { ModelDefinitionConfig, ModelProviderConfig } from "./types.models.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
 
@@ -10,7 +12,6 @@ type MergedModelProviderEntry = {
   providerConfig: ModelProviderConfig;
 };
 
-/** Uses the same authored row for transport materialization and early auth selection. */
 export function findConfiguredProviderModel<T extends { id: string }>(
   providerConfig: { models?: readonly T[] } | undefined,
   provider: string,
@@ -24,7 +25,6 @@ export function findConfiguredProviderModel<T extends { id: string }>(
   )(modelId);
 }
 
-/** Indexes configured model rows after caller-owned model-id normalization. */
 export function resolveMergedModelProviderModels<T extends { id: string }>(params: {
   models: readonly T[] | undefined;
   normalizeModelId: (modelId: string) => string | undefined;
@@ -36,9 +36,11 @@ export function resolveMergedModelProviderModels<T extends { id: string }>(param
       continue;
     }
     const existing = models.get(modelId);
-    // Earlier rows stay authoritative, including explicit empty objects;
-    // later duplicates only supply top-level fields the first row omitted.
-    models.set(modelId, existing ? { ...model, ...existing } : model);
+    if (!existing) {
+      models.set(modelId, model);
+      continue;
+    }
+    models.set(modelId, mergeProviderModelRows(existing, model));
   }
   return models;
 }
@@ -67,7 +69,6 @@ export function createConfiguredProviderModelResolver<T extends { id: string }>(
           configuredModels.set(canonical, row);
         }
       }
-      // Literal selection owns its row; equivalents never donate omitted fields.
       for (const [candidate, row] of exactRows) {
         configuredModels.set(candidate, row);
       }
@@ -78,10 +79,6 @@ export function createConfiguredProviderModelResolver<T extends { id: string }>(
     if (exact) {
       return exact;
     }
-    // Declared equivalents precede legacy self-provider prefixes. The selected
-    // namespace itself is never stripped or merged with a legacy row.
-    // One-shot callers keep the short-circuit scan; repeated fallbacks reuse
-    // the legacy projection. Normalizers must not reenter this resolver.
     if (!legacyRows) {
       if (hasFallback) {
         legacyRows = [];
@@ -112,26 +109,27 @@ function hasNonEmptyRecord(value: unknown): boolean {
   return record !== undefined && Object.keys(record).length > 0;
 }
 
+const thinkingProfileFields = new Set<string>(THINKING_PROFILE_COMPAT_FIELDS);
+
 function hasRequestCompatOverrides(compat: ModelDefinitionConfig["compat"]): boolean {
   return Object.entries(compat ?? {}).some(([key, value]) => {
-    // Native runtimes consume affirmative reasoning capabilities as turn controls.
-    // Disabling reasoning, custom labels, and payload shaping still require the authored adapter.
+    if (thinkingProfileFields.has(key)) {
+      return false;
+    }
     if (key === "supportsReasoningEffort") {
       return value !== true;
     }
     if (key === "supportedReasoningEfforts") {
       return !(
         Array.isArray(value) &&
-        value.length > 0 &&
+        value.some((effort) => effort !== "none") &&
         value.every(
           (effort) =>
             typeof effort === "string" &&
-            /^(minimal|low|medium|high|xhigh|max|ultra)$/u.test(effort),
+            /^(none|minimal|low|medium|high|xhigh|max|ultra|persistent)$/u.test(effort),
         )
       );
     }
-    // Capability metadata is not an authored request override. Explicit temperature
-    // parameters still count as transport; native runtimes own their tool strategy.
     if (key === "supportsTemperature") {
       return typeof value !== "boolean";
     }
@@ -142,7 +140,6 @@ function hasRequestCompatOverrides(compat: ModelDefinitionConfig["compat"]): boo
   });
 }
 
-/** Prepares row lookups within one stable authored config view. */
 export function createModelProviderRouteOverrideResolver(params: {
   provider: string;
   authoredConfig?: OpenClawConfig;
@@ -181,7 +178,6 @@ export function createModelProviderRouteOverrideResolver(params: {
   };
 }
 
-/** Resolves the provider entry produced by models-config key normalization. */
 export function resolveMergedModelProviderEntry(
   config: OpenClawConfig | undefined,
   provider: string,
@@ -192,8 +188,6 @@ export function resolveMergedModelProviderEntry(
     return undefined;
   }
   const providers = Object.entries(config?.models?.providers ?? {});
-  // normalizeProviders trims keys but does not lowercase them. Preserve its
-  // exact-key precedence, then use the existing case-insensitive fallback.
   const exactKey = providers.find(([providerId]) => providerId.trim() === requestedProvider)?.[0];
   const fallbackKey = providers.find(
     ([providerId]) => normalizeProviderId(providerId) === normalizedProvider,
@@ -207,8 +201,6 @@ export function resolveMergedModelProviderEntry(
     if (providerId.trim() !== providerKey) {
       continue;
     }
-    // Match normalizeProviders: later fields win, while omitted model rows keep
-    // the earlier catalog instead of erasing it from route/auth decisions.
     matched = matched
       ? {
           ...matched,
@@ -220,7 +212,6 @@ export function resolveMergedModelProviderEntry(
   return matched ? { providerKey, providerConfig: matched } : undefined;
 }
 
-/** Resolves only the merged provider config when its canonical key is not needed. */
 export function resolveMergedModelProviderConfig(
   config: OpenClawConfig | undefined,
   provider: string,
@@ -228,7 +219,6 @@ export function resolveMergedModelProviderConfig(
   return resolveMergedModelProviderEntry(config, provider)?.providerConfig;
 }
 
-/** Projects a resolved request onto one transient canonical provider entry. */
 export function projectModelProviderConfig(
   config: OpenClawConfig | undefined,
   providerId: string,

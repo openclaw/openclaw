@@ -6,7 +6,6 @@ import {
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { findCodeRegions, isInsideCode } from "openclaw/plugin-sdk/text-chunking";
 import { isDiscordThreadChannelType } from "../channel-type.js";
-import type { Message } from "../internal/discord.js";
 import type { DiscordChannelInfo } from "./message-channel-info.js";
 
 const DISCORD_BOUND_THREAD_SYSTEM_PREFIXES = ["⚙️", "🤖", "🧰"];
@@ -28,7 +27,6 @@ export function isBoundThreadBotSystemMessage(params: {
 
 export function isDiscordThreadChannelMessage(params: {
   isGuildMessage: boolean;
-  message: Message;
   channelInfo: DiscordChannelInfo | null;
 }): boolean {
   return params.isGuildMessage && isDiscordThreadChannelType(params.channelInfo?.type);
@@ -110,8 +108,6 @@ export function matchesActiveDiscordMentionPatterns(
     return false;
   }
   const cleaned = normalizeMentionText(text);
-  // Keep raw Markdown ownership, then project offsets through the same normalization.
-  // The final NUL prevents prefix trimEnd from moving a boundary across whitespace.
   const normalizedOffset = (offset: number) =>
     Math.min(cleaned.length, normalizeMentionText(`${text.slice(0, offset)}\0`).length - 1);
   const codeRegions = findCodeRegions(text).map(({ start, end }) => ({
@@ -119,7 +115,6 @@ export function matchesActiveDiscordMentionPatterns(
     end: normalizedOffset(end),
   }));
   for (const regex of mentionRegexes) {
-    // Match whole documents so anchors and lookarounds keep their original context.
     for (const match of cleaned.matchAll(new RegExp(regex.source, `${regex.flags}g`))) {
       const overlapsCode = codeRegions.some(
         ({ start, end }) =>

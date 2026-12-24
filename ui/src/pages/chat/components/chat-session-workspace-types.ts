@@ -1,26 +1,41 @@
+import type { ArtifactsListResult } from "../../../../../packages/gateway-protocol/src/schema/artifacts.js";
 import type { GatewayBrowserClient, GatewayHelloOk } from "../../../api/gateway.ts";
 import type { SessionWorkspaceListResult } from "../../../api/types.ts";
+import type { PanelUnavailableReason } from "../../../app/panel-availability.ts";
 import type { UiSettings } from "../../../app/settings.ts";
 import type { SessionCapability, SessionScopeHost } from "../../../lib/sessions/index.ts";
 import type {
-  FileSidebarNavigation,
+  SessionWorkspaceFilter,
+  SessionWorkspaceTreeState,
+  SessionWorkspaceNavigation,
+  SessionWorkspaceDirectory,
+  SessionWorkspaceMobileNavigation,
+  SessionWorkspacePreview,
   SidebarContent,
   SidebarSelection,
 } from "./chat-sidebar-content-types.ts";
 
-export type SessionWorkspaceFilter = "all" | "changed" | "read" | "artifacts";
-
-export type SessionWorkspacePreview = {
-  id: string;
-  label: string;
-  content: SidebarSelection;
-  canonicalKey?: string;
-  requestIds?: string[];
-  navigation?: FileSidebarNavigation;
-  navigationOrder?: number;
+export type SessionWorkspaceArtifacts = {
+  attachments?: NonNullable<ArtifactsListResult["attachments"]> & { atRequest: WeakSet<object> };
+  readResult?: Promise<void>;
+  items: NonNullable<SessionWorkspaceListResult["artifacts"]>;
+  resolved: boolean;
+  loaded: boolean;
+  loading: boolean;
+  error: string | null;
 };
 
 export type SessionWorkspaceState = {
+  fileLinksRevision?: number;
+  readResult?: Promise<void>;
+  catalogNavigation?: SessionWorkspaceNavigation;
+  pendingPreview?: { id: string; disposition: "pinned" | "preview" };
+  mobileNavigation?: SessionWorkspaceMobileNavigation;
+  tree?: SessionWorkspaceTreeState;
+  directories?: Record<string, SessionWorkspaceDirectory>;
+  artifacts?: SessionWorkspaceArtifacts;
+  assistantArtifacts?: SessionWorkspaceArtifacts;
+
   navigationOrder?: number;
   previews: SessionWorkspacePreview[];
   activePreviewId: string | null;
@@ -31,7 +46,7 @@ export type SessionWorkspaceState = {
   browserSearch: string;
   browserSearchTimer: ReturnType<typeof globalThis.setTimeout> | null;
   connectionEpoch: number;
-  diffContent?: SidebarContent;
+  diffContent?: Extract<SidebarContent, { kind: "session-diff" }>;
   error: string | null;
   errorOwner?: object;
   list: SessionWorkspaceListResult | null;
@@ -40,10 +55,11 @@ export type SessionWorkspaceState = {
   sessionKey: string;
 };
 
-// Re-renders must preserve the document identity or the mounted diff panel
-// treats its loader as new and requests sessions.diff again.
 export type SessionWorkspaceHost = {
+  chatMessages?: readonly unknown[];
   sessionKey: string;
+  readonly sessionWorkspaceReadDisabledReason?: string | null;
+  readonly sessionWorktreeRemoved?: boolean;
   sessions: SessionCapability;
   client: GatewayBrowserClient | null;
   connected: boolean;
@@ -52,6 +68,7 @@ export type SessionWorkspaceHost = {
   resourceBasePath?: string;
   terminalAvailable?: boolean;
   browserPanelAvailable?: boolean;
+  browserPanelUnavailableReason?: PanelUnavailableReason | null;
   assistantAgentId?: string | null;
   agentsList?: SessionScopeHost["agentsList"];
   settings?: UiSettings;

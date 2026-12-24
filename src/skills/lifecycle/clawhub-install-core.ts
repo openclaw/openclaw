@@ -67,9 +67,9 @@ export type ClawHubInstallParams = ClawHubSkillRef & {
   logger?: Logger;
   config?: OpenClawConfig;
   onInstallPolicyWarning?: InstallSafetyOverrides["onInstallPolicyWarning"];
-  /** True when a Claw lifecycle caller already owns package coordination. */
-  clawManaged?: boolean;
+  templateManaged?: boolean;
   beforePersistentApply?: () => void;
+  beforePersistentEffect?: () => void | Promise<void>;
   assertOwned?: () => void;
   expectedClawHubState?: ClawHubSkillFileState | null;
   deferCommit?: boolean;
@@ -164,8 +164,6 @@ export function readVerifiedClawHubSkillSourceUrl(raw: unknown): string | undefi
     raw && typeof raw === "object" && !Array.isArray(raw)
       ? (raw as Record<string, unknown>)
       : undefined;
-  // Only this ClawHub variant is server-resolved; other provenance metadata
-  // must not become a trusted source link.
   if (provenance?.source !== "server-resolved-github-import") {
     return undefined;
   }
@@ -247,7 +245,7 @@ export async function checkClawHubSkillTrust(
     baseUrl: params.baseUrl,
     logger: params.logger,
     mode: params.force ? "update" : "install",
-    confirmOnUpdate: params.clawManaged === true,
+    confirmOnUpdate: params.templateManaged === true,
     confirmInstall: params.confirmInstall,
   });
   return result.ok
@@ -270,9 +268,12 @@ export async function performClawHubSkillInstall(
         : normalizeExpectedArtifactIntegrity(params.expectedIntegrity);
     if (
       params.deferCommit &&
-      (!params.clawManaged || !params.force || !params.expectedClawHubState || !params.assertOwned)
+      (!params.templateManaged ||
+        !params.force ||
+        !params.expectedClawHubState ||
+        !params.assertOwned)
     ) {
-      throw new Error("Deferred skill replacement requires a guarded Claw-managed update.");
+      throw new Error("Deferred skill replacement requires a guarded Template-managed update.");
     }
     const files = resolveWorkspaceClawHubSkills(params.workspaceDir);
     const registry = resolveClawHubBaseUrl(params.baseUrl);
@@ -370,7 +371,6 @@ export async function performClawHubSkillInstall(
     }
 
     if (resolution?.installKind === "github") {
-      // GitHub-backed skills are commit resolutions; their resolver owns scan/force policy.
       params.logger?.info?.(`Downloading ${params.slug}@${version} from GitHub…`);
       archive = await downloadClawHubGitHubSkillArchive({
         repo: resolution.github.repo,
@@ -417,7 +417,6 @@ export async function performClawHubSkillInstall(
         archivePath: archive.archivePath,
         tempDirPrefix: github ? "openclaw-skill-clawhub-github-" : "openclaw-skill-clawhub-",
         timeoutMs: 120_000,
-        // GitHub paths are relative to the repository root; select before checking skill markers.
         ...(github ? {} : { rootMarkers: CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS }),
         onExtracted: async (rootDir) => {
           const result = await installExtractedSkillRoot({
@@ -428,6 +427,7 @@ export async function performClawHubSkillInstall(
               : rootDir,
             mode: installParams.force ? "update" : "install",
             beforePersistentApply: installParams.beforePersistentApply,
+            beforePersistentEffect: installParams.beforePersistentEffect,
             assertOwned: installParams.assertOwned,
             deferCommit: installParams.deferCommit,
             logger: installParams.logger,
@@ -543,6 +543,7 @@ export async function performClawHubSkillInstall(
           installedVersion: version,
         };
         installedLockEntry = clawHubSkillLockEntry(origin, verification);
+        await params.beforePersistentEffect?.();
         await (files?.recordClawHubSkillInstall ?? recordClawHubSkillInstall)({
           workspaceDir: params.workspaceDir,
           skillDir: install.targetDir,

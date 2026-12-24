@@ -6,7 +6,6 @@ import type { Client } from "pg";
 import { OpenClawPostgresDialect } from "../../src/infra/sql-query-compiler.js";
 import type { DB as AgentSchema } from "../../src/state/openclaw-agent-db.generated.js";
 
-/** Exercise generated DDL, including its triggers, against the canonical SQLite owner. */
 export async function checkAgentPostgresBehavior(client: Client): Promise<void> {
   const sqlite = new DatabaseSync(":memory:");
   sqlite.exec("PRAGMA foreign_keys = ON");
@@ -53,7 +52,12 @@ export async function checkAgentPostgresBehavior(client: Client): Promise<void> 
     assert.deepEqual(canonical, expected, `${label}: canonical SQLite behavior`);
     assert.deepEqual(actual, expected, `${label}: generated PostgreSQL behavior`);
   };
-  const reject = async (label: string, sql: string, values: SQLInputValue[]) => {
+  const reject = async (
+    label: string,
+    sql: string,
+    values: SQLInputValue[],
+    postgresError = /check constraint|unique constraint/i,
+  ) => {
     assert.throws(
       () => sqlite.prepare(sql).run(...values),
       /CHECK|UNIQUE constraint/i,
@@ -61,7 +65,7 @@ export async function checkAgentPostgresBehavior(client: Client): Promise<void> 
     );
     await assert.rejects(
       client.query(pgSql(sql), values),
-      /check constraint|unique constraint/i,
+      postgresError,
       `${label}: PostgreSQL accepted row`,
     );
   };
@@ -185,7 +189,6 @@ export async function checkAgentPostgresBehavior(client: Client): Promise<void> 
       next.sql,
       next.parameters,
     );
-    // PostgreSQL runtime DDL leaves bootstrap rows to the runtime owner.
     await client.query("INSERT INTO memory_index_state (id, revision) VALUES (1, 0)");
     for (const key of ["snap-a", "snap-b", "route"]) {
       await insert("session_nodes", {
@@ -274,7 +277,6 @@ export async function checkAgentPostgresBehavior(client: Client): Promise<void> 
       ]);
     await execute("UPDATE session_conversations SET first_seen_at = 2");
     await envelope("old-envelope");
-    // SQLite UPDATE OF tests column presence, so even a watched no-op invalidates.
     await execute("UPDATE session_conversations SET last_seen_at = last_seen_at");
     await envelope(null);
     await execute("UPDATE session_conversations SET role = role");
@@ -418,8 +420,13 @@ export async function checkAgentPostgresBehavior(client: Client): Promise<void> 
     ]) {
       await execute(navigationSql, [++seq, value]);
     }
+    await reject(
+      "malformed navigation JSON",
+      navigationSql,
+      [++seq, "{"],
+      /check constraint|invalid input syntax for type json/i,
+    );
     const invalidNavigation = [
-      "{",
       "null",
       "[]",
       "{}",
@@ -481,7 +488,6 @@ export async function checkAgentPostgresBehavior(client: Client): Promise<void> 
         updated_at: 1,
       });
     }
-    // Invalid/scalar JSON can exist in other cache scopes; index evaluation must remain safe.
     for (const [key, value] of [
       ["invalid", "{"],
       ["scalar", "true"],

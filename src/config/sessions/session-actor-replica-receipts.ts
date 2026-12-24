@@ -12,7 +12,6 @@ import type { FileTarget, ReplicaCell } from "./session-actor-replica.types.js";
 import type { SessionTranscriptProjectionReceipt } from "./session-transcript-projection-facts.types.js";
 import { collectSessionEntryLookupKeys } from "./store-entry.js";
 
-/** Configured path spellings share the identity already established by admission. */
 export function* sessionActorReplicaCellsForPath(cells: Iterable<ReplicaCell>, path: string) {
   const identity = getSqliteDatabaseAdmissionIdentityForPath(path);
   if (!identity) {
@@ -25,7 +24,6 @@ export function* sessionActorReplicaCellsForPath(cells: Iterable<ReplicaCell>, p
       continue;
     }
     if (postgres) {
-      // A retired replica must not discover or admit its old pathname while reading.
       if (!getSqliteDatabaseAdmissionIdentityForPath(database.nativeLocation)) {
         continue;
       }
@@ -95,7 +93,6 @@ export function readSessionActorParticipantPostimage(
     : undefined;
 }
 
-/** The receiving worker checks this receipt against its admitted database once. */
 export function readSessionActorProjectionReceiptFromCells(
   cells: Iterable<ReplicaCell>,
   touch: (cell: ReplicaCell) => void,
@@ -104,10 +101,10 @@ export function readSessionActorProjectionReceiptFromCells(
   for (const cell of sessionActorReplicaCellsForPath(cells, params.path)) {
     const { sessionKey } = cell.target;
     const snapshot = cell.snapshot;
+    const entry = snapshot ?? (cell.entry?.snapshots === "full" ? cell.entry : undefined);
     if (
       (params.sessionKey !== undefined && sessionKey !== params.sessionKey) ||
-      snapshot?.entry?.sessionId !== params.sessionId ||
-      (!snapshot.transcript.projection && !snapshot.transcript.contextStats)
+      entry?.entry?.sessionId !== params.sessionId
     ) {
       continue;
     }
@@ -115,13 +112,14 @@ export function readSessionActorProjectionReceiptFromCells(
     return {
       sessionId: params.sessionId,
       entrySessionKey: sessionKey,
-      writeToken: snapshot.writeToken,
+      writeToken: entry.writeToken,
       writeScopes: [
         ...collectSessionEntryLookupKeys(sessionKey),
-        ...snapshot.dependencySessionIds.map(sqliteSessionIdWriteScope),
+        ...entry.dependencySessionIds.map(sqliteSessionIdWriteScope),
       ],
-      facts: snapshot.transcript.projection,
-      contextStats: snapshot.transcript.contextStats,
+      facts: snapshot?.transcript.projection,
+      contextStats: snapshot?.transcript.contextStats,
+      contextStatsVersion: snapshot?.transcript.version,
     };
   }
   return undefined;

@@ -2,10 +2,10 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { expect } from "vitest";
+import { listDirectoryTreeStrictSync } from "../infra/directory-walk.js";
 import { requireNodeSqlite } from "../infra/node-sqlite.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
 
-/** Model a future release whose catalog this build cannot interpret. */
 export function writeUnreadableNewerStateSchema(databasePath: string) {
   const { DatabaseSync } = requireNodeSqlite();
   const database = new DatabaseSync(databasePath);
@@ -39,10 +39,11 @@ export function writeUnreadableNewerStateSchema(databasePath: string) {
   }
 }
 
-/** Capture persistent artifacts without releasing the test writer's POSIX locks. */
-export function snapshotPreflightSourceManifest(stateDir: string, allowAgentReadMarks?: string) {
-  // Opening/closing the main file in the writer's process releases its POSIX
-  // locks. Observe in a child so SQLite still sees a live owner during inspection.
+export function snapshotPreflightSourceManifest(
+  stateDir: string,
+  allowAgentReadMarks?: string,
+): [string, string][] {
+  const entries = listDirectoryTreeStrictSync(stateDir).map((entry) => entry.relativePath);
   const result = spawnSync(
     process.execPath,
     [
@@ -52,8 +53,8 @@ export function snapshotPreflightSourceManifest(stateDir: string, allowAgentRead
       import fs from "node:fs";
       import path from "node:path";
       import { createHash } from "node:crypto";
-      const [stateDir, allowAgentReadMarks] = process.argv.slice(1);
-      const manifest = fs.readdirSync(stateDir, { recursive: true, encoding: "utf8" })
+      const [stateDir, allowAgentReadMarks, entries] = process.argv.slice(1);
+      const manifest = JSON.parse(entries)
         .filter(entry => !entry.startsWith("tmp" + path.sep))
         .filter(entry => fs.statSync(path.join(stateDir, entry)).isFile())
         .toSorted().map(entry => {
@@ -66,11 +67,38 @@ export function snapshotPreflightSourceManifest(stateDir: string, allowAgentRead
       `,
       stateDir,
       allowAgentReadMarks ?? "",
+      JSON.stringify(entries),
     ],
     { encoding: "utf8" },
   );
   expect(result.status, result.stderr).toBe(0);
   return JSON.parse(result.stdout);
+}
+
+function expectAddedReadSidecars(databasePath: string, additions: string[]) {
+  for (const pathname of additions) {
+    expect([`${databasePath}-wal`, `${databasePath}-shm`]).toContain(pathname);
+    if (pathname.endsWith("-wal")) {
+      expect(fs.statSync(pathname).size).toBe(0);
+    }
+  }
+}
+
+export function expectLiveReadSourceManifest(
+  stateDir: string,
+  before: [string, string][],
+  databasePath: string,
+  allowAgentReadMarks?: string,
+) {
+  const after = snapshotPreflightSourceManifest(stateDir, allowAgentReadMarks);
+  const originalPaths = new Set(before.map(([pathname]) => pathname));
+  expectAddedReadSidecars(
+    databasePath,
+    after
+      .filter(([pathname]) => !originalPaths.has(pathname))
+      .map(([pathname]) => path.join(stateDir, pathname)),
+  );
+  expect(after.filter(([pathname]) => originalPaths.has(pathname))).toEqual(before);
 }
 
 export function snapshotSourceFamily(databasePath: string) {
@@ -91,4 +119,22 @@ export function snapshotSourceFamily(databasePath: string) {
       };
     }),
   };
+}
+
+export function expectLiveReadSourceFamily(
+  databasePath: string,
+  before: ReturnType<typeof snapshotSourceFamily>,
+) {
+  const after = snapshotSourceFamily(databasePath);
+  const originalEntries = new Set(before.entries);
+  expectAddedReadSidecars(
+    databasePath,
+    after.entries
+      .filter((entry) => !originalEntries.has(entry))
+      .map((entry) => path.join(path.dirname(databasePath), entry)),
+  );
+  expect(after.entries.filter((entry) => originalEntries.has(entry))).toEqual(before.entries);
+  expect(after.files.filter((file) => originalEntries.has(path.basename(file.pathname)))).toEqual(
+    before.files,
+  );
 }

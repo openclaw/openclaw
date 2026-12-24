@@ -63,44 +63,43 @@ if (!isMainThread) {
   }
   const prepare = DatabaseSync.prototype.prepare;
   DatabaseSync.prototype.prepare = function(sql) {
+    const thisDatabase = this;
     const statement = Reflect.apply(prepare, this, [sql]);
-    if (/^select\\b.*\\bfrom\\s+["\\x60]?transcript_events["\\x60]?/is.test(sql)) {
+    const summary = sql.includes('as "event_bytes"') && sql.includes('as "lastSeq"');
+    const stats = summary || /^select\\b(?:(?!\\bfrom\\b)[\\s\\S])*\\bfrom\\s+["\\x60]?transcript_events["\\x60]?/i.test(sql);
+    const watermark = sql.includes('as "is_cold"') && sql.includes('"transcript_rewrite_watermarks"');
+    const cache = /^select\\b.*\\bfrom\\s+["\\x60]?cache_entries["\\x60]?/is.test(sql);
+    const archives = sql.startsWith('select "rollup_key", "rollup_updated_at" from "session_usage_sources"') && !sql.includes("json_extract");
+    if (stats || watermark || cache || archives) {
       for (const method of ["all", "get", "iterate"]) {
         const original = statement[method];
         statement[method] = function(...args) {
-          record({ kind: "transcript-stats" });
-          return Reflect.apply(original, this, args);
-        };
-      }
-    }
-    if (sql.includes('as "is_cold"') && sql.includes('"transcript_rewrite_watermarks"')) {
-      for (const method of ["all", "get", "iterate"]) {
-        const original = statement[method];
-        statement[method] = function(...args) {
-          record({ kind: "hot-watermark" });
-          return Reflect.apply(original, this, args);
-        };
-      }
-    }
-    if (/^select\\b.*\\bfrom\\s+["\\x60]?cache_entries["\\x60]?/is.test(sql)) {
-      for (const method of ["all", "get", "iterate"]) {
-        const original = statement[method];
-        statement[method] = function(...args) {
-          if (args.includes("session-cost-usage-projection-v2")) {
-            record({ kind: "partitions" });
-          }
-          const rollup = args.includes("session-cost-usage-rollup-v3");
-          if (!rollup && !args.includes("session-cost-usage-projection-v2")) {
-            return Reflect.apply(original, this, args);
-          }
+          const partitions = cache && args.includes("session-cost-usage-projection-v2");
+          const rollup = cache && args.includes("session-cost-usage-rollup-v3");
+          const quarters = cache && args.includes("session-cost-usage-quarters-v1");
+          if (partitions) record({ kind: "partitions", plan: Reflect.apply(prepare, thisDatabase, ["EXPLAIN QUERY PLAN " + sql]).all(...args).map(row => row.detail) });
           if (rollup) record({ kind: "cache" });
-          const observeRow = (row) => record({
-            kind: rollup ? "cache-row" : "partition-row", key: row.key,
-            blobBytes: row.blob?.byteLength ?? 0,
-            valueBytes: typeof row.value_json === "string"
-              ? Buffer.byteLength(row.value_json)
-              : ArrayBuffer.isView(row.value_json) ? row.value_json.byteLength : 0,
-          });
+          if (watermark) record({ kind: "hot-watermark" });
+          if (stats) record({ kind: "transcript-stats", summary, bounded: /"seq" > /.test(sql) });
+          if (archives) record({ kind: "archive-query" });
+          if (!archives && !rollup && !partitions && !quarters) return Reflect.apply(original, this, args);
+          const observeRow = (row) => {
+            if (archives) {
+              record({ kind: "archive-row", key: row.rollup_key });
+              return;
+            }
+            if (quarters) {
+              if (row.rollup_key !== undefined) record({ kind: "quarter-row", key: row.rollup_key });
+              return;
+            }
+            record({
+              kind: rollup ? "cache-row" : "partition-row", key: row.key,
+              blobBytes: row.blob?.byteLength ?? 0,
+              valueBytes: typeof row.value_json === "string"
+                ? Buffer.byteLength(row.value_json)
+                : ArrayBuffer.isView(row.value_json) ? row.value_json.byteLength : 0,
+            });
+          };
           const result = Reflect.apply(original, this, args);
           if (method === "iterate") {
             return (function* () {
@@ -110,11 +109,7 @@ if (!isMainThread) {
               }
             })();
           }
-          if (method === "all") {
-            for (const row of result) observeRow(row);
-          } else if (result) {
-            observeRow(result);
-          }
+          for (const row of method === "all" ? result : result ? [result] : []) observeRow(row);
           return result;
         };
       }
@@ -135,10 +130,10 @@ if (!isMainThread) {
         .map(
           (line) =>
             JSON.parse(line) as
-              | { kind: "transcript-stats" }
-              | { kind: "hot-watermark" }
-              | { kind: "cache" }
-              | { kind: "partitions" }
+              | { kind: "transcript-stats"; summary: boolean; bounded: boolean }
+              | { kind: "hot-watermark" | "cache" | "archive-query" }
+              | { kind: "partitions"; plan: string[] }
+              | { kind: "quarter-row" | "archive-row"; key: string }
               | { kind: "decompress"; outputLimit: number }
               | {
                   kind: "cache-row" | "partition-row";

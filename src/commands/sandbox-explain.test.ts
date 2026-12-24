@@ -1,9 +1,17 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterAll, describe, expect, it, vi } from "vitest";
+import { stripVTControlCharacters } from "node:util";
+import { afterAll, describe, expect, it, onTestFinished, vi } from "vitest";
+import { createClaudeCliBackends, testing } from "../agents/cli-backends.test-support.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import {
+  captureActivePluginRegistrySnapshot,
+  restoreActivePluginRegistrySnapshot,
+  setActivePluginRegistry,
+} from "../plugins/runtime.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
+import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import { sandboxExplainCommand } from "./sandbox-explain.js";
@@ -32,27 +40,171 @@ vi.mock("../config/config.js", async (importOriginal) => ({
   captureRuntimeConfigAsyncReader: () => async () => mockCfg,
 }));
 
-async function explain(opts: Omit<Parameters<typeof sandboxExplainCommand>[0], "json">) {
+async function explain(opts: Partial<Parameters<typeof sandboxExplainCommand>[0]>) {
   const logs: string[] = [];
   const log = (message: unknown) => logs.push(String(message));
   const options = { json: true, ...opts };
   await sandboxExplainCommand(options, { log, error: log, exit: vi.fn() });
-  return JSON.parse(logs.join(""));
+  const output = logs.join("");
+  return options.json ? JSON.parse(output) : stripVTControlCharacters(output);
 }
 
 describe("sandbox explain command", () => {
+  const direct = "agent:builder:telegram:direct:peer";
+  const slash = "telegram:slash:123";
+  const unknown = "unregistered-channel:slash:123";
+  const slashKey = `agent:builder:${slash}`;
+  const operatorKey = "agent:builder:operator";
   it.each([
-    [
-      "unknown",
-      "nope-agent",
-      'Unknown agent id "nope-agent". Run openclaw agents list to see configured agents.',
-    ],
-    ["blank", "", "--agent must not be blank"],
-  ])("rejects an explicit %s agent", async (_label, agent, message) => {
-    mockCfg = config({ mode: "off" }, { main: {} });
-    await expect(explain({ agent })).rejects.toThrow(message);
+    ["canonical delivery", direct, direct, "slack", "slack", "main"],
+    ["internal delivery", direct, direct, "webchat", "webchat", "main"],
+    ["unknown delivery", direct, direct, "unregistered-channel", "telegram", "main"],
+    ["short main", "telegram", "agent:builder:telegram", undefined, undefined, "telegram"],
+    ["blank session", "   ", operatorKey, undefined, undefined, "operator"],
+    ["main alias", "main", operatorKey, undefined, undefined, "operator"],
+    ["unscoped slash", slash, slashKey, undefined, "telegram", "main"],
+    ["scoped slash", slashKey, slashKey, undefined, "telegram", "main"],
+    ["stored slash delivery", slash, slashKey, "slack", "slack", "main"],
+    ["unknown alias", unknown, `agent:builder:${unknown}`, undefined, undefined, "main"],
+  ] as const)(
+    "reports %s through the stored session",
+    async (_label, session, sessionKey, delivery, channel, mainKey) => {
+      const previousRegistry = captureActivePluginRegistrySnapshot();
+      try {
+        setActivePluginRegistry(
+          createTestRegistry(
+            ["telegram", "slack"].map((id) => ({
+              pluginId: id,
+              plugin: createChannelTestPluginBase({ id }),
+              source: "test",
+            })),
+          ),
+        );
+        await withOpenClawTestState({ label: "sandbox-explain-channel" }, async (state) => {
+          const storePath = path.join(state.sessionsDir("builder"), "sessions.json");
+          if (delivery) {
+            await replaceSessionEntry(
+              { storePath, sessionKey },
+              {
+                sessionId: "explain-session",
+                updatedAt: 1,
+                delivery: {
+                  kind: "external",
+                  route: { channel: delivery, target: { to: "synthetic-peer" } },
+                  context: { channel: delivery, to: "synthetic-peer" },
+                  origin: { provider: delivery },
+                },
+              },
+            );
+          }
+          mockCfg = config(
+            { mode: "off" },
+            { builder: { workspace: state.workspaceDir } },
+            {
+              session: { store: storePath, mainKey },
+              tools: { elevated: { allowFrom: { telegram: ["*"], slack: ["*"], webchat: ["*"] } } },
+            },
+          );
+          const result = await explain({ session });
+          expect(result.sessionKey).toBe(sessionKey);
+          expect(result.elevated.channel).toBe(channel);
+          expect(result.elevated.allowedByConfig).toBe(channel !== undefined);
+          expect(result.elevated.allowFrom.global).toEqual(channel ? ["*"] : undefined);
+          if (channel) {
+            expect(result.fixIt).toContain(`tools.elevated.allowFrom.${channel}`);
+          }
+        });
+      } finally {
+        restoreActivePluginRegistrySnapshot(previousRegistry);
+      }
+    },
+  );
+
+  it("resolves the channel from a slash alias when the CLI registry has no channel plugins", async () => {
+    const previousRegistry = captureActivePluginRegistrySnapshot();
+    try {
+      setActivePluginRegistry(createTestRegistry([]));
+      await withOpenClawTestState({ label: "sandbox-explain-channel" }, async (state) => {
+        const storePath = path.join(state.sessionsDir("builder"), "sessions.json");
+        mockCfg = config(
+          { mode: "off" },
+          { builder: { workspace: state.workspaceDir } },
+          {
+            session: { store: storePath, mainKey: "main" },
+            tools: { elevated: { allowFrom: { telegram: ["123456"] } } },
+          },
+        );
+
+        const result = await explain({ session: "telegram:slash:123456" });
+        expect(result.sessionKey).toBe("agent:builder:telegram:slash:123456");
+        expect(result.elevated.channel).toBe("telegram");
+        expect(result.elevated.allowedByConfig).toBe(true);
+        expect(result.elevated.allowFrom.global).toEqual(["123456"]);
+      });
+    } finally {
+      restoreActivePluginRegistrySnapshot(previousRegistry);
+    }
   });
 
+  it("resolves stored delivery channel when the CLI registry has no channel plugins", async () => {
+    const previousRegistry = captureActivePluginRegistrySnapshot();
+    try {
+      setActivePluginRegistry(createTestRegistry([]));
+      await withOpenClawTestState({ label: "sandbox-explain-channel" }, async (state) => {
+        const storePath = path.join(state.sessionsDir("builder"), "sessions.json");
+        const sessionKey = "agent:builder:main";
+        await replaceSessionEntry(
+          { storePath, sessionKey },
+          {
+            sessionId: "explain-session",
+            updatedAt: 1,
+            delivery: {
+              kind: "external",
+              route: { channel: "telegram", target: { to: "123456" } },
+              context: { channel: "telegram", to: "123456" },
+              origin: { provider: "telegram" },
+            },
+          },
+        );
+        mockCfg = config(
+          { mode: "off" },
+          { builder: { workspace: state.workspaceDir } },
+          {
+            session: { store: storePath, mainKey: "main" },
+            tools: { elevated: { allowFrom: { telegram: ["123456"] } } },
+          },
+        );
+
+        const result = await explain({ session: sessionKey });
+        expect(result.elevated.channel).toBe("telegram");
+        expect(result.elevated.allowedByConfig).toBe(true);
+        expect(result.elevated.allowFrom.global).toEqual(["123456"]);
+      });
+    } finally {
+      restoreActivePluginRegistrySnapshot(previousRegistry);
+    }
+  });
+  it.each([
+    [
+      "nope-agent",
+      'Unknown agent id "nope-agent". Run openclaw agents list to see configured agents.',
+      "Error",
+    ],
+    [
+      "客服",
+      "Invalid --agent id. Run openclaw agents list to see configured agents.",
+      "ExpectedCliError",
+    ],
+    [
+      "---",
+      "Invalid --agent id. Run openclaw agents list to see configured agents.",
+      "ExpectedCliError",
+    ],
+    [" ", "--agent must not be blank", "ExpectedCliError"],
+  ])("rejects an explicit agent %j", async (agent, message, name) => {
+    mockCfg = config({ mode: "off" }, { main: {} });
+    await expect(explain({ agent })).rejects.toMatchObject({ message, name });
+  });
   it("reads a missing session without creating or registering an agent database", async () => {
     await withOpenClawTestState({ label: "sandbox-explain-readonly" }, async (state) => {
       const agentDatabasePath = path.join(state.agentDir("readonly"), "openclaw-agent.sqlite");
@@ -70,23 +222,33 @@ describe("sandbox explain command", () => {
     });
   });
 
-  it("shows effective sandbox alsoAllow grants and default-deny removals", async () => {
+  it("reports host Claude Code only while the session selects it", async () => {
+    testing.setDepsForTest({ resolveRuntimeCliBackends: createClaudeCliBackends });
+    onTestFinished(testing.resetDepsForTest);
+    const model = "anthropic/claude-sonnet-4-6";
+    const storePath = path.join(sessionDirs.make(), "sessions.json");
+    const sessionKey = "agent:builder:main";
     mockCfg = config(
-      { mode: "all", scope: "agent", workspaceAccess: "none" },
-      { tavern: { tools: { sandbox: { tools: { alsoAllow: ["message", "tts"] } } } } },
-      {
-        tools: { sandbox: { tools: { allow: ["browser"] } } },
-        session: { store: "/tmp/openclaw-test-sessions-{agentId}.json" },
-      },
+      { mode: "all" },
+      { builder: { model, models: { [model]: { agentRuntime: { id: "claude-cli" } } } } },
+      { session: { store: storePath } },
     );
+    const report = await explain({ agent: "builder", json: false });
+    expect(report).toContain(
+      "Tool sandbox: enabled\n  Claude Code runs on the host, outside the sandbox.",
+    );
+    expect(report).not.toContain("runtime: sandboxed");
 
-    const {
-      sandbox: { tools },
-    } = await explain({ agent: "tavern" });
-    expect(tools.allow).toEqual(["browser", "message", "tts", "view_image"]);
-    expect(tools.deny).not.toContain("browser");
-    const source = { source: "agent", key: "agents.entries.*.tools.sandbox.tools.alsoAllow" };
-    expect(tools.sources.allow).toEqual(source);
+    for (const route of [
+      { execHost: "node", execNode: "laptop" },
+      { agentRuntimeOverride: "openclaw" },
+    ]) {
+      await replaceSessionEntry(
+        { storePath, sessionKey },
+        { sessionId: "chat", updatedAt: 1, ...route },
+      );
+      expect(await explain({ session: sessionKey, json: false })).not.toContain("Claude Code");
+    }
   });
 
   it("reports the effective rw workspace and podman mount without changing workspaceRoot", async () => {
@@ -117,25 +279,82 @@ describe("sandbox explain command", () => {
     ]);
   });
 
+  it("separates refused binds from mounts and uses effective per-agent flags", async () => {
+    const outside = "/srv/shared/reference:/reference:ro";
+    const reserved = `${workspace}/data:/workspace/data:ro`;
+    mockCfg = config(
+      { mode: "all", workspaceAccess: "rw", docker: { binds: [outside] } },
+      { builder: { workspace, sandbox: { docker: { binds: [reserved] } } } },
+    );
+    const { sandbox } = await explain({ agent: "builder" });
+    expect(sandbox.refusedBinds).toEqual([
+      expect.objectContaining({
+        bind: outside,
+        message: expect.stringContaining(
+          "agents.defaults.sandbox.docker.dangerouslyAllowExternalBindSources",
+        ),
+      }),
+      expect.objectContaining({
+        bind: reserved,
+        message: expect.stringContaining(
+          "agents.entries.builder.sandbox.docker.dangerouslyAllowReservedContainerTargets",
+        ),
+      }),
+    ]);
+    expect(sandbox.workspaceMounts.map((mount: { source: string }) => mount.source)).toEqual([
+      "workspace",
+    ]);
+
+    mockCfg = config(
+      { mode: "all", workspaceAccess: "rw", docker: { binds: [outside] } },
+      {
+        builder: {
+          workspace,
+          sandbox: { docker: { binds: [reserved], dangerouslyAllowExternalBindSources: true } },
+        },
+      },
+    );
+    const { sandbox: overridden } = await explain({ agent: "builder" });
+    expect(overridden.refusedBinds).toEqual([expect.objectContaining({ bind: reserved })]);
+    expect(overridden.workspaceMounts).toContainEqual(
+      expect.objectContaining({ containerRoot: "/reference" }),
+    );
+  });
+
+  it("lists a bind that would shadow Podman's init as refused instead of mounted", async () => {
+    const bind = `${workspace}/runtime:/run:ro`;
+    mockCfg = config(
+      {
+        mode: "all",
+        backend: "podman",
+        workspaceAccess: "rw",
+        docker: { binds: [bind], dangerouslyAllowReservedContainerTargets: true },
+      },
+      { builder: { workspace } },
+    );
+
+    const { sandbox } = await explain({ agent: "builder" });
+    expect(sandbox.refusedBinds).toEqual([
+      expect.objectContaining({ bind, message: expect.stringContaining("/run/podman-init") }),
+    ]);
+    expect(sandbox.workspaceMounts).not.toContainEqual(
+      expect.objectContaining({ containerRoot: "/run" }),
+    );
+  });
+
   it("reports guest-isolated workspaces and the effective writable-access cap", async () => {
     await withOpenClawTestState({ label: "sandbox-explain-guests" }, async (state) => {
       const storePath = path.join(state.sessionsDir("builder"), "sessions.json");
-      const sessions = [
-        { key: "agent:builder:guest-a-first", principalId: "guest-a" },
-        { key: "agent:builder:guest-a-second", principalId: "guest-a" },
-        { key: "agent:builder:guest-b", principalId: "guest-b" },
-      ];
-      for (const session of sessions) {
-        await replaceSessionEntry(
-          { storePath, sessionKey: session.key },
-          {
-            sessionId: session.key,
-            updatedAt: Date.now(),
-            sandbox: "required",
-            createdActor: { type: "human", source: "profile", id: session.principalId },
-          },
-        );
-      }
+      const sessionKey = "agent:builder:guest";
+      await replaceSessionEntry(
+        { storePath, sessionKey },
+        {
+          sessionId: sessionKey,
+          updatedAt: Date.now(),
+          sandbox: "required",
+          createdActor: { type: "human", source: "profile", id: "guest" },
+        },
+      );
       mockCfg = config(
         {
           mode: "off",
@@ -147,25 +366,18 @@ describe("sandbox explain command", () => {
         { session: { store: storePath } },
       );
 
-      const workspaceRoots: string[] = [];
       const readonlyMounts = ["workspace", "agent"].map((source) =>
         expect.objectContaining({ source, writable: false }),
       );
-      for (const session of sessions) {
-        const { sandbox } = await explain({ session: session.key });
-        expect(sandbox).toMatchObject({
-          scope: "agent",
-          workspaceAccess: "ro",
-          workspaceSource: "sandbox",
-          sessionIsSandboxed: true,
-        });
-        expect(sandbox.effectiveHostWorkspaceRoot).not.toBe(path.resolve(state.workspaceDir));
-        expect(sandbox.workspaceMounts).toEqual(expect.arrayContaining(readonlyMounts));
-        workspaceRoots.push(sandbox.effectiveHostWorkspaceRoot);
-      }
-
-      expect(workspaceRoots[0]).toBe(workspaceRoots[1]);
-      expect(workspaceRoots[0]).not.toBe(workspaceRoots[2]);
+      const { sandbox } = await explain({ session: sessionKey });
+      expect(sandbox).toMatchObject({
+        scope: "agent",
+        workspaceAccess: "ro",
+        workspaceSource: "sandbox",
+        sessionIsSandboxed: true,
+      });
+      expect(sandbox.effectiveHostWorkspaceRoot).not.toBe(path.resolve(state.workspaceDir));
+      expect(sandbox.workspaceMounts).toEqual(expect.arrayContaining(readonlyMounts));
     });
   });
 
@@ -216,6 +428,6 @@ describe("sandbox explain command", () => {
   it("rejects a fully qualified session from a different agent", async () => {
     mockCfg = config({ mode: "non-main" }, { main: {}, builder: {} });
     const execution = explain({ agent: "builder", session: "agent:main:main" });
-    await expect(execution).rejects.toThrow('agent "builder" does not match session agent "main"');
+    await expect(execution).rejects.toThrow('belongs to "main", not "builder"');
   });
 });

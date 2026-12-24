@@ -51,27 +51,15 @@ export function isCircuitBreakerOpen(
   if (!entry || entry.consecutiveTimeouts < maxTimeouts) {
     return false;
   }
-  if (Date.now() - entry.lastTimeoutAt >= cooldownMs) {
-    // Cooldown expired — reset and allow one attempt through.
-    timeoutCircuitBreaker.delete(key);
-    return false;
-  }
-  return true;
+  return performance.now() - entry.lastTimeoutAt < cooldownMs;
 }
 
-export function recordCircuitBreakerTimeout(key: string, cooldownMs: number): void {
-  const now = Date.now();
-  for (const [entryKey, entry] of timeoutCircuitBreaker) {
-    if (now - entry.lastTimeoutAt >= cooldownMs) {
-      timeoutCircuitBreaker.delete(entryKey);
-    }
-  }
+export function recordCircuitBreakerTimeout(key: string): void {
   const entry = timeoutCircuitBreaker.get(key);
-  // Reinsertion keeps refreshed keys newer than peers when capacity eviction runs.
   timeoutCircuitBreaker.delete(key);
   timeoutCircuitBreaker.set(key, {
     consecutiveTimeouts: (entry?.consecutiveTimeouts ?? 0) + 1,
-    lastTimeoutAt: now,
+    lastTimeoutAt: performance.now(),
   });
   pruneMapToMaxSize(timeoutCircuitBreaker, DEFAULT_MAX_CACHE_ENTRIES);
 }
@@ -109,8 +97,6 @@ export async function resolveActiveRecallForRun(
 ): Promise<ActiveRecallResult> {
   const existing = activeRecallRuns.get(runId);
   if (existing?.timeoutCleanup) {
-    // A replacement must not reuse managers while the timed-out recall or its
-    // cleanup is still settling; concurrent callers then join the replacement.
     await Promise.allSettled([existing.promise, existing.timeoutCleanup]);
     if (activeRecallRuns.get(runId) === existing) {
       activeRecallRuns.delete(runId);
@@ -135,14 +121,10 @@ export async function resolveActiveRecallForRun(
   };
   activeRecallRuns.set(runId, entry);
   void entry.promise.catch(() => {
-    // Failures before timeout cleanup starts must not poison this run;
-    // timeout-backed entries stay registered until manager cleanup settles.
     if (!entry.timeoutCleanup && activeRecallRuns.get(runId) === entry) {
       activeRecallRuns.delete(runId);
     }
   });
-  // Fulfilled results remain stable through agent_end, including `failed`;
-  // rerunning them would recreate the redundant same-turn recalls this registry prevents.
   return await entry.promise;
 }
 
@@ -194,7 +176,7 @@ export function getCachedResult(cacheKey: string): ActiveRecallResult | undefine
   if (!cached) {
     return undefined;
   }
-  if (cached.expiresAt <= Date.now()) {
+  if (cached.expiresAt <= performance.now()) {
     activeRecallCache.delete(cacheKey);
     return undefined;
   }
@@ -202,7 +184,7 @@ export function getCachedResult(cacheKey: string): ActiveRecallResult | undefine
 }
 
 export function setCachedResult(cacheKey: string, result: ActiveRecallResult, ttlMs: number): void {
-  const now = Date.now();
+  const now = performance.now();
   if (
     activeRecallCache.size >= DEFAULT_MAX_CACHE_ENTRIES ||
     now - lastActiveRecallCacheSweepAt >= CACHE_SWEEP_INTERVAL_MS
@@ -210,9 +192,7 @@ export function setCachedResult(cacheKey: string, result: ActiveRecallResult, tt
     sweepExpiredCacheEntries(now);
     lastActiveRecallCacheSweepAt = now;
   }
-  if (activeRecallCache.has(cacheKey)) {
-    activeRecallCache.delete(cacheKey);
-  }
+  activeRecallCache.delete(cacheKey);
   activeRecallCache.set(cacheKey, {
     expiresAt: now + ttlMs,
     result,
@@ -241,15 +221,4 @@ export function toSingleLineErrorMessage(error: unknown): string {
 
 export function shouldCacheResult(result: ActiveRecallResult): boolean {
   return result.status === "ok" && result.summary.length > 0;
-}
-
-export function resetActiveRecallStateForTests(): void {
-  activeRecallCache.clear();
-  activeRecallRuns.clear();
-  timeoutCircuitBreaker.clear();
-  lastActiveRecallCacheSweepAt = 0;
-}
-
-export function getCircuitBreakerEntry(key: string): CircuitBreakerEntry | undefined {
-  return timeoutCircuitBreaker.get(key);
 }

@@ -23,12 +23,11 @@ export type PluginDoctorCompatibilityResult = {
 export type PluginDoctorCompatibilityOptions = {
   env?: NodeJS.ProcessEnv;
   startup?: boolean;
-  historicalWebhookListeners?: boolean;
+  historicalWebhookListeners?: boolean | "preserve-configured";
   historicalWebhookCompletion?: HistoricalWebhookCompletion;
   onInspectedPlugin?: (pluginId: string, hasConfigRepair: boolean) => void;
 };
 
-/** Selection and order belong to callers; every hook transforms a private candidate. */
 export function applyPluginDoctorCompatibilitySequence(
   config: OpenClawConfig,
   entries: Iterable<{
@@ -47,7 +46,6 @@ export function applyPluginDoctorCompatibilitySequence(
     const candidate = cloneConfigWithResolutionFacts(next);
     try {
       const normalized = normalizeCompatibilityConfig({ cfg: candidate });
-      // Follow-on repairs must not publish edits the hook declined to report.
       const reported = {
         ...normalized,
         config: normalized?.changes.length ? normalized.config : next,
@@ -68,7 +66,6 @@ export function applyPluginDoctorCompatibilitySequence(
   return { config: next, changes, ...(warnings.length ? { warnings } : {}) };
 }
 
-/** Apply resolved declarations without coupling the compatibility owner to registry loading. */
 export function applyResolvedPluginDoctorCompatibilityMigrations(
   cfg: OpenClawConfig,
   entries: readonly {
@@ -85,7 +82,11 @@ export function applyResolvedPluginDoctorCompatibilityMigrations(
   },
 ): PluginDoctorCompatibilityResult {
   const applyHistoricalWebhookPins = params.historicalWebhookListeners
-    ? createHistoricalWebhookPinMigration(params.env, params.historicalWebhookCompletion)
+    ? createHistoricalWebhookPinMigration(
+        params.env,
+        params.historicalWebhookCompletion,
+        params.historicalWebhookListeners === "preserve-configured",
+      )
     : undefined;
   const initialized = applyHistoricalWebhookPins
     ? applyHistoricalWebhookPins({ config: cfg, changes: [] }, undefined, params)

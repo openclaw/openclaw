@@ -1,10 +1,10 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import {
   createEmbeddedRunHandle as createHandle,
   registerTestEmbeddedRun,
   testing as embeddedTesting,
 } from "../../agents/embedded-agent-runner/runs.test-support.js";
+import { createEnteredGate, createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import type {
   ReplyBackendMessageInjectionV2 as Injection,
   ReplyToolAuthorityOverlay as Overlay,
@@ -107,11 +107,7 @@ it.each([
         },
         mode,
         text: "also check the migration",
-        getToolAuthorityOverlay: () => ({
-          senderIsOwner: true,
-          disableTools: false,
-          traceAuthorized: false,
-        }),
+        getToolAuthorityOverlay: () => authority(true),
         prepareToolAuthorityOverlay: async () => {
           await Promise.resolve();
           context = "prepared legacy Talk context";
@@ -199,7 +195,7 @@ it.each([
   "orders $first then $second preparation through invocation, before delivery ($transition)",
   async ({ first, second, transition }) => {
     vi.useFakeTimers();
-    const entered = createDeferredCore();
+    const entered = createTestCheckpoint();
     const release = createDeferredCore();
     const delivered = createDeferredCore();
     const calls: string[] = [];
@@ -269,7 +265,7 @@ it.each([
     };
     try {
       const firstResult = send(first, "first");
-      await awaitGateBeforeSettlement(entered.promise, firstResult, "first projection not entered");
+      await entered.waitBefore(firstResult, "first projection not entered");
       void send(second, "second");
       await vi.advanceTimersByTimeAsync(0);
       expect([calls, recorded]).toEqual([[], []]);
@@ -342,11 +338,7 @@ it("classifies refused caller policy projection as an authority mismatch before 
       text: "refused",
       options: {
         isInboundUserMessage: true,
-        toolAuthorityOverlay: {
-          senderIsOwner: false,
-          disableTools: false,
-          traceAuthorized: false,
-        },
+        toolAuthorityOverlay: authority(),
       },
     }),
   ).resolves.toMatchObject({ status: "rejected", reason: "tool_authority_mismatch" });
@@ -377,61 +369,37 @@ it.each([
     const operation = createOperation({ sessionId: talkSessionId, sessionKey: talkSessionKey });
     await operation.bindToolAuthoritySnapshotAsync(prepareReplyToolAuthority(run));
     const fingerprint = await operation.bindToolAuthorityRouteAsync(run.run);
-    const entered = createDeferredCore();
-    const resume = createDeferredCore();
+    const enteredGate = createEnteredGate();
     const enqueue = vi.fn();
-    const waitForCaller = async () => {
-      entered.resolve();
-      await resume.promise;
-    };
-    const injection: Injection = {
-      version: 2,
-      isAvailable: () => true,
-      queueMessage: async (text, options, assertCurrent) => {
+    const waitForCaller = enteredGate.wait;
+    const handle = makeBackend(
+      talkSessionId,
+      fingerprint,
+      async (text, assertCurrent, prepareCurrent, options) => {
         if (acceptBeforeRevocation) {
+          if (prepareCurrent) {
+            await prepareCurrent();
+          }
           assertCurrent();
           enqueue(text);
           options?.onQueueAccepted?.(true);
         }
         await waitForCaller();
+        if (prepareCurrent) {
+          await prepareCurrent();
+        }
         assertCurrent();
         if (!acceptBeforeRevocation) {
           enqueue(text);
         }
       },
-      ...(backend === "prepared"
-        ? {
-            queueMessageAsync: (async (text, options, preparation) => {
-              if (acceptBeforeRevocation) {
-                await preparation.prepareCurrent();
-                preparation.assertCurrent();
-                enqueue(text);
-                options?.onQueueAccepted?.(true);
-              }
-              await waitForCaller();
-              await preparation.prepareCurrent();
-              preparation.assertCurrent();
-              if (!acceptBeforeRevocation) {
-                enqueue(text);
-              }
-            }) satisfies NonNullable<Injection["queueMessageAsync"]>,
-          }
-        : {}),
-    };
-    const handle = {
-      ...createHandle({ runId: talkSessionId, toolAuthorityFingerprint: fingerprint }),
-      kind: "embedded" as const,
-      cancel() {},
-      messageInjectionV2: injection,
-    };
+      backend === "prepared",
+    );
     registerTestEmbeddedRun(talkSessionId, handle, talkSessionKey, undefined, undefined, operation);
     operation.setPhase("running");
     let overlay: Overlay = {
       messageProvider: "telegram",
-      senderId: "talk-requester",
-      senderIsOwner: false,
-      disableTools: false,
-      traceAuthorized: false,
+      ...authority(false, "talk-requester"),
     };
     const outcome = controlTalk({
       sessionKey: talkSessionKey,
@@ -440,15 +408,11 @@ it.each([
       getToolAuthorityOverlay: () => overlay,
     });
     try {
-      await awaitGateBeforeSettlement(
-        entered.promise,
-        outcome,
-        "Talk did not reach backend preparation",
-      );
+      await enteredGate.waitForEntry(outcome, "Talk did not reach backend preparation");
       if (revoked) {
         overlay = { ...overlay, disableTools: true };
       }
-      resume.resolve();
+      enteredGate.release();
       await expect(outcome).resolves.toMatchObject({
         queued: !revoked || acceptBeforeRevocation,
         ...(acceptBeforeRevocation ? { ok: false, reason: "delivery_unconfirmed" } : {}),
@@ -459,7 +423,7 @@ it.each([
         expect(enqueue).toHaveBeenCalledExactlyOnceWith(run.prompt);
       }
     } finally {
-      resume.resolve();
+      enteredGate.release();
       await outcome;
       operation.complete();
     }

@@ -127,8 +127,6 @@ function rewriteModelRefString(
 }
 
 export function setRecordEntry(record: Record<string, unknown>, key: string, value: unknown): void {
-  // Config dictionaries can contain hostile keys; define own properties so
-  // rebuilding or copying them never invokes Object.prototype setters.
   Object.defineProperty(record, key, {
     configurable: true,
     enumerable: true,
@@ -138,8 +136,6 @@ export function setRecordEntry(record: Record<string, unknown>, key: string, val
 }
 
 function sanitizeModelRefMapEntry(value: unknown): unknown {
-  // Collisions combine both entries before recursive ref rewriting, so blocked
-  // keys must be removed at every depth on both sides of the merge.
   if (Array.isArray(value)) {
     return value.map(sanitizeModelRefMapEntry);
   }
@@ -234,8 +230,6 @@ function rewriteModelRefMapKeys(
       changed = true;
     }
     if (upgradedKey && !Object.hasOwn(next, nextKey) && Object.hasOwn(record, nextKey)) {
-      // Seed the canonical entry before its retired aliases so canonical conflict
-      // precedence and per-alias change reporting do not depend on authored key order.
       setRecordEntry(next, nextKey, record[nextKey]);
       consumedCanonicalKeys.add(nextKey);
     }
@@ -445,7 +439,7 @@ export function rewriteModelRefs(
 }
 
 export const MODEL_REF_CANONICALIZATION_MESSAGE =
-  'Configured retired or noncanonical model refs are no longer in the bundled catalogs; run "openclaw doctor --fix" to upgrade them.';
+  'Configured model refs use noncanonical spellings; run "openclaw doctor --fix" to normalize them.';
 
 export function rewriteKnownModelRefs(
   value: unknown,

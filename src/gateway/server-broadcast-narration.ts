@@ -6,6 +6,7 @@ import type { SessionNarrationEvent } from "../../packages/gateway-protocol/src/
 import { stripInternalRuntimeContext } from "../agents/internal-runtime-context.js";
 import { extractAssistantPhaseText } from "../shared/chat-message-content.js";
 import { sanitizeAssistantVisibleTextWithProfile } from "../shared/text/assistant-visible-text.js";
+import { isPlainEventPayload } from "./server-broadcast-scopes.js";
 import type {
   GatewayBroadcastOpts,
   GatewayBroadcastToConnIdsFn,
@@ -41,7 +42,6 @@ type NarrationProjection = {
   digest?: SessionNarrationEvent;
 };
 
-/** Per-session pacing retains only the newest publication, never token queues. */
 export function createGatewayNarrationDelivery(params: {
   clients: GatewayClientRegistry;
   sessionMessageSubscribers?: SessionMessageSubscriberRegistry;
@@ -94,7 +94,6 @@ export function createGatewayNarrationDelivery(params: {
     if (baselineOnly || !connection) {
       return;
     }
-    // A new intent cannot inherit queued text from the previous subscription.
     for (const [sessionKey, state] of connection.sessions) {
       if (state.subscriptionKeys.includes(key)) {
         cancelPending(state);
@@ -132,8 +131,6 @@ export function createGatewayNarrationDelivery(params: {
     if (projection.digest) {
       return projection.digest;
     }
-    // Filter the complete snapshot before slicing: a tail can start inside a
-    // hidden block whose opening marker no longer fits in the bounded digest.
     const visible = stripInternalRuntimeContext(
       sanitizeAssistantVisibleTextWithProfile(
         extractAssistantPhaseText(payload.message) ?? "",
@@ -175,8 +172,6 @@ export function createGatewayNarrationDelivery(params: {
     }
     state.lastSentAt = Date.now();
     state.last = digest;
-    // Re-enter the normal broadcaster so delayed delivery rechecks scopes,
-    // sharing, subscription mode, socket liveness, and slow-consumer policy.
     params.send("session.narration", digest, new Set([client.connId]), {
       sessionKeys,
       agentId: projection.agentId,
@@ -187,6 +182,38 @@ export function createGatewayNarrationDelivery(params: {
 
   return {
     isNarration,
+    prepareNarrationPayload: (event: string, payload: unknown) => {
+      if (
+        event === "agent" &&
+        isPlainEventPayload(payload) &&
+        isPlainEventPayload(payload.data) &&
+        ((payload.stream === "lifecycle" && payload.data.phase === "waiting-approval") ||
+          (payload.stream === "approval" && payload.data.phase === "requested")) &&
+        Object.hasOwn(payload.data, "command")
+      ) {
+        const { command: _command, ...data } = payload.data;
+        return () => ({ ...payload, data });
+      }
+      if (
+        (event !== "agent" && event !== "session.tool") ||
+        !isPlainEventPayload(payload) ||
+        payload.stream !== "tool" ||
+        !isPlainEventPayload(payload.data)
+      ) {
+        return undefined;
+      }
+      const toolData = payload.data;
+      return () => {
+        const {
+          args: _args,
+          diff: _diff,
+          partialResult: _partial,
+          result: _result,
+          ...data
+        } = toolData;
+        return { ...payload, data };
+      };
+    },
     consume: (
       client: GatewayWsClient,
       event: string,
@@ -194,11 +221,20 @@ export function createGatewayNarrationDelivery(params: {
       sessionKeys: readonly string[],
       opts?: GatewayBroadcastOpts,
     ): boolean => {
+      if (event === "session.narration") {
+        return !isNarration(client.connId, sessionKeys);
+      }
+      if (
+        event !== "chat" &&
+        event !== "agent" &&
+        event !== "session.tool" &&
+        event !== "session.observer"
+      ) {
+        return false;
+      }
       if (!isRecord(payload) || !isNarration(client.connId, sessionKeys)) {
         return false;
       }
-      // The chat projection owns visible assistant text; raw assistant events
-      // duplicate it and can include text intentionally hidden from chat.
       if (event === "agent") {
         if (payload.stream === "assistant" || payload.stream === "thinking") {
           return true;
@@ -230,7 +266,6 @@ export function createGatewayNarrationDelivery(params: {
             typeof payload.data.name === "string" &&
             payload.data.name.trim().length > 0))
       ) {
-        // Delayed text cannot overtake newer activity. Keep the existing pacing window.
         cancelPending(pendingState);
       }
       if (event !== "chat" || typeof payload.runId !== "string") {
@@ -260,8 +295,7 @@ export function createGatewayNarrationDelivery(params: {
         if (delay <= 0) {
           flush(client, state);
         } else if (!state.timer) {
-          state.timer = setTimeout(() => flush(client, state), delay);
-          state.timer.unref?.();
+          state.timer = setTimeout(() => flush(client, state), delay).unref();
         }
       }
       return delta;

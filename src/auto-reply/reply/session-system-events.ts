@@ -10,15 +10,14 @@ import {
   formatZonedTimestamp,
   resolveTimezone,
 } from "../../infra/format-time/format-datetime.ts";
-import { isExecCompletionSystemEvent } from "../../infra/heartbeat-events-filter.js";
 import {
   isSystemEventStoreCurrent,
   resolveSystemEventQueueKey,
 } from "../../infra/system-event-ownership.js";
 import {
-  consumeSelectedSystemEventEntries,
+  adoptSelectedSystemEventEntries,
   isSystemEventTurnOwned,
-  peekSystemEventEntries,
+  peekDeliverableSystemEventEntries,
   type SystemEvent,
 } from "../../infra/system-events.js";
 import { SESSION_CREATED_NOTICE_CONTEXT_PREFIX } from "../../sessions/session-state-event-kinds.js";
@@ -30,17 +29,14 @@ function compactSystemEvent(event: SystemEvent): string | null {
   if (!trimmed) {
     return null;
   }
-  // Creation metadata may mention heartbeat work; it is not a retired wake prompt.
   if (event.contextKey?.startsWith(SESSION_CREATED_NOTICE_CONTEXT_PREFIX)) {
     return trimmed;
   }
   const lower = normalizeLowercaseStringOrEmpty(trimmed);
-  // Keep retired heartbeat prompts out of replayed legacy system events.
   if (
     lower.includes("reason periodic") ||
     lower.startsWith("read heartbeat.md") ||
-    lower.includes("heartbeat poll") ||
-    lower.includes("heartbeat wake")
+    /^heartbeat (?:poll|wake)/i.test(trimmed)
   ) {
     return null;
   }
@@ -83,7 +79,6 @@ function formatSystemEventTimestamp(ts: number, cfg: OpenClawConfig) {
   );
 }
 
-/** Drain queued system events, format as `System:` lines, return the block text (or undefined). */
 export async function drainFormattedSystemEvents(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -91,18 +86,15 @@ export async function drainFormattedSystemEvents(params: {
   isMainSession: boolean;
   isNewSession: boolean;
   events?: readonly SystemEvent[];
-  deferredEventIds?: readonly string[];
   onEventsAdmitted?: (events: readonly SystemEvent[]) => void;
 }): Promise<string | undefined> {
   const systemLines: string[] = [];
   const queueKey = resolveSystemEventQueueKey(params.sessionKey, params.agentId);
-  // Claimed turns and legacy exec wakes retain their own execution and delivery owner.
-  const queued = consumeSelectedSystemEventEntries(
+  const queued = adoptSelectedSystemEventEntries(
     queueKey,
-    (params.events ?? peekSystemEventEntries(queueKey)).filter(
-      (event) => !isSystemEventTurnOwned(queueKey, event) && !isExecCompletionSystemEvent(event),
+    (params.events ?? peekDeliverableSystemEventEntries(queueKey)).filter(
+      (event) => !isSystemEventTurnOwned(queueKey, event),
     ),
-    { deferredEventIds: params.deferredEventIds },
   );
   params.onEventsAdmitted?.(queued);
   const sessionStateNotices = queued.flatMap((event) => {
@@ -117,7 +109,6 @@ export async function drainFormattedSystemEvents(params: {
     await acknowledgeSessionStateNotices(params.sessionKey, sessionStateNotices);
   }
   for (const event of queued) {
-    // A same-store resolver handoff does not retire already-consumed events.
     if (!isSystemEventStoreCurrent(params.sessionKey, event.sessionStorePath, params.agentId)) {
       continue;
     }
@@ -126,15 +117,10 @@ export async function drainFormattedSystemEvents(params: {
       continue;
     }
     const timestamp = `[${formatSystemEventTimestamp(event.ts, params.cfg)}]`;
-    // Inbound text is deliberately not rewritten to neutralize look-alike `System:` lines.
-    // Role separation plus external-content wrapping is the boundary.
-    // This is an explicit product decision.
     for (const [index, subline] of compacted.split("\n").entries()) {
       systemLines.push(`System: ${index === 0 ? `${timestamp} ` : ""}${subline}`);
     }
   }
-  // Each sub-line gets its own prefix so continuation lines can't be mistaken
-  // for regular user content.
   const summaryLines =
     params.isMainSession && params.isNewSession
       ? (await buildChannelSummary(params.cfg)).flatMap((line) =>

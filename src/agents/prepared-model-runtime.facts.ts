@@ -1,5 +1,3 @@
-import fs from "node:fs";
-import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import {
@@ -11,6 +9,10 @@ import { hashRuntimeConfigValue } from "../config/runtime-snapshot.js";
 import { projectConfigOntoRuntimeSourceSnapshot } from "../config/runtime-source-projection.js";
 import { prepareMediaCapabilityProviders } from "../plugins/capability-provider-runtime.js";
 import { normalizePluginsConfig } from "../plugins/config-state.js";
+import {
+  createPluginGenerationMetrics,
+  withPluginGenerationMetrics,
+} from "../plugins/plugin-generation-metrics.js";
 import { resolvePluginMetadataSnapshotAsync } from "../plugins/plugin-metadata-snapshot.js";
 import {
   getPreparedMessageToolCatalog,
@@ -24,6 +26,7 @@ import { resolveRuntimeSyntheticAuthProviderRefs } from "../plugins/synthetic-au
 import { prepareAmbientAgentCredentialsForDiscovery } from "./agent-auth-discovery.js";
 import { discoverModelsFromCapturedSources } from "./agent-model-discovery.js";
 import { withAgentRosterFactsBatch } from "./agent-scope-config.js";
+import { isFailedOAuthRefreshFence } from "./auth-profiles/oauth-refresh-marker.js";
 import { getPreparedRuntimeAuthProfileStoreSnapshotCore } from "./auth-profiles/runtime-snapshots.js";
 import {
   createBundledStaticCatalogModelResolver,
@@ -33,6 +36,7 @@ import { createStaticModelIdMatcher } from "./embedded-agent-runner/model.static
 import { modelCatalogRowToEntry } from "./model-catalog-entry.js";
 import { loadManifestModelProviderConfigs } from "./model-catalog-manifest.js";
 import { parseConfiguredModelVisibilityEntries } from "./model-selection-shared.js";
+import { captureModelsJsonSource } from "./models-config-state.js";
 import { prepareImplicitProviderStaticCatalog } from "./models-config.providers.implicit.js";
 import { loadPersistedPluginModelCatalogs } from "./plugin-model-catalog-execution.js";
 import { resolvePluginModelCatalogOwnerPluginId } from "./plugin-model-catalog.js";
@@ -40,7 +44,6 @@ import { prepareAgentFacts } from "./prepared-model-runtime.agent-facts.js";
 import type {
   PreparedModelRuntimeAgentBaseFacts,
   PreparedModelRuntimeAgentFacts,
-  PreparedModelRuntimeCatalogFacts,
 } from "./prepared-model-runtime.catalog-contract.js";
 import { prepareCapturedRuntimeFacts } from "./prepared-model-runtime.configured-catalog.js";
 import { completeConfiguredRuntimeModels } from "./prepared-model-runtime.configured-completion.js";
@@ -57,7 +60,6 @@ import {
   prepareWorkspacePluginRegistries,
   type PreparedInboundRegistryLoader,
 } from "./prepared-model-runtime.inbound-registry.js";
-import { hasSameOAuthProviderGeneration } from "./prepared-model-runtime.oauth-providers.js";
 import {
   prepareOwnedPluginLoadContext,
   prepareOwnedPluginMetadataSnapshotParams,
@@ -76,7 +78,7 @@ import type {
   PreparedModelRuntimeInput,
   PreparedModelRuntimePluginGeneration,
 } from "./prepared-model-runtime.types.js";
-import { AuthStorage } from "./sessions/auth-storage.js";
+import type { AuthStorage } from "./sessions/auth-storage.core.js";
 
 type PreparedConfiguredModelRegistry = {
   oauthProviders: ReturnType<AuthStorage["getOAuthProviders"]>;
@@ -113,6 +115,7 @@ export async function prepareWorkspaceBuildGroup(
   buildStats: Pick<
     PreparedModelRuntimeBuildStats,
     | "runtimePluginMs"
+    | "pluginPreparation"
     | "pluginMetadataMs"
     | "staticProviderCatalogMs"
     | "ambientCredentialsMs"
@@ -165,20 +168,22 @@ export async function prepareWorkspaceBuildGroup(
     new PreparedModelRuntimeBuildResources(retainPreparedPluginRegistry);
   await using _ = options.registryResources ? undefined : registryResources;
   registryResources.retainGeneration(reusablePluginGeneration);
-  // Borrowing spans the caller's construction; registry acquisition is selected independently.
-  const preparingRegistries = prepareWorkspacePluginRegistries(
-    input,
-    pluginMetadataSnapshot,
-    (registry) => registryResources.retainRegistry(registry),
-    loadInboundPluginRegistry,
-    preferBuiltPluginArtifacts,
-    reusablePluginGeneration,
-    options.getConfiguredHarnessRuntimes,
-    undefined,
-    options.loadRuntimeRegistry,
-  );
+  const preparationMetrics = createPluginGenerationMetrics();
   const { inboundPluginRegistry, runtimePluginRegistry, primaryRegistry } =
-    preparingRegistries instanceof Promise ? await preparingRegistries : preparingRegistries;
+    await withPluginGenerationMetrics(preparationMetrics, () =>
+      prepareWorkspacePluginRegistries(
+        input,
+        pluginMetadataSnapshot,
+        (registry) => registryResources.retainRegistry(registry),
+        loadInboundPluginRegistry,
+        preferBuiltPluginArtifacts,
+        reusablePluginGeneration,
+        options.getConfiguredHarnessRuntimes,
+        undefined,
+        options.loadRuntimeRegistry,
+        options.signal,
+      ),
+    );
   const reuseRuntimeFacts =
     reusablePluginGeneration && runtimePluginRegistry === reusablePluginGeneration.pluginRegistry;
   const resources = primaryRegistry && getPluginRegistryInspectionResources(primaryRegistry);
@@ -187,6 +192,7 @@ export async function prepareWorkspaceBuildGroup(
       ? Object.freeze({ registry: primaryRegistry, resources })
       : undefined;
   const runtimePluginMs = performance.now() - runtimePluginStartedAt;
+  const pluginPreparation = { ...preparationMetrics };
   prepareOwnedPluginLoadContext(
     input,
     env,
@@ -237,22 +243,30 @@ export async function prepareWorkspaceBuildGroup(
       (options.providerDiscoveryProviderIds ?? []).map(normalizeProviderId).filter(Boolean),
     );
     const configuredModelRefs: ConfiguredModelRef[] = [];
+    const configuredScopes = new Map<
+      PreparedModelRuntimeInput,
+      Parameters<typeof prepareAgentFacts>[2]
+    >();
     for (const candidate of inputs) {
       await nextTurn();
       options.assertCurrent?.(candidate);
       const { config, agentId } = candidate;
-      for (const provider of withAgentRosterFactsBatch(config, () => {
+      const scope = withAgentRosterFactsBatch(config, () => {
         const refs = collectPreparedModelRuntimeConfiguredRefs(
           config,
           agentId,
           candidate.readOnly ? candidate.runtimePluginSelections : undefined,
         );
         configuredModelRefs.push(...refs);
-        return [
+        const providerIds = [
           ...collectPreparedModelRuntimeProviderIds(config, {}, false, refs, agentId),
           ...parseConfiguredModelVisibilityEntries({ cfg: config, agentId }).providerWildcards,
+          ...(options.providerDiscoveryProviderIds ?? []).map(normalizeProviderId).filter(Boolean),
         ];
-      })) {
+        return { configuredModelRefs: refs, providerIds };
+      });
+      configuredScopes.set(candidate, scope);
+      for (const provider of scope.providerIds) {
         configuredProviders.add(provider);
       }
     }
@@ -291,8 +305,6 @@ export async function prepareWorkspaceBuildGroup(
       !reuseRuntimeFacts &&
       runtimePluginRegistry?.providers.length
     ) {
-      // Selected owners may supply synthetic auth absent from startup's configured
-      // providers. Carry those exact handles through refresh without rediscovery.
       preparedStaticProviderCatalog = Object.freeze({
         entries: preparedStaticProviderCatalog?.entries ?? [],
         providers: Object.freeze([
@@ -311,7 +323,6 @@ export async function prepareWorkspaceBuildGroup(
       ? 0
       : performance.now() - staticProviderCatalogStartedAt;
     const preparedSyntheticAuthProviders = preparedStaticProviderCatalog?.providers ?? [];
-    // Static Gateway publication consumes discovery entrypoints; the run owns activation.
     const ambientCredentialsStartedAt = performance.now();
     reportStage("ambient credentials");
     const ambientCredentials = await prepareAmbientAgentCredentialsForDiscovery({
@@ -357,11 +368,10 @@ export async function prepareWorkspaceBuildGroup(
       agentBaseFacts.push(
         await prepareAgentFacts(
           candidate,
-          catalogMode,
           ambientCredentials,
+          configuredScopes.get(candidate)!,
           () => options.assertCurrent?.(candidate),
-          options.providerDiscoveryProviderIds,
-          options.includeCredentialProviders,
+          options.includeCredentialProviders ?? catalogMode === "live",
         ),
       );
     }
@@ -416,7 +426,15 @@ export async function prepareWorkspaceBuildGroup(
         ...new Set(
           (facts.input.config.models?.mode === "replace"
             ? []
-            : [...facts.providerIds, ...Object.keys(facts.credentials).map(normalizeProviderId)]
+            : [
+                ...facts.providerIds,
+                ...Object.keys(facts.credentials).map(normalizeProviderId),
+                ...Object.values(facts.authStore.profiles).flatMap((profile) =>
+                  profile.type === "oauth" && isFailedOAuthRefreshFence(profile)
+                    ? [normalizeProviderId(profile.provider)]
+                    : [],
+                ),
+              ]
           ).flatMap((provider) => {
             const pluginId = resolvePluginModelCatalogOwnerPluginId({
               providerId: provider,
@@ -453,6 +471,7 @@ export async function prepareWorkspaceBuildGroup(
       agentFacts,
       buildStats: {
         runtimePluginMs,
+        pluginPreparation,
         pluginMetadataMs,
         staticProviderCatalogMs,
         ambientCredentialsMs,
@@ -462,7 +481,6 @@ export async function prepareWorkspaceBuildGroup(
       pluginGeneration,
     };
   };
-  // Await preparation before releasing any locally owned registry resources.
   return await withPluginRuntimeGenerationScope(
     {
       metadataSnapshot: pluginMetadataSnapshot,
@@ -472,44 +490,56 @@ export async function prepareWorkspaceBuildGroup(
   );
 }
 
-export function captureModelsJsonContents(agentDir: string): string | null {
-  try {
-    return fs.readFileSync(path.join(agentDir, "models.json"), "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-      return null;
-    }
-    throw error;
-  }
-}
-/** Record discovery scope before config projection or auth-owner publication can replace it. */
-export function preparedModelInventoryKey(input: PreparedModelRuntimeInput): string {
+export function preparedModelInventoryKeys(input: PreparedModelRuntimeInput) {
   const { models, auth, env } = input.config;
-  const plugins = normalizePluginsConfig(input.config.plugins);
-  for (const entry of Object.values(plugins.entries)) {
-    entry.config ??= {};
-  }
-  return fingerprintPreparedRuntimeFacts({
+  const normalized = normalizePluginsConfig(input.config.plugins);
+  const plugins = {
+    ...normalized,
+    entries: Object.fromEntries(
+      Object.entries(normalized.entries).map(([id, entry]) => [
+        id,
+        entry.config === undefined || entry.config === null ? { ...entry, config: {} } : entry,
+      ]),
+    ),
+  };
+  const scope = fingerprintPreparedRuntimeFacts({
     ...input,
     config: { models, auth, env, plugins },
-    configuredModelRefs: collectConfiguredModelRefs(input.config),
     env: input.env ?? process.env,
     runtimePluginSelections: undefined,
     order:
       getPreparedRuntimeAuthProfileStoreSnapshotCore(input.agentDir, input.inheritedAuthDir)
         ?.order ?? {},
   });
+  const refs = collectConfiguredModelRefs(input.config);
+  const inventoryRefs = refs.filter((ref) => {
+    const entry = input.config.agents?.defaults?.models?.[ref.value];
+    return (
+      ref.path !== `agents.defaults.models.${ref.value}` ||
+      !entry ||
+      Object.keys(entry).some((key) => key !== "alias")
+    );
+  });
+  const attemptKey = fingerprintPreparedRuntimeFacts([scope, refs]);
+  return {
+    attemptKey,
+    inventoryKey:
+      inventoryRefs.length === refs.length
+        ? attemptKey
+        : fingerprintPreparedRuntimeFacts([scope, inventoryRefs]),
+  };
 }
 export async function prepareConfiguredRuntimeFactsBatch(params: {
   agentFacts: readonly PreparedModelRuntimeAgentFacts[];
   pluginGeneration: PreparedModelRuntimePluginGeneration;
   assertCurrent?: (input: PreparedModelRuntimeInput) => void;
   registries?: PreparedConfiguredModelRegistries;
-}): Promise<{
-  catalogs: Map<PreparedModelRuntimeInput, PreparedModelRuntimeCatalogFacts>;
-  registryCount: number;
-}> {
-  const catalogs = new Map<PreparedModelRuntimeInput, PreparedModelRuntimeCatalogFacts>();
+  ownedCatalogProviders?: ReadonlyMap<PreparedModelRuntimeInput, readonly string[]>;
+}) {
+  const catalogs = new Map<
+    PreparedModelRuntimeInput,
+    ReturnType<typeof prepareCapturedRuntimeFacts>
+  >();
   let registryCount = 0;
   const preparedStaticProviderConfigs = resolvePreparedProviderStaticConfigs(
     params.pluginGeneration.preparedStaticProviderCatalog,
@@ -524,10 +554,8 @@ export async function prepareConfiguredRuntimeFactsBatch(params: {
   for (const facts of params.agentFacts) {
     await nextTurn();
     params.assertCurrent?.(facts.input);
-    const modelsJsonContents = captureModelsJsonContents(facts.input.agentDir);
-    // Signed-in providers browse known manifest rows until their account listing publishes. Scope
-    // by current credentials: config reloads (API-key sign-in rewrites auth.profiles) leave
-    // credential-only providers out of facts.providerIds.
+    const excludeGeneratedProviderIds = params.ownedCatalogProviders?.get(facts.input) ?? [];
+    const { contents: modelsJsonContents } = await captureModelsJsonSource(facts.input.agentDir);
     const staticProviderConfigs = {
       ...loadManifestModelProviderConfigs({
         config: facts.input.config,
@@ -537,7 +565,6 @@ export async function prepareConfiguredRuntimeFactsBatch(params: {
       ...preparedStaticProviderConfigs,
     };
     const oauthProviders = facts.templateAuthStorage.getOAuthProviders();
-    // Root files remain authored inventory even when static preparation returned an empty result.
     const pluginCatalogs = await loadPersistedPluginModelCatalogs(
       facts.input.agentDir,
       facts.configuredGeneratedCatalogPluginIds,
@@ -550,11 +577,26 @@ export async function prepareConfiguredRuntimeFactsBatch(params: {
       credentials: facts.credentials,
       modelsJsonContents,
       pluginCatalogs,
+      excludeGeneratedProviderIds,
       staticProviderConfigs,
     });
     const candidates = registriesBySource.get(key) ?? [];
-    let prepared = candidates.find((candidate) =>
-      hasSameOAuthProviderGeneration(candidate.oauthProviders, oauthProviders),
+    let prepared = candidates.find(
+      ({ oauthProviders: cachedProviders }) =>
+        cachedProviders.length === oauthProviders.length &&
+        cachedProviders.every((provider, index) => {
+          const candidate = oauthProviders[index];
+          return (
+            candidate !== undefined &&
+            provider.id === candidate.id &&
+            provider.name === candidate.name &&
+            provider.usesCallbackServer === candidate.usesCallbackServer &&
+            provider.login === candidate.login &&
+            provider.refreshToken === candidate.refreshToken &&
+            provider.getApiKey === candidate.getApiKey &&
+            provider.modifyModels === candidate.modifyModels
+          );
+        }),
     );
     if (!prepared) {
       prepared = {
@@ -564,6 +606,7 @@ export async function prepareConfiguredRuntimeFactsBatch(params: {
           includePluginCatalogs: true,
           modelsJsonContents,
           pluginCatalogs,
+          excludeGeneratedProviderIds,
           staticProviderConfigs,
           pluginMetadataSnapshot,
           ...(facts.input.workspaceDir ? { workspaceDir: facts.input.workspaceDir } : {}),
@@ -574,19 +617,28 @@ export async function prepareConfiguredRuntimeFactsBatch(params: {
       registryCount += 1;
     }
     const templateModelRegistry = prepared.modelRegistry;
-    const configuredRuntimeModels = completeConfiguredRuntimeModels(
+    const configuredRuntimeModels = await completeConfiguredRuntimeModels(
       facts,
       params.pluginGeneration,
       templateModelRegistry,
+      () => params.assertCurrent?.(facts.input),
     );
+    params.assertCurrent?.(facts.input);
     catalogs.set(
       facts.input,
-      prepareCapturedRuntimeFacts({
-        agentFacts: facts,
-        workspaceFacts: params.pluginGeneration,
-        templateModelRegistry,
-        configuredRuntimeModels,
-      }),
+      withPluginRuntimeGenerationScope(
+        {
+          metadataSnapshot: pluginMetadataSnapshot,
+          pluginRegistry: params.pluginGeneration.pluginRegistry,
+        },
+        () =>
+          prepareCapturedRuntimeFacts({
+            agentFacts: facts,
+            workspaceFacts: params.pluginGeneration,
+            templateModelRegistry,
+            configuredRuntimeModels,
+          }),
+      ),
     );
   }
   return { catalogs, registryCount };

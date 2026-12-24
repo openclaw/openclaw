@@ -14,8 +14,13 @@ import {
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { normalizeAcceptedSessionSpawnResult } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { registerCopilotActiveRun } from "./attempt-active-run.js";
-import { deferBackgroundCompactionCleanup } from "./attempt-cleanup.js";
+import {
+  deferBackgroundCompactionCleanup,
+  disconnectCopilotSession,
+  preserveCopilotAttemptCleanupError,
+} from "./attempt-cleanup.js";
 import {
   createMessageOptions,
   createResult,
@@ -98,11 +103,9 @@ export async function runCopilotExecution(context: {
   let timedOut = false;
   let promptError: Error | undefined;
   let sdkSessionId: string | undefined;
-  // Resumed sessions may predate the atomic journal or survive a crash. Only a
-  // session created under this journal can be deleted after incomplete cleanup.
+  let runtimeArtifact: AgentHarnessAttemptResult["runtimeArtifact"];
   let nativeSessionCreatedFresh = false;
   let nativeSessionHistoryValidated = false;
-  let disconnectError: Error | undefined;
   let handle: PooledClient | undefined;
   let session: SessionLike | undefined;
   let bridge: ReturnType<typeof attachEventBridge> | undefined;
@@ -111,6 +114,8 @@ export async function runCopilotExecution(context: {
   let activeRunRegistrationRef: ReturnType<typeof registerCopilotActiveRun> | undefined;
   let userInputBridgeRef: CopilotUserInputBridge | undefined;
   let cleanupToolBridge: (() => void) | undefined;
+  let settleToolCalls: (() => Promise<void>) | undefined;
+  const detached = input.sessionPersistence === "detached";
   let releaseError: Error | undefined;
   let downgradedFromResume = false;
   let resumeFailureRecovered = false;
@@ -132,7 +137,6 @@ export async function runCopilotExecution(context: {
     aborted = true;
   };
   const abortActiveSession = () => {
-    // Signal and backend cancellation can reach the same native turn.
     if (abortRequested) {
       return;
     }
@@ -159,7 +163,6 @@ export async function runCopilotExecution(context: {
             externalAbort: true,
             messagesSnapshot: messages,
             promptError: undefined,
-            sdkSessionId: undefined,
           }),
         );
       }
@@ -171,7 +174,6 @@ export async function runCopilotExecution(context: {
             `[copilot-attempt] sandbox resolution failed: ${toCopilotError(error).message}`,
             error,
           ),
-          sdkSessionId: undefined,
         }),
       );
     }
@@ -186,7 +188,6 @@ export async function runCopilotExecution(context: {
           "sandbox_cwd_override_unsupported",
           "[copilot-attempt] cwd override is not supported for sandboxed Copilot runs; omit cwd or use the agent workspace as cwd",
         ),
-        sdkSessionId: undefined,
       }),
     );
   }
@@ -221,7 +222,6 @@ export async function runCopilotExecution(context: {
       createResult(input, {
         messagesSnapshot: messages,
         promptError: createPromptError("model_not_supported", toCopilotError(error).message, error),
-        sdkSessionId: undefined,
       }),
     );
   }
@@ -239,7 +239,6 @@ export async function runCopilotExecution(context: {
     | undefined;
   try {
     if (!settledToolFinalization && effectiveCwd && !sandbox?.enabled) {
-      // The native owner resolved this local cwd; prepare before any tools or inference.
       input.hostCapabilities?.prepareContinuationRetryCount?.({ cwd: effectiveCwd });
     }
     params.abortSignal?.addEventListener("abort", abortActiveSession, { once: true });
@@ -281,22 +280,25 @@ export async function runCopilotExecution(context: {
             if (acceptedSessionSpawn) {
               acceptedSessionSpawns.push(acceptedSessionSpawn);
             }
-            await runAgentHarnessAfterToolCallHook({
-              toolName,
-              toolCallId,
-              runId: input.runId,
-              agentId: sessionAgentId,
-              sessionId: input.sessionId,
-              sessionKey: hookContext.sessionKey,
-              channelId: hookContext.channelId,
-              startArgs: args,
-              ...(result !== undefined ? { result } : {}),
-              ...(error ? { error } : {}),
-              startedAt,
-            });
+            if (!completion.pureGate) {
+              await runAgentHarnessAfterToolCallHook({
+                toolName,
+                toolCallId,
+                runId: input.runId,
+                agentId: sessionAgentId,
+                sessionId: input.sessionId,
+                sessionKey: hookContext.sessionKey,
+                channelId: hookContext.channelId,
+                startArgs: args,
+                ...(result !== undefined ? { result } : {}),
+                ...(error ? { error } : {}),
+                startedAt,
+              });
+            }
           },
         });
         cleanupToolBridge = toolBridge.cleanup;
+        settleToolCalls = toolBridge.settle;
         codeModeEngaged = toolBridge.codeModeEngaged;
         promptToolPolicy = toolBridge.promptToolPolicy;
         resultContentSourceByToolName = new Map(
@@ -312,22 +314,30 @@ export async function runCopilotExecution(context: {
             `[copilot-attempt] tool-bridge construction failed: ${toCopilotError(error).message}`,
             error,
           ),
-          sdkSessionId: undefined,
         });
         return finishAttempt(result);
       }
     }
-    handle = await deps.pool.acquire(poolAcquire.key, poolAcquire.options);
+    const artifactRequest =
+      input.captureRuntimeArtifact || input.expectedRuntimeArtifact
+        ? { expected: input.expectedRuntimeArtifact }
+        : undefined;
+    handle = artifactRequest
+      ? await deps.pool.acquire(poolAcquire.key, poolAcquire.options, artifactRequest)
+      : await deps.pool.acquire(poolAcquire.key, poolAcquire.options);
+    runtimeArtifact = handle.runtimeArtifact;
+    if (artifactRequest && !runtimeArtifact) {
+      throw new Error("[copilot] verified attempt requires a captured runtime artifact");
+    }
     const client = handle.client;
     const sessionSetup = await createCopilotSessionSetup({
       attempt: input,
       byokProxy,
       effectiveCwd,
       effectiveWorkspaceDir,
-      hookContext,
+      hookContext: { ...hookContext, sandboxed: sandbox?.enabled === true },
       modelRef,
       messages,
-      operation: deps.operation,
       poolAcquire,
       ringZeroSystemAgentRun,
       promptToolPolicy,
@@ -335,6 +345,7 @@ export async function runCopilotExecution(context: {
       settledToolFinalization,
       signal: params.abortSignal,
     });
+    hookContext.toolNames = sessionSetup.toolNames;
     const {
       attemptInput,
       compactionSessionConfig,
@@ -344,7 +355,9 @@ export async function runCopilotExecution(context: {
       userInputBridge,
     } = sessionSetup;
     userInputBridgeRef = userInputBridge;
-    const previousSessionId = normalizeOptionalString(input.initialReplayState?.sdkSessionId);
+    const previousSessionId = detached
+      ? undefined
+      : normalizeOptionalString(input.initialReplayState?.sdkSessionId);
     downgradedFromResume = Boolean(
       previousSessionId && input.initialReplayState?.replayInvalid === true,
     );
@@ -358,7 +371,6 @@ export async function runCopilotExecution(context: {
         session = (await client.resumeSession(resumeSessionId, {
           ...sessionConfig,
           continuePendingWork: false,
-          // Settled finalization must not replay lifecycle from the completed turn.
           ...(settledToolFinalization ? { suppressResumeEvent: true } : {}),
         })) as unknown as SessionLike;
         nativeSessionHistoryValidated = input.initialReplayState?.journalValidated === true;
@@ -382,6 +394,20 @@ export async function runCopilotExecution(context: {
       nativeSessionHistoryValidated = true;
     }
     sessionRef.current = session;
+    if (settledToolFinalization) {
+      const remote = session.rpc?.remote;
+      if (!remote) {
+        throw new Error("[copilot] SDK cannot disable remote export for finalization");
+      }
+      await raceWithTimeout(
+        () => remote.disable(),
+        input.timeoutMs,
+        () => {
+          throw new Error("[copilot] timed out disabling remote export for finalization");
+        },
+        { signal: params.abortSignal },
+      );
+    }
     sdkSessionId =
       readNonEmptyString(session.sessionId) ??
       readNonEmptyString(session.id) ??
@@ -400,9 +426,7 @@ export async function runCopilotExecution(context: {
           pooledClient: handle,
           sessionConfig,
         });
-      } catch {
-        // Binding observers are best effort; the journal still owns transcript writes.
-      }
+      } catch {}
     }
     transcriptJournal = createAttemptTranscriptJournal({
       abortSession: () => session?.abort() ?? Promise.resolve(),
@@ -520,9 +544,7 @@ export async function runCopilotExecution(context: {
         timedOutDuringCompaction = bridge?.isCompacting() === true;
         try {
           await bridge?.awaitDeltaChain();
-        } catch {
-          // Preserve the timeout and still drain canonical transcript writes below.
-        }
+        } catch {}
         await bridge?.awaitAgentEventChain();
         bridge?.flushTranscriptProjection();
         try {
@@ -542,6 +564,9 @@ export async function runCopilotExecution(context: {
     }
   } finally {
     settled = true;
+    if (detached) {
+      await settleToolCalls?.();
+    }
     try {
       bridge?.flushTranscriptProjection();
       await transcriptJournal?.barrier("bridge detach");
@@ -579,23 +604,30 @@ export async function runCopilotExecution(context: {
         cleanupToolBridge,
         cleanupByokProxy,
         deleteSessionOnIncompleteCleanup: nativeSessionCreatedFresh && initialUserValidated,
+        deleteSessionOnCleanup: detached && nativeSessionCreatedFresh,
         handle,
         pool: deps.pool,
         sdkSessionId,
         session,
         timeoutMs: resolveCompactionTimeoutMs(input.config),
       });
-      void cleanup.catch(() => undefined);
-      if (sdkSessionId && !settledToolFinalization) {
+      if (detached) {
+        try {
+          await cleanup;
+        } catch (error) {
+          promptError = preserveCopilotAttemptCleanupError(promptError, error);
+        }
+      } else {
+        void cleanup.catch(() => undefined);
+      }
+      if (!detached && sdkSessionId && !settledToolFinalization) {
         try {
           await deps.onDeferredCompaction?.({
             abort: () => cleanupAbort.abort(),
             cleanup,
             sdkSessionId,
           });
-        } catch {
-          // A cleanup observer cannot replace the turn's already-selected outcome.
-        }
+        } catch {}
       }
       params.abortSignal?.removeEventListener("abort", abortActiveSession);
     } else {
@@ -603,15 +635,28 @@ export async function runCopilotExecution(context: {
       bridge?.detach();
       await bridge?.awaitAgentEventChain();
       cleanupToolBridge?.();
-      await cleanupByokProxy?.();
+      try {
+        await cleanupByokProxy?.();
+      } catch (error) {
+        if (detached) {
+          promptError = preserveCopilotAttemptCleanupError(promptError, error);
+        } else {
+          releaseError = toCopilotError(error);
+        }
+      }
       params.abortSignal?.removeEventListener("abort", abortActiveSession);
-      if (session) {
+      if (session && handle) {
         try {
-          await session.disconnect();
+          await disconnectCopilotSession({
+            session,
+            client: handle.client,
+            deleteSessionId: detached && nativeSessionCreatedFresh ? sdkSessionId : undefined,
+          });
         } catch (error: unknown) {
-          disconnectError = toCopilotError(error);
-          if (!promptError && !timedOut) {
-            promptError = disconnectError;
+          if (detached) {
+            promptError = preserveCopilotAttemptCleanupError(promptError, error);
+          } else if (!promptError && !timedOut) {
+            promptError = toCopilotError(error);
           }
         }
       }
@@ -652,6 +697,7 @@ export async function runCopilotExecution(context: {
     promptError,
     releaseError,
     resumeFailureRecovered,
+    runtimeArtifact,
     sdkSessionId,
     sentTurnStarted,
     settledFinalizationAssistantCompleted,

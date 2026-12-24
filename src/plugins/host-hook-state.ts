@@ -105,8 +105,6 @@ export async function enqueuePluginNextTurnInjection(params: {
   const scope = { cfg: params.cfg, sessionKey, agentId: params.injection.agentId };
   const updated = await updateResolvedSessionEntry(scope, (entry) => {
     const injections = { ...entry.pluginNextTurnInjections };
-    // Guard against malformed/hand-edited persisted state — a non-array value
-    // here would crash the spread/filter and break the whole session's enqueue.
     const rawExisting = injections[params.pluginId];
     const existing = (Array.isArray(rawExisting) ? rawExisting : []).filter(
       (candidate): candidate is PluginNextTurnInjectionRecord => !isExpired(candidate, now),
@@ -137,14 +135,13 @@ async function drainPluginNextTurnInjections(
   }
   const scope = { cfg: params.cfg, sessionKey, agentId: params.agentId };
   const selectedEntry = await readResolvedSessionEntryInWorker(scope);
-  // Empty queues need no qualified mutation target. Concurrent enqueues wait for the next turn.
   if (
     !selectedEntry?.pluginNextTurnInjections ||
     Object.keys(selectedEntry.pluginNextTurnInjections).length === 0
   ) {
     return [];
   }
-  const now = params.now ?? Date.now();
+  const now = Date.now();
   const updated = await updateResolvedSessionEntry(scope, (entry) => {
     if (!entry?.pluginNextTurnInjections) {
       return [];
@@ -162,8 +159,6 @@ async function drainPluginNextTurnInjections(
       ) {
         continue;
       }
-      // Guard against malformed/hand-edited persisted state — a non-array value
-      // here would crash .filter and break prompt-building for the session.
       if (!Array.isArray(entries)) {
         continue;
       }
@@ -173,8 +168,6 @@ async function drainPluginNextTurnInjections(
       drained.push(...liveEntries);
     }
     drained.sort((left, right) => left.createdAt - right.createdAt);
-    // A drain is the consume boundary for this session queue. Inactive plugin
-    // records are stale owner state and are discarded with expired records.
     delete entry.pluginNextTurnInjections;
     if (drained.length > 0) {
       entry.updatedAt = now;
@@ -188,7 +181,6 @@ export async function drainPluginNextTurnInjectionContext(params: {
   cfg: OpenClawConfig;
   sessionKey?: string;
   agentId?: string;
-  now?: number;
 }): Promise<PluginAgentTurnPrepareResult & { queuedInjections: PluginNextTurnInjectionRecord[] }> {
   const queuedInjections = await drainPluginNextTurnInjections(params);
   return {
@@ -249,10 +241,6 @@ export async function patchPluginSessionExtension(params: {
   if (!registration) {
     return { ok: false, error: `unknown plugin session extension: ${pluginId}/${namespace}` };
   }
-  // Promote the projected value into a top-level SessionEntry slot when the
-  // extension opted in via `sessionEntrySlotKey`. The slot is a read-only
-  // mirror: writes still go through patchSessionExtension; the host overwrites
-  // the slot value on every patch and clears it on unset.
   const slotKey = registration.extension.sessionEntrySlotKey;
   const updated = await updateResolvedSessionEntry(
     {
@@ -389,6 +377,5 @@ function projectSessionExtensionValue(params: {
     void Promise.resolve(projected).catch(() => undefined);
     return undefined;
   }
-  // Both plugin projections and persisted state must satisfy the same size and shape bounds.
   return isPluginJsonValue(projected) ? structuredClone(projected) : undefined;
 }

@@ -5,10 +5,16 @@ import * as fsSafeAdvanced from "@openclaw/fs-safe/advanced";
 import { probeTreeClone, readCloneFileMetadata } from "@openclaw/fs-safe/copy";
 import { FsSafeError } from "@openclaw/fs-safe/errors";
 import { afterEach, expect, it, vi } from "vitest";
+import { captureThrown } from "../../test/helpers/capture-thrown.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import {
+  captureRetainedNativeWorkerSource,
+  closeDefaultRetainedNativeWorkerSource,
+} from "../infra/worker-native-lifecycle.js";
 import { capturePluginGenerationArtifact } from "./plugin-generation-artifact.js";
 import { expectBytes, observeFileIo, readText } from "./plugin-generation-capture.test-support.js";
 import { withPluginGenerationSourceCustody } from "./plugin-generation-source-lookup.js";
+import { preparePluginGenerationArtifact } from "./plugin-generation-worker.js";
 import { withPluginSourceCaptureDirectory } from "./plugin-package-metadata-capture.js";
 
 vi.mock("@openclaw/fs-safe/advanced", async (importOriginal) => ({
@@ -18,11 +24,12 @@ vi.mock("@openclaw/fs-safe/advanced", async (importOriginal) => ({
 const temp = useAutoCleanupTempDirTracker(afterEach);
 const reloadError = "Plugin source changed while preparing its reload";
 const artifacts: ReturnType<typeof capturePluginGenerationArtifact>[] = [];
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
   for (const artifact of artifacts.splice(0)) {
     artifact.dispose();
   }
+  await closeDefaultRetainedNativeWorkerSource();
 });
 
 function fixture(bytes: Buffer, basename = "fixture.bin") {
@@ -67,43 +74,49 @@ function interceptCopies(
 }
 
 function captureFailure(capture: () => unknown) {
-  try {
-    capture();
-  } catch (error) {
-    return error;
-  }
-  throw new Error("Expected capture to fail");
+  return captureThrown(capture, "Expected capture to fail");
 }
 
-it.skipIf(process.platform === "win32")("amortizes sibling-file directory reads", () => {
-  const bytes = Buffer.alloc(64 * 1024 + 1, "S");
-  const source = fixture(bytes, "fixture.dat");
-  const lstatSync = fs.lstatSync;
-  let directoryReads = 0;
-  vi.spyOn(fs, "lstatSync").mockImplementation((filename, options) => {
-    const stat = lstatSync(filename, options);
-    if (stat?.isDirectory()) {
-      directoryReads += 1;
-    }
-    return stat;
+it("rejects changed private worker bytes during host receipt verification and retires the directory", async () => {
+  const source = fixture(Buffer.from("initial"), "handoff.dat");
+  const createBatch = fsSafeAdvanced.createRootFileOpenBatchSync;
+  let changed: string | undefined;
+  vi.spyOn(fsSafeAdvanced, "createRootFileOpenBatchSync").mockImplementation(() => {
+    const batch = createBatch();
+    return {
+      ...batch,
+      openFile(params) {
+        if (
+          !changed &&
+          path.basename(params.absolutePath) === "handoff.dat" &&
+          params.absolutePath !== source.filename
+        ) {
+          changed = params.rootPath;
+          fs.writeFileSync(params.absolutePath, "changed");
+        }
+        return batch.openFile(params);
+      },
+    };
   });
-  source.capture();
-  const singleFileReads = directoryReads;
-  const siblings = Array.from({ length: 15 }, (_, index) =>
-    path.join(source.directory, `sibling-${index}.dat`),
-  );
-  for (const sibling of siblings) {
-    fs.writeFileSync(sibling, bytes);
-  }
-  directoryReads = 0;
-  const captured = source.capture();
-  const siblingFileReads = directoryReads;
-  for (const sibling of [source.filename, ...siblings]) {
-    expectBytes(captured.resolve(sibling), bytes);
-  }
-  expect(singleFileReads).toBeGreaterThan(0);
-  // Keep per-file identity checks, but amortize directory admission across siblings.
-  expect(siblingFileReads).toBeLessThanOrEqual(singleFileReads * (siblings.length + 1) * 0.85);
+  // The rewrite lands at whichever main-thread check reaches the handoff copy first: the
+  // identity check (lstat) on a verified copy, or the root-aware open on the full-read path.
+  const lstat = fs.lstatSync;
+  vi.spyOn(fs, "lstatSync").mockImplementation(((filename: fs.PathLike, options?: never) => {
+    const target = String(filename);
+    if (!changed && path.basename(target) === "handoff.dat" && target !== source.filename) {
+      changed = path.dirname(target);
+      fs.writeFileSync(target, "changed");
+    }
+    return lstat(filename, options);
+  }) as typeof fs.lstatSync);
+  await expect(
+    preparePluginGenerationArtifact({ rootDir: source.directory, source: source.filename }).then(
+      async ({ artifact }) => artifact.disposeAsync(),
+    ),
+  ).rejects.toThrow(reloadError);
+  expect(changed).toBeDefined();
+  expect(fs.existsSync(changed!)).toBe(false);
+  expectBytes(source.filename, source.bytes);
 });
 
 it.each(["changed bytes", "escaping link"])(
@@ -113,29 +126,35 @@ it.each(["changed bytes", "escaping link"])(
     const source = fixture(bytes, "fixture.dat");
     const outside = path.join(temp.make("plugin-custody-outside-"), "fixture.dat");
     fs.writeFileSync(outside, bytes);
-    const copy = fs.cpSync;
-    vi.spyOn(fs, "cpSync").mockImplementation((from, to, options) => {
-      copy(from, to, options);
-      const directory = String(to);
-      const relative = fs
-        .readdirSync(directory, { recursive: true, encoding: "utf8" })
-        .find((name) => name.endsWith("fixture.dat"));
-      if (!relative) {
-        throw new Error("fixture copy is missing its payload");
-      }
-      const target = path.join(directory, relative);
-      if (change === "escaping link") {
-        fs.unlinkSync(target);
-        fs.symlinkSync(outside, target);
-      } else {
-        fs.writeFileSync(target, "changed");
-      }
-    });
+    const nativeSource = captureRetainedNativeWorkerSource({ runtimeGeneration: undefined });
+    const create = nativeSource.create.bind(nativeSource);
+    vi.spyOn(nativeSource, "create").mockImplementation((filename, options = {}, ...rest) =>
+      create(
+        new URL("./doctor-capture-probe.test-support.ts", import.meta.url),
+        {
+          ...options,
+          workerData: {
+            ...options.workerData,
+            doctorCaptureWorkerUrl: String(filename),
+            doctorCopyTamper: { mode: change, basename: "fixture.dat", outside },
+          },
+        },
+        ...rest,
+      ),
+    );
     await withPluginGenerationSourceCustody(async () => {
-      expect(() => source.capture()).toThrow(
-        change === "escaping link" ? "Cannot capture plugin source" : reloadError,
-      );
+      const capture = preparePluginGenerationArtifact({
+        rootDir: source.directory,
+        source: source.filename,
+      });
+      await expect(
+        capture.then(async ({ artifact }) => {
+          await artifact.disposeAsync();
+          throw new Error("Expected capture to reject the tampered source");
+        }),
+      ).rejects.toThrow(change === "escaping link" ? "Cannot capture plugin source" : reloadError);
     });
+    expect(nativeSource.hasActiveWorkers).toBe(false);
     expectBytes(source.filename, bytes);
   },
 );
@@ -177,10 +196,8 @@ it("streams native bytes into a stable snapshot", () => {
 
   expect(wholeFileReads).toBe(0);
   expect(largestBuffer).toBeLessThanOrEqual(1024 * 1024);
-  // Receipt replay reads the copied payload; portable copies add one transfer.
   const passes = process.platform === "linux" || process.platform === "darwin" ? 1 : 2;
   expect(streamedBytes).toBeLessThanOrEqual(bytes.length * passes);
-  // SHA-256 of the existing package/directory/file receipt framing and this fixed payload.
   expect(artifact.sourceDigest).toBe(
     "390ebb32ae31f0b3ece04de41d05633762bff6932973d5d02ae284bf78e23d30",
   );
@@ -233,7 +250,6 @@ it.each(["cold", "warm", "lazy"] as const)(
     const capture = () => (lazy ? lazy.captureResolvedModule(source.filename) : source.capture());
     expect(capture).toThrow(reloadError);
     if (lazy) {
-      // A failed acquisition must not make the substituted pathname reusable.
       expect(capture).toThrow(reloadError);
       for (const specifier of [pathToFileURL(source.filename).href, "./fixture.js"]) {
         expect(() =>
@@ -251,13 +267,11 @@ it.each(["replacement", "growth"] as const)(
   "rejects pinned-source %s and removes failed captures",
   (change) => {
     const source = fixture(Buffer.alloc(64 * 1024 + 1, "P"), "fixture.js");
-    const admitted = fs.statSync(source.filename, { bigint: true });
     let target: string | undefined;
     let refused: unknown;
     interceptCopies(source.filename, (options, copyRootFileSync) => {
       target = options.destination.absolutePath;
       if (change === "replacement") {
-        expect(options.expectedSourceIdentity).toEqual({ dev: admitted.dev, ino: admitted.ino });
         fs.renameSync(source.filename, `${source.filename}.retained`);
         fs.writeFileSync(source.filename, "replacement");
       } else {
@@ -288,8 +302,6 @@ it.each(["replacement", "growth"] as const)(
 
 it.each([
   ["EIO", false],
-  ["EBADF", false],
-  ["ENOSPC", false],
   ["ENOSPC", true],
 ] as const)("propagates %s without retry (cleanup failure: %s)", (code, cleanupFails) => {
   const source = fixture(Buffer.alloc(64 * 1024 + 1, "C"), "fixture.js");

@@ -17,6 +17,7 @@ import {
   normalizeOptionalString as trimToUndefined,
   readStringField,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { MINIMAX_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
 
 const DEFAULT_MINIMAX_TTS_BASE_URL = "https://api.minimax.io";
 const MINIMAX_TTS_MODELS = [
@@ -65,21 +66,6 @@ function resolveConfiguredPortalTtsBaseUrl(cfg: OpenClawConfig | undefined): str
   return portalBaseUrl ? normalizeMinimaxTtsBaseUrl(portalBaseUrl) : undefined;
 }
 
-async function resolveMinimaxTtsApiKey(params: {
-  cfg: OpenClawConfig | undefined;
-  configApiKey?: string;
-}): Promise<string | undefined> {
-  const { resolveProviderAuthProfileApiKey } = await import("openclaw/plugin-sdk/provider-auth");
-  return resolveSpeechProviderApiKey(
-    params.configApiKey,
-    await resolveProviderAuthProfileApiKey({
-      cfg: params.cfg,
-      provider: MINIMAX_PORTAL_PROVIDER_ID,
-    }),
-    resolveMinimaxDirectTtsApiKey(),
-  );
-}
-
 function resolveMinimaxDirectTtsApiKey(configApiKey?: string): string | undefined {
   return resolveSpeechProviderApiKey(
     configApiKey,
@@ -102,14 +88,11 @@ function normalizeMinimaxProviderConfig(rawConfig: Record<string, unknown>, cfg?
         resolveConfiguredPortalTtsBaseUrl(cfg) ??
         DEFAULT_MINIMAX_TTS_BASE_URL,
     ),
-    model:
-      trimToUndefined(raw?.model) ??
-      trimToUndefined(process.env.MINIMAX_TTS_MODEL) ??
-      "speech-2.8-hd",
+    model: trimToUndefined(raw?.model) ?? trimToUndefined(process.env.MINIMAX_TTS_MODEL),
     voiceId:
       trimToUndefined(raw?.voiceId) ??
       trimToUndefined(process.env.MINIMAX_TTS_VOICE_ID) ??
-      "English_expressive_narrator",
+      MINIMAX_SPEECH_DEFAULTS.voice,
     speed: normalizeMinimaxSpeed(raw?.speed),
     vol: normalizeMinimaxVolume(raw?.vol),
     pitch: normalizeMinimaxPitch(raw?.pitch),
@@ -209,8 +192,9 @@ export function buildMinimaxSpeechProvider({
     voices: MINIMAX_TTS_VOICES,
     resolveConfig: ({ rawConfig, cfg }) => normalizeMinimaxProviderConfig(rawConfig, cfg),
     parseDirectiveToken,
-    resolveTalkConfig: ({ baseTtsConfig, talkProviderConfig }) => {
-      const base = normalizeMinimaxProviderConfig(baseTtsConfig);
+    resolveTalkConfig: ({ cfg, baseTtsConfig, talkProviderConfig }) => {
+      const base = normalizeMinimaxProviderConfig(baseTtsConfig, cfg);
+      const talkBaseUrl = trimToUndefined(talkProviderConfig.baseUrl);
       return {
         ...base,
         ...(talkProviderConfig.apiKey === undefined
@@ -221,16 +205,13 @@ export function buildMinimaxSpeechProvider({
                 path: "talk.providers.minimax.apiKey",
               }),
             }),
-        ...(trimToUndefined(talkProviderConfig.baseUrl) == null
-          ? {}
-          : { baseUrl: normalizeMinimaxTtsBaseUrl(trimToUndefined(talkProviderConfig.baseUrl)) }),
+        ...(talkBaseUrl ? { baseUrl: normalizeMinimaxTtsBaseUrl(talkBaseUrl) } : {}),
         ...readMinimaxOverrides({ ...talkProviderConfig, model: talkProviderConfig.modelId }),
       };
     },
     resolveTalkOverrides: ({ params }) =>
       readMinimaxOverrides({ ...params, model: params.modelId }),
     listVoices: async () => MINIMAX_TTS_VOICES.map((voice) => ({ id: voice, name: voice })),
-    // Retained for synchronous SDK consumers through 2026-12-31.
     isConfigured: ({ cfg, providerConfig }) =>
       Boolean(
         resolveMinimaxDirectTtsApiKey(readMinimaxProviderConfig(providerConfig, cfg).apiKey) ||
@@ -244,72 +225,75 @@ export function buildMinimaxSpeechProvider({
     synthesize: async (req) => {
       const config = readMinimaxProviderConfig(req.providerConfig, req.cfg);
       const overrides = readMinimaxOverrides(req.providerOverrides);
-      const apiKey = await resolveMinimaxTtsApiKey({
-        cfg: req.cfg,
-        configApiKey: config.apiKey,
-      });
+      const { resolveProviderAuthProfileApiKey } =
+        await import("openclaw/plugin-sdk/provider-auth");
+      const apiKey = resolveSpeechProviderApiKey(
+        config.apiKey,
+        config.apiKey
+          ? undefined
+          : await resolveProviderAuthProfileApiKey({
+              cfg: req.cfg,
+              provider: MINIMAX_PORTAL_PROVIDER_ID,
+            }),
+        resolveMinimaxDirectTtsApiKey(),
+      );
       if (!apiKey) {
         throw new Error("MiniMax TTS auth missing");
       }
       const safeTimeoutMs = resolveTimerTimeoutMs(req.timeoutMs, 1);
-      const text = req.text;
       const { assertOkOrThrowProviderError, readProviderJsonObjectResponse } =
         await import("openclaw/plugin-sdk/provider-http");
       const { fetchWithSsrFGuard, ssrfPolicyFromHttpBaseUrlAllowedHostname } =
         await import("openclaw/plugin-sdk/ssrf-runtime");
       const { assertMinimaxBaseResp, normalizeMinimaxHexAudio } =
         await import("./media-provider-runtime.js");
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), safeTimeoutMs);
+      // Keep file metadata and the voice-note decoder aligned with the requested audio bytes.
+      const { outputFormat } = MINIMAX_SPEECH_DEFAULTS;
       let audioBuffer: Buffer;
-      try {
-        const { response, release } = await fetchWithSsrFGuard({
-          url: `${config.baseUrl}/v1/t2a_v2`,
-          init: {
-            method: "POST",
-            headers: {
-              Authorization: `Bearer ${apiKey}`,
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify({
-              model: overrides.model ?? config.model,
-              text,
-              stream: false,
-              output_format: "hex",
-              voice_setting: {
-                voice_id: overrides.voiceId ?? config.voiceId,
-                speed: overrides.speed ?? config.speed ?? 1,
-                vol: overrides.vol ?? config.vol ?? 1,
-                pitch: Math.trunc(overrides.pitch ?? config.pitch ?? 0),
-              },
-              audio_setting: { format: "mp3", sample_rate: 32000 },
-            }),
-            signal: controller.signal,
+      const { response, release } = await fetchWithSsrFGuard({
+        url: `${config.baseUrl}/v1/t2a_v2`,
+        init: {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            "Content-Type": "application/json",
           },
-          timeoutMs: safeTimeoutMs,
-          policy: ssrfPolicyFromHttpBaseUrlAllowedHostname(config.baseUrl),
-          auditContext: "minimax.tts",
-        });
-        try {
-          await assertOkOrThrowProviderError(response, "MiniMax TTS API error");
-          const body = await readProviderJsonObjectResponse(response, "minimax.tts");
-          assertMinimaxBaseResp(body.base_resp, "MiniMax TTS API error");
-          const hexAudio = readStringField(asOptionalRecord(body.data), "audio");
-          if (!hexAudio) {
-            throw new Error("MiniMax TTS API returned no audio data");
-          }
-          audioBuffer = Buffer.from(normalizeMinimaxHexAudio(hexAudio, "MiniMax TTS API"), "hex");
-        } finally {
-          await release();
+          body: JSON.stringify({
+            model: overrides.model ?? config.model ?? MINIMAX_TTS_MODELS[0],
+            text: req.text,
+            stream: false,
+            output_format: "hex",
+            voice_setting: {
+              voice_id: overrides.voiceId ?? config.voiceId,
+              speed: overrides.speed ?? config.speed ?? MINIMAX_SPEECH_DEFAULTS.speed,
+              vol: overrides.vol ?? config.vol ?? 1,
+              pitch: overrides.pitch ?? config.pitch ?? 0,
+            },
+            audio_setting: { format: outputFormat, sample_rate: 32000 },
+          }),
+        },
+        timeoutMs: safeTimeoutMs,
+        signal: req.signal,
+        policy: ssrfPolicyFromHttpBaseUrlAllowedHostname(config.baseUrl),
+        auditContext: "minimax.tts",
+      });
+      try {
+        await assertOkOrThrowProviderError(response, "MiniMax TTS API error");
+        const body = await readProviderJsonObjectResponse(response, "minimax.tts");
+        assertMinimaxBaseResp(body.base_resp, "MiniMax TTS API error");
+        const hexAudio = readStringField(asOptionalRecord(body.data), "audio");
+        if (!hexAudio) {
+          throw new Error("MiniMax TTS API returned no audio data");
         }
+        audioBuffer = Buffer.from(normalizeMinimaxHexAudio(hexAudio, "MiniMax TTS API"), "hex");
       } finally {
-        clearTimeout(timeout);
+        await release();
       }
       if (req.target === "voice-note") {
         const { transcodeAudioBufferToOpus } = await import("openclaw/plugin-sdk/media-runtime");
         const opusBuffer = await transcodeAudioBufferToOpus({
           audioBuffer,
-          inputExtension: "mp3",
+          inputExtension: outputFormat,
           tempPrefix: "tts-minimax-",
           timeoutMs: req.timeoutMs,
         });
@@ -322,8 +306,8 @@ export function buildMinimaxSpeechProvider({
       }
       return {
         audioBuffer,
-        outputFormat: "mp3",
-        fileExtension: ".mp3",
+        outputFormat,
+        fileExtension: `.${outputFormat}`,
         voiceCompatible: false,
       };
     },

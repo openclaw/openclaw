@@ -12,6 +12,7 @@ import type {
 } from "./persistence-types.js";
 
 export class WorkboardStoreRuntime {
+  protected boardList: Promise<{ boards: WorkboardBoardSummary[] }> | undefined;
   protected readonly cardLists = new Map<
     string | undefined,
     Promise<
@@ -38,6 +39,7 @@ export class WorkboardStoreRuntime {
     ready?: Promise<void>,
     private readonly runWithWriteAuthority?: WorkboardWriteAuthority,
     private readonly readWriteToken?: () => string | undefined,
+    readonly cancelPendingAdmission?: () => void,
   ) {
     this.initialization = ready ?? Promise.resolve();
     void this.initialization.catch(() => {});
@@ -78,7 +80,6 @@ export class WorkboardStoreRuntime {
     try {
       return await operation;
     } finally {
-      // Detached callbacks must not reuse admission after this operation settles.
       context.active = false;
       this.operations.delete(operation);
     }
@@ -86,14 +87,14 @@ export class WorkboardStoreRuntime {
 
   close(): Promise<void> {
     this.sealed = true;
+    this.cancelPendingAdmission?.();
     this.closePromise ??= Promise.resolve()
       .then(async () => {
-        // Admitted operations can still add nested work. Callers own failures;
-        // join the entire set before closing this generation's connection.
         while (this.operations.size > 0) {
           await Promise.allSettled(this.operations);
         }
         this.cardLists.clear();
+        this.boardList = undefined;
         this.operationScope.disable();
         await this.closePersistence?.();
       })
@@ -139,11 +140,12 @@ export class WorkboardStoreRuntime {
         this.trackMutation(() => store.registerIfUpdatedAt(key, value, expectedUpdatedAt)),
       deleteIfUpdatedAt: (key, expectedUpdatedAt) =>
         this.trackMutation(() => store.deleteIfUpdatedAt(key, expectedUpdatedAt)),
-      claimIfOwnerAvailable: (key, value, expectedUpdatedAt, ownerId, now) =>
+      claimIfOwnerAvailable: (key, value, expectedUpdatedAt, ownerSlot) =>
         this.trackMutation(
-          () => store.claimIfOwnerAvailable(key, value, expectedUpdatedAt, ownerId, now),
+          () => store.claimIfOwnerAvailable(key, value, expectedUpdatedAt, ownerSlot),
           (result) => result === "updated",
         ),
+      findCardIdsByPrefix: (prefix) => this.runOperation(() => store.findCardIdsByPrefix(prefix)),
       listCardStatuses: (ids) => this.runOperation(() => store.listCardStatuses(ids)),
       listBoardAggregates: () => this.runOperation(() => store.listBoardAggregates()),
       listStatsAggregates: (boardId) => this.runOperation(() => store.listStatsAggregates(boardId)),
@@ -167,7 +169,6 @@ export class WorkboardStoreRuntime {
         }
         return result;
       } catch (error) {
-        // A rejected reply may follow a commit. Retire cached facts without replaying the write.
         this.invalidateCards();
         if (sessions) {
           this.invalidateSessionBoards();
@@ -229,9 +230,8 @@ export class WorkboardStoreRuntime {
   }
 
   private invalidateCards(): void {
-    // Every list includes all board summaries, so even a board-scoped payload
-    // depends on the whole store revision published by the owning writer.
     this.cardLists.clear();
+    this.boardList = undefined;
     this.cardsRevision = { ...this.cardsRevision, revision: this.cardsRevision.revision + 1 };
   }
 
@@ -245,8 +245,6 @@ export class WorkboardStoreRuntime {
     };
     try {
       this.onChange?.(change);
-    } catch {
-      // Persistence already succeeded. Notification cannot turn it into a reported failure.
-    }
+    } catch {}
   }
 }

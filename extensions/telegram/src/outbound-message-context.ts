@@ -51,11 +51,8 @@ export async function recordOutboundMessageForPromptContext(params: {
   botUserId?: number;
   text?: string;
   messageThreadId?: number;
-  /** Effective server-owned thread for the successful provider send. */
   successfulSendThread?: TelegramThreadSpec;
-  promptContextTimestampMs?: number;
   promptContextProjection?: TelegramPromptContextProjection;
-  /** Pre-resolved account owner from the active Telegram runtime. */
   ownerAgentId?: string;
 }): Promise<boolean> {
   try {
@@ -75,9 +72,6 @@ export async function recordOutboundMessageForPromptContext(params: {
     const cacheMessage: TelegramOutboundPromptContextMessage = {
       ...params.message,
       message_id: params.messageId,
-      ...(params.promptContextTimestampMs !== undefined
-        ? { openclaw_prompt_context_timestamp_ms: params.promptContextTimestampMs }
-        : {}),
       date:
         typeof params.message.date === "number" && Number.isFinite(params.message.date)
           ? params.message.date
@@ -88,8 +82,6 @@ export async function recordOutboundMessageForPromptContext(params: {
         ...(chat.title ? { title: chat.title } : {}),
         ...(chat.username ? { username: chat.username } : {}),
       },
-      // Every message entering here came from this bot. Keep only Telegram's real
-      // id/username; sender_chat uses a synthetic compatibility user.
       from: {
         id: params.message.sender_chat ? 0 : (stableSender?.id ?? params.botUserId ?? 0),
         is_bot: true,

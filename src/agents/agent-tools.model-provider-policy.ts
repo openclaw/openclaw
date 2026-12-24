@@ -1,5 +1,5 @@
-import type { ModelCompatConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { ModelCompatConfig } from "../config/zod-schema.model-compat.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
 import { filterLocalModelLeanTools } from "./local-model-lean.js";
 import { resolveNativeWebSearchRoute } from "./native-web-search.js";
@@ -13,6 +13,7 @@ export function applyModelProviderToolPolicy(
     modelProvider?: string;
     modelApi?: string;
     modelBaseUrl?: string;
+    modelParams?: Record<string, unknown>;
     modelId?: string;
     agentId?: string;
     sessionKey?: string;
@@ -33,13 +34,14 @@ export function applyModelProviderToolPolicy(
     preserveToolNames: params?.localModelLeanPreserveToolNames ?? params?.runtimeToolAllowlist,
   });
 
-  if (
-    params?.suppressManagedWebSearch !== false &&
-    resolveNativeWebSearchRoute({
+  if (params?.suppressManagedWebSearch !== false) {
+    const route = resolveNativeWebSearchRoute({
       config: params?.config,
       modelProvider: params?.modelProvider,
       modelApi: params?.modelApi,
+      modelSupportsTools: params?.modelCompat?.supportsTools,
       modelBaseUrl: params?.modelBaseUrl,
+      modelParams: params?.modelParams,
       modelId: params?.modelId,
       agentId: params?.agentId,
       sessionKey: params?.sessionKey,
@@ -47,9 +49,10 @@ export function applyModelProviderToolPolicy(
       runtimeToolAllowlist: params?.runtimeToolAllowlist,
       preparedRequesterPolicy: params?.preparedRequesterPolicy,
       pluginMetadataSnapshot: params?.preparedModelRuntime?.metadataSnapshot,
-    }).kind === "native"
-  ) {
-    return tools.filter((tool) => tool.name !== "web_search");
+    });
+    if (route.kind === "native" || route.kind === "unavailable") {
+      return tools.filter((tool) => tool.name !== "web_search");
+    }
   }
   return tools;
 }

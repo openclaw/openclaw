@@ -3,6 +3,11 @@ import {
   bindGitHubPublicationSource,
   type GitHubPublicationSourceCapability,
 } from "../gateway/github-publication-source.js";
+import { placementAuthorityOwnerFor } from "../gateway/worker-environments/placement-authority-owner.js";
+import {
+  isPublishedPlacementTurnClaimCurrent,
+  readPlacementReplica,
+} from "../gateway/worker-environments/placement-turn-authority.js";
 import type { SqliteWorkerCommand } from "../infra/sqlite-worker-contract.js";
 import {
   createSqliteWorkerOperationAdmission,
@@ -22,6 +27,7 @@ import { runOpenClawStateWorkerOperation } from "./openclaw-state-worker-store.j
 type MutationCommand = SqliteWorkerCommand<
   Pick<
     PublicationWorkerOperations,
+    | "githubPublications.personalRestart"
     | "githubPublications.personal"
     | "githubPublications.repository"
     | "githubPublications.shared"
@@ -36,7 +42,6 @@ export async function readGitHubPublicationInWorker(
   return await executeExistingOpenClawStateRead({}, command, { current: true });
 }
 
-/** A publication execution retains FIFO writes through native settlement. */
 export function createGitHubPublicationWorkerScope(context: OpenClawStateWorkerContext) {
   const work = new AsyncWorkScope();
   let tail: Promise<void> = Promise.resolve();
@@ -55,7 +60,6 @@ export function createGitHubPublicationWorkerScope(context: OpenClawStateWorkerC
         return operation();
       }),
     );
-    // This lexical owner's observers retain submission order through publication.
     tail = result.then(
       () => undefined,
       () => undefined,
@@ -81,7 +85,9 @@ export function createGitHubPublicationWorkerScope(context: OpenClawStateWorkerC
       const expectedKind =
         commandSnapshot.type === "githubPublications.insert"
           ? commandSnapshot.input.kind
-          : commandSnapshot.type.slice("githubPublications.".length);
+          : commandSnapshot.type === "githubPublications.personalRestart"
+            ? "personal"
+            : commandSnapshot.type.slice("githubPublications.".length);
       const readReceipt = (facts: unknown): PublicationMutationReceipt => {
         if (
           !isRecord(facts) ||
@@ -96,6 +102,28 @@ export function createGitHubPublicationWorkerScope(context: OpenClawStateWorkerC
         return facts as PublicationMutationReceipt;
       };
       return enqueue(async () => {
+        if (
+          commandSnapshot.type === "githubPublications.shared" &&
+          commandSnapshot.input.operation === "defer" &&
+          commandSnapshot.input.selection.kind === "orphaned"
+        ) {
+          const owner = placementAuthorityOwnerFor(context.admission.identity);
+          commandSnapshot.input.selection.localClaims = [...owner.localClaimSessions].flatMap(
+            (sessionId) => {
+              const claim = owner.placements.get(sessionId)?.placement?.turnClaim;
+              return claim?.owner === "local" && claim.ownerEpoch === null
+                ? [
+                    {
+                      sessionId,
+                      claimId: claim.claimId,
+                      runId: claim.runId,
+                      placementGeneration: claim.generation,
+                    },
+                  ]
+                : [];
+            },
+          );
+        }
         let retainedSource: GitHubPublicationSourceCapability | undefined;
         try {
           let binding: ReturnType<typeof bindGitHubPublicationSource> | undefined;
@@ -103,7 +131,31 @@ export function createGitHubPublicationWorkerScope(context: OpenClawStateWorkerC
             assertCurrent();
             retainedSource = typeof source === "function" ? await source() : source;
             assertCurrent();
-            binding = bindGitHubPublicationSource(retainedSource);
+            const request =
+              commandSnapshot.type === "githubPublications.insert" &&
+              commandSnapshot.input.kind === "shared"
+                ? commandSnapshot.input.input
+                : undefined;
+            const claim = request?.claim;
+            binding = bindGitHubPublicationSource(
+              retainedSource,
+              request && claim?.owner.kind === "local" && claim.owner.environmentId === undefined
+                ? () => {
+                    const placement = readPlacementReplica(
+                      context.admission.identity,
+                      claim.sessionId,
+                    )?.placement;
+                    if (
+                      placement?.state !== "local" ||
+                      placement.agentId !== request.request.agentId ||
+                      placement.sessionKey !== request.request.sessionKey ||
+                      !isPublishedPlacementTurnClaimCurrent(context.admission.identity, claim)
+                    ) {
+                      throw new Error("GitHub publication turn ended. Retry the publication.");
+                    }
+                  }
+                : undefined,
+            );
             if (
               binding.context.admission.databasePath !== context.admission.databasePath ||
               binding.context.admission.identity.key !== context.admission.identity.key ||
@@ -168,7 +220,6 @@ export function createGitHubPublicationWorkerScope(context: OpenClawStateWorkerC
                   operationContext,
                   (facts) => {
                     receipt = readReceipt(facts);
-                    // Installation precedes observers and is independent of ordinary reply delivery.
                     try {
                       assertSource();
                     } catch {

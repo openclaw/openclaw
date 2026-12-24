@@ -1,6 +1,3 @@
-/**
- * Locates or downloads pinned helper binaries such as fd and ripgrep.
- */
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
@@ -30,7 +27,6 @@ const TOOL_INSTALL_STALE_MS =
 const toolInstallations = new Map<string, Promise<string>>();
 const TOOL_INSTALL_LOCK_OPTIONS: FileLockOptions = {
   retries: {
-    // The minimum backoff total is about 234s, beyond the full 220s install bound.
     retries: 480,
     factor: 1.2,
     minTimeout: 25,
@@ -43,10 +39,10 @@ const TOOL_INSTALL_LOCK_OPTIONS: FileLockOptions = {
 
 interface ToolConfig {
   name: string;
-  repo: string; // GitHub repo (e.g., "sharkdp/fd")
-  binaryName: string; // Name of the binary inside the archive
-  systemBinaryNames?: string[]; // Alternative system command names to try before downloading
-  tagPrefix: string; // Prefix for tags (e.g., "v" for v1.0.0, "" for 1.0.0)
+  repo: string;
+  binaryName: string;
+  systemBinaryNames?: string[];
+  tagPrefix: string;
 }
 
 const TOOLS: Record<"fd" | "rg", ToolConfig> = {
@@ -72,10 +68,6 @@ function commandExists(cmd: string): boolean {
       stdio: "pipe",
       timeout: 5_000,
     });
-    // Require a clean exit, not just a successful spawn. An installed-but-broken
-    // binary (e.g. GLIBC mismatch after a system upgrade, missing shared lib)
-    // spawns fine but exits non-zero; without the status check it would be
-    // misreported as available and block ensureTool's auto-install fallback.
     return !result.error && result.status === 0;
   } catch {
     return false;
@@ -161,7 +153,6 @@ async function downloadFile(url: string, destination: Root, assetName: string): 
 
     const body = response.body;
     async function* chunks() {
-      // Admit the destination before acquiring a reader; the fetch guard owns cancellation.
       yield* body.values({ preventCancel: true });
     }
     await destination.create(join(destination.rootReal, assetName), chunks(), {
@@ -198,13 +189,9 @@ async function downloadTool(tool: "fd" | "rg", toolsDir: string): Promise<string
   }
   const assetName = `${config.name}-${config.tagPrefix}${version}-${archStr}-${target}`;
 
-  mkdirSync(toolsDir, { recursive: true });
-
   const downloadUrl = `https://github.com/${config.repo}/releases/download/${config.tagPrefix}${version}/${assetName}`;
   const binaryExt = plat === "win32" ? ".exe" : "";
   const binaryPath = join(toolsDir, config.binaryName + binaryExt);
-  // Keep every installation's archive and extracted files together so parallel
-  // processes cannot remove or overwrite another installation's staging files.
   const stagingDir = join(
     toolsDir,
     `install_tmp_${config.binaryName}_${process.pid}_${randomUUID()}`,
@@ -228,8 +215,6 @@ async function downloadTool(tool: "fd" | "rg", toolsDir: string): Promise<string
       },
     });
 
-    // Find the binary in extracted files. Some archives contain files directly
-    // at root, others nest under a versioned subdirectory.
     const binaryFileName = config.binaryName + binaryExt;
     const extractedDir = join(extractDir, assetName.replace(/\.(tar\.gz|zip)$/, ""));
     const extractedBinaryCandidates = [
@@ -285,7 +270,6 @@ function installTool(tool: "fd" | "rg", toolsDir: string): Promise<string> {
   );
 }
 
-/** Returns the existing or installed binary path, or undefined when unavailable. */
 export async function ensureTool(tool: "fd" | "rg"): Promise<string | undefined> {
   const toolsDir = getBinDir();
   const existingPath = getToolPath(tool, toolsDir);
@@ -293,8 +277,6 @@ export async function ensureTool(tool: "fd" | "rg"): Promise<string | undefined>
     return existingPath;
   }
 
-  // On Android/Termux, Linux binaries don't work due to Bionic libc incompatibility.
-  // Users must install via pkg.
   if (!toolsDir || isTruthyEnvValue(process.env.OPENCLAW_OFFLINE) || platform() === "android") {
     return undefined;
   }

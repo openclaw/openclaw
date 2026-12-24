@@ -2,17 +2,17 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { setImmediate } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { createEnteredGate, waitForGate } from "../agents/entered-gate.test-support.js";
 import type { CronJob } from "../cron/types.js";
+import { getSpawnBroker, runWithSpawnBroker } from "../process/spawn-broker/context.js";
+import { useSpawnBrokerTestFixture } from "../process/spawn-broker/host.test-support.js";
 import { AsyncWorkScope, trackAsyncWork } from "../shared/async-work-scope.js";
 import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
+import { expectNoCalls } from "../test-utils/mock-call-assertions.js";
 import { resolveExitWatchShell } from "./cron-exit-watch-shell.js";
 import {
   createCronExitWatchers,
@@ -35,8 +35,7 @@ type FixtureHandlers = Omit<CronExitWatcherHandlers, "fireOnExit"> & {
 
 function createWatcherFixture(
   params: Omit<FixtureHandlers, "reserveExit" | "fireOnExit" | "logger"> &
-    Partial<Pick<FixtureHandlers, "reserveExit" | "fireOnExit" | "logger">> &
-    NonNullable<Parameters<typeof createCronExitWatchers>[2]>,
+    Partial<Pick<FixtureHandlers, "reserveExit" | "fireOnExit" | "logger">>,
 ) {
   const {
     reserveExit = vi.fn(async () => {}),
@@ -63,7 +62,6 @@ function createWatcherFixture(
   const watchers = createCronExitWatchers(
     handlers({ ...params, reserveExit, fireOnExit, logger }),
     scheduler,
-    params,
   );
   return {
     ...watchers,
@@ -113,6 +111,7 @@ async function finish(run: FakeRun | undefined, cancelled = false) {
 }
 
 describe("createCronExitWatchers", () => {
+  const createBroker = useSpawnBrokerTestFixture(afterEach);
   beforeEach(() => {
     clock = createGatewaySchedulerClock();
     scheduler = createTestGatewayScheduler(clock.clock);
@@ -169,6 +168,8 @@ describe("createCronExitWatchers", () => {
   });
 
   it("fires a historical owner's job after the creating request closes", async () => {
+    const broker = await createBroker();
+    const retainedBroker: boolean[] = [];
     const { supervisor, runs } = makeFakeSupervisor();
     const creatorContext = new AsyncLocalStorage<string>();
     const creatorWork = new AsyncWorkScope();
@@ -179,6 +180,7 @@ describe("createCronExitWatchers", () => {
     const spawn = expectDefined(supervisor.spawn.getMockImplementation(), "supervisor spawn");
     supervisor.spawn.mockImplementationOnce(async (input) => {
       observedContexts.push(creatorContext.getStore());
+      retainedBroker.push(getSpawnBroker() === broker);
       return await spawn(input);
     });
     const order: string[] = [];
@@ -194,12 +196,14 @@ describe("createCronExitWatchers", () => {
         order.push("fire");
       });
     });
-    const w = createWatcherFixture({
-      getDefaultAgentId: () => "research",
-      getProcessSupervisor: () => supervisor as never,
-      reserveExit,
-      fireOnExit,
-    });
+    const w = runWithSpawnBroker(broker, () =>
+      createWatcherFixture({
+        getDefaultAgentId: () => "research",
+        getProcessSupervisor: () => supervisor as never,
+        reserveExit,
+        fireOnExit,
+      }),
+    );
 
     inCreator(() => w.reconcile([{ ...onExitJob("job-a"), agentId: "ops" }]));
     await creatorWork.drain();
@@ -210,17 +214,15 @@ describe("createCronExitWatchers", () => {
 
     await finish(runs[0]);
     expect(fireOnExit).toHaveBeenCalledTimes(1);
-    expect(fireOnExit.mock.calls[0]?.[0]).toMatchObject({ id: "job-a", agentId: "ops" });
-    expect(fireOnExit.mock.calls[0]?.[1]).toMatchObject({
-      exitCode: 0,
-      reason: "exit",
-      stdout: "",
-      stderr: "",
-    });
+    expect(fireOnExit).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "job-a", agentId: "ops" }),
+      expect.objectContaining({ exitCode: 0, reason: "exit", stdout: "", stderr: "" }),
+    );
 
     expect(reserveExit).toHaveBeenCalledWith(expect.objectContaining({ id: "job-a" }));
     expect(order).toEqual(["persist", "fire"]);
     expect(observedContexts).toEqual([undefined, undefined, undefined]);
+    expect(retainedBroker).toEqual([true]);
     await expect(inCreator(() => trackAsyncWork(() => undefined))).rejects.toThrow(
       "Async work scope is closed",
     );
@@ -255,8 +257,7 @@ describe("createCronExitWatchers", () => {
     exit(runs[1]);
     await vi.waitFor(() => expect(newFireOnExit).toHaveBeenCalledOnce());
     expect(newReserveExit).toHaveBeenCalledOnce();
-    expect(oldFireOnExit).not.toHaveBeenCalled();
-    expect(handoffSettled).not.toHaveBeenCalled();
+    expectNoCalls(oldFireOnExit, handoffSettled);
 
     releasePersistence();
     await handoff;
@@ -316,8 +317,7 @@ describe("createCronExitWatchers", () => {
     "preserves reserved admission only across harmless rearm (%s)",
     async (action) => {
       const { supervisor, runs } = makeFakeSupervisor();
-      const reserved = createDeferred();
-      const release = createDeferred();
+      const reservedGate = createEnteredGate();
       const settled = createDeferred();
       const fired = vi.fn();
       let job = onExitJob("job-a");
@@ -330,8 +330,7 @@ describe("createCronExitWatchers", () => {
               controls.commitGuard();
               job = { ...job, enabled: false };
               controls.onReserved();
-              reserved.resolve();
-              await release.promise;
+              await reservedGate.hold();
               controls.commitGuard();
               fired();
             } finally {
@@ -344,7 +343,7 @@ describe("createCronExitWatchers", () => {
       try {
         await reconcile(watchers, [job]);
         exit(runs[0]);
-        await reserved.promise;
+        await reservedGate.entered;
         job = { ...job, enabled: true };
         await reconcile(watchers, [job]);
         expect(supervisor.spawn).toHaveBeenCalledTimes(2);
@@ -355,11 +354,11 @@ describe("createCronExitWatchers", () => {
           job = { ...job, schedule: { kind: "on-exit", command: "replacement" } };
           await reconcile(watchers, [job]);
         }
-        release.resolve();
+        reservedGate.release();
         await settled.promise;
         expect(fired).toHaveBeenCalledTimes(action === "rearm" ? 1 : 0);
       } finally {
-        release.resolve();
+        reservedGate.release();
         cancelRuns(runs);
         await watchers.cancelAll();
       }
@@ -369,15 +368,20 @@ describe("createCronExitWatchers", () => {
   it("retains a pending retry across handler handoff and uses the replacement owner", async () => {
     const oldUpdateWatcherState = vi.fn(async () => {});
     const newUpdateWatcherState = vi.fn(async () => {});
-    const { supervisor, runs, watchers } = setup({
+    const { supervisor, runs, watchers, reserveExit, fireOnExit } = setup({
       updateWatcherState: oldUpdateWatcherState,
-      retryBackoffMs: [1_000],
     });
 
     await reconcile(watchers);
     expectDefined(runs[0], "first watcher").deferred.reject(new Error("wait failed"));
     await flush();
     expect(oldUpdateWatcherState).toHaveBeenCalledOnce();
+    expect(oldUpdateWatcherState).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "job-a" }),
+      expect.objectContaining({ consecutiveErrors: 1 }),
+    );
+    expectNoCalls(reserveExit, fireOnExit);
+    expect(watchers.activeJobIds()).toEqual(["job-a"]);
     expect(scheduler.nextWakeAtMs).toBe(1_000);
     await watchers.updateHandlers({
       getProcessSupervisor: () => supervisor as never,
@@ -388,35 +392,33 @@ describe("createCronExitWatchers", () => {
     });
     await clock.advanceBy(1_000);
     expect(supervisor.spawn).toHaveBeenCalledTimes(2);
+    expect(watchers.activeJobIds()).toEqual(["job-a"]);
     expectDefined(runs[1], "replacement watcher").deferred.reject(new Error("replacement failed"));
     await flush();
     expect(newUpdateWatcherState).toHaveBeenCalledOnce();
     expect(oldUpdateWatcherState).toHaveBeenCalledOnce();
     await watchers.cancelAll();
-    await clock.advanceBy(1_000);
+    await clock.advanceBy(5_000);
     expect(supervisor.spawn).toHaveBeenCalledTimes(2);
   });
 
   it("joins a scheduled retry's failed-start publication during scheduler shutdown", async () => {
     const firstRetryScheduled = createDeferred();
-    const retryFailure = createDeferred();
-    const releaseRetry = createDeferred();
+    const retryGate = createEnteredGate();
     const { supervisor, watchers } = setup({
       updateWatcherState: vi.fn(async (_job, patch) => {
         if (patch.consecutiveErrors !== 1) {
-          retryFailure.resolve();
-          await releaseRetry.promise;
+          await retryGate.hold();
         }
       }),
       logger: { ...noopLogger, warn: () => firstRetryScheduled.resolve() },
-      retryBackoffMs: [1_000],
     });
     supervisor.spawn.mockRejectedValue(new Error("spawn failed"));
     watchers.reconcile([onExitJob("job-a")]);
     await firstRetryScheduled.promise;
     expect(scheduler.nextWakeAtMs).toBe(1_000);
     const retry = clock.advanceBy(1_000);
-    await retryFailure.promise;
+    await retryGate.entered;
     let stopped = false;
     const stopping = scheduler.stop().then(() => {
       stopped = true;
@@ -427,7 +429,7 @@ describe("createCronExitWatchers", () => {
       }
       expect(stopped).toBe(false);
     } finally {
-      releaseRetry.resolve();
+      retryGate.release();
       await retry;
       await stopping;
       await watchers.cancelAll();
@@ -441,22 +443,19 @@ describe("createCronExitWatchers", () => {
     signal,
   }) => {
     const firstRetryScheduled = createDeferred();
-    const retryFailure = createDeferred();
-    const releaseRetry = createDeferred();
+    const retryGate = createEnteredGate();
     const replacementRetryScheduled = createDeferred();
     let restarting = false;
     const { supervisor, runs, watchers, fireOnExit } = setup({
       updateWatcherState: async (job, patch) => {
         if (job.id === "job-a" && patch.consecutiveErrors === 2) {
-          retryFailure.resolve();
-          await releaseRetry.promise;
+          await retryGate.hold();
         }
       },
       logger: {
         ...noopLogger,
         warn: () => (restarting ? replacementRetryScheduled : firstRetryScheduled).resolve(),
       },
-      retryBackoffMs: [1_000],
     });
     supervisor.spawn
       .mockRejectedValueOnce(new Error("initial spawn failed"))
@@ -468,22 +467,20 @@ describe("createCronExitWatchers", () => {
       watchers.reconcile([onExitJob("job-a")]);
       await withinTest(firstRetryScheduled.promise, signal);
       retry = Promise.resolve(clock.advanceBy(1_000));
-      await withinTest(retryFailure.promise, signal);
+      await withinTest(retryGate.entered, signal);
       cancelling = watchers.cancelAll();
       expect(scheduler.nextWakeAtMs).toBeNull();
 
       restarting = true;
       watchers.reconcile([onExitJob("job-b")]);
-      await withinTest(
-        awaitGateBeforeSettlement(
-          replacementRetryScheduled.promise,
-          cancelling,
-          "Watcher cancellation completed before its failure publication settled",
-        ),
+      await waitForGate(
+        replacementRetryScheduled.promise,
+        cancelling,
+        "Watcher cancellation completed before its failure publication settled",
         signal,
       );
       expect(scheduler.nextWakeAtMs).toBe(2_000);
-      releaseRetry.resolve();
+      retryGate.release();
       await withinTest(Promise.all([retry, cancelling]), signal);
       expect(watchers.activeJobIds()).toEqual(["job-b"]);
       expect(scheduler.nextWakeAtMs).toBe(2_000);
@@ -494,11 +491,31 @@ describe("createCronExitWatchers", () => {
       expect(watchers.activeJobIds()).toEqual(["job-b"]);
       expect(fireOnExit).not.toHaveBeenCalled();
     } finally {
-      releaseRetry.resolve();
+      retryGate.release();
       const closing = watchers.cancelAll();
       cancelRuns(runs);
       await Promise.all([retry, cancelling, closing]);
     }
+  });
+
+  it("retries a captured exit on SQLite contention only until its run is reserved", async () => {
+    const busy = Object.assign(new Error("database is locked"), { errcode: 5 });
+    const { watchers, runs, fireOnExit } = setup({
+      reserveExit: vi.fn(async () => {}).mockRejectedValueOnce(busy),
+      fireOnExit: vi.fn<FireOnExit>().mockRejectedValue(busy),
+    });
+    await reconcile(watchers);
+    expectDefined(runs[0], "watched command").deferred.resolve({ exitCode: 17, reason: "exit" });
+    await flush();
+    await clock.wake();
+    await flush();
+    await clock.wake();
+    await flush();
+    expect(fireOnExit).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ id: "job-a" }),
+      expect.objectContaining({ exitCode: 17, reason: "exit" }),
+    );
+    expect(runs).toHaveLength(1);
   });
 
   it("does NOT fire when reserveExit fails (fail closed to avoid replay)", async () => {
@@ -517,38 +534,6 @@ describe("createCronExitWatchers", () => {
     expect(fireOnExit).not.toHaveBeenCalled();
     expect(w.activeJobIds()).toEqual([]);
     await reconcile(w);
-    expect(supervisor.spawn).toHaveBeenCalledTimes(2);
-    expect(w.activeJobIds()).toEqual(["job-a"]);
-  });
-
-  it("retries with backoff without firing when run.wait() rejects (fail closed on unknown outcome)", async () => {
-    const updateWatcherState = vi.fn(async () => {});
-    const {
-      supervisor,
-      runs,
-      reserveExit,
-      fireOnExit,
-      watchers: w,
-    } = setup({ updateWatcherState, retryBackoffMs: [0] });
-
-    await reconcile(w);
-    expect(supervisor.spawn).toHaveBeenCalledTimes(1);
-    expect(w.activeJobIds()).toEqual(["job-a"]);
-
-    expectDefined(runs[0], "runs[0] test invariant").deferred.reject(
-      new Error("supervisor wait blew up"),
-    );
-    await flush();
-
-    expect(fireOnExit).not.toHaveBeenCalled();
-    expect(reserveExit).not.toHaveBeenCalled();
-
-    expect(updateWatcherState).toHaveBeenCalledWith(
-      expect.objectContaining({ id: "job-a" }),
-      expect.objectContaining({ consecutiveErrors: 1 }),
-    );
-    expect(w.activeJobIds()).toEqual(["job-a"]);
-    await clock.advanceBy(0);
     expect(supervisor.spawn).toHaveBeenCalledTimes(2);
     expect(w.activeJobIds()).toEqual(["job-a"]);
   });
@@ -625,9 +610,7 @@ describe("createCronExitWatchers", () => {
         ]);
         expect(watchers.activeJobIds()).toEqual([job.id]);
         expect(fake.supervisor.spawn).toHaveBeenCalledOnce();
-        expect(fireOnExit).not.toHaveBeenCalled();
-        expect(reserveExit).not.toHaveBeenCalled();
-        expect(updateWatcherState).not.toHaveBeenCalled();
+        expectNoCalls(fireOnExit, reserveExit, updateWatcherState);
         expect(scheduler.nextWakeAtMs).toBeNull();
         await expect(watchers.cancelAll()).rejects.toBe(error);
       } finally {
@@ -682,7 +665,7 @@ describe("createCronExitWatchers", () => {
       const startError = new Error("command startup failed");
       const cleanupError = new Error("native cleanup identity lost");
       const { watchers, fireOnExit, ...fake } = setup(
-        { logger: { ...noopLogger, warn: () => published.resolve() }, retryBackoffMs: [1_000] },
+        { logger: { ...noopLogger, warn: () => published.resolve() } },
         {
           cleanup: () => {
             cleanupEntered.resolve();

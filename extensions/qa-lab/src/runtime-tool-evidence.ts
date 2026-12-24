@@ -51,7 +51,6 @@ function extractTranscriptText(value: unknown): string {
 
 function extractTranscriptToolCalls(message: Record<string, unknown>): Record<string, unknown>[] {
   const calls: Record<string, unknown>[] = [];
-  // OpenClaw mirrors provider arguments separately; a placeholder input can be empty.
   for (const { block, id, tool, args } of readQaMessageToolCalls(message, {
     preferArguments: true,
   })) {
@@ -76,16 +75,9 @@ const FAILURE_LIKE_TOOL_RESULT_RE =
 const REQUIRED_FIELD_TOOL_RESULT_RE =
   /(?:^|[\n:,({[]\s*)["']?[A-Z_][A-Z0-9_.[\]-]*["']?\s+(?:is\s+)?required\b/iu;
 
-export function classifyToolResultFailure(params: {
-  type?: string;
-  text: string;
-  isError?: unknown;
-  is_error?: unknown;
-}) {
-  const structuredFailure =
-    params.type === "tool_result_error" || params.isError === true || params.is_error === true;
+export function classifyToolResultFailure(params: { text: string; isError?: unknown }) {
   const hardFailure =
-    structuredFailure ||
+    params.isError === true ||
     isHardFailureToolOutputText(params.text) ||
     isWorkspaceBoundaryFailureToolOutput(params.text);
   return {
@@ -101,7 +93,6 @@ function extractTranscriptToolResults(message: Record<string, unknown>): Record<
   const results: Record<string, unknown>[] = [];
   const isToolEnvelope =
     (message.role === "tool" || message.role === "toolResult") && message.content !== undefined;
-  // The tool envelope owns its result; nested display blocks are its payload.
   const blocks = isToolEnvelope ? [message] : Array.isArray(message.content) ? message.content : [];
   const idFields = isToolEnvelope
     ? ["tool_call_id", "toolCallId", "toolUseId", "id"]
@@ -145,7 +136,6 @@ function extractTranscriptToolResults(message: Record<string, unknown>): Record<
 }
 
 export function readTranscriptToolEvidence(transcriptBytes: string, toolName: string) {
-  // Adapt provider wire shapes once; the shared projection owns correlation and settlement.
   const messages: Record<string, unknown>[] = [];
   for (const message of readQaTranscriptMessages(transcriptBytes)) {
     if (message.role === "custom") {
@@ -168,15 +158,12 @@ export function readTranscriptToolEvidence(transcriptBytes: string, toolName: st
     .map((activity) => {
       const call = {
         id: activity.toolCallId,
-        tool: activity.toolName,
         args: activity.input,
       };
       const text = extractTranscriptText(activity.result?.content);
       const result =
         activity.completed && text
           ? {
-              id: activity.toolCallId,
-              tool: activity.toolName,
               text,
               ...classifyToolResultFailure({ text, isError: !activity.successful }),
             }

@@ -1,38 +1,31 @@
 import type { HumanMention } from "@openclaw/gateway-protocol";
-import type {
-  MarkdownGitHubRepository,
-  MarkdownGitHubRepositoryAliases,
-} from "./markdown-github-repositories.ts";
 
 export type MarkdownHumanMentionToken = { marker: string; profileId: string; label: string };
 
-// Larger message-mode inputs use the literal-text fallback instead of Markdown parsing.
 export const MARKDOWN_PARSE_LIMIT = 40_000;
 
 export type MarkdownRenderOptions = {
   assistantTranscriptRoleHeaders?: boolean;
   codeBlockChrome?: "copy" | "none";
-  codeBlockInteraction?: "interactive" | "static";
+  codeBlockInteraction?: "interactive" | "wrap" | "static";
   fileLinks?: boolean;
-  githubRepo?: MarkdownGitHubRepository | null;
-  githubRepositories?: readonly MarkdownGitHubRepositoryAliases[];
+  documentFileLinks?: boolean | "select";
   humanMentions?: readonly HumanMention[];
+  skillReferences?: readonly (readonly [source: string, label: string])[];
   interactiveImages?: boolean;
   linkFavicons?: boolean;
   progressBars?: boolean;
+  relativeLinks?: boolean;
   mode?: "document" | "message";
   remoteImages?: boolean;
   sessionLinks?: boolean;
   tableInteractions?: "enabled" | "none";
 };
 
-export type MarkdownGitHubContext = Pick<
-  MarkdownRenderOptions,
-  "githubRepo" | "githubRepositories"
->;
-
 export type MarkdownRenderEnv = Required<MarkdownRenderOptions> & {
+  hexPalette?: boolean | ((color: string) => boolean) | "stream";
   streamingOpenFence?: boolean;
+  streamingPrefix?: boolean;
   humanMentionTokens?: readonly MarkdownHumanMentionToken[];
 };
 
@@ -44,12 +37,13 @@ export function normalizeMarkdownRenderOptions(
     codeBlockChrome: options.codeBlockChrome ?? "copy",
     codeBlockInteraction: options.codeBlockInteraction ?? "static",
     fileLinks: options.fileLinks ?? false,
-    githubRepo: options.githubRepo ?? null,
+    documentFileLinks: options.documentFileLinks ?? false,
     humanMentions: options.humanMentions ?? [],
-    githubRepositories: options.githubRepositories ?? [],
+    skillReferences: options.skillReferences ?? [],
     interactiveImages: options.interactiveImages ?? false,
     linkFavicons: options.linkFavicons ?? false,
     progressBars: options.progressBars ?? false,
+    relativeLinks: options.relativeLinks ?? true,
     mode: options.mode ?? "message",
     remoteImages: options.remoteImages ?? options.mode === "document",
     sessionLinks: options.sessionLinks ?? false,

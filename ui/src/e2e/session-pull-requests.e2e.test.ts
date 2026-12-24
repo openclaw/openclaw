@@ -1,12 +1,14 @@
 import { expect, it } from "vitest";
-import { CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT } from "../../../src/gateway/control-ui-contract.js";
-import { SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD } from "../lib/session-pull-requests.ts";
+import {
+  CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT,
+  SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
+} from "../../../src/gateway/control-ui-contract.js";
 import {
   defaultControlUiFeatureMethods,
   installMockGateway,
   pauseVirtualClock,
 } from "../test-helpers/control-ui-e2e.ts";
-import { openChatDetails } from "./chat-details.test-support.ts";
+import { openDetailsPullRequests } from "./chat-details.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({
@@ -15,7 +17,7 @@ const suite = createControlUiE2eSuite({
 });
 
 suite.define(() => {
-  it("retries a lost subscription acknowledgment without reconnecting the healthy socket", async () => {
+  it("retries a timed-out subscription after a late acknowledgment", async () => {
     await suite.withPage({}, async ({ page }) => {
       const gateway = await installMockGateway(page, {
         featureMethods: [...defaultControlUiFeatureMethods, SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD],
@@ -28,9 +30,18 @@ suite.define(() => {
         match: scope,
       });
       expect(first.params).toMatchObject(scope);
-      await openChatDetails(page);
       await pauseVirtualClock(page);
-      await page.clock.runFor(60_000);
+      await page.clock.runFor(30_000);
+      expect(await gateway.getRequests(SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD, scope)).toHaveLength(
+        1,
+      );
+      await gateway.deliverLatest({
+        type: "res",
+        id: first.id,
+        ok: true,
+        payload: { subscribed: true },
+      });
+      await page.clock.runFor(30_000);
       const declarations = await gateway.getRequests(SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD, scope);
       expect(declarations).toHaveLength(2);
       expect(declarations[1]?.params).toEqual(first.params);
@@ -61,15 +72,17 @@ suite.define(() => {
           },
         },
       });
-      await expect
-        .poll(() => page.locator(".chat-pr").first().getAttribute("data-state"))
-        .toBe("open");
-      await page.locator(".chat-pr").first().waitFor();
       await page.clock.runFor(60_000);
       expect(await gateway.getRequests(SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD, scope)).toHaveLength(
         2,
       );
       expect(await gateway.getSocketCount()).toBe(1);
+      await page.clock.resume();
+      const group = await openDetailsPullRequests(page);
+      await group
+        .locator('.chat-pr[data-state="open"]')
+        .getByRole("link", { name: /Synthetic subscription recovery/ })
+        .waitFor();
     });
   });
 });

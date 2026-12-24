@@ -2,6 +2,7 @@ import {
   hasSqliteWorkerOutcomeUnknown,
   type SqliteWorkerCommand,
 } from "../../infra/sqlite-worker-contract.js";
+import type { SqliteWorkerAdmissionFactory } from "../../infra/sqlite-worker-operation-admission.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
 import { runOpenClawStateWorkerOperation } from "../../state/openclaw-state-worker-store.js";
 import type {
@@ -17,12 +18,12 @@ type CronRuntimeMutationParams<Type extends CronRuntimeMutationType> = {
   input: CronRuntimeMutationContracts[Type]["input"];
   snapshot: CronRuntimeMutationContracts[Type]["snapshot"];
   assertCurrent: () => void;
+  createAdmission?: SqliteWorkerAdmissionFactory;
   publish: (outcome: CronRuntimeMutationContracts[Type]["outcome"]) => void;
   onSettled?: (outcome: "committed" | "not-committed" | "unknown") => void;
   onRolledBackMutation?: (refusal: CronJobMutationRefusal) => never;
 };
 
-/** Push policy before dispatch; all current-row decisions remain in the worker. */
 export async function runCronRuntimeMutation<Type extends CronRuntimeMutationType>(
   params: CronRuntimeMutationParams<Type>,
 ): Promise<void> {
@@ -31,7 +32,6 @@ export async function runCronRuntimeMutation<Type extends CronRuntimeMutationTyp
     await runOpenClawStateWorkerOperation(
       params.context,
       async (scope) => {
-        // Config or caller authority may change after dispatch; cron accepts that race.
         const command = {
           type: params.type,
           input: { ...params.input, snapshot: params.snapshot },
@@ -56,7 +56,7 @@ export async function runCronRuntimeMutation<Type extends CronRuntimeMutationTyp
           throw new Error("Cron mutation returned an unexpected refusal");
         }
       },
-      { assertCurrent: params.assertCurrent },
+      { assertCurrent: params.assertCurrent, createAdmission: params.createAdmission },
     );
   } finally {
     params.onSettled?.(settled);

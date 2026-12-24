@@ -1,4 +1,3 @@
-/** Basic channel secret runtime helpers for account/root credential collection. */
 import { coerceSecretRef } from "../config/types.secrets.js";
 import { normalizeAccountId } from "../routing/account-id.js";
 import { appendConfigPathSegment } from "../shared/dot-path.js";
@@ -57,7 +56,6 @@ function buildChannelSecretTargetRegistryEntry(params: {
   };
 }
 
-// Builds standard channel/account secret registry rows without repeating fixed metadata.
 export function createChannelSecretTargetRegistryEntries(params: {
   channelKey: string;
   account?: readonly (string | ChannelSecretTargetPathSpec)[];
@@ -80,9 +78,11 @@ type ChannelSecretCollectorParams = {
   context: ResolverContext;
 };
 
-/** Keeps registry discovery and account-surface resolution shared while channels own activation. */
 export function createChannelSecretContract(
   params: Parameters<typeof createChannelSecretTargetRegistryEntries>[0] & {
+    hasImplicitDefaultAccount?: (
+      params: ChannelSecretCollectorParams & { channel: Record<string, unknown> },
+    ) => boolean;
     collect: (
       params: ChannelSecretCollectorParams & {
         channelKey: string;
@@ -99,21 +99,24 @@ export function createChannelSecretContract(
       this: void,
       collectorParams: ChannelSecretCollectorParams,
     ): void {
-      const resolved = getChannelSurface(collectorParams.config, params.channelKey);
-      if (!resolved) {
+      const channel = getChannelRecord(collectorParams.config, params.channelKey);
+      if (!channel) {
         return;
       }
       params.collect({
         ...collectorParams,
         channelKey: params.channelKey,
-        ...resolved,
+        channel,
+        surface: resolveChannelAccountSurface(
+          channel,
+          params.hasImplicitDefaultAccount?.({ ...collectorParams, channel }),
+        ),
         defaults: collectorParams.defaults,
       });
     },
   };
 }
 
-/** Builds the common registry and runtime collector used by simple channel secrets. */
 export function createSimpleChannelSecretContract(params: {
   channelKey: string;
   label: string;
@@ -158,7 +161,6 @@ export function createSimpleChannelSecretContract(params: {
           context: collectorParams.context,
           active: channel.enabled !== false,
           inactiveReason: `${params.label} channel is disabled.`,
-          // Direct-record channels bind the full config as one atomic owner contract.
           owner: {
             ownerKind: "account",
             ownerId: `${params.channelKey}:default`,
@@ -207,17 +209,14 @@ export type ChannelAccountEntry = {
   enabled: boolean;
 };
 
-/** Resolved view of a channel config, including synthetic default-account fallback. */
 export type ChannelAccountSurface = {
   hasExplicitAccounts: boolean;
   channelEnabled: boolean;
   accounts: ChannelAccountEntry[];
 };
 
-/** Predicate used by channel helpers to decide whether an account-owned secret is active. */
 export type ChannelAccountPredicate = (entry: ChannelAccountEntry) => boolean;
 
-/** Stable owner identity shared by SecretRef collection and channel activation. */
 export function createChannelAccountSecretOwner(
   channelKey: string,
   accountId: string,
@@ -235,7 +234,6 @@ export function createChannelAccountSecretOwner(
   };
 }
 
-/** Reads a channel config block when it exists as an object. */
 export function getChannelRecord(
   config: { channels?: Record<string, unknown> },
   channelKey: string,
@@ -248,7 +246,6 @@ export function getChannelRecord(
   return isRecord(channel) ? channel : undefined;
 }
 
-/** Reads a channel config and its resolved account surface in one step. */
 export function getChannelSurface(
   config: { channels?: Record<string, unknown> },
   channelKey: string,
@@ -263,9 +260,9 @@ export function getChannelSurface(
   };
 }
 
-/** Resolves explicit channel accounts or creates a default account backed by the channel root. */
 export function resolveChannelAccountSurface(
   channel: Record<string, unknown>,
+  hasImplicitDefaultAccount = false,
 ): ChannelAccountSurface {
   const channelEnabled = isEnabledFlag(channel);
   const accounts = channel.accounts;
@@ -287,6 +284,12 @@ export function resolveChannelAccountSurface(
       enabled: isChannelAccountEffectivelyEnabled(channel, account),
     });
   }
+  if (
+    hasImplicitDefaultAccount &&
+    !Object.keys(accounts).some((accountId) => normalizeAccountId(accountId) === "default")
+  ) {
+    accountEntries.push({ accountId: "default", account: {}, enabled: channelEnabled });
+  }
   return {
     hasExplicitAccounts: true,
     channelEnabled,
@@ -304,18 +307,15 @@ export function isBaseFieldActiveForChannelSurface(
   if (!surface.hasExplicitAccounts) {
     return true;
   }
-  // Top-level channel fields are inherited by enabled accounts that do not override that field.
   return surface.accounts.some(
     ({ account, enabled }) => enabled && !hasOwnProperty(account, rootKey),
   );
 }
 
-/** Normalizes optional channel secret strings before deciding whether a value is configured. */
 export function normalizeSecretStringValue(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
-/** Returns true when a channel value contains plaintext or a SecretRef-compatible value. */
 export function hasConfiguredSecretInputValue(
   value: unknown,
   defaults: SecretDefaults | undefined,
@@ -323,67 +323,6 @@ export function hasConfiguredSecretInputValue(
   return normalizeSecretStringValue(value).length > 0 || coerceSecretRef(value, defaults) !== null;
 }
 
-function collectTopLevelChannelFieldAssignments(params: {
-  channelKey: string;
-  channel: Record<string, unknown>;
-  fieldPath: string;
-  value: unknown;
-  expected: "string" | "string-or-object";
-  surface: ChannelAccountSurface;
-  defaults: SecretDefaults | undefined;
-  context: ResolverContext;
-  activeWithoutAccounts: boolean;
-  inheritedAccountActive: ChannelAccountPredicate;
-  inactiveReason: string;
-  apply: (value: unknown) => void;
-}): void {
-  const owners = params.surface.hasExplicitAccounts
-    ? params.surface.accounts.filter(params.inheritedAccountActive)
-    : params.activeWithoutAccounts
-      ? [{ accountId: "default", account: {}, enabled: true }]
-      : [];
-  if (owners.length === 0) {
-    collectSecretInputAssignment({
-      value: params.value,
-      path: params.fieldPath,
-      expected: params.expected,
-      defaults: params.defaults,
-      context: params.context,
-      active: false,
-      inactiveReason: params.inactiveReason,
-      apply: params.apply,
-    });
-    return;
-  }
-  // One inherited ref can own several accounts. Duplicate only the assignment metadata so a
-  // failed shared credential degrades every consumer without collapsing unrelated accounts.
-  const { accounts: _accounts, ...channelDefaults } = params.channel;
-  const inheritedContract = {
-    channel: channelDefaults,
-    consumers: owners
-      .map(({ accountId, account }) => ({ accountId: normalizeAccountId(accountId), account }))
-      .toSorted((left, right) => left.accountId.localeCompare(right.accountId)),
-  };
-  for (const { accountId, account } of owners) {
-    collectSecretInputAssignment({
-      value: params.value,
-      path: params.fieldPath,
-      expected: params.expected,
-      defaults: params.defaults,
-      context: params.context,
-      owner: createChannelAccountSecretOwner(
-        params.channelKey,
-        accountId,
-        params.channel,
-        account,
-        inheritedContract,
-      ),
-      apply: params.apply,
-    });
-  }
-}
-
-/** Collects root/account channel field SecretRef assignments for one credential path. */
 export function collectSimpleChannelFieldAssignments(params: {
   channelKey: string;
   field: string;
@@ -403,7 +342,6 @@ export function collectSimpleChannelFieldAssignments(params: {
   });
 }
 
-/** Collects a channel field whose active state depends on caller-provided account predicates. */
 export function collectConditionalChannelFieldAssignments(params: {
   channelKey: string;
   field: string;
@@ -425,7 +363,6 @@ export function collectConditionalChannelFieldAssignments(params: {
   });
 }
 
-/** Collects a nested channel field from root and account-specific nested config blocks. */
 export function collectNestedChannelFieldAssignments(params: {
   channelKey: string;
   nestedKey: string;
@@ -461,22 +398,58 @@ function collectChannelFieldAssignments(
   };
   const topLevel = targetFor(params.channel);
   if (topLevel) {
-    collectTopLevelChannelFieldAssignments({
-      channelKey: params.channelKey,
-      channel: params.channel,
-      value: topLevel[params.field],
-      fieldPath: `channels.${params.channelKey}.${fieldPath}`,
-      expected: "string",
-      surface: params.surface,
-      defaults: params.defaults,
-      context: params.context,
-      activeWithoutAccounts: params.topLevelActiveWithoutAccounts,
-      inheritedAccountActive: params.topLevelInheritedAccountActive,
-      inactiveReason: params.topInactiveReason,
-      apply: (value) => {
-        topLevel[params.field] = value;
-      },
-    });
+    const { channelKey, channel } = params;
+    const value = topLevel[params.field];
+    const topLevelFieldPath = `channels.${params.channelKey}.${fieldPath}`;
+    const { surface, defaults, context } = params;
+    const activeWithoutAccounts = params.topLevelActiveWithoutAccounts;
+    const inheritedAccountActive = params.topLevelInheritedAccountActive;
+    const inactiveReason = params.topInactiveReason;
+    const apply = (resolvedValue: unknown) => {
+      topLevel[params.field] = resolvedValue;
+    };
+    const owners = surface.hasExplicitAccounts
+      ? surface.accounts.filter(inheritedAccountActive)
+      : activeWithoutAccounts
+        ? [{ accountId: "default", account: {}, enabled: true }]
+        : [];
+    if (owners.length === 0) {
+      collectSecretInputAssignment({
+        value,
+        path: topLevelFieldPath,
+        expected: "string",
+        defaults,
+        context,
+        active: false,
+        inactiveReason,
+        apply,
+      });
+    } else {
+      const { accounts: _accounts, ...channelDefaults } = channel;
+      const inheritedContract = {
+        channel: channelDefaults,
+        consumers: owners
+          .map(({ accountId, account }) => ({ accountId: normalizeAccountId(accountId), account }))
+          .toSorted((left, right) => left.accountId.localeCompare(right.accountId)),
+      };
+      for (const { accountId, account } of owners) {
+        collectSecretInputAssignment({
+          value,
+          path: topLevelFieldPath,
+          expected: "string",
+          defaults,
+          context,
+          owner: createChannelAccountSecretOwner(
+            channelKey,
+            accountId,
+            channel,
+            account,
+            inheritedContract,
+          ),
+          apply,
+        });
+      }
+    }
   }
   if (!params.surface.hasExplicitAccounts) {
     return;

@@ -1,4 +1,3 @@
-// MCP channels Docker client drives the QA-owned channel bridge smoke.
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { hasExpectedSeededMcpAttachment } from "../../../../scripts/e2e/lib/mcp-channels-attachment-contract.mjs";
@@ -12,11 +11,11 @@ import {
   extractTextFromGatewayPayload,
   type ClaudeChannelNotification,
   type GatewayRpcClient,
-  maybeApprovePendingBridgePairing,
   waitFor,
 } from "./mcp-channels.fixture.ts";
 import {
   connectMcpClientWithPairingReconnect,
+  maybeApprovePendingBridgePairing,
   createMcpClientTempState,
 } from "./mcp-client-temp-state.fixture.ts";
 

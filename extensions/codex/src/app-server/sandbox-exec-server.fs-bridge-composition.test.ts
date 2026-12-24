@@ -9,13 +9,10 @@ import {
 } from "openclaw/plugin-sdk/sandbox";
 import { afterEach, expect, it } from "vitest";
 import { sandboxExecServerRegistry } from "./sandbox-exec-server-registry.js";
-import { ensureCodexSandboxExecServerEnvironment } from "./sandbox-exec-server.js";
 import {
   codexFsSandboxContext,
-  createClient,
   createSandboxContext,
-  execServerUrlFromClient,
-  openSocket,
+  openSandboxSocket,
   rpc,
   specialPath,
 } from "./sandbox-exec-server.test-helpers.js";
@@ -121,14 +118,10 @@ it.runIf(process.platform !== "win32")(
       } as never,
       runtime: runtime as never,
     });
-    const client = createClient();
-    await ensureCodexSandboxExecServerEnvironment({
-      client: client as never,
-      sandbox: { ...createSandboxContext({ runShellCommand: runShell }), fsBridge },
+    const socket = await openSandboxSocket({
+      ...createSandboxContext({ runShellCommand: runShell }),
+      fsBridge,
     });
-    const socket = await openSocket(execServerUrlFromClient(client));
-    await rpc(socket, "initialize", { clientName: "test" });
-    socket.send(JSON.stringify({ method: "initialized" }));
     const workspacePolicy = codexFsSandboxContext({
       entries: [
         { path: specialPath("root"), access: "read" },
@@ -163,13 +156,11 @@ it.runIf(process.platform !== "win32")(
     await write("alias-real/config", "aliased");
     await expectFile("real/config", "aliased");
 
-    // Existing directory roots must resolve as directories, not file-backed parents.
     await mkdir("nested/src-dir");
     await writeLocal("nested/src-dir/child.txt", "dir-copy");
     await copy("");
     await expectFile("child.txt", "dir-copy");
 
-    // An alias must not hide a copy into the source subtree.
     await mkdir("nested/src-dir/subdir");
     await link("nested/src-dir/subdir", "source-subdir-alias");
     const mutationsBeforeRejectedCopy = mutationCalls;
@@ -181,7 +172,6 @@ it.runIf(process.platform !== "win32")(
       code: "ENOENT",
     });
 
-    // A directory alias must pin the target directory itself.
     await mkdir("dir-target");
     await link("dir-target", "alias-dir");
     await copy("alias-dir");

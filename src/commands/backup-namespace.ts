@@ -1,5 +1,7 @@
 import os from "node:os";
 import { z } from "zod";
+import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
+import { ExpectedCliError } from "../cli/expected-cli-error.js";
 import { parseRemoteBackupTimestamp, resolveBackupNamespace } from "../infra/backup-retention.js";
 import type { StorageLocation } from "../storage/locations.js";
 
@@ -33,6 +35,15 @@ async function readNamespaceOwner(location: StorageLocation): Promise<NamespaceO
   }
 }
 
+function namespaceRefusal(literals: TemplateStringsArray, ...values: string[]): ExpectedCliError {
+  const message = String.raw({ raw: literals }, ...values);
+  return new ExpectedCliError({
+    message,
+    machineOutput: message,
+    humanOutput: terminalText(literals, ...values),
+  });
+}
+
 function assertOwner(
   location: StorageLocation,
   namespace: string,
@@ -41,14 +52,10 @@ function assertOwner(
 ): void {
   const name = location.describe().name;
   if (!owner) {
-    throw new Error(
-      `Backup namespace "${namespace}" in ${name} lost its ownership claim. Retry the backup.`,
-    );
+    throw namespaceRefusal`Backup namespace "${namespace}" in ${name} lost its ownership claim. Retry the backup.`;
   }
   if (owner.deviceId !== deviceId) {
-    throw new Error(
-      `Backup namespace "${namespace}" in ${name} belongs to another OpenClaw installation (${owner.hostname}, device ${owner.deviceId.slice(0, 12)}). Pass --namespace <name> to use a separate namespace, or --claim-namespace to take it over deliberately (for example after moving to new hardware).`,
-    );
+    throw namespaceRefusal`Backup namespace "${namespace}" in ${name} belongs to another OpenClaw installation (${owner.hostname}, device ${owner.deviceId.slice(0, 12)}). Pass --namespace <name> to use a separate namespace, or --claim-namespace to take it over deliberately (for example after moving to new hardware).`;
   }
 }
 
@@ -59,7 +66,6 @@ export async function claimBackupNamespace(
   takeover: boolean,
 ): Promise<void> {
   if (takeover) {
-    // Explicit takeover must also work when the old claim cannot be decoded.
     await location.delete(OWNER_KEY);
   }
   let owner = await readNamespaceOwner(location);
@@ -76,7 +82,6 @@ export async function claimBackupNamespace(
         { sizeBytes: bytes.length },
       );
     } catch (error) {
-      // A concurrent claimant may have won the no-overwrite publication.
       owner = await readNamespaceOwner(location);
       if (!owner) {
         throw error;
@@ -95,7 +100,6 @@ export async function assertBackupNamespaceOwner(
   assertOwner(location, namespace, deviceId, await readNamespaceOwner(location));
 }
 
-/** Discovery is read-only and incomplete claim metadata must never prevent recovery. */
 export async function listBackupNamespaces(
   backups: StorageLocation,
 ): Promise<Array<{ namespace: string; hostname?: string }>> {
@@ -116,7 +120,6 @@ export async function listBackupNamespaces(
       } catch {
         return false;
       }
-      // Discover claims by key even if their encrypted contents or size are damaged.
       namespaces.add(namespace);
       return file !== OWNER_KEY;
     },

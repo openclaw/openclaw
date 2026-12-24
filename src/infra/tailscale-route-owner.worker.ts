@@ -1,4 +1,3 @@
-// Owns one foreground Tailscale route claim and releases it when Gateway IPC closes.
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import process from "node:process";
 import { promisify } from "node:util";
@@ -10,8 +9,6 @@ import {
   type TailscaleRouteOwnerMessage,
 } from "./tailscale-route-owner-protocol.js";
 
-// Tailscale prints this only after SetServeConfig succeeds and its foreground
-// WatchIPNBus session owns the route. Treat earlier process startup as unclaimed.
 const READY_MARKER = "Press Ctrl+C to exit.";
 const OUTPUT_LIMIT = 200_000;
 const STOP_GRACE_MS = 2_000;
@@ -44,7 +41,6 @@ function send(message: TailscaleRouteOwnerMessage): void {
     try {
       sendMessage(message, () => resolve());
     } catch {
-      // The parent can disappear between the connected check and send.
       resolve();
     }
   });
@@ -58,11 +54,6 @@ export type TailscaleRouteOwnerExit = {
   stopping: boolean;
 };
 
-export type TailscaleRouteOwnerHandle = {
-  exited: Promise<TailscaleRouteOwnerExit>;
-  stop: () => void;
-};
-
 async function signalChild(
   child: ChildProcess,
   signal: "SIGTERM" | "SIGKILL",
@@ -74,8 +65,6 @@ async function signalChild(
   }
   if (process.platform !== "win32") {
     if (privileged) {
-      // The detached, non-TTY sudo claim owns this group. An unprivileged
-      // kill cannot reach its root processes; serve off cannot release it.
       try {
         await execFileAsync(
           "sudo",
@@ -100,7 +89,10 @@ async function signalChild(
 export function runTailscaleRouteOwner(
   start: RouteOwnerStart,
   sendMessage: (message: TailscaleRouteOwnerMessage) => void = send,
-): TailscaleRouteOwnerHandle {
+): {
+  exited: Promise<TailscaleRouteOwnerExit>;
+  stop: () => void;
+} {
   const command = start.argv[0];
   if (!command) {
     throw new Error("Tailscale route-owner command is empty");
@@ -176,8 +168,6 @@ if (process.argv[2] === TAILSCALE_ROUTE_OWNER_ARG) {
   let finalExitCode = 0;
   try {
     const owner = runTailscaleRouteOwner(parseStart(process.argv[3]));
-    // The owner survives a Gateway process-group kill. IPC closure releases the
-    // detached claim even when the Gateway cannot run its shutdown hooks.
     const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
     const onMessage = (message: unknown) => {
       if (isRecord(message) && message.type === "stop") {
@@ -196,7 +186,6 @@ if (process.argv[2] === TAILSCALE_ROUTE_OWNER_ARG) {
       const exit = await owner.exited;
       finalExitCode = exit.stopping ? 0 : 1;
     } finally {
-      // Retirement must not signal the departed claim again on our own disconnect.
       for (const signal of signals) {
         process.off(signal, owner.stop);
       }
@@ -213,8 +202,6 @@ if (process.argv[2] === TAILSCALE_ROUTE_OWNER_ARG) {
     });
     finalExitCode = 1;
   } finally {
-    // The foreground claim and its pipes have closed. Join its final failure
-    // report before releasing the parent-owned IPC channel.
     await Promise.all(pendingReports);
     if (process.connected) {
       process.disconnect?.();

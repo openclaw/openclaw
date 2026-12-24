@@ -48,10 +48,9 @@ export function gitBackupArtifactFiles(manifest: GitBackupManifest): string[] {
 
 export async function readGitBackupRepositoryState(
   repositoryPath: string,
-  env?: NodeJS.ProcessEnv,
 ): Promise<GitBackupRepositoryState> {
   const gitDirectory = normalizeGitPathForFilesystem(
-    await requireGit(repositoryPath, ["rev-parse", "--absolute-git-dir"], { env }),
+    await requireGit(repositoryPath, ["rev-parse", "--absolute-git-dir"]),
   );
   const operations = [
     "MERGE_HEAD",
@@ -64,27 +63,29 @@ export async function readGitBackupRepositoryState(
   const pending = await Promise.all(
     operations.map((operation) => lstatIfExists(path.join(gitDirectory, operation), "ENOENT")),
   );
-  const index = (await requireGit(repositoryPath, ["ls-files", "--stage", "-z"], { env }))
+  const index = (await requireGit(repositoryPath, ["ls-files", "--stage", "-z"]))
     .split("\0")
     .filter(Boolean);
-  // An alternate index does not isolate commit's merge/sequencer state.
   if (pending.some(Boolean) || index.some((entry) => entry.split("\t")[0]?.split(" ")[2] !== "0")) {
     throw new Error("Git operation is in progress; finish or abort it before creating a backup.");
   }
-  const head = await runGit(repositoryPath, ["rev-parse", "--verify", "--quiet", "HEAD"], { env });
+  const head = await runGit(repositoryPath, ["rev-parse", "--verify", "--quiet", "HEAD"]);
   if (head.code !== 0 && head.code !== 1) {
     requireGitCommandOutput("git rev-parse HEAD", head);
   }
   const entries =
     head.code === 0
       ? (
-          await requireGit(
-            repositoryPath,
-            ["ls-tree", "-r", "-z", head.stdout.trim(), "--", "global", "agents", "stores"],
-            {
-              env,
-            },
-          )
+          await requireGit(repositoryPath, [
+            "ls-tree",
+            "-r",
+            "-z",
+            head.stdout.trim(),
+            "--",
+            "global",
+            "agents",
+            "stores",
+          ])
         )
           .split("\0")
           .filter(Boolean)
@@ -129,7 +130,6 @@ async function readOwnedScopeManifest(
   repositoryPath: string,
   relative: string,
   state: GitBackupRepositoryState,
-  env?: NodeJS.ProcessEnv,
 ): Promise<GitBackupManifest | undefined> {
   const file = path.join(repositoryPath, relative, GIT_BACKUP_MANIFEST);
   const stat = await lstatIfExists(file, "ENOENT");
@@ -140,13 +140,12 @@ async function readOwnedScopeManifest(
     }
     contents = await fs.readFile(file, "utf8");
   } else {
-    // Missing working files may still be owned by the last committed manifest.
     const gitPath = path.join(relative, GIT_BACKUP_MANIFEST).split(path.sep).join("/");
     const entry = state.headFiles.get(gitPath);
     if (!entry?.startsWith("100644 blob ") && !entry?.startsWith("100755 blob ")) {
       return undefined;
     }
-    contents = await requireGit(repositoryPath, ["show", `${state.head}:${gitPath}`], { env });
+    contents = await requireGit(repositoryPath, ["show", `${state.head}:${gitPath}`]);
   }
   try {
     const manifest = parseGitBackupManifest(contents, file);
@@ -161,7 +160,6 @@ export async function prepareScopeUpdate(
   relative: string,
   state: GitBackupRepositoryState,
   manifest?: GitBackupManifest,
-  env?: NodeJS.ProcessEnv,
 ): Promise<GitBackupScopeUpdate | undefined> {
   if (relative !== "global") {
     await assertBackupDirectory(
@@ -172,7 +170,7 @@ export async function prepareScopeUpdate(
   }
   const scopePath = path.join(repositoryPath, relative);
   await assertBackupDirectory(repositoryPath, relative, state);
-  const previous = await readOwnedScopeManifest(repositoryPath, relative, state, env);
+  const previous = await readOwnedScopeManifest(repositoryPath, relative, state);
   if (!manifest && !previous) {
     return undefined;
   }
@@ -183,8 +181,6 @@ export async function prepareScopeUpdate(
   const previousFiles = previous ? gitBackupArtifactFiles(previous) : [];
   const files = manifest ? gitBackupArtifactFiles(manifest) : [];
   const owned = new Set(previousFiles);
-  // Ownership covers declared artifacts, not every file in their directory.
-  // Preflight every scope before any refresh or pruning can remove files.
   for (const file of new Set([...previousFiles, ...files])) {
     const destination = path.join(scopePath, file);
     const stat = await lstatIfExists(destination, "ENOENT");
@@ -204,7 +200,6 @@ export async function prepareStaleScopeUpdates(
   repositoryPath: string,
   retainedScopes: Set<string>,
   state: GitBackupRepositoryState,
-  env?: NodeJS.ProcessEnv,
 ): Promise<GitBackupScopeUpdate[]> {
   const scopes = new Set<string>();
   for (const root of ["agents", "stores"]) {
@@ -231,7 +226,7 @@ export async function prepareStaleScopeUpdates(
   const updates: GitBackupScopeUpdate[] = [];
   for (const relative of scopes) {
     if (!retainedScopes.has(relative)) {
-      const update = await prepareScopeUpdate(repositoryPath, relative, state, undefined, env);
+      const update = await prepareScopeUpdate(repositoryPath, relative, state);
       if (update) {
         updates.push(update);
       }
@@ -249,8 +244,6 @@ export async function applyScopeUpdate(
   if (update.files.length > 0) {
     await fs.mkdir(path.join(scopePath, GIT_BACKUP_TABLES), { recursive: true, mode: 0o700 });
   }
-  // Unlink owned entries instead of overwriting inode bytes: hardlink aliases
-  // outside the backup scope must retain their previous contents.
   for (const file of update.previousFiles) {
     await fs.rm(path.join(scopePath, file), { force: true });
   }

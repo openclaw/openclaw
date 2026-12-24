@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withConfigWriteLock } from "../config/write-lock.js";
 import { withGatewayServiceOperationLock } from "../daemon/service-operation-lock.js";
@@ -14,6 +13,7 @@ import * as pathCase from "./path-case.js";
 import { createManagedHandoffLeaseStore } from "./update-managed-service-handoff-lease.js";
 import {
   heldServiceLockCoordinate,
+  readManagedHandoffRowsJson,
   seedRetainedBorrower,
   type RetainedBorrowerSource,
 } from "./update-retained-custody.test-support.js";
@@ -101,18 +101,7 @@ function seedRetained(parent = acquire(), phase: "reserved" | "admitted" = "rese
   return result.lease;
 }
 
-function rows() {
-  const db = new DatabaseSync(path.join(fixture.root, "managed-update-handoffs.sqlite"), {
-    readOnly: true,
-  });
-  try {
-    return JSON.stringify(
-      db.prepare("SELECT * FROM managed_update_handoffs ORDER BY install_root").all(),
-    );
-  } finally {
-    db.close();
-  }
-}
+const rows = () => readManagedHandoffRowsJson(fixture.root);
 function snapshot(file: string) {
   const stat = fs.statSync(file);
   return { bytes: fs.readFileSync(file), dev: stat.dev, ino: stat.ino };
@@ -128,8 +117,6 @@ function sharedAlias(suffix: string) {
         })
       : "{}",
   );
-  // Actual canonical alias on normalizing hosts; real same-inode hardlink on
-  // sensitive hosts. The latter proves object identity, not Unicode semantics.
   if (!fs.existsSync(nfd + suffix)) {
     fs.linkSync(nfc + suffix, nfd + suffix);
   }
@@ -154,8 +141,6 @@ describe("Unicode borrower identity before lock creation (pure)", () => {
           () => undefined,
           (error: unknown) => error,
         );
-        // Keep callback admission and physical sidecar creation separate. Old
-        // code can reject after creating a sidecar without entering callback.
         expect(callback).not.toHaveBeenCalled();
         expect(fs.readdirSync(dir)).toEqual([]);
         expect(result).toBeInstanceOf(Error);
@@ -227,7 +212,6 @@ describe("Unicode borrower identity before lock creation (pure)", () => {
           ? observedName.normalize("NFD")
           : observedName.normalize("NFC");
       const lstat = fs.lstatSync.bind(fs);
-      // Model normalization-insensitive sibling lookup independently of case.
       vi.spyOn(fs, "lstatSync").mockImplementation((...args) => {
         const [file, ...rest] = args;
         return Reflect.apply(lstat, fs, [

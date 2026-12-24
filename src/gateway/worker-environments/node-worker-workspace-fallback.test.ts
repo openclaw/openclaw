@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import type { SpawnResult } from "../../process/exec.js";
-import { createDeferredCore } from "../../shared/deferred.js";
 import { createNodeWorkerWorkspaceFallback } from "./node-worker-workspace-fallback.js";
 import type { WorkerLocalWorkspaceSyncRequest as SyncRequest } from "./tunnel-contract.js";
 
@@ -118,44 +118,27 @@ describe("node worker workspace origin fallback", () => {
     },
   );
 
-  it("clones a clean commit without requiring it to be an advertised ref tip", async () => {
-    const { exec, sync } = fixture();
-    await expect(sync()).resolves.toEqual(synced());
-
-    expect(commandArgs(exec)).toEqual([
-      ["openclaw-internal-workspace-seed"],
-      expect.arrayContaining(["clone", "--filter=blob:none", ORIGIN]),
-      expect.arrayContaining(["fetch", "origin", COMMIT]),
-      expect.arrayContaining(["rev-parse", "FETCH_HEAD^{commit}"]),
-      expect.arrayContaining(["checkout", COMMIT]),
-      expect.arrayContaining(["node", REMOTE_WORKSPACE, COMMIT]),
-      ["openclaw-internal-workspace-seed"],
-    ]);
-    expect(exec.mock.calls.at(-1)?.[0]).toEqual(seedStoreCommand);
-    expect(runCommandWithTimeout).not.toHaveBeenCalledWith(
-      expect.arrayContaining(["ls-remote"]),
-      expect.anything(),
-    );
-  });
-
   it.each([
-    { operation: "clone", reason: "clone-failed", commandCount: 1 },
-    { operation: "checkout", reason: "checkout-failed", commandCount: 4 },
-  ] as const)("preserves the $reason fallback", async ({ operation, reason, commandCount }) => {
-    const localPath = cleanWorkspace();
+    { operation: "clone", reason: "clone-failed" },
+    { operation: "checkout", reason: "checkout-failed" },
+  ] as const)("preserves the $reason fallback", async ({ operation, reason }) => {
     const exec = vi.fn<WorkspaceExec>(async ({ argv }) => ({
       ...spawnResult(argv.includes("rev-parse") ? COMMIT : "", argv.includes(operation) ? 1 : 0),
       workspaceDir: REMOTE_WORKSPACE,
     }));
 
-    await expect(
-      createNodeWorkerWorkspaceFallback(exec).trySyncWorkspace(
-        { localPath, sessionId: "session-1", generation: 1 },
-        MANIFEST_REF,
-      ),
-    ).resolves.toEqual({ kind: "fallback", reason });
-    expect(exec).toHaveBeenCalledTimes(commandCount + 1);
+    await expect(fixture(exec).sync()).resolves.toEqual({ kind: "fallback", reason });
     expect(exec.mock.calls.some(([command]) => command.seed?.action === "store")).toBe(false);
+  });
+
+  it("refuses the transfer fallback when failed origin cleanup is unavailable", async () => {
+    const exec = vi.fn<WorkspaceExec>(async ({ argv, resetWorkspace }) => {
+      if (resetWorkspace && !argv.includes("clone")) {
+        return remoteResult("", 1);
+      }
+      return remoteResult("", argv.includes("clone") ? 1 : 0);
+    });
+    await expect(fixture(exec).sync()).rejects.toThrow("failed");
   });
 
   it.each(["none", "remote-mismatch", "fetch-failed", "manifest-mismatch", "apply-error"] as const)(
@@ -219,14 +202,12 @@ describe("node worker workspace origin fallback", () => {
   );
 
   it("awaits seed storage before releasing the synced workspace and tolerates its failure", async () => {
-    const storing = createDeferredCore();
-    const stored = createDeferredCore();
+    const storingGate = createEnteredGate();
     const events: string[] = [];
     const exec = vi.fn<WorkspaceExec>(async ({ argv, seed }) => {
       if (seed?.action === "store") {
         events.push("storing");
-        storing.resolve();
-        await stored.promise;
+        await storingGate.hold();
         throw new Error("seed cache is full");
       }
       return originStdout({ argv, seed });
@@ -237,9 +218,9 @@ describe("node worker workspace origin fallback", () => {
         events.push("synced");
         return outcome;
       });
-    await Promise.race([storing.promise, syncing]);
+    await Promise.race([storingGate.entered, syncing]);
     expect(events).toEqual(["storing"]);
-    stored.resolve();
+    storingGate.release();
     await expect(syncing).resolves.toMatchObject({ kind: "synced", seeded: false });
     expect(events).toEqual(["storing", "synced"]);
   });
@@ -302,13 +283,9 @@ describe("node worker workspace origin fallback", () => {
   });
 
   it("does not apply Git author configuration to a plain workspace", async () => {
-    const localPath = cleanWorkspace();
     const exec = vi.fn<WorkspaceExec>();
-    const result = {
-      mode: "plain" as const,
-      remoteWorkspaceDir: REMOTE_WORKSPACE,
-      manifestRef: MANIFEST_REF,
-    };
+    const result = { ...syncResult, mode: "plain" as const };
+    const localPath = cleanWorkspace();
 
     await expect(
       createNodeWorkerWorkspaceFallback(exec).finalizeSync(

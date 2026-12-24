@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import "../test-utils/prepare-compiled-subprocesses.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "../agents/prepared-model-runtime.test-support.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -13,7 +13,7 @@ import {
 import { loadSessionEntry, upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
-import { withSessionActorStorage } from "../config/sessions/session-actor-storage-binding.js";
+import { withSessionActorStorage } from "../config/sessions/session-actor-storage-acquisition.js";
 import * as sessionMetadataWrites from "../config/sessions/session-metadata-write.async.js";
 import { prepareSessionSourceAuthority } from "../config/sessions/session-source-authority.js";
 import type { SessionEntry } from "../config/sessions/types.js";
@@ -26,6 +26,7 @@ import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
+import { chatRpc } from "./server-methods/chat-rpc-fixture.test-support.js";
 import * as chatSend from "./server-methods/chat-send-handler.js";
 import { flushPendingSessionsChangedEvents } from "./server-methods/session-change-event.js";
 import { withSessionMutationCommitGuard } from "./server-methods/session-mutation-guards.js";
@@ -42,13 +43,11 @@ import type {
   RespondFn,
   SessionMutationAuthorization,
 } from "./server-methods/types.js";
-import { defaultSessionCompanionContextReader } from "./session-companion-context.js";
 import { sessionCompanionHandlers } from "./session-companion-rpc.js";
 import {
   companionRuntimeConfig,
   observeCompanionCleanup,
   publishCompanionRuntime,
-  readCompanionSeed,
 } from "./session-companion-runtime.test-support.js";
 import { createSessionCompanion } from "./session-companion.js";
 import { resolveSessionMutationAuthorization } from "./session-sharing.js";
@@ -168,7 +167,7 @@ function requests(
 const read = (sessionKey: string) =>
   memorySessionActorOwners.read(location)?.readSession(sessionKey, authority)?.entry;
 
-it("returns the unbound memory Goal receipt on retry and serves suggestion mutations without host SQL", async () => {
+it("returns the unchanged memory Goal on retry and serves suggestion mutations without host SQL", async () => {
   const sessionKey = "agent:main:dashboard:incognito-controls";
   const sessionId = "controls";
   const suggest = requests(sessionSuggestionHandlers, "session.suggestions", { sessionKey });
@@ -209,7 +208,7 @@ it("returns the unbound memory Goal receipt on retry and serves suggestion mutat
       ok({ goal: expect.objectContaining({ objective: "After" }) }),
     );
     const replay = await invoke(sessionGoalHandlers, "sessions.goal.update", request);
-    result(replay, true, { ...(first.mock.calls[0]![1] as object), replayed: true }, undefined);
+    result(replay, true, first.mock.calls[0]![1], undefined);
     expect(read(sessionKey)).toMatchObject({
       label: "Keep this label",
       goal: { objective: "After", status: "paused" },
@@ -277,7 +276,7 @@ it("retains an unbound memory Side chat source for durable writes and refuses a 
     label: "Before",
   });
   let pause = false;
-  const entered = createDeferredCore();
+  const entered = createTestCheckpoint();
   const resume = createDeferredCore();
   const originalConfig = cfg;
   const originalConfigPath = process.env.OPENCLAW_CONFIG_PATH;
@@ -286,11 +285,15 @@ it("retains an unbound memory Side chat source for durable writes and refuses a 
   await publishCompanionRuntime(cfg, process.env.OPENCLAW_CONFIG_PATH);
   const settleCleanup = observeCompanionCleanup();
   runLoop.mockReset().mockImplementation(async (_refresh, { runParams }) => {
-    expect(JSON.stringify(await readCompanionSeed(runParams.sessionTarget))).toContain(
+    // The fork runs on a detached copy of the source transcript.
+    expect(JSON.stringify(runParams.sessionManager?.buildSessionContext().messages)).toContain(
       "Original private context",
     );
     const assertSourceCurrent = runParams.preparedRunAdmission?.assertSourceCurrent;
     assert(assertSourceCurrent, "Expected the real prepared source assertion");
+    // History and search tools read only this session, acting as the asking operator.
+    expect(runParams.sessionReadScopeKey).toBe(sessionKey);
+    expect(runParams.preparedRunAdmission?.readOperatorAuthority?.()).toBeDefined();
     if (pause) {
       entered.resolve();
       await resume.promise;
@@ -301,13 +304,11 @@ it("retains an unbound memory Side chat source for durable writes and refuses a 
       () => ({ label: pause ? "Unexpected write" : "After" }),
       { workerGuard: { source: assertSourceCurrent } },
     );
-    return { meta: { durationMs: 1, finalAssistantVisibleText: "Answer" } };
+    return { payloads: [{ text: "Answer" }], meta: { durationMs: 1 } };
   });
   const companion = createSessionCompanion({
     scheduler: createTestGatewayScheduler(createGatewaySchedulerClock(10).clock),
     getConfig: () => cfg,
-    contextReader: defaultSessionCompanionContextReader,
-    sessionObserver: { getCompanionSnapshotAsync: async () => ({ agentId: "main", notes: [] }) },
   });
   context.sessionCompanion = companion;
   try {
@@ -316,11 +317,7 @@ it("retains an unbound memory Side chat source for durable writes and refuses a 
     pause = true;
     const pending = ask("ask", { question: "Again" });
     try {
-      await awaitGateBeforeSettlement(
-        entered.promise,
-        pending,
-        "Side chat returned before model execution",
-      );
+      await entered.waitBefore(pending, "Side chat returned before model execution");
       memorySessionActorOwners.closeSession(location, sessionKey);
       client.invalidated = true;
     } finally {
@@ -454,6 +451,31 @@ it("restores a refused unbound memory task suggestion and retains accepted chat 
     }
     memorySessionActorOwners.closeSession(location, sessionKey);
     expect(() => acceptedAuthority!.assertCurrent()).toThrow();
+    expect(host.queries).toEqual([]);
+  } finally {
+    host.restore();
+  }
+});
+
+it("refuses retained-input dismissal for an unbound memory session at the registered RPC", async () => {
+  const sessionKey = "agent:main:dashboard:incognito-dismiss";
+  await seed(sessionKey, { sessionId: "dismiss" });
+  await initializeSessionReadContext(context);
+  const host = observeHostDataSql();
+  try {
+    expect(
+      await chatRpc(context, client, "chat.pendingInputs.dismiss", {
+        sessionKey,
+        agentId: "main",
+        sessionId: "dismiss",
+        inputIds: ["retained-input"],
+      }),
+    ).toEqual(
+      refused({
+        code: "FORBIDDEN",
+        message: expect.stringContaining("non-incognito sessionKey"),
+      }),
+    );
     expect(host.queries).toEqual([]);
   } finally {
     host.restore();

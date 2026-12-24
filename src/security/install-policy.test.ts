@@ -1,13 +1,10 @@
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as waitForReapTick } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  openFixtureReceiptChannel,
-  type FixtureReceiptChannel,
-} from "../../test/helpers/fixture-receipts.js";
+import { useFixtureReceipts } from "../../test/helpers/fixture-receipts.js";
 import { requireNodeTool } from "../../test/helpers/node-toolchain.js";
 import { withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -23,6 +20,20 @@ import { runInstallPolicy, validateInstallPolicyStatic } from "./install-policy.
 type PolicyExec = NonNullable<NonNullable<SecurityConfig["installPolicy"]>["exec"]>;
 
 type InstallPolicyRequest = Parameters<typeof runInstallPolicy>[0]["request"];
+type PolicyOptions = Pick<Parameters<typeof runInstallPolicy>[0], "env" | "logger">;
+const makeFinding = (ruleId: string, message: string, fields: Record<string, unknown> = {}) => ({
+  ruleId,
+  severity: "warn",
+  message,
+  ...fields,
+});
+const expectFailed = (result: Awaited<ReturnType<typeof runInstallPolicy>>, reason: string) => {
+  expect(result?.blocked?.code).toBe("security_scan_failed");
+  expect(result?.blocked?.reason).toContain(reason);
+};
+const blocked = (reason: string) => ({
+  blocked: { code: "security_scan_blocked", reason: `blocked by install policy: ${reason}` },
+});
 
 async function writePolicyScript(
   dir: string,
@@ -90,41 +101,28 @@ function configWithPolicy(scriptPath: string, env: Record<string, string>): Open
 
 describe("runInstallPolicy", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+  const tempRoot = process.platform === "win32" ? undefined : realpathSync("/tmp");
   let sourceDir: string;
   let scriptPath: string;
-  let receipts: FixtureReceiptChannel;
-
-  beforeAll(async () => {
-    receipts = await openFixtureReceiptChannel();
-  });
-  afterAll(async () => {
-    await receipts?.close();
-  });
+  const getReceipts = useFixtureReceipts(beforeAll, afterAll, "if-opened");
 
   beforeEach(async () => {
-    sourceDir = tempDirs.make("openclaw-install-policy-");
+    sourceDir = tempDirs.make("openclaw-install-policy-", tempRoot);
     scriptPath = await writePolicyScript(sourceDir);
   });
 
   async function writeWritableParentPolicy() {
-    const dir = tempDirs.make("openclaw-install-policy-");
-    const writableDir = path.join(dir, "writable-parent");
+    const writableDir = path.join(sourceDir, "writable-parent");
     await fs.mkdir(writableDir, { recursive: true });
     await fs.chmod(writableDir, 0o777);
     return { writableDir, writableScriptPath: await writePolicyScript(writableDir) };
   }
 
-  function runPolicy(
-    config: OpenClawConfig,
-    options: Pick<Parameters<typeof runInstallPolicy>[0], "env" | "logger"> = {},
-  ) {
+  function runPolicy(config: OpenClawConfig, options: PolicyOptions = {}) {
     return runInstallPolicy({ config, request: baseRequest(sourceDir), ...options });
   }
 
-  function runResponse(
-    response: unknown,
-    options: Pick<Parameters<typeof runInstallPolicy>[0], "logger"> = {},
-  ) {
+  function runResponse(response: unknown, options: Pick<PolicyOptions, "logger"> = {}) {
     return runPolicy(
       configWithPolicy(scriptPath, { POLICY_RESPONSE: JSON.stringify(response) }),
       options,
@@ -134,7 +132,7 @@ describe("runInstallPolicy", () => {
   function runDecision(
     decision: "allow" | "warn" | "block",
     fields: Record<string, unknown>,
-    options: Pick<Parameters<typeof runInstallPolicy>[0], "logger"> = {},
+    options: Pick<PolicyOptions, "logger"> = {},
   ) {
     return runResponse({ protocolVersion: 1, decision, ...fields }, options);
   }
@@ -151,11 +149,10 @@ describe("runInstallPolicy", () => {
       sourceDir,
       '#!/usr/bin/env node\nprocess.stdout.write(process.env.POLICY_RESPONSE || "");\n',
     );
-    const response = JSON.stringify({ protocolVersion: 1, decision: "allow" });
     const result = await runPolicy(
       configWithExec({
         command: envNodeScriptPath,
-        env: { POLICY_RESPONSE: response },
+        env: { POLICY_RESPONSE: JSON.stringify({ protocolVersion: 1, decision: "allow" }) },
         passEnv: ["PATH"],
         trustedDirs: [path.dirname(envNodeScriptPath)],
       }),
@@ -169,7 +166,7 @@ describe("runInstallPolicy", () => {
   it.runIf(process.platform !== "win32")(
     "kills forked policy command children on no-output timeout",
     async ({ signal }) => {
-      const forkScriptPath = await writeForkingNoOutputScript(sourceDir, receipts.endpoint);
+      const forkScriptPath = await writeForkingNoOutputScript(sourceDir, getReceipts().endpoint);
       const pidPath = path.join(sourceDir, "forked.pid");
       let childPid: number | undefined;
       let resultPromise: ReturnType<typeof runInstallPolicy> | undefined;
@@ -182,7 +179,6 @@ describe("runInstallPolicy", () => {
             if (delay === 1_000) {
               noOutputTimeout = () => callback(...args);
             }
-            // Neither policy deadline should race real process startup.
             const timer = nativeSetTimeout(() => undefined, delay);
             clearTimeout(timer);
             timer.refresh = () => timer;
@@ -203,7 +199,6 @@ describe("runInstallPolicy", () => {
           request: baseRequest(sourceDir),
         });
         void resultPromise.catch(() => undefined);
-        // The PID record precedes the receipt; operation settlement can win the socket race.
         const settled = resultPromise.then(
           () => {
             if (!existsSync(pidPath)) {
@@ -216,13 +211,12 @@ describe("runInstallPolicy", () => {
             }
           },
         );
-        await withinTest(Promise.race([receipts.waitFor(pidPath, "ready"), settled]), signal);
+        await withinTest(Promise.race([getReceipts().waitFor(pidPath, "ready"), settled]), signal);
         childPid = await readPidFile(pidPath);
         expect(isPidAlive(childPid)).toBe(true);
         expectDefined(noOutputTimeout, "no-output timeout")();
         const result = await withinTest(resultPromise, signal);
         expect(result?.blocked?.reason).toContain("policy command produced no output");
-        // The policy outcome does not expose the adopted descendant's native reap event.
         while (isPidAlive(childPid)) {
           await waitForReapTick(25, undefined, { signal }).catch((error: unknown) => {
             throw new Error(`Policy descendant ${childPid} stayed alive`, { cause: error });
@@ -269,41 +263,41 @@ describe("runInstallPolicy", () => {
     await expect(runPolicy(config)).resolves.toBeUndefined();
   });
 
-  it("keeps truncated operator block reasons UTF-16 safe", async () => {
-    const reasonPrefix = "r".repeat(999);
-    const result = await runDecision("block", {
-      reason: `${reasonPrefix}🎉tail`,
-    });
-    expect(result?.blocked).toEqual({
-      code: "security_scan_blocked",
-      reason: `blocked by install policy: ${reasonPrefix.slice(0, 997)}...`,
-    });
+  const reasonPrefix = "r".repeat(999);
+  const criticalFinding = makeFinding("review", "Registry is not approved.", {
+    severity: "critical",
   });
-
-  it("keeps valid findings while dropping malformed fields through schema parsing", async () => {
-    const result = await runDecision("allow", {
-      findings: [
-        {
-          ruleId: "  review  ",
-          severity: "warn",
-          message: "  Review.  ",
-          file: 42,
-          line: "7",
-          evidence: false,
-        },
-        { ruleId: 42, severity: "warn", message: "invalid required field" },
-      ],
-    });
-    expect(result).toStrictEqual({
-      findings: [{ ruleId: "review", severity: "warn", message: "Review." }],
-    });
+  it.each([
+    [
+      "UTF-16 block truncation",
+      "block",
+      { reason: `${reasonPrefix}🎉tail` },
+      blocked(`${reasonPrefix.slice(0, 997)}...`),
+    ],
+    [
+      "malformed fields and findings",
+      "allow",
+      {
+        findings: [
+          makeFinding("  review  ", "  Review.  ", { file: 42, line: "7", evidence: false }),
+          { ruleId: 42, severity: "warn", message: "invalid required field" },
+        ],
+      },
+      { findings: [makeFinding("review", "Review.")] },
+    ],
+    [
+      "block findings without file or line",
+      "block",
+      { reason: "unapproved registry", findings: [criticalFinding] },
+      { ...blocked("unapproved registry"), findings: [criticalFinding] },
+    ],
+  ] as const)("%s", async (_name, decision, fields, expected) => {
+    expect(await runDecision(decision, fields)).toStrictEqual(expected);
   });
 
   it("returns warnings with their reason and findings", async () => {
     const debugLogs: string[] = [];
-    const findings = [
-      { ruleId: "manual-review", severity: "warn", message: "Suspicious install script." },
-    ];
+    const findings = [makeFinding("manual-review", "Suspicious install script.")];
     const result = await runDecision(
       "warn",
       { reason: "review this source", findings },
@@ -322,12 +316,9 @@ describe("runInstallPolicy", () => {
   it("normalizes warning finding lines to positive safe integers", async () => {
     const result = await runDecision("warn", {
       reason: "review line normalization",
-      findings: [-2, 12.9, 1e100].map((line, index) => ({
-        ruleId: `line-${String(index)}`,
-        severity: "warn",
-        message: "Review line",
-        line,
-      })),
+      findings: [-2, 12.9, 1e100].map((line, index) =>
+        makeFinding(`line-${index}`, "Review line", { line }),
+      ),
     });
     const lines = result?.findings?.map((finding) => finding.line);
     expect(lines).toEqual([1, 12, Number.MAX_SAFE_INTEGER]);
@@ -337,15 +328,7 @@ describe("runInstallPolicy", () => {
     const longText = `${"x".repeat(996)}😀${"y".repeat(100)}`;
     const result = await runDecision("warn", {
       reason: longText,
-      findings: [
-        {
-          ruleId: longText,
-          severity: "warn",
-          message: longText,
-          file: longText,
-          evidence: longText,
-        },
-      ],
+      findings: [makeFinding(longText, longText, { file: longText, evidence: longText })],
     });
     const boundedText = [
       result?.warning?.reason,
@@ -371,62 +354,39 @@ describe("runInstallPolicy", () => {
   });
 
   it("fails closed when a warning has more valid findings than can be reviewed", async () => {
-    const findings = Array.from({ length: 101 }, (_, index) => ({
-      ruleId: `finding-${String(index)}`,
-      severity: "warn",
-      message: `Finding ${String(index)}`,
-    }));
+    const findings = Array.from({ length: 101 }, (_, index) =>
+      makeFinding(`finding-${index}`, `Finding ${index}`),
+    );
     const runWarning = async (warningFindings: typeof findings) =>
       await runDecision("warn", { reason: "review all findings", findings: warningFindings });
     const boundary = await runWarning(findings.slice(0, 100));
     const result = await runWarning(findings);
     expect(boundary?.warning).toBeDefined();
     expect(boundary?.findings).toHaveLength(100);
-    expect(result?.blocked?.code).toBe("security_scan_failed");
-    expect(result?.blocked?.reason).toContain("more than 100 valid findings");
+    expectFailed(result, "more than 100 valid findings");
     expect(result?.warning).toBeUndefined();
     expect(result?.findings).toBeUndefined();
   });
 
-  it("fails closed when a warning has a missing reason", async () => {
-    const result = await runDecision("warn", { reason: undefined });
-    expect(result?.blocked?.code).toBe("security_scan_failed");
-    expect(result?.blocked?.reason).toContain('decision "warn" requires a non-empty reason');
-  });
-
-  it("preserves block findings without file or line", async () => {
-    const findings = [
-      { ruleId: "review", severity: "critical", message: "Registry is not approved." },
-    ];
-    const result = await runDecision("block", {
-      reason: "unapproved registry",
-      findings,
-    });
-    expect(result).toEqual({
-      blocked: {
-        code: "security_scan_blocked",
-        reason: "blocked by install policy: unapproved registry",
-      },
-      findings,
-    });
-  });
-
   it.each([
-    { label: "non-object", response: [], expected: "must be a JSON object" },
-    {
-      label: "unsupported protocol version",
-      response: { protocolVersion: 2, decision: "allow" },
-      expected: "protocolVersion must be 1",
-    },
-    {
-      label: "unknown decision",
-      response: { protocolVersion: 1, decision: "review" },
-      expected: 'decision must be "allow", "warn", or "block"',
-    },
-  ])("fails closed for a $label response", async ({ response, expected }) => {
-    const result = await runResponse(response);
-    expect(result?.blocked?.code).toBe("security_scan_failed");
-    expect(result?.blocked?.reason).toContain(expected);
+    [
+      "missing warning reason",
+      { protocolVersion: 1, decision: "warn" },
+      'decision "warn" requires a non-empty reason',
+    ],
+    ["non-object", [], "must be a JSON object"],
+    [
+      "unsupported protocol version",
+      { protocolVersion: 2, decision: "allow" },
+      "protocolVersion must be 1",
+    ],
+    [
+      "unknown decision",
+      { protocolVersion: 1, decision: "review" },
+      'decision must be "allow", "warn", or "block"',
+    ],
+  ])("fails closed for a %s response", async (_label, response, expected) => {
+    expectFailed(await runResponse(response), expected);
   });
 
   async function runLoggedPolicy(env: Record<string, string>) {
@@ -457,10 +417,7 @@ describe("runInstallPolicy", () => {
 
   it("rejects relative policy command paths before resolving cwd", async () => {
     const result = await runPolicy(configWithExec({ command: "policy.cjs", args: [] }));
-    expect(result?.blocked?.code).toBe("security_scan_failed");
-    expect(result?.blocked?.reason).toContain(
-      "security.installPolicy.exec.command must be an absolute path",
-    );
+    expectFailed(result, "security.installPolicy.exec.command must be an absolute path");
   });
 
   it("reports static validation issues without running policy command", async () => {
@@ -503,10 +460,8 @@ describe("runInstallPolicy", () => {
   });
 
   it.runIf(process.platform !== "win32")("rejects symlinked interpreter script args", async () => {
-    const dir = tempDirs.make("openclaw-install-policy-");
-    const realScriptPath = await writePolicyScript(dir);
-    const symlinkScriptPath = path.join(dir, "policy-link.cjs");
-    await fs.symlink(realScriptPath, symlinkScriptPath);
+    const symlinkScriptPath = path.join(sourceDir, "policy-link.cjs");
+    await fs.symlink(scriptPath, symlinkScriptPath);
 
     await expectInvalidExec(
       { command: process.execPath, args: [symlinkScriptPath] },

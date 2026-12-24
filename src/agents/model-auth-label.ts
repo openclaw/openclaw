@@ -1,6 +1,7 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import type { SessionEntry } from "../config/sessions.js";
+import { resolveCollapsedSessionAuthPinSource } from "../config/sessions/auth-profile-override-provenance.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isUserModelAuthProfileId } from "../state/user-model-account-id.js";
 import {
@@ -12,19 +13,29 @@ import {
   resolveAuthProfileDisplayLabel,
   resolveAuthProfileOrder,
 } from "./auth-profiles.js";
-import { isStoredCredentialCompatibleWithAuthProvider } from "./auth-profiles/order.js";
+import {
+  describeIneligibleProviderAuth,
+  INELIGIBLE_PROVIDER_AUTH_LABELS,
+  isStoredCredentialCompatibleWithAuthProvider,
+} from "./auth-profiles/order.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { readCodexCliCredentialsCached } from "./cli-credentials.js";
 import {
   resolveEnvApiKey,
   resolveProviderEntryApiKeyProfileReference,
   resolveUsableCustomProviderApiKey,
+  shouldPreferExplicitConfigApiKeyAuth,
 } from "./model-auth.js";
 
 type ModelAuthLabelParams = {
   provider?: string;
   cfg?: OpenClawConfig;
-  sessionEntry?: Partial<Pick<SessionEntry, "authProfileOverride">>;
+  sessionEntry?: Partial<
+    Pick<
+      SessionEntry,
+      "authProfileOverride" | "authProfileOverrideSource" | "authProfileOverrideCompactionCount"
+    >
+  >;
   agentDir?: string;
   workspaceDir?: string;
   codexCliCredentialsHome?: string;
@@ -103,6 +114,18 @@ function resolveModelAuthLabelFromStore(
     ),
   );
   const candidates = [profileOverride, ...order].filter(Boolean) as string[];
+  const providerEntryProfileRef = resolveProviderEntryApiKeyProfileReference({
+    cfg: params.cfg,
+    provider: providerKey,
+    store,
+  });
+  if (
+    resolveCollapsedSessionAuthPinSource(params.sessionEntry) !== "user" &&
+    providerEntryProfileRef.kind === "literal" &&
+    shouldPreferExplicitConfigApiKeyAuth(params.cfg, providerKey)
+  ) {
+    return "api-key (models.json)";
+  }
 
   for (const profileId of candidates) {
     const profile = store.profiles[profileId];
@@ -118,19 +141,24 @@ function resolveModelAuthLabelFromStore(
     ) {
       continue;
     }
-    // Status can be visible to collaborators; personal credential metadata stays private.
     const label = isUserModelAuthProfileId(profileId)
       ? "personal account"
       : resolveAuthProfileDisplayLabel({ cfg: params.cfg, store, profileId });
+    if (
+      profileId === profileOverride &&
+      describeIneligibleProviderAuth({
+        cfg: params.cfg,
+        store,
+        provider: profile.provider,
+        requiredAuthProfileId: profileId,
+      })
+    ) {
+      continue;
+    }
     const mode = profile.type === "api_key" ? "api-key" : profile.type;
     return `${mode}${label ? ` (${label})` : ""}`;
   }
 
-  const providerEntryProfileRef = resolveProviderEntryApiKeyProfileReference({
-    cfg: params.cfg,
-    provider: providerKey,
-    store,
-  });
   if (providerEntryProfileRef.kind === "profile") {
     const label = resolveAuthProfileDisplayLabel({
       cfg: params.cfg,
@@ -141,8 +169,6 @@ function resolveModelAuthLabelFromStore(
     return `${mode}${label ? ` (${label})` : ""}`;
   }
   if (providerEntryProfileRef.kind === "profile-incompatible") {
-    // Preserve the fact that config pointed at a profile while avoiding a
-    // misleading auth mode for an incompatible provider/profile pairing.
     return "unknown";
   }
 
@@ -183,6 +209,21 @@ function resolveModelAuthLabelFromStore(
   });
   if (customKey) {
     return `api-key (models.json)`;
+  }
+
+  for (const provider of acceptedProviderKeys) {
+    const unavailable = describeIneligibleProviderAuth({
+      cfg: params.cfg,
+      store,
+      provider,
+      requiredAuthProfileId:
+        resolveCollapsedSessionAuthPinSource(params.sessionEntry) === "user"
+          ? profileOverride
+          : undefined,
+    });
+    if (unavailable) {
+      return INELIGIBLE_PROVIDER_AUTH_LABELS[unavailable.reasonCode];
+    }
   }
 
   return "unknown";

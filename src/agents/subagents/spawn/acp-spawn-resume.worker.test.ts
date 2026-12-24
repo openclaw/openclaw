@@ -1,7 +1,6 @@
 import type { AcpRuntime } from "@openclaw/acp-core/runtime/types";
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../../test/helpers/sqlite-statement-execution-counter.js";
 import { runManagerInitializeSession } from "../../../acp/control-plane/manager.initialize-session.js";
 import { ManagerRuntimeHandleCache } from "../../../acp/control-plane/manager.runtime-handle-cache.js";
@@ -25,6 +24,7 @@ import * as entryReader from "../../../config/sessions/session-entry-read-runtim
 import type { SessionAcpMeta } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
+import { createEnteredGate } from "../../entered-gate.test-support.js";
 
 it("resolves resume ownership off-thread, preserving backend, order, and lifecycle fences", async () => {
   await withOpenClawTestState({ scenario: "minimal", label: "acp-resume" }, async (state) => {
@@ -90,19 +90,24 @@ it("resolves resume ownership off-thread, preserving backend, order, and lifecyc
       return { sessionKey, meta, entry };
     };
     const owned = await seed("owned");
-    await seed("parent", { owner: "agent:other:main", parent: requester });
-    await seed("foreign", { owner: "agent:other:main" });
-    await seed("backend", { backend: "other" });
-    await seed("agent", { agentId: "other" });
-    await seed("runtime", { runtimeAgent: "cursor" });
-    await seed("stale", { binding: "old-revision" });
-    await seed("legacy", { binding: "session-legacy", startedAt: 90 });
-    await seed("reset", { binding: "session-reset", startedAt: 110 });
-    await seed("missing", { missing: true });
-    await seed("incognito-private");
-    await seed("unqualified", { sessionKey: "agent:coder:main", metadataKey: "main" });
-    await seed("alias", { metadataKey: "agent:CODER:acp:alias" });
-    await seed("internal", { sessionKey: "agent:coder:internal-session-effects:fixture" });
+    const candidates: [string, boolean, Parameters<typeof seed>[1]?][] = [
+      ["parent", true, { owner: "agent:other:main", parent: requester }],
+      ["foreign", false, { owner: "agent:other:main" }],
+      ["backend", false, { backend: "other" }],
+      ["agent", false, { agentId: "other" }],
+      ["runtime", false, { runtimeAgent: "cursor" }],
+      ["stale", false, { binding: "old-revision" }],
+      ["legacy", true, { binding: "session-legacy", startedAt: 90 }],
+      ["reset", false, { binding: "session-reset", startedAt: 110 }],
+      ["missing", false, { missing: true }],
+      ["incognito-private", false],
+      ["unqualified", false, { sessionKey: "agent:coder:main", metadataKey: "main" }],
+      ["alias", false, { metadataKey: "agent:CODER:acp:alias" }],
+      ["internal", false, { sessionKey: "agent:coder:internal-session-effects:fixture" }],
+    ];
+    for (const [name, , options] of candidates) {
+      await seed(name, options);
+    }
     await seed("whitespace", { resume: "\t\u00a0 trimmed \ufeff\n", backend: " FIXTURE " });
     await seed("a-stale", { resume: "duplicate-live", binding: "old" });
     await seed("b-live", { resume: "duplicate-live" });
@@ -141,19 +146,7 @@ it("resolves resume ownership off-thread, preserving backend, order, and lifecyc
       for (const [id, allowed] of [
         ["owned", true],
         ["acpx-owned", true],
-        ["parent", true],
-        ["foreign", false],
-        ["backend", false],
-        ["agent", false],
-        ["runtime", false],
-        ["stale", false],
-        ["legacy", true],
-        ["reset", false],
-        ["missing", false],
-        ["incognito-private", false],
-        ["unqualified", false],
-        ["alias", false],
-        ["internal", false],
+        ...candidates,
         ["absent", false],
         ["trimmed", true],
         ["duplicate-live", true],
@@ -263,8 +256,7 @@ it("resolves resume ownership off-thread, preserving backend, order, and lifecyc
         cancel: async () => {},
         close: async () => {},
       };
-      const prepared = createDeferred();
-      const release = createDeferred();
+      const preparedGate = createEnteredGate();
       const runtimeHandles = new ManagerRuntimeHandleCache();
       const retained: { revalidateResume?: () => Promise<() => void> } = {};
       const operation = withAcpResumeSessionAuthorization(authorization, (revalidateResume) => {
@@ -287,8 +279,7 @@ it("resolves resume ownership off-thread, preserving backend, order, and lifecyc
             requireRuntimeBackend: () => ({ id: "fixture", runtime }),
             loadSessionEntryAsync: async (params) => {
               const entry = await readAcpSessionEntryAsync(params);
-              prepared.resolve();
-              await release.promise;
+              await preparedGate.hold();
               return entry;
             },
           },
@@ -302,7 +293,7 @@ it("resolves resume ownership off-thread, preserving backend, order, and lifecyc
       );
       let restoreRead: (() => void) | undefined;
       try {
-        await awaitGateBeforeSettlement(prepared.promise, operation, "manager did not prepare");
+        await preparedGate.waitForEntry(operation, "manager did not prepare");
         const scope = { agentId: "coder", sessionKey: source.sessionKey, env: state.env };
         const reassign = () =>
           replaceSessionEntry(scope, {
@@ -339,13 +330,13 @@ it("resolves resume ownership off-thread, preserving backend, order, and lifecyc
           restoreRead = () => changedOwner.mockRestore();
         }
       } finally {
-        release.resolve();
+        preparedGate.release();
       }
       const result = await outcome.finally(() => restoreRead?.());
       expect(result.ok, mutation).toBe(mutation === "unchanged");
       const revalidate = expectDefined(retained.revalidateResume, "resume authorization callback");
       await expect(revalidate()).rejects.toThrow(
-        mutation === "retired" ? "request retired" : "ACP resume source authority changed",
+        mutation === "retired" ? "request retired" : "The ACP resume source session changed",
       );
       if (result.ok) {
         expect(ensureSession).toHaveBeenCalledExactlyOnceWith(
@@ -363,7 +354,7 @@ it("resolves resume ownership off-thread, preserving backend, order, and lifecyc
           mutation === "retired"
             ? "request retired"
             : mutation === "snapshot-reassigned"
-              ? "ACP resume source authority changed"
+              ? "The ACP resume source session changed"
               : "previously recorded for this requester",
         );
         expect(ensureSession).not.toHaveBeenCalled();

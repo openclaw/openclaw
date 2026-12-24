@@ -1,12 +1,14 @@
 import { createHash } from "node:crypto";
 import { normalizeOptionalString as normalizeTrimmedString } from "@openclaw/normalization-core/string-coerce";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
+import { normalizeMessagePresentation } from "../../interactive/payload.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import type { BeforeAgentFinalizeResultWithRetryCandidates } from "../../plugins/hook-runner-types.js";
 import type {
   PluginHookAgentEndEvent,
   PluginHookBeforeAgentFinalizeEvent,
+  PluginHookBeforeAgentFinalizeResult,
   PluginHookLlmInputEvent,
   PluginHookLlmOutputEvent,
 } from "../../plugins/hook-types.js";
@@ -34,7 +36,6 @@ function getFinalizeRetryBudget(): FinalizeRetryBudget {
   return resolveGlobalSingleton<FinalizeRetryBudget>(FINALIZE_RETRY_BUDGET_KEY, () => new Map());
 }
 
-/** Dispatches best-effort LLM input hooks for a harness attempt. */
 export function runAgentHarnessLlmInputHook(
   params: AgentHarnessHookParams<PluginHookLlmInputEvent>,
 ): void {
@@ -49,7 +50,6 @@ export function runAgentHarnessLlmInputHook(
     });
 }
 
-/** Dispatches best-effort LLM output hooks for a harness attempt. */
 export function runAgentHarnessLlmOutputHook(
   params: AgentHarnessHookParams<PluginHookLlmOutputEvent>,
 ): void {
@@ -67,13 +67,14 @@ export function runAgentHarnessLlmOutputHook(
 async function executeAgentHarnessAgentEndHook(
   params: AgentHarnessHookParams<PluginHookAgentEndEvent> & { unrefTimeout?: boolean },
 ): Promise<void> {
-  const loadMessages = takeHookMessageLoader(params.event);
+  let loadMessages = takeHookMessageLoader(params.event);
   const hookRunner = params.hookRunner ?? getGlobalHookRunner();
   if (!hookRunner?.hasHooks("agent_end")) {
     return;
   }
   try {
     const event = loadMessages ? { ...params.event, messages: await loadMessages() } : params.event;
+    loadMessages = undefined;
     await hookRunner.runAgentEnd(event, buildAgentHookContext(params.ctx), {
       unrefTimeout: params.unrefTimeout ?? false,
     });
@@ -82,14 +83,12 @@ async function executeAgentHarnessAgentEndHook(
   }
 }
 
-/** Starts agent_end hooks with unref timeout behavior. */
 export function runAgentHarnessAgentEndHook(
   params: AgentHarnessHookParams<PluginHookAgentEndEvent>,
 ): void {
   void executeAgentHarnessAgentEndHook({ ...params, unrefTimeout: true });
 }
 
-/** Runs agent_end hooks and waits for completion. */
 export async function awaitAgentHarnessAgentEndHook(
   params: AgentHarnessHookParams<PluginHookAgentEndEvent>,
 ): Promise<void> {
@@ -97,15 +96,21 @@ export async function awaitAgentHarnessAgentEndHook(
 }
 
 type AgentHarnessBeforeAgentFinalizeOutcome =
-  | { action: "continue" }
+  | {
+      action: "continue";
+      finalPresentation?: PluginHookBeforeAgentFinalizeResult["finalPresentation"];
+    }
   | { action: "revise"; reason: string }
-  | { action: "finalize"; reason?: string };
+  | {
+      action: "finalize";
+      reason?: string;
+      finalPresentation?: PluginHookBeforeAgentFinalizeResult["finalPresentation"];
+    };
 
-/** Runs before-finalize hooks and normalizes finalize/revise/continue decisions. */
 export async function runAgentHarnessBeforeAgentFinalizeHook(
   params: AgentHarnessHookParams<PluginHookBeforeAgentFinalizeEvent>,
 ): Promise<AgentHarnessBeforeAgentFinalizeOutcome> {
-  const loadMessages = takeHookMessageLoader(params.event);
+  let loadMessages = takeHookMessageLoader(params.event);
   const hookRunner = params.hookRunner ?? getGlobalHookRunner();
   if (!hookRunner?.hasHooks("before_agent_finalize")) {
     return { action: "continue" };
@@ -116,6 +121,7 @@ export async function runAgentHarnessBeforeAgentFinalizeHook(
       runId: params.event.runId ?? params.ctx.runId,
       ...(loadMessages ? { messages: await loadMessages() } : {}),
     };
+    loadMessages = undefined;
     return normalizeBeforeAgentFinalizeResult(
       await hookRunner.runBeforeAgentFinalize(
         eventForNormalization,
@@ -133,12 +139,20 @@ function normalizeBeforeAgentFinalizeResult(
   result: BeforeAgentFinalizeResultWithRetryCandidates | undefined,
   event?: PluginHookBeforeAgentFinalizeEvent,
 ): AgentHarnessBeforeAgentFinalizeOutcome {
+  const finalPresentation =
+    event?.supportsFinalPresentation === true && result?.action !== "revise"
+      ? normalizeMessagePresentation(result?.finalPresentation)
+      : undefined;
   if (result?.action === "finalize") {
     const reason = normalizeTrimmedString(result.reason);
-    return reason ? { action: "finalize", reason } : { action: "finalize" };
+    return {
+      action: "finalize",
+      ...(reason ? { reason } : {}),
+      ...(finalPresentation ? { finalPresentation } : {}),
+    };
   }
   if (result?.action !== "revise") {
-    return { action: "continue" };
+    return { action: "continue", ...(finalPresentation ? { finalPresentation } : {}) };
   }
   const retryCandidates = result.retryCandidates?.length
     ? result.retryCandidates
@@ -159,8 +173,6 @@ function normalizeBeforeAgentFinalizeResult(
     const retryKey =
       normalizeTrimmedString(retry.idempotencyKey) ||
       `instruction:${createHash("sha256").update(retryInstruction).digest("hex")}`;
-    // Track retry attempts per run+instruction to prevent finalize hooks
-    // from creating an unbounded revise loop.
     const budget = getFinalizeRetryBudget();
     const key = JSON.stringify([retryRunId, retryKey]);
     const nextCount = (budget.get(key) ?? 0) + 1;

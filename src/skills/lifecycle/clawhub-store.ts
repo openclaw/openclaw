@@ -1,8 +1,8 @@
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { replaceFileAtomicSync } from "@openclaw/fs-safe/atomic";
-import { stableStringify } from "@openclaw/normalization-core";
+import { replaceFileAtomic } from "@openclaw/fs-safe/atomic";
+import { hasNonEmptyString, stableStringify } from "@openclaw/normalization-core";
 import { normalizeOptionalString as normalizeOptionalStringValue } from "@openclaw/normalization-core/string-coerce";
 import {
   getAgentWorkspaceAccess,
@@ -48,6 +48,13 @@ export type {
 } from "./workspace-types.js";
 
 export { normalizeOptionalStringValue };
+
+export const CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS = [
+  "SKILL.md",
+  "skill.md",
+  "skills.md",
+  "SKILL.MD",
+] as const;
 
 const DOT_DIR = ".clawhub";
 const CLAWHUB_OWNER_HANDLE_PATTERN = /^[a-z0-9](?:[a-z0-9._-]{0,38}[a-z0-9])?$/;
@@ -146,10 +153,6 @@ export function normalizeGitHubCommitSegment(raw: unknown): string | undefined {
   return commit && /^[0-9a-f]{40}$/i.test(commit) ? commit : undefined;
 }
 
-function isNonEmptyString(value: unknown): value is string {
-  return typeof value === "string" && value.trim().length > 0;
-}
-
 export function normalizeDownloadedArtifactLock(
   raw: unknown,
 ): ClawHubSkillDownloadedArtifactLock | undefined {
@@ -159,8 +162,8 @@ export function normalizeDownloadedArtifactLock(
   const candidate = raw as Partial<ClawHubSkillDownloadedArtifactLock>;
   if (
     (candidate.kind === "archive" || candidate.kind === "clawpack") &&
-    isNonEmptyString(candidate.sha256) &&
-    isNonEmptyString(candidate.integrity)
+    hasNonEmptyString(candidate.sha256) &&
+    hasNonEmptyString(candidate.integrity)
   ) {
     return { kind: candidate.kind, sha256: candidate.sha256, integrity: candidate.integrity };
   }
@@ -172,7 +175,7 @@ export function normalizeSkillFileLock(raw: unknown): ClawHubSkillFileLock | und
     return undefined;
   }
   const candidate = raw as Partial<ClawHubSkillFileLock>;
-  return isNonEmptyString(candidate.path) && isNonEmptyString(candidate.sha256)
+  return hasNonEmptyString(candidate.path) && hasNonEmptyString(candidate.sha256)
     ? { path: candidate.path, sha256: candidate.sha256 }
     : undefined;
 }
@@ -182,9 +185,9 @@ function normalizeClawHubSkillOrigin(
 ): ClawHubSkillOrigin | null {
   if (
     raw?.version !== 1 ||
-    !isNonEmptyString(raw.registry) ||
-    !isNonEmptyString(raw.slug) ||
-    !isNonEmptyString(raw.installedVersion) ||
+    !hasNonEmptyString(raw.registry) ||
+    !hasNonEmptyString(raw.slug) ||
+    !hasNonEmptyString(raw.installedVersion) ||
     typeof raw.installedAt !== "number"
   ) {
     return null;
@@ -253,8 +256,6 @@ export async function readClawHubSkillsLockfile(
 ): Promise<ClawHubSkillsLockfile> {
   const candidate = path.join(workspaceDir, DOT_DIR, "lock.json");
   try {
-    // Missing metadata is normal before installation. Leave present-file races
-    // and uncertain paths to the strict reader, including its error diagnostics.
     if (!(await statRegularFile(candidate).catch(() => undefined))?.missing) {
       return parseClawHubSkillsLockfile(await readJson<Partial<ClawHubSkillsLockfile>>(candidate));
     }
@@ -269,13 +270,15 @@ export async function readClawHubSkillsLockfile(
   return { version: 1, skills: {} };
 }
 
-function writeGuardedClawHubTrackingJson(
+async function writeClawHubTrackingJson(
   filePath: string,
   value: ClawHubSkillsLockfile | ClawHubSkillOrigin,
-  assertCurrent: () => void,
-): void {
-  assertCurrent();
-  replaceFileAtomicSync({
+  assertCurrent?: () => void,
+  onDestinationState?: () => void,
+): Promise<void> {
+  assertCurrent?.();
+  await replaceFileAtomic({
+    allowDrvfsRenameRecovery: true,
     filePath,
     content: `${JSON.stringify(value, null, 2)}\n`,
     mode: 0o600,
@@ -283,7 +286,8 @@ function writeGuardedClawHubTrackingJson(
     copyFallbackOnPermissionError: true,
     syncTempFile: true,
     syncParentDir: true,
-    beforeRename: assertCurrent,
+    assertBeforeMutation: assertCurrent,
+    onDestinationState,
   });
 }
 
@@ -294,7 +298,7 @@ async function writeClawHubSkillsLockfile(
 ): Promise<void> {
   const filePath = path.join(workspaceDir, DOT_DIR, "lock.json");
   if (beforePersistentApply) {
-    writeGuardedClawHubTrackingJson(filePath, lockfile, beforePersistentApply);
+    await writeClawHubTrackingJson(filePath, lockfile, beforePersistentApply);
     return;
   }
   await writeJson(filePath, lockfile, {
@@ -393,7 +397,7 @@ async function writeClawHubSkillOrigin(
 ): Promise<void> {
   const filePath = path.join(skillDir, DOT_DIR, "origin.json");
   if (beforePersistentApply) {
-    writeGuardedClawHubTrackingJson(filePath, origin, beforePersistentApply);
+    await writeClawHubTrackingJson(filePath, origin, beforePersistentApply);
     return;
   }
   await writeJson(filePath, origin, { trailingNewline: true });
@@ -402,7 +406,6 @@ async function writeClawHubSkillOrigin(
 async function readInstalledSkillFileLock(
   skillDir: string,
 ): Promise<ClawHubSkillFileLock | undefined> {
-  const { CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS } = await import("./archive-install.js");
   for (const marker of CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS) {
     try {
       return { path: marker, sha256: sha256Hex(await fs.readFile(path.join(skillDir, marker))) };
@@ -413,7 +416,6 @@ async function readInstalledSkillFileLock(
   return undefined;
 }
 
-/** Finalize native tracking beside the installed files, preserving other tracked skills. */
 export function clawHubSkillLockEntry(
   origin: ClawHubSkillOrigin,
   verification?: ClawHubSkillLockEntry["verification"],
@@ -443,13 +445,13 @@ export async function recordClawHubSkillInstall(
   await writeClawHubSkillsLockfile(params.workspaceDir, lock, params.beforePersistentApply);
 }
 
-export function replaceClawHubSkillLockEntryExpected(params: {
+export async function replaceClawHubSkillLockEntryExpected(params: {
   workspaceDir: string;
   slug: string;
   expected: ClawHubSkillLockEntry;
   replacement: ClawHubSkillLockEntry;
   assertCurrent?: () => void;
-}): void {
+}): Promise<void> {
   const current = readClawHubSkillsLockfileStatusSync(params.workspaceDir);
   if (
     current.kind !== "found" ||
@@ -461,24 +463,25 @@ export function replaceClawHubSkillLockEntryExpected(params: {
     ...current.lock,
     skills: { ...current.lock.skills, [params.slug]: params.replacement },
   };
-  const beforeRename = () => {
+  let destinationMutated = false;
+  const assertBeforeMutation = () => {
     params.assertCurrent?.();
+    if (destinationMutated) {
+      return;
+    }
     const latest = readClawHubSkillsLockfileStatusSync(params.workspaceDir);
     if (latest.kind !== "found" || stableStringify(latest.lock) !== stableStringify(current.lock)) {
       throw new Error(`Skill ${JSON.stringify(params.slug)} tracking changed during rollback.`);
     }
   };
-  beforeRename();
-  replaceFileAtomicSync({
-    filePath: path.join(params.workspaceDir, DOT_DIR, "lock.json"),
-    content: `${JSON.stringify(next, null, 2)}\n`,
-    mode: 0o600,
-    dirMode: 0o777 & ~process.umask(),
-    copyFallbackOnPermissionError: true,
-    syncTempFile: true,
-    syncParentDir: true,
-    beforeRename,
-  });
+  await writeClawHubTrackingJson(
+    path.join(params.workspaceDir, DOT_DIR, "lock.json"),
+    next,
+    assertBeforeMutation,
+    () => {
+      destinationMutated = true;
+    },
+  );
 }
 
 export function resolveWorkspaceClawHubSkills(workspaceDir: string) {
@@ -505,7 +508,6 @@ export async function untrackClawHubSkill(
   authorizeMutation?: (phase: "apply" | "rollback") => Promise<void>,
 ): Promise<() => Promise<void>> {
   const trackedSlug = normalizeTrackedSkillSlug(slug);
-  // Remote authorization can wait; read current tracking only after it returns.
   if (authorizeMutation) {
     await authorizeMutation("apply");
   }
@@ -514,23 +516,10 @@ export async function untrackClawHubSkill(
   if (!previous) {
     return async () => undefined;
   }
-  // Keep the authority check and atomic publication in one synchronous commit section.
-  // The async atomic writer awaits identity checks after its pre-rename callback.
-  const writeLock = (value: ClawHubSkillsLockfile, assertCurrent = beforePersistentApply) => {
-    assertCurrent?.();
-    return replaceFileAtomicSync({
-      filePath: path.join(workspaceDir, DOT_DIR, "lock.json"),
-      content: `${JSON.stringify(value, null, 2)}\n`,
-      mode: 0o600,
-      dirMode: 0o777 & ~process.umask(),
-      copyFallbackOnPermissionError: true,
-      syncTempFile: true,
-      syncParentDir: true,
-      beforeRename: assertCurrent,
-    });
-  };
+  const writeLock = (value: ClawHubSkillsLockfile, assertCurrent = beforePersistentApply) =>
+    writeClawHubTrackingJson(path.join(workspaceDir, DOT_DIR, "lock.json"), value, assertCurrent);
   delete lock.skills[trackedSlug];
-  writeLock(lock);
+  await writeLock(lock);
   return async () => {
     if (authorizeMutation) {
       await authorizeMutation("rollback");
@@ -540,11 +529,10 @@ export async function untrackClawHubSkill(
       throw new Error(`Skill ${JSON.stringify(trackedSlug)} was retracked during rollback.`);
     }
     current.skills[trackedSlug] = previous;
-    writeLock(current, beforeRollback);
+    await writeLock(current, beforeRollback);
   };
 }
 
-/** Check the native target and tracking before acquiring an archive. */
 export async function assertClawHubSkillInstallState(
   params: Parameters<WorkspaceSkillLifecycle["assertClawHubSkillInstallState"]>[0],
 ): Promise<void> {
@@ -552,7 +540,6 @@ export async function assertClawHubSkillInstallState(
   if (!params.force && (await pathExists(targetDir))) {
     throw new Error(`Skill already exists at ${targetDir}. Re-run with force/update.`);
   }
-  // Reread at publication too, retaining skills tracked during download.
   await readClawHubSkillsLockfile(params.workspaceDir);
 }
 

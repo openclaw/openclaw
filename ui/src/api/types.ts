@@ -24,7 +24,6 @@ import type {
 } from "../../../src/gateway/session-utils.types.js";
 import type {
   GatewayContextWindowOption,
-  GatewayThinkingLevelOption,
   SessionsListResultBase,
   SessionsPatchResultBase,
 } from "../../../src/shared/session-types.js";
@@ -39,9 +38,11 @@ export type {
   AgentsFilesSetResult,
   SessionsFilesGetResult as SessionWorkspaceGetResult,
   SessionsFilesSetResult as SessionWorkspaceSetResult,
+  SessionsFilesStatResult as SessionWorkspaceStatResult,
   CronJob,
   CronRunLogEntry,
   CronScratchGetResult,
+  CronScratchSetResult,
   UpdateAvailable,
   UpdateHoldResult,
   UpdateReportResult,
@@ -77,6 +78,7 @@ export type { ConfigUiHint, ConfigUiHints } from "../../../src/shared/config-ui-
 export type { SessionGoal } from "../../../src/config/sessions/types.js";
 export type { FastMode } from "@openclaw/normalization-core/string-coerce";
 export type {
+  AgentsCreateResult,
   AgentsListResult,
   ModelChoice as ModelCatalogEntry,
   ModelCatalogProviderOutcome,
@@ -89,8 +91,6 @@ export type ChannelStatus = Omit<ChannelAccountSnapshot, "accountId" | "probe"> 
   probe?: { ok?: boolean; status?: number | string | null; error?: string | null } | null;
 };
 
-type ConfigSnapshotIssue = { path: string; message: string };
-
 export type ConfigSnapshot = {
   writeError?: ErrorShape;
   path?: string | null;
@@ -99,43 +99,42 @@ export type ConfigSnapshot = {
   hash?: string | null;
   configRevisionHash?: string | null;
   appliedConfigHash?: string | null;
+  applyFailed?: boolean;
   parsed?: unknown;
   valid?: boolean | null;
   sourceConfig?: Record<string, unknown> | null;
   resolved?: Record<string, unknown> | null;
   runtimeConfig?: Record<string, unknown> | null;
   config?: Record<string, unknown> | null;
-  issues?: ConfigSnapshotIssue[] | null;
+  issues?: { path: string; message: string }[] | null;
+  warnings?: { path: string; message: string }[] | null;
+  includedPaths?: string[] | null;
 };
 
 export type { PresenceEntry } from "../../../packages/gateway-protocol/src/schema/snapshot.js";
 export type { GatewayWireSessionsDefaults as GatewaySessionsDefaults };
 export type { GatewayAgentRow } from "../../../src/shared/session-types.js";
-export type { GatewayContextWindowOption, GatewayThinkingLevelOption };
+export type { GatewayContextWindowOption };
 
-// The workspace view joins file results with separately fetched artifacts.
 export type SessionWorkspaceListResult = ProtocolSessionsFilesListResult & {
   artifacts?: ProtocolArtifactSummary[];
 };
 
+export type CyberAccessProgram = NonNullable<GatewayWireSessionRow["cyberAccessProgram"]>;
+
 export type GatewaySessionRow = Omit<GatewayWireSessionRow, "archivedBy" | "updatedAt"> &
   Pick<SessionRow, "archivedBy" | "updatedAt"> & {
-    /** Transient UI-owned Swarm note overlays, not persisted session fields. */
-    swarmPhase?: string;
-    swarmPhaseRank?: number;
-    swarmLog?: string;
     icon?: string;
     channelAvatarUrl?: string;
     surface?: string;
     room?: string;
-    /** UI-local timestamp for the runtimeMs sample; absent on raw Gateway rows. */
     runtimeSampledAt?: number;
   };
 
 export type SessionsListResult = SessionsListResultBase<
   GatewayWireSessionsDefaults,
   GatewaySessionRow
->;
+> & { activityExclusions?: ReadonlyMap<string, "hidden" | "removed"> };
 
 export type SessionsPatchResult = SessionsPatchResultBase<{
   sessionId: string;
@@ -143,8 +142,12 @@ export type SessionsPatchResult = SessionsPatchResultBase<{
   icon?: GatewaySessionRow["icon"];
   color?: GatewaySessionRow["color"];
   category?: GatewaySessionRow["category"];
+  sidebarRoot?: GatewaySessionRow["sidebarRoot"];
+  $sidebarParentKey?: GatewaySessionRow["sidebarParentKey"];
+  snoozedUntil?: GatewaySessionRow["snoozedUntil"];
   updatedAt?: number;
   createdAt?: number;
+  pinned?: boolean;
   pinnedAt?: number;
   lastReadAt?: number;
   lastActivityAt?: number;
@@ -158,18 +161,18 @@ export type SessionsPatchResult = SessionsPatchResultBase<{
   archivedAt?: number;
   archivedBy?: GatewaySessionRow["archivedBy"];
   archiveReason?: SessionEntryArchiveReason;
-  /** Present only while an explicit mark-unread marker owns the row. */
   markedUnreadAt?: number;
   contextWindow?: string;
   thinkingLevel?: string;
   fastMode?: FastMode;
+  cyberAccessProgram?: CyberAccessProgram;
   verboseLevel?: string;
   reasoningLevel?: string;
   elevatedLevel?: string;
 }> &
   Pick<GatewayWireSessionsPatchResult, "resolved">;
 
-export type { CostUsageSummary, SessionsUsageResult } from "../pages/usage/data-types.ts";
+export type { SessionsUsageResult } from "../pages/usage/data-types.ts";
 
 export type CronRunStatus = NonNullable<ProtocolCronRunLogEntry["status"]>;
 export type CronDeliveryStatus = NonNullable<ProtocolCronRunLogEntry["deliveryStatus"]>;

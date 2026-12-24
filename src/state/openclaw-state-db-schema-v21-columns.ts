@@ -1,9 +1,37 @@
 import type { DatabaseSync } from "node:sqlite";
-import { ensureColumn, tableExists } from "./openclaw-state-db-schema-helpers.js";
+import { ensureColumn, tableExists, tableHasColumn } from "./openclaw-state-db-schema-helpers.js";
 
-/** Complete the derived projection before any writer or column-only reader runs. */
+export const statePredicateColumnMigration = {
+  version: 21,
+  tables: ["meeting_transcript_sessions", "meeting_transcript_summaries", "delivery_queue_entries"],
+  columns: [
+    ...[
+      "source_account_id",
+      "source_guild_id",
+      "source_channel_id",
+      "source_meeting_url",
+      "source_thread_ts",
+      "source_file_id",
+      "metadata_agent_id",
+    ].map((column) => `meeting_transcript_sessions.${column}`),
+    "meeting_transcript_summaries.overview",
+    "delivery_queue_entries.retention_id_prefix",
+    "delivery_queue_entries.retention_max_age_ms",
+    "delivery_queue_entries.retention_max_entries",
+  ],
+  migrate: migratePredicateColumnsV21,
+  applied: "Derived meeting transcript selectors and bounded delivery retention columns (v21)",
+};
+
 export function migratePredicateColumnsV21(db: DatabaseSync, previousVersion: number): boolean {
-  if (previousVersion >= 21) {
+  const missing =
+    previousVersion === 21 &&
+    statePredicateColumnMigration.columns.some((name) => {
+      const separator = name.indexOf(".");
+      const table = name.slice(0, separator);
+      return tableExists(db, table) && !tableHasColumn(db, table, name.slice(separator + 1));
+    });
+  if (previousVersion >= 21 && !missing) {
     return false;
   }
   let changed = false;
@@ -39,8 +67,6 @@ export function migratePredicateColumnsV21(db: DatabaseSync, previousVersion: nu
     changed = ensureColumn(db, "delivery_queue_entries", "retention_max_age_ms INTEGER") || changed;
     changed =
       ensureColumn(db, "delivery_queue_entries", "retention_max_entries INTEGER") || changed;
-    // Keep the shipped JSON1 eligibility expressions, including true -> INTEGER 1
-    // and compound prefixes -> compact JSON text. Invalid policies project all NULL.
     // sqlite-allow-raw -- One-time v21 projection backfill reproducing shipped JSON1 predicates.
     db.exec(`UPDATE delivery_queue_entries SET
       (retention_id_prefix, retention_max_age_ms, retention_max_entries) = (

@@ -4,6 +4,11 @@ import { CodexAppServerScopedRequestRejectedError } from "./rpc-error.js";
 import { createClientHarness } from "./test-support.js";
 
 const clients: ReturnType<typeof createClientHarness>["client"][] = [];
+const responses = {
+  tool: { method: "mcpServer/tool/call", result: { content: [] } },
+  catalog: { method: "mcpServerStatus/list", result: { data: [] } },
+  resource: { method: "mcpServer/resource/read", result: { contents: [] } },
+};
 afterEach(() => {
   for (const client of clients.splice(0)) {
     client.close();
@@ -12,8 +17,6 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-// Exercise the actual adapter and client's final transport writes, not a mock
-// request implementation that assumes the adapter forwards its authority.
 it.each([
   { operation: "tool", revoke: "none" },
   { operation: "tool", revoke: "owner" },
@@ -30,36 +33,25 @@ it.each([
     const harness = createClientHarness();
     clients.push(harness.client);
     const revocationError = new Error(`App ${revoke} revoked`);
-    let ownerCurrent = true;
-    let grantCurrent = true;
+    const authority = { owner: true, grant: true };
+    const guard = (kind: keyof typeof authority) => () => {
+      if (!authority[kind]) {
+        throw revocationError;
+      }
+    };
     const runtime = createNativeMcpRuntime({
       client: harness.client,
       threadId: "app-thread",
       originCallId: "app-origin",
       attempt: { sessionId: "app-session", workspaceDir: "/workspace" },
-      assertCurrent: () => {
-        if (!ownerCurrent) {
-          throw revocationError;
-        }
-      },
+      assertCurrent: guard("owner"),
     });
     if (!runtime.readResource) {
       throw new Error("Native MCP resource reads are unavailable");
     }
     const request =
       operation === "tool"
-        ? runtime.callTool(
-            "sample",
-            "save",
-            {},
-            {
-              assertCurrent: () => {
-                if (!grantCurrent) {
-                  throw revocationError;
-                }
-              },
-            },
-          )
+        ? runtime.callTool("sample", "save", {}, { assertCurrent: guard("grant") })
         : operation === "catalog"
           ? runtime.getCatalog()
           : runtime.readResource("sample", "ui://sample/app.html");
@@ -73,36 +65,21 @@ it.each([
       throw new Error("The admitted App request did not reach the native transport");
     }
     const first = JSON.parse(firstWrite);
-    const method =
-      operation === "tool"
-        ? "mcpServer/tool/call"
-        : operation === "catalog"
-          ? "mcpServerStatus/list"
-          : "mcpServer/resource/read";
+    const { method, result: response } = responses[operation];
     expect(first).toMatchObject({ method, params: { threadId: "app-thread" } });
     harness.send({
       id: first.id,
       error: { code: -32001, message: "Server overloaded; retry later." },
     });
     await vi.advanceTimersByTimeAsync(0);
-    ownerCurrent = revoke !== "owner";
-    grantCurrent = revoke !== "grant";
+    authority.owner = revoke !== "owner";
+    authority.grant = revoke !== "grant";
     await vi.advanceTimersByTimeAsync(1_000);
     const writes = [...harness.writes];
-    // Settle an erroneous retry too, so a regression reports the forbidden I/O
-    // instead of timing out or leaving an unhandled request behind.
     if (writes[1]) {
       const retry = JSON.parse(writes[1]);
       expect(retry.method).toBe(method);
-      harness.send({
-        id: retry.id,
-        result:
-          operation === "tool"
-            ? { content: [] }
-            : operation === "catalog"
-              ? { data: [] }
-              : { contents: [] },
-      });
+      harness.send({ id: retry.id, result: response });
     }
     const result = await outcome;
     expect(writes).toHaveLength(revoke === "none" ? 2 : 1);

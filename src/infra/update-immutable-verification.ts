@@ -5,6 +5,7 @@ import {
   createGatewayRestartDeadline,
   GatewayRestartDeadlineError,
 } from "../cli/daemon-cli/restart-health-deadline.js";
+import { getGatewayChannelWarnings } from "../cli/daemon-cli/restart-health-diagnostics.js";
 import {
   resolveGatewayRestartProbeContext,
   waitForGatewayHttpReadiness,
@@ -61,7 +62,6 @@ export type ImmutableGatewayObservation = {
   verification?: ImmutableGatewayVerification;
 };
 
-/** Read-only settlement: the caller owns publication, rollback, and the durable receipt. */
 export async function waitForImmutableGateway(params: {
   descriptor: ImmutableInstallDescriptor;
   generation: Pick<ImmutablePreparedGeneration, "path" | "sha">;
@@ -90,7 +90,6 @@ export async function waitForImmutableGateway(params: {
         return result("still-starting");
       case "version-mismatch":
       case "build-id-mismatch":
-      case "plugin-errors":
       case "channel-errors":
       case "stopped-free":
         return result("failed");
@@ -159,7 +158,7 @@ export async function waitForImmutableGateway(params: {
         probeContext: context,
         expectedVersion: version,
         expectedBuildId: buildId,
-        requirePluginHealth: true,
+        requireChannelHealth: false,
       };
       waited = await waitForGatewayHealthyRestart({
         ...probe,
@@ -172,6 +171,7 @@ export async function waitForImmutableGateway(params: {
       }
       const http = await deadline.read("readiness:http", () =>
         waitForGatewayHttpReadiness({
+          requireChannelHealth: false,
           config: context.config,
           port,
           attempts: 1,
@@ -248,14 +248,16 @@ export async function waitForImmutableGateway(params: {
         !isSameGatewayRestartGeneration(waited, after) ||
         after.gatewayVersion !== version ||
         after.gatewayBuildId !== buildId ||
-        http.healthz !== 200 ||
-        http.readyz !== 200
+        !(http.coreReady ?? (http.healthz === 200 && http.readyz === 200))
       ) {
         return result("unverified");
       }
       assertImmutableServiceProcessCurrent(current);
       assertCurrent();
       observed = current;
+      for (const { id } of getGatewayChannelWarnings(after, http)) {
+        params.onReceipt?.(`Channel health warning (${id}); run openclaw channels status --probe.`);
+      }
       return {
         ...result("verified"),
         verification: {
@@ -268,7 +270,6 @@ export async function waitForImmutableGateway(params: {
       };
     });
   } catch (error) {
-    // The process scope settles aborted native reads before a caller may consider rollback.
     await deadline.cleanup;
     params.assertCurrent();
     if (hasCommandProcessCleanupError(error) || deadline.cleanupStatus === "unknown") {

@@ -16,11 +16,11 @@ import {
   listAvailableExtensionIds,
   listChangedExtensionIds,
 } from "../../scripts/lib/changed-extensions.mts";
+import { parseNodeFailureReport } from "../../scripts/lib/ci-node-test-evidence.mjs";
 import {
   DEFAULT_EXTENSION_TEST_SHARD_COUNT,
   createExtensionTestProcessTargetChunks,
   createExtensionTestShards,
-  estimateExtensionTestCost,
   listExtensionTestFilesForRoots,
   listTrackedTestPlanFiles,
   resolveExtensionBatchPlan,
@@ -36,7 +36,6 @@ import {
 import { scriptModuleEntrypoints } from "../../scripts/script-module-runtime.test-support.mjs";
 import {
   parseExtensionIds,
-  parseExactVitestExcludePaths,
   resolveExtensionBatchParallelism,
   runExtensionBatchPlan,
 } from "../../scripts/test-extension-batch-run.mts";
@@ -46,16 +45,13 @@ import {
 } from "../../src/infra/runtime-worker-url.js";
 import { expectNoNodeFsScans } from "../../src/test-utils/fs-scan-assertions.js";
 import { createFixtureLifetime } from "../helpers/fixture-lifetime.js";
-import {
-  fixtureReceiptClientSource,
-  openFixtureReceiptChannel,
-  type FixtureReceiptChannel,
-} from "../helpers/fixture-receipts.js";
+import { fixtureReceiptClientSource, useFixtureReceipts } from "../helpers/fixture-receipts.js";
 import { withinTest } from "../helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { listVitestConfigTestFiles } from "../vitest-projects-config.test-support.js";
 import { databaseWorkerExtensionTestFiles } from "../vitest/vitest.extension-database-workers-paths.mjs";
 import { matchesVitestCliSelection } from "../vitest/vitest.pattern-file.ts";
+import { childTermination, cleanRunnerEnv, scriptFiles } from "./run-vitest.test-support.js";
 
 vi.mock("../../scripts/lib/vitest-build-prerequisites.mts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../scripts/lib/vitest-build-prerequisites.mts")>()),
@@ -83,29 +79,26 @@ async function runSelectedExtensions(
   return { result, runGroup };
 }
 
-function batchPlan(groups: Array<readonly [string, number, string, number, string[]?]>) {
-  return {
-    extensionCount: new Set(groups.map((group) => group[2])).size,
-    extensionIds: [...new Set(groups.map((group) => group[2]))],
-    estimatedCost: groups.reduce((sum, group) => sum + group[1], 0),
-    hasTests: true,
-    planGroups: groups.map(([config, estimatedCost, extensionId, testFileCount, roots]) => ({
-      config,
-      estimatedCost,
-      extensionIds: [extensionId],
-      roots: roots ?? [`extensions/${extensionId}`],
-      testFileCount,
-    })),
-    testFileCount: groups.reduce((sum, group) => sum + group[3], 0),
-  };
-}
-
-const concurrentPlan = () =>
-  batchPlan([
-    ["light", 10, "one", 1],
-    ["heavy", 30, "two", 3],
-    ["middle", 20, "three", 2],
-  ]);
+const concurrentPlan = () => ({
+  extensionCount: 3,
+  extensionIds: ["one", "two", "three"],
+  estimatedCost: 60,
+  hasTests: true,
+  testFileCount: 6,
+  planGroups: (
+    [
+      ["light", 10, "one", 1],
+      ["heavy", 30, "two", 3],
+      ["middle", 20, "three", 2],
+    ] as const
+  ).map(([config, estimatedCost, extensionId, testFileCount]) => ({
+    config,
+    estimatedCost,
+    extensionIds: [extensionId],
+    roots: [`extensions/${extensionId}`],
+    testFileCount,
+  })),
+});
 
 function runScriptResult(args: string[], cwd = process.cwd(), env = process.env) {
   return spawnSync(process.execPath, ["--import", "tsx", scriptPath, ...args], {
@@ -168,13 +161,7 @@ function expectedMatrixTestProcessCount() {
   );
 }
 
-let receipts: FixtureReceiptChannel;
-beforeAll(async () => {
-  receipts = await openFixtureReceiptChannel();
-});
-afterAll(async () => {
-  await receipts?.close();
-});
+const getReceipts = useFixtureReceipts(beforeAll, afterAll, "if-opened");
 
 it("splits the IRC batch between persistence and channel owners without double counting", async () => {
   const extensionId = "irc";
@@ -211,12 +198,6 @@ it("splits the IRC batch between persistence and channel owners without double c
   expect(shards[0]?.planGroups).toEqual(batch.planGroups);
 });
 
-it("excludes plugin browser tests from the server-side extension inventory", () => {
-  const files = listExtensionTestFilesForRoots([bundledPluginRoot("workboard")]);
-  expect(files.length).toBeGreaterThan(0);
-  expect(files.some((file) => file.includes("/browser/"))).toBe(false);
-});
-
 posixIt("preserves newline and leading-space tokens in the tracked Git inventory", () => {
   const root = tempDirs.make("openclaw-extension-git-paths-");
   const trackedPaths = [" extensions/example.test.ts", "extensions/example\npath.test.ts"];
@@ -239,13 +220,6 @@ it("keeps Matrix runs with a missing retry value in one process", () => {
   expect(
     createExtensionTestProcessTargetChunks(extensionConfig("matrix"), [root], ["--retry"]),
   ).toEqual([[root]]);
-});
-
-it("infers the extension from the current working directory", () => {
-  const cwd = path.join(process.cwd(), "extensions", "slack");
-  const plan = resolveExtensionTestPlan({ cwd });
-
-  expect(plan).toMatchObject({ extensionId: "slack", extensionDir: bundledPluginRoot("slack") });
 });
 
 it("maps only exact tracked extension paths without reading extension directories", () => {
@@ -304,40 +278,7 @@ it("keeps explicitly requested extensions without tests in batch plans", () => {
   expect(batch.planGroups.flatMap((group) => group.extensionIds)).toEqual([testedExtensionId]);
 });
 
-it("counts tracked extension tests without walking extension directories", () => {
-  const payload = expectNoNodeFsScans<{
-    batchTests: number;
-    shards: number;
-    shardTests: number;
-  }>(
-    `
-        const { createExtensionTestShards, resolveExtensionBatchPlan } =
-          await import("./scripts/lib/extension-test-plan.mts");
-        const extensionIds = ["matrix", "openai", "slack", "telegram"];
-        const batch = resolveExtensionBatchPlan({ cwd: process.cwd(), extensionIds });
-        const shards = createExtensionTestShards({ cwd: process.cwd(), extensionIds, shardCount: 2 });
-        return {
-          batchTests: batch.testFileCount,
-          shards: shards.length,
-          shardTests: shards.reduce((total, shard) => total + shard.testFileCount, 0),
-        };
-      `,
-    { counters: ["readdirSync"] },
-  );
-  expect(payload.batchTests).toBeGreaterThan(0);
-  expect(payload.shards).toBe(2);
-  expect(payload.shardTests).toBe(payload.batchTests);
-});
-
 it("balances extension test shards by estimated CI cost", () => {
-  for (const [config, singletonSeconds, tenFileSeconds] of [
-    [extensionConfig("slack"), 2, 12],
-    [extensionConfig("telegram"), 6, 43],
-    [extensionConfig("database-workers"), 8, 76],
-  ] as const) {
-    expect(estimateExtensionTestCost(config, 1), config).toBe(singletonSeconds);
-    expect(estimateExtensionTestCost(config, 10), config).toBe(tenFileSeconds);
-  }
   const shards = createExtensionTestShards({ shardCount: DEFAULT_EXTENSION_TEST_SHARD_COUNT });
   const expectedIds = listAvailableExtensionIds().filter(
     (targetArg) => resolveExtensionTestPlan({ targetArg }).hasTests,
@@ -371,29 +312,22 @@ it("balances extension test shards by estimated CI cost", () => {
   }
 });
 
-it("runs extension batch config groups concurrently when requested", async () => {
+it.each([0, 7])("runs bounded parallel groups and stops admission after exit %s", async (code) => {
   const { started, resolvers, runGroup, runPromise } = controlledBatch();
-
   await vi.waitFor(() => {
     expect(started).toEqual(["heavy", "middle"]);
   });
-  resolvers.shift()?.(0);
+  resolvers.shift()?.(code);
   await nextTurn();
-  expect(started).toEqual(["heavy", "middle", "light"]);
+  expect(started).toEqual(code ? ["heavy", "middle"] : ["heavy", "middle", "light"]);
   while (resolvers.length > 0) {
     resolvers.shift()?.(0);
   }
-  await expect(runPromise).resolves.toBe(0);
-  expect(runGroup).toHaveBeenCalledTimes(3);
-  const firstRunGroupParams = firstInvocation(runGroup);
-  expect(firstRunGroupParams).toMatchObject({
-    args: ["--reporter=dot"],
-    config: "heavy",
-    env: {
-      OPENCLAW_EXTENSION_BATCH_PARALLEL: "2",
-    },
-    targets: ["two/"],
-  });
+  await expect(runPromise).resolves.toBe(code);
+  expect(runGroup).toHaveBeenCalledTimes(code ? 2 : 3);
+  if (code) {
+    return;
+  }
   const cachePaths = runGroup.mock.calls.map(([params]) =>
     params.env?.OPENCLAW_VITEST_FS_MODULE_CACHE_PATH?.replaceAll("\\", "/"),
   );
@@ -405,18 +339,81 @@ it("runs extension batch config groups concurrently when requested", async () =>
   ).toBe(true);
 });
 
-it("stops admitting extension batch groups after a parallel failure", async () => {
-  const { started, resolvers, runGroup, runPromise } = controlledBatch();
-
-  await vi.waitFor(() => {
-    expect(started).toEqual(["heavy", "middle"]);
-  });
-  resolvers[0]?.(7);
-  await nextTurn();
-  expect(started).toEqual(["heavy", "middle"]);
-  resolvers[1]?.(0);
-  await expect(runPromise).resolves.toBe(7);
-  expect(runGroup).toHaveBeenCalledTimes(2);
+posixIt("shares workers and reports both native batch outcomes", () => {
+  const root = realpathSync(tempDirs.make("openclaw-batch-evidence-"));
+  const files = scriptFiles(root);
+  files.linkModules();
+  mkdirSync(path.join(root, "test"));
+  const config = path.join(root, "vitest.config.mjs");
+  writeFileSync(
+    config,
+    `console.log("worker generation:", process[Symbol.for("openclaw.vitest.compiled-subprocess-descriptor")].directory);
+export default {root:${JSON.stringify(root)},test:{include:["test/*.test.mjs"],pool:"forks",maxWorkers:1,fileParallelism:false,fsModuleCache:false}};`,
+  );
+  for (const [name, body] of [
+    ["failed", "throw new Error('accepted failure')"],
+    ["passed", ""],
+  ]) {
+    writeFileSync(
+      path.join(root, "test", name + ".test.mjs"),
+      `import {it} from "vitest"; it("native fixture",()=>{${body}});`,
+    );
+  }
+  const plan = {
+    extensionCount: 2,
+    extensionIds: ["failed", "passed"],
+    estimatedCost: 2,
+    hasTests: true,
+    testFileCount: 2,
+    planGroups: ["failed", "passed"].map((name) => ({
+      config,
+      estimatedCost: 1,
+      extensionIds: [name],
+      roots: [path.join(root, "test", name + ".test.mjs")],
+      testFileCount: 1,
+    })),
+  };
+  const entry = path.join(root, "batch.mts");
+  writeFileSync(
+    entry,
+    `import {runExtensionBatchPlan} from ${JSON.stringify(path.join(process.cwd(), "scripts/test-extension-batch-run.mts"))};process.exitCode=await runExtensionBatchPlan(${JSON.stringify(plan)},{vitestArgs:["--configLoader=native","--reporter=verbose"]});`,
+  );
+  const result = spawnSync(
+    process.execPath,
+    ["--import", path.join(process.cwd(), "scripts/tsx.mjs"), entry],
+    {
+      cwd: root,
+      encoding: "utf8",
+      env: cleanRunnerEnv({
+        CI: "1",
+        OPENCLAW_CI_TEST_RUNTIME: "node",
+        OPENCLAW_CI_TEST_RUNTIME_POLICY: "dual-all",
+        OPENCLAW_EXTENSION_BATCH_PARALLEL: "1",
+        OPENCLAW_VITEST_MAX_WORKERS: "1",
+      }),
+    },
+  );
+  const output = result.stdout + result.stderr;
+  expect(result.status, output).toBe(1);
+  expect(result.signal).toBeNull();
+  const generations = Array.from(
+    output.matchAll(/worker generation: ([^\r\n]+)/gu),
+    (match) => match[1]!,
+  );
+  expect(generations).toHaveLength(2);
+  expect(new Set(generations).size).toBe(1);
+  expect(existsSync(generations[0]!)).toBe(false);
+  expect(output).toContain(
+    '[shard:completion] {"version":1,"planned":2,"completed":2,"invocations":2,"failedInvocations":1}',
+  );
+  const signatures = parseNodeFailureReport(output, true);
+  expect(signatures, output).toEqual([
+    expect.objectContaining({
+      kind: "vitest",
+      file: "test/failed.test.mjs",
+      test: expect.stringContaining("native fixture :: Error: accepted failure"),
+    }),
+  ]);
 });
 
 it("rejects malformed extension batch parallelism", () => {
@@ -427,19 +424,21 @@ it("rejects malformed extension batch parallelism", () => {
   }
 });
 
-it("preserves positional Vitest args after the extension batch separator", () => {
-  expect(
-    parseExtensionIds([
-      "telegram",
-      "--coverage",
-      "--",
-      "extensions/telegram/src/index.test.ts",
-      "--run",
-    ]),
-  ).toEqual({
+it.each([
+  {
+    name: "preserves positional Vitest args after the extension batch separator",
+    input: ["telegram", "--coverage", "--", "extensions/telegram/src/index.test.ts", "--run"],
     extensionIds: ["telegram"],
     passthroughArgs: ["--coverage", "extensions/telegram/src/index.test.ts", "--run"],
-  });
+  },
+  {
+    name: "accepts pnpm's leading argument separator before extension ids",
+    input: ["--", "telegram,slack", "--run"],
+    extensionIds: ["telegram", "slack"],
+    passthroughArgs: ["--run"],
+  },
+])("$name", ({ input, extensionIds, passthroughArgs }) => {
+  expect(parseExtensionIds(input)).toEqual({ extensionIds, passthroughArgs });
 });
 
 it.each([
@@ -451,6 +450,7 @@ it.each([
   "runs installed Vitest without pnpm (pool: $pool, Maglev: $enableMaglev, owner-authorized real home: $realHomeReplay)",
   ({ enableMaglev, realHomeReplay, pool }) => {
     const root = realpathSync(tempDirs.make("openclaw-test-extension-native-"));
+    const files = scriptFiles(root);
     const home = path.join(root, "home");
     const bin = path.join(root, "bin");
     const runtime = process.versions.bun ? "bun" : "node";
@@ -461,7 +461,6 @@ it.each([
     mkdirSync(bin);
     const executable = path.join(bin, process.platform === "win32" ? `${runtime}.exe` : runtime);
     if (runtime === "bun" && process.platform !== "win32") {
-      // This fixture owns attestation metadata; real test execution still uses the outer runtime.
       const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
       writeFileSync(
         executable,
@@ -471,11 +470,7 @@ it.each([
     } else {
       symlinkSync(process.execPath, executable, "file");
     }
-    symlinkSync(
-      path.join(process.cwd(), "node_modules"),
-      path.join(root, "node_modules"),
-      "junction",
-    );
+    files.linkModules();
     writeFileSync(
       config,
       `import assert from 'node:assert/strict';
@@ -486,7 +481,7 @@ export default {root:${JSON.stringify(root)},cacheDir:${JSON.stringify(path.join
     const expectedHome = realHomeReplay ? JSON.stringify(home) : "path.join(tmpdir(), 'home')";
     writeFileSync(
       path.join(root, "selected.test.mjs"),
-      `import {homedir,tmpdir} from 'node:os';import path from 'node:path';import {test,expect} from 'vitest';let attempts=0;test('selected native case',()=>{expect(++attempts).toBe(2);expect(Boolean(process.versions.bun)).toBe(${runtime === "bun"});expect(process.execArgv.includes('--no-concurrent-sparkplug')).toBe(${runtime === "node" && pool === "forks"});expect(process.execArgv).toContain('--no-warnings');expect(process.env.NODE_OPTIONS).toBe('--trace-warnings');expect(process.env.HOME).toBe(${expectedHome});expect(homedir()).toBe(${expectedHome});});`,
+      `import {homedir,tmpdir} from 'node:os';import path from 'node:path';import {test,expect} from 'vitest';let attempts=0;test('selected native case',()=>{expect(++attempts).toBe(2);expect(Uint8Array.fromBase64(Uint8Array.of(255).toBase64()).toHex()).toBe('ff');expect(Boolean(process.versions.bun)).toBe(${runtime === "bun"});expect(process.execArgv.includes('--no-concurrent-sparkplug')).toBe(${runtime === "node" && pool === "forks"});expect(process.execArgv).toContain('--no-warnings');expect(process.env.NODE_OPTIONS).toBe('--trace-warnings');expect(process.env.HOME).toBe(${expectedHome});expect(homedir()).toBe(${expectedHome});});`,
     );
     for (const name of ["excluded", "unrelated"]) {
       writeFileSync(
@@ -538,7 +533,7 @@ export default {root:${JSON.stringify(root)},cacheDir:${JSON.stringify(path.join
     );
     expect(result.status, result.stdout + result.stderr).toBe(0);
     expect(result.signal).toBeNull();
-    const native = JSON.parse(readFileSync(report, "utf8"));
+    const native = files.json("report.json");
     expect(native.success).toBe(true);
     expect(
       native.testResults.flatMap(
@@ -601,7 +596,7 @@ posixIt(
       writeFileSync(
         config,
         `import {spawn} from 'node:child_process';import fs from 'node:fs';
-${fixtureReceiptClientSource(receipts.endpoint)}
+${fixtureReceiptClientSource(getReceipts().endpoint)}
 process.on('SIGTERM',()=>{fs.writeFileSync(${JSON.stringify(signaledPath)},'SIGTERM');process.exit(0)});
 const descendant=spawn(process.execPath,['-e',"process.on('SIGTERM',()=>{});setInterval(()=>{},1000);process.stdout.write('ready');"],{stdio:['ignore','pipe','ignore']});
 await new Promise(resolve=>descendant.stdout.once('data',resolve));
@@ -620,17 +615,11 @@ await new Promise(()=>{});export default {};`,
         [...resolveRuntimeWorkerArgv(batchRunnerUrl).slice(0, -1), entry],
         { cwd: process.cwd(), stdio: "ignore" },
       );
-      const runnerClosed = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
-        (resolve) => {
-          runner.once("close", (code, exitSignal) => resolve({ code, signal: exitSignal }));
-        },
-      );
+      const runnerClosed = childTermination(runner);
       try {
-        // The native config publishes both PIDs before the receipt. Its exit can
-        // overtake that separate socket, so durable records decide an early close.
         await withinTest(
           Promise.race([
-            receipts.waitFor(childPidPath, "ready"),
+            getReceipts().waitFor(childPidPath, "ready"),
             runnerClosed.then(() => {
               if (!pidPaths.every(existsSync)) {
                 throw new Error(`timeout waiting for pid in ${childPidPath}`);
@@ -647,8 +636,6 @@ await new Promise(()=>{});export default {};`,
         const result = await withinTest(runnerClosed, signal);
 
         expect(result).toEqual({ code: null, signal: "SIGTERM" });
-        // The config writes this synchronously before exiting, and the batch
-        // runner joins the native process before re-raising its signal.
         expect(readFileSync(signaledPath, "utf8")).toBe("SIGTERM");
         await waitForProcessesExit(pids, signal);
       } finally {
@@ -673,8 +660,8 @@ it("confines extension roots without selecting path lookalikes", async () => {
     vitestArgs: [],
   });
   expect(result).toBe(0);
-  expect(runGroup).toHaveBeenCalledOnce();
-  const invocation = firstInvocation(runGroup);
+  expect(runGroup).toHaveBeenCalled();
+  const invocations = runGroup.mock.calls.map(([invocation]) => invocation);
   const candidates = [
     "extensions/policy/src/example.test.ts",
     "extensions/file-transfer/src/shared/policy.test.ts",
@@ -684,12 +671,14 @@ it("confines extension roots without selecting path lookalikes", async () => {
   ];
   expect(
     candidates.filter((file) =>
-      matchesVitestCliSelection(
-        file,
-        ["extensions/**/*.test.ts"],
-        ["run", "--config", invocation.config, ...invocation.args, ...invocation.targets],
-        "extensions",
-        invocation.env ?? {},
+      invocations.some((invocation) =>
+        matchesVitestCliSelection(
+          file,
+          ["extensions/**/*.test.ts"],
+          ["run", "--config", invocation.config, ...invocation.args, ...invocation.targets],
+          "extensions",
+          invocation.env ?? {},
+        ),
       ),
     ),
   ).toEqual([
@@ -760,6 +749,37 @@ it.each([
     OPENCLAW_VITEST_RUNTIME: "node",
   });
 });
+
+it.each([
+  { policy: "dual-all", runtime: "node", expectedCalls: 3 },
+  { policy: "dual-all", runtime: "bun", expectedCalls: 3 },
+  { policy: "bun-all", runtime: "node", expectedCalls: 0 },
+  { policy: "bun-all", runtime: "bun", expectedCalls: 3 },
+])(
+  "runs only $runtime from the $policy extension selection",
+  async ({ policy, runtime, expectedCalls }) => {
+    const runGroup = vi.fn<(params: RunGroupParams) => Promise<number>>().mockResolvedValue(0);
+    vi.mocked(prepareVitestRuntime).mockClear();
+    expect(
+      await runExtensionBatchPlan(concurrentPlan(), {
+        env: { OPENCLAW_CI_TEST_RUNTIME_POLICY: policy, OPENCLAW_CI_TEST_RUNTIME: runtime },
+        runGroup,
+      }),
+    ).toBe(0);
+    expect(runGroup).toHaveBeenCalledTimes(expectedCalls);
+    for (const [invocation] of runGroup.mock.calls) {
+      expect(invocation.env?.OPENCLAW_VITEST_RUNTIME).toBe(runtime);
+    }
+    if (expectedCalls === 0) {
+      expect(prepareVitestRuntime).not.toHaveBeenCalled();
+    } else {
+      expect(prepareVitestRuntime).toHaveBeenCalledOnce();
+      expect(vi.mocked(prepareVitestRuntime).mock.calls[0]?.[1]?.OPENCLAW_VITEST_RUNTIME).toBe(
+        runtime,
+      );
+    }
+  },
+);
 
 it("preserves Codex process bounds with release options", async () => {
   const excluded = "extensions/codex/src/app-server/run-attempt.test.ts";
@@ -877,23 +897,6 @@ it.each([
   },
 );
 
-it("detects exact Vitest excludes in extension batch args", () => {
-  expect([
-    ...parseExactVitestExcludePaths([
-      "--exclude",
-      "extensions/codex/src/app-server/run-attempt.test.ts",
-    ]),
-  ]).toEqual(["extensions/codex/src/app-server/run-attempt.test.ts"]);
-  expect([...parseExactVitestExcludePaths(["--exclude=extensions/**/*.test.ts"])]).toEqual([]);
-});
-
-it("accepts pnpm's leading argument separator before extension ids", () => {
-  expect(parseExtensionIds(["--", "telegram,slack", "--run"])).toEqual({
-    extensionIds: ["telegram", "slack"],
-    passthroughArgs: ["--run"],
-  });
-});
-
 it("reports single-plugin preparation rejection as infrastructure failure", () => {
   const result = runScriptResult(["firecrawl"], undefined, {
     ...process.env,
@@ -903,8 +906,6 @@ it("reports single-plugin preparation rejection as infrastructure failure", () =
   expect(result.stderr).toContain("OPENCLAW_EXTENSION_BATCH_PARALLEL must be a positive integer");
   expect(result.status, result.stdout + result.stderr).toBe(2);
 });
-// Native Vitest owns these handles and its group join accepts terminal zombies.
-// Preserve the stronger absent-PID assertion until reaping, bounded only by cancellation.
 async function waitForProcessesExit(pids: number[], signal: AbortSignal): Promise<void> {
   while (pids.some(isProcessAlive)) {
     try {

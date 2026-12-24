@@ -2,12 +2,13 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
+import { isValidProfileName } from "../cli/profile-name.js";
 import { resolveStateDir } from "../config/paths.js";
 import type {
   ClientCredentialOperation,
   ClientCredentialResult,
 } from "./client-credential-store.js";
-import { hasErrnoCode } from "./errno.js";
+import { ignoreMissingPath } from "./errno.js";
 import { resolveRequiredOsHomeDir } from "./home-dir.js";
 import { requestJsonlSocket } from "./jsonl-socket.js";
 import { resolveDatabasePathKey } from "./sqlite-worker-identity.js";
@@ -52,15 +53,10 @@ const responseSchema = z.discriminatedUnion("ok", [
   z.object({ ok: z.literal(false), error: z.object({ code: z.string(), message: z.string() }) }),
 ]);
 
-/** AppProfile's control endpoint follows the OS home, independently of the client root. */
 function controlDirectory(env: NodeJS.ProcessEnv): string {
   const profile = env.OPENCLAW_PROFILE?.trim();
-  if (
-    profile &&
-    profile.toLowerCase() !== "default" &&
-    (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(profile) || ["gateway", "mac", "node"].includes(profile))
-  ) {
-    throw new Error("Client credentials require a valid macOS app profile.");
+  if (profile && !isValidProfileName(profile)) {
+    throw new Error("Client credentials require a valid profile name.");
   }
   return path.join(
     resolveRequiredOsHomeDir(env),
@@ -81,12 +77,7 @@ export async function requestClientCredentialsFromApp(
   const tokenPath = path.join(directory, "mac-control.token");
   const handle = await fs
     .open(tokenPath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW)
-    .catch((error: unknown) => {
-      if (hasErrnoCode(error, "ENOENT")) {
-        return undefined;
-      }
-      throw error;
-    });
+    .catch(ignoreMissingPath);
   if (!handle) {
     return undefined;
   }
@@ -149,7 +140,6 @@ export async function requestClientCredentialsFromApp(
   if (!outcome) {
     return undefined;
   }
-  // Dispatch is terminal: a lost response must never become an offline replay.
   if (outcome.kind === "lost") {
     throw new Error(
       "The client credential owner did not reply; retry through the matching OpenClaw app.",
@@ -157,11 +147,14 @@ export async function requestClientCredentialsFromApp(
   }
   const { response } = outcome;
   if (!response.ok) {
-    // This refusal occurs before the app acquires a root or executes an operation.
-    if (response.error.code === "credential_root_unowned") {
+    const { code, message } = response.error;
+    if (
+      code === "credential_root_unowned" ||
+      (code === "invalid_request" && message === "Unknown control operation.")
+    ) {
       return undefined;
     }
-    throw new Error(`Client credential owner refused the operation: ${response.error.message}`);
+    throw new Error(`Client credential owner refused the operation: ${message}`);
   }
   return response.result;
 }

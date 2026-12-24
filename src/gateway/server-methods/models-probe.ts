@@ -1,4 +1,3 @@
-import { listModelRefsFromConfigValue } from "@openclaw/model-catalog-core/configured-model-refs";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
   ErrorCodes,
@@ -6,7 +5,16 @@ import {
   type ModelsProbeResult,
   validateModelsProbeParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { resolveNativeModelPrimary } from "../../agents/agent-scope-config.js";
 import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
+import { DEFAULT_PROVIDER } from "../../agents/defaults.js";
+import { modelKey } from "../../agents/model-ref-shared.js";
+import {
+  buildModelAliasIndex,
+  resolveConfiguredModelFallbacks,
+  resolveConfiguredModelRef,
+  resolveModelRefFromString,
+} from "../../agents/model-selection-resolve.js";
 import { readUtilityModelSetting } from "../../agents/utility-model-setting.js";
 import {
   type AuthProbeResult,
@@ -16,6 +24,7 @@ import {
   runAuthProbes,
 } from "../../commands/models/list.probe.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { broadcastChatMetadataChanged } from "../server-chat-metadata-lifecycle.js";
 import { formatForLog } from "../ws-log.js";
 import { resolveModelAuthAgentScope } from "./model-auth-agent-scope.js";
 import type { GatewayRequestHandlers } from "./types.js";
@@ -25,9 +34,8 @@ const DEFAULT_TIMEOUT_MS = 20_000;
 const MIN_TIMEOUT_MS = 5_000;
 const MAX_TIMEOUT_MS = 60_000;
 const PROBE_CONCURRENCY = 2;
-const PROBE_MAX_TOKENS = 8;
 
-const FAILURE_PRIORITY: readonly AuthProbeStatus[] = [
+const STATUS_PRIORITY: readonly AuthProbeStatus[] = [
   "auth",
   "billing",
   "rate_limit",
@@ -35,9 +43,10 @@ const FAILURE_PRIORITY: readonly AuthProbeStatus[] = [
   "format",
   "no_model",
   "unknown",
+  "skipped",
 ];
 
-const PROBE_ERROR_MESSAGES: Record<Exclude<AuthProbeStatus, "ok">, string> = {
+const PROBE_ERROR_MESSAGES: Record<Exclude<AuthProbeStatus, "ok" | "skipped">, string> = {
   auth: "Authentication failed.",
   rate_limit: "The provider rate limit was reached.",
   billing: "The provider reported a billing problem.",
@@ -48,7 +57,7 @@ const PROBE_ERROR_MESSAGES: Record<Exclude<AuthProbeStatus, "ok">, string> = {
 };
 
 function safeProbeError(status: AuthProbeStatus): string | undefined {
-  return status === "ok" ? undefined : PROBE_ERROR_MESSAGES[status];
+  return status === "ok" || status === "skipped" ? undefined : PROBE_ERROR_MESSAGES[status];
 }
 
 const PROBE_REASON_MESSAGES: Partial<Record<AuthProbeReasonCode, string>> = {
@@ -57,6 +66,7 @@ const PROBE_REASON_MESSAGES: Partial<Record<AuthProbeReasonCode, string>> = {
   missing_credential:
     "This credential is missing. Add it or remove the stale configuration, then retry.",
   expired: "This credential has expired. Sign in again or replace it, then retry.",
+  refresh_failed: "This sign-in could not be refreshed. Sign in again from Models, then retry.",
   invalid_expires:
     "This credential has invalid expiry metadata. Sign in again or replace it, then retry.",
   unresolved_ref:
@@ -88,14 +98,26 @@ function safeProbeTargetError(result: AuthProbeResult): string | undefined {
 }
 
 function modelCandidatesFromConfig(cfg: OpenClawConfig, agentId: string): string[] {
+  const selection = {
+    cfg,
+    agentId,
+    defaultProvider: DEFAULT_PROVIDER,
+    allowPluginNormalization: false,
+  };
+  const aliasIndex = buildModelAliasIndex(selection);
+  const primary = resolveNativeModelPrimary(cfg, agentId)
+    ? resolveConfiguredModelRef(selection)
+    : undefined;
   const utility = readUtilityModelSetting(cfg, agentId);
-  return [
-    ...listModelRefsFromConfigValue(cfg.agents?.defaults?.model),
+  const candidates = [
+    ...resolveConfiguredModelFallbacks(selection),
     ...(utility.kind === "explicit" ? [utility.modelRef] : []),
     ...(utility.kind !== "disabled" ? utility.fallbacks : []),
-  ]
-    .map((value) => value.trim())
-    .filter(Boolean);
+  ].flatMap((raw) => {
+    const resolved = resolveModelRefFromString({ ...selection, raw, aliasIndex });
+    return resolved ? [modelKey(resolved.ref.provider, resolved.ref.model)] : [];
+  });
+  return primary ? [modelKey(primary.provider, primary.model), ...candidates] : candidates;
 }
 
 function selectRollupStatus(results: AuthProbeResult[]): AuthProbeStatus {
@@ -103,7 +125,7 @@ function selectRollupStatus(results: AuthProbeResult[]): AuthProbeStatus {
     return "ok";
   }
   return (
-    FAILURE_PRIORITY.find((status) => results.some((result) => result.status === status)) ??
+    STATUS_PRIORITY.find((status) => results.some((result) => result.status === status)) ??
     "unknown"
   );
 }
@@ -161,10 +183,6 @@ export const modelsProbeHandlers: GatewayRequestHandlers = {
         return;
       }
       const workspaceDir = resolveAgentWorkspaceDir(cfg, scope.agentId);
-      // Probe under the requested provider so model selection, catalog rows, and
-      // a models.providers.<id> override resolve against the surface the client
-      // asked about. The probe planner resolves credentials separately through
-      // the provider's auth alias, matching normal agent runtime planning.
       const summary = await runAuthProbes({
         cfg,
         agentId: scope.agentId,
@@ -172,13 +190,21 @@ export const modelsProbeHandlers: GatewayRequestHandlers = {
         workspaceDir,
         providers: [provider],
         modelCandidates: modelCandidatesFromConfig(cfg, scope.agentId),
+        onSetupKeyRecovered: () =>
+          broadcastChatMetadataChanged(context, {
+            agentId: scope.agentId,
+            authChanged: true,
+            modelCatalogChanged: true,
+            commandsChanged: false,
+          }),
         options: {
           provider,
           ...(profileId ? { profileIds: [profileId] } : {}),
           ...(!profileId ? { includeDirectKeys: true } : {}),
+          selectedProfileApi:
+            profileId && provider === "anthropic" ? "anthropic-messages" : undefined,
           timeoutMs,
           concurrency: PROBE_CONCURRENCY,
-          maxTokens: PROBE_MAX_TOKENS,
         },
       });
       const result = mapProbeResult(provider, summary.results);

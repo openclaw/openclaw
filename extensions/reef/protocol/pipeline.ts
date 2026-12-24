@@ -6,7 +6,6 @@ import {
   bodyHash,
   openClaimed,
   ReplayedError,
-  seal,
   validateEnvelopeMetadata,
   validateMessageBody,
   type Envelope,
@@ -41,10 +40,6 @@ export interface ReviewApproval {
 
 export type ReviewDecisionState = "none" | "pending" | { approved: boolean };
 
-// lookup runs BEFORE any guard call on redelivery: a pending review must
-// short-circuit without re-classifying, or every redelivery becomes a fresh
-// roll of a stochastic classifier and a single stray "allow" bypasses the
-// owner's still-pending review (observed live before this contract existed).
 export interface ReviewGate {
   lookup(approvalDigest: string): Promise<ReviewDecisionState>;
   request(request: ReviewRequest): Promise<ReviewApproval | undefined>;
@@ -71,18 +66,12 @@ interface GuardedPipelineOptions {
   reviewGate?: ReviewGate;
 }
 
-export interface ComposeOutboundOptions extends GuardedPipelineOptions, SealOptions {}
-
-export interface OutboundResult {
-  envelope: Envelope;
-  verdict: Verdict;
-}
-
 export function prepareOutboundProposal(
   options: Pick<
-    ComposeOutboundOptions,
-    "id" | "from" | "to" | "body" | "ts" | "recipientEncryptionPublicKey" | "policyVersion"
-  >,
+    SealOptions,
+    "id" | "from" | "to" | "body" | "ts" | "recipientEncryptionPublicKey"
+  > &
+    Pick<GuardedPipelineOptions, "policyVersion">,
   senderSigningKeyLength: number,
 ) {
   validateEnvelopeMetadata(
@@ -118,43 +107,6 @@ export function prepareOutboundProposal(
   return { checks, proposalHash, approvalDigest };
 }
 
-export async function composeOutbound(options: ComposeOutboundOptions): Promise<OutboundResult> {
-  const { checks, proposalHash, approvalDigest } = prepareOutboundProposal(
-    options,
-    fromBase64url(options.senderSigningSecretKey).length,
-  );
-  await options.audit.appendEvent("proposal", {
-    id: options.id,
-    from: options.from,
-    to: options.to,
-    bodyHash: proposalHash,
-    approvalDigest,
-    body: options.body,
-  });
-  if (!checks.allowed) {
-    await options.audit.appendEvent("deterministic_verdict", {
-      id: options.id,
-      approvalDigest,
-      decision: "deny",
-      findings: checks.findings,
-    });
-    throw new PipelineError("deterministic", "rule-based checks denied message");
-  }
-  const verdict = await classifyWithReview(
-    options,
-    "outbound",
-    options.id,
-    proposalHash,
-    approvalDigest,
-    options.from,
-    options.to,
-    options.body.text,
-  );
-  const envelope = seal(options);
-  await options.audit.appendEvent("envelope", { id: options.id, approvalDigest, envelope });
-  return { envelope, verdict };
-}
-
 export interface ComposeInboundOptions extends GuardedPipelineOptions, OpenOptions {
   envelope: Envelope;
   recipientSigningSecretKey: string;
@@ -166,8 +118,6 @@ export type InboundResult =
 
 const REPLAY_CLAIM_HEARTBEAT_MS = 60_000;
 
-// Caller MUST ack the relay with receipt. For accepted or duplicate-accepted results, it MUST
-// idempotently deliver every present body to channel ingress, keyed by envelope id.
 export async function composeInbound(options: ComposeInboundOptions): Promise<InboundResult> {
   const opened = await openClaimed(options);
   if (opened.claim === "duplicate") {
@@ -230,7 +180,6 @@ export async function composeInbound(options: ComposeInboundOptions): Promise<In
     try {
       verdict = await classifyWithReview(
         options,
-        "inbound",
         options.envelope.id,
         proposalHash,
         approvalDigest,
@@ -243,8 +192,6 @@ export async function composeInbound(options: ComposeInboundOptions): Promise<In
         throw error;
       }
       const reviewDenied = error.stage === "review" && error.reviewOutcome === "denied";
-      // A guard_failure records classifier unavailability, not a content denial.
-      // Release that claim for redelivery instead of signing a terminal rejection.
       const guardDenied =
         error.stage === "guard" &&
         error.verdict?.decision === "deny" &&
@@ -339,7 +286,6 @@ async function completeRejection(
 
 async function classifyWithReview(
   options: GuardedPipelineOptions,
-  direction: GuardDirection,
   id: string,
   proposalHash: string,
   approvalDigest: string,
@@ -348,7 +294,7 @@ async function classifyWithReview(
   text: string,
 ): Promise<Verdict> {
   const request: GuardRequest = {
-    direction,
+    direction: "inbound",
     source,
     destination,
     text,
@@ -358,7 +304,7 @@ async function classifyWithReview(
     id,
     from: source,
     to: destination,
-    direction,
+    direction: "inbound" as const,
     bodyHash: proposalHash,
     approvalDigest,
   };
@@ -376,18 +322,12 @@ async function classifyWithReview(
     if (verdict.decision === "deny") {
       throw new PipelineError(
         "guard",
-        afterApproval
-          ? "guard denied approved message"
-          : direction === "outbound"
-            ? "Reef outbound guard denied the message. Do not retry or rephrase it automatically; ask the owner before sending related content."
-            : "guard denied message",
+        afterApproval ? "guard denied approved message" : "guard denied message",
         verdict,
       );
     }
     return verdict;
   };
-  // The recorded review decision owns redelivery: consult it before spending a
-  // guard call. Pending retries add neither classifications nor audit entries.
   const existingDecision = (await options.reviewGate?.lookup(approvalDigest)) ?? "none";
   let verdict: Verdict | undefined;
   let approval: ReviewApproval | undefined;
@@ -420,13 +360,11 @@ async function classifyWithReview(
       approvalDigest,
     );
   }
-  // One post-approval classification per delivery attempt, whether the approval
-  // arrived inside the original call or before a relay redelivery.
   await options.audit.appendEvent("review_approval", { ...binding, approved: true });
   return classify(true);
 }
 
-function computeApprovalDigest(
+export function computeApprovalDigest(
   id: string,
   from: string,
   to: string,

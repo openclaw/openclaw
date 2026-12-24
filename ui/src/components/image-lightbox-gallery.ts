@@ -1,6 +1,8 @@
 import { createSignal, onCleanup } from "solid-js";
 import type { ImageLightboxGallery, ImageLightboxItem } from "./image-lightbox.types.ts";
 
+const decodedImages = new WeakMap<ImageLightboxItem, HTMLImageElement>();
+
 async function decodeImage(item: ImageLightboxItem | null): Promise<ImageLightboxItem | null> {
   if (!item || item.kind === "video") {
     return item;
@@ -10,6 +12,7 @@ async function decodeImage(item: ImageLightboxItem | null): Promise<ImageLightbo
   image.src = item.src;
   try {
     await image.decode();
+    decodedImages.set(item, image);
     return item;
   } catch {
     item.release?.();
@@ -31,7 +34,6 @@ function initialSelection(current?: ImageLightboxItem, gallery?: ImageLightboxGa
   };
 }
 
-/** The modal owns selected media and image resource leases until eviction or close. */
 export function createImageLightboxGallery() {
   let selection = initialSelection();
   const [state, setState] = createSignal(selection);
@@ -39,17 +41,16 @@ export function createImageLightboxGallery() {
   let disconnectVideo: (() => void) | undefined;
   let gallery: ImageLightboxGallery | undefined;
   let images = new Map<number, Promise<ImageLightboxItem | null>>();
-  // Admission and resource callbacks read this same receipt before Solid commits its display.
   const publish = (patch: Partial<typeof selection>) => {
     selection = { ...selection, ...patch };
     setState(selection);
   };
 
-  function reset(nextGallery: ImageLightboxGallery | undefined, initial: ImageLightboxItem) {
+  function reset(nextGallery: ImageLightboxGallery | undefined, fallback: ImageLightboxItem) {
     dispose();
     gallery = nextGallery;
+    const initial = gallery?.filePreview?.initial ?? fallback;
     selection = initialSelection(initial, gallery);
-    // The opener retains and releases the initial image independently of the modal.
     const preview = { ...initial, release: undefined };
     if (initial.loadDisplayImage) {
       void prepare(selection.index, initial.loadDisplayImage, preview);
@@ -70,7 +71,7 @@ export function createImageLightboxGallery() {
     }
     const pending: Promise<ImageLightboxItem | null> = Promise.resolve()
       .then(() => (images.get(index) === pending ? loader() : null))
-      .then(decodeImage)
+      .then(gallery?.filePreview ? undefined : decodeImage)
       .catch(() => null)
       .then((item) => {
         if (preview && images.get(index) === pending && selection.index === index) {
@@ -197,7 +198,6 @@ export function createImageLightboxGallery() {
         void image.then((item) => item?.release?.());
       }
     }
-    // Only selected media starts network/decode work; visited neighbors stay warm.
   }
 
   onCleanup(dispose);
@@ -209,13 +209,17 @@ export function createImageLightboxGallery() {
     move,
     connectPlayer,
     updateVideoStatus,
+    imageUnavailable(message: string) {
+      if (gallery?.filePreview && selection.current) {
+        publish({ current: { ...selection.current, document: { contents: "", message } } });
+      }
+    },
     stopPlayer,
     retryVideo,
     retryDisplayImage,
   };
 }
 
-/** Native control internals retarget to video; leave their bottom strip and fullscreen alone. */
 export function canSwipeLightboxVideo(video: HTMLVideoElement | undefined, event: PointerEvent) {
   const root = video?.getRootNode();
   if (
@@ -232,7 +236,6 @@ export function canSwipeLightboxVideo(video: HTMLVideoElement | undefined, event
   return event.clientY < bounds.bottom - Math.min(80, bounds.height / 2);
 }
 
-/** Native controls can send dialog cancellation instead of a DOM Escape key. */
 export function exitLightboxVideoFullscreen(video: HTMLVideoElement | undefined, event: Event) {
   if (!video?.matches(":fullscreen")) {
     return false;
@@ -249,7 +252,10 @@ export function trapLightboxTabFocus(event: KeyboardEvent, focusables: Iterable<
   }
   const actions = [...focusables]
     .filter(
-      (action) => action.isConnected && !(action instanceof HTMLButtonElement && action.disabled),
+      (action) =>
+        action.isConnected &&
+        action.tabIndex >= 0 &&
+        !(action instanceof HTMLButtonElement && action.disabled),
     )
     .toSorted((left, right) =>
       left.compareDocumentPosition(right) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1,

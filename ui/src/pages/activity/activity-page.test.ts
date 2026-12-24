@@ -13,9 +13,7 @@ import {
   createGatewayEvent,
   createGatewayStoreTestStore,
 } from "../../app/gateway-store.test-support.ts";
-import { loadSettings } from "../../app/settings.ts";
 import { presentResult } from "../../e2e/activity-run-inspector.test-fixtures.ts";
-import { i18n } from "../../i18n/index.ts";
 import { createAgentIdentityCapability } from "../../lib/agents/identity.ts";
 import { createAgentCapability } from "../../lib/agents/index.ts";
 import { setAvatarGatewayOrigin } from "../../lib/identity-avatar-context.ts";
@@ -27,12 +25,10 @@ import {
   activityHello,
   activityResponse,
   activityRoster,
-  createActivityGatewayStub,
+  activitySettings,
   inspectorGateway,
   createActivityPage,
-  expandFirst,
-  previews,
-  toolEvent,
+  createActivityContext,
   type TestActivityPage,
 } from "./activity-page.test-support.ts";
 
@@ -42,6 +38,10 @@ const activeAgents = new Map<ApplicationContext["gateway"], ApplicationContext["
 const activeIdentities = new Map<
   ApplicationContext["gateway"],
   ApplicationContext["agentIdentity"]
+>();
+const activeSelections = new Map<
+  ApplicationContext["gateway"],
+  ReturnType<typeof createAgentSelectionCapability>
 >();
 
 function activityContext(source: ApplicationContext["gateway"], basePath = ""): ApplicationContext {
@@ -60,90 +60,23 @@ function activityContext(source: ApplicationContext["gateway"], basePath = ""): 
     agentIdentity = createAgentIdentityCapability(source);
     activeIdentities.set(source, agentIdentity);
   }
-  return {
-    gateway: source,
-    sessions,
-    agents,
-    agentIdentity,
-    basePath,
-    resourceBasePath: "",
-    replace: vi.fn(),
-    navigate: vi.fn(),
-    navigateAndWait: vi.fn(async () => {}),
-    revalidate: vi.fn(async () => {}),
-    preload: vi.fn(async () => {}),
-    nativeDeviceSettings: null,
-    nativeNotifications: null,
-    // These tests exercise Activity only; unexpected capability reads must fail.
-    get router(): never {
-      throw new Error("Activity fixture does not provide router");
+  const context = createActivityContext(source, { sessions, agents, agentIdentity }, basePath);
+  Object.defineProperty(context, "agentSelection", {
+    get() {
+      let selection = activeSelections.get(source);
+      if (!selection) {
+        selection = createAgentSelectionCapability(source, context.agents);
+        activeSelections.set(source, selection);
+      }
+      return selection;
     },
-    get connectionBootstrap(): never {
-      throw new Error("Activity fixture does not provide connectionBootstrap");
-    },
-    get agentSelection(): never {
-      throw new Error("Activity fixture does not provide agentSelection");
-    },
-    get settingsAgentSelection(): never {
-      throw new Error("Activity fixture does not provide settingsAgentSelection");
-    },
-    get channels(): never {
-      throw new Error("Activity fixture does not provide channels");
-    },
-    get config(): never {
-      throw new Error("Activity fixture does not provide config");
-    },
-    get scopeUpgrade(): never {
-      throw new Error("Activity fixture does not provide scopeUpgrade");
-    },
-    get sidebarAttention(): never {
-      throw new Error("Activity fixture does not provide sidebarAttention");
-    },
-    get runtimeConfig(): never {
-      throw new Error("Activity fixture does not provide runtimeConfig");
-    },
-    get placementStartup(): never {
-      throw new Error("Activity fixture does not provide placementStartup");
-    },
-    get plugins(): never {
-      throw new Error("Activity fixture does not provide plugins");
-    },
-    get assistantDock(): never {
-      throw new Error("Activity fixture does not provide assistantDock");
-    },
-    get overlays(): never {
-      throw new Error("Activity fixture does not provide overlays");
-    },
-    get navigation(): never {
-      throw new Error("Activity fixture does not provide navigation");
-    },
-    get theme(): never {
-      throw new Error("Activity fixture does not provide theme");
-    },
-    get nativeChatDrafts(): never {
-      throw new Error("Activity fixture does not provide nativeChatDrafts");
-    },
-    get webPush(): never {
-      throw new Error("Activity fixture does not provide webPush");
-    },
-    get chatSubmissions(): never {
-      throw new Error("Activity fixture does not provide chatSubmissions");
-    },
-    get chatAttachmentHandoff(): never {
-      throw new Error("Activity fixture does not provide chatAttachmentHandoff");
-    },
-  };
+  });
+  return context;
 }
 
 function activityGateway() {
   const store = createGatewayStoreTestStore({
-    settings: {
-      ...loadSettings(),
-      gatewayUrl: "wss://activity.example.test",
-      token: "",
-      sessionKey: "main",
-      lastActiveSessionKey: "main",
-    },
+    settings: activitySettings(),
   });
   activeGateways.add(store.gateway);
   activityContext(store.gateway);
@@ -151,7 +84,7 @@ function activityGateway() {
   store
     .current()
     .request.mockImplementation(async (method, params) => activityResponse(method, params));
-  store.current().opts.onHello?.(activityHello());
+  store.current().testOptions.onHello?.(activityHello());
   return store;
 }
 
@@ -161,19 +94,44 @@ async function bindActivity(
 ): Promise<TestActivityPage> {
   const page = createActivityPage(activityContext(source, basePath), {
     pathname: `${basePath}/activity`,
-    search: "?view=live",
+    search: "",
     hash: "",
   });
   await syncActivityRoster(page);
   return page;
 }
 
+const feedRows = (page: TestActivityPage) =>
+  page.container.querySelectorAll("[data-activity-session]");
+
 async function syncActivityRoster(page: TestActivityPage) {
-  await waitForSolid(() =>
-    expect(page.container.querySelectorAll(".activity-current-work__row").length).toBeGreaterThan(
-      0,
-    ),
-  );
+  await waitForSolid(() => expect(feedRows(page).length).toBeGreaterThan(0));
+}
+
+function missingRunResult(): AuditRunInspectResult {
+  return {
+    schemaVersion: 1,
+    run: { runId: "run-1", status: "unknown" },
+    identity: {
+      state: "unknown",
+      reasonCode: "run_not_found",
+      missingEvidence: ["run.record"],
+      remediation: [],
+    },
+    decisionDisplays: [],
+    coverage: { state: "unknown", missingEvidence: ["run.record"] },
+  };
+}
+
+function inspectorHello(recoveryScope?: string) {
+  return {
+    ...activityHello(recoveryScope),
+    features: { methods: ["audit.run.inspect"], events: [] },
+  };
+}
+
+function mountInspector(source: ApplicationContext["gateway"], search = "?view=run&run=run-1") {
+  return createActivityPage(activityContext(source), { pathname: "/activity", search, hash: "" });
 }
 
 afterEach(async () => {
@@ -184,15 +142,18 @@ afterEach(async () => {
   for (const agents of activeAgents.values()) {
     agents.dispose();
   }
+  for (const selection of activeSelections.values()) {
+    selection.dispose();
+  }
   for (const source of activeGateways) {
     source.stop();
   }
-  // Credential changes start lazy cache cleanup; finish it before clearing the environment.
   await vi.dynamicImportSettled();
   activeGateways.clear();
   activeSessions.clear();
   activeAgents.clear();
   activeIdentities.clear();
+  activeSelections.clear();
   setAvatarGatewayOrigin(null);
   localStorage.clear();
   sessionStorage.clear();
@@ -200,7 +161,7 @@ afterEach(async () => {
 
 describe("ActivityPage gateway lifecycle", () => {
   it.each(["complete", "omitted"])(
-    "preserves live and History routing for a %s roster message body",
+    "keeps History rows on their read for a %s roster message body",
     async (body) => {
       const active: GatewaySessionRow = {
         key: "agent:main:roster",
@@ -217,19 +178,16 @@ describe("ActivityPage gateway lifecycle", () => {
       current().request.mockImplementation(async (method, params) =>
         method === "sessions.list" ? activityRoster([active]) : activityResponse(method, params),
       );
-      const context = activityContext(source);
-      const selection = createAgentSelectionCapability(source, context.agents);
-      Object.defineProperty(context, "agentSelection", { value: selection });
-      const page = createActivityPage(context, {
+      const page = createActivityPage(activityContext(source), {
         pathname: "/activity",
-        search: "?view=live",
+        search: "",
         hash: "",
       });
       await syncActivityRoster(page);
       vi.useFakeTimers();
       try {
         const message = (session: GatewaySessionRow) =>
-          current().opts.onEvent?.(
+          current().testOptions.onEvent?.(
             createGatewayEvent("session.message", {
               sessionKey: active.key,
               agentId: "main",
@@ -245,26 +203,6 @@ describe("ActivityPage gateway lifecycle", () => {
             ([method, params]) =>
               method === "sessions.list" && asOptionalRecord(params)?.source === "activity",
           ).length;
-        const before = listReads();
-        message({ ...active, updatedAt: 200 });
-        await vi.advanceTimersByTimeAsync(10_000);
-        expect(page.container.querySelectorAll(".activity-current-work__row")).toHaveLength(1);
-        expect(listReads()).toBe(before);
-        message({
-          ...active,
-          updatedAt: 300,
-          status: "done",
-          hasActiveRun: false,
-          activeRunIds: [],
-        });
-        await vi.advanceTimersByTimeAsync(0);
-        flush();
-        expect(page.container.querySelectorAll(".activity-current-work__row")).toHaveLength(0);
-        expect(listReads()).toBe(before);
-
-        page.setRouteLocation({ pathname: "/activity", search: "", hash: "" });
-        await vi.advanceTimersByTimeAsync(0);
-        flush();
         const historyReads = listReads();
         expect(page.container.querySelector(".activity-feed__session-title")?.textContent).toBe(
           "Roster task",
@@ -278,279 +216,10 @@ describe("ActivityPage gateway lifecycle", () => {
         expect(listReads()).toBe(historyReads);
       } finally {
         page.dispose();
-        selection.dispose();
         vi.useRealTimers();
       }
     },
   );
-
-  it("renders localized summaries and timestamps across locale changes", async () => {
-    const previousLocale = i18n.getLocale();
-    const timestamp = Date.UTC(2026, 0, 2, 15, 4, 55);
-    const { gateway: source, current } = activityGateway();
-    const page = await bindActivity(source);
-    const now = vi.spyOn(Date, "now");
-    try {
-      for (const [index, updatedAt] of [
-        0,
-        timestamp,
-        Number.NaN,
-        Number.POSITIVE_INFINITY,
-        8_640_000_000_000_001,
-      ].entries()) {
-        now.mockReturnValue(updatedAt);
-        current().opts.onEvent?.(
-          createGatewayEvent("session.tool", {
-            stream: "tool",
-            runId: `time-${index}`,
-            sessionKey: "main",
-            ts: updatedAt - 119_900,
-            data: {
-              toolCallId: `time-${index}`,
-              name: "exec",
-              phase: "result",
-              result: { text: "ok" },
-            },
-          }),
-        );
-      }
-    } finally {
-      now.mockRestore();
-    }
-    const options: Intl.DateTimeFormatOptions = {
-      hour: "numeric",
-      minute: "2-digit",
-      second: "2-digit",
-    };
-    const container = page.container;
-    try {
-      for (const [locale, summary] of [
-        ["en", "0 arguments hidden"],
-        ["de", "0 Argumente ausgeblendet"],
-      ] as const) {
-        await i18n.setLocale(locale);
-        flush();
-        expect(container.querySelector(".activity-entry__text")?.textContent?.trim()).toBe(summary);
-        expect(container.querySelector(".activity-entry__meta")?.textContent).toContain("2m");
-        expect(
-          Array.from(
-            container.querySelectorAll(".activity-entry__meta > span:first-child"),
-            (element) => element.textContent,
-          ),
-        ).toEqual([
-          new Date(0).toLocaleTimeString(locale, options),
-          new Date(timestamp).toLocaleTimeString(locale, options),
-          "",
-          "",
-          "",
-        ]);
-      }
-    } finally {
-      await i18n.setLocale(previousLocale);
-    }
-  });
-
-  it("keeps primary live filters visible and moves the tool picker into the filter disclosure", async () => {
-    await i18n.setLocale("en");
-    const { gateway: source, current } = activityGateway();
-    const page = await bindActivity(source, "/control");
-    current().opts.onEvent?.(toolEvent("exec", "main", "exec", "live run:a/b"));
-    current().opts.onEvent?.(toolEvent("read"));
-    flush();
-    const container = page.container;
-    const toolbar = container.querySelector(".activity-live-toolbar");
-    expect(
-      toolbar?.querySelectorAll('.activity-status-filter input[type="checkbox"]'),
-    ).toHaveLength(3);
-    expect(
-      toolbar?.querySelector(".activity-live-autofollow input.settings-toggle__input"),
-    ).not.toBeNull();
-    const filterTrigger = toolbar?.querySelector<HTMLButtonElement>(
-      "#activity-live-filter-trigger",
-    );
-    expect(filterTrigger?.getAttribute("aria-haspopup")).toBe("dialog");
-    expect(filterTrigger?.getAttribute("aria-expanded")).toBe("false");
-    expect(
-      container.querySelector<HTMLAnchorElement>(".activity-entry__run-link")?.getAttribute("href"),
-    ).toBe("/control/activity?view=run&run=live%20run%3Aa%2Fb");
-    filterTrigger?.click();
-    expect(document.activeElement).toBe(container.querySelector(".activity-live-filter-popover"));
-
-    const done = toolbar?.querySelectorAll<HTMLInputElement>(
-      '.activity-status-filter input[type="checkbox"]',
-    )[1];
-    done?.click();
-    flush();
-    expect(container.querySelectorAll(".activity-entry")).toHaveLength(0);
-    done?.click();
-    flush();
-    expect(container.querySelectorAll(".activity-entry")).toHaveLength(2);
-
-    const follow = toolbar?.querySelector<HTMLInputElement>(
-      ".activity-live-autofollow input.settings-toggle__input",
-    );
-    follow?.click();
-    flush();
-    expect(follow?.checked).toBe(false);
-    follow?.click();
-    flush();
-    expect(follow?.checked).toBe(true);
-
-    const [expand, collapse] = container.querySelectorAll<HTMLButtonElement>(
-      ".activity-page .settings-section__actions button",
-    );
-    expand?.click();
-    flush();
-    expect(
-      Array.from(
-        container.querySelectorAll<HTMLDetailsElement>(".activity-entry"),
-        (row) => row.open,
-      ),
-    ).toEqual([true, true]);
-    collapse?.click();
-    flush();
-    expect(
-      Array.from(
-        container.querySelectorAll<HTMLDetailsElement>(".activity-entry"),
-        (row) => row.open,
-      ),
-    ).toEqual([false, false]);
-
-    const search = toolbar?.querySelector<HTMLInputElement>('input[type="search"]');
-    if (!search) {
-      throw new Error("Expected the live activity search input");
-    }
-    search.value = "no matching activity";
-    search.dispatchEvent(new Event("input", { bubbles: true }));
-    flush();
-    expect(container.querySelectorAll(".activity-entry")).toHaveLength(0);
-    search.value = "run";
-    search.dispatchEvent(new Event("input", { bubbles: true }));
-    flush();
-    expect(container.querySelectorAll(".activity-entry")).toHaveLength(2);
-
-    const tool = container.querySelector<HTMLSelectElement>(".activity-live-filter-popover select");
-    if (!tool) {
-      throw new Error("Expected the live activity tool filter");
-    }
-    tool.value = "read";
-    tool.dispatchEvent(new Event("change", { bubbles: true }));
-    flush();
-    expect(
-      Array.from(container.querySelectorAll(".activity-entry__tool"), (entry) =>
-        entry.textContent?.trim(),
-      ),
-    ).toEqual(["read"]);
-  });
-
-  it("retains the selected tool when Live entries change", async () => {
-    await i18n.setLocale("en");
-    const { gateway: source, current } = activityGateway();
-    const page = await bindActivity(source);
-    current().opts.onEvent?.(toolEvent("exec", "main", "exec"));
-    current().opts.onEvent?.(toolEvent("read"));
-    flush();
-    const container = page.container;
-    const tool = container.querySelector<HTMLSelectElement>(".activity-live-filter-popover select");
-    if (!tool) {
-      throw new Error("Expected the live activity tool filter");
-    }
-    tool.value = "read";
-    tool.dispatchEvent(new Event("change", { bubbles: true }));
-    flush();
-    expect(tool?.value).toBe("read");
-    expect(tool?.selectedOptions[0]?.textContent).toBe("read");
-    expect(
-      Array.from(container.querySelectorAll(".activity-entry__tool"), (entry) =>
-        entry.textContent?.trim(),
-      ),
-    ).toEqual(["read"]);
-
-    container.querySelector<HTMLButtonElement>(".activity-page button.danger")?.click();
-    current().opts.onEvent?.(toolEvent("read"));
-    flush();
-    expect(tool?.value).toBe("read");
-    expect(tool?.selectedOptions[0]?.textContent).toBe("read");
-    expect(container.querySelectorAll(".activity-entry")).toHaveLength(1);
-
-    current().opts.onEvent?.(toolEvent("exec", "main", "exec"));
-    tool.value = "";
-    tool.dispatchEvent(new Event("change", { bubbles: true }));
-    flush();
-    expect(tool?.value).toBe("");
-    expect(tool?.selectedOptions[0]?.textContent).toBe("All tools");
-    expect(container.querySelectorAll(".activity-entry")).toHaveLength(2);
-  });
-
-  it("renders selected answer candidates without tool-only facts", async () => {
-    await i18n.setLocale("en");
-    const { gateway: source, current } = activityGateway();
-    const page = await bindActivity(source);
-    current().opts.onEvent?.(
-      createGatewayEvent("agent", {
-        stream: "item",
-        runId: "run-1",
-        sessionKey: "main",
-        data: {
-          kind: "answer_candidate",
-          itemId: "answer-1",
-          status: "selected",
-          progressText: "Final answer",
-        },
-      }),
-    );
-    flush();
-    const container = page.container;
-    expect(container.querySelector(".activity-entry__tool")?.textContent?.trim()).toBe(
-      "Answer candidate",
-    );
-    expect(container.querySelector(".activity-entry__text")?.textContent?.trim()).toBe(
-      "Selected answer",
-    );
-    expect(container.querySelector(".activity-entry__facts")?.textContent).toContain(
-      "Item: answer-1",
-    );
-    expect(container.querySelector(".activity-entry__facts")?.textContent).not.toContain(
-      "arguments hidden",
-    );
-  });
-
-  it.each(["sessions", "run"] as const)("skips Live Activity rendering in %s mode", (mode) => {
-    const page = createActivityPage(activityContext(createActivityGatewayStub()), {
-      pathname: "/activity",
-      search: mode === "run" ? "?view=run" : "",
-      hash: "",
-    });
-    expect(page.container.querySelector(".activity-page")).toBeNull();
-    page.setRouteLocation({ pathname: "/activity", search: "?view=live", hash: "" });
-    expect(page.container.querySelector(".activity-page")).not.toBeNull();
-  });
-
-  it("starts empty on initial bind and source replacement", async () => {
-    const first = activityGateway();
-    const page = await bindActivity(first.gateway);
-    first.current().opts.onEvent?.(toolEvent("old"));
-    expect(previews(page)).toEqual(["old output"]);
-    page.dispose();
-    const next = activityGateway();
-    const replacement = await bindActivity(next.gateway);
-    expect(previews(replacement)).toEqual([]);
-  });
-
-  it("does not collect live events in sessions mode", async () => {
-    const { gateway: source, current } = activityGateway();
-    const page = await bindActivity(source);
-    current().opts.onEvent?.(toolEvent("first"));
-    expandFirst(page);
-    page.setRouteLocation({ pathname: "/activity", search: "", hash: "" });
-    current().opts.onEvent?.(toolEvent("while-away"));
-    page.setRouteLocation({ pathname: "/activity", search: "?view=live", hash: "" });
-    await syncActivityRoster(page);
-    expect(previews(page)).toEqual(["first output"]);
-    expect(page.container.querySelector<HTMLDetailsElement>(".activity-entry")?.open).toBe(true);
-    current().opts.onEvent?.(toolEvent("returned"));
-    expect(previews(page)).toEqual(["first output", "returned output"]);
-  });
 
   it("waits for route data before querying sessions on the first Gateway bind", () => {
     const { gateway: source, current } = activityGateway();
@@ -568,111 +237,30 @@ describe("ActivityPage gateway lifecycle", () => {
 
     page.setRouteLocation({ pathname: "/activity", search: "?q=alpha", hash: "" });
 
-    expect(request.mock.calls.filter(([method]) => method === "sessions.list")).toEqual([
-      ["sessions.list", expect.objectContaining({ search: "alpha" }), expect.anything()],
-    ]);
+    expect(
+      request.mock.calls.filter(
+        ([method, params]) => method === "sessions.list" && !asOptionalRecord(params)?.activeOnly,
+      ),
+    ).toEqual([["sessions.list", expect.objectContaining({ search: "alpha" }), expect.anything()]]);
   });
 
-  it("retires the mounted session's activity after an account change", async () => {
-    const { gateway: source, current } = activityGateway();
-    const page = await bindActivity(source);
-    current().opts.onEvent?.(toolEvent("old"));
-    expect(previews(page)).toEqual(["old output"]);
-    expandFirst(page);
-
-    current().opts.onClose?.({ code: 1006, reason: "reconnecting", willRetry: true });
-    current().opts.onHello?.(activityHello("activity-owner-b"));
-
-    expect(previews(page)).toEqual([]);
-    flush();
-    expect(page.container.querySelectorAll(".activity-entry[open]")).toHaveLength(0);
-    if (source.snapshot.phase !== "connected") {
-      current().request.mockImplementation(async (method, params) =>
-        activityResponse(method, params),
-      );
-      current().opts.onHello?.(activityHello());
-    }
-    await syncActivityRoster(page);
-    current().opts.onEvent?.(toolEvent("new"));
-    expect(previews(page)).toEqual(["new output"]);
-  });
-
-  it("keeps streamed previews and expansion across ordinary appends and reconnects", async () => {
-    const { gateway: source, current } = activityGateway();
-    const page = await bindActivity(source);
-    current().opts.onEvent?.(toolEvent("first"));
-    const firstRow = expandFirst(page);
-
-    current().opts.onEvent?.(toolEvent("second"));
-    source.connect();
-    current().opts.onHello?.(activityHello());
-
-    expect(previews(page)).toEqual(["first output", "second output"]);
-    expect(firstRow.open).toBe(true);
-    expect(page.container.querySelector(".activity-entry")).toBe(firstRow);
-  });
-
-  it("retains Current Work and local filters while the same client reconnects", async () => {
-    const { gateway: source, current } = activityGateway();
-    const page = await bindActivity(source);
-    const filter = page.container.querySelector<HTMLInputElement>("input[type=search]")!;
-    filter.value = "my draft filter";
-    filter.dispatchEvent(new Event("input", { bubbles: true }));
-    flush();
-    const rows = () => page.container.querySelectorAll(".activity-current-work__row");
-    expect(rows()).toHaveLength(2);
-
-    current().opts.onClose?.({ code: 1006, reason: "reconnecting", willRetry: true });
-    flush();
-    expect(rows()).toHaveLength(2);
-    expect(filter.value).toBe("my draft filter");
-
-    const failed = createDeferred<SessionsListResult>();
-    current().request.mockImplementation(async (method, params) =>
-      method === "sessions.list" ? failed.promise : activityResponse(method, params),
-    );
-    current().opts.onHello?.(activityHello());
-    flush();
-    expect(rows()).toHaveLength(2);
-    expect(filter.value).toBe("my draft filter");
-    failed.reject(new Error("Current Work refresh unavailable"));
-    const retry = () =>
-      page.container.querySelector<HTMLButtonElement>(".activity-current-work__feedback button");
-    await waitForSolid(() => expect(retry()?.textContent?.trim()).toBe("Retry"));
-    expect(page.container.querySelector(".activity-current-work__feedback")?.textContent).toContain(
-      "Could not load active sessions",
-    );
-    expect(rows()).toHaveLength(2);
-    const refreshed = createDeferred<SessionsListResult>();
-    current().request.mockImplementation(async (method, params) =>
-      method === "sessions.list" ? refreshed.promise : activityResponse(method, params),
-    );
-    retry()!.click();
-    flush();
-    expect(rows()).toHaveLength(2);
-    refreshed.resolve(activityRoster([]));
-    await waitForSolid(() => expect(rows()).toHaveLength(0));
-    expect(retry()).toBeNull();
-    expect(filter.value).toBe("my draft filter");
-  });
-
-  it("keeps reading Current Work across a session-scoped reconnect and clears it when read access is lost", async () => {
+  it("keeps reading Activity across a session-scoped reconnect and clears it when read access is lost", async () => {
     const { gateway: source, current } = activityGateway();
     const hello = activityHello();
     hello.auth = { ...hello.auth, scopes: ["operator.sessions.read"] };
-    current().opts.onHello?.(hello);
+    current().testOptions.onHello?.(hello);
     const page = await bindActivity(source);
-    const rows = () => page.container.querySelectorAll(".activity-current-work__row");
+    const rows = () => feedRows(page);
     expect(rows()).toHaveLength(2);
 
-    current().opts.onClose?.({ code: 1006, reason: "reconnecting", willRetry: true });
+    current().testOptions.onClose?.({ code: 1006, reason: "reconnecting", willRetry: true });
     flush();
     expect(rows()).toHaveLength(2);
     const refreshed = createDeferred<SessionsListResult>();
     current().request.mockImplementation(async (method, params) =>
       method === "sessions.list" ? refreshed.promise : activityResponse(method, params),
     );
-    current().opts.onHello?.({
+    current().testOptions.onHello?.({
       ...hello,
       auth: { ...hello.auth, scopes: ["operator.sessions.write"] },
     });
@@ -686,24 +274,21 @@ describe("ActivityPage gateway lifecycle", () => {
     await waitForSolid(() => expect(rows()).toHaveLength(1));
     expect(rows()[0]?.textContent).toContain("Refreshed work");
 
-    current().opts.onHello?.({ ...hello, auth: { ...hello.auth, scopes: [] } });
+    current().testOptions.onHello?.({ ...hello, auth: { ...hello.auth, scopes: [] } });
     flush();
     expect(rows()).toHaveLength(0);
   });
 
-  it.each(["live", "run"] as const)(
+  it.each(["sessions", "run"] as const)(
     "retires %s data when the account changes without a client or event-log reset",
     async (mode) => {
       const { gateway: source, current } = activityGateway();
       if (mode === "run") {
-        current().opts.onHello?.({
-          ...activityHello(),
-          features: { methods: ["audit.run.inspect"], events: [] },
-        });
+        current().testOptions.onHello?.(inspectorHello());
       }
       let presenceVersion = 0;
       const attachAccount = (id: string) => {
-        current().opts.onEvent?.(
+        current().testOptions.onEvent?.(
           createGatewayEvent("presence", {
             reset: true,
             version: ++presenceVersion,
@@ -720,12 +305,12 @@ describe("ActivityPage gateway lifecycle", () => {
       );
       const page = createActivityPage(activityContext(source), {
         pathname: "/activity",
-        search: mode === "run" ? "?view=run&run=account-run" : "?view=live",
+        search: mode === "run" ? "?view=run&run=account-run" : "",
         hash: "",
       });
       const visibleData = () =>
         page.container.querySelectorAll(
-          mode === "run" ? ".run-inspector__receipt-list li" : ".activity-current-work__row",
+          mode === "run" ? ".run-inspector__receipt-list li" : "[data-activity-session]",
         );
       await waitForSolid(() => expect(visibleData()).toHaveLength(mode === "run" ? 1 : 2));
       const stale = createDeferred<AuditRunInspectResult>();
@@ -734,9 +319,6 @@ describe("ActivityPage gateway lifecycle", () => {
         page.container
           .querySelector<HTMLButtonElement>(".run-inspector__pagination button")!
           .click();
-      } else {
-        current().opts.onEvent?.(toolEvent("previous-account"));
-        expect(previews(page)).toEqual(["previous-account output"]);
       }
       const replacement = createDeferred<AuditRunInspectResult | SessionsListResult>();
       current().request.mockImplementation(async (method, params) =>
@@ -753,7 +335,6 @@ describe("ActivityPage gateway lifecycle", () => {
       expect(source.snapshot.client).toBe(client);
       expect(source.eventLogRevision).toBe(revision);
       expect(visibleData()).toHaveLength(0);
-      expect(previews(page)).toEqual([]);
       stale.resolve(result);
       await stale.promise;
       flush();
@@ -764,11 +345,7 @@ describe("ActivityPage gateway lifecycle", () => {
 
   it("retains inspected pages offline, refreshes them, and retires them on account change", async () => {
     const { gateway: source, current } = activityGateway();
-    const hello = (recoveryScope = "activity-owner-a") => ({
-      ...activityHello(recoveryScope),
-      features: { methods: ["audit.run.inspect"], events: [] },
-    });
-    current().opts.onHello?.(hello());
+    current().testOptions.onHello?.(inspectorHello());
     const first = presentResult("retained-run");
     const second = {
       ...first,
@@ -779,23 +356,25 @@ describe("ActivityPage gateway lifecycle", () => {
     current().request.mockImplementation(async (method, params) =>
       method === "audit.run.inspect" ? inspection : activityResponse(method, params),
     );
-    const page = createActivityPage(activityContext(source), {
-      pathname: "/activity",
-      search: "?view=run&run=retained-run",
-      hash: "",
-    });
+    const page = mountInspector(source, "?view=run&run=retained-run");
     const receipts = () => page.container.querySelectorAll(".run-inspector__receipt-list li");
     const loadMore = () =>
       page.container.querySelector<HTMLButtonElement>(".run-inspector__pagination button")!;
     await waitForSolid(() => expect(receipts()).toHaveLength(1));
-    inspection = Promise.resolve(second);
+    const nextPage = createDeferred<AuditRunInspectResult>();
+    inspection = nextPage.promise;
     loadMore().click();
+    flush();
+    expect(receipts()).toHaveLength(1);
+    expect(loadMore().disabled).toBe(true);
+    expect(loadMore().textContent).toContain("Loading");
+    nextPage.resolve(second);
     await waitForSolid(() => expect(receipts()).toHaveLength(2));
 
     const stale = createDeferred<AuditRunInspectResult>();
     inspection = stale.promise;
     loadMore().click();
-    current().opts.onClose?.({ code: 1006, reason: "reconnecting", willRetry: true });
+    current().testOptions.onClose?.({ code: 1006, reason: "reconnecting", willRetry: true });
     flush();
     expect(receipts()).toHaveLength(2);
     expect(loadMore().disabled).toBe(true);
@@ -806,15 +385,17 @@ describe("ActivityPage gateway lifecycle", () => {
 
     const failedRefresh = createDeferred<AuditRunInspectResult>();
     inspection = failedRefresh.promise;
-    current().opts.onHello?.(hello());
+    current().testOptions.onHello?.(inspectorHello());
     flush();
     expect(receipts()).toHaveLength(2);
     failedRefresh.reject(new Error("Run inspection refresh unavailable"));
     const retry = () =>
       page.container.querySelector<HTMLButtonElement>(".run-inspector__panel button");
     await waitForSolid(() => expect(retry()?.textContent?.trim()).toBe("Retry inspection"));
-    expect(page.container.querySelector('[role="alert"]')?.textContent).toContain(
-      "Run inspection failed",
+    const alert = page.container.querySelector('[role="alert"]');
+    expect(alert?.querySelector("h3")?.textContent).toBe("Couldn’t inspect this run");
+    expect(alert?.querySelector("p")?.textContent).toBe(
+      "The Gateway didn’t return the requested identity details. The Run inspector doesn’t infer identity from Activity.",
     );
     expect(receipts()).toHaveLength(2);
     const refresh = createDeferred<AuditRunInspectResult>();
@@ -848,8 +429,8 @@ describe("ActivityPage gateway lifecycle", () => {
 
     const replacement = createDeferred<AuditRunInspectResult>();
     inspection = replacement.promise;
-    current().opts.onClose?.({ code: 1006, reason: "reconnecting", willRetry: true });
-    current().opts.onHello?.(hello("activity-owner-b"));
+    current().testOptions.onClose?.({ code: 1006, reason: "reconnecting", willRetry: true });
+    current().testOptions.onHello?.(inspectorHello("activity-owner-b"));
     flush();
     expect(receipts()).toHaveLength(0);
     replacement.resolve(first);
@@ -857,29 +438,22 @@ describe("ActivityPage gateway lifecycle", () => {
 
   it("makes new receipt pages reachable after reconnecting an exhausted run", async () => {
     const { gateway: source, current } = activityGateway();
-    const hello = {
-      ...activityHello(),
-      features: { methods: ["audit.run.inspect"], events: [] },
-    };
-    current().opts.onHello?.(hello);
+    const hello = inspectorHello();
+    current().testOptions.onHello?.(hello);
     const first = presentResult("growing-run");
     delete first.nextDecisionCursor;
     let inspection: AuditRunInspectResult = first;
     current().request.mockImplementation(async (method, params) =>
       method === "audit.run.inspect" ? inspection : activityResponse(method, params),
     );
-    const page = createActivityPage(activityContext(source), {
-      pathname: "/activity",
-      search: "?view=run&run=growing-run",
-      hash: "",
-    });
+    const page = mountInspector(source, "?view=run&run=growing-run");
     const receipts = () => page.container.querySelectorAll(".run-inspector__receipt-list li");
     const loadMore = () =>
       page.container.querySelector<HTMLButtonElement>(".run-inspector__pagination button");
     await waitForSolid(() => expect(receipts()).toHaveLength(1));
     expect(loadMore()).toBeNull();
 
-    current().opts.onClose?.({ code: 1006, reason: "reconnecting", willRetry: true });
+    current().testOptions.onClose?.({ code: 1006, reason: "reconnecting", willRetry: true });
     flush();
     expect(receipts()).toHaveLength(1);
     inspection = {
@@ -887,7 +461,7 @@ describe("ActivityPage gateway lifecycle", () => {
       decisionDisplays: [{ ...first.decisionDisplays[0]!, selectorId: "new-first-page" }],
       nextDecisionCursor: "fresh-cursor",
     };
-    current().opts.onHello?.(hello);
+    current().testOptions.onHello?.(hello);
     await waitForSolid(() => expect(receipts()).toHaveLength(2));
     expect(loadMore()?.textContent?.trim()).toBe("Load more receipts");
     expect(loadMore()?.disabled).toBe(false);
@@ -918,27 +492,20 @@ describe("ActivityPage gateway lifecycle", () => {
     "clears run A evidence when selecting run B while %s, including after B fails",
     async (phase) => {
       const { gateway: source, current } = activityGateway();
-      const hello = {
-        ...activityHello(),
-        features: { methods: ["audit.run.inspect"], events: [] },
-      };
-      current().opts.onHello?.(hello);
+      const hello = inspectorHello();
+      current().testOptions.onHello?.(hello);
       const first = presentResult("run-a");
       const second = createDeferred<AuditRunInspectResult>();
       let inspection: Promise<AuditRunInspectResult> = Promise.resolve(first);
       current().request.mockImplementation(async (method, params) =>
         method === "audit.run.inspect" ? inspection : activityResponse(method, params),
       );
-      const page = createActivityPage(activityContext(source), {
-        pathname: "/activity",
-        search: "?view=run&run=run-a",
-        hash: "",
-      });
+      const page = mountInspector(source, "?view=run&run=run-a");
       const receipts = () => page.container.querySelectorAll(".run-inspector__receipt-list li");
       await waitForSolid(() => expect(receipts()).toHaveLength(1));
       inspection = second.promise;
       if (phase === "offline") {
-        current().opts.onClose?.({ code: 1006, reason: "reconnecting", willRetry: true });
+        current().testOptions.onClose?.({ code: 1006, reason: "reconnecting", willRetry: true });
         flush();
         expect(receipts()).toHaveLength(1);
       }
@@ -951,7 +518,7 @@ describe("ActivityPage gateway lifecycle", () => {
           expect.objectContaining({ runId: "run-b" }),
           expect.anything(),
         );
-        current().opts.onHello?.(hello);
+        current().testOptions.onHello?.(hello);
         flush();
         expect(receipts()).toHaveLength(0);
       }
@@ -970,274 +537,11 @@ describe("ActivityPage gateway lifecycle", () => {
     },
   );
 
-  it.each(["stop", "event"] as const)(
-    "retires the roster before an earlier reset observer triggers a reentrant %s",
-    async (action) => {
-      const { gateway: source, current } = activityGateway();
-      let retiring = false;
-      const unsubscribe = source.subscribeEventLog((events) => {
-        if (!retiring || events.length > 0) {
-          return;
-        }
-        retiring = false;
-        if (action === "stop") {
-          source.stop();
-        } else {
-          current().opts.onEvent?.(toolEvent("new-context"));
-        }
-      });
-      try {
-        const page = await bindActivity(source);
-        current().opts.onEvent?.(toolEvent("old"));
-        retiring = true;
-
-        source.connect({ gatewayUrl: "wss://other-activity.example.test" });
-
-        expect(previews(page)).toEqual([]);
-        if (action === "stop") {
-          expect(source.snapshot.phase).toBe("stopped");
-        }
-      } finally {
-        unsubscribe();
-      }
-    },
-  );
-
-  it("starts each visit empty and ignores events received before opening", async () => {
-    const { gateway: source, current } = activityGateway();
-    current().opts.onEvent?.(toolEvent("before-open"));
-    const firstPage = await bindActivity(source);
-    expect(previews(firstPage)).toEqual([]);
-    current().opts.onEvent?.(toolEvent("first-visit"));
-    expect(previews(firstPage)).toEqual(["first-visit output"]);
-    expect(source.eventLog).toEqual([]);
-    firstPage.dispose();
-
-    current().opts.onEvent?.(toolEvent("while-away"));
-    const nextPage = await bindActivity(source);
-    expect(previews(nextPage)).toEqual([]);
-    current().opts.onEvent?.(toolEvent("next-visit"));
-    expect(previews(nextPage)).toEqual(["next-visit output"]);
-    expect(previews(nextPage)).not.toContain("first-visit output");
-  });
-
-  it("collects delivered answer candidates only from the mounted roster", async () => {
-    const { gateway: source, current } = activityGateway();
-    const roster = activityRoster([
-      { key: "main", kind: "direct", hasActiveRun: true },
-      { key: "agent:research:work", agentId: "research", kind: "direct", hasActiveRun: true },
-      { key: "global", agentId: "research", kind: "global", hasActiveRun: true },
-      { key: "unknown", agentId: "research", kind: "unknown", hasActiveRun: true },
-    ]);
-    current().request.mockImplementation(async (method, params) =>
-      method === "sessions.list" ? roster : activityResponse(method, params),
-    );
-    const origins = [
-      { runId: "selected", sessionKey: "main" },
-      { runId: "other", sessionKey: "agent:research:work", agentId: "research" },
-      { runId: "global", sessionKey: "global", agentId: "research" },
-      { runId: "unknown", sessionKey: "unknown", agentId: "research" },
-      { runId: "outside-roster", sessionKey: "agent:unrelated:work", agentId: "unrelated" },
-      { runId: "unscoped" },
-    ];
-    const acquisitions = vi.spyOn(activityContext(source).sessions, "subscribeMessages");
-    const page = createActivityPage(activityContext(source), {
-      pathname: "/activity",
-      search: "?view=live",
-      hash: "",
-    });
-    try {
-      await syncActivityRoster(page);
-      await Promise.all(acquisitions.mock.results.map((result) => result.value));
-    } finally {
-      acquisitions.mockRestore();
-    }
-    for (const origin of origins) {
-      current().opts.onEvent?.(
-        createGatewayEvent("agent", {
-          ...origin,
-          stream: "item",
-          data: {
-            kind: "answer_candidate",
-            itemId: "shared-item",
-            status: "selected",
-            progressText: `${origin.runId} output`,
-          },
-        }),
-      );
-    }
-
-    flush();
-    expect(
-      [...page.container.querySelectorAll<HTMLAnchorElement>(".activity-entry__run-link")].map(
-        (link) => new URL(link.href).searchParams.get("run"),
-      ),
-    ).toEqual(["selected", "other", "global", "unknown"]);
-    expect(page.container.querySelectorAll(".activity-entry")).toHaveLength(4);
-    expect(current().request).toHaveBeenCalledWith(
-      "sessions.messages.subscribe",
-      { key: "unknown", agentId: "research", subscriptionId: expect.any(String) },
-      expect.anything(),
-    );
-  });
-
-  it("releases only its own shared leases while hidden and on unmount", async () => {
-    const { gateway: source, current } = activityGateway();
-    const sessions = activityContext(source).sessions;
-    const otherOwner = await sessions.subscribeMessages("main");
-    const pending = createDeferred<{ key: string }>();
-    current().request.mockImplementation(async (method, params) =>
-      method === "sessions.messages.subscribe" ? pending.promise : activityResponse(method, params),
-    );
-    const page = await bindActivity(source);
-    const otherSession = sessions.subscribeMessages("agent:other:work");
-    current().request.mockClear();
-
-    globalThis.dispatchEvent(new Event("pagehide"));
-    current().opts.onEvent?.(toolEvent("hidden"));
-    pending.resolve({ key: "agent:other:work" });
-    await sessions.unsubscribeMessages(await otherSession);
-    const remainingOwner = await sessions.subscribeMessages("main");
-    const unsubscribedKeys = () =>
-      current()
-        .request.mock.calls.filter(([method]) => method === "sessions.messages.unsubscribe")
-        .map(([, params]) => params);
-    expect(unsubscribedKeys()).not.toContainEqual(expect.objectContaining({ key: "main" }));
-    await sessions.unsubscribeMessages(remainingOwner);
-    await sessions.unsubscribeMessages(otherOwner);
-
-    expect(previews(page)).toEqual([]);
-    expect(unsubscribedKeys()).toEqual(
-      expect.arrayContaining([
-        { key: "main", subscriptionId: expect.any(String) },
-        { key: "agent:other:work", subscriptionId: expect.any(String) },
-      ]),
-    );
-    current().request.mockImplementation(async (method, params) =>
-      activityResponse(method, params),
-    );
-    globalThis.dispatchEvent(new Event("pageshow"));
-    current().opts.onEvent?.(toolEvent("visible"));
-    expect(previews(page)).toEqual(["visible output"]);
-    page.dispose();
-    current().opts.onEvent?.(toolEvent("unmounted"));
-    expect(page.container.isConnected).toBe(false);
-  });
-
-  it("retires the connection when a failed release would leave an orphaned observer", async () => {
-    const { gateway: source, current, clients } = activityGateway();
-    const page = await bindActivity(source);
-    const previous = current();
-    const previousIdentity = source.snapshot.client;
-    const retired = createDeferred();
-    const stop = source.subscribe((snapshot) => {
-      if (snapshot.client !== previousIdentity) {
-        retired.resolve();
-      }
-    });
-    previous.request.mockImplementation(async (method, params) => {
-      if (method === "sessions.messages.unsubscribe") {
-        throw new Error("unsubscribe unavailable");
-      }
-      return activityResponse(method, params);
-    });
-    try {
-      page.dispose();
-      await retired.promise;
-      expect(previous.stopped).toBe(1);
-      expect(current()).not.toBe(previous);
-      expect(clients).toHaveLength(2);
-    } finally {
-      stop();
-    }
-  });
-
-  it("shows a failed subscription and recovers through the rendered Retry action", async () => {
-    const { gateway: source, current } = activityGateway();
-    const pending = createDeferred<{ key: string }>();
-    current().request.mockImplementation(async (method, params) =>
-      method === "sessions.messages.subscribe"
-        ? pending.promise
-        : method === "sessions.list"
-          ? activityRoster([{ key: "main", kind: "direct", hasActiveRun: true }])
-          : activityResponse(method, params),
-    );
-    const page = createActivityPage(activityContext(source), {
-      pathname: "/activity",
-      search: "?view=live",
-      hash: "",
-    });
-    const container = page.container;
-    await syncActivityRoster(page);
-    flush();
-    const sessions = activityContext(source).sessions;
-    const observer = sessions.subscribeMessages("main");
-
-    pending.reject(new Error("Activity subscription unavailable"));
-    await expect(observer).rejects.toThrow("Activity subscription unavailable");
-    flush();
-
-    const alert = container.querySelector('[role="alert"]');
-    expect(alert?.textContent).toContain("Activity subscription unavailable");
-    const retry = alert?.querySelector("button");
-    expect(retry?.textContent?.trim()).toBe("Retry");
-    current().request.mockImplementation(async (method, params) =>
-      activityResponse(method, params),
-    );
-    retry?.click();
-    const recovered = await sessions.subscribeMessages("main");
-    current().opts.onEvent?.(toolEvent("recovered"));
-    flush();
-
-    expect(container.querySelector('[role="alert"]')).toBeNull();
-    expect(container.textContent).toContain("recovered output");
-    await sessions.unsubscribeMessages(recovered);
-  });
-
-  it("preserves activity and Clear when the selected chat changes", async () => {
-    const { gateway: source, current } = activityGateway();
-    const page = await bindActivity(source);
-    current().opts.onEvent?.(toolEvent("original"));
-    const originalRow = expandFirst(page);
-    source.setSessionKey("agent:other:work");
-
-    expect(previews(page)).toEqual(["original output"]);
-    expect(originalRow.open).toBe(true);
-    expect(page.container.querySelector(".activity-entry")).toBe(originalRow);
-    current().opts.onEvent?.(toolEvent("other", "agent:other:work"));
-    expect(previews(page)).toEqual(["original output", "other output"]);
-
-    const container = page.container;
-    const clear = container.querySelector<HTMLButtonElement>(".activity-page button.danger");
-    expect(clear?.textContent?.trim()).toBe("Clear");
-    clear?.click();
-    source.setSessionKey("main");
-    expect(previews(page)).toEqual([]);
-    current().opts.onEvent?.(toolEvent("after-clear", "agent:other:work"));
-    expect(previews(page)).toEqual(["after-clear output"]);
-  });
-
   it("renders the safe-only inspection response through its route", async () => {
-    const result = {
-      schemaVersion: 1,
-      run: { runId: "run-1", status: "unknown" },
-      identity: {
-        state: "unknown",
-        reasonCode: "run_not_found",
-        missingEvidence: ["run.record"],
-        remediation: [],
-      },
-      decisionDisplays: [],
-      coverage: { state: "unknown", missingEvidence: ["run.record"] },
-    } satisfies AuditRunInspectResult;
+    const result = missingRunResult();
     const request = vi.fn(async () => result);
-    const client = createTestGatewayClient(request);
-    const activeGateway = inspectorGateway(client);
-    const page = createActivityPage(activityContext(activeGateway), {
-      pathname: "/activity",
-      search: "?view=run&run=run-1",
-      hash: "",
-    });
+    const source = inspectorGateway(createTestGatewayClient(request));
+    const page = mountInspector(source);
     await waitForSolid(() =>
       expect(page.container.querySelector(".run-inspector__result-state")?.textContent).toContain(
         "run_not_found",
@@ -1251,29 +555,13 @@ describe("ActivityPage gateway lifecycle", () => {
   });
 
   it("retires a run inspector when route data disappears and excludes its late response", async () => {
-    const result = {
-      schemaVersion: 1,
-      run: { runId: "run-1", status: "unknown" },
-      identity: {
-        state: "unknown",
-        reasonCode: "run_not_found",
-        missingEvidence: ["run.record"],
-        remediation: [],
-      },
-      decisionDisplays: [],
-      coverage: { state: "unknown", missingEvidence: ["run.record"] },
-    } satisfies AuditRunInspectResult;
+    const result = missingRunResult();
     const pending = createDeferred<AuditRunInspectResult>();
     const request = vi.fn(
       (_method: string, _params: unknown, _options?: { signal?: AbortSignal }) => pending.promise,
     );
-    const client = createTestGatewayClient(request);
-    const activeGateway = inspectorGateway(client);
-    const page = createActivityPage(activityContext(activeGateway), {
-      pathname: "/activity",
-      search: "?view=run&run=run-1",
-      hash: "",
-    });
+    const source = inspectorGateway(createTestGatewayClient(request));
+    const page = mountInspector(source);
     try {
       expect(request).toHaveBeenCalledExactlyOnceWith(
         "audit.run.inspect",
@@ -1299,6 +587,51 @@ describe("ActivityPage gateway lifecycle", () => {
       flush();
     }
   });
+
+  it("explains unavailable run inspection when the connected Gateway does not advertise it", async () => {
+    const request = vi.fn();
+    const source = inspectorGateway(createTestGatewayClient(request));
+    Object.assign(source.snapshot.hello!, { features: { methods: ["status"], events: [] } });
+    const page = mountInspector(source);
+    const panel = () => page.container.querySelector('.run-inspector__panel[role="status"]');
+    await waitForSolid(() => expect(panel()).not.toBeNull());
+    expect(request).not.toHaveBeenCalled();
+    expect(panel()?.querySelector("h3")?.textContent).toBe(
+      "Run inspection unavailable on this Gateway",
+    );
+    expect(panel()?.querySelector("button")).toBeNull();
+  });
+
+  it.each(["missing scope in hello", "typed read denial"] as const)(
+    "explains the required read access without a retry for %s",
+    async (scenario) => {
+      const callAllowed = scenario === "typed read denial";
+      const request = vi.fn(async () => {
+        throw new GatewayProtocolRequestError({
+          code: "FORBIDDEN",
+          message: "Synthetic permission denied",
+          details: {
+            code: "MISSING_SCOPE",
+            missingScope: "operator.read",
+            requiredScopes: ["operator.read"],
+          },
+        });
+      });
+      const source = inspectorGateway(createTestGatewayClient(request));
+      if (!callAllowed) {
+        Object.assign(source.snapshot.hello!.auth!, { scopes: ["operator.sessions.read"] });
+      }
+      const page = mountInspector(source);
+      const alert = () => page.container.querySelector('.run-inspector__panel[role="alert"]');
+      await waitForSolid(() => expect(alert()).not.toBeNull());
+      expect(alert()?.querySelector("h3")?.textContent).toBe("Read access required");
+      expect(alert()?.querySelector("p")?.textContent).toBe(
+        "You need read access to inspect this run.",
+      );
+      expect(alert()?.querySelector("button")).toBeNull();
+      expect(request).toHaveBeenCalledTimes(callAllowed ? 1 : 0);
+    },
+  );
 
   it.each([
     [
@@ -1338,13 +671,11 @@ describe("ActivityPage gateway lifecycle", () => {
     "keeps a %s failure until explicit recovery",
     async (_label, error, recovery, hasCursor) => {
       const request = vi.fn(() => Promise.reject(error));
-      const client = createTestGatewayClient(request);
-      const activeGateway = inspectorGateway(client);
-      const page = createActivityPage(activityContext(activeGateway), {
-        pathname: "/activity",
-        search: `?view=run&run=run-1${hasCursor ? "&receipt=receipt-1&decision=cursor-1" : ""}`,
-        hash: "",
-      });
+      const source = inspectorGateway(createTestGatewayClient(request));
+      const page = mountInspector(
+        source,
+        `?view=run&run=run-1${hasCursor ? "&receipt=receipt-1&decision=cursor-1" : ""}`,
+      );
       await waitForSolid(() =>
         expect(page.container.querySelector('[role="alert"] button')?.textContent).toBe(
           recovery === "restart" ? "Restart inspection" : "Retry inspection",
@@ -1356,7 +687,9 @@ describe("ActivityPage gateway lifecycle", () => {
         hash: "",
       });
       expect(request).toHaveBeenCalledOnce();
-      expect(page.container.querySelector('[role="alert"] button')?.textContent).toBe(
+      const alert = page.container.querySelector('[role="alert"]');
+      expect(alert?.querySelector("h3")?.textContent).toBe("Couldn’t inspect this run");
+      expect(alert?.querySelector("button")?.textContent).toBe(
         recovery === "restart" ? "Restart inspection" : "Retry inspection",
       );
     },

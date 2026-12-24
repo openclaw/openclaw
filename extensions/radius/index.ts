@@ -118,20 +118,15 @@ export default defineSingleProviderPluginEntry({
       const model = catalog.models.find((entry) => entry.id === ctx.modelId);
       return model
         ? {
-            id: model.id,
-            name: model.name,
+            ...model,
             provider: "radius",
             api: "pi-messages",
             baseUrl: catalog.baseUrl,
-            reasoning: model.reasoning,
-            input: model.input,
-            cost: model.cost,
-            contextWindow: model.contextWindow,
-            maxTokens: model.maxTokens,
             thinkingLevelMap: model.thinkingLevelMap,
           }
         : undefined;
     },
+    resolveRequestOutputTokens: (_model, options) => options.maxTokens,
     createStreamFn:
       () =>
       async (...args) =>
@@ -139,7 +134,6 @@ export default defineSingleProviderPluginEntry({
     buildReplayPolicy: () => ({
       sanitizeToolCallIds: false,
       preserveSignatures: true,
-      appendOnlyRuntimeContext: true,
       dropThinkingBlocks: false,
       dropReasoningFromHistory: false,
     }),

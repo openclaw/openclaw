@@ -1,12 +1,12 @@
 import type { GatewayContextResolver } from "../gateway/server-methods/types.js";
 import { captureGatewayScopeMatcher } from "../gateway/session-runtime-scope.js";
+import { throwCollectedErrors, throwIfSettledRejected } from "../infra/error-graph-internal.js";
 import { hasGatewayContextOwner } from "../plugins/runtime/gateway-request-scope.js";
 import { sourceSettlements } from "./session-controller.context.js";
 import type {
   ReplyOperation,
   Effect,
   SessionWorkRun,
-  SessionControllerMailboxClaim,
   CapturedSessionControllerEffect,
   SessionControllerInput,
 } from "./session-controller.contracts.js";
@@ -22,15 +22,8 @@ import { abortSessionControllerInput } from "./session-controller.mailbox-source
 import { ownerContext } from "./session-controller.owner-context.js";
 import { targetFrom, type TargetInput } from "./session-controller.target.js";
 
-function releaseEffects(effects: readonly Effect[]): Promise<void> | undefined {
-  return effects.length
-    ? Promise.all(effects.map((effect) => effect.ref.released)).then(() => undefined)
-    : undefined;
-}
-
 export type { CapturedSessionControllerEffect } from "./session-controller.contracts.js";
 
-/** Captures acquired producers without acquiring another work or cancellation owner. */
 export function captureSessionControllerEffects(
   params: TargetInput & {
     requiredSessionId?: string;
@@ -73,7 +66,6 @@ export function captureSessionControllerEffects(
   });
 }
 
-/** Observations project exact effect owners; they never acquire a scheduling slot. */
 export function captureSessionWorkRunInterruptions(params: {
   scope: string;
   identities: Iterable<string | undefined>;
@@ -93,7 +85,6 @@ export function captureSessionWorkRunInterruptions(params: {
           if (!effect.ref.isActive()) {
             return false;
           }
-          // The captured producer is attempted once even if its receipt is rejected.
           effect.interrupted = reason;
           try {
             return effect.interrupt?.(reason)?.runId === run.runId;
@@ -104,54 +95,6 @@ export function captureSessionWorkRunInterruptions(params: {
       },
     ];
   });
-}
-
-/** @internal Exposed for unit tests only. */
-export function getSessionWorkAdmissionOwnerRelease(params: {
-  scope: string;
-  identities: Iterable<string | undefined>;
-  owner: symbol;
-  phase?: "acquired";
-}) {
-  return releaseEffects(
-    [...selectedEffects([targetFrom(params)])].filter(
-      (effect) => effect.owner === params.owner && (!params.phase || effect.phase === params.phase),
-    ),
-  );
-}
-
-export function getCompetingSessionWorkAdmissionRelease(params: {
-  scope: string;
-  identities: Iterable<string | undefined>;
-  owner?: symbol;
-  excludePendingOwner?: symbol;
-  beforeClaim?: SessionControllerMailboxClaim;
-}) {
-  const current = ownerContext.getStore();
-  return releaseEffects(
-    [...selectedEffects([targetFrom(params)])].filter((effect) => {
-      const input = effect.sourceInput;
-      const claim = params.beforeClaim;
-      // The selector already belongs to this claim. Unclaimed live sources on
-      // that mailbox can only run afterward; their preparation is not prior work.
-      if (
-        claim &&
-        input &&
-        input.mailbox === claim.mailbox &&
-        (claim.inputs.includes(input) ||
-          (!input.claim && !input.retirementRequested && input.phase !== "consumed"))
-      ) {
-        return false;
-      }
-      return (
-        !current?.effects.has(effect) &&
-        (params.owner === undefined || effect.owner === params.owner) &&
-        (!params.excludePendingOwner ||
-          effect.owner !== params.excludePendingOwner ||
-          effect.phase === "acquired")
-      );
-    }),
-  );
 }
 
 export function getTerminalSessionWorkAdmissionRelease(params: {
@@ -177,7 +120,6 @@ export function getTerminalSessionWorkAdmissionRelease(params: {
   return Promise.all(effects.map((effect) => effect.ref.released)).then(() => undefined);
 }
 
-/** Freeze shutdown owners before recovery persistence yields to new producers. */
 export function captureGatewaySessionWorkAdmissionInterruption(
   resolveGatewayContext: GatewayContextResolver,
 ) {
@@ -185,6 +127,52 @@ export function captureGatewaySessionWorkAdmissionInterruption(
     hasGatewayContextOwner(effect, resolveGatewayContext),
   );
   return {
+    describePending: () => {
+      const groups = new Map<
+        string,
+        {
+          producer: NonNullable<Effect["producer"]> | "unknown";
+          operation: string;
+          activeCallbacks: number;
+          effects: number;
+          settling: number;
+          releaseRequested: number;
+        }
+      >();
+      for (const effect of effects) {
+        if (effect.phase === "released") {
+          continue;
+        }
+        const producer = effect.producer ?? "unknown";
+        const { activeCallbacks, releaseRequested } = effect.inspectCallbacks();
+        const settling = effect.isSettling?.() === true;
+        const replyPhase = effect.ref.operation?.phase;
+        const sourcePhase = effect.sourceInput?.phase;
+        const operation =
+          effect.inspectAwaitedOperation?.() ??
+          (replyPhase
+            ? `reply:${replyPhase}`
+            : sourcePhase
+              ? `input:${sourcePhase}`
+              : activeCallbacks > 0
+                ? `callback:${effect.diagnostic?.phase ?? effect.phase}`
+                : "owner-release");
+        const key = `${producer}/${operation}/${activeCallbacks}`;
+        const group = groups.get(key) ?? {
+          producer,
+          operation,
+          activeCallbacks,
+          effects: 0,
+          settling: 0,
+          releaseRequested: 0,
+        };
+        group.effects++;
+        group.settling += Number(settling);
+        group.releaseRequested += Number(releaseRequested);
+        groups.set(key, group);
+      }
+      return [...groups.values()];
+    },
     interrupt(reason: Error) {
       const cancellations = effects.map(async (effect) => {
         try {
@@ -196,16 +184,22 @@ export function captureGatewaySessionWorkAdmissionInterruption(
         }
       });
       return {
+        inspectPending: () => {
+          const pending = effects.filter((effect) => effect.phase !== "released");
+          const first = pending[0];
+          return {
+            effects: pending.length,
+            phase: first?.phase,
+            sessionKey: first?.ref.target.sessionKey,
+            runId: first ? getSessionEffectRun(first)?.runId : undefined,
+            interrupted: first ? Boolean(first.interrupted) : undefined,
+            sourcePhase: first?.sourceInput?.phase,
+            operationPhase: first?.ref.operation?.phase,
+            settling: first?.isSettling?.(),
+          };
+        },
         released: Promise.allSettled(cancellations).then((results) => {
-          const failures = results.flatMap((result) =>
-            result.status === "rejected" ? [result.reason] : [],
-          );
-          if (failures.length === 1) {
-            throw failures[0];
-          }
-          if (failures.length) {
-            throw new AggregateError(failures, "Gateway effect interruption failed");
-          }
+          throwIfSettledRejected(results, "Gateway effect interruption failed");
         }),
       };
     },
@@ -223,13 +217,11 @@ export function interruptSessionEffect(effect: Effect, reason?: Error) {
     effect.cancel.abort(effect.interrupted);
   }
 }
-/** Capture first, then interrupt: a replacement cannot inherit the cancellation. */
 export function startSessionControllerInterruption(
   params: TargetInput & {
     reason?: Error;
     requiredSessionId?: string;
     admissionsOnly?: boolean;
-    /** The caller already owns joining this exact raw source after its mutation releases. */
     deferSourceSettlement?: SessionControllerInput;
     assertCurrent?: () => void;
   },
@@ -238,15 +230,12 @@ export function startSessionControllerInterruption(
   interruptedRunIds: ReadonlySet<string>;
 } {
   const target = targetFrom(params);
-  // Only an explicit restart reason may create restart-recovery custody.
   const reason = params.reason ?? new Error("Session effect interrupted");
   const { effects, operations, claims, sources } = selectSessionControllerInterruptionOwners(
     target,
     ownerContext.getStore(),
     params,
   );
-  // Preserved queued inputs cannot settle behind the calling mutation. Only
-  // retiring sources and captured interruption owners belong to this barrier.
   const settlements = [
     ...sourceSettlements(
       target,
@@ -285,7 +274,6 @@ export function startSessionControllerInterruption(
     );
     claim.abortController.abort(reason);
   }
-  // Admission callbacks record their native cancellation receipt before raw source abort.
   for (const effect of effects) {
     if (!canInterrupt()) {
       break;
@@ -324,19 +312,12 @@ export function startSessionControllerInterruption(
   }
   return {
     interruptedRunIds,
-    // If authority was revoked, join only effects actually authorized above.
-    // Unaffected owners must not hold the caller's failure receipt open.
     released: Promise.all(
       (authorized ? settlements : interruptedSettlements).filter(
         (settlement) => settlement !== params.deferSourceSettlement?.settlement.promise,
       ),
     ).then(() => {
-      if (failures.length === 1) {
-        throw failures[0];
-      }
-      if (failures.length) {
-        throw new AggregateError(failures, "Session interruption failed");
-      }
+      throwCollectedErrors(failures, "Session interruption failed");
     }),
   };
 }

@@ -13,11 +13,11 @@ import {
 } from "../../plugins/runtime.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { prepareSessionWorkerPlacementPatchValidation } from "../server-methods/sessions-shared.js";
+import type { WorkerSessionPlacementRecord } from "./placement-record.js";
 import {
   projectWorkerPlacementAgentRuntime,
   resolveDefaultWorkerPlacementExecutionMode,
   resolveWorkerPlacementCapabilities,
-  resolveWorkerPlacementExecutionMode,
   resolveWorkerPlacementSessionRuntime,
   resolveWorkerPlacementSessionRuntimeAsync,
 } from "./placement-session-runtime.js";
@@ -27,6 +27,7 @@ async function prepareRuntimePatch(
   provider: string,
   model: string,
   current: () => ReturnType<typeof activePlacement>,
+  deviceFolder?: { deviceId: string; path: string },
 ) {
   const { sessionId } = current();
   const key = `agent:main:${sessionId}`;
@@ -43,7 +44,13 @@ async function prepareRuntimePatch(
         }),
       },
     },
-    entry: { sessionId, updatedAt: 0, providerOverride: provider, modelOverride: model },
+    entry: {
+      sessionId,
+      updatedAt: 0,
+      providerOverride: provider,
+      modelOverride: model,
+      ...(deviceFolder ? { deviceFolder } : {}),
+    },
     key,
     patch: { key, model: `${provider}/${model}` },
     sessionKey: key,
@@ -53,17 +60,16 @@ async function prepareRuntimePatch(
 
 const originalPluginRegistry = getActivePluginRegistry();
 
+const remotePlacement = (requiredNodeCommands: string[]) => ({
+  mode: "remote-exec" as const,
+  devicePlacement: { requiredNodeCommands, consumesWorkerSlot: false },
+});
+
 function registerHarness(id: string, overrides: Partial<AgentHarness> = {}) {
   registerAgentHarness({
     id,
     label: id,
-    cloudPlacement: {
-      mode: "remote-exec",
-      devicePlacement: {
-        requiredNodeCommands: ["runtime.exec-server.v1"],
-        consumesWorkerSlot: false,
-      },
-    },
+    cloudPlacement: remotePlacement(["runtime.exec-server.v1"]),
     supports: () => ({ supported: true }),
     async runAttempt() {
       throw new Error("not used");
@@ -142,13 +148,7 @@ it("derives presence mode from the default session runtime", () => {
   };
   expect(
     runtimeCapabilities(
-      {
-        sessionId: "browser-created-codex",
-        updatedAt: 0,
-        providerOverride: "openai",
-        modelOverride: "gpt-test",
-        agentRuntimeOverride: "codex",
-      },
+      { providerOverride: "openai", modelOverride: "gpt-test", agentRuntimeOverride: "codex" },
       cfg,
       "agent:main:dashboard:browser-created-codex",
     ).executionMode,
@@ -157,40 +157,18 @@ it("derives presence mode from the default session runtime", () => {
 });
 
 it.each([
-  {
-    name: "ignores an unlocked historical runtime after selecting a different provider",
-    entry: { agentHarnessId: "codex" },
-    expected: "openclaw",
-  },
-  {
-    name: "ignores an unlocked historical runtime behind the default override",
-    entry: { agentHarnessId: "codex", agentRuntimeOverride: "default" },
-    expected: "openclaw",
-  },
-  {
-    name: "preserves locked transcript ownership",
-    entry: { agentHarnessId: "codex", modelSelectionLocked: true },
-    expected: "codex",
-  },
-  {
-    name: "does not let a historical embedded runtime override a Codex model",
-    entry: {
-      agentHarnessId: "openclaw",
-      providerOverride: "openai",
-      modelOverride: "gpt-5.6-sol",
-    },
-    expected: "codex",
-  },
-  {
-    name: "honors an explicit compatible runtime override",
-    entry: {
-      agentRuntimeOverride: "codex",
-      providerOverride: "openai",
-      modelOverride: "gpt-test",
-    },
-    expected: "codex",
-  },
-])("$name", ({ entry, expected }) => {
+  [{ agentHarnessId: "codex" }, "openclaw"],
+  [{ agentHarnessId: "codex", agentRuntimeOverride: "default" }, "openclaw"],
+  [{ agentHarnessId: "codex", modelSelectionLocked: true }, "codex"],
+  [
+    { agentHarnessId: "openclaw", providerOverride: "openai", modelOverride: "gpt-5.6-sol" },
+    "codex",
+  ],
+  [
+    { agentRuntimeOverride: "codex", providerOverride: "openai", modelOverride: "gpt-test" },
+    "codex",
+  ],
+] as const)("resolves runtime for %j to %s", (entry, expected) => {
   expect(
     sessionRuntime(
       {
@@ -210,12 +188,14 @@ it("reads inherited runtime off thread and observes parent updates", async () =>
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
     setRuntimeConfigSnapshot({});
     const parent = { agentId: "main", sessionKey: "agent:main:parent-runtime" };
-    await upsertSessionEntryCore(parent, {
-      sessionId: "parent-runtime",
-      updatedAt: 1,
-      providerOverride: "openai",
-      modelOverride: "gpt-5.6-sol",
-    });
+    const updateParent = (providerOverride: string, modelOverride: string, updatedAt: number) =>
+      upsertSessionEntryCore(parent, {
+        sessionId: "parent-runtime",
+        updatedAt,
+        providerOverride,
+        modelOverride,
+      });
+    await updateParent("openai", "gpt-5.6-sol", 1);
     const input = {
       cfg: {},
       agentId: "main",
@@ -229,12 +209,7 @@ it("reads inherited runtime off thread and observes parent updates", async () =>
     } finally {
       observed.restore();
     }
-    await upsertSessionEntryCore(parent, {
-      sessionId: "parent-runtime",
-      updatedAt: 2,
-      providerOverride: "anthropic",
-      modelOverride: "claude-test",
-    });
+    await updateParent("anthropic", "claude-test", 2);
     expect(await resolveWorkerPlacementSessionRuntimeAsync(input)).toBe("openclaw");
   });
 });
@@ -256,107 +231,59 @@ it("required worker inference overrides persisted runtime", () => {
 });
 
 it.each([
-  {
-    name: "embedded worker turns support paired devices",
-    runtimeId: "openclaw",
-    executionMode: "worker-turn",
-    devicePlacementSupported: true,
-    devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: true },
+  ["openclaw", undefined, "remote-exec", { requiredNodeCommands: [], consumesWorkerSlot: false }],
+  [
+    "ordered-harness",
+    remotePlacement(["runtime.zeta.v1", "runtime.alpha.v1", "runtime.zeta.v1"]),
+    "remote-exec",
+    { requiredNodeCommands: ["runtime.alpha.v1", "runtime.zeta.v1"], consumesWorkerSlot: false },
+  ],
+  ["cloud-harness", { mode: "remote-exec" }, "remote-exec", undefined],
+  ["missing-harness", undefined, undefined, undefined],
+  [
+    "oversized-harness",
+    remotePlacement(Array.from({ length: 33 }, (_, i) => `runtime.${i}.v1`)),
+    "remote-exec",
+    undefined,
+  ],
+] as const)(
+  "projects %s placement capabilities",
+  (runtimeId, cloudPlacement, executionMode, devicePlacement) => {
+    if (cloudPlacement) {
+      registerHarness(runtimeId, { cloudPlacement });
+    }
+    expect(projectWorkerPlacementAgentRuntime({ id: runtimeId, source: "model" })).toEqual({
+      id: runtimeId,
+      cloudPlacementSupported: executionMode !== undefined,
+      ...(executionMode ? { cloudPlacementExecutionMode: executionMode } : {}),
+      ...(devicePlacement ? { devicePlacement } : {}),
+      devicePlacementSupported: devicePlacement !== undefined,
+      source: "model",
+    });
   },
-  {
-    name: "device command requirements are deterministic and deduplicated",
-    runtimeId: "ordered-harness",
-    cloudPlacement: {
-      mode: "remote-exec",
-      devicePlacement: {
-        requiredNodeCommands: ["runtime.zeta.v1", "runtime.alpha.v1", "runtime.zeta.v1"],
-        consumesWorkerSlot: false,
-      },
+);
+
+it.each([
+  [undefined, {}],
+  [
+    "openclaw",
+    {
+      executionMode: "remote-exec",
+      devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: false, sandboxExec: true },
     },
-    executionMode: "remote-exec",
-    devicePlacementSupported: true,
-    devicePlacement: {
-      requiredNodeCommands: ["runtime.alpha.v1", "runtime.zeta.v1"],
-      consumesWorkerSlot: false,
-    },
-  },
-  {
-    name: "cloud-only remote execution does not support paired devices",
-    runtimeId: "cloud-harness",
-    cloudPlacement: { mode: "remote-exec" },
-    executionMode: "remote-exec",
-    devicePlacementSupported: false,
-  },
-  {
-    name: "unknown runtimes support no placement",
-    runtimeId: "missing-harness",
-    executionMode: undefined,
-    devicePlacementSupported: false,
-  },
-] as const)("$name", ({ runtimeId, executionMode, devicePlacementSupported, ...declaration }) => {
-  if ("cloudPlacement" in declaration) {
-    registerHarness(runtimeId, { cloudPlacement: declaration.cloudPlacement });
-  }
-
-  expect(resolveWorkerPlacementExecutionMode(runtimeId)).toBe(executionMode);
-  expect(resolveWorkerPlacementCapabilities(runtimeId)).toEqual({
-    ...(executionMode ? { executionMode } : {}),
-    ...("devicePlacement" in declaration ? { devicePlacement: declaration.devicePlacement } : {}),
-  });
-  expect(projectWorkerPlacementAgentRuntime({ id: runtimeId, source: "model" })).toEqual({
-    id: runtimeId,
-    cloudPlacementSupported: executionMode !== undefined,
-    ...(executionMode ? { cloudPlacementExecutionMode: executionMode } : {}),
-    ...("devicePlacement" in declaration ? { devicePlacement: declaration.devicePlacement } : {}),
-    devicePlacementSupported,
-    source: "model",
-  });
-});
-
-it("fails closed above the device command-count bound", () => {
-  registerHarness("oversized-harness", {
-    cloudPlacement: {
-      mode: "remote-exec",
-      devicePlacement: {
-        requiredNodeCommands: Array.from({ length: 33 }, (_, index) => `runtime.${index}.v1`),
-        consumesWorkerSlot: false,
-      },
-    },
-  });
-
-  expect(resolveWorkerPlacementCapabilities("oversized-harness").devicePlacement).toBeUndefined();
-  expect(projectWorkerPlacementAgentRuntime({ id: "oversized-harness", source: "model" })).toEqual({
-    id: "oversized-harness",
-    cloudPlacementSupported: true,
-    cloudPlacementExecutionMode: "remote-exec",
-    devicePlacementSupported: false,
-    source: "model",
-  });
-});
-
-it("rejects local CLI execution", () => {
-  // #136611: CLI backends dispatch locally even when no harness claims the model.
+  ],
+] as const)("resolves CLI placement with runtime override %s", (agentRuntimeOverride, expected) => {
   registerCliBackend();
   const caps = runtimeCapabilities({
     providerOverride: "claude-cli",
     modelOverride: "claude-fable-5-1",
+    agentRuntimeOverride,
   });
-  expect(caps.executionMode).toBeUndefined();
-  expect(caps.devicePlacement).toBeUndefined();
-});
-
-it("honors an embedded runtime override over a CLI provider", () => {
-  registerCliBackend();
-  const caps = runtimeCapabilities({
-    providerOverride: "claude-cli",
-    modelOverride: "opus-4.7",
-    agentRuntimeOverride: "openclaw",
-  });
-  expect(caps.executionMode).toBe("worker-turn");
+  expect(caps).toEqual(expected);
 });
 
 it.each([
-  ["anthropic:api", ["anthropic:claude-cli", "anthropic:api"], "worker-turn"],
+  ["anthropic:api", ["anthropic:claude-cli", "anthropic:api"], "remote-exec"],
   ["anthropic:claude-cli", ["anthropic:api"], undefined],
 ] as const)("%s overrides auth order", (authProfileOverride, order, expected) => {
   registerCliBackend("anthropic");
@@ -395,13 +322,7 @@ it.each(["provider-policy", "auto", "unclaimed"] as const)(
           }
         : {},
     );
-    expect(caps).toEqual({
-      executionMode: kind === "unclaimed" ? "worker-turn" : "remote-exec",
-      devicePlacement: {
-        requiredNodeCommands: kind === "unclaimed" ? [] : ["runtime.exec-server.v1"],
-        consumesWorkerSlot: kind === "unclaimed",
-      },
-    });
+    expect(caps.executionMode).toBe("remote-exec");
   },
 );
 
@@ -421,18 +342,148 @@ it("sessions.patch rejects incompatible worker-turn runtimes", async () => {
   }
 });
 
+it("sessions.patch keeps device-folder placements on runtimes with node sandbox support", async () => {
+  registerHarness("device-harness", { autoSelection: { providerIds: ["device-harness"] } });
+  const placement = activePlacement("s7", { executionMode: "remote-exec" });
+  const folder = { deviceId: "device-1", path: "/Users/dev/project" };
+  const toRemoteHarness = await prepareRuntimePatch(
+    "device-harness",
+    "model-x",
+    () => placement,
+    folder,
+  );
+  const toOpenClaw = await prepareRuntimePatch(
+    "some-provider",
+    "some-model",
+    () => placement,
+    folder,
+  );
+  try {
+    expect(toRemoteHarness.validate()).toContain("runs in a device folder");
+    expect(toOpenClaw.validate()).toBeUndefined();
+  } finally {
+    toRemoteHarness.release();
+    toOpenClaw.release();
+  }
+});
+
 it("sessions.patch allows auto fallback and rechecks execution mode", async () => {
   const placement = activePlacement("s8");
-  let executionMode: "worker-turn" | "remote-exec" = "worker-turn";
+  let executionMode: "worker-turn" | "remote-exec" = "remote-exec";
   const prepared = await prepareRuntimePatch("some-provider", "some-model", () => ({
     ...placement,
     executionMode,
   }));
   try {
     expect(prepared.validate()).toBeUndefined();
-    executionMode = "remote-exec";
+    executionMode = "worker-turn";
     expect(prepared.validate()).toContain("cannot change cloud placement execution mode");
   } finally {
     prepared.release();
   }
+});
+
+it("sessions.patch lets an inherited child on a device select an explicit model", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot({});
+    const placement = activePlacement("s9", { executionMode: "remote-exec" });
+    const parentKey = "agent:main:s9-parent";
+    const key = `agent:main:${placement.sessionId}`;
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey: parentKey },
+      {
+        sessionId: "s9-parent",
+        updatedAt: 1,
+        providerOverride: "some-provider",
+        modelOverride: "parent-model",
+      },
+    );
+    const previousEntry = {
+      sessionId: placement.sessionId,
+      updatedAt: 1,
+      parentSessionKey: parentKey,
+    };
+    const prepared = await prepareSessionWorkerPlacementPatchValidation({
+      agentId: "main",
+      cfg: {},
+      context: {
+        workerSessionPlacementService: {
+          getMany: () => new Map([[placement.sessionId, placement]]),
+          prepareSessionPlacement: async () => ({
+            prepareRead: () => undefined,
+            current: () => placement,
+            release() {},
+          }),
+        },
+        workerEnvironmentService: { get: () => undefined },
+      },
+      entry: { ...previousEntry, providerOverride: "some-provider", modelOverride: "child-model" },
+      previousEntry,
+      key,
+      patch: { key, model: "some-provider/child-model" },
+      sessionKey: key,
+      validateModelRuntime: true,
+    });
+    try {
+      expect(prepared.validate()).toBeUndefined();
+    } finally {
+      prepared.release();
+    }
+  });
+});
+
+it("sessions.patch checks only the attached device when switching runtimes", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot({});
+    registerHarness("device-harness", { autoSelection: { providerIds: ["device-harness"] } });
+    const active = activePlacement("s10", { executionMode: "remote-exec" });
+    const reclaimed: WorkerSessionPlacementRecord = {
+      ...active,
+      state: "reclaimed",
+      turnClaim: null,
+      terminalReason: null,
+      terminalAtMs: 1,
+    };
+    const key = `agent:main:${active.sessionId}`;
+    const previousEntry = {
+      sessionId: active.sessionId,
+      updatedAt: 1,
+      providerOverride: "some-provider",
+      modelOverride: "some-model",
+    };
+    const switchRuntime = (placement: WorkerSessionPlacementRecord) =>
+      prepareSessionWorkerPlacementPatchValidation({
+        agentId: "main",
+        cfg: {},
+        context: {
+          workerSessionPlacementService: {
+            getMany: () => new Map([[placement.sessionId, placement]]),
+            prepareSessionPlacement: async () => ({
+              prepareRead: () => undefined,
+              current: () => placement,
+              release() {},
+            }),
+          },
+          workerEnvironmentService: {
+            get: () => {
+              throw new Error("read the attached environment");
+            },
+          },
+        },
+        entry: { ...previousEntry, providerOverride: "device-harness", modelOverride: "model-x" },
+        previousEntry,
+        key,
+        patch: { key, model: "device-harness/model-x" },
+        sessionKey: key,
+        validateModelRuntime: true,
+      });
+
+    await expect(switchRuntime(active)).rejects.toThrow("read the attached environment");
+    const prepared = await switchRuntime(reclaimed);
+    try {
+      expect(prepared.validate()).toBeUndefined();
+    } finally {
+      prepared.release();
+    }
+  });
 });

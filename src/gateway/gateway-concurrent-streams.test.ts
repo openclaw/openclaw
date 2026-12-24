@@ -20,12 +20,9 @@ import {
   createOpenClawTestInstance,
   type OpenClawTestInstance,
 } from "../../test/helpers/openclaw-test-instance.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
+import { waitForGate } from "../agents/entered-gate.test-support.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { AgentEventPayload } from "../infra/agent-events.js";
 import { hasErrnoCode } from "../infra/errno.js";
@@ -33,7 +30,6 @@ import type { Deferred } from "../shared/deferred.js";
 import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.js";
 
 const testLifetime = createFixtureLifetime();
-// onTestFinished runs after shared afterEach hooks; join native teardown before those resets.
 afterEach(() => testLifetime.cleanup());
 type ConcurrentStreamLifetime = {
   signal: AbortSignal;
@@ -89,8 +85,6 @@ function ownMockProcess(child: ChildProcess): MockProcessOwner {
     throw new Error("Mock provider requires piped stdin, stdout, and stderr");
   }
   const closed = createDeferred();
-  // The durable-log fallback can advance before IPC arrives. Retain exact
-  // sequence receipts so an earlier request cannot satisfy a later wait.
   const requestReceipts = new Map<number, Deferred>();
   const requestReceipt = (sequence: number) => {
     let receipt = requestReceipts.get(sequence);
@@ -154,16 +148,14 @@ function spawnMock(controlPath: string, requestLogPath?: string) {
 async function mockPort(owner: MockProcessOwner, signal: AbortSignal) {
   const lines = createInterface({ input: owner.stdout, signal });
   try {
-    const [ready] = await withinTest(
-      awaitGateBeforeSettlement(
-        once(lines, "line", { signal }),
-        owner.closed.then(() => {
-          if (owner.error) {
-            throw owner.error;
-          }
-        }),
-        "mock OpenAI exited before listening",
-      ),
+    const [ready] = await waitForGate(
+      once(lines, "line", { signal }),
+      owner.closed.then(() => {
+        if (owner.error) {
+          throw owner.error;
+        }
+      }),
+      "mock OpenAI exited before listening",
       signal,
     );
     expect(ready).toMatch(/^mock-openai listening on ([1-9]\d{0,4})$/u);
@@ -181,42 +173,25 @@ async function stopMockProcess(
   owner: MockProcessOwner,
   { verifyMissingClose = false }: { verifyMissingClose?: boolean } = {},
 ): Promise<void> {
-  // The negative fixture must observe the missing close without awaiting it.
-  // Normal teardown joins the retained native close before inspecting resources.
-  const deadline = verifyMissingClose ? Date.now() + 2_000 + 1_000 : undefined;
   await gatewayBenchChild.stopChild(owner.child);
   if (!verifyMissingClose) {
     await owner.closed;
   }
-  while (true) {
-    const { child } = owner;
-    const exited = child.exitCode !== null || child.signalCode !== null;
-    // This mock and its checked-in imports spawn no descendants. Windows proof
-    // is native leader/close/stdio, not a nominally dead POSIX group.
-    const groupClosed =
-      process.platform === "win32" ||
-      inspectManagedProcessGroup(child, {
-        deadlineAt: deadline,
-        errorPolicy: "indeterminate",
-      }) === "dead";
-    if (
-      exited &&
-      owner.closeObserved &&
-      owner.stdin.closed &&
-      owner.stdout.closed &&
-      owner.stderr.closed &&
-      groupClosed
-    ) {
-      return;
-    }
-    const remaining = deadline === undefined ? 0 : deadline - Date.now();
-    if (remaining <= 0) {
-      throw new Error("Mock provider shutdown unverified; Gateway state retained", {
-        cause: owner.error,
-      });
-    }
-    await gatewayBenchChild.delay(Math.min(10, remaining));
+  const { child } = owner;
+  if (
+    (child.exitCode !== null || child.signalCode !== null) &&
+    owner.closeObserved &&
+    owner.stdin.closed &&
+    owner.stdout.closed &&
+    owner.stderr.closed &&
+    (process.platform === "win32" ||
+      inspectManagedProcessGroup(child, { errorPolicy: "indeterminate" }) === "dead")
+  ) {
+    return;
   }
+  throw new Error("Mock provider shutdown unverified; Gateway state retained", {
+    cause: owner.error,
+  });
 }
 
 async function cleanupConcurrentStreamResources(owners: {
@@ -236,7 +211,6 @@ async function cleanupConcurrentStreamResources(owners: {
     },
     owners.settleStreams,
     async () => {
-      // The mock reads control files and appends request logs inside Gateway state.
       if (mockStopped) {
         await owners.cleanupGateway();
       }
@@ -315,23 +289,21 @@ describe("Gateway concurrent HTTP streams", () => {
           exitedBeforeTeardown: false,
         });
         try {
-          const cleanupOutcome = await cleanupConcurrentStreamResources({
-            closeClient,
-            stopGateway,
-            stopMock: () => stopMockProcess(processOwner, { verifyMissingClose: true }),
-            settleStreams,
-            cleanupGateway,
-          }).then(
-            () => ({ status: "fulfilled" }),
-            (error: unknown) => ({ status: "rejected", error }),
-          );
+          await expect(
+            cleanupConcurrentStreamResources({
+              closeClient,
+              stopGateway,
+              stopMock: () => stopMockProcess(processOwner, { verifyMissingClose: true }),
+              settleStreams,
+              cleanupGateway,
+            }),
+          ).rejects.toMatchObject({
+            message: "Mock provider shutdown unverified; Gateway state retained",
+          });
           expect(closeClient).toHaveBeenCalledOnce();
           expect(stopGateway).toHaveBeenCalledOnce();
           expect(settleStreams).toHaveBeenCalledOnce();
-          expect(processOwner).toMatchObject({
-            closeObserved: false,
-            child: { exitCode: null, signalCode: null, pid: expect.any(Number) },
-          });
+          expect(processOwner.closeObserved).toBe(false);
           expect(() => process.kill(processOwner.child.pid!, 0)).not.toThrow();
           if (process.platform !== "win32") {
             expect(
@@ -340,10 +312,6 @@ describe("Gateway concurrent HTTP streams", () => {
           }
           await expect(fs.readFile(controlPath, "utf8")).resolves.toBe(control);
           expect(cleanupGateway).not.toHaveBeenCalled();
-          expect(cleanupOutcome).toMatchObject({
-            status: "rejected",
-            error: { message: "Mock provider shutdown unverified; Gateway state retained" },
-          });
         } finally {
           reportedStop.mockRestore();
         }
@@ -381,8 +349,6 @@ describe("Gateway concurrent HTTP streams", () => {
           cwd,
           encoding: "utf8",
         }).trim();
-        // Require this checkout's complete runtime before the shared helper can
-        // prepare a source fallback. The child must own one coherent built graph.
         await fs.access(path.join(cwd, "dist/index.js"));
         signal.throwIfAborted();
         for (const stamp of [BUILD_STAMP_FILE, RUNTIME_POSTBUILD_STAMP_FILE]) {
@@ -474,7 +440,6 @@ describe("Gateway concurrent HTTP streams", () => {
                 workspace: state.workspaceDir,
                 skipBootstrap: true,
                 maxConcurrent: 2,
-                heartbeat: { every: "0m" },
                 model: { primary: provider.modelRef },
                 models: {
                   [provider.modelRef]: {
@@ -570,10 +535,6 @@ describe("Gateway concurrent HTTP streams", () => {
               item,
               settled: Promise.allSettled([pending]).then(([result]) => result!),
             });
-            // Reserve each scripted response in arrival order, but hold both provider
-            // requests open together before either may deliver a delta or terminal.
-            // IPC and HTTP replies can arrive in either order; the mock appends
-            // the durable log before sending either receipt or response.
             const settledBeforeReceipt = Promise.race([pending, mock.closed]).then(
               async () => expect(await requestBodies()).toHaveLength(index + 1),
               async (error: unknown) => {

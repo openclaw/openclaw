@@ -1,9 +1,15 @@
 import type { ensureMemoryIndexSchema } from "openclaw/plugin-sdk/memory-core-host-engine-schema";
 import type { MemoryDatabaseAdmission } from "./manager-database-admission.js";
 import type {
+  MemoryEmbeddingCacheRetireCursor,
+  MemoryEmbeddingCacheRetirement,
+} from "./manager-embedding-cache-retire.js";
+import type {
   loadMemoryEmbeddingCache,
   MemoryEmbeddingCacheEvictionPreference,
 } from "./manager-embedding-cache.js";
+import type { MemoryEmbeddingRefusal } from "./manager-embedding-refusal.js";
+import type { MemoryRebuildEmbeddingQuery } from "./manager-rebuild-embeddings.js";
 import type { MemoryIndexMeta, MemoryIndexProviderIdentity } from "./manager-reindex-state.js";
 import type { MemoryDatabaseFacts } from "./manager-retrieval-read.js";
 import type { MemoryShadowConnection, MemoryShadowFailure } from "./manager-shadow-task.js";
@@ -13,7 +19,8 @@ import type {
 } from "./manager-source-index-kernel.js";
 import type {
   loadMemorySourceFileState,
-  refreshMemorySessionSourceState,
+  refreshMemorySourceState,
+  restoreMemoryFileProvenance,
 } from "./manager-source-state.js";
 
 export const MEMORY_INDEX_WRITE_SCOPE = "memory-index";
@@ -81,6 +88,10 @@ export type MemoryPublicationOperations = {
     output: MemoryPublicationResult<boolean>;
   };
   "index.writeMetadata": { input: MemoryIndexMeta; output: MemoryPublicationResult<void> };
+  "index.writeEmbeddingRefusal": {
+    input: MemoryEmbeddingRefusal | null;
+    output: MemoryPublicationResult<void>;
+  };
   "schema.admit": {
     input: Pick<
       Parameters<typeof ensureMemoryIndexSchema>[0],
@@ -91,7 +102,11 @@ export type MemoryPublicationOperations = {
     >;
   };
   "source.refresh": {
-    input: Parameters<typeof refreshMemorySessionSourceState>[1];
+    input: Parameters<typeof refreshMemorySourceState>[1];
+    output: MemoryPublicationResult<boolean>;
+  };
+  "source.restoreFileProvenance": {
+    input: Parameters<typeof restoreMemoryFileProvenance>[1];
     output: MemoryPublicationResult<boolean>;
   };
   "source.state": {
@@ -99,7 +114,10 @@ export type MemoryPublicationOperations = {
     output: ReturnType<typeof loadMemorySourceFileState>;
   };
   "cache.read": {
-    input: Omit<Parameters<typeof loadMemoryEmbeddingCache>[0], "db">;
+    input: Omit<Parameters<typeof loadMemoryEmbeddingCache>[0], "db"> & {
+      cacheEnabled?: boolean;
+      published?: MemoryRebuildEmbeddingQuery;
+    };
     output: ReturnType<typeof loadMemoryEmbeddingCache>;
   };
   "source.hash": {
@@ -110,13 +128,17 @@ export type MemoryPublicationOperations = {
     input: { source: "memory" | "sessions"; path: string };
     output: ReturnType<typeof readMemorySourceChunks>;
   };
-  "session.current": {
-    input: { agentId: string; sessionId: string };
-    output: "current" | "forgotten";
-  };
   "cache.prune": {
-    input: { maxEntries: number; unreferencedFirst?: MemoryEmbeddingCacheEvictionPreference };
+    input: {
+      maxEntries: number;
+      unreferencedFirst?: MemoryEmbeddingCacheEvictionPreference;
+      recount?: boolean;
+    };
     output: MemoryPublicationResult<boolean>;
+  };
+  "cache.retire": {
+    input: MemoryEmbeddingCacheRetirement;
+    output: MemoryPublicationResult<MemoryEmbeddingCacheRetireCursor | null>;
   };
   "cache.stage.start": {
     input: { header: MemoryEmbeddingCacheHeader };
@@ -147,7 +169,10 @@ export type MemoryPublicationOperations = {
   };
   "stage.discard": { input: undefined; output: void };
   "source.replace": {
-    input: { state: MemoryPublicationState };
+    input: {
+      state: MemoryPublicationState;
+      verifiedFile?: MemorySourceIndexHeader["verifiedFile"];
+    };
     output: MemoryPublicationResult<boolean>;
   };
   "source.replace.group": {

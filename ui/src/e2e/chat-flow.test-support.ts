@@ -11,6 +11,7 @@ import {
 } from "./control-ui-e2e-suite.test-support.ts";
 
 export { expectDefined, installMockGateway };
+export { exactButton } from "./chat-presentation.test-support.ts";
 export { SESSION_DRAG_MIME } from "../lib/sessions/drag.ts";
 export {
   controlUiSessionPath,
@@ -18,9 +19,10 @@ export {
   pauseVirtualClock,
 } from "../test-helpers/control-ui-e2e.ts";
 
+export const openAiAuthor = { provider: "openai", model: "gpt-4.1" } as const;
+
 export const captureUiProofEnabled = process.env.OPENCLAW_CAPTURE_UI_PROOF === "1";
 
-// These suites track contexts and close them in their existing afterEach hook.
 export async function newChatPage(
   suite: ReturnType<typeof createControlUiE2eSuite>,
   options = createControlUiE2eContextOptions(),
@@ -30,10 +32,6 @@ export async function newChatPage(
 
 export function textContent(text: string) {
   return [{ type: "text", text }];
-}
-
-export function exactButton(root: Page | Locator, name: string) {
-  return root.getByRole("button", { name, exact: true });
 }
 
 export function chatMessage(role: string, text: string, extra?: Record<string, unknown>) {
@@ -104,22 +102,6 @@ export function createChatFlowE2eSuite(
     unavailableMessage: (executablePath) =>
       `Playwright Chromium is not installed or cannot start at ${executablePath}. Run \`pnpm --dir ui exec playwright install --with-deps chromium\`, set PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH to a compatible browser, or set OPENCLAW_UI_E2E_ALLOW_MISSING_CHROMIUM=1 only when intentionally skipping this lane.`,
   });
-}
-
-export async function buildLocalWebchatAudioMessage(source: string) {
-  const { buildWebchatAssistantMessageFromReplyPayloads } =
-    await import("../../../src/gateway/server-methods/chat-webchat-media.ts");
-  const audioPath = new URL(source).pathname;
-  const localRoot = path.dirname(audioPath);
-  await mkdir(localRoot, { recursive: true });
-  await writeFile(audioPath, Buffer.from([0xff, 0xfb, 0x90, 0x00]));
-  return expectDefined(
-    await buildWebchatAssistantMessageFromReplyPayloads(
-      [{ mediaUrl: source, trustedLocalMedia: true }],
-      { localRoots: [localRoot] },
-    ),
-    "Gateway-produced WebChat audio message",
-  );
 }
 
 export const requireRecord = createRequireRecord("record", "expected-object-value");
@@ -194,17 +176,20 @@ export async function chatThreadDistanceFromBottom(page: Page): Promise<number> 
 }
 
 export async function waitForChatScrollIdle(page: Page): Promise<void> {
+  await waitForTranscriptScrollIdle(page.locator(".chat-pane-cache__pane--active .chat-thread"));
+}
+
+export async function waitForTranscriptScrollIdle(locator: Locator): Promise<void> {
   await expect
     .poll(
       () =>
-        page.locator(".chat-pane-cache__pane--active .chat-thread").evaluate(async (element) => {
+        locator.evaluate(async (element) => {
           const thread = element as HTMLElement;
           const readGeometry = () => [
             thread.clientHeight,
             thread.scrollHeight,
             Math.round(thread.scrollTop),
           ];
-          // Returning to the same offset can still leave a virtualizer idle callback pending.
           let scrolled = false;
           const onScroll = () => {
             scrolled = true;
@@ -230,7 +215,6 @@ export async function waitForChatScrollIdle(page: Page): Promise<void> {
 
 export async function scrollChatThreadToTop(page: Page): Promise<void> {
   const thread = page.locator(".chat-pane-cache__pane--active .chat-thread");
-  // Reader input retires pending end-follow; a raw offset write can be maintenance.
   await thread.hover();
   await page.mouse.wheel(0, -(await thread.evaluate((element) => element.scrollHeight)));
   await expect.poll(() => thread.evaluate((element) => element.scrollTop)).toBe(0);
@@ -299,11 +283,10 @@ export async function sidebarSessionOrder(page: Page): Promise<string[]> {
     );
 }
 
-/** Read native queued Blobs without going through a credential-filtered UI projection. */
 export async function readOutboxPayloadAttachments(page: Page, key: string) {
   return page.evaluate(async (payloadKey) => {
     type StoredPayload = {
-      attachments: Array<{ blob: Blob; fileName?: string; mimeType: string }>;
+      attachments: Array<{ blob: Blob | ArrayBuffer; fileName?: string; mimeType: string }>;
     };
     const result = <T>(request: IDBRequest<T>, message: string) =>
       new Promise<T>((resolve, reject) => {
@@ -322,7 +305,9 @@ export async function readOutboxPayloadAttachments(page: Page, key: string) {
         ? Promise.all(
             payload.attachments.map(async ({ blob, fileName, mimeType }) => {
               let binary = "";
-              for (const byte of new Uint8Array(await blob.arrayBuffer())) {
+              for (const byte of new Uint8Array(
+                blob instanceof Blob ? await blob.arrayBuffer() : blob,
+              )) {
                 binary += String.fromCharCode(byte);
               }
               return { fileName, mimeType, base64: btoa(binary) };

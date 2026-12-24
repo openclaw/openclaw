@@ -2,23 +2,208 @@ import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import type { AssistantMessage, Model } from "openclaw/plugin-sdk/llm";
 import { createZeroUsageFixture } from "openclaw/plugin-sdk/test-fixtures";
 import { expect, it, vi } from "vitest";
+import { makeProviderModelFixture } from "../agents/test-helpers/provider-model-fixture.js";
 import { createAssistantMessageEventStream } from "../llm/utils/event-stream.js";
 import {
-  createDeepSeekV4OpenAICompatibleThinkingWrapper,
-  createAnthropicThinkingPrefillPayloadWrapper,
-  createOpenAICompatibleCompletionsThinkingOffWrapper,
-  createPayloadPatchStreamWrapper,
-  createPlainTextToolCallCompatWrapper,
-  defaultToolStreamExtraParams,
-  isOpenAICompatibleThinkingEnabled,
-  normalizeOpenAICompatibleReasoningPayload,
-  normalizeOpenAICompatibleReasoningReplay,
-  setQwenChatTemplateThinking,
-  stripTrailingAnthropicAssistantPrefillWhenThinking,
-  transformProviderStreamMessages,
+  createDeepSeekV4OpenAICompatibleThinkingWrapper as deepSeekWrapper,
+  createAnthropicThinkingPrefillPayloadWrapper as prefillWrapper,
+  createOpenAICompatibleCompletionsThinkingOffWrapper as thinkingOffWrapper,
+  createPayloadPatchStreamWrapper as patchWrapper,
+  createPlainTextToolCallCompatWrapper as toolCallWrapper,
+  defaultToolStreamExtraParams as toolStreamParams,
+  isOpenAICompatibleThinkingEnabled as thinkingEnabled,
+  normalizeOpenAICompatibleReasoningPayload as normalizeReasoning,
+  normalizeOpenAICompatibleReasoningReplay as normalizeReplay,
+  resolveOpenAICompatibleEffortTiers,
+  setQwenChatTemplateThinking as setQwenThinking,
+  stripTrailingAnthropicAssistantPrefillWhenThinking as stripPrefill,
+  transformProviderStreamMessages as transformMessages,
 } from "./provider-stream-shared.js";
 
 type StreamEvent = { type: string } & Record<string, unknown>;
+
+it("keeps proxy overrides distinct from generated effort tiers", () => {
+  const tiers = ["high", "max"] as const;
+  for (const supported of [undefined, [], ["high"], ["high", "none", "low"]]) {
+    for (const value of ["none", "low", "max"]) {
+      const result = resolveOpenAICompatibleEffortTiers(
+        { compat: { supportedReasoningEfforts: supported } },
+        "high",
+        tiers,
+        "high",
+        { extraBody: { reasoning_effort: value } },
+      );
+      expect(result.allowed).toEqual(tiers.filter((tier) => supported?.includes(tier) !== false));
+      const excluded = supported?.includes(value) === false;
+      expect(result.declared).toBe(supported !== undefined);
+      expect(result.override).toBe(excluded ? undefined : value);
+      expect(result.disabled).toBe(excluded && value === "none");
+    }
+  }
+});
+
+it("keeps a configured null effort distinct from an omitted or edited scalar", () => {
+  for (const configured of [null, undefined, "high"]) {
+    const plan = resolveOpenAICompatibleEffortTiers(
+      { compat: { supportedReasoningEfforts: ["high"] } },
+      "off",
+      ["high"],
+      "off",
+      { extra_body: { reasoning_effort: configured } },
+    );
+    expect(plan.clearsEffort(null)).toBe(configured === null);
+    expect(plan.acceptsEdit(null)).toBe(configured === null);
+    expect(plan.clearsEffort(undefined)).toBe(false);
+    expect(plan.clearsEffort("high")).toBe(false);
+  }
+});
+
+it("intersects declared aliases with every subset of account efforts", () => {
+  const tiers = ["low", "high", "xhigh"] as const;
+  for (let mask = 0; mask < 1 << tiers.length; mask++) {
+    const supportedReasoningEfforts = tiers.filter((_, i) => mask & (1 << i));
+    const row = {
+      thinkingLevelMap: { max: "high", xhigh: null },
+      compat: { reasoningEffortMap: { MAX: " xhigh " }, supportedReasoningEfforts },
+    };
+    const aliased = resolveOpenAICompatibleEffortTiers(row, "max", tiers);
+    expect(aliased.acceptsEdit("xhigh")).toBe(supportedReasoningEfforts.includes("xhigh"));
+    expect(aliased).toEqual({
+      acceptsEdit: expect.any(Function),
+      clearsEffort: expect.any(Function),
+      switchDisabled: expect.any(Function),
+      applySwitch: expect.any(Function),
+      declared: true,
+      mapped: "xhigh",
+      disabled: false,
+      allowed: supportedReasoningEfforts,
+    });
+    const excluded = { ...row, thinkingLevelMap: { max: null, xhigh: null } };
+    const hidden = resolveOpenAICompatibleEffortTiers(excluded, "max", tiers);
+    expect(hidden.acceptsEdit("xhigh")).toBe(false);
+    expect(hidden).toEqual({
+      acceptsEdit: expect.any(Function),
+      clearsEffort: expect.any(Function),
+      switchDisabled: expect.any(Function),
+      applySwitch: expect.any(Function),
+      declared: true,
+      mapped: undefined,
+      disabled: false,
+      allowed: supportedReasoningEfforts.filter((tier) => tier !== "xhigh"),
+    });
+    expect(
+      resolveOpenAICompatibleEffortTiers(
+        { ...row, compat: { ...row.compat, supportsReasoningEffort: false } },
+        "max",
+        tiers,
+      ).allowed,
+    ).toEqual([]);
+  }
+  for (const alias of ["none", "off", " NONE ", " oFF "]) {
+    expect(
+      resolveOpenAICompatibleEffortTiers({ thinkingLevelMap: { high: alias } }, "high", tiers),
+    ).toMatchObject({ mapped: undefined, disabled: true });
+    expect(
+      resolveOpenAICompatibleEffortTiers(
+        { compat: { reasoningEffortMap: { max: alias }, supportedReasoningEfforts: ["high"] } },
+        "high",
+        tiers,
+        "max",
+      ),
+    ).toEqual({
+      acceptsEdit: expect.any(Function),
+      clearsEffort: expect.any(Function),
+      switchDisabled: expect.any(Function),
+      applySwitch: expect.any(Function),
+      mapped: undefined,
+      disabled: true,
+      allowed: ["high"],
+      declared: true,
+    });
+  }
+});
+
+it("preserves an explicit proxy switch without a format and checks edited tiers independently", () => {
+  for (const extra_body of [{ enable_thinking: false }, { reasoning: { enabled: false } }]) {
+    const plan = resolveOpenAICompatibleEffortTiers(
+      { compat: { supportedReasoningEfforts: ["low", "high"] } },
+      "off",
+      ["high", "max"],
+      "off",
+      { extra_body },
+    );
+    const payload = {};
+    expect(plan.configuredSwitch).toBe(false);
+    plan.applySwitch(payload, false);
+    expect(payload).toEqual(extra_body);
+    expect(plan.switchDisabled(payload)).toBe(true);
+    plan.applySwitch(payload, true);
+    expect(plan.switchDisabled(payload)).toBe(false);
+    expect(plan.allowed).toEqual(["high"]);
+    expect(plan.acceptsEdit("low")).toBe(true);
+    expect(plan.acceptsEdit("max")).toBe(false);
+  }
+});
+
+it.each(["openrouter", "together"] as const)(
+  "keeps unrelated %s reasoning options when enforcing a configured switch",
+  (thinkingFormat) => {
+    for (const enabled of [true, false]) {
+      const plan = resolveOpenAICompatibleEffortTiers(
+        { compat: { thinkingFormat, supportedReasoningEfforts: ["low"] } },
+        "high",
+        ["high"],
+        "high",
+        { extra_body: { reasoning: { enabled, exclude: false } } },
+      );
+      for (const effort of ["low", "max"]) {
+        const original = Object.freeze({
+          exclude: true,
+          enabled: !enabled,
+          effort,
+          max_tokens: 1024,
+        });
+        const payload = { reasoning: original };
+        plan.applySwitch(payload, enabled);
+        expect(payload.reasoning).toEqual({
+          enabled,
+          exclude: true,
+          ...(enabled ? { max_tokens: 1024 } : {}),
+          ...(enabled && effort === "low" ? { effort } : {}),
+        });
+      }
+    }
+  },
+);
+
+it.each(["configured", "encoded"])(
+  "keeps a %s template effort only for an enabled switch and an admitting account",
+  (source) => {
+    const tiers = ["low", "high", "xhigh"] as const;
+    const template = Object.freeze({ reasoning_effort: "low", preserve_thinking: false });
+    for (let mask = 0; mask < 1 << tiers.length; mask++) {
+      const supportedReasoningEfforts = tiers.filter((_, i) => mask & (1 << i));
+      const plan = resolveOpenAICompatibleEffortTiers(
+        { compat: { thinkingFormat: "qwen-chat-template", supportedReasoningEfforts } },
+        "high",
+        tiers,
+        "high",
+        source === "configured" ? { chat_template_kwargs: template } : undefined,
+      );
+      for (const enabled of [true, false]) {
+        const payload = { chat_template_kwargs: template };
+        plan.applySwitch(payload, enabled);
+        expect(payload.chat_template_kwargs).toEqual({
+          enable_thinking: enabled,
+          preserve_thinking: false,
+          ...(enabled && supportedReasoningEfforts.includes("low")
+            ? { reasoning_effort: "low" }
+            : {}),
+        });
+      }
+    }
+  },
+);
 
 type AssistantContent = string | Array<Record<string, unknown>>;
 
@@ -114,18 +299,15 @@ function errorEvent(error: MessageFixture, partial?: MessageFixture) {
   };
 }
 
-const streamTestModel = {
+const streamTestModel = makeProviderModelFixture<"openai-completions">({
   id: "test-model",
   name: "Test Model",
   api: "openai-completions",
   provider: "test",
   baseUrl: "https://example.test/v1",
-  reasoning: false,
-  input: ["text"],
-  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
   contextWindow: 8_192,
   maxTokens: 1_024,
-} satisfies Model<"openai-completions">;
+}) satisfies Model<"openai-completions">;
 
 function localModel(id: string, compat?: Model<"openai-completions">["compat"]) {
   return {
@@ -158,7 +340,7 @@ function createPayloadCapture(initialReasoningEffort?: string) {
   return { baseStreamFn, payloads };
 }
 
-async function collectEvents(events: EventFixture[], toolNames = ["read"]): Promise<StreamEvent[]> {
+async function collectEvents(events: EventFixture[]): Promise<StreamEvent[]> {
   const outputSource = createAssistantMessageEventStream();
   queueMicrotask(() => {
     for (const event of events) {
@@ -166,12 +348,8 @@ async function collectEvents(events: EventFixture[], toolNames = ["read"]): Prom
     }
     outputSource.end();
   });
-  const wrapped = createPlainTextToolCallCompatWrapper(() => outputSource);
-  const stream = await wrapped(
-    streamTestModel,
-    { tools: toolNames.map((name) => ({ name })) } as never,
-    {},
-  );
+  const wrapped = toolCallWrapper(() => outputSource);
+  const stream = await wrapped(streamTestModel, { tools: [{ name: "read" }] } as never, {});
   const output: StreamEvent[] = [];
   for await (const event of stream as AsyncIterable<unknown>) {
     output.push(event as StreamEvent);
@@ -193,7 +371,7 @@ async function nextEvent(iterator: AsyncIterator<unknown>, label: string): Promi
   return result.value as StreamEvent;
 }
 
-it("transformProviderStreamMessages: transforms checkpoint and done result messages while preserving sparse deltas", async () => {
+it("transforms checkpoints and final results while preserving sparse deltas", async () => {
   const partial: AssistantMessage = {
     role: "assistant",
     api: "openai-completions",
@@ -204,16 +382,13 @@ it("transformProviderStreamMessages: transforms checkpoint and done result messa
     stopReason: "stop",
     timestamp: 1,
   };
-  const final: AssistantMessage = {
-    ...partial,
-    usage: createZeroUsageFixture(),
-  };
+  const final: AssistantMessage = { ...partial, usage: createZeroUsageFixture() };
   const source = createAssistantMessageEventStream();
   source.push({ type: "start", partial });
   source.push({ type: "text_delta", contentIndex: 0, delta: "reply" });
   source.push({ type: "done", reason: "stop", message: final });
   source.end();
-  const stream = transformProviderStreamMessages(source, (message) => {
+  const stream = transformMessages(source, (message) => {
     message.usage.cacheTelemetry = { state: "available" };
   });
   const eventTypes: string[] = [];
@@ -229,58 +404,118 @@ it("transformProviderStreamMessages: transforms checkpoint and done result messa
   expect((await stream.result()).usage.cacheTelemetry).toEqual({ state: "available" });
 });
 
-it("defaultToolStreamExtraParams: defaults tool_stream on when absent", () => {
-  expect(defaultToolStreamExtraParams()).toEqual({ tool_stream: true });
-  expect(defaultToolStreamExtraParams({ fastMode: true })).toEqual({
+it.each([undefined, false, true])(
+  "opts into error transforms only when requested: %s",
+  async (includeError) => {
+    const error: AssistantMessage = {
+      role: "assistant",
+      api: "openai-completions",
+      provider: "test",
+      model: "upstream",
+      content: [],
+      usage: createZeroUsageFixture(),
+      stopReason: "error",
+      timestamp: 1,
+      errorMessage: "original failure",
+    };
+    const source = createAssistantMessageEventStream();
+    const event = { type: "error", reason: "error", error } as const;
+    source.push(event);
+    const originalIterator = source[Symbol.asyncIterator]();
+    const returned = { done: true, value: undefined } as const;
+    const returnIterator = vi.fn(async () => returned);
+    const throwIterator = vi.fn(async (reason: unknown) => {
+      throw reason;
+    });
+    originalIterator.return = returnIterator;
+    originalIterator.throw = throwIterator;
+    vi.spyOn(source, Symbol.asyncIterator).mockReturnValue(originalIterator);
+    const wrapped = transformMessages(
+      source,
+      (message) => {
+        message.model = "catalog";
+      },
+      includeError === undefined ? undefined : { includeError },
+    );
+    expect(wrapped).toBe(source);
+    const iterator = wrapped[Symbol.asyncIterator]();
+    expect((await iterator.next()).value).toBe(event);
+    expect(event.error).toBe(error);
+    expect(error.model).toBe(includeError ? "catalog" : "upstream");
+    expect(error.errorMessage).toBe("original failure");
+    const reason = Object.freeze({ reason: "original cleanup" });
+    await expect(iterator.throw?.(reason)).rejects.toBe(reason);
+    expect(throwIterator).toHaveBeenCalledWith(reason);
+    expect(await iterator.return?.()).toBe(returned);
+    expect(returnIterator).toHaveBeenCalledOnce();
+  },
+);
+
+it("defaults tool_stream on when absent", () => {
+  expect(toolStreamParams()).toEqual({ tool_stream: true });
+  expect(toolStreamParams({ fastMode: true })).toEqual({
     fastMode: true,
     tool_stream: true,
   });
 });
 
-it("defaultToolStreamExtraParams: preserves explicit tool_stream values", () => {
+it("preserves explicit tool_stream values", () => {
   const enabled = { tool_stream: true, fastMode: true };
   const disabled = { tool_stream: false, fastMode: true };
 
-  expect(defaultToolStreamExtraParams(enabled)).toBe(enabled);
-  expect(defaultToolStreamExtraParams(disabled)).toBe(disabled);
+  expect(toolStreamParams(enabled)).toBe(enabled);
+  expect(toolStreamParams(disabled)).toBe(disabled);
 });
 
 it.each([
   { thinkingLevel: undefined, options: {}, enabled: true },
   { thinkingLevel: "off", options: { reasoning: { effort: "off" } }, enabled: true },
 ] as const)(
-  "isOpenAICompatibleThinkingEnabled: resolves thinking $thinkingLevel with request $options to $enabled",
+  "resolves thinking $thinkingLevel with request $options to $enabled",
   ({ thinkingLevel, options, enabled }) => {
-    expect(isOpenAICompatibleThinkingEnabled({ thinkingLevel, options: options as never })).toBe(
-      enabled,
-    );
+    expect(thinkingEnabled({ thinkingLevel, options: options as never })).toBe(enabled);
   },
 );
 
-it.each([true, false])(
-  "setQwenChatTemplateThinking: preserves kwargs when present, enabled=%s",
-  (enabled) => {
-    const payload: Record<string, unknown> = enabled
-      ? { chat_template_kwargs: { custom_flag: "keep", preserve_thinking: false } }
-      : {};
-    setQwenChatTemplateThinking(payload, enabled);
-    expect(payload).toEqual({
-      chat_template_kwargs: enabled
-        ? { custom_flag: "keep", preserve_thinking: false, enable_thinking: true }
-        : { enable_thinking: false, preserve_thinking: true },
-    });
-  },
-);
+it.each([true, false])("preserves kwargs when present, enabled=%s", (enabled) => {
+  const payload: Record<string, unknown> = enabled
+    ? { chat_template_kwargs: { custom_flag: "keep", preserve_thinking: false } }
+    : {};
+  setQwenThinking(payload, enabled);
+  expect(payload).toEqual({
+    chat_template_kwargs: enabled
+      ? { custom_flag: "keep", preserve_thinking: false, enable_thinking: true }
+      : { enable_thinking: false, preserve_thinking: true },
+  });
+});
 it.each([{ max_tokens: 256 }, { effort: "low", summary: "auto" }])(
-  "normalizeOpenAICompatibleReasoningPayload: preserves explicit %j controls",
+  "preserves explicit %j controls",
   (reasoning) => {
     const payload = { reasoning_effort: "high", reasoning };
-    normalizeOpenAICompatibleReasoningPayload(payload, "high");
+    normalizeReasoning(payload, "high");
     expect(payload).toEqual({ reasoning });
   },
 );
 
-it("normalizeOpenAICompatibleReasoningReplay: honors provider-owned tool-call replay selection", () => {
+it("keeps configured replay messages intact across disabled and enabled requests", () => {
+  const retained = Object.freeze({ role: "assistant", reasoning_content: "keep" });
+  const plain = Object.freeze({ role: "assistant", content: "text" });
+  const messages = Object.freeze([retained, plain]);
+  const first = { messages };
+  normalizeReplay(first, { thinkingEnabled: false });
+  expect(first.messages[0]).not.toHaveProperty("reasoning_content");
+  expect(first.messages[1]).toBe(plain);
+  const next = { messages };
+  normalizeReplay(next, { thinkingEnabled: true });
+  expect(next.messages[0]).toBe(retained);
+  expect(next.messages[0]).toHaveProperty("reasoning_content", "keep");
+  expect(next.messages[1]).toHaveProperty("reasoning_content", "");
+  expect(plain).not.toHaveProperty("reasoning_content");
+  normalizeReplay(next, { thinkingEnabled: false });
+  expect(retained.reasoning_content).toBe("keep");
+});
+
+it("honors provider-owned tool-call replay selection", () => {
   const payload = {
     messages: [
       { role: "assistant", content: "plain" },
@@ -288,7 +523,7 @@ it("normalizeOpenAICompatibleReasoningReplay: honors provider-owned tool-call re
     ],
   };
 
-  normalizeOpenAICompatibleReasoningReplay(payload, {
+  normalizeReplay(payload, {
     thinkingEnabled: true,
     shouldBackfillAssistantMessage: (message) => Array.isArray(message.tool_calls),
   });
@@ -299,7 +534,7 @@ it("normalizeOpenAICompatibleReasoningReplay: honors provider-owned tool-call re
   ]);
 });
 
-it("normalizeOpenAICompatibleReasoningReplay: normalizes nullable reasoning for providers requiring string replay", () => {
+it("normalizes nullable reasoning for providers requiring string replay", () => {
   const payload = {
     messages: [
       { role: "assistant", reasoning_content: null },
@@ -307,7 +542,7 @@ it("normalizeOpenAICompatibleReasoningReplay: normalizes nullable reasoning for 
     ],
   };
 
-  normalizeOpenAICompatibleReasoningReplay(payload, {
+  normalizeReplay(payload, {
     thinkingEnabled: true,
     replaceNullReasoningContent: true,
   });
@@ -318,7 +553,7 @@ it("normalizeOpenAICompatibleReasoningReplay: normalizes nullable reasoning for 
   ]);
 });
 
-it("normalizeOpenAICompatibleReasoningReplay: strips disabled reasoning with assistant-only policy", () => {
+it("strips disabled reasoning with assistant-only policy", () => {
   const payload = {
     messages: [
       { role: "user", reasoning_content: "preserve user" },
@@ -326,7 +561,7 @@ it("normalizeOpenAICompatibleReasoningReplay: strips disabled reasoning with ass
       { role: "tool", reasoning_content: "preserve tool" },
     ],
   };
-  normalizeOpenAICompatibleReasoningReplay(payload, {
+  normalizeReplay(payload, {
     thinkingEnabled: false,
     stripAssistantMessagesOnly: true,
   });
@@ -338,7 +573,7 @@ it("normalizeOpenAICompatibleReasoningReplay: strips disabled reasoning with ass
   ]);
 });
 
-it("createDeepSeekV4OpenAICompatibleThinkingWrapper: backfills reasoning_content on every replayed assistant message when thinking is enabled", () => {
+it("backfills reasoning_content on every replayed assistant message when thinking is enabled", () => {
   const payload = {
     messages: [
       { role: "user", content: "read file" },
@@ -350,7 +585,7 @@ it("createDeepSeekV4OpenAICompatibleThinkingWrapper: backfills reasoning_content
   };
   const baseStreamFn = payloadStream(payload);
 
-  const wrapped = createDeepSeekV4OpenAICompatibleThinkingWrapper({
+  const wrapped = deepSeekWrapper({
     baseStreamFn,
     thinkingLevel: "high",
     shouldPatchModel: () => true,
@@ -364,10 +599,10 @@ it("createDeepSeekV4OpenAICompatibleThinkingWrapper: backfills reasoning_content
   expect(payload.messages[4]).toHaveProperty("reasoning_content", "native reasoning");
 });
 
-it("createPayloadPatchStreamWrapper: calls the underlying stream directly when shouldPatch rejects the model", () => {
+it("calls the underlying stream directly when shouldPatch rejects the model", () => {
   const baseStreamFn = vi.fn<StreamFn>(() => ({}) as ReturnType<StreamFn>);
 
-  const wrapped = createPayloadPatchStreamWrapper(
+  const wrapped = patchWrapper(
     baseStreamFn,
     ({ payload }) => {
       payload.unexpected = true;
@@ -380,9 +615,9 @@ it("createPayloadPatchStreamWrapper: calls the underlying stream directly when s
   expect(baseStreamFn.mock.calls[0]?.[2]?.onPayload).toBeUndefined();
 });
 
-it("createOpenAICompatibleCompletionsThinkingOffWrapper: uses per-call thinking before the undefined default", () => {
+it("uses per-call thinking before the undefined default", () => {
   const { baseStreamFn, payloads } = createPayloadCapture("high");
-  const wrapped = createOpenAICompatibleCompletionsThinkingOffWrapper(baseStreamFn);
+  const wrapped = thinkingOffWrapper(baseStreamFn);
   for (const reasoning of ["off", "max", undefined] as const) {
     void wrapped(lmstudioBinaryModel, { messages: [] }, { reasoning });
   }
@@ -393,17 +628,14 @@ it("createOpenAICompatibleCompletionsThinkingOffWrapper: uses per-call thinking 
 it.each([
   ["no disabled effort", lmstudioBareModel, "high"],
   ["no effort sent", lmstudioBinaryModel, undefined],
-] as const)(
-  "createOpenAICompatibleCompletionsThinkingOffWrapper: omits reasoning_effort with %s",
-  (_name, model, initialEffort) => {
-    const { baseStreamFn, payloads } = createPayloadCapture(initialEffort);
-    const wrapped = createOpenAICompatibleCompletionsThinkingOffWrapper(baseStreamFn, "off");
-    void wrapped(model, { messages: [] }, {});
-    expect(payloads[0]).not.toHaveProperty("reasoning_effort");
-  },
-);
+] as const)("omits reasoning_effort with %s", (_name, model, initialEffort) => {
+  const { baseStreamFn, payloads } = createPayloadCapture(initialEffort);
+  const wrapped = thinkingOffWrapper(baseStreamFn, "off");
+  void wrapped(model, { messages: [] }, {});
+  expect(payloads[0]).not.toHaveProperty("reasoning_effort");
+});
 
-it("createPlainTextToolCallCompatWrapper: does not promote complete-looking text tool calls after a length stop", async () => {
+it("does not promote complete-looking text tool calls after a length stop", async () => {
   const rawToolText = '[tool:read] {"path":"/tmp/file.txt"}';
   const events = await collectEvents([doneEvent(rawToolText, "length")]);
 
@@ -414,7 +646,7 @@ it("createPlainTextToolCallCompatWrapper: does not promote complete-looking text
   });
 });
 
-it("createPlainTextToolCallCompatWrapper: flushes false-positive buffered prefixes around interleaved events in source order", async () => {
+it("flushes false-positive buffered prefixes around interleaved events in source order", async () => {
   const firstText = "[tool:re";
   const secondText = " not a call";
   const events = await collectEvents([
@@ -430,7 +662,7 @@ it("createPlainTextToolCallCompatWrapper: flushes false-positive buffered prefix
   expect(events[2]).toHaveProperty("delta", secondText);
 });
 
-it("createPlainTextToolCallCompatWrapper: keeps possible tool-call text buffered across interleaved non-text events", async () => {
+it("keeps possible tool-call text buffered across interleaved non-text events", async () => {
   const rawToolText = "[tool:read]\n<parameter=path>\nsrc/index.ts\n</parameter>\n</function>";
   const events = await collectEvents([
     { type: "text_delta", contentIndex: 1, delta: rawToolText },
@@ -446,7 +678,7 @@ it("createPlainTextToolCallCompatWrapper: keeps possible tool-call text buffered
   expect(JSON.stringify(events)).not.toContain(rawToolText);
 });
 
-it("createPlainTextToolCallCompatWrapper: scrubs compacted error partials when an emoji crosses the safe prefix boundary", async () => {
+it("scrubs compacted error partials when an emoji crosses the safe prefix boundary", async () => {
   const toolPrefix = "[tool:read]\n<parameter=path>\n";
   const emojiIndex = 255_999;
   const firstChunk = `${toolPrefix}${"x".repeat(emojiIndex - toolPrefix.length)}😀${"y".repeat(70_000)}`;
@@ -467,7 +699,7 @@ it("createPlainTextToolCallCompatWrapper: scrubs compacted error partials when a
   expect(JSON.stringify(events)).not.toContain("[tool:read]");
 });
 
-it("createPlainTextToolCallCompatWrapper: scrubs mixed under-cap calls from multi-block errors without partials", async () => {
+it("scrubs mixed under-cap calls from multi-block errors without partials", async () => {
   const rawCall = "<function=read></function>";
   const visibleText = "Visible answer before the stream error.";
   const rawText = `${rawCall}\n${visibleText}`;
@@ -486,9 +718,9 @@ it("createPlainTextToolCallCompatWrapper: scrubs mixed under-cap calls from mult
   expect(JSON.stringify(events)).not.toContain("<function=read>");
 });
 
-it("createPlainTextToolCallCompatWrapper: promotes split zero-argument XML function calls without leaking partials", async () => {
+it("promotes split zero-argument XML function calls without leaking partials", async () => {
   const source = createAssistantMessageEventStream();
-  const wrapped = createPlainTextToolCallCompatWrapper(() => source);
+  const wrapped = toolCallWrapper(() => source);
   const stream = await wrapped(
     streamTestModel,
     {
@@ -543,29 +775,26 @@ it.each([
   { content: [{ type: "tool_use", id: "toolu_1", name: "Read" }] },
   { content: [{ type: "toolCall", id: "call_1", name: "Read" }] },
   { tool_calls: [{ id: "call_1", name: "Read" }] },
-])(
-  "stripTrailingAnthropicAssistantPrefillWhenThinking: preserves assistant tool-use turns in %j",
-  (message) => {
-    const payload = {
-      thinking: { type: "adaptive" },
-      messages: [{ role: "assistant", ...message }],
-    };
-    expect(stripTrailingAnthropicAssistantPrefillWhenThinking(payload)).toBe(0);
-  },
-);
-it("stripTrailingAnthropicAssistantPrefillWhenThinking: keeps assistant prefill when Anthropic thinking is disabled", () => {
+])("preserves assistant tool-use turns in %j", (message) => {
+  const payload = {
+    thinking: { type: "adaptive" },
+    messages: [{ role: "assistant", ...message }],
+  };
+  expect(stripPrefill(payload)).toBe(0);
+});
+it("keeps assistant prefill when Anthropic thinking is disabled", () => {
   const payload = prefillPayload("disabled");
 
-  expect(stripTrailingAnthropicAssistantPrefillWhenThinking(payload)).toBe(0);
+  expect(stripPrefill(payload)).toBe(0);
   expect(payload.messages).toHaveLength(2);
 });
 
-it("createAnthropicThinkingPrefillPayloadWrapper: reports stripped assistant prefill count", () => {
+it("reports stripped assistant prefill count", () => {
   const payload = prefillPayload("enabled");
   let strippedCount = 0;
   const baseStreamFn = payloadStream(payload);
 
-  const wrapped = createAnthropicThinkingPrefillPayloadWrapper(
+  const wrapped = prefillWrapper(
     baseStreamFn,
     (stripped) => {
       strippedCount = stripped;

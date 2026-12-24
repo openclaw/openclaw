@@ -46,8 +46,7 @@ function normalizePromptRouteChannel(raw?: string | null): string | undefined {
   return normalized && normalized !== "none" ? normalized : undefined;
 }
 
-/** Whether an explicit route names the stored conversation, before inheritance fills coordinates. */
-export function isStoredConversationRoute(params: {
+function isStoredConversationRoute(params: {
   channel?: string;
   to?: string;
   accountId?: string;
@@ -73,22 +72,19 @@ export function isStoredConversationRoute(params: {
   );
 }
 
-/** Prepares descriptive conversation facts without borrowing execution or sender authority. */
 export function prepareReplyConversation(params: {
   ctx: ReplyConversationFields &
     Pick<TemplateContext, "From" | "InternalTurnSource" | "InputProvenance">;
   sessionEntry?: SessionEntry;
   groupResolution?: GroupKeyResolution;
-  isHeartbeat?: boolean;
 }): PreparedReplyConversation {
   const { ctx, sessionEntry, groupResolution } = params;
-  const isSystemEvent = params.isHeartbeat === true || ctx.InternalTurnSource !== undefined;
+  const isSystemEvent = ctx.InternalTurnSource !== undefined;
   const route = isSystemEvent
     ? resolveEffectiveReplyRoute({ ctx, entry: sessionEntry })
     : undefined;
   const persisted = deliveryContextFromSession(sessionEntry);
   const hasCurrentRoute = Boolean(groupResolution || ctx.OriginatingChannel || ctx.OriginatingTo);
-  // An explicit different route must lose both stored room names and activation.
   const ownsConversation =
     !isSystemEvent ||
     !hasCurrentRoute ||

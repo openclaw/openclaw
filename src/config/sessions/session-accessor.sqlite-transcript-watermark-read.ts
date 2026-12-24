@@ -5,8 +5,8 @@ import {
 } from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
-import { SessionTranscriptColdError } from "./session-cold-storage-state.js";
 import type { SessionTranscriptWatermark } from "./session-history-read.types.js";
+import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
 import { readTranscriptContextFacts } from "./session-transcript-context-facts.js";
 
 export type { SessionTranscriptWatermark } from "./session-history-read.types.js";
@@ -16,8 +16,6 @@ type WatermarkDatabase = Pick<
   "transcript_events" | "transcript_rewrite_watermarks" | "session_transcript_cold_archives"
 >;
 
-// Retain compiled SQL per native handle; the shared executor still owns statements
-// and reads current rows with fresh bindings on every call.
 const hotWatermarkQuery = createSqliteQueryCache((database) => {
   const db = getNodeSqliteKysely<WatermarkDatabase>(database);
   return prepareSqliteQueryTakeFirstSync<
@@ -48,7 +46,6 @@ const hotWatermarkQuery = createSqliteQueryCache((database) => {
   });
 });
 
-/** Reads hot append and rewrite tokens together on the caller's admitted connection. */
 export function readSessionTranscriptHotWatermark(
   database: { db: EngineConnection },
   sessionId: string,

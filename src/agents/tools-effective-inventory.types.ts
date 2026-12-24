@@ -1,12 +1,8 @@
-/**
- * Effective tool inventory contract types.
- * Shared by agent/session tool inventory resolvers and UI/API callers that
- * present enabled tools grouped by source.
- */
 import type { ReplyToMode } from "../config/types.base.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.types.js";
 import type { ResolvedConversationCapabilityProfile } from "./conversation-capability-profile.js";
+import type { SandboxToolPolicy } from "./sandbox/types.js";
 
 export type {
   ToolsEffectiveEntry as EffectiveToolInventoryEntry,
@@ -15,10 +11,10 @@ export type {
   ToolsEffectiveResult as EffectiveToolInventoryResult,
 } from "../../packages/gateway-protocol/src/schema/tools-catalog.js";
 
-/** Inputs for resolving the effective tool inventory in a session/runtime context. */
 export type ResolveEffectiveToolInventoryParams = {
   cfg: OpenClawConfig;
   conversationCapabilityProfile?: ResolvedConversationCapabilityProfile;
+  sandboxToolPolicy?: SandboxToolPolicy;
   agentId?: string;
   sessionKey?: string;
   sessionId?: string;
@@ -32,6 +28,7 @@ export type ResolveEffectiveToolInventoryParams = {
   accountId?: string | null;
   modelProvider?: string;
   modelId?: string;
+  agentRuntime?: string;
   modelApi?: string | null;
   runtimeModel?: ProviderRuntimeModel;
   currentChannelId?: string;
@@ -42,6 +39,8 @@ export type ResolveEffectiveToolInventoryParams = {
   groupSpace?: string | null;
   replyToMode?: ReplyToMode;
   webSearchEnabled?: boolean;
+  githubPublicationAvailable?: boolean;
+  sessionProjectMoveEligible?: boolean;
   modelHasVision?: boolean;
   requireExplicitMessageTarget?: boolean;
   disableMessageTool?: boolean;

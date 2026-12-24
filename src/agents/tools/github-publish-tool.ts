@@ -1,144 +1,459 @@
+import { createHash } from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { Type } from "typebox";
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { getAgentToolAssistantTurnId } from "../../../packages/agent-core/src/tool-execution-context.js";
-import {
-  GitHubBaseRefreshSchema,
-  type SessionGitHubBaseRefreshResult,
-  GitHubPublicationActionSchema,
-  GitHubPublicationEditSchema,
-  type GitHubPublicationEdit,
-  GitHubPublicationEvidenceSchema,
-  type GitHubPublicationEvidence,
-  GitHubPublicationTitleSchema,
-  type GitHubPublicationAction,
-  type SessionGitHubActionResult,
-  type SessionGitHubPublicationResult,
-  type SessionGitHubPublishParams,
+import type {
+  SessionGitHubPullRequestInspectResult,
+  SessionGitHubPullRequestPrepareResult,
+  SessionGitHubBaseRefreshResult,
+  GitHubPublicationEdit,
+  GitHubPublicationEvidence,
+  GitHubPublicationAction,
+  SessionGitHubActionResult,
+  SessionGitHubReadinessResult,
+  SessionGitHubPublicationResult,
+  SessionGitHubPublishParams,
 } from "../../../packages/gateway-protocol/src/schema/session-github-publication.js";
-import { bindAgentToolAvailability } from "../agent-tool-availability.js";
+import { waitForGatewayDispatch } from "../../gateway/server-in-process-dispatch.js";
+import { captureExecRequestOwners } from "../../infra/exec-request-context.js";
+import { resolveReplyRunForCurrentSessionId } from "../../sessions/session-controller.identity.js";
+import { findSessionControllerOperationByRunId } from "../../sessions/session-controller.queries.js";
+import { bindAgentToolListingScope } from "../agent-tool-metadata.js";
+import {
+  canPrepareGitHubPullRequest,
+  canRefreshGitHubPublicationBase,
+  canUploadGitHubPublicationEvidence,
+} from "../sandbox/github-publication.js";
 import type { SandboxContext } from "../sandbox/types.js";
+import type { SpawnedToolContext } from "../spawned-context.js";
 import type { AnyAgentTool } from "./common.js";
-import { jsonResult } from "./common.js";
 import {
   withGatewayToolCallerIdentity,
   getGatewayToolCallerIdentity,
 } from "./gateway-caller-context.js";
-import { callInProcessGatewayTool, type InProcessGatewayCaller } from "./in-process-gateway.js";
+import {
+  describeGitHubPublishTool,
+  githubActionGuidance,
+  guidedPrReadResult,
+  guidedResult,
+} from "./github-publish-guidance.js";
+import {
+  githubPublicationObservationParameters,
+  githubPublishToolDefinition,
+  publicationOperatorActions,
+  publicationWorkspaceActions,
+  resolveGitHubPublishParameters,
+} from "./github-publish-parameters.js";
+import { callAgentToolGatewayRequest, callInProcessGatewayTool } from "./in-process-gateway.js";
+import type { SessionsYieldCallback } from "./sessions-yield-tool.js";
 
-function describeGitHubPublishTool(
-  automationsAvailable: boolean,
-  publicationAvailable: boolean,
-  actionsAvailable: boolean,
-): string {
-  const continuation = automationsAvailable
-    ? 'schedule a continuation into this conversation before ending the turn (automations: at + agentTurn + sessionTarget "session:<this session key from Runtime>"). While that scheduled continuation waits, use automations next_check to rearm its existing job, not add another job'
-    : "continue that work before ending the turn, or explain that a scheduled continuation is unavailable";
-  const publication = publicationAvailable
-    ? `Publish or edit the current session's PR through Gateway-held credentials, for local or cloud repository workspaces.
-- Omitted action: publish accepted workspace changes as an open PR by default; draft: true creates a draft. title/body and draft are used only when creating a PR. Updating an existing PR preserves its state. Finish the turn so changes can be saved. Busy/recovering workspaces wait; the receipt arrives in this conversation without resuming the agent. If authorized review, CI or landing remains, ${continuation}; a receipt does not complete it.
-- edit: omit title/body to read current metadata. To change either field, send requestId, expectedHeadCommit, and its new value with the observed expectedTitle/expectedBody. Keep attribution, marker and footer unchanged in the full body. Omitted fields stay unchanged. Edit never synchronizes, stages, commits or pushes files or changes PR state. Read with edit after an uncertain response before retrying.
-- ready: mark the current session's own draft ready for review, using the requestId and expectedHeadCommit observed with edit. After an uncertain response, read with edit before retrying. This does not merge the PR.
-- request_review: after an explicit re-review request, read the current PR with edit, then send requestId and expectedHeadCommit to post only "@clawsweeper re-review". No comment text, focus or child target is accepted. Posting is not review acceptance or completion. If the response is uncertain, read existing PR comments before any new request; never retry blindly.
-- upload_evidence: upload one inspected image/video from this conversation's sandbox workspace to its existing GitHub.com PR repository. First read the PR with edit; send its requestId/expectedHeadCommit and evidence {path: workspace-relative path, sha256: inspected lowercase SHA-256, sizeBytes: inspected byte count, at most 10 MB}. Supports PNG, JPEG, GIF, WebP, MP4, MOV and WebM. Only the inspected bytes are sent. Use the returned uploaded URL with edit to associate it in the PR body, then verify reviewer access; uploaded does not prove public access. An unconfirmed result may have created an attachment: never repeat the upload blindly. No host credentials, other mounts, remote URLs, repository or PR selectors are accepted.
-- refresh_base: integrate the selected base into this local managed sandbox before tests and Auto Review. Resolve returned conflicts, then acknowledge with conflictsResolved: true and the returned baseCommit, including unchanged binary choices. Tests and Auto Review use the returned exact review base (mode local). Refresh stages source but preserves guest HEAD/branches/commits and never publishes.
-Edit, upload_evidence, request_review, refresh and own-draft readiness accept no other repository, PR, ref or publishing session.`
-    : "This conversation cannot publish its own workspace. It can act on an explicitly selected publishing child's PR.";
-  return actionsAvailable
-    ? `${publication} For an explicit landing request from a person with full operator write access, use inspect, then ready and merge after review and required checks. For an explicit closure request, use close to close the PR without merging or deleting saved work. ready, merge and close require the inspected requestId and expectedHeadCommit; merge also requires mergeMethod. For delegated work, explicitly select its publishingSessionKey from this conversation's children; never guess a PR. Actions return the observed GitHub state and never enable auto-merge. Inspect after an uncertain response before retrying. Guests may only mark their own draft ready; inspection, merge, close and child selection require full operator write access. Actions do not change session sandboxing.`
-    : publication;
+const GITHUB_PUBLISH_TOOL_TIMEOUT_MS = 600_000;
+const GITHUB_UPLOAD_EVIDENCE_TIMEOUT_MS = 180_000;
+
+export function describeGitHubPublishToolPreview(parameters: unknown): string {
+  const properties = isRecord(parameters) ? parameters.properties : undefined;
+  const action = isRecord(properties) ? properties.action : undefined;
+  if (!isRecord(action) || !Array.isArray(action.enum)) {
+    throw new Error("GitHub tool preview requires a declared action enum.");
+  }
+  const actions = action.enum.filter((value): value is string => typeof value === "string");
+  return `GitHub actions in this preview: ${actions.join(", ")}. Some actions depend on the prepared runtime; previewing them grants no execution authority.`;
 }
 
 export function createGitHubPublishTool(
   options: {
-    callGateway?: InProcessGatewayCaller;
     publicationAvailable?: boolean;
-    actionsAvailable?: boolean;
+    observationOnly?: boolean;
+    preview?: true;
     sandbox?: SandboxContext | null;
-  } = {},
+    sessionId?: string;
+    runId?: string;
+    onYield?: SessionsYieldCallback;
+  } & Pick<
+    SpawnedToolContext,
+    "inheritedToolAllowlist" | "inheritedToolDenylist" | "sessionPermissionPolicy"
+  > = {},
 ): AnyAgentTool {
-  const callGateway = options.callGateway ?? callInProcessGatewayTool;
-  const publicationAvailable = options.publicationAvailable !== false;
-  const actionsAvailable = options.actionsAvailable === true;
+  const publicationSupported = options.publicationAvailable !== false;
+  const publicationAvailable = !options.observationOnly && publicationSupported;
+  const workspacePreparationAvailable = !options.sandbox;
+  const prepareSupported = options.preview || canPrepareGitHubPullRequest(options.sandbox);
+  const prepareAvailable = !options.observationOnly && prepareSupported;
+  const adopting = prepareAvailable && options.sandbox?.workspaceSource !== "managed-worktree";
+  const refreshBaseAvailable = options.preview || canRefreshGitHubPublicationBase(options.sandbox);
+  const evidenceAvailable = options.preview || canUploadGitHubPublicationEvidence(options.sandbox);
+  const workspaceActions = publicationWorkspaceActions.filter(
+    (action) =>
+      (action !== "prepare_pr" || prepareAvailable) &&
+      (action !== "refresh_base" || refreshBaseAvailable) &&
+      (action !== "upload_evidence" || evidenceAvailable),
+  );
+  let operation = options.runId ? findSessionControllerOperationByRunId(options.runId) : undefined;
+  if (options.runId === undefined && options.sessionId) {
+    const current = resolveReplyRunForCurrentSessionId(options.sessionId);
+    operation = current.kind === "one" ? current.operation : undefined;
+  }
+  const requestOwners = captureExecRequestOwners(options);
   const tool: AnyAgentTool = {
-    label: "GitHub Publish",
-    name: "github_publish",
-    description: describeGitHubPublishTool(false, publicationAvailable, actionsAvailable),
-    parameters: publicationAvailable
-      ? Type.Object(
-          {
-            ...(actionsAvailable
-              ? {
-                  ...GitHubPublicationActionSchema.properties,
-                }
-              : {}),
-            ...GitHubBaseRefreshSchema.properties,
-            ...GitHubPublicationEditSchema.properties,
-            evidence: Type.Optional(GitHubPublicationEvidenceSchema),
-            action: actionsAvailable
-              ? Type.Optional(
-                  Type.Union([
-                    Type.Literal("publish"),
-                    Type.Literal("refresh_base"),
-                    Type.Literal("edit"),
-                    Type.Literal("request_review"),
-                    Type.Literal("upload_evidence"),
-                    ...GitHubPublicationActionSchema.properties.action.anyOf,
-                  ]),
-                )
-              : Type.Optional(
-                  Type.Union([
-                    Type.Literal("refresh_base"),
-                    Type.Literal("edit"),
-                    Type.Literal("ready"),
-                    Type.Literal("request_review"),
-                    Type.Literal("upload_evidence"),
-                  ]),
-                ),
-            title: Type.Optional(GitHubPublicationTitleSchema),
-            body: GitHubPublicationEditSchema.properties.body,
-            draft: Type.Optional(Type.Boolean()),
-          },
-          { additionalProperties: false },
-        )
-      : GitHubPublicationActionSchema,
-    execute: async (toolCallId, rawArgs) => {
+    label: options.observationOnly ? "GitHub Publication Readiness" : "GitHub Publish",
+    name: githubPublishToolDefinition.name,
+    getExecutionTimeoutMs: (args) =>
+      isRecord(args) && args.action === "upload_evidence"
+        ? GITHUB_UPLOAD_EVIDENCE_TIMEOUT_MS
+        : GITHUB_PUBLISH_TOOL_TIMEOUT_MS,
+    ...((prepareSupported && options.sandbox?.workspaceSource !== "managed-worktree") ||
+    publicationSupported
+      ? { async: false as const }
+      : {}),
+    description: options.observationOnly
+      ? "Observe GitHub publication readiness and existing receipts with action readiness; no authenticated actions are offered. Retain an accepted or uncertain requestId; never resubmit it. For GitHub setup, ask the operator to check Settings → Agents → Tools."
+      : options.preview
+        ? "Work with GitHub issues and pull requests through the Gateway."
+        : describeGitHubPublishTool({
+            publicationAvailable,
+            prepareAvailable,
+            refreshBaseAvailable,
+            evidenceAvailable,
+            workspacePreparationAvailable,
+          }),
+    parameters: options.observationOnly
+      ? githubPublicationObservationParameters
+      : resolveGitHubPublishParameters({
+          publicationAvailable,
+          prepareAvailable,
+          refreshBaseAvailable,
+          evidenceAvailable,
+          workspacePreparationAvailable,
+          workspaceActions,
+        }),
+    execute: async (toolCallId, rawArgs, signal) => {
+      if (options.preview) {
+        throw new Error("GitHub tool previews cannot execute actions.");
+      }
       // SAFETY: the tool runtime validates rawArgs against the closed schema above.
       const input = rawArgs as Omit<SessionGitHubPublishParams, "idempotencyKey" | "sessionKey"> &
         Omit<GitHubPublicationAction, "action"> &
         Omit<GitHubPublicationEdit, "action"> & {
           action?:
+            | "readiness"
+            | "create_issue"
+            | "create_comment"
+            | "inspect_pr"
+            | "prepare_pr"
             | "publish"
             | "refresh_base"
             | "edit"
+            | "rebase"
             | "request_review"
+            | "add_assignee"
             | "upload_evidence"
             | GitHubPublicationAction["action"];
+          pullRequestUrl?: string;
+          issueNumber?: number;
+          assignee?: string;
           evidence?: GitHubPublicationEvidence;
           conflictsResolved?: boolean;
           baseCommit?: string;
+          publisher?: "personal" | "shared";
         };
+      const action = input.action ?? "publish";
+      if (input.publisher !== undefined && action !== "publish") {
+        throw new Error("publisher is accepted only with action publish.");
+      }
+      if (input.assignee !== undefined && action !== "add_assignee") {
+        throw new Error("The assignee field is only accepted with action add_assignee.");
+      }
+      if (options.observationOnly && action !== "readiness") {
+        throw new Error(
+          "Only publication readiness and existing receipt observation are available.",
+        );
+      }
+      if (
+        input.workspacePath !== undefined &&
+        (action !== "publish" || !workspacePreparationAvailable)
+      ) {
+        throw new Error(
+          action === "publish"
+            ? "workspacePath is only available for local host publication."
+            : `workspacePath is accepted only with action publish. Send only the fields ${action} needs; omit optional fields instead of filling them with placeholders.`,
+        );
+      }
       const caller = getGatewayToolCallerIdentity();
       if (!caller?.sessionKey) {
         throw new Error("GitHub publication requires the current Gateway session.");
       }
+      const callGateway: typeof callInProcessGatewayTool = (...args) =>
+        waitForGatewayDispatch(
+          args[0],
+          callInProcessGatewayTool(...args),
+          args[2]?.timeoutMs ?? GITHUB_PUBLISH_TOOL_TIMEOUT_MS,
+          signal,
+        );
+      if (action === "readiness") {
+        const extra = Object.keys(input).filter(
+          (key) => !["action", "publishingSessionKey", "requestId"].includes(key),
+        );
+        if (extra.length) {
+          throw new Error(
+            `readiness accepts only publishingSessionKey and an existing requestId; remove ${extra.join(", ")}.`,
+          );
+        }
+        const readiness = await callGateway<SessionGitHubReadinessResult>(
+          "sessions.github.readiness",
+          {
+            sessionKey: input.publishingSessionKey ?? caller.sessionKey,
+            ...(input.publishingSessionKey ? {} : { agentId: caller.agentId }),
+            ...(input.requestId ? { requestId: input.requestId } : {}),
+          },
+        );
+        return guidedResult(
+          githubActionGuidance.readiness,
+          readiness.custody.kind === "unbound_workspace" &&
+            !input.publishingSessionKey &&
+            publicationAvailable &&
+            workspacePreparationAvailable
+            ? {
+                ...readiness,
+                next: "No checkout is bound yet. Commit the work, then publish with workspacePath set to the checkout. Running background exec, unfinished children, open terminals or another active run refuse preparation; finish or kill them first.",
+              }
+            : readiness,
+        );
+      }
+      const handoff = async (
+        name: string,
+        method: "sessions.github.action" | "sessions.github.publish",
+        params: Record<string, unknown>,
+      ) => {
+        const { handoffSessionTool } = await import("./session-tool-handoff.js");
+        return handoffSessionTool({
+          name,
+          cronInlineTimeoutMs:
+            method === "sessions.github.publish" ? GITHUB_PUBLISH_TOOL_TIMEOUT_MS : undefined,
+          sessionId: options.sessionId,
+          runId: options.runId,
+          operation,
+          requestOwners,
+          onYield: options.onYield,
+          signal,
+          ...(method === "sessions.github.action" ||
+          input.publisher === "personal" ||
+          caller.operatorAuthority?.participationCeiling
+            ? { retainRequester: true as const }
+            : {}),
+          fenceSuccessors: true,
+          run: ({ assertCurrent, signal: handoffSignal }) =>
+            withGatewayToolCallerIdentity(
+              {
+                agentId: caller.agentId,
+                sessionKey: caller.sessionKey,
+                workspaceBaseRefreshSandbox: options.sandbox ?? undefined,
+                workspacePrAdoptionSessionId: options.sessionId,
+                workspacePublicationRunId: options.runId,
+                ...(method === "sessions.github.publish" &&
+                (options.inheritedToolAllowlist ||
+                  options.inheritedToolDenylist ||
+                  options.sessionPermissionPolicy)
+                  ? {
+                      workspacePublicationPolicy: {
+                        allow: [...(options.inheritedToolAllowlist ?? [])],
+                        deny: [...(options.inheritedToolDenylist ?? [])],
+                        permissionMode: options.sessionPermissionPolicy?.mode,
+                      },
+                    }
+                  : {}),
+              },
+              () =>
+                callAgentToolGatewayRequest({
+                  method,
+                  params,
+                  sessionMutationCommitGuard: assertCurrent,
+                  signal: handoffSignal,
+                  timeoutMs: null,
+                }),
+            ),
+          formatResult: (result) =>
+            method === "sessions.github.publish"
+              ? JSON.stringify(
+                  result.ok === false || result.status === "failed"
+                    ? result
+                    : { ...result, next: githubActionGuidance.publish },
+                )
+              : JSON.stringify({
+                  status: result.status,
+                  url: result.url,
+                  headCommit: result.headCommit,
+                  headChanged: result.headChanged,
+                  review: result.review,
+                  ...(result.ok === false
+                    ? {
+                        ok: false,
+                        error:
+                          typeof result.error === "string"
+                            ? truncateUtf16Safe(result.error, 1600)
+                            : name + " failed.",
+                      }
+                    : {}),
+                  next: githubActionGuidance.prepare_pr,
+                }),
+        });
+      };
       if (input.draft !== undefined && input.action && input.action !== "publish") {
         throw new Error("draft only selects the state when publishing a new PR.");
+      }
+      if (input.action === "prepare_pr") {
+        if (
+          !publicationAvailable ||
+          !input.pullRequestUrl ||
+          Object.keys(input).some(
+            (key) =>
+              !["action", "pullRequestUrl", "conflictsResolved", "expectedHeadCommit"].includes(
+                key,
+              ),
+          )
+        ) {
+          throw new Error(
+            "prepare_pr accepts this PR's URL and its returned conflict acknowledgement for the current workspace.",
+          );
+        }
+        const params = {
+          sessionKey: caller.sessionKey,
+          action: "prepare_pr" as const,
+          pullRequestUrl: input.pullRequestUrl,
+          ...(input.conflictsResolved !== undefined
+            ? { conflictsResolved: input.conflictsResolved }
+            : {}),
+          ...(input.expectedHeadCommit ? { expectedHeadCommit: input.expectedHeadCommit } : {}),
+        };
+        if (adopting && options.sandbox) {
+          return handoff("PR preparation", "sessions.github.action", params);
+        }
+        return guidedResult(
+          githubActionGuidance.prepare_pr,
+          await withGatewayToolCallerIdentity(
+            { ...caller, workspaceBaseRefreshSandbox: options.sandbox ?? undefined },
+            () =>
+              callGateway<SessionGitHubPullRequestPrepareResult>("sessions.github.action", params, {
+                timeoutMs: GITHUB_PUBLISH_TOOL_TIMEOUT_MS,
+              }),
+          ),
+        );
+      }
+      if (input.action === "create_issue") {
+        if (
+          !input.title ||
+          Object.keys(input).some((key) => !["action", "title", "body"].includes(key))
+        ) {
+          throw new Error(
+            "create_issue accepts only a title and optional body for the current project.",
+          );
+        }
+        return guidedResult(
+          githubActionGuidance.create_issue,
+          await callGateway("sessions.github.action", {
+            action: "create_issue",
+            sessionKey: caller.sessionKey,
+            agentId: caller.agentId,
+            title: input.title,
+            ...(input.body !== undefined ? { body: input.body } : {}),
+          }),
+        );
+      }
+      if (input.action === "create_comment") {
+        if (
+          input.issueNumber === undefined ||
+          !input.body ||
+          Object.keys(input).some((key) => !["action", "issueNumber", "body"].includes(key))
+        ) {
+          throw new Error(
+            "create_comment accepts only an issueNumber and body for the current project.",
+          );
+        }
+        return guidedResult(
+          githubActionGuidance.create_comment,
+          await callGateway(
+            "sessions.github.action",
+            {
+              action: "create_comment",
+              sessionKey: caller.sessionKey,
+              agentId: caller.agentId,
+              issueNumber: input.issueNumber,
+              body: input.body,
+            },
+            { signal },
+          ),
+        );
+      }
+      if (input.action === "rebase") {
+        if (
+          !publicationAvailable ||
+          !input.pullRequestUrl ||
+          Object.keys(input).some(
+            (key) => !["action", "pullRequestUrl", "expectedHeadCommit"].includes(key),
+          )
+        ) {
+          throw new Error("rebase takes the PR URL and an optional observed expectedHeadCommit.");
+        }
+        return guidedResult(
+          input.expectedHeadCommit === undefined
+            ? "To rebase, repeat with this headCommit as expectedHeadCommit."
+            : "GitHub accepted the rebase request. Check the PR head before reporting completion. No local changes were uploaded.",
+          await callGateway(
+            "sessions.github.action",
+            {
+              sessionKey: caller.sessionKey,
+              action: "rebase",
+              pullRequestUrl: input.pullRequestUrl,
+              ...(input.expectedHeadCommit ? { expectedHeadCommit: input.expectedHeadCommit } : {}),
+            },
+            { signal },
+          ),
+        );
+      }
+      if (input.action === "inspect_pr") {
+        const extra = Object.keys(input).filter(
+          (key) => !["action", "pullRequestUrl"].includes(key),
+        );
+        if (!input.pullRequestUrl || extra.length) {
+          throw new Error(
+            `inspect_pr accepts only the pullRequestUrl to inspect, without publication or workspace fields${extra.length ? `; remove ${extra.join(", ")}` : ""}.`,
+          );
+        }
+        return guidedResult(
+          prepareAvailable
+            ? `${githubActionGuidance.inspect_pr} ${githubActionGuidance.inspectPrPrepare}`
+            : githubActionGuidance.inspect_pr,
+          await callGateway<SessionGitHubPullRequestInspectResult>("sessions.github.action", {
+            sessionKey: caller.sessionKey,
+            action: "inspect_pr",
+            pullRequestUrl: input.pullRequestUrl,
+          }),
+        );
+      }
+      if (
+        input.pullRequestUrl !== undefined &&
+        !["publish", "edit", "request_review", ...publicationOperatorActions].includes(action)
+      ) {
+        throw new Error(
+          `Use inspect_pr${prepareAvailable ? " or prepare_pr" : ""}, publish, edit, request_review, inspect, ready, merge, close or add_assignee for a pullRequestUrl.`,
+        );
       }
       if (input.action === "request_review") {
         if (
           !publicationAvailable ||
           Object.keys(input).some(
-            (key) => !["action", "requestId", "expectedHeadCommit"].includes(key),
+            (key) => !["action", "pullRequestUrl", "requestId", "expectedHeadCommit"].includes(key),
           )
         ) {
           throw new Error(
-            "request_review only posts the fixed ClawSweeper command on the current session PR.",
+            "request_review only posts the fixed ClawSweeper command on an authorized PR.",
           );
         }
-        return jsonResult(
+        return guidedResult(
+          githubActionGuidance.request_review,
           await callGateway<SessionGitHubActionResult>("sessions.github.action", {
             sessionKey: caller.sessionKey,
             action: "request_review",
+            ...(input.pullRequestUrl !== undefined ? { pullRequestUrl: input.pullRequestUrl } : {}),
             requestId: input.requestId,
             expectedHeadCommit: input.expectedHeadCommit,
           }),
@@ -146,7 +461,6 @@ export function createGitHubPublishTool(
       }
       if (input.action === "upload_evidence") {
         if (
-          !publicationAvailable ||
           !input.evidence ||
           input.publishingSessionKey !== undefined ||
           input.mergeMethod !== undefined ||
@@ -161,7 +475,8 @@ export function createGitHubPublishTool(
             "upload_evidence accepts only this session's observed PR and inspected workspace media.",
           );
         }
-        return jsonResult(
+        return guidedResult(
+          githubActionGuidance.upload_evidence,
           await withGatewayToolCallerIdentity(
             { ...caller, workspaceEvidenceSandbox: options.sandbox ?? undefined },
             () =>
@@ -174,7 +489,7 @@ export function createGitHubPublishTool(
                   expectedHeadCommit: input.expectedHeadCommit,
                   evidence: input.evidence,
                 },
-                { timeoutMs: 180_000 },
+                { timeoutMs: GITHUB_UPLOAD_EVIDENCE_TIMEOUT_MS },
               ),
           ),
         );
@@ -192,29 +507,32 @@ export function createGitHubPublishTool(
           input.conflictsResolved !== undefined ||
           input.baseCommit !== undefined
         ) {
-          throw new Error("edit only reads or changes the current session PR's title and body.");
+          throw new Error(
+            "edit accepts the current session PR or a verified PR URL, with metadata fields only.",
+          );
         }
-        return jsonResult(
-          await callGateway<SessionGitHubActionResult>("sessions.github.action", {
-            sessionKey: caller.sessionKey,
-            action: "edit",
-            ...(input.requestId !== undefined ? { requestId: input.requestId } : {}),
-            ...(input.expectedHeadCommit !== undefined
-              ? { expectedHeadCommit: input.expectedHeadCommit }
-              : {}),
-            ...(input.title !== undefined ? { title: input.title } : {}),
-            ...(input.body !== undefined ? { body: input.body } : {}),
-            ...(input.expectedTitle !== undefined ? { expectedTitle: input.expectedTitle } : {}),
-            ...(input.expectedBody !== undefined ? { expectedBody: input.expectedBody } : {}),
-          }),
-        );
+        const result = await callGateway<SessionGitHubActionResult>("sessions.github.action", {
+          sessionKey: caller.sessionKey,
+          action: "edit",
+          ...(input.pullRequestUrl !== undefined ? { pullRequestUrl: input.pullRequestUrl } : {}),
+          ...(input.requestId !== undefined ? { requestId: input.requestId } : {}),
+          ...(input.expectedHeadCommit !== undefined
+            ? { expectedHeadCommit: input.expectedHeadCommit }
+            : {}),
+          ...(input.title !== undefined ? { title: input.title } : {}),
+          ...(input.body !== undefined ? { body: input.body } : {}),
+          ...(input.expectedTitle !== undefined ? { expectedTitle: input.expectedTitle } : {}),
+          ...(input.expectedBody !== undefined ? { expectedBody: input.expectedBody } : {}),
+        });
+        return input.title === undefined && input.body === undefined
+          ? guidedPrReadResult("editRead", input, result)
+          : guidedResult(githubActionGuidance.edit, result);
       }
       if (input.expectedTitle !== undefined || input.expectedBody !== undefined) {
         throw new Error("Use action edit for PR metadata preconditions; publish changes source.");
       }
-      if (input.action === "refresh_base") {
+      if (action === "refresh_base") {
         if (
-          !publicationAvailable ||
           input.publishingSessionKey ||
           input.requestId ||
           input.expectedHeadCommit ||
@@ -226,7 +544,8 @@ export function createGitHubPublishTool(
             "refresh_base only prepares the current workspace; it accepts no publication target or PR action fields.",
           );
         }
-        return jsonResult(
+        return guidedResult(
+          githubActionGuidance.refresh_base,
           await withGatewayToolCallerIdentity(
             { ...caller, workspaceBaseRefreshSandbox: options.sandbox ?? undefined },
             () =>
@@ -241,18 +560,27 @@ export function createGitHubPublishTool(
           ),
         );
       }
-      if (input.action && input.action !== "publish") {
-        return jsonResult(
-          await callGateway<SessionGitHubActionResult>("sessions.github.action", {
-            sessionKey: caller.sessionKey,
-            action: input.action,
-            ...(input.publishingSessionKey
-              ? { publishingSessionKey: input.publishingSessionKey }
-              : {}),
-            ...(input.requestId ? { requestId: input.requestId } : {}),
-            ...(input.expectedHeadCommit ? { expectedHeadCommit: input.expectedHeadCommit } : {}),
-            ...(input.mergeMethod ? { mergeMethod: input.mergeMethod } : {}),
-          }),
+      if (action !== "publish") {
+        const result = await callGateway<SessionGitHubActionResult>("sessions.github.action", {
+          sessionKey: caller.sessionKey,
+          action,
+          ...(input.pullRequestUrl !== undefined ? { pullRequestUrl: input.pullRequestUrl } : {}),
+          ...(input.publishingSessionKey
+            ? { publishingSessionKey: input.publishingSessionKey }
+            : {}),
+          ...(input.requestId ? { requestId: input.requestId } : {}),
+          ...(input.expectedHeadCommit ? { expectedHeadCommit: input.expectedHeadCommit } : {}),
+          ...(input.mergeMethod ? { mergeMethod: input.mergeMethod } : {}),
+          ...(input.assignee !== undefined ? { assignee: input.assignee } : {}),
+        });
+        if (action === "inspect") {
+          return guidedPrReadResult("inspect", input, result);
+        }
+        return guidedResult(
+          action === "ready" || action === "merge" || action === "close"
+            ? githubActionGuidance[action]
+            : undefined,
+          result,
         );
       }
       if (!publicationAvailable) {
@@ -260,29 +588,50 @@ export function createGitHubPublishTool(
           "This session cannot publish its workspace; select a publishing child and an explicit PR action.",
         );
       }
-      // The persisted assistant turn keeps replays stable, even when recovery runs them again.
       const assistantTurnId = getAgentToolAssistantTurnId();
-      const result = await callGateway<SessionGitHubPublicationResult>("sessions.github.publish", {
+      const requestKey = assistantTurnId ? `${assistantTurnId}:${toolCallId}` : toolCallId;
+      const idempotencyKey =
+        input.publisher === "personal" && requestKey.length > 128
+          ? createHash("sha256").update(requestKey).digest("hex")
+          : requestKey;
+      const publishParams: SessionGitHubPublishParams = {
         sessionKey: caller.sessionKey,
-        idempotencyKey: assistantTurnId ? `${assistantTurnId}:${toolCallId}` : toolCallId,
+        idempotencyKey,
         ...(input.title ? { title: input.title } : {}),
         ...(input.body !== undefined ? { body: input.body } : {}),
         ...(input.draft !== undefined ? { draft: input.draft } : {}),
-      });
-      return jsonResult(result);
-    },
-  };
-  return bindAgentToolAvailability(tool, {
-    prepare: (preparedTool, callableTools) => {
-      const schema = callableTools.get("automations")?.parameters;
-      const properties = isRecord(schema) ? schema.properties : undefined;
-      const action = isRecord(properties) ? properties.action : undefined;
-      const actions = isRecord(action) ? action.enum : undefined;
-      preparedTool.description = describeGitHubPublishTool(
-        Array.isArray(actions) && actions.includes("add"),
-        publicationAvailable,
-        actionsAvailable,
+        ...(input.pullRequestUrl !== undefined ? { pullRequestUrl: input.pullRequestUrl } : {}),
+        ...(input.workspacePath !== undefined ? { workspacePath: input.workspacePath } : {}),
+        ...(input.publisher !== undefined
+          ? { selection: { source: input.publisher === "personal" ? "requester" : "shared" } }
+          : {}),
+      };
+      if (
+        input.publisher === "personal" ||
+        input.workspacePath !== undefined ||
+        caller.operatorAuthority?.participationCeiling
+      ) {
+        return handoff("GitHub publication", "sessions.github.publish", publishParams);
+      }
+      const result = await callGateway<SessionGitHubPublicationResult>(
+        "sessions.github.publish",
+        publishParams,
+      );
+      return guidedResult(
+        result.status === "failed" ? undefined : githubActionGuidance.publish,
+        result,
       );
     },
-  });
+  };
+  bindAgentToolListingScope(
+    tool,
+    [
+      publicationSupported,
+      prepareSupported,
+      refreshBaseAvailable,
+      evidenceAvailable,
+      workspacePreparationAvailable,
+    ].join(":"),
+  );
+  return tool;
 }

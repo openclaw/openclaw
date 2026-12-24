@@ -3,6 +3,7 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { insertRegistryWorktree } from "../../agents/worktrees/registry.js";
+import * as worktreeRegistry from "../../agents/worktrees/registry.js";
 import * as projectRegistry from "../../projects/project-registry.js";
 import {
   ensureProjectRegistrySchema,
@@ -114,7 +115,9 @@ it("backfills a nested requested workspace once instead of using the agent defau
     worktree: { canonicalWorkspaceDir: requestedWorkspace },
     updatedAt: 10,
   });
+  const listWorktrees = vi.spyOn(worktreeRegistry, "listRegistryWorktreesForMigration");
   await runMigration();
+  expect(listWorktrees).not.toHaveBeenCalled();
   expect(loadSessionEntry(scope)).toEqual(first);
   expect(loadSessionEntry(ordinaryScope)).toEqual(ordinaryBefore);
 });
@@ -170,7 +173,6 @@ it("backfills each logical owner's workspace in a shared SQLite store", async ()
     },
     session: { store: storePath },
   };
-  // Stage persisted legacy rows without a runtime write pruning the previous old row.
   for (const agent of agents) {
     await fs.mkdir(agent.workspace, { recursive: true });
     replaceSessionEntrySync(
@@ -208,7 +210,6 @@ async function createRegisteredProjectMigrationFixture() {
   const otherRepoRoot = path.join(root, "other-project");
   const otherSpawnedCwd = path.join(worktreeRoot, "packages", "other");
   await mkdir(otherRepoRoot, otherSpawnedCwd);
-  // Persisted legacy setup: public project registration separately validates Git.
   ensureProjectRegistrySchema({ env });
   const [project, otherProject] = runOpenClawStateWriteTransaction(
     ({ db }) => {

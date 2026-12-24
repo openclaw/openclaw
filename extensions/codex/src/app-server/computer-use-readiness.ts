@@ -51,7 +51,6 @@ export function createComputerUseRequest(params: {
     await client.request<T>(method, requestParams, {
       timeoutMs: options?.timeoutMs ?? params.timeoutMs,
       signal: options?.signal ?? params.signal,
-      // The readiness probe must release an accepted native subscription after revocation.
       ...(method === "thread/unsubscribe" ? {} : { assertCurrent }),
     });
 }
@@ -73,7 +72,6 @@ export type CodexComputerUseLiveTestStatus = {
   repaired: boolean;
   message: string;
   error?: string;
-  durationMs?: number;
 };
 
 const COMPUTER_USE_LIVE_TEST_RETRY_COUNT = 1;
@@ -89,7 +87,6 @@ export async function runCodexComputerUseLiveTest(params: {
   config: ResolvedCodexComputerUseConfig;
   tools?: readonly string[];
 }): Promise<{ liveTest: CodexComputerUseLiveTestStatus; repair?: CodexComputerUseRepairStatus }> {
-  const startedAt = Date.now();
   let lastError: unknown;
   let repair: CodexComputerUseRepairStatus | undefined;
   const probe =
@@ -105,7 +102,6 @@ export async function runCodexComputerUseLiveTest(params: {
     timeoutMs: params.config.liveTestTimeoutMs,
     retried: attempts > 1,
     repaired: Boolean(repair?.attempted && repair.warnings.length === 0),
-    durationMs: Math.max(0, Date.now() - startedAt),
     message:
       error === undefined
         ? "Computer Use live test passed."
@@ -185,7 +181,6 @@ async function repairComputerUseMcpRuntime(
   config: ResolvedCodexComputerUseConfig,
 ): Promise<CodexComputerUseRepairStatus> {
   try {
-    // Codex owns MCP process lifetimes; signaling descendants can kill an active sibling.
     await request("config/mcpServer/reload", undefined, { timeoutMs: config.liveTestTimeoutMs });
     return {
       attempted: true,
@@ -208,8 +203,6 @@ async function cleanupComputerUseProbeThread(
   threadId: string,
 ): Promise<void> {
   try {
-    // Ephemeral probes have no stored thread to archive. Release their subscription
-    // with a cleanup deadline that remains live after the caller is cancelled.
     await params.request(
       "thread/unsubscribe",
       { threadId },

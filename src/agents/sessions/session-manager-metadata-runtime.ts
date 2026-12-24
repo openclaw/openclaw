@@ -1,5 +1,4 @@
 import type { Result } from "@openclaw/normalization-core/result";
-import type { CliHistoryWriter } from "../../config/sessions/cli-history-boundary.js";
 import type {
   SessionMetadataOperations,
   SessionMetadataWorkerOperations,
@@ -30,7 +29,6 @@ import {
 const moduleUrl = resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.sessionManagerMetadata);
 const log = createSubsystemLogger("agents/session-metadata");
 
-/** Each command settles and unbinds before the next; the enclosing manager keeps its FIFO turn. */
 export async function withSessionMetadataWorker<T>(
   options: OpenClawAgentDatabaseOptions,
   database: OpenClawAgentDatabaseExecution | SessionManagerIncognitoDatabase,
@@ -45,11 +43,7 @@ export async function withSessionMetadataWorker<T>(
   if ("withMetadata" in database) {
     return await database.withMetadata(assertCurrent, operation, controls);
   }
-  let cliWriter: CliHistoryWriter | undefined;
-  const assertMetadataCurrent = () => {
-    assertCurrent();
-    cliWriter?.assertCurrent();
-  };
+  const assertMetadataCurrent = assertCurrent;
   const admission = captureSessionMessageAdmission(assertMetadataCurrent, controls);
   await runOpenClawAgentWorkerWrite(options, () =>
     database.prepare(
@@ -82,7 +76,7 @@ export async function withSessionMetadataWorker<T>(
   try {
     const value = await operation({
       execute: async (command, commandOptions) => {
-        cliWriter = prepareSessionManagerMetadataCommand(command, database.path, admission.control);
+        prepareSessionManagerMetadataCommand(command, admission.control);
         assertMetadataCurrent();
         const reply = await worker.execute(command, assertMetadataCurrent, commandOptions);
         if (!reply.ok) {
@@ -115,9 +109,7 @@ export async function withSessionMetadataWorker<T>(
     }
     try {
       log.warn(`Session metadata completed before cleanup failed: ${formatErrorMessage(error)}`);
-    } catch {
-      // A failed diagnostic cannot erase the completed operation's receipt.
-    }
+    } catch {}
   }
   if (!result.ok) {
     throw result.error;

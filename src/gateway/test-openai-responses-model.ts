@@ -1,6 +1,3 @@
-/**
- * Mock OpenAI Responses provider used by gateway compatibility tests.
- */
 import type { ModelDefinitionConfig, ModelProviderConfig } from "../config/types.models.js";
 
 const MOCK_OPENAI_RESPONSES_PROVIDER_ID = "mock-openai";
@@ -8,7 +5,11 @@ type MockOpenAiResponsesProviderConfig = Omit<ModelProviderConfig, "models"> & {
   models: [ModelDefinitionConfig];
 };
 
-function buildOpenAiResponsesTestModel(id = "gpt-5.4"): ModelDefinitionConfig {
+export function buildOpenAiResponsesTestModel(
+  id = "gpt-5.4",
+  contextWindow = 128_000,
+  maxTokens = 4096,
+): ModelDefinitionConfig {
   return {
     id,
     name: id,
@@ -16,8 +17,8 @@ function buildOpenAiResponsesTestModel(id = "gpt-5.4"): ModelDefinitionConfig {
     reasoning: false,
     input: ["text"],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: 128_000,
-    maxTokens: 4096,
+    contextWindow,
+    maxTokens,
   };
 }
 
@@ -33,7 +34,6 @@ function buildOpenAiResponsesProviderConfig(
   };
 }
 
-/** Builds provider config and model refs for local OpenAI-compatible HTTP tests. */
 export function buildMockOpenAiResponsesProvider(baseUrl: string, modelId = "gpt-5.4") {
   return {
     providerId: MOCK_OPENAI_RESPONSES_PROVIDER_ID,

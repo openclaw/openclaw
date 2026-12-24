@@ -113,7 +113,6 @@ it
       ];
       const startup = await createServiceChildRelayAdapter({
         command: action === "stdin-closed" ? "/bin/sh" : process.execPath,
-        // Redirect the inherited pipe before Node initializes its standard stream handles.
         args:
           action === "stdin-closed"
             ? ["-c", 'exec "$@" < /dev/null', "owned-worker-stdin", process.execPath, ...workerArgs]
@@ -179,7 +178,6 @@ it
         await Promise.all([adapter.openStartGate!(), adapter.openStartGate!()]);
         if (action === "delayed-output") {
           await withinTest(rootExited.promise, signal);
-          // Leave the host pipe backpressured while the anchor processes root exit.
           await delay(100);
           adapter.onStdout(collectOutput);
         }
@@ -200,7 +198,7 @@ it
           message: {
             type: "openclaw-worker-start-v1",
             lineageFds: expect.any(Array),
-            ...(adapter.treeOwnership
+            ...(action !== "force-descendant"
               ? { nativeProcessOwner: expect.stringMatching(/^file:/u) }
               : {}),
           },

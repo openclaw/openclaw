@@ -1,5 +1,3 @@
-// Builders flatten the gateway snapshot so downstream text/JSON code reads one stable object.
-
 import type { PluginCompatibilityNotice } from "../plugins/status.js";
 import type { MemoryPluginStatus } from "../status/memory-plugin.js";
 import type { StatusSummary } from "../status/summary.js";
@@ -25,8 +23,6 @@ export type StatusScanResult<
   AgentStatus extends StatusJsonAgentStatuses = AgentLocalStatusesResult,
 > = Omit<
   StatusScanOverviewResult,
-  | "coldStart"
-  | "hasConfiguredChannels"
   | "skipColdStartNetworkChecks"
   | "gatewaySnapshot"
   | "channelsStatus"
@@ -35,7 +31,6 @@ export type StatusScanResult<
   | "agentStatus"
 > &
   StatusScanGatewayResult & {
-    /** Local callers publish again after their final asynchronous preparation. */
     publish?: () => { summary: StatusSummary; agentStatus: AgentStatus };
     summary: StatusSummary;
     memory: MemoryStatusSnapshot | null;

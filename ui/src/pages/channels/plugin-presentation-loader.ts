@@ -1,4 +1,4 @@
-import { createMemo, onCleanup } from "solid-js";
+import { createMemo, onSettled } from "solid-js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasOperatorReadAccess } from "../../app/operator-access.ts";
@@ -10,25 +10,31 @@ import {
   type ChannelSettingsHooks,
 } from "./channel-settings-presentation.tsx";
 
-function resolveChannelIconOwner(
-  plugins: Readonly<PluginListResult["plugins"]>,
-  channelId: string,
-) {
-  return (
-    plugins.find((plugin) => plugin.hasIcon && plugin.id === channelId) ??
-    plugins.find((plugin) => plugin.hasIcon && plugin.channelIds?.includes(channelId))
-  );
+function prepareCatalog(result: PluginListResult) {
+  const iconOwners = new Map<string, string>();
+  for (const plugin of result.plugins) {
+    if (!plugin.hasIcon) {
+      continue;
+    }
+    iconOwners.set(plugin.id, plugin.id);
+    for (const alias of plugin.channelIds ?? []) {
+      if (!iconOwners.has(alias)) {
+        iconOwners.set(alias, plugin.id);
+      }
+    }
+  }
+  return { result, iconOwners };
 }
 
-type PluginPresentationHooks = ChannelSettingsHooks & {
-  getContext: () => ApplicationContext;
-  getChannelIds: () => readonly string[];
-  isConnected: () => boolean;
-};
-
-export function createChannelPluginPresentation(hooks: PluginPresentationHooks) {
+export function createChannelPluginPresentation(
+  hooks: ChannelSettingsHooks & {
+    getContext: () => ApplicationContext;
+    getChannelIds: () => readonly string[];
+    isConnected: () => boolean;
+  },
+) {
   const details = createChannelSettingsPresentation(hooks);
-  let catalog: PluginListResult | null = null;
+  let catalog: ReturnType<typeof prepareCatalog> | null = null;
   let iconUrls: Record<string, string> = {};
   let publish = () => {};
   const presentation = projectMutableSource(hooks, () => ({ catalog, iconUrls }));
@@ -47,25 +53,24 @@ export function createChannelPluginPresentation(hooks: PluginPresentationHooks) 
   });
   const pluginIconUrls = createMemo(() => {
     const projected = presentation.read();
-    const plugins = projected.catalog?.plugins;
+    const owners = projected.catalog?.iconOwners;
     return Object.fromEntries(
-      plugins
+      owners
         ? hooks.getChannelIds().flatMap((channelId) => {
-            const plugin = resolveChannelIconOwner(plugins, channelId);
-            const url = plugin ? projected.iconUrls[plugin.id] : undefined;
+            const owner = owners.get(channelId);
+            const url = owner !== undefined ? projected.iconUrls[owner] : undefined;
             return url === undefined ? [] : [[channelId, url] as const];
           })
         : [],
     );
   });
 
-  function loadIcons(result: PluginListResult) {
+  function loadIcons(owners: ReadonlyMap<string, string>) {
     for (const channelId of hooks.getChannelIds()) {
-      const plugin = resolveChannelIconOwner(result.plugins, channelId);
-      if (plugin && !iconUrls[plugin.id] && !icons.isLoading(plugin.id)) {
-        // A later channel refresh retries missing artwork.
-        icons.invalidate(plugin.id);
-        icons.load(plugin.id);
+      const owner = owners.get(channelId);
+      if (owner !== undefined && !iconUrls[owner] && !icons.isLoading(owner)) {
+        icons.invalidate(owner);
+        icons.load(owner);
       }
     }
   }
@@ -80,7 +85,7 @@ export function createChannelPluginPresentation(hooks: PluginPresentationHooks) 
       return;
     }
     if (catalog) {
-      loadIcons(catalog);
+      loadIcons(catalog.iconOwners);
       return;
     }
     if (request?.client === client) {
@@ -95,13 +100,11 @@ export function createChannelPluginPresentation(hooks: PluginPresentationHooks) 
         if (request !== current || hooks.getContext().gateway.snapshot.client !== client) {
           return;
         }
-        catalog = result;
+        catalog = prepareCatalog(result);
         publish();
-        loadIcons(result);
+        loadIcons(catalog.iconOwners);
       })
-      .catch(() => {
-        // Channel status metadata remains a complete fallback when catalog loading fails.
-      })
+      .catch(() => {})
       .finally(() => {
         if (request === current) {
           request = null;
@@ -121,7 +124,7 @@ export function createChannelPluginPresentation(hooks: PluginPresentationHooks) 
     catalog = null;
     icons.reset();
   }
-  onCleanup(() => {
+  onSettled(() => () => {
     disposed = true;
     reset();
   });
@@ -131,7 +134,7 @@ export function createChannelPluginPresentation(hooks: PluginPresentationHooks) 
     invalidateRequests,
     reset,
     get pluginCatalog() {
-      return presentation.read().catalog;
+      return presentation.read().catalog?.result ?? null;
     },
     get pluginIconUrls() {
       return pluginIconUrls();

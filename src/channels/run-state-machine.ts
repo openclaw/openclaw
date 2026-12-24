@@ -35,10 +35,7 @@ export function createRunStateMachine(params: RunStateMachineParams) {
   };
 
   const clearHeartbeat = () => {
-    if (!runActivityHeartbeat) {
-      return;
-    }
-    clearInterval(runActivityHeartbeat);
+    clearInterval(runActivityHeartbeat ?? undefined);
     runActivityHeartbeat = null;
   };
 
@@ -46,8 +43,7 @@ export function createRunStateMachine(params: RunStateMachineParams) {
     if (runActivityHeartbeat || activeRuns <= 0 || !lifecycleActive) {
       return;
     }
-    runActivityHeartbeat = setInterval(publish, heartbeatMs);
-    runActivityHeartbeat.unref?.();
+    runActivityHeartbeat = setInterval(publish, heartbeatMs).unref();
   };
 
   const deactivate = () => {
@@ -63,7 +59,6 @@ export function createRunStateMachine(params: RunStateMachineParams) {
   }
 
   if (lifecycleActive) {
-    // Reset inherited status from previous process lifecycle.
     params.setStatus?.({
       activeRuns: 0,
       busy: false,

@@ -4,16 +4,12 @@ import { dayKeyFor } from "./day.js";
 import { CARD_CATEGORIES } from "./prompts.js";
 import type { LogbookCard, LogbookCardDraft, LogbookDistraction } from "./types.js";
 
-/** Cards within this window before a batch are treated as a revisable draft. */
 export const CARD_LOOKBACK_MS = 45 * 60 * 1000;
-/** Frame gap that splits one analysis window into separate batches. */
 const BATCH_MAX_GAP_MS = 2 * 60 * 1000;
-/** Upper bound of images sent to the vision model per batch. */
 export const MAX_FRAMES_PER_CALL = 16;
 
 type ParsedSegment = { startMs: number; endMs: number; text: string };
 
-/** Parses "HH:MM:SS" (or "H:MM", with optional am/pm) on a local day into epoch ms. */
 function clockToMs(day: string, clock: string): number | null {
   const match = /^\s*(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(am|pm)?\s*$/i.exec(clock);
   if (!match) {
@@ -43,8 +39,6 @@ function clockToMs(day: string, clock: string): number | null {
   const monthIndex = Number(dayMatch[2]) - 1;
   const dayOfMonth = Number(dayMatch[3]);
   const date = new Date(year, monthIndex, dayOfMonth, hours, minutes, seconds);
-  // Component construction preserves wall-clock time across DST boundaries;
-  // rejecting normalized fields also excludes invalid dates and skipped hours.
   if (
     date.getFullYear() !== year ||
     date.getMonth() !== monthIndex ||
@@ -192,7 +186,6 @@ export function parseCardsJson(params: { raw: string; day: string }): CardParseR
       appPrimary: normalizeDomain(appSites.primary),
       appSecondary: normalizeDomain(appSites.secondary),
       distractions: parseDistractions(params.day, raw.distractions),
-      keyframeId: undefined,
     });
   });
   if (problems.length > 0) {
@@ -221,14 +214,12 @@ export function parseCardsJson(params: { raw: string; day: string }): CardParseR
           error: `Card ${index}: endTime must be after the previous card's endTime.`,
         };
       }
-      // Trim sub-minute overlaps instead of round-tripping to the model again.
       current.startMs = previous.endMs;
     }
   }
   return { ok: true, drafts: sorted };
 }
 
-/** Slack so minute-rounded model times do not fail coverage checks. */
 const COVERAGE_TOLERANCE_MS = 2 * 60 * 1000;
 
 function formatClockForError(ms: number): string {
@@ -238,11 +229,6 @@ function formatClockForError(ms: number): string {
   return `${hh}:${mm}`;
 }
 
-/**
- * Validates that drafts cover every required span before the destructive
- * window replacement. Without this, a syntactically valid but partial model
- * output would silently erase previously synthesized cards.
- */
 export function validateCardCoverage(params: {
   drafts: Array<{ startMs: number; endMs: number }>;
   requiredSpans: Array<{ startMs: number; endMs: number }>;
@@ -260,10 +246,9 @@ export function validateCardCoverage(params: {
       );
     }
   }
-  const covered = params.drafts.toSorted((a, b) => a.startMs - b.startMs);
   for (const span of params.requiredSpans) {
     let cursor = span.startMs;
-    for (const interval of covered) {
+    for (const interval of params.drafts) {
       if (interval.endMs <= cursor) {
         continue;
       }
@@ -303,7 +288,6 @@ export function revisionWindow(params: {
 
 export function selectBatchFrames(params: {
   frames: Array<{ id: number; capturedAtMs: number }>;
-  /** Close an in-progress window immediately instead of waiting for elapse. */
   force?: boolean;
   windowMs: number;
   nowMs: number;
@@ -328,12 +312,6 @@ export function selectBatchFrames(params: {
       endedEarly = true;
       break;
     }
-    // Batches never span local midnight: every downstream clock (observations,
-    // cards, day keys) is parsed against the batch's single day.
-    if (selected.length > 0 && dayKeyFor(frame.capturedAtMs) !== firstDay) {
-      endedEarly = true;
-      break;
-    }
     selected.push(frame);
     previousTs = frame.capturedAtMs;
   }
@@ -341,17 +319,10 @@ export function selectBatchFrames(params: {
     return null;
   }
   const last = expectDefined(selected.at(-1), "last selected Logbook frame");
-  // Only close a batch once its window has elapsed (or a gap/midnight ended
-  // it), so a window in progress keeps accumulating frames; `force` closes an
-  // in-progress window immediately (analyze now).
   const windowElapsed = params.nowMs >= windowEnd;
   if (!windowElapsed && !endedEarly && !params.force) {
     return null;
   }
-  // A normally elapsed window ends at its boundary so consecutive batches meet
-  // cleanly; ending at the last frame would leak one capture interval per
-  // batch as a permanent timeline gap. Early or forced closures must not claim
-  // time past the last observed frame (idle gap, next day, or the future).
   const endMs = windowElapsed && !endedEarly ? windowEnd : last.capturedAtMs + 1;
   return {
     frameIds: selected.map((frame) => frame.id),

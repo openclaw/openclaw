@@ -17,7 +17,10 @@ import { readVisibleSessionTranscriptMessageEntries } from "openclaw/plugin-sdk/
 import { makeAgentAssistantMessage } from "openclaw/plugin-sdk/test-fixtures";
 import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { createTelegramDispatchHttpFixture } from "./bot-message-dispatch.telegram-http.test-support.js";
+import {
+  createTelegramDispatchHttpFixture,
+  telegramReplyId,
+} from "./bot-message-dispatch.telegram-http.test-support.js";
 import type { TelegramDraftStream } from "./draft-stream.js";
 import { resolveTelegramMessageCacheScope } from "./message-cache-persistence.js";
 import { createTelegramMessageCache } from "./message-cache.js";
@@ -121,12 +124,7 @@ describe("Telegram quote selection and accepted reply targets through HTTP", () 
           expect(fields).not.toHaveProperty("reply_parameters");
           expect(fields).not.toHaveProperty("reply_to_message_id");
         } else {
-          const reply = fields.reply_parameters;
-          expect(
-            reply && typeof reply === "object" && "message_id" in reply
-              ? reply.message_id
-              : fields.reply_to_message_id,
-          ).toBe(context.msg.message_id);
+          expect(telegramReplyId(fields)).toBe(context.msg.message_id);
         }
       }
     },
@@ -170,11 +168,7 @@ describe("Telegram quote selection and accepted reply targets through HTTP", () 
       expect(sends).toHaveLength(1);
       const fields = sends[0]!.fields;
       const reply = fields.reply_parameters;
-      expect(
-        reply && typeof reply === "object" && "message_id" in reply
-          ? reply.message_id
-          : fields.reply_to_message_id,
-      ).toBe(
+      expect(telegramReplyId(fields)).toBe(
         selection === "current" ? context.msg.message_id : selection === "explicit" ? 9002 : 9001,
       );
       if (selection === "quote") {
@@ -230,7 +224,6 @@ describe("Telegram quote selection and accepted reply targets through HTTP", () 
             progressText: "Checking the requested result.",
           });
           await waitForBotApiCall((call) => call.method === "sendMessage");
-          // Wait for receipt adoption, not just the server accepting the card.
           await Promise.all(draftStreams.map((stream) => stream.waitForInFlight()));
           expect(draftStreams.some((stream) => stream.hasConsumedReplyTarget())).toBe(true);
           expect(acceptedCalls.find((call) => call.method === "sendMessage")?.fields).toMatchObject(
@@ -254,7 +247,6 @@ describe("Telegram quote selection and accepted reply targets through HTTP", () 
           cfg: { messages: { groupChat: { visibleReplies: "automatic" } } },
           finalReply: {
             text: finalText,
-            // The synthetic resolver supplies the target normally added by applyReplyTagsToPayload.
             replyToId: String(finalTarget),
           },
         },
@@ -265,12 +257,7 @@ describe("Telegram quote selection and accepted reply targets through HTTP", () 
       expect(finalAt).toBeGreaterThanOrEqual(0);
       const fields = acceptedCalls[finalAt]!.fields;
       expect(fields.message_thread_id).toBe(15);
-      const reply = fields.reply_parameters;
-      expect(
-        reply && typeof reply === "object" && "message_id" in reply
-          ? reply.message_id
-          : fields.reply_to_message_id,
-      ).toBe(finalTarget);
+      expect(telegramReplyId(fields)).toBe(finalTarget);
       const retiredAt = acceptedCalls.findIndex((call) => call.method === "deleteMessage");
       expect(retiredAt).toBeGreaterThan(finalAt);
       expect([...visibleMessages.values()]).toEqual([finalText]);
@@ -334,7 +321,6 @@ describe("Telegram quote selection and accepted reply targets through HTTP", () 
           quote_entities: [{ type: "bold", offset: 2, length: 5 }],
         });
         expect(sends.filter((call) => call.fields.text === "The selected answer.")).toHaveLength(1);
-        // Changing the target retires the old preview after its minimum visible dwell.
         await vi.advanceTimersByTimeAsync(4_000);
         await waitForBotApiCall(
           (call) => call.method === "deleteMessage" && Number(call.fields.message_id) === 1,
@@ -453,7 +439,6 @@ describe("Telegram quote selection and accepted reply targets through HTTP", () 
         await waitForBotApiCall(
           (call) => call.method === "sendMessage" && String(call.fields.text).includes("Exec"),
         );
-        // Exercise target reuse after receipt adoption, not rotation during an unresolved send.
         await Promise.all(draftStreams.map((stream) => stream.waitForInFlight()));
         await options?.onAssistantMessageStart?.();
         await options?.onPartialReply?.({ text: preview, delta: preview });
@@ -909,7 +894,6 @@ describe("Telegram quote selection and accepted reply targets through HTTP", () 
             expect(ref).toBe(channelOptions?.hasRepliedRef);
             expect(ref).not.toBe(previousRef);
 
-            // The shared message-tool resolver owns consumption; dispatch owns reset.
             ref.value = true;
             expect(channelOptions?.hasRepliedRef?.value).toBe(true);
 

@@ -32,7 +32,6 @@ type LoginShellEnvProbePurpose = "environment-import" | "path";
 function resolveShellExecEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const execEnv = sanitizeHostExecEnv({ baseEnv: env });
 
-  // Startup-file resolution must stay pinned to the real user home.
   const home = os.homedir().trim();
   if (home) {
     execEnv.HOME = home;
@@ -40,7 +39,6 @@ function resolveShellExecEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
     delete execEnv.HOME;
   }
 
-  // Avoid zsh startup-file redirection via env poisoning.
   delete execEnv.ZDOTDIR;
   return execEnv;
 }
@@ -75,7 +73,6 @@ function isTrustedShellPath(shell: string): boolean {
     return false;
   }
 
-  // Primary trust anchor: shell registered in /etc/shells.
   const registeredShells = readEtcShells();
   return registeredShells?.has(shell) === true;
 }
@@ -96,15 +93,11 @@ type LoginShellExecParams = {
 };
 
 function createLoginShellExecSpec(params: LoginShellExecParams) {
-  // Explicit imports reproduce the user's interactive Bash startup; PATH discovery must not run
-  // interactive startup files during ordinary command execution.
   const useInteractiveBash =
     params.purpose === "environment-import" && path.basename(params.shell) === "bash";
   const args = useInteractiveBash
     ? ["-lic", LOGIN_SHELL_ENV_COMMAND]
     : ["-l", "-c", LOGIN_SHELL_ENV_COMMAND];
-  // Login shells must not take the CLI's controlling terminal. execFileSync forwards
-  // detached to spawnSync, but its options type omits it.
   const options: ExecFileSyncOptionsWithBufferEncoding & {
     detached: true;
     maxBuffer: number;
@@ -127,7 +120,6 @@ function execLoginShellEnvZeroAsync(params: LoginShellExecParams): Promise<Buffe
   return new Promise((resolve, reject) => {
     let exited = false;
     let outputTimeout: ReturnType<typeof setTimeout> | undefined;
-    // execFile discards stdio and detached. spawn preserves the sync probe's terminal isolation.
     const child = spawn(shell, args, options);
     const discardOutput = () => {
       child.stdout.destroy();
@@ -158,8 +150,6 @@ function execLoginShellEnvZeroAsync(params: LoginShellExecParams): Promise<Buffe
       discardOutput();
       reject(error);
     });
-    // A spawn timeout only sends SIGTERM; startup may ignore it and never emit exit.
-    // Keep the deadline owned here until the shell and its output have settled.
     if (options.timeout > 0) {
       outputTimeout = setTimeout(() => {
         reject(new Error("Login-shell environment check timed out"));
@@ -171,14 +161,12 @@ function execLoginShellEnvZeroAsync(params: LoginShellExecParams): Promise<Buffe
     }
     child.once("exit", () => {
       exited = true;
-      // A timed-out shell's descendants must not hold its output pipes open.
       if (child.killed) {
         discardOutput();
       }
     });
     child.once("close", (code, signal) => {
       clearTimeout(outputTimeout);
-      // spawn owns the timeout; even a shell that exits zero after SIGTERM failed the probe.
       if (overflow || child.killed || signal || code !== 0) {
         reject(new Error("Login-shell environment check failed"));
       } else {
@@ -190,8 +178,6 @@ function execLoginShellEnvZeroAsync(params: LoginShellExecParams): Promise<Buffe
 
 function parseShellEnv(stdout: Buffer): Map<string, string> {
   const shellEnv = new Map<string, string>();
-  // Startup files may write banners before our command. The leading NUL frames the env payload
-  // so that banner text cannot become part of its first key.
   const frameEnd = stdout.indexOf(0);
   if (frameEnd < 0) {
     return shellEnv;
@@ -274,7 +260,6 @@ function probeLoginShellEnv(
     const spec = createLoginShellExecSpec(request);
     const stdout = execFileSync(spec.shell, spec.args, spec.options);
     const shellEnv = parseShellEnv(stdout);
-    // Failed startup can recover on the next lookup; retain only successful probes.
     cache?.set(cacheKey, [...shellEnv.entries()]);
     return { ok: true, shellEnv };
   } catch (err) {
@@ -282,29 +267,18 @@ function probeLoginShellEnv(
   }
 }
 
-type ShellEnvFallbackResult =
-  | { ok: true; applied: string[]; skippedReason?: never }
-  | { ok: true; applied: []; skippedReason: "already-has-keys" | "disabled" }
-  | { ok: false; error: string; applied: [] };
-
 type ShellEnvFallbackOptions = Parameters<typeof getShellPathFromLoginShell>[0] & {
-  enabled: boolean;
   expectedKeys: string[];
   logger?: Pick<typeof console, "warn">;
 };
 
-export function loadShellEnvFallback(opts: ShellEnvFallbackOptions): ShellEnvFallbackResult {
+export function loadShellEnvFallback(opts: ShellEnvFallbackOptions): string[] {
   const logger = opts.logger ?? console;
-
-  if (!opts.enabled) {
-    lastAppliedKeys = [];
-    return { ok: true, applied: [], skippedReason: "disabled" };
-  }
 
   const missingExpectedKeys = opts.expectedKeys.filter((key) => !Object.hasOwn(opts.env, key));
   if (missingExpectedKeys.length === 0) {
     lastAppliedKeys = [];
-    return { ok: true, applied: [], skippedReason: "already-has-keys" };
+    return [];
   }
 
   const probe = probeLoginShellEnv({
@@ -315,7 +289,7 @@ export function loadShellEnvFallback(opts: ShellEnvFallbackOptions): ShellEnvFal
   if (!probe.ok) {
     logger.warn(`[openclaw] shell env fallback failed: ${probe.error}`);
     lastAppliedKeys = [];
-    return { ok: false, error: probe.error, applied: [] };
+    return [];
   }
 
   const applied: string[] = [];
@@ -329,7 +303,7 @@ export function loadShellEnvFallback(opts: ShellEnvFallbackOptions): ShellEnvFal
   }
 
   lastAppliedKeys = applied;
-  return { ok: true, applied };
+  return applied;
 }
 
 export function shouldEnableShellEnvFallback(env: NodeJS.ProcessEnv): boolean {
@@ -378,7 +352,6 @@ export function getShellPathFromLoginShell(opts: {
   return cachedShellPath;
 }
 
-/** Prepare the synchronous executable resolvers without blocking their async caller. */
 export function prepareShellPathFromLoginShell(
   opts: Parameters<typeof getShellPathFromLoginShell>[0],
 ): Promise<string | null> {
@@ -397,7 +370,6 @@ export function prepareShellPathFromLoginShell(
   const probe = execLoginShellEnvZeroAsync(request).then(parseShellEnv);
   const result = probe
     .then((shellEnv) => {
-      // A synchronous cold caller may have completed while this probe was in flight.
       if (cachedShellPath === undefined) {
         cachedShellPath = shellEnv.get("PATH")?.trim() || null;
       }
@@ -411,7 +383,6 @@ export function prepareShellPathFromLoginShell(
 
 type UserShellExecutableResolution = {
   executable: string;
-  /** Present only when the login-shell PATH selected the executable. */
   pathEnv?: string;
 };
 
@@ -446,6 +417,10 @@ export function resolveExecutableFromUserShellPath(
     return { executable: resolved, pathEnv: shellPath };
   }
   return direct ? { executable: direct } : undefined;
+}
+
+export function isShellEnvAppliedKey(key: string): boolean {
+  return lastAppliedKeys.includes(key);
 }
 
 export function getShellEnvAppliedKeys(): string[] {

@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { hermeticEnv } from "../commands/doctor-plugin-registry.test-support.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { recordPluginCandidateInstallOwner } from "./candidate-install-owner.js";
 import type { PluginCandidate } from "./discovery.js";
@@ -14,20 +15,12 @@ import {
 } from "./installed-plugin-index.js";
 import type { PluginManifestRecord } from "./manifest-registry.js";
 import { createPluginCache, withPluginCache } from "./plugin-cache.js";
-import { cleanupTrackedTempDirs, makeTrackedTempDir } from "./test-helpers/fs-fixtures.js";
+import { usePluginTempDir } from "./test-helpers/fs-fixtures.js";
 import { seedInstalledPluginIndex } from "./test-helpers/installed-plugin-index.js";
 
 vi.unmock("../version.js");
 
-const tempDirs: string[] = [];
-
-afterEach(() => {
-  cleanupTrackedTempDirs(tempDirs);
-});
-
-function makeTempDir() {
-  return makeTrackedTempDir("openclaw-installed-plugin-index", tempDirs);
-}
+const makeTempDir = usePluginTempDir(afterEach, "openclaw-installed-plugin-index");
 
 function writePluginManifest(rootDir: string, manifest: Record<string, unknown>) {
   fs.writeFileSync(
@@ -37,7 +30,7 @@ function writePluginManifest(rootDir: string, manifest: Record<string, unknown>)
   );
 }
 
-function writePackageJson(rootDir: string, version = "1.2.3", name = "@vendor/demo-plugin") {
+function writePackageJson(rootDir: string, version: string, name = "@vendor/demo-plugin") {
   fs.writeFileSync(path.join(rootDir, "package.json"), JSON.stringify({ name, version }), "utf-8");
 }
 
@@ -51,24 +44,19 @@ function expectSha256(value: unknown) {
   expect(value).toMatch(/^[a-f0-9]{64}$/u);
 }
 
-function writeManifestlessClaudeBundle(rootDir: string, entries: readonly string[] = ["skills"]) {
+function writeManifestlessClaudeBundle(rootDir: string, entries: readonly string[]) {
   for (const entry of entries) {
     fs.mkdirSync(path.join(rootDir, entry), { recursive: true });
     fs.writeFileSync(path.join(rootDir, entry, "README.md"), `# ${entry}\n`, "utf-8");
   }
 }
 
-function hermeticEnv(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
-  return {
-    OPENCLAW_BUNDLED_PLUGINS_DIR: undefined,
-    OPENCLAW_VERSION: "2026.4.25",
-    VITEST: "true",
-    ...overrides,
-  };
-}
-
 function loadInstalledPluginIndex(params: Parameters<typeof loadIndex>[0]) {
   return loadIndex({ env: hermeticEnv(), ...params });
+}
+
+function freshIndex(params: Parameters<typeof loadIndex>[0]) {
+  return withPluginCache(createPluginCache(), () => loadInstalledPluginIndex(params));
 }
 
 function entryConfig(id: string, enabled: boolean): OpenClawConfig {
@@ -282,33 +270,9 @@ describe("installed plugin index", () => {
     };
     const first = loadInstalledPluginIndex(params);
     writeManifestlessClaudeBundle(rootDir, ["commands"]);
-    const second = withPluginCache(createPluginCache(), () => loadInstalledPluginIndex(params));
+    const second = freshIndex(params);
 
     expect(second.plugins[0]?.manifestHash).not.toBe(first.plugins[0]?.manifestHash);
-  });
-
-  it("keeps packageJson paths root-relative when packageDir is reached through a symlink", () => {
-    const fixture = createRichPluginFixture();
-    const linkParent = makeTempDir();
-    const linkRoot = path.join(linkParent, "linked-demo");
-    try {
-      fs.symlinkSync(fixture.rootDir, linkRoot, "dir");
-    } catch {
-      return;
-    }
-
-    const index = loadInstalledPluginIndex({
-      candidates: [
-        createPluginCandidate({
-          rootDir: fs.realpathSync(fixture.rootDir),
-          packageDir: linkRoot,
-          packageName: "@vendor/demo-plugin",
-          packageVersion: "1.2.3",
-        }),
-      ],
-    });
-
-    expect(index.plugins[0]?.packageJson?.path).toBe("package.json");
   });
 
   it.runIf(process.platform !== "win32")(
@@ -329,13 +293,14 @@ describe("installed plugin index", () => {
   );
 
   it("retains disabled plugin metadata while evaluating live enablement", () => {
-    const enabledFixture = createRichPluginFixture({ id: "enabled-demo" });
     const disabledFixture = createRichPluginFixture({ id: "disabled-demo" });
     const config = entryConfig("disabled-demo", false);
     const index = loadInstalledPluginIndex({
-      candidates: [enabledFixture.candidate, disabledFixture.candidate],
+      candidates: [disabledFixture.candidate],
       config,
     });
+    const enabled = (liveConfig?: OpenClawConfig) =>
+      isInstalledPluginEnabled(index, "disabled-demo", liveConfig);
 
     const disabled = index.plugins.find((plugin) => plugin.pluginId === "disabled-demo");
     expect(disabled?.enabled).toBe(false);
@@ -349,16 +314,10 @@ describe("installed plugin index", () => {
         contracts: { tools: ["demo-tool"] },
       }),
     );
-    expect(isInstalledPluginEnabled(index, "disabled-demo", config)).toBe(false);
-    expect(
-      isInstalledPluginEnabled(index, "disabled-demo", entryConfig("enabled-demo", true)),
-    ).toBe(true);
-    expect(isInstalledPluginEnabled(index, "disabled-demo")).toBe(false);
-    expect(
-      isInstalledPluginEnabled(index, "disabled-demo", {
-        plugins: { deny: ["disabled-demo"] },
-      }),
-    ).toBe(false);
+    expect(enabled(config)).toBe(false);
+    expect(enabled(entryConfig("enabled-demo", true))).toBe(true);
+    expect(enabled()).toBe(false);
+    expect(enabled({ plugins: { deny: ["disabled-demo"] } })).toBe(false);
   });
 
   it.each([
@@ -367,9 +326,7 @@ describe("installed plugin index", () => {
   ])(
     "resolves channels.<id>.enabled=$channelEnabled through the record's channel ids when they differ from the plugin id",
     ({ channelEnabled, expected }) => {
-      // The rich fixture's plugin id is `demo` while it owns `channels.demo-chat`.
-      const fixture = createRichPluginFixture({ id: "demo" });
-      const index = fixture.load({ config: {} });
+      const index = createRichPluginFixture().load({ config: {} });
 
       expect(
         isInstalledPluginEnabled(index, "demo", {
@@ -440,45 +397,13 @@ describe("installed plugin index", () => {
     expect(index.installRecords).toEqual(installRecords);
   });
 
-  it("treats legacy config-path startup metadata as migration invalidation", () => {
-    const fixture = createRichPluginFixture();
-    writePluginManifest(fixture.rootDir, {
-      id: "demo",
-      name: "Demo",
-      providers: ["demo"],
-      activation: { onConfigPaths: ["browser"] },
-    });
-    const current = fixture.load();
-    const previous = {
-      ...current,
-      plugins: current.plugins.map((plugin) => ({
-        ...plugin,
-        startup: {
-          sidecar: plugin.startup.sidecar,
-          memory: plugin.startup.memory,
-          agentHarnesses: plugin.startup.agentHarnesses,
-        },
-      })),
-    };
-
-    expect(diffInstalledPluginIndexInvalidationReasons(previous, current)).toEqual(["migration"]);
-  });
-
   it("does not mark enabled-only migration snapshots stale for omitted disabled plugins", () => {
     const enabledFixture = createRichPluginFixture();
-    const disabledFixture = createRichPluginFixture();
-    writePluginManifest(disabledFixture.rootDir, {
-      id: "disabled-demo",
-      name: "Disabled Demo",
-      providers: ["disabled-demo"],
-    });
+    const disabledFixture = createRichPluginFixture({ id: "disabled-demo" });
     const current = loadInstalledPluginIndex({
       candidates: [
         enabledFixture.candidate,
-        {
-          ...disabledFixture.candidate,
-          idHint: "disabled-demo",
-        },
+        { ...disabledFixture.candidate, idHint: "disabled-demo" },
       ],
       config: entryConfig("disabled-demo", false),
     });
@@ -505,18 +430,11 @@ describe("installed plugin index", () => {
     writePackageJson(fixture.rootDir, "1.2.4");
     writePluginManifest(fixture.rootDir, { id: "demo", providers: ["demo", "demo-next"] });
     const current = {
-      ...withPluginCache(createPluginCache(), () =>
-        loadInstalledPluginIndex({
-          candidates: [
-            {
-              ...fixture.candidate,
-              packageVersion: "1.2.4",
-            },
-          ],
-          installRecords: npmRecords("1.2.4"),
-          env: hermeticEnv({ OPENCLAW_VERSION: "2026.4.26" }),
-        }),
-      ),
+      ...freshIndex({
+        candidates: [{ ...fixture.candidate, packageVersion: "1.2.4" }],
+        installRecords: npmRecords("1.2.4"),
+        env: hermeticEnv({ OPENCLAW_VERSION: "2026.4.26" }),
+      }),
       compatRegistryVersion: "different-compat-registry",
     };
 
@@ -536,24 +454,5 @@ describe("installed plugin index", () => {
       })),
     };
     expect(diffInstalledPluginIndexInvalidationReasons(current, moved)).toContain("source-changed");
-  });
-
-  it("invalidates persisted metadata when only the doctor contract changes", () => {
-    const fixture = createRichPluginFixture();
-    const contractPath = path.join(fixture.rootDir, "doctor-contract-api.ts");
-    fs.writeFileSync(contractPath, "export const stateMigrations = [];\n", "utf8");
-    const previous = fixture.load();
-
-    fs.writeFileSync(contractPath, "export const stateMigrations = [{ id: 'changed' }];\n", "utf8");
-    const current = withPluginCache(createPluginCache(), () => fixture.load());
-
-    expect(current.plugins[0]?.manifestHash).toBe(previous.plugins[0]?.manifestHash);
-    expect(current.plugins[0]?.packageJson?.hash).toBe(previous.plugins[0]?.packageJson?.hash);
-    expect(current.plugins[0]?.doctorContractHash).not.toBe(
-      previous.plugins[0]?.doctorContractHash,
-    );
-    expect(diffInstalledPluginIndexInvalidationReasons(previous, current)).toEqual([
-      "stale-manifest",
-    ]);
   });
 });

@@ -9,19 +9,6 @@ type QrPngRenderOptions = {
   marginModules?: number;
 };
 
-/** Temp-file write options kept to filename segments so callers cannot choose parent paths. */
-type QrPngTempFileOptions = QrPngRenderOptions & {
-  tmpRoot: string;
-  dirPrefix: string;
-  fileName?: string;
-};
-
-type QrPngTempFile = {
-  filePath: string;
-  dirPath: string;
-  mediaLocalRoots: string[];
-};
-
 function resolveQrPngIntegerOption(name: string, input: number, min: number, max: number): number {
   if (!Number.isFinite(input)) {
     throw new RangeError(`${name} must be a finite number.`);
@@ -53,7 +40,6 @@ async function renderQrPngBuffer(
   });
 }
 
-/** Renders QR text as raw PNG base64 after validating bounded renderer options. */
 export async function renderQrPngBase64(
   input: string,
   opts: QrPngRenderOptions = {},
@@ -68,18 +54,26 @@ export async function renderQrPngDataUrl(
   return `${QR_PNG_DATA_URL_PREFIX}${await renderQrPngBase64(input, opts)}`;
 }
 
-/** Writes QR PNG output into a scoped temp directory and returns that directory as a media root. */
 export async function writeQrPngTempFile(
   input: string,
-  opts: QrPngTempFileOptions,
-): Promise<QrPngTempFile> {
+  opts: QrPngRenderOptions & {
+    tmpRoot: string;
+    dirPrefix: string;
+    fileName?: string;
+  },
+): Promise<{
+  filePath: string;
+  dirPath: string;
+  mediaLocalRoots: string[];
+}> {
   const dirPrefix = resolveQrTempPathSegment("dirPrefix", opts.dirPrefix);
   const fileName = resolveQrTempPathSegment("fileName", opts.fileName ?? "qr.png");
   const png = await renderQrPngBuffer(input, opts);
   const workspace = await tempWorkspace({ rootDir: opts.tmpRoot, prefix: dirPrefix });
   const dirPath = workspace.dir;
   try {
-    const filePath = await workspace.write(fileName, png);
+    const filePath = workspace.path(fileName);
+    await workspace.store.write(path.basename(filePath), png, { durable: false });
     return {
       filePath,
       dirPath,

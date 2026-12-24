@@ -35,7 +35,8 @@ vi.mock("../../agents/agent-scope.js", async () => {
   };
 });
 
-vi.mock("../../infra/session-cost-usage.js", () => ({
+vi.mock("../../infra/session-cost-usage.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../infra/session-cost-usage.js")>()),
   loadSessionCostSummary: loadSessionCostSummaryMock,
   loadCostUsageSummary: loadCostUsageSummaryMock,
 }));
@@ -91,7 +92,7 @@ function setTarget(params: HandleCommandsParams, target: SessionEntry) {
   params.sessionStore = { [params.sessionKey]: target };
 }
 
-function buildCostTotals(overrides: Partial<CostUsageTotals> = {}): CostUsageTotals {
+function buildCostTotals(overrides: Partial<CostUsageTotals>): CostUsageTotals {
   return {
     input: 0,
     output: 0,
@@ -104,6 +105,7 @@ function buildCostTotals(overrides: Partial<CostUsageTotals> = {}): CostUsageTot
     cacheReadCost: 0,
     cacheWriteCost: 0,
     missingCostEntries: 0,
+    cacheUnmeasuredInput: 0,
     ...overrides,
   };
 }
@@ -126,6 +128,21 @@ describe("handleUsageCommand", () => {
       daily: [],
       totals: buildCostTotals({ totalCost: 4.56 }),
     });
+  });
+
+  it("shows tokens for an unpriced session and a lower bound for mixed days", async () => {
+    loadSessionCostSummaryMock.mockResolvedValue(
+      buildCostTotals({ totalTokens: 120, missingCostEntries: 1 }),
+    );
+    loadCostUsageSummaryMock.mockResolvedValue({
+      updatedAt: 0,
+      days: 30,
+      daily: [],
+      totals: buildCostTotals({ totalCost: 1.23, missingCostEntries: 1 }),
+    });
+    const result = await handleUsageCommand(buildUsageParams(), true);
+    expect(result?.reply?.text).toContain("Session Unpriced · 120 tokens");
+    expect(result?.reply?.text).toContain("Last 30d ≥ $1.23 (partial)");
   });
 
   it("uses the canonical target session agent for /usage cost", async () => {
@@ -238,29 +255,35 @@ describe("handleFastCommand", () => {
     });
   });
 
-  it("keeps the /fast ultrafast reply without a target entry", async () => {
-    const params = fastParams("/fast ultrafast", { sessionEntry: undefined });
+  it.each(["/fast ultrafast", "/fast ultra", "/fast ULTRA"])(
+    "keeps the %s reply without a target entry",
+    async (command) => {
+      const params = fastParams(command, { sessionEntry: undefined });
 
-    expect(await handleFastCommand(params, true)).toEqual({
-      shouldContinue: false,
-      reply: { text: "⚙️ Ultrafast mode enabled." },
-    });
-    expect(params.sessionStore).toBeUndefined();
-    expect(resolveFastModeStateMock).not.toHaveBeenCalled();
-  });
+      expect(await handleFastCommand(params, true)).toEqual({
+        shouldContinue: false,
+        reply: { text: "⚙️ Ultrafast mode enabled." },
+      });
+      expect(params.sessionStore).toBeUndefined();
+      expect(resolveFastModeStateMock).not.toHaveBeenCalled();
+    },
+  );
 
-  it("rejects an invalid /fast mode without mutating the target", async () => {
-    const target = entry({ updatedAt: 1, fastMode: true });
-    const params = fastParams("/fast invalid", { sessionEntry: target });
-    setTarget(params, target);
+  it.each(["/fast invalid", "/fast ultr", "/fast ultra-fast"])(
+    "rejects invalid %s without mutating the target",
+    async (command) => {
+      const target = entry({ updatedAt: 1, fastMode: true });
+      const params = fastParams(command, { sessionEntry: target });
+      setTarget(params, target);
 
-    expect(await handleFastCommand(params, true)).toEqual({
-      shouldContinue: false,
-      reply: { text: "⚙️ Usage: /fast status|auto|on|off|ultrafast|default" },
-    });
-    expect(target).toEqual({ sessionId: "target-session", updatedAt: 1, fastMode: true });
-    expect(resolveFastModeStateMock).not.toHaveBeenCalled();
-  });
+      expect(await handleFastCommand(params, true)).toEqual({
+        shouldContinue: false,
+        reply: { text: "⚙️ Usage: /fast status|auto|on|off|ultrafast|default" },
+      });
+      expect(target).toEqual({ sessionId: "target-session", updatedAt: 1, fastMode: true });
+      expect(resolveFastModeStateMock).not.toHaveBeenCalled();
+    },
+  );
 
   it("reports a /fast default persistence conflict", async () => {
     await withTempDir("openclaw-fast-conflict-", async (dir) => {

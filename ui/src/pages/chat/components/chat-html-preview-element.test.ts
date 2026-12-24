@@ -1,14 +1,17 @@
-/* @vitest-environment jsdom */
 import type {
   CanvasDocumentViewResult,
   SessionsFilesAssetsResult,
+  SessionsFilesPreviewResult,
 } from "@openclaw/gateway-protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ApplicationContext } from "../../../app/context.ts";
 import { bumpCanvasWidgetFrameConnectionGeneration } from "../../../lib/chat/canvas-widget-frame-generation.ts";
+import { WIDGET_LOAD_TIMEOUT_MS } from "../../../lib/widget-sandbox-host.ts";
 import { createApplicationContextProvider } from "../../../test-helpers/application-context.ts";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import type { ChatHtmlPreviewElement } from "./chat-html-preview-element.tsx";
+/* @vitest-environment jsdom */
+import panelLoadingStyles from "../../../styles/panel-loading-skeleton.css?inline";
 import "./chat-html-preview-element.tsx";
 
 const source =
@@ -18,6 +21,7 @@ const metadata: CanvasDocumentViewResult = {
   sandboxUrl: "/mcp-app-sandbox?frames=none",
   sandboxPort: 8444,
 };
+const previewSandboxPath = "/__openclaw__/file-preview/connection/grant-1/report/preview.html";
 
 function mount(request = vi.fn().mockResolvedValue(metadata), html = source) {
   const listeners = new Set<() => void>();
@@ -224,7 +228,10 @@ describe("ordinary HTML preview transport", () => {
     );
     expect(frame.src).toBe("http://gateway.example:8444/mcp-app-sandbox?frames=none");
     expect(frame.hasAttribute("srcdoc")).toBe(false);
-    expect(view.querySelector("h1, style, script")).toBeNull();
+    expect(view.querySelector("h1, script")).toBeNull();
+    expect(Array.from(view.querySelectorAll("style"), (style) => style.textContent)).toEqual([
+      panelLoadingStyles,
+    ]);
     const post = vi.spyOn(frame.contentWindow!, "postMessage");
     message(frame, ready(frame), { origin: "https://wrong.example" });
     message(frame, ready(frame), { source: window });
@@ -289,8 +296,39 @@ describe("ordinary HTML preview transport", () => {
       path: "/sender/report/index.html",
       refs: ["a.png", "missing.png"],
     });
-    expect(assetStatus(view)?.textContent).toContain("Some assets couldn't be loaded (1)");
+    expect(assetStatus(view)?.textContent).toContain(
+      "Linked files missing from Preview: 1. Switch to Source to see the HTML.",
+    );
     expect(view.html).toBe(html);
+  });
+
+  it("previews a Gateway document's raw HTML, then inlines its resources for the sandbox", async () => {
+    const html = '<img src="chart.svg">';
+    const canvas = Promise.resolve({ ...metadata, html });
+    const request = vi.fn(() => canvas);
+    const fetchAsset = vi.fn(
+      async (_url: URL) => new Response("<svg/>", { headers: { "content-type": "image/svg+xml" } }),
+    );
+    vi.stubGlobal("fetch", fetchAsset);
+    const { view } = mount(request, html);
+    view.assetBaseUrl = "/__openclaw__/canvas/documents/cv/index.html";
+    await view.updateComplete;
+    await canvas;
+    await view.updateComplete;
+    const frame = view.querySelector("iframe")!;
+    const transfer = Promise.withResolvers<unknown>();
+    vi.spyOn(frame.contentWindow!, "postMessage").mockImplementation((value: unknown) =>
+      transfer.resolve(value),
+    );
+    message(frame, ready(frame));
+    expect(await transfer.promise).toMatchObject({
+      params: { html: `<img src="data:image/svg+xml;base64,${btoa("<svg/>")}">` },
+    });
+    expect(request).toHaveBeenCalledWith("canvas.document.preview", { html }, expect.anything());
+    expect(fetchAsset.mock.calls[0]?.[0]).toMatchObject({
+      pathname: "/__openclaw__/canvas/documents/cv/chart.svg",
+    });
+    vi.unstubAllGlobals();
   });
 
   it("retires an asset response when the same document moves to another owner", async () => {
@@ -333,6 +371,236 @@ describe("ordinary HTML preview transport", () => {
     expect(oldPost).not.toHaveBeenCalled();
     expect(assetStatus(view)).toBeNull();
   });
+
+  it.each(["close", "mode", "source", "client", "retry"])(
+    "releases a CSP preview grant through its original owner on %s",
+    async (change) => {
+      const html =
+        '<meta http-equiv="Content-Security-Policy" content="script-src \'self\'"><script defer src="app.js"></script>';
+      let issued = 0;
+      const request = vi.fn(async (method: string) => {
+        if (method === "canvas.document.preview") {
+          return { ...metadata, html };
+        }
+        if (method === "sessions.files.preview") {
+          const previewId = `grant-${++issued}`;
+          return {
+            status: "ready",
+            html,
+            omitted: 0,
+            previewId,
+            sandboxPath: previewSandboxPath.replace("grant-1", previewId),
+          };
+        }
+        if (method === "sessions.files.preview.release") {
+          return { released: true };
+        }
+        throw new Error(`Unexpected method: ${method}`);
+      });
+      const { view, context, notify } = mount(request, html);
+      const fileSource = {
+        sessionKey: "agent:old:main",
+        path: "/report/index.html",
+        messageEntryId: "entry",
+      };
+      view.sessionFileSource = fileSource;
+      const frame = await frameFor(view);
+      expect(frame.src).toBe(`http://gateway.example:8444${previewSandboxPath}`);
+      const [transfer] = await transferFrom(frame);
+      expect(transfer.params.html).toBe(html);
+      expect(view.html).toBe(html);
+      expect(request).toHaveBeenCalledWith("sessions.files.preview", {
+        ...fileSource,
+        html,
+        allowScripts: true,
+      });
+      if (change === "close") {
+        view.remove();
+      }
+      if (change === "mode") {
+        view.embedSandboxMode = "strict";
+      }
+      if (change === "source") {
+        view.sessionFileSource = { ...fileSource, sessionKey: "agent:new:main" };
+      }
+      if (change === "client") {
+        context.gateway.snapshot.client = {
+          request: vi.fn(async (method: string) =>
+            method === "canvas.document.preview"
+              ? { ...metadata, html }
+              : { status: "unsupported", html, omitted: 0 },
+          ),
+        };
+        notify();
+      }
+      if (change === "retry") {
+        frame.dispatchEvent(new Event("error"));
+        await view.updateComplete;
+        view.querySelector("button")!.click();
+      }
+      await waitForSolid(() =>
+        expect(request).toHaveBeenCalledWith("sessions.files.preview.release", {
+          ...fileSource,
+          previewId: "grant-1",
+        }),
+      );
+      expect(
+        request.mock.calls.filter(([method]) => method === "sessions.files.preview.release"),
+      ).toHaveLength(1);
+      if (change === "mode") {
+        await waitForSolid(() => expect(view.querySelector("iframe")?.src).toContain("grant-2"));
+        const [strictTransfer] = await transferFrom(view.querySelector("iframe")!);
+        expect(strictTransfer.params).toMatchObject({ html, allowScripts: false });
+      }
+    },
+  );
+
+  it.each(["client", "mode", "close"])(
+    "releases a late grant after %s replacement before creating its frame",
+    async (change) => {
+      const html =
+        '<meta http-equiv="Content-Security-Policy" content="script-src \'self\'"><script src="app.js"></script>';
+      const pending = Promise.withResolvers<SessionsFilesPreviewResult>();
+      let requested = false;
+      const request = vi.fn((method: string) => {
+        if (method === "canvas.document.preview") {
+          return Promise.resolve({ ...metadata, html });
+        }
+        if (method === "sessions.files.preview") {
+          if (requested) {
+            return Promise.resolve({ status: "unsupported", html, omitted: 0 });
+          }
+          requested = true;
+          return pending.promise;
+        }
+        return Promise.resolve({ released: true });
+      });
+      const { view, context, notify } = mount(request, html);
+      const fileSource = { sessionKey: "agent:old:main", path: "/report/index.html" };
+      view.sessionFileSource = fileSource;
+      await waitForSolid(() =>
+        expect(request).toHaveBeenCalledWith("sessions.files.preview", {
+          ...fileSource,
+          html,
+          allowScripts: true,
+        }),
+      );
+      expect(view.querySelector("iframe")).toBeNull();
+      const replacementRequest = vi.fn(async (method: string) =>
+        method === "canvas.document.preview"
+          ? { ...metadata, html }
+          : { status: "unsupported", html, omitted: 0 },
+      );
+      if (change === "client") {
+        context.gateway.snapshot.client = { request: replacementRequest };
+        notify();
+      } else if (change === "mode") {
+        view.embedSandboxMode = "strict";
+      } else {
+        view.remove();
+      }
+      pending.resolve({
+        status: "ready",
+        html: "<p>Retired</p>",
+        omitted: 0,
+        previewId: "late",
+        sandboxPath: previewSandboxPath,
+      });
+      await waitForSolid(() =>
+        expect(request).toHaveBeenCalledWith("sessions.files.preview.release", {
+          ...fileSource,
+          previewId: "late",
+        }),
+      );
+      if (change !== "close") {
+        const frame = await frameFor(view);
+        expect(frame.src).toBe("http://gateway.example:8444/mcp-app-sandbox?frames=none");
+        const [transfer] = await transferFrom(frame);
+        expect(transfer.params.html).toBe(html);
+      } else {
+        expect(view.querySelector("iframe")).toBeNull();
+      }
+      expect(
+        replacementRequest.mock.calls.some(
+          ([method]) => method === "sessions.files.preview.release",
+        ),
+      ).toBe(false);
+    },
+  );
+
+  it("releases the grant when its sandbox URL fails isolation validation", async () => {
+    const html = '<meta http-equiv="Content-Security-Policy" content="default-src none">';
+    const request = vi.fn(async (method: string) => {
+      if (method === "canvas.document.preview") {
+        return { ...metadata, html };
+      }
+      if (method === "sessions.files.preview") {
+        return {
+          status: "ready",
+          html,
+          omitted: 0,
+          previewId: "invalid",
+          sandboxPath: "https://other.example/preview.html",
+        };
+      }
+      return { released: true };
+    });
+    const { view } = mount(request, html);
+    const fileSource = { sessionKey: "agent:main:main", path: "/report/index.html" };
+    view.sessionFileSource = fileSource;
+    await waitForSolid(() => {
+      expect(view.querySelector('[role="alert"]')?.textContent).toContain(
+        "Sandbox host URL is invalid",
+      );
+      expect(request).toHaveBeenCalledWith("sessions.files.preview.release", {
+        ...fileSource,
+        previewId: "invalid",
+      });
+    });
+    expect(view.querySelector("iframe")).toBeNull();
+  });
+
+  it("prepares in-page links for unsupported CSP while retaining original source bytes", async () => {
+    const html =
+      '<meta http-equiv="Content-Security-Policy" content="script-src https://example.test"><script src="app.js"></script><a href="#details">Details</a><a target="_blank" href="#details">Other</a><a download href="#details">Download</a>';
+    const request = vi.fn(async (method: string) =>
+      method === "canvas.document.preview"
+        ? { ...metadata, html }
+        : { status: "unsupported", html, omitted: 0 },
+    );
+    const { view } = mount(request, html);
+    view.sessionFileSource = { sessionKey: "agent:main:main", path: "/report/index.html" };
+    const [transfer] = await transferFrom(await frameFor(view));
+    expect(transfer.params.html).toBe(
+      html.replace('<a href="#details">', '<a href="about:srcdoc#details">'),
+    );
+    expect(view.html).toBe(html);
+    await waitForSolid(() =>
+      expect(assetStatus(view)?.textContent).toContain("Switch to Source to see the HTML."),
+    );
+    expect(request.mock.calls.map(([method]) => method)).toEqual([
+      "canvas.document.preview",
+      "sessions.files.preview",
+    ]);
+  });
+
+  it.each([false, true])(
+    "limits CSP attachments only when they need relative assets (%s)",
+    async (relative) => {
+      const html =
+        '<meta http-equiv="Content-Security-Policy" content="default-src none">' +
+        (relative ? '<img src="image.png">' : "<p>Self-contained</p>");
+      const { view, request } = mount(vi.fn().mockResolvedValue({ ...metadata, html }), html);
+      const [transfer] = await transferFrom(await frameFor(view));
+      expect(transfer.params.html).toBe(html);
+      if (relative) {
+        expect(assetStatus(view)?.textContent).toContain("Switch to Source to see the HTML.");
+      } else {
+        expect(assetStatus(view)).toBeNull();
+      }
+      expect(request.mock.calls.map(([method]) => method)).toEqual(["canvas.document.preview"]);
+    },
+  );
 
   it("closes unsupported ports without lending prompt, wake, tools, board or theme APIs", async () => {
     const { view, request } = mount();
@@ -488,4 +756,79 @@ describe("ordinary HTML preview transport", () => {
     await frameFor(view);
     expect(request).toHaveBeenCalledTimes(3);
   });
+});
+
+describe("sandbox readiness timeout", () => {
+  it.each([
+    ["an inferred remote origin", undefined, true],
+    ["an explicit origin", "https://sbx.example", false],
+  ])("offers routing guidance only for %s", async (_name, sandboxOrigin, hint) => {
+    const readyTimers: (() => void)[] = [];
+    const realSetTimeout = window.setTimeout.bind(window);
+    vi.spyOn(window, "setTimeout").mockImplementation(((fn: () => void, delay?: number) => {
+      if (delay === WIDGET_LOAD_TIMEOUT_MS) {
+        readyTimers.push(fn);
+        return 0;
+      }
+      return realSetTimeout(fn, delay);
+    }) as typeof window.setTimeout);
+    const { view } = mount(vi.fn().mockResolvedValue({ ...metadata, sandboxOrigin }));
+    await frameFor(view);
+    await expect.poll(() => readyTimers.length).toBeGreaterThan(0);
+    readyTimers.forEach((fire) => fire());
+    await waitForSolid(() => {
+      expect(view.querySelector('[role="alert"]')).not.toBeNull();
+    });
+    expect(
+      view.querySelector("details")?.textContent?.includes("mcp.apps.sandboxOrigin") ?? false,
+    ).toBe(hint);
+    expect(view.querySelector("button")).not.toBeNull();
+  });
+});
+
+it("bootstraps ordinary previews but keeps capability file previews on their own sandbox origin", async () => {
+  const shell = "<p>Trusted shell</p>";
+  const origin = "https://sbx--5hc3teeyegqctvmnit76geymerpsvbtq.crabd.xyz";
+  const request = vi
+    .fn()
+    .mockResolvedValue({ ...metadata, sandboxOrigin: origin, sandboxShellHtml: shell });
+  const { view } = mount(request);
+  const frame = await frameFor(view);
+  const post = vi.spyOn(frame.contentWindow!, "postMessage");
+  message(frame, { method: "ui/notifications/sandbox-bootstrap-ready", params: { version: 1 } });
+  expect(post).toHaveBeenCalledWith(
+    { jsonrpc: "2.0", method: "ui/notifications/sandbox-bootstrap-shell", params: { html: shell } },
+    origin,
+  );
+  view.remove();
+
+  const authored =
+    '<meta http-equiv="Content-Security-Policy" content="script-src \'self\'"><script src="app.js"></script>';
+  const file = mount(
+    vi.fn(async (method) =>
+      method === "canvas.document.preview"
+        ? { ...metadata, html: authored, sandboxOrigin: origin, sandboxShellHtml: shell }
+        : {
+            status: "ready",
+            html: authored,
+            omitted: 0,
+            sandboxPath: previewSandboxPath,
+            sandboxOrigin: "https://files.example",
+          },
+    ),
+    authored,
+  );
+  file.view.sessionFileSource = {
+    sessionKey: "agent:main:main",
+    path: "/report/index.html",
+    messageEntryId: "entry",
+  };
+  const fileFrame = await frameFor(file.view);
+  expect(fileFrame.src).toBe("https://files.example" + previewSandboxPath);
+  const filePost = vi.spyOn(fileFrame.contentWindow!, "postMessage");
+  message(fileFrame, {
+    method: "ui/notifications/sandbox-bootstrap-ready",
+    params: { version: 1 },
+  });
+  expect(filePost).not.toHaveBeenCalled();
 });

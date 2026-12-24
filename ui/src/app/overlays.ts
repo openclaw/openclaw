@@ -4,10 +4,13 @@ import {
   type GatewayUpdateAvailableEventPayload,
 } from "../../../src/gateway/events.js";
 import { registerListener } from "../../../src/shared/listeners.js";
+import type { NodeListNode } from "../../../src/shared/node-list-types.js";
 import { t } from "../i18n/index.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import { showToast } from "../lib/toast.ts";
+import { pendingReconnectDispatch } from "./connection-bootstrap.ts";
 import {
+  canDecideApproval,
   clearExecApprovalTimers,
   clearResolvedExecApprovalPrompt,
   enqueueExecApprovalPrompt,
@@ -19,7 +22,7 @@ import {
 } from "./exec-approval.ts";
 import { gatewayPresentationScope } from "./gateway-presentation-scope.ts";
 import type { ApplicationGateway } from "./gateway.ts";
-import { readGatewayOperatorAccess } from "./operator-access.ts";
+import { hasOperatorReadAccess, readGatewayOperatorAccess } from "./operator-access.ts";
 import {
   createOverlayApprovalRefresher,
   readOverlayOperatorAccessTransition,
@@ -29,6 +32,7 @@ import {
   createApplicationUpdateOverlays,
   type ApplicationUpdateOverlayHooks,
 } from "./overlays-updates.ts";
+import { retryControlUiImport } from "./stale-chunk-reload.ts";
 
 export function createApplicationOverlays(
   gateway: ApplicationGateway,
@@ -51,9 +55,19 @@ export function createApplicationOverlays(
   let disposed = false;
   let activeClient = gateway.snapshot.client;
   let presentationScopeKey = gatewayPresentationScope(gateway).key;
-  let connectedSource: NonNullable<typeof activeClient> | null = null; // Retries start a new source epoch.
+  let connectedSource: NonNullable<typeof activeClient> | null = null;
   let connectedEpoch = 0;
   let operatorAccess = readGatewayOperatorAccess(gateway.snapshot);
+  const approvalNodeNames = new Map<string, string>();
+  const attemptedNodeIds = new Set<string>();
+  let nodeNameRequest: object | null = null;
+  const nodeAccessKey = (state: ApplicationGateway["snapshot"]) =>
+    JSON.stringify([
+      state.hello?.auth?.role,
+      state.hello?.auth?.scopes,
+      state.hello?.auth?.sessionCap,
+    ]);
+  let nodeNamesAccess = nodeAccessKey(gateway.snapshot);
   let approvalAccessGeneration = 0;
   let approvalGrantGeneration = 0;
   let approvalDecision: {
@@ -74,6 +88,7 @@ export function createApplicationOverlays(
   };
 
   function publish() {
+    refreshApprovalNodeNames();
     snapshot = {
       ...snapshot,
       ...updates.snapshot,
@@ -83,6 +98,7 @@ export function createApplicationOverlays(
         gateway.snapshot.phase === "connected" &&
         readGatewayOperatorAccess(gateway.snapshot).canGrantApprovals,
       approvalErrors: new Map(promptState.execApprovalErrors),
+      approvalNodeNames: new Map(approvalNodeNames),
       ...(pairing ? pairing.runtime.readDevicePairSetupSnapshot(pairing.state) : {}),
     };
     for (const listener of listeners) {
@@ -104,6 +120,60 @@ export function createApplicationOverlays(
     gateway.snapshot.client === client &&
     gateway.snapshot.phase === "connected";
 
+  function refreshApprovalNodeNames() {
+    const nodeIds = new Set(
+      promptState.execApprovalQueue.flatMap(({ request }) =>
+        request.host === "node" && request.nodeId ? [request.nodeId] : [],
+      ),
+    );
+    for (const id of attemptedNodeIds) {
+      if (!nodeIds.has(id)) {
+        attemptedNodeIds.delete(id);
+      }
+    }
+    for (const id of approvalNodeNames.keys()) {
+      if (!nodeIds.has(id)) {
+        approvalNodeNames.delete(id);
+      }
+    }
+    const client = activeClient;
+    if (
+      nodeNameRequest ||
+      !client ||
+      !isCurrentClient(client) ||
+      !operatorAccess.canReviewApprovals ||
+      !hasOperatorReadAccess(gateway.snapshot.hello?.auth ?? null) ||
+      !Array.from(nodeIds).some((id) => !attemptedNodeIds.has(id))
+    ) {
+      return;
+    }
+    for (const id of nodeIds) {
+      attemptedNodeIds.add(id);
+    }
+    const operation = {};
+    nodeNameRequest = operation;
+    void client
+      .request<{ nodes: NodeListNode[] }>("node.list", {})
+      .then((result) => {
+        if (nodeNameRequest !== operation || !isCurrentClient(client)) {
+          return;
+        }
+        for (const node of result.nodes) {
+          const name = node.displayName?.trim();
+          if (nodeIds.has(node.nodeId) && name) {
+            approvalNodeNames.set(node.nodeId, name);
+          }
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (nodeNameRequest === operation) {
+          nodeNameRequest = null;
+          publish();
+        }
+      });
+  }
+
   const refreshApprovals = createOverlayApprovalRefresher({
     gateway,
     state: promptState,
@@ -124,6 +194,14 @@ export function createApplicationOverlays(
     const nextConnectedSource = connected ? next.client : null;
     const connectedSourceChanged = connectedSource !== nextConnectedSource || identityChanged;
     const accessTransition = readOverlayOperatorAccessTransition(operatorAccess, next);
+    const nextNodeNamesAccess = nodeAccessKey(next);
+    const nodeAccessChanged = nodeNamesAccess !== nextNodeNamesAccess;
+    if (connectedSourceChanged || nodeAccessChanged) {
+      nodeNameRequest = null;
+      approvalNodeNames.clear();
+      attemptedNodeIds.clear();
+    }
+    nodeNamesAccess = nextNodeNamesAccess;
     if (connectedSourceChanged || accessTransition.reviewChanged) {
       refreshApprovals.cancel();
     }
@@ -135,8 +213,6 @@ export function createApplicationOverlays(
       approvalGrantGeneration += 1;
     }
     if (accessTransition.grantRevoked) {
-      // Review can remain available without a decision grant. Retire the
-      // in-flight owner without discarding the still-readable approval queue.
       const revokedDecision = approvalDecision;
       if (
         revokedDecision &&
@@ -146,10 +222,6 @@ export function createApplicationOverlays(
       }
       approvalDecision = null;
       promptState.execApprovalBusy = false;
-    }
-    if (accessTransition.adminRevoked) {
-      // Losing setup authority retires both the modal and any retained bearer code.
-      pairing?.close();
     }
     if (accessTransition.pairingChanged) {
       pairing?.pendingCount.invalidate({
@@ -163,19 +235,25 @@ export function createApplicationOverlays(
       pairing.state.client = next.client;
       pairing.state.connected = connected;
     }
-    if (identityChanged || !connected) {
-      approvalDecision = null;
+    const reconnectingDraft =
+      next.phase === "reconnecting" &&
+      pairing?.state.devicePairSetupLifecycle.phase === "selection";
+    if (accessTransition.adminRevoked || identityChanged || (!connected && !reconnectingDraft)) {
       pairing?.close();
     }
-    if (connected && !operatorAccess.canReviewApprovals) {
-      approvalDecision = null;
-    }
-    if (identityChanged || !next.client || !operatorAccess.canReviewApprovals) {
+    if (identityChanged || !next.client) {
       promptState.execApprovalQueue = [];
       promptState.execApprovalErrors.clear();
       clearExecApprovalTimers(promptState);
+    } else if (!operatorAccess.canReviewApprovals) {
+      for (const approval of promptState.execApprovalQueue) {
+        if (approval.canDecide !== true) {
+          clearResolvedExecApprovalPrompt(promptState, approval.id);
+        }
+      }
     }
-    if (!connected || identityChanged || !operatorAccess.canReviewApprovals) {
+    if (!connected || identityChanged || accessTransition.reviewChanged) {
+      approvalDecision = null;
       promptState.execApprovalBusy = false;
     }
     if (!connected || !next.client) {
@@ -204,12 +282,36 @@ export function createApplicationOverlays(
       (connectedSourceChanged || accessTransition.reviewChanged) &&
       operatorAccess.canReviewApprovals
     ) {
-      void runConnectionBootstrap("approvals", () =>
-        refreshApprovals.refresh(connectedClient, connectedEpoch, approvalAccessGeneration),
-      ).catch(() => undefined);
+      const dispatch =
+        connectedSourceChanged &&
+        !promptState.execApprovalQueue.length &&
+        pendingReconnectDispatch(connectedClient);
+      const refresh = () =>
+        runConnectionBootstrap("approvals", () =>
+          refreshApprovals.refresh(connectedClient, connectedEpoch, approvalAccessGeneration),
+        ).catch(() => undefined);
+      if (dispatch) {
+        const epoch = connectedEpoch;
+        const access = approvalAccessGeneration;
+        void dispatch.ready.then((resume) => {
+          if (
+            resume &&
+            epoch === connectedEpoch &&
+            access === approvalAccessGeneration &&
+            isCurrentClient(connectedClient) &&
+            !disposed
+          ) {
+            void refresh();
+          }
+        });
+      } else {
+        void refresh();
+      }
+    }
+    if (connectedSourceChanged || nodeAccessChanged) {
+      publish();
     }
   };
-  // Revoke approval and pairing authority during the Gateway receipt, before views run.
   const stopGateway = gateway.subscribe(synchronizeGateway);
 
   const stopEvents = gateway.subscribeEvents((event) => {
@@ -229,20 +331,33 @@ export function createApplicationOverlays(
       updates.handleUpdateRunChanged(event.payload);
       return;
     }
-    if (
-      !operatorAccess.canReviewApprovals ||
-      !readGatewayOperatorAccess(gateway.snapshot).canReviewApprovals
-    ) {
+    const requestedApproval = parseApprovalRequestedEvent(event.event, event.payload);
+    const resolvedApproval = requestedApproval
+      ? null
+      : parseApprovalResolvedEvent(event.event, event.payload);
+    if (!requestedApproval && !resolvedApproval) {
       return;
     }
-    const requestedApproval = parseApprovalRequestedEvent(event.event, event.payload);
+    const canReview =
+      operatorAccess.canReviewApprovals &&
+      readGatewayOperatorAccess(gateway.snapshot).canReviewApprovals;
     if (requestedApproval) {
+      if (!canReview && requestedApproval.canDecide !== true) {
+        return;
+      }
       enqueueExecApprovalPrompt(promptState, requestedApproval);
       publish();
       return;
     }
-    const resolvedApproval = parseApprovalResolvedEvent(event.event, event.payload);
     if (resolvedApproval) {
+      if (
+        !canReview &&
+        !promptState.execApprovalQueue.some(
+          (entry) => entry.id === resolvedApproval.id && entry.canDecide === true,
+        )
+      ) {
+        return;
+      }
       clearResolvedExecApprovalPrompt(promptState, resolvedApproval.id);
       publish();
     }
@@ -261,6 +376,18 @@ export function createApplicationOverlays(
     holdUpdate: updates.holdUpdate,
     diagnoseUpdateFailure: updates.diagnoseUpdateFailure,
     reportUpdateFailure: updates.reportUpdateFailure,
+    reconcileApprovalTerminals(client, events) {
+      if (!isCurrentClient(client)) {
+        return;
+      }
+      const previousCount = promptState.execApprovalQueue.length;
+      for (const event of events) {
+        clearResolvedExecApprovalPrompt(promptState, event.approval.id);
+      }
+      if (promptState.execApprovalQueue.length !== previousCount) {
+        publish();
+      }
+    },
     async decideApproval(decision, approvalId, projectedApproval) {
       const active = approvalId
         ? (promptState.execApprovalQueue.find((entry) => entry.id === approvalId) ??
@@ -276,7 +403,9 @@ export function createApplicationOverlays(
         publish();
         return;
       }
-      if (!readGatewayOperatorAccess(gateway.snapshot).canGrantApprovals) {
+      if (
+        !canDecideApproval(active, readGatewayOperatorAccess(gateway.snapshot).canGrantApprovals)
+      ) {
         promptState.execApprovalErrors.set(active.id, t("execApproval.reviewOnly"));
         publish();
         return;
@@ -296,7 +425,7 @@ export function createApplicationOverlays(
         operation.epoch === connectedEpoch &&
         operation.accessGeneration === approvalAccessGeneration &&
         operation.grantGeneration === approvalGrantGeneration &&
-        readGatewayOperatorAccess(gateway.snapshot).canGrantApprovals &&
+        canDecideApproval(active, readGatewayOperatorAccess(gateway.snapshot).canGrantApprovals) &&
         isCurrentClient(operation.client);
       publish();
       try {
@@ -326,8 +455,6 @@ export function createApplicationOverlays(
           promptState.execApprovalErrors.set(active.id, `Approval failed: ${formatUiError(error)}`);
         }
       } finally {
-        // Reconnect can admit a new decision while this request is still settling.
-        // Only the operation that owns the busy state may release it.
         if (approvalDecision === operation) {
           approvalDecision = null;
           promptState.execApprovalBusy = false;
@@ -350,14 +477,13 @@ export function createApplicationOverlays(
       if (!pairing) {
         let feature: PairingModule;
         try {
-          feature = await import("./overlays-pairing.ts");
+          feature = await retryControlUiImport(() => import("./overlays-pairing.ts"));
         } catch (error) {
           if (canOpen()) {
-            showToast({ message: formatUiError(error) });
+            showToast({ severity: "error", message: formatUiError(error) });
           }
           return false;
         }
-        // Loading the interaction must not revive authority from an earlier connection.
         if (!canOpen()) {
           return false;
         }
@@ -369,7 +495,6 @@ export function createApplicationOverlays(
       }
       pairing.state.pendingCount = 0;
       const setupOperation = pairing.runtime.openDevicePairSetup(pairing.state);
-      // Pairing-list latency must not keep a ready setup code behind the loading state.
       void pairing.pendingCount.refresh();
       await publishDevicePairSetupOperation(setupOperation);
       return pairing.state.devicePairSetupOpen;
@@ -394,6 +519,9 @@ export function createApplicationOverlays(
     },
     dispose() {
       disposed = true;
+      nodeNameRequest = null;
+      approvalNodeNames.clear();
+      attemptedNodeIds.clear();
       approvalDecision = null;
       refreshApprovals.cancel();
       updates.dispose();

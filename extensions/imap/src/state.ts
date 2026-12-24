@@ -32,10 +32,6 @@ export function createImapState(runtime: OpenClawPluginApi["runtime"]) {
       maxEntries: 256,
       overflowPolicy: "reject-new",
     }),
-    skips: runtime.state.openKeyedStore<{ count: number }>({
-      namespace: "skip-count",
-      maxEntries: 2_048,
-    }),
   };
 }
 
@@ -48,8 +44,6 @@ export async function initializeImapCursor(
   resolveBaseline: () => Promise<number>,
   isActive: () => boolean,
 ): Promise<{ kind: "baseline" | "reset" | "resume"; cursor: ImapCursor } | undefined> {
-  // ImapFlow supports UIDVALIDITY values wider than message UIDs. Preserve the
-  // mailbox identity as a decimal string without narrowing its range or precision.
   if (!/^[1-9]\d*$/u.test(uidValidity)) {
     throw new Error("imap: invalid mailbox UIDVALIDITY");
   }
@@ -63,10 +57,6 @@ export async function initializeImapCursor(
     }
     return { kind: "resume", cursor: existing };
   }
-  // A changed UIDVALIDITY invalidates the old UID space, including any invalid
-  // UID saved by an older initializer. Only the new baseline must be usable.
-  // Resolving a new baseline may perform I/O. A resumed cursor must never depend
-  // on that lookup or skip mail that arrived while the watcher was offline.
   const lastSeenUid = await resolveBaseline();
   if (!isActive()) {
     return undefined;
@@ -77,44 +67,6 @@ export async function initializeImapCursor(
   const cursor = { uidValidity, lastSeenUid, updatedAt: Date.now() };
   await state.cursors.register(accountId, cursor);
   return { kind: existing ? "reset" : "baseline", cursor };
-}
-
-export async function advanceImapCursor(
-  state: ImapWatcherState,
-  accountId: string,
-  uidValidity: string,
-  uid: number,
-): Promise<void> {
-  await state.cursors.register(accountId, {
-    uidValidity,
-    lastSeenUid: uid,
-    updatedAt: Date.now(),
-  });
-}
-
-export async function rememberImapMessage(
-  state: ImapWatcherState,
-  accountId: string,
-  messageId: string,
-): Promise<boolean> {
-  const ring = await state.messageIds.lookup(accountId);
-  if (ring?.messageIds.includes(messageId)) {
-    return false;
-  }
-  await state.messageIds.register(accountId, {
-    messageIds: [...(ring?.messageIds ?? []), messageId].slice(-100),
-  });
-  return true;
-}
-
-export async function countImapSkip(
-  state: ImapWatcherState,
-  accountId: string,
-  reason: string,
-): Promise<void> {
-  const key = `${accountId}:${reason}`;
-  const current = await state.skips.lookup(key);
-  await state.skips.register(key, { count: Math.min((current?.count ?? 0) + 1, 1_000_000) });
 }
 
 export async function recordImapAttempt(

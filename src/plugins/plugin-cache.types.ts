@@ -1,5 +1,9 @@
 import type { PluginHostCleanupResult } from "./host-hook-cleanup.types.js";
-import type { PluginCacheArtifacts, PluginRootArtifactCache } from "./plugin-cache-artifacts.js";
+import type {
+  InspectionNativeEsmPolicy,
+  PluginCacheArtifacts,
+  PluginRootArtifactCache,
+} from "./plugin-cache-artifacts.js";
 import type {
   PluginDirectoryCacheEntry,
   PluginEntryCheck,
@@ -22,6 +26,9 @@ export type PluginRootCacheRecord = PluginRootArtifactCache & {
 export interface PluginCache
   extends PluginCacheMetadata, PluginCacheManagement<PluginCache>, PluginCacheArtifacts {
   kind: "process" | "operation";
+  // Fixed for this cache's lifetime: startup's artifact-preserving database
+  // reads still need ordinary discovery repair, unlike retained-resource scans.
+  readonly discoveryPermissionPolicy: "repair" | "preserve";
   roots: Map<string, PluginRootCacheRecord>;
   rootAliases: Map<string, string>;
   sdk: PluginCacheSdk;
@@ -29,6 +36,7 @@ export interface PluginCache
   setupModules: Map<string, PluginModuleLoaderOwner>;
   instances: Set<PluginInstanceResource>;
   sourceAdmissions?: { invalidate(): void; dispose(): Promise<void> };
+  inspectionNativeEsmPolicy?: InspectionNativeEsmPolicy & { viewKeys: ReadonlySet<string> };
   retirement?: Promise<PluginHostCleanupResult>;
   [Symbol.asyncDispose](): Promise<void>;
 }

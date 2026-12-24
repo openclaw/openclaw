@@ -19,50 +19,83 @@ function invokePatch(underlying: StreamFn, options: Parameters<StreamFn>[2] = {}
 }
 
 describe("streamWithPayloadPatch", () => {
-  it("mutates the provider payload in place when the wrapped hook keeps it", () => {
-    const sent = { ...SENSITIVE_PAYLOAD, extra: false };
-    const underlying: StreamFn = (_model, _context, streamOptions) => {
-      streamOptions?.onPayload?.(sent, _model);
-      return createAssistantMessageEventStream();
-    };
-    invokePatch(underlying, {
-      onPayload: () => {
-        sent.extra = true;
+  it.each(["undefined", "null", "same"] as const)(
+    "respects payload replacement when a hook edits in place and returns %s",
+    async (kind) => {
+      for (const asynchronous of [false, true]) {
+        for (const edit of ["valid", "invalid", "unrestricted"]) {
+          const body = { field: "raw", extra: false };
+          let result: unknown;
+          await streamWithPayloadPatch(
+            (wireModel, _context, options) => {
+              result = options?.onPayload?.(body, wireModel);
+              return createAssistantMessageEventStream();
+            },
+            model,
+            { messages: [] },
+            {
+              onPayload: () => {
+                expect(body.field).toBe("default");
+                body.field = edit;
+                body.extra = true;
+                const value = { undefined, null: null, same: body }[kind];
+                return asynchronous ? Promise.resolve(value) : value;
+              },
+            },
+            (payload) => {
+              payload.field = "default";
+            },
+            edit === "unrestricted"
+              ? undefined
+              : (payload, restore) => {
+                  if (payload.field !== "valid") {
+                    restore();
+                  }
+                },
+          );
+          expect(result instanceof Promise).toBe(asynchronous);
+          const replacement = await result;
+          const transmitted = replacement === undefined ? body : replacement;
+          expect(transmitted).toEqual(
+            kind === "null"
+              ? null
+              : {
+                  field: edit === "invalid" ? "default" : edit,
+                  extra: true,
+                },
+          );
+        }
+      }
+    },
+  );
+
+  it.each(["in-place", "replacement", "async replacement"])("patches %s payloads", async (kind) => {
+    const payload = { ...SENSITIVE_PAYLOAD, extra: false };
+    let result: unknown;
+    invokePatch(
+      (_model, _context, options) => {
+        result = options?.onPayload?.(payload, _model);
+        return createAssistantMessageEventStream();
       },
+      {
+        onPayload: () => {
+          if (kind === "in-place") {
+            payload.extra = true;
+          }
+          const replacement = { ...SENSITIVE_PAYLOAD, extra: true };
+          return kind === "in-place"
+            ? undefined
+            : kind === "replacement"
+              ? replacement
+              : Promise.resolve(replacement);
+        },
+      },
+    );
+    const replacement = await result;
+    expect(replacement === undefined ? payload : replacement).toEqual({
+      messages: [],
+      extra: true,
     });
-    expect(sent.extra).toBe(true);
-    expect(sent.store).toBeUndefined();
-    expect(sent.prompt_cache_key).toBeUndefined();
-  });
-
-  it("keeps the patch applied when the wrapped hook returns a replacement payload", () => {
-    const sent: unknown[] = [];
-    const underlying: StreamFn = (_model, _context, streamOptions) => {
-      sent.push(streamOptions?.onPayload?.({ ...SENSITIVE_PAYLOAD }, _model));
-      return createAssistantMessageEventStream();
-    };
-    invokePatch(underlying, {
-      onPayload: () => ({ ...SENSITIVE_PAYLOAD, extra: true }),
-    });
-    const outgoing = sent[0] as Record<string, unknown>;
-    expect(outgoing.extra).toBe(true);
-    expect(outgoing.store).toBeUndefined();
-    expect(outgoing.prompt_cache_key).toBeUndefined();
-  });
-
-  it("keeps the patch applied when the wrapped hook asynchronously returns a replacement", async () => {
-    const sent: unknown[] = [];
-    const underlying: StreamFn = (_model, _context, streamOptions) => {
-      sent.push(streamOptions?.onPayload?.({ ...SENSITIVE_PAYLOAD }, _model));
-      return createAssistantMessageEventStream();
-    };
-    invokePatch(underlying, {
-      onPayload: () => Promise.resolve({ ...SENSITIVE_PAYLOAD, extra: true }),
-    });
-    const outgoing = (await sent[0]) as Record<string, unknown>;
-    expect(outgoing.extra).toBe(true);
-    expect(outgoing.store).toBeUndefined();
-    expect(outgoing.prompt_cache_key).toBeUndefined();
   });
 });
 
@@ -73,14 +106,7 @@ describe("provider payload hook composition", () => {
       for (const asynchronous of [false, true]) {
         const payload = { phase: "initial" };
         const replacement = { phase: "replacement" };
-        const expected =
-          kind === "undefined"
-            ? undefined
-            : kind === "null"
-              ? null
-              : kind === "same"
-                ? payload
-                : replacement;
+        const expected = { undefined, null: null, same: payload, replacement }[kind];
         const phases: string[] = [];
         const hook = wrapProviderPayloadHook(
           (received, selectedModel) => {

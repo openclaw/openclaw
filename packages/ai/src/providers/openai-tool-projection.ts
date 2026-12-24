@@ -33,16 +33,8 @@ export type OpenAIToolProjection = {
 };
 
 type OpenAIResponsesToolChoice = ResponseCreateParamsStreaming["tool_choice"];
-type OpenAIResponsesAllowedToolChoice = Extract<
-  OpenAIResponsesToolChoice,
-  { type: "allowed_tools" }
->;
 type OpenAICompletionsSdkToolChoice =
   OpenAI.Chat.Completions.ChatCompletionCreateParamsStreaming["tool_choice"];
-type OpenAICompletionsAllowedToolChoice = Extract<
-  OpenAICompletionsSdkToolChoice,
-  { type: "allowed_tools" }
->;
 export type OpenAICompletionsToolChoice = Exclude<
   OpenAICompletionsSdkToolChoice,
   { type: "custom" }
@@ -55,12 +47,10 @@ function unreadableToolDiagnostic(toolIndex: number): OpenAIToolProjectionDiagno
   };
 }
 
-/** Snapshots direct/custom tool descriptors before OpenAI payload construction. */
 export function projectOpenAITools(tools: readonly OpenAIToolDescriptor[]): OpenAIToolProjection {
   return projectOpenAIToolDescriptors(tools);
 }
 
-/** Package-private facts are consumed before the projection or payload can escape. */
 export function prepareOpenAITools(tools: readonly OpenAIToolDescriptor[]) {
   const schemas = new Map<Record<string, unknown>, PreparedToolSchemaNormalization>();
   return { projection: projectOpenAIToolDescriptors(tools, schemas), schemas };
@@ -136,9 +126,7 @@ function projectOpenAIToolDescriptors(
     let descriptionValue: unknown;
     try {
       descriptionValue = tool.description;
-    } catch {
-      // Description is optional; preserve the usable function schema.
-    }
+    } catch {}
     const description = typeof descriptionValue === "string" ? descriptionValue : undefined;
     projectedTools.push({
       toolIndex,
@@ -220,8 +208,11 @@ function reconcileToolChoice(
   if ((mode !== "auto" && mode !== "required") || !Array.isArray(tools)) {
     return choice;
   }
-  const responseTools: OpenAIResponsesAllowedToolChoice["tools"] = [];
-  const completionTools: OpenAICompletionsAllowedToolChoice["allowed_tools"]["tools"] = [];
+  const responseTools: Extract<OpenAIResponsesToolChoice, { type: "allowed_tools" }>["tools"] = [];
+  const completionTools: Extract<
+    OpenAICompletionsSdkToolChoice,
+    { type: "allowed_tools" }
+  >["allowed_tools"]["tools"] = [];
   for (const tool of tools) {
     if (!isRecord(tool) || tool.type !== "function") {
       if (responses) {
@@ -255,7 +246,6 @@ function reconcileToolChoice(
     : { type: "allowed_tools", allowed_tools: { mode, tools: completionTools } };
 }
 
-/** Keeps Responses tool choices aligned with surviving function schemas. */
 export function reconcileOpenAIResponsesToolChoice(
   choice: OpenAIResponsesToolChoice,
   projection: OpenAIToolProjection,
@@ -263,7 +253,6 @@ export function reconcileOpenAIResponsesToolChoice(
   return reconcileToolChoice(choice, projection, true);
 }
 
-/** Keeps Chat Completions tool choices aligned with surviving function schemas. */
 export function reconcileOpenAICompletionsToolChoice(
   choice: OpenAICompletionsSdkToolChoice,
   projection: OpenAIToolProjection,
@@ -271,7 +260,6 @@ export function reconcileOpenAICompletionsToolChoice(
   return reconcileToolChoice(choice, projection, false);
 }
 
-/** Re-expresses an object Chat Completions tool choice in the Responses wire shape. */
 export function toOpenAIResponsesToolChoice(
   choice: Exclude<NonNullable<OpenAICompletionsToolChoice>, string>,
 ): OpenAIResponsesToolChoice {

@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { asPositiveSafeInteger } from "@openclaw/normalization-core/number-coercion";
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
 import type { Selectable } from "kysely";
+import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { truncateOptionalText } from "../shared/text-truncate.js";
 import {
@@ -32,8 +33,6 @@ import {
 
 export type { GatewayRestartHandoff } from "./restart-lifecycle.types.js";
 
-// Restart handoff rows let a supervisor explain a recent gateway restart after
-// the old process exits. The row is short-lived, bounded, and replaced on write.
 const GATEWAY_SUPERVISOR_RESTART_HANDOFF_KIND = "gateway-supervisor-restart-handoff";
 const GATEWAY_SUPERVISOR_RESTART_HANDOFF_KEY = "current";
 const GATEWAY_RESTART_HANDOFF_SCHEMA_VERSION = 1;
@@ -81,10 +80,8 @@ function formatShortDuration(ms: number): string {
 
 const DIAGNOSTIC_WHITESPACE = new RegExp(String.raw`[\u0000-\u001f\u007f\s]+`, "gu");
 
-export function formatGatewayRestartHandoffDiagnostic(
-  handoff: GatewayRestartHandoff,
-  now = Date.now(),
-): string {
+export function formatGatewayRestartHandoffDiagnostic(handoff: GatewayRestartHandoff): string {
+  const now = Date.now();
   const reason = handoff.reason?.replaceAll(DIAGNOSTIC_WHITESPACE, " ").trim();
   const detail = [
     `${handoff.restartKind} via ${handoff.supervisorMode}`,
@@ -94,7 +91,7 @@ export function formatGatewayRestartHandoffDiagnostic(
     `age=${formatShortDuration(now - handoff.createdAt)}`,
     `expiresIn=${formatShortDuration(handoff.expiresAt - now)}`,
   ].filter((value): value is string => Boolean(value));
-  return `Recent restart handoff: ${detail.join("; ")}`;
+  return terminalText`Recent restart handoff: ${detail.join("; ")}`;
 }
 
 function normalizeCreatedAt(value: number | undefined): number {
@@ -266,7 +263,6 @@ function readGatewayRestartHandoffRowSync(env: NodeJS.ProcessEnv) {
   }
 }
 
-/** Write the bounded supervisor restart handoff atomically. */
 export async function writeGatewayRestartHandoff(
   opts: {
     env?: NodeJS.ProcessEnv;
@@ -355,7 +351,6 @@ function normalizeUnexpiredGatewayRestartHandoff(
   return payload;
 }
 
-/** Read the current unexpired restart handoff without consuming it. */
 export async function readGatewayRestartHandoff(
   env: NodeJS.ProcessEnv = process.env,
   now = Date.now(),
@@ -372,7 +367,6 @@ export async function readGatewayRestartHandoff(
   }
 }
 
-/** CLI and Doctor one-shots retain their synchronous diagnostic reader. */
 export function readGatewayRestartHandoffSync(
   env: NodeJS.ProcessEnv = process.env,
   now = Date.now(),
@@ -380,76 +374,60 @@ export function readGatewayRestartHandoffSync(
   return normalizeUnexpiredGatewayRestartHandoff(readGatewayRestartHandoffRowSync(env), now);
 }
 
-/**
- * Atomically validate and consume the current restart handoff for one exited process.
- *
- * PID mismatches are retained for the matching supervisor. Accepted, expired, and
- * malformed rows are removed while the immediate transaction still owns the write lock.
- */
 export function consumeGatewayRestartHandoffSync(opts: {
-  env?: NodeJS.ProcessEnv;
   expectedPid: number;
-  now?: number;
 }): GatewayRestartHandoffConsumeResult {
   const expectedPid = asPositiveSafeInteger(opts.expectedPid) ?? null;
   if (expectedPid === null) {
     throw new Error("expectedPid must be a positive safe integer");
   }
-  const fixedNow =
-    typeof opts.now === "number" && Number.isFinite(opts.now) && opts.now >= 0
-      ? Math.floor(opts.now)
-      : undefined;
-
-  return runOpenClawStateWriteTransaction(
-    ({ db }) => {
-      const now = fixedNow ?? Date.now();
-      const stateDb = getNodeSqliteKysely<GatewayRestartHandoffDatabase>(db);
-      const row = selectGatewayRestartHandoffRowSync(db);
-      if (!row) {
-        return {
-          status: "none",
-          reason: "missing",
-        };
-      }
-
-      const removeCurrent = () => {
-        executeSqliteQuerySync(
-          db,
-          stateDb
-            .deleteFrom("gateway_restart_handoff")
-            .where("handoff_key", "=", GATEWAY_SUPERVISOR_RESTART_HANDOFF_KEY),
-        );
+  return runOpenClawStateWriteTransaction(({ db }) => {
+    const now = Date.now();
+    const stateDb = getNodeSqliteKysely<GatewayRestartHandoffDatabase>(db);
+    const row = selectGatewayRestartHandoffRowSync(db);
+    if (!row) {
+      return {
+        status: "none",
+        reason: "missing",
       };
-      const handoff = normalizeGatewayRestartHandoffRow(row);
-      if (!handoff || now < handoff.createdAt) {
-        removeCurrent();
-        return {
-          status: "rejected",
-          reason: "invalid",
-        };
-      }
-      if (now >= handoff.expiresAt) {
-        removeCurrent();
-        return {
-          status: "rejected",
-          reason: "expired",
-          handoffPid: handoff.pid,
-        };
-      }
-      if (handoff.pid !== expectedPid) {
-        return {
-          status: "rejected",
-          reason: "pid-mismatch",
-          handoffPid: handoff.pid,
-        };
-      }
+    }
 
+    const removeCurrent = () => {
+      executeSqliteQuerySync(
+        db,
+        stateDb
+          .deleteFrom("gateway_restart_handoff")
+          .where("handoff_key", "=", GATEWAY_SUPERVISOR_RESTART_HANDOFF_KEY),
+      );
+    };
+    const handoff = normalizeGatewayRestartHandoffRow(row);
+    if (!handoff || now < handoff.createdAt) {
       removeCurrent();
       return {
-        status: "accepted",
-        handoff,
+        status: "rejected",
+        reason: "invalid",
       };
-    },
-    { env: opts.env ?? process.env },
-  );
+    }
+    if (now >= handoff.expiresAt) {
+      removeCurrent();
+      return {
+        status: "rejected",
+        reason: "expired",
+        handoffPid: handoff.pid,
+      };
+    }
+    if (handoff.pid !== expectedPid) {
+      return {
+        status: "rejected",
+        reason: "pid-mismatch",
+        handoffPid: handoff.pid,
+      };
+    }
+
+    removeCurrent();
+    return {
+      status: "accepted",
+      handoff,
+    };
+  });
 }

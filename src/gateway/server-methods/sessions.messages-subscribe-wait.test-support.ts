@@ -1,5 +1,6 @@
 import { expect, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
+import { withinTest } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
   persistSessionTranscriptTurn,
@@ -7,7 +8,10 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
 import { createDeferredCore } from "../../shared/deferred.js";
-import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import {
+  withOpenClawTestState,
+  type OpenClawTestState,
+} from "../../test-utils/openclaw-test-state.js";
 import { createOperatorApprovalSessionEventRuntime } from "../operator-approval-session-events.js";
 import { createSessionMessageSubscriberRegistry } from "../server-chat-state.js";
 import { handleGatewayRequest } from "../server-methods.js";
@@ -22,16 +26,36 @@ import { createHistoryReadContext } from "./chat-history.test-helpers.js";
 import { disposeSessionReadContexts } from "./sessions-read-cache.test-support.js";
 import { sessionSubscriptionHandlers } from "./sessions-subscriptions.js";
 
-/** Hold display preparation at its owner, whether facts come from receipts or a worker. */
+export async function prepareSubscriptionFixture(
+  state: OpenClawTestState,
+  name: string,
+  readScope = "operator.sessions.read",
+) {
+  const cfg = rolePolicyConfig();
+  cfg.gateway!.roles!.definitions.view!.scopes.push("operator.approvals");
+  await state.writeConfig(cfg);
+  setRuntimeConfigSnapshot(cfg);
+  const client = { ...roleClient("view", `${name}-reader`), connId: `${name}-reader` };
+  client.connect.scopes = [readScope, "operator.approvals"];
+  client.connect.device = sharingPolicyClient({ deviceId: `${name}-device` }).connect.device;
+  const subscribers = createSessionMessageSubscriberRegistry();
+  const runtime = createOperatorApprovalSessionEventRuntime({
+    clients: [client],
+    sessionMessageSubscribers: subscribers,
+    broadcastToConnIds: () => {},
+  });
+  return { cfg, client, subscribers, runtime };
+}
+
 export async function proveSubscriptionDoesNotWaitForDisplayRows(
   sessionCount: number,
   signal: AbortSignal,
 ) {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-    const cfg = rolePolicyConfig();
-    cfg.gateway!.roles!.definitions.view!.scopes.push("operator.approvals");
-    await state.writeConfig(cfg);
-    setRuntimeConfigSnapshot(cfg);
+    const { cfg, client, subscribers, runtime } = await prepareSubscriptionFixture(
+      state,
+      "dirty-row",
+    );
     const sessionId = "subscribe-dirty-row";
     const scope = { agentId: "main", sessionKey: `agent:main:${sessionId}`, sessionId };
     const { sessionKey } = scope;
@@ -44,15 +68,6 @@ export async function proveSubscriptionDoesNotWaitForDisplayRows(
         { sessionId: `subscribe-neighbor-${index}`, updatedAt: 1, visibility: "shared" },
       );
     }
-    const client = { ...roleClient("view", "dirty-row-reader"), connId: "dirty-row-reader" };
-    client.connect.scopes = ["operator.sessions.read", "operator.approvals"];
-    client.connect.device = sharingPolicyClient({ deviceId: "dirty-row-device" }).connect.device;
-    const subscribers = createSessionMessageSubscriberRegistry();
-    const runtime = createOperatorApprovalSessionEventRuntime({
-      clients: [client],
-      sessionMessageSubscribers: subscribers,
-      broadcastToConnIds: () => {},
-    });
     const runId = "subscribe-active-turn";
     registerAgentRunContext(runId, { ...scope, projectSessionActive: true });
     const context = await createHistoryReadContext({
@@ -61,8 +76,7 @@ export async function proveSubscriptionDoesNotWaitForDisplayRows(
       listSessionPendingApprovals: runtime.replay,
     });
     const projection = getSessionRowProjection(context)!;
-    const displayEntered = createDeferredCore();
-    const releaseDisplay = createDeferredCore();
+    const displayGate = createEnteredGate();
     const displayPreparationEntered = createDeferredCore();
     const readFacts = rowFacts.withSessionRowDatabaseFacts;
     let displayReleased = false;
@@ -74,8 +88,7 @@ export async function proveSubscriptionDoesNotWaitForDisplayRows(
           !displayReleased &&
           [...selected].some((id) => owner.rows.get(id)?.key === sessionKey)
         ) {
-          displayEntered.resolve();
-          await releaseDisplay.promise;
+          await displayGate.hold();
         }
         return readFacts(owner, consume);
       });
@@ -88,7 +101,7 @@ export async function proveSubscriptionDoesNotWaitForDisplayRows(
     const pending: Promise<unknown>[] = [];
     const release = () => {
       displayReleased = true;
-      releaseDisplay.resolve();
+      displayGate.release();
     };
     const request = (id: string, params: Record<string, unknown>, requestClient = client) => {
       const respond = vi.fn();
@@ -113,16 +126,10 @@ export async function proveSubscriptionDoesNotWaitForDisplayRows(
         touchSessionEntry: true,
         updateMode: "file-only",
       });
-      expect(turn.appendedCount).toBe(1);
+      expect(turn.messages.filter((m) => m.appended)).toHaveLength(1);
       const refresh = projection.ensureMaterialized();
       pending.push(refresh);
-      await wait(
-        awaitGateBeforeSettlement(
-          displayEntered.promise,
-          refresh,
-          "Dirty row did not reach display preparation",
-        ),
-      );
+      await wait(displayGate.waitForEntry(refresh, "Dirty row did not reach display preparation"));
       expect(projection.dirtyRowCount).toBeGreaterThan(0);
       const responses = [false, true].map((includeApprovals) =>
         Object.assign(
@@ -142,7 +149,6 @@ export async function proveSubscriptionDoesNotWaitForDisplayRows(
         ]),
       );
       if (first === "display-wait") {
-        // Let a regressed subscription settle before asserting the race winner.
         release();
       }
       await wait(subscriptions);

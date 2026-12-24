@@ -1,0 +1,7 @@
+{"source_path":"extensions/memory-core/browser/i18n/locales/en.ts","src_lang":"en","tgt_lang":"fa"}
+["memoryPage.memories.fileOpenFailed","Couldn’t open this memory file.","باز کردن این فایل حافظه امکان‌پذیر نشد.","2026-11-29T03:18:09.603Z"]
+["memoryPage.memories.fileTooLarge","This memory file is too large to preview.","این فایل حافظه برای پیش‌نمایش بیش از حد بزرگ است.","2026-11-29T03:18:09.603Z"]
+["memoryPage.memories.resultOne","{count} result","{count} نتیجه","2026-11-03T21:11:37.755Z"]
+["memoryPage.memories.searchFailed","Couldn’t search memories.","جستجو در حافظه‌ها امکان‌پذیر نشد.","2026-11-29T03:18:09.603Z"]
+["memoryPage.overview.hero.loadingDescription","Checking this agent’s memory engine.","در حال بررسی موتور حافظهٔ این عامل.","2026-12-21T04:39:50.727Z"]
+["memoryPage.overview.hero.unavailable","Memory is unavailable","حافظه در دسترس نیست","2026-11-15T22:41:49.523Z"]

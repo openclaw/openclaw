@@ -1,13 +1,12 @@
-// Shared receipt evidence helpers and admitted webhook proof for the real QA Gateway.
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { Check } from "typebox/schema";
 import type { QaGatewayChild } from "../../../../extensions/qa-lab/src/gateway-child.js";
 import { validateExecutionIdentityContextV1 } from "../../../../packages/gateway-protocol/src/audit-run-validators.js";
-import { lazyCompile } from "../../../../packages/gateway-protocol/src/protocol-validator.js";
 import {
   AuditRunInspectResultSchema,
   type AuditRunInspectResult,
@@ -56,11 +55,9 @@ function parseJson(raw: string, label: string): unknown {
   }
 }
 
-const validateAuditInspection = lazyCompile(AuditRunInspectResultSchema);
-
 export function parseAuditInspection(raw: string, label: string): AuditRunInspectResult {
   const value = parseJson(raw, label);
-  if (!validateAuditInspection(value)) {
+  if (!Check(AuditRunInspectResultSchema, value)) {
     throw new Error(`${label} did not match the audit inspection contract`);
   }
   return value;
@@ -257,8 +254,6 @@ export function createMappedWebhookProof(hookToken: string) {
     ) {
       throw new Error(`mapped webhook admission returned HTTP ${response.status}`);
     }
-    // The HTTP dispatch id differs from the inner admitted run id. One POST
-    // at a time binds the new context without guessing from either id.
     const row = await waitFor("one admitted webhook context", () => {
       const added = readExecutionContexts(gateway).filter(
         (candidate) => !before.has(candidate.execution_id),
@@ -273,8 +268,6 @@ export function createMappedWebhookProof(hookToken: string) {
       throw new Error("persisted webhook context did not match the execution identity contract");
     }
     requireWebhookContext(persistedContext);
-    // Hooks invoke the isolated runner directly; only scheduled cron owns task rows.
-    // Observe the admitted runner's terminal event before inspection or replacement.
     const completed = (await gateway.call(
       "agent.wait",
       { runId: row.run_id, timeoutMs: 30_000 },

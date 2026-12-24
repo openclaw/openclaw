@@ -1,19 +1,24 @@
 import fs from "node:fs/promises";
-import { createServer } from "node:http";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterEach, expect, it } from "vitest";
-import { mergeChatStreamMessage } from "../../packages/gateway-client/src/chat-stream-message.js";
+import { afterEach, expect, it, vi } from "vitest";
 import type { ChatEvent } from "../../packages/gateway-protocol/src/index.js";
+import { createChatDisplay } from "../../test/helpers/gateway/chat-display-replay.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../config/config.js";
+import { loadPreparedModelRuntimeSnapshot } from "../agents/prepared-model-runtime.js";
+import { clearRuntimeConfigSnapshot, loadConfig } from "../config/config.js";
 import { clearSessionStoreCacheForTest } from "../config/sessions/store-writer-state.js";
+import * as backoff from "../infra/backoff.js";
 import { getActivePluginRegistry } from "../plugins/runtime.js";
+import { readModelFallbackNotice } from "../shared/model-fallback-notice.js";
 import { captureEnv, setTestEnvValue } from "../test-utils/env.js";
 import { disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.e2e.js";
+import { createTrackedProvider } from "./test-helpers.tracked-provider.js";
+import { buildOpenAiResponsesTestModel } from "./test-openai-responses-model.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+afterEach(() => vi.restoreAllMocks());
 const primaryModel = "grok-4.6";
 const fallbackModel = "fallback-proof";
 const marker = "XAI_FALLBACK_REPLY";
@@ -28,7 +33,7 @@ const rejections = new Map<
     code?: string;
     type?: string;
     message: string;
-    reason: "auth" | "billing" | "rate_limit";
+    reason: "auth" | "billing" | "rate_limit" | "server_error";
   }
 >([
   ...[400, 401, 403, 404, 410, 422].map(
@@ -37,6 +42,11 @@ const rejections = new Map<
   ["auth-code", { code: "credential_rejected", message: authError, reason: "auth" }],
   ["auth-type", { type: "upstream_error", message: authError, reason: "auth" }],
   ["auth-text", { message: authError, reason: "auth" }],
+  [
+    "token-generation-event",
+    { type: "error", message: tokenGenerationError, reason: "server_error" },
+  ],
+  ["auth-event", { type: "error", message: authError, reason: "auth" }],
   [
     "billing",
     {
@@ -62,21 +72,27 @@ const scenarios = [
   "exhausted",
   ...rejections.keys(),
 ] as const;
-type Scenario = (typeof scenarios)[number];
-const model = (id: string) => ({
-  id,
-  name: id,
-  api: "openai-responses",
-  reasoning: false,
-  input: ["text"],
-  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-  contextWindow: 16_000,
-  maxTokens: 256,
-});
 const encodeEvent = (value: unknown) => `data: ${JSON.stringify(value)}\n\n`;
+const responseMessage = (id: string, text: string) => ({
+  type: "message",
+  id,
+  role: "assistant",
+  status: "completed",
+  content: [{ type: "output_text", text, annotations: [] }],
+});
+
+function isAssistantReply(message: Record<string, unknown>): boolean {
+  return message.role === "assistant" && !readModelFallbackNotice(message);
+}
 
 function messageText(message: unknown): string {
-  if (!isRecord(message) || !Array.isArray(message.content)) {
+  if (!isRecord(message)) {
+    return "";
+  }
+  if (typeof message.content === "string") {
+    return message.content;
+  }
+  if (!Array.isArray(message.content)) {
     return "";
   }
   return message.content
@@ -94,6 +110,7 @@ it(
     timeout: 180_000,
   },
   async ({ signal }) => {
+    vi.spyOn(backoff, "sleepWithAbort").mockImplementation(async (_, sig) => sig?.throwIfAborted());
     const root = tempDirs.make("openclaw-xai-fallback-");
     const state = path.join(root, "state");
     const workspace = path.join(root, "workspace");
@@ -123,14 +140,16 @@ it(
     for (const [key, value] of Object.entries(env)) {
       setTestEnvValue(key, value);
     }
-    let scenario: Scenario = "fallback";
+    let scenario = "fallback";
     let requests: string[] = [];
     const events: ChatEvent[] = [];
+    let activeDisplay: Awaited<ReturnType<typeof createChatDisplay>> | undefined;
+    let firstResponse: { entered: () => void; release: Promise<void> } | undefined;
     const terminalEvents = new Map<string, (event: ChatEvent) => void>();
-    const publishedMessages = new Map<string, unknown[]>();
+    const lastPublishedMessages = new Map<string, unknown>();
     const fallbackEvents: unknown[] = [];
-    const provider = createServer((request, response) => {
-      void (async () => {
+    const provider = createTrackedProvider(
+      async (body, response, request) => {
         if (request.method === "GET" && request.url === "/v1/models") {
           response.writeHead(200, { "content-type": "application/json" });
           response.end(JSON.stringify({ data: [{ id: primaryModel }, { id: fallbackModel }] }));
@@ -138,14 +157,15 @@ it(
         }
         expect(request.method).toBe("POST");
         expect(request.url).toBe("/v1/responses");
-        let body = "";
-        for await (const chunk of request) {
-          body += chunk;
-        }
         const payload: { model: string } = JSON.parse(body);
         requests.push(payload.model);
+        const held = firstResponse;
+        if (requests.length === 1 && held) {
+          held.entered();
+          await withinTest(held.release, signal);
+        }
         const rejection = rejections.get(scenario);
-        if (payload.model === primaryModel && rejection) {
+        if (payload.model === primaryModel && rejection && rejection.type !== "error") {
           const error = {
             message: rejection.message,
             code: rejection.code,
@@ -161,68 +181,57 @@ it(
           return;
         }
         response.writeHead(200, { "content-type": "text/event-stream" });
+        const writeEvent = (type: string, data: Record<string, unknown>) =>
+          response.write(encodeEvent({ type, ...data }));
         const recovered = scenario === "continuation" && requests.length === 2;
         if ((payload.model === primaryModel && !recovered) || scenario === "exhausted") {
-          const item = {
-            type: "message",
-            id: `failed-${requests.length}`,
-            role: "assistant",
-            status: "completed",
-            content: [{ type: "output_text", text: prefix, annotations: [] }],
-          };
+          const item = responseMessage(`failed-${requests.length}`, prefix);
           if (scenario !== "fallback") {
-            response.write(
-              encodeEvent({
-                type: "response.output_item.added",
-                output_index: 0,
-                item: { ...item, status: "in_progress", content: [] },
-              }),
-            );
-            response.write(
-              encodeEvent({
-                type: "response.output_text.delta",
-                output_index: 0,
-                item_id: item.id,
-                content_index: 0,
-                delta: prefix,
-              }),
-            );
-            response.write(
-              encodeEvent({ type: "response.output_item.done", output_index: 0, item }),
-            );
+            writeEvent("response.output_item.added", {
+              output_index: 0,
+              item: { ...item, status: "in_progress", content: [] },
+            });
+            writeEvent("response.output_text.delta", {
+              output_index: 0,
+              item_id: item.id,
+              content_index: 0,
+              delta: prefix,
+            });
+            writeEvent("response.output_item.done", { output_index: 0, item });
           }
           response.end(
-            encodeEvent({
-              type: "response.failed",
-              response: {
-                id: `failure-${requests.length}`,
-                status: "failed",
-                error: { code: null, message: tokenGenerationError },
-                output: scenario === "fallback" ? [] : [item],
-                usage: { input_tokens: 21, output_tokens: 4, total_tokens: 25 },
-              },
-            }),
+            encodeEvent(
+              rejection?.type === "error"
+                ? {
+                    type: "error",
+                    code: null,
+                    sequence_number: 2,
+                    message: rejection.message,
+                  }
+                : {
+                    type: "response.failed",
+                    response: {
+                      id: `failure-${requests.length}`,
+                      status: "failed",
+                      error: { code: null, message: tokenGenerationError },
+                      output: scenario === "fallback" ? [] : [item],
+                      usage: { input_tokens: 21, output_tokens: 4, total_tokens: 25 },
+                    },
+                  },
+            ),
           );
           return;
         }
-        const message = {
-          type: "message",
-          id: "fallback",
-          role: "assistant",
-          status: "completed",
-          content: [
-            { type: "output_text", text: recovered ? continuation : marker, annotations: [] },
-          ],
-        };
+        const message = responseMessage("fallback", recovered ? continuation : marker);
         response.end(
           [
-            encodeEvent({
+            {
               type: "response.output_item.added",
               output_index: 0,
               item: { ...message, status: "in_progress", content: [] },
-            }),
-            encodeEvent({ type: "response.output_item.done", output_index: 0, item: message }),
-            encodeEvent({
+            },
+            { type: "response.output_item.done", output_index: 0, item: message },
+            {
               type: "response.completed",
               response: {
                 id: "fallback-response",
@@ -230,22 +239,17 @@ it(
                 output: [message],
                 usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 },
               },
-            }),
-          ].join(""),
+            },
+          ]
+            .map(encodeEvent)
+            .join(""),
         );
-      })().catch((error: unknown) => response.destroy(error instanceof Error ? error : undefined));
-    });
+      },
+      { signal },
+    );
     let gateway: Awaited<ReturnType<typeof startGatewayWithClient>> | undefined;
     try {
-      await new Promise<void>((resolve, reject) => {
-        provider.once("error", reject);
-        provider.listen(0, "127.0.0.1", resolve);
-      });
-      const address = provider.address();
-      if (!address || typeof address === "string") {
-        throw new Error("Missing loopback provider address");
-      }
-      const baseUrl = `http://127.0.0.1:${address.port}/v1`;
+      const baseUrl = await provider.listen();
       gateway = await startGatewayWithClient({
         cfg: {
           agents: {
@@ -274,13 +278,13 @@ it(
                 baseUrl,
                 apiKey: "test",
                 api: "openai-responses",
-                models: [model(primaryModel)],
+                models: [buildOpenAiResponsesTestModel(primaryModel, 128_000, 256)],
               },
               openai: {
                 baseUrl,
                 apiKey: "test",
                 api: "openai-responses",
-                models: [model(fallbackModel)],
+                models: [buildOpenAiResponsesTestModel(fallbackModel, 128_000, 256)],
               },
             },
           },
@@ -297,18 +301,20 @@ it(
           if (event.event === "chat") {
             const chatEvent = event.payload as ChatEvent;
             events.push(chatEvent);
+            activeDisplay?.consume({ event: "chat", payload: chatEvent });
             terminalEvents.get(chatEvent.runId)?.(chatEvent);
+          }
+          if (event.event === "session.message" || event.event === "sessions.changed") {
+            activeDisplay?.consume({ event: event.event, payload: event.payload });
           }
           if (
             event.event === "session.message" &&
             isRecord(event.payload) &&
             typeof event.payload.sessionKey === "string" &&
             isRecord(event.payload.message) &&
-            event.payload.message.role === "assistant"
+            isAssistantReply(event.payload.message)
           ) {
-            const messages = publishedMessages.get(event.payload.sessionKey) ?? [];
-            messages.push(event.payload.message);
-            publishedMessages.set(event.payload.sessionKey, messages);
+            lastPublishedMessages.set(event.payload.sessionKey, event.payload.message);
           }
           if (
             event.event === "agent" &&
@@ -325,101 +331,151 @@ it(
       );
       expect(installed?.pluginId).toBe("xai");
       expect(typeof installed?.provider.classifyFailoverReason).toBe("function");
+      const cfg = loadConfig();
+      for (const agentId of scenarios) {
+        const owner = await loadPreparedModelRuntimeSnapshot({
+          config: cfg,
+          agentId,
+          agentDir: path.join(state, "agents", agentId, "agent"),
+        });
+        await owner.loadFullModelCatalog?.({ refresh: true, wait: true });
+      }
       for (const selected of scenarios) {
         scenario = selected;
+        const check = (actual: unknown) => expect.soft(actual, scenario);
         requests = [];
         const rejection = rejections.get(scenario);
         const sessionKey = `agent:${scenario}:xai-fallback`;
         await gateway.client.request("sessions.messages.subscribe", { key: sessionKey });
-        const started = await gateway.client.request<{ runId: string }>("chat.send", {
-          sessionKey,
-          message: "Reply with the marker.",
-          deliver: false,
-          idempotencyKey: `xai-${scenario}`,
-        });
-        const terminalReceived = createDeferred();
-        const expectsSuccess = selected !== "no-fallback" && selected !== "exhausted";
-        const receiveTerminal = (event: ChatEvent) => {
-          if (
-            event.sessionKey === sessionKey &&
-            (expectsSuccess
-              ? event.state === "final" && event.stopReason === "stop"
-              : event.state === "error")
-          ) {
-            terminalReceived.resolve();
+        const expectedRunId = `xai-${scenario}`;
+        const earlyHistory = Promise.withResolvers<unknown[]>();
+        const providerEntered = Promise.withResolvers<void>();
+        const releaseProvider = Promise.withResolvers<void>();
+        const client = gateway.client;
+        const displayConsumer =
+          scenario === "no-fallback" || scenario === "exhausted"
+            ? await createChatDisplay(sessionKey, expectedRunId, async (params, options) => {
+                try {
+                  const result = await client.request<{ messages: unknown[] }>(
+                    "chat.history",
+                    params,
+                    options,
+                  );
+                  earlyHistory.resolve(result.messages);
+                  return result;
+                } catch (error) {
+                  earlyHistory.reject(error);
+                  throw error;
+                }
+              })
+            : undefined;
+        activeDisplay = displayConsumer;
+        firstResponse = displayConsumer
+          ? { entered: providerEntered.resolve, release: releaseProvider.promise }
+          : undefined;
+        try {
+          const pending = Promise.all([
+            gateway.client.request<{ runId: string }>("chat.send", {
+              sessionKey,
+              message: "Reply with the marker.",
+              deliver: false,
+              idempotencyKey: expectedRunId,
+            }),
+            displayConsumer ? earlyHistory.promise : Promise.resolve([]),
+            displayConsumer ? providerEntered.promise : Promise.resolve(),
+          ]);
+          const [started, early] = await withinTest(
+            displayConsumer ? displayConsumer.waitFor(pending) : pending,
+            signal,
+          );
+          expect(started.runId).toBe(expectedRunId);
+          if (displayConsumer) {
+            expect(
+              early.some(
+                (message) =>
+                  isRecord(message) &&
+                  message.role === "user" &&
+                  messageText(message).includes("Reply with the marker."),
+              ),
+            ).toBe(true);
+            expect(
+              early.some((message) => isRecord(message) && readModelFallbackNotice(message)),
+            ).toBe(false);
+            const initial = await displayConsumer.settleHistory();
+            expect(
+              initial.chatMessages.some(
+                (message) =>
+                  isRecord(message) &&
+                  message.role === "user" &&
+                  messageText(message).includes("Reply with the marker."),
+              ),
+            ).toBe(true);
+            expect(
+              initial.chatMessages.some(
+                (message) => isRecord(message) && readModelFallbackNotice(message),
+              ),
+            ).toBe(false);
+            releaseProvider.resolve();
           }
-        };
-        terminalEvents.set(started.runId, receiveTerminal);
-        // The expected terminal may arrive before chat.send acknowledges its run ID.
-        for (const event of events) {
-          if (event.runId === started.runId) {
-            receiveTerminal(event);
+          const terminalReceived = createDeferred();
+          const receiveTerminal = (event: ChatEvent) => {
+            if (
+              event.sessionKey === sessionKey &&
+              ((event.state === "final" && event.stopReason === "stop") || event.state === "error")
+            ) {
+              terminalReceived.resolve();
+            }
+          };
+          terminalEvents.set(started.runId, receiveTerminal);
+          for (const event of events) {
+            if (event.runId === started.runId) {
+              receiveTerminal(event);
+            }
           }
-        }
-        const completed = await gateway.client.request<{
-          status: string;
-          error?: string;
-          terminalReply?: { text?: string };
-        }>(
-          "agent.wait",
-          {
-            runId: started.runId,
-            timeoutMs: 60_000,
-          },
-          { timeoutMs: 65_000 },
-        );
-        expect(completed.status, scenario).not.toBe("timeout");
-        // Status-notice finals do not settle the transcript-gated successful reply.
-        await withinTest(terminalReceived.promise, signal);
-        terminalEvents.delete(started.runId);
-        const history = await gateway.client.request<{
-          messages: Array<{ role: string; content: unknown; stopReason?: string }>;
-        }>("chat.history", { sessionKey, limit: 20 });
-        const assistant = history.messages.findLast((message) => message.role === "assistant");
-        const runEvents = events.filter((event) => event.runId === started.runId);
-        expect
-          .soft(
-            requests[0],
-            requests[0] === primaryModel
-              ? scenario
-              : JSON.stringify({
-                  scenario,
-                  completedError: completed.error?.slice(0, 1000),
-                  chatErrors: runEvents
-                    .filter((event) => event.state === "error")
-                    .slice(-3)
-                    .map((event) => ({
-                      errorKind: event.errorKind,
-                      errorMessage: event.errorMessage?.slice(0, 1000),
-                    })),
-                }),
-          )
-          .toBe(primaryModel);
-        expect
-          .soft(
-            requests.filter((requested) => requested === primaryModel),
-            scenario,
-          )
-          .toHaveLength(rejection && rejection.reason !== "rate_limit" ? 1 : 2);
-        const terminal = runEvents
-          .filter((event) => event.state === "final")
-          .filter((event) => event.stopReason === "stop");
-        if (rejection || ["fallback", "continuation", "visible-fallback"].includes(scenario)) {
-          const expected = scenario === "continuation" ? continuation : marker;
-          if (scenario === "continuation") {
-            expect.soft(requests, scenario).not.toContain(fallbackModel);
-          } else {
-            expect.soft(requests, scenario).toContain(fallbackModel);
-          }
-          expect.soft(completed.status, scenario).toBe("ok");
-          expect.soft(assistant?.stopReason, scenario).toBe("stop");
-          expect.soft(messageText(assistant), scenario).toBe(expected);
-          expect.soft(completed.terminalReply?.text, scenario).toBe(expected);
-          expect.soft(terminal, scenario).toHaveLength(1);
-          expect.soft(messageText(terminal[0]?.message), scenario).toBe(expected);
-          if (rejection) {
-            expect.soft(fallbackEvents, scenario).toEqual(
-              expect.arrayContaining([
+          const completed = await gateway.client.request<{
+            status: string;
+            error?: string;
+            terminalReply?: { text?: string };
+          }>(
+            "agent.wait",
+            {
+              runId: started.runId,
+              timeoutMs: 60_000,
+            },
+            { timeoutMs: 65_000 },
+          );
+          expect(completed.status, scenario).not.toBe("timeout");
+          await withinTest(terminalReceived.promise, signal);
+          terminalEvents.delete(started.runId);
+          const history = await gateway.client.request<{
+            messages: Array<{ role: string; content: unknown; stopReason?: string }>;
+          }>("chat.history", { sessionKey, limit: 20 });
+          const assistant = history.messages.findLast(isAssistantReply);
+          const runEvents = events.filter((event) => event.runId === started.runId);
+          check(requests[0]).toBe(primaryModel);
+          check(requests.filter((requested) => requested === primaryModel)).toHaveLength(
+            rejection && rejection.reason !== "rate_limit" && rejection.reason !== "server_error"
+              ? 1
+              : 2,
+          );
+          const terminal = runEvents
+            .filter((event) => event.state === "final")
+            .filter((event) => event.stopReason === "stop");
+          if (rejection || ["fallback", "continuation", "visible-fallback"].includes(scenario)) {
+            const expected = scenario === "continuation" ? continuation : marker;
+            if (scenario === "continuation") {
+              check(requests).not.toContain(fallbackModel);
+            } else {
+              check(requests).toContain(fallbackModel);
+            }
+            check(completed.status).toBe("ok");
+            check(assistant?.stopReason).toBe("stop");
+            check(messageText(assistant)).toBe(expected);
+            check(completed.terminalReply?.text).toBe(expected);
+            check(terminal).toHaveLength(1);
+            check(messageText(terminal[0]?.message)).toBe(expected);
+            if (rejection) {
+              check(fallbackEvents).toContainEqual(
                 expect.objectContaining({
                   runId: started.runId,
                   data: expect.objectContaining({
@@ -433,27 +489,56 @@ it(
                     ]),
                   }),
                 }),
-              ]),
-            );
-          }
-        } else {
-          expect.soft(completed.status, scenario).toBe("error");
-          expect.soft(messageText(assistant), scenario).toBe(prefix);
-          expect
-            .soft(messageText(publishedMessages.get(sessionKey)?.at(-1)), scenario)
-            .toBe(prefix);
-          const deltas = runEvents.filter((event) => event.state === "delta");
-          const liveMessage = deltas.reduce<unknown>(
-            (previous, event) => mergeChatStreamMessage(previous, event),
-            undefined,
-          );
-          // Saved assistant content belongs to canonical publication, not the unsaved live tail.
-          expect.soft(messageText(liveMessage), scenario).toBe("");
-          if (scenario === "no-fallback") {
-            expect.soft(requests, scenario).not.toContain(fallbackModel);
+              );
+            }
           } else {
-            expect.soft(requests, scenario).toContain(fallbackModel);
+            check(completed.status).toBe("error");
+            check(messageText(assistant)).toBe(prefix);
+            check(messageText(lastPublishedMessages.get(sessionKey))).toBe(prefix);
+            if (!displayConsumer) {
+              throw new Error("Missing live display fixture");
+            }
+            const display = await withinTest(displayConsumer.settled(), signal);
+            check(display.chatRunId).toBeNull();
+            check(display.chatStream).toBeNull();
+            check(display.chatStreamSegments).toEqual([]);
+            check(
+              display.chatMessages
+                .filter(isRecord)
+                .filter((message) => message.role === "assistant")
+                .map(messageText),
+            ).toEqual(
+              history.messages.filter((message) => message.role === "assistant").map(messageText),
+            );
+            for (const messages of [history.messages, display.chatMessages]) {
+              const switches = messages
+                .map(readModelFallbackNotice)
+                .filter((notice) => notice !== undefined);
+              expect(switches).toEqual(
+                scenario === "exhausted"
+                  ? [
+                      expect.objectContaining({
+                        runId: started.runId,
+                        fromModel: `xai/${primaryModel}`,
+                        toModel: `openai/${fallbackModel}`,
+                        reason: "server_error",
+                      }),
+                    ]
+                  : [],
+              );
+            }
+            if (scenario === "no-fallback") {
+              check(requests).not.toContain(fallbackModel);
+            } else {
+              check(requests).toContain(fallbackModel);
+            }
           }
+        } finally {
+          earlyHistory.resolve([]);
+          releaseProvider.resolve();
+          firstResponse = undefined;
+          activeDisplay = undefined;
+          await displayConsumer?.close();
         }
       }
     } finally {
@@ -463,14 +548,13 @@ it(
           await gateway.server.close();
         }
       } finally {
-        provider.closeAllConnections();
-        await new Promise<void>((resolve) => {
-          provider.close(() => resolve());
-        });
-        snapshot.restore();
-        clearRuntimeConfigSnapshot();
-        clearConfigCache();
-        clearSessionStoreCacheForTest();
+        try {
+          await provider.close();
+        } finally {
+          snapshot.restore();
+          clearRuntimeConfigSnapshot();
+          clearSessionStoreCacheForTest();
+        }
       }
     }
   },

@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { constants } from "node:fs";
+import { constants, existsSync, readFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
@@ -8,15 +8,6 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { BroadcastChannel } from "node:worker_threads";
 
-/**
- * Socket clients observe product-spawned children; broadcast clients observe worker threads
- * in the test process. Receipts are not ordered with the fixture's other output or exit.
- * A wait raced against an operation the child's replies can settle must confirm against a durable
- * record the child writes before replying.
- * Socket close represents process exit only because Node sockets are close-on-exec
- * (descendants do not inherit them) and the client never ends its socket.
- * Broadcast clients do not support release or exit observation.
- */
 export type FixtureReceiptChannel = {
   readonly endpoint: string;
   readonly broadcastName: string;
@@ -25,6 +16,25 @@ export type FixtureReceiptChannel = {
   release(source: string, token: string): void;
   close(): Promise<void>;
 };
+
+export async function fixturePidBeforeSettlement(
+  receipts: Pick<FixtureReceiptChannel, "waitFor">,
+  pidPath: string,
+  operation: PromiseLike<unknown>,
+) {
+  const readPid = (error: unknown = new Error(`timeout waiting for pid in ${pidPath}`)) => {
+    const pid = existsSync(pidPath) ? Number(readFileSync(pidPath, "utf8")) : 0;
+    if (!Number.isInteger(pid) || pid <= 0) {
+      throw error;
+    }
+    return pid;
+  };
+  const settled = Promise.resolve(operation).then(
+    () => readPid(),
+    (error: unknown) => readPid(error),
+  );
+  return await Promise.race([receipts.waitFor(pidPath, "ready").then(() => readPid()), settled]);
+}
 
 type ExitWaiter = {
   source: string;
@@ -40,20 +50,40 @@ type Waiter = {
   reject(error: Error): void;
 };
 
-/** Test-owned side channel for children whose process and stdio belong to the product. */
+type RegisterReceiptHook = (hook: () => Promise<void>) => unknown;
+
+export function useFixtureReceipts(
+  beforeAll: RegisterReceiptHook,
+  afterAll: RegisterReceiptHook,
+  close: "required" | "if-opened",
+) {
+  let receipts: FixtureReceiptChannel;
+  beforeAll(async () => {
+    receipts = await openFixtureReceiptChannel();
+  });
+  afterAll(async () => {
+    if (close === "if-opened") {
+      await receipts?.close();
+    } else {
+      await receipts.close();
+    }
+  });
+  return () => receipts;
+}
+
 export async function openFixtureReceiptChannel(): Promise<FixtureReceiptChannel> {
   const tempRoot = os.tmpdir();
   const socketRoot =
     Buffer.byteLength(path.join(tempRoot, "oc-r-XXXXXX", "s")) > 100 ? "/tmp" : tempRoot;
   // openclaw-temp-dir: allow /tmp fallback for nested suites' deep TMPDIRs;
-  // Unix socket paths are capped at 108 bytes on Linux and 104 on macOS.
+
   const directory =
     process.platform === "win32" ? undefined : await fs.mkdtemp(path.join(socketRoot, "oc-r-"));
   const endpoint = directory
     ? path.join(directory, "s")
     : `\\\\.\\pipe\\openclaw-fixture-receipts-${process.pid}-${randomUUID()}`;
   const broadcastName = `openclaw-fixture-receipts:${randomUUID()}`;
-  const broadcast = new BroadcastChannel(broadcastName);
+  let broadcast: BroadcastChannel | undefined;
   const receipts = new Map<string, string[]>();
   const waiters = new Set<Waiter>();
   const sockets = new Set<net.Socket>();
@@ -123,16 +153,6 @@ export async function openFixtureReceiptChannel(): Promise<FixtureReceiptChannel
       }
     }
   };
-  broadcast.addEventListener("message", ({ data }: { data: unknown }) => {
-    if (failure) {
-      return;
-    }
-    try {
-      record(data);
-    } catch (cause) {
-      fail(new Error("Malformed fixture receipt: broadcast message", { cause }));
-    }
-  });
   const server = net.createServer((socket) => {
     sockets.add(socket);
     socket.setEncoding("utf8");
@@ -184,7 +204,6 @@ export async function openFixtureReceiptChannel(): Promise<FixtureReceiptChannel
       });
     });
   } catch (error) {
-    broadcast.close();
     if (directory) {
       await fs.rm(directory, { recursive: true, force: true });
     }
@@ -193,7 +212,22 @@ export async function openFixtureReceiptChannel(): Promise<FixtureReceiptChannel
 
   return {
     endpoint,
-    broadcastName,
+    get broadcastName() {
+      if (!closing && !broadcast) {
+        broadcast = new BroadcastChannel(broadcastName);
+        broadcast.addEventListener("message", ({ data }: { data: unknown }) => {
+          if (failure) {
+            return;
+          }
+          try {
+            record(data);
+          } catch (cause) {
+            fail(new Error("Malformed fixture receipt: broadcast message", { cause }));
+          }
+        });
+      }
+      return broadcastName;
+    },
     waitFor(source, text, count = 1) {
       if (failure) {
         return Promise.reject(failure);
@@ -203,7 +237,6 @@ export async function openFixtureReceiptChannel(): Promise<FixtureReceiptChannel
           new Error(`Fixture receipt channel closed while waiting for ${text} in ${source}`),
         );
       }
-      // Retain earlier receipts; only the owning test's signal supplies a timeout.
       if (received({ source, text, count })) {
         return Promise.resolve();
       }
@@ -243,7 +276,7 @@ export async function openFixtureReceiptChannel(): Promise<FixtureReceiptChannel
     },
     close() {
       closing ??= (async () => {
-        broadcast.close();
+        broadcast?.close();
         for (const waiter of waiters) {
           waiter.reject(
             new Error(
@@ -338,7 +371,6 @@ function awaitRelease(source, token) {
 }`;
 }
 
-/** POSIX release for shell fixtures and synchronously blocked Node event loops. */
 export async function openFixtureReleaseFifo(
   directory: string,
   name: string,

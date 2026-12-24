@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi, type MockInstance } from "vitest";
 import { holdTelegramMediaTimeouts } from "./bot-media-timers.test-support.js";
+import { makeTelegramConfig } from "./bot.config.test-support.js";
 import { telegramBotDepsForTest } from "./bot.media.e2e.test-harness.js";
 import { TELEGRAM_TEST_TIMINGS, createBotHandlerWithOptions } from "./bot.media.test-utils.js";
 
@@ -28,9 +29,6 @@ const fragmentContext = (message: object) => ({
   getFile: async () => ({}),
 });
 
-// Fragment batches flush on the gap timer or a monotonic deadline anchored at the
-// first fragment. Held timers model an in-gap arrival only if that clock is held
-// too; otherwise slow admission reschedules the append with an unheld delay.
 function holdTelegramFragmentTimers(createBuffers: CreateBuffersSpy) {
   vi.useFakeTimers({ toFake: ["performance"] });
   const setTimeoutSpy = holdTelegramMediaTimeouts(TELEGRAM_TEST_TIMINGS.textFragmentGapMs);
@@ -130,17 +128,13 @@ it(
 it(
   "keeps per-DM pairing store authorization when flushing text fragments",
   async () => {
-    telegramBotDepsForTest.getRuntimeConfig = (() => ({
-      messages: { inbound: { debounceMs: 0 } },
-      channels: {
-        telegram: {
-          dmPolicy: "open",
-          direct: {
-            "42": { dmPolicy: "pairing" },
-          },
+    telegramBotDepsForTest.getRuntimeConfig = (() =>
+      makeTelegramConfig({
+        dmPolicy: "open",
+        direct: {
+          "42": { dmPolicy: "pairing" },
         },
-      },
-    })) as typeof telegramBotDepsForTest.getRuntimeConfig;
+      })) as typeof telegramBotDepsForTest.getRuntimeConfig;
 
     const readAllowFromStore = vi.mocked(telegramBotDepsForTest.readChannelAllowFromStore);
     const upsertPairingRequest = vi.mocked(telegramBotDepsForTest.upsertChannelPairingRequest);
@@ -150,8 +144,6 @@ it(
 
     const runtimeError = vi.fn();
     const { handler, replySpy } = await createBotHandlerWithOptions({ runtimeError });
-    // A loaded runner can spend the whole 5x-gap batch window admitting the
-    // second fragment; held flushes must not depend on host monotonic time.
     const hostNow = performance.now.bind(performance);
     let hostDelayMs = 0;
     vi.spyOn(performance, "now").mockImplementation(() => hostNow() + hostDelayMs);
@@ -182,20 +174,16 @@ it(
 it(
   "buffers different forum topic fragments independently",
   async () => {
-    telegramBotDepsForTest.getRuntimeConfig = (() => ({
-      messages: { inbound: { debounceMs: 0 } },
-      channels: {
-        telegram: {
-          dmPolicy: "open",
-          allowFrom: ["*"],
-          groupAllowFrom: ["777"],
-          groupPolicy: "open",
-          groups: {
-            "-10042": { allowFrom: ["777"], groupPolicy: "open", requireMention: false },
-          },
+    telegramBotDepsForTest.getRuntimeConfig = (() =>
+      makeTelegramConfig({
+        dmPolicy: "open",
+        allowFrom: ["*"],
+        groupAllowFrom: ["777"],
+        groupPolicy: "open",
+        groups: {
+          "-10042": { allowFrom: ["777"], groupPolicy: "open", requireMention: false },
         },
-      },
-    })) as typeof telegramBotDepsForTest.getRuntimeConfig;
+      })) as typeof telegramBotDepsForTest.getRuntimeConfig;
 
     const runtimeError = vi.fn();
     const { handler, replySpy } = await createBotHandlerWithOptions({ runtimeError });

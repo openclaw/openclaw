@@ -98,7 +98,7 @@ export function startBuzzDirectoryRelay(params: {
   relay: Relay;
   relayPublicKey: string;
   state: BuzzDirectoryState;
-  subscribedRoomIds?: ReadonlySet<string>;
+  subscribedRoomIds: ReadonlySet<string>;
   signal?: AbortSignal;
   onError?: (error: Error) => void;
   onFatalError?: (error: Error) => void;
@@ -141,7 +141,6 @@ export function startBuzzDirectoryRelay(params: {
     if (closed || params.signal?.aborted) {
       return;
     }
-    // Profile labels are best-effort; new keys replace unfinished profile reads.
     closeProfileSubscriptions(PROFILE_SUBSCRIPTION_REPLACED_REASON);
     for (const authors of chunkItems(publicKeys, BUZZ_PROFILE_QUERY_CHUNK_SIZE)) {
       const subscription = openBuzzRelaySubscription(
@@ -203,7 +202,7 @@ export function startBuzzDirectoryRelay(params: {
         });
         const changedRoomId = nextRoomIds.find(
           (channelId) =>
-            params.subscribedRoomIds?.has(channelId) === params.state.isRoomArchived(channelId),
+            params.subscribedRoomIds.has(channelId) === params.state.isRoomArchived(channelId),
         );
         if (changedRoomId) {
           reportFatalError(

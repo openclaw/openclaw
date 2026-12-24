@@ -22,6 +22,10 @@ import { buildUpdateDoctorEnv } from "../infra/update-runner-doctor.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
 import {
+  readPersistedQuarantineRow,
+  seedOpenClawDatabaseQuarantine,
+} from "../state/openclaw-quarantine-store.test-support.js";
+import {
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
@@ -42,7 +46,6 @@ const CHILD_TIMEOUT_MS = 60_000;
 function seedHistoricalDatabase(pathname: string, agentId?: string): void {
   fs.mkdirSync(path.dirname(pathname), { recursive: true });
   using database = new DatabaseSync(pathname);
-  // Exact schema bytes from v2026.7.35, before deletion history existed.
   const fixture = `../../test/fixtures/sqlite/openclaw-${agentId ? "agent" : "state"}-schema-v1.sql`;
   const schema = fs.readFileSync(new URL(fixture, import.meta.url), "utf8");
   database.exec(`BEGIN;\n${schema}\nPRAGMA user_version = 1;`);
@@ -66,7 +69,6 @@ function readJsonColumn(pathname: string, sql: string, column: string) {
   );
 }
 
-// Let the file worker limit bound these full Doctor process runs.
 it.for(["current", "historical-v1", "lost-journal"] as const)(
   "settles historical agent migration before auth and session repair with %s shared state",
   { timeout: getCliProcessTestTimeout(CHILD_TIMEOUT_MS, CHILD_TIMEOUT_MS) },
@@ -96,6 +98,7 @@ it.for(["current", "historical-v1", "lost-journal"] as const)(
       OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
       OPENCLAW_TEST_FAST: "1",
       OPENCLAW_TEST_RUNTIME_LOG: "1",
+      OPENCLAW_TEST_CONSOLE: "1",
       NO_COLOR: "1",
     };
     for (const key of [
@@ -111,7 +114,6 @@ it.for(["current", "historical-v1", "lost-journal"] as const)(
     let doctorResultPath: string | undefined;
     if (sharedState === "lost-journal") {
       fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
-      // These helpers are unchanged from v2026.9.8's candidate Doctor driver.
       Object.assign(
         env,
         buildUpdateRehearsalPathEnv(stateDir),
@@ -162,7 +164,6 @@ it.for(["current", "historical-v1", "lost-journal"] as const)(
     agentIds.forEach((agentId, index) =>
       seedHistoricalDatabase(agentDatabasePaths[index]!, agentId),
     );
-    // Custom session stores are inspected before repair without being registered by runtime opens.
     seedHistoricalDatabase(customDatabasePath, "main");
     for (const [index, agentId] of agentIds.entries()) {
       writeJson(
@@ -210,7 +211,6 @@ it.for(["current", "historical-v1", "lost-journal"] as const)(
         gateway: { mode: "local", port: port.port },
         session: { store: path.join(sessionDir, "sessions.json") },
       });
-      const agentDatabaseBytes = databasePaths.map((pathname) => fs.readFileSync(pathname));
       const args = [
         "doctor",
         "--fix",
@@ -225,26 +225,18 @@ it.for(["current", "historical-v1", "lost-journal"] as const)(
       const first = await runDoctor();
       const output = stripVTControlCharacters(`${first.stdout}\n${first.stderr}`);
       if (sharedState === "lost-journal") {
-        expect(first.code, output).toBe(1);
+        expect(first.code, output).toBe(0);
         expect(doctorResultPath).toBeDefined();
         const result = await consumeUpdatePostInstallDoctorResult(
           doctorResultPath!,
           doctorResultOptions,
         );
-        expect(result, output).toMatchObject({
-          status: "error",
-          maintenanceRefusal: { kind: "data-at-risk", reason: "incomplete-migration" },
-        });
-        expect(output).toContain("Agent deletion journal reconstructed");
-        expect(output).toContain("held back");
-        expect(output).toContain("openclaw agents add");
-        expect(output).toContain("--non-interactive");
-        expect(output).not.toContain("Doctor complete.");
-        for (const [index, pathname] of databasePaths.entries()) {
-          expect(output).toContain(pathname);
-          expect(fs.readFileSync(pathname)).toEqual(agentDatabaseBytes[index]);
-        }
-        return;
+        expect(result, output).toMatchObject({ status: "ok" });
+        expect(result?.maintenanceRefusal).toBeUndefined();
+        expect(output).toContain("Automatically restored agent main");
+        expect(output).toContain("Automatically restored agent worker");
+        expect(output).not.toContain("held back");
+        expect(output).toContain("Doctor complete.");
       }
       expect(first.code, output).toBe(0);
       expect(output).not.toMatch(
@@ -316,13 +308,23 @@ it.for(["current", "historical-v1", "lost-journal"] as const)(
         expect.objectContaining({ message: { role: "user", content: "Preserved history" } }),
       );
 
+      if (sharedState === "current") {
+        seedOpenClawDatabaseQuarantine({
+          env,
+          kind: "agent",
+          path: customDatabasePath,
+          reason: "Integrity failure before restore",
+        });
+      }
       const second = await runDoctor();
       const repeatedOutput = `${second.stdout}\n${second.stderr}`;
       expect(second.code, repeatedOutput).toBe(0);
+      expect(repeatedOutput).not.toContain("Automatically restored");
       expect(repeatedOutput).not.toMatch(
         /Upgraded agent database schema|Migrated media persistence|Migrated auth profile JSON|Transcript events: imported=[1-9]/u,
       );
       expect(readPersistedState()).toEqual(migrated);
+      expect(readPersistedQuarantineRow(customDatabasePath, { env })).toBeUndefined();
     } finally {
       await port.release();
     }

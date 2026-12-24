@@ -23,7 +23,10 @@ import { commitConfigWithPendingPluginInstalls } from "../plugins/install-record
 import { defaultRuntime, type RuntimeEnv } from "../runtime.js";
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
 import { formatCliCommand } from "./command-format.js";
-import { formatUnsupportedChannelActionMessage } from "./error-format.js";
+import {
+  formatChannelPluginNotInstalledMessage,
+  formatUnsupportedChannelActionMessage,
+} from "./error-format.js";
 
 type ChannelAuthOptions = {
   agent?: string;
@@ -34,6 +37,16 @@ type ChannelAuthOptions = {
 
 type ChannelPlugin = NonNullable<ReturnType<typeof getChannelPlugin>>;
 type ChannelAuthMode = "login" | "logout";
+
+function unsupportedChannelAuth(channel: string, action: ChannelAuthMode): Error {
+  return new Error(
+    formatUnsupportedChannelActionMessage({
+      channel,
+      action,
+      inspectCommand: "openclaw channels status --channel " + channel,
+    }),
+  );
+}
 
 function supportsChannelAuthMode(plugin: ChannelPlugin, mode: ChannelAuthMode): boolean {
   return mode === "login" ? Boolean(plugin.auth?.login) : Boolean(plugin.gateway?.logoutAccount);
@@ -77,7 +90,6 @@ async function isConfiguredAuthPlugin(
 }
 
 async function resolveConfiguredAuthChannelInput(mode: ChannelAuthMode): Promise<string> {
-  // Account callbacks need runtime values; this auto-enabled view is never persisted.
   const cfg = applyPluginAutoEnable({
     config: await captureRuntimeConfigAsyncReader()(),
     env: process.env,
@@ -135,14 +147,14 @@ async function resolveChannelPluginForMode(
     );
   }
   const plugin = resolved.plugin;
-  if (!plugin || !supportsChannelAuthMode(plugin, mode)) {
-    throw new Error(
-      formatUnsupportedChannelActionMessage({
-        channel: channelId,
-        action: mode,
-        inspectCommand: "openclaw channels status --channel " + channelId,
-      }),
-    );
+  if (!plugin) {
+    if (resolved.catalogEntry) {
+      throw new Error(formatChannelPluginNotInstalledMessage({ id: resolved.catalogEntry.id }));
+    }
+    throw unsupportedChannelAuth(channelId, mode);
+  }
+  if (!supportsChannelAuthMode(plugin, mode)) {
+    throw unsupportedChannelAuth(channelId, mode);
   }
   if (resolved.configChanged) {
     await commitConfigWithPendingPluginInstalls({
@@ -152,7 +164,6 @@ async function resolveChannelPluginForMode(
     });
   }
   return {
-    // Execution needs resolved runtime values; successful writes refresh this snapshot.
     cfg: await captureRuntimeConfigAsyncReader()(),
     channelInput,
     channelId,
@@ -181,15 +192,8 @@ export async function runChannelLogin(
   const { cfg, channelInput, plugin } = resolvedChannel;
   const login = plugin.auth?.login;
   if (!login) {
-    throw new Error(
-      formatUnsupportedChannelActionMessage({
-        channel: channelInput,
-        action: "login",
-        inspectCommand: "openclaw channels status --channel " + channelInput,
-      }),
-    );
+    throw unsupportedChannelAuth(channelInput, "login");
   }
-  // Auth-only flow: do not mutate channel config here.
   setVerbose(Boolean(opts.verbose));
   const accountId =
     normalizeOptionalString(opts.account) || resolveChannelDefaultAccountId({ plugin, cfg });
@@ -201,7 +205,6 @@ export async function runChannelLogin(
     channelInput,
   });
   const channelId = plugin.id;
-  // Local auth writes are durable even when the gateway restart hook is unavailable or remote.
   if (!plugin.gateway?.startAccount) {
     return;
   }
@@ -223,15 +226,12 @@ export async function runChannelLogin(
       clientName: GATEWAY_CLIENT_NAMES.GATEWAY_CLIENT,
       deviceIdentity: null,
     });
-    // Older Gateways return only the runtime snapshot, without a start decision.
     if (result.outcome && result.outcome.status !== "handed-off") {
       runtime.log(
         `Local login saved auth for ${channelId}/${accountId}. Gateway start: ${result.outcome.reason}. Check ${formatCliCommand(`openclaw channels status --channel ${channelId} --probe`)}.`,
       );
     }
   } catch (error) {
-    // A plugin installed or enabled after Gateway startup is absent from its
-    // process-stable registry. Restart only for that exact RPC rejection.
     if (isChannelMissingFromGatewayRegistry(error)) {
       try {
         await callGateway({
@@ -246,9 +246,7 @@ export async function runChannelLogin(
           `Gateway restart requested to load ${channelId}; the channel will start after restart.`,
         );
         return;
-      } catch {
-        // Fall through to the generic warning if the restart request also fails.
-      }
+      } catch {}
     }
     runtime.log(
       `Local login saved auth for ${channelId}/${accountId}, but the running gateway did not restart it: ${formatErrorMessage(error)}`,
@@ -267,15 +265,8 @@ export async function runChannelLogout(
   const { cfg, channelInput, plugin } = resolvedChannel;
   const logoutAccount = plugin.gateway?.logoutAccount;
   if (!logoutAccount) {
-    throw new Error(
-      formatUnsupportedChannelActionMessage({
-        channel: channelInput,
-        action: "logout",
-        inspectCommand: "openclaw channels status --channel " + channelInput,
-      }),
-    );
+    throw unsupportedChannelAuth(channelInput, "logout");
   }
-  // Prefer the live gateway so logout also stops any active channel runtime.
   const accountId =
     normalizeOptionalString(opts.account) || resolveChannelDefaultAccountId({ plugin, cfg });
   let result: { cleared: boolean; loggedOut?: boolean } | null;

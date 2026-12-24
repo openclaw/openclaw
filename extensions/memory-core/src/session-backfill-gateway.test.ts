@@ -27,14 +27,11 @@ function mockBatch(
       agentId: "main",
       workspaceDir: "/tmp/main-workspace",
       applied: false,
-      rem: false,
       days: topCandidates.length
         ? [{ day: "2026-07-01", candidateCount: topCandidates.length, topCandidates }]
         : [],
       candidateCount: topCandidates.length,
       stagedEntries: 0,
-      writtenDiaryEntries: 0,
-      replacedDiaryEntries: 0,
       ...result,
     },
     continuation,
@@ -64,7 +61,7 @@ function createHarness(config?: Record<string, unknown>) {
     },
   } as unknown as OpenClawPluginApi;
   registerSessionBackfillGatewayMethods(api);
-  return { api, methods };
+  return { methods };
 }
 
 async function invoke(methods: Map<string, RegisteredMethod>, operation: string, params: unknown) {
@@ -91,9 +88,32 @@ describe("session backfill gateway methods", () => {
       const method = `memory.sessionBackfill.${operation}`;
       const expectedScope = operation === "preview" ? "operator.read" : "operator.admin";
       expect(methods.get(method)?.scope).toBe(expectedScope);
+      expect(methods.get(`${method}.markdown`)?.scope).toBe(expectedScope);
       expect(methods.get(`${method}.owner`)?.scope).toBe("operator.admin");
+      expect(methods.get(`${method}.markdown.owner`)?.scope).toBe("operator.admin");
     }
   });
+
+  it.each(["apply", "rollback"])(
+    "rejects staging-era %s without touching workspace files",
+    async (method) => {
+      const { methods } = createHarness();
+      const cli = await invoke(methods, `${method}.owner`, {
+        agentId: "main",
+        expectedOwnerId: "current",
+      });
+      expectInvalid(
+        cli,
+        "Update the CLI before changing session imports. This Gateway writes workspace Markdown, not diary entries.",
+      );
+      const respond = await invoke(methods, method, { agentId: "main" });
+      expect(executeBatchMock).not.toHaveBeenCalled();
+      expectInvalid(
+        respond,
+        "Update the Control UI and reload it before changing session imports. This Gateway writes workspace Markdown, not diary entries.",
+      );
+    },
+  );
 
   it("validates preview params and returns at most three samples per day", async () => {
     const pluginConfig = { memoryPolicy: { excludeSessions: { channels: ["discord"] } } };
@@ -125,27 +145,16 @@ describe("session backfill gateway methods", () => {
     });
   });
 
-  it("rejects invalid ranges and unknown params before executing", async () => {
+  it.each([
+    ["preview", { from: "2026-08-01", to: "2026-07-01" }, "from must not be after to."],
+    ["preview", { archiveFiles: [] }, "unexpected parameter: archiveFiles"],
+    ["rollback.markdown", { from: "2026-07-01" }, "unexpected parameter: from"],
+    ["preview", { agentId: "missing" }, 'Unknown agent id "missing".'],
+  ] as const)("rejects %s params %j before executing", async (operation, params, message) => {
     const { methods } = createHarness();
-    const invalidRange = await invoke(methods, "preview", {
-      agentId: "main",
-      from: "2026-08-01",
-      to: "2026-07-01",
-    });
-    const unexpected = await invoke(methods, "preview", { agentId: "main", archiveFiles: [] });
-    const rollback = await invoke(methods, "rollback", { agentId: "main", from: "2026-07-01" });
-
+    const respond = await invoke(methods, operation, { agentId: "main", ...params });
     expect(executeBatchMock).not.toHaveBeenCalled();
-    expectInvalid(invalidRange, "from must not be after to.");
-    expectInvalid(unexpected, "unexpected parameter: archiveFiles");
-    expectInvalid(rollback, "unexpected parameter: from");
-  });
-
-  it("rejects unknown agents in preview", async () => {
-    const { methods } = createHarness();
-    const respond = await invoke(methods, "preview", { agentId: "missing" });
-    expect(executeBatchMock).not.toHaveBeenCalled();
-    expectInvalid(respond, 'Unknown agent id "missing".');
+    expectInvalid(respond, message);
   });
 
   it("accepts a keyed non-default agent", async () => {
@@ -169,12 +178,15 @@ describe("session backfill gateway methods", () => {
     });
     mockBatch(
       ["one", "two"],
-      { applied: true, stagedEntries: 1, writtenDiaryEntries: 1 },
+      { applied: true, stagedEntries: 1 },
       { advanced: true, hasMore: false },
     );
-    mockBatch([], { rollback: { removedDiaryEntries: 3, removedStagedEntries: 2 } });
+    mockBatch([], { rollback: { removedStagedEntries: 2 } });
 
-    const applyRespond = await invoke(methods, "apply", { agentId: "main", limitDays: 14 });
+    const applyRespond = await invoke(methods, "apply.markdown", {
+      agentId: "main",
+      limitDays: 14,
+    });
     expect(executeBatchMock).toHaveBeenCalledWith(expect.objectContaining({ pluginConfig }));
     expect(applyRespond).toHaveBeenCalledWith(
       true,
@@ -185,9 +197,8 @@ describe("session backfill gateway methods", () => {
         cursor: { advanced: true, exhausted: false, hasMore: false },
       }),
     );
-    const rollbackRespond = await invoke(methods, "rollback", { agentId: "main" });
+    const rollbackRespond = await invoke(methods, "rollback.markdown", { agentId: "main" });
     expect(rollbackRespond).toHaveBeenCalledWith(true, {
-      removedDiaryEntries: 3,
       removedStagedEntries: 2,
     });
   });
@@ -202,7 +213,7 @@ describe("session backfill gateway methods", () => {
     "refuses unbound or replaced CLI ownership before opening a backfill (%j)",
     async (params, message) => {
       const { methods } = createHarness();
-      const respond = await invoke(methods, "apply.owner", params);
+      const respond = await invoke(methods, "apply.markdown.owner", params);
       expect(respond).toHaveBeenCalledWith(
         false,
         undefined,

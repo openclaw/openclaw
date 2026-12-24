@@ -1,10 +1,16 @@
 import { isDeepStrictEqual } from "node:util";
+import {
+  canShareSqliteDatabaseAdmissions,
+  retainSqliteDatabaseAdmissionForPath,
+} from "../../infra/sqlite-database-admission.js";
 import { assertExistingDatabaseIdentity } from "../../infra/sqlite-worker-identity.js";
 import { retainPreparedSessionEntryPredicate } from "./session-accessor.sqlite-entry-cache-publication-state.js";
 import { prepareSqliteScope, toDatabaseOptions } from "./session-accessor.sqlite-scope.js";
 import {
   captureSessionActorStorageOwner,
   readCapturedSessionActorEntry,
+  runWithSessionActorStorage,
+  runWithoutSessionActorStorage,
 } from "./session-actor-storage-binding.js";
 import type { CapturedSessionEntryReadSource } from "./session-entry-read-source.types.js";
 import {
@@ -25,7 +31,6 @@ import { retainSessionHistoryWorkerDatabase } from "./session-transcript-worker-
 import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-binding.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
-/** Capture the owner once; effect predicates read its current acknowledged entry. */
 export function captureSessionEntryMetadataRead(
   scope: {
     agentId?: string;
@@ -49,6 +54,13 @@ export function captureSessionEntryMetadataRead(
   };
   return {
     assertCurrent,
+    storePath: memory.path,
+    withStorage<T>(run: () => T): T {
+      assertCurrent();
+      return memory.binding
+        ? runWithSessionActorStorage(memory.binding, run)
+        : runWithoutSessionActorStorage(run);
+    },
     readCurrent(): SessionEntry | undefined {
       assertCurrent();
       return readCapturedSessionActorEntry(memory, scope.sessionKey);
@@ -56,13 +68,11 @@ export function captureSessionEntryMetadataRead(
   };
 }
 
-/** Retain a selected entry's authority while its predicates move into the destination writer. */
 export function captureSessionEntrySourceAssertion(params: {
   scope: { agentId: string; sessionKey: string; storePath: string; env?: NodeJS.ProcessEnv };
   readSource?: CapturedSessionEntryReadSource;
   expected: Partial<SessionEntry> | undefined;
   fields: readonly (keyof SessionEntry)[];
-  /** Borrow the selecting reader's publication lifetime instead of selecting the same row again. */
   preparedEntry?: ReturnType<typeof retainPreparedSessionEntryPredicate>;
   assertCurrent: () => void;
   assertHostCurrent?: () => void;
@@ -147,25 +157,21 @@ export function captureSessionEntrySourceAssertion(params: {
         databaseIdentity: identity.key.slice("file:".length),
         databaseBirthtime: identity.birthtime,
       };
-      const assertCaptured = () => {
-        params.assertHostCurrent?.();
-        if (
-          typeof source.databaseIdentity !== "string" ||
-          source.path !== physicalPath ||
-          ![locator, ...candidates].every(isSessionStoreReadCandidateCurrent)
-        ) {
-          params.refuse();
-        }
-        assertExistingDatabaseIdentity(
-          source.path,
-          `file:${source.databaseIdentity}`,
-          source.databaseBirthtime,
-        );
-      };
-      assertCaptured();
+      params.assertHostCurrent?.();
+      if (
+        typeof source.databaseIdentity !== "string" ||
+        source.path !== physicalPath ||
+        ![locator, ...candidates].every(isSessionStoreReadCandidateCurrent)
+      ) {
+        params.refuse();
+      }
+      assertExistingDatabaseIdentity(
+        source.path,
+        `file:${source.databaseIdentity}`,
+        source.databaseBirthtime,
+      );
       const database = { agentId: source.agentId, path: source.path, env };
       const retained = retainSessionHistoryWorkerDatabase(database);
-      // Join receipt publication before dispatch so a newer write cannot certify an older read.
       const predicate =
         params.preparedEntry ??
         retainPreparedSessionEntryPredicate({
@@ -177,19 +183,34 @@ export function captureSessionEntrySourceAssertion(params: {
             fields.every((field) => isDeepStrictEqual(current?.[field], expected?.[field])),
         });
       const revision = predicate.captureRevision();
+      const sharedAdmission = canShareSqliteDatabaseAdmissions();
+      let admission: ReturnType<typeof retainSqliteDatabaseAdmissionForPath>;
       let active = true;
       let conversations:
         | Awaited<ReturnType<NonNullable<typeof params.prepareConversations>>>
         | undefined;
       const assertCurrent = () => {
-        assertCaptured();
+        params.assertHostCurrent?.();
         retained.owner.assertCurrent();
         conversations?.assertCurrent();
-        if (!active || !predicate.isCurrent()) {
+        if (!active || (sharedAdmission && !admission?.isCurrent()) || !predicate.isCurrent()) {
           params.refuse();
+        }
+        if (!sharedAdmission) {
+          if (![locator, ...candidates].every(isSessionStoreReadCandidateCurrent)) {
+            params.refuse();
+          }
+          assertExistingDatabaseIdentity(
+            source.path,
+            `file:${source.databaseIdentity}`,
+            source.databaseBirthtime,
+          );
         }
       };
       try {
+        if (sharedAdmission) {
+          admission = retainSqliteDatabaseAdmissionForPath(source.path);
+        }
         if (!params.preparedEntry) {
           const result = await retained.owner.readExactEntries({
             sessionKeys: [scope.sessionKey],
@@ -226,6 +247,7 @@ export function captureSessionEntrySourceAssertion(params: {
           ],
           release: () => {
             active = false;
+            admission?.release();
             if (!params.preparedEntry) {
               predicate.release();
             }
@@ -234,6 +256,7 @@ export function captureSessionEntrySourceAssertion(params: {
         };
       } catch (error) {
         active = false;
+        admission?.release();
         if (!params.preparedEntry) {
           predicate.release();
         }

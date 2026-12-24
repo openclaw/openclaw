@@ -1,26 +1,26 @@
-import { subscribe } from "node:diagnostics_channel";
+import { channel } from "node:diagnostics_channel";
 import fs from "node:fs";
 import path from "node:path";
 import { isMainThread } from "node:worker_threads";
 
-// Loaded before the fork's tests so blocked teardown cannot hide its last synchronous wait.
+const { writeFileSync, unlinkSync } = fs;
+const workerChannel = channel("worker_threads");
+
 if (isMainThread && process.send && process.report.directory) {
   const exitPath = path.join(process.report.directory, "exit-entry.json");
   const exit = process.exit;
   process.exit = function (...args) {
     try {
-      fs.writeFileSync(
+      writeFileSync(
         exitPath,
         JSON.stringify({ operation: "process.exit", pid: process.pid, enteredAt: Date.now() }),
         { mode: 0o600 },
       );
-    } catch {
-      // Missing diagnostics must not change exit arguments, listeners, or errors.
-    }
+    } catch {}
     return Reflect.apply(exit, this, args);
   };
   const workers = new Set();
-  subscribe("worker_threads", ({ worker }) => {
+  workerChannel.subscribe(({ worker }) => {
     workers.add(worker);
     worker.once("exit", () => workers.delete(worker));
   });
@@ -28,7 +28,7 @@ if (isMainThread && process.send && process.report.directory) {
   const wait = Atomics.wait;
   Atomics.wait = function (...args) {
     try {
-      fs.writeFileSync(
+      writeFileSync(
         waitPath,
         JSON.stringify({
           operation: "Atomics.wait",
@@ -37,23 +37,20 @@ if (isMainThread && process.send && process.report.directory) {
           stack: new Error().stack?.split("\n").slice(1, 9).join("\n"),
         }),
       );
-    } catch {
-      // Diagnostics cannot change the wait's result or error.
-    }
+    } catch {}
     try {
       return Reflect.apply(wait, this, args);
     } finally {
       try {
-        fs.rmSync(waitPath, { force: true });
-      } catch {
-        // The pool may already have removed its diagnostic directory.
-      }
+        unlinkSync(waitPath);
+      } catch {}
     }
   };
   process.prependListener("SIGQUIT", () => {
     try {
-      const handles = process._getActiveHandles();
-      fs.writeFileSync(
+      const { _getActiveHandles: getActiveHandles } = process;
+      const handles = getActiveHandles();
+      writeFileSync(
         path.join(process.report.directory, "active-resources.json"),
         JSON.stringify({
           resources: process.getActiveResourcesInfo().slice(0, 64),
@@ -69,8 +66,6 @@ if (isMainThread && process.send && process.report.directory) {
           workers: [...workers].slice(0, 32).map((worker) => ({ threadId: worker.threadId })),
         }),
       );
-    } catch {
-      // The parent reports unavailable evidence without interfering with Node's report.
-    }
+    } catch {}
   });
 }

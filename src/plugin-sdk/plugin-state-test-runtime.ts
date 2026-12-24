@@ -1,20 +1,34 @@
-/**
- * Test SDK subpath for plugin state stores, ingress queues, and state DB helpers.
- */
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { resolveOpenClawPackageRootSync } from "../infra/openclaw-root.js";
 import {
   createPluginStateKeyedStore,
   createPluginStateKeyedStoreV2,
+  createPluginStateSyncKeyedStore,
 } from "../plugin-state/plugin-state-store.js";
+import { assertPluginStateKey } from "../plugin-state/plugin-state-store.kernel.js";
 import type { PluginStateOperationModule } from "../plugin-state/plugin-state-store.native-binding.js";
+import type { PluginStateKeyedStore } from "../plugin-state/plugin-state-store.types.js";
 
 export { withDatabaseEngineSelection } from "../infra/database-engine/context.js";
 export { resolveDatabaseFamilyEngines } from "../infra/database-engine/registry.js";
 
 let fixturePackageRoot: string | undefined;
 const fixtureOperationModules = new Map<string, PluginStateOperationModule>();
+
+function guardFixtureRegistrations<T>(
+  store: Pick<PluginStateKeyedStore<T>, "register" | "registerIfAbsent">,
+): void {
+  const { register, registerIfAbsent } = store;
+  store.register = async (...args) => {
+    assertPluginStateKey(true, args[0], "register");
+    return register(...args);
+  };
+  store.registerIfAbsent = async (...args) => {
+    assertPluginStateKey(true, args[0], "register");
+    return registerIfAbsent(...args);
+  };
+}
 
 function resolveFixtureOperationModule(
   pluginId: string,
@@ -60,12 +74,11 @@ function resolveFixtureOperationModule(
   throw new Error(`Fixture operation ${pluginId}/${moduleName} does not exist in its package`);
 }
 
-/** Bundled fixtures use package-local operation entries without constructing a live registry. */
 export function createPluginStateKeyedStoreForTests<T>(
   ...args: Parameters<typeof createPluginStateKeyedStore<T>>
 ) {
   const [pluginId, options, assertCurrent, moduleSource] = args;
-  return createPluginStateKeyedStore<T>(
+  const store = createPluginStateKeyedStore<T>(
     pluginId,
     options,
     assertCurrent,
@@ -75,14 +88,21 @@ export function createPluginStateKeyedStoreForTests<T>(
       },
     },
   );
+  guardFixtureRegistrations(store);
+  const { withCurrent } = store;
+  store.withCurrent = (authority) => {
+    const current = withCurrent(authority);
+    guardFixtureRegistrations(current);
+    return current;
+  };
+  return store;
 }
 
-/** Bundled V2 fixtures resolve operations through the same package boundary as the host. */
 export function createPluginStateKeyedStoreV2ForTests<T>(
   ...args: Parameters<typeof createPluginStateKeyedStoreV2<T>>
 ) {
   const [pluginId, options, assertCurrent, moduleSource] = args;
-  return createPluginStateKeyedStoreV2<T>(
+  const store = createPluginStateKeyedStoreV2<T>(
     pluginId,
     options,
     assertCurrent,
@@ -92,10 +112,28 @@ export function createPluginStateKeyedStoreV2ForTests<T>(
       },
     },
   );
+  guardFixtureRegistrations(store);
+  return store;
+}
+
+export function createPluginStateSyncKeyedStoreForTests<T>(
+  ...args: Parameters<typeof createPluginStateSyncKeyedStore<T>>
+) {
+  const store = createPluginStateSyncKeyedStore<T>(...args);
+  const { register, registerIfAbsent } = store;
+  store.register = (...registration) => {
+    assertPluginStateKey(true, registration[0], "register");
+    return register(...registration);
+  };
+  store.registerIfAbsent = (...registration) => {
+    assertPluginStateKey(true, registration[0], "register");
+    return registerIfAbsent(...registration);
+  };
+  return store;
 }
 
 export {
-  createPluginStateSyncKeyedStore as createPluginStateSyncKeyedStoreForTests,
+  createPluginStateRuntimeStores as createPluginStateRuntimeStoresForTests,
   getPluginStateCapacity as getPluginStateCapacityForTests,
   importPluginStateEntriesForDoctor as importPluginStateEntriesForDoctorForTests,
   resetPluginStateStoreForTests,
@@ -114,8 +152,6 @@ export {
 export { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 export type { DB as OpenClawStateKyselyDatabaseForTests } from "../state/openclaw-state-db.generated.js";
 export { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
-// Test-only ingress reliability helpers: core predicates polling/webhook tests
-// assert directly; excluded from the public SDK surface (private-local subpath).
 export {
   INGRESS_CLAIM_LEASE_MS,
   isIngressClaimOwnedByOtherLiveProcess,
@@ -124,6 +160,4 @@ export {
   resolveIngressRetryDelayMs,
   shouldDeadLetterRetryableIngressEvent,
 } from "../channels/message/ingress-retry-policy.js";
-// Test-only pairing-store seeding so channel tests exercise the real
-// store-backed authorization path instead of injecting fake readers.
 export { addChannelAllowFromStoreEntry } from "../pairing/pairing-store.js";

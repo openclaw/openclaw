@@ -32,7 +32,6 @@ it.each(["settled", "retained"] as const)(
             new PluginRuntimeCloseRetainedError(new Error("host resource release is unfinished")),
           ])
         : new Error("host resources released with a cleanup warning");
-    // The missing inspection owner rejects after acquisition. The loader still owns cleanup.
     loader.acquire.mockResolvedValueOnce({
       registry,
       release: () => {
@@ -47,6 +46,10 @@ it.each(["settled", "retained"] as const)(
     try {
       await cleanupEntered.promise;
       expect(instance.retainedWorkCount).toBe(1);
+      expect(instance.retentionSnapshot().references[0]).toMatchObject({
+        reason: "registry-construction",
+        cleanupState: "pending",
+      });
       cleanup.reject(cleanupError);
       expect(await observed).toMatchObject({
         message: "Prepared registry acquisition and cleanup failed",
@@ -54,13 +57,15 @@ it.each(["settled", "retained"] as const)(
       });
       if (outcome === "retained") {
         expect(instance.retainedWorkCount).toBe(1);
+        expect(instance.retentionSnapshot().references[0]).toMatchObject({
+          cleanupState: "failed",
+        });
       } else {
         expect(instance.retainedWorkCount).toBe(0);
       }
     } finally {
       cleanup.reject(cleanupError);
       await observed;
-      // This fixture has no prepared lifetime or physical resources; markers grant no custody.
       await instance.dispose();
     }
   },

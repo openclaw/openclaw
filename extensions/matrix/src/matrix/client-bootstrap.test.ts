@@ -1,4 +1,3 @@
-// Matrix tests cover client bootstrap plugin behavior.
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { awaitGateBeforeSettlement } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -93,14 +92,12 @@ describe("client bootstrap", () => {
       async (client) => {
         expect(client).toBe(sharedClient);
       },
-      "persist",
     );
 
     expect(acquireSharedMatrixClientMock).toHaveBeenCalledWith({
       cfg: TEST_CFG,
       timeoutMs: undefined,
       accountId: "default",
-      startClient: false,
       role: "transient",
     });
     expect(sharedLeaseReleaseMock).toHaveBeenCalledWith({ mode: "persist" });
@@ -142,7 +139,6 @@ describe("client bootstrap", () => {
       async (client) => {
         expect(client).toBe(injected);
       },
-      "persist",
     );
 
     expect(start).toHaveBeenCalledTimes(1);
@@ -172,7 +168,6 @@ describe("client bootstrap", () => {
         current = false;
         return "must not disclose";
       },
-      "persist",
     ).then(
       () => {
         throw new Error("Revoked result escaped");

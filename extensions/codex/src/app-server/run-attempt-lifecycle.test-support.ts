@@ -10,7 +10,6 @@ import * as attemptActiveTurn from "./run-attempt-active-turn.js";
 import { runCodexAppServerAttempt } from "./run-attempt-test-harness.js";
 
 export function startClockControlledAttempt(params: EmbeddedRunAttemptParams) {
-  // Cold transcript workers must not consume a success scenario's execution budget.
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   const run = runCodexAppServerAttempt(params);
   return { run, started: run.waitForTurnAccepted() };
@@ -27,14 +26,26 @@ export function observeAttemptProjectionReady() {
   return () => activated.promise.then((turn) => turn.ready);
 }
 
+export function expectResumeRequest(
+  requests: Array<{ method: string; params: unknown }>,
+  params: Record<string, unknown>,
+) {
+  const request = requests.find((entry) => entry.method === "thread/resume");
+  if (!request) {
+    throw new Error("Expected thread/resume request");
+  }
+  const requestParams = request.params as Record<string, unknown> | undefined;
+  for (const [key, value] of Object.entries(params)) {
+    expect(requestParams?.[key]).toEqual(value);
+  }
+}
+
 export async function expectRetainedSuccessfulThread(
   client: CodexAppServerClient,
   threadId: string,
 ) {
   const ownership = await consumeCodexAppServerLiveThread(client, threadId);
   expect(ownership).toEqual(expect.objectContaining({ release: expect.any(Function) }));
-  // Restore the exact branded owner so this assertion itself cannot orphan
-  // the persistent subscription or alter later cleanup in the same test.
   await expect(
     retainCodexAppServerLiveThread(
       client,

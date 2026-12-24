@@ -1,10 +1,8 @@
-// One-time pre-D4 queue migration. Normal recovery reads only prepared rows.
 import { randomUUID } from "node:crypto";
 import { createRenderedMessageBatchPlan } from "../../channels/message/rendered-batch.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveOutboundMediaMaxBytes } from "../../media/configured-max-bytes.js";
 import type { HookRunner } from "../../plugins/hooks.js";
-import { getOrCreatePromise } from "../../shared/lazy-promise.js";
 import {
   movePendingDeliveryQueueEntryNamespace,
   replacePendingDeliveryQueueEntry,
@@ -117,9 +115,6 @@ async function prepareLegacyEntryCheckpoint(params: {
     (legacyUnknownSendReconciliation == null ||
       legacyUnknownSendReconciliation.status === "unresolved")
   ) {
-    // The migration owner has no safe canonical payload to publish and startup
-    // recovery does not scan this private namespace. Settle payload-free instead
-    // of retaining raw content in a permanently hidden pending row.
     await failInterruptedLegacyPreparation({
       entry: params.entry,
       log: params.log,
@@ -127,10 +122,6 @@ async function prepareLegacyEntryCheckpoint(params: {
     });
     return "skipped";
   }
-  // Shipped rows did not record whether policy ran. The accepted upgrade policy
-  // preserves shipped recovery by allowing one final pass only before any provider
-  // evidence; migration then removes the raw owner so policy can never rerun again.
-  // Sent or partially-sent legacy custody has no trustworthy post-policy snapshot.
   const prepareForReplay =
     !needsUnknownReconciliation ||
     (params.entry.recoveryState === "send_attempt_started" &&
@@ -205,8 +196,6 @@ async function prepareLegacyEntryCheckpoint(params: {
       recoveryState: _recoveryState,
       ...resetAttempt
     } = retained;
-    // The provider verdict applies only to the shipped attempt. Canonical
-    // recovery must create fresh attempt identity before any later send.
     canonicalRetained = resetAttempt;
   }
   const checkpoint: QueuedDelivery = {
@@ -267,11 +256,7 @@ async function failInterruptedLegacyPreparation(params: {
   await releaseSpoolArtifacts(
     collectEntrySpoolPaths(params.entry.payloads, params.stateDir),
     params.stateDir,
-  ).catch((error: unknown) => {
-    params.log.warn(
-      `Legacy delivery ${params.entry.id} failed preparation media cleanup failed: ${String(error)}`,
-    );
-  });
+  );
 }
 
 function claimLegacyPreparation(params: {
@@ -327,6 +312,7 @@ async function finalizePreparedMigration(params: {
     };
     const staged = await stageQueuePayloadMedia({
       payloads: acceptedPayloads,
+      forceDocument: params.entry.forceDocument,
       mediaAccess: resolveOutboundMediaAccessForSend(
         mediaParams,
         collectPayloadMediaSources(acceptedPayloads),
@@ -357,8 +343,6 @@ async function finalizePreparedMigration(params: {
     const destination: QueuedDelivery = {
       ...params.entry,
       preparedBatch: queuedPreparedBatch,
-      // Media staging rewrites only local custody paths. Provider recovery
-      // must retain the pre-staging plan used by the original attempt.
       renderedBatchPlan:
         params.entry.renderedBatchPlan ?? createRenderedMessageBatchPlan(acceptedPayloads),
     };
@@ -384,11 +368,7 @@ async function finalizePreparedMigration(params: {
       await releaseSpoolArtifacts(
         collectEntrySpoolPaths(acceptedPayloads, params.stateDir),
         params.stateDir,
-      ).catch((error: unknown) => {
-        params.log.warn(
-          `Legacy delivery ${params.entry.id} moved but old media cleanup failed: ${String(error)}`,
-        );
-      });
+      );
     }
     return "moved";
   } finally {
@@ -405,27 +385,12 @@ type LegacyOutboundDeliveryMigrationResult = {
   remaining: number;
 };
 
-const activeLegacyMigrations = new Map<string, Promise<LegacyOutboundDeliveryMigrationResult>>();
-
-/** Migrates every unchanged pre-D4 pending row before canonical recovery scans. */
 export async function migrateLegacyPendingOutboundDeliveries(params: {
   cfg: OpenClawConfig;
   log: RecoveryLogger;
   stateDir?: string;
   hookRunner?: HookRunner;
 }): Promise<LegacyOutboundDeliveryMigrationResult> {
-  const migrationKey = params.stateDir ?? "<default-state>";
-  return await getOrCreatePromise(
-    activeLegacyMigrations,
-    migrationKey,
-    () => migrateLegacyPendingOutboundDeliveriesOwned(params),
-    { evictOnSettled: true },
-  );
-}
-
-async function migrateLegacyPendingOutboundDeliveriesOwned(
-  params: Parameters<typeof migrateLegacyPendingOutboundDeliveries>[0],
-): Promise<LegacyOutboundDeliveryMigrationResult> {
   let moved = 0;
   let skipped = 0;
   const ownerId = randomUUID();

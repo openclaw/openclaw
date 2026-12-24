@@ -1,9 +1,10 @@
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { expect, vi } from "vitest";
 import { firstMockArg } from "../test-support/mock-calls.js";
-export { firstMockArg, firstMockCall } from "../test-support/mock-calls.js";
+export { firstMockArg } from "../test-support/mock-calls.js";
 import {
   createAutomaticSourceDeliveryContext,
+  createBaseContext,
   createDiscordDraftStream,
   createMockDraftStream,
   deliverDiscordReply,
@@ -15,23 +16,26 @@ import type { DispatchInboundParams } from "./message-handler.process.test-harne
 
 type AutomaticSourceDeliveryOverrides = Parameters<typeof createAutomaticSourceDeliveryContext>[0];
 
+export async function runBase(overrides: Parameters<typeof createBaseContext>[0] = {}) {
+  await runProcessDiscordMessage(await createBaseContext(overrides));
+}
+
+export async function sendFinal(
+  params: DispatchInboundParams | undefined,
+  payload: Parameters<DispatchInboundParams["dispatcher"]["sendFinalReply"]>[0],
+  wait = true,
+) {
+  await params?.dispatcher.sendFinalReply(payload);
+  if (wait) {
+    await params?.dispatcher.waitForIdle();
+  }
+  return { queuedFinal: true, counts: { final: 1, tool: 0, block: 0 } };
+}
+
 export async function createAutomaticDraftContext(
   overrides: AutomaticSourceDeliveryOverrides = {},
 ): Promise<Awaited<ReturnType<typeof createAutomaticSourceDeliveryContext>>> {
-  const cfg = (overrides.cfg ?? {}) as {
-    messages?: Record<string, unknown>;
-  } & Record<string, unknown>;
-  // Draft tests own preview behavior; keep reaction timers out of their fake-clock lifecycle.
-  return await createAutomaticSourceDeliveryContext({
-    ...overrides,
-    cfg: {
-      ...cfg,
-      messages: {
-        ...cfg.messages,
-        statusReactions: { enabled: false },
-      },
-    },
-  });
+  return await createAutomaticSourceDeliveryContext(overrides, { disableStatusReactions: true });
 }
 
 export function getReactionEmojis(): string[] {
@@ -50,9 +54,7 @@ export function expectRecordFields(
   record: Record<string, unknown>,
   fields: Record<string, unknown>,
 ) {
-  for (const [key, value] of Object.entries(fields)) {
-    expect(record[key]).toEqual(value);
-  }
+  expect(Object.fromEntries(Object.keys(fields).map((key) => [key, record[key]]))).toEqual(fields);
 }
 
 export function expectReactAckCallAt(
@@ -84,14 +86,6 @@ export function expectReactAckCallAt(
   }
 }
 
-export function expectReactionCallsContain(channelId: string, messageId: string, emoji: string) {
-  expect(sendMocks.reactMessageDiscord.mock.calls.map((call) => call.slice(0, 3))).toContainEqual([
-    channelId,
-    messageId,
-    emoji,
-  ]);
-}
-
 export function createMockDraftStreamForTest() {
   const draftStream = createMockDraftStream();
   createDiscordDraftStream.mockReturnValueOnce(draftStream);
@@ -110,25 +104,28 @@ export function getDeliveredFinalTexts(): string[] {
   });
 }
 
-// The final answer is delivered on its own: no synthesized activity receipt is
-// ever appended beneath it.
-export function expectFinalAnswerText(answer: string) {
-  expect(getDeliveredFinalTexts()[0] ?? "").toBe(answer);
-}
-
 export function expectFreshFinalText(text: string) {
-  const finalParams = deliverDiscordReply.mock.calls
+  const firstFinal = deliverDiscordReply.mock.calls
     .map((call) => requireRecord(call[0], "deliverDiscordReply params"))
     .find((params) => params.kind === "final");
-  expect(finalParams).toBeDefined();
-  const replies = (finalParams as { replies?: Array<{ text?: string }> }).replies;
+  expect(firstFinal).toBeDefined();
+  const replies = (firstFinal as { replies?: Array<{ text?: string }> }).replies;
   expect(replies?.[0]?.text).toBe(text);
+}
+
+type DispatchResult = Awaited<ReturnType<typeof dispatchInboundMessage>>;
+export function mockDispatch(
+  run: (params: DispatchInboundParams | undefined) => Promise<DispatchResult | void>,
+) {
+  dispatchInboundMessage.mockImplementationOnce(
+    async (params) =>
+      (await run(params)) ?? { queuedFinal: true, counts: { final: 1, tool: 0, block: 0 } },
+  );
 }
 
 export function useProgressDraftStartDelay() {
   vi.useFakeTimers();
   return async () => {
-    // Mirrors core's DEFAULT_PROGRESS_DRAFT_INITIAL_DELAY_MS.
     await vi.advanceTimersByTimeAsync(1_500);
   };
 }

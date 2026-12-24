@@ -1,11 +1,9 @@
-/** Resolves gateway service auth tokens without leaking exec-backed secrets during install. */
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveSecretInputRef, type SecretRef } from "../config/types.secrets.js";
 import { resolveGatewayAuthToken } from "../gateway/auth-token-resolution.js";
-import { hasErrnoCode } from "../infra/errno.js";
+import { ignoreMissingPath } from "../infra/errno.js";
 import { resolveDefaultSecretProviderAlias } from "../secrets/ref-contract.js";
 
-/** Preserve a recovered credential without overwriting any existing store entry. */
 export async function preserveGatewayAuthTokenForService(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
@@ -45,12 +43,7 @@ export async function preserveGatewayAuthTokenForService(params: {
   const { randomUUID } = await import("node:crypto");
   const { resolveOpenClawStateSqlitePath } = await import("../state/openclaw-state-db.paths.js");
   const databasePath = resolveOpenClawStateSqlitePath(params.env);
-  const existing = await stat(databasePath).catch((error: unknown) => {
-    if (hasErrnoCode(error, "ENOENT")) {
-      return undefined;
-    }
-    throw error;
-  });
+  const existing = await stat(databasePath).catch(ignoreMissingPath);
   let backupPath: string | undefined;
   if (existing) {
     const { createVerifiedSqliteSnapshot } = await import("../infra/sqlite-snapshot.js");
@@ -71,12 +64,6 @@ export async function preserveGatewayAuthTokenForService(params: {
   return { ref: { source: "store", provider, id }, reused: false, backupPath };
 }
 
-/**
- * Resolves the token a managed gateway service can receive at install/update time.
- *
- * Exec SecretRefs are skipped by default because the service installer cannot safely evaluate
- * arbitrary commands. Configured SecretRefs never fall back to ambient credentials.
- */
 export async function resolveGatewayAuthTokenForService(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv,

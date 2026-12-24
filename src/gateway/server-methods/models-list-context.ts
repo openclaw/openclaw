@@ -1,6 +1,17 @@
-import type { ModelsListParams } from "../../../packages/gateway-protocol/src/schema/model-catalog.js";
+import type {
+  ModelsListResult,
+  ModelsListParams,
+} from "../../../packages/gateway-protocol/src/schema/model-catalog.js";
 import type { RuntimeAuthMaterialization } from "../../agents/auth-profiles/runtime-materializations.js";
+import type {
+  createModelCatalogDecisions,
+  ModelCatalogDecisionParams,
+} from "../../agents/model-catalog-decisions.js";
+import type { ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
+import type { createOpenAIModelRoutesResolver } from "../../agents/openai-model-routes.js";
 import type { ResolvedPublishedModelCatalogOwner } from "../../agents/prepared-model-catalog.types.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { CurrentReadAuthority } from "../../shared/current-read-authority.js";
 import type { ChatMetadataReadParams } from "./chat-metadata-contract.js";
 import type { GatewayRequestContext } from "./shared-types.js";
 
@@ -11,7 +22,7 @@ export type GatewayModelCatalogContext = Pick<
   logGateway: Pick<GatewayRequestContext["logGateway"], "debug">;
 };
 
-export type ModelsListCatalogSource =
+type ModelsListCatalogSource =
   | { kind: "gateway"; context: GatewayModelCatalogContext }
   | {
       kind: "published";
@@ -20,6 +31,29 @@ export type ModelsListCatalogSource =
       };
     };
 
+export type BuildModelsListResultParams = {
+  source: ModelsListCatalogSource;
+  agentId?: string;
+  requesterProfileId?: string;
+  readScope?: ChatMetadataReadParams;
+  publicationScope?: Pick<
+    ChatMetadataReadParams,
+    "isCurrent" | "assertCurrent" | "withCurrent" | "beforeRequest"
+  >;
+  preparationAuthority?: CurrentReadAuthority;
+  params: ModelsListParams;
+  waitForCatalogRefresh?: true;
+  includeManualSelection?: boolean;
+  preloadedCatalog?: {
+    agentId: string;
+    config: OpenClawConfig;
+    snapshot: ModelCatalogSnapshot;
+  };
+  catalogProjector?: ReturnType<typeof createModelCatalogDecisions>;
+  preloadedOnly?: boolean;
+  routeResolverFactory?: typeof createOpenAIModelRoutesResolver;
+};
+
 export type PreparedModelsListRequest = {
   agentId: string;
   params: ModelsListParams;
@@ -27,3 +61,8 @@ export type PreparedModelsListRequest = {
   requesterProfileId?: string;
   readScope?: ChatMetadataReadParams;
 };
+
+export const preparedRecordingCatalog = new WeakMap<
+  ModelsListResult["models"],
+  { projector: ReturnType<typeof createModelCatalogDecisions>; params: ModelCatalogDecisionParams }
+>();

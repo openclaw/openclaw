@@ -1,4 +1,3 @@
-// OC Path tests cover emit plugin behavior.
 import { describe, expect, it } from "vitest";
 import { appendJsonlOcPath, setJsonlOcPath } from "../../jsonl/edit.js";
 import { parseJsonl } from "../../jsonl/parse.js";
@@ -35,17 +34,11 @@ describe("JSONL edit emission", () => {
       return;
     }
     expect(() => setJsonlOcPath(ast, parseOcPath("oc://events/L2"), line.value)).toThrow(
-      expect.objectContaining({
-        code: "OC_EMIT_SENTINEL",
-        path: "oc://events/L2/outer/0/token",
-      }),
+      `emit refused to write "${REDACTED_SENTINEL}" sentinel literal at oc://events/L2/outer/0/token`,
     );
   });
 
   it("throws when a value-leaf EMBEDS the sentinel (prefix/suffix wrap)", () => {
-    // Regression: prior to this fix, render mode used exact-match
-    // (`value.value === SENTINEL`), so `prefix__OPENCLAW_REDACTED__suffix`
-    // slipped through. The contains-check is the right invariant.
     const ast = parseJsonl('{"a":"ok"}\n');
     const value = {
       kind: "object" as const,

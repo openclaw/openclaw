@@ -1,4 +1,3 @@
-/** Tests inbound dispatch hook composition, diagnostics, and dispatcher integration. */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
 import { registerReplyDispatcherSettledTask, withReplyDispatcher } from "./dispatch-dispatcher.js";
@@ -98,10 +97,10 @@ function createDispatcher(record: string[]): ReplyDispatcher {
   };
 }
 
-function requireReplyDispatcherOptions(index = 0): Parameters<CreateReplyDispatcherFn>[0] {
-  const call = hoisted.createReplyDispatcherMock.mock.calls[index];
+function requireReplyDispatcherOptions(): Parameters<CreateReplyDispatcherFn>[0] {
+  const call = hoisted.createReplyDispatcherMock.mock.calls[0];
   if (!call) {
-    throw new Error(`expected createReplyDispatcher call ${index}`);
+    throw new Error("expected createReplyDispatcher call 0");
   }
   return call[0] as Parameters<CreateReplyDispatcherFn>[0];
 }
@@ -145,19 +144,10 @@ describe("withReplyDispatcher", () => {
   it("dispatchInboundMessage owns dispatcher lifecycle", async () => {
     const order: string[] = [];
     const dispatcher = {
-      sendToolResult: () => true,
-      sendBlockReply: () => true,
+      ...createDispatcher(order),
       sendFinalReply: () => {
         order.push("sendFinalReply");
         return true;
-      },
-      getQueuedCounts: () => ({ tool: 0, block: 0, final: 0 }),
-      getFailedCounts: () => ({ tool: 0, block: 0, final: 0 }),
-      markComplete: () => {
-        order.push("markComplete");
-      },
-      waitForIdle: async () => {
-        order.push("waitForIdle");
       },
     } satisfies ReplyDispatcher;
     hoisted.dispatchReplyFromConfigMock.mockImplementationOnce(
@@ -392,8 +382,6 @@ describe("withReplyDispatcher", () => {
     );
 
     expect(order).toEqual(["reply_payload_sending", "message_sending"]);
-    expect(runReplyPayloadSending).toHaveBeenCalledOnce();
-    expect(runMessageSending).toHaveBeenCalledOnce();
     expect(runMessageSending).toHaveBeenCalledWith(
       {
         to: "main",

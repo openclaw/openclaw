@@ -1,11 +1,12 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { INTERNAL_WAKE_TRANSCRIPT_PROMPTS } from "../auto-reply/heartbeat.js";
 import { stripInboundMetadata } from "../auto-reply/reply/strip-inbound-meta.js";
 import { resolveSkillCommandInvocation } from "../skills/discovery/chat-command-invocation.js";
 import type { SkillCommandSpec } from "../skills/types.js";
 
 export const SESSION_TITLE_SOURCE_MAX_CHARS = 1_000;
+export const SESSION_TITLE_OPENING_MAX_CHARS = SESSION_TITLE_SOURCE_MAX_CHARS / 2;
 
-/** Select task text, not chat controls, using the same skill invocation metadata as dispatch. */
 export function resolveSessionTitleSource(
   message: string,
   skillCommands: SkillCommandSpec[] = [],
@@ -14,5 +15,19 @@ export function resolveSessionTitleSource(
   const source = text.startsWith("/")
     ? resolveSkillCommandInvocation({ commandBodyNormalized: text, skillCommands })?.args?.trim()
     : text;
-  return source ? truncateUtf16Safe(source, SESSION_TITLE_SOURCE_MAX_CHARS) : null;
+  return boundedTitleSource(source);
+}
+
+export function resolveTaskTitleSource(task: string): string | null {
+  return boundedTitleSource(stripInboundMetadata(task).trim());
+}
+
+function boundedTitleSource(source: string | undefined): string | null {
+  if (
+    !source ||
+    Object.values(INTERNAL_WAKE_TRANSCRIPT_PROMPTS).some((prompt) => source === prompt)
+  ) {
+    return null;
+  }
+  return truncateUtf16Safe(source, SESSION_TITLE_SOURCE_MAX_CHARS);
 }

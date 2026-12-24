@@ -6,6 +6,9 @@ import {
 } from "../process/gateway-work-admission.js";
 import { trackAsyncWork } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { runGatewayCloseSteps } from "./server-shutdown.js";
+import { createGatewaySidecarStopOwner } from "./server-sidecar-owners.js";
+import { prepareGatewayWorktreeMaintenance } from "./server-worktree-maintenance.js";
 import { createGatewayMaintenanceStateForTest } from "./test-helpers.maintenance-state.js";
 
 const {
@@ -37,15 +40,37 @@ vi.mock("../infra/telemetry.js", () => ({
   checkTelemetryUpdate: checkTelemetryUpdateMock,
 }));
 
-// These default readers are unused by the supplied callbacks and native work fixture.
-vi.mock("../agents/worktrees/owner-protection.js", () => ({
-  createManagedWorktreeOwnerPolicy: () => forbiddenDefaultAdapter("worktree owner policy"),
+// mock-isolation: Snapshot reclamation owns its worker-backed maintenance proof.
+vi.mock("../infra/sqlite-readonly-worker.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/sqlite-readonly-worker.js")>()),
+  reclaimAbandonedSqliteSnapshots: async () => ({ removed: 0, bytes: 0, skipped: 0 }),
 }));
 
-// mock-isolation: Worker-free timers inject GC and reject accidental default worktree access.
+// mock-isolation: Worker-free timers accept template-use subscription but reject storage operations.
 vi.mock("../agents/worktrees/service.js", () => ({
   WORKTREE_GC_INTERVAL_MS: 60 * 60_000,
-  managedWorktrees: { gc: () => forbiddenDefaultAdapter("worktree GC") },
+  managedWorktrees: {
+    collectArtifacts: () => forbiddenDefaultAdapter("worktree artifact cleanup"),
+    gc: () => forbiddenDefaultAdapter("worktree GC"),
+    maintainGit: () => forbiddenDefaultAdapter("worktree Git maintenance"),
+    onTemplateUsed: () => () => {},
+  },
+}));
+
+// mock-isolation: The archive lifecycle suite covers real session stores.
+vi.mock("../config/sessions/targets-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../config/sessions/targets-runtime.js")>()),
+  resolveAllAgentSessionStoreTargetsAsync: async () => [],
+}));
+
+// mock-isolation: Telemetry timers own no tool-usage work; retention has its database-boundary proof.
+vi.mock("../config/sessions/tool-usage.js", () => ({
+  pruneRegisteredAgentToolUsage: async () => {},
+}));
+
+// mock-isolation: Worker-free timers reject accidental default manifest database sweeps.
+vi.mock("./worker-environments/local-workspace-gc.js", () => ({
+  sweepLocalWorkspaceManifests: () => forbiddenDefaultAdapter("workspace manifest GC"),
 }));
 
 vi.mock("../infra/delivery-queue-sqlite.js", () => ({
@@ -91,15 +116,40 @@ function createMaintenanceDeps() {
     broadcast: vi.fn(),
     refreshGatewayHealthSnapshot: vi.fn(state.refreshGatewayHealthSnapshot),
     logHealth: { info: vi.fn(), error: vi.fn() },
-    runWorktreeGc: vi.fn(async (): Promise<void> => {}),
     runDeliveryQueueMediaGc: vi.fn(async (): Promise<void> => {}),
-    runManagedOutgoingMediaGc: vi.fn(async (): Promise<void> => {}),
   };
 }
 
 async function startMaintenance(params: TimerOptions) {
   const { startGatewayMaintenanceTimers } = await import("./server-maintenance.js");
   return startGatewayMaintenanceTimers(params);
+}
+
+function startWorktreeSidecar(params: Parameters<typeof prepareGatewayWorktreeMaintenance>[0]) {
+  const sidecars = createGatewaySidecarStopOwner();
+  const maintenance = prepareGatewayWorktreeMaintenance(params);
+  sidecars.publish({ name: "worktree-maintenance", stop: maintenance.stop });
+  maintenance.startBackground();
+  return sidecars;
+}
+
+function closeWithWorktreeSidecar(
+  sidecars: ReturnType<typeof startWorktreeSidecar>,
+  close: () => Promise<void>,
+) {
+  const noWork = async () => {};
+  return runGatewayCloseSteps({
+    owner: {
+      connectionWork: { drain: noWork },
+      stopConnectionDependentSidecars: noWork,
+      stopRegisteredGatewayLifetimeSidecars: sidecars.stop,
+      stopRegisteredPostReadySidecars: noWork,
+      runClosePrelude: noWork,
+      sealAndJoinRegisteredSidecarStops: sidecars.sealAndJoin,
+    },
+    close,
+    onError: vi.fn(),
+  });
 }
 
 async function stopMaintenanceTimers(
@@ -176,7 +226,10 @@ describe("gateway telemetry maintenance", () => {
           },
         });
       } else if (owner === "worktree") {
-        state.runWorktreeGc.mockImplementation(run);
+        state.worktreeGc.mockImplementation(async () => {
+          await run();
+          return state.worktreeGcResult;
+        });
       }
       devicePairCleanupMock.mockImplementation(({ scheduler }) => {
         if (owner === "device-pair") {
@@ -192,6 +245,7 @@ describe("gateway telemetry maintenance", () => {
           return await state.refreshGatewayHealthSnapshot();
         },
       });
+      const worktreeSidecars = owner === "worktree" ? startWorktreeSidecar(state) : undefined;
       try {
         await vi.advanceTimersByTimeAsync(
           owner === "worktree" ? blockedCall * 60 * 60_000 + 1 : 60_000,
@@ -201,8 +255,10 @@ describe("gateway telemetry maintenance", () => {
           markGatewayRestartDraining();
         }
         const stopped = vi.fn();
-        const stopping = timers
-          .stopPeriodicTasks()
+        const close = vi.fn(timers.stopPeriodicTasks);
+        const stopping = (
+          worktreeSidecars ? closeWithWorktreeSidecar(worktreeSidecars, close) : close()
+        )
           .catch((error: unknown) => error)
           .finally(stopped);
         await vi.advanceTimersByTimeAsync(0);
@@ -212,18 +268,23 @@ describe("gateway telemetry maintenance", () => {
         await cleanupStarted.promise;
         await vi.advanceTimersByTimeAsync(0);
         expect(stopped).not.toHaveBeenCalled();
+        if (worktreeSidecars) {
+          expect(close).not.toHaveBeenCalled();
+        }
 
         cleanup.resolve();
         const error = await stopping;
+        expect(close).toHaveBeenCalledOnce();
         if (failure) {
           expect(error).toBeInstanceOf(AggregateError);
-          expect(error).toMatchObject({ errors: [failure] });
+          expect(error).toMatchObject({ errors: [{ cause: { errors: [failure] } }] });
         } else {
           expect(error).toBeUndefined();
         }
       } finally {
         operation.resolve();
         cleanup.resolve();
+        await worktreeSidecars?.stopAndJoin();
         await stopMaintenanceTimers(timers, failure);
         await cleanupWork;
       }
@@ -237,48 +298,59 @@ describe("gateway telemetry maintenance", () => {
       const check = createDeferredCore<null>();
       const thaw = createDeferredCore<boolean>();
       checkTelemetryUpdateMock.mockReturnValue(check.promise);
-      const restartRunningChannels = vi.fn<TimerOptions["restartRunningChannels"]>(
+      const restartRunningChannels = vi.fn<(shouldContinue: () => boolean) => Promise<boolean>>(
         () => thaw.promise,
       );
       const state = createMaintenanceDeps();
-      const {
-        runWorktreeGc,
-        runDeliveryQueueMediaGc,
-        logHealth,
-        refreshGatewayHealthSnapshot,
-        broadcast,
-      } = state;
-      const timers = await startMaintenance({ ...state, restartRunningChannels });
+      const timers = await startMaintenance({
+        ...state,
+        channelManager: {
+          ...state.channelManager,
+          captureAccountRestart: () => restartRunningChannels,
+        },
+      });
+      const worktreeSidecars = startWorktreeSidecar(state);
       try {
+        await vi.advanceTimersByTimeAsync(2);
         vi.setSystemTime(Date.now() + 75_000);
         await vi.advanceTimersByTimeAsync(30_000);
         expect(checkTelemetryUpdateMock).toHaveBeenCalledOnce();
         expect(restartRunningChannels).toHaveBeenCalledOnce();
+        expect(state.worktreeGc).toHaveBeenCalledOnce();
         if (drain === "restart") {
           markGatewayRestartDraining();
         } else if (drain === "scheduler") {
           state.scheduler.beginClose();
-          expect(restartRunningChannels.mock.calls[0]?.[1]?.()).toBe(false);
+          expect(restartRunningChannels.mock.calls[0]?.[0]?.()).toBe(false);
         }
         const stopped = vi.fn();
-        const stopping = timers.stopPeriodicTasks().finally(stopped);
-        refreshGatewayHealthSnapshot.mockRejectedValue(
+        const periodicTasksStopped = timers.stopPeriodicTasks();
+        const stopping = closeWithWorktreeSidecar(
+          worktreeSidecars,
+          () => periodicTasksStopped,
+        ).finally(stopped);
+        state.refreshGatewayHealthSnapshot.mockRejectedValue(
           new Error("Gateway health refresh owner is closed"),
         );
-        broadcast.mockClear();
+        state.broadcast.mockClear();
+        state.worktreeGc.mockClear();
         state.dedupe.set("retained-during-drain", { ts: 0, ok: true });
         thaw.resolve(true);
 
         await vi.advanceTimersByTimeAsync(2 * 60 * 60_000);
 
-        expect(logHealth.error).not.toHaveBeenCalled();
-        expect(refreshGatewayHealthSnapshot).toHaveBeenCalledOnce();
-        expect(broadcast).not.toHaveBeenCalled();
-        expect(runWorktreeGc).not.toHaveBeenCalled();
-        expect(runDeliveryQueueMediaGc).not.toHaveBeenCalled();
+        for (const producer of [
+          state.logHealth.error,
+          state.broadcast,
+          state.worktreeGc,
+          state.runDeliveryQueueMediaGc,
+        ]) {
+          expect(producer).not.toHaveBeenCalled();
+        }
+        expect(state.refreshGatewayHealthSnapshot).toHaveBeenCalledOnce();
         expect(checkTelemetryUpdateMock).toHaveBeenCalledOnce();
         expect(state.dedupe.has("retained-during-drain")).toBe(true);
-        expect(restartRunningChannels.mock.calls[0]?.[1]?.()).toBe(false);
+        expect(restartRunningChannels.mock.calls[0]?.[0]?.()).toBe(false);
         await vi.advanceTimersByTimeAsync(0);
         expect(stopped).not.toHaveBeenCalled();
         check.resolve(null);
@@ -286,6 +358,7 @@ describe("gateway telemetry maintenance", () => {
       } finally {
         thaw.resolve(true);
         check.resolve(null);
+        await worktreeSidecars.stopAndJoin();
         await stopMaintenanceTimers(timers);
       }
     },
@@ -298,7 +371,6 @@ describe("gateway telemetry maintenance", () => {
       .mockRejectedValueOnce(new Error("offline"))
       .mockReturnValue(check.promise);
     const maintenanceState = createMaintenanceDeps();
-    const { logHealth } = maintenanceState;
     const timers = await startMaintenance(maintenanceState);
 
     expect(generateSecureIntMock).toHaveBeenNthCalledWith(1, 5 * 60_000);
@@ -306,10 +378,11 @@ describe("gateway telemetry maintenance", () => {
     expect(checkTelemetryUpdateMock).not.toHaveBeenCalled();
 
     await vi.advanceTimersByTimeAsync(30_000);
-    expect(checkTelemetryUpdateMock).toHaveBeenCalledWith(maintenanceState.getRuntimeConfig, {
-      surface: "gateway",
-    });
-    expect(logHealth.error).not.toHaveBeenCalled();
+    expect(checkTelemetryUpdateMock).toHaveBeenCalledWith(
+      maintenanceState.getRuntimeConfig,
+      expect.any(AbortSignal),
+    );
+    expect(maintenanceState.logHealth.error).not.toHaveBeenCalled();
     expect(generateSecureIntMock).toHaveBeenNthCalledWith(2, 5 * 60_000);
 
     await vi.advanceTimersByTimeAsync(420_000);

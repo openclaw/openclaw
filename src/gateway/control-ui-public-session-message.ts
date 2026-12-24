@@ -5,13 +5,20 @@ import { stripInternalMetadataForDisplay } from "../auto-reply/reply/display-tex
 import { stripUserEnvelopeForDisplay } from "../auto-reply/reply/user-envelope-display.js";
 import { splitMediaOutput } from "../media/parse-output.js";
 import { INTER_SESSION_PROMPT_PREFIX_BASE } from "../sessions/input-provenance.js";
+import { readNestedToolActivity } from "../sessions/nested-tool-activity.js";
+import { readInlineWidgetReceipt } from "../sessions/transcript-visible-record.js";
 import {
   extractAssistantTranscriptSourceText,
   prepareAssistantTranscriptText,
 } from "../shared/chat-message-content.js";
 import { sanitizeAssistantVisibleTextWithProfile } from "../shared/text/assistant-visible-text.js";
 
-/** Publication excludes private runtime input, including its attachments and tool activity. */
+export function readPublicWidgetReceipt(message: unknown): Record<string, unknown> | undefined {
+  return readNestedToolActivity(message) || publicSessionMessageEntry(message)
+    ? readInlineWidgetReceipt(message)
+    : undefined;
+}
+
 export function publicSessionMessageEntry(message: unknown): Record<string, unknown> | undefined {
   const entry = asOptionalRecord(message);
   if (
@@ -83,7 +90,6 @@ export function publicSessionMessageText(entry: Record<string, unknown>): string
       ? stripUserEnvelopeForDisplay(text)
       : stripInternalMetadataForDisplay(text);
   if (entry.role === "assistant") {
-    // An incomplete reasoning tag must never become public prose during live refresh.
     text = sanitizeAssistantVisibleTextWithProfile(text, "history", true);
   }
   const roleContent = { role: entry.role, content: text };
@@ -93,5 +99,8 @@ export function publicSessionMessageText(entry: Record<string, unknown>): string
   ) {
     return "";
   }
-  return splitMediaOutput(text, { extractAudioDirectives: false }).text.trim();
+  return splitMediaOutput(text, {
+    extractAudioDirectives: false,
+    extractMediaDirectives: entry.role === "user" ? "redact-plain" : "redact-all",
+  }).text.trim();
 }

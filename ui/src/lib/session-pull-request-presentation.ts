@@ -1,4 +1,7 @@
-import type { ControlUiSessionPullRequest } from "../../../src/gateway/control-ui-contract.js";
+import type {
+  ControlUiSessionPullRequest,
+  ControlUiSessionPullRequestSnapshot,
+} from "../../../src/gateway/control-ui-contract.js";
 
 type PullRequestState = ControlUiSessionPullRequest["state"];
 const STATE_ORDER: readonly PullRequestState[] = ["open", "draft", "merged", "closed"];
@@ -10,7 +13,6 @@ export const sessionPullRequestStateIcons = {
   closed: "gitPullRequestClosed",
 } as const;
 
-/** All session surfaces put active work before merged/closed history. */
 export function orderSessionPullRequests<T extends { state?: PullRequestState }>(
   requests: readonly T[],
 ): T[] {
@@ -27,4 +29,37 @@ export function primarySessionPullRequest(requests: readonly ControlUiSessionPul
     }
   }
   return undefined;
+}
+
+export type SessionDisplayPullRequest = (
+  | ControlUiSessionPullRequest
+  | (Omit<ControlUiSessionPullRequest, "state"> & { state?: undefined })
+) & {
+  taskOnly?: true;
+  sourceSessionKey?: string;
+  sourceAgentId?: string;
+};
+
+export function displaySessionPullRequests(
+  snapshot: ControlUiSessionPullRequestSnapshot | undefined,
+): SessionDisplayPullRequest[] {
+  const requests = new Map<string, SessionDisplayPullRequest>();
+  for (const task of snapshot?.taskPullRequests ?? []) {
+    const receipt = {
+      owner: task.owner,
+      repo: task.repo,
+      number: task.number,
+      branch: task.branch,
+      url: task.url,
+      title: task.title ?? `${task.owner}/${task.repo}#${task.number}`,
+      taskOnly: true as const,
+      sourceSessionKey: task.sourceSessionKey,
+      sourceAgentId: task.sourceAgentId,
+    };
+    requests.set(task.url, task.pullRequest ? { ...receipt, ...task.pullRequest } : receipt);
+  }
+  for (const request of snapshot?.pullRequests ?? []) {
+    requests.set(request.url, { ...requests.get(request.url), ...request, taskOnly: undefined });
+  }
+  return orderSessionPullRequests([...requests.values()]);
 }

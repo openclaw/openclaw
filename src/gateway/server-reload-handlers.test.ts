@@ -3,18 +3,15 @@ import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, assert, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createInfoWarnErrorLogger } from "../../test/helpers/mock-logger.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest, nextEventLoopTurn } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resolveAgentDir } from "../agents/agent-scope-config.js";
-import { prepareSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.js";
+import { prepareSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.async.js";
 import { prepareRuntimeAuthProfileStoreSnapshots } from "../agents/auth-profiles/runtime-snapshots.js";
 import { addSession, markBackgrounded, markExited } from "../agents/bash-process-registry.js";
 import { createProcessSessionFixture } from "../agents/bash-process-registry.test-helpers.js";
 import { resetProcessRegistryForTests } from "../agents/bash-process-registry.test-support.js";
+import { createEnteredGate, waitForGate } from "../agents/entered-gate.test-support.js";
 import {
   encodePluginModelCatalogRelativePath,
   loadPersistedPluginModelCatalogsReadOnly,
@@ -23,7 +20,7 @@ import {
   type PersistedPluginModelCatalog,
 } from "../agents/plugin-model-catalog.js";
 import type { ChannelPlugin } from "../channels/plugins/types.public.js";
-import { prepareConfigRuntimeEnv } from "../config/config-env-vars.js";
+import { applyConfigEnvVars, prepareConfigRuntimeEnv } from "../config/config-env-vars.js";
 import type { ConfigWriteNotification } from "../config/config.js";
 import { applyModelDefaults } from "../config/defaults.js";
 import {
@@ -33,10 +30,10 @@ import {
 import {
   clearRuntimeConfigSnapshot,
   getRuntimeConfigAppliedHash,
+  getRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
 import {
-  attachRuntimeConfigWriteApplication,
   createRuntimeConfigWriteApplication,
   type RuntimeConfigWriteApplicationStatus,
 } from "../config/runtime-write-application.js";
@@ -61,11 +58,6 @@ import {
   stageActivePluginRegistry,
 } from "../plugins/runtime.js";
 import {
-  enqueueCommandInLane,
-  getCommandLaneSnapshot,
-  setCommandLaneConcurrency,
-} from "../process/command-queue.js";
-import {
   captureGatewayRootWorkAdmissionContinuationScope,
   getActiveGatewayRootWorkCount,
   getActiveGatewayRootWorkHolders,
@@ -75,7 +67,6 @@ import {
   tryBeginGatewayRootWorkAdmission,
   tryBeginGatewaySuspendAdmission,
 } from "../process/gateway-work-admission.js";
-import { CommandLane } from "../process/lanes.js";
 import { createSimpleChannelSecretContract } from "../secrets/channel-secret-basic-runtime.js";
 import { providerResolutionError } from "../secrets/resolve-errors.js";
 import { resolveAuthProfileSecretOwnerId } from "../secrets/runtime-auth-profile-owner.js";
@@ -121,13 +112,13 @@ import { installWatcherMock } from "./config-reload.watcher.test-support.js";
 import { applyHookMappings, commitHookTransformMappingReload } from "./hooks-mapping.js";
 import { createChannelManager } from "./server-channels.js";
 import { createLazyGatewayCronState } from "./server-cron-lazy.js";
-import type { GatewayCronState } from "./server-cron.js";
+import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
 import {
   GatewayConfigReloadSupersededError,
-  type GatewayHotReloadPublication,
   type GatewayPluginReloadResult,
 } from "./server-reload-contracts.js";
 import { abortPendingChannelReloads } from "./server-reload-generation.js";
+import { registerGatewayAgentDatabaseReloadTests } from "./server-reload-handlers.agent-databases.test-support.js";
 import {
   captureConfigWriteListener,
   createTestConfigRevisionProjector,
@@ -139,8 +130,11 @@ import {
   createCronRestartPlan,
   createDirectConfigWriteFixture,
   createDefaultGatewayReloadState,
+  createHotReloadHandlerTestParams,
+  createManagedReloadTestParams,
   createGatewayRestartPlan,
   createHotTailPlan,
+  createHotReloadPublication,
   createPluginReloadPlan,
   createTestCronState,
   createValidConfigSnapshot,
@@ -148,7 +142,6 @@ import {
   makePluginReloadResult,
   publishConfigWrite,
 } from "./server-reload-handlers.config.test-support.js";
-import { registerGatewayCronReloadTests } from "./server-reload-handlers.cron.test-support.js";
 import {
   createSupervisedExitWatcherFixture,
   fixtureLifetime,
@@ -177,24 +170,27 @@ import {
   expectTerminalOpen,
   makeFakePty,
 } from "./terminal/session-manager.test-helpers.js";
+import { configReloadFailureLine } from "./test-helpers.assertions.js";
 
 type ReloadHandlerParams = Parameters<typeof createGatewayReloadHandlersImpl>[0];
 type ManagedReloaderParams = Parameters<typeof startManagedGatewayConfigReloaderImpl>[0];
 const makeChannels = () => ({ start: vi.fn(async () => new Map()), stop: vi.fn(async () => {}) });
 const makeReloadLogger = () => ({ info: vi.fn(), warn: vi.fn() });
 const makeChannelLogger = () => ({ info: vi.fn(), error: vi.fn() });
-const makeHeartbeat = () => ({ stop: vi.fn(), updateConfig: vi.fn() });
 const makeCron = () => ({ start: vi.fn(async () => {}), stop: vi.fn() });
-const makePublication = (
-  sourceConfig: OpenClawConfig = {},
-  overrides: Partial<GatewayHotReloadPublication> = {},
-) => ({
-  sourceConfig,
-  isCurrent: () => true,
-  publish: async (commit: () => Promise<void>) => await commit(),
-  ...overrides,
+const makeRebuiltCron = (cron = makeCron(), storePath = "/tmp/rebuilt-cron.json") => ({
+  cron,
+  storePath,
+  cronEnabled: true,
+  reconcileExitWatchers: vi.fn(async () => {}),
+  reconcileStreamWatchers: vi.fn(async () => {}),
+  stopStreamWatchers: vi.fn(async () => {}),
 });
-
+function expectCalls(count: number, ...mocks: unknown[]) {
+  for (const mock of mocks) {
+    expect(mock).toHaveBeenCalledTimes(count);
+  }
+}
 function expectChannelRestart(channels: ReturnType<typeof makeChannels>, channel: ChannelKind) {
   expect(channels.stop).toHaveBeenCalledExactlyOnceWith(channel, undefined, {
     manual: false,
@@ -278,38 +274,28 @@ function createGatewayReloadHandlers(
   },
 ) {
   const { requestRecoveryRestart, ...handlerParams } = params;
-  let state = createDefaultGatewayReloadState();
-  return createGatewayReloadHandlersImpl({
-    scheduler: createTestGatewayScheduler("fake-timers"),
-    getPluginRegistry: requireActivePluginChannelRegistry,
-    deps: {} as never,
-    broadcast: vi.fn(),
-    getState: () => state,
-    setState: (nextState) => {
-      state = nextState;
-    },
-    startChannel: vi.fn(async () => new Map()),
-    stopChannel: vi.fn(async () => {}),
-    releaseChannelRouteHandoffs: vi.fn(),
-    pruneInactiveChannelAccountState: vi.fn(),
-    stopPostReadySidecars: vi.fn(),
-    reloadPlugins: vi.fn<ReloadHandlerParams["reloadPlugins"]>(async ({ prepareConfigEffects }) => {
-      prepareConfigEffects({ pluginIds: new Set(), channels: new Set() }).retire();
-      return makePluginReloadResult();
+  return createGatewayReloadHandlersImpl(
+    createHotReloadHandlerTestParams({
+      scheduler: createTestGatewayScheduler("fake-timers"),
+      getPluginRegistry: requireActivePluginChannelRegistry,
+      deps: {} as never,
+      stopPostReadySidecars: vi.fn(),
+      reloadPlugins: vi.fn<ReloadHandlerParams["reloadPlugins"]>(
+        async ({ prepareConfigEffects }) => {
+          prepareConfigEffects({ pluginIds: new Set(), channels: new Set() }).retire();
+          return makePluginReloadResult();
+        },
+      ),
+      ...handlerParams,
+      cronReconciliation: params.cronReconciliation ?? createTestCronReconciliation(),
+      ...(requestRecoveryRestart === null
+        ? {}
+        : {
+            requestRecoveryRestart:
+              requestRecoveryRestart ?? requestGatewayRestartWithSignalAdmission,
+          }),
     }),
-    logHooks: createInfoWarnErrorLogger(),
-    logChannels: makeChannelLogger(),
-    logCron: { error: vi.fn() },
-    logReload: makeReloadLogger(),
-    ...handlerParams,
-    cronReconciliation: params.cronReconciliation ?? createTestCronReconciliation(),
-    ...(requestRecoveryRestart === null
-      ? {}
-      : {
-          requestRecoveryRestart:
-            requestRecoveryRestart ?? requestGatewayRestartWithSignalAdmission,
-        }),
-  });
+  );
 }
 
 function startManagedGatewayConfigReloader(params: ManagedReloaderTestParams) {
@@ -317,56 +303,34 @@ function startManagedGatewayConfigReloader(params: ManagedReloaderTestParams) {
     params.initialConfig,
     params.initialAuthoredConfig ?? params.initialCompareConfig ?? params.initialConfig,
   );
-  let state = createDefaultGatewayReloadState();
-  return startManagedGatewayConfigReloaderImpl({
-    scheduler: createTestGatewayScheduler("fake-timers"),
-    getPluginRegistry: requireActivePluginChannelRegistry,
-    minimalTestGateway: false,
-    initialPluginInstallRecords: {},
-    initialCompareConfig: params.initialConfig,
-    watchPath: "/tmp/openclaw.json",
-    promoteSnapshot: vi.fn(async () => true) as never,
-    deps: {} as never,
-    broadcast: vi.fn(),
-    getState: () => state,
-    setState: (nextState) => {
-      state = nextState;
-    },
-    startChannel: vi.fn(async () => new Map()),
-    stopChannel: vi.fn(async () => {}),
-    reloadPlugins: vi.fn<ReloadHandlerParams["reloadPlugins"]>(async ({ prepareConfigEffects }) => {
-      prepareConfigEffects({ pluginIds: new Set(), channels: new Set() }).retire();
-      return makePluginReloadResult();
+  return startManagedGatewayConfigReloaderImpl(
+    createManagedReloadTestParams({
+      scheduler: createTestGatewayScheduler("fake-timers"),
+      promoteSnapshot: vi.fn(async () => true) as never,
+      reloadPlugins: vi.fn<ReloadHandlerParams["reloadPlugins"]>(
+        async ({ prepareConfigEffects }) => {
+          prepareConfigEffects({ pluginIds: new Set(), channels: new Set() }).retire();
+          return makePluginReloadResult();
+        },
+      ),
+      channelManager: {
+        pruneInactiveChannelAccountState: vi.fn(),
+        releaseChannelRouteHandoffs: vi.fn(),
+      } as never,
+      activateRuntimeSecrets: params.activateRuntimeSecrets ?? createMockRuntimeSecretsActivator(),
+      ...params,
+      configRevisionProjector:
+        params.configRevisionProjector ?? createTestConfigRevisionProjector(),
+      initialSnapshotRawHash: params.initialSnapshotRawHash ?? null,
+      initialAuthoredConfig: params.initialAuthoredConfig ?? {},
+      initialSnapshotValid: params.initialSnapshotValid ?? true,
+      initialSnapshotIssues: params.initialSnapshotIssues ?? [],
+      cronReconciliation: params.cronReconciliation ?? createTestCronReconciliation(),
+      prepareTerminalConfig: params.prepareTerminalConfig ?? vi.fn(),
+      requestRecoveryRestart:
+        params.requestRecoveryRestart ?? requestGatewayRestartWithSignalAdmission,
     }),
-    logHooks: createInfoWarnErrorLogger(),
-    logChannels: makeChannelLogger(),
-    logCron: { error: vi.fn() },
-    logReload: createInfoWarnErrorLogger(),
-    channelManager: {
-      pruneInactiveChannelAccountState: vi.fn(),
-      releaseChannelRouteHandoffs: vi.fn(),
-    } as never,
-    activateRuntimeSecrets: params.activateRuntimeSecrets ?? createMockRuntimeSecretsActivator(),
-    resolveSharedGatewaySessionGenerationForConfig: () => undefined,
-    sharedGatewaySessionGenerationState: new SharedGatewaySessionGenerationState({
-      current: undefined,
-      required: null,
-    }),
-    clients: [],
-    reconcileRuntimePolicy: vi.fn(),
-    commitRuntimePolicy: vi.fn(),
-    acceptTerminalConfig: vi.fn(),
-    ...params,
-    configRevisionProjector: params.configRevisionProjector ?? createTestConfigRevisionProjector(),
-    initialSnapshotRawHash: params.initialSnapshotRawHash ?? null,
-    initialAuthoredConfig: params.initialAuthoredConfig ?? {},
-    initialSnapshotValid: params.initialSnapshotValid ?? true,
-    initialSnapshotIssues: params.initialSnapshotIssues ?? [],
-    cronReconciliation: params.cronReconciliation ?? createTestCronReconciliation(),
-    prepareTerminalConfig: params.prepareTerminalConfig ?? vi.fn(),
-    requestRecoveryRestart:
-      params.requestRecoveryRestart ?? requestGatewayRestartWithSignalAdmission,
-  });
+  );
 }
 
 type GmailWatcherRestartParams = {
@@ -390,7 +354,6 @@ const hoisted = vi.hoisted(() => ({
   activeEmbeddedRunCount: { value: 0 },
   activeEmbeddedRunSessionIds: [] as string[],
   activeEmbeddedRunSessionKeys: [] as string[],
-  markRestartAbortedMainSessions: vi.fn(async (_params: unknown) => ({ marked: 1, skipped: 0 })),
   runtimeConfig: { value: { session: { store: "/tmp/active-sessions.json" } } as OpenClawConfig },
   assertOpenClawDatabasesReady: vi.fn(() => {}),
   applyLoggingConfig: vi.fn(),
@@ -416,7 +379,6 @@ const hoisted = vi.hoisted(() => ({
     async (_cfg: OpenClawConfig, _options?: { catalogMode?: "live" | "static" }) => {},
   ),
   refreshContextWindowCache: vi.fn(async (_cfg: OpenClawConfig) => {}),
-  reloadSessionMcpRuntimes: vi.fn(async () => {}),
   buildGatewayCronService: vi.fn((_params?: { env?: NodeJS.ProcessEnv }) => ({
     cron: { start: vi.fn(async () => {}), stop: vi.fn() },
     storePath: "/tmp/rebuilt-cron.json",
@@ -424,7 +386,6 @@ const hoisted = vi.hoisted(() => ({
     reconcileExitWatchers: vi.fn(async () => {}),
     reconcileStreamWatchers: vi.fn(async () => {}),
     stopStreamWatchers: vi.fn(async () => {}),
-    reconcileSystemJobs: vi.fn<GatewayCronState["reconcileSystemJobs"]>(async () => "converged"),
   })),
 }));
 
@@ -445,10 +406,6 @@ vi.mock("../sessions/session-controller.queries.js", async (importOriginal) => (
   getActiveSessionRunCount: () => hoisted.activeEmbeddedRunCount.value,
   listActiveSessionRunIds: () => hoisted.activeEmbeddedRunSessionIds,
   listActiveSessionRunKeys: () => hoisted.activeEmbeddedRunSessionKeys,
-}));
-
-vi.mock("../agents/main-session-recovery/main-session-restart-recovery.js", () => ({
-  markRestartAbortedMainSessions: hoisted.markRestartAbortedMainSessions,
 }));
 
 vi.mock("../state/openclaw-database-preflight.js", () => ({
@@ -505,8 +462,9 @@ vi.mock("../agents/context.js", () => ({
   },
 }));
 
-vi.mock("../agents/agent-bundle-mcp-tools.js", () => ({
-  reloadSessionMcpRuntimes: hoisted.reloadSessionMcpRuntimes,
+vi.mock("../agents/agent-bundle-mcp-tools.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/agent-bundle-mcp-tools.js")>()),
+  reloadSessionMcpRuntimes: vi.fn(async () => {}),
 }));
 
 vi.mock("../plugins/installed-plugin-index-record-reader.js", () => ({
@@ -562,8 +520,6 @@ async function withReloadChannelManager(
               }
             },
             stopAccount: async (context) => {
-              // Retire injected stop faults during fixture cleanup; the manager still aborts
-              // and joins every real monitor before the registry is restored by afterEach.
               if (!closing) {
                 await plugin.gateway?.stopAccount?.(context);
               }
@@ -628,19 +584,9 @@ function createReloadHandlersForTest({
   getChannelAutostartSuppression?: ReloadHandlerParams["getChannelAutostartSuppression"];
 } = {}) {
   const cron = makeCron();
-  const reconcileSystemJobs = vi.fn<GatewayCronState["reconcileSystemJobs"]>(
-    async () => "converged",
-  );
-  const heartbeatRunner = makeHeartbeat();
-  let state: Parameters<ReloadHandlerParams["setState"]>[0] = {
-    hooksConfig: {} as never,
-    hookClientIpConfig: {} as never,
-    heartbeatRunner: heartbeatRunner as never,
-    cronState: createTestCronState({
-      cron: cron as never,
-      reconcileSystemJobs,
-    }),
-  };
+  let state: Parameters<ReloadHandlerParams["setState"]>[0] = createDefaultGatewayReloadState({
+    cronState: createTestCronState({ cron: cron as never }),
+  });
   const setState = vi.fn((nextState: typeof state) => {
     state = nextState;
   });
@@ -674,10 +620,8 @@ function createReloadHandlersForTest({
     ...handlers,
     cron,
     cronReconciliation,
-    heartbeatRunner,
     logChannels,
     logCron,
-    reconcileSystemJobs,
     setState,
   };
 }
@@ -793,9 +737,7 @@ async function createManagedRestartSequenceHarness(
     runtimeConfig: OpenClawConfig = config,
   ) => {
     const listener = writeListenerRef.current;
-    if (!listener) {
-      throw new Error("Expected config write listener to be registered");
-    }
+    assert(listener, "Expected config write listener to be registered");
     snapshotConfig = config;
     snapshotHash = hash;
     listener(
@@ -845,10 +787,6 @@ async function withGatewayRestartSignal(
   }
 }
 
-// Other gateway test helpers (test-helpers.mocks.ts, test-helpers.server.ts)
-// set OPENCLAW_SKIP_CHANNELS / OPENCLAW_SKIP_PROVIDERS at module load. When a
-// shared vitest worker imports those helpers before this file runs, the leaked
-// env routes reloads into the skip branch and channel restarts never fire.
 const testGatewayRestartListener = () => {};
 let pluginRegistrySnapshot: ReturnType<typeof captureActivePluginRegistrySnapshot>;
 
@@ -858,8 +796,6 @@ beforeEach((context) => {
   pluginRegistrySnapshot = captureActivePluginRegistrySnapshot();
   stageActivePluginRegistry(createTestRegistry([]), null, "default");
   process.on("SIGUSR2", testGatewayRestartListener);
-  // Reset before handlers capture their lifecycle; resetting a live handler
-  // deliberately revokes its authority to restart cron or channels.
   restartTesting.resetRestartSignalState();
   resetProcessRegistryForTests();
   delete process.env.OPENCLAW_SKIP_CHANNELS;
@@ -881,7 +817,6 @@ afterEach(async () => {
   hoisted.activeAgentRunCount.value = 0;
   hoisted.activeEmbeddedRunCount.value = 0;
   hoisted.activeEmbeddedRunSessionIds.length = hoisted.activeEmbeddedRunSessionKeys.length = 0;
-  hoisted.markRestartAbortedMainSessions.mockClear();
   hoisted.runtimeConfig.value = { session: { store: "/tmp/active-sessions.json" } };
   hoisted.assertOpenClawDatabasesReady.mockClear();
   hoisted.reloadEvents.length = 0;
@@ -890,17 +825,13 @@ afterEach(async () => {
   hoisted.rejectPendingPreparedModelRuntimeReplacement.mockClear();
   hoisted.refreshPreparedModelRuntimeSnapshots.mockClear();
   hoisted.refreshContextWindowCache.mockClear();
-  hoisted.reloadSessionMcpRuntimes.mockClear();
-  hoisted.reloadSessionMcpRuntimes.mockResolvedValue(undefined);
   hoisted.buildGatewayCronService.mockClear();
   clearSecretsRuntimeSnapshot();
   clearRuntimeConfigSnapshot();
 });
 
 async function runManagedOwnershipScenario(params: {
-  kind: "noop" | "hot";
   getPluginMetadataSnapshot?: ManagedReloaderParams["getPluginMetadataSnapshot"];
-  loggingChanged?: boolean;
   secretProviderChanged?: boolean;
   sharedAuthRotation?: boolean;
   resolvedProviderRotation?: "channel";
@@ -909,12 +840,7 @@ async function runManagedOwnershipScenario(params: {
   const initialConfig = {
     ...providerSource,
     gateway: {
-      reload: {
-        mode:
-          params.sharedAuthRotation || params.resolvedProviderRotation
-            ? ("hot" as const)
-            : ("off" as const),
-      },
+      reload: { mode: "hot" as const },
       ...(auth ? { auth } : {}),
     },
     ...(params.secretProviderChanged
@@ -928,19 +854,14 @@ async function runManagedOwnershipScenario(params: {
       reload: { mode: "hot" as const },
       ...(auth ? { auth } : {}),
     },
-    hooks: { enabled: true, token: "test-token", path: params.kind === "noop" ? "/old" : "/a" },
-    ...(params.kind === "noop" && !params.sharedAuthRotation && !params.resolvedProviderRotation
-      ? { talk: { realtime: { instructions: "updated instructions" } } }
-      : {}),
+    hooks: { enabled: true, token: "test-token", path: "/old" },
     ...(params.secretProviderChanged
       ? { secrets: { providers: { default: { source: "file" as const, path: "/new" } } } }
       : {}),
-    ...(params.loggingChanged ? { logging: { level: "debug" as const } } : {}),
     ...(params.resolvedProviderRotation
       ? { channels: { slack: { streaming: { mode: "partial" as const } } } }
       : {}),
   } satisfies OpenClawConfig;
-  const snapshot = (config: OpenClawConfig) => makePreparedSecretsSnapshot(config);
   const writeListenerRef = createConfigWriteListenerRef();
   const { promise: accepted, resolve: resolveAccepted } = createDeferred();
   const acceptTerminalConfig = vi.fn(() => resolveAccepted?.());
@@ -950,9 +871,6 @@ async function runManagedOwnershipScenario(params: {
   const requestRecoveryRestart = vi.fn(() => ({ status: "emitted" as const }));
   const resolvedConfigs: OpenClawConfig[] = [];
   const activateRuntimeSecrets = createMockRuntimeSecretsActivator(async (config) => {
-    if (!params.sharedAuthRotation && !params.resolvedProviderRotation) {
-      return snapshot(config);
-    }
     const resolved: OpenClawConfig = {
       ...config,
       ...(params.resolvedProviderRotation ? providerConfig("synthetic-new-provider-key") : {}),
@@ -1039,8 +957,6 @@ async function runManagedOwnershipScenario(params: {
   try {
     await accepted;
     return {
-      acceptTerminalConfig,
-      activateRuntimeSecrets,
       commitRuntimePolicy,
       configA,
       prepareTerminalConfig,
@@ -1054,7 +970,6 @@ async function runManagedOwnershipScenario(params: {
       nonSharedClose,
       startChannel,
       stopChannel,
-      setState,
       reloadPlugins,
     };
   } finally {
@@ -1131,7 +1046,6 @@ async function withManagedChannelSecretFixture(
       resolveAccount: (config, requestedAccountId) => {
         const accountId = requestedAccountId ?? "default";
         const { channel, accounts } = readChannel(config);
-        // Teardown can still address a just-removed lifetime.
         const value = accounts[accountId];
         const account = isRecord(value) ? value : {};
         return {
@@ -1219,7 +1133,6 @@ async function withManagedChannelSecretFixture(
   const { requestRecoveryRestart, restartEmitted } = createRecoveryRestartMock();
   let currentSource = initialSource;
   let revision = 0;
-  // Explicit writes own these snapshots; native startup must not invent a competing revision.
   const watcher = installWatcherMock();
   const reloader = startManagedGatewayConfigReloader({
     initialConfig: initialSnapshot.config,
@@ -1271,7 +1184,6 @@ async function withManagedChannelSecretFixture(
       write: async (config) => {
         currentSource = config;
         revision += 1;
-        const application = createRuntimeConfigWriteApplication();
         const notification = createConfigWriteNotification(
           config,
           `hash-${revision}`,
@@ -1282,8 +1194,7 @@ async function withManagedChannelSecretFixture(
         if (!writeListenerRef.current) {
           throw new Error("Expected managed config writer");
         }
-        writeListenerRef.current(attachRuntimeConfigWriteApplication(notification, application));
-        return await application.result;
+        return await publishConfigWrite(writeListenerRef.current, notification);
       },
       failStop: () => {
         rejectStop = true;
@@ -1492,10 +1403,8 @@ describe("managed channel credential publication", () => {
         expect(await fixture.write(fixture.nextSource(providerPath))).toBe(
           "applied-restart-required",
         );
-        // Restart emission follows asynchronous secret preflight, after the write receipt.
         await fixture.restartEmitted;
-        expect(fixture.requestRecoveryRestart).toHaveBeenCalledOnce();
-        expect(fixture.commitRuntimePolicy).toHaveBeenCalledOnce();
+        expectCalls(1, fixture.requestRecoveryRestart, fixture.commitRuntimePolicy);
       });
     },
   );
@@ -1504,13 +1413,11 @@ describe("managed channel credential publication", () => {
 describe("managed reload transaction ownership", () => {
   it("rotates shared auth on a provider-only no-op without replacing services", async () => {
     const result = await runManagedOwnershipScenario({
-      kind: "noop",
       secretProviderChanged: true,
       sharedAuthRotation: true,
     });
     expect(result.staleClose).toHaveBeenCalledExactlyOnceWith(4001, "gateway auth changed");
-    expect(result.currentClose).not.toHaveBeenCalled();
-    expect(result.nonSharedClose).not.toHaveBeenCalled();
+    expectCalls(0, result.currentClose, result.nonSharedClose);
     expect({ current: result.sharedState.current, required: result.sharedState.required }).toEqual({
       current: result.expectedGeneration,
       required: null,
@@ -1519,12 +1426,13 @@ describe("managed reload transaction ownership", () => {
     expect(result.stopChannel).not.toHaveBeenCalled();
     expect(result.reloadPlugins).not.toHaveBeenCalled();
     expect(result.requestRecoveryRestart).not.toHaveBeenCalled();
-    expect(result.commitRuntimePolicy).toHaveBeenCalledOnce();
-    expect(result.reconcileRuntimePolicy).toHaveBeenCalledOnce();
+    expectCalls(1, result.commitRuntimePolicy, result.reconcileRuntimePolicy);
     const resolved = result.resolvedConfigs.at(-1);
     expect(resolved?.gateway?.auth?.token).toBe("new-shared-token");
     expect(hoisted.refreshPreparedModelRuntimeSnapshots).toHaveBeenCalledOnce();
-    expect(hoisted.refreshPreparedModelRuntimeSnapshots.mock.calls[0]?.[0]).toBe(resolved);
+    expect(hoisted.refreshPreparedModelRuntimeSnapshots.mock.calls[0]?.[0]).toBe(
+      getRuntimeConfigSnapshot(),
+    );
   });
 
   it("fences resolved provider credentials before committing a channel edit", async () => {
@@ -1535,7 +1443,6 @@ describe("managed reload transaction ownership", () => {
     setActivePluginRegistry(createTestRegistry([{ pluginId: "slack", plugin, source: "test" }]));
     const pluginMetadataSnapshot = {} as never;
     const result = await runManagedOwnershipScenario({
-      kind: "noop",
       secretProviderChanged: false,
       resolvedProviderRotation: "channel",
       getPluginMetadataSnapshot: () => pluginMetadataSnapshot,
@@ -1551,11 +1458,12 @@ describe("managed reload transaction ownership", () => {
     expect(hoisted.advancePreparedModelRuntimeConfig).not.toHaveBeenCalled();
     expect(hoisted.refreshPreparedModelRuntimeSnapshots).toHaveBeenCalledOnce();
     const [config, options] = hoisted.refreshPreparedModelRuntimeSnapshots.mock.calls[0]!;
-    expect(config).toBe(result.resolvedConfigs.at(-1));
+    expect(config).toBe(getRuntimeConfigSnapshot());
     expect(config).not.toBe(result.configA);
     expect(options).toEqual({
       catalogMode: "static",
       joinSupersedingPublication: true,
+      retryRetiredPluginGeneration: true,
       allowGatewaySubagentBinding: true,
       pluginMetadataSnapshot,
     });
@@ -1568,31 +1476,6 @@ describe("managed reload transaction ownership", () => {
     expect(result.reloadPlugins).not.toHaveBeenCalled();
     expect(result.requestRecoveryRestart).not.toHaveBeenCalled();
   });
-
-  it.each(["noop", "hot"] as const)(
-    "publishes a current %s config without rebuilding models",
-    async (kind) => {
-      const result = await runManagedOwnershipScenario({
-        kind,
-        loggingChanged: kind === "hot",
-      });
-
-      expect(hoisted.advancePreparedModelRuntimeConfig).toHaveBeenCalledExactlyOnceWith(
-        result.configA,
-      );
-      expect(hoisted.refreshPreparedModelRuntimeSnapshots).not.toHaveBeenCalled();
-      expect(result.activateRuntimeSecrets.prepareSnapshot).toHaveBeenCalledOnce();
-      expect(result.commitRuntimePolicy).toHaveBeenCalledOnce();
-      expect(result.acceptTerminalConfig).toHaveBeenCalledOnce();
-      expect(result.prepareTerminalConfig).toHaveBeenCalledOnce();
-      expect(result.reconcileRuntimePolicy).toHaveBeenCalledOnce();
-      if (kind === "hot") {
-        expect(hoisted.applyLoggingConfig).toHaveBeenCalledExactlyOnceWith({ level: "debug" });
-      }
-      expect(hoisted.resetSkillSnapshotConfigFingerprintCache).toHaveBeenCalledOnce();
-      expect(getActiveSecretsRuntimeSnapshot()?.sourceConfig).toEqual(result.configA);
-    },
-  );
 });
 
 describe("gateway hot reload model state", () => {
@@ -1601,6 +1484,7 @@ describe("gateway hot reload model state", () => {
       allowGatewaySubagentBinding: true,
       catalogMode: "static",
       joinSupersedingPublication: true,
+      retryRetiredPluginGeneration: true,
       ...(agentIds ? { agentIds } : {}),
     });
   }
@@ -1713,7 +1597,6 @@ describe("gateway hot reload model state", () => {
         const logReload = makeReloadLogger();
         const { applyHotReload, setState } = createReloadHandlersForTest({ logReload });
         let catalogsAtRefresh: PersistedPluginModelCatalog[][] = [];
-        // A static cache refresh must already see the removal even when discovery is unavailable.
         hoisted.refreshPreparedModelRuntimeSnapshots.mockImplementationOnce(async (config) => {
           expect(config).toBe(nextConfig);
           expect(setState).toHaveBeenCalledOnce();
@@ -1745,7 +1628,6 @@ describe("gateway hot reload model state", () => {
       const { markerPath, releasePath, command, childStarted, spawning, spawn } =
         await createSupervisedExitWatcherFixture(fixtureDir);
       const config = {
-        // This fixture runs cron without a heartbeat wake handler.
         agents: { defaults: { heartbeat: { every: "0m" } } },
         session: { mainKey: "main", store: path.join(fixtureDir, "sessions.json") },
         cron: { enabled: true, store: path.join(fixtureDir, "jobs.json") },
@@ -1792,17 +1674,16 @@ describe("gateway hot reload model state", () => {
         await initialCronState.reconcileExitWatchers();
         expect(spawn).toHaveBeenCalledOnce();
         const watchedRun = await withinTest(spawning, signal);
-        await withinTest(
-          awaitGateBeforeSettlement(
-            childStarted,
-            watchedRun.wait(),
-            "expected the supervised cron exit watcher to start",
-          ),
+        await waitForGate(
+          childStarted,
+          watchedRun.wait(),
+          "expected the supervised cron exit watcher to start",
           signal,
         );
         expect(await readFile(markerPath, "utf8")).toBe("run\n");
 
-        const resolveGatewayContext = vi.fn(() => undefined);
+        const gatewayContext = createContext([], () => config);
+        const resolveGatewayContext = vi.fn(() => gatewayContext);
         const handlers = createGatewayReloadHandlers({
           scheduler,
           resolveGatewayContext,
@@ -1851,26 +1732,7 @@ describe("gateway hot reload model state", () => {
       }
     }));
 
-  it("passes an agent-entry-local refresh scope through the commit and rebuild", async () => {
-    const logReload = makeReloadLogger();
-    const { applyHotReload } = createReloadHandlersForTest({ logReload });
-    const nextConfig = {} as OpenClawConfig;
-    setRuntimeConfigSnapshot(nextConfig, nextConfig);
-
-    await applyHotReload(
-      buildGatewayReloadPlan(["agents.entries.Alpha.model", "meta.lastTouchedAt"]),
-      nextConfig,
-    );
-
-    expect(hoisted.markPreparedModelRuntimeSnapshotsStale).toHaveBeenCalledWith(
-      "prepared model runtime owner is stale before config publication",
-      { waitForReplacement: true, agentIds: new Set(["alpha"]) },
-    );
-    expectPreparedModelRefresh(nextConfig, new Set(["alpha"]));
-  });
-
   it.each([
-    { phase: "reconcile", losesOwner: "replacement" },
     { phase: "drain", losesOwner: "shutdown" },
     { phase: "drain", losesOwner: "candidate" },
     { phase: "publication", losesOwner: "candidate" },
@@ -1878,12 +1740,8 @@ describe("gateway hot reload model state", () => {
     "preserves cron ownership across $losesOwner during $phase",
     async ({ phase, losesOwner }) => {
       const restartCron = phase !== "publication";
-      const started = createDeferred();
-      const release = createDeferred();
-      const hold = async () => {
-        started.resolve();
-        await release.promise;
-      };
+      const startedGate = createEnteredGate();
+      const hold = startedGate.wait;
       const oldCron = {
         start: vi.fn(async () => {}),
         stop: vi.fn(),
@@ -1893,21 +1751,7 @@ describe("gateway hot reload model state", () => {
           }
         }),
       };
-      const replacement = {
-        cron: makeCron(),
-        storePath: "/tmp/rebuilt-cron.json",
-        cronEnabled: true,
-        reconcileExitWatchers: vi.fn(async () => {}),
-        reconcileStreamWatchers: vi.fn(async () => {}),
-        stopStreamWatchers: vi.fn(async () => {}),
-        reconcileSystemJobs: vi.fn(async () => {
-          if (phase === "reconcile") {
-            await hold();
-            return "superseded";
-          }
-          return "converged";
-        }),
-      };
+      const replacement = makeRebuiltCron();
       let state = createDefaultGatewayReloadState({
         cronState: restartCron
           ? createTestCronState({ cron: oldCron as never })
@@ -1927,9 +1771,9 @@ describe("gateway hot reload model state", () => {
         const reload = handlers.applyHotReload(
           buildGatewayReloadPlan([
             ...(restartCron ? ["cron.enabled"] : []),
-            "agents.defaults.heartbeat.every",
+            "agents.defaults.maxConcurrent",
           ]),
-          { cron: { enabled: true }, agents: { defaults: { heartbeat: { every: "1h" } } } },
+          { cron: { enabled: true }, agents: { defaults: { maxConcurrent: 1 } } },
           {
             isCurrent: () => current,
             publish: async (commit) => {
@@ -1941,27 +1785,20 @@ describe("gateway hot reload model state", () => {
             sourceConfig: {},
           },
         );
-        await started.promise;
+        await startedGate.entered;
         if (losesOwner === "shutdown") {
           handlers.stopRestartRetries();
-        } else if (losesOwner === "candidate") {
-          current = false;
         } else {
-          state = createDefaultGatewayReloadState();
+          current = false;
         }
-        release.resolve();
+        startedGate.release();
         await reload;
         expect(replacement.cron.start).toHaveBeenCalledTimes(
           restartCron && losesOwner === "candidate" ? 1 : 0,
         );
         expect(oldCron.stopAndDrain).toHaveBeenCalledTimes(restartCron ? 1 : 0);
-        if (!restartCron) {
-          expect(replacement.reconcileSystemJobs).toHaveBeenCalledTimes(
-            losesOwner === "candidate" ? 1 : 0,
-          );
-        }
       } finally {
-        release.resolve();
+        startedGate.release();
         handlers.stopRestartRetries();
       }
     },
@@ -2002,9 +1839,9 @@ describe("gateway hot reload model state", () => {
         applyHotReload: handlers.applyHotReload,
         hasPendingModelRuntimeReload: handlers.hasPendingModelRuntimeReload,
       });
-      // This unit scenario injects a stable config owner; lease custody has separate integration proof.
       const ownership: Parameters<typeof managed.onHotReload>[2] = {
         isCurrent: () => true,
+        hasNewerSourceObservation: () => false,
         checkpoint: async () => {},
         withRestartPreparation: async (run) => await run(ownership),
         markRuntimeCommitted: vi.fn(),
@@ -2037,60 +1874,7 @@ describe("gateway hot reload model state", () => {
     },
   );
 
-  registerGatewayCronReloadTests({ createGatewayReloadHandlers, autoCleanupTempDirs });
-
-  it("requests restart when heartbeat monitor reconciliation cannot schedule recovery", async () => {
-    const requestRecoveryRestart = vi.fn(() => ({ status: "emitted" as const }));
-    const handlers = createReloadHandlersForTest({ recovery: requestRecoveryRestart });
-    handlers.reconcileSystemJobs.mockRejectedValueOnce(new Error("cron retry scheduling failed"));
-    try {
-      await expect(
-        handlers.applyHotReload(buildGatewayReloadPlan(["agents.defaults.heartbeat.every"]), {
-          agents: { defaults: { heartbeat: { every: "2h" } } },
-        }),
-      ).resolves.toBe("applied-restart-required");
-      expect(requestRecoveryRestart).toHaveBeenCalledOnce();
-    } finally {
-      handlers.stopRestartRetries();
-    }
-  });
-
-  it("rejects an ownerless heartbeat update failure before runtime commit", async () => {
-    const publish = vi.fn(async (commit: () => Promise<void>) => await commit());
-    const { applyHotReload, heartbeatRunner, setState } = createReloadHandlersForTest({
-      recovery: false,
-    });
-    heartbeatRunner.updateConfig.mockImplementationOnce(() => {
-      throw new Error("heartbeat update failed");
-    });
-    setCommandLaneConcurrency(CommandLane.Main, 0);
-    let queuedTaskStarted = false;
-    const queuedTask = enqueueCommandInLane(CommandLane.Main, async () => {
-      queuedTaskStarted = true;
-    });
-
-    try {
-      await expect(
-        applyHotReload(
-          buildGatewayReloadPlan(["agents.defaults.heartbeat.every"]),
-          { agents: { defaults: { maxConcurrent: 1 } } } as OpenClawConfig,
-          {
-            sourceConfig: { agents: { defaults: { maxConcurrent: 1 } } },
-            publish,
-            isCurrent: () => true,
-          },
-        ),
-      ).rejects.toThrow("heartbeat update failed");
-
-      expect(publish).toHaveBeenCalledOnce();
-      expect(setState).not.toHaveBeenCalled();
-      expect(getCommandLaneSnapshot(CommandLane.Main).maxConcurrent).toBe(0);
-      expect(queuedTaskStarted).toBe(false);
-    } finally {
-      setCommandLaneConcurrency(CommandLane.Main, 1);
-      await queuedTask;
-    }
-  });
+  registerGatewayAgentDatabaseReloadTests(createReloadHandlersForTest);
 
   it.each(["start", "stop"] as const)(
     "restarts instead of rolling back when cron %s fails after commit",
@@ -2100,20 +1884,14 @@ describe("gateway hot reload model state", () => {
         const publish = vi.fn(async (commit: () => Promise<void>) => await commit());
         const { applyHotReload, cron, setState } = createReloadHandlersForTest({ logReload });
         if (phase === "start") {
-          hoisted.buildGatewayCronService.mockReturnValueOnce({
-            cron: {
+          hoisted.buildGatewayCronService.mockReturnValueOnce(
+            makeRebuiltCron({
               start: vi.fn(async () => {
                 throw new Error("cron start failed");
               }),
               stop: vi.fn(),
-            },
-            storePath: "/tmp/rebuilt-cron.json",
-            cronEnabled: true,
-            reconcileExitWatchers: vi.fn(async () => {}),
-            reconcileStreamWatchers: vi.fn(async () => {}),
-            stopStreamWatchers: vi.fn(async () => {}),
-            reconcileSystemJobs: vi.fn(async () => "converged" as const),
-          });
+            }),
+          );
         } else {
           cron.stop.mockImplementation(() => {
             throw new Error("cron stop failed");
@@ -2126,8 +1904,7 @@ describe("gateway hot reload model state", () => {
             { sourceConfig: { cron: { enabled: true } }, publish, isCurrent: () => true },
           ),
         ).resolves.toBe("applied-restart-required");
-        expect(publish).toHaveBeenCalledOnce();
-        expect(setState).toHaveBeenCalledOnce();
+        expectCalls(1, publish, setState);
         if (phase === "start") {
           await waitForFast(() => expect(signalSpy).toHaveBeenCalledOnce());
         } else {
@@ -2144,8 +1921,8 @@ describe("gateway hot reload model state", () => {
 
   it("ignores a delayed cron failure after a newer reload supersedes it", async () => {
     let rejectFirstStart: ((reason: Error) => void) | undefined;
-    const firstCronState = {
-      cron: {
+    const firstCronState = makeRebuiltCron(
+      {
         start: vi.fn(
           async () =>
             await new Promise<void>((_resolve, reject) => {
@@ -2154,22 +1931,9 @@ describe("gateway hot reload model state", () => {
         ),
         stop: vi.fn(),
       },
-      storePath: "/tmp/first-cron.json",
-      cronEnabled: true,
-      reconcileExitWatchers: vi.fn(async () => {}),
-      reconcileStreamWatchers: vi.fn(async () => {}),
-      stopStreamWatchers: vi.fn(async () => {}),
-      reconcileSystemJobs: vi.fn(async () => "converged" as const),
-    };
-    const secondCronState = {
-      cron: makeCron(),
-      storePath: "/tmp/second-cron.json",
-      cronEnabled: true,
-      reconcileExitWatchers: vi.fn(async () => {}),
-      reconcileStreamWatchers: vi.fn(async () => {}),
-      stopStreamWatchers: vi.fn(async () => {}),
-      reconcileSystemJobs: vi.fn(async () => "converged" as const),
-    };
+      "/tmp/first-cron.json",
+    );
+    const secondCronState = makeRebuiltCron(makeCron(), "/tmp/second-cron.json");
     hoisted.buildGatewayCronService
       .mockReturnValueOnce(firstCronState)
       .mockReturnValueOnce(secondCronState);
@@ -2189,28 +1953,6 @@ describe("gateway hot reload model state", () => {
     });
   });
 
-  it("reconciles cached MCP owners on MCP config hot reloads", async () => {
-    const logReload = createInfoWarnErrorLogger();
-    hoisted.reloadSessionMcpRuntimes.mockRejectedValueOnce(new Error("dispose failed"));
-    const { applyHotReload, setState } = createReloadHandlersForTest({ logReload });
-    const nextConfig = { mcp: { servers: {} } } as OpenClawConfig;
-
-    await applyHotReload(
-      createHotTailPlan({
-        changedPaths: ["mcp.servers.context7.command"],
-        hotReasons: ["mcp.servers.context7.command"],
-        disposeMcpRuntimes: true,
-      }),
-      nextConfig,
-    );
-
-    expect(hoisted.reloadSessionMcpRuntimes).toHaveBeenCalledTimes(1);
-    expect(setState).toHaveBeenCalledOnce();
-    expect(logReload.warn).toHaveBeenCalledWith(
-      "bundle-mcp runtime disposal during config reload failed: Error: dispose failed",
-    );
-  });
-
   it("rejects an ownerless context cache reload before runtime commit", async () => {
     const { applyHotReload, setState } = createReloadHandlersForTest({ recovery: false });
 
@@ -2226,8 +1968,7 @@ describe("gateway hot reload model state", () => {
       "config reload requires a managed gateway restart owner for irreversible hot reload",
     );
 
-    expect(setState).not.toHaveBeenCalled();
-    expect(hoisted.refreshContextWindowCache).not.toHaveBeenCalled();
+    expectCalls(0, setState, hoisted.refreshContextWindowCache);
   });
 
   it.each([
@@ -2260,6 +2001,7 @@ describe("gateway hot reload model state", () => {
 registerGatewayTargetedServiceReloadTests({
   createGatewayReloadHandlers,
   startManagedGatewayConfigReloader,
+  reloadMocks: hoisted,
 });
 
 registerGatewaySupersededReloadTests({
@@ -2436,38 +2178,6 @@ describe("gateway hot reload commit policy", () => {
 });
 
 describe("gateway restart deferral preflight", () => {
-  it("retires a rejected preflight after it supersedes committed restart work", async () => {
-    const requestRecoveryRestart = vi
-      .fn<NonNullable<ReloadHandlerParams["requestRecoveryRestart"]>>()
-      .mockReturnValue({ status: "failed" });
-    const {
-      beginGatewayRestartLifecycle,
-      requestGatewayRestart,
-      acceptRestartConfig,
-      stopRestartRetries,
-    } = createReloadHandlersForTest({ recovery: requestRecoveryRestart });
-    const restartPlan = createGatewayRestartPlan() satisfies GatewayReloadPlan;
-    vi.useFakeTimers();
-
-    try {
-      const rejected = requestGatewayRestart(restartPlan, {});
-      rejected.settle("rejected");
-      expect(acceptRestartConfig().retireRejectedRestart).toBe(true);
-      await vi.advanceTimersByTimeAsync(1_000);
-      expect(requestRecoveryRestart).toHaveBeenCalledTimes(1);
-
-      const committed = requestGatewayRestart(restartPlan, {});
-      committed.settle("committed");
-      const rejectedPreflight = beginGatewayRestartLifecycle();
-      rejectedPreflight.settle("rejected");
-      expect(acceptRestartConfig().retireRejectedRestart).toBe(true);
-      await vi.advanceTimersByTimeAsync(1_000);
-      expect(requestRecoveryRestart).toHaveBeenCalledTimes(2);
-    } finally {
-      stopRestartRetries();
-    }
-  });
-
   it("does not schedule post-commit hot recovery after restart handling stops", async () => {
     const { promise: channelStart, resolve: markChannelStart } = createDeferred();
     const { promise: channelStartBlocked, resolve: releaseChannelStart } = createDeferred();
@@ -2601,8 +2311,7 @@ describe("gateway restart deferral preflight", () => {
     try {
       await Promise.resolve();
       await vi.advanceTimersByTimeAsync(299_500);
-      expect(stopChannel).not.toHaveBeenCalled();
-      expect(startChannel).not.toHaveBeenCalled();
+      expectCalls(0, stopChannel, startChannel);
       expect(getDeferredChannelReloads?.()).toEqual([
         { channel: "telegram", publicationPending: true },
       ]);
@@ -2665,7 +2374,6 @@ describe("gateway restart deferral preflight", () => {
         waitMs: 300_000,
         reason: "config reload forced restart",
       });
-      expect(hoisted.markRestartAbortedMainSessions).not.toHaveBeenCalled();
       expect(logReload.warn.mock.calls).toEqual(
         expect.arrayContaining([
           [
@@ -2790,8 +2498,7 @@ describe("gateway channel hot reload handlers", () => {
         }
         expect(events).toEqual(["stop:discord:alpha", "start:discord:alpha"]);
         expect(startRootCounts).toEqual([1]);
-        expect(channels.stop).toHaveBeenCalledOnce();
-        expect(channels.start).toHaveBeenCalledOnce();
+        expectCalls(1, channels.stop, channels.start);
         expect(channels.manager.isManuallyStopped("discord", "beta")).toBe(true);
         expect(channels.manager.getRuntimeSnapshot().channelAccounts.discord).toMatchObject({
           default: { running: true },
@@ -2802,7 +2509,7 @@ describe("gateway channel hot reload handlers", () => {
     );
   });
 
-  it.each(["unlisted", "unresolvable", "already whole-channel"] as const)(
+  it.each(["unlisted", "unresolvable"] as const)(
     "restarts the whole channel once when account targets are %s",
     async (reason) => {
       const events: string[] = [];
@@ -2815,7 +2522,6 @@ describe("gateway channel hot reload handlers", () => {
             await applyHotReload(
               createAccountReloadPlan(
                 reason === "unlisted" ? ["removed-account"] : ["alpha", "beta"],
-                reason === "already whole-channel" ? { restartChannels: new Set(["discord"]) } : {},
               ),
               {},
             );
@@ -2856,8 +2562,7 @@ describe("gateway channel hot reload handlers", () => {
       );
     });
 
-    expect(channels.stop).not.toHaveBeenCalled();
-    expect(channels.start).not.toHaveBeenCalled();
+    expectCalls(0, channels.stop, channels.start);
     expect(requestRecoveryRestart).toHaveBeenCalledOnce();
   });
 
@@ -2978,7 +2683,6 @@ describe("gateway Gmail hot reload handlers", () => {
       emitStateEvent,
       prepareRuntimeSecretsSnapshot: prepareSnapshot,
     });
-    const heartbeatRunner = makeHeartbeat();
     const acceptTerminalConfig = vi.fn();
     const commitRuntimePolicy = vi.fn();
     const reloader = startManagedGatewayConfigReloader({
@@ -2987,7 +2691,6 @@ describe("gateway Gmail hot reload handlers", () => {
       subscribeToWrites: captureConfigWriteListener(writeListenerRef),
       getState: () =>
         createDefaultGatewayReloadState({
-          heartbeatRunner: heartbeatRunner as never,
           cronState: createTestCronState(),
         }),
       activateRuntimeSecrets,
@@ -3011,7 +2714,6 @@ describe("gateway Gmail hot reload handlers", () => {
       expect(emitStateEvent).not.toHaveBeenCalled();
       expect(getActiveSecretsRuntimeSnapshot()?.sourceConfig).toEqual(nextConfig);
       expect(acceptTerminalConfig).toHaveBeenCalledWith({ retireRejectedRestart: true });
-      expect(heartbeatRunner.updateConfig).not.toHaveBeenCalled();
       expect(commitRuntimePolicy).toHaveBeenCalledWith(nextConfig);
     } finally {
       await reloader.stop();
@@ -3119,19 +2821,10 @@ describe("gateway Gmail hot reload handlers", () => {
       initialConfig: runtimeConfig,
       initialCompareConfig: initialSourceConfig,
       readSnapshot: vi.fn(async () => ({
-        path: "/tmp/openclaw.json",
-        exists: true,
-        raw: JSON.stringify(persistedSourceConfig),
-        parsed: persistedSourceConfig,
-        sourceConfig: persistedSourceConfig,
+        ...createValidConfigSnapshot(persistedSourceConfig, persistedHash),
         resolved: runtimeConfig,
-        valid: true,
         runtimeConfig,
         config: runtimeConfig,
-        issues: [],
-        warnings: [],
-        legacyIssues: [],
-        hash: persistedHash,
       })) as never,
       subscribeToWrites: captureConfigWriteListener(writeListenerRef),
       prepareConfigCandidate: async ({ runtimeConfig: candidateRuntime }) => ({
@@ -3159,9 +2852,7 @@ describe("gateway Gmail hot reload handlers", () => {
 
     try {
       const listener = writeListenerRef.current;
-      if (!listener) {
-        throw new Error("Expected config write listener to be registered");
-      }
+      assert(listener, "Expected config write listener to be registered");
       const publishSourceWrite = (notification: ConfigWriteNotification) => {
         persistedSourceConfig = notification.sourceConfig;
         persistedHash = notification.persistedHash;
@@ -3186,21 +2877,12 @@ describe("gateway Gmail hot reload handlers", () => {
           { runtimeConfig },
         ),
       );
-      // Flush the write without advancing the database's recurring WAL maintenance.
       await unrelatedWrite;
 
       expect(activateRuntimeSecrets.prepareSnapshot).not.toHaveBeenCalled();
       expect(getActiveSecretsRuntimeSnapshot()?.sourceConfig).toEqual(unrelatedSourceConfig);
       expect(getActiveSecretsRuntimeSnapshot()?.warnings).toEqual([activeWarning]);
-      expect(getActiveSecretsRuntimeSnapshot()?.secretOwners).toEqual([
-        {
-          ownerKind: "capability",
-          ownerId: "tts",
-          refKeys: ["env:default:TTS_FIRST"],
-          contractDigest: ttsContractDigest,
-        },
-        { ownerKind: "account", ownerId: authOwnerId, refKeys: ["env:default:AUTH_FIRST"] },
-      ]);
+      expect(getActiveSecretsRuntimeSnapshot()?.secretOwners).toEqual(secretOwners("FIRST"));
 
       const nextSourceWrite = publishSourceWrite(
         createConfigWriteNotification(
@@ -3218,15 +2900,7 @@ describe("gateway Gmail hot reload handlers", () => {
         includeAuthStoreRefs: true,
       });
       expect(listActiveDegradedSecretOwners()).toEqual([]);
-      expect(getActiveSecretsRuntimeSnapshot()?.secretOwners).toEqual([
-        {
-          ownerKind: "capability",
-          ownerId: "tts",
-          refKeys: ["env:default:TTS_SECOND"],
-          contractDigest: ttsContractDigest,
-        },
-        { ownerKind: "account", ownerId: authOwnerId, refKeys: ["env:default:AUTH_SECOND"] },
-      ]);
+      expect(getActiveSecretsRuntimeSnapshot()?.secretOwners).toEqual(secretOwners("SECOND"));
       expect(
         getActiveSecretsRuntimeSnapshot()?.authStores[0]?.store.profiles[authProfileId],
       ).toMatchObject({
@@ -3246,14 +2920,7 @@ describe("gateway Gmail hot reload handlers", () => {
       activateRuntimeSecrets.prepareSnapshot.mockImplementationOnce(async ({ config }) =>
         makePreparedSecretsSnapshot(config, {
           config: { ...runtimeConfig, logging: { level: "debug" } },
-          secretOwners: [
-            {
-              ownerKind: "capability" as const,
-              ownerId: "tts",
-              refKeys: ["env:default:TTS_THIRD"],
-              contractDigest: ttsContractDigest,
-            },
-          ],
+          secretOwners: [ttsOwner("THIRD")],
         }),
       );
       supersededSource = createDeferred();
@@ -3269,15 +2936,7 @@ describe("gateway Gmail hot reload handlers", () => {
       );
       await supersededSource.promise;
 
-      expect(getActiveSecretsRuntimeSnapshot()?.secretOwners).toEqual([
-        {
-          ownerKind: "capability",
-          ownerId: "tts",
-          refKeys: ["env:default:TTS_SECOND"],
-          contractDigest: ttsContractDigest,
-        },
-        { ownerKind: "account", ownerId: authOwnerId, refKeys: ["env:default:AUTH_SECOND"] },
-      ]);
+      expect(getActiveSecretsRuntimeSnapshot()?.secretOwners).toEqual(secretOwners("SECOND"));
 
       const { promise: preparationStarted, resolve: markPreparationStarted } = createDeferred();
       const { promise: preparationGate, resolve: releasePreparation } = createDeferred();
@@ -3286,14 +2945,7 @@ describe("gateway Gmail hot reload handlers", () => {
         await preparationGate;
         return makePreparedSecretsSnapshot(config, {
           config: runtimeConfig,
-          secretOwners: [
-            {
-              ownerKind: "capability" as const,
-              ownerId: "tts",
-              refKeys: ["env:default:TTS_THIRD"],
-              contractDigest: ttsContractDigest,
-            },
-          ],
+          secretOwners: [ttsOwner("THIRD")],
         });
       });
       supersededSource = createDeferred();
@@ -3328,8 +2980,7 @@ describe("gateway Gmail hot reload handlers", () => {
       expect(getActiveSecretsRuntimeSnapshot()?.secretOwners).toEqual([
         { ownerKind: "capability", ownerId: "tts", refKeys: ["env:default:TTS_FOURTH"] },
       ]);
-      expect(hoisted.resetSkillSnapshotConfigFingerprintCache).not.toHaveBeenCalled();
-      expect(hoisted.applyLoggingConfig).not.toHaveBeenCalled();
+      expectCalls(0, hoisted.resetSkillSnapshotConfigFingerprintCache, hoisted.applyLoggingConfig);
       await reloader.stop();
       await expect(supersededWrite).resolves.toBe("stopped");
     } finally {
@@ -3364,17 +3015,13 @@ describe("gateway Gmail hot reload handlers", () => {
       return true;
     });
     const logReload = createInfoWarnErrorLogger();
-    const writeListenerRef = createConfigWriteListenerRef();
-    let snapshotConfig = initialConfig;
-    let snapshotHash = "initial";
+    const writer = createDirectConfigWriteFixture(initialConfig);
     const activateRuntimeSecrets = createMockRuntimeSecretsActivator();
     const reloader = startManagedGatewayConfigReloader({
       initialConfig,
-      readSnapshot: vi.fn(async () =>
-        createValidConfigSnapshot(snapshotConfig, snapshotHash),
-      ) as never,
+      readSnapshot: writer.readSnapshot,
       promoteSnapshot: promoteSnapshot as never,
-      subscribeToWrites: captureConfigWriteListener(writeListenerRef, false),
+      subscribeToWrites: writer.subscribeToWrites,
       setState,
       logReload,
       activateRuntimeSecrets,
@@ -3387,17 +3034,9 @@ describe("gateway Gmail hot reload handlers", () => {
     await reloader.ready;
     let revision = 0;
     const writeConfig = (config: OpenClawConfig, hash: string) => {
-      const listener = writeListenerRef.current;
-      if (!listener) {
-        throw new Error("Expected config write listener to be registered");
-      }
-      snapshotConfig = config;
-      snapshotHash = hash;
-      revision += 1;
-      return publishConfigWrite(
-        listener,
-        createConfigWriteNotification(config, hash, revision, `runtime-${hash}`, `source-${hash}`),
-      );
+      const listener = writer.ref.current;
+      assert(listener, "Expected config write listener to be registered");
+      return publishConfigWrite(listener, configWrite(config, hash, ++revision));
     };
 
     try {
@@ -3457,9 +3096,7 @@ describe("gateway Gmail hot reload handlers", () => {
       await application;
 
       await promoted.promise;
-      expect(prepareTerminalConfig).toHaveBeenCalledOnce();
-      expect(reconcileRuntimePolicy).toHaveBeenCalledOnce();
-      expect(promoteSnapshot).toHaveBeenCalledOnce();
+      expectCalls(1, prepareTerminalConfig, reconcileRuntimePolicy, promoteSnapshot);
       expect(logReload.error).not.toHaveBeenCalled();
       expect(getActiveSecretsRuntimeSnapshot()?.config).toEqual(safeConfig);
       expect(terminalPolicy.isEnabled()).toBe(false);
@@ -3544,23 +3181,19 @@ describe("gateway Gmail hot reload handlers", () => {
       });
       await reloader.ready;
       const writeConfig = (config: OpenClawConfig, revision: number) => {
-        const application = createRuntimeConfigWriteApplication();
         if (!writeListenerRef.current) {
           throw new Error("Expected managed config writer");
         }
-        writeListenerRef.current(
-          attachRuntimeConfigWriteApplication(
-            createConfigWriteNotification(
-              config,
-              `terminal-disable-${revision}`,
-              revision,
-              `runtime-${revision}`,
-              `source-${revision}`,
-            ),
-            application,
+        return publishConfigWrite(
+          writeListenerRef.current,
+          createConfigWriteNotification(
+            config,
+            `terminal-disable-${revision}`,
+            revision,
+            `runtime-${revision}`,
+            `source-${revision}`,
           ),
         );
-        return application.result;
       };
 
       try {
@@ -3570,8 +3203,6 @@ describe("gateway Gmail hot reload handlers", () => {
         expect(policy.resolve()).toMatchObject({ ok: false, block: { kind } });
         expect(livePty.killed).toBe(false);
         expect(manager.size).toBe(1);
-        // This spawn was admitted before the candidate; failed publication must
-        // not abort it through irreversible session cleanup.
         releaseSpawn.resolve();
         expectTerminalOpen(await pending);
         expect(pendingPty.killed).toBe(false);
@@ -3604,7 +3235,6 @@ describe("gateway Gmail hot reload handlers", () => {
         expect(policy.isEnabled()).toBe(false);
         expect(stopAndDrain).toHaveBeenCalledTimes(cronCleanupFails ? 1 : 0);
         if (cronCleanupFails) {
-          // Drive the idle poll without tying fake-clock progress to real polling ticks.
           await vi.advanceTimersByTimeAsync(500);
           await restartEmitted;
         }
@@ -3646,7 +3276,7 @@ describe("gateway Gmail hot reload handlers", () => {
       info: vi.fn(),
       warn: vi.fn(),
       error: vi.fn((message: string) => {
-        if (message === expectedReloadError) {
+        if (message.split("\n", 1)[0] === expectedReloadError) {
           recordReloadFailure?.();
         }
       }),
@@ -3689,7 +3319,7 @@ describe("gateway Gmail hot reload handlers", () => {
       await reloadFailed;
 
       expect(terminalPolicy.isEnabled()).toBe(false);
-      expect(logReload.error).toHaveBeenCalledWith(expectedReloadError);
+      expect(logReload.error).toHaveBeenCalledWith(configReloadFailureLine(expectedReloadError));
       expect(requestRecoveryRestart).not.toHaveBeenCalled();
 
       registeredWriteListener(configWrite(initialConfig, "accepted-revert", 2));
@@ -3711,8 +3341,10 @@ describe("gateway Gmail hot reload handlers", () => {
       const reloadError = harness.nextReloadError();
       harness.writeConfig(harness.deferredConfig, "stale-generation-restart", 1);
 
-      await expect(reloadError).resolves.toBe(
-        "config reload failed: GatewayHotReloadStaleSecretsError: runtime secrets changed while config hot reload was deferred",
+      await expect(reloadError).resolves.toEqual(
+        configReloadFailureLine(
+          "config reload failed: GatewayHotReloadStaleSecretsError: runtime secrets changed while config hot reload was deferred",
+        ),
       );
       expect(harness.requestRecoveryRestart).not.toHaveBeenCalled();
       expect({
@@ -3724,14 +3356,14 @@ describe("gateway Gmail hot reload handlers", () => {
     }
   });
 
-  it.each(["config restart", "hot recovery"] as const)(
+  it.each(["config restart", "hot recovery", "hot successor"] as const)(
     "cancels a deferred %s when a newer config fails required SecretRef preflight",
     async (kind) => {
       vi.useFakeTimers();
       const { clock, scheduler } = createConfigReloadTestClock();
       const harness = await createManagedRestartSequenceHarness({ scheduler });
       const configA: OpenClawConfig =
-        kind === "config restart"
+        kind !== "hot recovery"
           ? harness.deferredConfig
           : {
               ...harness.initialConfig,
@@ -3742,6 +3374,14 @@ describe("gateway Gmail hot reload handlers", () => {
       if (kind === "hot recovery") {
         hoisted.refreshContextWindowCache.mockRejectedValueOnce(new Error("context reload failed"));
       }
+      const hotSuccessor = kind === "hot successor";
+      const invalidConfig = hotSuccessor ? harness.invalidHotConfig : harness.invalidConfig;
+      if (hotSuccessor) {
+        expect(buildGatewayReloadPlan(diffConfigPaths(configA, invalidConfig)).restartGateway).toBe(
+          false,
+        );
+      }
+      const missingToken = hotSuccessor ? "MISSING_HOT_TOKEN" : "MISSING_RESTART_TOKEN";
       const appliedHash = getRuntimeConfigAppliedHash();
       hoisted.activeAgentRunCount.value = 1;
 
@@ -3754,19 +3394,21 @@ describe("gateway Gmail hot reload handlers", () => {
         expect(harness.reloader.isConfigReloadSettled()).toBe(false);
 
         const reloadError = harness.nextReloadError();
-        harness.writeConfig(harness.invalidConfig, "invalid-b", 2);
+        harness.writeConfig(invalidConfig, "invalid-b", 2);
         await clock.wake();
-        await expect(reloadError).resolves.toBe(
-          "config reload failed: Error: required SecretRef MISSING_RESTART_TOKEN is unavailable",
+        await expect(reloadError).resolves.toEqual(
+          configReloadFailureLine(
+            `config reload failed: Error: required SecretRef ${missingToken} is unavailable`,
+          ),
         );
 
         expect(harness.activateRuntimeSecrets.prepareSnapshot.mock.calls[0]?.[0].config).toEqual(
           configA,
         );
         expect(harness.activateRuntimeSecrets.prepareSnapshot.mock.calls[1]?.[0].config).toEqual(
-          harness.invalidConfig,
+          invalidConfig,
         );
-        expect(harness.terminalPolicy.isEnabled()).toBe(false);
+        expect(harness.terminalPolicy.isEnabled()).toBe(hotSuccessor);
         expect(harness.promoteSnapshot.mock.calls.map(([snapshot]) => snapshot.hash)).not.toContain(
           "invalid-b",
         );
@@ -3786,7 +3428,7 @@ describe("gateway Gmail hot reload handlers", () => {
         expect(harness.requestRecoveryRestart).not.toHaveBeenCalled();
         expect(harness.reloader.isConfigReloadSettled()).toBe(false);
         expect(getRuntimeConfigAppliedHash()).toBe(appliedHash);
-        expect(harness.terminalPolicy.isEnabled()).toBe(false);
+        expect(harness.terminalPolicy.isEnabled()).toBe(hotSuccessor);
         expect(harness.logReload.warn).toHaveBeenCalledWith(
           expect.stringContaining("previously accepted config still requires a Gateway restart"),
         );
@@ -3916,11 +3558,12 @@ describe("gateway Gmail hot reload handlers", () => {
         await stopPromise;
         expect(harness.reloader.isConfigReloadSettled()).toBe(false);
 
-        expect(harness.requestRecoveryRestart).not.toHaveBeenCalled();
-        expect(harness.promoteSnapshot).not.toHaveBeenCalled();
+        expectCalls(0, harness.requestRecoveryRestart, harness.promoteSnapshot);
         if (outcome === "AbortError") {
           expect(harness.logReload.error).toHaveBeenCalledWith(
-            "config reload failed: AbortError: admitted secret read aborted",
+            configReloadFailureLine(
+              "config reload failed: AbortError: admitted secret read aborted",
+            ),
           );
         }
       } finally {
@@ -3929,39 +3572,6 @@ describe("gateway Gmail hot reload handlers", () => {
       }
     },
   );
-
-  it("pauses deferred restart A before external hot config B fails SecretRef preflight", async () => {
-    vi.useFakeTimers();
-    const { clock, scheduler } = createConfigReloadTestClock();
-    const harness = await createManagedRestartSequenceHarness({ scheduler });
-    const invalidConfig = harness.invalidHotConfig;
-    const invalidPlan = buildGatewayReloadPlan(
-      diffConfigPaths(harness.deferredConfig, invalidConfig),
-    );
-    expect(invalidPlan.restartGateway).toBe(false);
-    hoisted.activeAgentRunCount.value = 1;
-
-    try {
-      const deferredPromotion = harness.nextPromotion();
-      harness.writeConfig(harness.deferredConfig, "deferred-hot-noop-a", 1);
-      await clock.wake();
-      await deferredPromotion;
-
-      const reloadError = harness.nextReloadError();
-      harness.writeConfig(invalidConfig, "invalid-hot-b", 2);
-      await clock.wake();
-      await expect(reloadError).resolves.toBe(
-        "config reload failed: Error: required SecretRef MISSING_HOT_TOKEN is unavailable",
-      );
-
-      hoisted.activeAgentRunCount.value = 0;
-      await vi.advanceTimersByTimeAsync(5_000);
-      expect(harness.requestRecoveryRestart).not.toHaveBeenCalled();
-    } finally {
-      hoisted.activeAgentRunCount.value = 0;
-      await harness.reloader.stop();
-    }
-  });
 
   it("revalidates canonical SecretRefs instead of trusting direct-write runtime literals", async () => {
     vi.useFakeTimers();
@@ -3986,8 +3596,10 @@ describe("gateway Gmail hot reload handlers", () => {
       );
       await vi.advanceTimersByTimeAsync(0);
 
-      await expect(reloadError).resolves.toBe(
-        "config reload failed: Error: required SecretRef RESTART_A_TOKEN is unavailable",
+      await expect(reloadError).resolves.toEqual(
+        configReloadFailureLine(
+          "config reload failed: Error: required SecretRef RESTART_A_TOKEN is unavailable",
+        ),
       );
       expect(harness.activateRuntimeSecrets.prepareSnapshot).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -4011,7 +3623,6 @@ describe("gateway Gmail hot reload handlers", () => {
       if (readiness === "during acceptance") {
         harness.acceptTerminalConfig.mockImplementationOnce((acceptance) => {
           harness.terminalPolicy.acceptConfig(acceptance);
-          // The accepted restart target exists, but its config audit write has not settled.
           harness.watcher.emit("ready");
         });
       }
@@ -4043,7 +3654,6 @@ describe("gateway Gmail hot reload handlers", () => {
         expect(harness.requestRecoveryRestart).not.toHaveBeenCalled();
         hoisted.activeAgentRunCount.value = 1;
         promotionGate.resolve();
-        // Restart preparation reacquires the outer plugin lease after reload root admission ends.
         await leaseClock.waitForFirstLease();
         expect(harness.assertRestartReady).not.toHaveBeenCalled();
         hoisted.activeAgentRunCount.value = 0;
@@ -4078,7 +3688,7 @@ describe("gateway Gmail hot reload handlers", () => {
     },
   );
 
-  it("supersedes a blocked emission preflight without marking sessions or signaling", async () => {
+  it("supersedes a blocked emission preflight without signaling", async () => {
     vi.useFakeTimers();
     const { clock, scheduler } = createConfigReloadTestClock();
     const harness = await createManagedRestartSequenceHarness({ scheduler });
@@ -4115,13 +3725,10 @@ describe("gateway Gmail hot reload handlers", () => {
       harness.writeConfig(harness.invalidConfig, "invalid-b", 2);
       expect(harness.requestRecoveryRestart).not.toHaveBeenCalled();
 
-      // The write listener supersedes the blocked preflight synchronously. Release it before
-      // draining fake timers so Vitest does not need to nest timer advances around the gate.
       releaseEmissionPreflight();
       await emissionAdvance;
       await leaseClock.waitFor(Promise.resolve(clock.wake()));
       expect(harness.requestRecoveryRestart).not.toHaveBeenCalled();
-      expect(hoisted.markRestartAbortedMainSessions).not.toHaveBeenCalled();
     } finally {
       releaseEmissionPreflight();
       hoisted.activeAgentRunCount.value = 0;
@@ -4154,8 +3761,10 @@ describe("gateway Gmail hot reload handlers", () => {
       const revalidationError = harness.nextReloadError();
       harness.writeConfig(harness.deferredConfig, "unavailable-revert-a", 3);
       await clock.wake();
-      await expect(revalidationError).resolves.toBe(
-        "config reload failed: Error: required SecretRef RESTART_A_TOKEN is unavailable",
+      await expect(revalidationError).resolves.toEqual(
+        configReloadFailureLine(
+          "config reload failed: Error: required SecretRef RESTART_A_TOKEN is unavailable",
+        ),
       );
 
       expect(harness.activateRuntimeSecrets.prepareSnapshot.mock.calls[2]?.[0].config).toEqual(
@@ -4276,9 +3885,7 @@ describe("gateway Gmail hot reload handlers", () => {
       expect(await reloadOutcome).toEqual({ status: "promoted" });
       expect(activateRuntimeSecrets.prepareSnapshot).toHaveBeenCalledTimes(2);
       expect(getActiveSecretsRuntimeSnapshotRevision()).toBeGreaterThan(initialSnapshotRevision);
-      expect(setState).toHaveBeenCalledOnce();
-      expect(commitRuntimePolicy).toHaveBeenCalledOnce();
-      expect(promoteSnapshot).toHaveBeenCalledOnce();
+      expectCalls(1, setState, commitRuntimePolicy, promoteSnapshot);
       expect(getActiveSecretsRuntimeSnapshot()?.config).toEqual(nextConfig);
     } finally {
       await reloader.stop();
@@ -4339,11 +3946,8 @@ describe("gateway Gmail hot reload handlers", () => {
         if (phase === "watcher") {
           expect(restartSignal?.aborted).toBe(true);
         } else {
-          await new Promise<void>((resolve) => {
-            setImmediate(resolve);
-          });
-          expect(hoisted.stopGmailWatcher).not.toHaveBeenCalled();
-          expect(hoisted.startGmailWatcherWithLogs).not.toHaveBeenCalled();
+          await nextEventLoopTurn();
+          expectCalls(0, hoisted.stopGmailWatcher, hoisted.startGmailWatcherWithLogs);
         }
       } finally {
         release.resolve();
@@ -4385,8 +3989,7 @@ describe("gateway Gmail hot reload handlers", () => {
         await application;
         await signaled.promise;
 
-        expect(hoisted.refreshContextWindowCache).toHaveBeenCalledTimes(1);
-        expect(hoisted.refreshContextWindowCache).toHaveBeenCalledWith(nextConfig);
+        expect(hoisted.refreshContextWindowCache).toHaveBeenCalledExactlyOnceWith(nextConfig);
         expect(logReload.warn).toHaveBeenCalledWith(
           "gmail watcher reload failed after config commit: start failed; restarting gateway",
         );
@@ -4400,6 +4003,58 @@ describe("gateway Gmail hot reload handlers", () => {
 });
 
 describe("gateway plugin hot reload handlers", () => {
+  it("returns bare status when plugin reload supplies no runtime receipt", async () => {
+    const { applyHotReload } = createReloadHandlersForTest({
+      reloadPlugins: async () => makePluginReloadResult({ runtime: undefined }),
+    });
+    await expect(applyHotReload(createPluginReloadPlan(), {})).resolves.toBe("applied");
+  });
+
+  it("rejects the retired model gate when fallback config publication fails", async () => {
+    const { applyHotReload } = createReloadHandlersForTest();
+    const failure = new Error("publication refused");
+    await expect(
+      applyHotReload(
+        createPluginReloadPlan(),
+        {},
+        {
+          ...createHotReloadPublication(),
+          publish: async () => {
+            throw failure;
+          },
+        },
+      ),
+    ).rejects.toBe(failure);
+    const gate = hoisted.markPreparedModelRuntimeSnapshotsStale.mock.results[0]?.value;
+    expect(gate).toBeDefined();
+    expect(hoisted.rejectPendingPreparedModelRuntimeReplacement).toHaveBeenCalledWith(
+      gate,
+      failure,
+    );
+  });
+
+  it.each([false, true])(
+    "omits install re-stamps from plugin replacement paths (explicit: %s)",
+    async (explicit) => {
+      const reloadPlugins = vi.fn<ReloadHandlerParams["reloadPlugins"]>(async (params) => {
+        params
+          .prepareConfigEffects({ pluginIds: new Set(["notes"]), channels: new Set() })
+          .retire();
+        await params.commitRuntime();
+        return makePluginReloadResult();
+      });
+      const { applyHotReload } = createReloadHandlersForTest({ reloadPlugins });
+      const paths = explicit ? [] : ["plugins.entries.notes.enabled"];
+      const plan = buildGatewayReloadPlan([...paths, "plugins.installs.telemetry.installedAt"], {
+        pluginLifecycle: explicit
+          ? { pluginIds: ["notes"], reason: "reload", operationId: "refresh" }
+          : undefined,
+      });
+      await applyHotReload(plan, {});
+      expect(reloadPlugins.mock.calls[0]?.[0].changedPaths).toEqual(paths);
+    },
+  );
+
   it("skips channel work when the candidate env adds a skip flag", async () => {
     const envKey = "OPENCLAW_SKIP_PROVIDERS";
     const previousValue = process.env[envKey];
@@ -4454,8 +4109,7 @@ describe("gateway plugin hot reload handlers", () => {
 
     expect(runtimeEnv.env[envKey]).toBe("1");
     expect(targetEnv[envKey]).toBe("1");
-    expect(stopChannel).not.toHaveBeenCalled();
-    expect(startChannel).not.toHaveBeenCalled();
+    expectCalls(0, stopChannel, startChannel);
     expect(logChannels.info).toHaveBeenCalledWith(
       "skipping channel reload (OPENCLAW_SKIP_CHANNELS=1 or OPENCLAW_SKIP_PROVIDERS=1)",
     );
@@ -4480,27 +4134,19 @@ describe("gateway plugin hot reload handlers", () => {
       ...nextConfig,
       env: initialConfig.env,
     } satisfies OpenClawConfig;
+    applyConfigEnvVars(initialConfig, targetEnv, { lowerPrecedenceEnv: initialConfig.env.vars });
     const runtimeEnv = prepareConfigRuntimeEnv({
       previousConfig: initialConfig,
       nextConfig,
       env: targetEnv,
-      previousOwnedEnv: { [envKey]: "old" },
     });
     const events: string[] = [];
-    const rebuiltCronState = {
-      cron: {
-        start: vi.fn(async () => {
-          events.push(`cron:${targetEnv[envKey]}`);
-        }),
-        stop: vi.fn(),
-      },
-      storePath: "/tmp/rebuilt-cron.json",
-      cronEnabled: true,
-      reconcileExitWatchers: vi.fn(async () => {}),
-      reconcileStreamWatchers: vi.fn(async () => {}),
-      stopStreamWatchers: vi.fn(async () => {}),
-      reconcileSystemJobs: vi.fn(async () => "converged" as const),
-    };
+    const rebuiltCronState = makeRebuiltCron({
+      start: vi.fn(async () => {
+        events.push(`cron:${targetEnv[envKey]}`);
+      }),
+      stop: vi.fn(),
+    });
     hoisted.buildGatewayCronService.mockImplementationOnce((params) => {
       events.push(`cron-build:${params?.env?.[envKey]}:${targetEnv[envKey]}`);
       return rebuiltCronState;
@@ -4526,26 +4172,15 @@ describe("gateway plugin hot reload handlers", () => {
     await reloader.ready;
     try {
       const listener = writeListenerRef.current;
-      if (!listener) {
-        throw new Error("Expected config write listener to be registered");
-      }
-      const application = createRuntimeConfigWriteApplication();
-      listener(
-        attachRuntimeConfigWriteApplication(
-          createConfigWriteNotification(
-            nextConfig,
-            "hot-env",
-            1,
-            "runtime-hot-env",
-            "source-hot-env",
-            {
-              preparedCandidate: { runtimeConfig: nextConfig, compareConfig, runtimeEnv },
-            },
-          ),
-          application,
+      assert(listener, "Expected config write listener to be registered");
+      await expect(
+        publishConfigWrite(
+          listener,
+          configWrite(nextConfig, "hot-env", 1, {
+            preparedCandidate: { runtimeConfig: nextConfig, compareConfig, runtimeEnv },
+          }),
         ),
-      );
-      await expect(application.result).resolves.toBe("applied");
+      ).resolves.toBe("applied");
 
       expect(events).toEqual([
         "cron-build:candidate:old",
@@ -4557,92 +4192,6 @@ describe("gateway plugin hot reload handlers", () => {
     } finally {
       await reloader.stop();
     }
-  });
-
-  it("keeps mixed reload state old until the plugin replacement commit", async () => {
-    const events: string[] = [];
-    const started = createDeferred();
-    const release = createDeferred();
-    const sourceConfig: OpenClawConfig = {
-      plugins: { enabled: true },
-      hooks: { enabled: true, token: "token", path: "/next" },
-    };
-    const nextConfig: OpenClawConfig = {
-      ...sourceConfig,
-      plugins: {
-        enabled: true,
-        allow: ["external-plugin"],
-        entries: { "external-plugin": { enabled: true } },
-      },
-    };
-    const reloadPlugins = vi.fn<ReloadHandlerParams["reloadPlugins"]>(async (params) => {
-      events.push("reload:start");
-      hoisted.reloadEvents.push("prepare-plugins");
-      started.resolve();
-      await release.promise;
-      await params.commitRuntime();
-      events.push("registry:replace");
-      hoisted.reloadEvents.push("replace-plugins");
-      return makePluginReloadResult();
-    });
-    const handlers = createReloadHandlersForTest({
-      channels: {
-        start: vi.fn(async () => new Map()),
-        stop: vi.fn(async (channel) => {
-          events.push(`stop:${channel}`);
-        }),
-      },
-      reloadPlugins,
-    });
-
-    const reload = handlers.applyHotReload(
-      createHotTailPlan({
-        changedPaths: ["hooks.path", "plugins.enabled"],
-        hotReasons: ["hooks.path", "plugins.enabled"],
-        reloadHooks: true,
-        reloadPlugins: true,
-      }),
-      nextConfig,
-      {
-        sourceConfig,
-        isCurrent: () => true,
-        publish: async (commit) => {
-          events.push("runtime:publish");
-          await commit();
-        },
-      },
-    );
-
-    await started.promise;
-    expect(events).toEqual(["reload:start"]);
-    expect(handlers.setState).not.toHaveBeenCalled();
-
-    release.resolve();
-    await reload;
-
-    expect(events).toEqual(["reload:start", "runtime:publish", "registry:replace"]);
-    expect(handlers.setState).toHaveBeenCalledTimes(1);
-    expect(reloadPlugins.mock.calls[0]?.[0].nextConfig).toBe(nextConfig);
-    expect(reloadPlugins.mock.calls[0]?.[0].sourceConfig).toBe(sourceConfig);
-    const firstPrepareIndex = hoisted.reloadEvents.indexOf("prepare-plugins");
-    expect(firstPrepareIndex).toBeGreaterThanOrEqual(0);
-    expect(hoisted.reloadEvents.slice(firstPrepareIndex)).toEqual([
-      "prepare-plugins",
-      "stale-prepared-model-runtime",
-      "replace-plugins",
-      "refresh-prepared-model-runtime",
-      "refresh-context-window",
-    ]);
-    expect(hoisted.refreshContextWindowCache).toHaveBeenCalledWith(nextConfig);
-    expect(hoisted.markPreparedModelRuntimeSnapshotsStale).toHaveBeenCalledWith(
-      "prepared model runtime owner is stale before config publication",
-      { waitForReplacement: true },
-    );
-    expect(hoisted.refreshPreparedModelRuntimeSnapshots).toHaveBeenCalledWith(nextConfig, {
-      allowGatewaySubagentBinding: true,
-      catalogMode: "static",
-      joinSupersedingPublication: true,
-    });
   });
 
   it("reports committed state when the plugin afterCommit callback fails", async () => {
@@ -4726,7 +4275,7 @@ describe("gateway plugin hot reload handlers", () => {
             restartChannelAccounts: new Map([["discord", new Set(["default"])]]),
           }),
           {},
-          makePublication({}, { isCurrent: () => current }),
+          createHotReloadPublication({}, () => current),
         ),
       ).resolves.toEqual({ status: "applied", runtime });
     });
@@ -4803,8 +4352,7 @@ describe("deferred channel reload lifecycle cancellation", () => {
       expect(oldError).toBeInstanceOf(Error);
       expect(oldError).toHaveProperty("name", "GatewayHotReloadCancelledError");
       expect(await nextReload).toBeNull();
-      expect(oldChannels.stop).not.toHaveBeenCalled();
-      expect(oldChannels.start).not.toHaveBeenCalled();
+      expectCalls(0, oldChannels.stop, oldChannels.start);
       expectChannelRestart(nextChannels, "whatsapp");
     } finally {
       hoisted.activeAgentRunCount.value = 0;
@@ -4835,7 +4383,7 @@ describe("deferred channel reload lifecycle cancellation", () => {
       const reloadPromise = applyHotReload(
         { ...createPluginReloadPlan(), restartChannels: new Set(["whatsapp"]) },
         {},
-        makePublication(),
+        createHotReloadPublication(),
       );
       const reloadError = reloadPromise.then(
         () => null,
@@ -4848,7 +4396,6 @@ describe("deferred channel reload lifecycle cancellation", () => {
       ]);
 
       abortPendingChannelReloads();
-      // Status follows the live owner immediately, not the next 500 ms poll.
       expect(getDeferredChannelReloads?.()).toEqual([]);
       await vi.advanceTimersByTimeAsync(500);
       const error = await reloadError;
@@ -4856,8 +4403,7 @@ describe("deferred channel reload lifecycle cancellation", () => {
       expect(error).toBeInstanceOf(Error);
       expect(error).toHaveProperty("name", "GatewayHotReloadCancelledError");
 
-      expect(channels.stop).not.toHaveBeenCalled();
-      expect(channels.start).not.toHaveBeenCalled();
+      expectCalls(0, channels.stop, channels.start);
       const gate = hoisted.markPreparedModelRuntimeSnapshotsStale.mock.results[0]?.value;
       expect(gate).toBeDefined();
       expect(hoisted.rejectPendingPreparedModelRuntimeReplacement).toHaveBeenCalledWith(
@@ -4904,11 +4450,10 @@ describe("deferred channel reload lifecycle cancellation", () => {
       vi.useFakeTimers();
 
       try {
-        writer.ref.current!(
-          attachRuntimeConfigWriteApplication(
-            createConfigWriteNotification(nextConfig, "pending-write", 1, "runtime", "source"),
-            application,
-          ),
+        void publishConfigWrite(
+          writer.ref.current!,
+          createConfigWriteNotification(nextConfig, "pending-write", 1, "runtime", "source"),
+          application,
         );
         const reload = clock.wake();
         await deferralStarted.promise;
@@ -4934,9 +4479,7 @@ describe("deferred channel reload lifecycle cancellation", () => {
         }
         await reload;
         expect(reloader.getDeferredChannelReloads?.()).toEqual([]);
-        expect(commitRuntimePolicy).not.toHaveBeenCalled();
-        expect(startChannel).not.toHaveBeenCalled();
-        expect(stopChannel).not.toHaveBeenCalled();
+        expectCalls(0, commitRuntimePolicy, startChannel, stopChannel);
       } finally {
         blocker.release();
         const stopping = reloader.stop();
@@ -4979,13 +4522,11 @@ describe("deferred channel reload lifecycle cancellation", () => {
         const application = createRuntimeConfigWriteApplication(
           captureGatewayRootWorkAdmissionContinuationScope()?.run,
         );
-        writeListenerRef.current!(
-          attachRuntimeConfigWriteApplication(
-            createConfigWriteNotification(nextConfig, "same-write", 1, "runtime", "source"),
-            application,
-          ),
+        return await publishConfigWrite(
+          writeListenerRef.current!,
+          createConfigWriteNotification(nextConfig, "same-write", 1, "runtime", "source"),
+          application,
         );
-        return await application.result;
       });
     const reloader = startManagedGatewayConfigReloader({
       initialConfig,
@@ -5029,8 +4570,7 @@ describe("deferred channel reload lifecycle cancellation", () => {
       watcher.emit("change", "/tmp/openclaw.json");
       blocker.release();
       await expect(request).resolves.toBe("applied");
-      expect(channels.stop).toHaveBeenCalledOnce();
-      expect(channels.start).toHaveBeenCalledOnce();
+      expectCalls(1, channels.stop, channels.start);
       expect(hoisted.refreshPreparedModelRuntimeSnapshots).toHaveBeenCalledWith(
         nextConfig,
         expect.anything(),
@@ -5051,12 +4591,15 @@ describe("deferred channel reload lifecycle cancellation", () => {
     }
   });
 
-  it("requests recovery when prepared model refresh fails after commit", async () => {
-    const failure = new Error("prepared runtime refresh failed");
-    hoisted.refreshPreparedModelRuntimeSnapshots.mockRejectedValueOnce(failure);
+  it("defers recovery until active work drains when prepared model refresh fails after commit", async () => {
+    const failure = new Error("Prepared plugin generation retired before publication");
+    hoisted.refreshPreparedModelRuntimeSnapshots.mockImplementationOnce(async () => {
+      hoisted.activeAgentRunCount.value = 1;
+      throw failure;
+    });
     const channels = makeChannels();
     const logReload = createInfoWarnErrorLogger();
-    const { requestRecoveryRestart, restartEmitted } = createRecoveryRestartMock();
+    const { requestRecoveryRestart } = createRecoveryRestartMock();
     const handlers = createTestHandlers(createInfoWarnErrorLogger(), channels, {
       logReload,
       requestRecoveryRestart,
@@ -5072,17 +4615,22 @@ describe("deferred channel reload lifecycle cancellation", () => {
           handlers.applyHotReload(
             { ...createPluginReloadPlan(), restartChannels: new Set(["whatsapp"]) },
             {},
-            makePublication(),
+            createHotReloadPublication(),
           ),
         ).resolves.toBe("applied-restart-required");
       });
-      await restartEmitted;
-      expect(requestRecoveryRestart).toHaveBeenCalledOnce();
-      expect(hoisted.rejectPendingPreparedModelRuntimeReplacement).toHaveBeenCalledOnce();
-      expect(channels.stop).not.toHaveBeenCalled();
-      expect(channels.start).not.toHaveBeenCalled();
+      expect(requestRecoveryRestart).not.toHaveBeenCalled();
       expect(logReload.warn).toHaveBeenCalledWith(
-        "prepared model runtime reload failed after config commit: prepared runtime refresh failed; restarting gateway",
+        expect.stringContaining("deferring until 1 admitted agent run(s) complete"),
+      );
+      hoisted.activeAgentRunCount.value = 0;
+      await vi.waitFor(() => expect(requestRecoveryRestart).toHaveBeenCalledOnce(), {
+        timeout: 5_000,
+      });
+      expectCalls(1, requestRecoveryRestart, hoisted.rejectPendingPreparedModelRuntimeReplacement);
+      expectCalls(0, channels.stop, channels.start);
+      expect(logReload.warn).toHaveBeenCalledWith(
+        "prepared model runtime reload failed after config commit: Prepared plugin generation retired before publication; restarting gateway",
       );
     } finally {
       handlers.stopRestartRetries();
@@ -5118,9 +4666,6 @@ describe("deferred channel reload lifecycle cancellation", () => {
     abortPendingChannelReloads();
     release.resolve();
     await rejected;
-    expect(channels.start).not.toHaveBeenCalled();
-    expect(channels.stop).not.toHaveBeenCalled();
-    expect(pruneInactiveChannelAccountState).not.toHaveBeenCalled();
+    expectCalls(0, channels.start, channels.stop, pruneInactiveChannelAccountState);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

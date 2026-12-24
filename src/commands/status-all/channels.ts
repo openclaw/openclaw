@@ -1,5 +1,3 @@
-// This layer stays plugin-generic: channel-specific auth rules live in plugin config/status hooks.
-
 import fs from "node:fs";
 import { sha256HexPrefixCore } from "@openclaw/normalization-core/node-crypto";
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
@@ -17,9 +15,8 @@ import {
   formatChannelAllowFrom,
 } from "../../channels/account-summary.js";
 import { resolveChannelDefaultAccountId } from "../../channels/plugins/helpers.js";
-import { resolveReadOnlyChannelPluginsForConfig } from "../../channels/plugins/read-only.js";
+import { resolveReadOnlyChannelPluginsForConfigAsync } from "../../channels/plugins/read-only.js";
 import { formatChannelStatusState } from "../../channels/plugins/status-state.js";
-import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type { ChannelId } from "../../channels/plugins/types.public.js";
 import {
   getRuntimeChannelAccounts,
@@ -44,118 +41,6 @@ type ChannelAccountRow = ChannelAccountInspectionResult & {
   accountId: string;
 };
 
-const formatAccountLabel = (params: { accountId: string; name?: string }) => {
-  const base = params.accountId || "default";
-  if (params.name?.trim()) {
-    return `${base} (${params.name.trim()})`;
-  }
-  return base;
-};
-
-const buildAccountNotes = async (params: {
-  plugin: ChannelPlugin;
-  cfg: OpenClawConfig;
-  entry: ChannelAccountRow;
-  liveCredentialAvailable?: boolean;
-}) => {
-  const { plugin, cfg, entry } = params;
-  const snapshot = entry.snapshot;
-  const unavailable =
-    entry.kind === "unavailable" || hasConfiguredUnavailableCredentialStatus(entry.account);
-  const notes = buildChannelAccountNotes(
-    snapshot,
-    entry.kind === "unavailable"
-      ? "secret unavailable in this command path"
-      : params.liveCredentialAvailable
-        ? "credential available in gateway runtime"
-        : unavailable
-          ? "secret unavailable in this command path"
-          : undefined,
-  );
-  const allowFrom = unavailable
-    ? snapshot.allowFrom
-    : ((await resolveChannelAllowFrom({ plugin, cfg, accountId: snapshot.accountId })) ??
-      snapshot.allowFrom);
-  if (allowFrom?.length) {
-    // Cap allow-list output so large channel policies do not dominate the status table.
-    const allowInternationalDigits =
-      plugin.configSchema?.uiHints?.allowFrom?.presentation === "phone-number";
-    const formatted = formatChannelAllowFrom({
-      plugin,
-      cfg,
-      accountId: snapshot.accountId,
-      allowFrom,
-    })
-      .slice(0, 3)
-      .map((allowEntry) => formatPhoneNumberForCli(allowEntry, { allowInternationalDigits }));
-    if (formatted.length > 0) {
-      notes.push(`allow:${formatted.join(",")}`);
-    }
-  }
-
-  return notes;
-};
-
-function resolveLinkFields(summary: unknown): {
-  statusState: string | null;
-  linked: boolean | null;
-  authAgeMs: number | null;
-  selfE164: string | null;
-} {
-  // Plugin summaries are optional extension data; normalize only the fields the core table understands.
-  const rec = asRecord(summary);
-  const statusState = typeof rec.statusState === "string" ? rec.statusState : null;
-  const linked = typeof rec.linked === "boolean" ? rec.linked : null;
-  const authAgeMs = typeof rec.authAgeMs === "number" ? rec.authAgeMs : null;
-  const self = asRecord(rec.self);
-  const selfE164 = typeof self.e164 === "string" && self.e164.trim() ? self.e164.trim() : null;
-  return { statusState, linked, authAgeMs, selfE164 };
-}
-
-function collectMissingPaths(accounts: ChannelAccountRow[]): string[] {
-  const missing: string[] = [];
-  for (const entry of accounts) {
-    const accountRec = asRecord(entry.account);
-    const snapshotRec = asRecord(entry.snapshot);
-    for (const key of [
-      "tokenFile",
-      "botTokenFile",
-      "appTokenFile",
-      "cliPath",
-      "dbPath",
-      "authDir",
-    ]) {
-      // Account config and snapshots can each expose file-backed credential paths.
-      const raw = accountRec[key] ?? snapshotRec[key];
-      const path = normalizeOptionalString(raw);
-      if (!path) {
-        continue;
-      }
-      try {
-        if (!fs.existsSync(path)) {
-          missing.push(String(raw));
-        }
-      } catch {
-        // An inspection failure does not establish that the path is missing.
-      }
-    }
-  }
-  return missing;
-}
-
-function isLikelyDependencyTreeCorruption(message: string): boolean {
-  return /(?:cannot find (?:module|package)|module_not_found|err_module_not_found|enoent|enotempty|missing package|failed to resolve)/iu.test(
-    message,
-  );
-}
-
-function formatLoadFailureDetail(message: string): string {
-  const reason = isLikelyDependencyTreeCorruption(message)
-    ? "dependency tree corrupted"
-    : "registration failed";
-  return `plugin load failed: ${reason}; run openclaw doctor --fix`;
-}
-
 function summarizeSources(sources: Array<string | undefined>): string {
   const counts = new Map<string, number>();
   for (const source of sources) {
@@ -170,7 +55,6 @@ function summarizeSources(sources: Array<string | undefined>): string {
   );
 }
 
-/** Builds the `status --all` channel summary and per-account detail tables. */
 export async function buildChannelsTable(
   cfg: OpenClawConfig,
   opts?: {
@@ -190,12 +74,11 @@ export async function buildChannelsTable(
 
   const sourceConfig = opts?.sourceConfig ?? cfg;
   const includeSetupFallbackPlugins = opts?.includeSetupFallbackPlugins ?? true;
-  const readOnlyPlugins = resolveReadOnlyChannelPluginsForConfig(cfg, {
+  const readOnlyPlugins = await resolveReadOnlyChannelPluginsForConfigAsync(cfg, {
     activationSourceConfig: sourceConfig,
     includeSetupFallbackPlugins,
   });
   for (const plugin of readOnlyPlugins.plugins) {
-    // Use the plugin's default account even when no accounts are configured so setup guidance is concrete.
     const accountIds = plugin.config.listAccountIds(cfg);
     const defaultAccountId = resolveChannelDefaultAccountId({
       plugin,
@@ -231,7 +114,6 @@ export async function buildChannelsTable(
       hasRuntimeCredentialAvailable({ liveAccounts, accountId: entry.accountId })
         ? {
             ...entry,
-            // A live account can establish availability when local resolution failed.
             account: markConfiguredUnavailableCredentialStatusesAvailable(entry.account),
           }
         : entry,
@@ -248,8 +130,37 @@ export async function buildChannelsTable(
           })
         : defaultEntry?.snapshot;
 
-    const link = resolveLinkFields(summary);
-    const missingPaths = collectMissingPaths(enabledAccounts);
+    const linkRecord = asRecord(summary);
+    const statusState = typeof linkRecord.statusState === "string" ? linkRecord.statusState : null;
+    const summaryLinked = typeof linkRecord.linked === "boolean" ? linkRecord.linked : null;
+    const authAgeMs = typeof linkRecord.authAgeMs === "number" ? linkRecord.authAgeMs : null;
+    const self = asRecord(linkRecord.self);
+    const selfE164 = typeof self.e164 === "string" && self.e164.trim() ? self.e164.trim() : null;
+    const link = { statusState, linked: summaryLinked, authAgeMs, selfE164 };
+    const missingPaths: string[] = [];
+    for (const entry of enabledAccounts) {
+      const accountRec = asRecord(entry.account);
+      const snapshotRec = asRecord(entry.snapshot);
+      for (const key of [
+        "tokenFile",
+        "botTokenFile",
+        "appTokenFile",
+        "cliPath",
+        "dbPath",
+        "authDir",
+      ]) {
+        const raw = accountRec[key] ?? snapshotRec[key];
+        const path = normalizeOptionalString(raw);
+        if (!path) {
+          continue;
+        }
+        try {
+          if (!fs.existsSync(path)) {
+            missingPaths.push(String(raw));
+          }
+        } catch {}
+      }
+    }
     const tokenSummary = ((): { state: "ok" | "setup" | "warn" | null; detail: string | null } => {
       const enabled = accountsForTokenSummary.filter((a) => a.enabled);
       if (enabled.length === 0) {
@@ -257,7 +168,6 @@ export async function buildChannelsTable(
       }
 
       const accountRecs = enabled.map((a) => asRecord(a.account));
-      // Token field names are plugin-owned; infer credential mode from exposed fields.
       const hasBotTokenField = accountRecs.some((r) => "botToken" in r);
       const hasAppTokenField = accountRecs.some((r) => "appToken" in r);
       const hasSigningSecretField = accountRecs.some(
@@ -282,7 +192,6 @@ export async function buildChannelsTable(
         }
         const token = value.trim();
         if (!showSecrets) {
-          // Stable fingerprints let operators compare tokens without leaking them.
           return `sha256:${sha256HexPrefixCore(token, 8)} · len ${token.length}`;
         }
         return token.length <= 10
@@ -315,7 +224,6 @@ export async function buildChannelsTable(
           }).length
         : 0;
 
-      // HTTP reports unavailable credentials first; socket mode prioritizes incomplete pairs.
       if (unavailable.length > 0 && (httpMode || partial === 0)) {
         return {
           state: "warn",
@@ -365,7 +273,6 @@ export async function buildChannelsTable(
     const label = plugin.meta.label ?? plugin.id;
 
     const status = ((): Pick<ChannelRow, "state" | "detail"> => {
-      // Resolve shared precedence once; link details can still accompany unavailable credentials.
       if (!anyEnabled) {
         const detail = !defaultEntry
           ? "disabled"
@@ -459,17 +366,45 @@ export async function buildChannelsTable(
               liveAccounts,
               accountId: entry.accountId,
             });
-            const notes = await buildAccountNotes({
-              plugin,
-              cfg,
-              entry,
-              liveCredentialAvailable,
-            });
+            const snapshot = entry.snapshot;
+            const unavailable =
+              entry.kind === "unavailable" ||
+              hasConfiguredUnavailableCredentialStatus(entry.account);
+            const notes = buildChannelAccountNotes(
+              snapshot,
+              entry.kind === "unavailable"
+                ? "secret unavailable in this command path"
+                : liveCredentialAvailable
+                  ? "credential available in gateway runtime"
+                  : unavailable
+                    ? "secret unavailable in this command path"
+                    : undefined,
+            );
+            const allowFrom = unavailable
+              ? snapshot.allowFrom
+              : ((await resolveChannelAllowFrom({ plugin, cfg, accountId: snapshot.accountId })) ??
+                snapshot.allowFrom);
+            if (allowFrom?.length) {
+              const allowInternationalDigits =
+                plugin.configSchema?.uiHints?.allowFrom?.presentation === "phone-number";
+              const formatted = formatChannelAllowFrom({
+                plugin,
+                cfg,
+                accountId: snapshot.accountId,
+                allowFrom,
+              })
+                .slice(0, 3)
+                .map((allowEntry) =>
+                  formatPhoneNumberForCli(allowEntry, { allowInternationalDigits }),
+                );
+              if (formatted.length > 0) {
+                notes.push(`allow:${formatted.join(",")}`);
+              }
+            }
             return {
-              Account: formatAccountLabel({
-                accountId: entry.accountId,
-                name: entry.snapshot.name,
-              }),
+              Account: entry.snapshot.name?.trim()
+                ? `${entry.accountId || "default"} (${entry.snapshot.name.trim()})`
+                : entry.accountId || "default",
               Status:
                 entry.enabled &&
                 entry.kind !== "unavailable" &&
@@ -509,7 +444,13 @@ export async function buildChannelsTable(
     if (!failure) {
       continue;
     }
-    addFallbackRow(channelId, "warn", formatLoadFailureDetail(failure.message));
+    const reason =
+      /(?:cannot find (?:module|package)|module_not_found|err_module_not_found|enoent|enotempty|missing package|failed to resolve)/iu.test(
+        failure.message,
+      )
+        ? "dependency tree corrupted"
+        : "registration failed";
+    addFallbackRow(channelId, "warn", `plugin load failed: ${reason}; run openclaw doctor --fix`);
   }
 
   const explicitConfiguredChannelIds = new Set([
@@ -542,7 +483,6 @@ export async function buildChannelsTable(
     const hint = missingHintsByChannelId.get(channelId);
     if (!hint) {
       if (!includeSetupFallbackPlugins && explicitConfiguredChannelIds.has(channelId)) {
-        // Fast mode intentionally skips setup fallback plugins, but configured ids still deserve visibility.
         addFastModeRow(channelId);
       }
       continue;

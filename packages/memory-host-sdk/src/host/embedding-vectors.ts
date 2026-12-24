@@ -1,8 +1,6 @@
-// Vector normalization helpers used before embedding similarity search.
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { debugEmbeddingsLog } from "./embeddings-debug.js";
 
-/** Validate provider embeddings and restore their original request order. */
 export function readEmbeddingVectors(
   data: unknown,
   expectedCount: number | undefined,
@@ -74,12 +72,19 @@ export function readEmbeddingVectors(
   return vectors;
 }
 
-/** Replace invalid coordinates and L2-normalize non-empty vectors. */
 export function sanitizeAndNormalizeEmbedding(vec: number[]): number[] {
-  const sanitized = vec.map((value) => (Number.isFinite(value) ? value : 0));
-  const magnitude = Math.sqrt(sanitized.reduce((sum, value) => sum + value * value, 0));
+  let squaredMagnitude = 0;
+  const sanitized = vec.map((value) => {
+    const coordinate = Number.isFinite(value) ? value : 0;
+    squaredMagnitude += coordinate * coordinate;
+    return coordinate;
+  });
+  const magnitude = Math.sqrt(squaredMagnitude);
   if (magnitude < 1e-10) {
     return sanitized;
   }
-  return sanitized.map((value) => value / magnitude);
+  sanitized.forEach((value, index) => {
+    sanitized[index] = value / magnitude;
+  });
+  return sanitized;
 }

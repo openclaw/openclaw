@@ -1,6 +1,7 @@
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
+  readNonBlankString,
 } from "@openclaw/normalization-core/string-coerce";
 import { normalizeTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import { isRecord } from "../utils.js";
@@ -56,11 +57,13 @@ function hasAgentTurnOnlyPayloadHint(payload: UnknownRecord): boolean {
     "thinking" in payload ||
     "timeoutSeconds" in payload ||
     typeof payload.lightContext === "boolean" ||
+    typeof payload.skipIfScratchEmpty === "boolean" ||
+    typeof payload.includeReasoning === "boolean" ||
     typeof payload.allowUnsafeExternalContent === "boolean"
   );
 }
 
-export function normalizeCronPayload(payload: UnknownRecord): UnknownRecord {
+export function normalizeCronPayload(payload: UnknownRecord, authored = false): UnknownRecord {
   const next = snapshotOwnCronRecord(payload);
   const kindRaw = normalizeLowercaseStringOrEmpty(next.kind);
   if (kindRaw === "agentturn") {
@@ -70,20 +73,29 @@ export function normalizeCronPayload(payload: UnknownRecord): UnknownRecord {
   } else if (kindRaw) {
     next.kind = kindRaw;
   }
-  for (const field of ["message", "text"] as const) {
-    if (typeof next[field] === "string") {
-      next[field] = normalizeOptionalString(next[field]) ?? "";
-    }
+  if (typeof next.message === "string" && !next.message.trim()) {
+    next.message = "";
+  }
+  if (typeof next.text === "string") {
+    next.text = normalizeOptionalString(next.text) ?? "";
   }
   if (typeof next.script === "string") {
     next.script = next.script.trim();
   }
-  for (const field of ["model", "thinking", "cwd"] as const) {
-    // Model/thinking nulls clear stored overrides; cwd has no explicit-clear form.
-    if (field in next && (field === "cwd" || next[field] !== null)) {
+  const authoredKind = !authored
+    ? undefined
+    : typeof next.kind === "string"
+      ? next.kind
+      : !("kind" in next) && typeof next.text === "string" && hasAgentTurnOnlyPayloadHint(next)
+        ? "agentTurn"
+        : undefined;
+  for (const field of ["model", "thinking"] as const) {
+    if (field in next && next[field] !== null) {
       const value = parseOptionalField(TrimmedNonEmptyStringFieldSchema, next[field]);
       if (value !== undefined) {
         next[field] = value;
+      } else if (authoredKind === "agentTurn" && next[field] !== undefined) {
+        throw new Error(`agentTurn ${field} must be a non-empty string or null`);
       } else {
         delete next[field];
       }
@@ -108,7 +120,22 @@ export function normalizeCronPayload(payload: UnknownRecord): UnknownRecord {
   }
   for (const field of ["fallbacks", "toolsAllow"] as const) {
     if (field in next) {
-      const value = normalizeTrimmedStringArray(next[field]);
+      const raw = next[field];
+      const rejectInvalid =
+        raw !== undefined && (field === "toolsAllow" ? authored : authoredKind === "agentTurn");
+      if (
+        rejectInvalid &&
+        raw !== null &&
+        (!Array.isArray(raw) ||
+          raw.some((entry) => typeof entry !== "string" || entry.trim().length === 0))
+      ) {
+        throw new Error(
+          field === "toolsAllow"
+            ? "toolsAllow must be an array of non-empty strings or null"
+            : "agentTurn fallbacks must be an array of non-empty strings or null",
+        );
+      }
+      const value = normalizeTrimmedStringArray(raw);
       if (value !== undefined) {
         next[field] = value;
       } else {
@@ -120,20 +147,38 @@ export function normalizeCronPayload(payload: UnknownRecord): UnknownRecord {
     const argv = normalizeCronCommandArgv(next.argv);
     if (argv) {
       next.argv = argv;
+    } else if (next.kind === "command" && next.argv !== undefined) {
+      throw new Error("command argv must be a non-empty array of non-empty strings");
     } else {
       delete next.argv;
+    }
+  }
+  if ("cwd" in next) {
+    const cwd = readNonBlankString(next.cwd);
+    if (cwd !== undefined) {
+      next.cwd = cwd;
+    } else if (authoredKind === "command" && next.cwd !== undefined) {
+      throw new Error("command cwd must be a non-empty string");
+    } else {
+      delete next.cwd;
     }
   }
   if ("env" in next) {
     next.env = normalizeCommandEnv(next.env);
   }
   if ("input" in next && typeof next.input !== "string") {
+    if (authoredKind === "command" && next.input !== undefined) {
+      throw new Error("command input must be a string");
+    }
     delete next.input;
   }
   if (
     "allowUnsafeExternalContent" in next &&
     typeof next.allowUnsafeExternalContent !== "boolean"
   ) {
+    if (authoredKind === "agentTurn" && next.allowUnsafeExternalContent !== undefined) {
+      throw new Error("agentTurn allowUnsafeExternalContent must be a boolean");
+    }
     delete next.allowUnsafeExternalContent;
   }
   if (!("kind" in next) && typeof next.text === "string" && hasAgentTurnOnlyPayloadHint(next)) {
@@ -153,6 +198,8 @@ export function normalizeCronPayload(payload: UnknownRecord): UnknownRecord {
       delete next.fallbacks;
       delete next.thinking;
       delete next.lightContext;
+      delete next.skipIfScratchEmpty;
+      delete next.includeReasoning;
       delete next.allowUnsafeExternalContent;
     }
     if (kind !== "command") {

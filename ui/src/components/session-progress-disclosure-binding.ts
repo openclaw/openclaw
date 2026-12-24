@@ -1,6 +1,8 @@
 import { createEffect, onCleanup, useContext, type Accessor } from "solid-js";
 import { isMobileNavLayout } from "../app/mobile-nav-layout.ts";
 import { listen } from "../lib/reactive/listener.ts";
+import { observeResize } from "../lib/reactive/observers.ts";
+import { observeWindowResize } from "../lib/reactive/window-resize.ts";
 import { ContentPresentation } from "../lib/solid/presentation.ts";
 import {
   subscribeTranscriptScroll,
@@ -15,7 +17,6 @@ import {
 
 export type ComposerProgressDisclosureContext = {
   presented?: boolean;
-  /** Details is a user-opened surface, not a transcript-scroll sheet. */
   manualOnly?: boolean;
   gatewayScope?: object;
   sessionIdentity?: string;
@@ -56,8 +57,10 @@ function createDisclosure(
   let settleTimer: ReturnType<typeof setTimeout> | undefined;
   let scrollSettled = false;
   let lifecycle: ComposerProgressDisclosureContext | undefined;
-  let listeners: AbortController | undefined;
-  let resizeObserver: ResizeObserver | undefined;
+  let headerConnected = false;
+  let stopViewportResize: (() => void) | undefined;
+  let dragListeners: AbortController | undefined;
+  let stopResize: (() => void) | undefined;
   let drag: { id: number; x: number; y: number; extent: number; active: boolean } | undefined;
   let suppressClick = false;
   let lastWheelAt: number | undefined;
@@ -98,15 +101,12 @@ function createDisclosure(
       }
       dispatch({ type: "history", readingHistory });
     }
-    // A question retains the card but takes over its input surface. Hidden
-    // transcript gestures must not change the disclosure restored afterward.
     if (lifecycle?.presented === false) {
       takeover();
       disconnectHeader();
     }
     connectHeader();
     apply();
-    // The surrounding transcript may be inserted after this disclosure ref settles.
     queueMicrotask(() => {
       if (disposed) {
         return;
@@ -125,7 +125,6 @@ function createDisclosure(
     }
     const manual = event.type === "click" || event.type === "extent" || event.type === "clamp";
     const collapsed = event.type === "settle" && previous.open && !state.open;
-    // Another pane may have made a newer choice while this pane was scrolling.
     if (manual || (collapsed && choicesByCard.get(cardLifetime) === rememberedChoice)) {
       rememberedChoice = { choice: state.manualOpen ?? state.open };
       choicesByCard.set(cardLifetime, rememberedChoice);
@@ -173,7 +172,6 @@ function createDisclosure(
     if (touching || scrolling) {
       return;
     }
-    // The idle timer can precede the first native offset; no movement has settled yet.
     if (!gesture?.valid || gesture.distancePx > 0) {
       flushGesture();
     }
@@ -190,7 +188,11 @@ function createDisclosure(
     touching = observation.touching;
     if (observation.type === "offset") {
       scrolling = observation.scrolling;
-      if (observation.programmatic && gesture?.distancePx === 0) {
+      if (
+        observation.programmatic &&
+        gesture?.distancePx === 0 &&
+        !(gesture.kind === "touch" && touching)
+      ) {
         gesture = undefined;
       }
       if (!observation.programmatic && observation.delta !== 0) {
@@ -220,7 +222,6 @@ function createDisclosure(
         gesture = { kind: "wheel", valid: true, distancePx: 0 };
       }
       lastWheelAt = now;
-      // Keep the gesture alive before offsets arrive or while clamped at an edge.
       scheduleCollapse();
     } else if (typeof TouchEvent !== "undefined" && event instanceof TouchEvent) {
       if (event.type === "touchstart" && event.touches.length === 1) {
@@ -236,8 +237,6 @@ function createDisclosure(
       ) {
         gesture.valid = false;
       }
-      // Keep the same gesture through inertia. A stationary release may be
-      // the last notification after the native offset has already settled.
       if (!touching && scrollSettled) {
         settleDisclosure();
       }
@@ -269,34 +268,24 @@ function createDisclosure(
     if (disposed || lifecycle?.presented === false || lifecycle?.manualOnly) {
       return;
     }
-    if (listeners) {
+    if (headerConnected) {
       return;
     }
-    listeners = new AbortController();
-    const signal = listeners.signal;
-    listen(summary.ownerDocument, "pointerdown", otherPointer, {
-      capture: true,
-      signal,
-    });
+    headerConnected = true;
     const window = summary.ownerDocument.defaultView;
     if (window) {
-      listen(window, "blur", cancelDrag, { signal });
-      // Only viewport changes can clamp a retained manual extent. Streamed card
-      // revisions cannot resize it, even when the revised note is shorter.
-      listen(window, "resize", clampExtent, { signal });
+      stopViewportResize = observeWindowResize(window, clampExtent);
     }
-    if (typeof ResizeObserver !== "undefined") {
-      resizeObserver = new ResizeObserver(clampExtent);
-      resizeObserver.observe(body);
-    }
+    stopResize = observeResize([body], clampExtent);
   }
 
   function disconnectHeader(): void {
     cancelDrag();
-    listeners?.abort();
-    listeners = undefined;
-    resizeObserver?.disconnect();
-    resizeObserver = undefined;
+    headerConnected = false;
+    stopViewportResize?.();
+    stopViewportResize = undefined;
+    stopResize?.();
+    stopResize = undefined;
   }
 
   function readChoice(): boolean | number {
@@ -362,8 +351,6 @@ function createDisclosure(
       return;
     }
     cancelDrag();
-    // Partial sheets expand first, but a gesture can already reveal the full
-    // viewport (or all short content) without choosing the boolean open state.
     const chosen = readChoice();
     const fullyRevealed =
       (typeof chosen === "boolean" && element.open) ||
@@ -390,7 +377,7 @@ function createDisclosure(
 
   function wheel(event: WheelEvent) {
     if (
-      !listeners ||
+      !headerConnected ||
       event.defaultPrevented ||
       isControl(event) ||
       drag ||
@@ -411,15 +398,13 @@ function createDisclosure(
           ? limit()
           : 1;
     const next = readExtent() - event.deltaY * unit;
-    // The header is the only wheel target. Body and transcript scrolling stay native.
     event.preventDefault();
-    // Accepted input owns the panel even when its extent is already clamped.
     move(next);
   }
 
   function pointerDown(event: PointerEvent) {
     if (
-      !listeners ||
+      !headerConnected ||
       !event.isPrimary ||
       event.button !== 0 ||
       isControl(event) ||
@@ -427,6 +412,7 @@ function createDisclosure(
     ) {
       return;
     }
+    cancelDrag();
     suppressClick = false;
     drag = {
       id: event.pointerId,
@@ -436,6 +422,13 @@ function createDisclosure(
       active: false,
     };
     summary.setPointerCapture(event.pointerId);
+    dragListeners = new AbortController();
+    const signal = dragListeners.signal;
+    listen(summary.ownerDocument, "pointerdown", otherPointer, { capture: true, signal });
+    const window = summary.ownerDocument.defaultView;
+    if (window) {
+      listen(window, "blur", cancelDrag, { signal });
+    }
   }
 
   function pointerMove(event: PointerEvent) {
@@ -460,7 +453,6 @@ function createDisclosure(
     event.preventDefault();
     const requested = activeDrag.extent - dy;
     move(requested);
-    // Discard excess travel at a hard boundary so reversal responds immediately.
     if (requested < 0 || requested > limit()) {
       activeDrag.extent = readExtent();
       activeDrag.y = event.clientY;
@@ -482,6 +474,8 @@ function createDisclosure(
   function cancelDrag() {
     const activeDrag = drag;
     drag = undefined;
+    dragListeners?.abort();
+    dragListeners = undefined;
     if (activeDrag && summary.hasPointerCapture(activeDrag.id)) {
       summary.releasePointerCapture(activeDrag.id);
     }
@@ -498,7 +492,6 @@ function createDisclosure(
   return { update, click, wheel, pointerDown, pointerMove, pointerEnd, dispose };
 }
 
-/** Retains gesture and resource ownership across progress snapshots. */
 export function createComposerProgressDisclosure(input: Accessor<DisclosureInput>) {
   const presented = useContext(ContentPresentation);
   let element: HTMLDetailsElement;

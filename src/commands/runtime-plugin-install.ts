@@ -1,20 +1,57 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
-import { modelSelectionShouldEnsureCopilotRuntimePlugin } from "../agents/copilot-routing.js";
 import { resolveModelRuntimePolicy } from "../agents/model-runtime-policy.js";
-import { modelSelectionShouldEnsureCodexPlugin } from "../agents/openai-routing.js";
+import {
+  modelSelectionShouldEnsureCodexPlugin,
+  parseModelRefProvider,
+} from "../agents/openai-routing.js";
+import { registerSignalExitGate } from "../cli/signal-exit-barrier.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { redactToolPayloadText } from "../logging/redact.js";
 import type { PluginCapabilityConsentHandler } from "../plugins/capability-consent.js";
 import { enablePluginWithCapabilityConsent } from "../plugins/enable.js";
 import { loadInstalledPluginIndexInstallRecords } from "../plugins/installed-plugin-index-records.js";
+import { withCommandProcessScope } from "../process/exec-spawn.js";
 import type { RuntimeEnv } from "../runtime.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { resolveUserPath } from "../utils.js";
 import { createPluginCapabilityConsentPrompter } from "../wizard/plugin-capability-consent.js";
 import type { WizardPrompter } from "../wizard/prompts.js";
 import { createNonInteractiveLoggingPrompter } from "./non-interactive-prompter.js";
+
+const GITHUB_COPILOT_PROVIDER_ID = "github-copilot";
+
+const COPILOT_RUNTIME_ID = "copilot";
+
+function parseModelRefId(model: string | undefined): string | undefined {
+  if (typeof model !== "string") {
+    return undefined;
+  }
+  const trimmed = model.trim();
+  const slash = trimmed.indexOf("/");
+  if (slash <= 0 || slash === trimmed.length - 1) {
+    return undefined;
+  }
+  return trimmed.slice(slash + 1);
+}
+
+function modelSelectionShouldEnsureCopilotRuntimePlugin(params: {
+  model?: string;
+  config?: OpenClawConfig;
+}): boolean {
+  if (parseModelRefProvider(params.model) !== GITHUB_COPILOT_PROVIDER_ID) {
+    return false;
+  }
+  const modelId = parseModelRefId(params.model);
+  const resolved = resolveModelRuntimePolicy({
+    config: params.config,
+    provider: GITHUB_COPILOT_PROVIDER_ID,
+    modelId,
+  });
+  const runtimeId = resolved.policy?.id?.trim().toLowerCase();
+  return runtimeId === COPILOT_RUNTIME_ID;
+}
 
 type RuntimePluginInstallDescriptor = {
   pluginId: string;
@@ -22,7 +59,6 @@ type RuntimePluginInstallDescriptor = {
   npmSpec: string;
   warningLabel: string;
   shouldEnsure: (params: RuntimePluginRepairParams) => boolean;
-  /** Keep this official runtime package on the same release cohort as OpenClaw. */
   versionBoundToOpenClaw?: boolean;
 };
 
@@ -86,17 +122,6 @@ const MUSE_RUNTIME_PLUGIN_DESCRIPTOR: RuntimePluginInstallDescriptor = {
     ),
 };
 
-function isInstalledRecordPresentOnDisk(
-  record: PluginInstallRecord | undefined,
-  env: NodeJS.ProcessEnv,
-): boolean {
-  const installPath = record?.installPath?.trim();
-  if (!installPath) {
-    return false;
-  }
-  return existsSync(path.join(resolveUserPath(installPath, env), "package.json"));
-}
-
 function finalizeRequiredRuntimePluginInstall(
   descriptor: RuntimePluginInstallDescriptor,
   result: {
@@ -125,27 +150,6 @@ function finalizeRequiredRuntimePluginInstall(
   };
 }
 
-function adaptRuntimePluginInstallIo(params: RuntimePluginEnsureParams): {
-  prompter: WizardPrompter;
-  runtime: RuntimeEnv;
-} {
-  const silent = params.output === "silent";
-  const runtime = {
-    ...params.runtime,
-    error: () => {},
-    ...(silent ? { log: () => {} } : {}),
-  };
-  return {
-    prompter: silent
-      ? createNonInteractiveLoggingPrompter(
-          runtime,
-          (message) => `Runtime plugin install unexpectedly prompted: ${message}`,
-        )
-      : { ...params.prompter, note: async () => {} },
-    runtime,
-  };
-}
-
 async function ensureRuntimePluginForModelSelection(
   params: RuntimePluginEnsureParams,
   descriptor: RuntimePluginInstallDescriptor,
@@ -153,16 +157,29 @@ async function ensureRuntimePluginForModelSelection(
   if (!descriptor.shouldEnsure(params)) {
     return { ok: true, cfg: params.cfg, required: false };
   }
-  const io = adaptRuntimePluginInstallIo(params);
+  const silent = params.output === "silent";
+  const runtime = {
+    ...params.runtime,
+    error: () => {},
+    ...(silent ? { log: () => {} } : {}),
+  };
+  const prompter = silent
+    ? createNonInteractiveLoggingPrompter(
+        runtime,
+        (message) => `Runtime plugin install unexpectedly prompted: ${message}`,
+      )
+    : { ...params.prompter, note: async () => {} };
   const onCapabilityConsent =
     params.onCapabilityConsent ??
     (params.output === "silent"
       ? async () => undefined
       : createPluginCapabilityConsentPrompter(params.prompter));
   const existingRecords = await loadInstalledPluginIndexInstallRecords({ env: process.env });
-  if (isInstalledRecordPresentOnDisk(existingRecords[descriptor.pluginId], process.env)) {
-    // A recorded install with package.json on disk can be repaired/enabled
-    // without re-downloading the plugin during setup.
+  const installPath = existingRecords[descriptor.pluginId]?.installPath?.trim();
+  if (
+    installPath &&
+    existsSync(path.join(resolveUserPath(installPath, process.env), "package.json"))
+  ) {
     const repair = await repairRequiredRuntimePluginInstall(
       {
         cfg: params.cfg,
@@ -173,10 +190,10 @@ async function ensureRuntimePluginForModelSelection(
       descriptor.pluginId,
     );
     for (const change of repair.changes) {
-      io.runtime.log?.(change);
+      runtime.log?.(change);
     }
     for (const warning of repair.warnings) {
-      io.runtime.log?.(`${descriptor.warningLabel} update warning: ${warning}`);
+      runtime.log?.(`${descriptor.warningLabel} update warning: ${warning}`);
     }
     const enableResult = await enablePluginWithCapabilityConsent(params.cfg, descriptor.pluginId, {
       workspaceDir: params.workspaceDir,
@@ -193,8 +210,6 @@ async function ensureRuntimePluginForModelSelection(
     });
   }
   const { ensureOnboardingPluginInstalled } = await import("./onboarding-plugin-install.js");
-  // Defer to the onboarding plugin installer so runtime plugin installs get the
-  // same trust, record, timeout, and progress handling as channel/provider setup.
   const result = await ensureOnboardingPluginInstalled({
     cfg: params.cfg,
     entry: {
@@ -207,8 +222,8 @@ async function ensureRuntimePluginForModelSelection(
       trustedSourceLinkedOfficialInstall: true,
       ...(descriptor.versionBoundToOpenClaw ? { versionBoundToOpenClaw: true } : {}),
     },
-    prompter: io.prompter,
-    runtime: io.runtime,
+    prompter,
+    runtime,
     ...(params.workspaceDir !== undefined ? { workspaceDir: params.workspaceDir } : {}),
     promptInstall: false,
     autoConfirmSingleSource: true,
@@ -225,7 +240,6 @@ async function ensureRuntimePluginForModelSelection(
   });
 }
 
-/** Repairs missing install records for runtime plugins required by model selection. */
 async function repairRequiredRuntimePluginInstall(
   params: RuntimePluginRepairParams & { beforePersistentEffect?: () => void | Promise<void> },
   pluginId: string,
@@ -257,17 +271,28 @@ export async function repairModelSelectionRuntimePlugins(
   params: RuntimePluginRepairParams,
 ): Promise<string[]> {
   const warnings: string[] = [];
-  for (const descriptor of [
-    CODEX_RUNTIME_PLUGIN_DESCRIPTOR,
-    COPILOT_RUNTIME_PLUGIN_DESCRIPTOR,
-    MUSE_RUNTIME_PLUGIN_DESCRIPTOR,
-  ]) {
-    if (descriptor.shouldEnsure(params)) {
-      const repaired = await repairRequiredRuntimePluginInstall(params, descriptor.pluginId);
-      warnings.push(...repaired.warnings);
-    }
+  const finished = createDeferredCore();
+  let stopInstall: (() => void) | undefined;
+  const releaseExitGate = registerSignalExitGate(finished.promise, () => stopInstall?.());
+  try {
+    return await withCommandProcessScope(async (stop) => {
+      stopInstall = stop;
+      for (const descriptor of [
+        CODEX_RUNTIME_PLUGIN_DESCRIPTOR,
+        COPILOT_RUNTIME_PLUGIN_DESCRIPTOR,
+        MUSE_RUNTIME_PLUGIN_DESCRIPTOR,
+      ]) {
+        if (descriptor.shouldEnsure(params)) {
+          const repaired = await repairRequiredRuntimePluginInstall(params, descriptor.pluginId);
+          warnings.push(...repaired.warnings);
+        }
+      }
+      return warnings;
+    });
+  } finally {
+    finished.resolve();
+    releaseExitGate();
   }
-  return warnings;
 }
 
 export async function ensureModelSelectionRuntimePlugins(

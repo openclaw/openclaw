@@ -1,7 +1,7 @@
 import { toUSVString } from "node:util";
 import { sql } from "kysely";
 import { engineIndexHint } from "../../infra/database-engine/index-hint.js";
-import { jsonPickObject, jsonValid } from "../../infra/database-engine/json-values.js";
+import { jsonNativeFieldsValid, jsonPickObject } from "../../infra/database-engine/json-values.js";
 import { iterateSqliteQuerySync, sqliteStringSet } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
@@ -21,13 +21,11 @@ const maintenanceFields = [
   "sessionStartedAt",
   "pinnedAt",
   "sidebarRoot",
+  "$sidebarParentKey",
   "spawnedBy",
   "parentSessionKey",
   "modelSelectionLocked",
-  "mainRestartRecovery",
-  "restartRecoveryRuns",
-  "restartRecoveryTerminalRunIds",
-  "restartRecoveryDeliveryRunId",
+  "resumeAfterRestart",
   "pendingFinalDelivery",
   "chatType",
   "delivery",
@@ -36,11 +34,9 @@ const maintenanceFields = [
 function maintenanceCandidates(database: Pick<OpenClawAgentDatabase, "db">) {
   const entryJson =
     /* kysely-allow-raw: Fixed column shared by the JSON projections. */ sql.ref("entry_json");
-  // json_each preserves absent/null fields and JSON subtypes. Uncertified rows
-  // keep the full parser contract, including malformed and overdepth payloads.
   const projection = (
     isPostgresSqlConnection(database.db)
-      ? /* kysely-allow-raw: Certified JSON projection uses the selected engine's operators. */ sql<string>`CASE WHEN entry_valid = 1 AND ${jsonValid(database.db, entryJson)}
+      ? /* kysely-allow-raw: Certified JSON projection uses the selected engine's operators. */ sql<string>`CASE WHEN entry_valid = 1 AND ${jsonNativeFieldsValid(database.db, entryJson)}
     THEN ${jsonPickObject(database.db, entryJson, maintenanceFields)} ELSE entry_json END`
       : /* kysely-allow-raw: maintenance reads only phase facts from certified rows. */ sql<string>`CASE WHEN entry_valid = 1 AND json_valid(entry_json)
     THEN (SELECT json_group_object(key, CASE type
@@ -111,13 +107,17 @@ export function readSessionMaintenanceAgeCandidates(params: {
   pruneAfterMs: number;
   archiveDashboardAfterMs: number | null;
   modelRunPruneAfterMs: number | null;
-}): Record<string, SessionEntry> {
+  limit?: number;
+  nowMs?: number;
+  after?: { updatedAt: number; sessionKey: string };
+}): { store: Record<string, SessionEntry>; last?: { updatedAt: number; sessionKey: string } } {
   if (params.minimumAgeMs == null || params.minimumAgeMs <= 0) {
-    return {};
+    return { store: {} };
   }
   const db = getSessionKysely(params.database.db);
   const store: Record<string, SessionEntry> = {};
-  const now = Date.now();
+  const now = params.nowMs ?? Date.now();
+  let last: { updatedAt: number; sessionKey: string } | undefined;
   for (const row of iterateSqliteQuerySync(
     params.database.db,
     db
@@ -146,14 +146,28 @@ export function readSessionMaintenanceAgeCandidates(params: {
             : []),
         ]),
       )
-      .orderBy("updated_at", "asc"),
+      .$if(params.after !== undefined, (query) =>
+        query.where((eb) =>
+          eb.or([
+            eb("updated_at", ">", params.after!.updatedAt),
+            eb.and([
+              eb("updated_at", "=", params.after!.updatedAt),
+              eb("session_key", ">", params.after!.sessionKey),
+            ]),
+          ]),
+        ),
+      )
+      .orderBy("updated_at", "asc")
+      .orderBy("session_key", "asc")
+      .$if(params.limit !== undefined, (query) => query.limit(params.limit!)),
   )) {
+    last = { updatedAt: row.updated_at, sessionKey: row.session_key };
     const entry = parseSessionEntryJson(row);
     if (entry) {
       store[row.session_key] = entry;
     }
   }
-  return store;
+  return { store, last };
 }
 
 export function readSessionMaintenanceCapCandidates(params: {
@@ -163,6 +177,8 @@ export function readSessionMaintenanceCapCandidates(params: {
   overflow: number;
   readPreserveKeys: () => ReadonlySet<string> | undefined;
   preserveRecentMs?: number | null;
+  nowMs?: number;
+  deferArchiving?: boolean;
 }): { store: Record<string, SessionEntry>; durableNoCandidates: boolean } {
   if (params.overflow <= 0) {
     return { store: {}, durableNoCandidates: false };
@@ -171,7 +187,6 @@ export function readSessionMaintenanceCapCandidates(params: {
   const activeKeys = new Set(
     params.activeSessionKeys.map(normalizeStoreSessionKey).filter(Boolean),
   );
-  // Only push down keys unchanged by Node/SQLite text conversion; retain exact membership below.
   const excludedKeys = [...params.excludedKeys].filter(
     (key) => toUSVString(key) === key && !key.includes("\0") && !/[\uFFFE\uFFFF]/u.test(key),
   );
@@ -201,8 +216,6 @@ export function readSessionMaintenanceCapCandidates(params: {
       .orderBy("session_key", "desc"),
   )) {
     const worst = selected.at(-1);
-    // Activity is at least updatedAt; equal lower bounds follow descending keys.
-    // Once neither can improve the worst selected row, the indexed scan is done.
     if (
       selected.length === params.overflow &&
       worst &&
@@ -222,7 +235,6 @@ export function readSessionMaintenanceCapCandidates(params: {
     if (shouldPreserveMaintenanceEntry({ key: row.session_key, entry, preserveRecentMs: null })) {
       continue;
     }
-    // Intrinsic protection needs no runtime snapshot; runtime/recent protection can end on its own.
     durableNoCandidates = false;
     if (
       activeKeys.has(row.session_key) ||
@@ -231,6 +243,8 @@ export function readSessionMaintenanceCapCandidates(params: {
         entry,
         preserveKeys: params.readPreserveKeys(),
         preserveRecentMs: params.preserveRecentMs,
+        nowMs: params.nowMs,
+        deferArchiving: params.deferArchiving,
       })
     ) {
       continue;
@@ -262,7 +276,6 @@ export function readSessionMaintenanceCapCandidates(params: {
       }
     }
   }
-  // The phase owner reverses this original SQLite key order to resolve activity ties.
   return {
     store: Object.fromEntries(
       selected

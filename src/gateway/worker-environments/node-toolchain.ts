@@ -1,13 +1,11 @@
 import { PROCESS_NODE_VERSION_CHECK } from "../../../node-version.mjs";
 
-// Development/CI pin; digests: https://nodejs.org/dist/v24.21.0/SHASUMS256.txt
-const DEFAULT_NODE_VERSION = "24.21.0";
+const DEFAULT_NODE_VERSION = "24.24.0";
 const DEFAULT_NODE_SHA256 = {
-  x64: "6e1db87ef58b8819e5d5402eff1536491b18edd8eb7bee5ef7897876e88dc5ff",
-  arm64: "724282c3b43aec998aa9527380465b45d229e021b58035f5f4f63095eabfe5d5",
+  x64: "dde10a3a9dc4b3a942ecd0aef322dd9ed3ad869eebe7988cfba8101efd6ea937",
+  arm64: "b6f6681e3560e4d61ffbcd6686e25640624276f4b6b28015647bbeee0fb9a5a8",
 };
 
-/** Shared installer body for bootstrap and repository releases; stdout is the bin path. */
 export const NODE_TOOLCHAIN_INSTALL_SH = `set -eu
 openclaw_install_node() (
   umask 077
@@ -49,10 +47,10 @@ openclaw_install_node() (
 )
 `;
 
-/** Linux bootstrap only. Other platforms retain their image-provided Node contract. */
-export const DEFAULT_NODE_TOOLCHAIN_SETUP_SH = `${NODE_TOOLCHAIN_INSTALL_SH}
+function createNodeToolchainSetup(requirePackageManagers: boolean) {
+  return `${NODE_TOOLCHAIN_INSTALL_SH}
 if [ "$(uname -s)" = Linux ]; then
-  if ! command -v node >/dev/null 2>&1 || ! node -e 'process.exit(${PROCESS_NODE_VERSION_CHECK} ? 0 : 1)' || ! command -v npm >/dev/null 2>&1 || ! command -v npx >/dev/null 2>&1 || ! command -v corepack >/dev/null 2>&1; then
+  if ! command -v node >/dev/null 2>&1 || ! node -e 'process.exit(${PROCESS_NODE_VERSION_CHECK} ? 0 : 1)'${requirePackageManagers ? " || ! command -v npm >/dev/null 2>&1 || ! command -v npx >/dev/null 2>&1 || ! command -v corepack >/dev/null 2>&1" : ""}; then
     case "$(uname -m)" in
       x86_64) node_digest=${DEFAULT_NODE_SHA256.x64};;
       aarch64|arm64) node_digest=${DEFAULT_NODE_SHA256.arm64};;
@@ -64,3 +62,7 @@ if [ "$(uname -s)" = Linux ]; then
   fi
 fi
 `;
+}
+
+export const DEFAULT_NODE_TOOLCHAIN_SETUP_SH = createNodeToolchainSetup(true);
+export const BUNDLE_NODE_TOOLCHAIN_SETUP_SH = createNodeToolchainSetup(false);

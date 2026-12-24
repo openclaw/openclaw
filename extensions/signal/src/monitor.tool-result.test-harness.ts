@@ -1,22 +1,24 @@
 import path from "node:path";
 import { createChannelIngressQueueForTests } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
+import { createMessageReceiptFromOutboundResults } from "openclaw/plugin-sdk/channel-outbound";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { PluginRuntime } from "openclaw/plugin-sdk/core";
 import type { MockFn } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
-import { afterEach, beforeEach, vi } from "vitest";
+import { afterEach, beforeEach, vi, type Mock } from "vitest";
 import type { SignalDaemonHandle } from "./daemon.js";
 import type { MonitorSignalOpts } from "./monitor.js";
 import { setSignalRuntime } from "./runtime.js";
 import { clearSignalRuntimeForTest } from "./runtime.test-support.js";
+import type { sendMessageSignal, SignalSendResult } from "./send.js";
 import type { SignalIngressMonitor } from "./signal-ingress.js";
 
 type SignalDaemonExitEvent = Awaited<SignalDaemonHandle["exited"]>;
 
-type SignalToolResultTestMocks = {
+type SignalToolResultMocks = {
   waitForTransportReadyMock: MockFn;
   enqueueSystemEventMock: MockFn;
-  sendMock: MockFn;
+  sendMock: Mock<typeof sendMessageSignal>;
   replyMock: MockFn;
   updateLastRouteMock: MockFn;
   readAllowFromStoreMock: MockFn;
@@ -27,19 +29,47 @@ type SignalToolResultTestMocks = {
   assertSignalDaemonEndpointAvailableMock: MockFn;
   spawnSignalDaemonMock: MockFn;
 };
+const signalToolResultMocks: SignalToolResultMocks = vi.hoisted(() => ({
+  waitForTransportReadyMock: vi.fn(),
+  enqueueSystemEventMock: vi.fn(),
+  sendMock: vi.fn<typeof sendMessageSignal>(),
+  replyMock: vi.fn(),
+  updateLastRouteMock: vi.fn(),
+  readAllowFromStoreMock: vi.fn(),
+  upsertPairingRequestMock: vi.fn(),
+  streamMock: vi.fn(),
+  signalCheckMock: vi.fn(),
+  signalRpcRequestMock: vi.fn(),
+  assertSignalDaemonEndpointAvailableMock: vi.fn(),
+  spawnSignalDaemonMock: vi.fn(),
+}));
+export { signalToolResultMocks };
 
-const waitForTransportReadyMock = vi.hoisted(() => vi.fn()) as unknown as MockFn;
-const enqueueSystemEventMock = vi.hoisted(() => vi.fn()) as unknown as MockFn;
-const sendMock = vi.hoisted(() => vi.fn()) as unknown as MockFn;
-const replyMock = vi.hoisted(() => vi.fn()) as unknown as MockFn;
-const updateLastRouteMock = vi.hoisted(() => vi.fn()) as unknown as MockFn;
-const readAllowFromStoreMock = vi.hoisted(() => vi.fn()) as unknown as MockFn;
-const upsertPairingRequestMock = vi.hoisted(() => vi.fn()) as unknown as MockFn;
-const streamMock = vi.hoisted(() => vi.fn()) as unknown as MockFn;
-const signalCheckMock = vi.hoisted(() => vi.fn()) as unknown as MockFn;
-const signalRpcRequestMock = vi.hoisted(() => vi.fn()) as unknown as MockFn;
-const assertSignalDaemonEndpointAvailableMock = vi.hoisted(() => vi.fn()) as unknown as MockFn;
-const spawnSignalDaemonMock = vi.hoisted(() => vi.fn()) as unknown as MockFn;
+export function createSignalSendResult(): SignalSendResult {
+  const messageId = "1700000000002";
+  return {
+    messageId,
+    receipt: createMessageReceiptFromOutboundResults({
+      results: [{ channel: "signal", messageId }],
+      sentAt: 1700000000002,
+    }),
+  };
+}
+
+const {
+  waitForTransportReadyMock,
+  enqueueSystemEventMock,
+  sendMock,
+  replyMock,
+  updateLastRouteMock,
+  readAllowFromStoreMock,
+  upsertPairingRequestMock,
+  streamMock,
+  signalCheckMock,
+  signalRpcRequestMock,
+  assertSignalDaemonEndpointAvailableMock,
+  spawnSignalDaemonMock,
+} = signalToolResultMocks;
 const signalToolResultSessionStore = vi.hoisted(() => ({ path: "" }));
 const signalToolResultIngressMonitor = vi.hoisted(() => ({
   current: undefined as SignalIngressMonitor | undefined,
@@ -65,8 +95,6 @@ async function waitForSignalToolResultIngressIdle() {
     throw new Error("Signal tool-result ingress monitor is not initialized");
   }
   await waitForSignalToolResultIngressDispatchIdle();
-  // Canonical idle owns active delivery synchronization. Deferred debounce claims
-  // settle later at turn adoption, so retain a bounded queue drain assertion.
   await vi.waitFor(
     async () => {
       const pending = await queue.listPending({ limit: "all" });
@@ -115,32 +143,12 @@ export async function receiveSignalPayloads(params: {
   }
 }
 
-export function getSignalToolResultTestMocks(): SignalToolResultTestMocks {
-  return {
-    waitForTransportReadyMock,
-    enqueueSystemEventMock,
-    sendMock,
-    replyMock,
-    updateLastRouteMock,
-    readAllowFromStoreMock,
-    upsertPairingRequestMock,
-    streamMock,
-    signalCheckMock,
-    signalRpcRequestMock,
-    assertSignalDaemonEndpointAvailableMock,
-    spawnSignalDaemonMock,
-  };
-}
-
 let config: Record<string, unknown> = {};
 
-export function setSignalToolResultTestConfig(next: Record<string, unknown>) {
-  config = next;
-}
-
-export function createSignalToolResultConfig(
+export function configureSignalToolResultTest(
   overrides: Record<string, unknown> = {},
-): Record<string, unknown> {
+  messages?: Record<string, unknown>,
+) {
   const base = config as { channels?: Record<string, unknown> };
   const channels = base.channels ?? {};
   const signal = (channels.signal ?? {}) as Record<string, unknown>;
@@ -152,8 +160,9 @@ export function createSignalToolResultConfig(
           kind: "managed-native",
           ...(typeof httpPort === "number" ? { httpPort } : {}),
         };
-  return {
+  config = {
     ...base,
+    ...(messages ? { messages } : {}),
     channels: {
       ...channels,
       signal: {
@@ -168,42 +177,30 @@ export function createSignalToolResultConfig(
 }
 
 export function createMockSignalDaemonHandle(
-  overrides: {
-    stop?: MockFn;
-    exited?: Promise<SignalDaemonExitEvent>;
-  } = {},
+  overrides: Partial<SignalDaemonHandle> = {},
 ): SignalDaemonHandle {
-  const stop = overrides.stop ?? (vi.fn() as unknown as MockFn);
-  const exited = overrides.exited ?? new Promise<SignalDaemonExitEvent>(() => {});
   return {
-    stop: stop as unknown as () => Promise<void>,
-    exited,
+    stop: vi.fn(),
+    exited: new Promise<SignalDaemonExitEvent>(() => {}),
+    ...overrides,
   };
 }
 
-// Use importActual so shared-worker mocks from earlier test files do not leak
-// into this harness's partial overrides.
-vi.mock("openclaw/plugin-sdk/runtime-config-snapshot", async () => {
-  const actual = await vi.importActual<
-    typeof import("openclaw/plugin-sdk/runtime-config-snapshot")
-  >("openclaw/plugin-sdk/runtime-config-snapshot");
-  return {
-    ...actual,
-    captureRuntimeConfigAsyncReader: () => async () => config,
-  };
-});
+vi.mock("openclaw/plugin-sdk/runtime-config-snapshot", async () => ({
+  ...(await vi.importActual<typeof import("openclaw/plugin-sdk/runtime-config-snapshot")>(
+    "openclaw/plugin-sdk/runtime-config-snapshot",
+  )),
+  captureRuntimeConfigAsyncReader: () => async () => config,
+}));
 
-vi.mock("openclaw/plugin-sdk/session-store-runtime", async () => {
-  const actual = await vi.importActual<typeof import("openclaw/plugin-sdk/session-store-runtime")>(
+vi.mock("openclaw/plugin-sdk/session-store-runtime", async () => ({
+  ...(await vi.importActual<typeof import("openclaw/plugin-sdk/session-store-runtime")>(
     "openclaw/plugin-sdk/session-store-runtime",
-  );
-  return {
-    ...actual,
-    resolveStorePath: vi.fn(() => signalToolResultSessionStore.path),
-    updateLastRoute: (...args: unknown[]) => updateLastRouteMock(...args),
-    recordSessionMetaFromInbound: vi.fn().mockResolvedValue(undefined),
-  };
-});
+  )),
+  resolveStorePath: vi.fn(() => signalToolResultSessionStore.path),
+  updateLastRoute: updateLastRouteMock,
+  recordSessionMetaFromInbound: vi.fn().mockResolvedValue(undefined),
+}));
 
 vi.mock("openclaw/plugin-sdk/channel-inbound", async () => {
   const actual = await vi.importActual<typeof import("openclaw/plugin-sdk/channel-inbound")>(
@@ -243,60 +240,41 @@ vi.mock("openclaw/plugin-sdk/channel-inbound", async () => {
   };
 });
 
-vi.mock("./send.js", async () => {
-  const actual = await vi.importActual<typeof import("./send.js")>("./send.js");
-  return {
-    ...actual,
-    sendMessageSignal: (...args: unknown[]) => sendMock(...args),
-    sendTypingSignal: vi.fn().mockResolvedValue(true),
-    sendReadReceiptSignal: vi.fn().mockResolvedValue(true),
-  };
-});
+vi.mock("./send.js", async () => ({
+  ...(await vi.importActual<typeof import("./send.js")>("./send.js")),
+  sendMessageSignal: sendMock,
+  sendTypingSignal: vi.fn().mockResolvedValue(true),
+  sendReadReceiptSignal: vi.fn().mockResolvedValue(true),
+}));
 
-vi.mock("openclaw/plugin-sdk/conversation-runtime", async () => {
-  const actual = await vi.importActual<typeof import("openclaw/plugin-sdk/conversation-runtime")>(
+vi.mock("openclaw/plugin-sdk/conversation-runtime", async () => ({
+  ...(await vi.importActual<typeof import("openclaw/plugin-sdk/conversation-runtime")>(
     "openclaw/plugin-sdk/conversation-runtime",
-  );
-  return {
-    ...actual,
-    readChannelAllowFromStore: (...args: unknown[]) => readAllowFromStoreMock(...args),
-    upsertChannelPairingRequest: (...args: unknown[]) => upsertPairingRequestMock(...args),
-  };
-});
+  )),
+  readChannelAllowFromStore: readAllowFromStoreMock,
+  upsertChannelPairingRequest: upsertPairingRequestMock,
+}));
 
-vi.mock("openclaw/plugin-sdk/security-runtime", async () => {
-  const actual = await vi.importActual<typeof import("openclaw/plugin-sdk/security-runtime")>(
+vi.mock("openclaw/plugin-sdk/security-runtime", async () => ({
+  ...(await vi.importActual<typeof import("openclaw/plugin-sdk/security-runtime")>(
     "openclaw/plugin-sdk/security-runtime",
-  );
-  return {
-    ...actual,
-    readStoreAllowFromForDmPolicy: (...args: unknown[]) => readAllowFromStoreMock(...args),
-  };
-});
+  )),
+  readStoreAllowFromForDmPolicy: readAllowFromStoreMock,
+}));
 
-vi.mock("./client.js", async () => {
-  const actual = await vi.importActual<typeof import("./client.js")>("./client.js");
-  return {
-    ...actual,
-    streamSignalEvents: (...args: unknown[]) => streamMock(...args),
-    signalCheck: (...args: unknown[]) => signalCheckMock(...args),
-    signalRpcRequest: (...args: unknown[]) => signalRpcRequestMock(...args),
-  };
-});
-
+// mock-isolation: Exercise ingress settlement without opening a daemon transport.
 vi.mock("./client-adapter.js", () => ({
-  streamSignalEvents: (...args: unknown[]) => streamMock(...args),
-  signalCheck: (...args: unknown[]) => signalCheckMock(...args),
-  signalRpcRequest: (...args: unknown[]) => signalRpcRequestMock(...args),
+  streamSignalEvents: streamMock,
+  signalCheck: signalCheckMock,
+  signalRpcRequest: signalRpcRequestMock,
 }));
 
 vi.mock("./daemon.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./daemon.js")>();
   return {
     ...actual,
-    assertSignalDaemonEndpointAvailable: (...args: unknown[]) =>
-      assertSignalDaemonEndpointAvailableMock(...args),
-    spawnSignalDaemon: (...args: unknown[]) => spawnSignalDaemonMock(...args),
+    assertSignalDaemonEndpointAvailable: assertSignalDaemonEndpointAvailableMock,
+    spawnSignalDaemon: spawnSignalDaemonMock,
   };
 });
 
@@ -313,8 +291,9 @@ vi.mock("openclaw/plugin-sdk/system-event-runtime", async () => {
   };
 });
 
+// mock-isolation: Drive readiness explicitly without polling a live daemon.
 vi.mock("openclaw/plugin-sdk/transport-ready-runtime", () => ({
-  waitForTransportReady: (...args: unknown[]) => waitForTransportReadyMock(...args),
+  waitForTransportReady: waitForTransportReadyMock,
 }));
 
 vi.mock("./signal-ingress.js", async () => {
@@ -375,7 +354,6 @@ export function installSignalToolResultTestHooks() {
       },
     } as unknown as PluginRuntime);
     config = {
-      // Mocked final replies exercise transport behavior independently of harness defaults.
       messages: { responsePrefix: "PFX", visibleReplies: "automatic" },
       session: { store: signalToolResultSessionStore.path },
       channels: {
@@ -387,18 +365,17 @@ export function installSignalToolResultTestHooks() {
       },
     };
 
-    sendMock.mockReset().mockResolvedValue(undefined);
-    replyMock.mockReset();
-    updateLastRouteMock.mockReset();
-    streamMock.mockReset();
-    signalCheckMock.mockReset().mockResolvedValue({ ok: true });
-    signalRpcRequestMock.mockReset().mockResolvedValue({});
-    assertSignalDaemonEndpointAvailableMock.mockReset().mockResolvedValue(undefined);
-    spawnSignalDaemonMock.mockReset().mockReturnValue(createMockSignalDaemonHandle());
-    readAllowFromStoreMock.mockReset().mockResolvedValue([]);
-    upsertPairingRequestMock.mockReset().mockResolvedValue({ code: "PAIRCODE", created: true });
-    waitForTransportReadyMock.mockReset().mockResolvedValue(undefined);
-    enqueueSystemEventMock.mockReset();
+    for (const mock of Object.values(signalToolResultMocks)) {
+      mock.mockReset();
+    }
+    sendMock.mockResolvedValue(createSignalSendResult());
+    signalCheckMock.mockResolvedValue({ ok: true });
+    signalRpcRequestMock.mockResolvedValue({});
+    assertSignalDaemonEndpointAvailableMock.mockResolvedValue(undefined);
+    spawnSignalDaemonMock.mockReturnValue(createMockSignalDaemonHandle());
+    readAllowFromStoreMock.mockResolvedValue([]);
+    upsertPairingRequestMock.mockResolvedValue({ code: "PAIRCODE", created: true });
+    waitForTransportReadyMock.mockResolvedValue(undefined);
 
     resetSystemEventsForTest();
   });

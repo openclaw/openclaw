@@ -1,13 +1,14 @@
-// Real Gateway proof: execute only on a machine with isolated SQLite coordination.
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { setImmediate as nextTurn } from "node:timers/promises";
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WebSocket } from "ws";
 import {
   GATEWAY_CLIENT_IDS,
   GATEWAY_CLIENT_MODES,
 } from "../../packages/gateway-protocol/src/client-info.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { resolveStateDir } from "../config/paths.js";
 import * as devicePairing from "../infra/device-pairing.js";
 import * as questionChannel from "../infra/question-channel-runtime.js";
@@ -20,6 +21,7 @@ import { createPluginGatewayMethodDescriptor } from "./methods/descriptor.js";
 import * as approvalStore from "./operator-approval-store.js";
 import { observeHeldGatewayWorkDrain } from "./server-held-work.test-support.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
+import * as restartResume from "./session-restart-resume.js";
 import { resetTestPluginRegistry, setTestPluginRegistry } from "./test-helpers.plugin-registry.js";
 import {
   connectOk,
@@ -35,22 +37,14 @@ afterEach(() => {
 });
 
 type GatewayHarness = Awaited<ReturnType<typeof createGatewaySuiteHarness>>;
-type ObserverGateway = Awaited<ReturnType<typeof startObserverGateway>>;
+type ObserverGateway = {
+  gateway: GatewayHarness;
+  admin: WebSocket;
+  questionManager: NonNullable<GatewayRequestContext["questionManager"]>;
+  upgrades: NonNullable<GatewayRequestContext["scopeUpgradeCoordinator"]>;
+};
 
 async function withObserverGateway(run: (started: ObserverGateway) => Promise<void>) {
-  const started = await startObserverGateway();
-  try {
-    await run(started);
-  } finally {
-    started.admin.terminate();
-    await started.upgrades.close();
-    started.questionManager.close();
-    await started.gateway.server.close({ drainTimeoutMs: 0 });
-    resetTestPluginRegistry();
-  }
-}
-
-async function startObserverGateway() {
   const captured = createDeferredCore<GatewayRequestContext>();
   const registry = createEmptyPluginRegistry();
   registry.gatewayHandlers["test.observer-context"] = ({ context, respond }) => {
@@ -67,6 +61,7 @@ async function startObserverGateway() {
   setTestPluginRegistry(registry);
   let gateway: GatewayHarness | undefined;
   let admin: WebSocket | undefined;
+  let owners: Pick<ObserverGateway, "questionManager" | "upgrades"> | undefined;
   try {
     gateway = await createGatewaySuiteHarness({ serverOptions: { bind: "loopback" } });
     await gateway.server.startupSettled;
@@ -74,15 +69,17 @@ async function startObserverGateway() {
     await connectOk(admin, { scopes: ["operator.admin"] });
     expect((await rpcReq(admin, "test.observer-context", {})).ok).toBe(true);
     const { questionManager, scopeUpgradeCoordinator } = await captured.promise;
-    if (!questionManager || !scopeUpgradeCoordinator) {
-      throw new Error("Gateway observer owners were not initialized");
-    }
-    return { gateway, admin, questionManager, upgrades: scopeUpgradeCoordinator };
-  } catch (error) {
+    owners = {
+      questionManager: expectDefined(questionManager, "Gateway question owner"),
+      upgrades: expectDefined(scopeUpgradeCoordinator, "Gateway scope-upgrade owner"),
+    };
+    await run({ gateway, admin, ...owners });
+  } finally {
     admin?.terminate();
+    await owners?.upgrades.close();
+    owners?.questionManager.close();
     await gateway?.server.close({ drainTimeoutMs: 0 });
     resetTestPluginRegistry();
-    throw error;
   }
 }
 
@@ -124,10 +121,7 @@ async function requestPendingUpgrade(started: ObserverGateway, name: string) {
       scopes: ["operator.read", "operator.write"],
     });
     expect(registration.ok).toBe(true);
-    const requestId = registration.payload?.requestId;
-    if (!requestId) {
-      throw new Error("Scope upgrade did not return a request id");
-    }
+    const requestId = expectDefined(registration.payload?.requestId, "Scope upgrade request id");
     return { ws, requestId, deviceId: paired.deviceId };
   } catch (error) {
     ws.terminate();
@@ -152,6 +146,16 @@ async function proveObserverLifetime(
     const { admin, gateway, questionManager: questions, upgrades } = started;
     const entered = createDeferredCore();
     const releaseRead = createDeferredCore();
+    const markerGate = createEnteredGate();
+    if (mode === "queued-wake") {
+      const persistMarkers = restartResume.persistRunningSessionsForRestart;
+      vi.spyOn(restartResume, "persistRunningSessionsForRestart").mockImplementation(
+        async (params) => {
+          await markerGate.hold();
+          await persistMarkers(params);
+        },
+      );
+    }
     const readPending = devicePairing.getPendingDevicePairing;
     const readPaired = devicePairing.getPairedDevice;
     const reads: Promise<unknown>[] = [];
@@ -184,6 +188,7 @@ async function proveObserverLifetime(
       );
     };
     const unblock = () => {
+      markerGate.release();
       releaseRead.resolve();
       if (question) {
         questions.close();
@@ -213,10 +218,7 @@ async function proveObserverLifetime(
           ],
         });
         expect(registration.ok).toBe(true);
-        if (!registration.payload?.id) {
-          throw new Error("Question request did not return an id");
-        }
-        id = registration.payload.id;
+        id = expectDefined(registration.payload?.id, "Question request id");
         ws = admin;
         const originalWait = questions.waitAnswer.bind(questions);
         vi.spyOn(questions, "waitAnswer").mockImplementation((...args) => {
@@ -235,7 +237,6 @@ async function proveObserverLifetime(
         pairedBefore = await readPaired(deviceId, stateDir);
         expect(pairedBefore).not.toBeNull();
         if (mode === "held-absent") {
-          // A durable decision without an in-process notification.
           expect(await devicePairing.rejectDevicePairing(id, stateDir)).not.toBeNull();
         }
         pendingBefore = await readPending(id, stateDir);
@@ -301,7 +302,6 @@ async function proveObserverLifetime(
         await observed;
       }
       if (mode === "held-pending") {
-        // Wake the captured read with a real decision, independently of its poll timer.
         expect((await rpcReq(admin, "device.pair.reject", { requestId: id })).ok).toBe(true);
         pendingBefore = await readPending(id, stateDir);
         expect(pendingBefore).toBeNull();
@@ -319,9 +319,19 @@ async function proveObserverLifetime(
         .close({ reason: `${mode} observer lifetime proof`, drainTimeoutMs: 0 })
         .then(() => {
           atClose = { observerSettled: settled, heldReadFinished };
-          // Preserve failure-path cleanup if public close returns before the held read.
           releaseRead.resolve();
         });
+      if (mode === "queued-wake") {
+        await markerGate.entered;
+        await nextTurn();
+        expect(postCloseReads).toBe(0);
+        await expect(observed).resolves.toMatchObject({
+          status: "rejected",
+          reason: { name: "AbortError" },
+        });
+        expect(atClose).toBeUndefined();
+        markerGate.release();
+      }
       if (expectHeldWork) {
         await expectHeldWork(closing);
         expect(atClose).toBeUndefined();
@@ -443,7 +453,6 @@ describe("public Gateway close startup presentation lifetime", () => {
         serverOptions: { bind: "loopback", auth: { mode: "none" } },
       });
       const gateway = await startup;
-      // No RPC admits this work, and the held recovery must not delay public startup.
       expect(recoveries).toHaveLength(1);
       expect(recoveryFinished).toBe(false);
 
@@ -464,8 +473,6 @@ describe("public Gateway close startup presentation lifetime", () => {
       signal.removeEventListener("abort", unblock);
       const [started] = await Promise.allSettled([startup]);
       try {
-        // Baseline public close leaves recovery detached. Join the original operation
-        // while the fixture still owns its synthetic state, even on the red path.
         await Promise.all(recoveries);
       } finally {
         await (closing ??

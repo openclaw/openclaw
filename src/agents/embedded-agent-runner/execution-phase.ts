@@ -1,6 +1,5 @@
 import type { ChatRunStartupPhase } from "../../../packages/gateway-protocol/src/index.js";
 
-// Keep labels stable: external status surfaces and diagnostics consume the formatted values.
 const EMBEDDED_AGENT_EXECUTION_PHASES = {
   runner_entered: { label: "runner-entered", startupPhase: "preparing_workspace" },
   workspace: { label: "workspace", startupPhase: "preparing_workspace" },
@@ -19,6 +18,18 @@ const EMBEDDED_AGENT_EXECUTION_PHASES = {
 } as const;
 
 export type EmbeddedAgentExecutionPhase = keyof typeof EMBEDDED_AGENT_EXECUTION_PHASES;
+
+export type EmbeddedAgentExecutionPhaseInfo = {
+  phase: EmbeddedAgentExecutionPhase;
+  provider?: string;
+  model?: string;
+  backend?: string;
+  source?: string;
+  tool?: string;
+  toolCallId?: string;
+  itemId?: string;
+  firstModelCallStarted?: boolean;
+};
 
 export function formatEmbeddedAgentExecutionPhase(
   phase?: EmbeddedAgentExecutionPhase,

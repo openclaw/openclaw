@@ -1,21 +1,20 @@
-import { once } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { WebSocketServer } from "ws";
+import { createWebSocketPeer } from "./app-server/client-websocket.test-support.js";
 import { CodexAppServerClient } from "./app-server/client.js";
 import { threadStartResult } from "./app-server/codex-app-server.test-fixtures.js";
 import { resolveCodexSupervisionAppServerRuntimeOptions } from "./app-server/config-runtime.js";
-import type { RpcRequest } from "./app-server/protocol.js";
 import { createCodexTestBindingStore } from "./app-server/session-binding.test-helpers.js";
 import { clearSharedCodexAppServerClientAndWait } from "./app-server/shared-client.js";
 import { createClientHarness } from "./app-server/test-support.js";
 import { CODEX_APP_SERVER_VERSION } from "./app-server/version.js";
 import { createCodexSessionCatalogControl } from "./session-catalog-control.js";
 import { createCodexCatalogHomeResolver } from "./session-catalog-homes.js";
+import { memoryCatalogState } from "./session-catalog-index.test-support.js";
 import {
   createCodexSessionCatalogListOperation,
   runCatalogListInline,
@@ -213,6 +212,77 @@ describe("Codex catalog home discovery", () => {
   });
 });
 
+it("preserves a discovered home across a roster add but never serves a replaced connection", async () => {
+  const root = tempDirs.make("codex-catalog-roster-");
+  const main = { agentDir: path.join(root, "main") };
+  const other = { agentDir: path.join(root, "other") };
+  let config = ownerConfig({ main });
+  let threadId = "first-thread";
+  const peer = await createWebSocketPeer((request, reply) => {
+    if (request.method === "initialize") {
+      reply({ userAgent: `codex/${CODEX_APP_SERVER_VERSION}` });
+    } else if (request.method === "thread/list") {
+      reply({ data: [{ ...threadStartResult(threadId).thread, source: "cli" }], nextCursor: null });
+    }
+  });
+  let credential = "fixture-one";
+  const states = new Map<string, ReturnType<typeof memoryCatalogState>>();
+  const factory = createCodexSessionCatalogControl({
+    ...catalogOptions(() => config, root),
+    getPluginConfig: () => ({
+      appServer: { transport: "websocket", url: peer.url, authToken: credential },
+    }),
+    openResidentState: (key) => {
+      const stored = states.get(key) ?? memoryCatalogState();
+      states.set(key, stored);
+      return stored.state;
+    },
+  });
+  const discover = async () =>
+    factory.forRequest("main", (await factory.homesForAgent("main"))[0]!);
+  const list = async () => {
+    const homes = await factory.homesForAgent("main");
+    return runCatalogListInline(
+      createCodexSessionCatalogListOperation({
+        agentId: "main",
+        config,
+        bindingStore: createCodexTestBindingStore(),
+        runtime: createPluginRuntimeMock(),
+        control: factory,
+        localHomes: [...homes],
+        query: { hostIds: [homes[0]!.hostId] },
+        sessionEntries: { entriesForAgent: () => [], entriesForCatalog: () => [] },
+      }),
+    );
+  };
+  const listCalls = () => peer.methods.filter((method) => method === "thread/list").length;
+  try {
+    const original = await discover();
+    await original.initialize();
+    expect(listCalls()).toBe(1);
+    config = ownerConfig({ main, other });
+    await expect(original.listPage({})).rejects.toThrow("configuration changed");
+    const retained = await discover();
+    expect(await list()).toMatchObject([{ connected: true, sessions: [{ threadId }] }]);
+    await retained.initialize();
+    expect.soft(listCalls(), "native listings after unrelated roster add").toBe(1);
+
+    credential = "fixture-two";
+    threadId = "replacement-thread";
+    config = structuredClone(config);
+    const replacement = await discover();
+    await expect(retained.listPage({})).rejects.toThrow("configuration changed");
+    expect(await list()).toMatchObject([{ connected: true, sessions: [{ threadId }] }]);
+    config = ownerConfig({ other });
+    expect(await factory.homesForAgent("main")).toEqual([]);
+    await expect(replacement.listPage({})).rejects.toThrow("configuration changed");
+  } finally {
+    await factory.stop();
+    await clearSharedCodexAppServerClientAndWait();
+    await peer.close();
+  }
+});
+
 it("hydrates recorded originators through the protocol and serves excluded rows from memory", async () => {
   const home = await fs.realpath(tempDirs.make("openclaw-catalog-originator-peer-"));
   const sessionsRoot = path.join(home, "sessions");
@@ -236,47 +306,25 @@ it("hydrates recorded originators through the protocol and serves excluded rows 
   );
   const rolloutPaths = new Set(pages.map((thread) => thread.path));
   const opening = vi.spyOn(fs, "open");
-  const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
-  const methods: string[] = [];
   const cursors: Array<string | undefined> = [];
   let control: ReturnType<typeof createCodexSessionCatalogControl> | undefined;
-  server.on("connection", (socket) => {
-    socket.on("message", (raw) => {
-      const bytes = Array.isArray(raw)
-        ? Buffer.concat(raw)
-        : raw instanceof ArrayBuffer
-          ? Buffer.from(raw)
-          : raw;
-      const request = JSON.parse(bytes.toString()) as RpcRequest;
-      const send = (result: unknown) => socket.send(JSON.stringify({ id: request.id, result }));
-      methods.push(request.method);
-      if (request.method === "initialize") {
-        send({ userAgent: `codex/${CODEX_APP_SERVER_VERSION}` });
-      } else if (request.method === "thread/list") {
-        const params = request.params as { cursor?: string; limit?: number };
-        cursors.push(params.cursor);
-        const page = Number(params.cursor ?? "0");
-        send({
-          data: [pages[page]],
-          nextCursor: page + 1 < pages.length ? String(page + 1) : null,
-        });
-      } else if (request.method !== "initialized") {
-        socket.send(
-          JSON.stringify({
-            id: request.id,
-            error: { code: -32601, message: "Unexpected fixture request" },
-          }),
-        );
-      }
-    });
+  const peer = await createWebSocketPeer((request, reply, send) => {
+    if (request.method === "initialize") {
+      reply({ userAgent: `codex/${CODEX_APP_SERVER_VERSION}` });
+    } else if (request.method === "thread/list") {
+      const params = request.params as { cursor?: string; limit?: number };
+      cursors.push(params.cursor);
+      const page = Number(params.cursor ?? "0");
+      reply({
+        data: [pages[page]],
+        nextCursor: page + 1 < pages.length ? String(page + 1) : null,
+      });
+    } else if (request.method !== "initialized") {
+      send({ id: request.id, error: { code: -32601, message: "Unexpected fixture request" } });
+    }
   });
 
   try {
-    await once(server, "listening");
-    const address = server.address();
-    if (!address || typeof address === "string") {
-      throw new Error("Expected the fixture's loopback WebSocket port");
-    }
     const config: OpenClawConfig = {
       agents: { entries: { main: { agentDir: path.join(home, "agent") } } },
     };
@@ -286,7 +334,7 @@ it("hydrates recorded originators through the protocol and serves excluded rows 
       getPluginConfig: () => ({
         appServer: {
           transport: "websocket",
-          url: `ws://127.0.0.1:${address.port}`,
+          url: peer.url,
           homeScope: "agent",
           requestTimeoutMs: 5_000,
         },
@@ -317,26 +365,15 @@ it("hydrates recorded originators through the protocol and serves excluded rows 
       Array.from({ length: 20 }, (_, index) => (index === 0 ? undefined : String(index))),
     );
     expect(openedRollouts()).toHaveLength(0);
-    const nativeRequests = [...methods];
+    const nativeRequests = [...peer.methods];
     opening.mockClear();
     expect(await list()).toEqual(result);
-    expect(methods).toEqual(nativeRequests);
+    expect(peer.methods).toEqual(nativeRequests);
     expect(openedRollouts()).toHaveLength(0);
   } finally {
     await control?.stop();
     opening.mockRestore();
     await clearSharedCodexAppServerClientAndWait();
-    await Promise.all(
-      [...server.clients].map((socket) => {
-        const closed = once(socket, "close");
-        socket.terminate();
-        return closed;
-      }),
-    );
-    await new Promise<void>((resolve, reject) => {
-      server.close((error) => (error ? reject(error) : resolve()));
-    });
-    expect(server.clients.size).toBe(0);
-    expect(server.address()).toBeNull();
+    await peer.close();
   }
 });

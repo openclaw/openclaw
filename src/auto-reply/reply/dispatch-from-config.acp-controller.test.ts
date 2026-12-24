@@ -1,10 +1,25 @@
-// ACP dispatch turns are session-controller turns on their ACP target session.
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { expectDefined } from "@openclaw/normalization-core";
+import { beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  nextEventLoopTurn,
+  withinTest,
+} from "../../../test/helpers/promise.js";
 import { createTestAdmittedRunContext } from "../../agents/admitted-run-context.test-support.js";
 import type { OpenClawConfig } from "../../config/config.js";
+import { isEmbeddedMode, setEmbeddedMode } from "../../infra/embedded-mode.js";
+import {
+  getEmbeddedQuestionBroker,
+  EmbeddedQuestionBroker,
+  setEmbeddedQuestionBroker,
+} from "../../infra/embedded-question-broker.js";
 import type { AcpRuntimeEvent } from "../../plugin-sdk/acp-runtime.js";
 import type { SessionControllerInput } from "../../sessions/session-controller.mailbox.js";
+import { readSessionWatchdogFailure } from "../../sessions/session-controller.watchdog-error.js";
+import { SESSION_WATCHDOG_QUIET_TOOL_MS } from "../../sessions/session-controller.watchdog-state.js";
+import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
+import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { createInternalHookEventPayload } from "../../test-utils/internal-hook-event-payload.js";
 import { completeAcpSessionFixture } from "./dispatch-from-config.acp-fixture.test-support.js";
 import {
@@ -14,13 +29,14 @@ import {
   hookMocks,
   internalHookMocks,
   mocks,
+  mockSessionStorePath,
   noAbortResult,
   resetPluginTtsAndThreadMocks,
   sessionBindingMocks,
   sessionStoreMocks,
   setDiscordTestRegistry,
 } from "./dispatch-from-config.shared.test-harness.js";
-import { createAcpRuntime } from "./dispatch-from-config.test-support.js";
+import { createAcpRuntime, createDispatchGate } from "./dispatch-from-config.test-support.js";
 import { prepareReplySourceInput } from "./reply-source-binding.js";
 import { buildTestCtx } from "./test-ctx.js";
 
@@ -28,31 +44,29 @@ let dispatchReplyFromConfig: typeof import("./dispatch-from-config.js").dispatch
 let tryDispatchAcpReplyHook: typeof import("../../plugin-sdk/acpx.js").tryDispatchAcpReplyHook;
 let resetInboundDedupe: typeof import("./inbound-dedupe.js").resetInboundDedupe;
 let controllerTesting: typeof import("../../sessions/session-controller.test-support.js").testing;
-// Loaded after the harness mocks so the real manager reads the mocked ACP metadata.
 let AcpSessionManager: typeof import("../../acp/control-plane/manager.core.js").AcpSessionManager;
 let acpManagerDeps: typeof import("../../acp/control-plane/manager.types.js").DEFAULT_DEPS;
 
 const acpKey = "agent:codex:acp:controller-turns";
+const hooks = hookMocks.runner;
+const store = sessionStoreMocks;
 const cfg = {
   acp: { enabled: true, dispatch: { enabled: true } },
   session: { sendPolicy: { default: "allow" } },
 } as OpenClawConfig;
 
-/** Runtime turns block until the test releases them by prompt text. */
 function createGatedRuntime() {
   const started: string[] = [];
-  const entered = new Map<string, ReturnType<typeof createDeferred<void>>>();
-  const released = new Map<string, ReturnType<typeof createDeferred<void>>>();
-  const gate = (map: typeof entered, text: string) => {
-    const deferred = map.get(text) ?? createDeferred();
-    map.set(text, deferred);
-    return deferred;
+  const turns = new Map<string, ReturnType<typeof createDispatchGate<void>>>();
+  const gate = (text: string) => {
+    const turn = turns.get(text) ?? createDispatchGate();
+    turns.set(text, turn);
+    return turn;
   };
   const runtime = createAcpRuntime([]);
   runtime.runTurn.mockImplementation(async function* (input) {
     started.push(input.text);
-    gate(entered, input.text).resolve();
-    await gate(released, input.text).promise;
+    await gate(input.text).wait();
     yield { type: "done" } as AcpRuntimeEvent;
   });
   return {
@@ -60,11 +74,11 @@ function createGatedRuntime() {
     started,
     entered: (text: string, work: Promise<unknown>) =>
       awaitGateBeforeSettlement(
-        gate(entered, text).promise,
+        gate(text).started,
         work,
         `ACP work settled before runtime entry: ${text}`,
       ),
-    release: (text: string) => gate(released, text).resolve(),
+    release: (text: string) => gate(text).resolve(),
   };
 }
 
@@ -73,29 +87,19 @@ function mockAcpSession(sessionKey: string) {
   sessionStoreMocks.entriesBySessionKey.set(sessionKey, entry);
   acpMocks.readAcpSessionEntry.mockImplementation((params: { sessionKey: string }) =>
     params.sessionKey === sessionKey
-      ? {
-          sessionKey,
-          storeSessionKey: sessionKey,
-          cfg: {},
-          storePath: "/tmp/mock-sessions.json",
-          entry,
-          acp: {
-            backend: "acpx",
-            agent: "codex",
-            runtimeSessionName: "runtime:controller",
-            mode: "persistent",
-            state: "idle",
-            lastActivityAt: Date.now(),
-          },
-        }
+      ? completeAcpSessionFixture(
+          { entry, acp: { agent: "codex" } },
+          { sessionKey, storePath: mockSessionStorePath },
+        )
       : null,
   );
 }
 
-function dispatchTo(
+async function dispatchTo(
   sessionKey: string,
   body: string,
-  options: { onSourceReserved?: (input: SessionControllerInput) => void } = {},
+  onSourceReserved?: (input: SessionControllerInput) => void,
+  dispatcher = createDispatcher(),
 ) {
   const ctx = buildTestCtx({
     Provider: "discord",
@@ -106,15 +110,14 @@ function dispatchTo(
     SessionKey: sessionKey,
     BodyForAgent: body,
   });
-  // Ingress reserves the mailbox input on arrival; dispatch reuses the reservation.
-  const source = prepareReplySourceInput(ctx, cfg, {});
+  const source = await prepareReplySourceInput(ctx, cfg, {});
   if (source.input) {
-    options.onSourceReserved?.(source.input);
+    onSourceReserved?.(source.input);
   }
   return dispatchReplyFromConfig({
     ctx,
     cfg,
-    dispatcher: createDispatcher(),
+    dispatcher,
     replyOptions: source.options,
   });
 }
@@ -139,7 +142,9 @@ describe("dispatchReplyFromConfig ACP controller turns", () => {
     resetInboundDedupe();
     resetPluginTtsAndThreadMocks();
     mocks.tryFastAbortFromMessage.mockResolvedValue(noAbortResult);
-    acpManagerRuntimeMocks.getAcpSessionManager.mockReset();
+    for (const mock of [...Object.values(hooks), ...Object.values(acpMocks)]) {
+      mock.mockReset();
+    }
     manager = new AcpSessionManager({
       ...acpManagerDeps,
       prepareSessionControlRead: async (params) => {
@@ -164,27 +169,17 @@ describe("dispatchReplyFromConfig ACP controller turns", () => {
     });
     acpManagerRuntimeMocks.getAcpSessionManager.mockReturnValue(manager);
     replyDispatchEntries = [];
-    hookMocks.runner.hasHooks.mockReset();
-    hookMocks.runner.hasHooks.mockImplementation(
-      (hookName?: string) => hookName === "reply_dispatch",
-    );
-    hookMocks.runner.runBeforeDispatch.mockReset().mockResolvedValue(undefined);
-    hookMocks.runner.runReplyDispatch.mockReset();
-    hookMocks.runner.runReplyDispatch.mockImplementation(async (event: unknown, ctx: unknown) => {
+    hooks.hasHooks.mockReset().mockImplementation((name?: string) => name === "reply_dispatch");
+    hooks.runReplyDispatch.mockReset().mockImplementation(async (event: unknown, ctx: unknown) => {
       replyDispatchEntries.push(String((event as { sessionKey?: string }).sessionKey));
       return (await tryDispatchAcpReplyHook(event as never, ctx as never)) ?? undefined;
     });
-    hookMocks.runner.runInboundClaim.mockReset().mockResolvedValue(undefined);
-    hookMocks.runner.runInboundClaimForPlugin.mockReset().mockResolvedValue(undefined);
-    hookMocks.runner.runInboundClaimForPluginOutcome
+    internalHookMocks.createInternalHookEvent
       .mockReset()
-      .mockResolvedValue({ status: "no_handler" });
-    hookMocks.runner.runMessageReceived.mockReset();
-    internalHookMocks.createInternalHookEvent.mockReset();
-    internalHookMocks.createInternalHookEvent.mockImplementation(createInternalHookEventPayload);
+      .mockImplementation(createInternalHookEventPayload);
     internalHookMocks.triggerInternalHook.mockReset();
-    sessionStoreMocks.currentEntry = undefined;
-    sessionStoreMocks.entriesBySessionKey.clear();
+    store.currentEntry = undefined;
+    store.entriesBySessionKey.clear();
     const readSessionEntry = (scope: unknown) => {
       if (
         !scope ||
@@ -194,94 +189,495 @@ describe("dispatchReplyFromConfig ACP controller turns", () => {
       ) {
         throw new Error("Expected session lookup scope");
       }
-      return sessionStoreMocks.entriesBySessionKey.get(scope.sessionKey);
+      return store.entriesBySessionKey.get(scope.sessionKey);
     };
-    sessionStoreMocks.loadSessionEntry.mockReset().mockImplementation(readSessionEntry);
-    sessionStoreMocks.loadSessionStoreEntry.mockReset().mockImplementation(readSessionEntry);
-    sessionStoreMocks.resolveSessionStorePathCore
-      .mockReset()
-      .mockReturnValue("/tmp/mock-sessions.json");
-    acpMocks.listAcpSessionEntries.mockReset().mockResolvedValue([]);
-    acpMocks.readAcpSessionEntry.mockReset().mockReturnValue(null);
-    acpMocks.upsertAcpSessionMeta.mockReset().mockResolvedValue(null);
-    acpMocks.requireAcpRuntimeBackend.mockReset();
+    for (const load of [store.loadSessionEntry, store.loadSessionStoreEntry]) {
+      load.mockReset().mockImplementation(readSessionEntry);
+    }
+    store.resolveSessionStorePathCore.mockReset().mockReturnValue(mockSessionStorePath);
     sessionBindingMocks.listBySession.mockReset().mockReturnValue([]);
     sessionBindingMocks.resolveByConversation.mockReset().mockReturnValue(null);
   });
 
-  it("queues a channel ACP prompt behind a running ACP turn in the session mailbox", async () => {
-    mockAcpSession(acpKey);
-    const gated = createGatedRuntime();
-    acpMocks.requireAcpRuntimeBackend.mockReturnValue({ id: "acpx", runtime: gated.runtime });
-    // An agent RPC turn holds the session without a channel dispatch admission ticket.
-    const agentTurn = manager.runTurn({
-      admittedRunContext: createTestAdmittedRunContext("agent-run"),
-      cfg,
-      sessionKey: acpKey,
-      provenance: "system",
-      text: "agent",
-      mode: "prompt",
-      requestId: "agent-run",
-    });
-    let prompt: ReturnType<typeof dispatchTo> | undefined;
-    try {
-      await gated.entered("agent", agentTurn);
-      let input: SessionControllerInput | undefined;
-      prompt = dispatchTo(acpKey, "prompt", {
-        onSourceReserved: (reserved) => {
-          input = reserved;
-        },
+  it.for(["accepted", "persistence-failed", "closed"] as const)(
+    "settles a bound channel answer without replay: %s",
+    async (outcome, { signal }) => {
+      const { dispatchInboundMessageWithRoutedChannelDispatcher } = await import("../dispatch.js");
+      mockAcpSession(acpKey);
+      const boundAt = Date.now();
+      sessionBindingMocks.resolveByConversation.mockImplementation((conversation) => ({
+        bindingId: `binding-${conversation.conversationId}`,
+        targetSessionKey: acpKey,
+        targetKind: "session",
+        status: "active",
+        boundAt,
+        conversation,
+      }));
+      const promptDelivered = createDeferred();
+      const response = createDeferred<unknown>();
+      const release = createDeferred();
+      const cancel = new AbortController();
+      const runtime = createAcpRuntime([]);
+      const started: string[] = [];
+      runtime.runTurn.mockImplementation(async function* (input) {
+        started.push(input.text);
+        if (input.text === "ask") {
+          if (!input.onElicitation) {
+            throw new Error("missing ACP elicitation handler");
+          }
+          response.resolve(
+            await input.onElicitation(
+              {
+                mode: "form",
+                sessionId: "acp-session",
+                toolCallId: "color",
+                message: "Choose a color",
+                requestedSchema: {
+                  type: "object",
+                  properties: {
+                    question_0: {
+                      type: "string",
+                      title: "Color",
+                      oneOf: [
+                        { const: "Red", title: "Red" },
+                        { const: "Blue", title: "Blue" },
+                      ],
+                    },
+                    question_0_custom: { type: "string", title: "Other" },
+                  },
+                },
+              },
+              { requestId: "color", signal: cancel.signal },
+            ),
+          );
+          await release.promise;
+        }
+        yield { type: "done" };
       });
-      // The prompt waits for its mailbox claim; it never enters a turn beside the agent turn.
-      await vi.waitFor(() => expect(input?.phase).toBe("waiting"), { timeout: 10_000 });
-      expect(replyDispatchEntries).toEqual([]);
-      gated.release("agent");
-      await agentTurn;
-      await gated.entered("prompt", prompt);
-      gated.release("prompt");
-      await prompt;
-      expect(gated.started).toEqual(["agent", "prompt"]);
+      acpMocks.requireAcpRuntimeBackend.mockReturnValue({ id: "acpx", runtime });
+      const answerSettled = vi.fn();
+      const errors: string[] = [];
+      const dispatches: Promise<unknown>[] = [];
+      const send = (
+        body: string,
+        recorder?: ReturnType<typeof createUserTurnTranscriptRecorder>,
+        channel = "C1",
+      ) => {
+        const ctx = buildTestCtx({
+          Provider: "discord",
+          Surface: "discord",
+          OriginatingChannel: "discord",
+          AccountId: "default",
+          From: channel,
+          To: channel,
+          SenderId: "U1",
+          SessionKey: `agent:main:discord:channel:${channel}`,
+          Body: body,
+          RawBody: body,
+          CommandBody: body,
+          BodyForAgent: body,
+          MessageSid: `m-${body}`,
+        });
+        const dispatch = dispatchInboundMessageWithRoutedChannelDispatcher({
+          ctx,
+          cfg,
+          replyOptions: { userTurnTranscriptRecorder: recorder },
+          dispatcherOptions: {
+            deliver: async (payload) => {
+              if (payload.isError && payload.text) {
+                errors.push(payload.text);
+              }
+              if (payload.text?.includes("Red")) {
+                promptDelivered.resolve();
+              }
+            },
+            onSettled: body === "1" ? answerSettled : undefined,
+          },
+        });
+        dispatches.push(dispatch);
+        return dispatch;
+      };
+      const previousBroker = getEmbeddedQuestionBroker();
+      const wasEmbedded = isEmbeddedMode();
+      const broker = new EmbeddedQuestionBroker(createTestGatewayScheduler());
+      setEmbeddedMode(true);
+      setEmbeddedQuestionBroker(broker);
+      const first = send("ask");
+      onTestFinished(() => {
+        broker.stop();
+        setEmbeddedQuestionBroker(previousBroker);
+        setEmbeddedMode(wasEmbedded);
+      });
+      onTestFinished(async () => {
+        cancel.abort();
+        release.resolve();
+        await Promise.allSettled(dispatches);
+      });
+      await withinTest(promptDelivered.promise, signal);
+      if (outcome === "closed") {
+        const { id } = expectDefined(broker.list().questions[0], "open ACP question");
+        const resolve = broker.resolve.bind(broker);
+        vi.spyOn(broker, "resolve").mockImplementationOnce((params) => {
+          resolve({ id, cancel: true });
+          return resolve(params);
+        });
+        const answer = send("1");
+        await withinTest(response.promise, signal);
+        await nextEventLoopTurn();
+        expect(errors).toEqual([]);
+        release.resolve();
+        await withinTest(Promise.all([first, answer]), signal);
+        expect(errors).toEqual(["The question is no longer available for this answer."]);
+        expect(started).toEqual(["ask"]);
+        return;
+      }
+      if (outcome === "persistence-failed") {
+        const recorder = createUserTurnTranscriptRecorder({
+          input: { text: "1" },
+          target: () => undefined,
+        });
+        const persist = vi
+          .spyOn(recorder, "persistApproved")
+          .mockRejectedValue(new Error("fixture persistence failed"));
+        const answer = send("1", recorder);
+        await expect(withinTest(answer, signal)).rejects.toThrow(/^fixture persistence failed$/);
+        expect(persist).toHaveBeenCalledOnce();
+        cancel.abort();
+        release.resolve();
+        await withinTest(first, signal);
+        await withinTest(send("1"), signal);
+        await withinTest(send("next"), signal);
+        expect(started).toEqual(["ask", "next"]);
+        return;
+      }
+      const otherChannel = send("2", undefined, "C2");
+      await vi.waitFor(() => expect(replyDispatchEntries).toEqual([acpKey, acpKey]));
+      const answer = send("1");
+      expect(await withinTest(response.promise, signal)).toEqual({
+        action: "accept",
+        content: { question_0: "Red" },
+      });
+      await withinTest(answer, signal);
+      expect(answerSettled).toHaveBeenCalledOnce();
+      release.resolve();
+      await withinTest(Promise.all([first, otherChannel]), signal);
+      await withinTest(send("next"), signal);
+      expect(started).toEqual(["ask", "2", "next"]);
+    },
+  );
+
+  it.each(["tool result", "thought", "noise"] as const)(
+    "tracks ACP reply progress when the backend emits %s",
+    async (activity) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const start = Date.now();
+      const observed = createDispatchGate();
+      const runtime = createAcpRuntime([]);
+      const completed: AcpRuntimeEvent = {
+        type: "tool_call",
+        toolCallId: "tool-1",
+        status: "completed",
+        text: "fixture result",
+      };
+      runtime.runTurn.mockImplementation(async function* () {
+        vi.setSystemTime(start + 60_000);
+        yield completed;
+        vi.setSystemTime(start + 300_000);
+        if (activity === "tool result") {
+          yield { ...completed, toolCallId: "tool-2" };
+        } else if (activity === "thought") {
+          yield { type: "text_delta", text: "Working in ACP", stream: "thought" };
+        } else {
+          yield completed;
+          yield { ...completed, status: "in_progress" };
+          yield { type: "tool_call", status: "in_progress", text: "unidentified tool" };
+          yield { type: "text_delta", text: " " };
+          yield { type: "status", text: "usage update", tag: "usage_update" };
+        }
+        await observed.wait();
+        yield { type: "done" };
+      });
+      mockAcpSession(acpKey);
+      acpMocks.requireAcpRuntimeBackend.mockReturnValue({ id: "acpx", runtime });
+      let source: SessionControllerInput | undefined;
+      const turn = dispatchTo(acpKey, activity, (input) => {
+        source = input;
+      });
+      try {
+        await awaitGateBeforeSettlement(observed.started, turn, "ACP output was not consumed");
+        const watchdog = source?.claim?.operation?.watchdog;
+        expect(watchdog?.snapshot().semanticProgressAtMs).toBe(
+          start + (activity === "noise" ? 60_000 : 300_000),
+        );
+        vi.setSystemTime(start + 435_000);
+        expect(watchdog?.decide().action).toBe(activity === "noise" ? "stop" : "observe");
+        observed.resolve();
+        await turn;
+      } finally {
+        observed.resolve();
+        await Promise.allSettled([turn]);
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("keeps a quiet ACP tool call alive past the semantic stall window and delivers the final reply", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const start = Date.now();
+    const toolStarted = createDispatchGate();
+    const toolCompleted = createDispatchGate();
+    const runtime = createAcpRuntime([]);
+    runtime.runTurn.mockImplementation(async function* () {
+      vi.setSystemTime(start + 10_000);
+      yield {
+        type: "tool_call",
+        tag: "tool_call",
+        toolCallId: "long-tool",
+        status: "in_progress",
+        kind: "execute",
+        title: "cargo build",
+        text: "Running cargo build",
+      };
+      await toolStarted.wait();
+      vi.setSystemTime(start + 10 * 60_000);
+      yield {
+        type: "tool_call",
+        tag: "tool_call_update",
+        toolCallId: "long-tool",
+        status: "completed",
+        kind: "execute",
+        text: "Build finished",
+      };
+      await toolCompleted.wait();
+      yield { type: "text_delta", text: "Build succeeded." };
+      yield { type: "done" };
+    });
+    mockAcpSession(acpKey);
+    acpMocks.requireAcpRuntimeBackend.mockReturnValue({ id: "acpx", runtime });
+    const dispatcher = createDispatcher();
+    let source: SessionControllerInput | undefined;
+    const turn = dispatchTo(
+      acpKey,
+      "run long build",
+      (input) => {
+        source = input;
+      },
+      dispatcher,
+    );
+    try {
+      await awaitGateBeforeSettlement(toolStarted.started, turn, "ACP tool start was not consumed");
+      const operation = expectDefined(source?.claim?.operation, "ACP reply operation");
+      const watchdog = operation.watchdog;
+      expect(watchdog.snapshot().semanticProgressAtMs).toBe(start);
+      expect(watchdog.snapshot().tools).toEqual([
+        expect.objectContaining({
+          toolCallId: "long-tool",
+          toolName: "acp:execute",
+          startedAtMs: start + 10_000,
+          deadlineAtMs: start + 10_000 + SESSION_WATCHDOG_QUIET_TOOL_MS,
+        }),
+      ]);
+      // Cross the ordinary 6-minute semantic stall window while the tool stays quiet.
+      vi.setSystemTime(start + 435_000);
+      expect((await watchdog.tick()).action).toBe("observe");
+      expect(operation.abortSignal.aborted).toBe(false);
+
+      toolStarted.resolve();
+      await awaitGateBeforeSettlement(
+        toolCompleted.started,
+        turn,
+        "ACP tool completion was not consumed",
+      );
+      expect(watchdog.snapshot().tools).toEqual([]);
+      expect(watchdog.snapshot().semanticProgressAtMs).toBe(start + 10 * 60_000);
+      expect(watchdog.snapshot().lastProgressReason).toBe("acp:tool_completed");
+
+      toolCompleted.resolve();
+      await turn;
+      expect(dispatcher.sendFinalReply).toHaveBeenCalledWith(
+        expect.objectContaining({ text: "Build succeeded." }),
+      );
+      expect(dispatcher.sendFinalReply).not.toHaveBeenCalledWith(
+        expect.objectContaining({ isError: true }),
+      );
     } finally {
-      gated.release("agent");
-      gated.release("prompt");
-      await Promise.allSettled([agentTurn, prompt]);
+      toolStarted.resolve();
+      toolCompleted.resolve();
+      await Promise.allSettled([turn]);
+      vi.useRealTimers();
     }
   });
 
-  it("serializes a bound conversation's ACP turn on the target session controller", async () => {
-    const sourceKey = "agent:main:discord:channel:C1";
-    mockAcpSession(acpKey);
-    sessionBindingMocks.resolveByConversation.mockReturnValue({
-      bindingId: "binding-controller",
-      targetSessionKey: acpKey,
-      targetKind: "session",
-      status: "active",
-      boundAt: Date.now(),
-      conversation: { channel: "discord", accountId: "default", conversationId: "C1" },
-    });
-    const gated = createGatedRuntime();
-    acpMocks.requireAcpRuntimeBackend.mockReturnValue({ id: "acpx", runtime: gated.runtime });
-    const bound = dispatchTo(sourceKey, "bound");
-    let direct: ReturnType<typeof dispatchTo> | undefined;
-    try {
-      await gated.entered("bound", bound);
-      sessionBindingMocks.resolveByConversation.mockReturnValue(null);
-      direct = dispatchTo(acpKey, "direct");
+  it("stops a hung ACP tool call once the quiet-tool allowance from its first running update expires", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const start = Date.now();
+    const updatesConsumed = createDispatchGate();
+    let runtimeSignalAborted = false;
+    const runtime = createAcpRuntime([]);
+    runtime.runTurn.mockImplementation(async function* (input) {
+      vi.setSystemTime(start + 60_000);
+      yield {
+        type: "tool_call",
+        tag: "tool_call",
+        toolCallId: "hung-tool",
+        status: "pending",
+        kind: "execute",
+        text: "Starting hung tool",
+      };
+      vi.setSystemTime(start + 300_000);
+      yield {
+        type: "tool_call",
+        tag: "tool_call_update",
+        toolCallId: "hung-tool",
+        status: "in_progress",
+        kind: "execute",
+        text: "Still running",
+      };
+      vi.setSystemTime(start + 600_000);
+      yield {
+        type: "tool_call",
+        tag: "tool_call_update",
+        toolCallId: "hung-tool",
+        status: "in_progress",
+        kind: "execute",
+        text: "Still running",
+      };
+      await updatesConsumed.wait();
       await new Promise<void>((resolve) => {
-        setImmediate(resolve);
+        if (input.signal?.aborted) {
+          runtimeSignalAborted = true;
+          resolve();
+          return;
+        }
+        input.signal?.addEventListener(
+          "abort",
+          () => {
+            runtimeSignalAborted = true;
+            resolve();
+          },
+          { once: true },
+        );
       });
-      // The source-keyed dispatch holds the target's controller turn, not only its runtime actor.
-      expect(replyDispatchEntries).toEqual([acpKey]);
-      gated.release("bound");
-      await bound;
-      await gated.entered("direct", direct);
-      gated.release("direct");
-      await direct;
-      expect(gated.started).toEqual(["bound", "direct"]);
+      yield { type: "done", status: "cancelled", stopReason: "cancel" };
+    });
+    mockAcpSession(acpKey);
+    acpMocks.requireAcpRuntimeBackend.mockReturnValue({ id: "acpx", runtime });
+    let source: SessionControllerInput | undefined;
+    const turn = dispatchTo(acpKey, "run hung tool", (input) => {
+      source = input;
+    });
+    try {
+      await awaitGateBeforeSettlement(
+        updatesConsumed.started,
+        turn,
+        "ACP tool updates were not consumed",
+      );
+      const operation = expectDefined(source?.claim?.operation, "ACP reply operation");
+      const watchdog = operation.watchdog;
+      const expectedDeadline = start + 300_000 + SESSION_WATCHDOG_QUIET_TOOL_MS;
+      expect(watchdog.snapshot().semanticProgressAtMs).toBe(start);
+      expect(watchdog.snapshot().tools).toEqual([
+        expect.objectContaining({
+          toolCallId: "hung-tool",
+          toolName: "acp:execute",
+          startedAtMs: start + 300_000,
+          deadlineAtMs: expectedDeadline,
+        }),
+      ]);
+      updatesConsumed.resolve();
+
+      vi.setSystemTime(expectedDeadline - 1);
+      expect((await watchdog.tick()).action).toBe("observe");
+      expect(operation.abortSignal.aborted).toBe(false);
+
+      vi.setSystemTime(expectedDeadline);
+      expect(watchdog.decide()).toMatchObject({
+        action: "stop",
+        reason: "semantic_stall",
+        deadlineAtMs: expectedDeadline,
+      });
+      await watchdog.tick();
+      expect(operation.abortSignal.aborted).toBe(true);
+      expect(operation.recoveryClassification).toBe("semantic_stall");
+      expect(operation.result).toMatchObject({ kind: "failed", code: "run_stalled" });
+      expect(readSessionWatchdogFailure(operation.abortSignal.reason)).toMatchObject({
+        staleReason: "no_activity",
+        pendingTools: [
+          expect.objectContaining({
+            toolCallId: "hung-tool",
+            toolName: "acp:execute",
+            explicitDeadline: false,
+          }),
+        ],
+      });
+
+      await turn;
+      await operation.ownerSettlement;
+      expect(runtimeSignalAborted).toBe(true);
+      expect(watchdog.snapshot().tools).toEqual([]);
     } finally {
-      gated.release("bound");
-      gated.release("direct");
-      await Promise.allSettled([bound, direct]);
+      updatesConsumed.resolve();
+      await Promise.allSettled([turn]);
+      vi.useRealTimers();
     }
   });
+
+  it.each(["agent", "bound"] as const)(
+    "serializes channel dispatch behind a %s ACP turn",
+    async (first) => {
+      mockAcpSession(acpKey);
+      const gated = createGatedRuntime();
+      acpMocks.requireAcpRuntimeBackend.mockReturnValue({ id: "acpx", runtime: gated.runtime });
+      if (first === "bound") {
+        sessionBindingMocks.resolveByConversation.mockReturnValue({
+          bindingId: "binding-controller",
+          targetSessionKey: acpKey,
+          targetKind: "session",
+          status: "active",
+          boundAt: Date.now(),
+          conversation: { channel: "discord", accountId: "default", conversationId: "C1" },
+        });
+      }
+      const firstTurn =
+        first === "bound"
+          ? dispatchTo("agent:main:discord:channel:C1", first)
+          : manager.runTurn({
+              admittedRunContext: createTestAdmittedRunContext("agent-run"),
+              cfg,
+              sessionKey: acpKey,
+              provenance: "system",
+              text: "agent",
+              mode: "prompt",
+              requestId: "agent-run",
+            });
+      const second = first === "agent" ? "prompt" : "direct";
+      let pending: ReturnType<typeof dispatchTo> | undefined;
+      try {
+        await gated.entered(first, firstTurn);
+        sessionBindingMocks.resolveByConversation.mockReturnValue(null);
+        let input: SessionControllerInput | undefined;
+        pending = dispatchTo(acpKey, second, (reserved) => {
+          input = reserved;
+        });
+        if (first === "agent") {
+          await vi.waitFor(() => expect(input?.phase).toBe("waiting"), { timeout: 10_000 });
+        } else {
+          await new Promise<void>((resolve) => {
+            setImmediate(resolve);
+          });
+        }
+        expect(replyDispatchEntries).toEqual(first === "agent" ? [] : [acpKey]);
+        gated.release(first);
+        await firstTurn;
+        await gated.entered(second, pending);
+        gated.release(second);
+        await pending;
+        expect(gated.started).toEqual([first, second]);
+      } finally {
+        gated.release(first);
+        gated.release(second);
+        await Promise.allSettled([firstTurn, pending]);
+      }
+    },
+  );
 });

@@ -42,12 +42,10 @@ export async function resolveNativeSessionBindingWithAuthority<TBinding>(
   );
 }
 
-/** The caller releases its captured lineage after the binding's final use and cleanup. */
 export async function resolvePreparedNativeSessionBinding<TBinding>(
   params: Omit<NativeSessionBindingResolveOptions<TBinding>, "authority" | "generation"> & {
     authority?: PreparedNativeSessionBindingAuthority;
     generation?: PreparedNativeSessionGenerationOperations;
-    /** Transfer a prior capture for this target, including cleanup on admission failure. */
     generationAuthority?: RetainedNativeSessionGenerationAuthority;
     readBinding: (sessionId?: string) => Promise<TBinding | undefined>;
   },
@@ -179,7 +177,6 @@ async function resolveNativeSessionBindingOwner<TBinding>(
   return { binding, authority };
 }
 
-/** Let the authoritative OpenClaw generation adopt its predecessor or reclaim a stale row. */
 export async function reclaimNativeSessionGenerationWithAuthority(
   params: NativeSessionGenerationParams & {
     generation: PreparedNativeSessionGenerationOperations;
@@ -201,24 +198,14 @@ export async function reclaimNativeSessionGenerationWithAuthority(
   }
 }
 
-/** Select lineage once; the session owner publishes every in-process change until release. */
 export async function retainNativeSessionGenerationAuthority(
   params: NativeSessionGenerationParams,
 ) {
   params.assertCurrent?.();
-  const read = {
-    agentId: params.target.agentId,
-    sessionKey: params.target.sessionKey?.trim() ?? "",
-    storePath:
-      params.storePath?.trim() ||
-      resolveSessionStorePathCore(params.config?.session?.store, {
-        agentId: params.target.agentId,
-      }),
-  };
+  const read = resolveGenerationRead(params);
   let captured:
     | Awaited<ReturnType<typeof captureSessionEntryCurrentCheckAsyncInternal>>
     | undefined;
-  let failed = false;
   try {
     if (read.sessionKey) {
       captured = await captureSessionEntryCurrentCheckAsyncInternal({
@@ -228,17 +215,15 @@ export async function retainNativeSessionGenerationAuthority(
       });
     }
     params.assertCurrent?.();
-  } catch {
+  } catch (error) {
     captured?.release();
-    captured = undefined;
     params.assertCurrent?.();
-    failed = true;
+    throw error;
   }
-  const entry = failed ? null : captured?.entry;
+  const entry = captured?.entry;
   const current = entry?.sessionId === params.target.sessionId;
   const state = entry === undefined ? "ephemeral" : current ? "current" : "superseded";
   const previousSessionId = current ? entry?.previousSessionId : undefined;
-  // An unpersisted target has no selected lineage; later creation does not adopt it implicitly.
   if (state !== "current") {
     captured?.release();
     captured = undefined;
@@ -273,7 +258,7 @@ export async function retainNativeSessionGenerationAuthority(
     entryChecks: entryCurrent
       ? [
           {
-            source: entryCurrent.source,
+            source: { ...entryCurrent.source, projection: "lineage" },
             assertCurrent: (facts) => {
               if (!active) {
                 refuse();
@@ -326,15 +311,7 @@ export async function prepareNativeSessionGenerationAuthority(
 async function prepareNativeSessionGenerationAuthorityInternal(
   params: NativeSessionGenerationParams,
 ) {
-  const read = {
-    agentId: params.target.agentId,
-    sessionKey: params.target.sessionKey?.trim() ?? "",
-    storePath:
-      params.storePath?.trim() ||
-      resolveSessionStorePathCore(params.config?.session?.store, {
-        agentId: params.target.agentId,
-      }),
-  };
+  const read = resolveGenerationRead(params);
   const entry = await (async () => {
     try {
       return read.sessionKey
@@ -376,7 +353,6 @@ type NativeSessionGenerationAuthority = Awaited<
   ReturnType<typeof prepareNativeSessionGenerationAuthority>
 >;
 
-/** Backend storage translates these decisions into its own record schema and native policy. */
 export type NativeSessionGenerationOperationsV2<
   TAuthority extends NativeSessionBindingAuthority = NativeSessionBindingAuthority,
 > = {
@@ -417,4 +393,16 @@ async function reclaimPreparedGeneration<TAuthority extends NativeSessionBinding
     return false;
   }
   return params.generation.reclaim(plan.expectedPreviousSessionId, authority.authority);
+}
+
+function resolveGenerationRead(params: NativeSessionGenerationParams) {
+  return {
+    agentId: params.target.agentId,
+    sessionKey: params.target.sessionKey?.trim() ?? "",
+    storePath:
+      params.storePath?.trim() ||
+      resolveSessionStorePathCore(params.config?.session?.store, {
+        agentId: params.target.agentId,
+      }),
+  };
 }

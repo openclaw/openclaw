@@ -1,8 +1,60 @@
 import { SdkError, SdkErrorCode, type Transport } from "@modelcontextprotocol/client";
-import type { OpenClawStdioClientTransport } from "./mcp-stdio-transport.js";
+import {
+  collectErrorGraphCandidates,
+  readErrorCauses,
+} from "@openclaw/normalization-core/error-coercion";
+import { OpenClawStreamableHTTPClientTransport } from "./mcp-http-transport.js";
+import { OpenClawStdioClientTransport } from "./mcp-stdio-transport.js";
 
-/** Observe the one disposable legacy probe without changing SDK negotiation policy. */
-export function observeNativeMcpProbe(transport: OpenClawStdioClientTransport) {
+type NativeMcpProbe = {
+  canRestartLegacy(error: unknown): boolean;
+  detach(): void;
+};
+
+function observeHttpProbe(transport: OpenClawStreamableHTTPClientTransport): NativeMcpProbe {
+  let probing = false;
+  const methods: {
+    send: (
+      this: OpenClawStreamableHTTPClientTransport,
+      ...args: Parameters<Transport["send"]>
+    ) => ReturnType<Transport["send"]>;
+  } = transport;
+  const originalSend = methods.send;
+  const send: Transport["send"] = function (message, options) {
+    probing = "method" in message && message.method === "server/discover";
+    return originalSend.call(transport, message, options);
+  };
+  methods.send = send;
+  return {
+    canRestartLegacy(error) {
+      if (!probing || transport.protocolVersion || transport.postRefused !== false) {
+        return false;
+      }
+      return collectErrorGraphCandidates(error, readErrorCauses).some(
+        (cause) =>
+          (cause instanceof SdkError &&
+            (cause.code === SdkErrorCode.EraNegotiationFailed ||
+              cause.code === SdkErrorCode.RequestTimeout)) ||
+          (cause instanceof DOMException && cause.name === "TimeoutError"),
+      );
+    },
+    detach: () => {
+      if (methods.send === send) {
+        methods.send = originalSend;
+      }
+    },
+  };
+}
+
+export function observeNativeMcpProbe(transport: OpenClawStdioClientTransport): NativeMcpProbe;
+export function observeNativeMcpProbe(transport: Transport): NativeMcpProbe | undefined;
+export function observeNativeMcpProbe(transport: Transport): NativeMcpProbe | undefined {
+  if (transport instanceof OpenClawStreamableHTTPClientTransport) {
+    return observeHttpProbe(transport);
+  }
+  if (!(transport instanceof OpenClawStdioClientTransport)) {
+    return undefined;
+  }
   let closeRequested = false;
   let spontaneousExit = false;
   let failedIo = false;
@@ -48,8 +100,6 @@ export function observeNativeMcpProbe(transport: OpenClawStdioClientTransport) {
   transport.addEventListener("error", onerror);
   return {
     canRestartLegacy(error: unknown): boolean {
-      // Custom stdio transports probe in place. An unrecognized pre-initialize
-      // request may exit the child; cleanup-triggered exits are not era evidence.
       return (
         error instanceof SdkError &&
         error.code === SdkErrorCode.EraNegotiationFailed &&
@@ -58,7 +108,6 @@ export function observeNativeMcpProbe(transport: OpenClawStdioClientTransport) {
       );
     },
     detach(): void {
-      // Protocol.connect may retain the send wrapper in its own handlers.
       observing = false;
       if (transport.close === close) {
         transport.close = originalClose;

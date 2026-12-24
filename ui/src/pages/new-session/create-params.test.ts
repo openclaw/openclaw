@@ -1,8 +1,13 @@
 // @vitest-environment node
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ApplicationContext } from "../../app/context.ts";
+import type { SessionCreateParams } from "../../lib/sessions/create.ts";
 import { NewSessionCapabilities } from "./capabilities.ts";
-import { buildDraftSessionCreateParams } from "./create-params.ts";
+import type { NewSessionVisibility } from "./create-params.ts";
+import { buildSelectedSessionCreateParams } from "./draft-create-params.ts";
+import { createRepositoryFixture } from "./draft-place-state.test-support.ts";
+
+afterEach(() => vi.restoreAllMocks());
 
 describe("create-as-draft availability", () => {
   const capabilities = new NewSessionCapabilities(
@@ -29,14 +34,50 @@ describe("create-as-draft availability", () => {
   });
 });
 
-type Draft = Parameters<typeof buildDraftSessionCreateParams>[0];
+type Draft = Omit<SessionCreateParams, "visibility"> & {
+  visibility?: NewSessionVisibility;
+  deferInitialTurn?: boolean;
+  workspace?: string;
+  baseRef?: string;
+};
 function expectParams(input: Partial<Draft>, output: object) {
-  expect(
-    buildDraftSessionCreateParams({ agentId: "main", message: "task", worktree: false, ...input }),
-  ).toEqual({ agentId: "main", message: "task", ...output });
+  const { state, browser } = createRepositoryFixture();
+  vi.spyOn(state, "agentId", "get").mockReturnValue(input.agentId ?? "main");
+  vi.spyOn(state, "remotePlacement", "get").mockReturnValue(input.deferInitialTurn ?? false);
+  vi.spyOn(state, "remoteRepository", "get").mockReturnValue(input.repository);
+  vi.spyOn(state, "deviceFolder", "get").mockReturnValue(input.deviceFolder);
+  vi.spyOn(state, "worktree", "get").mockReturnValue(input.worktree ?? false);
+  vi.spyOn(state, "freshWorkspace", "get").mockReturnValue(input.worktreeSource === "empty");
+  vi.spyOn(state, "baseRef", "get").mockReturnValue(input.baseRef ?? "");
+  vi.spyOn(state, "worktreeName", "get").mockReturnValue(input.worktreeName ?? "");
+  vi.spyOn(state, "folder", "get").mockReturnValue(input.cwd ?? "");
+  vi.spyOn(state, "workspacePath").mockReturnValue(input.workspace ?? "");
+  vi.spyOn(browser, "projectId", "get").mockReturnValue(input.projectId ?? "");
+  vi.spyOn(browser, "remoteProject", "get").mockReturnValue(
+    input.projectGitUrl ? { identity: "fixture", cloneUrl: input.projectGitUrl } : null,
+  );
+  vi.spyOn(state.modelControl, "modelForSubmission").mockReturnValue(input.model ?? "");
+  Object.assign(state.modelControl, {
+    agentRuntime: input.agentRuntime,
+    contextWindow: input.contextWindow ?? "",
+    thinkingLevel: input.thinkingLevel ?? "",
+    fastMode: input.fastMode,
+    cyberAccessProgram: input.cyberAccessProgram,
+  });
+  try {
+    expect(
+      buildSelectedSessionCreateParams(state, {
+        ...input,
+        message: input.message ?? "task",
+        visibility: input.visibility ?? "normal",
+      }),
+    ).toEqual({ agentId: "main", message: "task", ...output });
+  } finally {
+    state.modelControl.reset();
+  }
 }
 
-describe("buildDraftSessionCreateParams", () => {
+describe("buildSelectedSessionCreateParams", () => {
   const repository = { url: "https://github.com/openclaw/openclaw.git", ref: "release" };
   const checkout = {
     projectId: "old-clone",
@@ -54,6 +95,7 @@ describe("buildDraftSessionCreateParams", () => {
     contextWindow: "200k",
     thinkingLevel: "high",
     fastMode: true,
+    cyberAccessProgram: "daybreak_blue" as const,
   };
   const toolOverrides = {
     mcpServers: { github: false },
@@ -61,12 +103,25 @@ describe("buildDraftSessionCreateParams", () => {
     webSearch: false,
   };
   it.each([
+    ["Plan the release", undefined],
+    [`[Please review the release notes](https://example.test/${"x".repeat(1_100)})`, undefined],
+    [
+      `https://example.test/${"x".repeat(1_100)} review this`,
+      `https://example.test/${"x".repeat(1_100)}`.slice(0, 1_000),
+    ],
+  ] as const)("classifies the full deferred opening %s", (message, titleSource) => {
+    expectParams(
+      { message, deferInitialTurn: true },
+      { message: "", ...(titleSource ? { titleSource } : {}) },
+    );
+  });
+  it.each([
     [
       "creates a device folder without leaking another workspace source",
       {
         ...checkout,
         repository,
-        message: "Work here",
+        message: "Work in this folder",
         deferInitialTurn: true,
         deviceFolder: { deviceId: "runner", path: " /srv/existing project " },
         worktree: true,
@@ -74,7 +129,7 @@ describe("buildDraftSessionCreateParams", () => {
       },
       {
         message: "",
-        titleSource: "Work here",
+        titleSource: "Work in this folder",
         deviceFolder: { deviceId: "runner", path: "/srv/existing project" },
       },
     ],
@@ -95,7 +150,7 @@ describe("buildDraftSessionCreateParams", () => {
       {
         ...checkout,
         repository,
-        message: `${"x".repeat(999)}🦞 longer prompt`,
+        message: `${"x".repeat(999)}🦞 longer source prompt`,
         deferInitialTurn: true,
         worktree: true,
       },
@@ -116,7 +171,7 @@ describe("buildDraftSessionCreateParams", () => {
       { message: "", attachments },
       { message: "", attachments },
     ],
-    ["includes model, context-window, thinking, and fast overrides", overrides, overrides],
+    ["includes model, context-window, thinking, fast, and access overrides", overrides, overrides],
     [
       "includes capability overrides in the atomic create request",
       { toolOverrides },
@@ -129,6 +184,7 @@ describe("buildDraftSessionCreateParams", () => {
         contextWindow: "200k",
         thinkingLevel: "medium",
         fastMode: true,
+        cyberAccessProgram: "daybreak_blue",
         catalogId: "claude",
       },
       { catalogId: "claude" },

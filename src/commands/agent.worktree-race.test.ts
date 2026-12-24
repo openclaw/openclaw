@@ -1,19 +1,15 @@
-import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { promisify } from "node:util";
 import { withTempHome } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "./agent-command.test-mocks.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { prepareAgentCommandExecution } from "../agents/command/prepare.js";
+import { waitForGate } from "../agents/entered-gate.test-support.js";
 import { holdWorkspacePreparationSnapshot } from "../agents/workspace-preparation-queue.test-support.js";
 import { ensureAgentWorkspace } from "../agents/workspace.js";
-import { getRegistryWorktree } from "../agents/worktrees/registry.test-support.js";
+import { initializeGitFixture } from "../agents/worktrees/git-fixture.test-support.js";
+import { updateRegistryWorktree } from "../agents/worktrees/registry.js";
 import { managedWorktrees } from "../agents/worktrees/service.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { clearSessionStoreCacheForTest } from "../config/sessions/store-writer-state.js";
@@ -34,27 +30,10 @@ vi.mock("../config/io.js", () => ({
   readConfigFileSnapshotForWrite: configIoMocks.readConfigFileSnapshotForWrite,
 }));
 
-const execFileAsync = promisify(execFile);
 const runtime = createThrowingTestRuntime();
 const sessionKey = "agent:main:worktree-race";
 const actualWorkspace =
   await vi.importActual<typeof import("../agents/workspace.js")>("../agents/workspace.js");
-
-async function git(cwd: string, ...args: string[]): Promise<void> {
-  await execFileAsync("git", ["-C", cwd, ...args], { encoding: "utf8" });
-}
-
-async function initializeRepository(root: string): Promise<string> {
-  const repo = path.join(root, "repo");
-  await fs.mkdir(repo, { recursive: true });
-  await git(repo, "init", "-b", "main");
-  await git(repo, "config", "user.name", "OpenClaw Test");
-  await git(repo, "config", "user.email", "openclaw-test@example.invalid");
-  await fs.writeFile(path.join(repo, "README.md"), "base\n");
-  await git(repo, "add", "README.md");
-  await git(repo, "commit", "-m", "initial");
-  return await fs.realpath(repo);
-}
 
 function mockConfig(home: string) {
   const workspace = path.join(home, "openclaw");
@@ -76,7 +55,7 @@ function mockConfig(home: string) {
 async function createSessionWorktree(home: string, bind = false) {
   const { storePath } = mockConfig(home);
   const created = await managedWorktrees.create({
-    repoRoot: await initializeRepository(home),
+    repoRoot: await fs.realpath(await initializeGitFixture(home, "repo", "README.md", "base\n")),
     name: "race-session",
     baseRef: "main",
     ownerKind: "session",
@@ -113,7 +92,7 @@ describe("agent command worktree admission", () => {
     signal,
   }) => {
     const waitFor = (gate: PromiseLike<void>, operation: PromiseLike<unknown>, message: string) =>
-      withinTest(awaitGateBeforeSettlement(gate, operation, message), signal);
+      waitForGate(gate, operation, message, signal);
     await withTempHome(async (home) => {
       const { workspace: workspaceDir } = mockConfig(home);
       await fs.mkdir(workspaceDir);
@@ -186,13 +165,28 @@ describe("agent command worktree admission", () => {
     });
   });
 
-  it("fails closed before workspace setup when the session's bound worktree was removed", async () => {
+  it("restores a removed workspace for the turn, then admits its idle checkout", async () => {
     await withTempHome(async (home) => {
-      const { id } = await createSessionWorktree(home, true);
-      await managedWorktrees.remove({ id, reason: "manual-delete", allowSnapshotLoss: true });
-      expect(getRegistryWorktree(process.env, id)?.removedAt).toBeDefined();
-      await expect(prepareSession()).rejects.toThrow("managed worktree was removed");
-      expect(ensureAgentWorkspace).not.toHaveBeenCalled();
+      const { id, nested } = await createSessionWorktree(home, true);
+      const saved = path.join(nested, "saved.txt");
+      await fs.writeFile(saved, "saved command work\n");
+      await managedWorktrees.remove({ id, reason: "idle-gc" });
+      const restored = await prepareSession();
+      try {
+        expect(await fs.readFile(saved, "utf8")).toBe("saved command work\n");
+        expect(restored.runLease).toBeDefined();
+      } finally {
+        await restored.runLease?.release();
+      }
+      await updateRegistryWorktree(process.env, id, { lastActiveAt: 1 });
+      const prepared = await prepareSession();
+      try {
+        expect(await fs.readFile(saved, "utf8")).toBe("saved command work\n");
+        expect(prepared.runLease).toBeDefined();
+        expect(ensureAgentWorkspace).toHaveBeenCalled();
+      } finally {
+        await prepared.runLease?.release();
+      }
     });
   });
 });

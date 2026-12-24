@@ -12,6 +12,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const spawnMock = vi.hoisted(() => vi.fn());
 const spawnSyncMock = vi.hoisted(() => vi.fn());
 const actualSpawn = vi.hoisted((): { value?: typeof import("node:child_process").spawn } => ({}));
+const cleanupTimings = vi.hoisted(() => ({ forceKillAfterMs: 2_000, verifyAfterMs: 500 }));
+
+vi.mock("./posix-command-settlement.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./posix-command-settlement.js")>();
+  return {
+    ...actual,
+    createQaPosixCommandSettlement(
+      params: Parameters<typeof actual.createQaPosixCommandSettlement>[0],
+    ) {
+      return actual.createQaPosixCommandSettlement({ ...params, ...cleanupTimings });
+    },
+  };
+});
 
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
@@ -23,12 +36,9 @@ vi.mock("node:child_process", async (importOriginal) => {
   };
 });
 
-import { isProcessAlive, waitForDead } from "./process-wait.test-helper.js";
-import {
-  resetQaScenarioCommandCleanupTimings,
-  runQaScenarioCommandLifecycle,
-  setQaScenarioCommandCleanupTimings,
-} from "./test-file-scenario-command-lifecycle.js";
+import { isProcessAlive } from "../../test-support/process.test-support.js";
+import { waitForDead } from "./process-wait.test-helper.js";
+import { runQaScenarioCommandLifecycle } from "./test-file-scenario-command-lifecycle.js";
 
 type ParentSignal = "SIGINT" | "SIGTERM";
 type ParentHandler = (() => void) | ((signal: ParentSignal) => void);
@@ -83,7 +93,8 @@ function runCommand(
 
 describe.skipIf(process.platform === "win32")("qa scenario command real POSIX lifecycle", () => {
   afterEach(() => {
-    resetQaScenarioCommandCleanupTimings();
+    cleanupTimings.forceKillAfterMs = 2_000;
+    cleanupTimings.verifyAfterMs = 500;
     spawnMock.mockReset();
   });
 
@@ -99,7 +110,6 @@ describe.skipIf(process.platform === "win32")("qa scenario command real POSIX li
     const cleanup = () => {
       cleanupPromise ??= (async () => {
         if (signal.aborted && commandChild?.exitCode === null && commandChild.signalCode === null) {
-          // The held child owns this identity; its exit starts the product's graceful group cleanup.
           commandChild.kill("SIGTERM");
         }
         await pending?.catch(() => undefined);
@@ -107,18 +117,17 @@ describe.skipIf(process.platform === "win32")("qa scenario command real POSIX li
       })();
       return cleanupPromise;
     };
-    // Vitest abandons timed-out bodies; its hook must join the same finally cleanup.
     onTestFinished(cleanup);
     let stdout = "";
     spawnMock.mockImplementation((...args: Parameters<NonNullable<typeof actualSpawn.value>>) => {
       commandChild = spawnReal(...args);
       return commandChild;
     });
-    setQaScenarioCommandCleanupTimings({ killGraceMs: 100, forceSettleMs: 100 });
+    cleanupTimings.forceKillAfterMs = 100;
+    cleanupTimings.verifyAfterMs = 100;
     try {
       const descendantScript = [
         "process.on('SIGTERM', () => {});",
-        // Disconnect follows the leader's flushed write and exit, regardless of scheduling.
         "process.once('disconnect', () => process.stdout.write('delayed descendant output\\n'));",
         "process.send('ready');",
         "setInterval(() => {}, 1000);",
@@ -153,8 +162,6 @@ describe.skipIf(process.platform === "win32")("qa scenario command real POSIX li
       );
 
       expect(Date.now() - startedAt).toBeLessThan(1_500);
-      // The exact result proves cleanup succeeded. A later numeric PID probe can
-      // race PID reuse and inspect an unrelated process.
       expect(result).toEqual({
         exitCode: 7,
         signal: null,
@@ -186,13 +193,11 @@ describe.skipIf(process.platform === "win32")("qa scenario command real POSIX li
 
       const result = await runScript(root, leaderScript);
 
-      // The fixture writes its PID before stdout, which the settled result retains.
       descendantPid = Number.parseInt(await readFile(descendantPidPath, "utf8"), 10);
       expect(result).toMatchObject({ exitCode: 1, failureMessage: "stdio-drain-timeout" });
       expect(result.stdout).toContain("escaped descendant output");
       expect(isProcessAlive(descendantPid)).toBe(true);
     } finally {
-      // A true setsid descendant is outside the original PGID by design.
       if (descendantPid && isProcessAlive(descendantPid)) {
         process.kill(descendantPid, "SIGKILL");
         await waitForDead(descendantPid).catch(() => undefined);
@@ -204,8 +209,7 @@ describe.skipIf(process.platform === "win32")("qa scenario command real POSIX li
   it("cleans the command group before re-raising a parent SIGTERM", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "qa-command-parent-signal-"));
     const bundlePath = path.join(root, "test-file-scenario-command-lifecycle.mjs");
-    // Compile before the readiness window; a cold tsx child can exceed it under the full QA suite.
-    // Keep the real SDK helper implementations without unrelated barrel startup or SQL assets.
+    const settlementFixture = "qa-command-settlement-timing";
     await esbuild({
       alias: {
         "openclaw/plugin-sdk/process-runtime": sourcePath("../../../src/shared/pid-alive.ts"),
@@ -218,8 +222,26 @@ describe.skipIf(process.platform === "win32")("qa scenario command real POSIX li
       format: "esm",
       outfile: bundlePath,
       platform: "node",
+      plugins: [
+        {
+          name: settlementFixture,
+          setup(build) {
+            build.onResolve({ filter: /^\.\/posix-command-settlement\.js$/ }, () => ({
+              path: settlementFixture,
+              namespace: settlementFixture,
+            }));
+            build.onLoad({ filter: /.*/, namespace: settlementFixture }, () => ({
+              contents: [
+                `import { createQaPosixCommandSettlement as settle } from ${JSON.stringify(sourcePath("./posix-command-settlement.ts"))};`,
+                "export const createQaPosixCommandSettlement = params => settle({ ...params, forceKillAfterMs: 50, verifyAfterMs: 50 });",
+              ].join("\n"),
+              loader: "js",
+              resolveDir: sourcePath("./"),
+            }));
+          },
+        },
+      ],
       target: "node22",
-      // The plugin package tsconfig targets built SDK declarations; this fixture runs from source.
       tsconfig: sourcePath("../../../tsconfig.json"),
     });
     const moduleUrl = pathToFileURL(bundlePath).href;
@@ -236,8 +258,7 @@ describe.skipIf(process.platform === "win32")("qa scenario command real POSIX li
     }
     const connected = once(server, "connection", { signal: AbortSignal.timeout(10_000) });
     const controllerScript = [
-      `import { runQaScenarioCommandLifecycle, setQaScenarioCommandCleanupTimings } from ${JSON.stringify(moduleUrl)};`,
-      "setQaScenarioCommandCleanupTimings({ killGraceMs: 50, forceSettleMs: 50 });",
+      `import { runQaScenarioCommandLifecycle } from ${JSON.stringify(moduleUrl)};`,
       "const nested = [",
       "  \"process.on('SIGTERM', () => {});\",",
       `  ${JSON.stringify(`const socket = require('node:net').connect(${address.port}, '127.0.0.1');`)},`,
@@ -262,7 +283,6 @@ describe.skipIf(process.platform === "win32")("qa scenario command real POSIX li
       if (!descendant) {
         throw new Error("descendant did not connect");
       }
-      // The held socket identifies this process even after its numeric PID is reused.
       const descendantClosed = once(descendant, "close", {
         signal: AbortSignal.timeout(10_000),
       });
@@ -308,7 +328,8 @@ describe.skipIf(process.platform === "win32")("qa scenario command lifecycle", (
 
   beforeEach(() => {
     vi.useFakeTimers();
-    setQaScenarioCommandCleanupTimings({ killGraceMs: 20, forceSettleMs: 10 });
+    cleanupTimings.forceKillAfterMs = 20;
+    cleanupTimings.verifyAfterMs = 10;
     spawnMock.mockReset();
     spawnSyncMock.mockReset();
     for (const method of ["once", "on"] as const) {
@@ -332,7 +353,8 @@ describe.skipIf(process.platform === "win32")("qa scenario command lifecycle", (
   });
 
   afterEach(() => {
-    resetQaScenarioCommandCleanupTimings();
+    cleanupTimings.forceKillAfterMs = 2_000;
+    cleanupTimings.verifyAfterMs = 500;
     parentHandlers.clear();
     vi.useRealTimers();
     vi.restoreAllMocks();
@@ -384,7 +406,6 @@ describe.skipIf(process.platform === "win32")("qa scenario command lifecycle", (
       await vi.advanceTimersByTimeAsync(130);
 
       await expect(resultPromise).resolves.toMatchObject(timeoutResult);
-      expect(spawnSyncMock).toHaveBeenCalledTimes(2);
       expect(spawnSyncMock.mock.calls.map((call) => call[1])).toEqual([
         ["/PID", "12345", "/T"],
         ["/PID", "12345", "/T", "/F"],

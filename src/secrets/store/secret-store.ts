@@ -129,23 +129,19 @@ export async function listSecretStoreEntries(
     },
     { context, current: true },
   );
-  // Returned values reach the host redaction owner before any caller can consume them.
   const entries = (reply?.rows ?? []).map(toMetadata);
   context.admission.assertCurrent();
   params.assertCurrent?.();
   return entries;
 }
 
-/** Atomically returns and hard-deletes one exact fresh, non-egress GitHub setup handoff. */
 export async function consumeGitHubSetupHandoff(params: {
   name: string;
-  nowMs?: number;
-  database?: OpenClawStateDatabaseOptions;
 }): Promise<string | undefined> {
-  const context = captureOpenClawStateWorkerContext(params.database);
+  const context = captureOpenClawStateWorkerContext();
   const value = await executeOpenClawStateWorker(context, {
     type: "githubSetup.consume",
-    input: { name: params.name, now: params.nowMs ?? Date.now() },
+    input: { name: params.name, now: Date.now() },
   });
   if (value !== undefined) {
     registerSecretValueForRedaction(value);
@@ -153,7 +149,6 @@ export async function consumeGitHubSetupHandoff(params: {
   return value;
 }
 
-/** Loads only named protected secrets and their policy from one read-worker snapshot. */
 export async function readSelectedSecretStoreEntries(params: {
   names: readonly string[];
   database?: Pick<OpenClawStateDatabaseOptions, "path" | "env">;
@@ -186,7 +181,6 @@ export async function readSelectedSecretStoreEntries(params: {
   });
 }
 
-/** Captures one coherent team-store snapshot for an agent run's exec environment. */
 export async function readSecretStoreExecEnvironment(params: {
   includeSecretSentinels: boolean;
   excludeNames?: readonly string[];
@@ -197,11 +191,10 @@ export async function readSecretStoreExecEnvironment(params: {
   const includeSecretSentinels = params.includeSecretSentinels;
   const reply = await executeExistingOpenClawStateRead(
     { path: context.admission.databasePath, env: context.environment },
-    { type: "secrets.execEnvironment", input: { excludeNames: params.excludeNames ?? [] } },
+    { type: "secrets.execEnvironment", input: { excludeNames: [...(params.excludeNames ?? [])] } },
     { context, preferIndependentWarmRead: true },
   );
   const rows = reply?.rows ?? [];
-  // Worker isolates cannot register with the host's redaction or sentinel owners.
   for (const row of rows) {
     if (row.kind === "secret" && !isRedactedSecretValue(row.value)) {
       registerSecretValueForRedaction(row.value);
@@ -223,7 +216,6 @@ export async function readSecretStoreExecEnvironment(params: {
       continue;
     }
     if (includeSecretSentinels) {
-      // Subprocesses never receive plaintext, even with provider-auth masking disabled.
       const sentinel = sealSecretSentinel(row.value, { label: `exec-store:${row.name}` });
       secretSentinels[row.name] = sentinel;
       secretEgressBindings.push({
@@ -308,7 +300,6 @@ registerOpenClawStateDatabaseLifecycleListener((event) => {
   }
 });
 
-/** Undefined means discovery is needed; null means the owner has no expiry work. */
 export function getSecretStoreExpiryDeadline(): number | null | undefined {
   const observation = expiryObservations.get(resolveOpenClawStateSqlitePath());
   return observation?.dirty ? undefined : observation?.result?.nextExpiryAtMs;
@@ -328,7 +319,6 @@ export async function purgeExpiredSecretStoreEntries(
   ) {
     return 0;
   }
-  // Each discovery owns its result; overlapping callers cannot clear its invalidation.
   const observation: ExpiryObservation = { dirty: false };
   expiryObservations.set(path, observation);
   try {

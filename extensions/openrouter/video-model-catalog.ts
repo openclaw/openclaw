@@ -40,7 +40,10 @@ type OpenRouterVideoRequestConfig = Parameters<typeof sanitizeConfiguredModelPro
 
 function normalizeNumberArray(value: unknown): number[] {
   return Array.isArray(value)
-    ? value.filter((entry): entry is number => typeof entry === "number" && Number.isFinite(entry))
+    ? value.filter(
+        (entry): entry is number =>
+          typeof entry === "number" && Number.isFinite(entry) && entry > 0,
+      )
     : [];
 }
 
@@ -56,44 +59,19 @@ function normalizeFrameImageRoles(value: unknown): Array<"first_frame" | "last_f
   );
 }
 
-function buildOpenRouterVideoModeCapabilities(params: {
-  durations: number[];
-  aspectRatios: string[];
-  resolutions: VideoGenerationResolution[];
-  sizes: string[];
-  supportsAudio?: boolean;
-}): NonNullable<VideoGenerationProviderCapabilities["generate"]> {
-  return {
-    maxVideos: 1,
-    ...(params.durations.length > 0 ? { supportedDurationSeconds: params.durations } : {}),
-    ...(params.aspectRatios.length > 0
-      ? {
-          supportsAspectRatio: true,
-          aspectRatios: params.aspectRatios,
-        }
-      : {}),
-    ...(params.resolutions.length > 0
-      ? {
-          supportsResolution: true,
-          resolutions: params.resolutions,
-        }
-      : {}),
-    ...(params.sizes.length > 0
-      ? {
-          supportsSize: true,
-          sizes: params.sizes,
-        }
-      : {}),
-    ...(params.supportsAudio === undefined ? {} : { supportsAudio: params.supportsAudio }),
-  };
-}
-
 function buildOpenRouterVideoModelCapabilities(
   model: Record<string, unknown>,
+  inputImageRoles: VideoGenerationModelCapabilitiesContext["inputImageRoles"] = [],
 ): OpenRouterVideoModelCatalogCapabilities {
   const aspectRatios = normalizeTrimmedStringList(model.supported_aspect_ratios);
   const durations = normalizeNumberArray(model.supported_durations);
   const frameImages = normalizeFrameImageRoles(model.supported_frame_images);
+  const referencesOnly = inputImageRoles.every(
+    (role) => normalizeOptionalString(role)?.toLowerCase() === "reference_image",
+  );
+  const maxInputImages = referencesOnly
+    ? Math.max(frameImages.length, inputImageRoles.length)
+    : frameImages.length;
   const resolutions = normalizeResolutionArray(model.supported_resolutions);
   const sizes = normalizeTrimmedStringList(model.supported_sizes);
   const allowedPassthroughParameters = normalizeTrimmedStringList(
@@ -101,13 +79,29 @@ function buildOpenRouterVideoModelCapabilities(
   );
   const supportsAudio =
     typeof model.generate_audio === "boolean" ? model.generate_audio : undefined;
-  const modeCapabilities = buildOpenRouterVideoModeCapabilities({
-    durations,
-    aspectRatios,
-    resolutions,
-    sizes,
-    supportsAudio,
-  });
+  const modeCapabilities: NonNullable<VideoGenerationProviderCapabilities["generate"]> = {
+    maxVideos: 1,
+    ...(durations.length > 0 ? { supportedDurationSeconds: durations } : {}),
+    ...(aspectRatios.length > 0
+      ? {
+          supportsAspectRatio: true,
+          aspectRatios,
+        }
+      : {}),
+    ...(resolutions.length > 0
+      ? {
+          supportsResolution: true,
+          resolutions,
+        }
+      : {}),
+    ...(sizes.length > 0
+      ? {
+          supportsSize: true,
+          sizes,
+        }
+      : {}),
+    ...(supportsAudio === undefined ? {} : { supportsAudio }),
+  };
   const capabilities: OpenRouterVideoModelCatalogCapabilities = {
     providerOptions: {
       callback_url: "string",
@@ -116,8 +110,9 @@ function buildOpenRouterVideoModelCapabilities(
     generate: modeCapabilities,
     imageToVideo: {
       enabled: frameImages.length > 0,
+      supportedImageRoles: [...frameImages, "reference_image"],
       ...modeCapabilities,
-      ...(frameImages.length > 0 ? { maxInputImages: frameImages.length } : {}),
+      ...(frameImages.length > 0 ? { maxInputImages } : {}),
     },
     videoToVideo: {
       enabled: false,
@@ -147,12 +142,92 @@ function buildOpenRouterVideoModelCapabilities(
   return capabilities;
 }
 
-function projectOpenRouterVideoModelsToCatalogEntries(
-  models: unknown[],
-): Array<UnifiedModelCatalogEntry<OpenRouterVideoModelCatalogCapabilities>> {
+async function fetchOpenRouterModels(params: {
+  surface: "videos" | "images";
+  baseUrl: string | undefined;
+  apiKey: string;
+  request: OpenRouterVideoRequestConfig;
+  timeoutMs: number;
+}): Promise<unknown[]> {
+  const request = sanitizeConfiguredModelProviderRequest(params.request);
+  const { baseUrl, allowPrivateNetwork, headers, dispatcherPolicy } =
+    resolveProviderHttpRequestConfig({
+      provider: "openrouter",
+      capability: params.surface === "videos" ? "video" : "image",
+      baseUrl: params.baseUrl,
+      defaultBaseUrl: OPENROUTER_BASE_URL,
+      defaultHeaders: { Authorization: `Bearer ${params.apiKey}` },
+      request,
+    });
+  const kind = params.surface === "videos" ? "video" : "image";
+  const label = `OpenRouter ${kind} models request failed`;
+  return await getCachedLiveCatalogValue({
+    keyParts: ["openrouter", `${kind}-models`, baseUrl, params.apiKey, request ?? null],
+    load: async () => {
+      const { response, release } = await fetchOpenRouterVideoGet({
+        url: `${params.surface}/models`,
+        baseUrl,
+        headers,
+        timeoutMs: params.timeoutMs,
+        allowPrivateNetwork,
+        dispatcherPolicy,
+        auditContext: `openrouter-${kind}-models`,
+      });
+      try {
+        await assertOkOrThrowHttpError(response, label);
+        return await readProviderJsonArrayFieldResponse(response, label, "data");
+      } finally {
+        await release();
+      }
+    },
+  });
+}
+
+export async function listOpenRouterImageModelCatalog(
+  ctx: UnifiedModelCatalogProviderContext,
+): Promise<UnifiedModelCatalogEntry[] | null> {
+  const { discoveryApiKey: apiKey } = ctx.resolveProviderApiKey("openrouter");
+  if (!apiKey) {
+    return null;
+  }
+  const payload = await fetchOpenRouterModels({
+    surface: "images",
+    baseUrl: ctx.config.models?.providers?.openrouter?.baseUrl,
+    apiKey,
+    request: ctx.config.models?.providers?.openrouter?.request,
+    timeoutMs: ctx.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS,
+  });
+  const ids = new Set(
+    payload.flatMap((model) => {
+      const id = isRecord(model) ? normalizeOptionalString(model.id) : undefined;
+      return id ? [id] : [];
+    }),
+  );
+  return [...ids].map((model) => ({
+    kind: "image_generation",
+    provider: "openrouter",
+    model,
+    source: "live",
+  }));
+}
+
+export async function listOpenRouterVideoModelCatalog(
+  ctx: UnifiedModelCatalogProviderContext,
+): Promise<Array<UnifiedModelCatalogEntry<OpenRouterVideoModelCatalogCapabilities>> | null> {
+  const { discoveryApiKey: apiKey } = ctx.resolveProviderApiKey("openrouter");
+  if (!apiKey) {
+    return null;
+  }
+  const payload = await fetchOpenRouterModels({
+    surface: "videos",
+    baseUrl: ctx.config.models?.providers?.openrouter?.baseUrl,
+    apiKey,
+    request: ctx.config.models?.providers?.openrouter?.request,
+    timeoutMs: ctx.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS,
+  });
   const entries: Array<UnifiedModelCatalogEntry<OpenRouterVideoModelCatalogCapabilities>> = [];
   const seen = new Set<string>();
-  for (const model of models) {
+  for (const model of payload) {
     if (!isRecord(model)) {
       continue;
     }
@@ -177,65 +252,6 @@ function projectOpenRouterVideoModelsToCatalogEntries(
   return entries;
 }
 
-async function fetchOpenRouterVideoModels(params: {
-  baseUrl: string | undefined;
-  apiKey: string;
-  request: OpenRouterVideoRequestConfig;
-  timeoutMs: number;
-}): Promise<unknown[]> {
-  const request = sanitizeConfiguredModelProviderRequest(params.request);
-  const { baseUrl, allowPrivateNetwork, headers, dispatcherPolicy } =
-    resolveProviderHttpRequestConfig({
-      provider: "openrouter",
-      capability: "video",
-      baseUrl: params.baseUrl,
-      defaultBaseUrl: OPENROUTER_BASE_URL,
-      defaultHeaders: { Authorization: `Bearer ${params.apiKey}` },
-      request,
-    });
-  return await getCachedLiveCatalogValue({
-    // Reordered equivalent policies may refetch; distinct auth/network policies stay isolated.
-    keyParts: ["openrouter", "video-models", baseUrl, params.apiKey, request ?? null],
-    load: async () => {
-      const { response, release } = await fetchOpenRouterVideoGet({
-        url: "videos/models",
-        baseUrl,
-        headers,
-        timeoutMs: params.timeoutMs,
-        allowPrivateNetwork,
-        dispatcherPolicy,
-        auditContext: "openrouter-video-models",
-      });
-      try {
-        await assertOkOrThrowHttpError(response, "OpenRouter video models request failed");
-        return await readProviderJsonArrayFieldResponse(
-          response,
-          "OpenRouter video models request failed",
-          "data",
-        );
-      } finally {
-        await release();
-      }
-    },
-  });
-}
-
-export async function listOpenRouterVideoModelCatalog(
-  ctx: UnifiedModelCatalogProviderContext,
-): Promise<Array<UnifiedModelCatalogEntry<OpenRouterVideoModelCatalogCapabilities>> | null> {
-  const { discoveryApiKey: apiKey } = ctx.resolveProviderApiKey("openrouter");
-  if (!apiKey) {
-    return null;
-  }
-  const payload = await fetchOpenRouterVideoModels({
-    baseUrl: ctx.config.models?.providers?.openrouter?.baseUrl,
-    apiKey,
-    request: ctx.config.models?.providers?.openrouter?.request,
-    timeoutMs: ctx.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS,
-  });
-  return projectOpenRouterVideoModelsToCatalogEntries(payload);
-}
-
 export async function resolveOpenRouterVideoModelCapabilities(
   ctx: VideoGenerationModelCapabilitiesContext,
 ): Promise<VideoGenerationProviderCapabilities | undefined> {
@@ -248,7 +264,8 @@ export async function resolveOpenRouterVideoModelCapabilities(
   if (!auth.apiKey) {
     return undefined;
   }
-  const payload = await fetchOpenRouterVideoModels({
+  const payload = await fetchOpenRouterModels({
+    surface: "videos",
     baseUrl: ctx.cfg?.models?.providers?.openrouter?.baseUrl,
     apiKey: auth.apiKey,
     request: ctx.cfg?.models?.providers?.openrouter?.request,
@@ -258,5 +275,5 @@ export async function resolveOpenRouterVideoModelCapabilities(
     (row): row is Record<string, unknown> =>
       isRecord(row) && normalizeOptionalString(row.id) === ctx.model,
   );
-  return model ? buildOpenRouterVideoModelCapabilities(model) : undefined;
+  return model ? buildOpenRouterVideoModelCapabilities(model, ctx.inputImageRoles) : undefined;
 }

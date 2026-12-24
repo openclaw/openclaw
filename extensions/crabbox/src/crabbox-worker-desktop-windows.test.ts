@@ -70,7 +70,6 @@ describe("Windows desktop node service handoff", () => {
     const runtime = launcher({ status: 0, stdout: JSON.stringify(identity) });
     await expect(runtime.launch(requested)).resolves.toEqual(identity);
     expect(runtime.fs.rmSync).toHaveBeenCalledOnce();
-    // Inspect the actual script bytes delivered through Crabbox's PowerShell request.
     const delivered = [...runtime.source().matchAll(/FromBase64String\(''([A-Za-z0-9+/=]+)''\)/gu)]
       .map((match) => Buffer.from(match[1]!, "base64").toString("utf8"))
       .filter((value) => !value.startsWith("{"));
@@ -149,7 +148,7 @@ function browserFixture(prefix: string) {
   return { root, browser, setup };
 }
 
-describe.skipIf(!hasPowerShell)("generated Windows PowerShell syntax", () => {
+describe.skipIf(!hasPowerShell)("generated Windows desktop scripts", () => {
   it("parses setup, nested app launchers, and enrollment using the installed PowerShell parser", async () => {
     const runtime = launcher({ status: 0, stdout: JSON.stringify(identity) });
     await runtime.launch(options);
@@ -166,9 +165,6 @@ foreach ($script in ([Console]::In.ReadToEnd() | ConvertFrom-Json)) { Check-Scri
 `;
     runPowerShell(parser, [setup, runtime.source()]);
   });
-});
-
-describe.skipIf(!hasPowerShell)("Windows browser launcher ownership", () => {
   it.each([
     { scenario: "reuse", passed: true, launches: 0 },
     { scenario: "reduced-environment", passed: true, launches: 1 },
@@ -238,9 +234,6 @@ try { & $launcher; $passed=$true; $message=$null } catch { $passed=$false; $mess
       launches,
     });
   });
-});
-
-describe.skipIf(!hasPowerShell)("Windows desktop VNC handover", () => {
   it("hands over authenticated VNC, preserves replay, and rejects changed or cancelled ownership", () => {
     function handover(scenario: string, error = "", stops = 0, launches = 0, kills = 0) {
       return { scenario, passed: !error, launches, stops, kills, error };
@@ -268,8 +261,6 @@ describe.skipIf(!hasPowerShell)("Windows desktop VNC handover", () => {
       handover("cancel-reuse", "launch was cancelled"),
     ];
     const fixture = browserFixture("windows-vnc-owner-");
-    // Execute the generated administrative request and its interactive script,
-    // substituting only Windows APIs and the disposable filesystem root.
     const harness = String.raw`
 $ErrorActionPreference = 'Stop'
 $fixtures = [Console]::In.ReadToEnd() | ConvertFrom-Json

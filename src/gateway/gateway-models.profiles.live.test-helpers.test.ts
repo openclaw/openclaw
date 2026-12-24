@@ -10,6 +10,7 @@ import {
 import { registerRpcSource } from "../sessions/session-controller.rpc-sources.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
+  checkGatewayLiveRead,
   createGatewayLiveTestModel,
   formatGatewayLiveFailureDiagnostic,
   formatGatewayLiveAgentWaitFailure,
@@ -18,6 +19,7 @@ import {
   isolateLiveGatewayConfig,
   resolveExplicitLiveModelCandidates,
 } from "./gateway-models.profiles.live.test-helpers.js";
+import { assertOpenAIUltraWireEffort } from "./gateway-models.profiles.live.ultra-wire.test-helpers.js";
 import { createRpcSourceForTest } from "./test-helpers.rpc-source.js";
 
 vi.mock("../agents/live-provider-owner.js", () => {
@@ -258,6 +260,55 @@ describe("resolveExplicitLiveModelCandidates", () => {
   });
 });
 
+describe("silent read failure attribution", () => {
+  const hasMarkers = (msg: Record<string, unknown>) => msg.content === "both-markers";
+
+  it("accepts a successful retry after a failed result", () => {
+    const result = { role: "toolResult", toolName: "exec", content: "both-markers" };
+    expect(
+      checkGatewayLiveRead("probe", [{ ...result, isError: true }, result], hasMarkers),
+    ).toBeUndefined();
+  });
+
+  it("counts only failed tool results and keeps arbitrary transcript fields out of diagnostics", () => {
+    const error = checkGatewayLiveRead(
+      "probe",
+      [
+        { role: "assistant", toolName: "read", isError: true },
+        { role: "toolResult", toolName: "read", isError: false },
+        { role: "toolResult", toolName: "exec", isError: true, content: "private-output" },
+        { role: "toolResult", toolName: "exec", isError: true, toolCallId: "private-id" },
+        { role: "toolResult", toolName: "wait", isError: true },
+        { role: "toolResult", toolName: "private-name", isError: true },
+        { role: "toolResult", isError: true, content: "both-markers" },
+      ],
+      hasMarkers,
+    );
+    expect(error?.message).toContain("turn rows: 7; tool results: 6; failed tool results: 5");
+    const diagnostic = formatGatewayLiveFailureDiagnostic({
+      provider: "openai",
+      model: "fixture",
+      phase: "tool-only",
+      error,
+    });
+    expect(JSON.parse(diagnostic)).toMatchObject({
+      failedTools: { exec: 2, wait: 1, read: 0, other: 2 },
+    });
+    expect(`${error?.message}${diagnostic}`).not.toContain("private-");
+  });
+
+  it("distinguishes missing markers from a reported read error", () => {
+    for (const isError of [false, true]) {
+      const error = checkGatewayLiveRead(
+        "probe",
+        [{ role: "toolResult", toolName: "read", isError }],
+        hasMarkers,
+      );
+      expect(error?.message).toContain(`read=${Number(isError)}`);
+    }
+  });
+});
+
 describe("formatGatewayLiveFailureDiagnostic", () => {
   it.each([
     ["google", "gemini-3.1-pro-preview", "503 Service unavailable", "provider-unavailable", 503],
@@ -432,8 +483,6 @@ describe("waitForGatewayAgentRun", () => {
         return result;
       });
     try {
-      // Retained release timing: 12s preparation followed by a 270s runtime budget.
-      // Public agent.wait's terminal/publication semantics have their own owner tests.
       await vi.advanceTimersByTimeAsync(12_000 + 268_000);
       expect(settled).toBe(false);
       expect(request).not.toHaveBeenCalled();
@@ -499,4 +548,27 @@ describe("waitForGatewayAgentRun", () => {
       expect(request).toHaveBeenCalledOnce();
     },
   );
+});
+
+it.each([
+  ["low", true],
+  ["max", false],
+])("expects the review effort for Skill Workshop reviews (%s)", (reasoningEffort, accepted) => {
+  const model = "gpt-5.6-sol";
+  const review = {
+    model,
+    reasoningEffort,
+    dispatch: { runId: "skill-workshop-review:review-1", callId: "call-1" },
+  };
+  const assertion = () =>
+    assertOpenAIUltraWireEffort({
+      expectedModel: model,
+      observations: [{ model, reasoningEffort: "max" }, review],
+      ultraRuns: new Map(),
+    });
+  if (accepted) {
+    expect(assertion()).toBeGreaterThan(0);
+  } else {
+    expect(assertion).toThrow(/expected effort=low/);
+  }
 });

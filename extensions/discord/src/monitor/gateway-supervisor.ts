@@ -14,14 +14,11 @@ export type DiscordGatewayEvent = {
 };
 
 export class DiscordGatewayLifecycleError extends Error {
-  readonly eventType: DiscordGatewayEventType;
-
   constructor(event: Pick<DiscordGatewayEvent, "type" | "message" | "err">) {
     super(`discord gateway ${event.type}: ${event.message}`, {
       cause: event.err instanceof Error ? event.err : undefined,
     });
     this.name = "DiscordGatewayLifecycleError";
-    this.eventType = event.type;
   }
 }
 
@@ -54,8 +51,6 @@ function ensureDiscordGatewayLateErrorGuard(emitter: EventEmitter): void {
     return;
   }
   let logged = false;
-  // Keep the emitter safe after its supervisor is gone without retaining the disposed runtime.
-  // One diagnostic is enough for a retired socket; later errors must not grow retained state.
   const guard = (err: unknown) => {
     if (logged) {
       return;

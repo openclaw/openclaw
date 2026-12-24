@@ -1,8 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { subscribeNativeOverlayOcclusion } from "../lib/native-overlay-occlusion.ts";
 import { getRenderedModalDialog } from "../test-helpers/modal-dialog.ts";
 import { emulateOverlayMedia } from "../test-helpers/overlay-browser-media.ts";
-import "./modal-dialog.ts";
+import "./modal-dialog.tsx";
 import "./tooltip.ts";
 
 const browserMode = "__vitest_browser__" in globalThis;
@@ -64,7 +64,6 @@ function afterModalPhase(modal: Modal, phase: ModalPhase) {
 }
 
 function motionAtModalPhase(modal: Modal, phase: "opening" | "closing") {
-  // Lifecycle dispatch finishes before the continuation inspects native animations.
   return afterModalPhase(modal, phase).then(() =>
     modalDialog(modal)
       .getAnimations({ subtree: true })
@@ -141,7 +140,6 @@ describe.runIf(browserMode)("modal native focus ownership", () => {
     expect(opened).toHaveBeenCalledTimes(1);
     expect(cancelled).not.toHaveBeenCalled();
     expect([modal.open, dialog.open]).toEqual([true, true]);
-    // The document corner is the native backdrop, outside the centered dialog.
     await userEvent.click(document.documentElement, {
       position: { x: 1, y: 1 },
       force: true,
@@ -157,7 +155,7 @@ describe.runIf(browserMode)("modal native focus ownership", () => {
     let occluded = false;
     const unsubscribe = subscribeNativeOverlayOcclusion(
       (value) => {
-        occluded = value;
+        occluded = value !== "live";
       },
       () => null,
     );
@@ -167,7 +165,6 @@ describe.runIf(browserMode)("modal native focus ownership", () => {
     modal.style.setProperty("--openclaw-modal-hide-duration", "1000ms");
     await modal.updateComplete;
     const dialog = modalDialog(modal);
-    // Keep the exit measurable even in engines that immediately remove top-layer display.
     dialog.style.display = "flex";
     try {
       modal.show();
@@ -179,7 +176,6 @@ describe.runIf(browserMode)("modal native focus ownership", () => {
         animation.pause();
         animation.currentTime = 500;
       }
-      // Commit the paused entry before native close can start its reverse transition.
       await new Promise(requestAnimationFrame);
       expect(dialog.open).toBe(true);
       expect(dialog.dataset.phase).toBe("opening");
@@ -204,7 +200,6 @@ describe.runIf(browserMode)("modal native focus ownership", () => {
           if (animations.length === 0) {
             return;
           }
-          // Capture at transition start; timer polling can miss the entire finite exit.
           for (const animation of animations) {
             animation.pause();
           }
@@ -524,6 +519,8 @@ describe.runIf(browserMode)("modal native focus ownership", () => {
 
   it("dismisses a tooltip before native modal cancellation and preserves the draft", async () => {
     const { userEvent } = await import("vitest/browser");
+    await emulateOverlayMedia({ reducedMotion: "reduce" });
+    onTestFinished(() => emulateOverlayMedia({ reducedMotion: "no-preference" }));
     const { modal, dialog, notes } = await mountModal();
     notes.value = "Unsaved draft";
     const tooltip = document.createElement("openclaw-tooltip");
@@ -554,8 +551,6 @@ describe.runIf(browserMode)("modal native focus ownership", () => {
       const { modal, dialog, name, notes } = await mountModal(container, variant);
       expect(document.activeElement).toBe(name);
       notes.focus();
-      // The opening frame calls this real native method. It must not
-      // redirect text after the operator has already selected slotted content.
       dialog.focus();
       expect(document.activeElement).toBe(notes);
       await userEvent.keyboard("First draft");
@@ -630,6 +625,89 @@ describe.runIf(browserMode)("modal native focus ownership", () => {
       notes.focus();
       dialog.focus();
       expect(doc.activeElement).toBe(notes);
+    },
+  );
+
+  it.each(
+    ["parent", "iframe"].flatMap((realm) =>
+      ["light", "parent-slot", "iframe-slot"].map((tree) => ({ realm, tree })),
+    ),
+  )(
+    "wraps native Tab through $realm-document fields in an iframe modal ($tree)",
+    async ({ realm, tree }) => {
+      const { userEvent } = await import("vitest/browser");
+      const parentTrigger = element("button", { textContent: "Parent control" }, container);
+      await userEvent.click(parentTrigger);
+      const { doc, host } = iframeHost();
+      const trigger = doc.createElement("button");
+      trigger.textContent = "Open editor";
+      host.append(trigger);
+      trigger.focus();
+      const { modal, dialog, name, notes } = await mountModal(
+        host,
+        "",
+        true,
+        realm === "parent" ? document : doc,
+      );
+      if (tree !== "light") {
+        const slotDocument = tree === "parent-slot" ? document : doc;
+        const content = slotDocument.createElement("div");
+        content.attachShadow({ mode: "open" }).append(slotDocument.createElement("slot"));
+        name.before(content);
+        content.append(name, notes);
+      }
+      notes.focus();
+      await userEvent.keyboard("{Tab}");
+      expect.soft(doc.activeElement, "forward Tab wraps to the first field").toBe(name);
+      name.focus();
+      await userEvent.keyboard("{Shift>}{Tab}{/Shift}");
+      expect.soft(doc.activeElement, "backward Tab wraps to the last field").toBe(notes);
+      await userEvent.keyboard("{Escape}");
+      await expect.poll(() => dialog.open).toBe(false);
+      expect(doc.activeElement).toBe(trigger);
+      expect(modal.open).toBe(false);
+      expect(trigger.matches(":focus-visible")).toBe(true);
+    },
+  );
+
+  it.each(
+    ["parent", "iframe"].flatMap((realm) => [false, true].map((checked) => ({ realm, checked }))),
+  )(
+    "wraps native Tab through a $realm-document radio group in an iframe modal (checked=$checked)",
+    async ({ realm, checked }) => {
+      const { userEvent } = await import("vitest/browser");
+      const { doc, host } = iframeHost();
+      const fieldDocument = realm === "parent" ? document : doc;
+      const trigger = doc.createElement("button");
+      host.append(trigger);
+      trigger.focus();
+      const modal = document.createElement("openclaw-modal-dialog");
+      modal.label = "Choose mode";
+      const radios = ["First", "Second", "Third"].map((label) => {
+        const radio = fieldDocument.createElement("input");
+        radio.type = "radio";
+        radio.name = "mode";
+        radio.setAttribute("aria-label", label);
+        return radio;
+      });
+      const selected = radios[checked ? 1 : 0]!;
+      selected.checked = checked;
+      const last = fieldDocument.createElement("button");
+      last.textContent = "Done";
+      modal.initialFocus = () => selected;
+      modal.append(...radios, last);
+      host.append(modal);
+      const { dialog } = await getRenderedModalDialog(host);
+      await Promise.all(dialog.getAnimations().map((animation) => animation.finished));
+      last.focus();
+      await userEvent.keyboard("{Tab}");
+      expect.soft(doc.activeElement, "forward Tab uses the group tab stop").toBe(selected);
+      selected.focus();
+      await userEvent.keyboard("{Shift>}{Tab}{/Shift}");
+      expect.soft(doc.activeElement, "backward Tab wraps outside the radio group").toBe(last);
+      await userEvent.keyboard("{Escape}");
+      await expect.poll(() => dialog.open).toBe(false);
+      expect(doc.activeElement).toBe(trigger);
     },
   );
 

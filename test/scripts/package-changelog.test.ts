@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderReleaseDocsMirror } from "../../scripts/lib/release-docs-mirror.mjs";
@@ -10,15 +10,10 @@ import {
 } from "../../scripts/package-changelog.mjs";
 import { withEnv } from "../../src/test-utils/env.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { fixtureFiles } from "./script-fixture-files.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.restoreAllMocks());
-
-function changelog(strings: TemplateStringsArray, ...values: string[]) {
-  return `${String.raw({ raw: strings }, ...values)
-    .replace(/^\n/u, "")
-    .trimEnd()}\n`;
-}
 
 const notes = (version: string, body: string) => `## ${version}\n${body}\n`;
 const current = notes("2026.5.28", "- Current fix.\n- Complete editorial release notes.");
@@ -28,11 +23,7 @@ const oversizedChangelog = cumulativeChangelog.replace(current, `${current}${lar
 
 function makeChangelog(source = oversizedChangelog, version = "2026.5.28-beta.1") {
   const root = tempDirs.make("openclaw-package-changelog-");
-  const write = (file: string, content: string) => {
-    const target = path.join(root, file);
-    mkdirSync(path.dirname(target), { recursive: true });
-    writeFileSync(target, content);
-  };
+  const { write } = fixtureFiles(root);
   const read = (file = "CHANGELOG.md") => readFileSync(path.join(root, file), "utf8");
   write("package.json", `${JSON.stringify({ version })}\n`);
   write("CHANGELOG.md", source);
@@ -122,38 +113,10 @@ describe("package-changelog", () => {
     );
   });
 
-  it("prefers an exact prerelease section when it exists", () => {
-    const source = changelog`
-# Changelog
-## 2026.5.28-beta.2
-- Beta 2 package notes with enough release detail.
-## 2026.5.28
-- Stable.
-`;
-
-    expect(extractCurrentPackageChangelog(source, "2026.5.28-beta.2")).toBe(changelog`
-# Changelog
-
-## 2026.5.28-beta.2
-- Beta 2 package notes with enough release detail.
-`);
-  });
-
-  it("extracts exact correction release sections", () => {
-    const source = changelog`
-# Changelog
-## 2026.5.28-1
-- Correction release notes with enough detail.
-## 2026.5.28
-- Stable.
-`;
-
-    expect(extractCurrentPackageChangelog(source, "2026.5.28-1")).toBe(changelog`
-# Changelog
-
-## 2026.5.28-1
-- Correction release notes with enough detail.
-`);
+  it.each(["2026.5.28-beta.2", "2026.5.28-1"])("prefers exact %s notes", (version) => {
+    const selected = notes(version, "- Package notes with enough release detail.");
+    const source = `# Changelog\n${selected}${notes("2026.5.28", "- Stable.")}`;
+    expect(extractCurrentPackageChangelog(source, version)).toBe(`# Changelog\n\n${selected}`);
   });
 
   it.each(["Unreleased", "2026.5.30 (Unreleased)", "2026.5.30 (Release notes)"])(
@@ -236,7 +199,6 @@ describe("package-changelog", () => {
       const { root, read } = makeChangelog(unreleasedChangelog, "2026.5.29");
 
       await expect(preparePackageChangelog(root, { allowUnreleased: true })).resolves.toBe(true);
-      // Older published packers retained only the source backup.
       rmSync(path.join(root, ".artifacts", "package-changelog", "CHANGELOG.md.packaged"));
       await expect(restorePackageChangelog(root)).resolves.toBe(true);
       expect(read()).toBe(unreleasedChangelog);

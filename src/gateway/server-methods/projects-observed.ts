@@ -5,16 +5,12 @@ import {
   type ProjectRecord,
   type ProjectSummary,
 } from "../../../packages/gateway-protocol/src/index.js";
-import type { ManagedWorktreeService } from "../../agents/worktrees/service.js";
+import { managedWorktrees } from "../../agents/worktrees/service.js";
 import type { loadCombinedSessionStoreForGatewayCoreAsync } from "../../config/sessions/combined-store-gateway-read.js";
 import { createSessionListEntryFilter } from "../session-sharing.js";
 import type { startProjectsListDiagnostics } from "./projects-list-diagnostics.js";
+import { ProjectListingChangedError } from "./projects-session-store.js";
 import type { GatewayRequestHandlers } from "./types.js";
-
-export type ProjectWorktreeService = Pick<
-  ManagedWorktreeService,
-  "listRegistryRecords" | "resolveRepositoryIdentities"
->;
 
 type ProjectCandidate = {
   checkoutPath: string;
@@ -42,8 +38,6 @@ type ProjectGroup = {
   originUrl?: string;
 };
 
-// This buffer must cover the largest possible response/checkouts while remaining independent of
-// session history. Identity resolution has its own lower subprocess ceiling within this bound.
 const PROJECTS_LIST_MAX_RAW_CANDIDATES = Math.max(
   PROJECTS_LIST_DEFAULT_LIMIT,
   PROJECTS_LIST_MAX_CHECKOUTS_PER_PROJECT,
@@ -67,6 +61,17 @@ function retainNewestRawProjectCandidate(
   candidates: RawProjectCandidate[],
   candidate: RawProjectCandidate,
 ) {
+  if (candidate.kind === "session") {
+    const previous = candidates.findIndex(
+      (existing) => existing.kind === "session" && existing.checkoutPath === candidate.checkoutPath,
+    );
+    if (previous >= 0) {
+      if (candidates[previous]!.lastUsedAt >= candidate.lastUsedAt) {
+        return;
+      }
+      candidates.splice(previous, 1);
+    }
+  }
   const insertionIndex = candidates.findIndex(
     (existing) => compareRawProjectCandidates(candidate, existing) < 0,
   );
@@ -164,25 +169,37 @@ function projectCandidatesToSummaries(candidates: readonly ProjectCandidate[]): 
 }
 
 export async function listObservedProjects(
-  service: ProjectWorktreeService,
   context: Parameters<GatewayRequestHandlers["projects.list"]>[0]["context"],
   client: Parameters<GatewayRequestHandlers["projects.list"]>[0]["client"],
   store: Awaited<ReturnType<typeof loadCombinedSessionStoreForGatewayCoreAsync>>["store"],
   diagnostics?: ReturnType<typeof startProjectsListDiagnostics>,
+  readMembership?: (key: string) => ReadonlySet<string> | undefined,
 ) {
   diagnostics?.mark("worktreeRegistry");
-  const worktrees = await service.listRegistryRecords();
+  const worktrees = await managedWorktrees.listRegistryRecords();
   diagnostics?.mark("sessionCandidates");
   const cfg = context.getRuntimeConfig();
   const rawCandidates: RawProjectCandidate[] = [];
   const visibilityFilter = createSessionListEntryFilter({ client, cfg });
+  const isVisible = (key: string) =>
+    createSessionListEntryFilter({
+      client,
+      cfg: context.getRuntimeConfig(),
+      membership: readMembership?.(key),
+    })?.(key, store[key]!) !== false;
   const canSeeAll = !visibilityFilter;
   for (const [sessionKey, entry] of Object.entries(store)) {
-    if (visibilityFilter && !visibilityFilter(sessionKey, entry)) {
+    if (visibilityFilter && !isVisible(sessionKey)) {
       continue;
     }
-    const checkoutPath = entry.execCwd?.trim();
-    if (checkoutPath && !entry.execNode?.trim()) {
+    const checkoutPath = entry.spawnedCwd?.trim();
+    if (
+      checkoutPath &&
+      !entry.execNode?.trim() &&
+      entry.execHost !== "node" &&
+      !entry.deviceFolder &&
+      !entry.repositoryWorkspaceId
+    ) {
       retainNewestRawProjectCandidate(rawCandidates, {
         kind: "session",
         checkoutPath,
@@ -197,11 +214,9 @@ export async function listObservedProjects(
       continue;
     }
     if (!canSeeAll) {
-      // Session-owned worktrees use their canonical session key as ownerId, so the same
-      // visibility policy that admitted the session also owns its managed checkout.
       const ownerId = worktree.ownerKind === "session" ? worktree.ownerId?.trim() : undefined;
       const ownerEntry = ownerId ? store[ownerId] : undefined;
-      if (!ownerId || !ownerEntry || !visibilityFilter?.(ownerId, ownerEntry)) {
+      if (!ownerId || !ownerEntry || !isVisible(ownerId)) {
         continue;
       }
     }
@@ -215,7 +230,6 @@ export async function listObservedProjects(
     });
   }
 
-  // Admit newest-first paths before canonicalizing the shared discovery pass's key.
   diagnostics?.mark("identityProbes");
   const probePaths = [
     ...new Set(
@@ -224,7 +238,9 @@ export async function listObservedProjects(
   ]
     .slice(0, PROJECTS_LIST_MAX_IDENTITY_PROBES)
     .toSorted();
-  const results = probePaths.length ? await service.resolveRepositoryIdentities(probePaths) : [];
+  const results = probePaths.length
+    ? await managedWorktrees.resolveRepositoryIdentities(probePaths)
+    : [];
   const identities = new Map(
     probePaths.map((checkoutPath, index) => [checkoutPath, results[index]]),
   );
@@ -244,7 +260,6 @@ export async function listObservedProjects(
     if (raw.kind === "session" || !canSeeAll) {
       usedSessions.add(raw.sessionKey!);
     }
-    // Registry facts survive a missing source checkout or exhausted probe budget.
     candidates.push({
       ...checkout,
       lastUsedAt: raw.lastUsedAt,
@@ -252,17 +267,13 @@ export async function listObservedProjects(
     });
   }
 
-  // M5: merge operator-enabled device checkout advertisements at this seam.
   return {
     projects: projectCandidatesToSummaries(candidates),
     usedSessions,
     assertCurrent() {
       const currentFilter = createSessionListEntryFilter({ client, cfg });
-      if (
-        currentFilter &&
-        (canSeeAll || [...usedSessions].some((key) => !currentFilter(key, store[key]!)))
-      ) {
-        throw new Error("Project access changed while preparing the listing. Retry the request.");
+      if (currentFilter && (canSeeAll || [...usedSessions].some((key) => !isVisible(key)))) {
+        throw new ProjectListingChangedError();
       }
     },
   };

@@ -1,54 +1,209 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, expect, it, vi } from "vitest";
-import { NODE_WORKER_PRIVATE_COMMANDS } from "../infra/node-commands.js";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { WORKER_REQUESTER_PROCESS_STOP_PROTOCOL_FEATURE } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
+import { prepareDevicePairingBinding } from "../infra/device-pairing-binding.js";
+import type { DevicePairingBinding } from "../infra/device-pairing-read.types.js";
+import * as pairingReads from "../infra/device-pairing-store-readonly.js";
+import type { PairedDevice } from "../infra/device-pairing.types.js";
+import { NODE_UPDATE_COMMAND, NODE_WORKER_PRIVATE_COMMANDS } from "../infra/node-commands.js";
+import {
+  NODE_WORKER_SUPERVISOR_PROTOCOL_FEATURE,
+  type NodeWorkerHostDeclaration,
+} from "../infra/node-runner-inventory.js";
+import type { NodeWorkerBundleStatus } from "../shared/node-list-types.js";
+import { VERSION } from "../version.js";
 import { readKnownNodeCatalog } from "./node-catalog-read.js";
 import {
-  createCatalogFixture,
-  nodeSurface,
-  pairedDevice,
-  pendingSurface,
-  publishRunner,
-} from "./node-catalog.test-support.js";
+  getNodeWorkerSupervisorTransport,
+  updateNodeRunnerInventory,
+} from "./node-registry-private.js";
+import { NodeRegistry, type NodeSession } from "./node-registry.js";
+import { makeClient } from "./node-registry.test-helpers.js";
+
+function pairedDevice(overrides: Partial<PairedDevice>): PairedDevice {
+  return {
+    deviceId: "mac-1",
+    publicKey: "public-key",
+    displayName: "Mac",
+    platform: "macos",
+    clientId: "openclaw-macos",
+    clientMode: "node",
+    role: "node",
+    roles: ["node"],
+    tokens: { node: { token: "current-token", role: "node", scopes: [], createdAtMs: 1 } },
+    createdAtMs: 1,
+    approvedAtMs: 99,
+    ...overrides,
+  };
+}
+
+function nodeSurface(overrides: Partial<NonNullable<PairedDevice["nodeSurface"]>> = {}) {
+  return {
+    caps: ["camera"],
+    commands: ["system.run"],
+    createdAtMs: 1,
+    approvedAtMs: 100,
+    ...overrides,
+  };
+}
+
+function pendingSurface(
+  overrides: Partial<NonNullable<PairedDevice["pendingNodeSurface"]>> = {},
+): NonNullable<PairedDevice["pendingNodeSurface"]> {
+  return {
+    requestId: "request-1",
+    revision: "revision-1",
+    platform: "macos",
+    caps: ["camera", "screen"],
+    commands: ["screen.snapshot", "system.run"],
+    permissions: { camera: true, screen: true },
+    ts: 200,
+    ...overrides,
+  };
+}
+
+function createCatalogFixture(
+  devices: Partial<PairedDevice> | PairedDevice[],
+  connections: Partial<NodeSession>[] = [],
+) {
+  const paired = Array.isArray(devices) ? devices : [pairedDevice(devices)];
+  const bindings = new Map<string, DevicePairingBinding>();
+  for (const device of paired) {
+    const { binding } = prepareDevicePairingBinding(device.deviceId, device);
+    if (binding) {
+      bindings.set(device.deviceId, binding);
+    }
+  }
+  vi.spyOn(pairingReads, "readDevicePairingNodeSnapshot").mockResolvedValue({ paired, bindings });
+  const registry = new NodeRegistry({
+    resolveCurrentPairingState: async (nodeId) => bindings.get(nodeId),
+  });
+  const sessions = connections.map((connection, index) => {
+    const nodeId = connection.nodeId ?? "mac-1";
+    const connId = connection.connId ?? `connection-${index}`;
+    const client = makeClient(connId, nodeId, [], {
+      clientId: "node-host",
+      displayName: connection.displayName,
+      platform: connection.platform,
+      caps: connection.caps,
+      commands: connection.commands,
+      permissions: connection.permissions,
+      declaredCaps: connection.declaredCaps,
+      declaredCommands: connection.declaredCommands,
+      declaredPermissions: connection.declaredPermissions,
+    });
+    const binding = expectDefined(bindings.get(nodeId), `${nodeId} binding`);
+    const session = registry.register(client, {
+      pairingIdentity: binding.identity,
+      pairingGeneration: binding.generation,
+    });
+    Object.assign(session, {
+      declaredCaps: [],
+      caps: [],
+      declaredCommands: [],
+      commands: [],
+      connectedAtMs: 1,
+      ...connection,
+    });
+    onTestFinished(() => {
+      registry.unregister(connId);
+    });
+    return session;
+  });
+  return { registry, sessions, read: () => readKnownNodeCatalog(registry) };
+}
+
+async function publishRunner(
+  fixture: ReturnType<typeof createCatalogFixture>,
+  workerHost: NodeWorkerHostDeclaration,
+  bundle?: NodeWorkerBundleStatus,
+  protocolFeatures: readonly string[] = [],
+) {
+  const node = expectDefined(fixture.sessions[0], "live node");
+  updateNodeRunnerInventory({
+    registry: fixture.registry,
+    nodeId: node.nodeId,
+    connId: node.connId,
+    declaration: { protocolFeatures: [NODE_WORKER_SUPERVISOR_PROTOCOL_FEATURE], workerHost },
+  });
+  if (bundle) {
+    const transport = getNodeWorkerSupervisorTransport(fixture.registry);
+    const proof = expectDefined(await transport.getCurrentNode(node.nodeId), "runner proof");
+    transport.acceptBundleStatus?.(proof, {
+      bundleHash: "a".repeat(64),
+      protocolFeatures,
+      status: bundle,
+    });
+  }
+}
 
 afterEach(() => vi.restoreAllMocks());
 
 it("never projects private worker controls from persisted or pending state", async () => {
-  const fixture = createCatalogFixture([
-    pairedDevice({
-      nodeSurface: nodeSurface({ commands: ["system.run", ...NODE_WORKER_PRIVATE_COMMANDS] }),
-      pendingNodeSurface: pendingSurface({
-        commands: ["screen.snapshot", ...NODE_WORKER_PRIVATE_COMMANDS],
-      }),
+  const fixture = createCatalogFixture({
+    nodeSurface: nodeSurface({ commands: ["system.run", ...NODE_WORKER_PRIVATE_COMMANDS] }),
+    pendingNodeSurface: pendingSurface({
+      commands: ["screen.snapshot", ...NODE_WORKER_PRIVATE_COMMANDS],
     }),
-  ]);
+  });
   const node = (await fixture.read()).nodes[0];
   expect(node?.commands).toEqual(["system.run"]);
   expect(node?.pendingDeclaredCommands).toEqual(["screen.snapshot"]);
 });
 
-it("keeps the operator node name across live metadata and reconnects", async () => {
-  for (const [connId, liveName, approvedName, expectedName] of [
-    ["conn-1", "Live Name", "Operator Name", "Operator Name"],
-    ["conn-2", "Replacement Live Name", "Operator Name", "Operator Name"],
-    ["conn-3", "Live Fallback", undefined, "Live Fallback"],
-  ]) {
-    const fixture = createCatalogFixture(
-      [
-        pairedDevice({
-          displayName: approvedName === undefined ? undefined : "Device Name",
-          nodeSurface: nodeSurface({ displayName: approvedName }),
-        }),
-      ],
-      [{ connId, displayName: liveName }],
-    );
-    expect((await fixture.read()).nodes[0]?.displayName).toBe(expectedName);
-  }
+it.each([
+  ["older", "2026.1.1", [NODE_UPDATE_COMMAND], false, true],
+  ["older without the command", "2026.1.1", [], false, undefined],
+  ["current", VERSION, [NODE_UPDATE_COMMAND], false, undefined],
+  ["current but update-required", VERSION, [NODE_UPDATE_COMMAND], true, true],
+  ["newer but update-required", "2099.1.1", [NODE_UPDATE_COMMAND], true, undefined],
+])(
+  "decides whether to offer an update to a node that is %s",
+  async (_label, version, sessionCommandsCeiling, updateRequired, updateSupported) => {
+    const fixture = createCatalogFixture({ nodeSurface: nodeSurface() }, [
+      { version, sessionCommandsCeiling },
+    ]);
+    if (updateRequired) {
+      const node = expectDefined(fixture.sessions[0], "live node");
+      updateNodeRunnerInventory({
+        registry: fixture.registry,
+        nodeId: node.nodeId,
+        connId: node.connId,
+        declaration: { protocolFeatures: ["node-worker-supervisor-v5"] },
+      });
+    }
+    const node = expectDefined((await fixture.read()).nodes[0], "catalog node");
+    expect(node.issues?.[0]?.code).toBe(updateRequired ? "update-required" : undefined);
+    expect(node.updateSupported).toBe(updateSupported);
+  },
+);
+
+it("stops offering an update while Gateway policy denies it", async () => {
+  const fixture = createCatalogFixture({ nodeSurface: nodeSurface() }, [
+    { version: "2026.1.1", sessionCommandsCeiling: [NODE_UPDATE_COMMAND] },
+  ]);
+  const offered = async () => (await fixture.read()).nodes[0]?.updateSupported;
+  expect(await offered()).toBe(true);
+  fixture.registry.refreshRuntimePolicy({
+    gateway: { nodes: { commands: { deny: [NODE_UPDATE_COMMAND] } } },
+  });
+  expect(await offered()).toBeUndefined();
+  fixture.registry.refreshRuntimePolicy({});
+  expect(await offered()).toBe(true);
+});
+
+it("falls back to the live node name when pairing has no name", async () => {
+  const fixture = createCatalogFixture(
+    { displayName: undefined, nodeSurface: nodeSurface({ displayName: undefined }) },
+    [{ displayName: "Live Fallback" }],
+  );
+  expect((await fixture.read()).nodes[0]?.displayName).toBe("Live Fallback");
 });
 
 it("lets live runner consent override stored session-host history", async () => {
   for (const sessionHost of [false, true]) {
     const fixture = createCatalogFixture(
-      [pairedDevice({ nodeSurface: nodeSurface({ sessionHost: !sessionHost }) })],
+      { nodeSurface: nodeSurface({ sessionHost: !sessionHost }) },
       [{}],
     );
     const capacity = { total: 2, available: Number(sessionHost) };
@@ -60,7 +215,7 @@ it("lets live runner consent override stored session-host history", async () => 
 });
 
 it("publishes existing-folder consent only for a connected device", async () => {
-  const fixture = createCatalogFixture([pairedDevice({ nodeSurface: nodeSurface() })], [{}]);
+  const fixture = createCatalogFixture({ nodeSurface: nodeSurface() }, [{}]);
   await publishRunner(fixture, {
     enabled: true,
     capacity: { total: 1, available: 1 },
@@ -72,24 +227,22 @@ it("publishes existing-folder consent only for a connected device", async () => 
 });
 
 it("uses the newest durable last-seen source for offline nodes", async () => {
-  const fixture = createCatalogFixture([
-    pairedDevice({
-      deviceId: "ios-1",
-      displayName: "iPhone",
-      platform: "ios",
-      lastSeenAtMs: 300,
-      lastSeenReason: "silent_push",
-      approvedAtMs: 10,
-      nodeSurface: nodeSurface({
-        caps: [],
-        commands: [],
-        sessionHost: true,
-        lastConnectedAtMs: 200,
-        lastDisconnectedAtMs: 250,
-        approvedAtMs: 11,
-      }),
+  const fixture = createCatalogFixture({
+    deviceId: "ios-1",
+    displayName: "iPhone",
+    platform: "ios",
+    lastSeenAtMs: 300,
+    lastSeenReason: "silent_push",
+    approvedAtMs: 10,
+    nodeSurface: nodeSurface({
+      caps: [],
+      commands: [],
+      sessionHost: true,
+      lastConnectedAtMs: 200,
+      lastDisconnectedAtMs: 250,
+      approvedAtMs: 11,
     }),
-  ]);
+  });
   const node = (await fixture.read()).nodes[0];
   expect(node).toMatchObject({
     lastConnectedAtMs: 200,
@@ -114,13 +267,11 @@ it("uses pending request metadata as the final fallback for pending-only nodes",
     modelIdentifier: "x86_64",
     remoteIp: "100.0.0.20",
   };
-  const fixture = createCatalogFixture([
-    pairedDevice({
-      deviceId: "new-node",
-      tokens: {},
-      pendingNodeSurface: pendingSurface(metadata),
-    }),
-  ]);
+  const fixture = createCatalogFixture({
+    deviceId: "new-node",
+    tokens: {},
+    pendingNodeSurface: pendingSurface(metadata),
+  });
   const node = (await fixture.read()).nodes[0];
   expect(node).toMatchObject({
     nodeId: "new-node",
@@ -133,27 +284,20 @@ it("uses pending request metadata as the final fallback for pending-only nodes",
     connected: false,
   });
   expect(node?.permissions).toBeUndefined();
-  const views: Array<"environments" | "worker-environments"> = [
-    "environments",
-    "worker-environments",
-  ];
-  for (const view of views) {
+  for (const view of ["environments", "worker-environments"] as const) {
     expect((await readKnownNodeCatalog(fixture.registry, view)).nodes).toEqual([]);
   }
 });
 
 it("preserves pending first approval when a metadata reconnect omits permissions", async () => {
-  const fixture = createCatalogFixture(
-    [pairedDevice({ pendingNodeSurface: pendingSurface() })],
-    [
-      {
-        displayName: "New Node",
-        platform: "macos",
-        declaredCaps: ["camera", "screen"],
-        declaredCommands: ["screen.snapshot", "system.run"],
-      },
-    ],
-  );
+  const fixture = createCatalogFixture({ pendingNodeSurface: pendingSurface() }, [
+    {
+      displayName: "New Node",
+      platform: "macos",
+      declaredCaps: ["camera", "screen"],
+      declaredCommands: ["screen.snapshot", "system.run"],
+    },
+  ]);
   const node = (await fixture.read()).nodes[0];
   expect(node).toMatchObject({
     approvalState: "pending-approval",
@@ -170,15 +314,13 @@ it.each([true, false])(
     const commands = ["screen.snapshot", "system.run"];
     const permissions = { camera: true, screen: true };
     const fixture = createCatalogFixture(
-      [
-        pairedDevice({
-          nodeSurface: nodeSurface({
-            commands: ["screen.snapshot"],
-            permissions: { camera: true },
-          }),
-          pendingNodeSurface: pendingSurface(),
+      {
+        nodeSurface: nodeSurface({
+          commands: ["screen.snapshot"],
+          permissions: { camera: true },
         }),
-      ],
+        pendingNodeSurface: pendingSurface(),
+      },
       [
         {
           displayName: "Mac",
@@ -207,10 +349,7 @@ it.each([true, false])(
 );
 
 it("ignores malformed node capability entries instead of throwing", async () => {
-  const fixture = createCatalogFixture(
-    [pairedDevice({ deviceId: "bad-node" })],
-    [{ nodeId: "bad-node" }],
-  );
+  const fixture = createCatalogFixture({ deviceId: "bad-node" }, [{ nodeId: "bad-node" }]);
   Object.assign(expectDefined(fixture.sessions[0], "live node"), {
     displayName: "Bad Node",
     caps: ["camera", undefined],
@@ -224,7 +363,6 @@ it("ignores malformed node capability entries instead of throwing", async () => 
 });
 
 it("normalizes non-string scalar fields from malformed pairing records (no nodes-status crash)", async () => {
-  // Corrupt persisted scalars must not reach status formatters' string operations.
   const device = pairedDevice({ platform: "linux", nodeSurface: nodeSurface() });
   Object.assign(device, {
     displayName: 654,
@@ -314,10 +452,9 @@ it("compares the normalized public pending surface before selecting approval dia
 it("publishes detached immutable node metadata without private source fields", async () => {
   const permissions = { camera: true };
   const hostStats = { cpuCount: 4, memoryTotalBytes: 8192, memoryFreeBytes: 4096, updatedAtMs: 0 };
-  const fixture = createCatalogFixture(
-    [pairedDevice({ nodeSurface: nodeSurface() })],
-    [{ connId: "private-connection", connectedAtMs: 0, permissions, hostStats }],
-  );
+  const fixture = createCatalogFixture({ nodeSurface: nodeSurface() }, [
+    { connId: "private-connection", connectedAtMs: 0, permissions, hostStats },
+  ]);
   const workerSlots = { total: 2, available: 1 };
   await publishRunner(
     fixture,
@@ -343,7 +480,7 @@ it("publishes detached immutable node metadata without private source fields", a
   expect(Object.keys(node).toSorted()).toEqual(
     `nodeId displayName platform version coreVersion uiVersion clientId clientMode
        deviceFamily modelIdentifier remoteIp caps commands computerUse sessionHost hostStats
-       workerSlots workerBundle nodePluginTools pathEnv permissions approvalState pendingRequestId
+       workerSlots workerBundle workerHost nodePluginTools pathEnv permissions approvalState pendingRequestId
        pendingDeclaredCaps pendingDeclaredCommands pendingDeclaredPermissions connectedAtMs
        lastConnectedAtMs lastDisconnectedAtMs lastActiveAtMs presenceUpdatedAtMs lastSeenAtMs
        lastSeenReason approvedAtMs paired connected`
@@ -390,7 +527,6 @@ it("keeps duplicate-source selection, newest pending request and last-seen tie p
       nodeSurface: nodeSurface({ displayName: "Selected", lastConnectedAtMs: 7 }),
       pendingNodeSurface: pendingSurface({ requestId: "newest", ts: 200 }),
     }),
-    // Keep the final device record distinct from the selected approved surface.
     pairedDevice({ lastSeenAtMs: 7, lastSeenReason: "device" }),
   ]);
   expect((await fixture.read()).nodes[0]).toMatchObject({
@@ -399,4 +535,62 @@ it("keeps duplicate-source selection, newest pending request and last-seen tie p
     lastSeenAtMs: 7,
     lastSeenReason: "surface",
   });
+});
+
+it.each([
+  { machine: "paired device", environmentOwned: false, requesterProcessStop: true },
+  { machine: "cloud node", environmentOwned: true, requesterProcessStop: false },
+])(
+  "reports requester Stop without a build report as $requesterProcessStop for a $machine",
+  async ({ environmentOwned, requesterProcessStop }) => {
+    const fixture = createCatalogFixture({ nodeSurface: nodeSurface() }, [{}]);
+    getNodeWorkerSupervisorTransport(fixture.registry).bindEnvironmentOwnership?.(
+      () => environmentOwned,
+    );
+    await publishRunner(fixture, {
+      enabled: true,
+      capacity: { total: 1, available: 1 },
+      requesterProcessStop: 1,
+    });
+    expect((await fixture.read()).nodes[0]).toMatchObject({
+      sessionHost: true,
+      workerHost: { requesterProcessStop },
+    });
+  },
+);
+
+it("reports requester Stop only when supervisor and installed bundle agree", async () => {
+  const fixture = createCatalogFixture({ nodeSurface: nodeSurface() }, [{}]);
+  const host = {
+    enabled: true as const,
+    capacity: { total: 1, available: 1 },
+    bundleRetention: 1 as const,
+    bundleStatus: 1 as const,
+  };
+  await publishRunner(fixture, host, { status: "installed", version: "older" });
+  expect((await fixture.read()).nodes[0]).toMatchObject({
+    sessionHost: true,
+    workerHost: { requesterProcessStop: false },
+  });
+  await publishRunner(
+    fixture,
+    { ...host, requesterProcessStop: 1 },
+    { status: "installed", version: "current" },
+  );
+  expect((await fixture.read()).nodes[0]).toMatchObject({
+    sessionHost: true,
+    workerHost: { requesterProcessStop: false },
+  });
+  await publishRunner(
+    fixture,
+    { ...host, requesterProcessStop: 1 },
+    { status: "installed", version: "current" },
+    [WORKER_REQUESTER_PROCESS_STOP_PROTOCOL_FEATURE],
+  );
+  expect((await fixture.read()).nodes[0]).toMatchObject({
+    sessionHost: true,
+    workerHost: { requesterProcessStop: true },
+  });
+  fixture.registry.unregister(expectDefined(fixture.sessions[0], "live node").connId);
+  expect((await fixture.read()).nodes[0]?.workerHost).toBeUndefined();
 });

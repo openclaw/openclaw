@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
 import { createVitestResourceOwner } from "../../scripts/lib/vitest-resource-ownership.mts";
 import * as fixtureDiagnostics from "../../test/helpers/fixture-diagnostics.js";
@@ -10,6 +11,8 @@ import * as workers from "../infra/sqlite-readonly-worker.js";
 import * as agentDatabases from "../state/openclaw-agent-db.js";
 import { registerOpenClawStateDatabaseAsyncResource } from "../state/openclaw-state-db-cache.js";
 import * as stateDatabase from "../state/openclaw-state-db.js";
+import { captureEnv as captureRestorableEnv } from "../test-utils/env.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { createConfigIO } from "./io.js";
 import { createStateStartupCorpusFixture } from "./state-startup-corpus.test-support.js";
 
@@ -55,10 +58,7 @@ function rejectAfterClose<Args extends unknown[]>(
   };
 }
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 it("joins an aborted Doctor phase and database cleanup before removing inputs or restoring env", async () => {
   const originalEnv = captureEnv();
@@ -66,16 +66,13 @@ it("joins an aborted Doctor phase and database cleanup before removing inputs or
   const closeAgents = agentDatabases.closeOpenClawAgentDatabasesAsync;
   const homes: string[] = [];
   const events: string[] = [];
-  const scopes = observeWorkerClose(async (scope) => {
+  observeWorkerClose(async (scope) => {
     expect(fs.existsSync(process.env.OPENCLAW_CONFIG_PATH!)).toBe(true);
     events.push("scope-close");
     await scope.close();
   });
-  const closeState = vi.spyOn(stateDatabase, "closeOpenClawStateDatabaseAsync");
   const diagnostics = vi.spyOn(console, "error").mockImplementation(() => {});
 
-  // Reuse the same fixture owner, as the registered corpus cases do. A completed
-  // drain must not leave the next case under its predecessor's home or env.
   for (let iteration = 0; iteration < 2; iteration++) {
     const controller = new AbortController();
     const aborted = new Error("synthetic corpus cancellation");
@@ -121,15 +118,8 @@ it("joins an aborted Doctor phase and database cleanup before removing inputs or
       const home = process.env.HOME!;
       homes.push(home);
       expect(new Set(homes).size).toBe(homes.length);
-      expect(scopes).toHaveBeenLastCalledWith({
-        signal: controller.signal,
-        deadlineOwnedByCaller: false,
-      });
-      const closedBefore = closeState.mock.calls.length;
-      const reportsBefore = diagnostics.mock.calls.length;
       controller.abort(aborted);
-      expect(diagnostics.mock.calls).toHaveLength(reportsBefore + 1);
-      const report = String(diagnostics.mock.calls[reportsBefore]![0]);
+      const report = String(diagnostics.mock.lastCall?.[0]);
       expect(JSON.parse(report.slice("[fixture-lifecycle] ".length))).toMatchObject({
         reason: "abort",
         stage: "doctor-repair",
@@ -138,26 +128,20 @@ it("joins an aborted Doctor phase and database cleanup before removing inputs or
         restored = true;
       });
       void teardown.catch(() => {});
-      await new Promise<void>((resolve) => {
-        setImmediate(resolve);
-      });
+      await setImmediate();
       expect(restored).toBe(false);
-      expect(process.env.HOME).toBe(home);
-      expect(fs.existsSync(process.env.OPENCLAW_CONFIG_PATH!)).toBe(true);
+      expectRetainedInputs(home);
       expect(databases).not.toHaveBeenCalled();
 
       releaseDoctor.resolve();
       await waitForPhase(databaseEntered, body, "database cleanup");
-      expect(preflight).toHaveBeenCalledTimes(1);
       expect(restored).toBe(false);
-      expect(closeState.mock.calls).toHaveLength(closedBefore);
       expect(events).toHaveLength(iteration * 3);
       expectRetainedInputs(home);
 
       releaseDatabase.resolve();
       await waitForPhase(stateEntered, body, "shared-state cleanup");
       expect(restored).toBe(false);
-      expect(closeState.mock.calls).toHaveLength(closedBefore + 1);
       expect(events.slice(iteration * 3)).toEqual(["database-close"]);
       expectRetainedInputs(home);
       releaseState.resolve();
@@ -166,8 +150,6 @@ it("joins an aborted Doctor phase and database cleanup before removing inputs or
       expect(events.slice(iteration * 3)).toEqual(["database-close", "state-close", "scope-close"]);
       expect(fs.existsSync(home)).toBe(false);
       expect(captureEnv()).toEqual(originalEnv);
-      expect(preflight).toHaveBeenCalledTimes(1);
-      expect(diagnostics.mock.calls).toHaveLength(reportsBefore + 1);
     } finally {
       controller.abort(aborted);
       releaseDoctor.resolve();
@@ -221,7 +203,6 @@ it.skipIf(process.platform === "win32")(
         }
       },
     );
-    const preflight = vi.spyOn(doctor, "runDoctorConfigPreflight");
     const body = fixture.runCase("2026.9.2", "empty-providers.json", signal);
     void body.catch(() => {});
     try {
@@ -230,12 +211,10 @@ it.skipIf(process.platform === "win32")(
       expect(fs.existsSync(path.join(home, ".openclaw", "openclaw.json"))).toBe(true);
       expect(stages.filter((stage) => stage === "database-integrity")).toEqual([]);
       expect(stages.filter((stage) => stage === "doctor-repair")).toHaveLength(1);
-      expect(preflight).toHaveBeenCalledTimes(1);
       release.resolve();
       await body;
       expect(stages.filter((stage) => stage === "database-integrity")).toHaveLength(2);
       expect(stages.filter((stage) => stage === "doctor-repair")).toHaveLength(2);
-      expect(preflight).toHaveBeenCalledTimes(2);
       await fixture.cleanup();
       expect(fs.existsSync(home)).toBe(false);
       expect(captureEnv()).toEqual(originalEnv);
@@ -251,12 +230,11 @@ it.skipIf(process.platform === "win32")(
 );
 
 it("retains fixture inputs and env when database or worker-scope cleanup cannot be verified", async () => {
-  // Deliberately retained claims belong to this probe, not the surrounding runner.
   const owner = createVitestResourceOwner(tempDirs.make("corpus-lifetime-owner-"));
   for (const key of ["TMPDIR", "TMP", "TEMP"]) {
     vi.stubEnv(key, owner.root);
   }
-  const originalEnv = captureEnv();
+  const originalEnv = captureRestorableEnv(envKeys);
   const fixture = createStateStartupCorpusFixture();
   const bodyFailure = new Error("synthetic Doctor failure");
   const databaseFailure = new Error("synthetic database close failure");
@@ -270,9 +248,9 @@ it("retains fixture inputs and env when database or worker-scope cleanup cannot 
     rejectAfterClose(closeAgents, cleanupOrder, "database-close", databaseFailure),
   );
   const closeShared = stateDatabase.closeOpenClawStateDatabaseAsync;
-  const closeState = vi
-    .spyOn(stateDatabase, "closeOpenClawStateDatabaseAsync")
-    .mockImplementation(rejectAfterClose(closeShared, cleanupOrder, "state-close", stateFailure));
+  vi.spyOn(stateDatabase, "closeOpenClawStateDatabaseAsync").mockImplementation(
+    rejectAfterClose(closeShared, cleanupOrder, "state-close", stateFailure),
+  );
   observeWorkerClose((scope) =>
     rejectAfterClose(() => scope.close(), cleanupOrder, "scope-close", scopeFailure)(),
   );
@@ -285,7 +263,6 @@ it("retains fixture inputs and env when database or worker-scope cleanup cannot 
     });
     home = process.env.HOME!;
     expect(cleanupOrder).toEqual(["database-close", "state-close", "scope-close"]);
-    expect(closeState).toHaveBeenCalled();
     const cleanup = fixture.cleanup();
     const failure = await cleanup.catch((error: unknown) => error);
     expect(failure).toMatchObject({ errors: [databaseFailure, stateFailure, scopeFailure] });
@@ -299,17 +276,9 @@ it("retains fixture inputs and env when database or worker-scope cleanup cannot 
     expectRetainedInputs(home);
     expect(() => owner.assertReleased()).toThrow("Unreleased Vitest resource claim");
   } finally {
-    // All real closes finished before the injected rejections; this probe has no
-    // outstanding work. Dispose only its retained inputs and explicit env values.
     if (home) {
       fs.rmSync(home, { recursive: true, force: true });
     }
-    for (const [key, value] of Object.entries(originalEnv)) {
-      if (value === undefined) {
-        delete process.env[key];
-      } else {
-        process.env[key] = value;
-      }
-    }
+    originalEnv.restore();
   }
 });

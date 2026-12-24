@@ -21,19 +21,18 @@ import {
   type McpAppFormOrigin,
   type McpFormResourceUpload,
 } from "../agents/mcp-ui-resource.js";
-import { readRetainedSessionEntryFacts } from "../config/sessions/session-entry-read-facts.js";
 import { captureSessionEntryMetadataRead } from "../config/sessions/session-entry-source-authority.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { readArtifactBase64Payload } from "./artifacts-base64.js";
 import { resolveMcpAppRequesterId, callMcpAppToolWithElicitation } from "./mcp-app-operations.js";
 import { canSelectQuestion } from "./question-access.js";
 import {
   prepareQuestionAuthorization,
   withPreparedQuestionSessions,
 } from "./question-session-access.js";
-import { readArtifactBase64Payload } from "./server-methods/artifacts-base64.js";
+import { withSessionFileRoot } from "./server-methods/session-files-root.js";
 import { readGatewayRequestMutationAuthority } from "./server-methods/session-mutation-guards.js";
 import { retainSessionScopedRead } from "./server-methods/session-scoped-read.js";
-import { withSessionFileRoot } from "./server-methods/sessions-files.js";
 import type { GatewayRequestHandlerOptions } from "./server-methods/types.js";
 import { createWorkspaceUploadBatch } from "./server-methods/workspace-fs.js";
 import { captureGatewayClientUploadCommitGuard } from "./upload-policy.js";
@@ -225,11 +224,9 @@ function acceptsFile(
   });
 }
 
-/** UI selectors choose only a live owner record; they never supply targets or restrictions. */
 export async function executeMcpAppFormResource(
   options: GatewayRequestHandlerOptions,
 ): Promise<QuestionResourceActionResult> {
-  // Parse action fields separately: strict action objects must not treat routing fields as actions.
   const { sessionKey, agentId, viewId, requestId, questionId, ...action } = options.params;
   const routing = routingSchema.parse({ sessionKey, agentId, viewId, requestId, questionId });
   const parsed = { ...routing, ...actionSchema.parse(action) };
@@ -261,34 +258,32 @@ export async function executeMcpAppFormResource(
     throw new Error("MCP form resource request limit reached");
   }
   form.operations += 1;
-  const caller = readGatewayRequestMutationAuthority(options);
-  const read = await retainSessionScopedRead(options, record.sessionKey, record.agentId);
-  const authorized = prepareQuestionAuthorization(
-    options,
-    observation,
-    record.id,
-    parsed.action === "upload" ? "mutate" : "read",
-  );
-  const assertCurrent = () => {
-    caller.assertCurrent();
-    options.sessionMutationAuthorization?.assertCurrent();
-    read?.assertCurrent();
-    owner.assertCurrent();
-    if (options.context.getRuntimeConfig().mcp?.apps?.enabled !== true) {
-      throw new Error("MCP App runtime is unavailable");
-    }
-    if (
-      manager.get(record.id) !== record ||
-      !observation.isCurrent() ||
-      record.status !== "pending" ||
-      resolveMcpAppRequesterId(options.client) !== form.origin.requesterId ||
-      owner.pending.get(record.id)?.record !== record
-    ) {
-      throw new Error("Question resource authority expired");
-    }
-  };
   form.activeOperations += 1;
+  let read: Awaited<ReturnType<typeof retainSessionScopedRead>>;
   try {
+    const caller = readGatewayRequestMutationAuthority(options);
+    read = await retainSessionScopedRead(options, record.sessionKey, record.agentId);
+    const authorized = prepareQuestionAuthorization(
+      options,
+      observation,
+      record.id,
+      parsed.action === "upload" ? "mutate" : "read",
+    );
+    const assertCurrent = () => {
+      caller.assertCurrent();
+      options.sessionMutationAuthorization?.assertCurrent();
+      read?.assertCurrent();
+      owner.assertCurrent();
+      if (
+        manager.get(record.id) !== record ||
+        !observation.isCurrent() ||
+        record.status !== "pending" ||
+        resolveMcpAppRequesterId(options.client) !== form.origin.requesterId ||
+        owner.pending.get(record.id)?.record !== record
+      ) {
+        throw new Error("Question resource authority expired");
+      }
+    };
     await withPreparedQuestionSessions(
       options,
       [authorized.target],
@@ -344,13 +339,9 @@ export async function executeMcpAppFormResource(
       options,
       kind: restrictions.kind,
       files,
-      assertCurrent: () => {
-        assertCurrent();
-        assertUpload?.();
-      },
+      assertCurrent,
     });
     assertCurrent();
-    assertUpload?.();
     if (
       !resources.length ||
       resources.length > 64 ||
@@ -467,6 +458,7 @@ async function preview(
         )
         .map((entry) => entry.toolName),
     ),
+    appToolPolicyNames: origin.appToolPolicyNames,
     prepareToolCall: origin.prepareToolCall,
     uploadResources: form.uploadResources,
     authorizeAppInteraction: () => {
@@ -482,7 +474,6 @@ async function preview(
   return { preview: { viewId: descriptor.viewId } };
 }
 
-/** Only a host adapter that proved this originating server can read the local workspace may opt in. */
 export function createMcpAppWorkspaceUploadProvider(params: {
   workspaceDir: string;
   sessionKey: string;
@@ -495,7 +486,7 @@ export function createMcpAppWorkspaceUploadProvider(params: {
     withSessionFileRoot(
       params,
       request.options.context.getRuntimeConfig(),
-      async (loaded, assertSourceCurrent) => {
+      async (loaded, assertSourceCurrent, readEntry) => {
         const assertCurrent = () => {
           params.assertCurrent();
           assertSourceCurrent();
@@ -510,21 +501,9 @@ export function createMcpAppWorkspaceUploadProvider(params: {
               throw new Error("Form upload session generation changed");
             }
           }
-          const current = metadata
-            ? metadata.readCurrent()
-            : readRetainedSessionEntryFacts(
-                {
-                  agentId: loaded.readSource?.agentId ?? params.agentId,
-                  path: loaded.readSource?.path ?? loaded.storePath,
-                },
-                {
-                  sessionKeys: [loaded.canonicalKey],
-                  projection: "exact",
-                  snapshotFields: ["skillsSnapshot"],
-                },
-              )?.entries.find((row) => row.sessionKey === loaded.canonicalKey)?.entry;
+          const current = metadata ? metadata.readCurrent() : readEntry();
           if (!current || current.execNode || loaded.root !== params.workspaceDir) {
-            throw new Error("Form upload workspace authority changed");
+            throw new Error("Form upload workspace changed. Start a new request.");
           }
           loaded.fileWorkspace?.assertCurrent(request.options.context.getRuntimeConfig(), current);
         };

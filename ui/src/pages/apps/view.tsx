@@ -7,7 +7,7 @@ import { BrandIcon, Icon } from "../../components/solid/icon.tsx";
 import { registerAppsEnglish } from "../../i18n/locales/en-apps.ts";
 import { buildExternalLinkRel, EXTERNAL_LINK_TARGET } from "../../lib/external-link.ts";
 import "../../styles/apps.css";
-import { COMMUNITY_DISCORD_URL } from "../../lib/product-links.ts";
+import { COMMUNITY_DISCORD_URL, OFFICIAL_SUPPORT_URL } from "../../lib/product-links.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 
 registerEnglishCatalog(registerAppsEnglish);
@@ -20,7 +20,6 @@ function filledIcon(path: string, fillRule?: "evenodd") {
   );
 }
 
-// Apps-only platform marks; apps.css fills .icon--filled and strokes the other glyphs.
 const appsBrandIcons = {
   watch: () => (
     <svg viewBox="0 0 24 24">
@@ -51,7 +50,6 @@ const appsBrandIcons = {
 type AppsProps = {
   onNavigate: (routeId: RouteId) => void;
   macGatewayLaunchUrl?: string | null;
-  /** Opens the device-pairing dialog; absent when the operator cannot pair. */
   onPairDevice?: () => void;
 };
 
@@ -61,7 +59,6 @@ type AppCardCta =
 
 type AppCard = {
   id: string;
-  /** Two-stop gradient behind the card art; also covers image load latency. */
   gradient: readonly [string, string];
   icon: () => JSX.Element;
   copyKey: string;
@@ -211,6 +208,11 @@ const APP_SECTIONS: readonly AppSection[] = [
 const COMMUNITY_LINKS: ReadonlyArray<{ href: string; icon: () => JSX.Element; labelKey: string }> =
   [
     {
+      href: OFFICIAL_SUPPORT_URL,
+      icon: () => <Icon name="messageSquare" />,
+      labelKey: "appsPage.linkSupport",
+    },
+    {
       href: COMMUNITY_DISCORD_URL,
       icon: () => <BrandIcon name="discord" />,
       labelKey: "appsPage.linkDiscord",
@@ -227,7 +229,7 @@ function CardCta(props: {
   primary: boolean;
   onNavigate: AppsProps["onNavigate"];
 }) {
-  const className = () => ["apps-card__cta", { "apps-card__cta--primary": props.primary }];
+  const className = () => ["btn btn--sm apps-card__cta", { primary: props.primary }];
   return (
     <Show
       when={props.cta.kind === "internal" ? props.cta : undefined}
@@ -254,6 +256,8 @@ function CardCta(props: {
 function AppCardView(props: { card: AppCard; options: AppsProps }) {
   const macGatewayLaunchUrl = () =>
     props.card.id === "macos" ? props.options.macGatewayLaunchUrl : null;
+  const docsOnly = () =>
+    props.card.ctas.length === 1 && props.card.ctas[0]?.labelKey === "appsPage.ctaDocs";
   return (
     <article class="apps-card">
       <div
@@ -288,7 +292,7 @@ function AppCardView(props: { card: AppCard; options: AppsProps }) {
         <div class="apps-card__ctas">
           <Show when={macGatewayLaunchUrl()}>
             {(url) => (
-              <a class="apps-card__cta apps-card__cta--primary" href={url()}>
+              <a class="btn btn--sm primary apps-card__cta" href={url()}>
                 {t("appsPage.ctaOpenMac")}
               </a>
             )}
@@ -297,7 +301,7 @@ function AppCardView(props: { card: AppCard; options: AppsProps }) {
             {(cta, index) => (
               <CardCta
                 cta={cta}
-                primary={index() === 0 && !macGatewayLaunchUrl()}
+                primary={index() === 0 && !macGatewayLaunchUrl() && !docsOnly()}
                 onNavigate={props.options.onNavigate}
               />
             )}
@@ -314,7 +318,7 @@ function AppCardView(props: { card: AppCard; options: AppsProps }) {
 function AppSectionView(props: { section: AppSection; options: AppsProps }) {
   return (
     <section class="apps-section" aria-label={t(props.section.labelKey)}>
-      <h2 class="apps-section__heading">{t(props.section.labelKey)}</h2>
+      <h2 class="settings-section__heading">{t(props.section.labelKey)}</h2>
       <div class="apps-grid">
         <For each={props.section.cards}>
           {(card) => <AppCardView card={card} options={props.options} />}
@@ -335,25 +339,21 @@ function AppSectionView(props: { section: AppSection; options: AppsProps }) {
 export function Apps(props: AppsProps) {
   return (
     <div class="apps-page">
-      <section class="apps-hero">
-        <h1 class="apps-hero__title">{t("appsPage.heroTitle")}</h1>
-        <p class="apps-hero__tagline">{t("appsPage.heroTagline")}</p>
-      </section>
       <For each={APP_SECTIONS}>
         {(section) => <AppSectionView section={section} options={props} />}
       </For>
-      <section class="apps-section" aria-label={t("appsPage.sectionCommunity")}>
-        <h2 class="apps-section__heading">{t("appsPage.sectionCommunity")}</h2>
-        <nav class="apps-community" aria-label={t("appsPage.sectionCommunity")}>
+      <section class="apps-section apps-community" aria-label={t("appsPage.sectionCommunity")}>
+        <h2 class="settings-section__heading">{t("appsPage.sectionCommunity")}</h2>
+        <nav class="apps-community__links" aria-label={t("appsPage.sectionCommunity")}>
           <For each={COMMUNITY_LINKS}>
             {(link) => (
               <a
-                class="apps-pill"
+                class="btn btn--sm apps-community__link"
                 href={link.href}
                 target={EXTERNAL_LINK_TARGET}
                 rel={buildExternalLinkRel()}
               >
-                <span class="apps-pill__icon" aria-hidden="true">
+                <span class="apps-community__icon" aria-hidden="true">
                   {link.icon()}
                 </span>
                 <span>{t(link.labelKey)}</span>

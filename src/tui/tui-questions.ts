@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-// Questions use the same session-scoped controller in Gateway and embedded TUI modes.
 import type { OverlayHandle, TUI } from "@earendil-works/pi-tui";
 import {
   QuestionGetResultSchema,
@@ -75,7 +74,6 @@ export function createTuiQuestionController(deps: TuiQuestionControllerDeps) {
 
   function update(id: string, patch: QuestionState) {
     const state = { ...questions.get(id), ...patch };
-    // Resolved events can precede RPC completion; keep its admission/recovery locks.
     if (!disposed && (state.record || state.resolving || state.recovery)) {
       questions.set(id, state);
     } else {
@@ -164,9 +162,7 @@ export function createTuiQuestionController(deps: TuiQuestionControllerDeps) {
     try {
       return await recovery;
     } finally {
-      if (questions.get(record.id)?.recovery === recovery) {
-        update(record.id, { recovery: undefined });
-      }
+      update(record.id, { recovery: undefined });
     }
   }
 
@@ -265,8 +261,6 @@ export function createTuiQuestionController(deps: TuiQuestionControllerDeps) {
         finish(record.id, result.status);
       }
     } catch (error) {
-      // This Gateway error is emitted only after the store write commits; an
-      // earlier resolved event must not hide its remaining runtime refresh failure.
       if (!disposed && isSecretStoreRefreshFailure(record, error)) {
         finish(record.id, "answered");
         if (matchesSession(record)) {
@@ -276,7 +270,6 @@ export function createTuiQuestionController(deps: TuiQuestionControllerDeps) {
         }
         return;
       }
-      // RPC errors may include submitted values. Never copy them into the terminal or chat.
       if (!disposed && questions.get(record.id)?.record) {
         update(record.id, { collapsed: true, unconfirmed: record });
         const outcome = await recover(record);
@@ -352,6 +345,14 @@ export function createTuiQuestionController(deps: TuiQuestionControllerDeps) {
       }
     },
     refresh,
+    awaitsAnswer: () =>
+      [...questions.values()].some(
+        ({ record, resolving }) =>
+          record !== undefined &&
+          !resolving &&
+          matchesSession(record) &&
+          !record.questions.some((question) => question.isSecret || question.secretStore),
+      ),
     sessionChanged() {
       present();
       return refresh();

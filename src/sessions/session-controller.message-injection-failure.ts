@@ -12,37 +12,45 @@ import {
 import {
   MessageInjectionAcceptedUnconfirmedError,
   MessageInjectionAuthorityError,
+  MessageInjectionPolicyMismatchError,
   MessageInjectionTargetUnavailableError,
   MessageInjectionWithdrawnError,
 } from "../auto-reply/reply/message-injection-authority.js";
 import { SessionPendingInputCustodyError } from "../config/sessions/session-pending-input-custody-error.js";
 import { getAgentRunContext } from "../infra/agent-run-registry.js";
-import { hasPromptImageInput } from "../media/prompt-image-input.js";
+import { promptInputMedia } from "../media/prompt-image-input.js";
 import type {
   ReplyBackendHandle,
   ReplyBackendQueueMessageMismatch,
-  ReplyBackendQueueMessageOptions,
+  ReplyMessageInjectionOptions,
   ReplyMessageInjectionOutcome,
 } from "./session-controller.contracts.js";
 
 export function resolveReplyBackendQueueMessageMismatch(
   backend: Pick<
     ReplyBackendHandle,
+    | "messageInjectionV2"
     | "sourceReplyDeliveryMode"
     | "terminalReplyExpectation"
+    | "supportsUserReplyPromotion"
+    | "supportsQueueMessageAudio"
     | "supportsQueueMessageImages"
     | "taskSuggestionDeliveryMode"
     | "toolAuthorityFingerprint"
     | "runId"
   >,
-  options?: ReplyBackendQueueMessageOptions,
-  authority?: { toolAuthorityFingerprint?: string },
-): ReplyBackendQueueMessageMismatch | undefined {
+  options?: ReplyMessageInjectionOptions,
+  authority?: { toolAuthorityFingerprint?: string; directTurn?: boolean },
+): ReplyBackendQueueMessageMismatch | "guarded_injection_unsupported" | undefined {
+  if (options?.currentInboundContext?.consumeForSubmission && !backend.messageInjectionV2) {
+    return "guarded_injection_unsupported";
+  }
   if (options?.isInboundUserMessage === true) {
     const runContext = backend.runId ? getAgentRunContext(backend.runId) : undefined;
-    // A new human turn must keep its own visible answer. Steering shares the
-    // active turn's output owner, so leave this input with FIFO followup admission.
-    if (runContext?.isControlUiVisible === false && runContext.projectSessionMessages === false) {
+    if (
+      runContext?.replyOwnedByPeerSession === true ||
+      (runContext?.isControlUiVisible === false && runContext.projectSessionMessages === false)
+    ) {
       return "input_visibility_mismatch";
     }
     const activeFingerprint = normalizeOptionalString(
@@ -55,11 +63,20 @@ export function resolveReplyBackendQueueMessageMismatch(
   }
   if (
     options?.terminalReplyExpectation !== undefined &&
-    options.terminalReplyExpectation !== (backend.terminalReplyExpectation ?? "required")
+    options.terminalReplyExpectation !== (backend.terminalReplyExpectation ?? "required") &&
+    !(
+      options.isInboundUserMessage === true &&
+      options.terminalReplyExpectation !== "optional" &&
+      backend.supportsUserReplyPromotion === true
+    )
   ) {
     return "reply_expectation_mismatch";
   }
-  if (hasPromptImageInput(options) && backend.supportsQueueMessageImages !== true) {
+  const media = promptInputMedia(options);
+  if (media.audio && (authority?.directTurn || backend.supportsQueueMessageAudio !== true)) {
+    return "audio_input_unsupported";
+  }
+  if (media.image && backend.supportsQueueMessageImages !== true) {
     return "image_input_unsupported";
   }
   if (
@@ -68,8 +85,6 @@ export function resolveReplyBackendQueueMessageMismatch(
   ) {
     return "source_reply_delivery_mode_mismatch";
   }
-  // User turns carry this own property even when disabled; internal wakeups
-  // omit it so they inherit the active run's already-negotiated tool surface.
   if (
     options !== undefined &&
     Object.hasOwn(options, "taskSuggestionDeliveryMode") &&
@@ -110,22 +125,36 @@ export function resolveReplyMessageInjectionFailure(
       errorMessage: toErrorObject(completionError, "Message injection completion failed").message,
     };
   }
-  const rejectUnavailable = (): ReplyMessageInjectionOutcome => {
-    try {
-      assertCurrent?.();
-    } catch (sourceError) {
-      return {
-        status: "failed",
-        error: toErrorObject(sourceError, "Message source authority is no longer current"),
-      };
-    }
-    return { status: "rejected", reason: "injection_unavailable" };
-  };
+  try {
+    assertCurrent?.();
+  } catch (sourceError) {
+    return {
+      status: "failed",
+      error: toErrorObject(sourceError, "The message source changed. Start a new turn to retry."),
+    };
+  }
   const targetUnavailable = candidates.findLast(
     (candidate) => candidate instanceof MessageInjectionTargetUnavailableError,
   );
   if (targetUnavailable) {
-    return rejectUnavailable();
+    return {
+      status: "rejected",
+      reason: "injection_unavailable",
+      errorMessage: targetUnavailable.message,
+      ...(targetUnavailable.runtimeReason
+        ? { runtimeReason: targetUnavailable.runtimeReason }
+        : {}),
+    };
+  }
+  const policyMismatch = candidates.findLast(
+    (candidate) => candidate instanceof MessageInjectionPolicyMismatchError,
+  );
+  if (policyMismatch) {
+    return {
+      status: "rejected",
+      reason: "tool_authority_mismatch",
+      errorMessage: policyMismatch.message,
+    };
   }
   const refusal = candidates.findLast(
     (candidate) =>
@@ -136,12 +165,10 @@ export function resolveReplyMessageInjectionFailure(
           candidate instanceof SessionPendingInputCustodyError)),
   );
   if (unsupported && !refusal) {
-    return rejectUnavailable();
+    return { status: "rejected", reason: "injection_unavailable" };
   }
   const authorityError = refusal ?? unsupported;
   if (authorityError instanceof Error) {
-    // SQL and runtime wrappers retain the original cause. Never turn an owner
-    // refusal into fallback, or downgrade an already reported acceptance.
     return {
       status: "failed",
       error:

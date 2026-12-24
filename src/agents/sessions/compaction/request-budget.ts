@@ -1,68 +1,68 @@
-import { MAX_COMPACTION_SUMMARY_CHARS } from "../../../../packages/agent-core/src/harness/compaction/compaction.js";
+import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
+import { CompactionError } from "../../../../packages/agent-core/src/harness/types.js";
 import type { AgentMessage } from "../../runtime/index.js";
-import type { PromptOptions } from "../agent-session-types.js";
-import { createFreshLlmBoundaryTokenEstimator } from "../context-token-pressure.js";
+import {
+  SAFETY_MARGIN,
+  compactionEstimateLimit,
+  createFreshLlmBoundaryTokenEstimator,
+  estimateCompactionHistoryTokens,
+  estimateJsonPayloadTokenPressure,
+  estimateVariableRequestTokens,
+  type FixedRequestTokenPressure,
+} from "../context-token-pressure.js";
+import { CHECKPOINT_BUDGET_TOKENS } from "./checkpoint.js";
+import type { CompactionRequestBudget, CompactionTransportBudget } from "./preparation.types.js";
 
-/** Ephemeral foreground facts; a separately routed summarizer cannot reconstruct these. */
-export type CompactionRequestBudget = Readonly<{
-  contextWindow: number;
-  reserveTokens: number;
-  fixedTokens: number;
-  pendingTokens: number;
-  /** Known queue reservation, replaced by the SDK's projected queue at submission. */
-  pendingQueuedContextTokens?: number;
-  /** Overlap credit applies only to the user body, never newly added context. */
-  pendingUserTokens?: number;
-  pendingUserIdempotencyKey?: string;
-}>;
+const CHECKPOINT_MAX_CHARS = CHECKPOINT_BUDGET_TOKENS * 1.5 * 4;
 
-/** Input preservation exists before the foreground prompt can supply a token budget. */
-export type CompactionRequestConstraints = Readonly<{
-  requestBudget?: CompactionRequestBudget;
-  pendingUserEntryId?: string;
-}>;
-
-const promptRequestBudgets = new WeakMap<PromptOptions, CompactionRequestBudget>();
-
-function estimateVariableRequestTokens(messages: AgentMessage[], prompt: string): number {
-  const estimateTokens = createFreshLlmBoundaryTokenEstimator({});
-  return estimateTokens({ messages, prompt }) - estimateTokens({ messages: [], prompt: "" });
+export function readCompactionOutputLimit(
+  limit: Awaited<ReturnType<NonNullable<CompactionTransportBudget["resolveOutputTokens"]>>>,
+) {
+  const { maxTokens, contextWindow, outputClamp, omitsResponseFormat, additionalInput } =
+    limit !== null && typeof limit === "object" ? limit : { maxTokens: limit };
+  return {
+    contextWindow,
+    replyTokens: asPositiveFiniteNumber(maxTokens),
+    outputClamp,
+    omitsResponseFormat,
+    additionalInputTokens:
+      additionalInput === undefined
+        ? 0
+        : Math.ceil(estimateJsonPayloadTokenPressure(additionalInput) * SAFETY_MARGIN),
+  };
 }
 
-/** Bind prepared foreground facts to the exact owned prompt invocation, outside public options. */
-export function attachPromptCompactionRequestBudget(
-  options: PromptOptions,
-  budget: CompactionRequestBudget | undefined,
-): void {
-  if (budget) {
-    promptRequestBudgets.set(options, budget);
+export function requiredReplyTokens(
+  window: number,
+  { replyTokens, outputClamp }: Pick<CompactionTransportBudget, "replyTokens" | "outputClamp">,
+) {
+  if (!outputClamp || replyTokens === undefined) {
+    return replyTokens;
   }
-}
-
-export function takePromptCompactionRequestBudget(
-  options?: PromptOptions,
-): CompactionRequestBudget | undefined {
-  if (!options) {
-    return undefined;
+  const minimum = Math.min(replyTokens, outputClamp.minimumTokens);
+  // A fixed override reaches the wire even if a smaller serving window is
+  // invisible to the encoder. Its extra headroom counts only toward its floor.
+  if (outputClamp.fixedTokens !== undefined) {
+    const headroom = Math.max(0, outputClamp.contextWindow - window);
+    return Math.max(outputClamp.fixedTokens, minimum - headroom);
   }
-  const budget = promptRequestBudgets.get(options);
-  // Consume before preflight can handle, reject, or queue this prompt.
-  promptRequestBudgets.delete(options);
-  return budget;
+  return outputClamp.contextWindow === window ? minimum : replyTokens;
 }
 
-export function createCompactionRequestBudget(params: {
-  contextWindow: number;
-  reserveTokens: number;
-  systemPrompt?: string;
-  tools?: readonly { name: string; description: string; parameters: unknown }[];
-  pendingPrompt?: string;
-  pendingImageCount?: number;
-  pendingUserIdempotencyKey?: string;
-  pendingContextMessages?: AgentMessage[];
-  pendingQueuedContextMessages?: AgentMessage[];
-  pendingAdditivePrompt?: string;
-}): CompactionRequestBudget {
+export function createCompactionRequestBudget(
+  params: CompactionTransportBudget & {
+    reserveTokens: number;
+    systemPrompt?: string;
+    tools?: readonly { name: string; description: string; parameters: unknown }[];
+    fixedTokenPressure?: FixedRequestTokenPressure;
+    pendingPrompt?: string;
+    pendingImageCount?: number;
+    pendingUserIdempotencyKey?: string;
+    pendingContextMessages?: AgentMessage[];
+    pendingQueuedContextMessages?: AgentMessage[];
+    pendingAdditivePrompt?: string;
+  },
+): CompactionRequestBudget {
   const estimateTokens = createFreshLlmBoundaryTokenEstimator(params);
   const fixedTokens = estimateTokens({
     messages: [],
@@ -85,10 +85,12 @@ export function createCompactionRequestBudget(params: {
   const additiveTokens = params.pendingAdditivePrompt
     ? estimateVariableRequestTokens([], params.pendingAdditivePrompt)
     : 0;
+  const replyTokens = requiredReplyTokens(params.contextWindow, params);
   return {
     contextWindow: params.contextWindow,
+    ...(replyTokens === undefined ? {} : { replyTokens }),
     reserveTokens: params.reserveTokens,
-    fixedTokens,
+    fixedTokens: fixedTokens + (params.additionalInputTokens ?? 0),
     pendingUserIdempotencyKey: params.pendingUserIdempotencyKey,
     pendingTokens: pendingUserTokens + additionalContextTokens,
     pendingQueuedContextTokens,
@@ -96,49 +98,6 @@ export function createCompactionRequestBudget(params: {
       ? { pendingUserTokens: Math.max(0, pendingUserTokens - additiveTokens) }
       : {}),
   };
-}
-
-/** Reconcile only queued context; prepared user, image, and transient costs stay owned upstream. */
-export function withCompactionQueuedContext(
-  budget: CompactionRequestBudget,
-  messages: AgentMessage[],
-): CompactionRequestBudget {
-  const pendingQueuedContextTokens = estimateCompactionHistoryTokens(messages);
-  const previousQueuedTokens = budget.pendingQueuedContextTokens ?? 0;
-  if (pendingQueuedContextTokens === previousQueuedTokens) {
-    return budget;
-  }
-  return {
-    ...budget,
-    pendingTokens: budget.pendingTokens - previousQueuedTokens + pendingQueuedContextTokens,
-    pendingQueuedContextTokens,
-    // Newly queued context is never overlap credit for a recorded user.
-    pendingUserTokens: budget.pendingUserTokens ?? budget.pendingTokens - previousQueuedTokens,
-  };
-}
-
-export function estimateCompactionHistoryTokens(
-  messages: AgentMessage[],
-  budget?: CompactionRequestBudget,
-): number {
-  // A key identifies overlapping input, not proof that its content is replaced.
-  // A retained carrier can reuse a larger canonical user, so charge the larger representation.
-  const pending =
-    budget?.pendingTokens && budget.pendingUserIdempotencyKey
-      ? messages.findLast(
-          (message) =>
-            message.role === "user" &&
-            "idempotencyKey" in message &&
-            message.idempotencyKey === budget.pendingUserIdempotencyKey,
-        )
-      : undefined;
-  const overlap = pending
-    ? Math.min(
-        estimateCompactionHistoryTokens([pending]),
-        budget?.pendingUserTokens ?? budget?.pendingTokens ?? 0,
-      )
-    : 0;
-  return estimateVariableRequestTokens(messages, "") - overlap;
 }
 
 export function estimateCompactedRequestTokens(
@@ -150,45 +109,84 @@ export function estimateCompactedRequestTokens(
   );
 }
 
-export function assertCompactionRequestCanFit(
-  messages: AgentMessage[],
+function compactionInputLimit(budget: CompactionRequestBudget) {
+  return budget.replyTokens === undefined
+    ? compactionEstimateLimit(budget.contextWindow)
+    : budget.contextWindow - budget.replyTokens;
+}
+
+export function assertCompactionRequestCanFitFromTokens(
+  historyTokens: number | (() => number),
   budget: CompactionRequestBudget | undefined,
   hasCompactableHistory: boolean,
 ): void {
-  // Try useful history reduction for pending input; only fixed overhead is unreclaimable here.
-  if (budget && (!hasCompactableHistory || budget.fixedTokens > budget.contextWindow)) {
-    const requestTokens = estimateCompactedRequestTokens(messages, budget);
-    if (requestTokens > budget.contextWindow) {
-      const historyTokens = requestTokens - budget.fixedTokens - budget.pendingTokens;
-      throw new Error(
-        `The estimated foreground request budget still exceeds the ${budget.contextWindow}-token model window ` +
-          `(fixed instructions and tools: ${budget.fixedTokens}; pending input: ${budget.pendingTokens}; retained history: ${historyTokens}). ` +
-          "No further history compaction can make this request fit. Use /context detail to reduce fixed context, shorten the request, or select a larger-context model.",
-      );
-    }
+  if (!budget) {
+    return;
+  }
+  const hardLimit = compactionInputLimit(budget);
+  if (hardLimit <= 0 && budget.replyTokens !== undefined) {
+    throw new CompactionError(
+      "summarization_failed",
+      "No complete recent message fits beside the reserved reply. Reduce the reply limit or select a larger context window.",
+    );
+  }
+  if (hasCompactableHistory && budget.fixedTokens <= hardLimit) {
+    return;
+  }
+  const retainedTokens = typeof historyTokens === "function" ? historyTokens() : historyTokens;
+  if (budget.fixedTokens + budget.pendingTokens + retainedTokens > hardLimit) {
+    const reply = budget.replyTokens ? `, reserved reply: ${budget.replyTokens}` : "";
+    throw new Error(
+      `The estimated foreground request budget still exceeds the ${budget.contextWindow}-token model window ` +
+        `(fixed instructions and tools: ${budget.fixedTokens}, pending input: ${budget.pendingTokens}, retained history: ${retainedTokens}${reply}). ` +
+        "No further history compaction can make this request fit. Use /context detail to reduce fixed context, shorten the request, or select a larger-context model.",
+    );
   }
 }
 
-export function resolveCompactionRetentionBudget(
+export function resolveCompactionRetentionBudgetFromTokens(
   budget: CompactionRequestBudget,
-  messages: AgentMessage[],
+  historyTokens: number | (() => number),
 ) {
-  const preferredTokens =
-    budget.contextWindow - budget.reserveTokens - budget.fixedTokens - budget.pendingTokens;
-  // Fixed prompt and pending input cannot be reclaimed. An approximate reserve
-  // target must not prevent useful history reduction for an accepted request.
-  const maxTokens =
-    preferredTokens <= 0 ? estimateCompactionHistoryTokens(messages, budget) - 1 : preferredTokens;
+  const requiredTokens = budget.fixedTokens + budget.pendingTokens;
+  const hardTokens = compactionInputLimit(budget) - requiredTokens;
+  const preferredTokens = Math.min(
+    budget.contextWindow - budget.reserveTokens - requiredTokens,
+    hardTokens,
+  );
+  const shrinkingLimit = () =>
+    Math.min(
+      hardTokens,
+      (typeof historyTokens === "function" ? historyTokens() : historyTokens) - 1,
+    );
+  const maxTokens = preferredTokens > 0 ? hardTokens : shrinkingLimit();
   const summaryTokens = estimateCompactionHistoryTokens([
     {
       role: "compactionSummary",
-      summary: "x".repeat(MAX_COMPACTION_SUMMARY_CHARS),
+      summary: "x".repeat(CHECKPOINT_MAX_CHARS),
       tokensBefore: 0,
       timestamp: 0,
     },
   ]);
   return {
     maxTokens,
-    reserveTokens: summaryTokens,
+    reserveTokens: summaryTokens + (preferredTokens > 0 ? maxTokens - preferredTokens : 0),
+    replacementLimit(emptyRequestTokens: number) {
+      if (preferredTokens <= 0) {
+        return requiredTokens + maxTokens;
+      }
+      const preferredLimit = requiredTokens + preferredTokens;
+      if (Math.floor((preferredLimit - emptyRequestTokens) / SAFETY_MARGIN) > 1) {
+        return preferredLimit;
+      }
+      const limit = requiredTokens + shrinkingLimit();
+      if (emptyRequestTokens > limit) {
+        throw new CompactionError(
+          "summarization_failed",
+          "No complete recent message fits in a smaller foreground request, even with an empty summary. Reduce the request or select a larger context window.",
+        );
+      }
+      return limit;
+    },
   };
 }

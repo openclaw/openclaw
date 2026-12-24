@@ -1,4 +1,3 @@
-// Covers bounded TUI Codex CLI lookup command selection.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -9,7 +8,7 @@ const runCommandWithTimeoutMock = vi.hoisted(() => vi.fn());
 
 vi.mock("../process/exec.js", () => ({ runCommandWithTimeout: runCommandWithTimeoutMock }));
 
-import { resolveCodexCliBin, resolveLocalAuthSpawnInvocation } from "./tui.js";
+import { resolveCodexCliBin, resolveLocalAuthSpawnInvocation } from "./tui-auth-invocation.js";
 
 const tempDirs: string[] = [];
 

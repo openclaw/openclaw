@@ -13,7 +13,6 @@ import {
 } from "openclaw/plugin-sdk/webhook-ingress";
 import { sendHttpRequestRejection } from "openclaw/plugin-sdk/webhook-request-guards";
 import { z } from "zod";
-import { normalizeAccountId, resolveQaBusPollStartCursor } from "./bus-queries.js";
 import type { QaBusState } from "./bus-state.js";
 
 const QA_HTTP_JSON_MAX_BODY_BYTES = 1024 * 1024;
@@ -198,7 +197,6 @@ export async function readQaJsonBody(
     await readRequestBodyWithLimit(req, {
       maxBytes: options?.maxBytes ?? QA_HTTP_JSON_MAX_BODY_BYTES,
       timeoutMs: QA_HTTP_JSON_BODY_TIMEOUT_MS,
-      // Defer destruction so writeQaRequestBodyLimitError can answer before the close.
       destroyOnLimit: false,
     })
   ).trim();
@@ -221,8 +219,6 @@ export function writeError(res: ServerResponse, statusCode: number, error: unkno
 }
 
 export function dispatchQaHttpRequest(res: ServerResponse, task: () => Promise<void>): void {
-  // Node does not observe promises returned by request listeners. Own rejection here so
-  // every admitted request receives an HTTP failure or an explicit connection close.
   void task().catch((error: unknown) => {
     if (res.headersSent) {
       res.destroy(error instanceof Error ? error : new Error(formatErrorMessage(error)));
@@ -280,12 +276,22 @@ function normalizeQaBusPollInput(input: Record<string, unknown>): QaBusPollInput
     label: "poll cursor",
     min: 0,
   });
-  const acknowledgedCursor = readOptionalIntegerField(input, "acknowledgedCursor", {
-    label: "acknowledged poll cursor",
-    min: 0,
-  });
-  if (acknowledgedCursor !== undefined && acknowledgedCursor > (cursor ?? 0)) {
-    throw new Error("acknowledged poll cursor must not exceed the requested poll cursor.");
+  for (const [field, label] of [
+    ["adoptedEventCursors", "adopted"],
+    ["completedEventCursors", "completed"],
+  ] as const) {
+    const eventCursors = input[field];
+    if (
+      eventCursors !== undefined &&
+      (!Array.isArray(eventCursors) ||
+        eventCursors.some(
+          (value) => !Number.isSafeInteger(value) || value < 1 || value > (cursor ?? 0),
+        ))
+    ) {
+      throw new Error(
+        `${label} event cursors must be positive integers within the requested poll cursor.`,
+      );
+    }
   }
   const limit = readOptionalIntegerField(input, "limit", {
     label: "poll limit",
@@ -300,7 +306,6 @@ function normalizeQaBusPollInput(input: Record<string, unknown>): QaBusPollInput
   return {
     ...input,
     ...(cursor !== undefined ? { cursor } : {}),
-    ...(acknowledgedCursor !== undefined ? { acknowledgedCursor } : {}),
     ...(limit !== undefined ? { limit } : {}),
     ...(timeoutMs !== undefined ? { timeoutMs } : {}),
   } as QaBusPollInput;
@@ -323,9 +328,8 @@ export async function closeQaHttpServer(server: Server, state?: QaBusState): Pro
   try {
     await new Promise<void>((resolve, reject) => {
       server.close((error) => (error ? reject(error) : resolve()));
-      state?.reset(true); // Fence first so late request bodies cannot add waiter timers.
+      state?.reset(true);
       server.closeIdleConnections?.();
-      // Awaited shutdown must keep its deadline alive even when paused sockets cannot wake Node.
       forceCloseTimer = setTimeout(() => {
         server.closeAllConnections?.();
       }, 250);
@@ -388,31 +392,21 @@ export async function handleQaBusRequest(params: {
         return true;
       case "/v1/poll": {
         const input = normalizeQaBusPollInput(body);
-        const pollInput = {
-          ...input,
-          cursor: params.state.resolvePollCursor(input),
-        };
+        params.state.recordPollReceipts(input);
         const timeoutMs = input.timeoutMs ?? 0;
-        const accountId = normalizeAccountId(input.accountId);
-        const initial = params.state.poll(pollInput);
-        const effectiveStartCursor = resolveQaBusPollStartCursor({
-          currentCursor: initial.cursor,
-          requestedCursor: pollInput.cursor,
-        });
+        const initial = params.state.poll(input);
         if (initial.events.length > 0 || timeoutMs === 0) {
           writeJson(params.res, 200, initial);
           return true;
         }
         try {
-          await params.state.waitForCursorAdvance(effectiveStartCursor, timeoutMs, (snapshot) => {
-            return snapshot.events.some(
-              (event) => event.accountId === accountId && event.cursor > effectiveStartCursor,
-            );
-          });
-        } catch {
-          // timeout ok for long-poll
-        }
-        writeJson(params.res, 200, params.state.poll(pollInput));
+          await params.state.waitForCursorAdvance(
+            initial.cursor,
+            timeoutMs,
+            () => params.state.poll(input).events.length > 0,
+          );
+        } catch {}
+        writeJson(params.res, 200, params.state.poll(input));
         return true;
       }
       case "/v1/wait":

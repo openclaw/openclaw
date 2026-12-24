@@ -16,11 +16,11 @@ import {
 } from "./provider-usage-runtime.js";
 
 const log = createSubsystemLogger("provider-usage-cache");
-const USAGE_CACHE_TTL_MS = 60_000;
+const DEFAULT_USAGE_CACHE_TTL_MS = 60_000;
 
 export type ProviderUsageStatus = Pick<
   ProviderUsageSnapshot,
-  "windows" | "summary" | "plan" | "billing" | "accountEmail"
+  "windows" | "summary" | "plan" | "billing" | "accountEmail" | "authProfileId"
 >;
 
 type ProviderUsageCacheIdentity = {
@@ -40,8 +40,6 @@ type ProviderUsageRefresh = ProviderUsageCacheIdentity & {
   promise: Promise<UsageSummary>;
 };
 
-// models.authStatus polls refreshable credentials; usage.status polls every usage provider.
-// Both read on one page load, so each agent keeps one entry per provider set.
 const usageCacheByAgentId = new Map<string, Map<string, ProviderUsageCacheEntry>>();
 const usageRefreshByAgentId = new Map<string, Map<string, ProviderUsageRefresh>>();
 
@@ -64,8 +62,6 @@ function scopeProviderUsageCredentialKey(
   credentialKey: string,
   providerIds: readonly UsageProviderId[],
 ): string {
-  // models.authStatus fingerprints every direct provider. Scope that evidence to
-  // this fetch set so usage.status can share the same credential-bound snapshot.
   // SAFETY: fingerprintProviderUsageCredentials always serializes this shape.
   const parsed = JSON.parse(credentialKey) as {
     direct: Array<[string, string | null]>;
@@ -80,15 +76,21 @@ function scopeProviderUsageCredentialKey(
   });
 }
 
-function mapProviderUsage(usage: Awaited<ReturnType<typeof loadProviderUsageSummary>>) {
+function mapProviderUsage(usage: UsageSummary, previous?: Map<string, ProviderUsageStatus>) {
   const usageByProvider = new Map<string, ProviderUsageStatus>();
   for (const snap of usage.providers) {
+    const retained = snap.error ? previous?.get(snap.provider) : undefined;
+    if (retained) {
+      usageByProvider.set(snap.provider, retained);
+      continue;
+    }
     usageByProvider.set(snap.provider, {
       windows: snap.windows,
       ...(snap.summary ? { summary: snap.summary } : {}),
       ...(snap.plan ? { plan: snap.plan } : {}),
       ...(snap.billing?.length ? { billing: snap.billing } : {}),
       ...(snap.accountEmail ? { accountEmail: snap.accountEmail } : {}),
+      ...(snap.authProfileId ? { authProfileId: snap.authProfileId } : {}),
     });
   }
   return usageByProvider;
@@ -125,7 +127,7 @@ function scheduleProviderUsageRefresh(
     agentId: string;
     authStore?: AuthProfileStore;
     providerIds: UsageProviderId[];
-    lastGood?: UsageSummary;
+    previous?: ProviderUsageCacheEntry;
   },
 ): Promise<UsageSummary> {
   const isCurrent = () =>
@@ -139,7 +141,6 @@ function scheduleProviderUsageRefresh(
   ) {
     return active.promise;
   }
-  // SWR replies and invalidation must retain publication and finalization ownership.
   const promise = trackAsyncWork(() =>
     loadProviderUsageSummary({
       providers: params.providerIds,
@@ -149,7 +150,7 @@ function scheduleProviderUsageRefresh(
       timeoutMs: PROVIDER_USAGE_TIMEOUT_MS,
     })
       .then((freshUsage) => {
-        const usage = retainLastGoodOnTimeout(freshUsage, params.lastGood);
+        const usage = retainLastGoodOnTimeout(freshUsage, params.previous?.summary);
         if (isCurrent()) {
           agentEntries(usageCacheByAgentId, params.agentId).set(params.providerKey, {
             agentDir: params.agentDir,
@@ -158,15 +159,12 @@ function scheduleProviderUsageRefresh(
             providerKey: params.providerKey,
             refreshedAt: Date.now(),
             summary: usage,
-            usageByProvider: mapProviderUsage(usage),
+            usageByProvider: mapProviderUsage(usage, params.previous?.usageByProvider),
           });
         }
         return usage;
       })
       .catch((err: unknown) => {
-        // Usage is auxiliary and stale data remains valid. A failed refresh
-        // publishes nothing, so a capable client keeps seeing the incomplete
-        // marker and reports it once its retry budget is spent.
         log.debug(
           `usage refresh failed: providers=${params.providerIds.join(",")} error=${formatForLog(err)}`,
         );
@@ -215,7 +213,8 @@ function resolveProviderUsageCacheRead(params: ProviderUsageCacheParams) {
   const needsRefresh =
     params.forceRefresh === true ||
     !matching ||
-    params.now - matching.refreshedAt >= USAGE_CACHE_TTL_MS;
+    params.now - matching.refreshedAt >=
+      (params.configRef.models?.usage?.cacheTtlMs ?? DEFAULT_USAGE_CACHE_TTL_MS);
   return {
     matching,
     needsRefresh,
@@ -227,32 +226,45 @@ function resolveProviderUsageCacheRead(params: ProviderUsageCacheParams) {
       credentialKey,
       providerIds,
       providerKey,
-      lastGood: matching?.summary,
+      previous: matching,
     },
   };
 }
 
-export function readProviderUsageStaleWhileRevalidate(
-  params: ProviderUsageCacheParams,
-): Map<string, ProviderUsageStatus> {
+export async function readProviderUsage(
+  params: ProviderUsageCacheParams & { awaitRefresh?: boolean },
+): Promise<{ usageByProvider: Map<string, ProviderUsageStatus>; refreshAt?: number }> {
   if (params.providerIds.length === 0) {
     usageCacheByAgentId.delete(params.agentId);
-    return new Map();
+    return { usageByProvider: new Map() };
   }
   const { matching, needsRefresh, refreshParams } = resolveProviderUsageCacheRead(params);
+  let published = matching;
   if (needsRefresh) {
-    // Never couple the RPC deadline to provider HTTP. A cold call returns auth
-    // without usage; stale calls return the last snapshot while one refresh runs.
-    void scheduleProviderUsageRefresh(refreshParams).catch(() => {});
+    const refresh = scheduleProviderUsageRefresh(refreshParams);
+    if (params.awaitRefresh) {
+      const usage = await refresh;
+      const failed = usage.providers.find((provider) => provider.error);
+      if (failed) {
+        throw new Error(`Provider usage refresh failed for ${failed.provider}. Try again later.`);
+      }
+      published = resolveProviderUsageCacheRead(params).matching;
+    } else {
+      void refresh.catch(() => {});
+    }
   }
-  return matching?.usageByProvider ?? new Map();
+  return {
+    usageByProvider: published?.usageByProvider ?? new Map(),
+    refreshAt: published
+      ? published.refreshedAt +
+        (params.configRef.models?.usage?.cacheTtlMs ?? DEFAULT_USAGE_CACHE_TTL_MS)
+      : params.now,
+  };
 }
 
-/** Shares the models.authStatus cache contract with the unscoped usage.status RPC. */
 export async function loadUsageStatusStaleWhileRevalidate(options: {
   config: OpenClawConfig;
   coldRead?: "refresh-marker";
-  now?: number;
 }): Promise<UsageSummary> {
   const snapshot = await getProviderUsageRuntimeSnapshot({ config: options.config });
   const params: ProviderUsageCacheParams = {
@@ -263,24 +275,25 @@ export async function loadUsageStatusStaleWhileRevalidate(options: {
     credentialKey: snapshot.credentialKey,
     providerIds: snapshot.providerIds,
     coldRead: options.coldRead,
-    now: options.now ?? Date.now(),
+    now: Date.now(),
   };
   if (params.providerIds.length === 0) {
     usageCacheByAgentId.delete(params.agentId);
     return { updatedAt: params.now, providers: [] };
   }
   const { matching, needsRefresh, refreshParams } = resolveProviderUsageCacheRead(params);
-  if (matching && !needsRefresh) {
-    return matching.summary;
+  let summary = matching?.summary;
+  if (!matching || needsRefresh) {
+    const refresh = scheduleProviderUsageRefresh(refreshParams);
+    if (!matching && params.coldRead !== "refresh-marker") {
+      summary = await refresh;
+    } else {
+      void refresh.catch(() => {});
+    }
   }
-  const refresh = scheduleProviderUsageRefresh(refreshParams);
-  if (matching) {
-    void refresh.catch(() => {});
-    return matching.summary;
+  if (!summary) {
+    return { updatedAt: params.now, providers: [], refreshing: true };
   }
-  if (params.coldRead !== "refresh-marker") {
-    return await refresh;
-  }
-  void refresh.catch(() => {});
-  return { updatedAt: params.now, providers: [], refreshing: true };
+  const providers = summary.providers.map(({ authProfileId: _authProfileId, ...usage }) => usage);
+  return { ...summary, providers };
 }

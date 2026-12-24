@@ -1,9 +1,9 @@
 // @vitest-environment node
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import { GatewayRequestError } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import {
   createGatewayHarness,
   createTestSessionCapability,
@@ -53,6 +53,128 @@ describe("session descriptor reads", () => {
   });
   afterEach(() => vi.useRealTimers());
 
+  it("skips snapshot reads when there are no descriptors to invalidate", async () => {
+    const next = { ...initial, updatedAt: 2, label: "Updated" };
+    let reads = 0;
+    const payload = {
+      reason: "activity-summary",
+      get session() {
+        reads += 1;
+        return next;
+      },
+      ancestorSessions: [],
+    };
+    h.event("sessions.changed", payload);
+    expect(reads).toBe(0);
+
+    await h.sessions.describe({ key });
+    h.event("sessions.changed", payload);
+    expect(await h.sessions.describe({ key })).toEqual({ session: next });
+    expect(h.read).toHaveBeenCalledOnce();
+
+    h.event("chat.metadata.changed", {});
+    reads = 0;
+    h.event("sessions.changed", payload);
+    expect(reads).toBe(0);
+  });
+
+  it("reads the primary snapshot once per descriptor update", async () => {
+    await h.sessions.describe({ key });
+    let timestampReads = 0;
+    let revision = 2;
+    const payload = {
+      reason: "activity-summary",
+      session: {
+        ...initial,
+        get updatedAt() {
+          timestampReads += 1;
+          return revision;
+        },
+      },
+      ancestorSessions: [],
+    };
+    for (const updatedAt of [2, 3]) {
+      revision = updatedAt;
+      timestampReads = 0;
+      h.event("sessions.changed", payload);
+      expect(timestampReads).toBe(1);
+      expect(await h.sessions.describe({ key })).toEqual({ session: { ...initial, updatedAt } });
+    }
+    expect(h.read).toHaveBeenCalledOnce();
+  });
+
+  it("skips unchanged ancestor references when updating saved details", async () => {
+    const first = await h.sessions.describe({ key });
+    let reads = 0;
+    const child = { ...initial, key: "agent:main:child", sessionId: "child", spawnedBy: key };
+    const reference = {
+      get key() {
+        reads += 1;
+        return key;
+      },
+      sessionId: initial.sessionId,
+      revision: "unchanged",
+      snapshotAt: 2,
+    };
+    h.event("sessions.changed", {
+      reason: "activity-summary",
+      session: child,
+      ancestorSessions: [],
+      ancestorSessionRefs: [reference],
+    });
+    expect(reads).toBe(0);
+    expect(await h.sessions.describe({ key })).toEqual(first);
+    expect(h.read).toHaveBeenCalledOnce();
+  });
+
+  it("checks descriptor agents only for matching session keys", async () => {
+    const globalRow = { ...initial, key: "global", kind: "global" as const, agentId: "work" };
+    h.setRow(globalRow);
+    let agentReads = 0;
+    const params = {
+      key: globalRow.key,
+      get agentId() {
+        agentReads += 1;
+        return "work";
+      },
+    };
+    await h.sessions.describe(params);
+    agentReads = 0;
+    h.event("sessions.changed", {
+      reason: "activity-summary",
+      session: initial,
+      ancestorSessions: [],
+    });
+    expect(agentReads).toBe(0);
+
+    const next = { ...globalRow, updatedAt: 2, label: "Work" };
+    h.event("sessions.changed", {
+      reason: "activity-summary",
+      agentId: "main",
+      session: { ...globalRow, agentId: "main" },
+      ancestorSessions: [next],
+    });
+    expect(await h.sessions.describe(params)).toEqual({ session: next });
+    expect(h.read).toHaveBeenCalledOnce();
+  });
+
+  it("keeps descriptors and roster reads warm across browser profile create and removal", async () => {
+    await h.sessions.refresh({ agentId: "main" });
+    const first = await h.sessions.describe({ key });
+    h.list.mockClear();
+    h.read.mockClear();
+    for (const path of ["browser.profiles.temporary", "browser.profiles"]) {
+      h.event("config.changed", { changedPaths: [path] });
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(await h.sessions.describe({ key })).toEqual(first);
+    }
+    expect(h.read).not.toHaveBeenCalled();
+    expect(h.list).not.toHaveBeenCalled();
+    h.event("config.changed", { changedPaths: ["agents.defaults.model"] });
+    await h.sessions.describe({ key });
+    expect(h.read).toHaveBeenCalledOnce();
+  });
+
   it("reuses concurrent implied-agent descriptors and their runtime sample, isolating other agents", async () => {
     const running: GatewaySessionRow = { ...initial, runtimeMs: 500, status: "running" };
     h.setRow(running);
@@ -93,6 +215,38 @@ describe("session descriptor reads", () => {
     expect(h.read).toHaveBeenCalledTimes(8);
   });
 
+  it.each(["done", "running"] as const)(
+    "resamples unchanged accumulated runtime when a %s session starts another run",
+    async (status) => {
+      const previous: GatewaySessionRow = {
+        ...initial,
+        status,
+        lastRunId: "old-run",
+        runtimeMs: 500,
+      };
+      vi.setSystemTime(1_000);
+      h.setRow(previous);
+      await h.sessions.describe({ key });
+      vi.setSystemTime(10_000);
+      const running: GatewaySessionRow = {
+        ...previous,
+        updatedAt: 2,
+        status: "running",
+        lastRunId: "new-run",
+        activeRunIds: ["new-run"],
+      };
+      h.event("sessions.changed", { session: running, ancestorSessions: [] });
+      expect((await h.sessions.describe({ key })).session?.runtimeSampledAt).toBe(10_000);
+      vi.setSystemTime(20_000);
+      h.event("sessions.changed", {
+        session: { ...running, updatedAt: 3, activeRunIds: ["new-run"], label: "Renamed" },
+        ancestorSessions: [],
+      });
+      expect((await h.sessions.describe({ key })).session?.runtimeSampledAt).toBe(10_000);
+      expect(h.read).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it("reuses a descriptor across unchanged row observations without a time limit", async () => {
     const first = { ...initial, snapshotAt: 1 };
     h.setRow(first);
@@ -110,9 +264,54 @@ describe("session descriptor reads", () => {
     expect(await h.sessions.describe({ key })).toEqual(described);
   });
 
+  it.each([false, true])(
+    "reuses full event snapshots with previews=%s when reopening details",
+    async (previews) => {
+      const params = { key, includeDerivedTitles: previews, includeLastMessage: previews };
+      h.setRow({ ...initial, label: "Original", contextTokens: 32_768 });
+      await h.sessions.describe(params);
+      for (let revision = 2; revision <= 12; revision++) {
+        vi.setSystemTime(revision * 1_000);
+        const next = {
+          ...initial,
+          updatedAt: revision,
+          contextTokens: 65_536,
+          totalTokens: revision,
+          runtimeMs: revision * 100,
+        };
+        h.setRow(next);
+        const enrichment =
+          revision % 2 === 0
+            ? {
+                derivedTitle: "Current title",
+                lastMessagePreview: "Current message",
+                lastAssistantMessage: "Current reply",
+              }
+            : {};
+        h.event(revision % 2 ? "session.message" : "sessions.changed", {
+          agentId: "main",
+          reason: "patch",
+          session: { ...next, ...enrichment },
+          ancestorSessions: [],
+        });
+        expect(await h.sessions.describe(params)).toEqual({
+          session: {
+            ...next,
+            runtimeSampledAt: revision * 1_000,
+            ...(previews ? enrichment : {}),
+          },
+        });
+      }
+      expect(h.read).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it.each([
     { cause: "observed revision", phase: "completed", coverage: null },
     { cause: "sessions.changed", phase: "pending", coverage: null },
+    { cause: "sessions.changed", phase: "completed", coverage: null },
+    { cause: "compact row", phase: "completed", coverage: null },
+    { cause: "replacement", phase: "completed", coverage: null },
     { cause: "config.changed", phase: "completed", coverage: null },
     { cause: "chat.metadata.changed", phase: "completed", coverage: null },
     { cause: "refresh", phase: "pending", coverage: null },
@@ -142,7 +341,12 @@ describe("session descriptor reads", () => {
       const metadata = cause === "config.changed" || cause === "chat.metadata.changed";
       const next = metadata
         ? { ...parent, contextTokens: 262_144 }
-        : { ...parent, updatedAt: 2, label: "New revision" };
+        : {
+            ...parent,
+            ...(cause === "replacement" ? { sessionId: "replacement" } : {}),
+            updatedAt: 2,
+            label: "New revision",
+          };
       h.setRow(next);
       if (coverage) {
         h.event("sessions.changed", {
@@ -160,14 +364,21 @@ describe("session descriptor reads", () => {
         await h.sessions.refresh({ agentId: "main" });
       } else if (cause === "sessions.changed") {
         h.event(cause, { key, agentId: "main", reason: "patch", session: next });
+      } else if (cause === "compact row" || cause === "replacement") {
+        h.event("sessions.changed", {
+          agentId: "main",
+          reason: "patch",
+          session: { ...next, ...(cause === "compact row" ? { rowMode: "compact" } : {}) },
+          ancestorSessions: [],
+        });
       } else if (metadata) {
         h.event(cause, {});
       }
       const fresh = h.sessions.describe({ key: parentKey }, { refresh: cause === "refresh" });
-      const calls = coverage === "unrelated" ? 1 : 2;
+      const calls =
+        coverage === "unrelated" || (coverage === "parent" && phase === "completed") ? 1 : 2;
       const expected = { session: coverage === "unrelated" ? parent : next };
       expect(h.read).toHaveBeenCalledTimes(calls);
-      // Unrelated pending reads still wait for their original response.
       if (coverage) {
         pending.resolve({ session: parent });
       }
@@ -191,24 +402,20 @@ describe("session descriptor reads", () => {
         spawnedBy: key,
       };
       const emit = (snapshotAt: number, changed = false) =>
-        h.emitEvent({
-          type: "event",
-          event: snapshotAt % 2 ? "sessions.changed" : "session.message",
-          payload: {
-            agentId: "main",
-            reason: "send",
-            session: { ...child, updatedAt: snapshotAt, snapshotAt },
-            ancestorSessions: changed
-              ? [{ ...parent, snapshotAt, ancestorRevision: "parent-content" }]
-              : [],
-            ...(changed
-              ? {}
-              : {
-                  ancestorSessionRefs: [
-                    { key, sessionId: parent.sessionId, revision: "parent-content", snapshotAt },
-                  ],
-                }),
-          },
+        h.event(snapshotAt % 2 ? "sessions.changed" : "session.message", {
+          agentId: "main",
+          reason: "send",
+          session: { ...child, updatedAt: snapshotAt, snapshotAt },
+          ancestorSessions: changed
+            ? [{ ...parent, snapshotAt, ancestorRevision: "parent-content" }]
+            : [],
+          ...(changed
+            ? {}
+            : {
+                ancestorSessionRefs: [
+                  { key, sessionId: parent.sessionId, revision: "parent-content", snapshotAt },
+                ],
+              }),
         });
       emit(2, true);
       const pending = h.pending();
@@ -227,18 +434,14 @@ describe("session descriptor reads", () => {
       expect(h.read).toHaveBeenCalledTimes(1);
       emit(19, true);
       await h.sessions.describe({ key });
-      expect(h.read).toHaveBeenCalledTimes(2);
+      expect(h.read).toHaveBeenCalledTimes(1);
     },
   );
 
   it("does not retain descriptors read during an event-subscription outage", async () => {
     h.list.mockResolvedValue(sessionsResult([], 1));
     h.subscribe.mockRejectedValueOnce(
-      new GatewayRequestError({
-        code: "UNAVAILABLE",
-        message: "observation offline",
-        retryable: true,
-      }),
+      gatewayRequestError("UNAVAILABLE", "observation offline", { retryable: true }),
     );
     h.publish(false);
     h.publish(true);

@@ -1,5 +1,5 @@
 import type { RequestListener } from "node:http";
-import { type FetchFunction, type WebClientOptions, WebClient } from "@slack/web-api";
+import { WebClient } from "@slack/web-api";
 import { waitUntilAbort } from "openclaw/plugin-sdk/channel-outbound";
 import {
   createLazyRuntimeModule,
@@ -25,10 +25,11 @@ import {
   resolveSlackMonitorDispatchers,
   resolveSlackWebClientOptions,
 } from "../client-options.js";
-import { createSlackStartupAuthClient, createSlackWebClient } from "../client.js";
+import { createSlackStartupAuthClient } from "../client.js";
 import { formatSlackError } from "../errors.js";
 import { normalizeSlackWebhookPath } from "../http/paths.js";
 import { registerSlackInstallationState } from "../installation-identity-state.js";
+import { getSlackRuntime } from "../runtime.js";
 import { setSlackDefaultSendIdentity } from "../send.js";
 import {
   formatSlackBotTokenIdentityWarning,
@@ -60,14 +61,17 @@ import {
   createSlackBoltApp,
   gracefulStopSlackApp,
   publishSlackConnectedStatus,
-  publishSlackBlockedStatus,
+  trackSlackAuthFailure,
   publishSlackDisconnectedStatus,
   resolveSlackBoltInterop,
   startSlackSocketAndWaitForDisconnect,
 } from "./provider-support.js";
 import {
+  createSlackWorkspaceClientResolver,
+  withSlackPresenceLifecycleSignal,
+} from "./provider-workspace-client.js";
+import {
   formatSlackSocketModeSharedConnectionWarning,
-  isNonRecoverableSlackAuthError,
   registerSlackSocketModeConnectionDiagnostics,
   SLACK_SOCKET_RECONNECT_POLICY,
 } from "./reconnect-policy.js";
@@ -79,17 +83,6 @@ const getSlackBoltInterop = createLazyRuntimeSurface(
   () => import("@slack/bolt"),
   resolveSlackBoltInterop,
 );
-
-function withSlackPresenceLifecycleSignal(
-  fetchImpl: FetchFunction,
-  lifecycleSignal: AbortSignal,
-): FetchFunction {
-  return async (input, init) =>
-    await fetchImpl(input, {
-      ...init,
-      signal: init?.signal ? AbortSignal.any([init.signal, lifecycleSignal]) : lifecycleSignal,
-    });
-}
 
 const loadSlackRelaySource = createLazyRuntimeModule(() => import("./relay-source.js"));
 
@@ -103,8 +96,6 @@ function resolveSlackRuntimeIdentity(params: {
   botUserId?: unknown;
   botId?: unknown;
 }): SlackRuntimeIdentity | undefined {
-  // User identity has no bot_id; its human id is both the mention target and self-send dedupe
-  // source. Bot identity stays bot_id-gated so token mismatches fail closed.
   const botUserId = normalizeOptionalString(params.botUserId);
   const botId = normalizeOptionalString(params.botId);
   if (!botUserId || (params.identity === "bot" && !botId)) {
@@ -150,39 +141,6 @@ function adoptSlackIdentity(params: {
     botUserId: resolved.botUserId,
   });
   return true;
-}
-
-function formatSlackSocketReconnectMessage(params: {
-  event: string;
-  attempt: number;
-  delayMs: number;
-  error?: unknown;
-}) {
-  const suffix = params.error ? ` (${formatSlackError(params.error)})` : "";
-  return `slack socket disconnected (${params.event}); reconnecting in ${Math.round(params.delayMs / 1000)}s (attempt ${params.attempt}/∞)${suffix}`;
-}
-
-function formatSlackSocketStartRetryMessage(params: {
-  attempt: number;
-  delayMs: number;
-  error: unknown;
-  sdkContext?: string;
-}) {
-  const reason = formatSlackError(
-    params.error,
-    "Slack Socket Mode start failed without error detail",
-  );
-  const sdkContext = params.sdkContext?.trim() ? `; last SDK log: ${params.sdkContext.trim()}` : "";
-  return `slack socket mode failed to start; retry ${params.attempt}/∞ in ${Math.round(params.delayMs / 1000)}s reason="${reason}${sdkContext}"`;
-}
-
-function parseApiAppIdFromAppToken(raw?: string) {
-  const token = raw?.trim();
-  if (!token) {
-    return undefined;
-  }
-  const match = /^xapp-\d-([a-z0-9]+)-/i.exec(token);
-  return match?.[1]?.toUpperCase();
 }
 
 function resolveSlackRelayConfig(params: { relay: unknown; accountId: string }): {
@@ -280,7 +238,6 @@ export async function monitorSlackProvider(opts: MonitorSlackOpts) {
 
   const slackCfg = account.config;
   const slashCommand = resolveSlackSlashCommandConfig(opts.slashCommand ?? slackCfg.slashCommand);
-  const mediaMaxBytes = (opts.mediaMaxMb ?? slackCfg.mediaMaxMb ?? 20) * 1024 * 1024;
   const slackDispatchers = resolveSlackMonitorDispatchers(slackMode);
   const clientOptions = resolveSlackWebClientOptions({}, slackDispatchers.webApi);
   const durableIngress = createSlackDurableIngress({
@@ -338,9 +295,6 @@ export async function monitorSlackProvider(opts: MonitorSlackOpts) {
         identity.apiAppId &&
         current.installationIdentity.kind !== "degraded"
       ) {
-        // HTTP accounts have no app token and auth.test omits app_id for bot tokens,
-        // so the first signed event is the earliest trusted source. Recorded once;
-        // later mismatches are dropped by shouldDropMismatchedSlackEvent, never re-learned.
         applySlackInstallationIdentity(current, {
           ...current.installationIdentity,
           apiAppId: identity.apiAppId,
@@ -375,7 +329,9 @@ export async function monitorSlackProvider(opts: MonitorSlackOpts) {
   let botUserId = "";
   let botId = "";
   const expectedApiAppIdFromAppToken =
-    slackMode === "socket" ? parseApiAppIdFromAppToken(appToken) : undefined;
+    slackMode === "socket"
+      ? /^xapp-\d-([a-z0-9]+)-/i.exec(appToken?.trim() ?? "")?.[1]?.toUpperCase()
+      : undefined;
   let authTestError: string | undefined;
   let authIdentityWarning: string | undefined;
   let authTestIdentity: SlackAuthTestIdentity | undefined;
@@ -477,12 +433,9 @@ export async function monitorSlackProvider(opts: MonitorSlackOpts) {
     installationIdentity,
     ...resolveSlackMonitorPolicy(cfg, account.accountId, runtime),
     slashCommand,
-    mediaMaxBytes,
   });
   monitorContextRef.current = ctx;
 
-  // Slack's socket-mode client keeps ping/pong health private and closes on
-  // missed pongs. App events are useful status activity, but not transport proof.
   const trackEvent = opts.setStatus
     ? () => {
         opts.setStatus!({ lastEventAt: Date.now(), lastInboundAt: Date.now() });
@@ -522,6 +475,7 @@ export async function monitorSlackProvider(opts: MonitorSlackOpts) {
     });
     presenceMonitor = createSlackPresenceMonitor({
       scheduler,
+      system: getSlackRuntime().system,
       accountId: account.accountId,
       accountConfig: slackCfg.presenceEvents,
       resolveClient: (workspaceTeamId) => resolveClient(workspaceTeamId).users,
@@ -653,7 +607,7 @@ export async function monitorSlackProvider(opts: MonitorSlackOpts) {
 
   const stopOnAbort = () => {
     if (opts.abortSignal?.aborted && slackMode === "socket") {
-      void gracefulStopSlackApp(app, socketClient);
+      void gracefulStopSlackApp(app);
     }
   };
   opts.abortSignal?.addEventListener("abort", stopOnAbort, { once: true });
@@ -662,6 +616,7 @@ export async function monitorSlackProvider(opts: MonitorSlackOpts) {
     installationIdentity.kind,
     installationIdentity.kind === "workspace" ? installationIdentity.teamId : undefined,
   );
+  ctx.isInstallationCurrent = installationState.isCurrent;
 
   try {
     await installSlackRuntimeForIdentity(installationIdentity);
@@ -680,6 +635,9 @@ export async function monitorSlackProvider(opts: MonitorSlackOpts) {
 
     if (socketClient) {
       let reconnectAttempts = 0;
+      let disconnectedAt: number | undefined;
+      const authState = { consecutiveInvalidAuth: 0 };
+      const logError = (message: string) => runtime.error?.(message);
       let hasLoggedSocketConnected = false;
       while (!opts.abortSignal?.aborted) {
         let delayMs: number;
@@ -690,6 +648,8 @@ export async function monitorSlackProvider(opts: MonitorSlackOpts) {
             abortSignal: opts.abortSignal,
             onStarted: async () => {
               reconnectAttempts = 0;
+              disconnectedAt = undefined;
+              authState.consecutiveInvalidAuth = 0;
               await recoverSlackIdentity();
               publishSlackConnectedStatus(opts.setStatus, ctx.identityHealth);
               if (!hasLoggedSocketConnected) {
@@ -708,51 +668,55 @@ export async function monitorSlackProvider(opts: MonitorSlackOpts) {
           if (opts.abortSignal?.aborted) {
             break;
           }
-          publishSlackDisconnectedStatus(opts.setStatus, disconnect.error);
+          publishSlackDisconnectedStatus(
+            opts.setStatus,
+            disconnect.error,
+            (disconnectedAt ??= Date.now()),
+          );
 
-          // Permanent account and credential failures need operator action.
-          if (disconnect.error && isNonRecoverableSlackAuthError(disconnect.error)) {
-            publishSlackBlockedStatus(opts.setStatus, disconnect.error);
-            runtime.error?.(
-              `slack socket mode disconnected due to non-recoverable auth error — skipping channel (${formatSlackError(disconnect.error)})`,
-            );
-            throw disconnect.error instanceof Error
-              ? disconnect.error
-              : new Error(formatSlackError(disconnect.error));
-          }
+          trackSlackAuthFailure(
+            disconnect.error,
+            "auth: disconnected, skipping channel",
+            opts.setStatus,
+            logError,
+            authState,
+          );
 
           reconnectAttempts += 1;
           delayMs = computeBackoff(SLACK_SOCKET_RECONNECT_POLICY, reconnectAttempts);
-          runtime.log?.(
-            warn(
-              formatSlackSocketReconnectMessage({
-                event: disconnect.event,
-                attempt: reconnectAttempts,
-                delayMs,
-                error: disconnect.error,
-              }),
-            ),
-          );
-          await gracefulStopSlackApp(app, socketClient);
+          if (runtime.log) {
+            const suffix = disconnect.error ? ` (${formatSlackError(disconnect.error)})` : "";
+            runtime.log(
+              warn(
+                `slack socket disconnected (${disconnect.event}); reconnecting in ${Math.round(delayMs / 1000)}s (attempt ${reconnectAttempts}/∞)${suffix}`,
+              ),
+            );
+          }
+          await gracefulStopSlackApp(app);
         } catch (err) {
-          if (isNonRecoverableSlackAuthError(err)) {
-            publishSlackBlockedStatus(opts.setStatus, err);
-            runtime.error?.(
-              `slack socket mode failed to start due to non-recoverable auth error — skipping channel (${formatSlackError(err)})`,
-            );
-            throw err;
-          }
-          publishSlackDisconnectedStatus(opts.setStatus, err);
+          trackSlackAuthFailure(
+            err,
+            "auth: start failed, skipping channel",
+            opts.setStatus,
+            logError,
+            authState,
+          );
+          publishSlackDisconnectedStatus(opts.setStatus, err, (disconnectedAt ??= Date.now()));
           reconnectAttempts += 1;
           delayMs = computeBackoff(SLACK_SOCKET_RECONNECT_POLICY, reconnectAttempts);
-          runtime.error?.(
-            formatSlackSocketStartRetryMessage({
-              attempt: reconnectAttempts,
-              delayMs,
-              error: err,
-              sdkContext: socketModeLogger.getLastMessage(),
-            }),
-          );
+          if (runtime.error) {
+            const lastSdkMessage = socketModeLogger.getLastMessage();
+            const reason = formatSlackError(
+              err,
+              "Slack Socket Mode start failed without error detail",
+            );
+            const sdkContext = lastSdkMessage?.trim()
+              ? `; last SDK log: ${lastSdkMessage.trim()}`
+              : "";
+            runtime.error(
+              `slack socket mode failed to start; retry ${reconnectAttempts}/∞ in ${Math.round(delayMs / 1000)}s reason="${reason}${sdkContext}"`,
+            );
+          }
         }
         try {
           await sleepWithAbort(delayMs, opts.abortSignal);
@@ -765,7 +729,6 @@ export async function monitorSlackProvider(opts: MonitorSlackOpts) {
       runtime.log?.(
         `slack relay mode connecting to ${relayConfig.url} gateway_id:${relayConfig.gatewayId}`,
       );
-      // Keep relay identity on the account default so claimed events retain it after restart.
       durableIngress.attachRelayDispatch(async (message, turnAdoptionLifecycle) => {
         await handleSlackMessage(relaySource.requireSlackMessageEvent(message), {
           source: "message",
@@ -799,36 +762,7 @@ export async function monitorSlackProvider(opts: MonitorSlackOpts) {
     unregisterSocketModeConnectionDiagnostics();
     unregisterHttpHandler?.();
     await durableIngress.stop();
-    await gracefulStopSlackApp(app, socketClient);
+    await gracefulStopSlackApp(app);
     await slackDispatchers.close();
   }
 }
-
-function createSlackWorkspaceClientResolver(params: {
-  appClient: WebClient;
-  token: string;
-  clientOptions: WebClientOptions;
-  installationIdentity: SlackInstallationIdentity;
-}): (teamId?: string) => WebClient {
-  if (params.installationIdentity.kind !== "enterprise") {
-    return () => params.appClient;
-  }
-  const clients = new Map<string, WebClient>();
-  return (teamId?: string) => {
-    if (!teamId || !/^T[A-Z0-9]+$/.test(teamId)) {
-      throw new Error("Slack Enterprise Grid workspace client requires a valid teamId");
-    }
-    const cached = clients.get(teamId);
-    if (cached) {
-      return cached;
-    }
-    const client = createSlackWebClient(params.token, {
-      ...params.clientOptions,
-      teamId,
-    });
-    clients.set(teamId, client);
-    return client;
-  };
-}
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

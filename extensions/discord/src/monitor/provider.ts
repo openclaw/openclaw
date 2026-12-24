@@ -8,7 +8,7 @@ import {
   resolveNativeCommandsEnabled,
   resolveNativeSkillsEnabled,
 } from "openclaw/plugin-sdk/native-command-config-runtime";
-import { resolvePromptHistoryLimit } from "openclaw/plugin-sdk/number-runtime";
+import { asDateTimestampMs, resolvePromptHistoryLimit } from "openclaw/plugin-sdk/number-runtime";
 import type { PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
 import { resolveTextChunkLimit } from "openclaw/plugin-sdk/reply-chunking";
 import {
@@ -35,10 +35,13 @@ import {
   normalizeOptionalString,
   summarizeStringEntries,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import {
   resolveDiscordAccount,
   resolveDiscordAccountAllowFrom,
+  resolveDiscordAccountConfig,
   resolveDiscordAccountDmPolicy,
+  type ResolvedDiscordAccount,
 } from "../accounts.js";
 import { createDiscordActivityButton } from "../activities/interaction.js";
 import type { DiscordCommandDeployHashStore } from "../command-deploy-store.js";
@@ -54,6 +57,7 @@ import type {
 } from "../internal/discord.js";
 import { GatewayCloseCodes } from "../internal/gateway.js";
 import { parseApplicationIdFromToken, probeDiscordApplicationId } from "../probe.js";
+import { selectDiscordRuntimeConfig } from "../runtime-config.js";
 import { normalizeDiscordToken } from "../token.js";
 import { createDiscordVoiceCommand, DISCORD_VOICE_COMMAND_SPEC } from "../voice/command.js";
 import { resolveDiscordVoiceEnabled } from "../voice/config.js";
@@ -79,7 +83,6 @@ import {
   createDiscordModelPickerFallbackSelect,
   createDiscordNativeCommand,
 } from "./native-command.js";
-import { probeDiscordAcpBindingHealth } from "./provider.acp.js";
 import { resolveDiscordAllowlistConfig } from "./provider.allowlist.js";
 import { resolveDiscordProviderCommandSpecs } from "./provider.commands.js";
 import { runDiscordCommandDeployInBackground } from "./provider.deploy.js";
@@ -111,6 +114,8 @@ export type MonitorDiscordOpts = {
 };
 
 const DEFAULT_DISCORD_MEDIA_MAX_MB = 100;
+const DISCORD_ACP_STATUS_PROBE_TIMEOUT_MS = 8_000;
+const DISCORD_ACP_STALE_RUNNING_ACTIVITY_MS = 2 * 60 * 1000;
 
 type DiscordVoiceManager = import("../voice/voice-runtime.js").DiscordVoiceManager;
 
@@ -127,6 +132,21 @@ function isDiscordDisallowedIntentsError(err: unknown): boolean {
   }
   const message = formatErrorMessage(err);
   return message.includes(String(DISCORD_DISALLOWED_INTENTS_CODE));
+}
+
+function formatDiscordRejectedTokenMessage(
+  cfg: OpenClawConfig,
+  { accountId, tokenSource }: ResolvedDiscordAccount,
+): string {
+  let tokenPath = "DISCORD_BOT_TOKEN";
+  if (tokenSource !== "env") {
+    const accountConfig = resolveDiscordAccountConfig(selectDiscordRuntimeConfig(cfg), accountId);
+    tokenPath =
+      accountConfig && Object.hasOwn(accountConfig, "token")
+        ? `channels.discord.accounts.${accountId}.token`
+        : "channels.discord.token";
+  }
+  return `Discord rejected the bot token for account "${accountId}" (401). Update ${tokenPath} with the current bot token from the Discord Developer Portal.`;
 }
 
 export async function monitorDiscordProvider(opts: MonitorDiscordOpts) {
@@ -266,7 +286,10 @@ export async function monitorDiscordProvider(opts: MonitorDiscordOpts) {
     const at = Date.now();
     const terminal = applicationIdProbe.kind === "rejected";
     const probeError = formatErrorMessage(applicationIdProbe.error);
-    const message = `Failed to resolve Discord application id: ${probeError}`;
+    const message =
+      applicationIdProbe.status === 401
+        ? formatDiscordRejectedTokenMessage(cfg, account)
+        : `Failed to resolve Discord application id: ${probeError}`;
     opts.setStatus?.({
       connected: false,
       lifecycle: terminal ? "blocked" : "recovering",
@@ -319,19 +342,78 @@ export async function monitorDiscordProvider(opts: MonitorDiscordOpts) {
           accountId: account.accountId,
           sendFarewell: false,
           healthProbe: async ({ sessionKey, session }) => {
-            const probe = await probeDiscordAcpBindingHealth({
-              cfg,
-              sessionKey,
-              agentId: session.agentId,
-              storedState: session.acp?.state,
-              lastActivityAt: session.acp?.lastActivityAt,
-              providerSessionRuntime: {
-                getAcpSessionManager: discordProviderSessionRuntime.getAcpSessionManager,
-                isAcpRuntimeError: discordProviderSessionRuntime.isAcpRuntimeError,
-                rethrowIncognitoSessionError:
-                  discordProviderSessionRuntime.rethrowIncognitoSessionError,
-              },
-            });
+            const agentId = session.agentId;
+            const storedState = session.acp?.state;
+            const lastActivityAt = session.acp?.lastActivityAt;
+            const probe = await (async (): Promise<{
+              status: "healthy" | "stale" | "uncertain";
+              reason?: string;
+            }> => {
+              const { getAcpSessionManager, isAcpRuntimeError } = discordProviderSessionRuntime;
+              const manager = getAcpSessionManager();
+              const statusProbeAbortController = new AbortController();
+              const statusPromise = manager
+                .getSessionStatus({
+                  cfg,
+                  sessionKey,
+                  agentId,
+                  signal: statusProbeAbortController.signal,
+                })
+                .then((status) => ({ kind: "status" as const, status }))
+                .catch((error: unknown) => ({ kind: "error" as const, error }));
+              const result = await raceWithTimeout(
+                statusPromise,
+                DISCORD_ACP_STATUS_PROBE_TIMEOUT_MS,
+                () => ({ kind: "timeout" as const }),
+                { ref: false },
+              );
+              if (result.kind === "timeout") {
+                statusProbeAbortController.abort();
+              }
+              let runningForMs = 0;
+              if (storedState === "running") {
+                const activityAtMs = asDateTimestampMs(lastActivityAt);
+                const boundedActivityAtMs =
+                  activityAtMs === undefined ? 0 : Math.max(0, Math.floor(activityAtMs));
+                runningForMs = Math.max(0, Date.now() - boundedActivityAtMs);
+              }
+              const isStaleRunning =
+                storedState === "running" && runningForMs >= DISCORD_ACP_STALE_RUNNING_ACTIVITY_MS;
+              if (result.kind === "timeout") {
+                return isStaleRunning
+                  ? { status: "stale", reason: "status-timeout-running-stale" }
+                  : { status: "uncertain", reason: "status-timeout" };
+              }
+              if (result.kind === "error") {
+                discordProviderSessionRuntime.rethrowIncognitoSessionError(result.error);
+                const error = result.error;
+                if (
+                  isAcpRuntimeError(error) &&
+                  ["SESSION_OWNER_MIGRATION_REQUIRED", "SESSION_OWNER_UNSUPPORTED"].includes(
+                    error.detailCode ?? "",
+                  )
+                ) {
+                  return { status: "uncertain", reason: formatErrorMessage(error) };
+                }
+                if (isAcpRuntimeError(error) && error.code === "ACP_SESSION_INIT_FAILED") {
+                  return { status: "stale", reason: "session-init-failed" };
+                }
+                const message = formatErrorMessage(error);
+                if (
+                  message.includes("Session is not ACP-enabled") ||
+                  message.includes("ACP session metadata missing")
+                ) {
+                  return { status: "stale", reason: "session-missing" };
+                }
+                return isStaleRunning
+                  ? { status: "stale", reason: "status-error-running-stale" }
+                  : { status: "uncertain", reason: "status-error" };
+              }
+              if (result.status.state === "error") {
+                return { status: "uncertain", reason: "status-error-state" };
+              }
+              return { status: "healthy" };
+            })();
             if (probe.status === "uncertain") {
               uncertainProbeKeys.add(`${sessionKey}${probe.reason ? ` (${probe.reason})` : ""}`);
             }
@@ -353,7 +435,7 @@ export async function monitorDiscordProvider(opts: MonitorDiscordOpts) {
       return;
     }
     // SAFETY: Gateway startup supplies the full plugin channel runtime; the surface type is the minimal external view.
-    const pluginChannelRuntime = opts.channelRuntime as PluginRuntime["channel"] | undefined;
+    const pluginChannelRuntime = opts.channelRuntime as PluginRuntime["channel"];
     const accountContext = {
       readPolicy,
       cfg,
@@ -364,7 +446,7 @@ export async function monitorDiscordProvider(opts: MonitorDiscordOpts) {
       ...accountContext,
       sessionPrefix,
       threadBindings,
-      buildContext: pluginChannelRuntime?.inbound.buildContext,
+      buildContext: pluginChannelRuntime.inbound.buildContext,
       dispatchReplyFromConfig: pluginChannelRuntime?.reply?.dispatchReplyFromConfig,
     };
     const commands: DiscordCommand[] = commandSpecs.map((spec) => {
@@ -409,6 +491,7 @@ export async function monitorDiscordProvider(opts: MonitorDiscordOpts) {
       guildEntries,
       allowFrom,
       dmPolicy,
+      channelRuntime: pluginChannelRuntime,
     };
     const components: BaseMessageInteractiveComponent[] = [
       createDiscordQuestionButton({
@@ -422,10 +505,7 @@ export async function monitorDiscordProvider(opts: MonitorDiscordOpts) {
         createDiscordModelPickerFallbackSelect,
       ].map((create) => create(commandContext)),
     ];
-    const activityButton = createDiscordActivityButton(
-      { ...componentContext, channelRuntime: pluginChannelRuntime },
-      applicationId,
-    );
+    const activityButton = createDiscordActivityButton(componentContext, applicationId);
     if (activityButton) {
       components.push(activityButton);
     }
@@ -465,6 +545,11 @@ export async function monitorDiscordProvider(opts: MonitorDiscordOpts) {
       runtime,
       commandDeployHashStore: opts.commandDeployHashStore,
       isDisallowedIntentsError: isDiscordDisallowedIntentsError,
+    }).catch((error: unknown) => {
+      if (error instanceof Error && "status" in error && error.status === 401) {
+        throw new Error(formatDiscordRejectedTokenMessage(cfg, account), { cause: error });
+      }
+      throw error;
     });
     lifecycleGateway = gateway;
     gatewaySupervisor = createdGatewaySupervisor;
@@ -505,10 +590,8 @@ export async function monitorDiscordProvider(opts: MonitorDiscordOpts) {
         DiscordVoiceResumedListener,
         DiscordVoiceStateUpdateListener,
       } = await import("../voice/listeners.js");
-      voiceManager = new DiscordVoiceManager({
-        ...monitorOptions,
-        scheduler,
-      });
+      const { cfg: _startupConfig, ...voiceOptions } = monitorOptions;
+      voiceManager = new DiscordVoiceManager({ ...voiceOptions, readConfig, scheduler });
       setDiscordTranscriptsVoiceManager({
         accountId: account.accountId,
         manager: voiceManager,
@@ -522,7 +605,7 @@ export async function monitorDiscordProvider(opts: MonitorDiscordOpts) {
     const messageHandler = discordProviderSessionRuntime.createDiscordMessageHandler({
       ...monitorOptions,
       token,
-      buildContext: pluginChannelRuntime?.inbound.buildContext,
+      buildContext: pluginChannelRuntime.inbound.buildContext,
       setStatus: opts.setStatus,
       abortSignal: opts.abortSignal,
       guildHistories,
@@ -543,7 +626,6 @@ export async function monitorDiscordProvider(opts: MonitorDiscordOpts) {
     const trackInboundEvent = opts.setStatus
       ? () => {
           const at = Date.now();
-          // Gateway heartbeat ACKs are transport-level; Discord app events stay app-level only.
           opts.setStatus?.({ lastEventAt: at, lastInboundAt: at });
         }
       : undefined;

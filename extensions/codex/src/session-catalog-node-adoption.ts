@@ -1,5 +1,6 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
+import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
 import { parseAgentSessionKey } from "openclaw/plugin-sdk/routing";
@@ -17,6 +18,10 @@ import type { CodexSessionCatalogSession } from "./session-catalog-types.js";
 
 export const CODEX_NODE_SESSION_KEY_PREFIX = "harness:codex:node-session:";
 
+const loadTranscriptMirror = createLazyRuntimeModule(
+  () => import("./app-server/transcript-mirror.js"),
+);
+
 type CatalogSessionEntry = ReturnType<
   PluginRuntime["agent"]["session"]["listSessionEntries"]
 >[number]["entry"];
@@ -24,7 +29,6 @@ type CatalogSessionEntry = ReturnType<
 type CodexNodeSessionMarker = {
   sourceHostId: string;
   sourceThreadId: string;
-  /** Older chats remain readable but need fresh adoption before native execution. */
   sourceHomeId?: string;
   nodeId: string;
   initializing?: true;
@@ -35,7 +39,6 @@ export type AdoptedSessionEntry = {
   sessionId: string;
   agentId: string;
   initializing?: true;
-  /** Bound canonical thread for local supervision adoptions; absent for node entries. */
   boundThreadId?: string;
 };
 
@@ -48,8 +51,6 @@ export type CodexSessionDisposition = "existing" | "forked";
 
 export const catalogSessionActions = new KeyedAsyncQueue();
 
-// Session creation persists this plugin-owned suffix under an agent-qualified key.
-// Restart discovery must compare the parsed suffix, not the returned canonical key.
 export function adoptionSessionKeyRest(sessionKey: string): string {
   const trimmed = sessionKey.trim();
   return parseAgentSessionKey(trimmed)?.rest ?? trimmed;
@@ -165,7 +166,6 @@ export function listNodeAdoptedSessionEntries(params: {
     });
   }
   if (revision) {
-    // Retain only derived identities, never the request's session entries.
     nodeAdoptionsByRevision.set(revision, {
       config: params.config,
       agentId: params.agentId,
@@ -303,8 +303,7 @@ export async function createOrReuseNodeAdoptedSession(params: {
         const storePath = resolveStorePath(params.config.session?.store, {
           agentId: entry.agentId,
         });
-        const { importCodexThreadHistoryToTranscript } =
-          await import("./app-server/transcript-mirror.js");
+        const { importCodexThreadHistoryToTranscript } = await loadTranscriptMirror();
         await importCodexThreadHistoryToTranscript({
           thread: params.history.thread,
           throughTurnId: params.history.throughTurnId,

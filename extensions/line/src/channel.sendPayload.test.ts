@@ -4,6 +4,7 @@ import {
   createChannelPartialDeliveryError,
   isChannelPartialDeliveryError,
 } from "openclaw/plugin-sdk/channel-inbound";
+import { createMessageReceiptFromOutboundResults } from "openclaw/plugin-sdk/channel-outbound";
 import { chunkMarkdownText as chunkMarkdownTextForLine } from "openclaw/plugin-sdk/reply-runtime";
 import { resolveRequestUrl } from "openclaw/plugin-sdk/request-url";
 import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -18,7 +19,6 @@ import {
   stubLineApiFetch,
 } from "./probe.test-support.js";
 import { setLineRuntime } from "./runtime.js";
-import { createLineSendReceipt } from "./send-receipt.js";
 import type { LineChannelData, LineConfig } from "./types.js";
 
 const ssrfMocks = vi.hoisted(() => ({ resolvePinnedHostnameWithPolicy: vi.fn() }));
@@ -65,15 +65,14 @@ function order(mock: { mock: { invocationCallOrder: number[] } }) {
   return expectDefined(mock.mock.invocationCallOrder[0], "delivery invocation");
 }
 
-function delivery(messageIds: readonly string[], threadId = "c1") {
+function delivery(messageIds: readonly string[], chatId = "c1") {
   return expect.objectContaining({
     channel: "line",
-    chatId: threadId,
+    chatId,
     messageId: messageIds[0],
     receipt: expect.objectContaining({
       platformMessageIds: messageIds,
       primaryPlatformMessageId: messageIds[0],
-      threadId,
       sentAt: 1_800_000_000_000,
     }),
   });
@@ -243,11 +242,15 @@ it("preserves batch receipts and bounds Flex alternative text", async () => {
   mocks.pushMessagesLine.mockResolvedValueOnce({
     messageId: providerMessageIds[0],
     chatId: "C123",
-    receipt: createLineSendReceipt({
-      messageIds: providerMessageIds,
-      chatId: "C123",
+    receipt: createMessageReceiptFromOutboundResults({
+      results: providerMessageIds.map((messageId) => ({
+        channel: "line",
+        messageId,
+        chatId: "C123",
+        conversationId: "C123",
+        meta: { messageCount: 2 },
+      })),
       kind: "card",
-      messageCount: 2,
     }),
   });
   const onDeliveryResult = vi.fn();
@@ -270,8 +273,9 @@ it("preserves batch receipts and bounds Flex alternative text", async () => {
     "line:group:C123",
   );
   expect(mocks.createQuickReplyItems).toHaveBeenCalledWith(["Confirm"]);
-  const receipt = { platformMessageIds: providerMessageIds, threadId: "C123" };
-  expect(result).toMatchObject({ messageId: providerMessageIds[0], receipt });
+  const receipt = { platformMessageIds: providerMessageIds };
+  expect(result).toMatchObject({ messageId: providerMessageIds[0], chatId: "C123", receipt });
+  expect(result.receipt).not.toHaveProperty("threadId");
   expect(result.receipt?.parts.map((part) => part.platformMessageId)).toEqual(providerMessageIds);
   expect(onDeliveryResult).toHaveBeenCalledWith(delivery(providerMessageIds, "C123"));
 });
@@ -416,7 +420,7 @@ it.each([false, true])("keeps nested partial evidence (accepted=%s)", async (acc
   const rejection = refusal(400);
   const partial = createChannelPartialDeliveryError(rejection, {
     messageIds: ["accepted-child"],
-    receipt: createLineSendReceipt({ messageIds: ["accepted-child"], chatId: "c1", kind: "text" }),
+    receipt: lineResult("accepted-child").receipt,
     visibleReplySent: true,
   });
   if (accepted) {

@@ -15,6 +15,7 @@ import {
   isBundledPluginInsideDevSourceRoot,
   resolveOpenClawDevSourceRoot,
 } from "./dev-source-root.js";
+import { isConfiguredPluginPathDiagnosticCode } from "./discovery-availability.js";
 import { discoverConfiguredPluginLoadPaths, type PluginDiscoveryResult } from "./discovery.js";
 import { resolvePluginDoctorContractArtifact } from "./doctor-contract-artifact.js";
 import { safeFileSignature, safeHashFile } from "./installed-plugin-index-hash.js";
@@ -164,7 +165,7 @@ function fileContentMatches(
   ) {
     return true;
   }
-  return safeHashFile({ filePath, diagnostics: [], required: false }) === hash;
+  return safeHashFile(filePath) === hash;
 }
 
 function hasStaleDoctorContractFiles(
@@ -289,7 +290,6 @@ function hasMismatchedPersistedBundledRoot(
             safeRealpathSync(plugin.rootDir, realpathCache) ?? plugin.rootDir,
           ),
         );
-      // A new mount replaces the bundled owner even when its cached build is unchanged.
       return Boolean(
         sourcePluginRoot &&
         (overlays.some((root) => isRealPathInside(root, sourcePluginRoot, realpathCache)) ||
@@ -325,9 +325,6 @@ function hasRecoveredInstallRecordsMissingFromPersistedIndex(
         ? { filePath: params.pluginIndexFilePath }
         : {}),
   });
-  // A durable owner can outlive removed package bytes. Lifecycle mutations fail
-  // closed without child rows; registry recovery only needs to detect records
-  // that are absent from the persisted top-level ledger.
   return Object.keys(installRecords).some((pluginId) => !index.installRecords?.[pluginId]);
 }
 
@@ -340,15 +337,12 @@ function requiresDerivedRegistryValidation(
 ): boolean {
   const bundledRoot = resolveBundledPluginsDir(env);
   return (
-    // Capture file freshness before any other reason starts derived discovery.
-    // Otherwise that discovery can cache the old bytes and hide a concurrent replacement.
     hasStalePluginFiles() ||
     hasInstalledPluginIndexWorkspaceScopeMismatch(index, params.workspaceDir) ||
     params.candidates !== undefined ||
     params.discovery !== undefined ||
     params.diagnostics !== undefined ||
     params.installRecords !== undefined ||
-    // Persisted source selection cannot encode this process's development checkout preference.
     resolveOpenClawDevSourceRoot(env) !== null ||
     (bundledRoot !== undefined &&
       isBundledPluginInsideDevSourceRoot({ rootDir: bundledRoot, env })) ||
@@ -357,7 +351,7 @@ function requiresDerivedRegistryValidation(
     hasMissingInstalledPluginOwnerMetadata(index, env) ||
     index.diagnostics.some(
       ({ code, pluginId, source }) =>
-        (params.config !== undefined && code === "configured-plugin-path-unavailable") ||
+        (params.config !== undefined && isConfiguredPluginPathDiagnosticCode(code)) ||
         Boolean(pluginId && source && path.isAbsolute(source) && !fs.existsSync(source)),
     ) ||
     hasMismatchedBundledRoot() ||
@@ -377,7 +371,6 @@ function hasConfiguredGlobalSourcePluginMissingFromPersistedIndex(
     [
       ...Object.keys(plugins.entries),
       ...plugins.allow,
-      // Slot normalization already represents disabled or unset selections as nullish.
       ...Object.values(plugins.slots).filter((pluginId): pluginId is string => pluginId != null),
     ].filter((pluginId) => !persistedPluginIds.has(pluginId)),
   );
@@ -410,7 +403,6 @@ export function loadPluginRegistrySnapshotWithMetadata(
   return preparePluginRegistrySnapshotReader(params)(params.workspaceDir);
 }
 
-/** A fleet shares one fresh physical inventory check while retaining workspace selection. */
 export function preparePluginRegistrySnapshotReader(params: LoadPluginRegistryParams = {}) {
   let prepared: ReturnType<typeof preparePersistedRegistryValidation> | undefined;
   return (workspaceDir: string | undefined): PluginRegistrySnapshotResult =>
@@ -429,8 +421,7 @@ function preparePersistedRegistryValidation(params: LoadPluginRegistryParams) {
     persistedIndex,
     hasStalePluginFiles: () =>
       (stalePluginFiles ??= persistedIndex
-        ? // Freshness precedes derived discovery, which can retain package bytes.
-          hasStalePersistedPluginMetadataFiles(persistedIndex) ||
+        ? hasStalePersistedPluginMetadataFiles(persistedIndex) ||
           hasStaleDoctorContractFiles(persistedIndex, params)
         : false),
     hasMismatchedBundledRoot: () =>
@@ -506,7 +497,6 @@ function loadPluginRegistrySnapshotWithPreparedValidation(
       if (policyHash === persistedIndex.policyHash) {
         return { snapshot: persistedIndex, source: "persisted", diagnostics };
       }
-      // The inventory on disk is current; only activation changed. Never rescan for policy.
       const projected: InstalledPluginIndex = {
         ...persistedIndex,
         policyHash,
@@ -517,7 +507,6 @@ function loadPluginRegistrySnapshotWithPreparedValidation(
           artifactPreservingReadOnly: params.artifactPreservingReadOnly,
         }),
       };
-      // Freshness tolerates missing files only for disabled records; recheck those this policy enables.
       const activated: InstalledPluginIndex = {
         ...projected,
         plugins: projected.plugins.filter(
@@ -577,7 +566,6 @@ function loadPluginRegistrySnapshotWithPreparedValidation(
       ),
     );
   if (persistedIndex && contentMatches) {
-    // Including package paths also prevents exclusions, so the first comparison is complete.
     const packageMetadataMatches =
       comparePackageJsonPath ||
       isDeepStrictEqual(
@@ -607,9 +595,12 @@ function loadPluginRegistrySnapshotWithPreparedValidation(
     });
   }
 
-  preservePluginSourceAdmissions(persistedIndex, derived.index);
+  const snapshot = persistedIndex?.plugins.some((plugin) => plugin.sourceAdmissions)
+    ? { ...derived.index, plugins: derived.index.plugins.map((plugin) => ({ ...plugin })) }
+    : derived.index;
+  preservePluginSourceAdmissions(persistedIndex, snapshot);
   return {
-    snapshot: derived.index,
+    snapshot,
     source: "derived",
     diagnostics,
     discovery: derived.discovery,
@@ -629,8 +620,6 @@ export async function inspectPluginRegistry(
   return withPluginCache(createPluginCache(), () => {
     const inspectionParams = resolveControlPlaneRegistryParams(params);
     const persisted = readPersistedInstalledPluginIndexSync(inspectionParams);
-    // Explicit inspection crosses the management boundary, so it must not reuse the
-    // plugin-file facts that produced the persisted snapshot it is verifying.
     const result = loadPluginRegistrySnapshotWithMetadata({
       ...inspectionParams,
       allowCurrent: false,

@@ -1,4 +1,3 @@
-// Discord tests cover outbound adapter.interactive order plugin behavior.
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   createDiscordOutboundHoisted,
@@ -9,7 +8,7 @@ import {
 const hoisted = createDiscordOutboundHoisted();
 await installDiscordOutboundModuleSpies(hoisted);
 
-const { discordOutbound } = await import("./outbound-adapter.js");
+const { discordOutbound } = await import("./outbound-payload.js");
 
 type DiscordSendPayload = NonNullable<typeof discordOutbound.sendPayload>;
 

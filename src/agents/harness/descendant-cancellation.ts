@@ -3,7 +3,6 @@ import type { AgentHarness, AgentHarnessDescendantCancellationResult } from "./t
 
 type CancellationParams = Parameters<NonNullable<AgentHarness["withDescendantCancellation"]>>[0];
 
-/** Capture the registered owners before parent cancellation can release its runtime scope. */
 export async function withAgentHarnessDescendantCancellation<T>(
   params: CancellationParams,
   run: (cancel: () => Promise<AgentHarnessDescendantCancellationResult>) => Promise<T>,
@@ -23,11 +22,6 @@ export async function withAgentHarnessDescendantCancellation<T>(
         const errors = results.flatMap((result) =>
           result.status === "rejected" ? [result.reason] : [...(result.value.errors ?? [])],
         );
-        try {
-          params.assertCurrent();
-        } catch (error) {
-          errors.push(error);
-        }
         return results.reduce<AgentHarnessDescendantCancellationResult>(
           (total, result) => {
             if (result.status === "fulfilled") {
@@ -49,22 +43,14 @@ export async function withAgentHarnessDescendantCancellation<T>(
     };
     try {
       assertCurrent();
-      const result = await owner.prepare({ ...params, assertCurrent }, async (cancel) => {
+      return await owner.prepare({ ...params, assertCurrent }, async (cancel) => {
         assertCurrent();
         cancellations.push(async () => {
           assertCurrent();
-          const count = await cancel();
-          try {
-            assertCurrent();
-          } catch (error) {
-            return { ...count, errors: [...(count.errors ?? []), error] };
-          }
-          return count;
+          return cancel();
         });
         return prepareNext(index + 1);
       });
-      assertCurrent();
-      return result;
     } finally {
       active = false;
     }

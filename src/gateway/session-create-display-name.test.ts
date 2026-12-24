@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, expect, it } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
   appendTranscriptMessage,
@@ -14,6 +15,7 @@ import {
 } from "../config/sessions/session-accessor.sqlite-scope.js";
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
 import { captureSessionActorStorageOwner } from "../config/sessions/session-actor-storage-binding.js";
+import { readGatewayLockProcessNamespace } from "../infra/gateway-lock-payload.js";
 import { acquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
@@ -89,14 +91,12 @@ it.each(["durable", "incognito", "cross-agent", "shared"])(
               .prepare("SELECT DISTINCT session_id FROM transcript_events ORDER BY session_id")
               .all();
       const beforeIds = transcriptIds();
-      const entered = createDeferredCore();
-      const proceed = createDeferredCore();
+      const gate = createEnteredGate();
       let phase = "";
       let forkPrepared = false;
       const withCommit: WithCommit = async (run) => {
         if (phase === "writerAdmission" || phase === "commit" || (incognito && forkPrepared)) {
-          entered.resolve();
-          await proceed.promise;
+          await gate.hold();
         }
         const result = await run(() => {});
         forkPrepared = true;
@@ -119,10 +119,10 @@ it.each(["durable", "incognito", "cross-agent", "shared"])(
       });
       let winner: Awaited<ReturnType<typeof createGatewaySession>>;
       try {
-        await awaitGateBeforeSettlement(entered.promise, loser, "Fork missed commit barrier");
+        await gate.waitForEntry(loser, "Fork missed commit barrier");
         winner = await createSession({ ...common, key: winnerKey, label: "Contended" });
       } finally {
-        proceed.resolve();
+        gate.release();
       }
       expect(await loser).toMatchObject(labelConflict("Contended"));
       assert(winner.ok);
@@ -165,6 +165,7 @@ it.for(["durable", "incognito", "shared"])(
         databasePath: resolveOpenClawStateSqlitePath(),
         payload: {
           pid: process.pid,
+          processNamespace: readGatewayLockProcessNamespace(),
           createdAt: new Date().toISOString(),
           configPath: state.configPath,
           stateDir: state.stateDir,
@@ -188,6 +189,7 @@ it.for(["durable", "incognito", "shared"])(
           key,
           incognito,
           label: " Shared label ",
+          displayName: "Non-unique native title",
           prepareLifecycle: prepare(withCommit),
         });
       });
@@ -197,6 +199,9 @@ it.for(["durable", "incognito", "shared"])(
         expect(outcomes.find((outcome) => !outcome.ok)).toMatchObject(
           labelConflict("Shared label"),
         );
+        expect(outcomes.find((outcome) => outcome.ok)).toMatchObject({
+          entry: { label: "Shared label", displayName: "Non-unique native title" },
+        });
         for (const [index, key] of keys.entries()) {
           const stored = loadSessionEntry({ sessionKey: key, storePath });
           expect(stored?.label).toBe(outcomes[index]?.ok ? "Shared label" : undefined);
@@ -269,22 +274,3 @@ it.each([
     ]);
   }),
 );
-
-it("preserves explicit labels and still rejects equivalent duplicate labels", () =>
-  withOpenClawTestState({ label: "create-title-with-label" }, async () => {
-    const create = (key: string, label: string) =>
-      createSession({
-        cfg: {},
-        key,
-        label,
-        displayName: "Non-unique native title",
-      });
-    const first = await create("agent:main:operator-first", "Operator label");
-    expect(first).toMatchObject({
-      ok: true,
-      entry: { label: "Operator label", displayName: "Non-unique native title" },
-    });
-    await expect(create("agent:main:operator-second", "  Operator label  ")).resolves.toMatchObject(
-      labelConflict("Operator label"),
-    );
-  }));

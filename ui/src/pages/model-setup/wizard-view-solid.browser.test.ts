@@ -26,7 +26,7 @@ it.runIf("__vitest_browser__" in globalThis)(
             return state();
           },
           refreshWarning: null,
-          doneMessage: "Muse Code is connected",
+          doneMessage: "Muse Code is ready",
           doneDescription: "Muse Spark 1.3 is ready for your agent.",
           doneAction: { label: "Start a new chat with Muse Spark 1.3", onClick: startChat },
           value: undefined,
@@ -50,11 +50,10 @@ it.runIf("__vitest_browser__" in globalThis)(
     setState({ phase: "done", authLabel: "Muse Code" });
     await waitForSolid(() =>
       expect(container.querySelector(".model-setup-wizard__success-title")?.textContent).toBe(
-        "Muse Code is connected",
+        "Muse Code is ready",
       ),
     );
     expect(wizard.getBoundingClientRect().height).toBe(startingHeight);
-    expect(container.querySelector(".model-setup-wizard__header")).toBeNull();
     const success = container.querySelector<HTMLElement>(".model-setup-wizard__success")!;
     const mark = success.querySelector<HTMLElement>(".model-setup-wizard__success-icon")!;
     const title = success.querySelector<HTMLElement>("h2")!;
@@ -74,8 +73,8 @@ it.runIf("__vitest_browser__" in globalThis)(
       ...container.querySelectorAll<HTMLButtonElement>(".model-setup-wizard__footer button"),
     ];
     expect(actions.map((button) => button.textContent?.trim())).toEqual([
-      "Start a new chat with Muse Spark 1.3",
       "Close",
+      "Start a new chat with Muse Spark 1.3",
     ]);
     actions[0]!.click();
     actions[1]!.click();

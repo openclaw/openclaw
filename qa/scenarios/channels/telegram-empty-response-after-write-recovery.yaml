@@ -26,7 +26,7 @@ scenario:
     config:
       requiredProviderMode: mock-openai
       promptSnippet: Empty response after write recovery QA check
-      retryNeedle: "Do not repeat completed tool calls or restart from scratch. Tools are unavailable in this step:"
+      retryNeedle: "Do not repeat completed tool calls or restart from scratch. Do not call tools in this step."
       expectedMarker: TELEGRAM-EMPTY-WRITE-RECOVERED-OK
 
 flow:
@@ -72,8 +72,10 @@ flow:
             message:
               expr: "`expected one settled-tool continuation, saw ${String(continuationRequests.length)}`"
         - assert:
-            expr: "continuationRequests.every((request) => !Array.isArray(request.body?.tools) || request.body.tools.length === 0)"
-            message: settled-tool continuation exposed a model tool surface
+            expr: >-
+              continuationRequests.every(({ body, plannedToolName }) => !plannedToolName &&
+              (body.tool_choice === 'none' || body.tools === undefined || body.tools.length === 0))
+            message: settled-tool continuation allowed or planned a tool call
         - assert:
             expr: "reply.text.trim() === config.expectedMarker"
             message:

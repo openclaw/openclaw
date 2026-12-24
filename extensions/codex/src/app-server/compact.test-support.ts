@@ -8,6 +8,7 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
+import { patchSessionEntry, upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import { expect, vi } from "vitest";
 import {
   ensureCodexAppServerClientRuntime,
@@ -23,6 +24,7 @@ import { createSandboxContext } from "./sandbox-exec-server.test-helpers.js";
 import { sessionBindingIdentity } from "./session-binding.js";
 import {
   registerCodexTestSessionIdentity,
+  createCodexTestBindingStore,
   testCodexAppServerBindingStore,
   writeCodexAppServerBinding,
 } from "./session-binding.test-helpers.js";
@@ -41,7 +43,6 @@ function createCompactionCleanup() {
   };
 }
 
-/** Opt in only where the suite owns these fake clients and every compaction it starts. */
 export function beginCompactionTestCleanup() {
   if (compactionTestCleanup) {
     throw new Error("Previous compaction test cleanup has not finished");
@@ -52,8 +53,6 @@ export function beginCompactionTestCleanup() {
   return async (failed: boolean) => {
     const unfinished = cleanup.pending.size > 0;
     try {
-      // A returned result may still own normal async release; only failed or unfinished calls
-      // need cancellation and fake terminal events before their retained cleanup can drain.
       if (failed || unfinished) {
         cleanup.controller.abort(new Error("Compaction test ended before its owned work settled"));
         for (const client of cleanup.clients) {
@@ -82,7 +81,6 @@ type MaybeCompactOptions = Omit<CompactOptions, "bindingStore"> &
 type CompactTestParams = Omit<CompactParams, "hostCapabilities"> &
   Partial<Pick<CompactParams, "hostCapabilities">>;
 
-/** Supplies only the admitted System host; explicit binding-store tests keep their own target. */
 export function compactCodexSessionWithTestHost(
   params: CompactTestParams,
   options: CompactOptions,
@@ -98,7 +96,6 @@ export function compactCodexSessionWithTestHost(
     cleanup.released.delete(released);
   });
   const pending = runWithAsyncWorkResources(async (onAcquired) => {
-    // This release follows retained queue cleanup, even if the logical result canceled first.
     onAcquired({ release });
     return await runCompactionWithTestHost(
       {
@@ -224,14 +221,53 @@ export async function writeSupervisedTestBinding(
   });
 }
 
-function compactionParams(tempDir: string, sessionFile: string) {
+export function compactionParams(
+  tempDir: string,
+  sessionFile: string,
+  overrides: Partial<CompactTestParams> = {},
+): CompactTestParams {
   return {
     sessionId: "session-1",
     sessionKey: "agent:main:session-1",
     sessionFile,
     workspaceDir: tempDir,
     trigger: "manual",
-  } satisfies CompactTestParams;
+    ...overrides,
+  };
+}
+
+export async function recoveredCompactionBinding(
+  tempDir: string,
+  sessionKey: string,
+  options: Partial<Parameters<typeof writeCodexAppServerBinding>[1]> = {},
+) {
+  const current = {
+    kind: "session" as const,
+    agentId: "main",
+    sessionKey,
+    sessionId: "after-compaction",
+  };
+  const previous = { ...current, sessionId: "before-compaction" };
+  const scope = {
+    agentId: "main",
+    sessionKey,
+    storePath: path.join(tempDir, "admitted", "sessions.json"),
+  };
+  await upsertSessionEntry({ ...scope, entry: { sessionId: previous.sessionId, updatedAt: 1 } });
+  await patchSessionEntry({ ...scope, update: () => ({ sessionId: current.sessionId }) });
+  const bindingStore = createCodexTestBindingStore();
+  const binding = { threadId: "thread-1", cwd: tempDir, ...options };
+  await bindingStore.mutate(previous, { kind: "set", binding });
+  return { current, scope, bindingStore, binding };
+}
+
+export function compactionItemEvent(
+  method: "item/started" | "item/completed",
+  turnId: string,
+  itemId = "compact-item-1",
+  threadId = "thread-1",
+): CodexServerNotification {
+  return { method, params: { threadId, turnId, item: { id: itemId, type: "contextCompaction" } } };
 }
 
 export function createSandboxedCompactionParams(tempDir: string, sessionFile: string) {
@@ -267,10 +303,6 @@ export function requireCompactResult(result: CompactResult | undefined): Compact
     throw new Error("expected compaction result");
   }
   return result;
-}
-
-export function compactDetails(result: CompactResult): Record<string, unknown> {
-  return (result.result?.details ?? {}) as Record<string, unknown>;
 }
 
 export async function flushAsyncTasks(iterations = 3): Promise<void> {
@@ -362,15 +394,8 @@ export function createFakeCodexCompactionClient(
   };
   const completeCompaction = (threadId = "thread-1"): void => {
     emitTurn(threadId, { id: "compact-turn-1", threadId, status: "inProgress" });
-    for (const method of ["item/started", "item/completed"]) {
-      emit({
-        method,
-        params: {
-          threadId,
-          turnId: "compact-turn-1",
-          item: { id: "compact-item-1", type: "contextCompaction" },
-        },
-      });
+    for (const method of ["item/started", "item/completed"] as const) {
+      emit(compactionItemEvent(method, "compact-turn-1", "compact-item-1", threadId));
     }
     emitTurn(threadId, { id: "compact-turn-1", status: "completed", items: [] });
   };
@@ -395,7 +420,6 @@ export function createFakeCodexCompactionClient(
         if (typeof threadId !== "string") {
           throw new Error("thread/compact/start requires threadId");
         }
-        // Codex may emit item notifications before acknowledging the start RPC.
         completeCompaction(threadId);
       }
       return {};

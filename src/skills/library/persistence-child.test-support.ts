@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { skillLibraryRevisionDir } from "./paths.js";
 import {
   PERSISTENCE_SESSION_ID,
   PERSISTENCE_SESSION_KEY,
@@ -20,18 +22,12 @@ async function send(
 }
 
 async function beginOperation() {
-  // Install the gate before readiness; publication replies cannot satisfy this handshake.
   const start = hold();
   await send({ kind: "ready" });
   await start;
 }
 
-function hold() {
-  // The IPC listener keeps the publisher alive without a sleep or production testing flag.
-  return new Promise<void>((resolve) => {
-    process.once("message", () => resolve());
-  });
-}
+const hold = () => once(process, "message");
 
 async function runCandidate(command: PersistenceCommand, root: string): Promise<PersistenceReply> {
   const bundle = await import("./bundle.js");
@@ -63,10 +59,6 @@ async function runCandidate(command: PersistenceCommand, root: string): Promise<
   await beginOperation();
   const options = { env: process.env, path: path.join(root, "state", "openclaw.sqlite") };
   const scope = { env: process.env, agentId: "main", sessionKey: PERSISTENCE_SESSION_KEY };
-  const draft = (version: "old" | "new" | "orphan", slug: string) => {
-    const [instructions, ...files] = persistenceFiles(version);
-    return { slug, content: instructions!.content, files };
-  };
   try {
     const profile = ensureProfileForEmail("persistence@example.test", options);
     const authority = {
@@ -79,16 +71,20 @@ async function runCandidate(command: PersistenceCommand, root: string): Promise<
       version: "old" | "new" | "orphan",
       slug: string,
       pin?: { skillId: string; revision: string },
-    ) =>
-      service.saveSkillLibrary(
+    ) => {
+      const [instructions, ...files] = persistenceFiles(version);
+      return service.saveSkillLibrary(
         authority,
         {
-          ...draft(version, slug),
+          slug,
+          content: instructions!.content,
+          files,
           skillId: pin?.skillId,
           expectedRevision: pin?.revision ?? null,
         },
         options,
       );
+    };
     const mutate = (skillId: string, revision: string, action: "transfer" | "remove") =>
       service.mutateSkillLibrary(
         authority,
@@ -110,28 +106,22 @@ async function runCandidate(command: PersistenceCommand, root: string): Promise<
         skillLibrarySelections: pins,
       });
       const { uploadSkillLibrary } = uploads;
+      const upload = (params: Parameters<typeof uploadSkillLibrary>[1]) =>
+        uploadSkillLibrary(authority, params, options);
       const pendingBytes = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
-      const upload = await uploadSkillLibrary(
-        authority,
-        {
-          action: "begin",
-          slug: "unfinished-import",
-          sizeBytes: pendingBytes.length,
-          sha256: createHash("sha256").update(pendingBytes).digest("hex"),
-        },
-        options,
-      );
-      assert.ok("uploadId" in upload);
-      await uploadSkillLibrary(
-        authority,
-        {
-          action: "chunk",
-          uploadId: upload.uploadId,
-          offset: 0,
-          data: pendingBytes.subarray(0, 2).toString("base64"),
-        },
-        options,
-      );
+      const pending = await upload({
+        action: "begin",
+        slug: "unfinished-import",
+        sizeBytes: pendingBytes.length,
+        sha256: createHash("sha256").update(pendingBytes).digest("hex"),
+      });
+      assert.ok("uploadId" in pending);
+      await upload({
+        action: "chunk",
+        uploadId: pending.uploadId,
+        offset: 0,
+        data: pendingBytes.subarray(0, 2).toString("base64"),
+      });
       return { kind: "seeded" };
     }
     const pins = sessions?.loadSessionEntry(scope)?.skillLibrarySelections;
@@ -162,7 +152,7 @@ async function runCandidate(command: PersistenceCommand, root: string): Promise<
     const originalRename = fs.rename;
     let renamedDestination: string | undefined;
     if (command.action === "publish-hold") {
-      const expectedDestination = bundle.skillLibraryRevisionDir(
+      const expectedDestination = skillLibraryRevisionDir(
         command.pin.skillId,
         bundle.prepareSkillLibraryBundle(persistenceFiles(command.version)).revision,
         process.env,
@@ -180,8 +170,6 @@ async function runCandidate(command: PersistenceCommand, root: string): Promise<
           handle.close = async () => {
             handle.close = originalClose;
             await originalClose();
-            // The real rename, file syncs, and final ancestor-directory sync/close
-            // have completed. Holding here keeps the service before its DB commit.
             await send({ kind: "published", directory: renamedDestination! });
             await hold();
           };
@@ -202,23 +190,23 @@ async function runCandidate(command: PersistenceCommand, root: string): Promise<
   }
 }
 
+async function handleCommand(command: PersistenceCommand) {
+  try {
+    const root = process.env.OPENCLAW_STATE_DIR;
+    assert.ok(root);
+    await send(await runCandidate(command, root));
+  } catch (error) {
+    process.exitCode = 1;
+    await send({
+      kind: "error",
+      error: error instanceof Error ? (error.stack ?? error.message) : String(error),
+    });
+  } finally {
+    assert.ok(typeof process.disconnect === "function");
+    process.disconnect();
+  }
+}
 process.once("message", (command: PersistenceCommand) => {
-  void (async () => {
-    try {
-      const root = process.env.OPENCLAW_STATE_DIR;
-      assert.ok(root);
-      const reply = await runCandidate(command, root);
-      await send(reply);
-    } catch (error) {
-      process.exitCode = 1;
-      await send({
-        kind: "error",
-        error: error instanceof Error ? (error.stack ?? error.message) : String(error),
-      });
-    } finally {
-      assert.ok(typeof process.disconnect === "function");
-      process.disconnect();
-    }
-  })();
+  void handleCommand(command);
 });
 await send({ kind: "booted" });

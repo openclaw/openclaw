@@ -13,14 +13,12 @@ timestamped observations, and builds timeline cards in the
 [Control UI](/web/control-ui). It can also generate daily standup notes and
 answer questions about a tracked day.
 
-OpenClaw-owned state stays on the Gateway under `<state-dir>/logbook/`, but
-model processing is not necessarily local. Sampled screenshots go to the
-configured vision route; observations and timeline text go to the default
-agent model. Use local model routes for both stages if screen content and
-derived activity text must stay on the machine.
+Logbook stores its data on the Gateway under `<state-dir>/logbook/`, but sends
+sampled screenshots to the configured vision model and derived text to the default
+agent model. Use local models for both if screen content must stay on the machine.
 
-Logbook is bundled and disabled by default. Enabling the plugin opts the
-Gateway into screen capture because `captureEnabled` defaults to `true`.
+Logbook is bundled and disabled by default. Enabling the plugin starts screen
+capture, because `captureEnabled` defaults to `true`.
 
 ## Before you begin
 
@@ -28,14 +26,11 @@ You need:
 
 - A connected node that exposes `screen.snapshot` or `logbook.snapshot`. The
   macOS app node needs Screen Recording permission. A headless macOS node host
-  (`openclaw node host run`) gets the plugin-provided `logbook.snapshot`
-  command backed by the system `screencapture` tool.
-- The bundled Codex plugin enabled and authenticated. Codex provides
-  the structured image-extraction contract Logbook requires. Sign in with
+  (`openclaw node run`) gets `logbook.snapshot` from the plugin.
+- The bundled Codex plugin enabled and authenticated. Sign in with
   `openclaw models auth login --provider openai`; see
   [Codex harness](/plugins/codex-harness) for other auth paths.
-- A working default agent model. Logbook uses it to synthesize cards, standup
-  notes, and day Q&A after the vision pass.
+- A working default agent model.
 
 ## Quickstart
 
@@ -46,7 +41,7 @@ openclaw plugins enable codex
 openclaw plugins enable logbook
 ```
 
-Configure an explicit vision model to make startup predictable:
+Set a vision model:
 
 ```json5
 {
@@ -66,10 +61,10 @@ Configure an explicit vision model to make startup predictable:
 }
 ```
 
-If you use `plugins.allow`, include both `codex` and `logbook`. Plugin configuration
-changes apply automatically with the default hybrid reload mode (see
-[Hot reload](/gateway/configuration/hot-reload)). If the Gateway is offline,
-start it, then inspect the registrations and open the dashboard:
+If you use `plugins.allow`, include both `codex` and `logbook`. Changes apply
+automatically with the default
+[reload mode](/gateway/configuration/hot-reload). Then check the node and open the
+dashboard:
 
 ```bash
 openclaw plugins inspect logbook --runtime --json
@@ -79,54 +74,35 @@ openclaw dashboard
 ```
 
 The node description must include `screen.snapshot` or `logbook.snapshot`.
-Headless nodes advertise `logbook.snapshot` only after the plugin is active.
 See [Node troubleshooting](/nodes/troubleshooting) if the command is missing.
 
-The Logbook tab appears only for an enabled plugin and an `operator.write`
-Control UI session. The status row should show **Capturing** without an error.
-A timeline card appears when the analysis window closes, or you can select
-**Analyze now** after activity has been captured.
+The Logbook tab needs an `operator.write` Control UI session. The status row should
+show **Capturing** without an error. A timeline card appears when the analysis
+window closes, or you can select **Analyze now** after activity has been captured.
 
 ## How it works
 
-1. **Capture**: every `captureIntervalSeconds` (default 30s), Logbook invokes
-   the selected node's capture command and stores a scaled JPEG frame.
-   Consecutive identical frames are marked idle and excluded from analysis.
-2. **Observe**: once an analysis window (default 15 minutes) elapses, the
-   plugin samples up to 16 active frames and sends them to the vision model,
-   which returns timestamped activity observations ("VS Code: editing
-   store.ts, fixing a type error"). A capture gap longer than two minutes or
-   local midnight also closes the current window.
-3. **Synthesize**: observations plus the last 45 minutes of existing cards are
-   revised into timeline cards (10-60 minutes each) with a title, summary,
-   category, main app, and any brief distractions.
+1. **Capture**: every `captureIntervalSeconds` (default 30s), Logbook saves a
+   screenshot from the node. Identical consecutive frames count as idle and are
+   not analyzed.
+2. **Observe**: after each analysis window (default 15 minutes), up to 16 active
+   frames go to the vision model, which describes the activity. A gap longer than
+   two minutes or local midnight also closes the window.
+3. **Synthesize**: the descriptions become timeline cards (10-60 minutes each)
+   with a title, summary, category, main app, and brief distractions.
 4. **Prune**: frames older than `retentionDays` (default 14) are deleted.
-   Cards, observations, and cached standups are kept.
+   Cards, observations, and standups are kept.
 
-Day boundaries and timeline clocks use the Gateway's local timezone, not the
-browser's timezone. Frames and the SQLite timeline database live under
-`<state-dir>/logbook/`.
-
-Startup completes storage recovery and pruning before capture begins. Shutdown
-stops new work and waits for admitted database and model operations before closing
-storage. SQLite opening, queries, transactions, maintenance, and closing run in
-host-owned workers. Frame reads and pruning share admission, so previews and
-analysis finish reading their files before retention can remove them.
+Days and times use the Gateway's local timezone, not the browser's.
 
 ## Model and data flow
 
-Logbook uses two separate model routes:
-
-| Stage            | Data sent                                                 | Model route                                                       |
-| ---------------- | --------------------------------------------------------- | ----------------------------------------------------------------- |
-| Observe          | Up to 16 sampled JPEG frames plus their capture times     | `visionModel`, or a compatible borrowed `tools.media` Codex entry |
-| Synthesize cards | Timestamped observations and recent timeline cards        | Default agent model through the plugin LLM runtime                |
-| Generate standup | Cards for the selected day and previous day               | Default agent model through the plugin LLM runtime                |
-| Ask your day     | The question, selected-day cards, and recent observations | Default agent model through the plugin LLM runtime                |
-
-The full SQLite database is not sent to either model. Raw screenshots go only
-to the observation stage; card synthesis, standup, and Q&A receive derived
-text.
+| Stage            | Data sent                                                 | Model                                              |
+| ---------------- | --------------------------------------------------------- | -------------------------------------------------- |
+| Observe          | Up to 16 sampled JPEG frames plus their capture times     | `visionModel`, or a Codex entry from `tools.media` |
+| Synthesize cards | Timestamped observations and recent timeline cards        | Default agent model                                |
+| Generate standup | Cards for the selected day and previous day               | Default agent model                                |
+| Ask your day     | The question, selected-day cards, and recent observations | Default agent model                                |
 
 ## Configuration
 
@@ -158,34 +134,30 @@ text.
 All Logbook config keys are optional. Numeric values are rounded to integers
 and clamped to the supported range.
 
-| Key                       | Default | Range or values         | Behavior                                                                                     |
-| ------------------------- | ------- | ----------------------- | -------------------------------------------------------------------------------------------- |
-| `captureEnabled`          | `true`  | boolean                 | Persistent master switch for new snapshots; the timeline remains available when `false`      |
-| `captureIntervalSeconds`  | `30`    | `5`-`600`               | Delay between capture attempts                                                               |
-| `analysisIntervalMinutes` | `15`    | `3`-`120`               | Target observation window; gaps and midnight can close it earlier                            |
-| `nodeId`                  | unset   | node id or display name | Pins capture to one connected node; matching is case-insensitive                             |
-| `screenIndex`             | `0`     | `0`-`16`                | Zero-based display index                                                                     |
-| `maxWidth`                | `1440`  | `480`-`3840`            | Requested capture size cap; headless macOS applies it to the largest dimension               |
-| `visionModel`             | unset   | `provider/model`        | Explicit structured route; malformed refs pause analysis, unsupported providers fail batches |
-| `retentionDays`           | `14`    | `1`-`365`               | Deletes old frames; cards, observations, and standups remain                                 |
+| Key                       | Default | Range or values         | Behavior                                                                 |
+| ------------------------- | ------- | ----------------------- | ------------------------------------------------------------------------ |
+| `captureEnabled`          | `true`  | boolean                 | Takes new snapshots; the timeline remains available when `false`         |
+| `captureIntervalSeconds`  | `30`    | `5`-`600`               | Delay between capture attempts                                           |
+| `analysisIntervalMinutes` | `15`    | `3`-`120`               | Analysis window; gaps and midnight can close it earlier                  |
+| `nodeId`                  | unset   | node id or display name | Captures from one connected node only; matching is case-insensitive      |
+| `screenIndex`             | `0`     | `0`-`16`                | Zero-based display index                                                 |
+| `maxWidth`                | `1440`  | `480`-`3840`            | Maximum capture size; headless macOS applies it to the largest dimension |
+| `visionModel`             | unset   | `provider/model`        | Model that reads the screenshots                                         |
+| `retentionDays`           | `14`    | `1`-`365`               | Deletes old frames; cards, observations, and standups remain             |
 
-Without `nodeId`, Logbook prefers a connected app node exposing
-`screen.snapshot`, then falls back to a headless node exposing
-`logbook.snapshot`. In an unpinned setup, a failed node rotates behind other
-eligible nodes. The dashboard pause toggle is session-only and resets when the
-plugin reloads or the Gateway restarts; use `captureEnabled: false` for a persistent stop.
+Without `nodeId`, Logbook prefers a connected app node, then a headless node, and
+switches nodes when one fails.
+
+**Pause capture** stops new snapshots for everyone using this Gateway, until the
+plugin reloads or the Gateway restarts. Queued snapshots are still analyzed. To keep
+capture off across restarts, set `captureEnabled: false`.
 
 ### Vision model selection
 
-Logbook resolves the observation model in this order:
-
-1. `plugins.entries.logbook.config.visionModel`
-2. the first image-capable Codex entry under `tools.media.models`
-
-Other media providers are skipped because they do not expose the
-structured extraction contract Logbook requires. Setting
-`tools.media.image.enabled: false` disables borrowed media defaults, but an
-explicit Logbook `visionModel` still applies.
+Logbook uses `visionModel` when set, otherwise the first image-capable Codex entry
+under `tools.media.models`. Other media providers do not work with Logbook. Setting
+`tools.media.image.enabled: false` turns off the fallback, but not an explicit
+`visionModel`.
 
 ## Dashboard tab
 
@@ -195,8 +167,8 @@ explicit Logbook `visionModel` still applies.
 - **Daily standup**: turns yesterday plus today into a ready-to-paste update.
 - **Ask your day**: natural-language questions answered from the tracked
   timeline ("when did I review the gateway PR?").
-- **Analyze now**: closes the current capture window immediately instead of
-  waiting for the analysis interval.
+- **Analyze now**: closes the current capture window immediately. It works on queued
+  activity regardless of which date you are viewing.
 
 ## Gateway methods
 
@@ -214,45 +186,29 @@ Logbook registers these Gateway RPC methods:
 | `logbook.capture.set` | `{ paused }`             | `operator.write` | Session-only pause state and updated status                              |
 | `logbook.analyze.now` | none                     | `operator.write` | Starts pending analysis, or returns a reason it could not start          |
 
-The read methods return operational state or derived text. Raw screenshot
-pixels, model-spending actions, and runtime mutations require
-`operator.write`. The Control UI tab also requires `operator.write` because it
-exposes those actions and raw frame previews; a read-only client can still call
-the derived-text methods directly.
+Reading raw screenshots, spending model tokens, and changing state require
+`operator.write`. A read-only client can still call the derived-text methods.
 
 ## Privacy notes
 
-- Snapshots can contain anything on screen, including secrets. Frames never
-  leave the machine except as sampled input to the configured observation
-  model.
-- Observations, recent cards, and questions can leave the machine through the
-  default agent model during card synthesis, standup generation, or Q&A. Apply
-  the provider's data-handling policy to both model routes.
-- Use local routes for both the structured observation model and default agent
-  model when you need a fully local pipeline.
+- Snapshots can contain anything on screen, including secrets. Frames leave the
+  machine only as sampled input to the vision model.
+- Observations, recent cards, and questions go to the default agent model. Check
+  the data-handling policy of both providers.
 - Frames, the timeline database, and temporary captures are written with
   owner-only file permissions.
-- Adding `screen.snapshot` to `gateway.nodes.commands.deny` is the
-  screen-capture kill switch: it blocks app-node capture and Logbook's own
-  `logbook.snapshot` command alike.
-- Setting `tools.media.image.enabled: false` also stops Logbook from borrowing
-  the media image models for analysis; only an explicit `visionModel` in the
-  plugin config is used then.
+- To block all screen capture, add `screen.snapshot` to
+  `gateway.nodes.commands.deny`. This also blocks `logbook.snapshot`.
 
 ## Troubleshooting
 
 ### The Logbook tab is missing
 
-Check all three gates:
+Check that:
 
 1. `openclaw plugins list --enabled` includes `logbook`.
-2. The plugin or allowlist change applied successfully; see
-   [Apply changes and inspect](/plugins/manage-plugins#apply-changes-and-inspect).
-3. The Control UI connection has `operator.write`; read-only sessions do not
-   receive the interactive tab descriptor.
-
-If `plugins.allow` is set, it must include both `logbook` and `codex` for the
-recommended configuration.
+2. `plugins.allow`, if set, includes both `logbook` and `codex`.
+3. The Control UI connection has `operator.write`.
 
 ### Capture reports an error
 
@@ -268,25 +224,19 @@ openclaw logs --follow
 - Check that `gateway.nodes.commands.deny` does not contain
   `screen.snapshot`.
 
-After three consecutive failures, Logbook backs off for ten capture ticks and
-then retries. An unpinned setup can rotate to another eligible node.
+After three consecutive failures, Logbook waits ten capture intervals, then
+retries.
 
 ### Captures succeed but no cards appear
 
-- A **Model missing** status means no compatible structured vision route was
-  found. Enable and authenticate the Codex plugin, or set a valid explicit
-  `visionModel`. Captured frames remain pending while the model is missing and
-  can be analyzed after configuration is fixed.
-- Wait for `analysisIntervalMinutes`, or select **Analyze now** after activity
-  has been captured.
-- Consecutive identical frames are idle evidence and do not enter analysis
-  batches. Change the visible screen before testing.
+- A **Model missing** status means no compatible vision model was found. Enable and
+  authenticate the Codex plugin, or set a valid `visionModel`. Captured frames wait
+  and are analyzed after you fix it.
+- Wait for `analysisIntervalMinutes`, or select **Analyze now**.
+- An unchanged screen is idle and is not analyzed. Change the visible screen before
+  testing.
 - If the latest batch shows an error, fix the model or auth problem and select
-  **Analyze now**. Failed batches are retried only on that explicit action to
-  avoid repeated model spend.
-
-Malformed distraction JSON in stored cards makes timeline reads fail visibly;
-it is not treated as an empty distraction list. The stored card remains unchanged.
+  **Analyze now**. Failed batches are not retried on their own.
 
 ## Related
 

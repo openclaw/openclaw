@@ -9,7 +9,6 @@ import {
 
 export const RELEASE_PLAN_SCHEMA = "openclaw.release-plan.v1";
 const RELEASE_PLAN_LOCK_SCHEMA = "openclaw.release-plan-lock.v1";
-export const RELEASE_PLAN_CANONICALIZATION = "ascii-sorted-compact-json-trailing-newline-v1";
 const RELEASE_PLAN_MAX_BYTES = 32 * 1024;
 
 const SHA_PATTERN = /^[a-f0-9]{40}$/u;
@@ -163,7 +162,7 @@ function validatePurposeMatrix({ candidateSha, purpose, tag, targetContextRef, v
   if (parsedVersion === null || parsedVersion.version !== version) {
     fail("release plan version must use a supported release version");
   }
-  if (parsedVersion.channel === "alpha" && purpose !== "diagnostic") {
+  if (parsedVersion.channel === "alpha") {
     fail("Alpha releases are retired; use a beta prerelease instead.");
   }
   if (purpose === "beta-publish" && parsedVersion.channel !== "beta") {
@@ -172,7 +171,7 @@ function validatePurposeMatrix({ candidateSha, purpose, tag, targetContextRef, v
   if (purpose === "stable-publish" && parsedVersion.channel !== "stable") {
     fail("stable-publish release plan version must be stable");
   }
-  if (purpose === "diagnostic" || purpose === "main-qualification") {
+  if (purpose === "main-qualification") {
     if (tag !== null || targetContextRef !== candidateSha) {
       fail(`${purpose} release plans require a null tag and candidate SHA context`);
     }
@@ -187,7 +186,7 @@ function validatePurposeMatrix({ candidateSha, purpose, tag, targetContextRef, v
 function validateToolingRoute(purpose, ref, toolingSha) {
   const protectedMatch = /^refs\/tags\/release-publish\/([a-f0-9]{12})-[1-9][0-9]*$/u.exec(ref);
   const protectedRoute = protectedMatch?.[1] === toolingSha.slice(0, 12);
-  if (purpose === "diagnostic" || purpose === "main-qualification") {
+  if (purpose === "main-qualification") {
     if (ref !== "refs/heads/main" && !protectedRoute) {
       fail(`${purpose} tooling must use trusted main or a protected release-publish tag`);
     }

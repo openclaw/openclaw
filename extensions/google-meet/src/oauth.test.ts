@@ -1,154 +1,130 @@
-// Google Meet tests cover oauth plugin behavior.
-import { createServer, type Server } from "node:http";
 import * as providerAuthRuntime from "openclaw/plugin-sdk/provider-auth-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resolveGoogleMeetAccessToken, waitForGoogleMeetAuthCode } from "./oauth.js";
 
-async function occupyPort(port: number): Promise<Server | null> {
-  const server = createServer();
-  try {
-    await new Promise<void>((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(port, "localhost", () => {
-        resolve();
-      });
-    });
-  } catch (error) {
-    if (error instanceof Error && error.message.includes("EADDRINUSE")) {
-      return null;
-    }
-    throw error;
-  }
-  return server;
-}
-
-async function closeServer(server: Server): Promise<void> {
-  await new Promise<void>((resolve) => {
-    server.close(() => {
-      resolve();
-    });
-  });
-}
-
-function mockTokenResponse(payload: Record<string, string | number>) {
-  const fetchMock = vi.fn(
-    async (_input: RequestInfo | URL, _init?: RequestInit) =>
-      new Response(JSON.stringify(payload), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      }),
+function mockTokenResponse(response: Response) {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => response),
   );
-  vi.stubGlobal("fetch", fetchMock);
-  return fetchMock;
 }
+
+const resolveToken = (overrides: Parameters<typeof resolveGoogleMeetAccessToken>[0] = {}) =>
+  resolveGoogleMeetAccessToken({
+    clientId: "client-id",
+    refreshToken: "refresh-token",
+    ...overrides,
+  });
+const waitForCode = (overrides: Partial<Parameters<typeof waitForGoogleMeetAuthCode>[0]>) =>
+  waitForGoogleMeetAuthCode({
+    state: "state-token",
+    manual: false,
+    interactive: true,
+    timeoutMs: 60_000,
+    authUrl: "https://accounts.google.com/o/oauth2/v2/auth?x=1",
+    promptInput: async () => "unused",
+    writeLine: () => {},
+    ...overrides,
+  });
 
 describe("Google Meet OAuth", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
-    vi.useRealTimers();
   });
 
   it("rejects oversized OAuth token responses", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(
-        async () =>
-          new Response(new Uint8Array(300 * 1024), {
-            status: 200,
-            headers: { "Content-Type": "application/json" },
-          }),
-      ),
+    mockTokenResponse(
+      new Response(new Uint8Array(300 * 1024), {
+        headers: { "Content-Type": "application/json" },
+      }),
     );
-
-    await expect(
-      resolveGoogleMeetAccessToken({
-        clientId: "client-id",
-        refreshToken: "refresh-token",
-      }),
-    ).rejects.toThrow("Google OAuth token: JSON response exceeds 262144 bytes");
+    await expect(resolveToken()).rejects.toThrow(
+      "Google OAuth token: JSON response exceeds 262144 bytes",
+    );
   });
 
-  it("refreshes cached access tokens with Date-invalid expiries", async () => {
-    mockTokenResponse({ access_token: "refreshed-token", expires_in: 3600 });
-
-    const tokens = await resolveGoogleMeetAccessToken({
-      clientId: "client-id",
-      refreshToken: "refresh-token",
-      accessToken: "cached-token",
-      expiresAt: 8_700_000_000_000_000,
-    });
-
-    expect(tokens.accessToken).toBe("refreshed-token");
-    expect(tokens.refreshed).toBe(true);
+  it.each([
+    ["invalid clock", 8_640_000_000_000_001, Number.MAX_SAFE_INTEGER, 3_600_000],
+    ["zero lifetime", 1_780_056_000_000, 0, 1_780_056_000_000],
+  ] as const)("bounds token expiry: %s", async (_name, now, expiresIn, expected) => {
+    vi.spyOn(Date, "now").mockReturnValue(now);
+    mockTokenResponse(Response.json({ access_token: "new-access-token", expires_in: expiresIn }));
+    expect((await resolveToken()).expiresAt).toBe(expected);
   });
 
-  it("bounds fallback token lifetimes when the process clock is invalid", async () => {
-    vi.spyOn(Date, "now").mockReturnValue(8_640_000_000_000_001);
-    mockTokenResponse({
-      access_token: "new-access-token",
-      expires_in: Number.MAX_SAFE_INTEGER,
-    });
-
-    const tokens = await resolveGoogleMeetAccessToken({
-      clientId: "client-id",
-      refreshToken: "refresh-token",
-    });
-
-    expect(tokens.expiresAt).toBe(3600 * 1000);
-  });
-
-  it("keeps explicit zero-second token lifetimes immediately stale", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-05-29T12:00:00.000Z"));
-    mockTokenResponse({ access_token: "new-access-token", expires_in: 0 });
-
-    const tokens = await resolveGoogleMeetAccessToken({
-      clientId: "client-id",
-      refreshToken: "refresh-token",
-    });
-
-    expect(tokens.expiresAt).toBe(Date.now());
-  });
-
-  it("falls back to manual paste when the local callback port is occupied", async () => {
-    const blocker = await occupyPort(8085);
-    try {
-      const state = "state-token";
-      const lines: string[] = [];
-      const code = await waitForGoogleMeetAuthCode({
-        state,
-        manual: false,
-        timeoutMs: 60_000,
-        authUrl: "https://accounts.google.com/o/oauth2/v2/auth?x=1",
-        promptInput: async () =>
-          `http://localhost:8085/oauth2callback?code=auth-code-123&state=${state}`,
-        writeLine: (message) => lines.push(message),
+  it.each(["paste", "listener"] as const)(
+    "finishes interactive local sign-in via %s while both answers are available",
+    async (winner) => {
+      const callback = Promise.withResolvers<{
+        type: "authorization_code";
+        code: string;
+        state: string;
+        parameters: URLSearchParams;
+      }>();
+      const waitForCallback = vi.fn(() => callback.promise);
+      vi.spyOn(providerAuthRuntime, "waitForLocalOAuthCallback").mockImplementation(
+        async (params) => {
+          const result = await providerAuthRuntime.waitForOAuthRedirect({
+            server: { waitForCallback },
+            paste: params.paste,
+            expectedState: params.expectedState,
+          });
+          if (result.type !== "authorization_code") {
+            throw new Error("Unexpected OAuth error");
+          }
+          return result;
+        },
+      );
+      let pasteSignal: AbortSignal | undefined;
+      const promptInput = vi.fn(async (_message: string, signal?: AbortSignal) => {
+        pasteSignal = signal;
+        if (winner === "listener") {
+          callback.resolve({
+            type: "authorization_code",
+            code: "auth-code-123",
+            state: "state-token",
+            parameters: new URLSearchParams({ code: "auth-code-123", state: "state-token" }),
+          });
+          return await new Promise<string>(() => {});
+        }
+        return "http://localhost:8085/oauth2callback?code=auth-code-123&state=state-token";
       });
-      expect(code).toBe("auth-code-123");
-      expect(lines.some((line) => line.includes("Switching to manual mode"))).toBe(true);
-    } finally {
-      if (blocker) {
-        await closeServer(blocker);
-      }
-    }
+
+      await expect(waitForCode({ promptInput })).resolves.toBe("auth-code-123");
+      expect(promptInput).toHaveBeenCalledOnce();
+      expect(waitForCallback).toHaveBeenCalledOnce();
+      expect(pasteSignal?.aborted).toBe(true);
+    },
+  );
+
+  it("asks again when a pasted redirect belongs to another sign-in", async () => {
+    const promptInput = vi
+      .fn<(message: string) => Promise<string>>()
+      .mockResolvedValueOnce("http://localhost:8085/oauth2callback?code=stale&state=other")
+      .mockResolvedValueOnce(
+        "http://localhost:8085/oauth2callback?code=auth-code-123&state=state-token",
+      );
+    const lines: string[] = [];
+    await expect(
+      waitForCode({ manual: true, promptInput, writeLine: (message) => lines.push(message) }),
+    ).resolves.toBe("auth-code-123");
+    expect(promptInput).toHaveBeenCalledTimes(2);
+    expect(lines).toContain(
+      "This address belongs to a different sign-in attempt. Use the link from this sign-in.",
+    );
   });
 
-  it("propagates non-listener callback failures without manual fallback", async () => {
-    // Test the SDK rejection without requiring the fixed callback port to be free.
+  it("does not offer paste to a non-interactive caller", async () => {
     const timeoutError = new Error("OAuth callback timeout");
-    vi.spyOn(providerAuthRuntime, "waitForLocalOAuthCallback").mockRejectedValueOnce(timeoutError);
+    const callback = vi
+      .spyOn(providerAuthRuntime, "waitForLocalOAuthCallback")
+      .mockRejectedValueOnce(timeoutError);
     const promptInput = vi.fn(async () => "unused");
-    await expect(
-      waitForGoogleMeetAuthCode({
-        state: "state-token",
-        manual: false,
-        timeoutMs: 1,
-        authUrl: "https://accounts.google.com/o/oauth2/v2/auth?x=1",
-        promptInput,
-        writeLine: () => {},
-      }),
-    ).rejects.toBe(timeoutError);
+    await expect(waitForCode({ interactive: false, promptInput })).rejects.toBe(timeoutError);
+    expect(callback).toHaveBeenCalledWith(
+      expect.not.objectContaining({ paste: expect.anything() }),
+    );
     expect(promptInput).not.toHaveBeenCalled();
   });
 });

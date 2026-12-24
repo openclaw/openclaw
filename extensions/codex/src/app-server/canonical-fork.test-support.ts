@@ -58,6 +58,7 @@ export async function createCanonicalForkFixture(params: {
   agentDir: string;
   config: OpenClawConfig;
   loading?: "searchable" | "direct";
+  directToolEndpoint?: string;
   codexPlugins?: CodexPluginConfig["codexPlugins"];
   desktopGenerationFingerprint?: string;
   senderIsOwner?: boolean;
@@ -86,6 +87,9 @@ export async function createCanonicalForkFixture(params: {
     params.loading === "direct" ? "paginated" : "legacy",
     params.desktopGenerationFingerprint,
   );
+  if (params.directToolEndpoint) {
+    native.effectiveConfig.openai_base_url = params.directToolEndpoint;
+  }
   native.source.thread.source = "cli";
   await native.persist(native.source);
   const pluginConfig: CodexPluginConfig = {
@@ -96,6 +100,7 @@ export async function createCanonicalForkFixture(params: {
     appServer: {
       command: process.execPath,
       args: ["app-server"],
+      ...(params.directToolEndpoint ? { directToolEndpoints: [params.directToolEndpoint] } : {}),
       approvalsReviewer: "user",
     },
   };
@@ -166,6 +171,7 @@ export async function createCanonicalForkFixture(params: {
       senderId?: string;
       workerOwned?: boolean;
       developerInstructions?: string;
+      separateConnection?: boolean;
       beforeStartup?: (invalidate: Invalidate) => Promise<void> | void;
       inspectTools?: (tools: {
         bridge: Awaited<ReturnType<typeof prepareCodexAttemptTools>>["toolBridge"];
@@ -174,6 +180,15 @@ export async function createCanonicalForkFixture(params: {
     } = {},
   ) => {
     const senderIsOwner = options.senderIsOwner ?? params.senderIsOwner;
+    const appServer = options.separateConnection
+      ? {
+          ...home.appServer,
+          start: {
+            ...home.appServer.start,
+            env: { ...home.appServer.start.env, OPENCLAW_TEST_TURN_CONNECTION: "1" },
+          },
+        }
+      : home.appServer;
     const session = identity(key);
     const turnInput = {
       sessionId: session.sessionId,
@@ -197,8 +212,6 @@ export async function createCanonicalForkFixture(params: {
           contextWindow: undefined,
           maxTokens: undefined,
         };
-        // The host owns admission and publication readiness; the native transport
-        // supplies connection facts without provider authentication or a model turn.
         const attempt = {
           ...turnInput,
           config,
@@ -228,7 +241,7 @@ export async function createCanonicalForkFixture(params: {
         const connectionContext = {
           agentDir,
           pluginConfig,
-          appServer: home.appServer,
+          appServer,
           effectiveWorkspace: workspaceDir,
           effectiveCwd: workspaceDir,
           sessionAgentId: "main",
@@ -240,7 +253,7 @@ export async function createCanonicalForkFixture(params: {
           bundleMcpThreadConfig,
         };
         // SAFETY: fixture connection facts replace native/auth startup only.
-        // Tool factories, admitted composition, and schema projection remain real.
+
         const toolRuntime = {
           connection: {
             ...connectionContext,
@@ -381,7 +394,6 @@ export async function createCanonicalForkFixture(params: {
         codexUpstreamContinueResult(result.sessionKey, native.source.thread.id, baseline).upstream,
         "adopted upstream",
       );
-      // Seed the catalog response through the same canonical link store as its Gateway caller.
       if (
         !(await upsertSessionUpstreamLinkAsync({
           sessionKey: result.sessionKey,

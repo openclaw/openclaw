@@ -1,8 +1,3 @@
-/**
- * Shared OAuth test fixtures and temp-dir helpers.
- * Provides deterministic credential/store builders, state-dir setup, and
- * provider-runtime mock reset helpers for auth-profile tests.
- */
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -14,10 +9,8 @@ import { loadPersistedAuthProfileStore } from "./persisted.js";
 import { closeAuthProfileReadPool } from "./sqlite.js";
 import type { AuthProfileStore, OAuthCredential } from "./types.js";
 
-/** Environment keys OAuth tests override while creating isolated state roots. */
 export const OAUTH_AGENT_ENV_KEYS = ["OPENCLAW_STATE_DIR", "OPENCLAW_AGENT_DIR"];
 
-/** Call resolveApiKeyForProfile with an empty config in tests. */
 export function resolveApiKeyForProfileInTest(
   resolver: typeof resolveApiKeyForProfile,
   params: Omit<Parameters<typeof resolveApiKeyForProfile>[0], "cfg">,
@@ -25,12 +18,10 @@ export function resolveApiKeyForProfileInTest(
   return resolver({ cfg: {}, ...params });
 }
 
-/** Build an auth profile store containing one credential. */
 export function storeWith(profileId: string, cred: OAuthCredential): AuthProfileStore {
   return { version: 1, profiles: { [profileId]: cred } };
 }
 
-/** Build an auth profile store containing one expired OAuth credential. */
 export function createExpiredOauthStore(params: {
   profileId: string;
   provider: string;
@@ -57,12 +48,10 @@ export function createExpiredOauthStore(params: {
   };
 }
 
-/** Create a temporary root directory for OAuth tests. */
 export async function createOAuthTestTempRoot(prefix: string): Promise<string> {
   return fs.mkdtemp(path.join(os.tmpdir(), prefix));
 }
 
-/** Create and export the main agent dir for OAuth tests. */
 export async function createOAuthMainAgentDir(stateDir: string): Promise<string> {
   const agentDir = path.join(stateDir, "agents", "main", "agent");
   setTestEnvValue("OPENCLAW_STATE_DIR", stateDir);
@@ -71,7 +60,6 @@ export async function createOAuthMainAgentDir(stateDir: string): Promise<string>
   return agentDir;
 }
 
-/** Remove an OAuth temp root and close test databases first. */
 export async function removeOAuthTestTempRoot(tempRoot: string): Promise<void> {
   if (tempRoot) {
     closeAuthProfileReadPool({ kind: "root", rootPath: tempRoot });
@@ -81,7 +69,6 @@ export async function removeOAuthTestTempRoot(tempRoot: string): Promise<void> {
   }
 }
 
-/** Read a persisted auth profile store, falling back to an empty store. */
 export function readAuthProfileStoreForTest(agentDir: string): AuthProfileStore {
   return loadPersistedAuthProfileStore(agentDir) ?? { version: 1, profiles: {} };
 }
@@ -98,7 +85,6 @@ type ReturnValueMock = ResettableMock & {
   mockReturnValue(value: unknown): unknown;
 };
 
-/** Reset provider-runtime OAuth mocks to default no-op behavior. */
 export function resetOAuthProviderRuntimeMocks(mocks: {
   refreshProviderOAuthCredentialWithPluginMock: ResolvedValueMock;
   formatProviderAuthProfileApiKeyWithPluginMock: ReturnValueMock;
@@ -107,39 +93,4 @@ export function resetOAuthProviderRuntimeMocks(mocks: {
   mocks.refreshProviderOAuthCredentialWithPluginMock.mockResolvedValue(undefined);
   mocks.formatProviderAuthProfileApiKeyWithPluginMock.mockReset();
   mocks.formatProviderAuthProfileApiKeyWithPluginMock.mockReturnValue(undefined);
-}
-
-/** Create a deterministic pseudo-random generator for fuzz-style OAuth tests. */
-export function makeSeededRandom(seed: number): () => number {
-  let state = seed >>> 0;
-  return () => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let value = state;
-    value = Math.imul(value ^ (value >>> 15), value | 1);
-    value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
-    return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-/** Generate a random ASCII string using a deterministic RNG. */
-export function randomAsciiString(rng: () => number, maxLen: number): string {
-  const len = Math.floor(rng() * maxLen);
-  const chars: string[] = [];
-  for (let index = 0; index < len; index += 1) {
-    chars.push(String.fromCodePoint(32 + Math.floor(rng() * 95)));
-  }
-  return chars.join("");
-}
-
-/** Return a value about half the time using a deterministic RNG. */
-export function maybe<T>(rng: () => number, value: T): T | undefined {
-  return rng() < 0.5 ? value : undefined;
-}
-
-/** Randomize string casing using a deterministic RNG. */
-export function randomlyCased(value: string, rng: () => number): string {
-  return value
-    .split("")
-    .map((char) => (rng() < 0.5 ? char.toUpperCase() : char.toLowerCase()))
-    .join("");
 }

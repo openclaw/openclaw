@@ -3,7 +3,6 @@ import { normalizeOptionalAccountId } from "openclaw/plugin-sdk/account-resoluti
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { OpenClawConfig } from "../runtime-api.js";
 import {
-  listEnabledFeishuAccounts,
   listFeishuAccountIds,
   resolveDefaultFeishuAccountId,
   resolveFeishuAccount,
@@ -15,16 +14,14 @@ import type { FeishuToolsConfig, ResolvedFeishuAccount } from "./types.js";
 
 type AccountAwareParams = { accountId?: string };
 type FeishuToolFamily = keyof FeishuToolsConfig;
-type FeishuToolRequirement = {
-  family: FeishuToolFamily;
-  label: string;
-};
-
 type FeishuToolAccountParams = {
   cfg: OpenClawConfig;
   executeParams?: AccountAwareParams;
   defaultAccountId?: string;
-  requiredTool: FeishuToolRequirement;
+  requiredTool: {
+    family: FeishuToolFamily;
+    label: string;
+  };
 };
 
 function resolveImplicitToolAccountId(params: FeishuToolAccountParams): string {
@@ -47,9 +44,6 @@ function resolveImplicitToolAccountId(params: FeishuToolAccountParams): string {
     if (!listedAccountId) {
       throw new Error(`Unknown Feishu account "${explicitAccountId}"`);
     }
-    // An explicit alias must stay bound to the exact configured key it
-    // matched; resolving with the normalized alias alone can pick up the root
-    // account's credentials and tool policy for punctuation-bearing keys.
     const account = resolveFeishuAccount({
       cfg: params.cfg,
       accountId: listedAccountId,
@@ -72,9 +66,6 @@ function resolveImplicitToolAccountId(params: FeishuToolAccountParams): string {
       accountId: contextualAccountKey,
     });
     if (contextualAccount.enabled) {
-      // Resolve with the exact configured key; a normalized alias can lose
-      // punctuation and silently inherit the root account's credentials
-      // and tool policy.
       return contextualAccountKey;
     }
   }
@@ -82,7 +73,6 @@ function resolveImplicitToolAccountId(params: FeishuToolAccountParams): string {
   const configuredDefaultAccountId = normalizeOptionalString(
     (params.cfg.channels?.feishu as { defaultAccount?: unknown } | undefined)?.defaultAccount,
   );
-  // A routing preference must not reactivate credentials that the operator disabled.
   if (
     configuredDefaultAccountId &&
     resolveFeishuAccount({ cfg: params.cfg, accountId: configuredDefaultAccountId }).enabled
@@ -119,30 +109,4 @@ export function resolveFeishuToolAccount(params: FeishuToolAccountParams): Resol
 
 export function createFeishuToolClient(params: FeishuToolAccountParams): Lark.Client {
   return createFeishuClient(resolveFeishuToolAccount(params));
-}
-
-export function resolveAnyEnabledFeishuToolsConfig(
-  config: OpenClawConfig,
-): Required<FeishuToolsConfig> {
-  const accounts = listEnabledFeishuAccounts(config);
-  const merged: Required<FeishuToolsConfig> = {
-    doc: false,
-    chat: false,
-    wiki: false,
-    drive: false,
-    perm: false,
-    scopes: false,
-    bitable: false,
-  };
-  for (const account of accounts) {
-    const cfg = resolveToolsConfig(account.config.tools);
-    merged.doc = merged.doc || cfg.doc;
-    merged.chat = merged.chat || cfg.chat;
-    merged.wiki = merged.wiki || cfg.wiki;
-    merged.drive = merged.drive || cfg.drive;
-    merged.perm = merged.perm || cfg.perm;
-    merged.scopes = merged.scopes || cfg.scopes;
-    merged.bitable = merged.bitable || cfg.bitable;
-  }
-  return merged;
 }

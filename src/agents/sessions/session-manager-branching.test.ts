@@ -19,29 +19,22 @@ import {
 } from "../../config/sessions/transcript-write-context.js";
 import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
-import { createDeferredCore } from "../../shared/deferred.js";
-import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { textAssistant } from "../test-helpers/sparse-transcript.test-support.js";
+import { sessionScope } from "./session-manager-fixtures.test-support.js";
 import { SessionManager } from "./session-manager.js";
+import { cleanupTrackedSessionState } from "./session-state-cleanup.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
-    for (const stateDir of tempDirs.dirs) {
-      await cleanupSessionStateForTest({ stateDir });
-    }
-    cleanup();
+    await cleanupTrackedSessionState(tempDirs.dirs, cleanup);
   }),
 );
 afterEach(() => vi.restoreAllMocks());
 
 function createScope(sessionId: string, sessionKey = `agent:main:${sessionId}`) {
   const dir = tempDirs.make("openclaw-session-manager-");
-  const scope = {
-    agentId: "main",
-    sessionId,
-    sessionKey,
-    storePath: path.join(dir, "sessions.json"),
-  };
+  const scope = { ...sessionScope(path.join(dir, "sessions.json"), sessionId), sessionKey };
   return { dir, scope };
 }
 
@@ -70,17 +63,13 @@ async function branchSource(
     sessionFile: formatSqliteSessionFileMarker(scope),
     ...entry,
   });
-  const user = await appendTranscriptMessage(scope, {
-    cwd: dir,
-    eventId: "user",
-    message: { role: "user", content: "question" },
-  });
-  const assistant = await appendTranscriptMessage(scope, {
-    cwd: dir,
-    eventId: "reply",
-    parentId: user.messageId,
-    message: textAssistant("answer"),
-  });
+  const append = (
+    eventId: string,
+    payload: Parameters<typeof appendTranscriptMessage>[1]["message"],
+    parentId?: string,
+  ) => appendTranscriptMessage(scope, { cwd: dir, eventId, message: payload, parentId });
+  const user = await append("user", { role: "user", content: "question" });
+  const assistant = await append("reply", textAssistant("answer"), user.messageId);
   return {
     scope,
     userId: user.messageId,
@@ -137,6 +126,7 @@ it.each(["memory", "sqlite"].flatMap((mode) => [3, 4].map((version) => ({ mode, 
     ];
     expect(manager.getSessionId()).not.toBe(scope.sessionId);
     expect(manager.getPersistedEntries()).toEqual(expected);
+    expect(manager.getHeader()?.inheritedThrough).toEqual(["reply"]);
     expect(manager.getLabel("user")).toBe("named");
     expect(manager.getEntry("abandoned")).toBeUndefined();
     if (mode === "sqlite") {
@@ -161,6 +151,18 @@ it.each(["memory", "sqlite"].flatMap((mode) => [3, 4].map((version) => ({ mode, 
     expect(reopened.getHeader()?.version).toBe(version);
   },
 );
+
+it("marks only the source's active path as inherited when branching from an inactive leaf", async () => {
+  const manager = SessionManager.fromEntries([
+    { type: "session", version: 3, id: "source", cwd: "/" },
+    message("root", null, "question"),
+    message("inactive", "root", "first reply"),
+    message("active", "root", "second reply"),
+  ]);
+  expect(manager.getLeafId()).toBe("active");
+  await manager.createBranchedSession("inactive");
+  expect(manager.getHeader()?.inheritedThrough).toEqual(["root"]);
+});
 
 it("creates SQLite-backed branch sessions without rewriting the source transcript", async () => {
   const { scope, userId, replyId, manager } = await branchSource("branch-source", {
@@ -274,18 +276,16 @@ it.each(["lifecycle", "writer", "metadata", "guarded-target", "successor-writer"
     const branchSourceId = manager.getSessionId();
     const beforeBranch = managerState(manager);
     const writerChanged = change === "writer" || change === "successor-writer";
-    const ownerChangeGate = createDeferredCore();
-    const ownerChangeStarted = createDeferredCore();
+    const ownerChangeStartedGate = createEnteredGate();
     const ownerChange = updateSessionEntry(scope, async () => {
-      ownerChangeStarted.resolve();
-      await ownerChangeGate.promise;
+      await ownerChangeStartedGate.hold();
       return change === "lifecycle"
         ? { lifecycleRevision: "new-revision" }
         : writerChanged
           ? { activeWriterRunId: "new-writer" }
           : { label: "updated" };
     });
-    await ownerChangeStarted.promise;
+    await ownerChangeStartedGate.entered;
 
     const queuedAt = Date.now() - 1_000;
     const clock = vi.spyOn(Date, "now").mockReturnValue(queuedAt);
@@ -294,7 +294,7 @@ it.each(["lifecycle", "writer", "metadata", "guarded-target", "successor-writer"
     const whileQueued = managerState(manager);
     clock.mockRestore();
     const commitStartedAt = Date.now();
-    ownerChangeGate.resolve();
+    ownerChangeStartedGate.release();
 
     await ownerChange;
     if (change === "lifecycle") {

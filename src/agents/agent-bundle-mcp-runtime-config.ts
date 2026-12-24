@@ -4,55 +4,16 @@ import type { SessionToolOverrides } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { logWarn } from "../logger.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
-import { assignSafeServerNames } from "./agent-bundle-mcp-names.js";
+import { assignSafeServerNames, TOOL_NAME_SEPARATOR } from "./agent-bundle-mcp-names.js";
 import { loadEmbeddedAgentMcpConfig } from "./embedded-agent-mcp.js";
 import {
   partitionMcpServersByConnectionScope,
   redactMcpServersForFingerprint,
 } from "./mcp-connection-resolver.js";
+import { resolveMcpTraceparentOrigin } from "./mcp-transport-config.js";
 import { createMcpServerToolDenyMatcher } from "./tool-policy-match.js";
 
 type LoadedMcpConfig = ReturnType<typeof loadEmbeddedAgentMcpConfig>;
-
-function digestSafeServerNameAssignments(
-  safeServerNamesByServer?: ReadonlyMap<string, string>,
-): Record<string, string> | undefined {
-  if (!safeServerNamesByServer || safeServerNamesByServer.size === 0) {
-    return undefined;
-  }
-  return Object.fromEntries(
-    [...safeServerNamesByServer.entries()].toSorted(([a], [b]) => a.localeCompare(b)),
-  );
-}
-
-function filterMcpServers<T>(
-  mcpServers: Record<string, T>,
-  options: {
-    includeServerNames?: ReadonlySet<string>;
-    excludeServerNames?: ReadonlySet<string>;
-    safeServerNamesByServer: ReadonlyMap<string, string>;
-    toolDenylist?: string[];
-  },
-): Record<string, T> {
-  if (!options.includeServerNames && !options.excludeServerNames && !options.toolDenylist?.length) {
-    return mcpServers;
-  }
-  const filtered: Record<string, T> = {};
-  const isDenied = createMcpServerToolDenyMatcher(options.toolDenylist);
-  for (const [serverName, rawServer] of Object.entries(mcpServers)) {
-    if (options.includeServerNames && !options.includeServerNames.has(serverName)) {
-      continue;
-    }
-    if (options.excludeServerNames?.has(serverName)) {
-      continue;
-    }
-    if (isDenied(options.safeServerNamesByServer.get(serverName) ?? serverName)) {
-      continue;
-    }
-    filtered[serverName] = rawServer;
-  }
-  return filtered;
-}
 
 export function loadSessionMcpConfig(params: {
   workspaceDir: string;
@@ -62,9 +23,7 @@ export function loadSessionMcpConfig(params: {
   manifestRegistry?: Pick<PluginManifestRegistry, "plugins">;
   includeServerNames?: ReadonlySet<string>;
   excludeServerNames?: ReadonlySet<string>;
-  /** Server names whose url/headers must not affect the fingerprint. */
   redactConnectionServerNames?: ReadonlySet<string>;
-  /** Full-set safe-name assignments; folded into fingerprint for all partitions. */
   safeServerNamesByServer?: ReadonlyMap<string, string>;
   toolOverrides?: Pick<SessionToolOverrides, "mcpServers" | "mcpToolsDeny">;
   toolDenylist?: string[];
@@ -88,20 +47,45 @@ export function loadSessionMcpConfig(params: {
   }
   const safeServerNamesByServer =
     params.safeServerNamesByServer ?? assignSafeServerNames(Object.keys(loaded.mcpServers));
-  const safeServerNames = digestSafeServerNameAssignments(safeServerNamesByServer);
+  const safeServerNames =
+    safeServerNamesByServer.size === 0
+      ? undefined
+      : Object.fromEntries(
+          [...safeServerNamesByServer.entries()].toSorted(([a], [b]) => a.localeCompare(b)),
+        );
   const mcpAppsEnabled = params.cfg?.mcp?.apps?.enabled === true;
   const mcpToolsDeny = normalizeMcpToolDenials(params.toolOverrides?.mcpToolsDeny);
-  const mcpServers = filterMcpServers(loaded.mcpServers, {
-    includeServerNames: params.includeServerNames,
-    excludeServerNames: params.excludeServerNames,
-    safeServerNamesByServer,
-    toolDenylist: params.toolDenylist,
-  });
+  let mcpServers = loaded.mcpServers;
+  const { includeServerNames, excludeServerNames, toolDenylist } = params;
+  if (includeServerNames || excludeServerNames || toolDenylist?.length) {
+    const filtered: typeof mcpServers = {};
+    const isDenied = createMcpServerToolDenyMatcher(toolDenylist);
+    for (const [serverName, rawServer] of Object.entries(mcpServers)) {
+      if (includeServerNames && !includeServerNames.has(serverName)) {
+        continue;
+      }
+      if (excludeServerNames?.has(serverName)) {
+        continue;
+      }
+      if (isDenied(safeServerNamesByServer.get(serverName) ?? serverName)) {
+        continue;
+      }
+      filtered[serverName] = rawServer;
+    }
+    mcpServers = filtered;
+  }
   const prepareDataDirsByServer = Object.fromEntries(
     Object.entries(loaded.prepareDataDirsByServer ?? {}).filter(([serverName]) =>
       Object.hasOwn(mcpServers, serverName),
     ),
   );
+  const origins = params.cfg?.mcp?.traceparentOrigins;
+  const traceparentOrigins =
+    origins &&
+    Object.keys(mcpServers).flatMap((name) => {
+      const origin = resolveMcpTraceparentOrigin(params.cfg?.mcp, name);
+      return origin ? [[name, origin]] : [];
+    });
   const fingerprintServers = params.redactConnectionServerNames?.size
     ? redactMcpServersForFingerprint(mcpServers, params.redactConnectionServerNames)
     : mcpServers;
@@ -110,14 +94,12 @@ export function loadSessionMcpConfig(params: {
     loaded: {
       ...loaded,
       mcpServers,
-      // Launch ownership is not serialized or fingerprinted; the injected env path already
-      // participates in the server fingerprint and this sidecar only authorizes mkdir.
       prepareDataDirsByServer,
     },
-    // This hash only invalidates in-memory catalogs; requester URLs/headers are already redacted.
     fingerprint: sha256Hex(
       JSON.stringify({
         servers: fingerprintServers,
+        ...(traceparentOrigins?.length ? { traceparentOrigins } : {}),
         mcpAppsEnabled,
         ...(safeServerNames ? { safeServerNames } : {}),
         mcpToolsDeny,
@@ -126,26 +108,31 @@ export function loadSessionMcpConfig(params: {
   };
 }
 
-/**
- * Loads enabled MCP config metadata for a session without creating runtimes,
- * connecting transports, or issuing MCP tools/list requests.
- */
+export function listSessionMcpNamespaces(
+  { loaded, safeServerNamesByServer }: ReturnType<typeof loadSessionMcpConfig>,
+  serverNames = Object.keys(loaded.mcpServers),
+) {
+  return serverNames.flatMap((name) => {
+    const safe = Object.hasOwn(loaded.mcpServers, name)
+      ? safeServerNamesByServer.get(name)
+      : undefined;
+    return safe ? [safe + TOOL_NAME_SEPARATOR] : [];
+  });
+}
+
 export function resolveSessionMcpConfigSummary(params: {
   workspaceDir: string;
   cfg?: OpenClawConfig;
   manifestRegistry?: Pick<PluginManifestRegistry, "plugins">;
   toolOverrides?: Pick<SessionToolOverrides, "mcpServers" | "mcpToolsDeny">;
   toolDenylist?: string[];
-}): { fingerprint: string; serverNames: string[] } {
+}): { fingerprint: string; serverNames: string[]; pluginIdsByServer: ReadonlyMap<string, string> } {
   const { loaded, safeServerNamesByServer } = loadSessionMcpConfig({
     ...params,
     logDiagnostics: false,
   });
   const declaredServerNames = Object.keys(loaded.mcpServers);
   const serverNames = declaredServerNames.toSorted((a, b) => a.localeCompare(b));
-  // Mirror getOrCreate: the bare-keyed runtime folds full-set safe names into
-  // its fingerprint and excludes requester-scoped servers from its partition.
-  // Compare apples-to-apples or tools.effective reports stale-config forever.
   const { requesterScopedServerNames } = partitionMcpServersByConnectionScope(loaded.mcpServers);
   const { fingerprint } = loadSessionMcpConfig({
     ...params,
@@ -156,5 +143,9 @@ export function resolveSessionMcpConfigSummary(params: {
       : {}),
     safeServerNamesByServer,
   });
-  return { fingerprint, serverNames };
+  return {
+    fingerprint,
+    serverNames,
+    pluginIdsByServer: new Map(Object.entries(loaded.pluginIdsByServer ?? {})),
+  };
 }

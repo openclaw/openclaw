@@ -1,56 +1,25 @@
-/**
- * Contract suite for bundled web search provider registration and runtime behavior.
- */
 import { beforeAll, describe, expect, it } from "vitest";
 import {
-  pluginRegistrationContractRegistry,
+  getPluginRegistrationContracts,
   resolveWebSearchProviderContractEntriesForPluginId,
 } from "../../plugins/contracts/registry.js";
-import { resolveBundledExplicitWebSearchProvidersFromPublicArtifacts } from "../../plugins/web-provider-public-artifacts.explicit.js";
 import { installWebSearchProviderContractSuite } from "./provider-contract-suites.js";
 
 type WebSearchContractEntry = ReturnType<
   typeof resolveWebSearchProviderContractEntriesForPluginId
 >[number];
 
-function resolveWebSearchCredentialValue(provider: {
-  id: string;
-  requiresCredential?: boolean;
-  envVars: readonly string[];
-}): unknown {
-  if (provider.requiresCredential === false) {
-    return `${provider.id}-no-key-needed`;
-  }
-  const envVar = provider.envVars.find((entry) => entry.trim().length > 0);
-  if (!envVar) {
-    return `${provider.id}-test`;
-  }
-  if (envVar === "OPENROUTER_API_KEY") {
-    return "openrouter-test";
-  }
-  return envVar.toLowerCase().includes("api_key") ? `${provider.id}-test` : "sk-test";
-}
-
 export function describeWebSearchProviderContracts(pluginId: string) {
   const providerIds =
-    pluginRegistrationContractRegistry.find((entry) => entry.pluginId === pluginId)
+    getPluginRegistrationContracts().find((entry) => entry.pluginId === pluginId)
       ?.webSearchProviderIds ?? [];
 
   let providerEntries: WebSearchContractEntry[] | undefined;
   const resolveProviders = (): WebSearchContractEntry[] =>
-    (providerEntries ??=
-      resolveBundledExplicitWebSearchProvidersFromPublicArtifacts({
-        onlyPluginIds: [pluginId],
-      })?.map((provider) => ({
-        pluginId: provider.pluginId,
-        provider,
-        credentialValue: resolveWebSearchCredentialValue(provider),
-      })) ?? resolveWebSearchProviderContractEntriesForPluginId(pluginId));
+    (providerEntries ??= resolveWebSearchProviderContractEntriesForPluginId(pluginId));
 
   describe(`${pluginId} web search provider contract registry load`, () => {
     beforeAll(() => {
-      // Public-artifact loading is suite setup shared by every provider
-      // assertion; keep its cold module cost out of an arbitrary first test.
       resolveProviders();
     });
 

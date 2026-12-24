@@ -1,14 +1,14 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { collectManifestModelIdNormalizationPolicies } from "@openclaw/model-catalog-core/provider-model-id-normalization";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
-import { normalizeTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
+import officialExternalProviderCatalog from "../../scripts/lib/official-external-provider-catalog.json" with { type: "json" };
+import { MANIFEST_KEY } from "../compat/legacy-names.js";
+import { normalizeManifestProviderEndpoints } from "./manifest-capability-normalizers.js";
 import type { PluginManifestRecord } from "./manifest-registry.js";
 import type { PluginManifestProviderEndpoint } from "./manifest.js";
-import { listOfficialExternalProviderEndpointManifests } from "./official-external-provider-endpoints.js";
 import type {
   PluginProviderAuthAliasCandidate,
   PluginProviderAuthContribution,
@@ -27,10 +27,6 @@ export function isPluginProviderEndpointClass(endpointClass: string): boolean {
   return PROVIDER_ENDPOINT_CLASSES.has(endpointClass);
 }
 
-function normalizeProviderHosts(value: unknown): string[] {
-  return normalizeTrimmedStringList(value).map((entry) => entry.toLowerCase());
-}
-
 export function normalizePluginProviderBaseUrl(value: string): string | undefined {
   const trimmed = normalizeOptionalString(value);
   const schemeless = trimmed && /^[a-z0-9.[\]-]+(?::\d+)?(?:[/?#].*)?$/i.test(trimmed);
@@ -43,62 +39,27 @@ export function normalizePluginProviderBaseUrl(value: string): string | undefine
   return normalizeOptionalLowercaseString(url.toString().replace(/\/+$/, ""));
 }
 
-function hostMatchesSuffix(host: string, suffix: string): boolean {
-  if (!suffix) {
-    return false;
-  }
-  return suffix.startsWith(".") || suffix.startsWith("-")
-    ? host.endsWith(suffix)
-    : host === suffix || host.endsWith(`.${suffix}`);
-}
-
-/** Matches endpoint facts normalized by their metadata or catalog preparation owner. */
-export function matchesPluginProviderEndpoint(
-  endpoint: PluginManifestProviderEndpoint,
-  params: {
-    host: string;
-    normalizedBaseUrl?: string;
-  },
-): boolean {
-  return (
-    (endpoint.hosts ?? []).includes(params.host) ||
-    (endpoint.hostSuffixes ?? []).some((suffix) => hostMatchesSuffix(params.host, suffix)) ||
-    Boolean(params.normalizedBaseUrl && endpoint.baseUrls?.includes(params.normalizedBaseUrl))
-  );
-}
-
-export function prepareProviderEndpoints(value: unknown): PluginManifestProviderEndpoint[] {
-  if (!Array.isArray(value)) {
-    return [];
-  }
+export function prepareProviderEndpoints(
+  value: readonly PluginManifestProviderEndpoint[] | undefined,
+): PluginManifestProviderEndpoint[] {
   const endpoints: PluginManifestProviderEndpoint[] = [];
-  for (const endpoint of value) {
-    if (!isRecord(endpoint)) {
-      continue;
-    }
-    const endpointClass = normalizeOptionalString(endpoint.endpointClass);
-    if (!endpointClass) {
-      continue;
-    }
-    const googleVertexRegion = normalizeOptionalString(endpoint.googleVertexRegion);
-    const googleVertexRegionHostSuffix = normalizeOptionalString(
-      endpoint.googleVertexRegionHostSuffix,
-    )?.toLowerCase();
+  for (const endpoint of value ?? []) {
     endpoints.push({
-      endpointClass,
-      hosts: normalizeProviderHosts(endpoint.hosts),
-      hostSuffixes: normalizeProviderHosts(endpoint.hostSuffixes),
-      baseUrls: normalizeProviderHosts(endpoint.baseUrls)
-        .map(normalizePluginProviderBaseUrl)
+      endpointClass: endpoint.endpointClass,
+      hosts: endpoint.hosts ?? [],
+      hostSuffixes: endpoint.hostSuffixes ?? [],
+      baseUrls: (endpoint.baseUrls ?? [])
+        .map((baseUrl) => normalizePluginProviderBaseUrl(baseUrl.toLowerCase()))
         .filter((baseUrl): baseUrl is string => baseUrl !== undefined),
-      ...(googleVertexRegion ? { googleVertexRegion } : {}),
-      ...(googleVertexRegionHostSuffix ? { googleVertexRegionHostSuffix } : {}),
+      ...(endpoint.googleVertexRegion ? { googleVertexRegion: endpoint.googleVertexRegion } : {}),
+      ...(endpoint.googleVertexRegionHostSuffix
+        ? { googleVertexRegionHostSuffix: endpoint.googleVertexRegionHostSuffix }
+        : {}),
     });
   }
   return endpoints;
 }
 
-/** Prepares package alias candidates without capturing current workspace trust. */
 export function buildPluginMetadataProviderAuthAliases(plugins: readonly PluginManifestRecord[]) {
   const aliases = new Map<string, PluginProviderAuthAliasCandidate[]>();
   let order = 0;
@@ -143,7 +104,14 @@ export function buildPluginMetadataProviderFacts(
   plugins: readonly PluginManifestRecord[],
   enabledPluginIds?: ReadonlySet<string>,
 ) {
-  const providerEndpoints = [...plugins, ...listOfficialExternalProviderEndpointManifests()]
+  const providerEndpoints = [
+    ...plugins,
+    ...officialExternalProviderCatalog.entries.flatMap((entry) => {
+      const manifest = entry[MANIFEST_KEY];
+      const catalogEndpoints = normalizeManifestProviderEndpoints(manifest.providerEndpoints);
+      return catalogEndpoints ? [{ ...manifest, providerEndpoints: catalogEndpoints }] : [];
+    }),
+  ]
     .flatMap((plugin) => prepareProviderEndpoints(plugin.providerEndpoints))
     .filter((endpoint) => isPluginProviderEndpointClass(endpoint.endpointClass));
   const providerRequests = new Map(
@@ -153,9 +121,26 @@ export function buildPluginMetadataProviderFacts(
     ]),
   );
   const providerAuthContributions: PluginProviderAuthContribution[] = [];
+  const providerNames = new Map<string, string>();
   const providersManagingOwnAvailability = new Set<string>();
   const selectedProviders = new Set<string>();
   for (const plugin of plugins) {
+    const declared = new Set(
+      [
+        ...plugin.providers,
+        ...plugin.cliBackends,
+        ...Object.keys(plugin.modelCatalog?.providers ?? {}),
+        ...(plugin.contracts?.decisionProviders ?? []),
+        ...(plugin.contracts?.mediaUnderstandingProviders ?? []),
+        ...(plugin.contracts?.realtimeTranscriptionProviders ?? []),
+      ].map(normalizeProviderId),
+    );
+    for (const [rawProvider, name] of Object.entries(plugin.providerNames ?? {})) {
+      const provider = normalizeProviderId(rawProvider);
+      if (declared.has(provider) && !providerNames.has(provider)) {
+        providerNames.set(provider, name);
+      }
+    }
     if (enabledPluginIds?.has(plugin.id)) {
       for (const rawProvider of plugin.providers) {
         const provider = normalizeProviderId(rawProvider);
@@ -168,7 +153,6 @@ export function buildPluginMetadataProviderFacts(
         }
       }
     }
-    // Package declarations are stable; readers still decide eligibility against current config.
     const envProviders = (plugin.setup?.providers ?? []).filter(
       (provider) => provider.envVars?.length,
     );
@@ -192,6 +176,7 @@ export function buildPluginMetadataProviderFacts(
     providerEndpoints,
     providerRequests,
     providerAuthContributions,
+    providerNames,
     providersManagingOwnAvailability,
     modelIdNormalizationPolicies: collectManifestModelIdNormalizationPolicies(plugins),
     providerAuthAliases: buildPluginMetadataProviderAuthAliases(plugins),

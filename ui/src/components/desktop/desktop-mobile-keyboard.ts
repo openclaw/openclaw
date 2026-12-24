@@ -1,15 +1,10 @@
-import { onCleanup, onSettled } from "solid-js";
+import { onSettled } from "solid-js";
 import { isApplePlatform } from "../../lib/keyboard-shortcut-contract.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import type { DesktopConnectionHandle } from "./desktop-client.ts";
 
-/**
- * Mobile browsers only report composed text through an input's value, so the desktop document
- * keeps a padded sentinel in the field and derives key events from how that value changed.
- */
 const MOBILE_KEYBOARD_SENTINEL = "________________";
 
-/** Bridges the document-owned textarea to the current remote keyboard. */
 export function createDesktopMobileKeyboard(
   connectionTarget: () => DesktopConnectionHandle | null,
 ) {
@@ -17,14 +12,17 @@ export function createDesktopMobileKeyboard(
   let field: HTMLTextAreaElement | undefined;
   let modifierConnection: DesktopConnectionHandle | null = null;
   const modifiers = new Map<string, KeyboardEvent>();
-  onCleanup(reset);
-
-  onSettled(() => listen(window, "blur", () => modifiers.clear()));
-  onSettled(() => listen(window, "keyup", handleWindowKeyup, true));
+  onSettled(() => {
+    const stopBlur = listen(window, "blur", () => modifiers.clear());
+    const stopKeyup = listen(window, "keyup", handleWindowKeyup, true);
+    return () => {
+      stopBlur();
+      stopKeyup();
+      reset();
+    };
+  });
 
   function handleWindowKeyup(event: Event): void {
-    // noVNC stops canvas keyups from bubbling. Capture physical releases after focus moves,
-    // but ignore our synthetic forwarding and temporary paste releases.
     if (
       !(event instanceof KeyboardEvent) ||
       !event.isTrusted ||
@@ -52,7 +50,6 @@ export function createDesktopMobileKeyboard(
   function reset(input?: HTMLTextAreaElement): void {
     if (!input) {
       modifiers.clear();
-      // A retired viewer must be releasable even if no keyboard input follows the handoff.
       modifierConnection = null;
     }
     value = MOBILE_KEYBOARD_SENTINEL;
@@ -70,7 +67,6 @@ export function createDesktopMobileKeyboard(
     if (event.type === "keydown") {
       reconcileModifiers(event, connection);
     }
-    // The textarea owns local paste; forwarding its shortcut suppresses browser input.
     if (
       !event.isComposing &&
       !event.altKey &&
@@ -98,7 +94,6 @@ export function createDesktopMobileKeyboard(
       return;
     }
     const nextValue = input.value;
-    // Paste is literal text even while the user still physically holds its shortcut modifiers.
     const pastedModifiers = event.inputType === "insertFromPaste" ? [...modifiers.values()] : [];
     for (const modifier of pastedModifiers) {
       connection.sendKeyboardEvent(new KeyboardEvent("keyup", modifier));
@@ -110,7 +105,6 @@ export function createDesktopMobileKeyboard(
       }
       prefixLength += character.length;
     }
-    // DOM offsets use UTF-16; a removed supplementary character is one key action.
     for (
       let remaining = Array.from(value.slice(prefixLength)).length;
       remaining > 0;
@@ -122,7 +116,6 @@ export function createDesktopMobileKeyboard(
     for (const modifier of pastedModifiers) {
       connection.sendKeyboardEvent(modifier);
     }
-    // Refill once the field drifts outside the range that keeps further deletes reportable.
     if (nextValue.length < 1 || nextValue.length > MOBILE_KEYBOARD_SENTINEL.length * 2) {
       reset(input);
       return;
@@ -134,8 +127,6 @@ export function createDesktopMobileKeyboard(
     event: MouseEvent | KeyboardEvent,
     connection: DesktopConnectionHandle,
   ): void {
-    // Native popups can consume keyups. Only physical snapshots may retire those
-    // modifiers; synthetic forwarding and paste events do not describe held keys.
     if (!event.isTrusted) {
       return;
     }

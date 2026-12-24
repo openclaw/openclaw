@@ -1,6 +1,5 @@
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
 import {
-  assertDeliveryQueueReplacement,
   replacePendingDeliveryQueueEntryInDatabase,
   movePendingDeliveryQueueEntryNamespaceInDatabase,
 } from "./delivery-queue-sqlite-namespace.kernel.js";
@@ -15,14 +14,12 @@ type MovePendingDeliveryQueueEntryNamespaceParams = Parameters<
   stateDir?: string;
 };
 
-/** Replaces a pending entry only while its authoritative serialized value is unchanged. */
 export function replacePendingDeliveryQueueEntry(
   params: Parameters<typeof replacePendingDeliveryQueueEntryInDatabase>[1] & {
     stateDir?: string;
   },
   context?: DeliveryQueueStateContext,
 ): boolean {
-  assertDeliveryQueueReplacement(params);
   return runOpenClawStateWriteTransaction(
     (database) => replacePendingDeliveryQueueEntryInDatabase(database, params),
     { env: resolveDeliveryQueueStateEnv(params.stateDir, context) },
@@ -30,10 +27,6 @@ export function replacePendingDeliveryQueueEntry(
   );
 }
 
-/**
- * Commits an asynchronously prepared replacement only if the authoritative
- * source row is unchanged, then removes or terminally fences the old owner.
- */
 export function movePendingDeliveryQueueEntryNamespace(
   params: MovePendingDeliveryQueueEntryNamespaceParams,
   context?: DeliveryQueueStateContext,

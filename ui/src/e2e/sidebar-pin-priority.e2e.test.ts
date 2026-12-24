@@ -25,6 +25,7 @@ suite.define(() => {
         { key: controlUiBundledSettingsStorageKey(suite.server.baseUrl), entries },
       );
       const gateway = await installMockGateway(page, {
+        subscriptionInitialHistory: false,
         awaitInitialRoster: false,
         sessionKey: selected.key,
         sessions: [selected, ...pins],
@@ -46,12 +47,16 @@ suite.define(() => {
       expect(await pinReads()).toHaveLength(0);
       await gateway.resolveDeferred("chat.startup");
       await page.getByText("Selected conversation ready.", { exact: true }).waitFor();
-      await page.getByRole("link", { name: "Pinned chat 29", exact: true }).waitFor();
-      expect(
-        await page
-          .locator(".sidebar-rail__pin")
-          .evaluateAll((rows) => rows.map((row) => row.getAttribute("data-sidebar-entry"))),
-      ).toEqual(entries);
+      const pinned = page.locator('[data-session-section="pinned"]');
+      await pinned.getByText("Pinned chat 0", { exact: true }).waitFor();
+      for (const [index, pin] of pins.entries()) {
+        const row = pinned.locator(
+          `[role="listitem"][aria-setsize="${pins.length}"][aria-posinset="${index + 1}"] .sidebar-recent-session`,
+        );
+        await row.scrollIntoViewIfNeeded();
+        expect(await row.getAttribute("data-session-key")).toBe(pin.key);
+      }
+      await pinned.getByText("Pinned chat 29", { exact: true }).waitFor();
       expect(await pinReads()).toHaveLength(30);
     });
   });

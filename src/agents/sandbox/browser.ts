@@ -19,14 +19,16 @@ import {
 } from "../../plugin-sdk/browser-profiles.js";
 import { KeyedAsyncQueue } from "../../plugin-sdk/keyed-async-queue.js";
 import { defaultRuntime } from "../../runtime.js";
+import { monotonicNow } from "../../shared/monotonic-time.js";
 import { sleep } from "../../utils/sleep.js";
+import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
 import {
   BROWSER_BRIDGES,
   stopCachedBrowserBridge,
   stopCachedBrowserBridgesForContainer,
 } from "./browser-bridges.js";
 import { computeSandboxBrowserConfigHash } from "./config-hash.js";
-import { resolveSandboxBrowserDockerCreateConfig } from "./config.js";
+import { resolveSandboxBrowserDockerCreateConfig, resolveSandboxBrowserLaunch } from "./config.js";
 import {
   SANDBOX_BROWSER_IMAGE_CONTRACT_EPOCH,
   SANDBOX_BROWSER_SECURITY_HASH_EPOCH,
@@ -45,7 +47,7 @@ import {
   readDockerPort,
   resolveDockerEnvPolicyEpoch,
 } from "./docker.js";
-import { prepareSandboxMountPlan, sandboxMountPlanMatchesContainer } from "./mount-plan.js";
+import { compareSandboxMountPlan, prepareSandboxMountPlan } from "./mount-plan.js";
 import {
   buildNoVncObserverTokenUrl,
   consumeNoVncObserverToken,
@@ -56,9 +58,11 @@ import {
 } from "./novnc-auth.js";
 import { readBrowserRegistry, updateBrowserRegistry } from "./registry.js";
 import { buildSandboxContainerName, slugifySessionKey } from "./shared.js";
-import { isToolAllowed } from "./tool-policy.js";
 import type { SandboxBrowserContext, SandboxConfig } from "./types.js";
-import { validateNetworkMode } from "./validate-sandbox-security.js";
+import {
+  validateNetworkMode,
+  validateSandboxBindsBeforeRestart,
+} from "./validate-sandbox-security.js";
 import { SANDBOX_MOUNT_FORMAT_VERSION } from "./workspace-mounts.js";
 
 const HOT_BROWSER_WINDOW_MS = 5 * 60 * 1000;
@@ -84,12 +88,11 @@ async function waitForSandboxCdp(params: {
   authToken: string;
   timeoutMs: number;
 }): Promise<boolean> {
-  const deadline = Date.now() + Math.max(0, params.timeoutMs);
+  const deadline = monotonicNow() + Math.max(0, params.timeoutMs);
   const url = `http://127.0.0.1:${params.cdpPort}/json/version`;
-  while (Date.now() < deadline) {
+  while (monotonicNow() < deadline) {
     try {
-      // Keep a stalled request inside the outer browser startup deadline.
-      const requestTimeoutMs = Math.max(1, Math.min(1000, deadline - Date.now()));
+      const requestTimeoutMs = Math.max(1, Math.min(1000, deadline - monotonicNow()));
       const ctrl = new AbortController();
       const t = setTimeout(ctrl.abort.bind(ctrl), requestTimeoutMs);
       try {
@@ -104,66 +107,14 @@ async function waitForSandboxCdp(params: {
       } finally {
         clearTimeout(t);
       }
-    } catch {
-      // ignore
-    }
-    const remainingMs = deadline - Date.now();
+    } catch {}
+    const remainingMs = deadline - monotonicNow();
     if (remainingMs <= 0) {
       break;
     }
     await sleep(Math.min(150, remainingMs));
   }
   return false;
-}
-
-function buildSandboxBrowserResolvedConfig(params: {
-  cdpPort: number;
-  cdpAuthToken: string;
-  headless: boolean;
-  evaluateEnabled: boolean;
-  ssrfPolicy?: SsrFPolicy;
-}): ResolvedBrowserConfig {
-  const cdpHost = "127.0.0.1";
-  const cdpPortRange = deriveDefaultBrowserCdpPortRange(0);
-  return {
-    enabled: true,
-    evaluateEnabled: params.evaluateEnabled,
-    controlPort: 0,
-    cdpProtocol: "http",
-    cdpHost,
-    cdpIsLoopback: true,
-    cdpPortRangeStart: cdpPortRange.start,
-    cdpPortRangeEnd: cdpPortRange.end,
-    remoteCdpTimeoutMs: 1500,
-    remoteCdpHandshakeTimeoutMs: 3000,
-    localLaunchTimeoutMs: 15_000,
-    localCdpReadyTimeoutMs: 8_000,
-    actionTimeoutMs: DEFAULT_BROWSER_ACTION_TIMEOUT_MS,
-    color: DEFAULT_OPENCLAW_BROWSER_COLOR,
-    executablePath: undefined,
-    headless: params.headless,
-    noSandbox: false,
-    attachOnly: true,
-    defaultProfile: DEFAULT_OPENCLAW_BROWSER_PROFILE_NAME,
-    extraArgs: [],
-    tabCleanup: {
-      enabled: true,
-      idleMinutes: 120,
-      maxTabsPerSession: 8,
-      sweepMinutes: 5,
-    },
-    profiles: {
-      [DEFAULT_OPENCLAW_BROWSER_PROFILE_NAME]: {
-        cdpPort: params.cdpPort,
-        cdpUrl: buildSandboxCdpUrl({
-          cdpPort: params.cdpPort,
-          authToken: params.cdpAuthToken,
-        }),
-        color: DEFAULT_OPENCLAW_BROWSER_COLOR,
-      },
-    },
-    ssrfPolicy: params.ssrfPolicy,
-  };
 }
 
 async function ensureSandboxBrowserImage(image: string) {
@@ -198,7 +149,11 @@ async function ensureSandboxBrowserImage(image: string) {
 
 async function ensureDockerNetwork(
   network: string,
-  opts?: { allowContainerNamespaceJoin?: boolean; assertCurrent?: () => void },
+  opts?: {
+    allowContainerNamespaceJoin?: boolean;
+    assertCurrent?: () => void;
+    prepareCurrent?: () => Promise<void>;
+  },
 ) {
   validateNetworkMode(network, {
     allowContainerNamespaceJoin: opts?.allowContainerNamespaceJoin === true,
@@ -213,12 +168,17 @@ async function ensureDockerNetwork(
       return;
     }
     opts?.assertCurrent?.();
-    await execDocker(["network", "create", "--driver", "bridge", network]);
+    await execDocker(["network", "create", "--driver", "bridge", network], {
+      assertCurrent: opts?.assertCurrent,
+      prepareCurrent: opts?.prepareCurrent,
+    });
   });
 }
 
 type EnsureSandboxBrowserParams = {
   assertCurrent?: () => void;
+  guard?: WorkspaceStateGuard;
+  lifetime?: DisposableStack;
   scopeKey: string;
   workspaceDir: string;
   agentWorkspaceDir: string;
@@ -227,20 +187,17 @@ type EnsureSandboxBrowserParams = {
   evaluateEnabled: boolean;
   bridgeAuth?: { token?: string; password?: string };
   ssrfPolicy?: SsrFPolicy;
-  /** Joins managed workspace custody for late browser starts as well as allocation. */
   withWorkspace?: <T>(operation: () => Promise<T>) => Promise<T>;
 };
 
 export async function ensureSandboxBrowser(
   params: EnsureSandboxBrowserParams,
 ): Promise<SandboxBrowserContext | null> {
-  if (!params.cfg.browser.enabled) {
+  const launch = resolveSandboxBrowserLaunch(params.cfg);
+  if (launch === "disabled") {
     return null;
   }
-  if (!isToolAllowed(params.cfg.tools, "browser")) {
-    return null;
-  }
-  if (normalizeOptionalLowercaseString(params.cfg.browser.network) === "none") {
+  if (launch === "network-none") {
     throw new Error(
       'Sandbox browser network mode "none" is unsupported because browser control requires a host-reachable published CDP port. Use "bridge", a custom bridge network, or disable the sandbox browser.',
     );
@@ -249,9 +206,6 @@ export async function ensureSandboxBrowser(
   const slug = params.cfg.scope === "shared" ? "shared" : slugifySessionKey(params.scopeKey);
   const containerName = buildSandboxContainerName(params.cfg.browser.containerPrefix, slug);
 
-  // Independent agent runs can converge on one Docker resource. Serialize the
-  // full lifecycle so followers re-read container and bridge state after the
-  // preceding create, start, or replacement has settled.
   let provisioning = true;
   const withWorkspace = params.withWorkspace;
   const provision = () =>
@@ -261,8 +215,6 @@ export async function ensureSandboxBrowser(
         await ensureSandboxBrowserContainer(
           {
             ...params,
-            // Initial bridge warmup already owns the lease. Later attach requests
-            // rejoin it before starting a stopped writer.
             withWorkspace: withWorkspace
               ? (operation) => (provisioning ? operation() : withWorkspace(operation))
               : undefined,
@@ -281,7 +233,18 @@ async function ensureSandboxBrowserContainer(
   params: EnsureSandboxBrowserParams,
   containerName: string,
 ): Promise<SandboxBrowserContext> {
-  let existing = BROWSER_BRIDGES.get(params.scopeKey);
+  const engine = { ...DOCKER_SANDBOX_ENGINE, stateGuard: params.guard };
+  const commandGuard = {
+    assertCurrent: params.assertCurrent,
+    prepareCurrent: params.guard?.prepareHost,
+  };
+  const bridgeKey = params.lifetime ?? params.scopeKey;
+  for (const [key, cached] of BROWSER_BRIDGES) {
+    if (typeof key !== "string" && key.disposed && cached.scopeKey === params.scopeKey) {
+      await stopCachedBrowserBridge(key, cached, params.assertCurrent);
+    }
+  }
+  let existing = BROWSER_BRIDGES.get(bridgeKey);
   const state = await dockerContainerState(containerName);
   params.assertCurrent?.();
   const browserImage = params.cfg.browser.image;
@@ -291,7 +254,7 @@ async function ensureSandboxBrowserContainer(
     browser: { ...params.cfg.browser, image: browserImage },
   });
   const mountPlan = await prepareSandboxMountPlan({
-    engine: DOCKER_SANDBOX_ENGINE,
+    engine,
     workspaceDir: params.workspaceDir,
     ...(params.withWorkspace ? { workspaceSource: "managed-worktree" as const } : {}),
     assertCurrent: params.assertCurrent,
@@ -334,9 +297,12 @@ async function ensureSandboxBrowserContainer(
 
   const removeExistingContainer = async () => {
     await stopCachedBrowserBridgesForContainer(containerName, params.assertCurrent);
-    existing = BROWSER_BRIDGES.get(params.scopeKey);
+    existing = BROWSER_BRIDGES.get(bridgeKey);
     params.assertCurrent?.();
-    await execDocker(["rm", "-f", containerName], { allowFailure: true });
+    await execDocker(["rm", "-f", containerName], {
+      allowFailure: true,
+      ...commandGuard,
+    });
     hasContainer = false;
     running = false;
   };
@@ -372,8 +338,8 @@ async function ensureSandboxBrowserContainer(
       const isHot =
         running && (typeof lastUsedAtMs !== "number" || now - lastUsedAtMs < HOT_BROWSER_WINDOW_MS);
       if (isHot) {
-        const mountsMatch = await sandboxMountPlanMatchesContainer({
-          engine: DOCKER_SANDBOX_ENGINE,
+        const mounts = await compareSandboxMountPlan({
+          engine,
           containerName,
           plan: mountPlan,
         });
@@ -383,7 +349,7 @@ async function ensureSandboxBrowserContainer(
           scope: params.cfg.scope,
           sessionKey: params.scopeKey,
           browser: true,
-          mountsChanged: !mountsMatch,
+          mountsChanged: mounts !== "match",
         });
       } else {
         await removeExistingContainer();
@@ -401,10 +367,12 @@ async function ensureSandboxBrowserContainer(
     configHash: currentHash !== expectedHash && running ? (currentHash ?? undefined) : expectedHash,
   };
   if (params.withWorkspace) {
-    // Reserve the mount before allocation; a bridge/port failure must not hide
-    // an already-running writer from reconciliation or lifecycle cleanup.
     params.assertCurrent?.();
-    await updateBrowserRegistry({ ...registryEntry, cdpPort: 0 }, params.assertCurrent);
+    await updateBrowserRegistry(
+      { ...registryEntry, cdpPort: 0 },
+      params.assertCurrent,
+      params.guard,
+    );
     params.assertCurrent?.();
   }
 
@@ -415,6 +383,7 @@ async function ensureSandboxBrowserContainer(
     cdpAuthToken = crypto.randomBytes(24).toString("hex");
     await ensureDockerNetwork(browserDockerCfg.network, {
       assertCurrent: params.assertCurrent,
+      prepareCurrent: params.guard?.prepareHost,
       allowContainerNamespaceJoin: browserDockerCfg.dangerouslyAllowContainerNamespaceJoin === true,
     });
     await ensureSandboxBrowserImage(browserImage);
@@ -462,12 +431,19 @@ async function ensureSandboxBrowserContainer(
     await withContainerEnvFile(env, async (envFile) => {
       args.push("--env-file", envFile, browserImage);
       params.assertCurrent?.();
-      await execDocker(args);
+      await execDocker(args, commandGuard);
     });
   }
+  const bindCheck = {
+    ...browserDockerCfg,
+    allowedSourceRoots: [params.workspaceDir, params.agentWorkspaceDir],
+  };
   if (!hasContainer || !running) {
+    if (hasContainer) {
+      validateSandboxBindsBeforeRestart(containerName, bindCheck);
+    }
     params.assertCurrent?.();
-    await execDocker(["start", containerName]);
+    await execDocker(["start", containerName], commandGuard);
   }
 
   const mappedCdp = await readDockerPort(containerName, params.cfg.browser.cdpPort);
@@ -505,7 +481,6 @@ async function ensureSandboxBrowserContainer(
   }
 
   const canReuse = Boolean(
-    // Guarded restart callbacks retain one admitted turn, not a later turn's authority.
     !params.withWorkspace &&
     !params.assertCurrent &&
     existing &&
@@ -519,7 +494,7 @@ async function ensureSandboxBrowserContainer(
     existing.bridge.state.resolved.evaluateEnabled === params.evaluateEnabled,
   );
   if (existing && !canReuse) {
-    await stopCachedBrowserBridge(params.scopeKey, existing, params.assertCurrent);
+    await stopCachedBrowserBridge(bridgeKey, existing, params.assertCurrent);
   }
 
   let bridge = canReuse ? (existing?.bridge ?? null) : null;
@@ -529,8 +504,9 @@ async function ensureSandboxBrowserContainer(
         const currentState = await dockerContainerState(containerName);
         params.assertCurrent?.();
         if (currentState.exists && !currentState.running) {
+          validateSandboxBindsBeforeRestart(containerName, bindCheck);
           params.assertCurrent?.();
-          await execDocker(["start", containerName]);
+          await execDocker(["start", containerName], commandGuard);
         }
         const ok = await waitForSandboxCdp({
           cdpPort: mappedCdp,
@@ -539,7 +515,10 @@ async function ensureSandboxBrowserContainer(
         });
         params.assertCurrent?.();
         if (!ok) {
-          await execDocker(["rm", "-f", containerName], { allowFailure: true });
+          await execDocker(["rm", "-f", containerName], {
+            allowFailure: true,
+            ...commandGuard,
+          });
           throw new Error(
             `Sandbox browser CDP did not become reachable on 127.0.0.1:${mappedCdp} within ${params.cfg.browser.autoStartTimeoutMs}ms. The hung container has been forcefully removed.`,
           );
@@ -550,22 +529,62 @@ async function ensureSandboxBrowserContainer(
         : undefined;
 
       params.assertCurrent?.();
+      const { headless } = params.cfg.browser;
+      const { evaluateEnabled, ssrfPolicy } = params;
+      const cdpHost = "127.0.0.1";
+      const cdpPortRange = deriveDefaultBrowserCdpPortRange(0);
+      const resolved: ResolvedBrowserConfig = {
+        enabled: true,
+        evaluateEnabled,
+        controlPort: 0,
+        cdpProtocol: "http",
+        cdpHost,
+        cdpIsLoopback: true,
+        cdpPortRangeStart: cdpPortRange.start,
+        cdpPortRangeEnd: cdpPortRange.end,
+        remoteCdpTimeoutMs: 1500,
+        remoteCdpHandshakeTimeoutMs: 3000,
+        localLaunchTimeoutMs: 15_000,
+        localCdpReadyTimeoutMs: 8_000,
+        actionTimeoutMs: DEFAULT_BROWSER_ACTION_TIMEOUT_MS,
+        color: DEFAULT_OPENCLAW_BROWSER_COLOR,
+        executablePath: undefined,
+        headless,
+        noSandbox: false,
+        attachOnly: true,
+        defaultProfile: DEFAULT_OPENCLAW_BROWSER_PROFILE_NAME,
+        extraArgs: [],
+        tabCleanup: {
+          enabled: true,
+          idleMinutes: 120,
+          maxTabsPerSession: 8,
+          sweepMinutes: 5,
+        },
+        profiles: {
+          [DEFAULT_OPENCLAW_BROWSER_PROFILE_NAME]: {
+            cdpPort: mappedCdp,
+            cdpUrl: buildSandboxCdpUrl({
+              cdpPort: mappedCdp,
+              authToken: cdpAuthToken,
+            }),
+            color: DEFAULT_OPENCLAW_BROWSER_COLOR,
+          },
+        },
+        ssrfPolicy,
+      };
+      await params.guard?.prepareHost?.();
+      params.assertCurrent?.();
       bridge = await startBrowserBridgeServer({
-        resolved: buildSandboxBrowserResolvedConfig({
-          cdpPort: mappedCdp,
-          cdpAuthToken,
-          headless: params.cfg.browser.headless,
-          evaluateEnabled: params.evaluateEnabled,
-          ssrfPolicy: params.ssrfPolicy,
-        }),
+        resolved,
         authToken: desiredAuthToken,
         authPassword: desiredAuthPassword,
         onEnsureAttachTarget,
         resolveSandboxNoVncToken: consumeNoVncObserverToken,
       });
       params.assertCurrent?.();
-      BROWSER_BRIDGES.set(params.scopeKey, {
+      BROWSER_BRIDGES.set(bridgeKey, {
         bridge,
+        scopeKey: params.scopeKey,
         containerName,
         authToken: desiredAuthToken,
         authPassword: desiredAuthPassword,
@@ -580,6 +599,7 @@ async function ensureSandboxBrowserContainer(
         noVncPort: mappedNoVnc ?? undefined,
       },
       params.assertCurrent,
+      params.guard,
     );
     params.assertCurrent?.();
 
@@ -600,12 +620,11 @@ async function ensureSandboxBrowserContainer(
       containerName,
     };
   } catch (error) {
-    // Roll back this attempt's bridge even after custody closes; never retire a reused bridge.
     if (!canReuse && bridge) {
       try {
         await stopBrowserBridgeServer(bridge.server);
-        if (BROWSER_BRIDGES.get(params.scopeKey)?.bridge === bridge) {
-          BROWSER_BRIDGES.delete(params.scopeKey);
+        if (BROWSER_BRIDGES.get(bridgeKey)?.bridge === bridge) {
+          BROWSER_BRIDGES.delete(bridgeKey);
         }
       } catch (cleanupError) {
         defaultRuntime.error?.(`Sandbox browser bridge cleanup failed: ${String(cleanupError)}`);

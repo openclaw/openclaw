@@ -18,7 +18,6 @@ import type {
   SlackQaCodexApprovalScenarioRun,
   SlackQaApprovalContext,
   SlackQaScenarioMetadata,
-  SlackApprovalArtifact,
 } from "./slack-live.contracts.js";
 
 export async function runSlackCodexApprovalScenario(params: {
@@ -48,8 +47,6 @@ export async function runSlackCodexApprovalScenario(params: {
     (result) => ({ kind: "success", result }) as const,
     (error: unknown) => ({ error, kind: "failure" }) as const,
   );
-  // Kill the gateway process tree before deleting the probe. Agent completion
-  // does not prove the native Codex turn has stopped writing after an interrupt.
   const cleanupErrors: unknown[] = [];
   try {
     await quiesceCodexApprovalAgentRun({
@@ -139,7 +136,7 @@ async function runSlackCodexApprovalScenarioInner(params: {
     sessionKey: params.codexRun.sessionKey,
     sutAccountId: params.sutAccountId,
   });
-  const completed = await completeSlackApprovalScenario({
+  return completeSlackApprovalScenario({
     approvalId,
     gateway: params.context.gateway,
     observation,
@@ -163,14 +160,4 @@ async function runSlackCodexApprovalScenarioInner(params: {
       });
     },
   });
-  return {
-    ...completed,
-    artifact: {
-      ...completed.artifact,
-      appServerMethod: params.run.appServerMethod,
-      codexModelKey: params.primaryModel,
-      finalCodexTurnStatus: "ok",
-      operationVerified: true,
-    } satisfies SlackApprovalArtifact,
-  };
 }

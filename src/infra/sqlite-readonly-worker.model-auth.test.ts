@@ -5,6 +5,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import { overlayRuntimeExternalOAuthProfiles } from "../agents/auth-profiles/oauth-shared.js";
+import * as authPathResolveAsync from "../agents/auth-profiles/path-resolve.async.js";
 import * as authPathResolve from "../agents/auth-profiles/path-resolve.js";
 import { markAuthProfileSuccess } from "../agents/auth-profiles/profiles.js";
 import {
@@ -95,14 +96,16 @@ function pauseRows(
 ) {
   const prepare = sqliteRead.prepareAgentAuthProfileRowsRead;
   let captured = false;
-  return vi.spyOn(sqliteRead, "prepareAgentAuthProfileRowsRead").mockImplementation((options) => {
-    const reader = prepare(options);
-    if (options.databasePath !== databasePath || (once && captured)) {
-      return reader;
-    }
-    captured = true;
-    return { ...reader, read: () => pause(reader.read()) };
-  });
+  return vi
+    .spyOn(sqliteRead, "prepareAgentAuthProfileRowsRead")
+    .mockImplementation(async (options) => {
+      const reader = await prepare(options);
+      if (options.databasePath !== databasePath || (once && captured)) {
+        return reader;
+      }
+      captured = true;
+      return { ...reader, read: () => pause(reader.read()) };
+    });
 }
 
 function personalAccountFixture() {
@@ -226,8 +229,7 @@ it(
     try {
       await inContext(() => backend[SQLITE_WORKER_PREPARE_COMMAND]?.("authProfiles.readSources"));
       let rows: unknown;
-      // Corruption/eviction is under test; consume the real paired field transport in-process.
-      const handoff = vi
+      using _ = vi
         .spyOn(sqliteAdmission, "requestSqliteWorkerOperationAdmission")
         .mockImplementation(({ stage: admissionStage, facts }) => {
           if (
@@ -240,26 +242,19 @@ it(
           }
           rows = receiveAuthProfileUpdateValue(facts.port);
         });
-      try {
-        inContext(() =>
-          backend.execute({
-            type: "authProfiles.readSources",
-            input: {
-              artifactPreserving: false,
-              sources: [{ kind: "shared-state", databasePath }],
-            },
-          }),
-        );
-      } finally {
-        handoff.mockRestore();
-      }
+      inContext(() =>
+        backend.execute({
+          type: "authProfiles.readSources",
+          input: { artifactPreserving: false, sources: [{ kind: "shared-state", databasePath }] },
+        }),
+      );
       expect(injected).toBe(true);
       expect(rows).toMatchObject({
         [databasePath]: { store: { status: "unreadable" }, cacheable: false },
       });
-      expect(
-        openClawStateDatabaseCache.getCachedOpenClawStateDatabase(database.path) === database,
-      ).toBe(false);
+      expect(openClawStateDatabaseCache.getCachedOpenClawStateDatabase(database.path)).not.toBe(
+        database,
+      );
     } finally {
       fault.mockRestore();
       await backend.close();
@@ -302,7 +297,6 @@ it.each([false, true])(
           (await readUpdateDatabaseGenerationsIsolated([databasePath], { env: state.env }))[
             databasePath
           ];
-        // Hold the valid old WAL-index header over completed frame I/O, then publish it.
         fs.writeSync(sharedMemory, previousHeader, 0, previousHeader.length, 0);
         try {
           const beforePublication = await generation();
@@ -320,7 +314,6 @@ it.each([false, true])(
         }
       });
     } finally {
-      // Closing an SHM descriptor must wait until the fixture closes its SQLite handles.
       if (sharedMemory !== undefined) {
         fs.closeSync(sharedMemory);
       }
@@ -356,11 +349,11 @@ it.each([
         expect((await resolve()).model?.name).toBe(`${PROFILE_ID}:api_key`);
       }
       const { entered, resume, pause } = createReadBarrier();
-      const sharedOwnership = authPathResolve.resolveSharedAuthStoreOwnershipAsync;
+      const sharedOwnership = authPathResolveAsync.resolveSharedAuthStoreOwnershipAsync;
       const databasePath = resolveAuthProfileDatabasePath(state.agentDir());
       const read = cached
         ? vi
-            .spyOn(authPathResolve, "resolveSharedAuthStoreOwnershipAsync")
+            .spyOn(authPathResolveAsync, "resolveSharedAuthStoreOwnershipAsync")
             .mockImplementation((context) => pause(sharedOwnership(context)))
         : pauseRows(databasePath, pause);
       const loading = resolve();
@@ -429,7 +422,6 @@ it(
         loading,
         "Model resolution bypassed the publication barrier",
       );
-      // Only the captured model read waits; usage bookkeeping reads independently.
       read.mockRestore();
       await markAuthProfileSuccess({
         store: before,

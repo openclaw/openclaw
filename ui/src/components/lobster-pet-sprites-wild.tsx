@@ -1,5 +1,5 @@
 import type { JSX } from "../types/solid-elements.d.ts";
-import { staticSprite } from "./lobster-pet-sprite.tsx";
+import { LobsterClosedEyes, staticSprite } from "./lobster-pet-sprite.tsx";
 import type { LobsterEyeProps } from "./lobster-pet-sprite.tsx";
 
 const FLATPACK_PARTS = staticSprite(`
@@ -46,17 +46,10 @@ export function FLATPACK_LOBSTER(props: LobsterEyeProps): JSX.Element {
         <circle cx="40.2" cy="32.8" r="1.7" fill="var(--lob-glint, #00e5cc)" />
         <circle cx="58.2" cy="32.8" r="1.7" fill="var(--lob-glint, #00e5cc)" />
       </g>
-      <g
-        class="lob-eye-closed"
-        stroke="#0a1014"
-        stroke-width="2.5"
-        stroke-linecap="round"
-        fill="none"
-        style={props.closedEyeStyle}
-      >
+      <LobsterClosedEyes stroke-width="2.5" style={props.closedEyeStyle}>
         <path d="M34 35 Q39 31 44 35" />
         <path d="M52 35 Q57 31 62 35" />
-      </g>
+      </LobsterClosedEyes>
 
       {FLATPACK_PARTS()}
     </g>
@@ -78,7 +71,7 @@ const SKELETON_PARTS = staticSprite(`
 export function LOADING_LOBSTER(props: LobsterEyeProps): JSX.Element {
   return (
     <>
-      {/* Skeleton placeholders stay neutral instead of inheriting palette colors. */}
+      {}
       <g class="lob-skeleton">
         {SKELETON_PARTS()}
         <g class="lob-eye-open" style={props.openEyeStyle}>
@@ -146,17 +139,10 @@ export function ACTUAL_LOBSTER(props: LobsterEyeProps): JSX.Element {
         <circle cx="46" cy="21" r="1" fill="#f2c6a8" />
         <circle cx="76" cy="21" r="1" fill="#f2c6a8" />
       </g>
-      <g
-        class="lob-eye-closed"
-        style={props.closedEyeStyle}
-        fill="none"
-        stroke="#17100e"
-        stroke-width="2"
-        stroke-linecap="round"
-      >
+      <LobsterClosedEyes stroke="#17100e" stroke-width="2" style={props.closedEyeStyle}>
         <path d="M41.5 22 H48.5" />
         <path d="M71.5 22 H78.5" />
-      </g>
+      </LobsterClosedEyes>
     </g>
   );
 }
@@ -202,17 +188,10 @@ export function BALLOON_LOBSTER(props: LobsterEyeProps): JSX.Element {
         <circle cx="51.3" cy="28.7" r="1.8" fill="var(--lob-glint, #00e5cc)" />
         <circle cx="71.3" cy="28.7" r="1.8" fill="var(--lob-glint, #00e5cc)" />
       </g>
-      <g
-        class="lob-eye-closed"
-        style={props.closedEyeStyle}
-        fill="none"
-        stroke="#0a1014"
-        stroke-width="2.5"
-        stroke-linecap="round"
-      >
+      <LobsterClosedEyes stroke-width="2.5" style={props.closedEyeStyle}>
         <path d="M45 31 Q50 27 55 31" />
         <path d="M65 31 Q70 27 75 31" />
-      </g>
+      </LobsterClosedEyes>
 
       {BALLOON_STRING()}
     </g>
@@ -222,7 +201,7 @@ export function BALLOON_LOBSTER(props: LobsterEyeProps): JSX.Element {
 export function ASCII_LOBSTER(props: LobsterEyeProps): JSX.Element {
   return (
     <>
-      {/* Like pet names and lore, terminal glyph art is an English-only easter-egg channel. */}
+      {}
       <g
         class="lob-ascii"
         fill="var(--lob-shell)"
@@ -273,7 +252,6 @@ const PORTAL_REAR = staticSprite(`
 <ellipse class="lob-portal-ring lob-portal-ring--orange" cx="92" cy="58" rx="14" ry="30" fill="#0d1b33" fill-opacity="0.85" stroke="currentColor" stroke-width="3" transform="rotate(10 92 58)"></ellipse>
 `);
 
-// Fixed lobster red preserves the split-body gag while shell/claw vars carry portal identity.
 const PORTAL_FRONT = staticSprite(`
 <ellipse class="lob-portal-ring lob-portal-ring--blue" cx="30" cy="50" rx="14" ry="30" fill="#0d1b33" fill-opacity="0.85" stroke="currentColor" stroke-width="3" transform="rotate(-12 30 50)"></ellipse>
 <path d="M31 30 Q45 20 56 30 Q62 39 60 53 Q58 64 47 70 L31 67 Z" fill="#b0432f"></path>
@@ -296,17 +274,10 @@ export function PORTAL_LOBSTER(props: LobsterEyeProps): JSX.Element {
         <circle cx="46" cy="38" r="1.5" fill="var(--lob-glint, #00e5cc)" />
         <circle cx="58" cy="36" r="1.5" fill="var(--lob-glint, #00e5cc)" />
       </g>
-      <g
-        class="lob-eye-closed"
-        style={props.closedEyeStyle}
-        fill="none"
-        stroke="#0a1014"
-        stroke-width="2.2"
-        stroke-linecap="round"
-      >
+      <LobsterClosedEyes stroke-width="2.2" style={props.closedEyeStyle}>
         <path d="M41 40 Q45 37 49 40" />
         <path d="M53 38 Q57 35 61 38" />
-      </g>
+      </LobsterClosedEyes>
 
       {PORTAL_REAR()}
     </g>

@@ -6,7 +6,7 @@ import { Socket } from "node:net";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import { createDeferredCore } from "../../shared/deferred.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { createGatewayAuthRateLimiter, type AuthRateLimiter } from "../auth-rate-limit.js";
 import {
@@ -40,7 +40,6 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-// Exercise real HTTP response/stream completion without binding a listener.
 class ResponseSocket extends Socket {
   readonly chunks: Buffer[] = [];
 
@@ -48,9 +47,7 @@ class ResponseSocket extends Socket {
     super();
   }
 
-  override _read() {
-    // This sink has no peer or inbound bytes.
-  }
+  override _read() {}
 
   override _write(chunk: Buffer, _encoding: BufferEncoding, callback: (error?: Error) => void) {
     this.chunks.push(Buffer.from(chunk));
@@ -144,7 +141,8 @@ describe("artifact transfer response settlement", () => {
     now = 1_000;
     authorized = true;
     owner = new AbortController();
-    service = createWorkerBootstrapArtifactTransferService({ now: () => now });
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    service = createWorkerBootstrapArtifactTransferService();
     services.push(service);
     await prepareArtifact(contents);
   });
@@ -220,22 +218,20 @@ describe("artifact transfer response settlement", () => {
       { maxAttempts: 1, exemptLoopback: false, pruneIntervalMs: 0 },
       { scheduler: createTestGatewayScheduler() },
     );
-    const closing = createDeferredCore();
-    const release = createDeferredCore();
+    const closingGate = createEnteredGate();
     interceptFile(service, 1, (_stream, _authorization, file) => {
       const close = file.handle.close.bind(file.handle);
       vi.spyOn(file.handle, "close").mockImplementationOnce(async () => {
-        closing.resolve();
-        await release.promise;
+        await closingGate.hold();
         await close();
       });
     });
     const interrupted = serve({ writeError: new Error("synthetic connection reset") });
     try {
-      await closing.promise;
+      await closingGate.entered;
       expect((await serve({ range: "bytes=4-" })).res.statusCode).toBe(503);
     } finally {
-      release.resolve();
+      closingGate.release();
       await interrupted;
     }
     expect((await interrupted).res.writableFinished).toBe(false);
@@ -358,10 +354,8 @@ describe("artifact transfer interruption observations", () => {
       authorized: true,
     };
     const owner = new AbortController();
-    const service = createArtifactTransferService({
-      now: () => state.now,
-      generateToken: () => "X".repeat(43),
-    });
+    vi.spyOn(Date, "now").mockImplementation(() => state.now);
+    const service = createArtifactTransferService();
     services.push(service);
     const progress = vi.fn<(bytes: number) => void>();
     const interrupted = vi.fn<(bytes: number, reason: string) => void>();
@@ -381,7 +375,7 @@ describe("artifact transfer interruption observations", () => {
         progress(bytes);
         onProgress?.(bytes);
       },
-      onInterrupted: interrupted,
+      onInterrupted: (bytes, reason) => interrupted(bytes, reason),
     });
     let stream: ReadStream | undefined;
     interceptFile(
@@ -437,58 +431,32 @@ describe("artifact transfer interruption observations", () => {
     expect(h.progress).not.toHaveBeenCalled();
   });
 
-  it.each([
-    [
-      "expired",
-      (h: Harness) => {
-        h.state.now = h.prepared.expiresAtMs;
-      },
-    ],
-    [
-      "owner cancelled",
-      (h: Harness) => {
-        h.owner.abort(new Error("private cancellation detail"));
-      },
-    ],
-    [
-      "authorization lost",
-      (h: Harness) => {
-        h.state.authorized = false;
-      },
-    ],
-    [
-      "throwing authorization",
-      (h: Harness) => {
-        h.state.error = new Error("private error");
-      },
-    ],
-    [
-      "released",
-      (h: Harness) => {
-        h.service.revoke(h.prepared.token);
-      },
-    ],
-    [
-      "shutdown",
-      (h: Harness) => {
-        h.service.closeAll();
-      },
-    ],
-  ] as const)("reports partial transfer closure for %s", async (closure, close) => {
-    const h = await prepare(() => {
-      close(h);
-    }, 3);
-    await h.run();
-    expect(h.interrupted).toHaveBeenCalledExactlyOnceWith(
-      2,
-      `authority closed (${closure === "throwing authorization" ? "authorization lost" : closure})`,
-    );
-    expect(h.socketErrors).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ code: "ABORT_ERR" }),
-    );
-    Object.assign(h.state, { authorized: true, error: undefined });
-    expect(h.authorize()).toBeUndefined();
-  });
+  const closures: Record<string, (h: Harness) => unknown> = {
+    expired: (h) => (h.state.now = h.prepared.expiresAtMs),
+    "owner cancelled": (h) => h.owner.abort(new Error("private cancellation detail")),
+    "authorization lost": (h) => (h.state.authorized = false),
+    "throwing authorization": (h) => (h.state.error = new Error("private error")),
+    released: (h) => h.service.revoke(h.prepared.token),
+    shutdown: (h) => h.service.closeAll(),
+  };
+  it.each(Object.entries(closures))(
+    "reports partial transfer closure for %s",
+    async (closure, close) => {
+      const h = await prepare(() => {
+        close(h);
+      }, 3);
+      await h.run();
+      expect(h.interrupted).toHaveBeenCalledExactlyOnceWith(
+        2,
+        `authority closed (${closure === "throwing authorization" ? "authorization lost" : closure})`,
+      );
+      expect(h.socketErrors).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ code: "ABORT_ERR" }),
+      );
+      Object.assign(h.state, { authorized: true, error: undefined });
+      expect(h.authorize()).toBeUndefined();
+    },
+  );
 
   it("records timer expiry independently of a later owner cancellation", async () => {
     const h = await prepare();

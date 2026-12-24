@@ -1,6 +1,11 @@
-import { resolve, sep } from "node:path";
-import type { CopilotClient, CopilotClientOptions } from "@github/copilot-sdk";
+import type { CopilotClient, CopilotClientOptions } from "@microsoft/copilot-sdk";
+import type { AgentHarnessRuntimeArtifactBinding } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { toStringifiedError as toCopilotRuntimeError } from "openclaw/plugin-sdk/error-runtime";
+import {
+  buildCopilotClientOptions,
+  normalizeCopilotHome,
+  type ClientCreateOptions,
+} from "./client-options.js";
 import { loadCopilotSdk } from "./sdk-loader.js";
 
 const DEFAULT_IDLE_TTL_MS = 5 * 60 * 1000;
@@ -12,22 +17,14 @@ export interface PoolKey {
   readonly authMode: "useLoggedInUser" | "gitHubToken" | "byok";
   readonly authProfileId?: string;
   readonly authProfileVersion?: string;
-  /** Distinguishes hardened empty-mode clients from normal Copilot CLI clients. */
   readonly clientMode?: CopilotClientOptions["mode"];
-}
-
-export interface ClientCreateOptions extends Omit<
-  CopilotClientOptions,
-  "baseDirectory" | "workingDirectory" | "useLoggedInUser" | "gitHubToken"
-> {
-  readonly copilotHome: string;
-  readonly useLoggedInUser?: boolean;
-  readonly gitHubToken?: string;
+  readonly runtimeArtifactFingerprint?: string;
 }
 
 export interface PooledClient {
   readonly key: PoolKey;
   readonly client: CopilotClient;
+  readonly runtimeArtifact?: AgentHarnessRuntimeArtifactBinding;
 }
 
 export interface CopilotClientPoolOptions {
@@ -50,7 +47,6 @@ export function createCopilotClientPool(options: CopilotClientPoolOptions = {}) 
   const sdkFactory =
     options.sdkFactory ??
     (async (clientOptions: CopilotClientOptions) => {
-      // The loader reports install guidance when the optional SDK is missing.
       const sdk = await loadCopilotSdk();
       return new sdk.CopilotClient(clientOptions);
     });
@@ -85,11 +81,28 @@ export function createCopilotClientPool(options: CopilotClientPoolOptions = {}) 
     return entry.stopping;
   };
 
-  const createEntry = (key: PoolKey, cacheKey: string, clientOptions: CopilotClientOptions) => {
-    // Register the entry before invoking a factory that may throw synchronously.
+  const createEntry = (
+    key: PoolKey,
+    cacheKey: string,
+    clientOptions: CopilotClientOptions,
+    runtimeArtifact?: AgentHarnessRuntimeArtifactBinding,
+  ) => {
     const createPromise = Promise.resolve().then(async () => {
       try {
-        return await sdkFactory(clientOptions);
+        const client = await sdkFactory(clientOptions);
+        if (runtimeArtifact) {
+          try {
+            await client.start();
+            const { validateCopilotRuntimeArtifact } = await import("./runtime-artifact.js");
+            if (!(await validateCopilotRuntimeArtifact(runtimeArtifact))) {
+              throw new Error("[copilot] runtime changed while starting; retry setup verification");
+            }
+          } catch (error) {
+            await client.stop().catch(() => undefined);
+            throw error;
+          }
+        }
+        return client;
       } catch (error: unknown) {
         maybeDeleteEntry(entry);
         throw toCopilotRuntimeError(error);
@@ -108,17 +121,48 @@ export function createCopilotClientPool(options: CopilotClientPoolOptions = {}) 
   const acquire = async (
     inputKey: PoolKey,
     optionsForCreate: ClientCreateOptions,
+    runtimeArtifactRequest?: { expected?: AgentHarnessRuntimeArtifactBinding },
   ): Promise<PooledClient> => {
-    const key = normalizePoolKey(inputKey, optionsForCreate.copilotHome, optionsForCreate.mode);
+    const capture = runtimeArtifactRequest
+      ? await (await import("./runtime-artifact.js")).captureCopilotRuntimeArtifact()
+      : undefined;
+    const expected = runtimeArtifactRequest?.expected;
+    if (
+      expected &&
+      (capture?.binding.id !== expected.id || capture.binding.fingerprint !== expected.fingerprint)
+    ) {
+      throw new Error("[copilot] verified runtime changed; rerun setup verification");
+    }
+    const runtimeArtifact = capture?.binding;
+    const clientMode = optionsForCreate.mode;
+    const key: PoolKey = {
+      agentId: inputKey.agentId,
+      copilotHome: normalizeCopilotHome(optionsForCreate.copilotHome),
+      authMode: inputKey.authMode,
+      authProfileId: inputKey.authProfileId,
+      authProfileVersion: inputKey.authProfileVersion,
+      ...(clientMode === "empty" ? { clientMode } : {}),
+      ...(runtimeArtifact ? { runtimeArtifactFingerprint: runtimeArtifact.fingerprint } : {}),
+    };
     const cacheKey = JSON.stringify(key);
-    const clientOptions = normalizeClientCreateOptions(optionsForCreate, key.copilotHome);
+    const clientOptions = buildCopilotClientOptions(
+      optionsForCreate,
+      key.copilotHome,
+      capture?.connection,
+    );
+    const toHandle = (client: CopilotClient): PooledClient => ({
+      key,
+      client,
+      ...(runtimeArtifact ? { runtimeArtifact } : {}),
+    });
 
     while (true) {
       if (disposePromise) {
         throw createDisposedError();
       }
 
-      const entry = entries.get(cacheKey) ?? createEntry(key, cacheKey, clientOptions);
+      const entry =
+        entries.get(cacheKey) ?? createEntry(key, cacheKey, clientOptions, runtimeArtifact);
       if (entry.stopping) {
         await entry.stopping;
         continue;
@@ -130,7 +174,7 @@ export function createCopilotClientPool(options: CopilotClientPoolOptions = {}) 
         await stopEntry(entry);
         throw createDisposedError();
       }
-      return { key: entry.key, client };
+      return toHandle(client);
     }
   };
 
@@ -190,43 +234,4 @@ export function createCopilotClientPool(options: CopilotClientPoolOptions = {}) 
     dispose,
     size: () => entries.size,
   };
-}
-
-function normalizePoolKey(
-  key: PoolKey,
-  rawCopilotHome: string,
-  clientMode: CopilotClientOptions["mode"],
-): PoolKey {
-  return {
-    agentId: key.agentId,
-    copilotHome: normalizeCopilotHome(rawCopilotHome),
-    authMode: key.authMode,
-    authProfileId: key.authProfileId,
-    authProfileVersion: key.authProfileVersion,
-    // Undefined and `copilot-cli` are equivalent SDK defaults. Preserve the
-    // existing cache identity while keeping empty-mode finalizers isolated.
-    ...(clientMode === "empty" ? { clientMode } : {}),
-  };
-}
-
-function normalizeClientCreateOptions(
-  options: ClientCreateOptions,
-  normalizedCopilotHome: string,
-): CopilotClientOptions {
-  const { copilotHome: _copilotHome, ...clientOptions } = options;
-  return {
-    ...clientOptions,
-    baseDirectory: normalizedCopilotHome,
-  };
-}
-
-function normalizeCopilotHome(copilotHome: string): string {
-  let normalizedHome = resolve(copilotHome);
-  if (normalizedHome.endsWith(sep) && normalizedHome.length > 1) {
-    normalizedHome = normalizedHome.slice(0, -1);
-  }
-  if (process.platform === "win32") {
-    normalizedHome = normalizedHome.toLowerCase();
-  }
-  return normalizedHome;
 }

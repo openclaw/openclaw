@@ -1,11 +1,17 @@
-// Update hold tests cover campaign deferral and its validated schedule response.
-import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { updateHandlers } from "./update.js";
+import { updateStatusHandlers } from "./update-status.js";
 
 type UpdateScheduleState =
   import("../../../packages/gateway-protocol/src/index.js").UpdateScheduleState;
 type UpdateCampaignState = NonNullable<UpdateScheduleState["campaign"]>;
+const campaign: UpdateCampaignState = {
+  id: "campaign-1",
+  state: "waiting-for-idle",
+  announcedAtMs: 1,
+  forceAtMs: 900_001,
+  updatedAtMs: 1,
+};
+const heldCampaign = { ...campaign, holdUntilMs: 3_600_001, forceAtMs: 4_500_001 };
 
 const holdUpdateCampaignMock = vi.hoisted(() => vi.fn(() => false));
 const getUpdateCampaignStateMock = vi.hoisted(() =>
@@ -31,75 +37,54 @@ vi.mock("../../infra/update-status-state.js", () => ({
   getUpdateSchedule: getUpdateScheduleMock,
 }));
 
-vi.mock("./validation.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./validation.js")>()),
-  assertValidParams: () => true,
-}));
-
 beforeEach(() => {
   campaignOwner.present = true;
-  holdUpdateCampaignMock.mockReset();
-  holdUpdateCampaignMock.mockReturnValue(false);
-  getUpdateCampaignStateMock.mockReset();
-  getUpdateCampaignStateMock.mockReturnValue(undefined);
-  getUpdateScheduleMock.mockReset();
-  getUpdateScheduleMock.mockReturnValue(null);
+  holdUpdateCampaignMock.mockReset().mockReturnValue(false);
+  getUpdateCampaignStateMock.mockReset().mockReturnValue(undefined);
+  getUpdateScheduleMock.mockReset().mockReturnValue(null);
 });
 
-async function invokeUpdateHold(
-  respond: ReturnType<typeof vi.fn>,
-  logInfo = vi.fn(),
-): Promise<void> {
-  await expectDefined(
-    updateHandlers["update.hold"],
-    'updateHandlers["update.hold"] test invariant',
-  )({
+async function invokeUpdateHold(caps?: string[]) {
+  const respond = vi.fn();
+  const logInfo = vi.fn();
+  await updateStatusHandlers["update.hold"]!({
     params: {},
     respond,
     client: {
       connId: "conn-1",
       clientIp: "127.0.0.1",
-      connect: { client: { id: "control-ui" }, device: { id: "device-1" } },
+      connect: { client: { id: "control-ui" }, device: { id: "device-1" }, caps },
     },
     context: { logGateway: { info: logInfo } },
   } as never);
+  return { respond, logInfo };
 }
 
 describe("update.hold", () => {
+  it("projects host installs for each caller even when no campaign can be held", async () => {
+    campaignOwner.present = false;
+    const legacy = { channel: "stable" as const, autoEnabled: false };
+    const schedule = { ...legacy, install: { kind: "host" as const } };
+    getUpdateScheduleMock.mockReturnValue(schedule);
+    expect((await invokeUpdateHold()).respond).toHaveBeenCalledWith(true, {
+      ok: false,
+      schedule: legacy,
+    });
+    expect((await invokeUpdateHold(["update-host-install"])).respond).toHaveBeenCalledWith(true, {
+      ok: false,
+      schedule,
+    });
+  });
+
   it("holds the active campaign and returns the updated schedule", async () => {
     holdUpdateCampaignMock.mockReturnValueOnce(true);
     getUpdateScheduleMock.mockReturnValueOnce({
       channel: "beta",
       autoEnabled: true,
-      campaign: {
-        id: "campaign-1",
-        state: "waiting-for-idle",
-        announcedAtMs: 1,
-        holdUntilMs: 3_600_001,
-        forceAtMs: 4_500_001,
-        updatedAtMs: 1,
-      },
+      campaign: heldCampaign,
     });
-    getUpdateCampaignStateMock
-      .mockReturnValueOnce({
-        id: "campaign-1",
-        state: "waiting-for-idle",
-        announcedAtMs: 1,
-        forceAtMs: 900_001,
-        updatedAtMs: 1,
-      })
-      .mockReturnValueOnce({
-        id: "campaign-1",
-        state: "waiting-for-idle",
-        announcedAtMs: 1,
-        holdUntilMs: 3_600_001,
-        forceAtMs: 4_500_001,
-        updatedAtMs: 1,
-      });
-    const respond = vi.fn();
-    const logInfo = vi.fn();
-
-    await invokeUpdateHold(respond, logInfo);
+    getUpdateCampaignStateMock.mockReturnValueOnce(campaign).mockReturnValueOnce(heldCampaign);
+    const { respond, logInfo } = await invokeUpdateHold();
 
     const result = {
       ok: true,
@@ -116,51 +101,16 @@ describe("update.hold", () => {
     );
   });
 
-  it("returns ok=false when there is no active campaign", async () => {
-    campaignOwner.present = false;
-    const respond = vi.fn();
-    const logInfo = vi.fn();
-
-    await invokeUpdateHold(respond, logInfo);
-
-    expect(respond).toHaveBeenCalledWith(true, { ok: false });
-    expect(holdUpdateCampaignMock).not.toHaveBeenCalled();
-    expect(logInfo).toHaveBeenCalledWith(
-      expect.stringMatching(/^update\.hold refused actor=control-ui /),
-      { reason: "no campaign" },
-    );
-  });
-
   it.each([
-    {
-      name: "an applying campaign",
-      campaign: {
-        id: "campaign-1",
-        state: "applying" as const,
-        announcedAtMs: 1,
-        forceAtMs: 900_001,
-        updatedAtMs: 1,
-      },
-      reason: "applying",
-    },
-    {
-      name: "an already-held campaign",
-      campaign: {
-        id: "campaign-1",
-        state: "waiting-for-idle" as const,
-        announcedAtMs: 1,
-        holdUntilMs: 3_600_001,
-        forceAtMs: 4_500_001,
-        updatedAtMs: 1,
-      },
-      reason: "already held",
-    },
-  ])("logs why $name cannot be held", async ({ campaign, reason }) => {
-    getUpdateCampaignStateMock.mockReturnValueOnce(campaign);
-    const logInfo = vi.fn();
-
-    await invokeUpdateHold(vi.fn(), logInfo);
-
+    ["no campaign", undefined],
+    ["applying", { ...campaign, state: "applying" }],
+    ["already held", heldCampaign],
+  ] as const)("refuses a hold: %s", async (reason, currentCampaign) => {
+    campaignOwner.present = currentCampaign !== undefined;
+    getUpdateCampaignStateMock.mockReturnValueOnce(currentCampaign);
+    const { respond, logInfo } = await invokeUpdateHold();
+    expect(respond).toHaveBeenCalledWith(true, { ok: false });
+    expect(holdUpdateCampaignMock).toHaveBeenCalledTimes(currentCampaign ? 1 : 0);
     expect(logInfo).toHaveBeenCalledWith(
       expect.stringMatching(/^update\.hold refused actor=control-ui /),
       { reason },

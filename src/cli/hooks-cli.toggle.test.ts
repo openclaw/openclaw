@@ -1,3 +1,4 @@
+import path from "node:path";
 import { Command } from "commander";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { GatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
@@ -6,8 +7,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { GatewayTransportError } from "../gateway/transport-error.js";
 import type { HookStatusEntry, HookStatusReport } from "../hooks/hooks-status.js";
 import { makeHookStatusEntry } from "./cli-fixtures.test-support.js";
-import { ExpectedCliError } from "./failure-output.js";
-import { createCliRuntimeCapture } from "./test-runtime-capture.js";
+import { ExpectedCliError } from "./expected-cli-error.js";
 
 const mocks = vi.hoisted(() => ({
   foreignOwner: false,
@@ -17,11 +17,6 @@ const mocks = vi.hoisted(() => ({
   readConfigFileSnapshot: vi.fn(),
   replaceConfigFile: vi.fn(),
   requestExitAfterOneShotOutput: vi.fn(),
-  listAgentIds: vi.fn(),
-  resolveAgentWorkspaceDir: vi.fn(),
-  resolveConfiguredAgentId: vi.fn(),
-  resolveDefaultAgentId: vi.fn(),
-  tryResolveLegacyCompatibilityAgentId: vi.fn(),
 }));
 
 vi.mock("../infra/gateway-lock.js", async (importOriginal) => ({
@@ -45,40 +40,36 @@ vi.mock("../state/openclaw-state-db-async-lifecycle.js", async (importOriginal) 
   }),
 }));
 
-const capture = createCliRuntimeCapture();
+const capture = await vi.hoisted(async () => {
+  const { createCliRuntimeCapture } = await import("./test-runtime-capture.js");
+  return createCliRuntimeCapture();
+});
 const readConfigMachineStateMock = vi.hoisted(() => vi.fn());
 
 vi.mock("../state/config-machine-state.js", () => ({
   readConfigMachineState: readConfigMachineStateMock,
 }));
 
-vi.mock("../agents/agent-scope.js", () => ({
-  listAgentIds: mocks.listAgentIds,
-  resolveAgentWorkspaceDir: mocks.resolveAgentWorkspaceDir,
-  resolveConfiguredAgentId: mocks.resolveConfiguredAgentId,
-  resolveDefaultAgentId: mocks.resolveDefaultAgentId,
-  tryResolveLegacyCompatibilityAgentId: mocks.tryResolveLegacyCompatibilityAgentId,
-}));
-
 // mock-isolation: Hook toggle fixtures own the config snapshot and write receipt without touching operator state.
-vi.mock("../config/config.js", () => ({
-  getRuntimeConfig: mocks.getRuntimeConfig,
-  loadConfig: mocks.getRuntimeConfig,
-  captureRuntimeConfigAsyncReader:
-    (...args: Parameters<typeof mocks.getRuntimeConfig>) =>
-    async () =>
-      mocks.getRuntimeConfig(...args),
-  transformConfigFile: async ({ transform }: TransformConfigFileParams<HookStatusEntry>) => {
-    const snapshot = await mocks.readConfigFileSnapshot();
-    const transformed = await transform(
-      snapshot.sourceConfig,
-      { snapshot, previousHash: snapshot.hash, attempt: 0 },
-      {},
-    );
-    await mocks.replaceConfigFile({ nextConfig: transformed.nextConfig, baseHash: snapshot.hash });
-    return transformed;
-  },
-}));
+vi.mock("../config/config.js", async () => {
+  const { createTestConfigReadMocks } = await import("../commands/test-runtime-config-helpers.js");
+  return {
+    ...createTestConfigReadMocks(mocks, "getRuntimeConfig"),
+    transformConfigFile: async ({ transform }: TransformConfigFileParams<HookStatusEntry>) => {
+      const snapshot = await mocks.readConfigFileSnapshot();
+      const transformed = await transform(
+        snapshot.sourceConfig,
+        { snapshot, previousHash: snapshot.hash, attempt: 0 },
+        {},
+      );
+      await mocks.replaceConfigFile({
+        nextConfig: transformed.nextConfig,
+        baseHash: snapshot.hash,
+      });
+      return transformed;
+    },
+  };
+});
 
 vi.mock("../gateway/call.js", () => ({
   callGateway: mocks.callGateway,
@@ -130,10 +121,6 @@ vi.mock("./native-hook-relay-cli.js", () => ({
 
 vi.mock("./plugins-install-command.js", () => ({
   runPluginInstallCommand: vi.fn(),
-}));
-
-vi.mock("./plugins-update-command.js", () => ({
-  runPluginUpdateCommand: vi.fn(),
 }));
 
 const sourceConfig = {
@@ -206,14 +193,6 @@ function configureExplicitFleet() {
     },
   };
   mocks.getRuntimeConfig.mockReturnValue(config);
-  mocks.listAgentIds.mockReturnValue(["main", "research"]);
-  mocks.tryResolveLegacyCompatibilityAgentId.mockReturnValue(undefined);
-  mocks.resolveDefaultAgentId.mockImplementation(() => {
-    throw new Error("selection required");
-  });
-  mocks.resolveAgentWorkspaceDir.mockImplementation(
-    (_config: unknown, agentId: string) => `/tmp/openclaw-${agentId}-workspace`,
-  );
   mocks.readConfigFileSnapshot.mockResolvedValue({ sourceConfig: config, hash: "config-hash" });
   return config;
 }
@@ -226,18 +205,6 @@ describe("hooks CLI metadata config keys", () => {
     mocks.callGateway.mockRejectedValue(createGatewayCloseError());
     mocks.buildWorkspaceHookStatus.mockReturnValue(report);
     mocks.getRuntimeConfig.mockReturnValue(sourceConfig);
-    mocks.listAgentIds.mockReturnValue(["main"]);
-    mocks.resolveConfiguredAgentId.mockImplementation(
-      (_config: OpenClawConfig, agentId: string) => {
-        if (!mocks.listAgentIds().includes(agentId)) {
-          throw new Error(`Unknown agent id "${agentId}"`);
-        }
-        return agentId;
-      },
-    );
-    mocks.resolveAgentWorkspaceDir.mockReturnValue("/tmp/openclaw-hook-workspace");
-    mocks.resolveDefaultAgentId.mockReturnValue("main");
-    mocks.tryResolveLegacyCompatibilityAgentId.mockReturnValue("main");
     mocks.readConfigFileSnapshot.mockResolvedValue({ sourceConfig, hash: "config-hash" });
     mocks.replaceConfigFile.mockResolvedValue(undefined);
     readConfigMachineStateMock.mockReturnValue(undefined);
@@ -300,79 +267,52 @@ describe("hooks CLI metadata config keys", () => {
     );
   });
 
-  describe("info selection", () => {
-    const argv = (identifier: string, output: string) => [
-      ...(output === "parent JSON" ? ["--json"] : []),
-      "info",
-      identifier,
-      ...(output === "leaf JSON" ? ["--json"] : []),
-    ];
-    const exactNameHook = { ...hook, name: "shared" };
-    const collidingKeyHook = { ...hook, name: "another-hook", hookKey: "shared" };
+  it.each<[string[], HookStatusEntry[], string, boolean]>([
+    [
+      ["info", "shared"],
+      [
+        { ...hook, name: "another-hook", hookKey: "shared" },
+        { ...hook, name: "shared" },
+      ],
+      "shared",
+      false,
+    ],
+    [["info", "metadata-key", "--json"], [hook], hook.name, true],
+    [
+      ["info", "metadata-key"],
+      [{ ...hook, source: "openclaw-plugin", managedByPlugin: true, pluginId: "demo-plugin" }],
+      hook.name,
+      false,
+    ],
+  ])("inspects %j without mutation", async (args, hooks, name, json) => {
+    mocks.callGateway.mockResolvedValue({ ...report, hooks });
+    await runHooks(...args);
+    expectOneShotOutput(json, 0);
+    const output = capture.runtimeLogs[0] ?? "";
+    if (json) {
+      expect(JSON.parse(output)).toMatchObject({ name, hookKey: "metadata-key" });
+    } else {
+      expect(output).toContain(`${name} `);
+      expect(output).not.toContain("another-hook");
+    }
+    expect(capture.runtimeErrors).toEqual([]);
+  });
 
-    it.each([
-      {
-        label: "key before name",
-        output: "human",
-        hooks: [collidingKeyHook, exactNameHook],
-        identifier: "shared",
-        selected: exactNameHook,
-      },
-      {
-        label: "unique key alias",
-        output: "leaf JSON",
-        hooks: [hook],
-        identifier: "metadata-key",
-        selected: hook,
-      },
-      {
-        label: "plugin-managed hook",
-        output: "human",
-        hooks: [
-          { ...hook, source: "openclaw-plugin", managedByPlugin: true, pluginId: "demo-plugin" },
-        ],
-        identifier: "metadata-key",
-        selected: hook,
-      },
-    ])("inspects $label without mutation", async ({ hooks, identifier, selected, output }) => {
-      const json = output !== "human";
-      mocks.callGateway.mockResolvedValue({ ...report, hooks });
-
-      await runHooks(...argv(identifier, output));
-
-      expectOneShotOutput(json, 0);
-      if (json) {
-        expect(JSON.parse(capture.runtimeLogs[0] ?? "")).toMatchObject({
-          name: selected.name,
-          hookKey: selected.hookKey,
-        });
-      } else {
-        expect(capture.runtimeLogs[0]).toContain(`${selected.name} `);
-        expect(capture.runtimeLogs[0]).not.toContain("another-hook");
-      }
-      expect(capture.runtimeErrors).toEqual([]);
-    });
-
-    it.each(["human", "parent JSON"])(
-      "preserves missing-hook output and requests a failing exit (%s)",
-      async (output) => {
-        const json = output !== "human";
-        await runHooks(...argv("missing-hook", output));
-
-        expectOneShotOutput(json, 1);
-        if (json) {
-          expect(JSON.parse(capture.runtimeLogs[0] ?? "")).toEqual({
-            ok: false,
-            error: { type: "cli_error", message: 'Hook "missing-hook" not found.' },
-            hook: "missing-hook",
-          });
-        } else {
-          expect(capture.runtimeLogs[0]).toBe(
-            'Hook "missing-hook" not found. Run `openclaw hooks list` to see available hooks.',
-          );
-        }
-      },
-    );
+  it.each([false, true])("reports a missing hook (parent JSON=%s)", async (json) => {
+    await runHooks(...(json ? ["--json"] : []), "info", "missing-hook");
+    expectOneShotOutput(json, 1);
+    const output = capture.runtimeLogs[0] ?? "";
+    if (json) {
+      expect(JSON.parse(output)).toEqual({
+        ok: false,
+        error: { type: "cli_error", message: 'Hook "missing-hook" not found.' },
+        hook: "missing-hook",
+      });
+    } else {
+      expect(output).toBe(
+        'Hook "missing-hook" not found. Run `openclaw hooks list` to see available hooks.',
+      );
+    }
   });
 
   it("still rejects disabling plugin-managed hooks", async () => {
@@ -387,14 +327,38 @@ describe("hooks CLI metadata config keys", () => {
     expect(mocks.replaceConfigFile).not.toHaveBeenCalled();
   });
 
-  it("propagates blank leaf agent failures to the root CLI renderer", async () => {
-    const message = "--agent must not be blank";
-    const execution = runHooks("list", "--agent", "", "--json");
+  it("sanitizes ambiguous hook metadata only in the human error", async () => {
+    const escape = "\u001b]0;untrusted-title\u0007\u009f";
+    mocks.callGateway.mockResolvedValue({
+      ...report,
+      hooks: [
+        { ...hook, name: `first${escape}`, hookKey: "shared-key" },
+        { ...hook, name: "second", hookKey: "shared-key" },
+      ],
+    });
+    const execution = runHooks("info", "shared-key");
+    await expect(execution).rejects.toMatchObject({
+      humanOutput: expect.stringContaining("first (shared-key), second (shared-key)"),
+      machineOutput: expect.stringContaining(escape),
+    });
+    await expect(execution).rejects.toMatchObject({
+      humanOutput: expect.not.stringContaining(escape),
+    });
+    expect(mocks.replaceConfigFile).not.toHaveBeenCalled();
+  });
+
+  it.for([
+    ["list", "--agent", ""],
+    ["--agent", "", "list"],
+    ["--agent", "research", "install", "./hook-pack"],
+  ])("propagates invalid hook agent usage to the root renderer: %j", async (args) => {
+    const message = args.includes("install")
+      ? "openclaw hooks install does not support --agent; the option only selects an owner for read-only hook reports."
+      : "--agent must not be blank";
+    const execution = runHooks("--json", ...args);
     await expect(execution).rejects.toBeInstanceOf(ExpectedCliError);
     await expect(execution).rejects.toMatchObject({
-      message,
       humanOutput: `Error: ${message}`,
-      machineOutput: message,
     });
     expect(capture.defaultRuntime.error).not.toHaveBeenCalled();
     expect(capture.defaultRuntime.exit).not.toHaveBeenCalled();
@@ -403,16 +367,16 @@ describe("hooks CLI metadata config keys", () => {
     expect(mocks.replaceConfigFile).not.toHaveBeenCalled();
     expect(mocks.callGateway).not.toHaveBeenCalled();
     expect(mocks.buildWorkspaceHookStatus).not.toHaveBeenCalled();
-    expect(mocks.resolveDefaultAgentId).not.toHaveBeenCalled();
+    expect(capture.runtimeLogs).toHaveLength(0);
   });
 
   it("uses hooks.status for the check read command", async () => {
-    mocks.listAgentIds.mockReturnValue(["main", "research"]);
+    const explicitFleet = configureExplicitFleet();
     mocks.callGateway.mockResolvedValue({ ...report, workspaceDir: "/gateway/research" });
     await runHooks("check", "--agent", "research", "--json");
     expect(mocks.getRuntimeConfig).toHaveBeenCalledWith({ skipPluginValidation: true });
     expect(mocks.callGateway).toHaveBeenCalledWith({
-      config: sourceConfig,
+      config: explicitFleet,
       method: "hooks.status",
       params: { agentId: "research" },
       timeoutMs: 1_500,
@@ -432,6 +396,23 @@ describe("hooks CLI metadata config keys", () => {
     expect(mocks.buildWorkspaceHookStatus).not.toHaveBeenCalled();
     expect(capture.defaultRuntime.writeStdout).not.toHaveBeenCalled();
     expect(mocks.requestExitAfterOneShotOutput).not.toHaveBeenCalled();
+  });
+
+  it("keeps multi-line remote failures on separate human lines without controls", async () => {
+    mocks.getRuntimeConfig.mockReturnValue({ ...sourceConfig, gateway: { mode: "remote" } });
+    const message = [
+      "gateway remote mode misconfigured: gateway.remote.url missing",
+      "Fix: set gateway.remote.url\u001b]0;untrusted-title\u0007",
+    ].join("\n");
+    mocks.callGateway.mockRejectedValue(new Error(message));
+
+    await expect(runHooks("list", "--json")).rejects.toMatchObject({
+      humanOutput: [
+        "Error: gateway remote mode misconfigured: gateway.remote.url missing",
+        "Fix: set gateway.remote.url",
+      ].join("\n"),
+      machineOutput: message,
+    });
   });
 
   it.each([
@@ -455,8 +436,10 @@ describe("hooks CLI metadata config keys", () => {
   it("uses --agent for enable hook discovery", async () => {
     const explicitFleet = configureExplicitFleet();
     await runHooks("--agent", "research", "enable", "display-name");
-    expect(mocks.resolveDefaultAgentId).not.toHaveBeenCalled();
-    expect(mocks.resolveAgentWorkspaceDir).toHaveBeenCalledWith(explicitFleet, "research");
+    expect(mocks.buildWorkspaceHookStatus).toHaveBeenCalledWith(
+      path.resolve("/tmp/openclaw-research-workspace"),
+      expect.anything(),
+    );
     const nextConfig = structuredClone(explicitFleet);
     Object.assign(nextConfig.hooks.internal.entries["metadata-key"], { enabled: true });
     expect(mocks.replaceConfigFile).toHaveBeenCalledWith({
@@ -477,14 +460,8 @@ describe("hooks CLI metadata config keys", () => {
     expect(explicitFleet).toEqual(initialConfig);
   });
 
-  it("rejects a blank parent hook agent before dispatching a subcommand", async () => {
-    await expect(runHooks("--agent", "", "list")).rejects.toThrow("--agent must not be blank");
-
-    expect(mocks.callGateway).not.toHaveBeenCalled();
-  });
-
   it("uses the selected local fallback for an older Gateway", async () => {
-    const explicitFleet = configureExplicitFleet();
+    configureExplicitFleet();
     mocks.callGateway.mockRejectedValue(
       new GatewayClientRequestError({
         code: "INVALID_REQUEST",
@@ -492,10 +469,8 @@ describe("hooks CLI metadata config keys", () => {
       }),
     );
     await runHooks("list", "--agent", "research", "--json");
-    expect(mocks.resolveDefaultAgentId).not.toHaveBeenCalled();
-    expect(mocks.resolveAgentWorkspaceDir).toHaveBeenCalledWith(explicitFleet, "research");
     expect(mocks.buildWorkspaceHookStatus).toHaveBeenCalledWith(
-      "/tmp/openclaw-research-workspace",
+      path.resolve("/tmp/openclaw-research-workspace"),
       expect.anything(),
     );
   });

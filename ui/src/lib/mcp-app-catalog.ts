@@ -1,47 +1,49 @@
-import { createEffect, createMemo, createStore, onCleanup } from "solid-js";
+import { createEffect, createMemo, createSignal, createStore, onCleanup } from "solid-js";
 import type {
   McpAppDiscoverResult,
   McpAppDiscoveredServer,
   McpAppExtensionTarget,
 } from "../../../src/shared/mcp-app-extensions.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
+import { pendingReconnectReply } from "../app/connection-bootstrap.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
 import { t } from "../i18n/index.ts";
-import { formatUiError } from "./format-error.ts";
 import { canCallGatewayMethod } from "./gateway-methods.ts";
 import { projectAgentSelection, projectGateway } from "./reactive/application.ts";
+import { parseAgentSessionKey } from "./sessions/session-key.ts";
 
 const discoveryRequests = new WeakMap<
   GatewayBrowserClient,
   Map<string, Promise<McpAppDiscoverResult>>
 >();
 
-/** Presentation cache only. The Gateway remains the discovery and authorization owner. */
 export function createMcpAppCatalog(
   context: ApplicationContext,
-  target: () => McpAppExtensionTarget,
+  readTarget: () => McpAppExtensionTarget,
   prepareSession: () => boolean = () => false,
+  background?: () => boolean,
 ) {
   const gateway = projectGateway(context.gateway);
   const selection = projectAgentSelection(context.agentSelection);
+  const target = () => {
+    const value = readTarget();
+    return { ...value, agentId: parseAgentSessionKey(value.sessionKey)?.agentId ?? value.agentId };
+  };
   const [state, setState] = createStore<{
     servers: McpAppDiscoveredServer[];
     onboarding: NonNullable<McpAppDiscoverResult["onboarding"]>;
-    loading: boolean;
-    error: string | null;
-  }>({ servers: [], onboarding: [], loading: false, error: null }, { shallow: true });
+  }>({ servers: [], onboarding: [] }, { shallow: true });
+  const [request, setRequest] = createSignal<{ promise: Promise<void> }>();
   let generation = 0;
+  let deferred = false;
   let identity = "";
   let identityClient: GatewayBrowserClient | null = null;
   let preparedSessionIdentity = "";
   let targetRequest = new AbortController();
   const available = () => {
     const snapshot = gateway.read().snapshot;
-    return (
-      canCallGatewayMethod(snapshot, "mcp.app.discover", "operator.write") ||
-      canCallGatewayMethod(snapshot, "mcp.app.discover", "operator.sessions.write")
-    );
+    return canCallGatewayMethod(snapshot, "mcp.app.discover", "operator.write");
   };
   const discoveryIdentity = createMemo(() => {
     gateway.read();
@@ -72,19 +74,17 @@ export function createMcpAppCatalog(
     identityClient = client;
     preparedSessionIdentity = "";
     generation++;
-    setState((draft) => {
-      if (changed || (phase === "connected" && !canDiscover)) {
+    if (changed || (phase === "connected" && !canDiscover)) {
+      setState((draft) => {
         draft.servers = [];
         draft.onboarding = [];
-      }
-      draft.error = null;
-      draft.loading = false;
-    });
-    void refresh();
+      });
+    }
+    refreshAutomatically();
   });
   const unsubscribe = context.gateway.subscribeEvents((event) => {
     if (event.event === "config.changed") {
-      void refresh();
+      refreshAutomatically();
     }
   });
   onCleanup(() => {
@@ -92,7 +92,36 @@ export function createMcpAppCatalog(
     unsubscribe();
   });
 
-  async function refresh() {
+  function refreshAutomatically() {
+    const client = context.gateway.snapshot.client;
+    const reply = client && background?.() && pendingReconnectReply(client);
+    if (!reply) {
+      void refresh();
+      return;
+    }
+    deferred = true;
+    const { signal } = targetRequest;
+    void reply.then((resume) => {
+      if (resume && !signal.aborted) {
+        refreshDeferred();
+      }
+    });
+  }
+
+  function refreshDeferred() {
+    if (deferred) {
+      void refresh();
+    }
+  }
+
+  function refresh() {
+    deferred = false;
+    const promise = discover();
+    setRequest({ promise });
+    return promise.catch(() => undefined);
+  }
+
+  async function discover() {
     const { signal } = targetRequest;
     const client = context.gateway.snapshot.client;
     const destination = target();
@@ -113,17 +142,12 @@ export function createMcpAppCatalog(
       pending = new Map();
       discoveryRequests.set(client, pending);
     }
-    // A config change during discovery may show the older catalog until the next refresh.
     const requestKey = JSON.stringify([
       scope,
       connectionGeneration,
       destination.agentId,
       destination.sessionKey,
     ]);
-    setState((draft) => {
-      draft.loading = true;
-      draft.error = null;
-    });
     const current = () =>
       !signal.aborted &&
       requestGeneration === generation &&
@@ -151,23 +175,22 @@ export function createMcpAppCatalog(
           if (!session) {
             throw new Error(context.sessions.state.error ?? t("mcpApp.errors.sessionUnavailable"));
           }
-          // A sibling's discovery may have observed the session before it existed.
           pending.delete(requestKey);
         }
         preparedSessionIdentity = identity;
       }
-      let request = pending.get(requestKey);
-      if (!request) {
-        request = client.request<McpAppDiscoverResult>("mcp.app.discover", destination);
+      let discoveryRequest = pending.get(requestKey);
+      if (!discoveryRequest) {
+        discoveryRequest = client.request<McpAppDiscoverResult>("mcp.app.discover", destination);
         const release = () => {
-          if (pending.get(requestKey) === request) {
+          if (pending.get(requestKey) === discoveryRequest) {
             pending.delete(requestKey);
           }
         };
-        void request.then(release, release);
-        pending.set(requestKey, request);
+        void discoveryRequest.then(release, release);
+        pending.set(requestKey, discoveryRequest);
       }
-      const result = await request;
+      const result = await discoveryRequest;
       if (current()) {
         setState((draft) => {
           draft.servers = result.servers;
@@ -176,29 +199,27 @@ export function createMcpAppCatalog(
       }
     } catch (error) {
       if (current()) {
-        setState((draft) => {
-          draft.error = formatUiError(error);
-        });
-      }
-    } finally {
-      if (current()) {
-        setState((draft) => {
-          draft.loading = false;
-        });
+        throw error;
       }
     }
   }
-  return () => ({
-    ...state,
-    // Consumers can retain a launch during render, before the refresh effect clears old results.
-    ...(discoveryIdentity() === identity && gateway.read().snapshot.client === identityClient
-      ? {}
-      : { servers: [], onboarding: [], loading: false, error: null }),
-    available: available(),
-    visible:
+  const snapshot = () => {
+    const servers = state.servers;
+    const onboarding = state.onboarding;
+    return discoveryIdentity() === identity && gateway.read().snapshot.client === identityClient
+      ? { servers, onboarding }
+      : { servers: [], onboarding: [] };
+  };
+  return {
+    target,
+    snapshot,
+    request,
+    available,
+    visible: () =>
       available() ||
       (gateway.read().snapshot.phase !== "connected" &&
         (state.servers.length > 0 || state.onboarding.length > 0)),
     refresh,
-  });
+    refreshDeferred,
+  };
 }

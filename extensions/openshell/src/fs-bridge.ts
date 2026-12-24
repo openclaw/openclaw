@@ -116,8 +116,6 @@ export class OpenShellFsBridge implements SandboxFsBridge {
       }
       throw error;
     }
-    // Mirror mode treats local state as canonical. Syncing may fail, but must
-    // never downgrade the exclusive local create to an overwriting write.
     await this.backend.syncLocalPathToRemote(hostPath, target.containerPath);
     return "created";
   }
@@ -224,7 +222,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     ];
   }
 
-  private containerMounts(readOnlyMounts = this.readOnlyMounts()) {
+  private containerMounts() {
     const workspaceRoot = path.resolve(this.sandbox.workspaceDir);
     const agentRoot = path.resolve(this.sandbox.agentWorkspaceDir);
     const hasAgentMount = this.sandbox.workspaceAccess !== "none" && workspaceRoot !== agentRoot;
@@ -259,7 +257,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
         : []),
     ];
     containerMounts.unshift(
-      ...readOnlyMounts.map((mount) => ({
+      ...this.readOnlyMounts().map((mount) => ({
         remote: mount.containerPath,
         owner:
           resolveOpenShellWorkspaceRoot(containerMounts, mount.containerPath)?.owner ?? "workspace",
@@ -277,17 +275,10 @@ export class OpenShellFsBridge implements SandboxFsBridge {
 
   private resolveTarget(params: { filePath: string; cwd?: string }): ResolvedMountPath {
     const workspaceRoot = path.resolve(this.sandbox.workspaceDir);
-    const agentRoot = path.resolve(this.sandbox.agentWorkspaceDir);
-    const hasAgentMount = this.sandbox.workspaceAccess !== "none" && workspaceRoot !== agentRoot;
-    const agentContainerRoot = (this.backend.remoteAgentWorkspaceDir || "/agent").replace(
-      /\\/g,
-      "/",
-    );
     const workspaceContainerRoot = this.sandbox.containerWorkdir.replace(/\\/g, "/");
-    const input = params.filePath.trim();
-    const readOnlyMounts = this.readOnlyMounts();
+    const input = params.filePath;
 
-    const containerMounts = this.containerMounts(readOnlyMounts);
+    const containerMounts = this.containerMounts();
     const resolveContainerTarget = (containerPath: string): ResolvedMountPath | undefined => {
       const containerMount = resolveOpenShellWorkspaceRoot(containerMounts, containerPath);
       if (!containerMount) {
@@ -342,19 +333,13 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     const cwd = params.cwd ? path.resolve(params.cwd) : workspaceRoot;
     const hostPath = path.isAbsolute(input) ? path.resolve(input) : path.resolve(cwd, input);
 
-    // Resolve protected host aliases before the writable workspace that contains
-    // them; virtual mount shadows still resolve through the container table below.
-    for (const mount of [
-      ...readOnlyMounts,
-      { hostPath: workspaceRoot, containerPath: workspaceContainerRoot },
-      ...(hasAgentMount ? [{ hostPath: agentRoot, containerPath: agentContainerRoot }] : []),
-    ]) {
-      if (isPathInside(mount.hostPath, hostPath)) {
+    for (const mount of containerMounts) {
+      if (isPathInside(mount.value.hostRoot, hostPath)) {
         const relative = path
-          .relative(mount.hostPath, hostPath)
+          .relative(mount.value.hostRoot, hostPath)
           .split(path.sep)
           .join(path.posix.sep);
-        const target = resolveContainerTarget(path.posix.join(mount.containerPath, relative));
+        const target = resolveContainerTarget(path.posix.join(mount.remote, relative));
         if (!target) {
           throw new Error(`Sandbox path escapes allowed mounts; cannot access: ${input}`);
         }
@@ -377,7 +362,6 @@ async function removeLocalRootPath(params: {
     if (params.force === false) {
       await fsPromises.lstat(params.target.hostPath);
     }
-    // Clearing a mounted root removes its contents while retaining the mount directory.
     const targets =
       params.recursive && !relativePath
         ? (await root.list("")).map((name) =>
@@ -402,7 +386,6 @@ async function removeLocalRootPath(params: {
 
 function relativeToRoot(target: ResolvedMountPath, hostPath: string): string {
   const relativePath = path.relative(target.mountHostRoot, hostPath);
-  // Computed relative names must not trigger home expansion.
   return relativePath ? `.${path.sep}${relativePath}` : "";
 }
 
@@ -438,12 +421,7 @@ async function nearestExistingDirectoryStats(params: {
   const rootPath = path.resolve(params.root);
   let cursor = path.resolve(params.targetPath);
   while (isPathInside(rootPath, cursor)) {
-    const stats = await fsPromises.lstat(cursor).catch((err: unknown) => {
-      if (isNotFoundError(err)) {
-        return null;
-      }
-      throw err;
-    });
+    const stats = await lstatIfExists(cursor, "ENOENT");
     if (stats) {
       if (!stats.isDirectory()) {
         throw new Error(`Sandbox rename destination parent is not a directory: ${cursor}`);
@@ -473,14 +451,7 @@ async function assertLocalPathSafety(params: {
   const unlinkSymlink =
     params.allowFinalSymlinkForUnlink &&
     hostPath !== mountHostRoot &&
-    (
-      await fsPromises.lstat(hostPath).catch((error: unknown) => {
-        if (isNotFoundError(error)) {
-          return null;
-        }
-        throw error;
-      })
-    )?.isSymbolicLink();
+    (await lstatIfExists(hostPath, "ENOENT"))?.isSymbolicLink();
   await assertNoSymlinkParents({
     rootDir: mountHostRoot,
     targetPath: unlinkSymlink ? path.dirname(hostPath) : hostPath,

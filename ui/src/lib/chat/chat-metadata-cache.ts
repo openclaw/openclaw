@@ -29,7 +29,8 @@ export type ChatMetadataUpdate =
       refreshSessionFacts: boolean;
       retireCatalog?: boolean;
     }
-  | { type: "loading" }
+  | { type: "loading"; startup?: true }
+  | { type: "worker-profile"; profileId: string }
   | { type: "result"; result: ChatMetadataResult }
   | { type: "error"; error: unknown };
 export type ChatMetadataPublication = {
@@ -76,6 +77,7 @@ export type ChatMetadataEntry = {
 
 export type ChatMetadataInvalidation = {
   sessionOnly?: boolean;
+  refreshSessionFacts?: boolean;
   retireCatalog?: boolean;
   matchesCatalog?: (scope: ChatMetadataParams) => boolean;
   commandsChanged?: boolean;
@@ -99,16 +101,27 @@ export function invalidateChatMetadataStore(
   scope?: ChatMetadataParams,
   sessionDefaults?: UiSessionDefaultsHost,
   catalogInvalidation: ModelCatalogInvalidation | "preserve" = "refresh",
-  commandsChanged = true,
+  {
+    commandsChanged = true,
+    refreshSessionFacts,
+  }: Pick<ChatMetadataInvalidation, "commandsChanged" | "refreshSessionFacts"> = {},
 ): void {
-  // Catalog readers share this lifecycle; retire their copies before metadata listeners reload.
+  let matchesCatalog: ChatMetadataInvalidation["matchesCatalog"];
   if (catalogInvalidation === "clear") {
     clearModelCatalogCache(client, { requireSnapshot: true });
+  } else if (catalogInvalidation === "pending") {
+    matchesCatalog = invalidateModelCatalogCache(
+      client,
+      { ...scope, pendingOnly: true },
+      sessionDefaults,
+    );
   } else if (catalogInvalidation === "refresh") {
-    invalidateModelCatalogCache(client, scope, sessionDefaults);
+    invalidateModelCatalogCache(client, { ...scope, catalogChanged: true }, sessionDefaults);
   }
   chatMetadataCache.get(client)?.invalidate(scope, sessionDefaults, {
     commandsChanged,
+    refreshSessionFacts,
+    matchesCatalog: commandsChanged ? undefined : matchesCatalog,
     retireCatalog: catalogInvalidation === "clear",
   });
 }
@@ -120,6 +133,13 @@ export function invalidateChatMetadataForSessionEvent(
 ): void {
   const source = asNullableRecord(payload);
   const changed = readSessionChangedEvent(source);
+  if (
+    !changed &&
+    (source?.reason === "delete" ||
+      (source?.reason === "cron-bindings-loaded" && source.catalogChanged !== true))
+  ) {
+    return;
+  }
   const session = asNullableRecord(source?.session);
   const agent = session?.agentId ?? source?.agentId;
   const agentId = typeof agent === "string" ? agent : undefined;
@@ -136,11 +156,10 @@ export function invalidateChatMetadataForSessionEvent(
     client,
     {
       ...(scope ?? { agentId, sessionsOnly: true }),
-      sessionModelRevision,
+      ...(source?.reason === "model-retry" ? { catalogChanged: true } : { sessionModelRevision }),
     },
     sessionDefaults,
   );
-  // Native owners without a saved-row revision retain lazy activity invalidation.
   if (
     !sessionModelRevision &&
     source?.catalogChanged !== true &&

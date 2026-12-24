@@ -1,15 +1,16 @@
-// Read-only service, listener, and Gateway identity inspection.
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveGatewayServiceProbeHosts } from "../../daemon/gateway-service-probe-hosts.js";
 import type { GatewayServiceRuntime } from "../../daemon/service-runtime.js";
 import type { GatewayService } from "../../daemon/service.js";
 import type { ConfiguredGatewayLocalProbe } from "../../gateway/local-http-probe.js";
-import { readGatewayOwnerLease } from "../../infra/gateway-owner-lease.js";
+import { readActiveGatewayLockIdentity } from "../../infra/gateway-lock.js";
 import { classifyPortListener } from "../../infra/ports-format.js";
 import { inspectPortUsage } from "../../infra/ports-inspect.js";
 import type { PortUsage } from "../../infra/ports-types.js";
-import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
-import type { OpenClawStateSchemaReadAdmission } from "../../state/openclaw-state-db-contract.js";
+import {
+  hasCommandProcessCleanupError,
+  ignoreNonCleanupCommandError,
+} from "../../process/exec-result.js";
 import type { GatewayRestartDeadline } from "./restart-health-deadline.js";
 import {
   confirmGatewayReachable,
@@ -26,15 +27,16 @@ export async function inspectGatewayRestart(params: {
   env?: NodeJS.ProcessEnv;
   expectedVersion?: string | null;
   expectedBuildId?: string | null;
-  openStateSchemaReadAdmission?: OpenClawStateSchemaReadAdmission;
-  requirePluginHealth?: boolean;
   requireChannelHealth?: boolean;
+  requireOwnedListener?: boolean;
+  allowUnattributedDiagnosticProbe?: boolean;
   probeContext?: GatewayRestartProbeContext;
+  loadProbeContext?: () => Promise<GatewayRestartProbeContext>;
   configuredProbe?: ConfiguredGatewayLocalProbe;
   probeHosts?: readonly string[];
   signal?: AbortSignal;
+  assertCurrent?: () => void;
   timeoutMs?: number;
-  /** Bound Gateway requests separately from native service/listener inspection. */
   probeTimeoutMs?: number;
   deadline?: GatewayRestartDeadline;
   phase?: string;
@@ -51,7 +53,6 @@ export async function inspectGatewayRestart(params: {
       params.timeoutMs === undefined
         ? undefined
         : Math.max(1, params.timeoutMs - (performance.now() - startedAtMs));
-    // The overall readiness deadline must not replace a shorter inspection budget.
     const allowance = params.deadline
       ? Math.min(Math.max(1, params.deadline.remainingMs()), remaining ?? Infinity)
       : remaining;
@@ -66,12 +67,7 @@ export async function inspectGatewayRestart(params: {
       const command = await read(
         "service-command",
         async () =>
-          (await params.service.readCommand?.(env).catch((error: unknown) => {
-            if (hasCommandProcessCleanupError(error)) {
-              throw error;
-            }
-            return null;
-          })) ?? null,
+          (await params.service.readCommand?.(env).catch(ignoreNonCleanupCommandError)) ?? null,
       );
       return resolveGatewayServiceProbeHosts({ env, command });
     }));
@@ -79,24 +75,24 @@ export async function inspectGatewayRestart(params: {
   const expectedBuildId = normalizeOptionalString(params.expectedBuildId);
   const requiresGatewayProbe =
     Boolean(expectedVersion || expectedBuildId) ||
-    params.requirePluginHealth === false ||
+    params.requireOwnedListener === true ||
     params.requireChannelHealth === false;
   let reachability: GatewayReachability | null = null;
-  const loadReachability = () =>
-    read("gateway-health", () =>
+  const loadReachability = async () => {
+    const context = params.probeContext ?? (await params.loadProbeContext?.());
+    return read("gateway-health", () =>
       confirmGatewayReachable({
+        assertCurrent: params.assertCurrent,
         port: params.port,
-        ...params.probeContext,
+        ...context,
         ...(params.configuredProbe ? { configuredProbe: params.configuredProbe } : {}),
         env,
-        allowHttpVerification:
-          Boolean(expectedVersion) &&
-          params.requirePluginHealth === false &&
-          params.requireChannelHealth === false,
+        allowHttpVerification: Boolean(expectedVersion) && params.requireChannelHealth === false,
         timeoutMs: remainingTimeoutMs(params.probeTimeoutMs),
         ...(signal ? { signal } : {}),
       }),
     );
+  };
   let runtime: GatewayServiceRuntime;
   try {
     runtime = await read("service-runtime", () =>
@@ -118,6 +114,7 @@ export async function inspectGatewayRestart(params: {
     portUsage = await read("port-inspection", () =>
       inspectPortUsage(params.port, {
         probeHosts,
+        knownRuntimePid: runtime.status === "running" ? runtime.pid : undefined,
         ...(signal ? { signal } : {}),
       }),
     );
@@ -137,7 +134,7 @@ export async function inspectGatewayRestart(params: {
 
   signal?.throwIfAborted();
   const configuredProbe = params.configuredProbe;
-  const startupPhase =
+  let startupPhase =
     portUsage.status === "busy" && configuredProbe
       ? await read("startup-health", () =>
           readGatewayStartupPhase({
@@ -149,7 +146,6 @@ export async function inspectGatewayRestart(params: {
         )
       : undefined;
   if (startupPhase && (expectedVersion || expectedBuildId)) {
-    // Startup cannot conceal a previous install or a definitive plugin/channel failure.
     reachability = await loadReachability();
   }
   const gatewayListeners =
@@ -165,31 +161,64 @@ export async function inspectGatewayRestart(params: {
           listenerOwnedByRuntimePid({ listener, runtimePid }),
         ) || listenerAttributionGap
       : gatewayListeners.length > 0 || listenerAttributionGap;
+  const canProbeUnattributedListener =
+    params.allowUnattributedDiagnosticProbe === true &&
+    process.platform === "win32" &&
+    running &&
+    runtimePid == null &&
+    portUsage.listeners.length > 0 &&
+    portUsage.listeners.every(
+      (listener) => !listener.commandLine && classifyPortListener(listener) === "unknown",
+    );
   let healthy = false;
   if (
     !startupPhase &&
     portUsage.status === "busy" &&
-    (!running || !requiresGatewayProbe || ownsPort)
+    (!running || !requiresGatewayProbe || ownsPort || canProbeUnattributedListener)
   ) {
     const reachable = (reachability ??= await loadReachability());
-    healthy = reachable.reachable;
+    healthy =
+      reachable.reachable &&
+      (!canProbeUnattributedListener || Boolean(normalizeOptionalString(reachable.gatewayVersion)));
   }
-  // Read after probes: an owner can acquire the coordinator while health is unavailable.
   const unmanagedHealthy = healthy && !running;
-  const owner =
-    !unmanagedHealthy && portUsage.status === "busy"
-      ? readGatewayOwnerLease({
-          env,
-          port: params.port,
-          ...(params.openStateSchemaReadAdmission
-            ? { openStateSchemaReadAdmission: params.openStateSchemaReadAdmission }
-            : {}),
-        })
-      : undefined;
-  // A recorded owner is never stale by PID inference; other listeners are foreign.
-  // 2026.9.3 Gateways have no row and retain the installed-runtime ownership path.
+  let hasOwner = false;
+  let fileOwnerPid: number | undefined;
+  try {
+    const identity = await read("state-owner", () =>
+      readActiveGatewayLockIdentity({
+        env,
+        includeEmbedded: true,
+        includeMaintenance: true,
+        requireInspection: true,
+        timeoutMs: remainingTimeoutMs(),
+        signal,
+      }),
+    );
+    if (identity && (identity.port === undefined || identity.port === params.port)) {
+      hasOwner = true;
+      fileOwnerPid = identity.pid;
+      if (portUsage.status === "free" && identity.role !== "agent-embedded") {
+        startupPhase ??= "startup migration";
+      }
+    }
+  } catch (error) {
+    if (hasCommandProcessCleanupError(error)) {
+      throw error;
+    }
+    signal?.throwIfAborted();
+    startupPhase ??= "waiting for Gateway state ownership";
+  }
+  const stoppedStaleOwner =
+    runtime.status === "stopped" &&
+    !runtime.inspectionFailure &&
+    !runtime.inspectionReason &&
+    Boolean(reachability?.staleConnection) &&
+    fileOwnerPid !== undefined &&
+    gatewayListeners.length > 0 &&
+    portUsage.listeners.every((listener) => listener.pid === fileOwnerPid);
   const staleGatewayPids =
-    unmanagedHealthy || owner
+    unmanagedHealthy || (hasOwner && !stoppedStaleOwner)
       ? []
       : Array.from(
           new Set(
@@ -206,10 +235,13 @@ export async function inspectGatewayRestart(params: {
 
   const {
     gatewayBootId,
+    healthRpcVerified,
     gatewayVersion,
     gatewayBuildId,
     probeError,
     authenticationError,
+    operatorScopeWarning,
+    protocolMismatch,
     staleConnection,
     activatedPluginErrors,
     unavailablePlugins,
@@ -222,12 +254,15 @@ export async function inspectGatewayRestart(params: {
     portUsage,
     healthy,
     staleGatewayPids,
+    ...(healthRpcVerified ? { healthRpcVerified } : {}),
     ...(gatewayBootId ? { gatewayBootId } : {}),
     ...(gatewayVersion !== undefined ? { gatewayVersion } : {}),
     ...(gatewayBuildId !== undefined ? { gatewayBuildId } : {}),
     ...(startupPhase ? { startupPhase } : {}),
     ...(probeError ? { probeError } : {}),
     ...(authenticationError ? { authenticationError } : {}),
+    ...(operatorScopeWarning ? { operatorScopeWarning } : {}),
+    ...(protocolMismatch ? { protocolMismatch } : {}),
     ...(staleConnection ? { staleConnection } : {}),
     ...(activatedPluginErrors?.length ? { activatedPluginErrors } : {}),
     ...(unavailablePlugins?.length ? { unavailablePlugins } : {}),
@@ -247,9 +282,7 @@ export async function inspectGatewayRestart(params: {
       }
     }
   }
-  // Runtime identity remains required even with a separately configured UI root.
   if (expectedBuildId) {
-    snapshot.expectedBuildId = expectedBuildId;
     if (snapshot.gatewayBuildId !== expectedBuildId) {
       snapshot.healthy = false;
       if (snapshot.gatewayBuildId !== undefined) {
@@ -260,10 +293,7 @@ export async function inspectGatewayRestart(params: {
       }
     }
   }
-  if (
-    (params.requirePluginHealth !== false && snapshot.activatedPluginErrors?.length) ||
-    (params.requireChannelHealth !== false && snapshot.channelProbeErrors?.length)
-  ) {
+  if (params.requireChannelHealth !== false && snapshot.channelProbeErrors?.length) {
     snapshot.healthy = false;
   }
   return snapshot;

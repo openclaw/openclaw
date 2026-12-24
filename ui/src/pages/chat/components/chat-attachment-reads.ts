@@ -1,5 +1,9 @@
 import type { ApplicationConfigCapability } from "../../../app/config.ts";
+import { retryControlUiImport } from "../../../app/stale-chunk-reload.ts";
+import { t } from "../../../i18n/index.ts";
+import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import type { ChatAttachment } from "../../../lib/chat/chat-types.ts";
+import { listen } from "../../../lib/reactive/listener.ts";
 import { showToast } from "../../../lib/toast.ts";
 import { uploadsEnabled, uploadsDisabledMessage } from "../../../lib/uploads.ts";
 import {
@@ -9,9 +13,12 @@ import {
 import {
   admitAttachmentFiles,
   attachmentReservationBytes,
+  chatAttachmentBatchBytes,
   type ChatAttachmentLimits,
 } from "./chat-attachment-admission.ts";
 import { resizeChatAttachmentImage } from "./chat-attachment-image.ts";
+
+registerChatComposerEnglish();
 
 const CHAT_ATTACHMENT_READ_TIMEOUT_MS = 15_000;
 
@@ -24,10 +31,10 @@ type ChatAttachmentReadDestination = {
 export type ChatAttachmentRead = {
   attachment: ChatAttachment;
   state: "reading" | "ready" | "error";
+  errorMessage?: string;
   progress?: number;
   preparation?: "offer" | "compressing";
   compress?: () => void;
-  errorMessage?: string;
   reservedBytes?: number;
   cancel?: () => void;
   destination?: ChatAttachmentReadDestination;
@@ -40,6 +47,7 @@ type PendingChatAttachmentRead = ChatAttachmentRead & {
 export class ChatAttachmentReadLifecycle {
   pendingReads = 0;
   revision = 0;
+  failureCount = 0;
   private controller = new AbortController();
   private entries: ChatAttachmentRead[] = [];
 
@@ -61,6 +69,16 @@ export class ChatAttachmentReadLifecycle {
 
   get readSignal(): AbortSignal {
     return this.controller.signal;
+  }
+
+  get videoPreparationStatus(): { message: string; busy: boolean } | undefined {
+    if (this.entries.some((entry) => entry.preparation === "offer")) {
+      return { message: t("chat.attachments.compressionRequired"), busy: false };
+    }
+    if (this.entries.some((entry) => entry.preparation === "compressing")) {
+      return { message: t("chat.attachments.compressingVideo"), busy: true };
+    }
+    return undefined;
   }
 
   pendingBytes(limits: ChatAttachmentLimits | undefined): number {
@@ -93,6 +111,7 @@ export class ChatAttachmentReadLifecycle {
     destination: ChatAttachmentReadDestination,
     limits?: ChatAttachmentLimits,
     stagedBytes = 0,
+    options?: Pick<ChatAttachment, "recordedAudio" | "recordingRevision">,
   ): PendingChatAttachmentRead[] {
     this.project(attachments);
     let total = stagedBytes;
@@ -109,6 +128,9 @@ export class ChatAttachmentReadLifecycle {
         attachment: {
           id: generateAttachmentId(),
           origin: "file",
+          ...(options?.recordedAudio
+            ? { recordedAudio: true, recordingRevision: options.recordingRevision }
+            : {}),
           mimeType: file.type || "application/octet-stream",
           fileName: file.name || undefined,
           sizeBytes: file.size,
@@ -122,24 +144,6 @@ export class ChatAttachmentReadLifecycle {
     return entries;
   }
 
-  // Rejections retain metadata only: never read or decode a file that failed admission.
-  reject(file: File, errorMessage: string): void {
-    this.entries.push({
-      attachment: {
-        id: generateAttachmentId(),
-        origin: "file",
-        mimeType: file.type || "application/octet-stream",
-        fileName: file.name || undefined,
-        sizeBytes: file.size,
-      },
-      state: "error",
-      errorMessage,
-    });
-    this.notify();
-  }
-
-  // Ready payloads remain owned by the composer. Reconcile their membership
-  // while retaining unread slots in admission order across overlapping batches.
   project(attachments: readonly ChatAttachment[]): readonly ChatAttachmentRead[] {
     const current = new Map(attachments.map((attachment) => [attachment.id, attachment]));
     this.entries = this.entries.filter((entry) => {
@@ -156,15 +160,60 @@ export class ChatAttachmentReadLifecycle {
     return this.entries;
   }
 
-  settle(entry: ChatAttachmentRead, state: "ready" | "error"): void {
+  complete(entry: ChatAttachmentRead): void {
     if (!this.entries.includes(entry)) {
       return;
     }
-    entry.state = state;
+    entry.state = "ready";
     entry.preparation = undefined;
     entry.compress = undefined;
     entry.cancel = undefined;
     this.notify();
+  }
+
+  fail(entry: ChatAttachmentRead): boolean {
+    if (!this.entries.includes(entry)) {
+      return false;
+    }
+    this.failureCount += 1;
+    this.remove(entry);
+    return true;
+  }
+
+  failCompression(entry: ChatAttachmentRead, message: string, retry: () => void): void {
+    if (!this.entries.includes(entry)) {
+      return;
+    }
+    this.failureCount += 1;
+    entry.state = "error";
+    entry.errorMessage = message;
+    entry.preparation = undefined;
+    entry.compress = retry;
+    entry.cancel = undefined;
+    this.notify();
+  }
+
+  retry(entry: PendingChatAttachmentRead, file: File, limits?: ChatAttachmentLimits): boolean {
+    if (!this.entries.includes(entry) || entry.state !== "error") {
+      return false;
+    }
+    const stagedBytes =
+      chatAttachmentBatchBytes(entry.destination.getAttachments()) + this.pendingBytes(limits);
+    if (admitAttachmentFiles([file], limits, stagedBytes, { compressVideos: true }).length === 0) {
+      return false;
+    }
+    entry.reservedBytes = attachmentReservationBytes(
+      file.size,
+      file.type,
+      limits,
+      (limits?.maxBatchBytes ?? Infinity) - stagedBytes,
+    );
+    entry.state = "reading";
+    entry.errorMessage = undefined;
+    entry.compress = undefined;
+    entry.progress = undefined;
+    this.notify();
+    return true;
   }
 
   updateProgress(entry: ChatAttachmentRead, fraction: number): void {
@@ -196,16 +245,17 @@ export function readChatAttachmentFile(
   file: File,
   entry: PendingChatAttachmentRead,
   reads: ChatAttachmentReadLifecycle,
-  // Declared here so the controls prop types can depend on this module without a cycle.
   props: {
     readSignal?: AbortSignal;
     attachmentLimits?: ChatAttachmentLimits;
     uploadConfig?: ApplicationConfigCapability;
   },
+  onSettled?: (attachment?: ChatAttachment) => void,
 ): void {
   const signal = props.readSignal ?? reads.readSignal;
   if (signal.aborted) {
     reads.remove(entry);
+    onSettled?.();
     return;
   }
   const reader = new FileReader();
@@ -217,11 +267,13 @@ export function readChatAttachmentFile(
     finish(outcome);
     try {
       reader.abort();
-    } catch {
-      // Ignore reader abort errors on stalled handles.
-    }
+    } catch {}
   };
-  const finish = (outcome: "ready" | "error" | "aborted") => {
+  const finish = (
+    outcome: "ready" | "error" | "aborted",
+    failureMessage = "chat.attachments.readFailed",
+    retryCompression?: () => void,
+  ) => {
     if (settled) {
       return;
     }
@@ -229,13 +281,16 @@ export function readChatAttachmentFile(
     preparation.abort();
     clearTimeout(timer);
     timer = undefined;
-    signal.removeEventListener("abort", abort);
     entry.cancel = undefined;
     entry.compress = undefined;
     if (outcome === "ready" && !uploadsEnabled(props.uploadConfig)) {
-      showToast({ message: uploadsDisabledMessage() });
-      // Keep a failed slot visible rather than silently dropping the rejected file.
-      reads.settle(entry, "error");
+      if (reads.fail(entry)) {
+        showToast({
+          message: uploadsDisabledMessage(),
+          placement: "top-center",
+          severity: "error",
+        });
+      }
     } else if (outcome === "ready" && typeof reader.result === "string" && !signal.aborted) {
       const completedAttachment = registerChatAttachmentPayload({
         attachment: { ...entry.attachment, fileName: preparedFile.name },
@@ -244,20 +299,22 @@ export function readChatAttachmentFile(
       });
       const ready = [...entry.destination.getAttachments(), completedAttachment];
       const readyIds = new Set(ready.map(({ id }) => id));
-      // Publish only readable payloads, in admission order, before releasing send.
       entry.destination.onAttachmentsChange(
         reads
           .project(ready)
           .filter(({ attachment }) => readyIds.has(attachment.id))
           .map(({ attachment }) => attachment),
       );
-      reads.settle(entry, "ready");
+      reads.complete(entry);
     } else if (outcome === "aborted" || signal.aborted) {
       reads.remove(entry);
-    } else {
-      reads.settle(entry, "error");
+    } else if (retryCompression) {
+      reads.failCompression(entry, failureMessage, retryCompression);
+    } else if (reads.fail(entry)) {
+      showToast({ message: t(failureMessage), placement: "top-center", severity: "error" });
     }
     entry.destination.onPendingReadsChange?.(-1);
+    onSettled?.(entry.state === "ready" ? entry.attachment : undefined);
   };
   const abort = () => cancel("aborted");
   const onTimeout = () => cancel("error");
@@ -266,14 +323,14 @@ export function readChatAttachmentFile(
     timer =
       processing && !settled ? setTimeout(onTimeout, CHAT_ATTACHMENT_READ_TIMEOUT_MS) : undefined;
   };
-  // This read owns the FileReader and abort subscription through settlement, independent of rendering.
   entry.cancel = abort;
-  signal.addEventListener("abort", abort, { once: true });
   const listenerOptions = { signal: preparation.signal };
-  reader.addEventListener("error", () => finish("error"), listenerOptions);
-  reader.addEventListener("abort", () => finish("aborted"), listenerOptions);
-  reader.addEventListener("load", () => finish("ready"), listenerOptions);
-  reader.addEventListener(
+  listen(signal, "abort", abort, { ...listenerOptions, once: true });
+  listen(reader, "error", () => finish("error"), listenerOptions);
+  listen(reader, "abort", () => finish("aborted"), listenerOptions);
+  listen(reader, "load", () => finish("ready"), listenerOptions);
+  listen(
+    reader,
     "progress",
     (event) => {
       if (!settled && event.lengthComputable && event.total > 0) {
@@ -291,12 +348,18 @@ export function readChatAttachmentFile(
     if (settled) {
       return;
     }
-    // Intake reserved this file's batch share at its per-file ceiling; preparation can only shrink it.
     if (
       prepared.size > (entry.reservedBytes ?? Infinity) ||
-      admitAttachmentFiles([prepared], props.attachmentLimits, 0).length === 0
+      admitAttachmentFiles([prepared], props.attachmentLimits, 0, { notify: false }).length === 0
     ) {
-      finish("error");
+      finish(
+        "error",
+        prepared.size === 0
+          ? "chat.attachments.readFailed"
+          : file.type.startsWith("video/")
+            ? "chat.attachments.compressionTooLarge"
+            : "chat.attachments.tooLargeToast",
+      );
       return;
     }
     preparedFile = prepared;
@@ -315,7 +378,6 @@ export function readChatAttachmentFile(
   const videoLimit = entry.reservedBytes ?? props.attachmentLimits?.maxBytes;
   const imageLimit = props.attachmentLimits?.maxImageBytes;
   if (videoLimit !== undefined && file.type.startsWith("video/") && file.size > videoLimit) {
-    // Waiting for consent (and time queued for an encoder) is not a stalled file read.
     setProcessing(false);
     entry.preparation = "offer";
     entry.compress = () => {
@@ -325,7 +387,7 @@ export function readChatAttachmentFile(
       entry.compress = undefined;
       entry.preparation = "compressing";
       reads.updateProgress(entry, 0);
-      void import("./chat-attachment-video.ts")
+      void retryControlUiImport(() => import("./chat-attachment-video.ts"))
         .then(({ compressChatAttachmentVideo }) =>
           compressChatAttachmentVideo(file, videoLimit, preparation.signal, (progress) =>
             reads.updateProgress(entry, Math.max(entry.progress ?? 0, progress * 0.95)),
@@ -333,13 +395,23 @@ export function readChatAttachmentFile(
         )
         .then(readPreparedFile, (error: unknown) => {
           const reason = error instanceof Error ? error.message : "failed";
-          entry.errorMessage =
+          const message =
             reason === "unsupported"
               ? "chat.attachments.compressionUnsupported"
               : reason === "too-large"
                 ? "chat.attachments.compressionTooLarge"
                 : "chat.attachments.compressionFailed";
-          finish("error");
+          finish("error", message, () => {
+            if (
+              signal.aborted ||
+              !uploadsEnabled(props.uploadConfig) ||
+              !reads.retry(entry, file, props.attachmentLimits)
+            ) {
+              return;
+            }
+            readChatAttachmentFile(file, entry, reads, props);
+            entry.compress?.();
+          });
         });
     };
     reads.updateProgress(entry, 0);

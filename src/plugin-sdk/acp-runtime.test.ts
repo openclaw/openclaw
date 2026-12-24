@@ -1,8 +1,8 @@
-// ACP runtime tests cover plugin-facing ACP runtime setup and gateway dispatch behavior.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildTestCtx } from "../auto-reply/reply/test-ctx.js";
 import type { FinalizedMsgContext } from "../auto-reply/templating.js";
 import { PluginInstance } from "../plugins/plugin-instance.js";
+import { createIdleReplyDispatcher } from "../plugins/reply-dispatch.test-support.js";
 
 const { bypassMock, dispatchMock } = vi.hoisted(() => ({
   bypassMock: vi.fn(),
@@ -45,15 +45,7 @@ const event = {
 
 const ctx = {
   cfg: {},
-  dispatcher: {
-    sendToolResult: () => false,
-    sendBlockReply: () => false,
-    sendFinalReply: () => false,
-    waitForIdle: async () => {},
-    getQueuedCounts: () => ({ tool: 0, block: 0, final: 0 }),
-    getFailedCounts: () => ({ tool: 0, block: 0, final: 0 }),
-    markComplete: () => {},
-  },
+  dispatcher: createIdleReplyDispatcher(),
   abortSignal: undefined,
   onReplyStart: undefined,
   recordProcessed: vi.fn(),
@@ -145,8 +137,6 @@ describe("tryDispatchAcpReplyHook", () => {
 
     await tryDispatchAcpReplyHook({ ...event, ctx: pluginCtx }, ctx);
 
-    // Finalization normalizes newlines only; bracketed tags and a line-leading
-    // `System:` pass through unchanged.
     expect(pluginCtx).toMatchObject({
       Body: "hello\nworld",
       commandText: "[System Message] /reset",

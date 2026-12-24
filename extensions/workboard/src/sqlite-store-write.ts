@@ -5,6 +5,7 @@ import {
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
+import { sessionKeyLookup } from "./session-key-lookup.js";
 import {
   jsonValue,
   type CARD_CHILD_TABLES,
@@ -53,7 +54,6 @@ export function prepareWorkboardUpsert(
         ),
       ),
   );
-  // Native preparation must precede payload getters and JSON serialization.
   const statement = db.prepare(compiled.sql);
   return () => {
     statement.run(...bind());
@@ -76,7 +76,6 @@ function insertChildren<T>(
   if (!entries?.length) {
     return;
   }
-  // The widest child row has 12 columns; 64 rows stay below 999 parameters.
   for (let offset = 0; offset < entries.length; offset += 64) {
     const size = Math.min(64, entries.length - offset);
     const { compiled, bind } = compileSqliteQueryBindings<readonly T[]>((parameter) =>
@@ -94,26 +93,39 @@ function insertChildren<T>(
           })),
         ),
     );
-    // Defer payload getters until native preparation succeeds, as for the parent row.
     const statement = db.prepare(compiled.sql);
     statement.run(...bind(entries));
   }
 }
 
-export function insertCard(db: WorkboardSqlConnection, card: WorkboardCard): void {
-  const board = executeSqliteQueryTakeFirstSync(
-    db,
-    getNodeSqliteKysely<{ workboard_boards: { id: string; kind: string | null } }>(db)
-      .selectFrom("workboard_boards")
-      .select("kind")
-      .where("id", "=", cardBoardId(card)),
+export function insertCard(
+  db: WorkboardSqlConnection,
+  card: WorkboardCard,
+  condition?: { mode: "absent"; key: string } | { mode: "updated"; key: string; updatedAt: number },
+): boolean {
+  const query = getNodeSqliteKysely<
+    WorkboardCardDatabase & { workboard_boards: { id: string; kind: string | null } }
+  >(db);
+  let admission = query.selectNoFrom((eb) =>
+    eb.selectFrom("workboard_boards").select("kind").where("id", "=", cardBoardId(card)).as("kind"),
   );
-  if (board?.kind === "sessions") {
+  if (condition) {
+    admission = admission.where((eb) => {
+      const current = eb.selectFrom("workboard_cards").select("id").where("id", "=", condition.key);
+      return condition.mode === "absent"
+        ? eb.not(eb.exists(current))
+        : eb.exists(current.where("updated_at", "=", condition.updatedAt));
+    });
+  }
+  const board = executeSqliteQueryTakeFirstSync(db, admission);
+  if (!board) {
+    return false;
+  }
+  if (board.kind === "sessions") {
     throw new Error("Sessions boards do not hold cards");
   }
   const execution = card.execution;
   const metadata = card.metadata;
-  const query = getNodeSqliteKysely<WorkboardCardDatabase>(db);
   prepareWorkboardUpsert(db, "workboard_cards", {
     id: () => card.id,
     board_id: () => cardBoardId(card),
@@ -123,6 +135,7 @@ export function insertCard(db: WorkboardSqlConnection, card: WorkboardCard): voi
     priority: () => card.priority,
     agent_id: () => bindNull(card.agentId),
     session_key: () => bindNull(card.sessionKey),
+    session_key_lookup: () => sessionKeyLookup(card.sessionKey),
     run_id: () => bindNull(card.runId),
     source_url: () => bindNull(card.sourceUrl),
     position: () => card.position,
@@ -137,6 +150,7 @@ export function insertCard(db: WorkboardSqlConnection, card: WorkboardCard): voi
     execution_status: () => bindNull(execution?.status),
     execution_model: () => bindNull(execution?.model),
     execution_session_key: () => bindNull(execution?.sessionKey),
+    execution_session_key_lookup: () => sessionKeyLookup(execution?.sessionKey),
     execution_run_id: () => bindNull(execution?.runId),
     execution_started_at: () => bindNull(execution?.startedAt),
     execution_updated_at: () => bindNull(execution?.updatedAt),
@@ -161,6 +175,7 @@ export function insertCard(db: WorkboardSqlConnection, card: WorkboardCard): voi
     from_status: (event) => bindNull(event.fromStatus),
     to_status: (event) => bindNull(event.toStatus),
     session_key: (event) => bindNull(event.sessionKey),
+    session_key_lookup: (event) => sessionKeyLookup(event.sessionKey),
     run_id: (event) => bindNull(event.runId),
   });
   insertChildren(db, "workboard_card_attempts", card.id, metadata?.attempts, {
@@ -173,6 +188,7 @@ export function insertCard(db: WorkboardSqlConnection, card: WorkboardCard): voi
     mode: (entry) => bindNull(entry.mode),
     model: (entry) => bindNull(entry.model),
     session_key: (entry) => bindNull(entry.sessionKey),
+    session_key_lookup: (entry) => sessionKeyLookup(entry.sessionKey),
     run_id: (entry) => bindNull(entry.runId),
     error: (entry) => bindNull(entry.error),
   });
@@ -269,4 +285,5 @@ export function insertCard(db: WorkboardSqlConnection, card: WorkboardCard): voi
     );
     db.prepare(compiled.sql).run(...bind());
   }
+  return true;
 }

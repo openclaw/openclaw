@@ -23,8 +23,8 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function inspect(root: string, repair = true, log?: (message: string) => void) {
-  return maintainBackupScratch({ roots: [root], repair, log });
+function inspect(root: string, log?: (message: string) => void) {
+  return maintainBackupScratch({ roots: [root], repair: true, log });
 }
 
 function pauseCreation(root: string) {
@@ -77,7 +77,6 @@ it("reclaims scratch when the platform cannot rename onto an existing directory"
   const nativePlatform = process.platform;
   const platform = vi.spyOn(process, "platform", "get").mockReturnValue(nativePlatform);
   const createRoot = fsSafe.root;
-  // Keep filesystem admission native; emulate Windows only at the retirement move.
   vi.spyOn(fsSafe, "root").mockImplementation(async (...args) => {
     const boundary = await createRoot(...args);
     if (args[0] === root) {
@@ -94,7 +93,6 @@ it("reclaims scratch when the platform cannot rename onto an existing directory"
     }
     return boundary;
   });
-  // A precreated target must reach EPERM even on hosts without Windows ACL helpers.
   vi.spyOn(privateDirs, "createPrivateSqliteTempDirectory").mockImplementation((parent, prefix) =>
     fs.mkdtemp(path.join(parent, prefix)),
   );
@@ -143,7 +141,6 @@ it("rejects replaced scratch after boundary observation without removing either 
     },
   });
   const creating = createScratch(root);
-  // The held creator can reject before the assertion joins its outcome.
   void creating.catch(() => {});
   try {
     const originalDirectory = await entered.promise;
@@ -184,23 +181,16 @@ it("cleans up scratch and preserves its original native token-open failure", asy
       return directory;
     },
   );
-  let scratch: Awaited<ReturnType<typeof createScratch>> | undefined;
-  try {
-    const outcome = await createScratch(root).then(
-      (value) => ({ scratch: value }),
-      (failure: unknown) => ({ failure }),
-    );
-    scratch = "scratch" in outcome ? outcome.scratch : undefined;
-    const failure = "failure" in outcome ? outcome.failure : undefined;
-    expect(nativeFailure).toBeInstanceOf(Error);
-    expect(failure).toBe(nativeFailure);
-    expect(scratch).toBeUndefined();
-    await expect(fs.readdir(root)).resolves.toEqual([]);
-  } finally {
-    if (scratch) {
-      await expect(finishScratch(scratch, () => {})).resolves.toBeUndefined();
-    }
-  }
+  const outcome = await createScratch(root).then(
+    async (scratch) => {
+      await finishScratch(scratch, () => {});
+      return scratch;
+    },
+    (failure: unknown) => failure,
+  );
+  expect(nativeFailure).toBeInstanceOf(Error);
+  expect(outcome).toBe(nativeFailure);
+  await expect(fs.readdir(root)).resolves.toEqual([]);
 });
 
 it.each([
@@ -251,7 +241,7 @@ it.each([
       });
     }
     const log = vi.fn();
-    const report = await inspect(root, true, log);
+    const report = await inspect(root, log);
     expect(observedRemoval).toBe(true);
     if (boundary === "token") {
       expect(open.mock.results.find((result) => result.type === "throw")?.value).toBeInstanceOf(
@@ -306,7 +296,7 @@ it("preserves a symlink target when scratch is replaced after transaction retire
   await expectContents(protectedFile, "unrelated data");
 });
 
-it("preserves retired scratch for maintenance instead of admitting it", async () => {
+it("preserves retired scratch for maintenance and admits only fresh scratch", async () => {
   const root = dirs.make("backup-scratch-admission-");
   const acquire = tokens.acquireSqliteStagingToken;
   let retired: string | undefined;
@@ -317,13 +307,17 @@ it("preserves retired scratch for maintenance instead of admitting it", async ()
     }
     return acquire(directory, mode, options);
   });
-  await expect(createScratch(root)).rejects.toBeInstanceOf(tokens.SqliteStagingRetiredError);
-  const report = await maintainBackupScratch({ roots: [root], repair: true });
-  expect(report.reclaimed).toEqual([retired]);
-  expect(report.active).toEqual([]);
+  const fresh = await createScratch(root);
+  try {
+    expect(fresh.directory).not.toBe(retired);
+    const report = await inspect(root);
+    expect(report).toMatchObject({ reclaimed: [retired], active: [fresh.directory] });
+  } finally {
+    await finishScratch(fresh);
+  }
 });
 
-it("preserves unexpected contents and symbolic links instead of adopting them as scratch", async () => {
+it("preserves unknown contents, legacy scratch, rollback directories and symbolic links", async () => {
   const root = dirs.make("backup-scratch-unknown-");
   const unknown = await createScratch(root);
   unknown.release();
@@ -331,14 +325,43 @@ it("preserves unexpected contents and symbolic links instead of adopting them as
   await fs.writeFile(archive, "published backup");
   const linked = path.join(root, "openclaw-backup-linked");
   await fs.symlink(unknown.directory, linked, linkType);
+  const legacy = path.join(root, "openclaw-backup-Legacy");
+  const rollback = path.join(root, ".openclaw.package-backup-123-456");
+  for (const directory of [legacy, rollback]) {
+    await fs.mkdir(directory);
+    await fs.writeFile(path.join(directory, "archive.tar.gz"), "preserved archive");
+  }
   const report = await inspect(root);
   expect(report.reclaimed).toEqual([]);
-  expect(report.warnings).toHaveLength(2);
+  expect(report.warnings).toHaveLength(3);
   expect(report.warnings).toEqual(
-    expect.arrayContaining([expect.stringContaining(archive), expect.stringContaining(linked)]),
+    expect.arrayContaining(
+      [archive, linked, legacy].map((entry) => expect.stringContaining(entry)),
+    ),
   );
   await expectContents(archive, "published backup");
   await expect(fs.lstat(linked)).resolves.toSatisfy((entry) => entry.isSymbolicLink());
+  for (const directory of [legacy, rollback]) {
+    await expectContents(path.join(directory, "archive.tar.gz"), "preserved archive");
+  }
+});
+
+it("preserves a verifier payload containing a symbolic link", async () => {
+  const root = dirs.make("backup-scratch-verifier-link-");
+  const scratch = await createScratch(root);
+  const input = path.join(root, "input");
+  await fs.mkdir(input);
+  await fs.writeFile(path.join(input, "archive.tar.gz"), "preserved archive");
+  const payload = path.join(scratch.directory, "payload");
+  await fs.mkdir(payload);
+  const link = path.join(payload, "redirected");
+  await fs.symlink(input, link, linkType);
+  scratch.release();
+  const report = await inspect(root);
+  expect(report.reclaimed).toEqual([]);
+  expect(report.warnings).toEqual([expect.stringContaining(link)]);
+  await expectContents(path.join(input, "archive.tar.gz"), "preserved archive");
+  await expect(fs.lstat(link)).resolves.toSatisfy((entry) => entry.isSymbolicLink());
 });
 
 it.each(["admitted", "creating"] as const)(
@@ -385,7 +408,6 @@ it.each(["admitted", "creating"] as const)(
       }
       if (args[0] === journal) {
         inspectedJournal = true;
-        // A live snapshot can commit between the maintainer's readdir and lstat.
         database?.exec("COMMIT");
       }
       return lstat(...args);
@@ -394,7 +416,7 @@ it.each(["admitted", "creating"] as const)(
       if (phase === "admitted") {
         startSnapshot();
       }
-      const report = await inspect(root, true, () => {});
+      const report = await inspect(root, () => {});
       expect(observedMissingToken).toBe(phase === "creating");
       expect(report).toMatchObject({
         warnings: [],
@@ -415,39 +437,6 @@ it.each(["admitted", "creating"] as const)(
     }
   },
 );
-
-it("reclaims abandoned archives while a live transaction protects its files", async () => {
-  const payloadName = "archive.tar.gz";
-  const root = dirs.make("backup-scratch-lifetime-");
-  const abandoned = await createScratch(root);
-  const active = await createScratch(root);
-  const legacy = path.join(root, "openclaw-backup-Legacy");
-  const rollback = path.join(root, ".openclaw.package-backup-123-456");
-  for (const directory of [abandoned.directory, active.directory, legacy, rollback]) {
-    await fs.mkdir(directory, { recursive: true });
-    await fs.writeFile(path.join(directory, payloadName), "synthetic backup input");
-  }
-  abandoned.release();
-  try {
-    const inspection = await inspect(root, false);
-    expect(inspection.reclaimed).toEqual([]);
-    expect(inspection.unchecked).toEqual(
-      expect.arrayContaining([active.directory, abandoned.directory]),
-    );
-    await expectContents(path.join(abandoned.directory, payloadName), "synthetic backup input");
-
-    const repair = await inspect(root);
-    expect(repair.reclaimed).toEqual([abandoned.directory]);
-    expect(repair.active).toEqual([active.directory]);
-    expect(repair.warnings).toEqual([expect.stringContaining(legacy)]);
-    await expect(fs.stat(abandoned.directory)).rejects.toMatchObject({ code: "ENOENT" });
-    for (const directory of [active.directory, legacy, rollback]) {
-      await expectContents(path.join(directory, payloadName), "synthetic backup input");
-    }
-  } finally {
-    await finishScratch(active);
-  }
-});
 
 it("retries retirement after failed payload cleanup", async () => {
   const root = dirs.make("backup-scratch-retry-");

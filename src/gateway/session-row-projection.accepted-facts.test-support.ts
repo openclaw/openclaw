@@ -1,13 +1,13 @@
 import { performance } from "node:perf_hooks";
 import { expect, vi } from "vitest";
 import { seedCanonicalAcpSessionMeta } from "../acp/runtime/session-meta-fixture.test-support.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
 import type { SessionRowDatabaseFacts } from "../config/sessions/session-row-facts.types.js";
 import { addSessionMember } from "../config/sessions/session-sharing-store.native.js";
 import type { InternalSessionEntry, SessionAcpMeta } from "../config/sessions/types.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
-import { createDeferredCore } from "../shared/deferred.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../state/openclaw-agent-db-lifecycle.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -18,7 +18,6 @@ import type { SessionRowProjection } from "./session-row-projection.js";
 import * as rowFixture from "./session-row-projection.read-fixture.test-support.js";
 import * as rowInputs from "./session-utils-row.js";
 
-/** Pause after the real worker read scope has released its request hold. */
 export async function withAcceptedSuffix(
   run: (fixture: {
     projection: SessionRowProjection;
@@ -42,10 +41,7 @@ export async function withAcceptedSuffix(
 ) {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const cfg = {
-      agents: {
-        entries: { main: {} },
-        defaults: { utilityModel: "unit-test/small" },
-      },
+      agents: { entries: { main: {} }, defaults: { utilityModel: "unit-test/small" } },
     };
     setRuntimeConfigSnapshot(cfg);
     const keys = [
@@ -79,7 +75,7 @@ export async function withAcceptedSuffix(
     if (options.acpMeta) {
       seedCanonicalAcpSessionMeta({
         sessionKey: keys[1]!,
-        sessionId: entries[1]!.sessionId,
+        sessionId: suffixEntry.sessionId,
         lifecycleRevision: options.legacyAcp ? undefined : "accepted-lifecycle",
         meta: options.acpMeta,
         now: () => 1,
@@ -92,14 +88,13 @@ export async function withAcceptedSuffix(
     if (options.replacement) {
       replaceSessionEntrySync(
         { ...scope, storePath: replacementPath },
-        { ...entries[1]!, updatedAt: 2, label: "replacement store" },
+        { ...suffixEntry, updatedAt: 2, label: "replacement store" },
       );
       await closeOpenClawAgentDatabaseByPathAsync(replacementPath, "main");
     }
     using _ = rowFixture.holdForeground();
     using projection = await rowFixture.createTestProjection({ cfg, modelCatalog: [] });
-    const paused = createDeferredCore();
-    const release = createDeferredCore();
+    const gate = createEnteredGate();
     let reading: Promise<void> | undefined;
     try {
       await projection.ensureMaterialized();
@@ -141,15 +136,12 @@ export async function withAcceptedSuffix(
           } finally {
             trackingCustody = false;
           }
-          paused.resolve();
-          await release.promise;
+          await gate.hold();
         },
       );
-      const acceptedEntries = entries.map((entry, index) => ({
-        ...entry,
-        updatedAt: 2,
-        label: `accepted-${index}`,
-      }));
+      const acceptedEntries = entries.map((entry, index) =>
+        Object.assign({}, entry, { updatedAt: 2, label: `accepted-${index}` }),
+      );
       for (const [index, sessionKey] of keys.entries()) {
         rowFixture.seedRow(sessionKey, acceptedEntries[index]!);
         sessionChanges.emit({
@@ -160,16 +152,11 @@ export async function withAcceptedSuffix(
         });
       }
       reading = projection.ensureMaterialized();
-      await Promise.race([
-        paused.promise,
-        reading.then(() => {
-          throw new Error("Drain bypassed the released-custody boundary");
-        }),
-      ]);
+      await gate.waitForEntry(reading, "Drain bypassed the released-custody boundary");
       expect(releases).toBe(1);
       const suffix = projection.findBySessionId({
         agentId: "main",
-        sessionId: entries[1]!.sessionId,
+        sessionId: suffixEntry.sessionId,
       })[0]!;
       expect(suffix.pendingDatabaseFacts?.entry.label).toBe("accepted-1");
       expect(suffix.pendingDatabaseFacts?.acpMeta).toEqual(options.acpMeta ?? null);
@@ -189,7 +176,7 @@ export async function withAcceptedSuffix(
         scope,
         entry: acceptedEntries[1]!,
         resume: async () => {
-          release.resolve();
+          gate.release();
           await reading;
         },
         failNextRender: () => {
@@ -199,7 +186,7 @@ export async function withAcceptedSuffix(
         },
       });
     } finally {
-      release.resolve();
+      gate.release();
       await Promise.allSettled(reading ? [reading] : []);
       vi.restoreAllMocks();
     }

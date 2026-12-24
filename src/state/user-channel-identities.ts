@@ -14,12 +14,13 @@ import { executeSqliteQuerySync, executeSqliteQueryTakeFirstSync } from "../infr
 import { generateSecureUuid } from "../infra/secure-random.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { deferSqlitePostCommitPublication } from "../infra/sqlite-post-commit.js";
-import { getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
 import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import type { GatewayAccessGrantRef } from "../plugins/gateway-access-policy.types.js";
 import { updateConfigMachineStateInDatabase } from "./config-machine-state-write.js";
 import { readConfigMachineStateRowInDatabase } from "./config-machine-state.js";
+import { isStateSchemaVersionAtLeast } from "./openclaw-state-db-admission.js";
 import { withExistingOpenClawStateDatabaseReadOnly } from "./openclaw-state-db-readonly.js";
+import { tableExists } from "./openclaw-state-db-schema-helpers.js";
 import {
   runOpenClawStateWriteTransaction,
   type OpenClawStateDatabaseOptions,
@@ -31,8 +32,11 @@ import {
   publishUserProfileAuthorityChange,
 } from "./user-profile-events.js";
 import { selectStoredGitHubIdentities } from "./user-profile-github-identity.js";
+import { assertProfilesAreNotInvitePlaceholders } from "./user-profile-invite-placeholder.js";
 import { publishUserProfilesChange } from "./user-profile-list.js";
+import { openClawIdProfileProvider } from "./user-profile-openclaw-id.types.js";
 import {
+  CHANNEL_IDENTITY_PROVIDER,
   requireResolvedUserProfileMetadataById,
   selectResolvedUserProfileMetadataById,
   selectUserProfileEmails,
@@ -50,8 +54,6 @@ import type {
   UserChannelIdentitySelector,
 } from "./user-profiles.types.js";
 
-// The dot keeps administrator-attested channel links outside Tailscale login namespaces.
-export const CHANNEL_IDENTITY_PROVIDER = "channel.identity";
 const POLICY_KEY = "operator.channelPolicy";
 const configuredPolicySchema = z.strictObject({
   fingerprint: z.string().length(43),
@@ -88,7 +90,6 @@ function matchesPolicy(db: EngineConnection, policy: UserChannelAuthorizationPol
   );
 }
 
-/** Activation and rollback retire old references before their exact authorization policy is published. */
 export function publishUserChannelPolicyInDatabase(
   db: EngineConnection,
   policy: UserChannelAuthorizationPolicy,
@@ -103,7 +104,7 @@ export function publishUserChannelPolicyInDatabase(
       const previous = splitPolicy(current);
       if (
         !isDeepStrictEqual(previous.policy, policy) &&
-        getAdmittedSqliteSchemaFacts(db)?.tables.has("user_profile_identities")
+        tableExists(db, "user_profile_identities")
       ) {
         profiles = executeSqliteQuerySync(
           db,
@@ -135,7 +136,6 @@ export function publishUserChannelPolicyInDatabase(
   return { profiles, channels };
 }
 
-/** The reference names this uninterrupted channel link; it carries no permission by itself. */
 export function authorizeUserChannelIdentityInDatabase(
   db: EngineConnection,
   input: {
@@ -145,10 +145,7 @@ export function authorizeUserChannelIdentityInDatabase(
     grant: GatewayAccessGrantRef | null;
   },
 ): UserChannelAuthorizationReference | undefined {
-  if (
-    (getAdmittedSqliteSchemaFacts(db)?.userVersion ?? 0) < 19 ||
-    !matchesPolicy(db, input.policy)
-  ) {
+  if (!isStateSchemaVersionAtLeast(db, 19) || !matchesPolicy(db, input.policy)) {
     return undefined;
   }
   const subject = userChannelIdentitySubject(input.identity);
@@ -186,7 +183,7 @@ function readAuthorization(
   id: string,
   policy: UserChannelAuthorizationPolicy,
 ) {
-  if ((getAdmittedSqliteSchemaFacts(db)?.userVersion ?? 0) < 19 || !matchesPolicy(db, policy)) {
+  if (!isStateSchemaVersionAtLeast(db, 19) || !matchesPolicy(db, policy)) {
     return undefined;
   }
   const row = executeSqliteQueryTakeFirstSync(
@@ -254,7 +251,6 @@ function publishIdentityChange(db: EngineConnection, profileId: string, subject:
   deferSqlitePostCommitPublication(db, publishUserProfileAliasChange);
 }
 
-/** An administrator attests the remote account belongs to this existing person. */
 export function linkUserChannelIdentity(
   profileId: string,
   identity: UserChannelIdentity,
@@ -272,6 +268,7 @@ export function linkUserChannelIdentity(
         }
         return { profileId: profile.id, identity };
       }
+      assertProfilesAreNotInvitePlaceholders(db, [profile.id]);
       options.beforeChange?.(db);
       executeSqliteQuerySync(
         db,
@@ -291,7 +288,6 @@ export function linkUserChannelIdentity(
   );
 }
 
-/** The expected person prevents a stale unlink from deleting another person's binding. */
 export function unlinkUserChannelIdentity(
   profileId: string,
   identity: UserChannelIdentity,
@@ -326,8 +322,7 @@ export function unlinkUserChannelIdentity(
 }
 
 function hasIdentityTables(db: EngineConnection): boolean {
-  const tables = getAdmittedSqliteSchemaFacts(db)?.tables;
-  return tables?.has("user_profiles") === true && tables.has("user_profile_identities");
+  return tableExists(db, "user_profiles") && tableExists(db, "user_profile_identities");
 }
 
 export function listUserChannelIdentitiesInDatabase(
@@ -354,7 +349,6 @@ export function listUserChannelIdentitiesInDatabase(
   });
 }
 
-/** Reads the current person and login grant subjects; channel links never become login aliases. */
 export function resolveUserChannelIdentityInDatabase(
   db: EngineConnection,
   identity: UserChannelIdentitySelector,
@@ -376,6 +370,10 @@ export function resolveUserChannelIdentityInDatabase(
       } else {
         subject = userChannelIdentitySubject(identity);
       }
+      const nativeIdentity = "authorizationId" in identity ? readIdentity(subject) : identity;
+      if (!nativeIdentity) {
+        return undefined;
+      }
       const link = selectLink(db, subject);
       const profile = link ? selectResolvedUserProfileMetadataById(db, link.profile_id) : undefined;
       if (!profile || profile.id === GATEWAY_OWNER_PROFILE_ID) {
@@ -385,19 +383,21 @@ export function resolveUserChannelIdentityInDatabase(
       const emails = selectUserProfileEmails(db, profile.id);
       const loginEmails = emails.filter((email) => {
         const login = classifyTailscaleLogin(email);
-        // Legacy email-shaped GitHub aliases must not revive a renamed login's grant.
         return login.kind !== "provider" || login.provider !== "github";
       });
-      const providerLogins = executeSqliteQuerySync(
+      const providerIdentities = executeSqliteQuerySync(
         db,
         kysely
           .selectFrom("user_profile_identities")
           .select(["provider", "subject"])
           .where("profile_id", "=", profile.id)
           .where("canonical_login", "is", null),
-      )
-        // Retired attribution rows are not authenticated provider-login aliases.
-        .rows.filter(
+      ).rows;
+      const openclawIdAccountIds = providerIdentities
+        .filter((row) => row.provider === openClawIdProfileProvider)
+        .map((row) => row.subject);
+      const providerLogins = providerIdentities
+        .filter(
           (row) =>
             row.provider !== "github" &&
             row.provider !== "github-attribution" &&
@@ -409,8 +409,10 @@ export function resolveUserChannelIdentityInDatabase(
       const githubLogins =
         githubAccounts?.map((account) => `${account.login.toLowerCase()}@github`) ?? [];
       return {
+        identity: nativeIdentity,
         ...(authorization ? { authorization } : {}),
         profileId: profile.id,
+        ...(openclawIdAccountIds.length ? { openclawIdAccountIds } : {}),
         displayName: profile.display_name,
         role: profile.role ?? null,
         emails,

@@ -1,6 +1,5 @@
-// Session-list title reads: bounded transcript probes plus a watermark-validated
-// cache so list rendering never rescans transcripts that have not changed.
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { projectChatWorkContextForDisplay } from "../chat/work-context.js";
 import {
   readSessionTranscriptBoundedMessageTailPage,
   readSessionTranscriptMessageEventPage,
@@ -11,12 +10,14 @@ import { resolveSessionTranscriptReadTargetCore } from "../config/sessions/sessi
 import type { SessionTranscriptReadScope } from "../config/sessions/session-accessor.types.js";
 import { captureSessionActorStorageOwner } from "../config/sessions/session-actor-storage-binding.js";
 import { captureSessionActorTranscriptRead } from "../config/sessions/session-actor-transcript-read.js";
-import { SessionTranscriptColdError } from "../config/sessions/session-cold-storage-state.js";
 import { resolveSessionStorePathForScope } from "../config/sessions/session-store-path.js";
-import { isSessionTranscriptProjectionUnavailableError } from "../config/sessions/session-transcript-projection-error.js";
+import { SessionTranscriptColdError } from "../config/sessions/session-transcript-cold-error.js";
 import { LruCache } from "../infra/lru-cache.js";
 import { hasInterSessionUserProvenance } from "../sessions/input-provenance.js";
-import { resolveSessionTitleSource } from "../sessions/session-title-source.js";
+import {
+  resolveSessionTitleSource,
+  SESSION_TITLE_OPENING_MAX_CHARS,
+} from "../sessions/session-title-source.js";
 import type { SkillCommandSpec } from "../skills/types.js";
 import { projectSessionDisplayMessage } from "./session-display-projection.js";
 import { sqliteMessageEventWithSeq } from "./session-transcript-entry-message.js";
@@ -25,7 +26,6 @@ import type { SessionTitleFields } from "./session-utils.types.js";
 
 type SessionTitleReadOptions = {
   includeInterSession?: boolean;
-  readOnly?: boolean;
   skillCommands?: SkillCommandSpec[];
 };
 
@@ -33,12 +33,9 @@ const EMPTY_SESSION_TITLE_FIELDS: SessionTitleFields = {
   firstUserMessage: null,
   lastMessagePreview: null,
 };
-// Session-list title probes must not scale with transcript size. Read at most
-// this many active-path messages from either end, widening only once.
 const SQLITE_TITLE_PROBE_INITIAL_MESSAGES = 20;
 const SQLITE_TITLE_PROBE_MAX_MESSAGES = 100;
 const SQLITE_TITLE_TAIL_PROBE_MAX_BYTES = 64 * 1024;
-// Hold a several-thousand-session working set with headroom; entries retain only tokens and bounded text.
 const SQLITE_TITLE_FIELD_CACHE_MAX_ENTRIES = 8192;
 
 type SqliteTitleFieldCacheEntry = ReturnType<typeof readSessionTranscriptWatermark> & {
@@ -50,7 +47,6 @@ type SqliteTitleFieldCacheEntry = ReturnType<typeof readSessionTranscriptWaterma
   lastMessagePreview: string | null;
 };
 
-// Found titles survive appends only while the rewrite generation and visible reset window stay fixed.
 const sqliteTitleFieldCache = new LruCache<SqliteTitleFieldCacheEntry>(
   SQLITE_TITLE_FIELD_CACHE_MAX_ENTRIES,
 );
@@ -60,7 +56,6 @@ function readSqliteTitleProbeRange(
   totalMessages: number,
   start: number,
   endExclusive: number,
-  readOnly?: boolean,
 ): SessionTranscriptMessageEvent[] {
   const end = Math.min(totalMessages, endExclusive);
   const boundedStart = Math.min(Math.max(0, start), end);
@@ -71,7 +66,7 @@ function readSqliteTitleProbeRange(
     maxMessages: end - boundedStart,
     offset: boundedStart,
     offsetFrom: "start",
-    ...(readOnly ? { readOnly } : {}),
+    readOnly: true,
   }).events;
 }
 
@@ -82,7 +77,12 @@ function findFirstTitleUserText(
 ): string | null {
   for (const entry of entries) {
     const message = sqliteMessageEventWithSeq(entry);
-    const projected = projectSessionDisplayMessage(message);
+    if (asOptionalRecord(message)?.excludeFromContext === true) {
+      continue;
+    }
+    const projected = projectSessionDisplayMessage(projectChatWorkContextForDisplay(message), {
+      maxChars: SESSION_TITLE_OPENING_MAX_CHARS,
+    });
     if (
       projected?.role === "user" &&
       (includeInterSession || !hasInterSessionUserProvenance(asOptionalRecord(message)))
@@ -112,26 +112,23 @@ function readSqliteTitleTailProbe(
   scope: SessionTranscriptReadScope,
   maxMessages: number,
   offset: number,
-  readOnly?: boolean,
 ) {
   const page = readSessionTranscriptBoundedMessageTailPage(scope, {
     maxMessages,
     maxBytes: SQLITE_TITLE_TAIL_PROBE_MAX_BYTES,
     offset,
-    ...(readOnly ? { readOnly } : {}),
+    readOnly: true,
   });
   const newest = page.newestContiguousEventCount
     ? page.events.slice(-page.newestContiguousEventCount)
     : [];
   let text = findLastMessageText(newest);
   if (text === null && page.newestContiguousEventCount < page.scannedMessages) {
-    // An omitted message could own the preview. Preserve the existing message-count bound
-    // when the byte-bounded suffix alone cannot establish the newest visible text.
     text = findLastMessageText(
       readSessionTranscriptMessageEventPage(scope, {
         maxMessages,
         offset,
-        ...(readOnly ? { readOnly } : {}),
+        readOnly: true,
       }).events,
     );
   }
@@ -145,8 +142,6 @@ function readSqliteTitleTailProbe(
 }
 
 function copySessionTitleText(text: string | null): string | null {
-  // V8 slices can pin whole transcript payloads behind a short cached preview.
-  // Copy UTF-16 code units so ownership changes without altering lone surrogates.
   return text === null ? null : Buffer.from(text, "utf16le").toString("utf16le");
 }
 
@@ -180,7 +175,7 @@ export function readSessionTitleFieldsFromTranscript(
         : key
           ? memory.owner?.readStorage(key, command, memory.authority)
           : undefined;
-    return result?.fields ?? { ...EMPTY_SESSION_TITLE_FIELDS };
+    return result?.fields ?? EMPTY_SESSION_TITLE_FIELDS;
   }
   const target =
     read?.target ?? resolveSessionTranscriptReadTargetCore(input, resolveSessionStorePathForScope);
@@ -189,10 +184,9 @@ export function readSessionTitleFieldsFromTranscript(
     const cacheKey = `${target.agentId ?? ""}\0${target.sessionId}\0${target.storePath ?? ""}`;
     const watermark = readSessionTranscriptWatermark(scope);
     if (watermark.maxSeq === null) {
-      return { ...EMPTY_SESSION_TITLE_FIELDS };
+      return EMPTY_SESSION_TITLE_FIELDS;
     }
     const variant = opts?.includeInterSession === true ? "includeInterSession" : "default";
-    // Command metadata belongs to this naming attempt, not the stable list cache.
     const entry = opts?.skillCommands ? undefined : sqliteTitleFieldCache.peek(cacheKey);
     const cached = entry?.generation === watermark.generation ? entry : undefined;
     const current = cached?.maxSeq === watermark.maxSeq;
@@ -219,14 +213,13 @@ export function readSessionTitleFieldsFromTranscript(
           maxSeq: cached.maxSeq,
           boundarySeq: cached.boundarySeq,
         }
-      : readSqliteTitleTailProbe(scope, SQLITE_TITLE_PROBE_INITIAL_MESSAGES, 0, opts?.readOnly);
+      : readSqliteTitleTailProbe(scope, SQLITE_TITLE_PROBE_INITIAL_MESSAGES, 0);
     let lastText = tail.text;
     if (!current && !lastText && tail.totalMessages > SQLITE_TITLE_PROBE_INITIAL_MESSAGES) {
       lastText = readSqliteTitleTailProbe(
         scope,
         SQLITE_TITLE_PROBE_MAX_MESSAGES - SQLITE_TITLE_PROBE_INITIAL_MESSAGES,
         SQLITE_TITLE_PROBE_INITIAL_MESSAGES,
-        opts?.readOnly,
       ).text;
     }
     const firstUserMessages =
@@ -236,18 +229,11 @@ export function readSessionTitleFieldsFromTranscript(
     const head = firstUserMessages[variant];
     let firstText = head?.text ?? null;
     let scannedMessages = head?.scannedMessages ?? 0;
-    // A missing title can appear on append. Inspect only new rows within the bounded head.
     for (const limit of [SQLITE_TITLE_PROBE_INITIAL_MESSAGES, SQLITE_TITLE_PROBE_MAX_MESSAGES]) {
       const end = Math.min(tail.totalMessages, limit);
       if (!firstText && scannedMessages < end) {
         firstText = findFirstTitleUserText(
-          readSqliteTitleProbeRange(
-            scope,
-            tail.totalMessages,
-            scannedMessages,
-            end,
-            opts?.readOnly,
-          ),
+          readSqliteTitleProbeRange(scope, tail.totalMessages, scannedMessages, end),
           opts?.includeInterSession === true,
           opts?.skillCommands,
         );
@@ -259,7 +245,6 @@ export function readSessionTitleFieldsFromTranscript(
       lastMessagePreview: copySessionTitleText(lastText),
     };
     firstUserMessages[variant] = { text: fields.firstUserMessage, scannedMessages };
-    // Retain only the watermark and bounded strings, never the probe's transcript payloads.
     if (!opts?.skillCommands) {
       sqliteTitleFieldCache.set(cacheKey, {
         generation: tail.generation,
@@ -270,20 +255,11 @@ export function readSessionTitleFieldsFromTranscript(
         lastMessagePreview: fields.lastMessagePreview,
       });
     }
-    return { ...fields };
+    return fields;
   } catch (error) {
-    if (opts?.readOnly && isSessionTranscriptProjectionUnavailableError(error)) {
-      // A read worker returns this to the host that owns projection reconciliation.
+    if (!(error instanceof SessionTranscriptColdError)) {
       throw error;
     }
-    if (
-      !isSessionTranscriptProjectionUnavailableError(error) &&
-      !(error instanceof SessionTranscriptColdError)
-    ) {
-      throw error;
-    }
-    // Optional titles must not restore cold payloads. Do not cache nulls under the preserved
-    // watermark: restoration and projection reconciliation can make these fields available again.
-    return { ...EMPTY_SESSION_TITLE_FIELDS };
+    return EMPTY_SESSION_TITLE_FIELDS;
   }
 }

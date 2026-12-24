@@ -4,6 +4,8 @@ import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { flushDiagnosticsTimeline } from "../infra/diagnostics-timeline.js";
+import { expectPartialCall } from "../test-utils/expect-partial-call.js";
+import { expectText } from "../test-utils/text-assertions.js";
 import { ExpectedCliError, formatCliJsonFailure } from "./failure-output.js";
 import { registerPluginsCli } from "./plugins-cli.js";
 import {
@@ -146,21 +148,19 @@ describe("plugins marketplace entries", () => {
     );
     await marketplaceCommand(["entries", "--feed-profile", "acme", "--offline", "--json"]);
     expect(loadFeed).toHaveBeenCalledWith({ feedProfile: "acme", offline: true });
-    expect(runtime.writeJson).toHaveBeenCalledWith(
-      expect.objectContaining({
-        source: "hosted-snapshot",
-        entryCount: 1,
-        entries: [
-          expect.objectContaining({
-            id: "acme-calendar",
-            label: "Acme Calendar",
-            name: "@acme/calendar",
-            version: "1.2.3",
-            install: expect.objectContaining({ npmSpec: "@acme/calendar@1.2.3" }),
-          }),
-        ],
-      }),
-    );
+    expectPartialCall(runtime.writeJson, {
+      source: "hosted-snapshot",
+      entryCount: 1,
+      entries: [
+        expect.objectContaining({
+          id: "acme-calendar",
+          label: "Acme Calendar",
+          name: "@acme/calendar",
+          version: "1.2.3",
+          install: expect.objectContaining({ npmSpec: "@acme/calendar@1.2.3" }),
+        }),
+      ],
+    });
   });
 
   it.each(["metadata", "override"])(
@@ -238,13 +238,11 @@ describe("plugins marketplace refresh", () => {
         requireSnapshotWrite: true,
       });
       expect(mocks.pluginLifecycleGateway).not.toHaveBeenCalled();
-      expect(runtime.writeJson).toHaveBeenCalledWith(
-        expect.objectContaining({
-          source: "hosted",
-          entries: 1,
-          metadata: expect.objectContaining({ checksum: "sha256:abcdef" }),
-        }),
-      );
+      expectPartialCall(runtime.writeJson, {
+        source: "hosted",
+        entries: 1,
+        metadata: expect.objectContaining({ checksum: "sha256:abcdef" }),
+      });
       expect(runtime.log).not.toHaveBeenCalled();
       expect(runtime.error).toHaveBeenCalledWith(
         "Marketplace catalog saved for the next Gateway start.",
@@ -373,6 +371,41 @@ describe("plugins marketplace list", () => {
       expect(runtime.error).not.toHaveBeenCalled();
     },
   );
+
+  it("sanitizes terminal control characters in human output but not JSON", async () => {
+    const injected = {
+      name: "Market\u001b]0;marketplace-title-pwned\u0007place",
+      version: "1.0.0",
+      plugins: [
+        {
+          name: "\u001b[31mred-plugin\u001b[0m",
+          version: "\u001b[32m1.2.3\u001b[0m",
+          description: "drops \r\n\u0007bell and \u001b[2J clear",
+          source: { kind: "path", path: "./plugins/demo" },
+        },
+      ],
+    };
+    mocks.listMarketplacePlugins.mockImplementationOnce(async () => ({
+      ok: true,
+      sourceLabel: source,
+      manifest: injected,
+    }));
+
+    await list(source, { json: true });
+    expect(runtime.writeJson).toHaveBeenCalledExactlyOnceWith({ source, ...injected });
+    expect(runtime.log).not.toHaveBeenCalled();
+
+    vi.clearAllMocks();
+    mocks.listMarketplacePlugins.mockImplementationOnce(async () => ({
+      ok: true,
+      sourceLabel: source,
+      manifest: injected,
+    }));
+    await list(source, { json: false });
+    const human = runtime.log.mock.calls.map(([line]) => String(line)).join("\n");
+    expectText(human, [], ["\u001b", "\u0007"]);
+    expectText(human, ["Marketplace", "red-plugin", "v1.2.3", "drops \\r\\nbell and  clear"]);
+  });
 
   it("hands quiet failures to the canonical JSON error renderer", async () => {
     const message = "mock git remote unavailable";

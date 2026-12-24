@@ -1,4 +1,3 @@
-// GPT-Live backend bridge over the Frameless Bidi WebSocket protocol used by Codex realtime v3.
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import type { PluginLogger } from "openclaw/plugin-sdk/plugin-entry";
 import {
@@ -15,7 +14,10 @@ import {
 import type { RawData } from "ws";
 import type { OpenAIRealtimeHost } from "./realtime-host.js";
 import { OpenAILiveDelegationQueue } from "./realtime-live-delegation-queue.js";
-import { assertOpenAIQuicksilverPcmOutput } from "./realtime-quicksilver-audio-buffer.js";
+import {
+  assertOpenAIQuicksilverPcmOutput,
+  closeOpenAIQuicksilverAudioOutput,
+} from "./realtime-quicksilver-audio-buffer.js";
 import { buildOpenAIQuicksilverDelegationPrompt } from "./realtime-quicksilver-instructions.js";
 import {
   captureOpenAIQuicksilverTransportEvent,
@@ -95,17 +97,8 @@ export class OpenAIQuicksilverVoiceBridge implements RealtimeVoiceBridge {
     if (this.lifecycle.currentConnection() && this.lifecycle.phase() !== "terminal") {
       throw new Error("GPT-Live audio output must be configured before connecting");
     }
-    this.closeAudioOutput();
+    this.audioOutput = closeOpenAIQuicksilverAudioOutput(this.audioOutput);
     this.audioOutput = output;
-  }
-
-  private closeAudioOutput(): void {
-    if (!this.audioOutput) {
-      return;
-    }
-    Atomics.store(new Int32Array(this.audioOutput.state), 0, 1);
-    this.audioOutput.port.close();
-    this.audioOutput = undefined;
   }
 
   async connect(): Promise<void> {
@@ -203,7 +196,6 @@ export class OpenAIQuicksilverVoiceBridge implements RealtimeVoiceBridge {
       if (!this.lifecycle.acceptsEvents(connection) || ready.ready) {
         return;
       }
-      // Settle the provider error before lifecycle failure aborts the connection.
       ready.reject(new Error(projectOpenAIQuicksilverErrorMessage("transport")));
       this.failLifecycle(connection);
       this.closeSocket(reason, connected.socket);
@@ -356,7 +348,7 @@ export class OpenAIQuicksilverVoiceBridge implements RealtimeVoiceBridge {
   acknowledgeMark(_markName?: string): void {}
 
   close(): void | Promise<void> {
-    this.closeAudioOutput();
+    this.audioOutput = closeOpenAIQuicksilverAudioOutput(this.audioOutput);
     const connection = this.lifecycle.currentConnection();
     if (!this.lifecycle.cancel()) {
       return this.closing?.connection === connection ? this.closing?.completion : undefined;
@@ -465,7 +457,6 @@ export class OpenAIQuicksilverVoiceBridge implements RealtimeVoiceBridge {
       }
       return;
     }
-    // Audio frames are consumed by the media worker, never by the control plane.
     if (event.kind === "audio") {
       return;
     }
@@ -685,7 +676,7 @@ export class OpenAIQuicksilverVoiceBridge implements RealtimeVoiceBridge {
   }
 
   private resetTerminalState(): void {
-    this.closeAudioOutput();
+    this.audioOutput = closeOpenAIQuicksilverAudioOutput(this.audioOutput);
     this.socket?.stopAudio();
     this.delegations?.stop();
     this.delegations = undefined;
@@ -699,9 +690,7 @@ export class OpenAIQuicksilverVoiceBridge implements RealtimeVoiceBridge {
   ): void {
     try {
       socket?.close(1000, reason);
-    } catch {
-      // Closing is best effort once the bridge reaches a terminal state.
-    }
+    } catch {}
   }
 
   private notifyClose(

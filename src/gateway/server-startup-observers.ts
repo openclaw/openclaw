@@ -1,69 +1,20 @@
 import { setImmediate as nextTurn } from "node:timers/promises";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { formatErrorMessageForDisplay } from "../infra/error-diagnostics.js";
-import { formatErrorMessageWithCode } from "../infra/errors.js";
+import { runWithMainThreadTaskStep } from "../infra/main-thread-stall.js";
 import type { PluginHookGatewayCronService } from "../plugins/hook-gateway.types.js";
 import type { createHookRunner } from "../plugins/hooks.js";
 import type { PluginRegistry } from "../plugins/registry.js";
-import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import {
   getGatewayRestartDrainSignal,
   runWithGatewayIndependentRootWorkAdmission,
 } from "../process/gateway-work-admission.js";
 import { sweepSessionStateWatchNotices } from "../sessions/session-state-events.js";
-import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import type { GatewayContextResolver } from "./server-methods/types.js";
 import { measureStartup, type GatewayStartupTrace } from "./server-startup-trace.js";
 
-// Startup only needs orphan marking; keep resume and delivery runtime out of the pre-channel path.
-const loadMainSessionRestartRecoveryMarkingModule = createLazyRuntimeModule(
-  () => import("../agents/main-session-recovery/main-session-restart-recovery-marking.js"),
-);
+type SubagentRegistryActivation = (resolveGatewayContext: GatewayContextResolver) => Promise<void>;
 
-/** Mark predecessors before channels admit work, independently of plugin registration. */
-export async function markGatewayStartupMainSessionOrphans(
-  params: {
-    gatewayPluginConfigAtStart: OpenClawConfig;
-    isRestartRecoverySuppressed: () => boolean;
-    scheduler: { signal: AbortSignal };
-    startupTrace?: GatewayStartupTrace;
-    log: { warn: (message: string) => void };
-  },
-  startupCheckedStorePaths: Set<string>,
-): Promise<void> {
-  await measureStartup(params.startupTrace, "sidecars.main-session-recovery", async () => {
-    try {
-      if (params.scheduler.signal.aborted || params.isRestartRecoverySuppressed()) {
-        return;
-      }
-      const { markStartupOrphanedMainSessionsForRecovery } = await measureStartup(
-        params.startupTrace,
-        "sidecars.main-session-recovery-load",
-        loadMainSessionRestartRecoveryMarkingModule,
-      );
-      if (params.scheduler.signal.aborted || params.isRestartRecoverySuppressed()) {
-        return;
-      }
-      await measureStartup(params.startupTrace, "sidecars.main-session-recovery-scan", () =>
-        markStartupOrphanedMainSessionsForRecovery({
-          cfg: params.gatewayPluginConfigAtStart,
-          startupCheckedStorePaths,
-        }),
-      );
-    } catch (err) {
-      params.log.warn(
-        `main-session startup orphan marking failed before channel startup: ${String(err)}`,
-      );
-    }
-  });
-}
-
-type SubagentRegistryActivation = (
-  resolveGatewayContext: GatewayContextResolver,
-  startupTrace?: GatewayStartupTrace,
-) => void | Promise<void>;
-
-/** The tracked post-ready tail owns recovery and observers until their original work settles. */
 export async function runGatewayStartupObservers(params: {
   registry: PluginRegistry;
   resolveGatewayContext: GatewayContextResolver;
@@ -76,9 +27,7 @@ export async function runGatewayStartupObservers(params: {
   workspaceDir: string;
   getCron: () => PluginHookGatewayCronService | undefined;
   isClosing?: () => boolean;
-  waitForPostReadyWork?: () => Promise<void>;
-  onSubagentRecoverySettled?: () => void;
-  unlockStartupMethods?: () => void;
+  unlockStartupMethods?: () => void | Promise<void>;
   startupTrace?: GatewayStartupTrace;
   log: { warn: (message: string) => void };
   logHooks: {
@@ -90,8 +39,8 @@ export async function runGatewayStartupObservers(params: {
     ...args: Parameters<typeof createHookRunner>
   ) => ReturnType<typeof createHookRunner> | Promise<ReturnType<typeof createHookRunner>>;
   refreshLatestUpdateRestartSentinel: () => Promise<unknown>;
+  startDurableProcesses?: () => Promise<void>;
 }): Promise<void> {
-  await params.waitForPostReadyWork?.();
   if (params.signal.aborted || params.isClosing?.()) {
     return;
   }
@@ -99,91 +48,73 @@ export async function runGatewayStartupObservers(params: {
   if (params.signal.aborted || params.isClosing?.()) {
     return;
   }
-  const recovery = runWithGatewayIndependentRootWorkAdmission(
+  await runWithGatewayIndependentRootWorkAdmission(
     async () => {
       const context = params.resolveGatewayContext();
-      if (context && !params.signal.aborted && !params.isClosing?.()) {
+      if (!context || params.signal.aborted || params.isClosing?.()) {
+        return;
+      }
+      if (params.startDurableProcesses) {
+        await measureStartup(
+          params.startupTrace,
+          "post-attach.durable-processes",
+          params.startDurableProcesses,
+        );
+      }
+      await measureStartup(params.startupTrace, "post-attach.agent-deletions", async () => {
         const { resumeAgentDeletions } = await import("./server-agent-deletion-recovery.js");
         await resumeAgentDeletions(context, params.signal);
-      }
-      await measureStartup(params.startupTrace, "sidecars.subagent-recovery", async () => {
-        // Each recovery owner retains its pending agents. Their waits must not
-        // serialize unrelated recovery, and shutdown still joins every tail.
-        const outcomes = await Promise.allSettled([
-          (async () => {
-            if (context && !params.signal.aborted && !params.isClosing?.()) {
-              try {
-                await measureStartup(
-                  params.startupTrace,
-                  "sidecars.delivery-recovery",
-                  async () => {
-                    const { recoverSessionSendDeliveries } =
-                      await import("./session-send-recovery.js");
-                    await recoverSessionSendDeliveries(context, params.signal, params.startupTrace);
-                  },
-                );
-              } catch (error) {
-                if (!params.signal.aborted) {
-                  params.log.warn(
-                    `Session delivery restart recovery could not complete; saved inputs remain available: ${formatErrorMessageForDisplay(error, formatErrorMessageWithCode(error))}`,
-                  );
-                }
-              }
-            }
-          })(),
-          (async () => {
-            if (!params.signal.aborted && !params.isClosing?.()) {
-              await measureStartup(params.startupTrace, "sidecars.exec-recovery", async () => {
-                try {
-                  const { recoverExecExitNotifications } =
-                    await import("../agents/bash-tools.exec-notify.js");
-                  await withPluginRuntimeGatewayContextResolver(
-                    params.resolveGatewayContext,
-                    () => recoverExecExitNotifications(params.config, params.signal),
-                    { inheritRequestScope: false },
-                  );
-                } catch (error) {
-                  if (!params.signal.aborted) {
-                    params.log.warn(`Exec restart notifications remain pending: ${String(error)}`);
-                  }
-                }
-              });
-            }
-          })(),
-          (async () => {
-            const activateSubagentRegistry = await measureStartup(
-              params.startupTrace,
-              "sidecars.subagent-load",
-              params.loadSubagentRegistryActivation,
-            );
-            if (!params.signal.aborted && params.isClosing?.() !== true) {
-              await measureStartup(params.startupTrace, "sidecars.subagent-activation", () =>
-                activateSubagentRegistry(params.resolveGatewayContext, params.startupTrace),
-              );
-            }
-          })(),
-        ]);
-        for (const outcome of outcomes) {
-          if (outcome.status === "rejected") {
-            throw outcome.reason;
-          }
-        }
       });
+      const activateSubagentRegistry = await params.loadSubagentRegistryActivation();
+      if (params.signal.aborted || params.isClosing?.()) {
+        return;
+      }
+      await measureStartup(params.startupTrace, "post-attach.subagent-registry", () =>
+        activateSubagentRegistry(params.resolveGatewayContext),
+      );
+      if (params.signal.aborted || params.isClosing?.()) {
+        return;
+      }
+      const { resumeMarkedSessions } = await import("./session-restart-resume.js");
+      // Unlock fires from inside restart recovery; the span ends there, not when recovery ends.
+      const discovered = createDeferredCore();
+      const discovery = measureStartup(
+        params.startupTrace,
+        "post-attach.restart-discovery",
+        () => discovered.promise,
+      ).catch(() => {}); // The recovery call below reports the failure.
+      const unlock = async () => {
+        discovered.resolve();
+        await discovery;
+        if (!params.signal.aborted && !params.isClosing?.()) {
+          await params.unlockStartupMethods?.();
+        }
+      };
+      try {
+        await runWithMainThreadTaskStep("startup:session-resume", () =>
+          resumeMarkedSessions({
+            context,
+            signal: params.signal,
+            log: params.log,
+            onPrepared: unlock,
+          }),
+        );
+      } catch (error) {
+        // No effect once discovery has finished; later recovery failures keep its span.
+        discovered.reject(error);
+        params.signal.throwIfAborted();
+        params.log.warn(`Restart resume discovery failed: ${String(error)}`);
+        await unlock();
+      } finally {
+        discovered.resolve();
+      }
     },
-    "startup:subagent-recovery",
+    "startup:session-resume",
     params.signal,
-  )
-    .catch((err: unknown) => {
-      if (!params.signal.aborted && !params.isClosing?.()) {
-        params.log.warn(`subagent restart recovery failed to activate: ${String(err)}`);
-      }
-    })
-    .finally(() => {
-      if (params.isClosing?.() !== true) {
-        params.unlockStartupMethods?.();
-      }
-      params.onSubagentRecoverySettled?.();
-    });
+  );
+  if (params.signal.aborted || params.isClosing?.()) {
+    return;
+  }
   const sentinelRefresh = runWithGatewayIndependentRootWorkAdmission(
     async () => {
       await measureStartup(params.startupTrace, "post-attach.update-sentinel", async () => {
@@ -231,7 +162,6 @@ export async function runGatewayStartupObservers(params: {
       params.log.warn(`gateway_start hook failed: ${String(err)}`);
     });
   } finally {
-    // Independent observers overlap, but shutdown joins all accepted startup work.
-    await Promise.all([sentinelRefresh, recovery]);
+    await sentinelRefresh;
   }
 }

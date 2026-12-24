@@ -12,14 +12,13 @@ type OpenClawCodingToolsOptions = NonNullable<
 >;
 type OpenClawSandboxContext = Awaited<ReturnType<typeof resolveSandboxContext>>;
 
-/** Constructs through the live host while preserving the originating cron authority scope. */
 export function createCodexHostToolSurface(
   params: Pick<
     EmbeddedRunAttemptParamsV2,
     "hostCapabilities" | "cronCreatorAuthorityCapability" | "runId"
   >,
   options: OpenClawCodingToolsOptions,
-  bindingOptions: Readonly<{ cwd: string }>,
+  bindingOptions: Readonly<{ cwd: string; nativeLocalExecution?: true }>,
   resolveCronCreatorToolAuthority?: Parameters<
     typeof runWithCronCreatorAuthorityCapabilityResolver
   >[0]["resolve"],
@@ -41,7 +40,6 @@ export function createCodexHostToolSurface(
     : construct();
 }
 
-/** Keeps node filesystem and process ownership on its native exec-server. */
 export function resolveCodexToolConstructionPlan(
   sandbox: OpenClawSandboxContext | undefined,
   nativeToolSurfaceEnabled: boolean | undefined,

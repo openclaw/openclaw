@@ -7,18 +7,23 @@ import type { SqliteWorkerOperationAdmission } from "../../infra/sqlite-worker-o
 import { createSqliteWorkerWriteAdmission } from "../../infra/sqlite-worker-store.js";
 import { AsyncWorkScope, trackAsyncWork } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { createChangeListeners } from "../../shared/listeners.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { runOpenClawStateWorkerOperation } from "../../state/openclaw-state-worker-store.js";
 import {
   capturePersonalCredentialAuthority,
   withPersonalCredentialPublication,
 } from "../../state/user-model-account-authority.js";
+import { parseUserModelAuthProfileId } from "../../state/user-model-account-id.js";
 import {
   normalizeUserModelAuthProfile,
   registerUserModelAuthProfileSecrets,
 } from "../../state/user-model-accounts.js";
+import { captureUserProfileModelAccountLinksAuthority } from "../../state/user-profile-events.js";
+import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { AUTH_STORE_VERSION } from "./constants.js";
 import { observeCanonicalAuthProfileCredentials } from "./credential-observation.js";
+import { isFailedOAuthRefreshFence } from "./oauth-refresh-marker.js";
 import { assertPersonalAuthProfileRuntime } from "./runtime-scope.js";
 import type {
   AuthProfileCredential,
@@ -26,11 +31,28 @@ import type {
   OAuthCredential,
   UserModelAuthProfile,
 } from "./types.js";
+import { hasPermanentSignInFailure } from "./usage-state.js";
+
+export const personalSignInChanges = createChangeListeners();
+
+export function personalSignInStatus({ credential, usageStats }: UserModelAuthProfile) {
+  const expiresAt =
+    credential.type === "oauth"
+      ? credential.refreshExpiresAt
+      : credential.type === "token"
+        ? credential.expires
+        : undefined;
+  const rejected =
+    (credential.type === "oauth" && isFailedOAuthRefreshFence(credential)) ||
+    hasPermanentSignInFailure(usageStats);
+  return { expiresAt, rejected };
+}
 
 export type PersonalAuthProfileStore = {
   databasePath: string;
   read(): Promise<AuthProfileStore>;
   readCurrentCredential(this: void): AuthProfileCredential | undefined;
+  captureRefreshAuthority(): Promise<() => void>;
   update(
     updater: (store: AuthProfileStore) => boolean,
     assertCurrent?: () => void,
@@ -41,7 +63,6 @@ export type PersonalAuthProfileStore = {
   ): Promise<OAuthCredential>;
 };
 
-/** Retain the original actor through provider preparation, acceptance, and detached settlement. */
 export function withPersonalAuthProfileStore<T>(
   profileId: string,
   consume: (owner: PersonalAuthProfileStore) => Promise<T>,
@@ -83,7 +104,6 @@ export function withPersonalAuthProfileStore<T>(
           });
           assertCurrent();
           authority.observe(profile?.credential);
-          // Recovery can prepare a replacement without reviving previously retained readers.
           owner.readCurrentCredential = authority.readCurrentCredential;
           return profile;
         };
@@ -93,6 +113,42 @@ export function withPersonalAuthProfileStore<T>(
             throw new Error("Personal model account credential has not been prepared");
           },
           read: async () => asStore(await readProfile()),
+          async captureRefreshAuthority() {
+            const locator = parseUserModelAuthProfileId(profileId);
+            if (!locator) {
+              throw new Error("Personal refresh requires an exact account ID");
+            }
+            const locatorCurrent = captureUserProfileModelAccountLinksAuthority(
+              context.admission,
+              locator.ownerProfileId,
+            );
+            const catalog = await prepareUserProfileCatalog({
+              path: context.admission.databasePath,
+              env: context.environment,
+            });
+            try {
+              const canonical = catalog.readCurrentIdentity(locator.ownerProfileId);
+              if (!canonical) {
+                throw new Error("Personal refresh requires a current account owner");
+              }
+              const canonicalCurrent =
+                canonical.profileId === locator.ownerProfileId
+                  ? locatorCurrent
+                  : captureUserProfileModelAccountLinksAuthority(
+                      context.admission,
+                      canonical.profileId,
+                    );
+              const assertRefreshCurrent = () => {
+                if (!locatorCurrent() || !canonicalCurrent()) {
+                  throw new Error("Personal model account selection changed during refresh");
+                }
+              };
+              assertRefreshCurrent();
+              return assertRefreshCurrent;
+            } finally {
+              catalog.release();
+            }
+          },
           async update(updater, assertUpdateCurrent) {
             const expected = await readProfile();
             const store = asStore(expected ? structuredClone(expected) : undefined);
@@ -105,7 +161,6 @@ export function withPersonalAuthProfileStore<T>(
                 "Personal model accounts must be disconnected through their profile owner.",
               );
             }
-            // The updater may retain its draft; reconciliation owns the dispatched postimage.
             const next = normalizeUserModelAuthProfile({
               credential,
               usageStats: store.usageStats?.[profileId],
@@ -125,6 +180,13 @@ export function withPersonalAuthProfileStore<T>(
               },
               [context.admission.databasePath],
             );
+            const committed = (profile: UserModelAuthProfile) => {
+              const before = personalSignInStatus(expected);
+              if (!isDeepStrictEqual(before, personalSignInStatus(profile))) {
+                personalSignInChanges.publish();
+              }
+              return asStore(profile);
+            };
             try {
               const updated = await runOpenClawStateWorkerOperation(
                 context,
@@ -145,14 +207,14 @@ export function withPersonalAuthProfileStore<T>(
               if (!updated) {
                 throw new Error("Personal model account changed during its prepared update");
               }
-              return asStore(updated);
+              return committed(updated);
             } catch (error) {
               if (
                 isRecord(nativeAdmission?.committed?.facts) &&
                 nativeAdmission.committed.facts.digest === digest &&
                 hasSqliteWorkerOutcomeUnknown(error)
               ) {
-                return asStore(next);
+                return committed(next);
               }
               throw error;
             }
@@ -164,7 +226,6 @@ export function withPersonalAuthProfileStore<T>(
             }
             assertCurrent();
             assertSelectionCurrent?.(prepared);
-            // Credential writers publish before settlement; acceptance needs no database turn.
             if (!isDeepStrictEqual(owner.readCurrentCredential(), prepared)) {
               throw new Error("Personal model account changed during provider preparation");
             }

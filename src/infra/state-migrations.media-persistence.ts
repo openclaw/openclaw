@@ -1,12 +1,3 @@
-import fs from "node:fs";
-import path from "node:path";
-import { readRegularFileSync } from "@openclaw/fs-safe/advanced";
-import { replaceFileAtomicSync } from "@openclaw/fs-safe/atomic";
-import {
-  decodeSessionArchiveBytes,
-  readSessionArchiveContentSync,
-  SESSION_ARCHIVE_ZSTD_SUFFIX,
-} from "../config/sessions/archive-compression.js";
 import { resolveSqliteTranscriptArchiveDirectory } from "../config/sessions/session-accessor.sqlite-scope.js";
 import { reconcileSessionTranscriptIndexInTransaction } from "../config/sessions/session-transcript-index.js";
 import {
@@ -49,7 +40,8 @@ import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
   clearOpenClawAgentDatabaseOpenFailure,
 } from "../state/openclaw-agent-db.js";
-import { OPENCLAW_AGENT_FTS_SCHEMAS } from "../state/openclaw-agent-fts-schema.js";
+import { AGENT_FTS_SCHEMAS } from "../state/openclaw-agent-fts-schema.js";
+import { repairSessionWindowOrphans } from "../state/openclaw-agent-session-window-repair.js";
 import { readOpenClawDatabaseQuarantineFailure } from "../state/openclaw-quarantine-store.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "../state/openclaw-state-db.js";
@@ -63,22 +55,31 @@ import {
   enableNodeSqliteKyselyStatementCache,
 } from "./kysely-sync.js";
 import { openNodeSqliteDatabase } from "./node-sqlite.js";
+import { formatSchemaMigrationFailure, SCHEMA_RECOVERY } from "./schema-migration-diagnostics.js";
+import { readSqliteDatabaseIntegrityVerification } from "./sqlite-database-admission.js";
 import {
   backupDoctorSqliteRepair,
-  repairDoctorSqliteIndexCorruption,
+  repairDoctorSqliteIndexCorruptionAsync,
 } from "./sqlite-index-recovery.js";
 import { repairCanonicalSqliteIndexes } from "./sqlite-index-schema.js";
 import { runSqliteIntegrityOperationInWorker } from "./sqlite-integrity-operation.js";
-import { assertSqliteIntegrity, isTerminalSqliteIntegrityError } from "./sqlite-integrity.js";
+import {
+  assertSqliteIntegrity,
+  isTerminalSqliteIntegrityError,
+  sqliteIntegrityCheckSteps,
+} from "./sqlite-integrity.js";
 import { configureSqliteMaintenanceCache } from "./sqlite-maintenance-cache.js";
 import { refreshSqlitePlannerStatistics } from "./sqlite-planner-statistics.js";
-import { resolveSqliteInspectionSignal } from "./sqlite-readonly-worker.js";
+import { resolveSqliteInspectionSignal } from "./sqlite-readonly-worker-context.js";
 import { runSqliteImmediateTransactionSync } from "./sqlite-transaction.js";
 import { readSqliteUserVersion } from "./sqlite-user-version.js";
+import { planUnchangedAgentDatabases } from "./state-migrations.agent-database-plan.js";
 import { createMigrationDatabaseHandle } from "./state-migrations.agent-database.js";
 import { formatAgentDatabaseCorruptionRepairHint } from "./state-migrations.agent-owner-guidance.js";
 import { recoverMisplacedAgentDatabaseCopies } from "./state-migrations.agent-owner-recovery.js";
+import { migrateLegacyTranscriptArchiveFiles } from "./state-migrations.media-persistence-archive-source.js";
 import {
+  mediaRowsNeedMigration,
   scanTranscriptRows,
   scanTrajectoryRows,
 } from "./state-migrations.media-persistence-database.js";
@@ -87,7 +88,6 @@ import {
   inspectPostgresMediaPersistence,
 } from "./state-migrations.media-persistence-inspection.js";
 import {
-  listTranscriptArchives,
   prepareAgentDatabaseMigrationDiscovery,
   agentDatabaseMigrationAdvisory,
   resolveAgentDatabaseMigrationTargets,
@@ -95,16 +95,15 @@ import {
   type PreparedAgentDatabaseMigrationDiscovery,
 } from "./state-migrations.media-persistence-targets.js";
 import { transformMediaArchiveContent } from "./state-migrations.media-persistence-transform.js";
-import { repairDoctorSessionWindowOrphans } from "./state-migrations.session-window-repair.js";
 import {
-  encodeArchiveContent,
   MEDIA_ARCHIVE_VERIFICATION_KEY,
   migrateCanonicalTranscriptArchives,
 } from "./state-migrations.transcript-directives-archives.js";
 import type { MigrationMessages } from "./state-migrations.types.js";
+import { createUpdateErrorFact } from "./update-failure-facts.js";
+import { Utf8InputError } from "./utf8-input.js";
 
 const PREVIOUS_MEDIA_SCHEMA_VERSION = AGENT_MEDIA_SCHEMA_VERSION - 1;
-const ARCHIVE_TEMP_MARKER = ".media-retirement";
 
 type MediaMigrationDatabase = Pick<OpenClawAgentKyselyDatabase, "schema_meta">;
 
@@ -118,19 +117,19 @@ async function migrateAgentDatabase(params: {
   preparedArchives?: ReadonlySet<string>;
   migratedFromVersion?: number;
   integrityCheck?: "quick" | "full";
+  sessionEntryStatePrepared: boolean;
 }) {
   if (agentEngineInput()) {
     return inspectPostgresMediaPersistence(params);
   }
-  const database = openNodeSqliteDatabase(params.pathname);
-  const nativeVersionMigration = params.migratedFromVersion !== undefined && !agentEngineInput();
+  const { pathname, integrityCheck: check, migratedFromVersion } = params;
+  const database = openNodeSqliteDatabase(pathname);
   const schemaWarnings: string[] = [];
   const schemaOptions = {
     agentId: params.agentId,
     path: params.pathname,
     env: params.env,
     integrityCheck: params.integrityCheck,
-    // Register with the admitted handle; registering after close revokes its proof.
     register: true,
     onMigrationWarning: (warning: string) => schemaWarnings.push(warning),
   };
@@ -165,8 +164,6 @@ async function migrateAgentDatabase(params: {
         allowStartupIndexRepair: true,
       })
     ) {
-      // Unchanged stores keep their clean-close proof. Explicit Doctor owns
-      // content repairs; an update only prepares stores needing migration.
       registerOpenClawAgentDatabase(schemaOptions);
       return {
         deferred: true,
@@ -178,10 +175,33 @@ async function migrateAgentDatabase(params: {
         finalVersion: userVersion,
       };
     }
-    if (!nativeVersionMigration) {
+    // Only a checked Doctor run may repair a quarantined store; unchecked reads can spin on corrupt B-trees.
+    const quarantined =
+      !check &&
+      readOpenClawDatabaseQuarantineFailure("agent", params.pathname, {
+        env: params.env,
+        fresh: true,
+      });
+    if (quarantined) {
+      throw quarantined;
+    }
+    if (migratedFromVersion === undefined) {
       invalidateOpenClawAgentDatabaseIntegrityBeforeMutation(params.pathname);
     }
-    const initialVersion = params.migratedFromVersion ?? userVersion;
+    const initialVersion = migratedFromVersion ?? userVersion;
+    let preserved = false;
+    const prepareRewrite = async () => {
+      if (!preserved) {
+        const backup = await backupDoctorSqliteRepair(params.pathname, "media-persistence");
+        assertAgentDatabaseMaintenanceAuthority(params.maintenance);
+        preserved = true;
+        params.changes.push(`Saved pre-repair SQLite backup: ${backup}`);
+      }
+    };
+    if (userVersion <= PREVIOUS_MEDIA_SCHEMA_VERSION) {
+      assertAgentDatabaseMaintenanceAuthority(params.maintenance);
+      await prepareRewrite();
+    }
     const prepareSchema = async () => {
       userVersion = readSqliteUserVersion(database);
       if (userVersion <= PREVIOUS_MEDIA_SCHEMA_VERSION) {
@@ -197,14 +217,12 @@ async function migrateAgentDatabase(params: {
         );
       }
       if (userVersion >= AGENT_MEDIA_SCHEMA_VERSION) {
-        // The canonical owner admits supported versions and converges additive schema.
-        if (params.migratedFromVersion !== undefined) {
-          // The version phase verified this file under the same Doctor custody.
-          // Only ordinary additive maintenance remains before readers can open it.
+        if (migratedFromVersion !== undefined) {
+          if (check && !readSqliteDatabaseIntegrityVerification(database)) {
+            await runSchema(sqliteIntegrityCheckSteps(database, pathname, undefined, { check }));
+          }
           ensureOpenClawAgentSchema(database, params.agentId, params.pathname);
-          const admittedDb = nativeVersionMigration
-            ? admitOpenClawAgentDatabaseSchema(database, schemaOptions)
-            : undefined;
+          const admittedDb = admitOpenClawAgentDatabaseSchema(database, schemaOptions);
           registerOpenClawAgentDatabase({ ...schemaOptions, admittedDb });
         } else {
           await runSchema(ensureOpenClawAgentDatabaseSchemaSteps(database, schemaOptions));
@@ -219,21 +237,21 @@ async function migrateAgentDatabase(params: {
       if (!(error instanceof Error) || !isTerminalSqliteIntegrityError(error)) {
         throw error;
       }
-      // Only proven integrity failure needs Doctor's preserving repair transaction.
       const assertCurrent = () => {
         assertAgentDatabaseMaintenanceAuthority(params.maintenance);
         assertOpenClawAgentDatabaseOwner(database, params);
       };
-      integrityChanges = repairDoctorSqliteIndexCorruption(database, params.pathname, {
-        ftsSchemas: OPENCLAW_AGENT_FTS_SCHEMAS,
+      integrityChanges = await repairDoctorSqliteIndexCorruptionAsync(database, params.pathname, {
+        ftsSchemas: AGENT_FTS_SCHEMAS,
         label: `agent ${params.agentId}`,
         assertCurrent,
       });
       if (integrityChanges.length === 0) {
-        integrityChanges = repairDoctorSessionWindowOrphans(
+        integrityChanges = repairSessionWindowOrphans(
           database,
           params.pathname,
           assertCurrent,
+          true,
         );
       }
       params.changes.push(...integrityChanges);
@@ -241,11 +259,12 @@ async function migrateAgentDatabase(params: {
     }
     if (
       integrityChanges.length > 0 ||
-      agentDatabaseLifecycle.terminal.peek(params.pathname) ||
-      readOpenClawDatabaseQuarantineFailure("agent", params.pathname, {
-        env: params.env,
-        fresh: true,
-      })
+      (check &&
+        (agentDatabaseLifecycle.terminal.peek(params.pathname) ||
+          readOpenClawDatabaseQuarantineFailure("agent", params.pathname, {
+            env: params.env,
+            fresh: true,
+          })))
     ) {
       runSqliteImmediateTransactionSync(
         database,
@@ -268,10 +287,21 @@ async function migrateAgentDatabase(params: {
       );
     }
     if (initialVersion >= AGENT_MEDIA_SCHEMA_VERSION && userVersion > initialVersion) {
-      // Version migrations own only their declared tables. Historical content
-      // repair remains a separate same-version Doctor operation.
       return {
         deferred: true,
+        rewrittenSessions: 0,
+        rewrittenTrajectoryRows: 0,
+        rewrittenArchives: 0,
+        warnings: schemaWarnings,
+        initialVersion,
+        finalVersion: userVersion,
+      };
+    }
+    const legacyTextStorage = userVersion < AGENT_STORAGE_SCHEMA_VERSION;
+    if (!legacyTextStorage && !params.sessionEntryStatePrepared) {
+      return {
+        deferred: true,
+        entryStatePreparationRequired: true,
         rewrittenSessions: 0,
         rewrittenTrajectoryRows: 0,
         rewrittenArchives: 0,
@@ -298,49 +328,54 @@ async function migrateAgentDatabase(params: {
     const schemaSql = getOpenClawAgentMigrationSchema(userVersion);
     if (userVersion === PREVIOUS_MEDIA_SCHEMA_VERSION) {
       repairCanonicalSqliteIndexes(database, params.pathname, schemaSql, {
-        integrity: { check: params.integrityCheck ?? "quick" },
+        integrity: params.integrityCheck ? { check: params.integrityCheck } : undefined,
         validateAfterRepair: () =>
           assertOpenClawAgentSchemaContains(database, params.pathname, schemaSql, schemaMode),
       });
     }
     assertOpenClawAgentSchemaContains(database, params.pathname, schemaSql, schemaMode);
-    const legacyTextStorage = userVersion < AGENT_STORAGE_SCHEMA_VERSION;
     const db = getNodeSqliteKysely<MediaMigrationDatabase>(database);
     let rewritten = { rewrittenSessions: 0, rewrittenTrajectoryRows: 0 };
-    let preserved = false;
-    const beforeRewrite = () => {
-      if (!preserved) {
-        const backup = backupDoctorSqliteRepair(params.pathname, "media-persistence");
-        preserved = true;
-        params.changes.push(`Saved pre-repair SQLite backup: ${backup}`);
-      }
-    };
     if (mediaSchemaUpgrade || !hasMediaRowsMigrationReceipt(database)) {
       const changedLegacySessions = new Set<string>();
       const owner = createMigrationDatabaseHandle(database, params.agentId, params.pathname);
+      const needsRowRewrite =
+        preserved ||
+        (await mediaRowsNeedMigration(database, params.pathname, {
+          transcriptLegacyTextStorage: legacyTextStorage,
+          trajectoryLegacyTextStorage: userVersion < AGENT_TRAJECTORY_STORAGE_SCHEMA_VERSION,
+          signal:
+            resolveSqliteInspectionSignal(params.maintenance.signal) ?? params.maintenance.signal,
+        }));
+      assertAgentDatabaseMaintenanceAuthority(params.maintenance);
+      if (needsRowRewrite) {
+        await prepareRewrite();
+      }
       rewritten = runSqliteImmediateTransactionSync(
         database,
         () => {
           assertAgentDatabaseMaintenanceAuthority(params.maintenance);
           assertMediaSchemaMigration();
-          const rewrittenSessions = scanTranscriptRows({
-            database,
-            pathname: params.pathname,
-            writer: owner,
-            legacyTextStorage,
-            beforeRewrite,
-            onChangedSession: legacyTextStorage
-              ? (sessionId) => {
-                  changedLegacySessions.add(sessionId);
-                }
-              : undefined,
-          });
-          const rewrittenTrajectoryRows = scanTrajectoryRows({
-            database,
-            pathname: params.pathname,
-            legacyTextStorage: userVersion < AGENT_TRAJECTORY_STORAGE_SCHEMA_VERSION,
-            beforeRewrite,
-          });
+          const rewrittenSessions = needsRowRewrite
+            ? scanTranscriptRows({
+                database,
+                pathname: params.pathname,
+                writer: owner,
+                legacyTextStorage,
+                onChangedSession: legacyTextStorage
+                  ? (sessionId) => {
+                      changedLegacySessions.add(sessionId);
+                    }
+                  : undefined,
+              })
+            : 0;
+          const rewrittenTrajectoryRows = needsRowRewrite
+            ? scanTrajectoryRows({
+                database,
+                pathname: params.pathname,
+                legacyTextStorage: userVersion < AGENT_TRAJECTORY_STORAGE_SCHEMA_VERSION,
+              })
+            : 0;
           if (mediaSchemaUpgrade) {
             database.exec(`PRAGMA user_version = ${AGENT_MEDIA_SCHEMA_VERSION};`);
             executeSqliteQuerySync(
@@ -355,8 +390,6 @@ async function migrateAgentDatabase(params: {
                 .where("meta_key", "=", "primary"),
             );
           }
-          // Current writers canonicalize media. Unsupported direct writes after
-          // completion do not reopen this historical pass.
           const now = Date.now();
           executeSqliteQuerySync(
             database,
@@ -414,7 +447,7 @@ async function migrateAgentDatabase(params: {
       start: { generation: "", sessionId: "" },
       verification: { key: MEDIA_ARCHIVE_VERIFICATION_KEY, prepared: params.preparedArchives },
       onArchive: (archivePath) => params.canonicalArchivePaths.add(archivePath),
-      beforeRewrite,
+      prepareRewrite,
       transformLine: transformMediaArchiveContent,
     });
     refreshSqlitePlannerStatistics(database);
@@ -431,64 +464,17 @@ async function migrateAgentDatabase(params: {
   }
 }
 
-function archiveSourceMatches(
-  filePath: string,
-  expected: ReturnType<typeof readRegularFileSync>,
-): boolean {
-  try {
-    const current = readRegularFileSync({ filePath });
-    return (
-      current.exactIdentity.dev === expected.exactIdentity.dev &&
-      current.exactIdentity.ino === expected.exactIdentity.ino &&
-      current.stat.mtimeMs === expected.stat.mtimeMs &&
-      current.stat.size === expected.stat.size &&
-      current.buffer.equals(expected.buffer)
-    );
-  } catch {
-    return false;
-  }
-}
-
-function migrateTranscriptArchive(filePath: string): boolean {
-  const source = readRegularFileSync({ filePath });
-  const compressed = filePath.endsWith(SESSION_ARCHIVE_ZSTD_SUFFIX);
-  const content = decodeSessionArchiveBytes(source.buffer, compressed);
-  const transformed = transformMediaArchiveContent(content, filePath);
-  if (!transformed.changed) {
-    return false;
-  }
-  const codec = compressed ? "zstd" : "identity";
-  const encoded = encodeArchiveContent(transformed.content, codec, filePath);
-  replaceFileAtomicSync({
-    filePath,
-    content: encoded,
-    preserveExistingMode: true,
-    syncParentDir: true,
-    syncTempFile: true,
-    tempPrefix: `${path.basename(filePath)}${ARCHIVE_TEMP_MARKER}`,
-    beforeRename: ({ tempPath }) => {
-      if (!archiveSourceMatches(filePath, source)) {
-        throw new Error(`${filePath} changed before atomic media migration replacement`);
-      }
-      const staged = decodeSessionArchiveBytes(fs.readFileSync(tempPath), compressed);
-      if (staged !== transformed.content) {
-        throw new Error(`${filePath} failed codec readback before replacement`);
-      }
-    },
-  });
-  if (readSessionArchiveContentSync(filePath) !== transformed.content) {
-    throw new Error(`${filePath} failed codec readback after replacement`);
-  }
-  return true;
-}
-
-/** Doctor-only migration from top-level Media* transcript fields to canonical facts. */
 export async function migrateLegacyMediaPersistence(
   params: {
     configuredAgentDatabaseTargets?: readonly { agentId: string; path: string }[];
     preparedDiscovery?: PreparedAgentDatabaseMigrationDiscovery;
     integrityCheck?: "quick" | "full";
     onPreparedRepairTargets?: (targets: readonly AgentDatabaseMigrationTarget[]) => void;
+    onAdmittedTargets?: (targets: readonly AgentDatabaseMigrationTarget[]) => void;
+    isSessionEntryStatePrepared?: (target: AgentDatabaseMigrationTarget) => boolean;
+    prepareSessionEntryState?: (
+      target: AgentDatabaseMigrationTarget,
+    ) => Promise<{ completed: boolean; changes: string[] }>;
     env?: NodeJS.ProcessEnv;
   } = {},
 ): Promise<MigrationMessages> {
@@ -498,20 +484,52 @@ export async function migrateLegacyMediaPersistence(
   const changes: string[] = [];
   const warnings: string[] = [];
   const notices: string[] = [];
+  let leaseLoss: MigrationMessages["leaseLoss"];
   let recoverableWarningCount = 0;
   const refusedAgentDatabasePaths: string[] = [];
+  const refusedArchiveDirectories = new Set<string>();
   const recoveredAgentDatabasePaths = new Set<string>();
   const preparedRepairTargets: AgentDatabaseMigrationTarget[] = [];
+  const admittedTargets: AgentDatabaseMigrationTarget[] = [];
   try {
     const preparedDiscovery = prepareAgentDatabaseMigrationDiscovery({
       env,
       configuredAgentDatabaseTargets: params.configuredAgentDatabaseTargets ?? [],
       preparedDiscovery: params.preparedDiscovery,
     });
+    for (const corrupt of preparedDiscovery.discovery.corruptTargets) {
+      refusedAgentDatabasePaths.push(corrupt.path);
+      refusedArchiveDirectories.add(resolveSqliteTranscriptArchiveDirectory(corrupt));
+      warnings.push(
+        formatSchemaMigrationFailure(
+          "Skipped agent database migration",
+          corrupt.path,
+          corrupt.refusal,
+        ),
+      );
+      notices.push(corrupt.refusal.refusal.repairHint);
+    }
     const advisory = agentDatabaseMigrationAdvisory(preparedDiscovery.discovery);
     if (advisory) {
       params.onPreparedRepairTargets?.([]);
       return advisory;
+    }
+    const unchanged = await planUnchangedAgentDatabases({
+      env,
+      configuredAgentDatabaseTargets: params.configuredAgentDatabaseTargets ?? [],
+      preparedDiscovery,
+      integrityCheck: params.integrityCheck,
+      isSessionEntryStatePrepared: params.prepareSessionEntryState
+        ? (target) => params.isSessionEntryStatePrepared?.(target) === true
+        : undefined,
+    });
+    const recordUnchanged = (entry: AgentDatabaseMigrationTarget) => {
+      preparedRepairTargets.push(entry);
+      admittedTargets.push(entry);
+    };
+    if (unchanged.all) {
+      unchanged.targets.forEach(recordUnchanged);
+      return finish();
     }
     const { discovery, recoveries } = await withAgentDatabaseMaintenanceLease(
       { env, processBound: true },
@@ -551,7 +569,6 @@ export async function migrateLegacyMediaPersistence(
     const seenPaths = new Set<string>();
     const archiveDirectories = new Set<string>();
     const canonicalArchivePaths = new Set<string>();
-    const refusedArchiveDirectories = new Set<string>();
     for (const entry of discovery.targets) {
       inspectionSignal?.throwIfAborted();
       const pathname = entry.path;
@@ -574,10 +591,13 @@ export async function migrateLegacyMediaPersistence(
         continue;
       }
       seenPaths.add(entry.realPath);
+      if (unchanged.has(entry)) {
+        recordUnchanged(entry);
+        continue;
+      }
       try {
-        const preparedForRepair = await withAgentDatabaseMaintenanceLease(
-          { env, processBound: true },
-          async (maintenance) => {
+        const migrateWithLease = (sessionEntryStatePrepared: boolean) =>
+          withAgentDatabaseMaintenanceLease({ env, processBound: true }, async (maintenance) => {
             const result = await migrateAgentDatabase({
               agentId: entry.agentId,
               changes,
@@ -590,120 +610,116 @@ export async function migrateLegacyMediaPersistence(
               migratedFromVersion: preparedDiscovery.versionMigrations?.find(
                 (migration) => migration.path === pathname,
               )?.foundVersion,
+              sessionEntryStatePrepared,
             });
             maintenance.assertOwned();
-            if (!result.deferred) {
-              archiveDirectories.add(
-                resolveSqliteTranscriptArchiveDirectory({
-                  agentId: entry.agentId,
-                  path: pathname,
-                }),
-              );
-            }
-            warnings.push(...result.warnings);
-            recoverableWarningCount += result.warnings.length;
-            const schemaAdvanced = result.finalVersion > result.initialVersion;
-            if (
-              schemaAdvanced &&
-              !preparedDiscovery.versionMigrations?.some((migration) => migration.path === pathname)
-            ) {
-              changes.push(
-                `Upgraded agent database schema in ${pathname}: v${result.initialVersion} -> v${result.finalVersion}.`,
-              );
-            }
-            if (result.rewrittenSessions > 0 || result.rewrittenTrajectoryRows > 0) {
-              changes.push(
-                `Migrated media persistence in ${pathname}: ${result.rewrittenSessions} transcript session(s), ${result.rewrittenTrajectoryRows} trajectory row(s), schema v${OPENCLAW_AGENT_SCHEMA_VERSION}.`,
-              );
-            }
-            if (result.rewrittenArchives > 0) {
-              changes.push(
-                `Migrated canonical transcript archive media in ${pathname}: ${result.rewrittenArchives} archive(s).`,
-              );
-            }
-            // Only a version-only advance postpones the following Doctor repairs.
-            return !result.deferred || !schemaAdvanced;
-          },
+            return result;
+          });
+        let result = await migrateWithLease(
+          !params.prepareSessionEntryState || params.isSessionEntryStatePrepared?.(entry) === true,
         );
-        if (preparedForRepair) {
+        if ("entryStatePreparationRequired" in result && params.prepareSessionEntryState) {
+          const preparation = await params.prepareSessionEntryState(entry);
+          changes.push(...preparation.changes);
+          if (preparation.completed) {
+            const resumed = await migrateWithLease(true);
+            result = {
+              ...resumed,
+              warnings: [...result.warnings, ...resumed.warnings],
+            };
+          }
+        }
+        if (!result.deferred) {
+          archiveDirectories.add(
+            resolveSqliteTranscriptArchiveDirectory({
+              agentId: entry.agentId,
+              path: pathname,
+            }),
+          );
+        }
+        warnings.push(...result.warnings);
+        recoverableWarningCount += result.warnings.length;
+        const schemaAdvanced = result.finalVersion > result.initialVersion;
+        if (
+          schemaAdvanced &&
+          !preparedDiscovery.versionMigrations?.some((migration) => migration.path === pathname)
+        ) {
+          changes.push(
+            `Upgraded agent database schema in ${pathname}: v${result.initialVersion} -> v${result.finalVersion}.`,
+          );
+        }
+        if (result.rewrittenSessions > 0 || result.rewrittenTrajectoryRows > 0) {
+          changes.push(
+            `Migrated media persistence in ${pathname}: ${result.rewrittenSessions} transcript session(s), ${result.rewrittenTrajectoryRows} trajectory row(s), schema v${OPENCLAW_AGENT_SCHEMA_VERSION}.`,
+          );
+        }
+        if (result.rewrittenArchives > 0) {
+          changes.push(
+            `Migrated canonical transcript archive media in ${pathname}: ${result.rewrittenArchives} archive(s).`,
+          );
+        }
+        if (result.finalVersion === OPENCLAW_AGENT_SCHEMA_VERSION) {
+          admittedTargets.push(entry);
+        }
+        if (!result.deferred || !schemaAdvanced) {
           preparedRepairTargets.push(entry);
         }
       } catch (error) {
         if (inspectionSignal?.aborted && error === inspectionSignal.reason) {
           throw error;
         }
-        // An unverified database may own files in this directory. Never fall
-        // back to file-only repair after its canonical archive repair refuses.
+        leaseLoss ??= createUpdateErrorFact("media-persistence", error, env).leaseLoss;
         refusedArchiveDirectories.add(
           resolveSqliteTranscriptArchiveDirectory({ agentId: entry.agentId, path: pathname }),
         );
-        warnings.push(`Skipped agent database migration for ${pathname}: ${String(error)}`);
+        warnings.push(
+          formatSchemaMigrationFailure("Skipped agent database migration", pathname, error),
+        );
+        recoverableWarningCount += Number(error instanceof Utf8InputError);
         const repairHint = formatAgentDatabaseCorruptionRepairHint(entry.agentId, error);
-        if (repairHint) {
-          notices.push(repairHint);
-        }
+        notices.push(repairHint ?? SCHEMA_RECOVERY);
       }
     }
 
     if (archiveDirectories.size > 0) {
-      await withAgentDatabaseMaintenanceLease({ env, processBound: true }, async (maintenance) => {
-        for (const directory of archiveDirectories) {
-          inspectionSignal?.throwIfAborted();
-          if (refusedArchiveDirectories.has(directory)) {
-            continue;
-          }
-          let archives: string[];
-          try {
-            archives = listTranscriptArchives(directory);
-          } catch (error) {
-            warnings.push(
-              `Could not enumerate transcript archives in ${directory}: ${String(error)}`,
-            );
-            recoverableWarningCount += 1;
-            continue;
-          }
-          for (const archive of archives) {
-            inspectionSignal?.throwIfAborted();
-            if (canonicalArchivePaths.has(path.resolve(archive))) {
-              continue;
-            }
-            try {
-              maintenance.renew?.();
-              if (migrateTranscriptArchive(archive)) {
-                changes.push(`Migrated archived transcript media in ${archive}.`);
-              }
-            } catch (error) {
-              if (inspectionSignal?.aborted && error === inspectionSignal.reason) {
-                throw error;
-              }
-              warnings.push(
-                `Skipped archived transcript media migration for ${archive}: ${String(error)}`,
-              );
-              recoverableWarningCount += 1;
-            }
-          }
-        }
+      const files = await migrateLegacyTranscriptArchiveFiles({
+        env,
+        directories: archiveDirectories,
+        refused: refusedArchiveDirectories,
+        canonical: canonicalArchivePaths,
+        changes,
+        warnings,
+        signal: inspectionSignal,
       });
+      recoverableWarningCount += files.recoverableWarnings;
+      leaseLoss ??= files.leaseLoss;
     }
   } catch (error) {
     if (inspectionSignal?.aborted && error === inspectionSignal.reason) {
       throw error;
     }
     warnings.push(`Agent database maintenance deferred: ${formatErrorMessage(error)}`);
+    leaseLoss ??= createUpdateErrorFact("media-persistence", error, env).leaseLoss;
   }
-  params.onPreparedRepairTargets?.(preparedRepairTargets);
-  return {
-    changes,
-    warnings,
-    ...(notices.length > 0 ? { notices } : {}),
-    ...(recoveredAgentDatabasePaths.size > 0
-      ? { recoveredAgentDatabasePaths: [...recoveredAgentDatabasePaths] }
-      : {}),
-    ...(warnings.length > 0 && warnings.length === recoverableWarningCount
-      ? { warningDisposition: "recoverable" as const }
-      : warnings.length === recoverableWarningCount + refusedAgentDatabasePaths.length &&
-          refusedAgentDatabasePaths.length > 0
-        ? { refusedAgentDatabasePaths }
+  return finish();
+
+  function finish(): MigrationMessages {
+    params.onPreparedRepairTargets?.(preparedRepairTargets);
+    params.onAdmittedTargets?.(admittedTargets);
+    return {
+      changes,
+      warnings,
+      ...(leaseLoss ? { leaseLoss } : {}),
+      ...(notices.length > 0 ? { notices } : {}),
+      ...(recoveredAgentDatabasePaths.size > 0
+        ? { recoveredAgentDatabasePaths: [...recoveredAgentDatabasePaths] }
         : {}),
-  };
+      ...(warnings.length > 0 && warnings.length === recoverableWarningCount
+        ? { warningDisposition: "recoverable" as const }
+        : warnings.length === recoverableWarningCount + refusedAgentDatabasePaths.length &&
+            refusedAgentDatabasePaths.length > 0
+          ? { refusedAgentDatabasePaths }
+          : {}),
+    };
+  }
 }

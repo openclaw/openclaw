@@ -5,18 +5,13 @@ import {
 import { getChannelPlugin } from "../../channels/plugins/index.js";
 import { getLoadedChannelPluginForRead } from "../../channels/plugins/registry-loaded.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
-import type { ChannelDirectoryEntryKind, ChannelId } from "../../channels/plugins/types.public.js";
+import type {
+  ChannelDirectoryEntryKind,
+  ChannelId,
+  ChannelMessageActionName,
+} from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { getActivePluginChannelRegistryVersion } from "../../plugins/runtime.js";
 import { captureChannelReadAuthority } from "../../shared/channel-read-authority.js";
-
-type TargetNormalizer = ((raw: string) => string | undefined) | undefined;
-type TargetNormalizerCacheEntry = {
-  version: number;
-  normalizer: TargetNormalizer;
-};
-
-const targetNormalizerCacheByChannelId = new Map<string, TargetNormalizerCacheEntry>();
 
 function resolveChannelPluginForTargetRead(channelId: ChannelId): ChannelPlugin | undefined {
   return getLoadedChannelPluginForRead(channelId) ?? getChannelPlugin(channelId);
@@ -65,28 +60,6 @@ export function resolveReservedTargetLiteral(params: {
     : undefined;
 }
 
-function resolveTargetNormalizer(
-  channelId: ChannelId,
-  preparedPlugin?: ChannelPlugin,
-): TargetNormalizer {
-  if (preparedPlugin) {
-    return preparedPlugin.messaging?.normalizeTarget;
-  }
-  const version = getActivePluginChannelRegistryVersion();
-  const cached = targetNormalizerCacheByChannelId.get(channelId);
-  if (cached && cached.version === version) {
-    return cached.normalizer;
-  }
-  // Plugin channel metadata is process-stable between registry version bumps.
-  const plugin = resolveChannelPluginForTargetRead(channelId);
-  const normalizer = plugin?.messaging?.normalizeTarget;
-  targetNormalizerCacheByChannelId.set(channelId, {
-    version,
-    normalizer,
-  });
-  return normalizer;
-}
-
 export function normalizeTargetForProvider(
   provider: string,
   raw = "",
@@ -97,7 +70,9 @@ export function normalizeTargetForProvider(
     return undefined;
   }
   const providerId = normalizeOptionalLowercaseString(provider);
-  const normalizer = providerId ? resolveTargetNormalizer(providerId, plugin) : undefined;
+  const normalizer = providerId
+    ? (plugin ?? resolveChannelPluginForTargetRead(providerId))?.messaging?.normalizeTarget
+    : undefined;
   return normalizeOptionalString(normalizer?.(raw) ?? fallback);
 }
 
@@ -135,8 +110,6 @@ export function looksLikeTargetId(params: {
   const lookup = (params.plugin ?? resolveChannelPluginForTargetRead(params.channel))?.messaging
     ?.targetResolver?.looksLikeId;
   if (lookup) {
-    // Plugin heuristics win so provider-specific ids do not fall through to
-    // generic phone/mention checks.
     return lookup(params.raw, normalizedInput ?? params.raw);
   }
   return (
@@ -153,6 +126,7 @@ export async function maybeResolvePluginMessagingTarget(params: {
   input: string;
   accountId?: string | null;
   preferredKind?: ChannelDirectoryEntryKind;
+  messageAction?: ChannelMessageActionName;
   requireIdLike?: boolean;
   plugin?: ChannelPlugin;
 }): Promise<ResolvedPluginMessagingTarget | undefined> {
@@ -183,6 +157,7 @@ export async function maybeResolvePluginMessagingTarget(params: {
     input: normalizedInput.raw,
     normalized: normalizedInput.normalized,
     preferredKind: params.preferredKind,
+    ...(params.messageAction ? { messageAction: params.messageAction } : {}),
   });
   if (!resolved) {
     return undefined;

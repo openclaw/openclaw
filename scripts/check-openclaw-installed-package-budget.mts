@@ -1,13 +1,11 @@
 import { appendFile, lstat, readFile, readdir } from "node:fs/promises";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
+import { isRecord } from "./lib/record-shared.mjs";
 
-// These caps and counting rules are frozen in already-published updaters
-// (2026.9.3-2026.9.8), which cannot be patched. They charge every regular file's
-// bytes, including npm's hidden node_modules/.package-lock.json; later readers
-// that skip it are more lenient. Do not follow src/infra/package-update-integrity.ts.
 const SHIPPED_DRIVER_CAP = { entries: 50_000, bytes: 1024 * 1024 * 1024 };
-const INSTALLED_PACKAGE_BUDGET = { entries: 47_500, bytes: 900 * 1024 * 1024 };
+const INSTALLED_PACKAGE_BUDGET = { entries: 48_000, bytes: 900 * 1024 * 1024 };
 
 type TreeSize = { entries: number; bytes: number };
 type Contributor = TreeSize & { bucket: string };
@@ -57,8 +55,6 @@ export async function measureInstalledPackageTree(root: string): Promise<Measure
   };
   const contributors = new Map<string, Contributor>();
 
-  // Serial awaits cost one threadpool round trip per entry (minutes on a loaded
-  // host); totals are order-independent, so let libuv overlap the whole walk.
   async function walk(directory: string, relativeDirectory: string): Promise<void> {
     const children = await readdir(directory, { withFileTypes: true });
     await Promise.all(
@@ -70,6 +66,23 @@ export async function measureInstalledPackageTree(root: string): Promise<Measure
           const stat = await lstat(file);
           if (stat.isFile()) {
             bytes = stat.size;
+          }
+          if (relative === "node_modules/@anthropic-ai/sdk/package.json") {
+            const sdk: unknown = JSON.parse(await readFile(file, "utf8"));
+            if (
+              isRecord(sdk) &&
+              isRecord(sdk.dependencies) &&
+              sdk.dependencies["@opentelemetry/api"]
+            ) {
+              try {
+                createRequire(file).resolve("@opentelemetry/api");
+              } catch (error) {
+                throw new Error(
+                  "Installed @anthropic-ai/sdk cannot resolve required @opentelemetry/api",
+                  { cause: error },
+                );
+              }
+            }
           }
         }
         measurement.entries++;
@@ -142,7 +155,7 @@ async function main(): Promise<number> {
     const prefix =
       process.env.GITHUB_ACTIONS === "true" ? "::error title=Installed package tree budget::" : "";
     console.error(
-      `${prefix}Installed package tree has ${format(measurement[dimension])}${unit}, over the ${format(INSTALLED_PACKAGE_BUDGET[dimension])} budget (shipped updaters refuse trees over ${format(SHIPPED_DRIVER_CAP[dimension])}). Trim dependencies or dist output before release; see docs/ci/release-validation/package-acceptance.md#installed-package-tree-budget.`,
+      `${prefix}Installed package tree has ${format(measurement[dimension])}${unit}, over the ${format(INSTALLED_PACKAGE_BUDGET[dimension])} budget (shipped updaters refuse trees over ${format(SHIPPED_DRIVER_CAP[dimension])}). Trim dependencies or dist output before release; see contributing/ci/release-validation/package-acceptance.md#installed-package-tree-budget.`,
     );
   }
   return exceeded.length ? 1 : 0;

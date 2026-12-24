@@ -1,9 +1,9 @@
+import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
 import { normalizeTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import { isMessagingToolSendAction } from "../../agents/embedded-agent-messaging.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import { normalizeAgentPlanSteps } from "../../channels/streaming.js";
-import { logVerbose } from "../../globals.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { PreparedReplyTranscriptStart } from "../get-reply-options.types.js";
 import type { ReplyPayload } from "../types.js";
@@ -14,10 +14,17 @@ import {
   createCompactionHookNoticePayload,
   createCompactionNoticePayload,
   formatCompactionModelRef,
+  deliverCompactionNoticePayload as deliverNotice,
 } from "./compaction-notice.js";
+import { resolveSessionReplyMessageId } from "./reply-message-id.js";
 
 const agentCompactionLog = createSubsystemLogger("auto-reply/compaction");
 const CODEX_APP_SERVER_COMPACTION_BACKEND = "codex-app-server";
+
+export type CompactionNoticeState = {
+  enabled: boolean;
+  boundedContextSent?: true;
+};
 
 export type MessageToolDeliveryState = {
   toolCallIds: Set<string>;
@@ -33,7 +40,7 @@ export function createAgentRunEventHandler(params: {
   provider: string;
   model: string;
   effectiveSessionId?: string;
-  notifyUserAboutCompaction: boolean;
+  compactionNotices: CompactionNoticeState;
   onCompactionCompleted: () => number;
   messageToolDeliveryState: MessageToolDeliveryState;
 }): NonNullable<RunEmbeddedAgentParams["onAgentEvent"]> {
@@ -42,19 +49,14 @@ export function createAgentRunEventHandler(params: {
     params.messageToolDeliveryState.completed &&
     params.turn.opts?.allowProgressCallbacksWhenSourceDeliverySuppressed !== true;
 
-  let modelWaitActive = false;
-  const currentMessageId =
-    params.turn.sessionCtx.MessageSidFull ?? params.turn.sessionCtx.MessageSid;
+  let modelWaitText: string | undefined;
+  const currentMessageId = resolveSessionReplyMessageId(params.turn.sessionCtx);
   const deliverCompactionNoticePayload = async (noticePayload: ReplyPayload, label: string) => {
-    const deliver = params.turn.opts?.onBlockReply ?? params.turn.onCompactionNoticePayload;
-    if (!deliver) {
-      return;
-    }
-    try {
-      await deliver(noticePayload);
-    } catch (err) {
-      logVerbose(`compaction ${label} notice delivery failed (non-fatal): ${String(err)}`);
-    }
+    await deliverNotice(
+      noticePayload,
+      params.turn.opts?.onBlockReply ?? params.turn.onCompactionNoticePayload,
+      label,
+    );
   };
 
   return async (evt) => {
@@ -69,23 +71,40 @@ export function createAgentRunEventHandler(params: {
       }
       params.notifyAgentRunStart(evt.transcriptStart);
     }
-    if (evt.stream === "run_status" && !shouldSuppressProgressAfterMessageToolDelivery()) {
-      const waiting = evt.data.phase === "waiting_for_model";
-      if (waiting || (modelWaitActive && evt.data.phase === "starting_model")) {
-        modelWaitActive = waiting;
+    if (!shouldSuppressProgressAfterMessageToolDelivery()) {
+      const status = evt.stream === "run_status";
+      const { phase, reason } = evt.data;
+      const progressText = !status
+        ? undefined
+        : phase === "retrying"
+          ? reason === "timeout"
+            ? "Connection dropped, retrying…"
+            : reason === "rate_limit" || reason === "overloaded" || reason === "server_error"
+              ? "Model busy, retrying…"
+              : "Still working. Retrying…"
+          : phase === "waiting_for_model"
+            ? reason === "slot"
+              ? "Waiting for a free model slot"
+              : "Waiting for the local model to respond"
+            : undefined;
+      const modelResumed = status
+        ? phase === "starting_model"
+        : evt.stream === "assistant" ||
+          evt.stream === "thinking" ||
+          evt.stream === "tool" ||
+          evt.stream === "item";
+      if (
+        (status && phase === "waiting_for_model") ||
+        (progressText && progressText !== modelWaitText) ||
+        (modelWaitText && modelResumed)
+      ) {
+        modelWaitText = progressText;
         await params.turn.opts?.onItemEvent?.({
           itemId: "model-wait",
           kind: "model-wait",
           suppressDurableProgress: true,
-          phase: waiting ? "update" : "end",
-          ...(waiting
-            ? {
-                progressText:
-                  evt.data.reason === "slot"
-                    ? "Waiting for a free model slot"
-                    : "Waiting for the local model to respond",
-              }
-            : {}),
+          phase: progressText ? "update" : "end",
+          ...(progressText ? { progressText } : {}),
         });
       }
     }
@@ -93,10 +112,7 @@ export function createAgentRunEventHandler(params: {
       const phase = readStringValue(evt.data.phase) ?? "";
       const name = readStringValue(evt.data.name);
       const toolCallId = readStringValue(evt.data.toolCallId) ?? "";
-      const args =
-        evt.data.args && typeof evt.data.args === "object"
-          ? (evt.data.args as Record<string, unknown>)
-          : undefined;
+      const args = asOptionalObjectRecord(evt.data.args);
       if (
         params.sourceRepliesAreToolOnly &&
         toolCallId &&
@@ -243,33 +259,40 @@ export function createAgentRunEventHandler(params: {
     const backend = readStringValue(evt.data.backend);
     const hookMessages = normalizeTrimmedStringList(evt.data.messages);
     const sendCompactionUserNotices = async (
-      noticePhase: "start" | "end" | "incomplete" | "degraded" | "context_bounded",
+      noticePhase?: "start" | "end" | "incomplete" | "degraded" | "context_bounded",
     ) => {
-      if (hookMessages.length > 0) {
-        const noticePayload = createCompactionHookNoticePayload({
-          messages: hookMessages,
+      const noticePayload = createCompactionHookNoticePayload({
+        messages: hookMessages,
+        currentMessageId,
+        applyReplyToMode: params.turn.applyReplyToMode,
+      });
+      if (noticePayload) {
+        await deliverCompactionNoticePayload(noticePayload, "hook");
+      }
+      if (!noticePhase || !params.compactionNotices.enabled) {
+        return;
+      }
+      if (noticePhase === "context_bounded") {
+        if (params.compactionNotices.boundedContextSent) {
+          return;
+        }
+        params.compactionNotices.boundedContextSent = true;
+      }
+      await deliverCompactionNoticePayload(
+        createCompactionNoticePayload({
+          phase: noticePhase,
+          summaryRefused: evt.data.summaryRefused === true,
+          historyDropped: evt.data.historyDropped === true,
           currentMessageId,
           applyReplyToMode: params.turn.applyReplyToMode,
-        });
-        if (noticePayload) {
-          await deliverCompactionNoticePayload(noticePayload, "hook");
-        }
-      }
-      if (
-        noticePhase === "degraded" ||
-        noticePhase === "context_bounded" ||
-        params.notifyUserAboutCompaction
-      ) {
-        await deliverCompactionNoticePayload(
-          createCompactionNoticePayload({
-            phase: noticePhase,
-            currentMessageId,
-            applyReplyToMode: params.turn.applyReplyToMode,
-          }),
-          noticePhase,
-        );
-      }
+        }),
+        noticePhase,
+      );
     };
+    if (phase === "notice") {
+      await sendCompactionUserNotices();
+      return;
+    }
     if (phase === "context_bounded") {
       await sendCompactionUserNotices("context_bounded");
       return;

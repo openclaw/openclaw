@@ -1,13 +1,7 @@
-import { createHash } from "node:crypto";
+import { sha256HexPrefixCore } from "@openclaw/normalization-core/node-crypto";
 import { normalizeLowercaseStringOrEmpty as normalizeMarker } from "@openclaw/normalization-core/string-coerce";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
-import { executeExistingOpenClawStateRead } from "../state/openclaw-state-db-readonly.js";
-import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
-import {
-  executeOpenClawStateWorker,
-  runOpenClawStateWorkerOperation,
-} from "../state/openclaw-state-worker-store.js";
 import type { TuiSessionList } from "./tui-backend.js";
 import { TUI_LAST_SESSION_STATE_KEY_PREFIX } from "./tui-last-session.contract.js";
 import { matchesOwnedTuiSession } from "./tui-session-events.js";
@@ -19,7 +13,6 @@ function stateDatabaseOptions(stateDir?: string) {
     : { env: process.env };
 }
 
-/** Builds a stable private-store key for the current TUI connection, agent, and session scope. */
 export function buildTuiLastSessionScopeKey(params: {
   connectionUrl: string;
   agentId: string;
@@ -27,17 +20,13 @@ export function buildTuiLastSessionScopeKey(params: {
 }): string {
   const agentId = normalizeAgentId(params.agentId);
   const connectionUrl = params.connectionUrl.trim() || "local";
-  return createHash("sha256")
-    .update(`${params.sessionScope}\n${agentId}\n${connectionUrl}`)
-    .digest("hex")
-    .slice(0, 32);
+  return sha256HexPrefixCore(`${params.sessionScope}\n${agentId}\n${connectionUrl}`, 32);
 }
 
 function isHeartbeatSessionKey(sessionKey: string): boolean {
   return normalizeMarker(sessionKey).endsWith(":heartbeat");
 }
 
-/** Detects heartbeat/system sessions that should not become the remembered human session. */
 function isHeartbeatLikeTuiSession(session: TuiSessionList["sessions"][number]): boolean {
   if (isHeartbeatSessionKey(session.key)) {
     return true;
@@ -54,11 +43,12 @@ function isHeartbeatLikeTuiSession(session: TuiSessionList["sessions"][number]):
   return markers.some((marker) => normalizeMarker(marker) === "heartbeat");
 }
 
-/** Reads the remembered session key for a scope from canonical shared state. */
 export async function readTuiLastSessionKey(params: {
   scopeKey: string;
   stateDir?: string;
 }): Promise<string | null> {
+  const { executeExistingOpenClawStateRead } =
+    await import("../state/openclaw-state-db-readonly.js");
   const result = await executeExistingOpenClawStateRead(stateDatabaseOptions(params.stateDir), {
     type: "tui.lastSession.read",
     stateKey: `${TUI_LAST_SESSION_STATE_KEY_PREFIX}${params.scopeKey}`,
@@ -74,7 +64,6 @@ export async function readTuiLastSessionKey(params: {
   return rememberedKey && !isHeartbeatSessionKey(rememberedKey) ? rememberedKey : null;
 }
 
-/** Writes the remembered session key unless it is empty, unknown, or heartbeat-owned. */
 export async function writeTuiLastSessionKey(params: {
   scopeKey: string;
   sessionKey: string;
@@ -84,6 +73,16 @@ export async function writeTuiLastSessionKey(params: {
   if (!sessionKey || sessionKey === "unknown" || isHeartbeatSessionKey(sessionKey)) {
     return;
   }
+  const [
+    { ensureGatewayServiceInstallationReady },
+    { captureOpenClawStateWorkerContext },
+    { executeOpenClawStateWorker },
+  ] = await Promise.all([
+    import("../infra/gateway-service-installation-context.js"),
+    import("../state/openclaw-state-worker-context.js"),
+    import("../state/openclaw-state-worker-store.js"),
+  ]);
+  await ensureGatewayServiceInstallationReady();
   await executeOpenClawStateWorker(
     captureOpenClawStateWorkerContext(stateDatabaseOptions(params.stateDir)),
     {
@@ -93,7 +92,6 @@ export async function writeTuiLastSessionKey(params: {
   );
 }
 
-/** Owns pending session-memory writes through TUI shutdown and reports the first failure. */
 export function createRememberSessionKeyWriter(params: {
   buildScopeKey: (sessionKey: string) => string;
   reportFailure: (message: string) => void;
@@ -123,7 +121,6 @@ export function createRememberSessionKeyWriter(params: {
   };
 }
 
-/** Removes restore pointers that target sessions retired by doctor repair. */
 export async function clearTuiLastSessionPointers(params: {
   sessionKeys: ReadonlySet<string>;
   stateDir?: string;
@@ -133,6 +130,16 @@ export async function clearTuiLastSessionPointers(params: {
   }
   const retiredSessionKeys = [...params.sessionKeys];
   const options = stateDatabaseOptions(params.stateDir);
+  const [
+    { ensureGatewayServiceInstallationReady },
+    { captureOpenClawStateWorkerContext },
+    { runOpenClawStateWorkerOperation },
+  ] = await Promise.all([
+    import("../infra/gateway-service-installation-context.js"),
+    import("../state/openclaw-state-worker-context.js"),
+    import("../state/openclaw-state-worker-store.js"),
+  ]);
+  await ensureGatewayServiceInstallationReady();
   const context = captureOpenClawStateWorkerContext(options);
   return (
     (await runOpenClawStateWorkerOperation(
@@ -147,7 +154,6 @@ export async function clearTuiLastSessionPointers(params: {
   );
 }
 
-/** Resolves a remembered key to a currently listed session for the active agent. */
 export function resolveRememberedTuiSessionKey(params: {
   rememberedKey: string | null | undefined;
   currentAgentId: string;

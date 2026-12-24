@@ -54,9 +54,7 @@ export function buildLoginParams(
     opts?: HandleCommandsParams["opts"];
     sessionKey?: string;
     sessionEntry?: HandleCommandsParams["sessionEntry"];
-    sessionStore?: HandleCommandsParams["sessionStore"];
     storePath?: string;
-    agentId?: string;
     provider?: string;
   } = {},
 ): HandleCommandsParams {
@@ -80,7 +78,6 @@ export function buildLoginParams(
     { workspaceDir: "/tmp/openclaw-login-test" },
   );
   params.sessionKey = overrides.sessionKey ?? "agent:main:slack:channel:C123";
-  params.agentId = overrides.agentId ?? params.agentId;
   params.provider = overrides.provider ?? "openai";
   params.command = {
     ...params.command,
@@ -97,7 +94,7 @@ export function buildLoginParams(
   params.opts = overrides.opts;
   if (overrides.sessionEntry !== undefined) {
     params.sessionEntry = overrides.sessionEntry;
-    params.sessionStore = overrides.sessionStore ?? {
+    params.sessionStore = {
       [params.sessionKey]: overrides.sessionEntry,
     };
   }
@@ -107,6 +104,16 @@ export function buildLoginParams(
 
 export function blockReplyOpts(): NonNullable<HandleCommandsParams["opts"]> {
   return { onBlockReply: vi.fn(async () => {}) };
+}
+
+export function loginResult(profileId = "openai:owner", authRefresh = "refreshed") {
+  const provider = profileId.split(":")[0];
+  return {
+    providerId: provider,
+    methodId: provider === "openrouter" ? "oauth" : "device-code",
+    authRefresh,
+    profiles: [{ profileId, provider, mode: provider === "openrouter" ? "api_key" : "oauth" }],
+  };
 }
 
 export async function dispatchLoginCommand(params: HandleCommandsParams) {
@@ -128,7 +135,6 @@ export function setupLoginCommandTests() {
     runModelsAuthLoginFlowMock.mockReset();
     patchSessionEntryMock.mockReset();
     loginFlows.current?.logins.clear();
-    loginFlows.current?.modelAccess.clear();
   });
 
   afterEach(() => {

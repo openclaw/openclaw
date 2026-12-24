@@ -12,23 +12,20 @@ import {
   type DialectMatch,
 } from "./lib/sqlite-dialect-constructs.mts";
 
-// Share test exclusions with database-worker-inventory.mjs.
 const excluded =
   /(?:^|\/)(?:__tests__|__fixtures__|test|tests|test-utils|test-helpers|test-support|test-fixtures|test-harness|fixtures|e2e)(?:\/|$)|(?:^|[/.-])(?:test|spec|e2e|test-support|test-helpers|test-fixtures|test-harness|test-runtime)(?:[.-])/;
 type DialectSite = DialectMatch & { line: number; column: number };
 export type DialectInventoryRow = { file: string; matches: DialectSite[] };
 export type DialectInventoryCache = Map<string, { text: string; matches: DialectSite[] }>;
 const roots = ["src", "extensions", "packages"];
-const SQL_STATEMENT =
+export const SQL_STATEMENT =
   /^[\s(]*(?:SELECT|INSERT|UPDATE|DELETE|REPLACE|WITH|CREATE|DROP|ALTER|PRAGMA|BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE|VACUUM|ATTACH|DETACH|ANALYZE|REINDEX|EXPLAIN)\b/u;
 
-function productionFile(file: string) {
+export function productionFile(file: string) {
   return (
     /^(?:src|extensions|packages)\/.*\.(?:ts|mts|sql)$/u.test(file) &&
     !excluded.test(file) &&
-    // PostgreSQL shares JSON function/operator names with SQLite; these artifacts contain no SQLite.
     !/^src\/state\/postgres-schema\.generated\/[^/]+\.postgres\.sql$/u.test(file) &&
-    // Captured SQLite catalog text is comparison data, never executable SQL. Source DDL stays counted.
     !/^src\/state\/postgres-schema\.generated\/sqlite-(?:state|agent)-catalogs\.ts$/u.test(file)
   );
 }
@@ -91,11 +88,14 @@ function findSites(file: string, source: ts.SourceFile): DialectSite[] {
     postgresGuards.has(node.expression.text);
   const physicalLayoutOwner = SQLITE_PHYSICAL_LAYOUT_OWNERS.includes(file);
   const add = (match: DialectMatch, position: number, postgres = false, text = "") => {
-    // Only these shared names have proven PostgreSQL callers; SQLite-only JSON stays debt.
-    if (postgres && /^(?:json_each|jsonb_set)\s*\(/iu.test(text.slice(match.index))) {
+    if (
+      postgres &&
+      /^(?:(?:json_each|jsonb_(?:set|typeof|each|array_elements))\s*\(|->>?)/iu.test(
+        text.slice(match.index),
+      )
+    ) {
       return;
     }
-    // These engine owners define/call PostgreSQL functions, not SQLite connection UDFs.
     if (
       match.construct === "custom-function" &&
       (file === "src/infra/database-engine/postgres-search-schema.ts" ||
@@ -103,21 +103,29 @@ function findSites(file: string, source: ts.SourceFile): DialectSite[] {
     ) {
       return;
     }
-    // This PostgreSQL-only worker owns a connection-local spool, not SQLite temp-schema debt.
     if (
       match.construct === "temp-schema" &&
       file === "extensions/memory-core/src/memory/manager-publication-postgres.ts"
     ) {
       return;
     }
-    // Native migration locks and private archive row order have no PostgreSQL SQL equivalent.
-    // Keep other constructs at these owners, and these constructs at callers, in the ratchet.
     const nativeMaintenance =
+      (file === "src/config/sessions/session-transcript-index-status.worker.ts" &&
+        (match.construct === "pragma" || match.construct === "temp-schema") &&
+        /^\s*PRAGMA\s+temp\.(?:cache_size|journal_mode)\s*=/iu.test(
+          text.slice(text.lastIndexOf(";", match.index) + 1),
+        )) ||
       (file === "src/infra/update-doctor-migration-attribution.ts" &&
         (match.construct === "transaction-mode" ||
           match.construct === "pragma" ||
           match.construct === "schema-version")) ||
-      (file === "src/infra/sqlite-migration-scoped-snapshot.ts" && match.construct === "rowid");
+      ((file === "src/infra/sqlite-migration-scoped-snapshot.ts" ||
+        file === "src/state/openclaw-state-db-schema-v31-workspace-manifests.ts") &&
+        match.construct === "rowid") ||
+      (file === "extensions/knowledge/src/retrieval.ts" &&
+        (match.construct === "fts5" ||
+          match.construct === "temp-schema" ||
+          match.construct === "rowid"));
     const { line, character } = source.getLineAndCharacterOfPosition(position);
     sites.push({
       ...match,
@@ -133,7 +141,6 @@ function findSites(file: string, source: ts.SourceFile): DialectSite[] {
     postgres: boolean,
   ) => {
     for (const match of matchDialect(node.text, owner, false, physicalLayoutOwner)) {
-      // Locations identify the containing literal, independent of cooked escape widths.
       add(match, node.getStart(source), postgres, node.text);
     }
   };
@@ -154,7 +161,6 @@ function findSites(file: string, source: ts.SourceFile): DialectSite[] {
         : [head]
     ).map((part) => {
       const start = text.length;
-      // A barrier preserves quotation state without joining tokens across substitutions.
       text += part.text + "\0";
       return { part, start };
     });
@@ -171,7 +177,12 @@ function findSites(file: string, source: ts.SourceFile): DialectSite[] {
     let owner = inheritedOwner;
     let postgres = inheritedPostgres;
     if (ts.isFunctionLikeDeclaration(node)) {
-      postgres = false;
+      postgres =
+        file === "src/config/sessions/session-model-context-projection.ts" &&
+        ts.isFunctionDeclaration(node) &&
+        /^(?:projectPostgresModelContextRowsSql|postgresModelEventSql|postgresNavigationObjectSql|postgresModelNavigationSql)$/u.test(
+          node.name?.text ?? "",
+        );
       owner =
         file === "src/infra/kysely-sync.ts" &&
         ts.isFunctionDeclaration(node) &&
@@ -208,7 +219,7 @@ function findSites(file: string, source: ts.SourceFile): DialectSite[] {
       literal(node, owner, postgres);
     } else if (ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateExpression(node)) {
       template(node, owner, postgres);
-      return; // Substitutions are outside the lexical contract, regardless of tag.
+      return;
     }
     if (
       ts.isCallExpression(node) &&

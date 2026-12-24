@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { markAcpTurnActive } from "../../../acp/control-plane/active-turns.js";
+import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../../../infra/agent-run-registry.js";
 import { countUntrackedActiveAcpRunsForOwner } from "../spawn/acp-spawn-admission.js";
 import { projectSubagentRunForSessionList } from "./subagent-delivery-state.js";
 import {
   buildScopedSubagentRunReadIndexFromRuns,
-  hasDescendantRunAwaitingSettleFromRuns,
   listRunsForControllerFromRuns,
 } from "./subagent-registry-queries.js";
 import type { SubagentRunReadRecord } from "./subagent-registry-read.types.js";
@@ -58,9 +58,7 @@ vi.mock("./subagent-registry-state.js", () => ({
   getSubagentSessionListRunsSnapshotForSessions: () => mocks.readSnapshot,
 }));
 
-function createRun(overrides: Partial<SubagentRunRecord>): SubagentRunRecord {
-  const runId = overrides.runId ?? "run";
-  const { execution = { status: "running" }, ...recordOverrides } = overrides;
+function createRun(runId: string, overrides: Partial<SubagentRunRecord> = {}): SubagentRunRecord {
   return {
     runId,
     childSessionKey: overrides.childSessionKey ?? `agent:main:subagent:${runId}`,
@@ -69,10 +67,281 @@ function createRun(overrides: Partial<SubagentRunRecord>): SubagentRunRecord {
     task: "test task",
     cleanup: "keep",
     createdAt: 1,
-    ...recordOverrides,
-    execution,
+    ...overrides,
+    execution: overrides.execution ?? { status: "running" },
   };
 }
+const runMap = (...runs: SubagentRunRecord[]) => new Map(runs.map((run) => [run.runId, run]));
+function publishLive(...runs: SubagentRunRecord[]) {
+  for (const run of runs) {
+    mocks.liveRuns.set(run.runId, run);
+  }
+}
+
+it("keeps physical IDs, aliases, and requester/controller closures distinct through replacement", () => {
+  const root = "agent:main:root";
+  const controller = "agent:main:controller";
+  const first = createRun("physical", {
+    requesterSessionKey: root,
+    controllerSessionKey: controller,
+    swarmRunId: "slot",
+    collect: true,
+    swarmRequesterSessionKey: root,
+  });
+  const second = createRun("slot", {
+    requesterSessionKey: first.childSessionKey,
+    controllerSessionKey: root,
+  });
+  const lookup = new SubagentSessionReadLookup([
+    ["slot", first],
+    ["second-cache-key", second],
+  ]);
+  expect(lookup.selectRunIds(new Set(["slot"]))).toEqual(["slot", "second-cache-key"]);
+  expect(lookup.selectRunIds(new Set(["physical"]))).toEqual(["slot"]);
+  expect(lookup.selectControllers(new Set([root]))).toEqual(["second-cache-key"]);
+  expect(lookup.selectControllers(new Set([root]), true)).toEqual(["slot", "second-cache-key"]);
+  expect([...lookup.selectSessions([root], lookup).sessionKeys]).toEqual([
+    root,
+    first.childSessionKey,
+    second.childSessionKey,
+  ]);
+  const moved = {
+    ...first,
+    requesterSessionKey: "agent:main:moved",
+    controllerSessionKey: root,
+    swarmRequesterSessionKey: controller,
+  };
+  lookup.set("slot", moved);
+  expect(lookup.selectControllers(new Set([controller]))).toEqual([]);
+  expect(lookup.selectControllers(new Set([controller]), true)).toEqual(["slot"]);
+  expect(lookup.selectControllers(new Set([root]))).toEqual(["slot", "second-cache-key"]);
+  expect(lookup.selectSessions([root], lookup).cacheKeys).toEqual([]);
+  lookup.set("slot", undefined);
+  expect(lookup.selectControllers(new Set([controller]), true)).toEqual([]);
+  expect(lookup.selectRunIds(new Set(["slot"]))).toEqual(["second-cache-key"]);
+});
+
+it("merges raw and canonical child matches once in each lookup's insertion order", () => {
+  const root = "agent:main:root";
+  const parent = createRun("parent", {
+    childSessionKey: "subagent:parent",
+    requesterSessionKey: root,
+  });
+  const retained = createRun("retained", {
+    childSessionKey: parent.childSessionKey,
+    childAgentId: "main",
+  });
+  const child = createRun("child", { requesterSessionKey: parent.childSessionKey });
+  const leaf = createRun("leaf", { requesterSessionKey: child.childSessionKey });
+  const unrelated = createRun("unrelated");
+  const persisted = new SubagentSessionReadLookup(runMap(child, unrelated, parent, retained));
+  const live = new SubagentSessionReadLookup(runMap(leaf, retained, parent, unrelated, child));
+
+  using copies = vi.spyOn(Array.prototype, "toSorted");
+  using sorts = vi.spyOn(Array.prototype, "sort");
+  const selected = persisted.selectSessions([root], live);
+  const orderingPasses = copies.mock.calls.length + sorts.mock.calls.length;
+  expect(orderingPasses).toBeLessThanOrEqual(2);
+  expect(selected.cacheKeys).toEqual(["child", "parent", "retained"]);
+  expect(selected.liveCacheKeys).toEqual(["leaf", "retained", "parent", "child"]);
+});
+
+it("keeps a shared child reachable as raw and normalized registrations change", () => {
+  const root = "agent:main:root";
+  const raw = createRun("raw", { requesterSessionKey: root });
+  const alias = createRun("alias", {
+    requesterSessionKey: root.toUpperCase(),
+    childSessionKey: "subagent:raw",
+    childAgentId: "main",
+  });
+  const lookup = new SubagentSessionReadLookup(runMap(alias, raw));
+  const select = () => lookup.selectSessions([root], lookup).cacheKeys;
+  expect(select()).toEqual(["alias", "raw"]);
+
+  lookup.set("raw", undefined);
+  expect(select()).toEqual(["alias"]);
+  lookup.set("alias", { ...alias, childSessionKey: raw.childSessionKey });
+  expect(select()).toEqual(["alias"]);
+  lookup.set("alias", { ...alias, requesterSessionKey: "agent:main:moved" });
+  expect(select()).toEqual([]);
+});
+
+it.each(["canonical", "retained", "bare"] as const)(
+  "selects casing variants through descendant reads (%s)",
+  (spelling) => {
+    const root = "agent:main:subagent:case-root";
+    const childKey = "agent:main:subagent:case-child";
+    const parent = createRun("case-parent", {
+      childSessionKey: spelling === "bare" ? "subagent:case-root" : root.toUpperCase(),
+      childAgentId: "main",
+      execution: { status: "terminal", endedAt: 1 },
+      cleanupCompletedAt: 2,
+    });
+    const child = createRun("case-child", {
+      requesterSessionKey:
+        spelling === "bare"
+          ? "subagent:case-root"
+          : spelling === "canonical"
+            ? root
+            : root.toUpperCase(),
+      requesterAgentId: "main",
+      childSessionKey: spelling === "bare" ? "subagent:case-child" : childKey.toUpperCase(),
+      childAgentId: "main",
+    });
+    const leaf = createRun("case-leaf", {
+      requesterSessionKey: spelling === "bare" ? "subagent:case-child" : childKey,
+      requesterAgentId: "main",
+      childAgentId: "main",
+    });
+    const rows = new Map([parent, child, leaf].map((entry) => [entry.runId, entry]));
+    const lookup = new SubagentSessionReadLookup(rows);
+    const selected = lookup.selectSessions([root.toUpperCase()], lookup).cacheKeys;
+    expect.soft(selected).toEqual([parent.runId, child.runId, leaf.runId]);
+    const index = buildScopedSubagentRunReadIndexFromRuns(rows, root.toUpperCase(), "main");
+    expect(index.countPendingDescendantRuns(root)).toBe(2);
+    expect(index.countPendingDescendantRuns(root, { childSessionKeys: [childKey] })).toBe(2);
+    expect(index.listDescendantRunsForRequester(root).map((entry) => entry.runId)).toEqual([
+      child.runId,
+      leaf.runId,
+    ]);
+    lookup.set(leaf.runId, { ...leaf, requesterSessionKey: "agent:main:another-parent" });
+    expect(lookup.selectSessions([root], lookup).cacheKeys).toEqual([parent.runId, child.runId]);
+    lookup.set(child.runId, { ...child, requesterSessionKey: "agent:main:another-parent" });
+    expect(lookup.selectSessions([root], lookup).cacheKeys).toEqual([parent.runId]);
+  },
+);
+
+it.each(
+  (["snapshot", "live"] as const).flatMap((layout) =>
+    [false, true].map((reverse) => ({ layout, reverse })),
+  ),
+)(
+  "keeps independent alias generations visible ($layout, reverse=$reverse)",
+  ({ layout, reverse }) => {
+    const root = "agent:main:alias-root";
+    const address = "agent:main:subagent:alias-child";
+    const cleaned = createRun("cleaned-bare", {
+      requesterSessionKey: root,
+      requesterAgentId: "main",
+      childSessionKey: "subagent:alias-child",
+      childAgentId: "main",
+      generation: 4,
+      execution: { status: "terminal", endedAt: 1 },
+      cleanupCompletedAt: 2,
+    });
+    const pending = createRun("pending-qualified", {
+      requesterSessionKey: root,
+      requesterAgentId: "main",
+      childSessionKey: address,
+      childAgentId: "main",
+      generation: 1,
+    });
+    const leaf = createRun("alias-leaf", {
+      requesterSessionKey: address,
+      requesterAgentId: "main",
+      childAgentId: "main",
+    });
+    const cycle = createRun("alias-cycle", {
+      requesterSessionKey: address,
+      requesterAgentId: "main",
+      childSessionKey: root,
+      childAgentId: "main",
+    });
+    const entries = [cleaned, pending, leaf, cycle];
+    if (reverse) {
+      entries.reverse();
+    }
+    const rows = runMap(...entries.filter((entry) => layout === "snapshot" || entry !== cleaned));
+    const index = buildScopedSubagentRunReadIndexFromRuns(
+      rows,
+      root,
+      "main",
+      undefined,
+      undefined,
+      {
+        inMemoryRuns: layout === "live" ? [cleaned] : [],
+      },
+    );
+    expect(index.countPendingDescendantRuns(root)).toBe(2);
+    expect(
+      index
+        .listDescendantRunsForRequester(root)
+        .map((entry) => entry.runId)
+        .toSorted(),
+    ).toEqual([cleaned.runId, leaf.runId, pending.runId].toSorted());
+  },
+);
+
+it("refreshes configured alias ownership without rescanning unchanged rows after a patch", () => {
+  const config = (agentId: string): OpenClawConfig => ({
+    agents: {
+      ownership: "explicit",
+      defaults: { sessionStore: { agentId } },
+      entries: { ops: {}, research: {} },
+    },
+    session: { store: "/stores/shared.sqlite" },
+  });
+  const ops = config("ops");
+  const research = config("research");
+  const child = createRun("alias-child", {
+    requesterSessionKey: "shared",
+    childAgentId: "main",
+  });
+  let unrelatedReads = 0;
+  const unrelated = new Proxy(createRun("unrelated"), {
+    get(target, key, receiver) {
+      if (key === "requesterSessionKey") {
+        unrelatedReads++;
+      }
+      return Reflect.get(target, key, receiver);
+    },
+  });
+  const lookup = new SubagentSessionReadLookup(runMap(child, unrelated));
+  const select = (owner: string, cfg: OpenClawConfig) =>
+    lookup.selectSessions([`agent:${owner}:shared`], lookup, { cfg }).cacheKeys;
+  expect(select("ops", ops)).toEqual([child.runId]);
+  unrelatedReads = 0;
+  expect(select("ops", ops)).toEqual([child.runId]);
+  expect(unrelatedReads).toBe(0);
+  expect(select("ops", research)).toEqual([]);
+  expect(select("research", research)).toEqual([child.runId]);
+  expect(unrelatedReads).toBe(0);
+  unrelatedReads = 0;
+  lookup.set(child.runId, { ...child, requesterAgentId: "ops" });
+  expect(select("ops", research)).toEqual([child.runId]);
+  expect(select("research", research)).toEqual([]);
+  expect(unrelatedReads).toBe(0);
+  lookup.set(child.runId, { ...child, requesterAgentId: "bad/owner" });
+  expect(select("ops", research)).toEqual([]);
+  expect(select("research", research)).toEqual([]);
+});
+
+it.each([
+  [
+    "agent:main:matrix:channel:!AbC:Example.org",
+    "AGENT:MAIN:MATRIX:CHANNEL:!AbC:Example.org",
+    "agent:main:matrix:channel:!abc:example.org",
+  ],
+  ["agent:main:signal:group:AbC=", "AGENT:MAIN:SIGNAL:GROUP:AbC=", "agent:main:signal:group:abc="],
+])("preserves opaque peer identity in descendant reads (%s)", (root, spelling, other) => {
+  const first = createRun("opaque-first", {
+    requesterSessionKey: root,
+    requesterAgentId: "main",
+    childAgentId: "main",
+  });
+  const second = createRun("opaque-second", {
+    requesterSessionKey: other,
+    requesterAgentId: "main",
+    childAgentId: "main",
+  });
+  const rows = new Map([first, second].map((entry) => [entry.runId, entry]));
+  const lookup = new SubagentSessionReadLookup(rows);
+  expect.soft(lookup.selectSessions([spelling], lookup).cacheKeys).toEqual([first.runId]);
+  const index = buildScopedSubagentRunReadIndexFromRuns(rows, spelling, "main");
+  expect(index.listDescendantRunsForRequester(root).map((entry) => entry.runId)).toEqual([
+    first.runId,
+  ]);
+});
 
 describe("subagent registry scoped reads", () => {
   let mod: typeof import("./subagent-registry-read.js");
@@ -90,72 +359,60 @@ describe("subagent registry scoped reads", () => {
     mod = await import("./subagent-registry-read.js");
   });
 
-  it("uses scoped snapshots for latest lookup and compact display without full hydration", async () => {
-    const childSessionKey = "agent:main:subagent:child";
-    const older = createRun({ runId: "older", childSessionKey, generation: 1, createdAt: 200 });
-    const latest = createRun({ runId: "latest", childSessionKey, generation: 2, createdAt: 100 });
-    mocks.getSubagentRunsSnapshotForChildSession.mockResolvedValue(
-      new Map([
-        [older.runId, older],
-        [latest.runId, latest],
-      ]),
-    );
-    mocks.getSubagentSessionListRunsSnapshotForRead.mockReturnValue(
-      new Map([
-        [older.runId, older],
-        [latest.runId, latest],
-      ]),
-    );
-
-    expect(await mod.getLatestSubagentRunByChildSessionKey(childSessionKey)).toEqual(latest);
-    expect(mod.buildSubagentSessionListReadIndex().getDisplaySubagentRun(childSessionKey)).toEqual(
-      latest,
-    );
-    expect(mocks.getSubagentRunsSnapshotForChildSession).toHaveBeenCalledOnce();
-    expect(mocks.getSubagentRunsSnapshotForRead).not.toHaveBeenCalled();
-  });
+  it.each(["snapshot", "live"])(
+    "uses the latest %s generation without full hydration",
+    async (source) => {
+      const childSessionKey = "agent:main:subagent:child";
+      const older = createRun("older", { childSessionKey, generation: 1, createdAt: 200 });
+      const latest = createRun("latest", { childSessionKey, generation: 2, createdAt: 100 });
+      if (source === "live") {
+        publishLive(older, latest);
+      } else {
+        mocks.getSubagentRunsSnapshotForChildSession.mockResolvedValue(runMap(older, latest));
+        mocks.getSubagentSessionListRunsSnapshotForRead.mockReturnValue(runMap(older, latest));
+        expect(await mod.getLatestSubagentRunByChildSessionKey(childSessionKey)).toEqual(latest);
+      }
+      expect(
+        mod.buildSubagentSessionListReadIndex().getSessionDisplayFacts(childSessionKey)?.identity,
+      ).toEqual(source === "live" ? projectSubagentRunForSessionList(latest) : latest);
+      expect(mocks.getSubagentRunsSnapshotForChildSession).toHaveBeenCalledTimes(
+        source === "live" ? 0 : 1,
+      );
+      expect(mocks.getSubagentRunsSnapshotForRead).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([
-    { storePath: null, ids: ["unknown"], active: 1, excluded: "unknown", waiting: false },
-    { storePath: "store-a", ids: ["a"], active: 1, excluded: "grandchild", waiting: false },
+    { storePath: null, ids: ["unknown"], excluded: "unknown" },
+    { storePath: "store-a", ids: ["a"], excluded: "grandchild" },
   ])(
     "scopes requester root edges to $storePath while retaining child-agent descendants",
-    ({ storePath, ids, active, excluded, waiting }) => {
+    ({ storePath, ids, excluded }) => {
       const root = "agent:main:root";
-      const parent = createRun({
-        runId: "a",
+      const child = (runId: string, overrides: Partial<SubagentRunRecord> = {}) =>
+        createRun(runId, {
+          requesterSessionKey: root,
+          requesterAgentId: "main",
+          requesterStorePath: "store-a",
+          ...overrides,
+        });
+      const parent = child("a", {
         childSessionKey: "agent:research:subagent:a",
-        requesterSessionKey: root,
-        requesterAgentId: "main",
-        requesterStorePath: "store-a",
         execution: { status: "terminal", endedAt: 100 },
         cleanupCompletedAt: 200,
       });
       const runs = [
         parent,
-        createRun({
-          runId: "b",
-          requesterSessionKey: root,
-          requesterAgentId: "main",
-          requesterStorePath: "store-b",
-        }),
-        createRun({ runId: "unknown", requesterSessionKey: root, requesterAgentId: "main" }),
-        createRun({
-          runId: "grandchild",
+        child("b", { requesterStorePath: "store-b" }),
+        child("unknown", { requesterStorePath: undefined }),
+        child("grandchild", {
           requesterSessionKey: parent.childSessionKey,
           requesterAgentId: "research",
           requesterStorePath: "research-store",
         }),
-        createRun({
-          runId: "other-agent",
-          requesterSessionKey: root,
-          requesterAgentId: "other",
-          requesterStorePath: "store-a",
-        }),
+        child("other-agent", { requesterAgentId: "other" }),
       ];
-      for (const run of runs) {
-        mocks.liveRuns.set(run.runId, run);
-      }
+      publishLive(...runs);
       expect(
         mod
           .listSubagentRunsForRequester(root, {
@@ -171,46 +428,35 @@ describe("subagent registry scoped reads", () => {
           "main",
           storePath,
         ).countActiveDescendantRuns(root),
-      ).toBe(active);
+      ).toBe(1);
       expect(
-        hasDescendantRunAwaitingSettleFromRuns(mocks.liveRuns, root, excluded, "main", storePath),
-      ).toBe(waiting);
+        buildScopedSubagentRunReadIndexFromRuns(
+          mocks.liveRuns,
+          root,
+          "main",
+          storePath,
+        ).hasDescendantRunAwaitingSettle(root, excluded),
+      ).toBe(false);
     },
   );
-
-  it("keeps the latest live generation authoritative without retaining its payload in display", () => {
-    const childSessionKey = "agent:main:subagent:child";
-    const older = createRun({ runId: "older", childSessionKey, generation: 1, createdAt: 200 });
-    const latest = createRun({ runId: "latest", childSessionKey, generation: 2, createdAt: 100 });
-    mocks.liveRuns.set(older.runId, older);
-    mocks.liveRuns.set(latest.runId, latest);
-
-    expect(mod.buildSubagentSessionListReadIndex().getDisplaySubagentRun(childSessionKey)).toEqual(
-      projectSubagentRunForSessionList(latest),
-    );
-    expect(mocks.getSubagentRunsSnapshotForChildSession).not.toHaveBeenCalled();
-  });
 
   it("keeps an older live ACP child tracked despite newer terminal history", () => {
     const childSessionKey = "agent:main:acp:capacity-child";
     const ownerKey = "agent:main:subagent:capacity-owner";
-    const older = createRun({
-      runId: "capacity-active",
+    const older = createRun("capacity-active", {
       childSessionKey,
       requesterSessionKey: ownerKey,
       generation: 1,
       createdAt: Date.now() - 3 * 60 * 60_000,
     });
-    const latest = createRun({
-      runId: "capacity-terminal",
+    const latest = createRun("capacity-terminal", {
       childSessionKey,
       requesterSessionKey: ownerKey,
       generation: 2,
       createdAt: Date.now(),
       execution: { status: "terminal", endedAt: Date.now() },
     });
-    mocks.liveRuns.set(older.runId, older);
-    mocks.liveRuns.set(latest.runId, latest);
+    publishLive(older, latest);
     mocks.getSubagentSessionListRunsSnapshotForChildSessions.mockReturnValue(
       new Map([older, latest].map((row) => [row.runId, projectSubagentRunForSessionList(row)])),
     );
@@ -237,22 +483,59 @@ describe("subagent registry scoped reads", () => {
     }
   });
 
+  it("checks requester liveness without visiting unrelated retained runs", () => {
+    const childSessionKey = "agent:main:subagent:requester";
+    const older = createRun("requester-older", { childSessionKey, generation: 1 });
+    const latest = createRun("requester-latest", {
+      childSessionKey,
+      generation: 2,
+      execution: { status: "terminal", endedAt: 10 },
+    });
+    let unrelatedReads = 0;
+    for (let index = 0; index < 32; index += 1) {
+      const unrelated = createRun(`retained-${index}`, {
+        execution: { status: "terminal", endedAt: 10 },
+      });
+      Object.defineProperty(unrelated, "childSessionKey", {
+        get() {
+          unrelatedReads += 1;
+          return `agent:main:subagent:retained-${index}`;
+        },
+      });
+      publishLive(unrelated);
+    }
+    publishLive(older, latest);
+    mocks.getSubagentRunsForChildSession.mockReturnValue([older, latest]);
+    const claim = claimAgentRunContext(
+      older.runId,
+      { sessionKey: childSessionKey },
+      { trackOwner: true, ownsContext: true },
+    );
+    try {
+      expect(mod.isSubagentSessionRunActive(childSessionKey)).toBe(false);
+      mocks.liveRuns.delete(latest.runId);
+      mocks.getSubagentRunsForChildSession.mockReturnValue([older]);
+      expect(mod.isSubagentSessionRunActive(childSessionKey)).toBe(true);
+      releaseAgentRunContext(older.runId, claim);
+      expect(mod.isSubagentSessionRunActive(childSessionKey)).toBe(false);
+      expect(unrelatedReads).toBe(0);
+    } finally {
+      releaseAgentRunContext(older.runId, claim);
+    }
+  });
+
   it("selects live controller roots while retaining legacy requester-owned runs", () => {
     const controllerSessionKey = "agent:main:controller";
-    const explicit = createRun({
-      runId: "explicit",
+    const explicit = createRun("explicit", {
       controllerSessionKey,
       requesterSessionKey: "agent:main:other",
     });
-    const legacy = createRun({ runId: "legacy", requesterSessionKey: controllerSessionKey });
-    const other = createRun({
-      runId: "other",
+    const legacy = createRun("legacy", { requesterSessionKey: controllerSessionKey });
+    const other = createRun("other", {
       controllerSessionKey: "agent:main:other-controller",
       requesterSessionKey: controllerSessionKey,
     });
-    for (const entry of [explicit, legacy, other]) {
-      mocks.liveRuns.set(entry.runId, entry);
-    }
+    publishLive(explicit, legacy, other);
     expect(listRunsForControllerFromRuns(mocks.liveRuns, controllerSessionKey)).toEqual([
       explicit,
       legacy,
@@ -263,89 +546,59 @@ describe("subagent registry scoped reads", () => {
   it("keeps every bound read equivalent to its documented snapshot scope", async () => {
     const now = Date.now();
     const root = "agent:main:root";
-    const controller = "agent:main:controller";
     const reusedChild = "agent:main:subagent:reused";
     const parent = "agent:main:subagent:parent";
-    const pendingChild = "agent:main:subagent:pending";
-    const settledChild = "agent:main:subagent:settled";
-    const suspendedChild = "agent:main:subagent:suspended";
-    const oldActive = createRun({
-      runId: "run-reused-active",
+    const row = (runId: string, overrides: Partial<SubagentRunRecord> = {}) =>
+      createRun(runId, {
+        requesterSessionKey: root,
+        createdAt: now - 5_000,
+        execution: { status: "running", startedAt: now - 4_900 },
+        ...overrides,
+      });
+    const oldActive = row("run-reused-active", {
       childSessionKey: reusedChild,
-      requesterSessionKey: root,
-      controllerSessionKey: controller,
       generation: 1,
-      createdAt: now - 5_000,
-      execution: { status: "running", startedAt: now - 4_900 },
     });
-    const freshTerminal = createRun({
-      runId: "run-reused-terminal",
+    const freshTerminal = row("run-reused-terminal", {
       childSessionKey: reusedChild,
-      requesterSessionKey: root,
       requesterOrigin: { channel: "discord", to: " room " },
-      controllerSessionKey: controller,
       generation: 2,
-      createdAt: now - 4_000,
       spawnMode: "run",
       cleanupCompletedAt: now - 1_000,
       execution: { status: "terminal", startedAt: now - 3_900, endedAt: now - 2_000 },
     });
-    const parentRun = createRun({
-      runId: "run-parent",
-      childSessionKey: parent,
-      requesterSessionKey: root,
+    const parentRun = row("parent", {
       requesterAgentId: "main",
-      controllerSessionKey: controller,
-      createdAt: now - 3_000,
-      execution: { status: "running", startedAt: now - 2_900 },
     });
-    const foreignActive = createRun({
-      runId: "run-foreign-active",
+    const foreignActive = row("foreign", {
       childSessionKey: "agent:research:subagent:foreign",
-      requesterSessionKey: root,
       requesterAgentId: "research",
-      createdAt: now - 2_500,
-      execution: { status: "running", startedAt: now - 2_400 },
     });
-    const pendingRun = createRun({
-      runId: "run-pending",
-      childSessionKey: pendingChild,
+    const pendingRun = row("pending", {
       requesterSessionKey: parent,
-      createdAt: now - 2_000,
       execution: { status: "terminal", startedAt: now - 1_900, endedAt: now - 1_500 },
     });
-    const settledRun = createRun({
-      runId: "run-settled",
-      childSessionKey: settledChild,
+    const settledRun = row("settled", {
       requesterSessionKey: parent,
-      createdAt: now - 1_800,
       cleanupCompletedAt: now - 1_200,
       execution: { status: "terminal", startedAt: now - 1_700, endedAt: now - 1_300 },
     });
-    const suspendedRun = createRun({
-      runId: "run-suspended",
-      childSessionKey: suspendedChild,
+    const suspendedRun = row("suspended", {
       requesterSessionKey: parent,
-      createdAt: now - 1_600,
-      delivery: { status: "suspended", disposition: "permanent_failure" },
+      delivery: { status: "suspended" },
       execution: { status: "terminal", startedAt: now - 1_500, endedAt: now - 1_100 },
     });
-    const snapshot = new Map(
-      [
-        oldActive,
-        freshTerminal,
-        parentRun,
-        foreignActive,
-        pendingRun,
-        settledRun,
-        suspendedRun,
-      ].map((run) => [run.runId, run] as const),
+    const snapshot = runMap(
+      oldActive,
+      freshTerminal,
+      parentRun,
+      foreignActive,
+      pendingRun,
+      settledRun,
+      suspendedRun,
     );
-    const childSnapshot = new Map(
-      [oldActive, freshTerminal].map((run) => [run.runId, run] as const),
-    );
-    mocks.liveRuns.set(freshTerminal.runId, freshTerminal);
-    mocks.liveRuns.set(parentRun.runId, parentRun);
+    const childSnapshot = runMap(oldActive, freshTerminal);
+    publishLive(freshTerminal, parentRun);
     mocks.getSubagentRunsForChildSession.mockImplementation((childSessionKey) =>
       [...mocks.liveRuns.values()].filter((run) => run.childSessionKey === childSessionKey),
     );
@@ -354,20 +607,24 @@ describe("subagent registry scoped reads", () => {
     mocks.getSubagentSessionListRunsSnapshotForRead.mockReturnValue(snapshot);
 
     expect(
-      buildScopedSubagentRunReadIndexFromRuns(snapshot, root).countActiveDescendantRuns(root),
-    ).toBe(2);
-    expect(
-      buildScopedSubagentRunReadIndexFromRuns(snapshot, root, "main").countActiveDescendantRuns(
-        root,
+      [undefined, "main"].map((owner) =>
+        buildScopedSubagentRunReadIndexFromRuns(snapshot, root, owner).countActiveDescendantRuns(
+          root,
+        ),
       ),
-    ).toBe(1);
+    ).toEqual([2, 1]);
     mocks.readSnapshot = snapshot;
     expect(await mod.countPendingDescendantRuns(root, () => {})).toBe(4);
-    expect(hasDescendantRunAwaitingSettleFromRuns(snapshot, root, pendingRun.runId)).toBe(true);
+    expect(
+      buildScopedSubagentRunReadIndexFromRuns(snapshot, root).hasDescendantRunAwaitingSettle(
+        root,
+        pendingRun.runId,
+      ),
+    ).toBe(true);
     expect(await mod.getLatestSubagentRunByChildSessionKey(reusedChild)).toBe(freshTerminal);
-    expect(mod.buildSubagentSessionListReadIndex(now).getDisplaySubagentRun(reusedChild)).toEqual(
-      projectSubagentRunForSessionList(freshTerminal),
-    );
+    expect(
+      mod.buildSubagentSessionListReadIndex(now).getSessionDisplayFacts(reusedChild)?.identity,
+    ).toEqual(projectSubagentRunForSessionList(freshTerminal));
     expect(mod.getLatestLiveSubagentRunByChildSessionKey(reusedChild)).toBe(freshTerminal);
     expect(mod.isSubagentSessionRunActive(parent)).toBe(false);
     expect(mod.listSubagentRunsForRequester(root)).toEqual([freshTerminal, parentRun]);

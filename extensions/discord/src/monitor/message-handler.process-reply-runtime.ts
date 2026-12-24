@@ -8,6 +8,10 @@ import { resolveMarkdownTableMode } from "openclaw/plugin-sdk/markdown-table-run
 import { resolveChunkMode } from "openclaw/plugin-sdk/reply-chunking";
 import { createChannelHistoryWindow } from "openclaw/plugin-sdk/reply-history";
 import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
+import {
+  isReplyPayloadStatusNotice,
+  stripImplicitReplyToId,
+} from "openclaw/plugin-sdk/reply-reference";
 import type { ReplyDispatchKind, ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { getSessionEntryAsync, resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
@@ -17,7 +21,7 @@ import { discordInboundEventDelivery } from "../inbound-event-delivery.js";
 import type { RequestClient } from "../internal/discord.js";
 import { buildDiscordMessageProcessContext } from "./message-handler.context.js";
 import { createDiscordDraftPreviewController } from "./message-handler.draft-preview.js";
-import type { DiscordMessagePreflightContext } from "./message-handler.preflight.js";
+import type { DiscordMessagePreflightContext } from "./message-handler.preflight.types.js";
 import { formatDiscordReplySkip } from "./reply-delivery.js";
 import { sendTyping } from "./typing.js";
 
@@ -49,7 +53,8 @@ export function createDiscordBeforePayloadDelivery(params: {
   draftPreview: ReturnType<typeof createDiscordDraftPreviewController>;
   isFallbackOnlyToolWarningFinal: (payload: ReplyPayload) => boolean;
 }) {
-  return (payload: ReplyPayload, info: { kind: ReplyDispatchKind }): ReplyPayload | null => {
+  return (incoming: ReplyPayload, info: { kind: ReplyDispatchKind }): ReplyPayload | null => {
+    const payload = stripImplicitReplyToId(incoming);
     if (params.abortSignal?.aborted) {
       logVerbose(
         formatDiscordReplySkip({
@@ -61,7 +66,7 @@ export function createDiscordBeforePayloadDelivery(params: {
       );
       return null;
     }
-    if (payload.isReasoning || payload.isCommentary) {
+    if (payload.isReasoning || payload.isCommentary || isReplyPayloadStatusNotice(payload)) {
       return payload;
     }
     if (
@@ -83,7 +88,7 @@ export function createDiscordBeforePayloadDelivery(params: {
 export function createDiscordMessageReplyRuntime(params: {
   ctx: DiscordMessagePreflightContext;
   processContext: DiscordMessageProcessContext;
-  replyReference: DiscordMessageProcessContext["replyPlan"]["replyReference"];
+  replyReference: Pick<DiscordMessageProcessContext["replyPlan"]["replyReference"], "peek">;
   sourceRepliesAreToolOnly: boolean;
   shouldDisableCoreTypingKeepalive: boolean;
   isRoomEvent: boolean;
@@ -115,7 +120,6 @@ export function createDiscordMessageReplyRuntime(params: {
         logTypingFailure({ log: logVerbose, channel: "discord", target: deliverChannelId, error });
       },
       keepaliveIntervalMs: params.shouldDisableCoreTypingKeepalive ? undefined : 0,
-      // Discord can keep long tool-heavy replies alive, but not forever.
       maxDurationMs: 20 * 60_000,
     }));
 
@@ -124,8 +128,6 @@ export function createDiscordMessageReplyRuntime(params: {
     agentId: route.agentId,
     channel: "discord",
     accountId: route.accountId,
-    // The core lifecycle reaches this callback only after reply admission.
-    // Silent pre-dispatch outcomes therefore never allocate or emit feedback.
     typingCallbacks: {
       onReplyStart: () => getTypingFeedback().onReplyStart(),
       onIdle: () => typingFeedback?.onIdle?.(),
@@ -146,6 +148,7 @@ export function createDiscordMessageReplyRuntime(params: {
     createChannelHistoryWindow({ historyMap: guildHistories }).clear({
       historyKey: messageChannelId,
       limit: historyLimit,
+      capturedEntries: processContext.capturedHistory,
     });
   };
   const beginDeliveryCorrelation = () =>
@@ -200,7 +203,6 @@ export function createDiscordMessageReplyRuntime(params: {
     discordConfig,
     accountId,
     abortSignal: ctx.abortSignal,
-    isPolicyCurrent: ctx.isPolicyCurrent,
     sourceRepliesAreToolOnly: params.sourceRepliesAreToolOnly,
     textLimit,
     deliveryRest: params.deliveryRest,

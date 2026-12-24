@@ -1,4 +1,3 @@
-/** Per-registry command execution admission and retirement drain. */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { getPluginRegistryResourceOwner, isPluginRegistryRetired } from "./registry-lifecycle.js";
 import type { PluginRegistry } from "./registry-types.js";
@@ -31,11 +30,8 @@ export function getPluginCommandExecutionCount(registryView: PluginRegistry): nu
   return executionStates.get(registry)?.count ?? 0;
 }
 
-export function isPluginCommandExecutionActiveHere(registryView: PluginRegistry): boolean {
-  const registry = getPluginRegistryResourceOwner(registryView);
-  return [...(executionContext.getStore() ?? [])].some(
-    (token) => token.registry === registry && token.active,
-  );
+export function isPluginCommandExecutionActiveHere(): boolean {
+  return [...(executionContext.getStore() ?? [])].some((token) => token.active);
 }
 
 export async function withPluginCommandExecution<T>(

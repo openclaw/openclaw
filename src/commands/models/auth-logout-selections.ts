@@ -25,7 +25,6 @@ export type ModelAuthProfileRemoval = {
   agents: ReadonlyMap<string, ReadonlySet<string>>;
 };
 
-/** Capture logical consumers while the selected credential still has its physical owner. */
 export async function resolveModelAuthProfileRemoval(
   cfg: OpenClawConfig,
   scopes: readonly AuthProfileRemovalScope[],
@@ -72,27 +71,6 @@ export async function resolveModelAuthProfileRemoval(
   return { shared, agents };
 }
 
-export function excludeSurvivingModelAuthProfiles(
-  planned: ModelAuthProfileRemoval,
-  surviving: ModelAuthProfileRemoval,
-): ModelAuthProfileRemoval {
-  return {
-    shared: new Set([...planned.shared].filter((id) => !surviving.shared.has(id))),
-    agents: new Map(
-      [...planned.agents]
-        .map(
-          ([agentId, ids]) =>
-            [
-              agentId,
-              new Set([...ids].filter((id) => !surviving.agents.get(agentId)?.has(id))),
-            ] as const,
-        )
-        .filter(([, ids]) => ids.size > 0),
-    ),
-  };
-}
-
-/** Release only deleted account selections; model choices and unrelated accounts survive. */
 export function removeModelAuthProfileSelections(
   cfg: OpenClawConfig,
   removed: ModelAuthProfileRemoval,
@@ -161,8 +139,6 @@ export function removeModelAuthProfileSelections(
       const inherited = toAgentModelListLike(beforeDefaults?.[key]);
       const nextInherited = toAgentModelListLike(defaults?.[key]);
       const model = toAgentModelListLike(stripModel(originalModel, ids)) ?? {};
-      // A shared default can name an independent local credential in another agent.
-      // Preserve that effective choice when the shared pin is removed.
       if (own?.primary === undefined && inherited?.primary !== undefined) {
         const primary = strip(inherited.primary, ids);
         if (primary !== nextInherited?.primary) {
@@ -175,8 +151,6 @@ export function removeModelAuthProfileSelections(
         entry[key] =
           typeof source === "string" && model.fallbacks === undefined ? model.primary : model;
       }
-      // An explicit primary disables inherited fallbacks. Materializing one must
-      // retain the prior effective fallback list, not silently change routing.
       const fallbacks = resolveFallbacks(cfg, key).map((ref) => strip(ref, ids)!);
       if (!isDeepStrictEqual(fallbacks, resolveFallbacks(next, key))) {
         entry[key] = { ...toAgentModelListLike(entry[key]), fallbacks };

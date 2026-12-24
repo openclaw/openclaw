@@ -1,4 +1,5 @@
 import {
+  type ChannelIngressDecision,
   type ChannelIngressEventInput,
   type ChannelIngressContextBinding,
   type ChannelIngressPolicyInput,
@@ -6,10 +7,12 @@ import {
   readChannelIngressStoreAllowFromForDmPolicy,
 } from "openclaw/plugin-sdk/channel-ingress-runtime";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
+import { resolveCommandAuthorizationAsync } from "openclaw/plugin-sdk/command-auth-native";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeStringEntriesLower } from "openclaw/plugin-sdk/string-normalization-runtime";
 import { collectSlackCursorPages } from "../cursor-pages.js";
+import { buildSlackChannelIdCandidates } from "../group-policy.js";
 import { getSlackRuntime } from "../runtime.js";
 import type { SlackMessageEvent } from "../types.js";
 import {
@@ -32,7 +35,7 @@ import {
   SLACK_USER_NAME_KIND,
 } from "./ingress-identity.js";
 import { getOrCreateWeakOwnerMap } from "./lru-map-cache.js";
-import { isTransientSlackThreadLookupError } from "./thread-resolution.js";
+import { isTransientSlackApiError } from "./transient-api-error.js";
 
 type SlackChannelMembersCacheEntry = {
   expiresAtMs: number;
@@ -42,7 +45,13 @@ type SlackChannelMembersCacheEntry = {
 
 type SlackIngressChannelType = NonNullable<SlackMessageEvent["channel_type"]>;
 type SlackSystemEventAuthorization = ({ allowed: true } | { allowed: false; reason: string }) &
-  Partial<{ channelType: SlackIngressChannelType; channelName: string }>;
+  Partial<{
+    channelType: SlackIngressChannelType;
+    channelName: string;
+    senderName: string;
+    profileUnavailable: true;
+    missingProfileScope: true;
+  }>;
 
 const slackChannelMembersCache = new WeakMap<
   SlackMonitorContext,
@@ -243,8 +252,6 @@ export async function resolveSlackCommandIngress(params: {
   });
   const channelUsersConfigured =
     !isDirectMessage && !isGroupDm && normalizeStringEntriesLower(params.channelUsers).length > 0;
-  // MPIM ingress is group-shaped, but its sender policy is DM-owned. Callers
-  // pass configured allowFrom without pairing-store approvals for this path.
   const groupAllowFrom = isGroupDm ? ownerAllowFrom : channelUsersConfigured ? channelUsers : [];
   return await createSlackIngressResolver(params.ctx).message({
     subject: createSlackIngressSubject({
@@ -283,111 +290,31 @@ export async function resolveSlackCommandIngress(params: {
   });
 }
 
-async function decideSlackSystemIngress(params: {
-  ctx: SlackMonitorContext;
-  teamId?: string;
-  senderId: string;
-  senderName?: string;
-  channelType: SlackIngressChannelType;
-  channelId?: string;
-  ownerAllowFromLower: string[];
-  channelUsers?: Array<string | number>;
-  interactiveEvent: boolean;
-  retryNameLookup?: boolean;
-  eventScope?: SlackEventScope;
-}) {
-  const isDirectMessage = params.channelType === "im";
-  const isGroupDm = params.channelType === "mpim";
-  const teamId = params.teamId ?? params.ctx.teamId;
-  const ownerAllowFromLower = resolveSlackUserAllowListForTeam({
-    allowList: params.ownerAllowFromLower,
-    teamId,
-  });
-  const channelUsers = resolveSlackUserAllowListForTeam({
-    allowList: params.channelUsers,
-    teamId,
-  });
-  const channelUsersConfigured =
-    !isDirectMessage && !isGroupDm && normalizeStringEntriesLower(params.channelUsers).length > 0;
-  const ownerAllowFrom =
-    params.interactiveEvent && channelUsersConfigured
-      ? ownerAllowFromLower.filter((entry) => entry !== "*")
-      : ownerAllowFromLower;
-  const hasAnyCommandAllowlist = ownerAllowFrom.length > 0 || channelUsersConfigured;
-  const groupAllowFrom = (() => {
-    if (isDirectMessage) {
-      return [];
-    }
-    if (isGroupDm) {
-      return ownerAllowFrom;
-    }
-    if (params.interactiveEvent && hasAnyCommandAllowlist) {
-      return channelUsersConfigured ? channelUsers : [];
-    }
-    if (channelUsersConfigured) {
-      return channelUsers;
-    }
-    return params.channelId ? ["*"] : wildcardWhenOpen(ownerAllowFromLower);
-  })();
-  const subject = (senderName?: string) =>
-    createSlackIngressSubject({
-      senderId: params.senderId,
-      senderName,
-      teamId,
-    });
-  const resolver = createSlackIngressResolver(params.ctx);
-  const input: Parameters<typeof resolver.message>[0] = {
-    subject: subject(params.senderName),
-    conversation: {
-      kind: resolveSlackChatType(params.channelType),
-      id: params.channelId ?? "slack-system",
-    },
-    event: {
-      kind: params.interactiveEvent ? "button" : "system",
-      authMode: params.interactiveEvent && hasAnyCommandAllowlist ? "command" : "inbound",
-      mayPair: false,
-    },
-    dmPolicy: isDirectMessage ? "open" : "disabled",
-    groupPolicy: isGroupDm
-      ? "allowlist"
-      : params.interactiveEvent && hasAnyCommandAllowlist
-        ? "open"
-        : channelUsersConfigured || (!params.channelId && ownerAllowFromLower.length > 0)
-          ? "allowlist"
-          : "open",
-    policy: {
-      groupAllowFromFallbackToAllowFrom: false,
-      mutableIdentifierMatching: params.ctx.allowNameMatching ? "enabled" : "disabled",
-    },
-    allowFrom: isDirectMessage ? wildcardWhenOpen(ownerAllowFromLower) : ownerAllowFrom,
-    groupAllowFrom,
-    command:
-      params.interactiveEvent && hasAnyCommandAllowlist
-        ? {
-            useAccessGroups: true,
-            allowTextCommands: true,
-            modeWhenAccessGroupsOff: "configured",
-            commandOwnerAllowFrom: ownerAllowFrom,
-          }
-        : undefined,
-  };
-  const result = await resolver.message(input);
-  if (
-    result.ingress.decision !== "allow" &&
-    params.retryNameLookup &&
-    result.state.allowlists[isDirectMessage ? "dm" : "group"].normalizedEntries.some(
-      (entry) => entry.kind === SLACK_USER_NAME_KIND,
-    )
-  ) {
-    const lookup = await params.ctx.resolveUserName(params.senderId, params.eventScope);
-    if (lookup.error && isTransientSlackThreadLookupError(lookup.error)) {
-      throw new SlackSystemEventAuthRetryError(formatErrorMessage(lookup.error));
-    }
-    if (lookup.name) {
-      return (await resolver.message({ ...input, subject: subject(lookup.name) })).ingress;
-    }
+function needsCurrentRoomName(
+  ctx: SlackMonitorContext,
+  channelId: string,
+  channelType: SlackMessageEvent["channel_type"],
+  teamId: string | undefined,
+): boolean {
+  if (channelType === "im") {
+    return false;
   }
-  return result.ingress;
+  if (channelType === "mpim" && !ctx.isChannelAllowed({ channelId, channelType, teamId })) {
+    return true;
+  }
+  if (!ctx.allowNameMatching || !ctx.channelsConfig) {
+    return false;
+  }
+  const channels = ctx.channelsConfig;
+  const ids = buildSlackChannelIdCandidates(channelId, teamId, {
+    allowUnscoped: ctx.installationIdentity?.kind !== "enterprise",
+  });
+  return (
+    !ids.some((key) => Object.hasOwn(channels, key)) &&
+    ctx.channelsConfigKeys.some(
+      (key) => key !== "*" && !key.includes(":") && !/^[CDG][A-Z0-9]+$/.test(key),
+    )
+  );
 }
 
 export async function authorizeSlackSystemEventSender(params: {
@@ -398,10 +325,9 @@ export async function authorizeSlackSystemEventSender(params: {
   eventScope?: SlackEventScope;
   expectedSenderId?: string;
   retryNameLookup?: boolean;
-  /** When true, requires expectedSenderId, rejects ambiguous channel types,
-   *  and applies interactive-only owner allowFrom checks without changing the
-   *  open-by-default channel behavior when no allowlists are configured. */
   interactiveEvent?: boolean;
+  senderAuthentication?: "verified" | "asserted";
+  refreshSender?: boolean | "missing-profile-scope";
 }): Promise<SlackSystemEventAuthorization> {
   const senderId = params.senderId?.trim();
   if (!senderId) {
@@ -413,25 +339,32 @@ export async function authorizeSlackSystemEventSender(params: {
     return { allowed: false, reason: "sender-mismatch" };
   }
 
-  // Interactive events require an expected sender to cross-verify the actor.
   if (params.interactiveEvent && !expectedSenderId) {
     return { allowed: false, reason: "missing-expected-sender" };
   }
 
   const channelId = params.channelId?.trim();
+  const recheckIdOnly = params.refreshSender === "missing-profile-scope";
   let channelType = normalizeSlackChannelType(params.channelType, channelId);
   let channelName: string | undefined;
   if (channelId) {
-    const info: {
-      name?: string;
-      type?: NonNullable<SlackMessageEvent["channel_type"]>;
-    } = await params.ctx.resolveChannelName(channelId, params.eventScope).catch(() => ({}));
-    channelName = info.name;
-    const resolvedTypeSource = params.channelType ?? info.type;
+    const teamId = params.eventScope?.teamId ?? params.ctx.teamId;
+    const refreshRoom =
+      params.refreshSender && needsCurrentRoomName(params.ctx, channelId, channelType, teamId);
+    const info = await (
+      refreshRoom
+        ? params.ctx.resolveChannelName(channelId, params.eventScope, "fresh")
+        : params.ctx.resolveChannelName(channelId, params.eventScope)
+    ).catch(() => undefined);
+    if (refreshRoom && (!info?.name?.trim() || info.lookupFailureCategory)) {
+      return { allowed: false, reason: "channel-metadata-unavailable", channelType };
+    }
+    channelName = info?.name;
+    const resolvedTypeSource = params.channelType ?? info?.type;
     channelType = normalizeSlackChannelType(resolvedTypeSource, channelId);
     if (
       !params.ctx.isChannelAllowed({
-        teamId: params.eventScope?.teamId ?? params.ctx.teamId,
+        teamId,
         channelId,
         channelName,
         channelType,
@@ -445,26 +378,41 @@ export async function authorizeSlackSystemEventSender(params: {
       };
     }
 
-    // For interactive events, reject when channel type could not be positively
-    // determined from either the explicit type or the channel ID prefix. This
-    // prevents a DM from being misclassified as "channel" and skipping
-    // DM-specific authorization.
-    if (params.interactiveEvent) {
-      const inferredFromId = inferSlackChannelType(channelId);
-      if (inferredFromId === undefined && !parseSlackChannelType(resolvedTypeSource)) {
-        return {
-          allowed: false,
-          reason: "ambiguous-channel-type",
-          channelType,
-          channelName,
-        };
-      }
+    if (inferSlackChannelType(channelId) !== "im" && !parseSlackChannelType(resolvedTypeSource)) {
+      return {
+        allowed: false,
+        reason: "ambiguous-channel-type",
+        channelType,
+        channelName,
+      };
     }
   }
 
-  const senderInfo = params.retryNameLookup
-    ? undefined
-    : await params.ctx.resolveUserName(senderId, params.eventScope);
+  const profileMode = params.refreshSender
+    ? "fresh"
+    : params.interactiveEvent && params.senderAuthentication === "verified"
+      ? "interaction"
+      : undefined;
+  let senderInfo =
+    params.retryNameLookup || recheckIdOnly
+      ? undefined
+      : profileMode
+        ? await params.ctx.resolveUserName(senderId, params.eventScope, profileMode)
+        : await params.ctx.resolveUserName(senderId, params.eventScope);
+  if (params.refreshSender && senderInfo?.error && isTransientSlackApiError(senderInfo.error)) {
+    senderInfo = await params.ctx.resolveUserName(senderId, params.eventScope, "fresh");
+  }
+  if (params.refreshSender && senderInfo?.inactive) {
+    return { allowed: false, reason: "inactive-sender", channelType, channelName };
+  }
+  if (params.refreshSender && senderInfo?.error && !isTransientSlackApiError(senderInfo.error)) {
+    return {
+      allowed: false,
+      reason: senderInfo.missingProfileScope ? "missing-profile-scope" : "sender-lookup-failed",
+      channelType,
+      channelName,
+    };
+  }
   const ingressChannelType = channelType ?? "channel";
 
   if (ingressChannelType === "im") {
@@ -490,24 +438,151 @@ export async function authorizeSlackSystemEventSender(params: {
       })
     : null;
   const channelUsersAllowlistConfigured = (channelConfig?.users?.length ?? 0) > 0;
-  const decision = await decideSlackSystemIngress({
-    ctx: params.ctx,
-    teamId: params.eventScope?.teamId ?? params.ctx.teamId,
-    senderId,
-    senderName: senderInfo?.name,
-    channelType: ingressChannelType,
-    channelId,
-    ownerAllowFromLower: allowFromLower,
-    channelUsers: channelConfig?.users,
-    interactiveEvent: params.interactiveEvent === true,
-    retryNameLookup: params.retryNameLookup && params.ctx.allowNameMatching,
-    eventScope: params.eventScope,
-  });
-  if (decision.decision === "allow") {
+  const decision = await (async (): Promise<ChannelIngressDecision | undefined> => {
+    const systemInteractiveEvent = params.interactiveEvent === true;
+    const systemRetryNameLookup = params.retryNameLookup && params.ctx.allowNameMatching;
+    const isDirectMessage = ingressChannelType === "im";
+    const isGroupDm = ingressChannelType === "mpim";
+    const teamId = params.eventScope?.teamId ?? params.ctx.teamId;
+    const normalizedOwnerAllowFromLower = resolveSlackUserAllowListForTeam({
+      allowList: allowFromLower,
+      teamId,
+    });
+    const normalizedChannelUsers = resolveSlackUserAllowListForTeam({
+      allowList: channelConfig?.users,
+      teamId,
+    });
+    const normalizedChannelUsersConfigured =
+      !isDirectMessage &&
+      !isGroupDm &&
+      normalizeStringEntriesLower(channelConfig?.users).length > 0;
+    let ownerAllowFrom = normalizedOwnerAllowFromLower;
+    if (systemInteractiveEvent && normalizedChannelUsersConfigured) {
+      const authorization = await resolveCommandAuthorizationAsync({
+        ctx: {
+          Provider: "slack",
+          Surface: "slack",
+          OriginatingChannel: "slack",
+          AccountId: params.ctx.accountId,
+          ChatType: "group",
+          From: channelId ? `slack:${channelId}` : "slack",
+          SenderId: senderId,
+        },
+        cfg: params.ctx.cfg,
+        commandAuthorized: false,
+      });
+      ownerAllowFrom = authorization.senderIsOwner ? [senderId] : [];
+    }
+    const hasAnyCommandAllowlist = ownerAllowFrom.length > 0 || normalizedChannelUsersConfigured;
+    const groupAllowFrom = (() => {
+      if (isDirectMessage) {
+        return [];
+      }
+      if (isGroupDm) {
+        return ownerAllowFrom;
+      }
+      if (systemInteractiveEvent && hasAnyCommandAllowlist) {
+        return normalizedChannelUsersConfigured ? normalizedChannelUsers : [];
+      }
+      if (normalizedChannelUsersConfigured) {
+        return normalizedChannelUsers;
+      }
+      return channelId ? ["*"] : wildcardWhenOpen(normalizedOwnerAllowFromLower);
+    })();
+    const subject = (senderName?: string) =>
+      createSlackIngressSubject({
+        senderId,
+        senderName,
+        teamId,
+      });
+    const resolver = createSlackIngressResolver(params.ctx);
+    const input: Parameters<typeof resolver.message>[0] = {
+      subject: subject(senderInfo?.name),
+      conversation: {
+        kind: resolveSlackChatType(ingressChannelType),
+        id: channelId ?? "slack-system",
+      },
+      event: {
+        kind: systemInteractiveEvent ? "button" : "system",
+        authMode: systemInteractiveEvent && hasAnyCommandAllowlist ? "command" : "inbound",
+        mayPair: false,
+      },
+      dmPolicy: !isDirectMessage
+        ? "disabled"
+        : systemInteractiveEvent
+          ? params.ctx.dmPolicy
+          : "open",
+      groupPolicy: isGroupDm
+        ? "allowlist"
+        : systemInteractiveEvent && hasAnyCommandAllowlist
+          ? "open"
+          : normalizedChannelUsersConfigured ||
+              (!channelId && normalizedOwnerAllowFromLower.length > 0)
+            ? "allowlist"
+            : "open",
+      policy: {
+        groupAllowFromFallbackToAllowFrom: false,
+        mutableIdentifierMatching: params.ctx.allowNameMatching ? "enabled" : "disabled",
+      },
+      allowFrom:
+        isDirectMessage && !systemInteractiveEvent
+          ? wildcardWhenOpen(ownerAllowFrom)
+          : ownerAllowFrom,
+      groupAllowFrom,
+      command:
+        systemInteractiveEvent && hasAnyCommandAllowlist
+          ? {
+              useAccessGroups: true,
+              allowTextCommands: true,
+              modeWhenAccessGroupsOff: "configured",
+              commandOwnerAllowFrom: ownerAllowFrom,
+            }
+          : undefined,
+    };
+    const result = await resolver.message(input);
+    if (recheckIdOnly) {
+      const { dm, group, commandOwner } = result.state.allowlists;
+      const matchesId = (isDirectMessage ? [dm] : [group, commandOwner]).some((list) =>
+        list.normalizedEntries.some(
+          (entry) =>
+            !entry.wildcard &&
+            list.match.matchedPairs?.some(
+              (pair) =>
+                pair.opaqueEntryId === entry.opaqueEntryId &&
+                (pair.opaqueSubjectId === "senderId" ||
+                  pair.opaqueSubjectId === "workspaceSenderId"),
+            ),
+        ),
+      );
+      return matchesId ? result.ingress : undefined;
+    }
+    if (
+      result.ingress.decision !== "allow" &&
+      systemRetryNameLookup &&
+      result.state.allowlists[isDirectMessage ? "dm" : "group"].normalizedEntries.some(
+        (entry) => entry.kind === SLACK_USER_NAME_KIND,
+      )
+    ) {
+      const lookup = await params.ctx.resolveUserName(senderId, params.eventScope);
+      if (lookup.error && isTransientSlackApiError(lookup.error)) {
+        throw new SlackSystemEventAuthRetryError(formatErrorMessage(lookup.error));
+      }
+      if (lookup.name) {
+        return (await resolver.message({ ...input, subject: subject(lookup.name) })).ingress;
+      }
+    }
+    return result.ingress;
+  })();
+  if (decision?.decision === "allow") {
     return {
       allowed: true,
       channelType,
       channelName,
+      ...(params.interactiveEvent && senderInfo?.name ? { senderName: senderInfo.name } : {}),
+      ...(senderInfo?.missingProfileScope || recheckIdOnly ? { missingProfileScope: true } : {}),
+      ...(params.refreshSender && senderInfo && "error" in senderInfo
+        ? { profileUnavailable: true }
+        : {}),
     };
   }
   if (channelType === "im" || !channelId) {

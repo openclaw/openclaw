@@ -8,8 +8,10 @@ import {
 } from "../agent-run-terminal-receipt.js";
 import { normalizeAgentRunTerminalReplySnapshot } from "../agent-run-terminal-reply.js";
 import type { AgentRunTerminalReplySnapshot } from "../agent-run-terminal-reply.types.js";
-import type { ModelFallbackResultClassification } from "../model-fallback-attempt.js";
-import type { FallbackAttempt } from "../model-fallback.types.js";
+import type {
+  FallbackAttempt,
+  ModelFallbackResultClassification,
+} from "../model-fallback.types.js";
 import { isProviderModelRerouted } from "../provider-model-route.js";
 import { resolveSourceReplyDelivery } from "./delivery-evidence.js";
 import type { EmbeddedAgentRunResult, TraceAttempt } from "./types.js";
@@ -158,8 +160,6 @@ export function buildRunEntryTerminal(params: {
   const agentMeta = meta.agentMeta;
   const normalizedTerminalReceipt =
     normalizeAgentRunTerminalReceipt(agentMeta?.terminalReceipt) ??
-    // CLI backends report delivery without an embedded model-turn receipt.
-    // The entry owner supplies run identity; the tool supplied the send fact.
     (resolveSourceReplyDelivery(params.result) === "delivered" &&
     agentMeta?.provider &&
     agentMeta.model
@@ -190,8 +190,6 @@ export function buildRunEntryTerminal(params: {
       : undefined;
   const modelRouteChange = formatAgentRunRouteChange(terminalReceipt, params.runId);
   if (modelRouteChange && terminalReply.disposition === "visible") {
-    // Carry one receipt-owned fact beside assistant text so internal parents can
-    // report the reroute without exposing it through raw external delivery.
     terminalReply = { ...terminalReply, modelRouteChange };
   }
   const metadata: EmbeddedAgentRunEntryTerminal["metadata"] = { terminalReply };
@@ -252,8 +250,6 @@ export function preserveFollowupResultForDelivery(
   ) {
     return classification;
   }
-  // Follow-up delivery owns its terminal fallback, so retain the classified
-  // result for that layer instead of replacing it with a summary error.
   return {
     ...classification,
     preserveResultOnExhaustion: true,

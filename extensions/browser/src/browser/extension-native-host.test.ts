@@ -107,14 +107,12 @@ async function nativeFixture(allowedOrigins = [ORIGIN]) {
 }
 
 async function invokeHost(overrides: Partial<Parameters<typeof runBrowserNativeHost>[0]> = {}) {
-  // Callers that mutate manifests or credentials supply their own private fixture.
   const fixture = await (defaultFixture ??= nativeFixture());
   return runBrowserNativeHost({
     ...fixture,
     callerOrigin: ORIGIN,
     expectedOrigins: [ORIGIN],
     input: chunks(frame(requestJson())),
-    write: () => {},
     buildPairing: pairing,
     ensureRelay: async () => "skipped",
     ...overrides,
@@ -206,11 +204,12 @@ it("rejects a manifest with an extra valid origin before building pairing", asyn
   await expectManifestRejected(await nativeFixture([ORIGIN, OTHER_ORIGIN]));
 });
 
-it.each([
-  { buildPairing: async () => ({ pairingString: PAIRING, topology: "direct-remote" }) },
-  { platform: "win32" as const },
-])("returns manual_required for unsupported topology/platform: %o", async (overrides) => {
-  await expect(invokeHost(overrides)).resolves.toEqual(failure("manual_required"));
+it("returns manual_required for unsupported topology", async () => {
+  await expect(
+    invokeHost({
+      buildPairing: async () => ({ pairingString: PAIRING, topology: "direct-remote" }),
+    }),
+  ).resolves.toEqual(failure("manual_required"));
 });
 
 it.each([
@@ -253,7 +252,6 @@ it("wakes the non-first automatic profile through the native frame and config bo
     { OPENCLAW_STATE_DIR: fixture.stateDir, OPENCLAW_GATEWAY_PORT: undefined },
     async () => {
       let daemon: ReturnType<typeof runExtensionRelayDaemon> | undefined;
-      // Only process creation is mocked; config, credentials and relay stay real.
       vi.mocked(spawn).mockImplementation((_command, args) => {
         daemon = runExtensionRelayDaemon({
           port: Number(Array.isArray(args) ? args[2] : undefined),

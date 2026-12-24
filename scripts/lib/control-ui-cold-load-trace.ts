@@ -4,14 +4,75 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
 import { z } from "zod";
+import {
+  scriptExecutionMask,
+  type ScriptCoverageFunctions,
+} from "./control-ui-script-coverage.mts";
 
 const repositoryRoot = fileURLToPath(new URL("../../", import.meta.url));
+
+export function controlUiScriptAssetUrl(value: string, assets: URL): URL | null {
+  const url = URL.parse(value);
+  return url &&
+    url.origin === assets.origin &&
+    url.pathname.includes(assets.pathname) &&
+    /\.m?js$/u.test(url.pathname)
+    ? url
+    : null;
+}
+
+export function summarizeScriptCoverage(entry: {
+  source?: string;
+  functions: ScriptCoverageFunctions;
+}) {
+  const source = entry.source ?? "";
+  const executed = scriptExecutionMask(source.length, entry.functions);
+  let executedBytes = 0;
+  let start = 0;
+  for (let index = 0; index <= source.length; index++) {
+    if (!executed[index]) {
+      executedBytes += Buffer.byteLength(source.slice(start, index));
+      start = index + 1;
+    }
+  }
+  const loadedBytes = Buffer.byteLength(source);
+  return { loadedBytes, executedBytes, unusedBytes: loadedBytes - executedBytes };
+}
+
+export function summarizeJavaScriptResources(
+  resources: readonly {
+    url: string;
+    decodedBytes: number;
+    encodedBytes: number;
+    transferBytes: number;
+  }[],
+  coverage?: readonly { url: string }[],
+) {
+  const scripts = resources.filter((entry) =>
+    /\.m?js$/u.test(URL.parse(entry.url)?.pathname ?? ""),
+  );
+  const sum = (entries: typeof scripts) => ({
+    requests: entries.length,
+    rawBytes: entries.reduce((total, entry) => total + entry.decodedBytes, 0),
+    encodedBytes: entries.reduce((total, entry) => total + entry.encodedBytes, 0),
+    transferBytes: entries.reduce((total, entry) => total + entry.transferBytes, 0),
+  });
+  const observed = coverage && new Set(coverage.map((entry) => entry.url));
+  return {
+    ...sum(scripts),
+    outsideCoverage: observed
+      ? sum(scripts.filter((entry) => !observed.has(entry.url)))
+      : undefined,
+  };
+}
 
 export type ColdLoadTraceEvent = {
   name?: string;
   ph: string;
   ts: number;
   dur?: number;
+  tts?: number;
+  tdur?: number;
   pid: number;
   tid: number;
   args?: {
@@ -22,7 +83,6 @@ export type ColdLoadTraceEvent = {
   };
 };
 
-/** CDP leaves trace dictionaries untyped; raw captures retain their other fields. */
 export function prepareColdLoadTraceEvent(value: unknown): ColdLoadTraceEvent {
   const event = asRecord(value);
   if (
@@ -32,7 +92,9 @@ export function prepareColdLoadTraceEvent(value: unknown): ColdLoadTraceEvent {
     typeof event.ts !== "number" ||
     typeof event.pid !== "number" ||
     typeof event.tid !== "number" ||
-    (event.dur !== undefined && typeof event.dur !== "number")
+    (event.dur !== undefined && typeof event.dur !== "number") ||
+    (event.tts !== undefined && typeof event.tts !== "number") ||
+    (event.tdur !== undefined && typeof event.tdur !== "number")
   ) {
     throw new Error("Invalid Chrome trace event envelope");
   }
@@ -47,6 +109,8 @@ export function prepareColdLoadTraceEvent(value: unknown): ColdLoadTraceEvent {
     pid: event.pid,
     tid: event.tid,
     dur: event.dur,
+    tts: event.tts,
+    tdur: event.tdur,
     args: args
       ? {
           name: typeof args.name === "string" ? args.name : undefined,
@@ -94,20 +158,11 @@ export async function mapColdLoadCpuProfile(
   const nodes = await Promise.all(
     profile.nodes.map(async (node) => {
       const frame = node.callFrame;
-      const url = URL.parse(frame.url);
-      if (
-        !url ||
-        url.origin !== base.origin ||
-        frame.lineNumber < 0 ||
-        !/\.m?js$/u.test(url.pathname)
-      ) {
+      const url = controlUiScriptAssetUrl(frame.url, base);
+      if (!url || frame.lineNumber < 0) {
         return node;
       }
-      // Preview also serves relative entry assets beneath the deep-link path.
       const assetStart = url.pathname.lastIndexOf(base.pathname);
-      if (assetStart < 0) {
-        return node;
-      }
       const relative = decodeURIComponent(url.pathname.slice(assetStart + base.pathname.length));
       const file = path.resolve(directory, relative);
       if (!file.startsWith(`${directory}${path.sep}`)) {
@@ -146,14 +201,12 @@ export async function mapColdLoadCpuProfile(
         return node;
       }
       mappedFrames += 1;
-      // Node's SourceMapping declarations omit the optional decoded name.
       const name = asRecord(origin)?.name;
       const source = origin.originalSource;
       return {
         ...node,
         callFrame: {
           functionName: typeof name === "string" && name ? name : frame.functionName,
-          // Resolve map-relative paths before comparing functions across build directories.
           url:
             URL.canParse(source) && !path.isAbsolute(source)
               ? source
@@ -176,7 +229,7 @@ function isTask(name: string | undefined): boolean {
   return name === "RunTask" || name === "ThreadControllerImpl::RunTask";
 }
 
-function unionDuration(intervals: readonly Interval[]): number {
+function unionDuration(intervals: readonly Pick<Interval, "start" | "end">[]): number {
   let total = 0;
   let end = -Infinity;
   for (const interval of intervals.toSorted((left, right) => left.start - right.start)) {
@@ -184,6 +237,101 @@ function unionDuration(intervals: readonly Interval[]): number {
     end = Math.max(end, interval.end);
   }
   return total;
+}
+
+function summarizeCompilationTrace(
+  events: readonly ColdLoadTraceEvent[],
+  renderer: { pid: number; tid: number },
+  start: number,
+  end: number,
+) {
+  const intervals: {
+    tid: number;
+    wall: { start: number; end: number };
+    cpu?: { start: number; end: number };
+  }[] = [];
+  const names = new Map<string, number>();
+  const stacks = new Map<number, ColdLoadTraceEvent[]>();
+  const add = (event: ColdLoadTraceEvent, finish: number, cpuFinish?: number) => {
+    if (
+      !event.name ||
+      !/^(?:v8\.compile(?:Module)?|v8\.parseOnBackground|v8\.deserializeOnBackground|V8\.(?:Compile|Parse(?:Program|Function|Lazy)|DeserializeCode))/u.test(
+        event.name,
+      ) ||
+      /Wait/u.test(event.name)
+    ) {
+      return;
+    }
+    const wall = { start: Math.max(start, event.ts), end: Math.min(end, finish) };
+    if (wall.end <= wall.start) {
+      return;
+    }
+    const cpu =
+      event.ts >= start && finish <= end && event.tts !== undefined && cpuFinish !== undefined
+        ? { start: event.tts, end: cpuFinish }
+        : undefined;
+    intervals.push({ tid: event.tid, wall, cpu });
+    names.set(event.name, (names.get(event.name) ?? 0) + 1);
+  };
+  for (const event of events) {
+    if (event.pid !== renderer.pid) {
+      continue;
+    }
+    if (event.ph === "X" && event.dur !== undefined) {
+      add(
+        event,
+        event.ts + event.dur,
+        event.tts !== undefined && event.tdur !== undefined ? event.tts + event.tdur : undefined,
+      );
+    } else if (event.ph === "B") {
+      const stack = stacks.get(event.tid) ?? [];
+      stack.push(event);
+      stacks.set(event.tid, stack);
+    } else if (event.ph === "E") {
+      const begin = stacks.get(event.tid)?.pop();
+      if (begin) {
+        add(begin, event.ts, event.tts);
+      }
+    }
+  }
+  const summarize = (tid?: number) => {
+    const selected = intervals.filter((interval) => tid === undefined || interval.tid === tid);
+    const threads = [...new Set(selected.map((interval) => interval.tid))];
+    return {
+      events: selected.length,
+      wallMs:
+        threads.reduce(
+          (total, thread) =>
+            total +
+            unionDuration(
+              selected
+                .filter((interval) => interval.tid === thread)
+                .map((interval) => interval.wall),
+            ),
+          0,
+        ) / 1_000,
+      threadCpuMs:
+        selected.length && selected.every((interval) => interval.cpu !== undefined)
+          ? threads.reduce(
+              (total, thread) =>
+                total +
+                unionDuration(
+                  selected
+                    .filter((interval) => interval.tid === thread)
+                    .map((interval) => interval.cpu!),
+                ),
+              0,
+            ) / 1_000
+          : null,
+    };
+  };
+  return {
+    mainThread: summarize(renderer.tid),
+    allRendererThreads: summarize(),
+    eventNames: [...names]
+      .toSorted(([left], [right]) => left.localeCompare(right))
+      .map(([name, count]) => ({ name, count })),
+  };
 }
 
 export function summarizeColdLoadTrace(events: readonly ColdLoadTraceEvent[], durationMs: number) {
@@ -269,11 +417,17 @@ export function summarizeColdLoadTrace(events: readonly ColdLoadTraceEvent[], du
     busyMs: unionDuration(tasks) / 1_000,
     longTasks: longTasks.length,
     longTaskMs: unionDuration(longTasks) / 1_000,
+    longTaskIntervals: longTasks.map((task) => ({
+      startUs: task.start,
+      endUs: task.end,
+      durationMs: (task.end - task.start) / 1_000,
+    })),
     longestTaskMs: Math.max(0, ...tasks.map((task) => (task.end - task.start) / 1_000)),
     layoutCount: layouts.length,
     layoutMs: unionDuration(layouts) / 1_000,
     forcedLayouts: forcedLayouts.length,
     forcedLayoutMs: unionDuration(forcedLayouts) / 1_000,
+    compilation: summarizeCompilationTrace(events, renderer, start, end),
   };
 }
 
@@ -304,7 +458,6 @@ export function summarizeCpuProfile(
       return { id, timestamp };
     })
     .toSorted((left, right) => left.timestamp - right.timestamp);
-  // Chrome can report native/JS samples out of order; signed deltas retain their timestamps.
   const nodes = new Map(profile.nodes.map((node) => [node.id, node.callFrame]));
   const parents = new Map<number, number>(
     profile.nodes.flatMap((node) => (node.children ?? []).map((child) => [child, node.id])),
@@ -346,7 +499,6 @@ export function summarizeCpuProfile(
     let ancestor: number | undefined = sample.id;
     while (ancestor !== undefined) {
       if (solidFlushIds.has(ancestor)) {
-        // Count each sample once even when flush calls are nested.
         solidFlushInclusiveMs += selfMs;
         break;
       }
@@ -426,7 +578,6 @@ export function summarizeCpuProfile(
     sampledMs,
     idleMs,
     outOfOrderSamples,
-    // Bundled/minified frames need the runner's source-map-informed matcher.
     solidFlushSelfMs: solidFlushIds.size ? solidFlushSelfMs : null,
     solidFlushInclusiveMs: solidFlushIds.size ? solidFlushInclusiveMs : null,
     hotspots: [...totals.values()]

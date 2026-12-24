@@ -1,86 +1,112 @@
-import { createMemo, createSignal, onSettled, Show } from "solid-js";
-import { t } from "../../../lib/reactive/i18n.ts";
+import {
+  type Accessor,
+  createMemo,
+  createSignal,
+  Errored,
+  isPending,
+  Loading,
+  onCleanup,
+  onSettled,
+  Show,
+} from "solid-js";
+import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
+import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
 import { AttachmentPreviewSkeleton, CompactAttachmentCard } from "./chat-attachment-card-solid.tsx";
 import { safeAttachmentHref } from "./chat-attachment-href.ts";
+import { FileDownloadButton } from "./chat-file-download-button.tsx";
+import { createPdfPreviewWorker } from "./chat-pdf-worker.ts";
 import { readResponseBytesWithinLimit } from "./chat-response-bytes.ts";
+import type { FilePreviewSource } from "./chat-sidebar-content-types.ts";
+
+registerEnglishCatalog(registerChatComposerEnglish);
 
 const PDF_PREVIEW_MAX_BYTES = 16 * 1024 * 1024;
 const PDF_PREVIEW_TIMEOUT_MS = 10_000;
+const PDF_VIEWER_FRAGMENT = "#view=FitH&navpanes=0&zoom=page-width&pagemode=none";
 
-export function isPdfAttachment(rawMimeType: string, filename: string): boolean {
-  const mimeType = rawMimeType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
-  return (
-    mimeType === "application/pdf" ||
-    ((!mimeType || mimeType === "application/octet-stream") && /\.pdf$/i.test(filename))
-  );
-}
-
-type PdfPreviewProps = {
+export function ChatPdfPreview(props: {
   src: string;
   sourceIdentity: string;
   label: string;
   mimeType: string;
   sizeBytes?: number;
-};
-
-/** Owns the bounded, browser-native PDF surface for same-origin attachments. */
-export function ChatPdfPreview(props: PdfPreviewProps) {
-  const [preview, setPreview] = createSignal<{
-    status: "loading" | "ready" | "error";
-    url?: string;
-  }>({ status: "loading" });
-  let previewUrl: string | undefined;
-  let previewBytes: Uint8Array | undefined;
-  let previous: { sourceIdentity: string; sizeBytes?: number } | undefined;
-  let active: AbortController | undefined;
-  const revokePreview = () => {
-    if (previewUrl) {
-      URL.revokeObjectURL(previewUrl);
-    }
-    previewUrl = undefined;
-    previewBytes = undefined;
-  };
+  file?: FilePreviewSource;
+}) {
   const source = createMemo(
-    () => ({ src: props.src, sourceIdentity: props.sourceIdentity, sizeBytes: props.sizeBytes }),
-    {
-      equals: (before, next) =>
-        before.src === next.src &&
-        before.sourceIdentity === next.sourceIdentity &&
-        before.sizeBytes === next.sizeBytes,
-    },
+    () =>
+      [
+        props.sourceIdentity,
+        props.sourceIdentity ? undefined : props.src,
+        props.sizeBytes,
+        Boolean(props.src || props.file),
+      ] as const,
+    { equals: (before, next) => before.every((value, index) => Object.is(value, next[index])) },
   );
-  const readPreview = (value: ReturnType<typeof source>) => {
-    onSettled(() => {
-      // A renewed ticket for the same attachment must not reset the native reader.
-      if (
-        !value.src ||
-        !previewUrl ||
-        !value.sourceIdentity ||
-        previous?.sourceIdentity !== value.sourceIdentity ||
-        previous?.sizeBytes !== value.sizeBytes
-      ) {
-        revokePreview();
-        setPreview({ status: "loading" });
-      }
-      previous = value;
-      if (!value.src) {
-        return undefined;
-      }
-      if (value.sizeBytes !== undefined && value.sizeBytes > PDF_PREVIEW_MAX_BYTES) {
-        revokePreview();
-        setPreview({ status: "error" });
-        return undefined;
-      }
-      const controller = new AbortController();
-      active = controller;
-      const timeout = setTimeout(() => controller.abort(), PDF_PREVIEW_TIMEOUT_MS);
-      void (async () => {
+  const unavailable = () => (
+    <div class="sidebar-attachment-preview__unavailable" role="alert">
+      {t("chat.attachments.previewUnavailable")}
+      <Show
+        when={props.file}
+        fallback={
+          <CompactAttachmentCard
+            kind="document"
+            label={props.label}
+            mimeType={props.mimeType}
+            sizeBytes={props.sizeBytes}
+            downloadHref={safeAttachmentHref(props.src) ?? undefined}
+          />
+        }
+      >
+        {(file) => (
+          <FileDownloadButton
+            scopeKey={props.sourceIdentity}
+            download={file().download}
+            class="btn btn--sm"
+            showLabel
+          />
+        )}
+      </Show>
+    </div>
+  );
+  const renderPreview = (input: ReturnType<typeof source>) => {
+    const sizeBytes = input[2];
+    if (!input[3]) {
+      return <AttachmentPreviewSkeleton />;
+    }
+    if (sizeBytes !== undefined && sizeBytes > PDF_PREVIEW_MAX_BYTES) {
+      return unavailable();
+    }
+    // A media-resource notification republishes the attachment model as a new
+    // object even when its source values are unchanged. Key the byte read on
+    // those values so churn does not re-download a `no-store` document; a
+    // renewed ticket or file grant still reads the new bytes.
+    const readSrc = createMemo(() => props.src);
+    const readFile = createMemo(() => props.file);
+
+    const result = createMemo<{ ok: true; bytes: ArrayBuffer } | { ok: false; cause: unknown }>(
+      async () => {
+        const src = readSrc();
+        const file = readFile();
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), PDF_PREVIEW_TIMEOUT_MS);
+        onCleanup(() => {
+          controller.abort();
+          clearTimeout(timeout);
+        });
         try {
-          const response = await fetch(value.src, {
-            credentials: "same-origin",
-            redirect: "error",
-            signal: controller.signal,
-          });
+          const original = file ? await file.download(controller.signal) : null;
+          controller.signal.throwIfAborted();
+          if (file && !original) {
+            throw new Error("PDF file unavailable");
+          }
+          const response =
+            original && "blob" in original
+              ? new Response(original.blob)
+              : await fetch(original?.url ?? src, {
+                  credentials: "same-origin",
+                  redirect: "error",
+                  signal: controller.signal,
+                });
           if (!response.ok) {
             await response.body?.cancel().catch(() => undefined);
             throw new Error("PDF attachment unavailable");
@@ -89,73 +115,89 @@ export function ChatPdfPreview(props: PdfPreviewProps) {
           if (!bytes) {
             throw new Error("PDF attachment exceeds preview limit");
           }
-          if (active !== controller) {
-            return;
-          }
-          const nextBytes = new Uint8Array(bytes);
-          if (
-            previewBytes?.length === nextBytes.length &&
-            previewBytes.every((byte, index) => byte === nextBytes[index])
-          ) {
-            return;
-          }
-          revokePreview();
-          previewBytes = nextBytes;
-          previewUrl = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
-          setPreview({ status: "ready", url: previewUrl });
-        } catch {
-          if (active === controller) {
-            revokePreview();
-            setPreview({ status: "error" });
-          }
+          return { ok: true, bytes };
+        } catch (cause) {
+          return { ok: false, cause };
         } finally {
           clearTimeout(timeout);
-          if (active === controller) {
-            active = undefined;
+        }
+      },
+      {
+        equals: (before, next) => {
+          if (!before.ok || !next.ok || before.bytes.byteLength !== next.bytes.byteLength) {
+            return false;
           }
+          const right = new Uint8Array(next.bytes);
+          return new Uint8Array(before.bytes).every((byte, index) => byte === right[index]);
+        },
+      },
+    );
+    const bytes = () => {
+      const value = result();
+      return value.ok ? value.bytes : undefined;
+    };
+    const error = () => {
+      const value = result();
+      if (!value.ok) {
+        throw value.cause;
+      }
+      return null;
+    };
+    const renderFrame = (value: Accessor<ArrayBuffer>) => {
+      const [url, setUrl] = createSignal<string>();
+      const [reader, setReader] = createSignal<ReturnType<typeof createPdfPreviewWorker>>();
+      const [failed, setFailed] = createSignal(false);
+      onSettled(() => {
+        try {
+          const next = createPdfPreviewWorker(setUrl, () => setFailed(true));
+          setReader(next);
+          return () => next.dispose();
+        } catch {
+          setFailed(true);
+          return undefined;
         }
-      })();
-      return () => {
-        if (active === controller) {
-          active = undefined;
-        }
-        controller.abort();
-        clearTimeout(timeout);
-      };
-    });
-    return null;
+      });
+      return (
+        <Show when={!failed()} fallback={unavailable()}>
+          <Show when={reader()} keyed>
+            {(current) => (
+              <Show when={value()} keyed>
+                {(content) => {
+                  onSettled(() => current.show(content));
+                  return null;
+                }}
+              </Show>
+            )}
+          </Show>
+          <Show when={url()} fallback={<AttachmentPreviewSkeleton />}>
+            <iframe
+              class="sidebar-pdf-preview__frame"
+              title={props.label}
+              src={`${url()}${PDF_VIEWER_FRAGMENT}`}
+              referrerpolicy="no-referrer"
+            />
+          </Show>
+        </Show>
+      );
+    };
+    return (
+      <Loading fallback={<AttachmentPreviewSkeleton />}>
+        <Show
+          when={result().ok || !isPending(() => result())}
+          fallback={<AttachmentPreviewSkeleton />}
+        >
+          <Show when={bytes()}>{renderFrame}</Show>
+          <Errored fallback={(_error) => unavailable()}>{error()}</Errored>
+        </Show>
+      </Loading>
+    );
   };
-  onSettled(() => revokePreview);
   return (
     <openclaw-chat-pdf-preview style={{ display: "contents" }}>
       <div class="sidebar-pdf-preview" aria-label={props.label}>
-        <Show when={source()} keyed>
-          {readPreview}
-        </Show>
         <div class="sidebar-pdf-preview__surface">
-          <Show when={preview().status !== "loading"} fallback={<AttachmentPreviewSkeleton />}>
-            <Show
-              when={preview().status === "ready" && preview().url}
-              fallback={
-                <div class="sidebar-attachment-preview__unavailable" role="alert">
-                  {t("chat.attachments.previewUnavailable")}
-                  <CompactAttachmentCard
-                    kind="document"
-                    label={props.label}
-                    mimeType={props.mimeType}
-                    sizeBytes={props.sizeBytes}
-                    downloadHref={safeAttachmentHref(props.src) ?? undefined}
-                  />
-                </div>
-              }
-            >
-              <iframe
-                class="sidebar-pdf-preview__frame"
-                title={props.label}
-                src={preview().url}
-                referrerpolicy="no-referrer"
-              />
-            </Show>
+          <Show when={source()} keyed>
+            {renderPreview}
           </Show>
         </div>
       </div>

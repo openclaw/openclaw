@@ -7,6 +7,7 @@ import {
 } from "../infra/deferred-plugin-migrations.js";
 import { isBlockedObjectKey } from "../infra/prototype-keys.js";
 import { collectPluginConfigContractMatches } from "../plugins/config-contract-matches.js";
+import { normalizePluginPolicyId } from "../plugins/plugin-policy-id.js";
 import { parseConcreteConfigPath, toDotPath } from "../shared/dot-path.js";
 import { parseConfigPathArrayIndex } from "../shared/path-array-index.js";
 import { applyUnsetPathsForWrite } from "./config-path-mutation.js";
@@ -16,7 +17,6 @@ import type { ConfigFileSnapshot } from "./types.openclaw.js";
 
 const snapshotMigrationFacts = new WeakMap<object, readonly DeferredPluginMigration[]>();
 
-/** Revalidation consumes the same pending generation that admitted this source snapshot. */
 export function setDeferredPluginMigrationConfigFacts(
   source: object,
   pending: readonly DeferredPluginMigration[] | undefined,
@@ -65,7 +65,15 @@ function uniquePaths(paths: readonly string[][]): string[][] {
   return [...new Map(paths.map((path) => [JSON.stringify(path), path])).values()];
 }
 
-/** Empty plugin config has no settings; opaque legacy values still belong to their owner. */
+function pluginConfigPaths(config: unknown, pluginId: string): string[][] {
+  const entries = isRecord(config) && isRecord(config.plugins) ? config.plugins.entries : undefined;
+  return isRecord(entries)
+    ? Object.keys(entries)
+        .filter((id) => normalizePluginPolicyId(id) === normalizePluginPolicyId(pluginId))
+        .map((id) => ["plugins", "entries", id, "config"])
+    : [];
+}
+
 export function hasDeferredPluginMigrationConfig(
   config: unknown,
   pending: DeferredPluginMigration,
@@ -77,14 +85,17 @@ export function hasDeferredPluginMigrationConfig(
   ) {
     return true;
   }
-  const pluginConfigPath = ["plugins", "entries", pending.pluginId, "config"];
-  return [...(pending.configPaths ?? []), pluginConfigPath].some((segments) => {
+  const configPaths = pluginConfigPaths(config, pending.pluginId);
+  return [...(pending.configPaths ?? []), ...configPaths].some((segments) => {
     const value = readPathValue(config, segments);
     return (
       value !== undefined &&
       !(
-        segments.length === pluginConfigPath.length &&
-        segments.every((segment, index) => segment === pluginConfigPath[index]) &&
+        configPaths.some(
+          (path) =>
+            path.length === segments.length &&
+            path.every((segment, index) => segment === segments[index]),
+        ) &&
         isRecord(value) &&
         Object.keys(value).length === 0
       )
@@ -92,7 +103,6 @@ export function hasDeferredPluginMigrationConfig(
   });
 }
 
-/** Preserve only current source inputs owned by the deferred plugin or the shared session locator. */
 export function resolveDeferredPluginMigrationConfigPaths(params: {
   config: unknown;
   pluginId: string;
@@ -104,7 +114,7 @@ export function resolveDeferredPluginMigrationConfigPaths(params: {
     ),
   );
   const configPaths = uniquePaths([
-    ["plugins", "entries", params.pluginId, "config"],
+    ...pluginConfigPaths(params.config, params.pluginId),
     ["session", "store"],
     ...compatibilityPaths,
   ]).filter((path) => readPathValue(params.config, path) !== undefined);
@@ -146,16 +156,22 @@ function retainedPluginPaths(
   nextConfig: OpenClawConfig,
   unsetPaths?: readonly (readonly string[])[],
 ): readonly string[][] {
-  const entryPath = ["plugins", "entries", pending.pluginId];
-  const entryRemoved =
-    unsetPaths?.some((path) => isDeepStrictEqual(path, entryPath)) &&
-    readPathValue(nextConfig, entryPath) === undefined;
-  return (pending.configPaths ?? []).filter(
-    (path) => !entryRemoved || !entryPath.every((segment, index) => path[index] === segment),
-  );
+  return (pending.configPaths ?? []).filter((path) => {
+    if (
+      path[0] !== "plugins" ||
+      path[1] !== "entries" ||
+      normalizePluginPolicyId(path[2] ?? "") !== normalizePluginPolicyId(pending.pluginId)
+    ) {
+      return true;
+    }
+    const entryPath = path.slice(0, 3);
+    return (
+      !unsetPaths?.some((unset) => isDeepStrictEqual(unset, entryPath)) ||
+      readPathValue(nextConfig, entryPath) !== undefined
+    );
+  });
 }
 
-/** Explicit edits must not report success after preservation restores their old values. */
 export function assertDeferredPluginMigrationConfigEditAllowed(params: {
   sourceConfig: unknown;
   nextConfig: OpenClawConfig;
@@ -185,7 +201,6 @@ export function assertDeferredPluginMigrationConfigEditAllowed(params: {
   }
 }
 
-/** The current config snapshot owns retained values; migration receipts contain paths only. */
 export function preserveDeferredPluginMigrationConfig(params: {
   sourceConfig: unknown;
   nextConfig: OpenClawConfig;
@@ -214,7 +229,6 @@ export function preserveDeferredPluginMigrationConfig(params: {
   return isRecord(next) ? next : params.nextConfig;
 }
 
-/** Retained plugin-owned legacy fields are inert until their migration owner becomes available. */
 export function omitDeferredPluginMigrationConfig(
   raw: unknown,
   pending: readonly DeferredPluginMigration[] | undefined,

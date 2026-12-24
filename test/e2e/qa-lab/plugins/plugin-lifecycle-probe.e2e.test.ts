@@ -1,9 +1,7 @@
-// Plugin Lifecycle Probe tests cover QA Lab plugin lifecycle evidence.
 import { spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { setTimeout as nativeProcessTick } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
 import { resolveWindowsTaskkillPath } from "../../../../scripts/lib/windows-taskkill.mjs";
 import {
@@ -12,6 +10,10 @@ import {
 } from "../../../helpers/fixture-receipts.js";
 import { awaitGateBeforeSettlement, withinTest } from "../../../helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../helpers/temp-dir.js";
+import {
+  isProcessAlive as isProcessRunning,
+  waitForProcessExit,
+} from "../../../scripts/live-process-fixture.test-support.js";
 import {
   assertInspectDisabled,
   assertInspectLoaded,
@@ -41,30 +43,6 @@ function fixtureTarball(prefix: string) {
   writeFileSync(tarball, "fixture package");
   const packages: [string, string, string][] = [["registry-probe", "1.0.0", tarball]];
   return { dir, packages };
-}
-
-function isProcessRunning(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-// Once the parent exits, its descendant has no ChildProcess handle in this test.
-async function waitForProcessExit(pid: number, signal: AbortSignal): Promise<void> {
-  try {
-    while (isProcessRunning(pid)) {
-      // Reaping uses native time even while command deadlines use fake timers.
-      await nativeProcessTick(5, undefined, { signal });
-    }
-  } catch (error) {
-    if (signal.aborted) {
-      throw new Error(`process still alive: ${pid}`, { cause: error });
-    }
-    throw error;
-  }
 }
 
 class FakeCommandChild extends EventEmitter {
@@ -106,21 +84,18 @@ it("joins registry cleanup when its startup is cancelled", async () => {
 });
 
 it.each([
-  { name: "loaded", check: assertInspectLoaded, plugin: { enabled: true, status: "loaded" } },
-  {
-    name: "disabled",
-    check: assertInspectDisabled,
-    plugin: { enabled: false, status: "disabled" },
-  },
-  {
-    name: "disabled but loaded",
-    check: assertInspectDisabled,
-    plugin: { enabled: false, status: "loaded" },
-    error: "expected lifecycle-claw inspect status disabled, got loaded",
-  },
-  { name: "missing", check: assertInspectLoaded, plugin: undefined, error: "missing" },
-])("validates $name inspect JSON", ({ check, plugin, error }) => {
-  const file = inspectFile(plugin);
+  ["loaded", true, "loaded", undefined],
+  ["disabled", false, "disabled", undefined],
+  [
+    "disabled but loaded",
+    false,
+    "loaded",
+    "expected lifecycle-claw inspect status disabled, got loaded",
+  ],
+  ["missing", true, undefined, "missing"],
+] as const)("validates %s inspect JSON", (_name, enabled, status, error) => {
+  const check = enabled ? assertInspectLoaded : assertInspectDisabled;
+  const file = inspectFile(status === undefined ? undefined : { enabled, status });
   const result = expect(() => check("lifecycle-claw", file));
   if (error) {
     result.toThrow(error === "missing" ? `failed to read JSON from ${file}` : error);
@@ -259,16 +234,12 @@ it("keeps fallback SIGKILL armed for ignored-stdio descendants", async ({
     parentClosed = new Promise<void>((resolve) => {
       child.once("close", () => resolve());
     });
-    // runCommand registered its exit listener before this observer, so the
-    // fallback is tested only after the product handled the parent's exit.
     const parentExited = new Promise<void>((resolve, reject) => {
       child.once("exit", () => resolve());
       child.once("error", reject);
     });
     void parentExited.catch(() => {});
     const settled = completed.then((error) => {
-      // The receipt and command exit use different channels. Publication is
-      // durable before sending ready, so a delayed receipt cannot lose the race.
       if (!existsSync(descendantPidPath) || !readFileSync(descendantPidPath, "utf8").trim()) {
         throw error instanceof Error
           ? error
@@ -278,7 +249,6 @@ it("keeps fallback SIGKILL armed for ignored-stdio descendants", async ({
     await withinTest(Promise.race([receipts.waitFor(descendantPidPath, "ready"), settled]), signal);
     descendantPid = Number(readFileSync(descendantPidPath, "utf8"));
 
-    // Readiness proves the descendant ignores SIGTERM before the timeout starts.
     await vi.advanceTimersByTimeAsync(500);
     await withinTest(
       awaitGateBeforeSettlement(parentExited, run, "Fixture parent did not exit during kill grace"),
@@ -296,7 +266,6 @@ it("keeps fallback SIGKILL armed for ignored-stdio descendants", async ({
       ? Number(readFileSync(descendantPidPath, "utf8"))
       : undefined;
     try {
-      // These existing timers own group cleanup even if readiness never arrived.
       await vi.advanceTimersByTimeAsync(500 + 100 + 100);
       await completed;
     } finally {

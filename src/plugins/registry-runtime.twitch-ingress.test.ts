@@ -13,7 +13,7 @@ import { runChannelInboundEvent } from "../plugin-sdk/channel-inbound.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createRuntimeEnv } from "../test-utils/plugin-runtime-env.js";
 import { markPluginRegistryActive, markPluginRegistryRetired } from "./registry-lifecycle.js";
-import { createPluginRegistry } from "./registry.js";
+import { createTestPluginRegistry } from "./registry-runtime.test-helpers.js";
 import { bindGatewayContextResolver } from "./runtime/gateway-request-scope.js";
 import { createPluginRuntime } from "./runtime/index.js";
 import type { PluginRuntime } from "./runtime/types.js";
@@ -66,7 +66,6 @@ const transport = await vi.hoisted(async () => {
       }
     }
     receive(userId: string | undefined) {
-      // Native socket events arrive after connection-setup microtasks finish.
       setImmediate(() => {
         for (const handler of this.messages) {
           handler("#testchannel", "viewer", "@testbot hello", nativeMessage(userId));
@@ -114,8 +113,7 @@ async function withTwitchMonitor(
     await state.writeConfig(cfg);
     const rawEvidence: ReturnType<typeof readChannelContextAdmissionEvidence>[] = [];
     const evidence: ReturnType<typeof consumeChannelAdmissionEvidence>[] = [];
-    const errors: string[] = [];
-    const failure = transport.createDeferred<string>();
+    const failure = transport.createDeferred<unknown[]>();
     const audit = createChannelAdmissionAudit({ enabled: options.collectionEnabled ?? true });
     const gateway = {
       channelAdmissionAudit: audit,
@@ -138,18 +136,13 @@ async function withTwitchMonitor(
             evidence.push(consumeChannelAdmissionEvidence(rawEvidence.at(-1)));
             return {
               ...turn,
-              // The real ingress queue owns adoption; outbound persistence is not this test's contract.
               delivery: { ...turn.delivery, durable: false },
               replyResolver: async () => ({ text: "reply" }),
             };
           },
         },
       });
-    const builder = createPluginRegistry({
-      logger: { info() {}, warn() {}, error() {}, debug() {} },
-      runtime,
-      activateGlobalSideEffects: false,
-    });
+    const builder = createTestPluginRegistry(runtime);
     const record = createPluginRecord({ id: "twitch", origin: "bundled" });
     const api = builder.createApi(record, { config: cfg, registrationMode: "full" });
     api.registerChannel({ plugin: twitchPlugin });
@@ -163,11 +156,7 @@ async function withTwitchMonitor(
       transport.ChatClient.ready = resolve;
     });
     const runtimeEnv = createRuntimeEnv();
-    runtimeEnv.error = (...args) => {
-      const message = args.map(String).join(" ");
-      errors.push(message);
-      failure.resolve(message);
-    };
+    runtimeEnv.error = vi.fn((...args) => failure.resolve(args));
     const ctx = {
       cfg,
       accountId,
@@ -192,11 +181,10 @@ async function withTwitchMonitor(
       ]);
       if (!options.warmup) {
         client.receive(options.userId === null ? undefined : (options.userId ?? "123456"));
-        const error = await Promise.race([client.sent.promise, failure.promise]);
-        expect(error).toBeUndefined();
+        expect(await Promise.race([client.sent.promise, failure.promise])).toBeUndefined();
         expect(client.say).toHaveBeenCalledExactlyOnceWith("testchannel", "reply");
       }
-      expect(errors).toEqual([]);
+      expect(runtimeEnv.error).not.toHaveBeenCalled();
       return { rawEvidence, evidence };
     } finally {
       abort.abort();

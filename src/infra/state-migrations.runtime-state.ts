@@ -8,6 +8,7 @@ import { executeSqliteQuerySync, getNodeSqliteKysely } from "./kysely-sync.js";
 import { safeStatSync } from "./path-guards.js";
 import { archiveLegacyImportSource } from "./state-migrations.storage.js";
 import type { LegacyStateDetection } from "./state-migrations.types.js";
+import { decodeUtf8Input } from "./utf8-input.js";
 
 type LegacyConfigHealthImportDatabase = Pick<OpenClawStateKyselyDatabase, "config_health_entries">;
 
@@ -92,8 +93,6 @@ function retireLegacyConfigHealthSource(params: {
     return;
   }
 
-  // Released macOS builds can recreate this source after it was archived.
-  // Once reconciled into SQLite, retaining it causes every run to warn again.
   try {
     fs.rmSync(params.sourcePath, { force: true });
     params.changes.push("Removed regenerated config health legacy source");
@@ -113,12 +112,13 @@ export function migrateLegacyConfigHealth(params: {
   }
   let entries: LegacyConfigHealthEntry[];
   try {
-    entries = normalizeLegacyConfigHealthFile(JSON.parse(fs.readFileSync(sourcePath, "utf8")));
+    const source = decodeUtf8Input(fs.readFileSync(sourcePath), "Legacy config health state");
+    entries = normalizeLegacyConfigHealthFile(JSON.parse(source));
   } catch (error) {
-    return {
-      changes: [],
-      warnings: [`Failed reading legacy config health state ${sourcePath}: ${String(error)}`],
-    };
+    warnings.push(
+      `Failed reading legacy config health state ${sourcePath}: ${String(error)} Source left unchanged; restore valid UTF-8 JSON from a verified backup and rerun openclaw doctor --fix.`,
+    );
+    return { changes: [], warnings };
   }
   let changes: string[];
   try {
@@ -198,7 +198,6 @@ export function migrateLegacyConfigHealth(params: {
       warnings: [`Failed migrating legacy config health state: ${String(error)}`],
     };
   }
-  // Retire only after COMMIT so a failed transaction remains retryable.
   retireLegacyConfigHealthSource({ sourcePath, changes, warnings });
   return { changes, warnings };
 }

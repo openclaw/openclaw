@@ -7,8 +7,13 @@ import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
 
 type SchemaOptions = Parameters<typeof extractSqliteTableSchema>[2];
 
-// Feature-local DDL is relocated verbatim; callers retain their first-use timing.
 const featureLocalSql: Record<string, string> = {
+  local_workspace_projections: [
+    extractSqliteTableSchema(OPENCLAW_STATE_SCHEMA_SQL, "local_workspace_projections"),
+    extractSqliteTableSchema(OPENCLAW_STATE_SCHEMA_SQL, "local_workspace_manifest_nodes"),
+    extractSqliteTableSchema(OPENCLAW_STATE_SCHEMA_SQL, "local_workspace_tree_packs"),
+    extractSqliteTableSchema(OPENCLAW_STATE_SCHEMA_SQL, "local_workspace_source_path_sets"),
+  ].join("\n"),
   user_profiles: `
 CREATE TABLE IF NOT EXISTS user_profiles (
   id TEXT NOT NULL PRIMARY KEY,
@@ -61,28 +66,6 @@ CREATE TABLE IF NOT EXISTS operator_approval_standing_grant_generations (
   job_definition_generation INTEGER NOT NULL CHECK (job_definition_generation >= 1)
 ) STRICT;
 `,
-  operator_approval_execution_identities: `
-CREATE TABLE IF NOT EXISTS operator_approval_execution_identities (
-  approval_id TEXT NOT NULL PRIMARY KEY
-    REFERENCES operator_approvals(approval_id) ON DELETE CASCADE,
-  source_context_id TEXT NOT NULL CHECK (
-    length(source_context_id) BETWEEN 1 AND 256 AND source_context_id = trim(source_context_id)
-  ),
-  source_execution_id TEXT NOT NULL CHECK (
-    length(source_execution_id) BETWEEN 1 AND 256 AND source_execution_id = trim(source_execution_id)
-  )
-) STRICT;
-`,
-  worker_environment_ssh_fallback_ports: `
-CREATE TABLE IF NOT EXISTS worker_environment_ssh_fallback_ports (
-  environment_id TEXT NOT NULL,
-  position INTEGER NOT NULL CHECK (position >= 0 AND position <= 9),
-  port INTEGER NOT NULL CHECK (port >= 1 AND port <= 65535),
-  PRIMARY KEY (environment_id, position),
-  UNIQUE (environment_id, port),
-  FOREIGN KEY (environment_id) REFERENCES worker_environments(environment_id) ON DELETE CASCADE
-) STRICT;
-`,
   worker_environment_session_attachments: `
 CREATE TABLE IF NOT EXISTS worker_environment_session_attachments (
   session_id TEXT PRIMARY KEY,
@@ -107,8 +90,7 @@ export function getOpenClawStateFeatureSchemaSql(table: string, options?: Schema
   }
   if (table === "skill_library_entries" && options === undefined) {
     return extractSqliteTableSchema(OPENCLAW_STATE_SCHEMA_SQL, table, {
-      endMarker: "-- End profile-owned skill library.",
-      includeEndMarker: false,
+      endMarker: extractSqliteTableSchema(OPENCLAW_STATE_SCHEMA_SQL, "skill_library_uploads"),
       errorMessage: "Canonical skill library schema missing.",
     });
   }
@@ -129,12 +111,17 @@ type OpenClawStateFeatureSchema = {
 };
 let declarations: readonly OpenClawStateFeatureSchema[] | undefined;
 
-/** One discoverable owner for SQLite first-use DDL and generated PostgreSQL fragments. */
 export function listOpenClawStateFeatureSchemas(): readonly OpenClawStateFeatureSchema[] {
   if (declarations) {
     return declarations;
   }
   const groups: Record<string, string[]> = {
+    local_workspace_projections: [
+      "local_workspace_projections",
+      "local_workspace_manifest_nodes",
+      "local_workspace_tree_packs",
+      "local_workspace_source_path_sets",
+    ],
     user_profiles: ["user_profiles", "user_profile_emails", "user_profile_identities"],
     skill_library_entries: [
       "skill_library_entries",

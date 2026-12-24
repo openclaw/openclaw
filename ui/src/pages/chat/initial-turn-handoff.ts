@@ -1,6 +1,6 @@
-import { registerListener } from "../../../../src/shared/listeners.js";
+import { createChangeListeners } from "../../../../src/shared/listeners.js";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
-import { outboxPayloadMatchesOwner } from "../../lib/chat/outbox-payload-store.runtime.ts";
+import { outboxPayloadMatchesOwner } from "../../lib/chat/outbox-store-scope.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import { releaseChatAttachmentPayloads } from "./attachment-payload-store.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
@@ -15,10 +15,10 @@ type InitialTurnHandoff = {
 };
 
 let pending: InitialTurnHandoff | null = null;
-const listeners = new Set<() => void>();
+const listeners = createChangeListeners();
 
 export function subscribeInitialTurnHandoff(listener: () => void): () => void {
-  return registerListener(listeners, listener);
+  return listeners.subscribe(listener);
 }
 
 function clearPending(releaseAttachments: boolean): void {
@@ -32,7 +32,6 @@ function clearPending(releaseAttachments: boolean): void {
   pending = null;
 }
 
-/** Transfer the created session's rejected turn and optional consent-gated retry to its pane. */
 export function prepareInitialTurnHandoff(
   sessionKey: string,
   item: ChatQueueItem,
@@ -41,9 +40,7 @@ export function prepareInitialTurnHandoff(
   clearPending(true);
   const timer = globalThis.setTimeout(() => clearPending(true), INITIAL_TURN_HANDOFF_TTL_MS);
   pending = { item, sessionKey, timer, retryAfter };
-  for (const listener of listeners) {
-    listener();
-  }
+  listeners.publish();
 }
 
 export function takeInitialTurnHandoff(

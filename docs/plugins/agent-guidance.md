@@ -6,12 +6,8 @@ read_when:
 title: "Agent Guidance"
 ---
 
-# Agent Guidance
-
-Agent Guidance shares instruction files across selected agents. OpenClaw adds
-their text directly to the prompt sent to the model, before or after its normal
-instructions. The plugin does not edit `AGENTS.md`, `SOUL.md`, or other workspace
-files. Each agent keeps its own instructions, personality, and memory.
+Agent Guidance adds shared instruction files to the prompts of the agents you select. It does
+not edit `AGENTS.md`, `SOUL.md`, or other workspace files.
 
 ## When to use it
 
@@ -22,31 +18,17 @@ files. Each agent keeps its own instructions, personality, and memory.
 | One separately maintained set of instructions for several agents | Agent Guidance                                                            |
 | Instructions that depend on custom runtime logic                 | A plugin using [prompt hooks](/plugins/hooks/prompt-and-session)          |
 
-Without this plugin, you can copy shared instructions into each agent's workspace
-files and keep the copies in sync, or write a plugin using the existing
-`before_prompt_build` hook. Agent Guidance packages the shared-file approach so
-you can configure it without writing code. It adds no new Plugin SDK hooks.
-
 ## Example: two agents, one shared file
 
-Suppose `main` answers everyday questions and `research` investigates topics in
-depth. Both should cite sources, but each should keep its own working style.
-
-|                      | Before                                                          | With Agent Guidance                              |
-| -------------------- | --------------------------------------------------------------- | ------------------------------------------------ |
-| `main` workspace     | Its own instructions plus a copy of the citation guidance       | Its own instructions                             |
-| `research` workspace | Its own instructions plus another copy of the citation guidance | Its own instructions                             |
-| Shared guidance      | Update both copies when the guidance changes                    | Edit one `instructions.md` and reload the plugin |
-
-The configuration below adds the same shared text to both agents' prompts.
-An agent not listed in `agents` receives none of it. Existing workspace files are
-left unchanged; remove any old duplicate guidance yourself when migrating.
+Suppose `main` answers everyday questions and `research` investigates topics in depth. Both
+should cite sources. Put that instruction in one `instructions.md` and list both agents in
+`agents`. Other agents do not receive it. If you copied the text into workspace files earlier,
+remove those copies yourself.
 
 ## Configure
 
-The plugin is disabled by default. Create an operator-controlled directory
-outside agent-writable workspaces, protect its files and ancestor directories
-with filesystem permissions, then add an entry to your configuration:
+The plugin is disabled by default. Create a directory outside agent-writable workspaces, protect
+it and its parent directories with filesystem permissions, then add this configuration:
 
 ```json
 {
@@ -56,7 +38,7 @@ with filesystem permissions, then add an entry to your configuration:
         "enabled": true,
         "hooks": {
           "allowConversationAccess": true,
-          "allowPromptInjection": true
+          "allowPromptModification": true
         },
         "config": {
           "directory": "/srv/agent-guidance",
@@ -69,9 +51,8 @@ with filesystem permissions, then add an entry to your configuration:
 }
 ```
 
-If you use `plugins.allow`, also include `agent-guidance` in that list. On
-Windows, use an absolute Windows directory. The native `before_prompt_build`
-hook requires both permissions above, although this plugin ignores event content.
+If you use `plugins.allow`, also include `agent-guidance` there. Both hook permissions are
+required. On Windows, use an absolute Windows directory.
 
 Example `instructions.md`:
 
@@ -80,63 +61,43 @@ Cite sources when doing research.
 Distinguish observations from assumptions.
 ```
 
-`agents` contains exact, case-sensitive agent IDs, not sender identities.
-Use your existing agent IDs; this configuration does not create agents.
-Unselected agents and hooks without an agent ID receive no contribution.
-Instructions are sent to the configured model: never put secrets in them.
+Instructions are sent to the configured model, so never put secrets in them.
 
 ## Files And Placement
 
-- `directory`: required absolute path. No environment expansion or workspace default.
-- `agents`: 1 to 64 distinct explicit agent IDs.
-- `prepend`: ordered relative file names placed before the normal system prompt
-  through `prependSystemContext`.
-- `append`: ordered relative file names placed after the normal system prompt
-  through `appendSystemContext`.
+| Key         | Type               | Description                                           |
+| ----------- | ------------------ | ----------------------------------------------------- |
+| `directory` | string, required   | Absolute path. Environment variables are not expanded |
+| `agents`    | string[], required | 1 to 64 distinct agent IDs, case-sensitive            |
+| `prepend`   | string[]           | File names placed before the system prompt, in order  |
+| `append`    | string[]           | File names placed after the system prompt, in order   |
 
-Placement controls text order, not tool permissions or guaranteed instruction
-precedence. Use `append` as in the example unless you need a prefix.
+Placement controls text order, not priority or tool permissions. Use `append` unless you need the
+text first.
 
-Configure 1 to 8 files across both placements. Each must be a nonempty UTF-8
-regular file of at most 16 KiB; combined contributions are limited to 64 KiB,
-including the two newlines between files in each placement. Oversized content
-is rejected, not truncated. The model's context limits still apply.
-
-File names use forward slashes, letters, digits, dots, underscores and hyphens.
-Traversal, duplicate names, symbolic/hard links, linked ancestor directories,
-nonregular files, malformed UTF-8 and NULs are rejected. These checks do not
-replace operator-managed permissions and are not a filesystem sandbox.
+- Configure 1 to 8 files in total. Each must be nonempty UTF-8 of at most 16 KiB, and 64 KiB
+  combined. Larger files are rejected, not shortened.
+- File names use letters, digits, dots, underscores, hyphens, and forward slashes. `..`,
+  duplicates, and symbolic or hard links are rejected.
 
 ## Update And Disable
 
-Files are read once at plugin registration. Editing a file alone does not change
-the active snapshot. After editing, use native reload or restart:
+Files are read once when the plugin loads. After editing one, reload the plugin:
 
 ```sh
 openclaw plugins reload agent-guidance
 ```
 
-Separately mounted instruction files can be updated without rebuilding the
-plugin or image. Instructions baked into an immutable image still require a
-new image. There is no file watcher, per-turn read or remote configuration fetch.
-
-Disable future contributions with `openclaw plugins disable agent-guidance`;
-re-enable with `openclaw plugins enable agent-guidance`. Previously submitted
-prompts cannot be recalled. Existing conversations can see new instructions
-after reload: this plugin does not pin instruction versions to sessions. Drain
-existing sessions before updates when stable session prompts are required.
+Existing conversations can see the new instructions after a reload. To stop adding them, run
+`openclaw plugins disable agent-guidance`.
 
 ## Failure Behavior
 
-A file-load error prevents registration of the entire contribution. Diagnostics
-identify the file's configured position without printing paths or content.
-OpenClaw can continue without a failed plugin: guidance is **not a fail-closed
-policy gate**, tool authorization or a guarantee of model obedience.
+If any file cannot be loaded, the plugin adds nothing, and OpenClaw can continue without the
+guidance. Do not use it as a security policy: it does not control tool access or guarantee that a
+model obeys.
 
-Failed reload does not guarantee that the previous instructions stay active.
-Native recovery restores plugin code/configuration, not external instruction
-bytes. Keep a known-good copy under operator control. After a bad edit, restore
-valid files, reload and verify the plugin before resuming dependent work.
+After a bad edit, the previous instructions may not stay active. Keep a known-good copy. Restore
+valid files, reload, and check the plugin before you continue.
 
-See [Managing plugins](/plugins/manage-plugins) and
-[Plugin architecture](/plugins/architecture) for native permissions and lifecycle.
+See [Managing plugins](/plugins/manage-plugins).

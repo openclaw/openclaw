@@ -8,8 +8,6 @@ type GlobalChannelRegistryState = typeof globalThis & {
   };
 };
 
-type GlobalChannelRegistryRuntimeState = GlobalChannelRegistryState[typeof PLUGIN_REGISTRY_STATE];
-
 export type ActivePluginChannelRegistrySnapshot = {
   registry: ActivePluginChannelRegistry | null;
   version: number;
@@ -17,11 +15,10 @@ export type ActivePluginChannelRegistrySnapshot = {
 
 let activePluginChannelRegistrySnapshot: ActivePluginChannelRegistrySnapshot | undefined;
 
-/** Returns a snapshot of the process-root plugin registry. */
 export function getActivePluginChannelRegistrySnapshotFromState(): ActivePluginChannelRegistrySnapshot {
-  const state: GlobalChannelRegistryRuntimeState = (globalThis as GlobalChannelRegistryState)[
-    PLUGIN_REGISTRY_STATE
-  ];
+  const state: GlobalChannelRegistryState[typeof PLUGIN_REGISTRY_STATE] = (
+    globalThis as GlobalChannelRegistryState
+  )[PLUGIN_REGISTRY_STATE];
   const registry = state?.activeRegistry ?? null;
   const version = state?.activeVersion ?? 0;
   const cached = activePluginChannelRegistrySnapshot;
@@ -33,7 +30,6 @@ export function getActivePluginChannelRegistrySnapshotFromState(): ActivePluginC
   return snapshot;
 }
 
-/** Returns the active plugin channel registry from global runtime state. */
 export function getActivePluginChannelRegistryFromState(): ActivePluginChannelRegistry | null {
   return getActivePluginChannelRegistrySnapshotFromState().registry;
 }

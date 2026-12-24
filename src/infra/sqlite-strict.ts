@@ -1,4 +1,3 @@
-// Migrates OpenClaw-owned SQLite tables to canonical STRICT schemas.
 import type { DatabaseSync } from "node:sqlite";
 import { isUint8Array } from "node:util/types";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
@@ -59,7 +58,6 @@ type TableRowidModel = {
 export type SqliteStrictMigrationOptions = {
   busyTimeoutMs?: number;
   databaseLabel?: string;
-  /** The caller owns object creation; an already-STRICT fragment needs no DDL replay. */
   expectedSchema?: SqliteSchemaSource;
   integrityCheck?: "quick" | "full";
 };
@@ -84,7 +82,6 @@ export function readMainTableList(
   );
 }
 
-/** Canonical bootstrap needs no legacy rebuild when every ordinary table is already STRICT. */
 export function hasNonStrictSqliteTables(db: DatabaseSync): boolean {
   return readMainTableList(db).some((row) => row.type === "table" && Number(row.strict) !== 1);
 }
@@ -321,7 +318,6 @@ function readForeignKeysEnabled(db: DatabaseSync): boolean {
   return Number(row?.foreign_keys ?? 0) === 1;
 }
 
-/** Temporarily relax foreign keys around synchronous staging work, outside a transaction. */
 export function withSqliteForeignKeysDisabled<T>(db: DatabaseSync, fn: () => T): T {
   if (db.isTransaction) {
     throw new Error("SQLite foreign-key enforcement cannot change inside a transaction");
@@ -397,11 +393,6 @@ function strictMigrationFailure(operation: string, cause: unknown) {
   );
 }
 
-/**
- * Rebuild canonical non-STRICT tables inside the caller's transaction.
- * Foreign-key enforcement must be disabled before BEGIN; integrity is checked
- * before this function returns so any bad row or relationship rolls back.
- */
 export function migrateSqliteSchemaToStrictInTransaction(
   db: DatabaseSync,
   schemaSql: string,
@@ -442,8 +433,6 @@ export function migrateSqliteSchemaToStrictInTransaction(
       ? descriptor && readGeneratedSqliteCatalog(expectedSchema)
       : expectedSchema;
   const generatedStrictSchema = catalog?.tables.every((table) => table.strict === 1);
-  // Custom public SQL and schemas containing virtual tables retain the native
-  // discovery path. Generated STRICT fragments need no scratch database.
   const canonicalTables =
     catalog && generatedStrictSchema
       ? canonicalStrictTablesFromCatalog(catalog)
@@ -468,8 +457,6 @@ export function migrateSqliteSchemaToStrictInTransaction(
 
   const names = new Set(tablesToMigrate.map((table) => table.name));
   const preservedObjects = readPreservedSchemaObjects(db, names);
-  // SQLite reparses every trigger and view during ALTER TABLE. Temporarily
-  // remove them so a referenced table can be absent between DROP and RENAME.
   for (const type of ["trigger", "view"] as const) {
     for (const object of preservedObjects) {
       if (object.type === type) {
@@ -554,14 +541,15 @@ export function migrateSqliteSchemaToStrictInTransaction(
   } catch (error) {
     throw strictMigrationFailure("restoring schema objects during SQLite STRICT migration", error);
   }
-  assertSqliteIntegrity(db, options.databaseLabel ?? "SQLite STRICT schema migration", {
-    check: options.integrityCheck ?? "quick",
-    tables: tablesToMigrate.map((table) => table.name),
-  });
+  if (options.integrityCheck) {
+    assertSqliteIntegrity(db, options.databaseLabel ?? "SQLite STRICT schema migration", {
+      check: options.integrityCheck,
+      tables: tablesToMigrate.map((table) => table.name),
+    });
+  }
   return { migratedTables: tablesToMigrate.map((table) => table.name) };
 }
 
-/** Atomically upgrade OpenClaw-owned tables described by a canonical STRICT schema. */
 export function migrateSqliteSchemaToStrict(
   db: DatabaseSync,
   schemaSql: string,

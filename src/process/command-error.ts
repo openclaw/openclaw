@@ -1,11 +1,11 @@
+import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { sliceUtf16Safe, truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { sanitizeForLog, stripAnsi } from "../../packages/terminal-core/src/ansi.js";
+import { sanitizeForLog, stripAnsi } from "../../packages/terminal-core/src/ansi-strip.js";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import type { SpawnResult } from "./exec-result.js";
 import type { runCommandBuffered } from "./exec.js";
 
 const COMMAND_ERROR_NAME = "CommandExecutionError";
-// Older serialized failures have no marker; recognize their explicit termination header.
 const COMMAND_ERROR_HEADER_RE =
   /^(?:Error:\s*)?.+ failed \((?:timed out after [\d.]+ seconds|timed out waiting for output|output limit exceeded|exit code -?\d+|terminated|signal SIG[A-Z0-9]+)(?:; signal SIG[A-Z0-9]+)?\):?$/u;
 
@@ -21,8 +21,6 @@ export function formatCommandErrorForUser(text: string): string | undefined {
 }
 
 export function formatCommandOutput(output: string | Buffer, maxChars = 800): string {
-  // CR redraws replace the current frame; trim before making edge tabs visible.
-  // Anchor each CR run/frame so unmatched runs do not repeatedly scan their suffixes.
   const lines = stripAnsi(output.toString())
     .replace(/(^|[^\r])\r+(?=\n|$)/g, "$1")
     .replace(/(^|\n)[^\n]*\r/g, "$1")
@@ -33,7 +31,6 @@ export function formatCommandOutput(output: string | Buffer, maxChars = 800): st
   return `${omitted ? "…\n" : ""}${sliceUtf16Safe(tail, Math.max(0, tail.length - maxChars))}`;
 }
 
-/** Use an operation label, never argv that may contain credentials. */
 export function formatCommandResult(command: string, result: SpawnResult): string {
   const label = truncateUtf16Safe(sanitizeForLog(command.replace(/[\r\n]+/g, " ")), 256);
   const termination = result.outputLimitExceeded ? "output-limit" : result.termination;
@@ -51,19 +48,31 @@ export function formatCommandResult(command: string, result: SpawnResult): strin
 
 export function createCommandError(
   command: string,
-  result: SpawnResult | Awaited<ReturnType<typeof runCommandBuffered>>,
+  result: (SpawnResult | Awaited<ReturnType<typeof runCommandBuffered>>) & { error?: Error },
   options: { timeoutMs: number },
 ): Error {
   const stderr = formatCommandOutput(result.stderr, 2_000);
-  const stdout = formatCommandOutput(result.stdout, 2_000);
+  const stdout =
+    ("outputLimitExceeded" in result &&
+      result.outputLimitExceeded &&
+      result.stdoutTruncatedBytes) ||
+    ("outputLimitStream" in result && result.outputLimitStream === "stdout")
+      ? ""
+      : formatCommandOutput(result.stdout, 2_000);
   let detail = stderr || stdout;
   if (stderr && stdout) {
     const budget = 2_000 - "stderr: \nstdout: ".length;
     const first = Math.min(stderr.length, Math.max(Math.ceil(budget / 2), budget - stdout.length));
-    // Pure suffix fitting replaces any earlier marker; normalization runs only once.
     const tail = (output: string, limit: number) =>
       output.length <= limit ? output : `…\n${sliceUtf16Safe(output, 2 - limit)}`;
     detail = `stderr: ${tail(stderr, first)}\nstdout: ${tail(stdout, budget - first)}`;
+  }
+  if (result.error) {
+    const cause = formatCommandOutput(
+      formatErrorMessage(result.error, { includeCode: true }),
+      2_000,
+    );
+    detail = [detail, cause].filter(Boolean).join("\n");
   }
   const signal = result.signal ? `signal ${result.signal}` : "";
   const limited =
@@ -81,6 +90,7 @@ export function createCommandError(
   const label = truncateUtf16Safe(stripAnsi(command).replace(/[\r\n]+/g, " "), 256);
   const error = new Error(
     `${label} failed${reason ? ` (${reason})` : ""}${detail ? `:\n${detail}` : ""}`,
+    result.error ? { cause: result.error } : undefined,
   );
   error.name = COMMAND_ERROR_NAME;
   return error;

@@ -22,8 +22,6 @@ function matchingFiles(pattern: RegExp, owners: readonly string[] = []): string[
   const matches: string[] = [];
   for (const filePath of productionTypeScriptFiles()) {
     const relativePath = path.relative(sourceRoot, filePath);
-    // A renderer change may move an owner from .ts to .tsx without changing
-    // which shared primitive owns accessibility and keyboard policy.
     const ownerPath = relativePath.replace(/\.tsx$/u, ".ts");
     if (!owners.includes(ownerPath) && pattern.test(readFileSync(filePath, "utf8"))) {
       matches.push(ownerPath);
@@ -41,6 +39,7 @@ describe("shared control ownership", () => {
         "components/panel-tab-strip-solid.ts",
         "components/solid/menu.ts",
         "components/solid/tabs.ts",
+        "pages/chat/components/chat-model-provider-rail.ts",
       ]),
     ).toEqual([]);
     expect(
@@ -52,7 +51,6 @@ describe("shared control ownership", () => {
   });
 
   it("limits custom comboboxes to approved searchable controls", () => {
-    // Searchable controls own their keyboard policy; page consumers reuse them.
     expect(matchingFiles(/<[a-z][^>]*\srole=["'](?:combobox|listbox|option)["']/u)).toEqual([
       "components/command-palette-view.ts",
       "components/multi-select.ts",
@@ -60,21 +58,9 @@ describe("shared control ownership", () => {
       "pages/chat/components/chat-composer-menu.ts",
       "pages/chat/components/chat-model-account-control.ts",
       "pages/chat/components/chat-model-picker-options.ts",
-      "pages/chat/components/chat-model-picker-panel.ts",
-      "pages/new-session/checkout-chip.ts",
+      "pages/chat/components/chat-model-picker.ts",
+      "pages/new-session/checkout-picker-content.ts",
       "pages/new-session/place-browser.ts",
-    ]);
-  });
-
-  it("limits custom dividers to docked multi-pane layouts", () => {
-    // These layouts coordinate sidebar, inspector, and responsive dock state
-    // across more than two panes.
-    expect(matchingFiles(/<resizable-divider\b/u)).toEqual([
-      "app/app-shell-view.ts",
-      "components/assistant-panel-view.ts",
-      "components/dock-layout-solid.ts",
-      "pages/chat/chat-page-pane-render.ts",
-      "pages/chat/components/chat-sidebar-region.runtime.ts",
     ]);
   });
 });

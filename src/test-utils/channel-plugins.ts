@@ -1,4 +1,3 @@
-// Constructs channel plugin registries and plugin fixtures for tests.
 import { expectDefined } from "@openclaw/normalization-core";
 import type {
   ChannelCapabilities,
@@ -12,7 +11,6 @@ import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import type { PluginRegistry } from "../plugins/registry.js";
 import { setPluginRuntimeLoadContext } from "../plugins/runtime/load-context.js";
 
-/** Registry entry shape used by channel tests without loading real plugins. */
 type TestChannelRegistration = {
   pluginId: string;
   plugin: unknown;
@@ -49,7 +47,6 @@ export const createTestRegistry = (
   return registry;
 };
 
-/** Publish fixture channels after startup settles, before creating any fixture turns or handles. */
 export async function activateTestChannelRegistry(
   fixture: Pick<PluginRegistry, "channels" | "channelSetups">,
 ): Promise<void> {
@@ -59,8 +56,6 @@ export async function activateTestChannelRegistry(
   const registry = expectDefined(snapshot.activeRegistry, "expected gateway root plugin registry");
   registry.channels.push(...fixture.channels);
   registry.channelSetups.push(...fixture.channelSetups);
-  // Reactivation creates a fresh lifecycle epoch. Keep the Gateway's registry object
-  // and host settings, but publish before any fixture turn or retained handle exists.
   restoreActivePluginRegistrySnapshot(snapshot);
 }
 
@@ -146,3 +141,16 @@ export const createBindingResolverTestPlugin = (params: {
       }
     : {}),
 });
+
+export function createDiscordNativeCommandRegistry(): PluginRegistry {
+  return createTestRegistry([
+    {
+      pluginId: "discord",
+      plugin: createChannelTestPluginBase({
+        id: "discord",
+        capabilities: { nativeCommands: true, chatTypes: ["direct"] },
+      }),
+      source: "test",
+    },
+  ]);
+}

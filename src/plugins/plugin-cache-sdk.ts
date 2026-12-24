@@ -44,11 +44,11 @@ type PluginSdkHostFacts = {
   workspaceAliasesByMode: Map<string, PluginSdkAliasMap>;
 };
 
-/** Derived SDK facts share the plugin cache lifetime; none owns a separate expiry. */
 export function createPluginCacheSdk() {
   return {
     hosts: new Map<string, PluginSdkHostFacts>(),
     contexts: new Map<string, PreparedPluginAliases>(),
+    roots: new Set<string>(),
     packageNames: new Map<string, string | null>(),
     packageSearches: new Map<string, { first?: string | null; all?: string[] }>(),
     argvDirectories: new Map<string, string[]>(),
@@ -86,6 +86,14 @@ export function createPluginCacheSdk() {
 }
 
 export type PluginCacheSdk = ReturnType<typeof createPluginCacheSdk>;
+
+export function cachePluginSdkAliases(cache: PluginCacheSdk, aliases: PreparedPluginAliases) {
+  cache.contexts.set(aliases.cacheKey, aliases);
+  for (const root of aliases.sdkRoots) {
+    cache.roots.add(root);
+  }
+  return aliases;
+}
 
 export function getPluginSdkHostFacts(
   cache: PluginCacheSdk,

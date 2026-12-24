@@ -1,10 +1,16 @@
 import { randomUUID } from "node:crypto";
+import type { DatabasePathIdentity } from "../../infra/sqlite-worker-identity.js";
 import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
 import { sessionChanges, type SessionRowChange } from "../../sessions/session-row-changes.js";
 import { executeExistingOpenClawStateRead } from "../../state/openclaw-state-db-readonly.js";
 import type { OpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
-import { subscribePlacementChanges } from "./placement-authority-owner.js";
+import {
+  placementAuthorityOwnerFor,
+  subscribePlacementChanges,
+  withLocalPlacementTurn,
+  withLocalPlacementTurns,
+} from "./placement-authority-owner.js";
 import { createPlacementLifecycleWorkerOps } from "./placement-lifecycle-store.js";
 import type { WorkerSessionPlacementProjection } from "./placement-read-projection.types.js";
 import { readPublishedPlacementProjection } from "./placement-read-publication.js";
@@ -135,6 +141,8 @@ export function createWorkerSessionPlacementStore(
     }),
     ...createPlacementTurnClaimWorkerOps({
       path,
+      read: (sessionId): Promise<WorkerSessionPlacementRecord | undefined> =>
+        store.getAsync(sessionId),
       instanceId: runtime.instanceId,
       now: options.now,
     }),
@@ -205,6 +213,16 @@ export function createWorkerSessionPlacementStore(
       return prepareSessionPlacementRead(path, sessionId, () => store.getAsync(sessionId));
     },
 
+    usesMaintenanceDatabase(expected: DatabasePathIdentity) {
+      context.admission.assertCurrent();
+      const actual = context.admission.identity;
+      return (
+        actual.key.startsWith("file:") &&
+        actual.key === expected.key &&
+        actual.birthtime === expected.birthtime
+      );
+    },
+
     async prepareMaintenancePlacements() {
       return await preparePlacementPreservationRead(path, async () => {
         const result = await executeExistingOpenClawStateRead(
@@ -254,7 +272,17 @@ export function createWorkerSessionPlacementStore(
           throw new Error("Worker placement projection source is unavailable");
         }
         publish(result.result.projection.placements.values(), ids);
-        return result.result;
+        return {
+          ...result.result,
+          projection: {
+            ...result.result.projection,
+            placements: withLocalPlacementTurns(
+              placementAuthorityOwnerFor(context.admission.identity),
+              result.result.projection.placements.values(),
+              ids,
+            ),
+          },
+        };
       };
       const singleSessionId = ids.length === 1 ? ids[0] : undefined;
       const { projection, conflictSessionIds } =
@@ -274,7 +302,6 @@ export function createWorkerSessionPlacementStore(
       if (sessionIds.every((id, index) => id === normalizedIds[index])) {
         return placements ? { ...projection, placements } : projection;
       }
-      // Stored session entries can retain whitespace even though placement keys are normalized.
       const requestedIds = new Map(sessionIds.map((id, index) => [id, normalizedIds[index]!]));
       const byRequestedId = <T>(records: ReadonlyMap<string, T>) => {
         const requested = new Map<string, T>();
@@ -316,7 +343,6 @@ export function createWorkerSessionPlacementStore(
         context.admission.assertCurrent();
         return projection;
       } catch {
-        // A replaced reader must use ordinary preparation, never the old receipt.
         return undefined;
       }
     },
@@ -333,14 +359,20 @@ export function createWorkerSessionPlacementStore(
       if (!result) {
         throw new Error("Worker placement environment owner source is unavailable");
       }
-      return result.placement;
+      return result.placement
+        ? withLocalPlacementTurn(
+            placementAuthorityOwnerFor(context.admission.identity),
+            result.placement.sessionId,
+            result.placement,
+          )
+        : undefined;
     },
 
     async readRecoveryCandidates() {
       return await readPlacementRecoveryCandidates(path, async () => {
         const result = await executeExistingOpenClawStateRead(
           { path },
-          { type: "workers.placementRecoveryCandidates" },
+          { type: "workers.placementRecoveryCandidates", input: undefined },
           { current: true },
         );
         if (!result) {

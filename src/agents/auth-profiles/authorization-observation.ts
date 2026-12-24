@@ -29,13 +29,13 @@ function projectAuthProfileAuthorization(
   if (
     credential.type === "oauth" &&
     typeof credential.access === "string" &&
-    typeof credential.refresh === "string" &&
+    (credential.refresh === undefined || typeof credential.refresh === "string") &&
     typeof credential.expires === "number"
   ) {
     const marker = {
       type: "oauth",
       access: credential.access,
-      refresh: credential.refresh,
+      refresh: credential.refresh ?? "",
       expires: credential.expires,
     } satisfies Parameters<typeof isOAuthRefreshFence>[0];
     const status = isPendingOAuthRefreshFence(marker)
@@ -60,8 +60,6 @@ function projectAuthProfileAuthorization(
 
 type Observation = { revision: object; fact?: AuthProfileAuthorizationFact; references: number };
 type Publication = { profiles: Map<string, Observation>; pending: number; uncertain: boolean };
-// A token-free publication of the existing credential writer, retained only by active readers
-// and unresolved writes. Canonical rows and credential decisions remain with that writer.
 const publications = new Map<string, Publication>();
 function publication(databasePath: string): Publication {
   let owner = publications.get(databasePath);
@@ -91,7 +89,6 @@ export function publishAuthProfileAuthorization(inputPath: string, raw: unknown)
   }
 }
 
-/** Fence before native COMMIT admission; unknown settlement is never repaired by a plain read. */
 export function fenceAuthProfileAuthorizationWrite(inputPath: string) {
   const databasePath = resolvePathViaExistingAncestorSync(inputPath);
   const owner = publication(databasePath);
@@ -150,10 +147,7 @@ export function retainAuthProfileAuthorizationObservation(inputPath: string, pro
           throw new AuthProfileAuthorizationError("unavailable");
         }
         const fact = projectAuthProfileAuthorization(raw, profileId);
-        if (!isDeepStrictEqual(retained.fact, fact)) {
-          retained.fact = fact;
-          retained.revision = {};
-        }
+        retained.fact = fact;
         return fact;
       };
     },

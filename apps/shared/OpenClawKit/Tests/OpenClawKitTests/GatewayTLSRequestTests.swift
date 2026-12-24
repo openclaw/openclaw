@@ -5,7 +5,7 @@ import Testing
 
 /// Real URLSession I/O for the header-only, no-redirect transport used by Access admission.
 /// The serial queue owns mutable state and callbacks, independently of MainActor test work.
-private final class GatewayHTTPFixture: @unchecked Sendable {
+final class GatewayHTTPFixture: @unchecked Sendable {
     private let queue = DispatchQueue(label: "gateway-http-fixture")
     private let listener: NWListener
     private let reply: String
@@ -140,6 +140,54 @@ struct GatewayTLSRequestTests {
             allowsRedirects: allowsRedirects,
             allowsStoredCredentials: false)
     }
+
+    @Test func `pinned requests refuse plaintext before sending headers`() async throws {
+        let server = try GatewayHTTPFixture(reply: "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+        defer { server.stop() }
+        let session = GatewayTLSPinningSession(params: .init(
+            required: true, expectedFingerprint: String(repeating: "ab", count: 32), allowTOFU: false, storeKey: nil))
+        defer { session.finishTasksAndInvalidate() }
+        let request = try await URLRequest(url: server.readyURL())
+        await #expect(throws: URLError.self) { try await session.response(for: request) }
+        #expect(server.requests.isEmpty)
+    }
+
+    #if os(macOS) || os(iOS)
+    @Test @MainActor func `pinned downloads bound only the final body after a permitted redirect`() async throws {
+        let server = try await NativeGatewayWebSocketFixture.start(issuedDeviceTokens: [], tls: true)
+        defer { server.stop() }
+        server.httpResponse = { request in
+            if request.target == "/start" {
+                return .init(status: 302, headers: ["Location": "/image"], body: Data(count: 20), holdBody: true)
+            }
+            return .init(body: Data([1, 2, 3]))
+        }
+        let session = GatewayTLSPinningSession(params: .init(
+            required: true, expectedFingerprint: server.fingerprint, allowTOFU: false, storeKey: nil))
+        defer { session.finishTasksAndInvalidate() }
+        let url = try #require(URL(string: "https://127.0.0.1:\(server.port)/start"))
+        let (data, response) = try await session.data(for: URLRequest(url: url, timeoutInterval: 3), maximumBytes: 3)
+        #expect(response.url?.path == "/image")
+        #expect(data == Data([1, 2, 3]))
+    }
+
+    @Test func `a pinned socket refuses a request cancelled before dispatch`() async throws {
+        let server = try await NativeGatewayWebSocketFixture.start(issuedDeviceTokens: [], tls: true)
+        defer { server.stop() }
+        let session = ShareGatewayRelaySettings.webSocketSessionBox(tlsFingerprintSHA256: server.fingerprint)
+        let socket = session.session.makeWebSocketTask(url: server.url())
+        socket.resume()
+        defer { socket.cancel(with: .goingAway, reason: nil) }
+        _ = try await AsyncTimeout.withTimeout(seconds: 3, onTimeout: { URLError(.timedOut) }) {
+            try await socket.receive()
+        }
+        let lifetime = WebSocketRequestLifetime()
+        lifetime.finish()
+        await #expect(throws: CancellationError.self) {
+            try await socket.sendRequest(.string("{}"), lifetime: lifetime)
+        }
+    }
+    #endif
 
     @Test @MainActor func `header-only probe preserves enabled redirects`() async throws {
         let destination = try GatewayHTTPFixture(reply: "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")

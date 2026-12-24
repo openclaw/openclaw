@@ -219,13 +219,10 @@ function resolveHermesKimiProviderId(
       if (hostname === "api.moonshot.ai") {
         return "moonshot";
       }
-    } catch {
-      // Preserve the named route for custom or templated endpoints.
-    }
+    } catch {}
     return normalizeHermesProviderId(sourceProvider) === "moonshot" ? "moonshot" : "kimi";
   }
   const apiKey = env.KIMI_API_KEY?.trim() || env.KIMI_CODING_API_KEY?.trim();
-  // Hermes defaults to Moonshot; only Kimi Code keys select its Anthropic endpoint.
   return apiKey?.startsWith("sk-kimi-") ? "kimi" : "moonshot";
 }
 
@@ -347,7 +344,7 @@ export async function applyModelItem(
   item: MigrationItem,
 ): Promise<MigrationItem> {
   const details = readHermesModelDetails(item);
-  if (!details || item.status !== "planned") {
+  if (!details) {
     return item;
   }
   try {
@@ -367,7 +364,6 @@ export async function applyModelItem(
         if (mutationModel && !ctx.overwrite) {
           throw new ModelApplyAbortError("conflict", HERMES_REASON_DEFAULT_MODEL_CONFIGURED);
         }
-        // An explicit migration owner must not rewrite shared defaults when its model is inherited.
         setAgentEffectiveModelPrimary(draft, agentId, details.model, {
           forceAgent: Boolean(ctx.targetAgentId),
         });

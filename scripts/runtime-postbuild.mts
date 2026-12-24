@@ -1,5 +1,3 @@
-// Generates postbuild runtime artifacts: plugin metadata, SDK aliases, stable
-// runtime aliases, static assets, and compatibility chunks for live upgrades.
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { createRequire } from "node:module";
@@ -15,10 +13,12 @@ import {
 import { verifyBuiltPluginControlPlaneModules } from "./check-built-plugin-control-plane-modules.mts";
 import { copyBundledPluginMetadata } from "./copy-bundled-plugin-metadata.mts";
 import { copyHookMetadata, listHookMetadataOutputs } from "./copy-hook-metadata.ts";
+import { bundledModuleRegions } from "./lib/bundled-module-regions.mjs";
 import { withDistArtifactOwnership } from "./lib/dist-artifact-ownership.mts";
 import { createNativeTypeScriptParser } from "./lib/native-typescript.mts";
 import { assertRealOutputRoot } from "./lib/output-root-guard.mjs";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
+import { updateStandaloneSourceModuleUrlChunks } from "./lib/standalone-source-module-urls.mjs";
 import {
   copyStaticExtensionAssets,
   copyStaticExtensionAssetsToRuntimeOverlay,
@@ -86,9 +86,6 @@ const EXPORT_HTML_VENDOR_ENTRYPOINTS = [
   },
 ];
 const LEGACY_ROOT_RUNTIME_COMPAT_ALIASES: Array<readonly [string, string]> = [
-  // v2026.6.8 text-transform runtime. The stable alias remains
-  // for old chunks, but new chunks keep hashed imports because the alias export
-  // set expanded in v2026.6.8 and may already be cached in a live gateway.
   ["text-transforms.runtime-sEqsN4pN.js", "text-transforms.runtime.js"],
 ];
 const ROOT_RUNTIME_STABLE_IMPORT_SKIP_ALIASES = new Set(["text-transforms.runtime.js"]);
@@ -100,7 +97,6 @@ const PLUGIN_INSTALL_RUNTIME_ALIAS = {
     "scanBundleInstallSource",
   ],
 };
-/** Compatibility chunks for old updater and CLI exit modules after package replacement. */
 const LEGACY_CLI_EXIT_COMPAT_CHUNKS = [
   // v2026.8.2 and the exact d413210 and 0229a108 builds load these after replacing dist/.
   // Remove only after the source artifacts fall outside the supported upgrade window.
@@ -139,13 +135,10 @@ function collectStableRootRuntimeAliasCandidates(distDir: string, fsImpl: typeof
     let source = "";
     try {
       source = fsImpl.readFileSync(path.join(distDir, entry.name), "utf8");
-    } catch {
-      // Unreadable candidates still participate in ambiguity detection below.
-    }
+    } catch {}
     const aliasFileName = `${match.groups.base}.js`;
     const candidate = { candidate: entry.name, source };
     if (aliasFileName === PLUGIN_INSTALL_RUNTIME_ALIAS.aliasFileName) {
-      // Marker disambiguation also inspects compatibility facades.
       pluginInstallCandidates.push(candidate);
     }
     if (isUpdateCompatibilityChunk(source)) {
@@ -155,7 +148,6 @@ function collectStableRootRuntimeAliasCandidates(distDir: string, fsImpl: typeof
     candidates.push(candidate);
     candidatesByAlias.set(aliasFileName, candidates);
   }
-  // Importer rewrites retain directory order; only alias candidates are sorted.
   return { entries, candidatesByAlias, pluginInstallCandidates };
 }
 
@@ -182,15 +174,12 @@ function resolveStableRootRuntimeAliasCandidate(
       (target) =>
         target !== candidate &&
         source.includes(`"./${target}"`) &&
-        !source.includes("\n//#region "),
+        bundledModuleRegions(source).next().done,
     ),
   );
   return wrappers.length === 1 ? (wrappers[0]?.candidate ?? null) : null;
 }
 
-/**
- * Lists stable aliases for hashed root runtime/contract chunks.
- */
 function listStableRootRuntimeAliasOutputs(params: RuntimeFsParams = {}) {
   const rootDir = params.rootDir ?? ROOT;
   const distDir = path.join(rootDir, "dist");
@@ -207,9 +196,6 @@ function listStableRootRuntimeAliasOutputs(params: RuntimeFsParams = {}) {
     .toSorted((left, right) => left.localeCompare(right));
 }
 
-/**
- * Lists legacy hashed runtime aliases that may be needed during live upgrades.
- */
 function listLegacyRootRuntimeCompatOutputs(params: RuntimeFsParams = {}) {
   const rootDir = params.rootDir ?? ROOT;
   const distDir = path.join(rootDir, "dist");
@@ -224,15 +210,11 @@ function listLegacyRootRuntimeCompatOutputs(params: RuntimeFsParams = {}) {
 function listCliDiagnosticCompanionOutputs(params: RuntimeFsParams = {}) {
   const rootDir = params.rootDir ?? ROOT;
   const fsImpl = params.fs ?? fs;
-  // The facade is emitted only for private QA; normal builds run helpers from source.
   return fsImpl.existsSync(path.join(rootDir, "dist/plugin-sdk/test-env.js"))
     ? CLI_DIAGNOSTIC_COMPANIONS.map((fileName) => `dist/${fileName}`)
     : [];
 }
 
-/**
- * Lists all core runtime postbuild outputs expected after a build.
- */
 export function listCoreRuntimePostBuildOutputs(params: RuntimeFsParams = {}) {
   return [
     "dist/build-info.json",
@@ -249,7 +231,6 @@ export function listCoreRuntimePostBuildOutputs(params: RuntimeFsParams = {}) {
   ].toSorted((left, right) => left.localeCompare(right));
 }
 
-/** Builds deterministic browser globals from the pinned workspace packages. */
 export function generateExportHtmlVendorAssets(
   params: Pick<RuntimePostBuildParams, "rootDir"> = {},
 ): Readonly<Record<string, string>> {
@@ -295,7 +276,6 @@ function listExportHtmlTemplateOutputs(params: RuntimeFsParams = {}) {
   return hasSource || hasBuiltAssets ? [...EXPORT_HTML_OUTPUTS] : [];
 }
 
-/** Copies authored templates and generates dependency-owned browser payloads. */
 export function copyExportHtmlTemplates(params: RuntimeFsParams = {}) {
   const rootDir = path.resolve(params.rootDir ?? ROOT);
   const fsImpl = params.fs ?? fs;
@@ -337,14 +317,6 @@ function isRuntimeAliasSource(source: string, targetFileName: string) {
   );
 }
 
-/**
- * Builds alias module source for a runtime chunk target. `export * from`
- * never re-exports `default`, so when the target chunk has a default export
- * the alias must forward it explicitly — otherwise lazy `import()` consumers
- * that destructure `default` receive `undefined` (e.g. the post-compaction
- * count reconcile failed this way with "TypeError: reconcile is not a
- * function" on every compaction).
- */
 function buildRuntimeAliasSource(targetFileName: string, distDir: string, fsImpl: typeof fs) {
   let targetSource;
   try {
@@ -379,8 +351,6 @@ export function writeStableRootRuntimeAliases(params: RuntimeFsParams = {}) {
   const rootDir = params.rootDir ?? ROOT;
   const distDir = path.join(rootDir, "dist");
   const fsImpl = params.fs ?? fs;
-  // Alias rewrites delete files under dist; fail closed on a symlinked root
-  // so a stale alias removal cannot land inside the link target.
   assertRealOutputRoot(distDir, { fs: fsImpl });
   const { candidatesByAlias, pluginInstallCandidates } = collectStableRootRuntimeAliasCandidates(
     distDir,
@@ -388,6 +358,7 @@ export function writeStableRootRuntimeAliases(params: RuntimeFsParams = {}) {
   );
 
   const ownership = readRuntimeDependencyOwnership(rootDir, fsImpl);
+  const moduleUrlRewrites: { filename: string; original: string; rewritten: string }[] = [];
   using parser = createNativeTypeScriptParser({ cwd: rootDir });
   for (const [aliasFileName, candidates] of candidatesByAlias) {
     const aliasPath = path.join(distDir, aliasFileName);
@@ -428,8 +399,19 @@ export function writeStableRootRuntimeAliases(params: RuntimeFsParams = {}) {
     } else if (ownership) {
       delete ownership.chunks[aliasFileName];
     }
+    const original = fsImpl.existsSync(aliasPath)
+      ? fsImpl.readFileSync(aliasPath, "utf8")
+      : undefined;
     writeTextFileIfChanged(aliasPath, source);
+    if (original !== undefined && original !== source) {
+      moduleUrlRewrites.push({ filename: aliasPath, original, rewritten: source });
+    }
   }
+  updateStandaloneSourceModuleUrlChunks({
+    outputRoot: distDir,
+    rewrites: moduleUrlRewrites,
+    fsImpl,
+  });
   writeRuntimeDependencyOwnership(rootDir, ownership, fsImpl);
 }
 
@@ -462,6 +444,7 @@ export function rewriteRootRuntimeImportsToStableAliases(params: RuntimeFsParams
   }
 
   const ownership = readRuntimeDependencyOwnership(rootDir, fsImpl);
+  const moduleUrlRewrites: { filename: string; original: string; rewritten: string }[] = [];
   for (const entry of entries) {
     if (!entry.isFile() || !/\.m?js$/u.test(entry.name)) {
       continue;
@@ -485,8 +468,6 @@ export function rewriteRootRuntimeImportsToStableAliases(params: RuntimeFsParams
     );
     if (rewritten !== source) {
       const owner = ownership?.chunks[entry.name];
-      // Carry the producer's proof through this exact transformation; never
-      // rehash unknown or independently modified build outputs.
       if (owner) {
         if (createHash("sha256").update(source).digest("hex") !== owner.sha256) {
           throw new Error(
@@ -496,8 +477,14 @@ export function rewriteRootRuntimeImportsToStableAliases(params: RuntimeFsParams
         owner.sha256 = createHash("sha256").update(rewritten).digest("hex");
       }
       writeTextFileIfChanged(filePath, rewritten);
+      moduleUrlRewrites.push({ filename: filePath, original: source, rewritten });
     }
   }
+  updateStandaloneSourceModuleUrlChunks({
+    outputRoot: distDir,
+    rewrites: moduleUrlRewrites,
+    fsImpl,
+  });
   writeRuntimeDependencyOwnership(rootDir, ownership, fsImpl);
 }
 
@@ -532,21 +519,14 @@ export function writeLegacyCliExitCompatChunks(params: { rootDir?: string } = {}
   }
 }
 
-/**
- * Runs every runtime postbuild phase after the main dist build.
- */
 export function runRuntimePostBuild(params: RuntimePostBuildParams = {}) {
   const rootDir = path.resolve(params.rootDir ?? params.cwd ?? params.repoRoot ?? ROOT);
   const fsImpl = params.fs ?? fs;
   const phaseParams = { ...params, cwd: rootDir, repoRoot: rootDir, rootDir };
-  // Postbuild phases share both roots. Validate the whole mutation set before
-  // any phase runs so a later unsafe root cannot leave earlier output changed.
   assertRealOutputRoot(path.join(rootDir, "dist"), { fs: fsImpl });
   assertRealOutputRoot(path.join(rootDir, "dist-runtime"), { fs: fsImpl });
   const timingsSetting = params.timings ?? process.env.OPENCLAW_RUNTIME_POSTBUILD_TIMINGS;
   const timingsEnabled = timingsSetting !== "0" && timingsSetting !== false;
-  // Per-phase lines are debug detail; default output is one summary line so a
-  // routine rebuild does not print nine near-identical timing rows.
   const perPhaseEnabled = timingsSetting === "verbose" || timingsSetting === true;
   const phaseTimings: Array<{ label: string; durationMs: number }> = [];
   const runPhase = <T,>(label: string, action: () => T): T => {
@@ -615,8 +595,6 @@ export function runRuntimePostBuild(params: RuntimePostBuildParams = {}) {
   runPhase("built plugin control-plane loads", () =>
     verifyBuiltPluginControlPlaneModules(phaseParams),
   );
-  // Source runners launch directly after postbuild, without the full UI build's
-  // final metadata step. Publish identity only after the runtime is complete.
   runPhase("build provenance", () => writeBuildInfo({ rootDir, env: params.env }));
   logSummary();
 }

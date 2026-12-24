@@ -46,6 +46,7 @@ import {
 } from "./monitor/sanitize-outbound.js";
 import { normalizeIMessageMessagingTarget } from "./normalize.js";
 import type { IMessageProbe } from "./probe.js";
+import { registerIMessageSendStatus } from "./send-status.js";
 import { imessageSetupContract } from "./setup-core.js";
 import {
   createIMessagePluginBase,
@@ -91,6 +92,7 @@ async function sendIMessageOutbound(
     accountId: ctx.accountId ?? undefined,
     deps: ctx.deps,
     replyToId: ctx.replyToId ?? undefined,
+    replyToIdSource: ctx.replyToIdSource,
     assertDirectAdapterHandoff: ctx.assertDirectAdapterHandoff,
     onPlatformSendDispatch: ctx.onPlatformSendDispatch,
     ...options,
@@ -183,8 +185,6 @@ function isCanonicalIMessageDirectHandle(raw: string, normalized: string): boole
   if (!trimmed || !normalized) {
     return false;
   }
-  // Inbound DMs key sessions by normalized phone number or email. Names and
-  // other bridge aliases can deliver, but cannot prove the reply identity.
   if (normalized.startsWith("+")) {
     return isIMessagePhoneLikeHandle(trimmed);
   }
@@ -260,28 +260,6 @@ async function resolveIMessageConversationTarget(params: {
   };
 }
 
-async function resolveIMessageOutboundSessionRoute(
-  params: Parameters<typeof resolveIMessageConversationTarget>[0] & { agentId: string },
-) {
-  const target = await resolveIMessageConversationTarget(params);
-  if (!target) {
-    return null;
-  }
-  const { accountId, ...route } = target;
-  const baseSessionKey = buildOutboundBaseSessionKey({
-    ...params,
-    accountId,
-    channel: "imessage",
-    peer: route.peer,
-  });
-  return {
-    sessionKey: baseSessionKey,
-    baseSessionKey,
-    ...route,
-    chatType: route.peer.kind,
-  };
-}
-
 export const imessagePlugin: ChannelPlugin<ResolvedIMessageAccount, IMessageProbe, unknown, 2> =
   createChatChannelPlugin<ResolvedIMessageAccount, IMessageProbe, unknown, 2>({
     base: {
@@ -336,7 +314,25 @@ export const imessagePlugin: ChannelPlugin<ResolvedIMessageAccount, IMessageProb
       messaging: {
         normalizeTarget: normalizeIMessageMessagingTarget,
         inferTargetChatType: ({ to }) => inferIMessageTargetChatType(to),
-        resolveOutboundSessionRoute: resolveIMessageOutboundSessionRoute,
+        resolveOutboundSessionRoute: async (params) => {
+          const target = await resolveIMessageConversationTarget(params);
+          if (!target) {
+            return null;
+          }
+          const { accountId, ...route } = target;
+          const baseSessionKey = buildOutboundBaseSessionKey({
+            ...params,
+            accountId,
+            channel: "imessage",
+            peer: route.peer,
+          });
+          return {
+            sessionKey: baseSessionKey,
+            baseSessionKey,
+            ...route,
+            chatType: route.peer.kind,
+          };
+        },
         targetResolver: {
           looksLikeId: looksLikeIMessageExplicitTargetId,
           hint: "<phone|email|chat_id:ID|auto:contact|imessage:contact|sms:contact>",
@@ -403,9 +399,11 @@ export const imessagePlugin: ChannelPlugin<ResolvedIMessageAccount, IMessageProb
             cfg: ctx.cfg,
             accountId: ctx.accountId,
           });
+          const sendStatus = registerIMessageSendStatus(ctx);
           try {
             return await (await loadIMessageChannelRuntime()).startIMessageGatewayAccount(ctx);
           } finally {
+            sendStatus?.dispose();
             conversationBindings.stop();
           }
         },
@@ -446,7 +444,6 @@ export const imessagePlugin: ChannelPlugin<ResolvedIMessageAccount, IMessageProb
         }
         const existingReplyToId = normalizeOptionalString(replyToId);
         const explicitCurrentReply = replyToIsExplicit === true && replyToCurrent === true;
-        // Queued replies carry the originating message separately from explicit reply targets.
         const implicitReplyToId =
           replyToCurrent === false ||
           (replyDelivery?.replyToMode === "off" && !explicitCurrentReply)
@@ -454,7 +451,11 @@ export const imessagePlugin: ChannelPlugin<ResolvedIMessageAccount, IMessageProb
             : normalizeOptionalString(currentMessageId);
         return {
           replyToId: existingReplyToId ?? implicitReplyToId ?? null,
-          ...(!existingReplyToId && !explicitCurrentReply && implicitReplyToId
+          ...((
+            existingReplyToId
+              ? replyToIsExplicit === false
+              : !explicitCurrentReply && implicitReplyToId
+          )
             ? { replyToIdSource: "implicit" as const }
             : {}),
         };
@@ -466,7 +467,6 @@ export const imessagePlugin: ChannelPlugin<ResolvedIMessageAccount, IMessageProb
         chunker: chunkMarkdownText,
         chunkerMode: "markdown",
         textChunkLimit: 4000,
-        // Native formatting consumes Markdown ranges, so preserve bold and strike semantics.
         sanitizeText: ({ text }) =>
           sanitizeForPlainText(sanitizeIMessageFinalOutboundText(sanitizeOutboundText(text)).text, {
             style: "markdown",

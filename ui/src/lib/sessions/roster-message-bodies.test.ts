@@ -6,6 +6,7 @@ import {
   createGatewayRequestMock,
   createTestGatewayClient,
 } from "../../test-helpers/gateway-client.ts";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { agentRosterCards } from "../agents/roster-activity.ts";
 import { sessionRowAttention } from "../session-attention.ts";
 import {
@@ -47,10 +48,8 @@ it.each(["complete", "omitted"])(
       lastAssistantMessage: { text: "Review is ready", timestamp: 200 },
       agentStatus: { note: "Review needed", attention: "hand", expiresAt: 1_000 },
     };
-    emitEvent({
-      type: "event",
-      event: "session.message",
-      payload: {
+    emitEvent(
+      gatewayEventFrame("session.message", {
         sessionKey: initial.key,
         agentId: "main",
         messageId: "message-2",
@@ -61,8 +60,8 @@ it.each(["complete", "omitted"])(
         ...(body === "complete"
           ? { message: { role: "assistant", content: "Review is ready" } }
           : {}),
-      },
-    });
+      }),
+    );
     expect(sessions.state.result?.sessions).toEqual([updated]);
     const row = sessions.state.result!.sessions[0]!;
     expect(projectSidebarSession(row)).toMatchObject({
@@ -81,9 +80,7 @@ it.each(["complete", "omitted"])(
         { defaultId: "main", mainKey: "main", scope: "per-sender", agents: [{ id: "main" }] },
         sessions.state.result!.sessions,
       ),
-    ).toMatchObject([
-      { unreadCount: 1, preview: "Review is ready", assistantPreview: "Review is ready" },
-    ]);
+    ).toMatchObject([{ preview: "Review is ready", assistantPreview: "Review is ready" }]);
     await vi.advanceTimersByTimeAsync(10_000);
     expect(request).toHaveBeenCalledTimes(1);
   },

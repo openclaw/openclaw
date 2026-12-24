@@ -1,10 +1,10 @@
-// Channel setup plugin install tests cover install decisions, registry reloads, scoped snapshots, and trust boundaries.
 import fs from "node:fs";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { createRequireRecord, bundledPluginRoot } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { createPluginManifestRecordFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { createColdPluginFixture } from "../../plugins/test-helpers/cold-plugin-fixtures.js";
 import { invokePluginArtifactInstallMock } from "../../plugins/test-helpers/install-fixtures.js";
 import { expectObjectFields } from "../../test-utils/mock-call-assertions.js";
@@ -44,7 +44,6 @@ vi.mock("../../plugins/manifest-registry.js", async (importOriginal) => {
     loadPluginManifestRegistryCore: (
       params: Parameters<typeof actual.loadPluginManifestRegistryCore>[0],
     ) =>
-      // Artifact consent reads real fixtures; setup inventory remains independently mocked.
       params?.discovery
         ? actual.loadPluginManifestRegistryCore(params)
         : loadPluginManifestRegistryCore(params),
@@ -145,7 +144,6 @@ function mockBundledChatSource() {
       ],
     ]),
   );
-  return localPath;
 }
 
 function makeSkipInstallPrompter(acceptCapabilities = false) {
@@ -177,21 +175,15 @@ function createManifestRecord(
   overrides: Partial<PluginManifestRecord> & Pick<PluginManifestRecord, "id">,
 ): PluginManifestRecord {
   const { id, ...rest } = overrides;
-  return {
+  return createPluginManifestRecordFixture({
     id,
-    channels: [],
-    providers: [],
-    cliBackends: [],
     syntheticAuthRefs: [],
     nonSecretAuthMarkers: [],
-    skills: [],
-    hooks: [],
-    origin: "bundled",
     rootDir: `/tmp/openclaw-test/${id}`,
     source: `/tmp/openclaw-test/${id}/index.ts`,
     manifestPath: `/tmp/openclaw-test/${id}/openclaw.plugin.json`,
     ...rest,
-  };
+  });
 }
 
 function loadSetupSnapshot(cfg: OpenClawConfig, pluginId?: string) {
@@ -511,7 +503,13 @@ describe("ensureChannelSetupPluginInstalled", () => {
       expect(result.cfg.plugins?.installs?.["bundled-chat"]?.acceptedSurface).toBeDefined();
       expect(runtime.error).not.toHaveBeenCalled();
     } else {
-      expect(result).toEqual({ cfg, installed: false, pluginId: "bundled-chat", status: "failed" });
+      expect(result).toEqual({
+        cfg,
+        installed: false,
+        pluginId: "bundled-chat",
+        status: "failed",
+        error,
+      });
       expect(confirm).not.toHaveBeenCalled();
       expect(runtime.error).toHaveBeenCalledWith(`Plugin install failed: ${error}`);
     }
@@ -523,7 +521,6 @@ describe("ensureChannelSetupPluginInstalled", () => {
       const runtime = makeRuntime();
       const { prompter, select, confirm } = makeSkipInstallPrompter(acceptCapabilities);
       const cfg: OpenClawConfig = {};
-      // npm-only entry (no local path)
       const npmOnlyEntry: ChannelPluginCatalogEntry = {
         id: "wecom",
         pluginId: "wecom-openclaw-plugin",

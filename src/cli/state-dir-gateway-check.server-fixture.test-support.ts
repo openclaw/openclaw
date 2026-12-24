@@ -11,7 +11,6 @@ if (!stateDir) {
 }
 const control = path.join(path.dirname(path.resolve(stateDir)), "gateway-fixture-control");
 fs.mkdirSync(control, { recursive: true, mode: 0o700 });
-// HOME/state selectors do not isolate default custody stores outside the state family.
 registerSealedRuntime({ json5, resolveSecureTempRoot: () => control });
 const port = Number.parseInt(process.env.OPENCLAW_GATEWAY_PORT ?? "0", 10);
 const token = process.env.OPENCLAW_TEST_GATEWAY_TOKEN ?? "";
@@ -30,23 +29,17 @@ const close = () => {
   return (closePromise ??= (async () => {
     await Promise.allSettled([startup]);
     await runQaGatewayFixture(
-      async () => {
-        await server?.close();
-      },
-      async () => {
-        await startupOperations?.drain();
-      },
+      async () => server?.close(),
+      async () => startupOperations?.drain(),
     );
   })());
 };
+const fail = (error: unknown): never => {
+  console.error(error);
+  process.exit(1);
+};
 const stop = () => {
-  void close().then(
-    () => process.exit(0),
-    (error: unknown) => {
-      console.error(error);
-      process.exit(1);
-    },
-  );
+  void close().then(() => process.exit(0), fail);
 };
 process.once("SIGTERM", stop);
 process.once("SIGINT", stop);
@@ -75,7 +68,6 @@ startup = (async () => {
       }
       const original = coreGatewayHandlers[method]!;
       coreGatewayHandlers[method] = async (options) => {
-        // Test evidence only: persist before the real response, without cross-pipe ordering guesses.
         fs.appendFileSync(requestLog, JSON.stringify({ method, params: options.params }) + "\n");
         return await original(options);
       };
@@ -100,10 +92,6 @@ try {
   await startup;
 } catch (error) {
   console.error(error);
-  try {
-    await close();
-  } catch (cleanupError) {
-    console.error(cleanupError);
-  }
+  await close().catch(console.error);
   process.exit(1);
 }

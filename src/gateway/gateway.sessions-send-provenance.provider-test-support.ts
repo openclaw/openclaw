@@ -55,18 +55,23 @@ export function respond(
   ]);
 }
 
-export function toolResult(body: Record<string, unknown>): Record<string, unknown> | undefined {
+export function toolOutput(body: Record<string, unknown>): unknown {
   const inputs = Array.isArray(body.input) ? body.input : [];
   const result = inputs.findLast((item) => isRecord(item) && item.type === "function_call_output");
-  if (!isRecord(result)) {
-    return undefined;
-  }
-  const parsed: unknown =
-    typeof result.output === "string" ? JSON.parse(result.output) : result.output;
-  return isRecord(parsed) ? parsed : undefined;
+  return isRecord(result) ? result.output : undefined;
 }
 
-export function lastUserText(body: Record<string, unknown>): string {
+export function toolResult(body: Record<string, unknown>): Record<string, unknown> | undefined {
+  const output = toolOutput(body);
+  try {
+    const parsed: unknown = typeof output === "string" ? JSON.parse(output) : output;
+    return isRecord(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function lastUserText(body: Record<string, unknown>, includeRuntimeContext = false): string {
   const input = Array.isArray(body.input) ? body.input : [];
   for (let index = input.length - 1; index >= 0; index -= 1) {
     const item = input[index];
@@ -83,7 +88,9 @@ export function lastUserText(body: Record<string, unknown>): string {
                 : [],
             )
             .join("\n");
-    // Runtime carriers can quote child tasks after the actual source input.
+    if (includeRuntimeContext && content.trim()) {
+      return content;
+    }
     const text = stripInternalRuntimeContext(content);
     if (
       /PROVENANCE_(?:SOURCE|TARGET|INCUMBENT|BOOTSTRAP)_|Agent-to-agent (?:announce|reply) step[.:]/.test(

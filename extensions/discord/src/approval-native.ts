@@ -18,14 +18,12 @@ import {
   isDiscordExecApprovalApprover,
   isDiscordExecApprovalClientEnabled,
 } from "./exec-approvals.js";
+import { resolveDiscordDirectTarget } from "./target-parsing.js";
 
 function extractDiscordSessionKind(sessionKey?: string | null): "channel" | "group" | "dm" | null {
   if (!sessionKey) {
     return null;
   }
-  // DM session keys use the `direct` peer kind in the normalized form
-  // (`agent:<id>:discord[:account]:direct:<userId>`); legacy keys may still use
-  // `dm`. Treat both as the same logical kind for downstream comparisons.
   const raw = sessionKey.match(/discord:(?:[^:]+:)?(channel|group|dm|direct):/)?.[1];
   if (raw === "direct") {
     return "dm";
@@ -113,7 +111,7 @@ function createDiscordOriginTargetResolver() {
   });
 }
 
-function createDiscordApprovalCapability() {
+export function getDiscordApprovalCapability() {
   return createApproverRestrictedNativeApprovalCapabilityAsync({
     channel: "discord",
     channelLabel: "Discord",
@@ -139,7 +137,10 @@ function createDiscordApprovalCapability() {
     resolveApproverDmTargets: createChannelApproverDmTargetResolverAsync({
       shouldHandleRequest: shouldHandleDiscordApprovalRequest,
       resolveApprovers: ({ cfg, accountId }) => getDiscordExecApprovalApprovers({ cfg, accountId }),
-      mapApprover: (approver) => ({ to: approver }),
+      mapApprover: (approver) => {
+        const target = resolveDiscordDirectTarget({ senderId: approver });
+        return target?.kind === "direct" ? { to: target.to } : null;
+      },
     }),
     notifyOriginWhenDmOnly: true,
     nativeRuntimeAsync: createLazyChannelApprovalNativeRuntimeAdapterAsync({
@@ -151,11 +152,4 @@ function createDiscordApprovalCapability() {
         (await import("./approval-handler.runtime.js")).discordApprovalNativeRuntime,
     }),
   });
-}
-
-let cachedDiscordApprovalCapability: ReturnType<typeof createDiscordApprovalCapability> | undefined;
-
-export function getDiscordApprovalCapability() {
-  cachedDiscordApprovalCapability ??= createDiscordApprovalCapability();
-  return cachedDiscordApprovalCapability;
 }

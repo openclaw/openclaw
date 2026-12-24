@@ -37,6 +37,7 @@ import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { createChannelTestPluginBase } from "../test-utils/channel-plugins.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { createChannelManager } from "./server-channels.js";
+import type { GatewayRequestHandlerOptions } from "./server-methods/types.js";
 import {
   firstReloaded,
   rejectWith,
@@ -59,6 +60,10 @@ export async function createPluginReloadRecoveryFixture(
   },
   options: {
     config?: OpenClawConfig;
+    generationOverlap?: boolean;
+    primaryPluginId?: string;
+    reloadGroups?: readonly (readonly string[])[];
+    siblingOverlap?: boolean;
     pluginMetadataSnapshot?: PluginMetadataSnapshot;
     env?: NodeJS.ProcessEnv;
     register?: (
@@ -69,6 +74,7 @@ export async function createPluginReloadRecoveryFixture(
     registerFirst?: (api: OpenClawPluginApi, record: ReturnType<typeof createPluginRecord>) => void;
     abortOnCandidateStart?: boolean;
     waitForDrain?: boolean;
+    automatic?: boolean;
     drainSignal?: AbortSignal;
     checkpoint?: Parameters<typeof reloadGatewayPlugins>[1]["checkpoint"];
     prepareAttached?: () => Promise<void>;
@@ -84,7 +90,9 @@ export async function createPluginReloadRecoveryFixture(
     expectedMetadataCloseError?: Error;
   } = {},
 ) {
-  let config: OpenClawConfig = options.config ?? { plugins: { allow: ["first", "sibling"] } };
+  const primary = options.primaryPluginId ?? "first";
+  const pluginId = (id: "first" | "sibling") => (id === "first" ? primary : id);
+  let config: OpenClawConfig = options.config ?? { plugins: { allow: [primary, "sibling"] } };
   setRuntimeConfigSnapshot(config);
   const log = { ...createSubsystemLogger("gateway/plugins"), ...logMocks };
   const createBuilder = () =>
@@ -126,7 +134,10 @@ export async function createPluginReloadRecoveryFixture(
     }
   };
   for (const id of ["first", "sibling"] as const) {
-    const record = createPluginRecord({ id });
+    const record = createPluginRecord({
+      id: pluginId(id),
+      generationOverlap: id === "first" ? options.generationOverlap : options.siblingOverlap,
+    });
     previous.registry.plugins.push(record);
     const api = previous.createApi(record, { config });
     register(api, id, record);
@@ -163,17 +174,22 @@ export async function createPluginReloadRecoveryFixture(
       (moduleRecoveries ? recoveries : candidates).push(candidate);
     }
     for (const id of ["first", "sibling"] as const) {
-      if (!replacePluginIds.has(id)) {
-        const retained = registryOwner.registry.plugins.find((record) => record.id === id);
+      if (!replacePluginIds.has(pluginId(id))) {
+        const retained = registryOwner.registry.plugins.find(
+          (record) => record.id === pluginId(id),
+        );
         assert(retained);
         candidate.registry.plugins.push(retained);
         projectPluginContributions(registryOwner.registry, retained, candidate.registry);
         continue;
       }
-      if (id === "first" && cfg.plugins?.entries?.first?.enabled === false) {
+      if (id === "first" && cfg.plugins?.entries?.[primary]?.enabled === false) {
         continue;
       }
-      const record = createPluginRecord({ id });
+      const record = createPluginRecord({
+        id: pluginId(id),
+        generationOverlap: id === "first" ? options.generationOverlap : options.siblingOverlap,
+      });
       candidate.registry.plugins.push(record);
       if (loadModules) {
         const api = candidate.createApi(record, { config: cfg });
@@ -218,7 +234,7 @@ export async function createPluginReloadRecoveryFixture(
   }
   const snapshot =
     options.pluginMetadataSnapshot ??
-    createPluginMetadataSnapshotFixture({ plugins: [{ id: "first" }, { id: "sibling" }] });
+    createPluginMetadataSnapshotFixture({ plugins: [{ id: primary }, { id: "sibling" }] });
   metadata.publish(snapshot);
   const runtime = {
     scheduler,
@@ -260,8 +276,6 @@ export async function createPluginReloadRecoveryFixture(
         expect(collectNestedErrorCandidates(failure)).toContain(options.expectedMetadataCloseError);
         expect(metadataState.owner).toBe(fixtureMetadataOwner);
       } finally {
-        // This deliberately unrecoverable fixture has asserted the real shutdown
-        // fence. Release its owned state so later tests can create Gateways.
         delete metadataState.owner;
       }
     } else {
@@ -271,7 +285,6 @@ export async function createPluginReloadRecoveryFixture(
       try {
         await disposePluginRegistryInstances(candidate.registry, previous.registry);
       } catch (error) {
-        // A deliberately failed sidecar still owns the same retirement failure.
         if (error !== retirementFailure) {
           throw error;
         }
@@ -280,7 +293,7 @@ export async function createPluginReloadRecoveryFixture(
   });
   const reload = (
     nextConfig = config,
-    pluginIds: readonly string[] = ["first"],
+    pluginIds: readonly string[] = [primary],
     changedPaths: string[] = [],
     ownership?: Pick<Parameters<typeof reloadGatewayPlugins>[1], "checkpoint" | "isAborted">,
   ) => {
@@ -297,7 +310,7 @@ export async function createPluginReloadRecoveryFixture(
           prepareAttachedPluginRuntime: async (candidate, trackActivationCleanup) => {
             await options.prepareAttached?.();
             return {
-              publish: () => {
+              publish: (beforeDispose) => {
                 adoptPluginHttpRouteHandoffs(registryOwner.registry, candidate.pluginRegistry);
                 activatePluginRegistry(
                   candidate.pluginRegistry,
@@ -307,7 +320,7 @@ export async function createPluginReloadRecoveryFixture(
                   registryOwner.registry,
                   trackActivationCleanup,
                 );
-                registryOwner.publish(candidate.pluginRegistry);
+                registryOwner.publish(candidate.pluginRegistry, beforeDispose);
               },
               afterCommit: vi.fn(),
             };
@@ -321,13 +334,16 @@ export async function createPluginReloadRecoveryFixture(
           prepareConfigEffects:
             options.prepareConfigEffects ??
             (() => ({ retire: () => {}, rollback: rollbackConfigEffects })),
-          pluginLifecycle: {
-            reason: "reload",
-            waitForDrain: options.waitForDrain,
-            drainSignal: options.drainSignal,
-            operationId: "service-recovery",
-            pluginIds,
-          },
+          pluginLifecycle: options.automatic
+            ? undefined
+            : {
+                reason: "reload",
+                waitForDrain: options.waitForDrain,
+                drainSignal: options.drainSignal,
+                operationId: "service-recovery",
+                reloadGroups: options.reloadGroups,
+                pluginIds,
+              },
           commitRuntime: async (publication) => {
             await options.beforePublish?.();
             publication?.publish();
@@ -358,7 +374,7 @@ export async function createPluginReloadRecoveryFixture(
     rollbackConfigEffects,
     candidates,
     lifetime,
-    instance: (id = "first") => pluginInstance(previous.registry, id),
+    instance: (id = primary) => pluginInstance(previous.registry, id),
     expectServices(counts: Partial<Record<keyof typeof serviceMocks, number>>) {
       for (const key of ["firstStart", "firstStop", "siblingStart", "siblingStop"] as const) {
         const count = counts[key];
@@ -376,6 +392,24 @@ export type RecoveryFixtureFactory = (
 
 type RecoveryFixture = Awaited<ReturnType<RecoveryFixtureFactory>>;
 
+export async function invokeReloadMethod(
+  registry: ReturnType<typeof createPluginRegistry>["registry"],
+  method: string,
+) {
+  const handler = registry.gatewayHandlers[method];
+  assert(handler, `${method} must be registered`);
+  const respond = vi.fn();
+  await handler({
+    req: { type: "req", id: "reload-probe", method },
+    params: {},
+    client: null,
+    isWebchatConnect: () => false,
+    respond,
+    context: {} as GatewayRequestHandlerOptions["context"],
+  });
+  return respond;
+}
+
 export function expectSiblingUnchanged(fixture: RecoveryFixture) {
   fixture.expectServices({ siblingStart: 1, siblingStop: 0 });
 }
@@ -390,7 +424,6 @@ export function observeRetainedWork(instance: NonNullable<ReturnType<typeof getP
   });
   return {
     entered: entered.promise,
-    reject: entered.reject,
     restore: () => observation.mockRestore(),
   };
 }
@@ -654,8 +687,6 @@ export async function verifyChannelCleanupFailureFence(
     await stopGate.entered;
     await vi.advanceTimersByTimeAsync(5_000);
     if (failure === "timeout") {
-      // A timed-out stop still owns its resources. Let it finish while automatic
-      // recovery waits, before the fresh old registration can acquire them.
       cleanupAllowed = true;
       stopGate.release();
       await vi.advanceTimersByTimeAsync(0);

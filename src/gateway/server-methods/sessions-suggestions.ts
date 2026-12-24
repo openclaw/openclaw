@@ -32,8 +32,10 @@ import {
   prepareProjectedSessionSharing,
   SessionMutationAuthorizationChangedError,
 } from "../session-sharing.js";
-import { handleChatSend } from "./chat-send-handler.js";
+import { sessionSuggestionQueueMode } from "../session-suggestion-queue-mode.js";
+import { handleDirectExternalChatSend } from "./chat-send-external-entry.js";
 import { gatewayClientSessionCreator } from "./gateway-client-identity.js";
+import { respondError } from "./response.js";
 import {
   retainForwardedSessionMutationAuthorization,
   withSessionMutationCommitGuard,
@@ -99,17 +101,14 @@ function publishSuggestion(
 }
 
 function respondSuggestionDispatchError(respond: RespondFn, error: unknown): void {
-  respond(
-    false,
-    undefined,
-    errorShape(
-      ErrorCodes.UNAVAILABLE,
-      error instanceof Error ? error.message : "suggestion dispatch outcome is unknown",
-      {
-        retryable: true,
-        retryAfterMs: SESSION_SUGGESTION_DISPATCH_CLAIM_TTL_MS,
-      },
-    ),
+  respondError(
+    respond,
+    ErrorCodes.UNAVAILABLE,
+    error instanceof Error ? error.message : "suggestion dispatch outcome is unknown",
+    {
+      retryable: true,
+      retryAfterMs: SESSION_SUGGESTION_DISPATCH_CLAIM_TTL_MS,
+    },
   );
 }
 
@@ -124,20 +123,12 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
         return;
       }
       if (!author) {
-        respond(
-          false,
-          undefined,
-          errorShape(ErrorCodes.INVALID_REQUEST, "identified suggestion author required"),
-        );
+        respondError(respond, ErrorCodes.INVALID_REQUEST, "identified suggestion author required");
         return;
       }
       const text = params.text;
       if (!text.trim()) {
-        respond(
-          false,
-          undefined,
-          errorShape(ErrorCodes.INVALID_REQUEST, "suggestion text is required"),
-        );
+        respondError(respond, ErrorCodes.INVALID_REQUEST, "suggestion text is required");
         return;
       }
       const expectedSessionId = target.entry.sessionId;
@@ -180,13 +171,10 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
           respond(false, undefined, added.error);
         }
       } catch (error) {
-        respond(
-          false,
-          undefined,
-          errorShape(
-            ErrorCodes.INVALID_REQUEST,
-            error instanceof Error ? error.message : "suggestion could not be stored",
-          ),
+        respondError(
+          respond,
+          ErrorCodes.INVALID_REQUEST,
+          error instanceof Error ? error.message : "suggestion could not be stored",
         );
       } finally {
         mutation.release();
@@ -197,7 +185,7 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
   "session.suggestions.list": defineValidatedGatewayHandler(
     "session.suggestions.list",
     validateSessionSuggestionsListParams,
-    async ({ params, respond, client, context, signal, hasCurrentClientAuthority }) => {
+    async ({ params, respond, client, context, signal }) => {
       const cfg = context.getRuntimeConfig();
       const requested = resolveRequestedSessionAgentId(cfg, params.sessionKey, params.agentId);
       if (!requested.ok) {
@@ -215,33 +203,23 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
         },
         () => {
           signal?.throwIfAborted();
-          if (
-            client?.invalidated ||
-            client?.connectionSignal?.aborted ||
-            hasCurrentClientAuthority?.() === false
-          ) {
+          if (client?.connectionSignal?.aborted) {
             throw new SessionMutationFactsUnavailableError();
           }
         },
       );
       if (!actorFacts) {
-        while (projection.needsMembershipPreparation()) {
+        if (projection.needsMembershipPreparation()) {
           await projection.prepareMembership();
         }
       }
       let selected: ReturnType<typeof readCollaborationTarget> = null;
       const readCurrent = () => {
-        if (
-          signal?.aborted ||
-          client?.invalidated ||
-          client?.connectionSignal?.aborted ||
-          hasCurrentClientAuthority?.() === false ||
-          gatewayClientSessionCreator(client)?.id !== identity?.id
-        ) {
-          respond(
-            false,
-            undefined,
-            errorShape(ErrorCodes.FORBIDDEN, "suggestion reader authority changed"),
+        if (signal?.aborted || client?.connectionSignal?.aborted) {
+          respondError(
+            respond,
+            ErrorCodes.FORBIDDEN,
+            "suggestion read was stopped; retry the request",
           );
           return null;
         }
@@ -261,6 +239,10 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
         const sharing = prepareProjectedSessionSharing({
           cfg: policy,
           client,
+          memberAccess: (value, id) =>
+            actorFacts
+              ? actorFacts.readCurrent().memberAccess[id]
+              : projection.memberAccess(value.storePath, value.storeKey, id),
           isMember: (value, id) =>
             actorFacts
               ? actorFacts.readCurrent().membership.has(id)
@@ -310,6 +292,7 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
       client,
       context,
       req,
+      takeSessionInterventionDecision,
       isWebchatConnect,
       signal,
       sessionMutationAuthorization,
@@ -319,15 +302,12 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
         return;
       }
       const resolution = params.resolution;
-      const dispatching = resolution === "send" || resolution === "queue";
-      if (dispatching && !client) {
-        respond(
-          false,
-          undefined,
-          errorShape(
-            ErrorCodes.INVALID_REQUEST,
-            "connected client required for suggestion dispatch",
-          ),
+      const queueMode = sessionSuggestionQueueMode(resolution);
+      if (queueMode && !client) {
+        respondError(
+          respond,
+          ErrorCodes.INVALID_REQUEST,
+          "connected client required for suggestion dispatch",
         );
         return;
       }
@@ -367,32 +347,26 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
         }
         const claim = claimResult.value;
         if (!claim) {
-          respond(
-            false,
-            undefined,
-            errorShape(ErrorCodes.INVALID_REQUEST, "pending suggestion not found"),
-          );
+          respondError(respond, ErrorCodes.INVALID_REQUEST, "pending suggestion not found");
           return;
         }
         if (claim.kind === "busy") {
-          respond(
-            false,
-            undefined,
-            errorShape(ErrorCodes.UNAVAILABLE, "suggestion resolution is already in progress", {
+          respondError(
+            respond,
+            ErrorCodes.UNAVAILABLE,
+            "suggestion resolution is already in progress",
+            {
               retryable: true,
               retryAfterMs: SESSION_SUGGESTION_DISPATCH_CLAIM_TTL_MS,
-            }),
+            },
           );
           return;
         }
         if (claim.kind === "mismatch") {
-          respond(
-            false,
-            undefined,
-            errorShape(
-              ErrorCodes.INVALID_REQUEST,
-              `suggestion dispatch recovery must retry the original ${claim.resolution} action`,
-            ),
+          respondError(
+            respond,
+            ErrorCodes.INVALID_REQUEST,
+            `suggestion dispatch recovery must retry the original ${claim.resolution} action`,
           );
           return;
         }
@@ -416,7 +390,7 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
             return false;
           }
         };
-        if (dispatching && client) {
+        if (queueMode && client) {
           const dispatchSuggestion = async (): Promise<
             { ok: true } | { ok: false; error: Parameters<RespondFn>[2] }
           > => {
@@ -427,22 +401,19 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
               agentId: target.agentId,
               sessionId: expectedSessionId,
               message: suggestion.text,
-              queueMode: resolution === "queue" ? ("followup" as const) : ("steer" as const),
+              queueMode,
               idempotencyKey: `session-suggestion:${suggestion.id}`,
             };
             const captureResponse: RespondFn = (...args) => {
               response = args;
             };
-            const label = suggestion.authorLabel ?? suggestion.authorId;
             const chatClient: GatewayClient = {
               ...client,
               internal: {
                 ...client.internal,
-                syntheticClient: true,
-                senderAttribution: {
+                suggestedBy: {
                   id: suggestion.authorId,
-                  identity: { type: "profile", id: suggestion.authorId },
-                  name: `Suggested by ${label}`,
+                  ...(suggestion.authorLabel ? { name: suggestion.authorLabel } : {}),
                 },
               },
             };
@@ -495,6 +466,7 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
                 authorization.authorization,
                 assertAdmittedCurrent,
                 assertRequestCurrent,
+                assertAdmittedCurrent,
               );
               if (chatAuthorization) {
                 chatAuthorization = retainForwardedSessionMutationAuthorization(
@@ -506,7 +478,6 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
               chatAuthorization?.assertCurrent();
             } catch (error) {
               releaseChatAuthorization?.();
-              // No chat invocation occurred, so the caller can release its exact claim.
               if (error instanceof SessionMutationAuthorizationChangedError) {
                 return { ok: false, error: error.error };
               }
@@ -527,13 +498,14 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
               };
             }
             try {
-              await handleChatSend({
+              await handleDirectExternalChatSend({
                 req: { ...req, method: "chat.send", params: chatParams },
                 params: chatParams,
                 client: chatClient,
                 isWebchatConnect,
                 respond: captureResponse,
                 sessionMutationAuthorization: chatAuthorization,
+                takeSessionInterventionDecision,
                 sessionMutationCommitGuard: assertRequestCurrent,
                 context,
               });
@@ -548,6 +520,8 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
           } catch (error) {
             respondSuggestionDispatchError(respond, error);
             return;
+          } finally {
+            takeSessionInterventionDecision?.()?.();
           }
           if (!dispatched.ok) {
             if (!(await releaseClaim())) {
@@ -563,7 +537,7 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
           }
         }
         const finalizeResult = await mutation.run({
-          ...(dispatching
+          ...(queueMode
             ? { kind: "settle" as const }
             : { kind: "start" as const, action: resolution }),
           mutate: async (scope, assertCurrent) => {
@@ -574,7 +548,7 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
                 token: claim.token,
                 state: resolution === "dismiss" ? "dismissed" : "accepted",
                 expectedSessionId,
-                ...(!dispatching ? { expectedEntry } : {}),
+                ...(!queueMode ? { expectedEntry } : {}),
               },
               assertCurrent,
             );
@@ -586,9 +560,7 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
           },
         });
         if (!finalizeResult.ok) {
-          // No input custody was transferred for edit/dismiss. Release only this
-          // definite rejection; an unknown worker outcome must retain the claim.
-          if (!dispatching && !(await releaseClaim())) {
+          if (!queueMode && !(await releaseClaim())) {
             return;
           }
           respond(false, undefined, finalizeResult.error);
@@ -596,12 +568,13 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
         }
         const suggestion = finalizeResult.value;
         if (!suggestion) {
-          respond(
-            false,
-            undefined,
-            errorShape(ErrorCodes.UNAVAILABLE, "suggestion resolution could not be finalized", {
+          respondError(
+            respond,
+            ErrorCodes.UNAVAILABLE,
+            "suggestion resolution could not be finalized",
+            {
               retryable: true,
-            }),
+            },
           );
           return;
         }

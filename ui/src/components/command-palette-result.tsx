@@ -1,25 +1,18 @@
 import type { JSX } from "@solidjs/web";
 import MarkdownIt, { type Token } from "markdown-it";
 import { createMemo, Match, Show, Switch } from "solid-js";
-import { escapeRegExp } from "../../../src/shared/regexp.ts";
 import type { AgentIdentityResult, GatewayAgentRow } from "../api/types.ts";
 import { normalizeAgentLabel, resolveAgentTextAvatar } from "../lib/agents/display.ts";
 import { resolveAgentAvatarUrl } from "../lib/avatar.ts";
 import { formatRelativeTimestamp } from "../lib/format.ts";
 import { t } from "../lib/reactive/i18n.ts";
-import { PluginArtTile } from "../pages/plugins/consent-dialog.tsx";
+import { matchQuery } from "../lib/text-match.ts";
+import { PluginArtTile } from "../pages/plugins/presentation.tsx";
 import type { CommandPaletteItem } from "./command-palette-catalog-search.ts";
 import { Icon } from "./solid/icon.tsx";
 import { AgentIdentityAvatar } from "./solid/identity-avatar.tsx";
 import { renderSessionOwnerAvatar } from "./solid/session-presentation.tsx";
 import { ThemeBrandingIcon } from "./theme-brand-icon.tsx";
-
-// Preserve source offsets when case folding expands Unicode characters.
-// The pattern is literal and Solid escapes every rendered text segment.
-function matchQuery(text: string, query: string) {
-  const needle = query.trim();
-  return needle ? new RegExp(escapeRegExp(needle), "iu").exec(text) : null;
-}
 
 function highlightMatch(text: string, query: string) {
   const match = matchQuery(text, query);
@@ -35,18 +28,12 @@ function highlightMatch(text: string, query: string) {
   );
 }
 
-// Search rows are options, not documents: no tables, raw HTML, media loads, or
-// nested links. Parse inline syntax, then let Solid escape all text and emit only
-// the small formatting vocabulary that fits the existing two-line preview.
 const snippetParser = new MarkdownIt({ html: false, linkify: false });
-// These URLs are display text, never navigation targets. Encoding or decoding
-// them would hide matches in Unicode destinations or authored percent escapes.
 snippetParser.normalizeLink = (url) => url;
 snippetParser.normalizeLinkText = (url) => url;
 
 function renderSnippet(text: string, query: string) {
   function destinationSuffix(destination: string, labelMatched: boolean): string {
-    // Preserve the reason a row matched, without adding another navigation target.
     return destination && matchQuery(destination, query) && !labelMatched
       ? ` (${destination})`
       : "";
@@ -115,6 +102,7 @@ export function CommandPaletteResult(props: {
   registerPluginIcon?: (readId: () => string) => () => void;
 }) {
   const session = () => props.item.session;
+  const archived = () => props.item.category === "archived";
   const owner = () => session()?.owner?.actor;
   const agentName = () =>
     props.agent ? normalizeAgentLabel(props.agent, props.identity) : undefined;
@@ -143,7 +131,10 @@ export function CommandPaletteResult(props: {
       >
         <Match when={props.agent}>
           {(agent) => (
-            <span class="cmd-palette__avatar" aria-hidden="true">
+            <span
+              class={["cmd-palette__avatar", { "cmd-palette__avatar--archived": archived() }]}
+              aria-hidden="true"
+            >
               <AgentIdentityAvatar
                 agent={{
                   id: agent().id,
@@ -174,7 +165,9 @@ export function CommandPaletteResult(props: {
       </Switch>
       <span class="cmd-palette__item-copy">
         <span class="cmd-palette__item-heading">
-          <span class="cmd-palette__item-title">
+          <span
+            class={["cmd-palette__item-title", { "cmd-palette__item-title--archived": archived() }]}
+          >
             {highlightMatch(props.item.label, props.query)}
           </span>
           <Show when={session()?.updatedAt}>

@@ -44,8 +44,8 @@ function transact<Payload, Result>(
   receiptOf?: (result: Result) => OperatorApprovalCommitReceipt | undefined,
 ): Result {
   const options = { ...context.stateOptions(), database: context.open() };
+  requestSqliteWorkerOperationAdmission({ stage: "transaction", facts: undefined });
   return runOpenClawStateWriteTransaction((database) => {
-    requestSqliteWorkerOperationAdmission({ stage: "transaction", facts: undefined });
     const approval = operatorApprovalPublication.capture(database.db, () =>
       operatorStandingGrantPublication.capture(database.db, () =>
         execApprovalsPublication.capture(database.db, () =>
@@ -104,7 +104,6 @@ export const operatorApprovalOperations = {
     transact(input, context, (params) => {
       const expired = transitions.expireDueOperatorApprovalsInDatabase(params);
       if (expired.affected > 0) {
-        // Release the store before terminal reconciliation can reenter the approval owner.
         return { outcome: "expired" as const, records: expired.records };
       }
       return {

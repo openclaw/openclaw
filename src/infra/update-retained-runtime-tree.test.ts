@@ -8,6 +8,7 @@ import { loadPluginManifest } from "../plugins/manifest.js";
 import { readPluginCacheFile } from "../plugins/plugin-cache-files.js";
 import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import * as fileDescriptor from "./file-descriptor.js";
 import { prepareUpdateCandidatePluginTrees } from "./update-candidate-plugin-tree.js";
 import { linkUpdateCandidatePluginTrees } from "./update-retained-runtime-tree.js";
 
@@ -69,7 +70,6 @@ async function fixture(setup?: (source: string) => Promise<void>) {
   await fs.mkdir(candidateRoot);
   const worker = await writeFile(source, "dist/state/worker.js", workerCode);
   await fs.chmod(worker, 0o444);
-  // pnpm stores publish package files as hard links of one inode.
   await fs.link(worker, path.join(source, "dist", "worker-alias.js"));
   const launcher = await writeFile(
     source,
@@ -101,7 +101,6 @@ async function fixture(setup?: (source: string) => Promise<void>) {
         targetStateDir,
         candidateRoot,
         assertCurrent,
-        onProgress: assertCurrent,
       }),
   };
 }
@@ -111,6 +110,52 @@ it("rejects hardlinked files larger than their inventory budget", async () => {
   await fs.chmod(f.worker, 0o644);
   await fs.appendFile(f.worker, "// grew after inventory\n");
   await expect(f.link()).rejects.toThrow("Plugin entry changed after snapshot inventory");
+});
+
+it.each(["matching", "size", "mode", "sha256"] as const)(
+  "verifies changed-identity retained files (%s)",
+  async (check) => {
+    const f = await fixture(async (source) => {
+      await writeFile(source, "dist/unique.js", workerCode);
+    });
+    const source = f.original("dist/unique.js");
+    const originalMode = stat(source).mode & 0o7777;
+    beforeLink((file) => {
+      if (file !== source) {
+        return;
+      }
+      fsSync.renameSync(source, `${source}.previous`);
+      fsSync.writeFileSync(
+        source,
+        check === "size"
+          ? `${workerCode}\n`
+          : check === "sha256"
+            ? workerCode.toUpperCase()
+            : workerCode,
+      );
+      fsSync.chmodSync(source, check === "mode" ? originalMode ^ 0o100 : originalMode);
+    });
+    const result = await f.link();
+    if (check === "matching") {
+      expect(result).not.toHaveProperty("unusableReason");
+      expect(await read(f.retained("dist/unique.js"))).toBe(workerCode);
+      expect(inode(f.retained("dist/unique.js"))).not.toEqual(inode(`${source}.previous`));
+    } else {
+      expect(result).toMatchObject({
+        unusableReason: `Retained runtime verification failed (${check}): ${source}`,
+      });
+    }
+  },
+);
+
+it("keeps same-inode source edits on the fast path without hashing again", async () => {
+  const f = await fixture();
+  const hash = vi.spyOn(fileDescriptor, "hashFileMutationSnapshotSync");
+  await fs.chmod(f.worker, 0o644);
+  await fs.writeFile(f.worker, workerCode.toUpperCase());
+  await expect(f.link()).resolves.not.toHaveProperty("unusableReason");
+  expect(hash).not.toHaveBeenCalled();
+  expect(inode(f.retained("dist/state/worker.js"))).toEqual(inode(f.worker));
 });
 
 it.each([false, true])(
@@ -205,7 +250,6 @@ it.each([false, true])(
         );
       }
     });
-    // Exercise both cross-kind and same-kind scopes in the unfavorable input order.
     const nestedManifest = path.join("icons", "openclaw.plugin.json");
     const outerManifest = path.join(f.source, relativePlugin, "openclaw.plugin.json");
     const rank = (file: string) =>
@@ -247,7 +291,7 @@ it.each([false, true])(
       ]);
     }
     expect(counts).toEqual({ linked: payloads.length + 2, copied: files.size + 1 });
-    expect(link).toHaveBeenCalledTimes(counts.linked);
+    expect(link).toHaveBeenCalledTimes(payloads.length + 2);
     for (const relative of payloads) {
       const original = stat(f.original(path.join(relativePlugin, relative)));
       const retained = stat(f.retained(path.join(relativePlugin, relative)));
@@ -319,8 +363,18 @@ it.each(["native", "portable-copy", "fallback-first", "fallback-second"] as cons
       : f.link());
     expect(counts).toEqual(
       portable
-        ? { linked: 0, copied: 3 + nestedFiles.length }
-        : { linked: fallback ? 1 : mode === "native" ? 3 : 2, copied: fallback ? 2 : 1 },
+        ? {
+            linked: 0,
+            copied: 3 + nestedFiles.length,
+            linkFallback: { count: 2 + nestedFiles.length, code: "EMLINK" },
+          }
+        : {
+            linked: fallback ? 1 : mode === "native" ? 3 : 2,
+            copied: fallback ? 2 : 1,
+            linkFallback: fallback
+              ? { count: 1, code: mode === "fallback-first" ? "EXDEV" : "EMLINK" }
+              : undefined,
+          },
     );
     const retainedWorker = f.projected(fallback ?? f.worker);
     const retainedStat = stat(retainedWorker, { bigint: true });
@@ -363,8 +417,6 @@ async function fileWindowFixture() {
   const parent = path.join(f.source, "parallel");
   const files = f.plan.entries.filter((entry) => path.dirname(entry.path) === parent);
   f.plan.entries = [...files, ...f.plan.entries.filter((entry) => !files.includes(entry))];
-  // Complete admission reads in one microtask turn so native writes expose their
-  // overlap independently of filesystem read latency and callback ordering.
   const lstat = fs.lstat;
   vi.spyOn(fs, "lstat").mockImplementation(async (...args) => {
     if (typeof args[0] === "string" && path.dirname(args[0]) === parent) {

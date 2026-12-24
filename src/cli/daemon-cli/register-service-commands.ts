@@ -1,4 +1,3 @@
-// Gateway service command registration shared by `gateway` and legacy `daemon` CLIs.
 import { Option, type Command } from "commander";
 import { isGatewayServiceEnv } from "../../daemon/constants.js";
 import { isGatewayExternallySupervised } from "../../infra/gateway-supervision.js";
@@ -28,40 +27,6 @@ async function runUpdateCommand(
 function resolveJsonOption(cmdOpts: { json?: boolean }, command?: Command): boolean {
   const parentJson = inheritOptionFromParent<boolean>(command, "json", "cli");
   return Boolean(cmdOpts.json || parentJson);
-}
-
-function resolveInstallOptions(
-  cmdOpts: DaemonInstallOptions,
-  command?: Command,
-): DaemonInstallOptions {
-  const parentForce = inheritOptionFromParent<boolean>(command, "force");
-  const parentPort = inheritOptionFromParent<string>(command, "port");
-  const parentToken = inheritOptionFromParent<string>(command, "token");
-  const parentAllowUnconfigured = inheritOptionFromParent<boolean>(command, "allowUnconfigured");
-  return {
-    ...cmdOpts,
-    force: Boolean(cmdOpts.force || parentForce),
-    port: cmdOpts.port ?? parentPort,
-    token: cmdOpts.token ?? parentToken,
-    allowUnconfigured: cmdOpts.allowUnconfigured ?? parentAllowUnconfigured,
-    json: resolveJsonOption(cmdOpts, command),
-  };
-}
-
-function resolveRestartOptions(cmdOpts: DaemonLifecycleOptions, command?: Command) {
-  const options = resolveLifecycleOptions(cmdOpts, command);
-  const safeFromGateway =
-    process.platform === "win32" &&
-    isGatewayServiceEnv(process.env) &&
-    !isGatewayExternallySupervised() &&
-    !options.force &&
-    cmdOpts.wait === undefined &&
-    !cmdOpts.preserveDefinition &&
-    !cmdOpts.skipDeferral;
-  return {
-    ...options,
-    safe: cmdOpts.safe || safeFromGateway,
-  };
 }
 
 function resolveLifecycleOptions(cmdOpts: DaemonLifecycleOptions, command?: Command) {
@@ -94,7 +59,7 @@ export function addGatewayServiceCommands(parent: Command, opts?: { statusDescri
     )
     .option("--json", "Output JSON", false)
     .action(async (cmdOpts, command) => {
-      const { runDaemonStatus } = await import("./status.runtime.js");
+      const { runDaemonStatus } = await import("./status.js");
       await runDaemonStatus({
         rpc: resolveGatewayRpcOptionsWithLocalPort(
           {
@@ -116,7 +81,7 @@ export function addGatewayServiceCommands(parent: Command, opts?: { statusDescri
     .command("install")
     .description("Install and start the Gateway service (launchd/systemd/schtasks)")
     .option("--port <port>", "Gateway port")
-    .option("--runtime <runtime>", "Daemon runtime (node|bun). Default: node")
+    .option("--runtime <runtime>", "Daemon runtime (node|bun|standalone). Default: node")
     .option("--runtime-path <path>", "Pin an absolute Node/Bun executable path")
     .addOption(
       new Option("--expected-runtime-pin <json>", "Require the observed runtime intent").hideHelp(),
@@ -131,12 +96,41 @@ export function addGatewayServiceCommands(parent: Command, opts?: { statusDescri
     .option("--wrapper <path>", "Executable wrapper for generated service ProgramArguments")
     .option("--allow-unconfigured", "Allow the service to start without gateway.mode=local")
     .option("--force", "Reinstall if already installed (may restart a running Gateway)", false)
+    .addOption(
+      new Option("--stage-only", "Refresh installed service files without starting").hideHelp(),
+    )
     .option("--json", "Output JSON", false)
     .addOption(updateExecutorOption())
     .action(async (cmdOpts, command) => {
       await runUpdateCommand(cmdOpts.updateExecutor, "install", async () => {
-        const { runDaemonInstall } = await import("./install.runtime.js");
-        await runDaemonInstall(resolveInstallOptions(cmdOpts, command));
+        const parentForce = inheritOptionFromParent<boolean>(command, "force");
+        const parentPort = inheritOptionFromParent<string>(command, "port");
+        const parentToken = inheritOptionFromParent<string>(command, "token");
+        const parentAllowUnconfigured = inheritOptionFromParent<boolean>(
+          command,
+          "allowUnconfigured",
+        );
+        const options: DaemonInstallOptions = {
+          ...cmdOpts,
+          force: Boolean(cmdOpts.force || parentForce),
+          port: cmdOpts.port ?? parentPort,
+          token: cmdOpts.token ?? parentToken,
+          allowUnconfigured: cmdOpts.allowUnconfigured ?? parentAllowUnconfigured,
+          json: resolveJsonOption(cmdOpts, command),
+        };
+        const { force, json, ...overrides } = options;
+        if (
+          process.platform === "darwin" &&
+          force &&
+          Object.values(overrides).every((value) => value === undefined || value === false)
+        ) {
+          const { repairAppGatewayInstall } = await import("./launchd-recovery.js");
+          if (await repairAppGatewayInstall(json)) {
+            return;
+          }
+        }
+        const { runDaemonInstall } = await import("./install.js");
+        await runDaemonInstall(options);
       });
     });
 
@@ -149,7 +143,7 @@ export function addGatewayServiceCommands(parent: Command, opts?: { statusDescri
       .description(`${description} the Gateway service (launchd/systemd/schtasks)`)
       .option("--json", "Output JSON", false)
       .action(async (cmdOpts, command) => {
-        const lifecycle = await import("./lifecycle.runtime.js");
+        const lifecycle = await import("./lifecycle.js");
         await lifecycle[action]({ ...cmdOpts, json: resolveJsonOption(cmdOpts, command) });
       });
   }
@@ -167,7 +161,7 @@ export function addGatewayServiceCommands(parent: Command, opts?: { statusDescri
     )
     .action(async (cmdOpts, command) => {
       await runUpdateCommand(cmdOpts.updateExecutor, "stop", async () => {
-        const { runDaemonStop } = await import("./lifecycle.runtime.js");
+        const { runDaemonStop } = await import("./lifecycle.js");
         await runDaemonStop(resolveLifecycleOptions(cmdOpts, command));
       });
     });
@@ -177,7 +171,7 @@ export function addGatewayServiceCommands(parent: Command, opts?: { statusDescri
     .addOption(updateExecutorOption())
     .description("Restart the Gateway service (launchd/systemd/schtasks)")
     .option("--preserve-definition", "Keep the native service definition", false)
-    .option("--force", "Begin restart now; drain admitted work within the shutdown budget", false)
+    .option("--force", "Begin restart now, even if this interrupts active work", false)
     .option(
       "--safe",
       "Request an OpenClaw-aware restart after active work drains " +
@@ -186,19 +180,31 @@ export function addGatewayServiceCommands(parent: Command, opts?: { statusDescri
     )
     .option(
       "--skip-deferral",
-      "Bypass the safe-restart active-work deferral gate; close-stage reply drain still applies; requires --safe",
+      "Skip the wait for active work (requires --safe). This can interrupt replies.",
       false,
     )
     .option(
       "--wait <duration>",
-      "Wait duration before restart (ms, 10s, 5m; 0 waits indefinitely). " +
-        "For non-safe restarts (plain restart); not compatible with --force or --safe",
+      "Accepted for older scripts (ms, 10s, 5m); does not keep active replies running. " +
+        "Use --safe for that; not compatible with --force or --safe",
     )
     .option("--json", "Output JSON", false)
     .action(async (cmdOpts, command) => {
       await runUpdateCommand(cmdOpts.updateExecutor, "restart", async () => {
-        const { runDaemonRestart } = await import("./lifecycle.runtime.js");
-        await runDaemonRestart(resolveRestartOptions(cmdOpts, command));
+        const { runDaemonRestart } = await import("./lifecycle.js");
+        const options = resolveLifecycleOptions(cmdOpts, command);
+        const safeFromGateway =
+          process.platform === "win32" &&
+          isGatewayServiceEnv(process.env) &&
+          !isGatewayExternallySupervised() &&
+          !options.force &&
+          cmdOpts.wait === undefined &&
+          !cmdOpts.preserveDefinition &&
+          !cmdOpts.skipDeferral;
+        await runDaemonRestart({
+          ...options,
+          safe: cmdOpts.safe || safeFromGateway,
+        });
       });
     });
 }

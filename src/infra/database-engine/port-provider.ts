@@ -17,7 +17,6 @@ import { teamReportsPortProvider } from "./team-reports-port.js";
 import { workboardPortProvider } from "./workboard-port.js";
 export { assertDatabasePortNamespaceOwner } from "./postgres-store-metadata.js";
 
-/** The only registration point for portable database families. */
 export const databasePortProviders: readonly DatabasePortProvider[] = [
   workboardPortProvider,
   statePortProvider,
@@ -52,6 +51,7 @@ export async function withDatabasePortConnection<T>(
   config: OpenClawConfig,
   run: (client: Client) => Promise<T>,
   env: NodeJS.ProcessEnv = process.env,
+  options?: Parameters<typeof withPostgresConnection>[2],
 ): Promise<T> {
   const { resolveDatabaseEngineSelection } = await import("./config.js");
   const input =
@@ -62,7 +62,7 @@ export async function withDatabasePortConnection<T>(
       "PostgreSQL requires an effective postgres family and a resolvable connection.",
     );
   }
-  return withPostgresConnection(input, run);
+  return withPostgresConnection(input, run, options);
 }
 
 export function withDatabasePortPostgres<T>(

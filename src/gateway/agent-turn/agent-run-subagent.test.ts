@@ -54,11 +54,14 @@ function prepare(overrides: Partial<Parameters<typeof prepareGatewaySubagentRun>
   return prepareGatewaySubagentRun({
     cfg: {},
     activeSessionAgentId: "main",
+    agentDir: "/fixture/agents/main/agent",
+    workspaceDir: "/fixture/workspace",
     client: null,
     resolvedSessionKey: childSessionKey,
     request: { message: "Continue the child" },
     isOneShotModelRun: false,
     runId,
+    lifecycleStorePath: "/fixture/agents/main/sessions/sessions.json",
     getAdmittedSessionId: () => "child-session",
     assertResumeAdmissionCurrent: vi.fn(),
     context: { logGateway: { warn: vi.fn() } },
@@ -79,6 +82,7 @@ function followupRequest(): FollowupRequest {
       assertCurrent: () => {},
       release: vi.fn(),
       run: (work) => work(),
+      runWithRequester: (work) => work(),
     },
   };
 }
@@ -106,23 +110,23 @@ it.each([true, false])(
       }
       return sessionEntry;
     };
-    const preparation = prepare({
+    const prepared = await prepare({
       client: pluginClient(),
       assertResumeAdmissionCurrent: assertCurrent,
     });
+    expect(mocks.registerSubagentRun).not.toHaveBeenCalled();
+    expect(prepared.registerPluginSubagent).toBeTypeOf("function");
+    const preparation = prepared.registerPluginSubagent!();
     admitted = current;
     if (current) {
-      await expect(preparation).resolves.toEqual({
-        pluginSubagent: true,
-        reactivateSubagent: false,
-      });
+      await expect(preparation).resolves.toBeUndefined();
       expect(mocks.registerSubagentRun).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
           runId,
           childSessionKey,
           sessionEntry,
           task: "Continue the child",
-          requesterSessionKey: "agent:main:main",
+          requesterSessionKey: childSessionKey,
         }),
         { assertCurrent },
       );

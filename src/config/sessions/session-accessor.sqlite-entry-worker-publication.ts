@@ -22,6 +22,7 @@ import {
 } from "./session-accessor.sqlite-entry-cache-publication-state.js";
 import {
   bindPreparedSessionEntryPublication,
+  commitSessionSharingFieldChange,
   invalidateSessionEntryCaches,
 } from "./session-accessor.sqlite-entry-cache-publication.js";
 import {
@@ -42,17 +43,24 @@ import {
   recordAcquiringSessionEntry,
 } from "./session-accessor.sqlite-sharing-acquisition.js";
 import type { SessionEntryMetadataReceipt } from "./session-entry-metadata-receipt.js";
+import { isSessionEntryPublicationSourceCurrent } from "./session-entry-publication-source.js";
 import { retainSessionTranscriptWorkerPublication } from "./session-transcript-authority.js";
 import type { SessionTranscriptAuthorityReceipt } from "./session-transcript-authority.types.js";
 import type { SessionEntry } from "./types.js";
 
-/** Publish confirmed removals or invalidate incomplete row facts without a parent connection. */
+function removedSessionFacts(transcriptInventoryUnchanged?: boolean): SessionRowFacts {
+  return transcriptInventoryUnchanged
+    ? { kind: "removed", transcriptInventoryUnchanged: true }
+    : { kind: "removed" };
+}
+
 export function publishSessionEntryWorkerInvalidations(
   params: {
     agentId: string;
     storePath: string;
     databaseIdentity: string;
     removedSessionKeys?: ReadonlySet<string>;
+    transcriptInventoryUnchanged?: boolean;
   },
   changedKeys: readonly string[],
   beforePublicNotifications?: () => void,
@@ -61,7 +69,6 @@ export function publishSessionEntryWorkerInvalidations(
   const changes: SessionRowChange[] = [];
   for (const sessionKey of keys) {
     const removed = params.removedSessionKeys?.has(sessionKey) === true;
-    // Confirmed absence revokes a generation; other incomplete postimages remain unavailable.
     publishRetainedSessionEntryChange(
       params.databaseIdentity,
       sessionKey,
@@ -73,7 +80,9 @@ export function publishSessionEntryWorkerInvalidations(
       agentId: params.agentId,
       storePath: params.storePath,
       sessionKey,
-      ...(removed ? { facts: { kind: "removed" as const } } : { factsInvalidated: true }),
+      ...(removed
+        ? { facts: removedSessionFacts(params.transcriptInventoryUnchanged) }
+        : { factsInvalidated: true }),
     };
     bindPreparedSessionEntryPublication(change, {
       kind: "marker",
@@ -88,7 +97,6 @@ export function publishSessionEntryWorkerInvalidations(
   sessionChanges.emitBatch(changes, undefined, beforePublicNotifications);
 }
 
-/** Later metadata commits cannot certify membership or a generation changed by an older write. */
 function retireSupersededSessionFacts(
   params: { agentId: string; storePath: string; databaseIdentity: string },
   owner: PendingSessionEntryPublication,
@@ -108,7 +116,6 @@ function retireSupersededSessionFacts(
         publishRetainedSessionGeneration(read, undefined, false);
       }
     }
-    // Stable policy facts do not make the superseded row's projection current.
     const change: SessionRowChange = {
       agentId: params.agentId,
       storePath: params.storePath,
@@ -125,7 +132,6 @@ function retireSupersededSessionFacts(
   });
 }
 
-/** Final-grant custody fences old facts until native settlement, independently of result delivery. */
 export function retainSessionEntryWorkerPublication(params: {
   agentId: string;
   storePath: string;
@@ -147,6 +153,7 @@ export function retainSessionEntryWorkerPublication(params: {
     completion: completion.promise,
   };
   let keys: string[] = [];
+  let publicationKeys: string[] = [];
   const identityKey = `file:${params.databaseIdentity}`;
   let pending = false;
   let sharingAuthorityChanged = true;
@@ -159,26 +166,35 @@ export function retainSessionEntryWorkerPublication(params: {
       transcriptPublication?: readonly SessionTranscriptAuthorityReceipt[],
       entryPostimages?: ReadonlyMap<string, SessionEntry>,
       conversationReceipts?: readonly ConversationPublication[],
+      fullEntryPostimages?: ReadonlyMap<string, SessionEntry>,
     ) {
       if (pending) {
         return;
       }
       keys = [...new Set(sessionKeys)];
+      publicationKeys = [
+        ...new Set([
+          ...keys,
+          ...sharingUnchangedKeys,
+          ...generationUnchangedKeys,
+          ...(entryPostimages?.keys() ?? []),
+        ]),
+      ];
       transcript.begin(transcriptPublication);
       conversation.begin(conversationReceipts ?? []);
       owner.membershipInvalidated = new Set(membershipInvalidatedKeys);
       owner.sharingUnchanged = new Set(sharingUnchangedKeys);
       owner.generationUnchanged = new Set(generationUnchangedKeys);
       owner.entryPostimages = entryPostimages;
+      owner.fullEntryPostimages = fullEntryPostimages;
       pending = true;
-      for (const sessionKey of keys) {
+      for (const sessionKey of publicationKeys) {
         const key = `${identityKey}\0${sessionKey}`;
         const owners = pendingSessionEntryPublications.get(key) ?? new Set();
         owners.add(owner);
         pendingSessionEntryPublications.set(key, owners);
       }
     },
-    /** Delta writers share the entry owner's pending custody and supersession. */
     beginChanges(
       sessionKeys: readonly string[],
       memberships: ReadonlyMap<string, string> = new Map(),
@@ -186,6 +202,7 @@ export function retainSessionEntryWorkerPublication(params: {
       participantProjections?: PendingSessionEntryPublication["participantProjections"],
       entryPostimages?: ReadonlyMap<string, SessionEntry>,
       authorityChanged = true,
+      fullEntryPostimages?: ReadonlyMap<string, SessionEntry>,
     ): void {
       if (pending) {
         return;
@@ -199,6 +216,8 @@ export function retainSessionEntryWorkerPublication(params: {
         generationUnchangedKeys,
         undefined,
         entryPostimages,
+        undefined,
+        fullEntryPostimages,
       );
     },
     settleChanges<T>(
@@ -216,17 +235,19 @@ export function retainSessionEntryWorkerPublication(params: {
             : [],
         ),
       );
-      const invalidations = retireSupersededSessionFacts(params, owner, owner.generationUnchanged);
+      const invalidations = retireSupersededSessionFacts(
+        params,
+        owner,
+        owner.generationUnchanged,
+        keys.filter((key) => owner.superseded.has(key)),
+      );
       return install(current, invalidations, () => {
-        // Installing this receipt uses the native publisher, which also marks its own
-        // pending owner superseded. Those postimages are already authoritative.
         for (const sessionKey of current) {
           owner.superseded.delete(sessionKey);
         }
         publication.settle(undefined, false);
       });
     },
-    /** Metadata workers replay the same entry delta that the native producer committed. */
     settleMetadata(
       receipts: readonly SessionEntryMetadataReceipt[],
       transcriptChanges: readonly SessionRowChange[],
@@ -258,6 +279,7 @@ export function retainSessionEntryWorkerPublication(params: {
               []) {
               publishRetainedSessionEntryPredicate(read, record.value.entry, true, {
                 preserveMatchingEntry: true,
+                fullEntry: record.value.fullEntry,
               });
             }
             continue;
@@ -271,6 +293,7 @@ export function retainSessionEntryWorkerPublication(params: {
               record.sessionKey,
               facts,
               entry,
+              record.value.fullEntry,
             );
           } else {
             publishRetainedSessionEntryChange(
@@ -282,6 +305,7 @@ export function retainSessionEntryWorkerPublication(params: {
                 : undefined,
               true,
               entry,
+              record.value.fullEntry,
             );
           }
           const change = { ...changes[index]!, facts };
@@ -297,6 +321,16 @@ export function retainSessionEntryWorkerPublication(params: {
             },
           });
           selected.push(change);
+          for (const member of record.value.memberFacts ?? []) {
+            commitSessionSharingFieldChange(params.databaseIdentity, record.sessionKey, member);
+            const memberChange = { ...change, facts: member };
+            bindPreparedSessionEntryPublication(memberChange, {
+              kind: "marker",
+              sharingChange: "changed",
+              databaseIdentity: params.databaseIdentity,
+            });
+            selected.push(memberChange);
+          }
         }
         if (selected.length) {
           invalidateSessionEntryCaches(params.databaseIdentity);
@@ -359,7 +393,6 @@ export function retainSessionEntryWorkerPublication(params: {
         replacement = undefined;
         unknown = true;
       } else if (replacement) {
-        // Lost completion delivery does not erase this owner's acknowledged COMMIT facts.
         unknown = false;
       }
       conversation.settle(unknown ? undefined : receipt?.conversationPublication, unknown);
@@ -376,9 +409,16 @@ export function retainSessionEntryWorkerPublication(params: {
         receipt?.kind === "session-transcript-initialized" ? receipt : undefined;
       const current = (sessionKey: string) => !owner.superseded.has(sessionKey);
       const known = !unknown && replacement !== undefined;
-      // Member-only successors cannot certify policy; matching old facts must retain newer metadata.
+      const canRetainUnchanged =
+        replacement !== undefined &&
+        !unknown &&
+        replacement.source?.writeToken !== undefined &&
+        isSessionEntryPublicationSourceCurrent(replacement.source);
       if (known || unknown) {
         for (const sessionKey of owner.superseded) {
+          if (!keys.includes(sessionKey)) {
+            continue;
+          }
           for (const read of preparedSharingReads.get(`${identityKey}\0${sessionKey}`) ?? []) {
             publishRetainedSessionEntryPredicate(
               read,
@@ -386,12 +426,12 @@ export function retainSessionEntryWorkerPublication(params: {
               known,
               {
                 preserveMatchingEntry: true,
+                fullEntry: replacement?.fullEntries?.get(sessionKey),
               },
             );
           }
         }
       }
-      // A later native metadata write cannot restore membership omitted by an alias move.
       const membershipInvalidated = new Set(
         replacement
           ? replacement.membershipInvalidatedKeys.filter(current)
@@ -405,6 +445,12 @@ export function retainSessionEntryWorkerPublication(params: {
             replacement?.changedKeys ??
             (initialization?.placeholder ? [initialization.sessionKey] : unknown ? keys : [])
           ).filter(current),
+          ...publicationKeys.filter(
+            (key) =>
+              !keys.includes(key) &&
+              current(key) &&
+              (!canRetainUnchanged || !replacement?.fullEntries?.has(key)),
+          ),
           ...membershipInvalidated,
         ]),
       ];
@@ -428,11 +474,14 @@ export function retainSessionEntryWorkerPublication(params: {
         databaseIdentity: params.databaseIdentity,
         unknown,
       });
-      for (const sessionKey of changed) {
+      const publishedKeys = new Set([...changed, ...(replacement?.current.keys() ?? [])]);
+      for (const sessionKey of publishedKeys) {
+        if (!current(sessionKey) && !changed.includes(sessionKey)) {
+          continue;
+        }
         const entry = replacement?.current.get(sessionKey);
         const sharingProjection =
           prepared && readCurrentSessionEntryProjection(owner, replacement, sessionKey);
-        const sharingEntry = entry ? projectSessionSharingEntry(entry) : undefined;
         const placeholder =
           initialization?.sessionKey === sessionKey ? initialization.placeholder : undefined;
         const creationSource = creation?.source;
@@ -442,7 +491,10 @@ export function retainSessionEntryWorkerPublication(params: {
           creationSource.databaseIdentity === params.databaseIdentity &&
           creationSource.agentId === params.agentId &&
           creation.sessionKey === sessionKey;
-        for (const read of preparedSharingReads.get(`${identityKey}\0${sessionKey}`) ?? []) {
+        const reads = preparedSharingReads.get(`${identityKey}\0${sessionKey}`);
+        const sharingEntry =
+          entry && (reads?.size || ownsCreation) ? projectSessionSharingEntry(entry) : undefined;
+        for (const read of reads ?? []) {
           if (placeholder) {
             revokePreparedSessionEntryPredicate(read);
           } else if (current(sessionKey)) {
@@ -450,6 +502,7 @@ export function retainSessionEntryWorkerPublication(params: {
               read,
               entry,
               known && !replacement?.unavailableParticipantKeys?.includes(sessionKey),
+              { fullEntry: replacement?.fullEntries?.get(sessionKey) },
             );
           }
           recordAcquiringSessionEntry(
@@ -470,26 +523,24 @@ export function retainSessionEntryWorkerPublication(params: {
                   sharingProjection &&
                   sharingEntry &&
                   previous?.entry &&
-                  previous.entry.sessionId === sharingEntry.sessionId &&
-                  previous.entry.lifecycleRevision === sharingEntry.lifecycleRevision
+                  ((previous.entry.sessionId === sharingEntry.sessionId &&
+                    (read.followLifecycle ||
+                      previous.entry.lifecycleRevision === sharingEntry.lifecycleRevision)) ||
+                    (read.followTranscript &&
+                      previous.entry.lifecycleRevision === sharingEntry.lifecycleRevision))
                 ? {
                     entry: sharingEntry,
                     membership: new Set(sharingProjection.membership[2]),
+                    memberAccess: sharingProjection.membership[5],
                   }
                 : undefined;
         }
-        // Synchronous listeners can publish newer facts before the next listener consumes this one.
         const currentFacts = (): SessionRowFacts | undefined => {
           if (!known || !currentMetadata(sessionKey)) {
             return undefined;
           }
           if (replacement?.previous.has(sessionKey) && !replacement.current.has(sessionKey)) {
-            return {
-              kind: "removed",
-              ...(replacement.transcriptInventoryUnchanged
-                ? { transcriptInventoryUnchanged: true }
-                : {}),
-            };
+            return removedSessionFacts(replacement.transcriptInventoryUnchanged);
           }
           const currentEntry = readCurrent(sessionKey);
           return currentEntry?.projection
@@ -514,7 +565,6 @@ export function retainSessionEntryWorkerPublication(params: {
           ...(receipt && !unknown ? { scope: "session-entry" as const } : {}),
         };
         if (receipt) {
-          // A COMMIT receipt can survive unknown settlement without retaining creation custody.
           const sharingChange =
             !membershipInvalidated.has(sessionKey) && sharingUnchanged.has(sessionKey)
               ? "unchanged"
@@ -567,12 +617,13 @@ export function retainSessionEntryWorkerPublication(params: {
             databaseIdentity: params.databaseIdentity,
           });
         }
-        changes.push(change);
+        changes.push(changed.includes(sessionKey) ? change : sessionChanges.markFactsOnly(change));
       }
       changes.push(...superseded);
-      // Unknown successors also retire older facts; a late receipt cannot resolve their outcome.
-      for (const sessionKey of changed) {
-        recordCommittedSessionEntryPublication(params.databaseIdentity, sessionKey, owner);
+      for (const sessionKey of publishedKeys) {
+        if (current(sessionKey) || changed.includes(sessionKey)) {
+          recordCommittedSessionEntryPublication(params.databaseIdentity, sessionKey, owner);
+        }
       }
       owner.settled = true;
       try {
@@ -583,7 +634,6 @@ export function retainSessionEntryWorkerPublication(params: {
           );
         }
         sessionChanges.emitBatch([...changes, ...committedTranscriptChanges]);
-        // Unknown settlement fences retained facts, not an acknowledged identity mutation.
         return replacement
           ? {
               previous: new Map([...replacement.previous].filter(([key]) => current(key))),
@@ -592,7 +642,7 @@ export function retainSessionEntryWorkerPublication(params: {
             }
           : undefined;
       } finally {
-        for (const sessionKey of keys) {
+        for (const sessionKey of publicationKeys) {
           const key = `${identityKey}\0${sessionKey}`;
           const owners = pendingSessionEntryPublications.get(key);
           owners?.delete(owner);

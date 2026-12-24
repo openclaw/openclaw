@@ -2,6 +2,7 @@ import {
   isRecord,
   normalizeOptionalString as readNonEmptyString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { safeParseQaJson } from "./json.js";
 import {
   extractQaMessageText,
   readQaMessageToolCalls,
@@ -73,9 +74,6 @@ const GATEWAY_LOG_SENTINEL_RULES: GatewayLogSentinelRule[] = [
       ),
   },
   {
-    // Channel reply dispatchers log `<channel> final reply failed: <error>` when
-    // the final answer never reached the chat; the channel may only show a
-    // generic notice, so the log line is the actionable evidence.
     kind: "final-reply-delivery-failure",
     verdict: "product-bug",
     owner: "openclaw-routing",
@@ -149,17 +147,6 @@ export function extractGatewayMessageText(message: Record<string, unknown>) {
   });
 }
 
-function parseJsonArguments(value: unknown): unknown {
-  if (typeof value !== "string") {
-    return value;
-  }
-  try {
-    return JSON.parse(value) as unknown;
-  } catch {
-    return value;
-  }
-}
-
 function hasCurrentChatMessageSend(message: Record<string, unknown>) {
   for (const { block, tool, args } of readQaMessageToolCalls(message, {
     includeFunctionCalls: true,
@@ -180,7 +167,7 @@ function isCurrentChatMessageSend(name: unknown, rawArgs: unknown) {
   if (readNonEmptyString(name) !== "message") {
     return false;
   }
-  const args = parseJsonArguments(rawArgs);
+  const args = typeof rawArgs === "string" ? safeParseQaJson(rawArgs) : rawArgs;
   if (!isRecord(args) || readNonEmptyString(args.action)?.toLowerCase() !== "send") {
     return false;
   }

@@ -19,7 +19,6 @@ type OpenClawAssistantPanel = SolidBridgeElement<AssistantPanelProps, Methods> &
   readonly assistantPanelOpen: boolean;
 };
 
-// The host outlives context-only Solid remounts; preserve its dock intent.
 const controls = new WeakMap<HTMLElement, AssistantPanelOwner>();
 defineSolidBridge<AssistantPanelProps, Methods>(
   "openclaw-assistant-panel",
@@ -34,7 +33,7 @@ defineSolidBridge<AssistantPanelProps, Methods>(
       openSessionKey: { configurable: true, get: () => panel.openSessionKey },
       assistantPanelOpen: { configurable: true, get: () => panel.dockLayout.open },
     });
-    return <AssistantPanelView state={state.read} />;
+    return <AssistantPanelView state={state.read} onContentLoaded={panel.notify} />;
   },
   {
     properties: {
@@ -42,7 +41,10 @@ defineSolidBridge<AssistantPanelProps, Methods>(
       custodianAvailable: { default: false, type: Boolean },
       homeAvailable: { default: false, type: Boolean },
       custodianSuppressed: { default: false, type: Boolean },
+      firstUse: { default: false, type: Boolean },
       pageSessionKey: { default: "" },
+      onNavigate: { default: undefined, attribute: false },
+      onSheetOpen: { default: undefined, attribute: false },
       getPrimaryChatPane: { default: undefined, attribute: false },
       pageAgentId: { default: "" },
       pageRouteId: { default: "chat" },

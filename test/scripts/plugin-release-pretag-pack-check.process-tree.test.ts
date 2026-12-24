@@ -23,18 +23,13 @@ import {
 import { startProcessWatchdogFixture } from "../helpers/process-watchdog.js";
 import { withinTest } from "../helpers/promise.js";
 import { writePublishablePluginFixture } from "../helpers/publishable-plugin-fixture.js";
-import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { writeJsonFile } from "../helpers/temp-repo.js";
+import { waitForClose } from "./live-process-fixture.test-support.js";
+import { captureOutput } from "./managed-child-process.test-support.js";
 import { toolingTsEntrypoints } from "./tooling-ts-runtime.test-support.js";
 
 const fixtureLifetime = createFixtureLifetime();
-const tempDirs = useAutoCleanupTempDirTracker((cleanupDirs) => {
-  afterEach(async () => {
-    // Vitest's timeout settles before the body finally; join that body before removing its inputs.
-    await fixtureLifetime.cleanup();
-    cleanupDirs();
-  });
-});
+afterEach(() => fixtureLifetime.cleanup());
 const posixIt = process.platform === "win32" ? it.skip : it;
 let receipts: FixtureReceiptChannel;
 beforeAll(async () => {
@@ -52,7 +47,6 @@ function isProcessAlive(pid: number): boolean {
       return true;
     }
     const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-    // kill(pid, 0) also succeeds for a terminated process awaiting reaping.
     return stat.charAt(stat.lastIndexOf(")") + 2) !== "Z";
   } catch {
     return false;
@@ -65,16 +59,14 @@ function killProcessIfAlive(pid: number): void {
   }
   try {
     process.kill(pid, "SIGKILL");
-  } catch {
-    // The managed runner may have reaped the fixture between the liveness check and signal.
-  }
+  } catch {}
 }
 
 const readPid = (file: string): number =>
   existsSync(file) ? Number(readFileSync(file, "utf8")) : 0;
 
 function createProofRepo(leaderExits = false) {
-  const repoDir = tempDirs.make("openclaw-plugin-pretag-proof-");
+  const repoDir = fixtureLifetime.createTempDir("openclaw-plugin-pretag-proof-");
   const scriptsDir = join(repoDir, "scripts");
   const directPidFile = join(repoDir, "runtime-build.pid");
   const descendantPidFile = join(repoDir, "runtime-build-descendant.pid");
@@ -85,7 +77,6 @@ function createProofRepo(leaderExits = false) {
     writeFileSync(join(scriptsDir, name), source);
   const pids = () => [readPid(directPidFile), readPid(descendantPidFile)];
 
-  // The production caller resolves the tsx loader from its cwd before launching this fixture.
   const nodeModulesDir = join(repoDir, "node_modules");
   mkdirSync(nodeModulesDir);
   symlinkSync(realpathSync(resolve("node_modules/tsx")), join(nodeModulesDir, "tsx"), "dir");
@@ -112,7 +103,6 @@ ${leaderExits ? "" : "setInterval(() => {}, 1000);"}
     stallSource,
     pids,
     async ready(operation: PromiseLike<unknown>) {
-      // PID records precede the receipt; settlement can overtake its delivery.
       const requireRecorded = (error: unknown) => {
         if (!pids().every((pid) => pid > 1)) {
           throw error;
@@ -216,18 +206,8 @@ function startProofCli(repoDir: string) {
       stdio: ["ignore", "pipe", "pipe"],
     },
   );
-  let stdout = "";
-  let stderr = "";
-  child.stdout.on("data", (data) => {
-    stdout += data;
-  });
-  child.stderr.on("data", (data) => {
-    stderr += data;
-  });
-  const completion = new Promise<number | null>((resolveCompletion, reject) => {
-    child.once("error", reject);
-    child.once("close", resolveCompletion);
-  }).then((code) => ({ code, signal: child.signalCode, stdout, stderr }));
+  const output = captureOutput(child);
+  const completion = waitForClose(child).then((result) => ({ ...result, ...output }));
   void completion.catch(() => {});
   return {
     child,

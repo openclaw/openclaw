@@ -5,13 +5,16 @@ import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-l
 import { runIsolatedAgentRuntimeCompletion } from "../plugins/runtime/runtime-llm-isolated.js";
 import { AsyncWorkScope, trackAsyncWork } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 import {
-  isolatedAssistant,
+  isolatedReply as assistantResult,
+  isolatedErrorReply,
   isolatedCompletionMocks as mocks,
   isolatedRequest,
-  nativeAuthPlan,
+  prepareQuotaProfiles,
   preparedModelRuntime,
   registerIsolatedHarness,
+  registerIsolatedRuntime,
   releaseRuntimeLease,
   resetIsolatedCompletionTestState,
   runIsolatedCompletion,
@@ -38,10 +41,6 @@ afterEach(async () => {
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
-
-function assistantResult() {
-  return { assistant: isolatedAssistant([{ type: "text", text: "done" }]) };
-}
 
 function runCompletion(entry: "core" | "plugin", abortSignal?: AbortSignal) {
   const request = isolatedRequest();
@@ -84,11 +83,7 @@ it.each(["cli", "v1", "v2"] as const)(
         clock += 300;
         return await prepare();
       });
-      registerIsolatedHarness(
-        runtime === "v1"
-          ? { runIsolatedCompletion: dispatch }
-          : { runIsolatedCompletionV2: dispatch },
-      );
+      registerIsolatedRuntime(runtime, dispatch);
     }
     await expect(work.run(() => runIsolatedCompletion(isolatedRequest()))).resolves.toMatchObject({
       text: "done",
@@ -117,7 +112,11 @@ it.each([
       if (settlement === "error") {
         throw new Error("late acquisition failed");
       }
-      return { snapshot: preparedModelRuntime, [Symbol.asyncDispose]: releaseRuntimeLease };
+      return {
+        snapshot: preparedModelRuntime,
+        run: <T>(run: () => T): T => run(),
+        [Symbol.asyncDispose]: releaseRuntimeLease,
+      };
     });
     const reason =
       entry === "core"
@@ -159,12 +158,10 @@ it.each([
 it.each(["cli", "v1", "v2", "v2-native"] as const)(
   "bounds stalled %s auth without releasing its runtime or dispatching late",
   async (runtime) => {
-    const started = createDeferredCore();
-    const finish = createDeferredCore();
+    const gate = createEnteredGate();
     const dispatch = vi.fn(async () => assistantResult());
     const block = async () => {
-      started.resolve();
-      await finish.promise;
+      await gate.hold();
     };
     if (runtime === "cli") {
       mocks.isCliRuntimeAliasForProvider.mockReturnValue(true);
@@ -181,19 +178,12 @@ it.each(["cli", "v1", "v2", "v2-native"] as const)(
         await block();
         return await original();
       });
-      registerIsolatedHarness(
-        runtime === "v1"
-          ? { runIsolatedCompletion: dispatch }
-          : {
-              runIsolatedCompletionV2: dispatch,
-              ...(runtime === "v2-native" ? { authBootstrap: "harness" as const } : {}),
-            },
-      );
+      registerIsolatedRuntime(runtime, dispatch);
     }
     const pending = work.run(() => runIsolatedCompletion(isolatedRequest()));
     const outcome = expect(pending).rejects.toMatchObject(timedOut);
     try {
-      await started.promise;
+      await gate.entered;
       clock = 1_000;
       await vi.advanceTimersByTimeAsync(1_000);
       await outcome;
@@ -202,7 +192,7 @@ it.each(["cli", "v1", "v2", "v2-native"] as const)(
       expect(dispatch).not.toHaveBeenCalled();
       expect(mocks.runCliAgent).not.toHaveBeenCalled();
     } finally {
-      finish.resolve();
+      gate.release();
       await work.drain();
     }
     expect(dispatch).not.toHaveBeenCalled();
@@ -228,11 +218,7 @@ it.each(["cli", "v1", "v2"] as const)(
         return { payloads: [{ text: "late" }] };
       });
     } else {
-      registerIsolatedHarness(
-        runtime === "v1"
-          ? { runIsolatedCompletion: dispatch }
-          : { runIsolatedCompletionV2: dispatch },
-      );
+      registerIsolatedRuntime(runtime, dispatch);
     }
     const pending = work.run(() => runIsolatedCompletion(isolatedRequest()));
     const outcome = expect(pending).rejects.toMatchObject(timedOut);
@@ -310,31 +296,16 @@ it.each([0.25, 999.75])(
 );
 
 it("charges native auth preparation before rotating profiles within the remaining budget", async () => {
-  const profileIds = ["openai:first", "openai:backup"];
+  const store = prepareQuotaProfiles();
   mocks.ensureAuthProfileStore.mockImplementation(() => {
     clock += 200;
-    return {
-      version: 1,
-      profiles: Object.fromEntries(
-        profileIds.map((id) => [id, { type: "token", provider: "openai", token: id }]),
-      ),
-    };
-  });
-  mocks.prepareAgentRuntimeAuth.mockReturnValue({
-    plan: nativeAuthPlan,
-    attempts: profileIds.map((profileId) => ({
-      kind: "profile",
-      profileId,
-      plan: { ...nativeAuthPlan, forwardedAuthProfileId: profileId },
-    })),
+    return store;
   });
   const dispatch = vi
     .fn()
     .mockImplementationOnce(async () => {
       clock += 400;
-      return {
-        assistant: { ...isolatedAssistant([], "error"), errorMessage: "429 Too many requests" },
-      };
+      return isolatedErrorReply("429 Too many requests");
     })
     .mockResolvedValueOnce(assistantResult());
   registerIsolatedHarness({ authBootstrap: "harness", runIsolatedCompletionV2: dispatch });
@@ -345,14 +316,12 @@ it("charges native auth preparation before rotating profiles within the remainin
 it.each(["core", "plugin"] as const)(
   "preserves %s caller cancellation while blocked preparation drains",
   async (entry) => {
-    const started = createDeferredCore();
-    const finish = createDeferredCore();
+    const gate = createEnteredGate();
     const controller = new AbortController();
     const reason = new Error("caller canceled");
     const prepare = mocks.prepareSimpleCompletionModel.getMockImplementation()!;
     mocks.prepareSimpleCompletionModel.mockImplementation(async () => {
-      started.resolve();
-      await finish.promise;
+      await gate.hold();
       return await prepare();
     });
     const dispatch = vi.fn(async () => assistantResult());
@@ -369,13 +338,13 @@ it.each(["core", "plugin"] as const)(
             cause: reason,
           });
     try {
-      await started.promise;
+      await gate.entered;
       controller.abort(reason);
       await outcome;
       expect(vi.getTimerCount()).toBe(0);
       expect(releaseRuntimeLease).not.toHaveBeenCalled();
     } finally {
-      finish.resolve();
+      gate.release();
       await work.drain();
     }
     expect(dispatch).not.toHaveBeenCalled();
@@ -417,3 +386,39 @@ it("clears the deadline after success without canceling retained cleanup", async
   }
   expect(releaseRuntimeLease).toHaveBeenCalledOnce();
 });
+
+it.each(["retired", "aborted"] as const)(
+  "does not rotate after a returned quota error when %s",
+  async (state) => {
+    prepareQuotaProfiles();
+    const controller = new AbortController();
+    let current = true;
+    const expired = new Error("Completion owner retired.");
+    const dispatch = vi.fn(async () => {
+      if (state === "retired") {
+        current = false;
+      } else {
+        controller.abort(expired);
+      }
+      return isolatedErrorReply("429 Too many requests");
+    });
+    registerIsolatedHarness({ authBootstrap: "harness", runIsolatedCompletionV2: dispatch });
+    await expect(
+      work.run(() =>
+        runIsolatedCompletion(
+          isolatedRequest({
+            abortSignal: controller.signal,
+            assertCurrent() {
+              if (!current) {
+                throw expired;
+              }
+            },
+          }),
+        ),
+      ),
+    ).rejects.toBe(expired);
+    expect(dispatch).toHaveBeenCalledOnce();
+    await work.drain();
+    expect(releaseRuntimeLease).toHaveBeenCalledOnce();
+  },
+);

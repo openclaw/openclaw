@@ -1,11 +1,12 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { fstatSync } from "node:fs";
+import { createPipe } from "@openclaw/fs-safe/pipe";
 import { describe, expect, it, vi } from "vitest";
 import { prepareSecretInputStdio, type SpawnStdioEntry } from "./spawn-secret-input.js";
 
-// Models a Windows overlapped pipe: writes complete once the pipe buffers them,
-// while end()'s shutdown flush waits for a read the child may never perform.
+vi.mock("@openclaw/fs-safe/pipe", { spy: true });
+
 class ControlledSecretStream extends EventEmitter {
   private writeCallback: ((error?: Error | null) => void) | undefined;
   written: Buffer | undefined;
@@ -26,7 +27,7 @@ class ControlledSecretStream extends EventEmitter {
     return this;
   }
 
-  finishWrite(error?: Error): void {
+  finishWrite(error: Error | undefined): void {
     if (!this.writeCallback) {
       throw new Error("secret write callback was not registered");
     }
@@ -77,16 +78,22 @@ function spawnSecret(script: string, createData: () => Buffer) {
 }
 
 describe("Windows secret input delivery", () => {
-  it("completes on accepted bytes and consumes late errors until the pipe closes", async () => {
+  it.each([false, true])("settles writes and consumes late errors (failed=%s)", async (failed) => {
     const stream = new ControlledSecretStream();
     const write = writeSecret(stream);
     expect(stream.written?.toString()).toBe("selected-secret");
-    stream.finishWrite();
-    await expect(write).resolves.toBeUndefined();
-    expect(stream.destroyed).toBe(true);
-    expect(stream.written?.every((byte) => byte === 0)).toBe(true);
-    const reset = Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" });
-    expect(() => stream.emit("error", reset)).not.toThrow();
+    const error = failed
+      ? new Error("secret delivery failed")
+      : Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" });
+    stream.finishWrite(failed ? error : undefined);
+    if (failed) {
+      await expect(write).rejects.toBe(error);
+    } else {
+      await expect(write).resolves.toBeUndefined();
+      expect(stream.destroyed).toBe(true);
+      expect(stream.written?.every((byte) => byte === 0)).toBe(true);
+    }
+    expect(() => stream.emit("error", error)).not.toThrow();
     expect(stream.listenerCount("error")).toBe(1);
     stream.emit("close");
     expect(stream.listenerCount("error")).toBe(0);
@@ -99,19 +106,6 @@ describe("Windows secret input delivery", () => {
     abort.abort();
     await expect(write).rejects.toThrow("secret delivery aborted");
   });
-
-  it("rejects delivery errors before consuming their later stream event", async () => {
-    const stream = new ControlledSecretStream();
-    const write = writeSecret(stream);
-    const deliveryError = new Error("secret delivery failed");
-
-    stream.finishWrite(deliveryError);
-    await expect(write).rejects.toBe(deliveryError);
-    expect(() => stream.emit("error", deliveryError)).not.toThrow();
-
-    stream.emit("close");
-    expect(stream.listenerCount("error")).toBe(0);
-  });
 });
 
 function expectDescriptorReleased(fd: number, original: ReturnType<typeof fstatSync>) {
@@ -122,7 +116,6 @@ function expectDescriptorReleased(fd: number, original: ReturnType<typeof fstatS
     expect(error).toMatchObject({ code: "EBADF" });
     return;
   }
-  // Other Vitest workers can reuse the number after close; identity owns the pipe.
   expect([current.dev, current.ino]).not.toEqual([original.dev, original.ino]);
 }
 
@@ -151,15 +144,44 @@ describe.skipIf(process.platform === "win32")("POSIX secret input ownership", ()
   it("closes both untransferred ends when spawning throws", () => {
     const stdio: SpawnStdioEntry[] = ["ignore", "pipe", "pipe"];
     const createData = vi.fn(() => Buffer.from("not-delivered"));
-    let original: ReturnType<typeof fstatSync>;
-    expect(() => {
-      using prepared = prepareSecretInputStdio(stdio, { fd: 3, createData });
-      void prepared;
-      original = fstatSync(stdio[3] as number);
-      spawn("", [], { stdio });
-    }).toThrow();
-    expect(createData).not.toHaveBeenCalled();
-    expectDescriptorReleased(stdio[3] as number, original!);
+    const createdIndex = vi.mocked(createPipe).mock.results.length;
+    const observed: {
+      pipe?: ReturnType<typeof createPipe>;
+      readerOriginal?: ReturnType<typeof fstatSync>;
+      writerFd?: number;
+      writerOriginal?: ReturnType<typeof fstatSync>;
+    } = {};
+    try {
+      expect(() => {
+        using prepared = prepareSecretInputStdio(stdio, { fd: 3, createData });
+        void prepared;
+        const result = vi.mocked(createPipe).mock.results[createdIndex];
+        if (result?.type === "return") {
+          observed.pipe = result.value;
+          observed.writerFd = result.value.writer.fd;
+          observed.writerOriginal = fstatSync(observed.writerFd);
+        }
+        observed.readerOriginal = fstatSync(stdio[3] as number);
+        spawn("", [], { stdio });
+      }).toThrow();
+      if (
+        !observed.pipe ||
+        !observed.readerOriginal ||
+        observed.writerFd === undefined ||
+        !observed.writerOriginal
+      ) {
+        throw new Error("Expected real pipe descriptors before spawn failure");
+      }
+      expect(createData).not.toHaveBeenCalled();
+      expectDescriptorReleased(stdio[3] as number, observed.readerOriginal);
+      expectDescriptorReleased(observed.writerFd, observed.writerOriginal);
+    } finally {
+      try {
+        observed.pipe?.reader.close();
+      } finally {
+        observed.pipe?.writer.close();
+      }
+    }
   });
   it("closes the writer without delivering bytes when credential creation throws", async () => {
     const reason = new Error("credential unavailable");
@@ -186,7 +208,6 @@ describe.runIf(process.platform === "win32")("Windows secret input pipes", () =>
   });
 
   it("keeps accepted bytes readable after closing the writer", async () => {
-    // Larger than the pipe buffer, so delivery spans partial writes before close.
     const data = Buffer.alloc(1024 * 1024, "s");
     using test = spawnSecret(
       `

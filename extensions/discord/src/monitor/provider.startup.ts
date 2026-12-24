@@ -26,6 +26,7 @@ import { createDiscordGatewaySupervisor } from "./gateway-supervisor.js";
 import { DiscordGuildJoinIntroductionListener } from "./listeners.guild-join.js";
 import {
   DiscordMessageListener,
+  DiscordMessageUpdateListener,
   DiscordPresenceGuildCreateListener,
   DiscordPresenceGuildDeleteListener,
   DiscordInteractionListener,
@@ -46,7 +47,6 @@ type DiscordListenerConfig = {
   dangerouslyAllowNameMatching?: boolean;
   intents?: { presence?: boolean };
 };
-type DiscordEventQueueOptions = NonNullable<ConstructorParameters<typeof Client>[0]["eventQueue"]>;
 
 export async function createDiscordMonitorClient(params: {
   scheduler: PluginServiceSchedulerV1;
@@ -67,9 +67,6 @@ export async function createDiscordMonitorClient(params: {
   const gateway = createDiscordGatewayPlugin(params);
   const voicePlugin = params.voiceEnabled ? new VoicePlugin() : undefined;
 
-  const eventQueueOpts = {
-    slowListenerThreshold: 30_000,
-  } satisfies DiscordEventQueueOptions;
   const readyDiscordConfig = params.discordConfig;
   const readyListener = new (class DiscordStatusReadyListener extends ReadyListener {
     async handle(_data: unknown) {
@@ -89,7 +86,7 @@ export async function createDiscordMonitorClient(params: {
         timeout: DISCORD_REST_TIMEOUT_MS,
         ...(params.restFetch ? { fetch: params.restFetch } : {}),
       },
-      eventQueue: eventQueueOpts,
+      eventQueue: {},
     },
     {
       commands: params.commands,
@@ -103,26 +100,48 @@ export async function createDiscordMonitorClient(params: {
     voicePlugin.registerClient(client);
     client.plugins.push(voicePlugin);
   }
-  await waitForDiscordGatewayPluginRegistration(gateway);
-  const gatewaySupervisor = createDiscordGatewaySupervisor({
-    ...params,
-    gateway,
-  });
+  let gatewaySupervisor: ReturnType<typeof createDiscordGatewaySupervisor> | undefined;
+  try {
+    await waitForDiscordGatewayPluginRegistration(gateway);
+    gatewaySupervisor = createDiscordGatewaySupervisor({
+      ...params,
+      gateway,
+    });
 
-  autoPresenceController = createDiscordAutoPresenceController({
-    ...params,
-    gateway,
-    log: (message) => params.runtime.log?.(message),
-  });
-  void autoPresenceController.start();
+    autoPresenceController = createDiscordAutoPresenceController({
+      ...params,
+      gateway,
+      log: (message) => params.runtime.log?.(message),
+    });
+    void autoPresenceController.start();
 
-  return {
-    client,
-    gateway,
-    gatewaySupervisor,
-    autoPresenceController,
-    eventQueueOpts,
-  };
+    return {
+      client,
+      gateway,
+      gatewaySupervisor,
+      autoPresenceController,
+    };
+  } catch (err) {
+    try {
+      gateway.disconnect();
+    } catch (cleanupErr) {
+      params.runtime.error?.(
+        danger(
+          `discord: failed to disconnect gateway during startup cleanup: ${String(cleanupErr)}`,
+        ),
+      );
+    }
+    try {
+      gatewaySupervisor?.dispose();
+    } catch (cleanupErr) {
+      params.runtime.error?.(
+        danger(
+          `discord: failed to dispose supervisor during startup cleanup: ${String(cleanupErr)}`,
+        ),
+      );
+    }
+    throw err;
+  }
 }
 
 export async function fetchDiscordBotIdentity(params: {
@@ -182,6 +201,7 @@ export function registerDiscordMonitorListeners(params: {
   register(
     new DiscordInteractionListener(params.logger, params.trackInboundEvent),
     new DiscordMessageListener(params.messageHandler, params.logger, params.trackInboundEvent),
+    new DiscordMessageUpdateListener(),
   );
   const listenerOptions = {
     readPolicy: params.readPolicy,
@@ -222,7 +242,10 @@ export function registerDiscordMonitorListeners(params: {
 
   let presenceListener: DiscordPresenceListener | undefined;
   if (params.discordConfig.intents?.presence) {
-    presenceListener = new DiscordPresenceListener(listenerOptions);
+    presenceListener = new DiscordPresenceListener({
+      ...listenerOptions,
+      allowNameMatching: isDangerousNameMatchingEnabled(params.discordConfig),
+    });
     register(
       presenceListener,
       new DiscordPresenceGuildCreateListener(presenceListener),

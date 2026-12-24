@@ -3,23 +3,9 @@ import type {
   DiagnosticSessionState,
 } from "../infra/diagnostic-events.js";
 import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
-
-type DiagnosticSessionRecoverySkipReason =
-  | "active_embedded_run"
-  | "model_attempt_recovery"
-  | "active_reply_work"
-  | "human_input_wait"
-  | "runtime_owned_wait"
-  | "deferred_maintenance_wait"
-  | "terminal_outcome_committed"
-  | "global_lane_wait"
-  | "active_lane_task"
-  | "already_in_flight"
-  | "missing_session_ref"
-  | "stale_session_state";
+import type { SessionAttentionClassification } from "./diagnostic-session-attention.js";
 
 export type StuckSessionRecoveryRequest = {
-  /** Exact captured controller owner; diagnostic IDs and map absence grant no authority. */
   operation?: ReplyOperation;
   sessionId?: string;
   sessionKey?: string;
@@ -27,21 +13,12 @@ export type StuckSessionRecoveryRequest = {
   ageMs: number;
   queueDepth?: number;
   allowActiveAbort?: boolean;
-  /** Revalidate semantic no-progress evidence after deferred recovery dispatch. */
   repeatedRequestNoProgressAbortMs?: number;
   expectedState?: DiagnosticSessionState;
   stateGeneration?: number;
-  /**
-   * Built-in no-forward-progress age after
-   * which an "active" run with queued work is treated as a leaked/dead handle and
-   * reclaimed. Honors an operator-raised threshold; falls back to a safe floor.
-   */
   staleActiveProgressAbortMs?: number;
-  /**
-   * Resolved compaction safety timeout. Ownerless lane recovery waits at least
-   * this long plus settle grace so queued compaction cannot be double-run.
-   */
   compactionSafetyTimeoutMs?: number;
+  classification?: SessionAttentionClassification;
 };
 
 type DiagnosticSessionRecoveryBaseOutcome = {
@@ -54,6 +31,11 @@ type DiagnosticSessionRecoveryBaseOutcome = {
 
 export type StuckSessionRecoveryOutcome =
   | (DiagnosticSessionRecoveryBaseOutcome & {
+      status: "noop";
+      action: "reconcile_state";
+      reason: "no_active_work" | "pending_session_work";
+    })
+  | (DiagnosticSessionRecoveryBaseOutcome & {
       status: "aborted";
       action: "abort_embedded_run";
       aborted: boolean;
@@ -61,6 +43,7 @@ export type StuckSessionRecoveryOutcome =
       forceCleared: boolean;
       released: number;
       queuedCount?: number;
+      reason?: string;
     })
   | (DiagnosticSessionRecoveryBaseOutcome & {
       status: "released";
@@ -72,7 +55,19 @@ export type StuckSessionRecoveryOutcome =
   | (DiagnosticSessionRecoveryBaseOutcome & {
       status: "skipped";
       action: "observe_only" | "keep_lane";
-      reason: DiagnosticSessionRecoverySkipReason;
+      reason:
+        | "active_embedded_run"
+        | "model_attempt_recovery"
+        | "active_reply_work"
+        | "human_input_wait"
+        | "runtime_owned_wait"
+        | "deferred_maintenance_wait"
+        | "terminal_outcome_committed"
+        | "global_lane_wait"
+        | "active_lane_task"
+        | "already_in_flight"
+        | "missing_session_ref"
+        | "stale_session_state";
       activeCount?: number;
       queuedCount?: number;
     })

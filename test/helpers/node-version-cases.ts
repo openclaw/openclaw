@@ -1,4 +1,3 @@
-// Cross-boundary corpus for OpenClaw's supported Node release-label contract.
 export const NODE_RELEASE_VERSION_CASES = [
   "22.22.2",
   "22.22.3",
@@ -7,10 +6,14 @@ export const NODE_RELEASE_VERSION_CASES = [
   "24.14.1",
   "24.15.0",
   "24.16.0",
+  "24.22.0",
+  "24.22.1",
   "25.8.1",
   "25.9.0",
   "26.0.0",
   "26.1.0",
+  "26.12.0",
+  "26.12.1",
   "27.0.0",
   "v27.0.0-head",
   "27.0.0-nightly20261018f88a1d25e9",

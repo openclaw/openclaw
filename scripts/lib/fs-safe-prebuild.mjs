@@ -1,4 +1,3 @@
-// Package-local repair for npm installs that omitted fs-safe's precompiled addon.
 import { spawnSync } from "node:child_process";
 import {
   accessSync,
@@ -18,26 +17,17 @@ import {
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import {
+  resolveRuntimeBootstrapExternalEntrypointUrl,
+  resolveRuntimeDependencyEntrypointUrlFromDirectory,
+} from "../../runtime-process-bootstrap.generated.mjs";
 import { buildCmdExeCommandLine, resolveWindowsCmdExePath } from "../windows-cmd-helpers.mjs";
+import { FS_SAFE_NPM_CLI_PRELOAD_DATA_URL } from "./fs-safe-npm-cli-preload.generated.mjs";
+import { NPM_CLI_REPORT } from "./fs-safe-npm-cli-protocol.mjs";
 
 const PROBE_TIMEOUT_MS = 10_000;
 const INSTALL_TIMEOUT_MS = 60_000;
-const scriptPath = fileURLToPath(import.meta.url);
-const NPM_CLI_REPORT = "OPENCLAW_NPM_CLI:";
-// Inline preloading gives delayed manager descendants no temporary file to outlive.
-// It reports the selected CLI before npm initializes or can run package scripts.
-const NPM_CLI_PRELOAD = `data:text/javascript;base64,${Buffer.from(`
-  import fs from "node:fs";
-  import path from "node:path";
-  try {
-    const cli = fs.realpathSync(process.argv[1]);
-    if (path.basename(cli) === "npm-cli.js" &&
-        JSON.parse(fs.readFileSync(path.join(path.dirname(cli), "../package.json"), "utf8")).name === "npm") {
-      fs.writeFileSync(1, ${JSON.stringify(NPM_CLI_REPORT)} + JSON.stringify(cli) + "\\n");
-      process.exit(0);
-    }
-  } catch {}
-`).toString("base64")}`;
+const scriptPath = fileURLToPath(resolveRuntimeBootstrapExternalEntrypointUrl("fsSafePrebuild"));
 
 async function probePrebuild(packageRoot) {
   const requireFromPackage = createRequire(path.join(packageRoot, "package.json"));
@@ -56,12 +46,9 @@ async function probePrebuild(packageRoot) {
     pathToFileURL(requireFromPackage.resolve("@openclaw/fs-safe/copy")).href
   );
   try {
-    // An empty metadata query enters N-API without touching any filesystem path.
     await readCloneFileMetadata([]);
     return { status: "ready" };
   } catch (error) {
-    // Let fs-safe select the platform/libc. Only Node's exact missing-package
-    // error permits repair; a broken addon or a failed filesystem call does not.
     const firstLine = error?.cause?.message?.split("\n", 1)[0];
     const name = Object.keys(dependencies).find(
       (candidate) =>
@@ -116,14 +103,16 @@ function inspectNpmCli(launcher, env, cwd) {
   const args = batch
     ? ["/d", "/s", "/c", buildCmdExeCommandLine(launcher, ["--version"])]
     : ["--version"];
-  // Managers retain their own startup/pin selection. Only discovery uses the
-  // shim; the download below always runs as a directly owned runtime process.
   const result = spawnSync(command, args, {
     cwd,
     env: {
       ...env,
-      NODE_OPTIONS: [env.NODE_OPTIONS, `--import=${NPM_CLI_PRELOAD}`].filter(Boolean).join(" "),
-      BUN_OPTIONS: [env.BUN_OPTIONS, `--preload=${NPM_CLI_PRELOAD}`].filter(Boolean).join(" "),
+      NODE_OPTIONS: [env.NODE_OPTIONS, `--import=${FS_SAFE_NPM_CLI_PRELOAD_DATA_URL}`]
+        .filter(Boolean)
+        .join(" "),
+      BUN_OPTIONS: [env.BUN_OPTIONS, `--preload=${FS_SAFE_NPM_CLI_PRELOAD_DATA_URL}`]
+        .filter(Boolean)
+        .join(" "),
     },
     encoding: "utf8",
     timeout: PROBE_TIMEOUT_MS,
@@ -174,8 +163,6 @@ function resolveNpmCli(env, cwd) {
       } catch {
         continue;
       }
-      // Direct package layouts need no discovery. Other shims must reveal their
-      // selected npm; never skip an earlier PATH owner to try a different one.
       const cli =
         process.platform === "win32" && extension === ".cmd"
           ? path.join(path.dirname(launcher), "node_modules", "npm", "bin", "npm-cli.js")
@@ -207,12 +194,11 @@ function runNpmInstall(npmCli, ownerRoot, stageRoot, spec, env) {
     "--loglevel=error",
     "--fetch-retries=0",
   ];
-  // A global lifecycle exports its CLI-only allow-scripts policy. npm rejects
-  // that policy in a local project even with --ignore-scripts; this repair runs none.
   const childEnv = Object.fromEntries(
     Object.entries(env).filter(([key]) => key.toLowerCase() !== "npm_config_allow_scripts"),
   );
-  const result = spawnSync(process.execPath, [npmCli, ...args], {
+  const entry = resolveRuntimeDependencyEntrypointUrlFromDirectory("npm", path.dirname(npmCli));
+  const result = spawnSync(process.execPath, [fileURLToPath(entry), ...args], {
     cwd: ownerRoot,
     env: childEnv,
     encoding: "utf8",
@@ -238,7 +224,6 @@ function ensurePackageDirectory(directory) {
   }
 }
 
-/** Restores only the missing, exact native dependency inside its installed owner. */
 export function restoreFsSafePrebuild(packageRoot, env = process.env, log = console) {
   let stageRoot;
   let installedRoot;
@@ -280,7 +265,6 @@ export function restoreFsSafePrebuild(packageRoot, env = process.env, log = cons
     const destination = path.join(fsSafeRoot, "node_modules", probe.name);
     ensurePackageDirectory(path.join(fsSafeRoot, "node_modules"));
     ensurePackageDirectory(path.dirname(destination));
-    // An exclusive directory reservation preserves any pre-existing package.
     mkdirSync(destination);
     installedRoot = destination;
     for (const entry of readdirSync(stagedPackage)) {

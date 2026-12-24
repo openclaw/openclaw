@@ -1,6 +1,11 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { DatabaseSync } from "node:sqlite";
+import type { AcquireConfiguredProviderLocalService } from "openclaw/plugin-sdk/embedding-providers";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import type {
+  MemoryEmbeddingProvider,
+  MemoryEmbeddingProviderRuntime,
+} from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
 import {
   createSubsystemLogger,
   resolveAgentDir,
@@ -8,6 +13,7 @@ import {
   type OpenClawConfig,
   type ResolvedMemorySearchConfig,
 } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
+import type { SessionTranscriptCorpusEntry } from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
 import type {
   MemorySessionSyncTarget,
   MemorySource,
@@ -15,19 +21,16 @@ import type {
   MemorySyncParams,
   MemorySyncProgressUpdate,
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
-import type { MemoryCoreAcquireLocalService } from "./embedding-local-service.js";
-import {
-  resolveEmbeddingProviderIndexIdentity,
-  type EmbeddingProvider,
-  type EmbeddingProviderRuntime,
-} from "./embeddings.js";
+import { resolveEmbeddingProviderIndexIdentity } from "./embeddings.js";
 import type { MemoryIndexDatabase } from "./manager-database-context.js";
+import type { MemoryEmbeddingCacheRetireFence } from "./manager-embedding-cache-retire.js";
 import type { MemoryIndexEntry } from "./manager-index-preparation.js";
 import {
   resolveMemoryPrimaryProviderRequest,
   type MemoryProviderLifecycleState,
 } from "./manager-provider-state.js";
 import {
+  matchesPublishedSettings,
   resolveConfiguredScopeHash,
   resolveConfiguredSourcesForMeta,
   resolveMemoryIndexProviderIdentities,
@@ -66,6 +69,38 @@ export type MemorySourceSyncPlan = {
   finalize: () => Promise<void> | void;
 };
 
+type MemorySyncProviderGenerationBase = {
+  database: MemoryIndexDatabase;
+  cacheWritesInvalidated: boolean;
+  providerKey: string;
+  identities: MemoryIndexProviderIdentity[];
+};
+
+export type MemorySyncProviderGeneration =
+  | (MemorySyncProviderGenerationBase & { kind: "fts-only"; provider: null })
+  | (MemorySyncProviderGenerationBase & {
+      kind: "semantic";
+      embeddingDimensions?: number;
+      provider: MemoryEmbeddingProvider;
+      runtime?: MemoryEmbeddingProviderRuntime;
+    });
+
+export type MemorySemanticProviderGeneration = Extract<
+  MemorySyncProviderGeneration,
+  { kind: "semantic" }
+>;
+
+export type MemoryReindexProgress = {
+  memoryComplete: boolean;
+  cachePrunePending?: boolean;
+  memoryPlan?: MemorySourceSyncPlan;
+  completedSessionFiles: Set<string>;
+  changedSessionFiles: Set<string>;
+  changedSessionTargets: Map<string, MemorySessionSyncTarget>;
+  corpusEntries?: readonly SessionTranscriptCorpusEntry[];
+  yielded: boolean;
+};
+
 export type MemoryReindexRetryState = {
   dirty: boolean;
   memoryFullRetryDirty: boolean;
@@ -87,15 +122,17 @@ const FULL_REINDEX_RETRY_INITIAL_DELAY_MS = 30_000;
 const FULL_REINDEX_RETRY_MAX_DELAY_MS = 30 * 60_000;
 const log = createSubsystemLogger("memory");
 
-// One process-lifetime container; stores belong only to their awaited rebuild.
 const reindexDatabase = new AsyncLocalStorage<{
   manager: MemoryManagerSyncBase;
   database: MemoryIndexDatabase;
 }>();
 
 export abstract class MemoryManagerSyncBase {
+  constructor(protected readonly cliSignal?: AbortSignal) {}
+
   protected abstract publishedDatabase: MemoryIndexDatabase;
   protected closed = false;
+  protected syncProviderGeneration: MemorySyncProviderGeneration | null = null;
 
   protected assertDatabaseMutationCurrent(database: MemoryIndexDatabase): void {
     if (this.closed || !database.isOpen || this.database !== database) {
@@ -128,8 +165,6 @@ export abstract class MemoryManagerSyncBase {
   }
 
   protected withPublishedDatabase<T>(run: () => T): T {
-    // Public calls can originate in reindex progress/provider callbacks. They
-    // must never inherit the temporary writer or outlive its connection.
     return reindexDatabase.exit(run);
   }
 
@@ -137,16 +172,7 @@ export abstract class MemoryManagerSyncBase {
     database: MemoryIndexDatabase,
     run: () => Promise<T>,
   ): Promise<T> {
-    try {
-      const result = await reindexDatabase.run({ manager: this, database }, run);
-      // Publication attaches the finished file only after its writer closes.
-      await database.closeShadow();
-      return result;
-    } finally {
-      try {
-        await database.closeShadow();
-      } catch {}
-    }
+    return await reindexDatabase.run({ manager: this, database }, run);
   }
 
   protected readonly memoryFiles?: MemoryWorkspaceFiles;
@@ -155,7 +181,7 @@ export abstract class MemoryManagerSyncBase {
   protected closing = false;
   protected activeManagerOperations = 0;
   protected managerIdleWaiters = new Set<() => void>();
-  protected readonly acquireLocalService?: MemoryCoreAcquireLocalService;
+  protected readonly acquireLocalService?: AcquireConfiguredProviderLocalService;
   protected abstract readonly runInBackgroundContext: NonNullable<
     MemoryCoreRuntimeHost["runInBackgroundContext"]
   >;
@@ -163,11 +189,11 @@ export abstract class MemoryManagerSyncBase {
   protected abstract readonly agentId: string;
   protected abstract readonly workspaceDir: string;
   protected abstract readonly settings: ResolvedMemorySearchConfig;
-  protected provider: EmbeddingProvider | null = null;
+  protected provider: MemoryEmbeddingProvider | null = null;
   protected fallbackFrom?: string;
   protected abstract providerUnavailableReason?: string;
   protected abstract providerLifecycle: MemoryProviderLifecycleState;
-  protected providerRuntime?: EmbeddingProviderRuntime;
+  protected providerRuntime?: MemoryEmbeddingProviderRuntime;
   protected abstract batch: MemoryEmbeddingBatchConfig;
   protected readonly sources: Set<MemorySource> = new Set();
   protected readonly sourceInspections = new Map<
@@ -180,39 +206,54 @@ export abstract class MemoryManagerSyncBase {
   protected fallbackReason?: string;
   protected dirty = false;
   protected memoryWatchGeneration = 0;
-  // A success clears only the failure visible when it started. This keeps a
-  // concurrent failure visible even when older or no-op work settles later.
   protected readonly syncOutcomes = new MemorySyncOutcomeLedger();
   protected memorySourceProvenanceRepairPending = false;
-  // Failed full memory reindexes must retry as full rebuilds, not incremental
-  // dirty syncs that can skip unchanged files against the still-live index.
   protected memoryFullRetryDirty = false;
-  // Search maintenance hands this object to a transient manager. Keeping the
-  // state shared lets a failed detached rebuild update its serving owner.
   protected fullReindexRetryBackoff: MemoryFullReindexRetryBackoff = {
     attempts: 0,
     retryAt: 0,
     failedWithEmbeddings: false,
   };
   protected sessionsDirty = false;
-  // Failed full reindexes can start with no per-file dirty set. Keep a
-  // one-shot all-sessions retry marker so the next non-force sync cannot skip.
   protected sessionsFullRetryDirty = false;
-  // A corpus reconciliation deletes stale indexed paths while leaving unchanged
-  // live sessions untouched. Keep it distinct from a failed full reindex retry.
   protected sessionsReconcileDirty = false;
   protected sessionsDirtyFiles = new Set<string>();
   protected sessionPendingFiles = new Set<string>();
   protected sessionPendingTargets = new Map<string, MemorySessionSyncTarget>();
   protected sessionAgentBusy = false;
   protected sessionBackgroundIndexing = false;
+  protected syncIsBackground = false;
+  protected backgroundEmbeddingController?: AbortController;
+
+  protected setSyncBackground(background = false): void {
+    this.syncIsBackground = background;
+    this.backgroundEmbeddingController = background ? new AbortController() : undefined;
+  }
+
+  protected beginClosing(): void {
+    this.closing = true;
+    this.backgroundEmbeddingController?.abort(new Error("Memory index manager is closing"));
+  }
+
+  protected joinIndexSync(sync: Promise<void>, background = false): Promise<void> {
+    if (!background) {
+      this.backgroundEmbeddingController = undefined;
+    }
+    return sync;
+  }
+  protected abstract readonly reindexProgress: MemoryReindexProgress | undefined;
 
   protected shouldYieldSessionIndexing(): boolean {
+    this.cliSignal?.throwIfAborted();
     const interrupted =
-      this.sessionBackgroundIndexing && (this.sessionAgentBusy || this.closing || this.closed);
+      this.syncIsBackground &&
+      (this.closed ||
+        (this.closing ? this.backgroundEmbeddingController !== undefined : this.sessionAgentBusy));
     if (interrupted && this.database !== this.publishedDatabase) {
-      // A partial shadow must never replace the published index; retry the rebuild.
-      throw new MemoryBackgroundRebuildInterruptedError();
+      if (!this.database.supportsReindexSuspension) {
+        throw new MemoryBackgroundRebuildInterruptedError();
+      }
+      this.reindexProgress!.yielded = true;
     }
     return interrupted;
   }
@@ -221,13 +262,17 @@ export abstract class MemoryManagerSyncBase {
   protected abstract computeProviderKey(): string;
   protected abstract resolveProviderIndexIdentities(): MemoryIndexProviderIdentity[];
   protected abstract sync(params?: MemorySyncParams): Promise<void>;
+  protected abstract syncBackground(params: MemorySyncParams): Promise<void>;
   protected abstract withTimeout<T>(
     promise: Promise<T>,
     timeoutMs: number,
     message: string,
   ): Promise<T>;
   protected abstract getIndexConcurrency(): number;
-  protected abstract pruneEmbeddingCacheIfNeeded(): Promise<void>;
+  protected abstract pruneEmbeddingCacheIfNeeded(recount?: boolean): Promise<void>;
+  protected abstract retirePublishedEmbeddingCacheRows(
+    fence: MemoryEmbeddingCacheRetireFence,
+  ): Promise<void>;
   protected abstract resetProviderInitializationForRetry(): void;
   protected abstract assertRequiredProviderAvailable(operation: "search" | "sync"): void;
   protected abstract indexFile(entry: MemoryIndexEntry, source: MemorySource): Promise<void>;
@@ -286,8 +331,6 @@ export abstract class MemoryManagerSyncBase {
 
   takeReindexRetryStateForMaintenance(): MemoryReindexRetryState {
     const snapshot = this.snapshotReindexRetryState();
-    // The detached generation owns only the state observed here. New watcher or
-    // session events remain dirty on this manager and trigger a later generation.
     this.clearMemoryRetryState();
     this.clearSessionRetryState();
     return snapshot;
@@ -296,8 +339,6 @@ export abstract class MemoryManagerSyncBase {
   adoptReindexRetryState(snapshot: MemoryReindexRetryState): void {
     this.dirty = snapshot.dirty || this.dirty;
     this.memoryFullRetryDirty = snapshot.memoryFullRetryDirty || this.memoryFullRetryDirty;
-    // The later cooldown wins: a transient maintenance manager must not shorten
-    // the backoff its serving owner already recorded for the same failure.
     if (snapshot.fullReindexRetryBackoff.retryAt >= this.fullReindexRetryBackoff.retryAt) {
       this.fullReindexRetryBackoff = snapshot.fullReindexRetryBackoff;
     }
@@ -331,7 +372,7 @@ export abstract class MemoryManagerSyncBase {
         2 ** Math.min(this.fullReindexRetryBackoff.attempts - 1, 30),
       FULL_REINDEX_RETRY_MAX_DELAY_MS,
     );
-    this.fullReindexRetryBackoff.retryAt = Date.now() + delay;
+    this.fullReindexRetryBackoff.retryAt = performance.now() + delay;
   }
 
   protected clearFullReindexRetryBackoff(): void {
@@ -385,6 +426,14 @@ export abstract class MemoryManagerSyncBase {
       });
     }
     const remaining = await this.indexFiles(items);
+    if (this.reindexProgress) {
+      const pending = new Set(remaining);
+      for (const item of items) {
+        if (item.source === "sessions" && !pending.has(item)) {
+          this.reindexProgress.completedSessionFiles.add(item.entry.absPath);
+        }
+      }
+    }
     this.advanceSyncProgress(progress, items.length - remaining.length);
     return remaining;
   }
@@ -397,14 +446,21 @@ export abstract class MemoryManagerSyncBase {
     targetArchiveFiles?: string[];
     progress?: MemorySyncProgressState;
   }): Promise<void> {
+    this.cliSignal?.throwIfAborted();
     const deferIndex = this.shouldDeferSourceWideBatch();
+    const reindexProgress = this.reindexProgress;
     const memoryPlan = params.shouldSyncMemory
-      ? await this.syncMemoryFiles({
+      ? ((deferIndex && !this.dirty ? reindexProgress?.memoryPlan : undefined) ??
+        (await this.syncMemoryFiles({
           needsFullReindex: params.needsFullReindex,
           progress: params.progress,
           ...(deferIndex ? { deferIndex: true } : {}),
-        })
+        })))
       : undefined;
+    if (params.shouldSyncMemory && !deferIndex && reindexProgress) {
+      reindexProgress.memoryComplete = true;
+    }
+    this.cliSignal?.throwIfAborted();
     if (params.shouldSyncSessions) {
       await this.syncArchiveFiles({
         needsFullReindex: params.needsFullSessionReindex ?? params.needsFullReindex,
@@ -412,11 +468,26 @@ export abstract class MemoryManagerSyncBase {
         progress: params.progress,
         ...(deferIndex ? { prefixIndexItems: memoryPlan?.indexItems } : {}),
       });
+      if (memoryPlan && !this.dirty) {
+        memoryPlan.indexItems = [];
+      }
     } else if (deferIndex) {
-      await this.indexQueuedFiles(memoryPlan?.indexItems ?? [], params.progress);
+      const remaining = await this.indexQueuedFiles(memoryPlan?.indexItems ?? [], params.progress);
+      if (memoryPlan) {
+        memoryPlan.indexItems = remaining;
+      }
+    }
+    this.cliSignal?.throwIfAborted();
+    if (reindexProgress?.yielded) {
+      reindexProgress.memoryPlan = this.dirty ? undefined : memoryPlan;
+      return;
     }
     if (deferIndex) {
       await memoryPlan?.finalize();
+      if (params.shouldSyncMemory && reindexProgress) {
+        reindexProgress.memoryPlan = undefined;
+        reindexProgress.memoryComplete = true;
+      }
     }
     if (params.shouldSyncSessions) {
       this.clearSessionRetryState();
@@ -425,28 +496,31 @@ export abstract class MemoryManagerSyncBase {
     }
   }
 
-  protected hasIndexedChunks(): boolean {
-    return this.database.facts.hasIndexedChunks;
+  protected resolveConfiguredMemoryScopeHash(): string {
+    return resolveConfiguredScopeHash({
+      workspaceDir: this.workspaceDir,
+      extraPaths: this.settings.extraPaths,
+      excludePaths: this.settings.excludePaths,
+      multimodal: this.settings.multimodal,
+    });
   }
 
-  protected hasSemanticChunks(): boolean {
-    return this.database.facts.hasSemanticChunks;
-  }
-
-  protected resolveConfiguredIndexIdentity() {
-    if (this.settings.provider === "none") {
+  protected resolveConfiguredIndexIdentity(
+    request = resolveMemoryPrimaryProviderRequest({ settings: this.settings }),
+  ) {
+    if (request.provider === "none") {
       return undefined;
     }
     return resolveEmbeddingProviderIndexIdentity({
       config: this.cfg,
       agentDir: resolveAgentDir(this.cfg, this.agentId),
-      ...resolveMemoryPrimaryProviderRequest({ settings: this.settings }),
+      ...request,
     });
   }
 
   protected resolveCurrentIndexIdentityState(params: {
     meta?: MemoryIndexMeta | null;
-    provider?: { id: string; model: string } | null;
+    provider?: { id: string; model: string; dimensions?: number } | null;
     providerKeyKnown?: boolean;
     vectorReady?: boolean;
     hasIndexedChunks?: boolean;
@@ -456,8 +530,6 @@ export abstract class MemoryManagerSyncBase {
       !hasProviderOverride && !this.provider && this.settings.provider !== "none"
         ? this.resolveConfiguredIndexIdentity()
         : undefined;
-    // Dynamic defaults stay unknown until provider initialization. Plain status
-    // must not reinterpret an undiscovered semantic model as keyword-only.
     const configuredProvider =
       this.settings.provider === "none"
         ? null
@@ -466,11 +538,7 @@ export abstract class MemoryManagerSyncBase {
             model:
               (configuredIndexIdentity?.provider.model ?? this.settings.model.trim()) || undefined,
           };
-    const provider = hasProviderOverride
-      ? params.provider!
-      : this.provider
-        ? { id: this.provider.id, model: this.provider.model }
-        : configuredProvider;
+    const provider = hasProviderOverride ? params.provider! : (this.provider ?? configuredProvider);
     const vectorReady = params.vectorReady ?? this.vector.available === true;
     const initializedProviderIdentities =
       provider &&
@@ -484,39 +552,42 @@ export abstract class MemoryManagerSyncBase {
           provider: configuredIndexIdentity.provider,
           cacheKeyData: configuredIndexIdentity.cacheKeyData,
           aliases: configuredIndexIdentity.aliases,
+          documentPrefix: this.settings.inputFormat?.document,
         })
       : [];
     const providerIdentities =
       initializedProviderIdentities.length > 0
         ? initializedProviderIdentities
         : configuredProviderIdentities;
-    const configuredProviderKeyKnown = configuredProviderIdentities.length > 0;
+    const meta = params.meta === undefined ? this.database.facts.meta : params.meta;
+    const configuredKey = configuredProviderIdentities[0]?.providerKey;
     return resolveMemoryIndexIdentityState({
-      meta: params.meta === undefined ? this.readMeta() : params.meta,
+      meta,
       provider,
-      providerKey: configuredProviderKeyKnown
-        ? providerIdentities[0]?.providerKey
+      providerKey: configuredKey
+        ? matchesPublishedSettings(configuredKey, meta?.providerKey)
+          ? meta?.providerKey
+          : configuredKey
         : params.providerKeyKnown === false
           ? undefined
           : (this.providerKey ?? undefined),
       providerAliases: providerIdentities.slice(1),
-      providerKeyKnown: configuredProviderKeyKnown ? true : params.providerKeyKnown,
+      providerRebuildFrom: initializedProviderIdentities.length
+        ? this.providerRuntime?.indexRebuildFrom
+        : undefined,
+      documentPrefix: this.settings.inputFormat?.document,
+      providerKeyKnown: configuredKey !== undefined || params.providerKeyKnown,
       configuredSources: resolveConfiguredSourcesForMeta(this.sources),
-      configuredScopeHash: resolveConfiguredScopeHash({
-        workspaceDir: this.workspaceDir,
-        extraPaths: this.settings.extraPaths,
-        multimodal: this.settings.multimodal,
-      }),
+      configuredScopeHash: this.resolveConfiguredMemoryScopeHash(),
       chunkTokens: this.settings.chunking.tokens,
       chunkOverlap: this.settings.chunking.overlap,
       vectorReady,
-      hasIndexedChunks: params.hasIndexedChunks ?? this.hasIndexedChunks(),
+      hasIndexedChunks: params.hasIndexedChunks ?? this.database.facts.hasIndexedChunks,
       ftsTokenizer: this.settings.store.fts.tokenizer,
     });
   }
 
   protected resetVectorState(vectorIndexComplete: boolean): void {
-    // Shadow publication replaces index rows, not the worker's loaded extension.
     const extensionLoaded = vectorIndexComplete && this.vector.available === true;
     this.database.vectorReady = extensionLoaded ? Promise.resolve(true) : null;
     if (!extensionLoaded) {
@@ -535,8 +606,6 @@ export abstract class MemoryManagerSyncBase {
     }
     if (!this.database.vectorReady) {
       const database = this.database;
-      // The timeout-facing promise may settle first. Private admission retains
-      // the actual setup so late native extension work cannot race writes/close.
       const setup = database.isShadow
         ? database.withPrivateAccess(() => this.loadVectorExtension(), { reentrant: true })
         : this.loadVectorExtension();
@@ -609,15 +678,10 @@ export abstract class MemoryManagerSyncBase {
       this.vector.extensionPath = loaded.extensionPath;
       this.vector.available = true;
       if (["incomplete", "unverified"].includes(database.facts.vectorState.state)) {
-        // A skipped vector write/delete can leave both missing and extra rows.
-        // Refuse partial KNN results and let the normal shadow reindex rebuild all
-        // configured sources before this manager treats vectors as ready.
         this.markConfiguredSourcesForFullReindex();
         return false;
       }
       if (loaded.retiredLegacy) {
-        // A broad dirty sync can skip unchanged files whose source hashes were
-        // migrated. Force the next sync to republish the derived vector rows.
         this.dirty = true;
         this.memoryFullRetryDirty = true;
       }
@@ -632,8 +696,6 @@ export abstract class MemoryManagerSyncBase {
   }
 
   protected markConfiguredSourcesForFullReindex(): void {
-    // This flag selects the shadow-reindex path even for a sessions-only index;
-    // the rebuild itself still filters work through the configured sources.
     this.memoryFullRetryDirty = true;
     if (this.sources.has("memory")) {
       this.dirty = true;
@@ -651,13 +713,5 @@ export abstract class MemoryManagerSyncBase {
   ): MemorySourceFilter {
     const sources = sourcesOverride ?? Array.from(this.sources);
     return buildMemorySourceFilter(alias, sources, excludedSessionPaths);
-  }
-
-  protected readMeta(): MemoryIndexMeta | null {
-    return this.database.facts.meta;
-  }
-
-  protected writeMeta(meta: MemoryIndexMeta): Promise<void> {
-    return this.database.writeMetadata(meta);
   }
 }

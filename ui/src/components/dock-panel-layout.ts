@@ -11,7 +11,7 @@ export type DockPanelLayoutStore<TDock extends DockPanelPlacement> = ReturnType<
   typeof createDockPanelLayout<TDock>
 >;
 
-type DockPanelLayoutOptions<TDock extends DockPanelPlacement> = {
+export function createDockPanelLayout<TDock extends DockPanelPlacement>(options: {
   storageKey: string;
   minHeight: number;
   minWidth: number;
@@ -19,19 +19,13 @@ type DockPanelLayoutOptions<TDock extends DockPanelPlacement> = {
   supportedDocks: readonly TDock[];
   defaultHeight: number;
   defaultWidth: number;
-};
-
-export function createDockPanelLayout<TDock extends DockPanelPlacement>(
-  options: DockPanelLayoutOptions<TDock>,
-) {
+}) {
   const defaults: DockPanelLayout<TDock> = {
     open: false,
     dock: options.defaultDock,
     height: options.defaultHeight,
     width: options.defaultWidth,
   };
-  // Re-clamp desktop-persisted sizes to 80% of the current viewport so dock
-  // chrome and the remaining app surface stay reachable on smaller windows.
   const maxHeight = () =>
     Math.max(options.minHeight, Math.floor((globalThis.innerHeight || 800) * 0.8));
   const maxWidth = () =>
@@ -48,7 +42,7 @@ export function createDockPanelLayout<TDock extends DockPanelPlacement>(
     minWidth: options.minWidth,
     maxHeight,
     maxWidth,
-    load(this: void): DockPanelLayout<TDock> {
+    load(this: void, widthLimit = maxWidth()): DockPanelLayout<TDock> {
       try {
         const raw = globalThis.localStorage?.getItem(options.storageKey);
         if (!raw) {
@@ -61,7 +55,7 @@ export function createDockPanelLayout<TDock extends DockPanelPlacement>(
             ? (parsed.dock as TDock)
             : defaults.dock,
           height: clampSize(parsed.height, options.minHeight, maxHeight(), defaults.height),
-          width: clampSize(parsed.width, options.minWidth, maxWidth(), defaults.width),
+          width: clampSize(parsed.width, options.minWidth, widthLimit, defaults.width),
         };
       } catch {
         return { ...defaults };
@@ -70,9 +64,7 @@ export function createDockPanelLayout<TDock extends DockPanelPlacement>(
     save(this: void, layout: DockPanelLayout<TDock>): void {
       try {
         globalThis.localStorage?.setItem(options.storageKey, JSON.stringify(layout));
-      } catch {
-        // Storage may be unavailable (private mode); layout just won't persist.
-      }
+      } catch {}
     },
   };
 }
@@ -98,8 +90,6 @@ export const browserPanelLayout = createDockPanelLayout({
 });
 
 export const assistantPanelLayout = createDockPanelLayout({
-  // Shipped key: operators' saved dock size and placement live here, so the
-  // legacy custodian spelling stays even though the dock is now shared.
   storageKey: "openclaw.custodian.panel.v1",
   minHeight: 240,
   minWidth: 320,

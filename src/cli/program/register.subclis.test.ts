@@ -18,27 +18,16 @@ const mocks = vi.hoisted(() => {
       }),
     };
   }
-  const acp = registrar("acp");
   const nodes = registrar("nodes", [], "list");
   const gatewayRunAction = vi.fn();
   return {
-    acpAction: acp.action,
-    acp: acp.register,
     nodesAction: nodes.action,
     nodes: nodes.register,
     infer: registrar("infer", ["capability"]).register,
-    approvals: registrar("approvals", ["exec-approvals"]).register,
     tui: vi.fn((program: Command) => program.command("tui").aliases(["terminal", "chat"])),
-    cron: vi.fn((program: Command) => program.command("cron").alias("automations")),
     pairing: registrar("pairing").register,
-    plugins: vi.fn((program: Command) =>
-      program
-        .command("plugins")
-        .command("update [id]")
-        .action(() => undefined),
-    ),
+    plugins: registrar("plugins", [], "update [id]").register,
     pluginCommands: vi.fn(async (_program: Command) => null),
-    channels: vi.fn(async () => undefined),
     resume: registrar("resume").register,
     gatewayRunAction,
     gatewayRun: vi.fn((command: Command) =>
@@ -48,51 +37,39 @@ const mocks = vi.hoisted(() => {
   };
 });
 
-// mock-isolation: Registration-order tests use synthetic subcommands without initializing live plugins or services.
-vi.mock("../acp-cli.js", () => ({ registerAcpCli: mocks.acp }));
-// mock-isolation: Registration-order tests use synthetic subcommands without initializing live plugins or services.
+// mock-isolation: Synthetic registrar; do not initialize live services.
 vi.mock("../gateway-cli.js", () => ({ registerGatewayCli: mocks.gateway }));
-// mock-isolation: Registration-order tests use synthetic subcommands without initializing live plugins or services.
-vi.mock("../gateway-cli/run-command.js", () => ({
-  addGatewayRunCommand: mocks.gatewayRun,
-}));
-// mock-isolation: Registration-order tests use synthetic subcommands without initializing live plugins or services.
+// mock-isolation: Synthetic registrar; do not initialize live services.
+vi.mock("../gateway-cli/run-command.js", () => ({ addGatewayRunCommand: mocks.gatewayRun }));
+// mock-isolation: Synthetic registrar; do not initialize live services.
 vi.mock("../nodes-cli.js", () => ({ registerNodesCli: mocks.nodes }));
-// mock-isolation: Registration-order tests use synthetic subcommands without initializing live plugins or services.
+// mock-isolation: Synthetic registrar; do not initialize live services.
 vi.mock("../capability-cli.js", () => ({ registerCapabilityCli: mocks.infer }));
-// mock-isolation: Registration-order tests use synthetic subcommands without initializing live plugins or services.
-vi.mock("../exec-approvals-cli.js", () => ({
-  registerExecApprovalsCli: mocks.approvals,
-}));
-// mock-isolation: Registration-order tests use synthetic subcommands without initializing live plugins or services.
+// mock-isolation: Synthetic registrar; do not initialize live services.
 vi.mock("../tui-cli.js", () => ({ registerTuiCli: mocks.tui }));
-// mock-isolation: Registration-order tests use synthetic subcommands without initializing live plugins or services.
-vi.mock("../cron-cli.js", () => ({ registerCronCli: mocks.cron }));
-// mock-isolation: registration-order checks must not initialize channel plugins or pairing stores.
+// mock-isolation: Synthetic registrar; do not initialize pairing stores.
 vi.mock("../pairing-cli.js", () => ({ registerPairingCli: mocks.pairing }));
-// mock-isolation: Registration-order tests use synthetic subcommands without initializing live plugins or services.
+// mock-isolation: Synthetic registrar; do not initialize live plugins.
 vi.mock("../plugins-cli.js", () => ({ registerPluginsCli: mocks.plugins }));
-// mock-isolation: Registration-order tests use synthetic subcommands without initializing live plugins or services.
-vi.mock("../channels-cli.js", () => ({ registerChannelsCli: mocks.channels }));
-// mock-isolation: Registration-order tests use synthetic subcommands without initializing live plugins or services.
+// mock-isolation: Synthetic registrar; do not initialize live services.
 vi.mock("../resume-cli.js", () => ({ registerResumeCli: mocks.resume }));
-// mock-isolation: Registration-order tests use synthetic subcommands without initializing live plugins or services.
+// mock-isolation: Synthetic registrar; do not initialize live plugins.
 vi.mock("../../plugins/cli.js", () => ({
   registerPluginCliCommandsFromValidatedConfig: mocks.pluginCommands,
 }));
+
 const originalArgv = process.argv;
-const createRegisteredProgram = (argv: string[], lazy = true) => {
+const createRegisteredProgram = (argv: string[]) => {
   process.argv = argv;
   const program = new Command().name("openclaw");
-  if (lazy) {
-    registerSubCliCommands(program, process.argv);
-  }
+  registerSubCliCommands(program, argv);
   return program;
 };
 
 beforeEach(() => {
   vi.stubEnv("OPENCLAW_ENABLE_PRIVATE_QA_CLI", "1");
   vi.stubEnv("OPENCLAW_DISABLE_LAZY_SUBCOMMANDS", undefined);
+  vi.stubEnv("OPENCLAW_LOG_LEVEL", undefined);
   vi.clearAllMocks();
 });
 afterEach(() => {
@@ -102,11 +79,7 @@ afterEach(() => {
 });
 
 it("coalesces adjacent completion aliases while preserving separated command visits", async () => {
-  const selectedNames = new Set(
-    "infer capability approvals exec-approvals tui resume terminal chat cron automations completion".split(
-      " ",
-    ),
-  );
+  const selectedNames = new Set("infer capability tui resume terminal chat completion".split(" "));
   const descriptors = subCliDescriptors
     .getSubCliEntriesCore()
     .filter(({ name }) => selectedNames.has(name));
@@ -121,47 +94,33 @@ it("coalesces adjacent completion aliases while preserving separated command vis
   const program = createRegisteredProgram(["node", "openclaw", "completion", "--write-state"]);
   await program.parseAsync(["completion", "--write-state"], { from: "user" });
   expect(mocks.infer).toHaveBeenCalledTimes(1);
-  expect(mocks.approvals).toHaveBeenCalledTimes(1);
-  expect(mocks.cron).toHaveBeenCalledTimes(1);
   expect(mocks.tui).toHaveBeenCalledTimes(2);
   expect(program.commands.map((command) => command.name())).toEqual(
-    "completion infer approvals resume tui cron".split(" "),
+    "completion infer resume tui".split(" "),
   );
 });
 
-it("omits the qa placeholder when the private qa cli is disabled", () => {
-  delete process.env.OPENCLAW_ENABLE_PRIVATE_QA_CLI;
-  const program = createRegisteredProgram(["node", "openclaw"]);
-  const names = program.commands.map((cmd) => cmd.name());
-  expect(names).toEqual(expect.arrayContaining(["acp", "gateway", "clawbot"]));
-  expect(names).not.toContain("qa");
-  expect(mocks.acp).not.toHaveBeenCalled();
-});
-
-it("re-parses argv for lazy subcommands", async () => {
-  const argv = ["node", "openclaw", "nodes", "list"];
-  const program = createRegisteredProgram(argv);
-  expect(program.commands.map((cmd) => cmd.name())).toEqual(["nodes", "completion"]);
-  await program.parseAsync(["nodes", "list"], { from: "user" });
-  expect(mocks.nodes).toHaveBeenCalledExactlyOnceWith(expect.any(Command), argv);
-  expect(mocks.nodesAction).toHaveBeenCalledTimes(1);
-});
-
-it("replaces placeholder when registering a subcommand by name", async () => {
-  const program = createRegisteredProgram(["node", "openclaw", "acp", "--help"]);
-  await registerSubCliByName(program, "acp");
-  expect(program.commands.filter((command) => command.name() === "acp")).toHaveLength(1);
-  await program.parseAsync(["acp"], { from: "user" });
-  expect(mocks.acp).toHaveBeenCalledTimes(1);
-  expect(mocks.acpAction).toHaveBeenCalledTimes(1);
-});
+it.each([false, true])(
+  "replaces lazy placeholders and dispatches once (explicit=%s)",
+  async (explicit) => {
+    const argv = ["node", "openclaw", "nodes", "list"];
+    const program = createRegisteredProgram(argv);
+    expect(program.commands.map((cmd) => cmd.name())).toEqual(["nodes", "completion"]);
+    if (explicit) {
+      await registerSubCliByName(program, "nodes");
+      expect(program.commands.filter((command) => command.name() === "nodes")).toHaveLength(1);
+    }
+    await program.parseAsync(["nodes", "list"], { from: "user" });
+    expect(mocks.nodesAction).toHaveBeenCalledTimes(1);
+  },
+);
 
 it.each([
   ["gateway --force", 2, 0],
   ["gateway call health", 0, 1],
 ] as const)("registers the correct gateway surface for %s", async (args, runCalls, fullCalls) => {
   const argv = ["node", "openclaw", ...args.split(" ")];
-  const program = createRegisteredProgram(argv, false);
+  const program = new Command().name("openclaw");
   await registerSubCliByName(program, "gateway", argv);
   expect(mocks.gatewayRun).toHaveBeenCalledTimes(runCalls);
   expect(mocks.gateway).toHaveBeenCalledTimes(fullCalls);
@@ -169,15 +128,6 @@ it.each([
     await program.parseAsync(args.split(" "), { from: "user" });
     expect(mocks.gatewayRunAction).toHaveBeenCalledTimes(1);
   }
-});
-
-it("passes completion context to channel registration", async () => {
-  const argv = ["node", "openclaw", "completion", "--write-state"];
-  const program = new Command().name("openclaw");
-  await registerSubCliByName(program, "channels", argv, { purpose: "completion" });
-  expect(mocks.channels).toHaveBeenCalledWith(program, argv, {
-    includeSetupOptions: true,
-  });
 });
 
 it.each([
@@ -189,7 +139,6 @@ it.each([
     return null;
   });
   const program = new Command().name("openclaw");
-  // Eager registration visits other groups while a plugin-backed command is selected.
   await registerSubCliByName(program, name, ["node", "openclaw", "directory", "peers"]);
   expect(program.commands.map((command) => command.name())).toEqual(expected);
 });

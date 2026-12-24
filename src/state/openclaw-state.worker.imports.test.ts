@@ -106,16 +106,39 @@ it.each([
   },
 );
 
+it("keeps agent database execution independent of the host SQLite broker", () => {
+  expect(
+    findSourceImportBackedges("src/state/openclaw-agent-execution.worker.ts", [
+      "src/infra/sqlite-worker-broker.ts",
+    ]),
+  ).toEqual([]);
+});
+
+it("keeps the shared writer independent of ordinary agent lease management", () => {
+  expect(
+    findSourceImportBackedges("src/state/openclaw-state.worker.ts", [
+      "src/state/openclaw-agent-db-lease.ts",
+    ]),
+  ).toEqual([]);
+});
+
 it("keeps shared-state and session-upstream workers independent of host runtime discovery", () => {
   expect(
     findSourceImportBackedges(
-      ["src/state/openclaw-state.worker.ts", "src/sessions/session-upstream-links.worker.ts"],
+      [
+        "src/state/openclaw-state.worker.ts",
+        "src/state/openclaw-state-read-handlers.ts",
+        "src/sessions/session-upstream-links.worker.ts",
+        "src/infra/update-run-dispatch.worker.ts",
+      ],
       [
         "src/config/io.snapshot.ts",
+        "src/cron/store/read-command.ts",
         "src/config/validation-core.ts",
         "src/plugins/loader-runtime-load.ts",
         "src/channels/plugins/registry.ts",
         "packages/gateway-protocol/src/validator-registry.ts",
+        "src/infra/update-result-telemetry.ts",
       ],
     ),
   ).toEqual([]);
@@ -149,7 +172,6 @@ it.each([
       try {
         expect(existsSync(databasePath)).toBe(false);
         await backend[SQLITE_WORKER_PREPARE_COMMAND]?.(command.type);
-        // A Promise tells the transport to flush newly loaded compile-cache entries.
         expect(backend[SQLITE_WORKER_PREPARE_COMMAND]?.(command.type)).toBeUndefined();
         expect(backend.prepare?.(command)).toBeUndefined();
         expect(runWithSqliteWorkerStateContext(context, () => backend.execute(command))).toEqual(

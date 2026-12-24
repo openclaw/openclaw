@@ -101,8 +101,6 @@ async function pollMatrixQaRoomObserver(
         signal: deadlineSignal,
       });
     } catch (error) {
-      // An empty long-poll is expected at this observer-owned boundary. Other
-      // request failures stay terminal so auth and protocol defects remain visible.
       if (deadlineSignal.aborted && error === deadlineSignal.reason) {
         return;
       }
@@ -199,7 +197,6 @@ export function createMatrixQaRoomObserver(
         const remainingMs = Math.max(1_000, waitParams.timeoutMs - elapsedMs);
         await pollMatrixQaRoomObserver({
           ...params,
-          observedEvents: params.observedEvents,
           roomObserver,
           timeoutMs: remainingMs,
         });

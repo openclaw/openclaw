@@ -2,32 +2,24 @@ import {
   createKimiInlineReasoningSanitizer,
   isOllamaCloudKimiModelRef,
 } from "./kimi-inline-reasoning.js";
-import type { OllamaVisibleContentSanitizer } from "./visible-content-contract.js";
-
-const noopVisibleContentSanitizer: OllamaVisibleContentSanitizer = {
-  preservesStreamText: true,
-  resolveStreamText(params) {
-    return { kind: "visible", text: params.text };
-  },
-  sanitizeFinalText(text) {
-    return text;
-  },
-};
-
-export function createOllamaVisibleContentSanitizer(
-  modelId: string,
-): OllamaVisibleContentSanitizer {
-  if (isOllamaCloudKimiModelRef(modelId)) {
+export function createOllamaVisibleContentSanitizer(modelId: string, provider?: string) {
+  if (isOllamaCloudKimiModelRef(modelId, provider)) {
     return createKimiInlineReasoningSanitizer();
   }
-  return noopVisibleContentSanitizer;
+  return undefined;
 }
 
 export function sanitizeOllamaFinalVisibleContent(params: {
   modelId: string;
+  provider?: string;
   text: string;
 }): string {
-  return createOllamaVisibleContentSanitizer(params.modelId).sanitizeFinalText(params.text);
+  return (
+    createOllamaVisibleContentSanitizer(
+      params.modelId,
+      params.provider,
+    )?.({ text: params.text, final: true }) ?? params.text
+  );
 }
 
 const GARBLED_VISIBLE_TEXT_MODEL_RE = /\b(?:glm|kimi)\b/i;

@@ -2,6 +2,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { createSqliteWorkerOperationAdmission } from "../infra/sqlite-worker-operation-admission.js";
 import {
   executeExistingOpenClawStateRead,
+  isArtifactPreservingStateRead,
   getActiveOpenClawStateDatabaseReadSnapshot,
 } from "./openclaw-state-db-readonly.js";
 import type { OpenClawStateDatabaseOptions } from "./openclaw-state-db.js";
@@ -60,6 +61,17 @@ function unwrapIdentityResult<T>(result: UserChannelIdentityResult<T>, profileId
   throw new Error("Unsupported channel identity result");
 }
 
+export async function readCanonicalUserChannelIdentityProfileId(
+  identity: UserChannelIdentity,
+  options: IdentityOptions = {},
+): Promise<string | undefined> {
+  const reply = await executeExistingOpenClawStateRead(options, {
+    type: "userProfiles.channelIdentity.resolve",
+    identity: { ...identity },
+  });
+  return reply?.linked?.profileId;
+}
+
 export async function listCanonicalUserChannelIdentities(
   profileId: string,
   options: IdentityOptions = {},
@@ -97,6 +109,7 @@ async function changeIdentity(
       assertCurrent,
       createAdmission: (operation) => {
         let fence: ReturnType<typeof fenceUserProfileMutationAuthority> | undefined;
+        let notifyProfiles = false;
         const admission = createSqliteWorkerOperationAdmission((request, grant) => {
           if (
             (request.stage !== "transaction" && request.stage !== "commit") ||
@@ -121,6 +134,7 @@ async function changeIdentity(
             const { profiles, channels } = request.facts;
             if (
               !grant(() => {
+                notifyProfiles = profiles.length > 0 || channels.length > 0;
                 fence = fenceUserProfileMutationAuthority(context.admission, {
                   profiles,
                   identities: [],
@@ -128,7 +142,6 @@ async function changeIdentity(
                 });
               })
             ) {
-              // An expired grant cannot commit; release its fence before another attempt.
               fence?.settle(true);
               fence = undefined;
             }
@@ -139,7 +152,7 @@ async function changeIdentity(
         void operation.settled.then((settlement) => {
           const committed = admission.committed;
           if (
-            captured.action !== "authorize" &&
+            notifyProfiles &&
             committed &&
             isRecord(committed.facts) &&
             committed.facts.kind === "channel-identity" &&
@@ -181,7 +194,6 @@ export async function publishCanonicalUserChannelPolicy(
   });
 }
 
-/** The existing policy publication fence qualifies this read without inventing a person link. */
 export async function prepareConfiguredCommandOwnerAuthority(
   owners: readonly (string | number)[] | undefined,
   options: IdentityOptions = {},
@@ -223,7 +235,6 @@ export async function authorizeCanonicalUserChannelIdentity(
   return result.reference;
 }
 
-/** Qualify worker-read facts against the same physical profile owner's mutation lifetime. */
 export async function prepareUserChannelIdentityAuthority(
   identity: UserChannelIdentitySelector,
   options: IdentityOptions = {},
@@ -258,7 +269,7 @@ export async function prepareUserChannelIdentityAuthority(
       return { linked: reply.linked, isCurrent };
     }
   }
-  throw new Error("Profile authority changed while preparing the channel request");
+  throw new Error("The profile snapshot could not settle. Retry the channel request");
 }
 
 export async function prepareUserProfileRoleAuthority(
@@ -268,7 +279,6 @@ export async function prepareUserProfileRoleAuthority(
   return prepareUserProfileAuthority(profileId, options, "authority", options.includeProfile);
 }
 
-/** Reuse retained canonical role facts; standalone callers read existing storage off-thread. */
 export async function prepareUserProfileRolePolicyAuthority(
   profileId: string,
   options: IdentityOptions = {},
@@ -282,8 +292,29 @@ export async function prepareUserProfileRolePolicyAuthority(
           profileId: profile.profileId,
           role: profile.role,
           githubLogin: profile.githubLogin ?? null,
+          ...(profile.openclawIdAccountIds
+            ? { openclawIdAccountIds: profile.openclawIdAccountIds }
+            : {}),
         }
       );
+    }
+    if (isArtifactPreservingStateRead("shared", source.path)) {
+      const catalog = await prepareUserProfileCatalog({ ...options, path: source.path });
+      try {
+        const profile = catalog.readCurrentAuthority(profileId);
+        return (
+          profile && {
+            profileId: profile.profileId,
+            role: profile.role,
+            githubLogin: profile.githubLogin ?? null,
+            ...(profile.openclawIdAccountIds
+              ? { openclawIdAccountIds: profile.openclawIdAccountIds }
+              : {}),
+          }
+        );
+      } finally {
+        catalog.release();
+      }
     }
     return runOpenClawStateWorkerOperation(
       context,
@@ -363,5 +394,5 @@ async function prepareUserProfileAuthorityRead<Profile extends { profileId: stri
       };
     }
   }
-  throw new Error("Profile authority changed while preparing the administrative request");
+  throw new Error("The profile snapshot could not settle. Retry the administrative request");
 }

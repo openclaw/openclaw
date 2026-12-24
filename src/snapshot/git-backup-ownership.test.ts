@@ -1,8 +1,8 @@
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { requireGitCommand as requireGit } from "../infra/git-exec.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
@@ -13,13 +13,13 @@ import {
 } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import type { GitBackupIdentity } from "./git-backup-codec.js";
+import { createGitBackup, restoreGitBackupRef, verifyGitBackupRef } from "./git-backup.js";
 import {
-  createGitBackup,
-  initializeGitBackupRepository,
-  restoreGitBackupRef,
-  verifyGitBackupRef,
-} from "./git-backup.js";
-import { writeBackupManifest } from "./git-backup.test-support.js";
+  expectDatabaseRows,
+  gitBackupRepository,
+  withBackupStateEnv,
+  writeBackupManifest,
+} from "./git-backup.test-support.js";
 import {
   createAgentDatabase,
   createGlobalDatabase,
@@ -40,7 +40,8 @@ afterEach(async () => {
 
 async function fixture(all = true) {
   const root = roots.make("git-backup-ownership-");
-  const stateDir = path.join(root, "state");
+  const repository = gitBackupRepository(root);
+  const { stateDir, repositoryPath, file: repoFile } = repository;
   const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
   const global = {
     path: resolveOpenClawStateSqlitePath(env),
@@ -59,17 +60,13 @@ async function fixture(all = true) {
       source.prepare("INSERT INTO payload VALUES (1, ?)").run(database.identity.role);
     });
   }
-  const repositoryPath = path.join(root, "repository");
-  await initializeGitBackupRepository({ repositoryPath, stateDir });
-  await requireGit(repositoryPath, ["config", "user.name", "Backup fixture"]);
-  await requireGit(repositoryPath, ["config", "user.email", "backup@example.invalid"]);
-  const git = (...args: string[]) => requireGit(repositoryPath, args);
-  const repoFile = (relative: string) => path.join(repositoryPath, relative);
+  await repository.init();
+  await repository.configureIdentity();
   const backup = (databases = all ? [global, agent] : [agent]) =>
     createGitBackup({ repositoryPath, stateDir, databases, all });
-  const updateAgent = () =>
+  const updateAgent = (value = "updated") =>
     withDatabase(agent.path, (source) =>
-      source.exec("UPDATE payload SET value = 'updated' WHERE id = 1"),
+      source.prepare("UPDATE payload SET value = ? WHERE id = 1").run(value),
     );
   const restore = (name: string, identity: GitBackupIdentity = agent.identity, ref?: string) =>
     restoreGitBackupRef({
@@ -78,11 +75,77 @@ async function fixture(all = true) {
       ref,
       targetPath: path.join(root, `${name}.sqlite`),
     });
-  return { root, repositoryPath, global, agent, git, repoFile, backup, updateAgent, restore };
+  return { ...repository, global, agent, repoFile, backup, updateAgent, restore };
 }
 
+it("preserves LFS passthrough and refuses failed or converted files before refresh", async () => {
+  await withBackupStateEnv(
+    { GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: "1" },
+    async () => {
+      const { backup, commit, git, repoFile, updateAgent, write } = await fixture(false);
+      await write(".gitattributes", "*.mp4 filter=lfs\n");
+      await git("config", "filter.lfs.clean", "git-lfs clean -- %f");
+      await backup();
+      await git("config", "--unset", "filter.lfs.clean");
+
+      const rules = "agents/main/.gitattributes";
+      await write(rules, "tables/*.jsonl filter=lfs ident\n");
+      await write(".git/info/attributes", "*.jsonl -ident\n");
+      await commit("Track agent tables", rules);
+      await git("rm", rules);
+      await expect(backup()).resolves.toMatchObject({ noChanges: true });
+      const table = "agents/main/tables/payload.jsonl";
+      const previous = await fs.readFile(repoFile(table), "utf8");
+      expect(await git("show", `HEAD:${table}`)).toBe(previous.trim());
+      const head = await git("rev-parse", "HEAD");
+      updateAgent("$Id: abc $");
+
+      await git("config", "filter.lfs.required", "true");
+      await expect(backup()).rejects.toThrow(/Git LFS.*agents\/main\/tables\//);
+      await git("config", "filter.lfs.clean", "missing-openclaw-test-filter %f");
+      await expect(backup()).rejects.toThrow();
+      await git("config", "filter.lfs.clean", "git hash-object --stdin");
+      for (const required of ["false", "true"]) {
+        await git("config", "filter.lfs.required", required);
+        await expect(backup()).rejects.toThrow(/Git LFS.*agents\/main\/tables\//);
+      }
+      expect(await git("rev-parse", "HEAD")).toBe(head);
+      expect(await git("diff", "--cached", "--name-only")).toBe(rules);
+      await expectContents(repoFile(table), previous);
+
+      await git("config", "filter.lfs.clean", "cat");
+      const result = await backup();
+      expect(result.commit).toBeTruthy();
+      const stored = await git("show", `HEAD:${table}`);
+      expect(stored).toContain("$Id: abc $");
+      expect(stored).toBe((await fs.readFile(repoFile(table), "utf8")).trim());
+
+      await git("config", "filter.lfs.required", "false");
+      await git("config", "filter.lfs.clean", "missing-openclaw-test-filter %f");
+      await expect(backup()).resolves.toMatchObject({ noChanges: true });
+      expect(await git("diff", "--cached", "--name-only")).toBe(rules);
+    },
+  );
+});
+
+it("refuses to commit over an operator change made while copying a table", async () => {
+  const { backup, commit, git, repoFile, write } = await fixture(false);
+  await write("notes.txt", "operator update");
+  const copy = fs.cp;
+  using _ = vi.spyOn(fs, "cp").mockImplementation(async (source, destination, options) => {
+    await copy(source, destination, options);
+    if (destination === repoFile("agents/main/tables/payload.jsonl")) {
+      await commit("Operator update", "notes.txt");
+    }
+  });
+
+  await expect(backup()).rejects.toThrow("HEAD changed");
+  expect(await git("log", "-1", "--format=%s")).toBe("Operator update");
+  expect(await git("show", "HEAD:notes.txt")).toBe("operator update");
+});
+
 it("preserves extras and their staging while refreshing and pruning declared artifacts", async () => {
-  const { global, agent, git, repoFile, backup } = await fixture();
+  const { global, agent, git, repoFile, backup, write } = await fixture();
   const extras = [
     "unrelated.txt",
     "agents/.DS_Store",
@@ -93,9 +156,7 @@ it("preserves extras and their staging while refreshing and pruning declared art
     "global/tables/notes.jsonl",
   ];
   for (const file of extras) {
-    const destination = repoFile(file);
-    await fs.mkdir(path.dirname(destination), { recursive: true });
-    await fs.writeFile(destination, `operator document: ${file}\n`);
+    await write(file, `operator document: ${file}\n`);
   }
   await git("add", "--", ...extras);
   await backup();
@@ -126,8 +187,7 @@ it("preserves extras and their staging while refreshing and pruning declared art
   const expired = repoFile("agents/expired");
   await writeBackupManifest(expired, "expired");
   const untracked = "agents/operator-untracked/notes.txt";
-  await fs.mkdir(path.dirname(repoFile(untracked)), { recursive: true });
-  await fs.writeFile(repoFile(untracked), "operator-owned\n");
+  await write(untracked, "operator-owned\n");
   const pruned = await backup([global]);
   await expectMissing(expired);
   expect(await git("ls-tree", "HEAD", "agents/main")).toBe("");
@@ -163,15 +223,9 @@ it("restores legacy refs without interpreting extras or rewriting their history"
   const legacy = await git("rev-parse", "HEAD");
   for (const database of [global, agent]) {
     const restored = await restore(`${database.identity.role}-restored`, database.identity, legacy);
-    withDatabase(
-      restored.targetPath,
-      (recovered) => {
-        expect(recovered.prepare("SELECT value FROM payload WHERE id = 1").get()).toEqual({
-          value: database.identity.role,
-        });
-      },
-      { readOnly: true },
-    );
+    expectDatabaseRows(restored.targetPath, {
+      "SELECT value FROM payload WHERE id = 1": [{ value: database.identity.role }],
+    });
     expect(
       (
         await verifyGitBackupRef({ repositoryPath, identity: database.identity, ref: legacy })
@@ -248,17 +302,15 @@ it.each(
 });
 
 it("leaves a pending operator merge and its index unchanged", async () => {
-  const { git, repoFile, backup, updateAgent } = await fixture(false);
+  const { git, repoFile, backup, updateAgent, write, commit } = await fixture(false);
   await backup();
   const branch = await git("branch", "--show-current");
   await git("checkout", "-b", "incoming");
-  await fs.writeFile(repoFile("incoming.txt"), "incoming changes\n");
-  await git("add", "incoming.txt");
-  await git("commit", "-m", "Incoming changes");
+  await write("incoming.txt", "incoming changes\n");
+  await commit("Incoming changes", "incoming.txt");
   await git("checkout", branch);
-  await fs.writeFile(repoFile("operator.txt"), "operator changes\n");
-  await git("add", "operator.txt");
-  await git("commit", "-m", "Operator changes");
+  await write("operator.txt", "operator changes\n");
+  await commit("Operator changes", "operator.txt");
   await git("merge", "--no-commit", "--no-ff", "incoming");
   const head = await git("rev-parse", "HEAD");
   const mergeHead = await git("rev-parse", "MERGE_HEAD");
@@ -285,6 +337,38 @@ it("replaces owned directory entries without overwriting hardlink aliases", asyn
   await expectContents(alias, original);
   await expectContents(payload, '{"id":1,"value":"updated"}\n');
 });
+
+it.each(["missing", "stale"])(
+  "rejects a commit with a %s table after a hook unstages it",
+  async (condition) => {
+    const { repositoryPath, agent, repoFile, backup, updateAgent, restore } = await fixture(false);
+    await backup();
+    const table = condition === "missing" ? "new_payload" : "payload";
+    if (condition === "missing") {
+      withDatabase(agent.path, (source) =>
+        source.exec(
+          "CREATE TABLE new_payload (value TEXT); INSERT INTO new_payload VALUES ('updated')",
+        ),
+      );
+    } else {
+      updateAgent();
+    }
+    const file = `agents/main/tables/${table}.jsonl`;
+    const hook = repoFile(".git/hooks/pre-commit");
+    await fs.writeFile(hook, `#!/bin/sh\ngit reset -- "${file}"\n`, { mode: 0o700 });
+    await expect(backup()).rejects.toThrow(/does not match the prepared snapshot/u);
+    await expect(verifyGitBackupRef({ repositoryPath, identity: agent.identity })).rejects.toThrow(
+      condition === "missing" ? /does not contain/u : /hash mismatch/u,
+    );
+
+    await fs.rm(hook);
+    const recovered = await backup();
+    const restored = await restore("after-hook", agent.identity, recovered.commit);
+    expectDatabaseRows(restored.targetPath, {
+      [`SELECT value FROM ${table}`]: [{ value: "updated" }],
+    });
+  },
+);
 
 it("still refuses missing, non-regular, and corrupted declared payloads", async () => {
   const { root, git, repoFile, backup, restore } = await fixture(false);

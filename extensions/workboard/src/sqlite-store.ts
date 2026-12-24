@@ -5,6 +5,7 @@ import {
   openEngineWorkerStore,
   runEngineStoreOperation,
 } from "openclaw/plugin-sdk/database-engine-runtime";
+import { pendingReleaseTrial } from "openclaw/plugin-sdk/process-runtime";
 import { readSqliteDatabaseWriteTokenForPath } from "openclaw/plugin-sdk/sqlite-runtime";
 import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
 import type { WorkboardPersistence, WorkboardWriteAuthority } from "./persistence-types.js";
@@ -17,6 +18,7 @@ import { unwrapWorkboardSqliteResult } from "./sqlite-store-errors.js";
 type WorkboardSqliteStores = WorkboardPersistence & {
   ready: Promise<void>;
   readWriteToken(this: void): string | undefined;
+  cancelPendingAdmission?(this: void): void;
   close(this: void): Promise<void>;
   runWithWriteAuthority: WorkboardWriteAuthority;
 };
@@ -24,24 +26,46 @@ type WorkboardSqliteStores = WorkboardPersistence & {
 export function createWorkboardSqliteStores(options: {
   dbPath?: string;
   workerModuleUrl: URL;
+  lazy?: boolean;
 }): WorkboardSqliteStores {
   const databasePath = path.resolve(
     options.dbPath ?? path.join(resolveStateDir(), "plugins", "workboard", "workboard.sqlite"),
   );
   const selectedDatabase = getDatabaseEngineInput("workboard");
-  const worker = openEngineWorkerStore<WorkboardSqliteWorkerOperations>(
-    {
-      moduleUrl: options.workerModuleUrl,
-      databasePath,
-      input: selectedDatabase,
-    },
-    selectedDatabase,
-  );
+  const activation = new AbortController();
+  const trial = options.lazy ? undefined : pendingReleaseTrial(activation.signal);
+  const openWorker = () =>
+    openEngineWorkerStore<WorkboardSqliteWorkerOperations>(
+      {
+        moduleUrl: options.workerModuleUrl,
+        databasePath,
+        input: selectedDatabase,
+      },
+      selectedDatabase,
+    );
+  let worker = options.lazy || trial ? undefined : openWorker();
+  const initialize = async () => {
+    const pending = await (trial ?? pendingReleaseTrial(activation.signal));
+    if (pending) {
+      await pending.committed;
+      activation.signal.throwIfAborted();
+    }
+    try {
+      return await openWorker();
+    } catch (error) {
+      worker = undefined;
+      throw error;
+    }
+  };
   let sealed = false;
   let closing: Promise<void> | undefined;
   const operations = new Set<Promise<unknown>>();
   const writeAuthority = new AsyncLocalStorage<{ active: boolean; assertCurrent?: () => void }>();
-  const ready = worker.then(() => undefined);
+  const ready = (async () => {
+    if (!options.lazy && !(await trial) && !sealed) {
+      await (worker ??= openWorker());
+    }
+  })();
   void ready.catch(() => {});
   async function execute<K extends keyof WorkboardSqliteOperations>(
     type: K,
@@ -49,7 +73,7 @@ export function createWorkboardSqliteStores(options: {
     writes = false,
   ): Promise<WorkboardSqliteOperations[K]["output"]> {
     const authority = writes ? writeAuthority.getStore() : undefined;
-    const store = await worker;
+    const store = await (worker ??= initialize());
     const result = unwrapWorkboardSqliteResult(
       await runEngineStoreOperation(
         store,
@@ -67,7 +91,6 @@ export function createWorkboardSqliteStores(options: {
         databasePath,
       ),
     );
-    // A rejected comparison has accepted no mutation; a retry still needs authority.
     if (authority && result !== false && result !== "conflict" && result !== "owner_busy") {
       authority.assertCurrent = undefined;
     }
@@ -112,6 +135,7 @@ export function createWorkboardSqliteStores(options: {
       lookup: bindOperation("cards.lookup"),
       delete: bindOperation("cards.delete", true),
       entries: bindOperation("cards.entries"),
+      findCardIdsByPrefix: bindOperation("cards.findCardIdsByPrefix"),
       listCardStatuses: bindOperation("cards.listCardStatuses"),
       listBoardAggregates: bindOperation("cards.listBoardAggregates"),
       listStatsAggregates: bindOperation("cards.listStatsAggregates"),
@@ -142,14 +166,16 @@ export function createWorkboardSqliteStores(options: {
       delete: bindOperation("attachments.delete", true),
       entries: bindOperation("attachments.entries"),
     },
+    cancelPendingAdmission: () => activation.abort(),
     close() {
       sealed = true;
+      activation.abort();
       closing ??= Promise.resolve()
         .then(async () => {
           while (operations.size) {
             await Promise.allSettled(operations);
           }
-          const store = await worker.catch(() => undefined);
+          const store = await worker?.catch(() => undefined);
           await store?.close();
         })
         .catch((error: unknown) => {

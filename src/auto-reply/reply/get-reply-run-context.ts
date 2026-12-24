@@ -1,10 +1,17 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import {
+  formatAudioTranscriptForDisplay,
+  formatAudioTranscripts,
+  formatMediaUnderstandingBody,
+} from "../../../packages/media-understanding-common/src/format.js";
 import { resolveAgentConfig } from "../../agents/agent-scope.js";
 import type { CurrentInboundPromptContext } from "../../agents/embedded-agent-runner/run/params.js";
 import { appendCurrentInboundContext } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import { resolveEmbeddedFullAccessState } from "../../agents/embedded-agent-runner/sandbox-info.js";
 import { resolveRequestGitCoauthorPrompt } from "../../agents/git-coauthor-prompt.js";
+import { resolveAgentIdentity } from "../../agents/identity.js";
 import type { RuntimeContextFragment } from "../../agents/internal-runtime-context.js";
+import { buildPrAttributionPrompt, preparePrAttribution } from "../../agents/pr-attribution.js";
 import {
   isSyntheticSourceReplyTurn,
   resolveReplyCompletion,
@@ -15,7 +22,12 @@ import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { copyChannelParticipantAdmissionEvidence } from "../../channels/message-access/admission-evidence.js";
 import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline.js";
 import { isFastTestRuntimeEnv } from "../../infra/env.js";
-import { normalizeMediaFacts, type MediaFact } from "../../media/media-facts.js";
+import { matchesExecRequestTurn } from "../../infra/exec-request-context.js";
+import {
+  normalizeMediaFacts,
+  resolveMediaFactKind,
+  type MediaFact,
+} from "../../media/media-facts.js";
 import { MESSAGE_TOOL_ONLY_DELIVERY_HINT } from "../../plugin-sdk/message-tool-delivery-hints.js";
 import {
   isAcpSessionKey,
@@ -27,42 +39,51 @@ import { updateSessionControllerSourcePolicy } from "../../sessions/session-cont
 import { readSessionInputProfileId } from "../../sessions/session-participant-input.js";
 import { MEDIA_ONLY_USER_TEXT } from "../../sessions/user-turn-media.js";
 import { hasControlCommand } from "../command-detection.js";
+import { readChannelCommandSource } from "../command-source.js";
 import {
   isExplicitFollowupCommandTurn,
   isNativeCommandTurn,
   isTextSlashCommandTurn,
   resolveCommandTurnContext,
 } from "../command-turn-context.js";
+import { isExplicitCommandTurnContext } from "../command-turn-detection.js";
 import { resolveEnvelopeFormatOptions } from "../envelope.js";
-import { resolveInternalTurnTranscript } from "../internal-turn-source.js";
 import { buildInboundMediaNoteProjection } from "../media-note.js";
 import { getRequesterProfile } from "../requester-profile.js";
-import type { TemplateContext } from "../templating.js";
 import { normalizeThinkLevel } from "../thinking.js";
 import { applySessionHints } from "./body.js";
 import { appendChannelPromptContext } from "./channel-prompt-context.js";
-import { resolveTurnModelOverride } from "./dispatch-from-config.harness-defaults.js";
 import { shouldUseReplyFastTestRuntime } from "./get-reply-fast-path.js";
 import {
   buildExecOverridePromptHint,
   finishReplyPreparation,
+  formatRoomEventLine,
   hasInboundHistoryBody,
   hasReplyTargetContext,
 } from "./get-reply-run-helpers.js";
 import type { RunPreparedReplyParams } from "./get-reply-run.types.js";
-import { buildGroupIntro, buildSourceConversationContext } from "./groups.js";
+import {
+  buildInboundDeliveryGuidance,
+  buildSourceConversationContexts,
+  defaultGroupActivation,
+  resolveGroupRequireMention,
+} from "./groups.js";
 import { CURRENT_MESSAGE_MARKER } from "./history.js";
+import { markInboundContextLabel } from "./inbound-context-marker.js";
 import { hasInboundMedia } from "./inbound-media.js";
+import { projectTelegramCurrentMessageCarrier } from "./inbound-meta.current-message.js";
 import {
   buildInboundMetaSystemPrompt,
-  buildInboundUserContextPrefix,
+  buildInboundUserContext,
   formatActiveGoalContext,
+  OPTIONAL_CURRENT_MESSAGE_MARKER,
   resolveInboundUserContextPromptJoiner,
 } from "./inbound-meta.js";
+import { normalizeInboundTextNewlines } from "./inbound-text.js";
+import { prepareReplyConversation } from "./prompt-session-context.js";
 import { resolveQueueSettings } from "./queue/settings-runtime.js";
 import { resolveReplyOperationRunState } from "./reply-operation-run-state.js";
 import { readReplySourceInput } from "./reply-source-binding.js";
-import { resolveRuntimePolicySessionKey } from "./runtime-policy-session-key.js";
 import {
   resolveBareResetBootstrapFileAccess,
   resolveBareSessionResetPromptState,
@@ -77,8 +98,6 @@ import { resolveTypingMode } from "./typing-mode.js";
 import { resolveRunTypingPolicy } from "./typing-policy.js";
 
 const ROOM_EVENT_PROMPT = "[OpenClaw room event]";
-const ROOM_EVENT_PARTICIPATION_RULE =
-  "Treat this message as observed room activity, not a request. You were not explicitly tagged or mentioned in this room event. Default: stay silent. Only respond if you have something useful, substantial, or important to add. A previous mention or reply is not an invitation to keep talking.";
 const RESUMABLE_ROOM_CONTEXT_OMITTED_PREFIXES = [
   "Conversation context (chronological, selected for current message):",
   "Chat history since last reply:",
@@ -109,20 +128,18 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     resetTriggered,
     systemSent,
     sessionKey,
+    runtimePolicySessionKey,
     workspaceDir: configuredWorkspaceDir,
     sessionEntryHandle,
     sessionStore,
   } = params;
-  const runtimePolicySessionKey = resolveRuntimePolicySessionKey({ agentId, cfg, ctx, sessionKey });
   const { resolvedElevatedLevel, execOverrides, abortedLastRun, sessionEntry } = params;
-  const isHeartbeat = opts?.isHeartbeat === true;
   const isInternalEvent = opts?.internalEventExecution !== undefined;
   const explicitThinkingLevelOverride = normalizeThinkLevel(opts?.thinkingLevelOverride);
   const effectiveQueueMode = opts?.queueModeOverride ?? perMessageQueueMode;
   const traceAttributes = {
     provider,
     hasSessionKey: Boolean(sessionKey),
-    isHeartbeat,
     queueMode: effectiveQueueMode ?? "configured",
   };
   const traceRunPhase = <T>(name: string, run: () => Promise<T> | T): Promise<T> =>
@@ -144,28 +161,46 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
       : isInternalPromptChannel && opts?.sourceReplyDeliveryMode === undefined
         ? "automatic"
         : opts?.sourceReplyDeliveryMode;
-  // Direct resolver callers (heartbeat wakes, system events) skip dispatch's
-  // stable-mode injection; resolve the same session-stable fact here so their
-  // binding facts and messageToolPolicyHash match dispatched chat turns —
-  // otherwise chat<->heartbeat transitions ping-pong the CLI session (#121485).
-  // Synthetic turns must not fall back to their effective turn mode: a
-  // response-tool heartbeat's message_tool_only is per-turn enforcement, not
-  // session policy, and hashing it recreates the ping-pong.
   const isSyntheticTurn = isSyntheticSourceReplyTurn({
     inputProvenance: promptSessionCtx.InputProvenance,
-    isHeartbeat,
+    scheduledAutomation: opts?.scheduledAutomation !== undefined,
   });
+  // An internal turn carries its producer's route. The session-stable prompt describes the
+  // session's recorded conversation, so every turn in the session renders the same bytes;
+  // the event's own route still decides delivery.
+  const storedConversation =
+    isSyntheticTurn &&
+    sessionEntry &&
+    (sessionEntry.delivery?.kind === "internal" || sessionEntry.delivery?.kind === "external")
+      ? prepareReplyConversation({
+          sessionEntry,
+          ctx: {
+            InternalTurnSource: "event",
+            ChatType:
+              sessionEntry.delivery?.kind === "internal" ? sessionEntry.chatType : undefined,
+          },
+        })
+      : undefined;
+  const stored = storedConversation?.fields.ChatType ? storedConversation : undefined;
+  const stableConversationCtx = stored
+    ? {
+        ...promptSessionCtx,
+        ...stored.fields,
+        Provider: stored.fields.Provider ?? promptSessionCtx.Provider,
+        Surface: stored.fields.Surface ?? promptSessionCtx.Surface,
+      }
+    : promptSessionCtx;
   const sessionPromptSourceReplyDeliveryMode =
-    opts?.sessionPromptSourceReplyDeliveryMode ??
+    (stored ? undefined : opts?.sessionPromptSourceReplyDeliveryMode) ??
     (isSyntheticTurn && sessionEntry
       ? await resolveSessionStableReplyMode({
           cfg,
-          ctx: { ...promptSessionCtx, CommandAuthorized: false },
+          ctx: { ...stableConversationCtx, CommandAuthorized: false },
           sessionEntry,
           sessionAgentId: agentId,
           sessionKey,
           sessionStore,
-          turnModelOverride: resolveTurnModelOverride(opts),
+          turnModelOverride: opts?.modelOverride,
         })
       : sourceReplyDeliveryMode);
   const useFastReplyRuntime = shouldUseReplyFastTestRuntime({
@@ -191,17 +226,27 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
   const isFirstTurnInSession = isNewSession || !systemSent;
   const isGroupChat =
     promptSessionCtx.ChatType === "group" || promptSessionCtx.ChatType === "channel";
+  const groupParticipation =
+    isGroupChat &&
+    !isSyntheticTurn &&
+    inboundEventKind !== "room_event" &&
+    promptSessionCtx.WasMentioned !== true &&
+    !isExplicitCommandTurnContext(promptSessionCtx, cfg) &&
+    (conversation.activation ?? defaultActivation) === "always"
+      ? {
+          agentName: normalizeOptionalString(resolveAgentIdentity(cfg, agentId)?.name),
+          replyToText: sessionCtx.ReplyToBody,
+        }
+      : undefined;
   const { typingPolicy, suppressTyping } = resolveRunTypingPolicy({
     requestedPolicy: opts?.typingPolicy,
     suppressTyping: opts?.suppressTyping === true,
-    isHeartbeat,
     originatingChannel: ctx.OriginatingChannel,
   });
   const typingMode = resolveTypingMode({
     configured: resolveAgentConfig(cfg, agentId)?.typingMode ?? agentCfg?.typingMode,
     isGroupChat,
     wasMentioned: ctx.WasMentioned === true,
-    isHeartbeat,
     typingPolicy,
     suppressTyping,
     sourceReplyDeliveryMode,
@@ -209,28 +254,42 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
   const shouldInjectGroupIntro = Boolean(
     isGroupChat && (isFirstTurnInSession || sessionEntry?.groupActivationNeedsSystemIntro),
   );
-  const sourceConversationContext = (mode: typeof sourceReplyDeliveryMode) =>
-    buildSourceConversationContext({
-      sourceReplyDeliveryMode: mode,
-      sessionCtx: promptSessionCtx,
+  const event = opts?.internalEventExecution;
+  const recoveredUnansweredExec =
+    event?.execSourceRunId &&
+    !event.execRequestOwners?.length &&
+    sessionEntry?.suppressErrorNotice &&
+    (sessionEntry.status === "failed" || sessionEntry.status === "timeout") &&
+    matchesExecRequestTurn({ runId: sessionEntry.lastRunId }, { runId: event.execSourceRunId });
+  const terminalReplyExpectation =
+    opts?.replyExpectation ??
+    (recoveredUnansweredExec
+      ? "result-required"
+      : resolveSourceReplyExpectation({
+          ctx: promptSessionCtx,
+          cfg,
+          scheduledAutomation: opts?.scheduledAutomation !== undefined,
+        }));
+  const isStableGroupChat =
+    stableConversationCtx.ChatType === "group" || stableConversationCtx.ChatType === "channel";
+  const stableGroup = !isStableGroupChat
+    ? undefined
+    : stored
+      ? {
+          activation: stored.activation,
+          defaultActivation: defaultGroupActivation(
+            await resolveGroupRequireMention({ cfg, group: stored.group }),
+          ),
+        }
+      : { activation: conversation.activation, defaultActivation };
+  const { sourceConversationContextByMode, assessedConversationContextByMode } =
+    buildSourceConversationContexts({
+      sessionCtx: stableConversationCtx,
+      group: stableGroup,
+      participationEligible: Boolean(groupParticipation),
     });
-  const sourceConversationContextByMode = {
-    automatic: sourceConversationContext("automatic"),
-    message_tool_only: sourceConversationContext("message_tool_only"),
-  };
-  // CLI sessions keep their creation-time conversation prompt. Embedded attempts
-  // can instead select the variant owned by their final prepared harness.
-  const sessionStableConversationContext =
-    sourceConversationContextByMode[sessionPromptSourceReplyDeliveryMode ?? "automatic"];
-  // Claude CLI fixes the system prompt at session creation; group intro must stay session-stable.
-  const groupIntro = isGroupChat
-    ? buildGroupIntro({ activation: conversation.activation, defaultActivation })
-    : "";
-  const terminalReplyExpectation = resolveSourceReplyExpectation({
-    ctx: promptSessionCtx,
-    cfg,
-    isHeartbeat,
-  });
+  const sessionPromptMode = sessionPromptSourceReplyDeliveryMode ?? "automatic";
+  const sessionStableConversationContext = sourceConversationContextByMode[sessionPromptMode];
   const replyOperationRunState = resolveReplyOperationRunState(opts);
   const setReplyCompletion = (evidence: Parameters<typeof resolveReplyCompletion>[1]) => {
     if (replyOperationRunState) {
@@ -255,11 +314,28 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
   });
   const staticSystemPromptParts = [
     sessionStableConversationContext,
-    groupIntro,
     groupSystemPrompt,
     execOverridePromptHint,
   ].filter(Boolean);
-  const extraSystemPromptParts = [inboundMetaPrompt, ...staticSystemPromptParts].filter(Boolean);
+  const turnContextText = [
+    inboundMetaPrompt,
+    sessionStableConversationContext,
+    execOverridePromptHint,
+    sessionEntry?.createdSurface === "side-chat" && sessionEntry.forkSource
+      ? [
+          "## Side chat",
+          `This conversation started as a side chat. Parent session key: ${JSON.stringify(sessionEntry.forkSource.sessionKey)}.`,
+          "Treat inherited history as background, not an assignment. Answer the user here. The parent may still be working independently; check its current history when needed and permitted.",
+          "Do not continue the parent's work or send conclusions back unless the user asks. Handle new requests under this session's normal permissions.",
+        ].join("\n")
+      : undefined,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+  const extraSystemPromptParts = [turnContextText, groupSystemPrompt].filter(Boolean);
+  const extraSystemPromptTurnContext = turnContextText
+    ? { start: 0, text: turnContextText }
+    : undefined;
   const sourceConversationContextPromptOffset = sessionStableConversationContext
     ? inboundMetaPrompt
       ? inboundMetaPrompt.length + 2
@@ -293,6 +369,7 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
       : resolveQueueSettings({
           cfg,
           channel: sessionCtx.Provider,
+          chatType: sessionCtx.ChatType,
           sessionEntry,
           inlineMode: effectiveQueueMode,
           inlineOptions: params.perMessageQueueOptions,
@@ -300,7 +377,7 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     updateSessionControllerSourcePolicy(sourceInput, {
       ...policy,
       mode:
-        isHeartbeat || inboundEventKind === "room_event"
+        inboundEventKind === "room_event"
           ? "followup"
           : effectiveResetTriggered
             ? "interrupt"
@@ -348,6 +425,13 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     workspaceDir: sessionEntry?.spawnedWorkspaceDir,
     cwd: sessionEntry?.spawnedCwd,
   });
+  if (opts?.scheduledAutomation) {
+    opts.abortSignal?.throwIfAborted();
+    opts.queuedFollowupAbortSignal?.throwIfAborted();
+    opts.replyOperation?.abortSignal.throwIfAborted();
+    opts.internalEventExecution?.assertCurrent?.();
+    opts.scheduledAutomation.assertCurrent();
+  }
   const workspaceDir = sessionWorkspaceOverride ?? configuredWorkspaceDir;
   const bareResetPromptState =
     isBareSessionReset && workspaceDir
@@ -373,7 +457,6 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     shouldApplyStartupContext({ cfg, action: startupAction })
       ? await buildSessionStartupContextPrelude({ workspaceDir, cfg })
       : null;
-  // Directive routing already owns stripping and authorization; prepared text is final.
   const baseBodyFinal = isBareSessionReset ? (bareResetPromptState?.prompt ?? "") : baseBody;
   const hasUserBody =
     baseBodyFinal.trim().length > 0 ||
@@ -382,26 +465,22 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     hasCurrentReplyTargetContext;
   const hasMediaAttachment = hasInboundMedia(sessionCtx) || (opts?.images?.length ?? 0) > 0;
   if (!hasUserBody && !hasMediaAttachment) {
-    // Skip onReplyStart when typing is suppressed (e.g. sendPolicy deny) —
-    // otherwise channels that wire onReplyStart to typing indicators leak
-    // visible signals even though outbound delivery is suppressed.
     if (!suppressTyping) {
       await typing.onReplyStart();
     }
     return finishReplyPreparation(typing, () => ({
-      text: "I didn't receive any text in your message. Please resend or add a caption.",
+      text: "OpenClaw received no text. Send a message with text or add a caption.",
     }));
   }
 
-  const requestGitCredit =
-    !isHeartbeat && !isInternalEvent
-      ? await resolveRequestGitCoauthorPrompt({
-          config: cfg,
-          agentId,
-          sessionKey,
-          requesterProfileId: getRequesterProfile(ctx)?.id ?? readSessionInputProfileId(ctx),
-        })
-      : undefined;
+  const requestGitCredit = !isInternalEvent
+    ? await resolveRequestGitCoauthorPrompt({
+        config: cfg,
+        agentId,
+        sessionKey,
+        requesterProfileId: getRequesterProfile(ctx)?.id ?? readSessionInputProfileId(ctx),
+      })
+    : undefined;
   const envelopeOptions = resolveEnvelopeFormatOptions(cfg);
   const inboundUserContextSessionCtx = isNewSession
     ? {
@@ -411,48 +490,64 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
           : {}),
       }
     : { ...sessionCtx, ThreadStarterBody: undefined };
-  let inboundContextSessionEntry =
-    isHeartbeat || isInternalEvent
+  let inboundContextSessionEntry = isInternalEvent
+    ? undefined
+    : ((sessionKey !== undefined ? sessionStore?.[sessionKey] : undefined) ??
+      sessionEntryHandle?.getCurrent() ??
+      sessionEntry);
+  const requester = getRequesterProfile(inboundUserContextSessionCtx);
+  const attributionEnabled = !isInternalEvent
+    ? await preparePrAttribution({
+        requesterProfileId: requester?.id,
+        sessionKey,
+        incognito: inboundContextSessionEntry?.incognito,
+      })
+    : () => false;
+  const attributionPrompt = () => {
+    const prompt = buildPrAttributionPrompt(
+      Boolean(requester?.isCurrent()) &&
+        attributionEnabled() &&
+        !inboundContextSessionEntry?.incognito,
+    );
+    return prompt ? `${markInboundContextLabel("PR attribution:")}\n${prompt}` : "";
+  };
+  const buildInboundContextState = () => {
+    const context = isInternalEvent
       ? undefined
-      : ((sessionKey !== undefined ? sessionStore?.[sessionKey] : undefined) ??
-        sessionEntryHandle?.getCurrent() ??
-        sessionEntry);
-  // Synthetic turns retain routing facts without inventing user-role inbound context.
-  const buildInboundContextState = () => ({
-    activeGoalContext: formatActiveGoalContext(inboundContextSessionEntry),
-    inboundUserContext:
-      isHeartbeat || isInternalEvent
+      : buildInboundUserContext(
+          inboundUserContextSessionCtx,
+          envelopeOptions,
+          inboundContextSessionEntry,
+          !isBareSessionReset &&
+            !isSyntheticTurn &&
+            inboundEventKind === "user_request" &&
+            !(isNewSession && normalizeOptionalString(sessionCtx.ThreadHistoryBody))
+            ? opts?.pendingGroupHistory
+            : undefined,
+        );
+    return {
+      pendingGroupHistory: context?.pendingGroupHistory,
+      activeGoalContext: formatActiveGoalContext(inboundContextSessionEntry),
+      hasInboundHistory: context?.hasHistory ?? false,
+      inboundUserContext: isInternalEvent
         ? ""
-        : buildInboundUserContextPrefix(
-            inboundUserContextSessionCtx,
-            envelopeOptions,
-            inboundContextSessionEntry,
-          ),
-  });
-  let { activeGoalContext, inboundUserContext } = buildInboundContextState();
+        : [attributionPrompt(), context?.text].filter(Boolean).join("\n\n"),
+    };
+  };
+  let { activeGoalContext, inboundUserContext, hasInboundHistory, pendingGroupHistory } =
+    buildInboundContextState();
   const refreshInboundContextAfterAdmissionWait = () => {
-    if (isHeartbeat || isInternalEvent) {
+    if (isInternalEvent) {
       return;
     }
     inboundContextSessionEntry =
       sessionEntryHandle?.getCurrent() ??
       (sessionKey !== undefined ? sessionStore?.[sessionKey] : undefined) ??
       sessionEntry;
-    ({ activeGoalContext, inboundUserContext } = buildInboundContextState());
+    ({ activeGoalContext, inboundUserContext, hasInboundHistory, pendingGroupHistory } =
+      buildInboundContextState());
   };
   const inboundUserContextPromptJoiner = resolveInboundUserContextPromptJoiner(sessionCtx);
-  function formatRoomEventLine(context: TemplateContext, body: string): string {
-    const messageId =
-      normalizeOptionalString(context.MessageSid) ??
-      normalizeOptionalString(context.MessageSidFull);
-    const sender =
-      normalizeOptionalString(context.SenderName) ??
-      normalizeOptionalString(context.SenderUsername) ??
-      normalizeOptionalString(context.SenderId);
-    const prefix = [messageId ? `#${messageId}` : undefined, sender].filter(Boolean).join(" ");
-    return prefix ? `${prefix}: ${body}` : body;
-  }
-
   function resolveRoomEventBody(): string {
     const hasBaseBody = Boolean(normalizeOptionalString(baseBodyFinal));
     const hasCompletedAudioBody =
@@ -462,9 +557,6 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
           context.MediaUnderstanding?.some((output) => output.kind === "audio.transcription") &&
           baseBodyFinal === context.agentText,
       );
-    // Command text intentionally excludes machine transcripts. Prefer the
-    // enriched body only when this event owns an audio output and the body is
-    // still one of its canonical agent-text projections.
     return (
       (hasCompletedAudioBody ? baseBodyFinal : undefined) ??
       normalizeOptionalString(ctx.commandText) ??
@@ -474,30 +566,21 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     );
   }
 
-  function resolveRoomEventTranscriptBody(): string {
+  function resolveRoomEventTranscriptBody(body = resolveRoomEventBody()): string {
     return (
       normalizeOptionalString(sessionCtx.AmbientTranscriptBody) ??
       normalizeOptionalString(ctx.AmbientTranscriptBody) ??
-      formatRoomEventLine(sessionCtx, resolveRoomEventBody())
+      (body ? formatRoomEventLine(sessionCtx, body) : "")
     );
   }
 
-  function resolvePerTurnDeliveryDirective(): string | undefined {
-    if (inboundEventKind === "room_event") {
-      return sourceReplyDeliveryMode === "message_tool_only"
-        ? `${ROOM_EVENT_PARTICIPATION_RULE} To respond visibly, use message(action=send); your final text here stays private either way.`
-        : ROOM_EVENT_PARTICIPATION_RULE;
-    }
-    if (inboundEventKind === "user_request" && sourceReplyDeliveryMode === "message_tool_only") {
-      return MESSAGE_TOOL_ONLY_DELIVERY_HINT;
-    }
-    return undefined;
-  }
+  const { optionalBotRequest, deliveryDirective } = buildInboundDeliveryGuidance({
+    sessionCtx: promptSessionCtx,
+    sourceReplyDeliveryMode,
+    replyExpectation: terminalReplyExpectation,
+  });
 
-  // The current event itself is the user turn body; the context block carries
-  // only the marker, the room backlog, and the reply-policy directive so no
-  // fact is stated twice in one request.
-  function buildRoomEventContext(roomContext: string, deliveryDirective?: string): string {
+  function buildRoomEventContext(roomContext: string): string {
     const roomContextBlock = roomContext.trim() ? `Room context:\n${roomContext.trim()}` : "";
     return [ROOM_EVENT_PROMPT, roomContextBlock, deliveryDirective].filter(Boolean).join("\n\n");
   }
@@ -515,21 +598,19 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
   const buildReplyPromptEnvelopeBase = () => {
     const isRoomEvent = inboundEventKind === "room_event";
     const normalizedInboundUserContext = inboundUserContext.trim();
-    const deliveryDirective = resolvePerTurnDeliveryDirective();
     const resumableRoomEventContext = isRoomEvent
-      ? buildRoomEventContext(
-          buildResumableRoomContext(normalizedInboundUserContext),
-          deliveryDirective,
-        )
+      ? buildRoomEventContext(buildResumableRoomContext(normalizedInboundUserContext))
       : undefined;
+    const renderInboundContext = (directive: string | undefined) =>
+      (inboundUserContextPromptJoiner === " "
+        ? [directive, normalizedInboundUserContext]
+        : [normalizedInboundUserContext, directive]
+      )
+        .filter(Boolean)
+        .join("\n\n");
     const currentInboundContextText = isRoomEvent
-      ? buildRoomEventContext(normalizedInboundUserContext, deliveryDirective)
-      : (inboundUserContextPromptJoiner === " "
-          ? [deliveryDirective, normalizedInboundUserContext]
-          : [normalizedInboundUserContext, deliveryDirective]
-        )
-          .filter(Boolean)
-          .join("\n\n");
+      ? buildRoomEventContext(normalizedInboundUserContext)
+      : renderInboundContext(deliveryDirective);
     const resetModelBody = isBareSessionReset
       ? [
           inboundUserContext,
@@ -542,25 +623,25 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
           .filter(Boolean)
           .join("\n\n")
       : baseBodyFinal;
-    // Room-event turns and their transcript rows share one attributed chat line
-    // so the active turn replays byte-identically as history; the room-event
-    // marker and directive stay current-turn context only.
     const roomEventBody = isRoomEvent ? resolveRoomEventTranscriptBody() : undefined;
     const effectiveBaseBody =
       roomEventBody ?? (hasUserBody ? resetModelBody : MEDIA_ONLY_USER_TEXT);
-    const transcriptBody = isHeartbeat
-      ? resolveInternalTurnTranscript({
-          InputProvenance: ctx.InputProvenance ?? sessionCtx.InputProvenance,
-          InternalTurnSource: ctx.InternalTurnSource ?? sessionCtx.InternalTurnSource,
-        }).text
-      : isBareSessionReset
-        ? softResetTail || `[OpenClaw session ${startupAction}]`
-        : effectiveBaseBody;
+    const transcriptBody = isBareSessionReset
+      ? softResetTail || `[OpenClaw session ${startupAction}]`
+      : ctx.MediaUnderstandingTranscriptText === undefined
+        ? effectiveBaseBody
+        : isRoomEvent
+          ? resolveRoomEventTranscriptBody(ctx.MediaUnderstandingTranscriptText)
+          : ctx.MediaUnderstandingTranscriptText;
+    const conversationData = normalizedInboundUserContext
+      ? {
+          kind: "conversation-data" as const,
+          text: projectTelegramCurrentMessageCarrier(normalizedInboundUserContext, sessionCtx),
+        }
+      : undefined;
     const fragments: RuntimeContextFragment[] = [
       ...(isRoomEvent ? [{ kind: "runtime-instruction" as const, text: ROOM_EVENT_PROMPT }] : []),
-      ...(normalizedInboundUserContext
-        ? [{ kind: "conversation-data" as const, text: normalizedInboundUserContext }]
-        : []),
+      ...(conversationData ? [conversationData] : []),
       ...(deliveryDirective
         ? [{ kind: "runtime-instruction" as const, text: deliveryDirective }]
         : []),
@@ -575,6 +656,21 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
             ...(activeGoalContext ? { injectedGoalContexts: [activeGoalContext] } : {}),
           }
         : undefined;
+    if (currentInboundContext && groupParticipation && optionalBotRequest) {
+      currentInboundContext.participationAssessed = {
+        text: renderInboundContext(MESSAGE_TOOL_ONLY_DELIVERY_HINT),
+        fragments: fragments.map((fragment) =>
+          fragment.kind === "runtime-instruction" && fragment.text === deliveryDirective
+            ? Object.assign({}, fragment, { text: MESSAGE_TOOL_ONLY_DELIVERY_HINT })
+            : fragment,
+        ),
+      };
+    }
+    if (params.workspaceNotice) {
+      currentInboundContext = appendCurrentInboundContext(currentInboundContext, [
+        { kind: "runtime-instruction", text: params.workspaceNotice },
+      ]);
+    }
     if (requestGitCredit) {
       currentInboundContext = appendCurrentInboundContext(currentInboundContext, [
         { kind: "runtime-instruction", text: requestGitCredit },
@@ -585,6 +681,7 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
       effectiveBaseBody,
       transcriptBody,
       currentInboundContext,
+      conversationData,
     };
   };
 
@@ -592,11 +689,10 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     prefixedBody?: string;
     threadContextNote?: string;
     systemEventBlocks?: string[];
-    /** Facts whose model-facing projection is already present in the supplied body. */
     media?: readonly MediaFact[];
   }) => {
     const base = buildReplyPromptEnvelopeBase();
-    const generatedMedia = buildInboundMediaNoteProjection(ctx);
+    const generatedMedia = buildInboundMediaNoteProjection(ctx, params.unavailableMediaIndexes);
     const mediaNote = generatedMedia.text;
     const media = [...generatedMedia.media, ...normalizeMediaFacts(additions.media)];
     const prependMediaNote = (body: string): string =>
@@ -608,23 +704,137 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     ]
       .filter((text): text is string => Boolean(text?.trim()))
       .map((text) => ({ kind: "conversation-data", text }));
-    // Close thread context without overriding room events' optional-response policy.
-    if (additions.threadContextNote?.trim() && inboundEventKind !== "room_event") {
-      sourceContext.push({ kind: "runtime-instruction", text: CURRENT_MESSAGE_MARKER });
+    if (
+      inboundEventKind !== "room_event" &&
+      (additions.threadContextNote?.trim() ||
+        (!isBareSessionReset && hasInboundHistory && inboundUserContextPromptJoiner !== " "))
+    ) {
+      sourceContext.push({
+        kind: "runtime-instruction",
+        text:
+          terminalReplyExpectation === "optional"
+            ? OPTIONAL_CURRENT_MESSAGE_MARKER
+            : CURRENT_MESSAGE_MARKER,
+      });
     }
     const annotateBody = (body: string) =>
       annotateInterSessionPromptText(prependMediaNote(body), sessionCtx.InputProvenance);
+    const queuedBody = annotateBody(base.effectiveBaseBody);
+    const lifecycle = opts?.turnAdoptionLifecycle;
+    const read = lifecycle?.readQueuedEdit;
+    const readEditedBodies =
+      lifecycle?.admission === "exclusive" &&
+      read &&
+      inboundEventKind !== "room_event" &&
+      !isBareSessionReset
+        ? async () => {
+            const latest = await read();
+            if (latest === undefined) {
+              return undefined;
+            }
+            const caption = readChannelCommandSource(sessionCtx)?.text ?? sessionCtx.RawBody ?? "";
+            const raw = caption.trim();
+            const outputs = sessionCtx.MediaUnderstanding ?? [];
+            const render = (body: string) =>
+              normalizeInboundTextNewlines(formatMediaUnderstandingBody({ body, outputs }));
+            const original = render(raw);
+            const body = render(latest);
+            const pages = sessionCtx.LinkUnderstanding?.length
+              ? normalizeInboundTextNewlines(`\n\n${sessionCtx.LinkUnderstanding.join("\n")}`)
+              : undefined;
+            const retainedPages = normalizeInboundTextNewlines(
+              params.selectPreparedLinks?.(latest) ?? "",
+            );
+            const replace = (prepared: string) => {
+              const text = normalizeInboundTextNewlines(prepared);
+              if (latest === raw) {
+                return text;
+              }
+              if (!text.startsWith(original)) {
+                return undefined;
+              }
+              const tail = text.slice(original.length);
+              const retained = pages && tail.endsWith(pages) ? tail.slice(0, -pages.length) : tail;
+              return [body, retained.trim(), retainedPages].filter(Boolean).join("\n\n");
+            };
+            const agentText = replace(baseBodyFinal);
+            const rebuildTranscript = () => {
+              if (ctx.MediaUnderstandingTranscriptText === undefined) {
+                return agentText;
+              }
+              const text = normalizeInboundTextNewlines(ctx.MediaUnderstandingTranscriptText);
+              if (latest === raw) {
+                return text;
+              }
+              const transcriptMedia = normalizeMediaFacts(sessionCtx.media);
+              const audio = outputs.filter((output) => output.kind === "audio.transcription");
+              if (audio.length > 0 || sessionCtx.Transcript?.trim()) {
+                const transcript =
+                  audio.length > 0
+                    ? formatAudioTranscripts(
+                        audio.filter(
+                          (output) =>
+                            transcriptMedia[output.attachmentIndex]?.transcribed === true &&
+                            transcriptMedia[output.attachmentIndex]?.source !== "quote",
+                        ),
+                      )
+                    : transcriptMedia.some(
+                          (fact) =>
+                            fact.transcribed &&
+                            fact.source === "quote" &&
+                            resolveMediaFactKind(fact) === "audio",
+                        )
+                      ? ""
+                      : (sessionCtx.Transcript ?? "");
+                const display = normalizeInboundTextNewlines(
+                  formatAudioTranscriptForDisplay({ caption, transcript }),
+                );
+                const prior = pages && text.endsWith(pages) ? text.slice(0, -pages.length) : text;
+                if (prior === display || (pages && prior === display.trim())) {
+                  return [
+                    formatAudioTranscriptForDisplay({ caption: latest, transcript }),
+                    retainedPages,
+                  ]
+                    .filter(Boolean)
+                    .join("\n\n");
+                }
+              }
+              return replace(ctx.MediaUnderstandingTranscriptText);
+            };
+            const transcriptText = rebuildTranscript();
+            if (agentText === undefined || transcriptText === undefined) {
+              return undefined;
+            }
+            if (base.conversationData && inboundUserContextPromptJoiner === " ") {
+              base.conversationData.text = projectTelegramCurrentMessageCarrier(
+                inboundUserContext.trim(),
+                {
+                  ...sessionCtx,
+                  agentText,
+                  BodyForAgent: agentText,
+                  Body: agentText,
+                },
+              );
+            }
+            return {
+              prompt: annotateBody(agentText || MEDIA_ONLY_USER_TEXT),
+              transcriptPrompt: prependMediaNote(transcriptText || MEDIA_ONLY_USER_TEXT),
+              text: transcriptText,
+            };
+          }
+        : undefined;
     return {
-      mediaNote,
       inboundMediaIndexes: generatedMedia.mediaIndexes,
       ...(media.length > 0 ? { media } : {}),
       prefixedCommandBody: annotateBody(additions.prefixedBody ?? base.effectiveBaseBody),
-      queuedBody: annotateBody(base.effectiveBaseBody),
+      queuedBody,
+      readEditedBodies,
       transcriptCommandBody:
         inboundEventKind === "room_event"
           ? base.transcriptBody
           : prependMediaNote(base.transcriptBody),
-      ...base,
+      transcriptBody: base.transcriptBody,
+      pendingGroupHistory,
       currentInboundContext: sourceContext.length
         ? appendCurrentInboundContext(base.currentInboundContext, sourceContext)
         : base.currentInboundContext,
@@ -644,7 +854,6 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     kind: "ready",
     params,
     runtimePolicySessionKey,
-    isHeartbeat,
     explicitThinkingLevelOverride,
     effectiveQueueMode,
     traceRunPhase,
@@ -657,7 +866,9 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     fullAccessState,
     isFirstTurnInSession,
     extraSystemPromptParts,
+    extraSystemPromptTurnContext,
     sourceConversationContextByMode,
+    assessedConversationContextByMode,
     sourceConversationContextPromptOffset,
     extraSystemPromptStatic,
     cliSessionBindingFacts,
@@ -675,6 +886,7 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     buildPromptBodies,
     refreshInboundContextAfterAdmissionWait,
     terminalReplyExpectation,
+    groupParticipation,
   } as const;
 }
 

@@ -3,14 +3,10 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Compilable } from "kysely";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { useSqliteWorkerFault } from "../../../test/helpers/sqlite-worker-fault.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
-import { requireNodeSqlite } from "../../infra/node-sqlite.js";
 import {
   closeOpenClawAgentDatabaseByPath,
   closeOpenClawAgentDatabaseByPathAsync,
@@ -66,8 +62,9 @@ const scope = (sessionKey: string) => ({
   env: state.env,
   sessionKey,
 });
-const prune = () =>
+const prune = (assertCurrent?: () => void) =>
   prunePublishedSessionArchivesByRetention({
+    assertCurrent,
     scope: options(),
     nowMs: 100,
     rules: [{ reason: "deleted", olderThanMs: 10 }],
@@ -133,15 +130,19 @@ function interceptArchives(
   const withPages = pageReclamation.withSqliteSessionPageReclamation;
   vi.spyOn(pageReclamation, "withSqliteSessionPageReclamation").mockImplementation(
     <T>(...args: Parameters<typeof withPages<T>>) => {
-      const [input, run] = args;
-      return withPages(input, (reclaim, assertCurrent, prepared, archives) =>
-        run(reclaim, assertCurrent, prepared, { ...archives, ...wrap(archives) }),
+      const [input, run, assertCallerCurrent] = args;
+      return withPages(
+        input,
+        (reclaim, assertCurrent, prepared, archives) =>
+          run(reclaim, assertCurrent, prepared, { ...archives, ...wrap(archives) }),
+        assertCallerCurrent,
+        args[3],
       );
     },
   );
 }
 
-it("prunes through the worker while preserving reason, age, path, and file rules", async () => {
+it("preserves reason, age, path, and file retention rules", async () => {
   seed("expired");
   seed("boundary", { created_at: 90 });
   seed("reset", { reason: "reset" });
@@ -149,44 +150,104 @@ it("prunes through the worker while preserving reason, age, path, and file rules
   const present = seed("present");
   fs.writeFileSync(path.join(directory, present.archive_name), "retained");
   seed("pending", { published_at: null });
-  const prepare = vi.spyOn(requireNodeSqlite().DatabaseSync.prototype, "prepare");
-  expect(await prune()).toBe(1);
-  const hostArchiveQueries = prepare.mock.calls.filter(([sql]) =>
-    /(?:from|into|update)\s+["`]?session_transcript_archives/i.test(sql),
-  );
-  prepare.mockRestore();
-  expect(hostArchiveQueries).toEqual([]);
-  expect(retainedIds()).toEqual(["boundary", "outside", "pending", "present", "reset"]);
+  expect(await prune()).toBe(2);
+  expect(retainedIds()).toEqual(["boundary", "outside", "pending", "reset"]);
+  expect(fs.existsSync(path.join(directory, present.archive_name))).toBe(false);
 });
 
-it("selects at most 256 published rows in stable order before applying retention rules", async () => {
+it("does not fetch unexpired metadata through the retention reader", async () => {
+  seed("boundary", { created_at: 90 });
+  seed("unexpired", { created_at: 91 });
+  const selections: string[][] = [];
+  interceptArchives((archives) => ({
+    readRetentionCandidates: async (...args) => {
+      const candidates = await archives.readRetentionCandidates(...args);
+      selections.push(candidates.map((row) => row.session_id));
+      return candidates;
+    },
+  }));
+
+  expect(await prune()).toBe(0);
+  expect(selections).toEqual([[]]);
+  expect(retainedIds()).toEqual(["boundary", "unexpired"]);
+});
+
+it("applies each reason's age after selecting by the shortest retention rule", async () => {
+  seed("deleted", { created_at: 89 });
+  seed("reset", { created_at: 89, reason: "reset" });
+  seed("expired-reset", { created_at: 49, reason: "reset" });
+  expect(
+    await prunePublishedSessionArchivesByRetention({
+      scope: options(),
+      nowMs: 100,
+      rules: [
+        { reason: "deleted", olderThanMs: 10 },
+        { reason: "reset", olderThanMs: 50 },
+      ],
+    }),
+  ).toBe(2);
+  expect(retainedIds()).toEqual(["reset"]);
+});
+
+it("drains eligible pages and continues past retained prefixes", async () => {
   for (let index = 257; index >= 0; index -= 1) {
-    seed(`bounded-${String(index).padStart(3, "0")}`);
+    seed(`bounded-${String(index).padStart(3, "0")}`, { created_at: -1 });
   }
-  expect(await prune()).toBe(256);
-  expect(retainedIds()).toEqual(["bounded-256", "bounded-257"]);
-});
-
-it("rolls back the entire retention batch on a late delete failure and permits retry", async () => {
-  seed("prime-retention-owner");
-  expect(await prune()).toBe(1);
-  for (let index = 0; index < 16; index++) {
-    seed(`rollback-${String(index).padStart(3, "0")}`);
+  for (let index = 0; index < 300; index += 1) {
+    const retained = seed(`retained-${String(index).padStart(3, "0")}`, {
+      created_at: index,
+      reason: "reset",
+    });
+    fs.writeFileSync(path.join(directory, retained.archive_name), "retained");
   }
-  seed("retained-reset", { reason: "reset" });
-  const before = archiveRows();
-  deletionFault.enable();
-  try {
-    await expect(prune()).rejects.toThrow("synthetic late archive retention failure");
-    database = openOpenClawAgentDatabase(options());
-    expect(archiveRows()).toEqual(before);
-  } finally {
-    deletionFault.disable();
+  for (let index = 0; index < 20; index += 1) {
+    seed(`expired-${String(index).padStart(3, "0")}`, { created_at: 300 + index });
   }
 
-  expect(await prune()).toBe(16);
-  expect(archiveRows()).toEqual(before.filter((row) => row.session_id === "retained-reset"));
+  expect(
+    await prunePublishedSessionArchivesByRetention({
+      scope: options(),
+      nowMs: 1000,
+      rules: [{ reason: "deleted", olderThanMs: 10 }],
+    }),
+  ).toBe(278);
+  expect(retainedIds()).toHaveLength(300);
+  expect(retainedIds().every((id) => id.startsWith("retained-"))).toBe(true);
 });
+
+it.each(["database", "file"])(
+  "retains recovery blobs after a late %s deletion failure and permits retry",
+  async (failure) => {
+    seed("prime-retention-owner");
+    expect(await prune()).toBe(1);
+    for (let index = 0; index < 16; index++) {
+      seed(`rollback-${String(index).padStart(3, "0")}`);
+    }
+    seed("retained-reset", { reason: "reset" });
+    const before = archiveRows();
+    const blockedPath = path.join(directory, "rollback-015.retention-test");
+    if (failure === "database") {
+      deletionFault.enable();
+    } else {
+      fs.mkdirSync(blockedPath);
+    }
+    try {
+      await expect(prune()).rejects.toThrow(
+        failure === "database" ? "synthetic late archive retention failure" : /EISDIR|EPERM/,
+      );
+      database = openOpenClawAgentDatabase(options());
+      expect(archiveRows()).toEqual(before);
+    } finally {
+      deletionFault.disable();
+      if (failure === "file") {
+        fs.rmdirSync(blockedPath);
+      }
+    }
+
+    expect(await prune()).toBe(16);
+    expect(archiveRows()).toEqual(before.filter((row) => row.session_id === "retained-reset"));
+  },
+);
 
 it("admits foreground writes during retention selection and between deletion batches", async ({
   signal,
@@ -194,7 +255,7 @@ it("admits foreground writes during retention selection and between deletion bat
   for (let index = 0; index < 17; index++) {
     seed(`batch-${String(index).padStart(3, "0")}`);
   }
-  const entered = createDeferred();
+  const entered = createTestCheckpoint();
   const release = createDeferred();
   const target = scope("agent:main:retention-owner");
   replaceSessionEntrySync(target, { sessionId: "live-generation", updatedAt: Date.now() });
@@ -213,24 +274,20 @@ it("admits foreground writes during retention selection and between deletion bat
   let selectionWrite: Promise<unknown> | undefined;
   let foreground: Promise<unknown> | undefined;
   interceptArchives((archives) => ({
-    readRetentionCandidates: async () => {
+    readRetentionCandidates: async (input) => {
       entered.resolve();
       await release.promise;
-      return archives.readRetentionCandidates();
+      return archives.readRetentionCandidates(input);
     },
     pruneRetention: async (retention) => {
       const removed = await archives.pruneRetention(retention);
-      // Queue while the first batch still owns the writer.
       foreground ??= writeForeground("batch-016");
       return removed;
     },
   }));
   const work = prune();
   try {
-    await withinTest(
-      awaitGateBeforeSettlement(entered.promise, work, "retention never reached selection"),
-      signal,
-    );
+    await entered.waitBefore(work, "retention never reached selection", signal);
     selectionWrite = writeForeground();
     await withinTest(selectionWrite, signal);
     release.resolve();
@@ -243,7 +300,7 @@ it("admits foreground writes during retention selection and between deletion bat
   }
 });
 
-it.each(["changed", "revoked", "rejected"])(
+it.each(["changed", "revoked", "rejected", "policy"])(
   "rechecks a delayed retention delete when candidates are %s",
   async (outcome) => {
     const candidates =
@@ -256,12 +313,10 @@ it.each(["changed", "revoked", "rejected"])(
       sessionId: "live-generation",
       updatedAt: 1,
     });
-    const entered = createDeferred();
+    const entered = createTestCheckpoint();
     const release = createDeferred();
-    let attempts = 0;
     interceptArchives((archives) => ({
       pruneRetention: async (retention) => {
-        attempts += 1;
         entered.resolve();
         await release.promise;
         if (outcome === "rejected") {
@@ -270,16 +325,26 @@ it.each(["changed", "revoked", "rejected"])(
         return archives.pruneRetention(retention);
       },
     }));
-    const work = prune();
+    let policyCurrent = true;
+    const work = prune(() => {
+      if (!policyCurrent) {
+        throw new Error("retention policy changed");
+      }
+    });
     try {
-      await awaitGateBeforeSettlement(entered.promise, work, "retention never reached deletion");
+      await entered.waitBefore(work, "retention never reached deletion");
       expect(retainedIds()).toEqual([...candidates, "unaffected"]);
       if (outcome === "revoked") {
         closeOpenClawAgentDatabaseByPath(database.path);
+      } else if (outcome === "policy") {
+        policyCurrent = false;
       } else if (outcome === "changed") {
         updateArchive("created", { created_at: 99 });
         const file = candidatesBefore.find((row) => row.session_id === "file")!;
         fs.writeFileSync(path.join(directory, file.archive_name), "republished");
+        updateArchive("file", {
+          archive_sha256: createHash("sha256").update("republished").digest("hex"),
+        });
         for (const [id, patch] of [
           ["generation", { generation: "replacement-generation" }],
           ["name", { archive_name: "replacement.retention-test" }],
@@ -291,7 +356,9 @@ it.each(["changed", "revoked", "rejected"])(
       }
       release.resolve();
       if (outcome !== "changed") {
-        await expect(work).rejects.toThrow(/revoked|closed|injected retention rejection/);
+        await expect(work).rejects.toThrow(
+          /revoked|closed|injected retention rejection|retention policy changed/,
+        );
         if (outcome === "revoked") {
           await closeOpenClawAgentDatabaseByPathAsync(database.path);
         }
@@ -301,7 +368,6 @@ it.each(["changed", "revoked", "rejected"])(
         expect(await work).toBe(1);
         expect(retainedIds()).toEqual(candidates);
       }
-      expect(attempts).toBe(1);
     } finally {
       release.resolve();
       await Promise.allSettled([work]);

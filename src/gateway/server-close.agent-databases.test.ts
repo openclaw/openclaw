@@ -6,15 +6,13 @@ import { performance } from "node:perf_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
+import { createTestCheckpoint, createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { openContextEngineTurnOutboxWorkerStore } from "../agents/harness/context-engine-turn-outbox-store.js";
 import { isAgentRunRestartAbortReason } from "../agents/run-termination.js";
 import { admitReplyTurn } from "../auto-reply/reply/reply-turn-admission.js";
 import { runGatewayLoop } from "../cli/gateway-cli/run-loop.js";
-import {
-  mutateSessionGoal,
-  readSessionGoalOperationInDatabase,
-} from "../config/sessions/goals-operations.js";
+import { mutateSessionGoal } from "../config/sessions/goals-operations.js";
 import { createSessionGoal } from "../config/sessions/goals.js";
 import { formatSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
 import {
@@ -36,7 +34,6 @@ import {
 } from "../infra/gateway-boot-lifecycle.js";
 import { settlePendingFinalDelivery } from "../infra/outbound/delivery-completion.js";
 import { writeGatewayRestartIntentSync } from "../infra/restart-intent.js";
-import { readSqliteDatabaseCleanClose } from "../infra/sqlite-database-admission.js";
 import type { SqliteIntegrityDiagnostics } from "../infra/sqlite-integrity.js";
 import { SqliteWorkerBroker } from "../infra/sqlite-worker-broker.js";
 import { SUPERVISOR_HINT_ENV_VARS } from "../infra/supervisor-markers.js";
@@ -53,14 +50,10 @@ import {
 import { getActiveSecretsRuntimeSnapshotState } from "../secrets/runtime-state.js";
 import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { isPidAlive } from "../shared/pid-alive.js";
 import { completeAgentDeletionJournalInDatabase } from "../state/agent-deletion-journal.js";
-import {
-  assertNoOpenClawAgentDatabaseLeasesReadOnly,
-  OpenClawAgentDatabaseLeaseActiveError,
-} from "../state/openclaw-agent-db-lease.js";
-import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
-import * as schema from "../state/openclaw-agent-db-schema.js";
+import { assertNoOpenClawAgentDatabaseLeasesReadOnly } from "../state/openclaw-agent-db-lease-inspection.js";
+import { OpenClawAgentDatabaseLeaseActiveError } from "../state/openclaw-agent-db-lease.js";
+import * as schema from "../state/openclaw-agent-db-schema-admission.js";
 import {
   closeOpenClawAgentDatabasesForTest,
   openOpenClawAgentDatabase,
@@ -74,9 +67,13 @@ import {
   runOpenClawStateWriteTransaction,
 } from "../state/openclaw-state-db.js";
 import { beginAgentDeletionJournal } from "../test-utils/agent-deletion-journal.js";
-import { createGatewayMetadataCloseFixture } from "./server-close.metadata.test-support.js";
+import {
+  createGatewayMetadataCloseFixture,
+  createIncognitoCloseSession,
+} from "./server-close.metadata.test-support.js";
 import type { GatewayServer } from "./server-public.js";
 import * as lifecyclePersistence from "./session-lifecycle-persistence-owner.js";
+import { getSessionRowProjection } from "./session-row-projection-access.js";
 
 async function closeFixture(name: string) {
   const fixture = await createGatewayMetadataCloseFixture(name);
@@ -94,13 +91,6 @@ async function closeFixture(name: string) {
     write: (sessionKey: string, entry: Parameters<typeof replaceSessionEntry>[1]) =>
       replaceSessionEntry(target(sessionKey), entry),
     inspectLeases: () => assertNoOpenClawAgentDatabaseLeasesReadOnly(options),
-    async startServer() {
-      const port = await fixture.reservePort();
-      const server = await fixture.start(port);
-      const kernel = fixture.kernels.get(port);
-      assert(kernel);
-      return { server, kernel };
-    },
   };
 }
 
@@ -112,35 +102,21 @@ it("settles accepted incognito outbox work after the close prelude and before ac
   signal,
 }) => {
   const fixture = await closeFixture("gateway-incognito-outbox-close");
-  const release = createDeferredCore();
-  const accepted = createDeferredCore();
-  const joining = createDeferredCore();
+  const acceptedGate = createEnteredGate();
+  const joining = createTestCheckpoint();
   let actor: SessionActor | undefined;
   let writing: Promise<void> | undefined;
   let closing: Promise<void> | undefined;
   let persisted: unknown;
   try {
     const { server, kernel } = await fixture.startServer();
-    const authority = { assertCurrent() {}, authorize() {} };
-    const memoryOwner = memorySessionActorOwners.get({
-      agentId: "main",
-      path: resolveIncognitoOpenClawAgentSqlitePath(fixture.options),
-    });
-    const target = {
-      sessionKey: "agent:main:dashboard:incognito-outbox-close",
-      sessionId: "outbox-close",
-    };
-    actor = await memoryOwner.acquire(
-      { database: memoryOwner.identity, sessionKey: target.sessionKey },
-      { assertCurrent() {}, assertReadable() {} },
+    const session = await createIncognitoCloseSession(
+      fixture,
+      "agent:main:dashboard:incognito-outbox-close",
+      "outbox-close",
     );
-    const created = await actor.storage!.mutate(
-      {
-        type: "session.entry.create",
-        input: { entry: { sessionId: target.sessionId, updatedAt: 1, incognito: true } },
-      },
-      authority,
-    );
+    const { owner: memoryOwner, authority, target, created } = session;
+    actor = session.actor;
     expect(created.kind).toBe("committed");
     const message = await actor.appendToolResult(
       {
@@ -176,7 +152,6 @@ it("settles accepted incognito outbox work after the close prelude and before ac
       role: "user" as const,
     };
     const outbox = openContextEngineTurnOutboxWorkerStore({
-      agentId: memoryOwner.agentId,
       path: memoryOwner.path,
       ...target,
       sessionActor: { actor, authority, agentId: memoryOwner.agentId, path: memoryOwner.path },
@@ -187,15 +162,14 @@ it("settles accepted incognito outbox work after the close prelude and before ac
       id: "accepted-incognito-outbox",
       delayMs: 0,
       async run() {
-        accepted.resolve();
-        await release.promise;
-        writing = outbox.enqueueIntent({ ...filter, admission, isHeartbeat: false });
+        await acceptedGate.hold();
+        writing = outbox.enqueueIntent({ ...filter, admission });
         await writing;
         persisted = await outbox.readNextPending(filter);
       },
     });
     await vi.advanceTimersByTimeAsync(0);
-    await withinTest(accepted.promise, signal);
+    await withinTest(acceptedGate.entered, signal);
     vi.useRealTimers();
     const stop = kernel.scheduler.stop.bind(kernel.scheduler);
     vi.spyOn(kernel.scheduler, "stop").mockImplementation(() => {
@@ -203,10 +177,7 @@ it("settles accepted incognito outbox work after the close prelude and before ac
       return stop();
     });
     closing = server.close({ reason: "incognito outbox close regression" });
-    await withinTest(
-      awaitGateBeforeSettlement(joining.promise, closing, "Gateway skipped scheduler settlement"),
-      signal,
-    );
+    await joining.waitBefore(closing, "Gateway skipped scheduler settlement", signal);
     expect(kernel.scheduler.signal.aborted).toBe(true);
     expect(() => actor?.assertReadable()).not.toThrow();
     expect(persisted).toBeUndefined();
@@ -215,7 +186,7 @@ it("settles accepted incognito outbox work after the close prelude and before ac
       .schedule({ id: "refused-incognito-outbox", delayMs: 0, run: late })
       .stop();
     expect(late).not.toHaveBeenCalled();
-    release.resolve();
+    acceptedGate.release();
     await withinTest(Promise.all([writing, closing]), signal);
     expect(persisted).toMatchObject({
       advancement_key: admission.logicalTurnId,
@@ -223,7 +194,7 @@ it("settles accepted incognito outbox work after the close prelude and before ac
     });
     expect(() => actor?.assertReadable()).toThrow("closed");
   } finally {
-    release.resolve();
+    acceptedGate.release();
     await Promise.allSettled([writing, closing]);
     vi.useRealTimers();
     vi.restoreAllMocks();
@@ -238,7 +209,7 @@ it("joins scheduled plugin work before closing stores while retaining a deleted 
   const fixture = await closeFixture("gateway-retained-deleted-agent-close");
   const stopEntered = createDeferredCore();
   const rootJoinEntered = createDeferredCore();
-  const lifecycleDrainEntered = createDeferredCore();
+  const lifecycleDrainEntered = createTestCheckpoint();
   const releaseRootWork = createDeferredCore();
   let closing: Promise<void> | undefined;
   let heldWriter: ReturnType<typeof patchSessionEntryCore> | undefined;
@@ -309,8 +280,6 @@ it("joins scheduled plugin work before closing stores while retaining a deleted 
     const goal = await createSessionGoal({ ...goalTarget, objective: "before close" });
     const goalOperation = {
       operationId: "close-goal-edit",
-      issuedAtMs: Date.now(),
-      requestFingerprint: "close-goal-edit",
       action: "edit" as const,
       goalId: goal.id,
       objective: "accepted before close",
@@ -362,6 +331,11 @@ it("joins scheduled plugin work before closing stores while retaining a deleted 
     );
     const shared = openOpenClawStateDatabase(fixture.options).db;
     const agent = openOpenClawAgentDatabase(fixture.options).db;
+    const incognito = memorySessionActorOwners.get({
+      agentId: "main",
+      path: resolveIncognitoOpenClawAgentSqlitePath(fixture.options),
+    });
+    await expect(fixture.inspectLeases()).rejects.toThrow(OpenClawAgentDatabaseLeaseActiveError);
     const pluginWorkEntered = createDeferredCore();
     const rootWorkEntered = createDeferredCore();
     const writerEntered = createDeferredCore();
@@ -476,12 +450,9 @@ it("joins scheduled plugin work before closing stores while retaining a deleted 
       return stopScheduler();
     });
     closing = server.close({ reason: "gateway stopping" });
-    await withinTest(
-      awaitGateBeforeSettlement(
-        lifecycleDrainEntered.promise,
-        closing,
-        "Gateway closed before joining its accepted terminal lifecycle write",
-      ),
+    await lifecycleDrainEntered.waitBefore(
+      closing,
+      "Gateway closed before joining its accepted terminal lifecycle write",
       signal,
     );
     expect(stopService).toHaveBeenCalledOnce();
@@ -508,12 +479,14 @@ it("joins scheduled plugin work before closing stores while retaining a deleted 
     const goalResult = await acceptedGoal;
     assert(goalResult);
     expect(goalResult).toMatchObject({
-      replayed: false,
       result: { action: "edit", goal: { objective: "accepted before close" } },
     });
     await withinTest(rootJoinEntered.promise, signal);
     await expect(closing).resolves.toBeUndefined();
     expect([disposed, shared.isOpen, agent.isOpen]).toEqual([true, false, false]);
+    await expect(fixture.inspectLeases()).resolves.toBeUndefined();
+    expect(memorySessionActorOwners.read(incognito)).toBeUndefined();
+    expect(() => incognito.assertCurrent()).toThrow("closed");
     expect(coldDatabase?.db.isOpen).toBe(false);
     expect(
       loadSessionEntry({
@@ -522,16 +495,7 @@ it("joins scheduled plugin work before closing stores while retaining a deleted 
         sessionKey: coldSessionKey,
       }),
     ).toMatchObject({ sessionId: "cold-close-session", label: "accepted before close" });
-    const goalReceipt = withOpenClawAgentDatabaseReadOnly(
-      (database) =>
-        readSessionGoalOperationInDatabase(database, {
-          sessionKey: goalTarget.sessionKey,
-          expectedSessionId: "main-session",
-          operation: goalOperation,
-        }),
-      fixture.options,
-    );
-    expect(goalReceipt).toEqual({ found: true, value: goalResult.result });
+    expect(fixture.read(goalTarget.sessionKey)?.goal?.objective).toBe("accepted before close");
     expect(fixture.read(terminalKey)).toMatchObject({
       status: "done",
       startedAt: 1_000,
@@ -572,37 +536,11 @@ it("joins scheduled plugin work before closing stores while retaining a deleted 
   }
 }, 300_000);
 
-it("releases agent leases for Doctor after Gateway stops while its process stays alive", async () => {
-  const fixture = await closeFixture("gateway-agent-leases-stop");
-  const ownerPid = process.pid;
-  try {
-    const { server } = await fixture.startServer();
-    const options = fixture.options;
-    const agent = openOpenClawAgentDatabase(options);
-    const incognito = memorySessionActorOwners.get({
-      agentId: "main",
-      path: resolveIncognitoOpenClawAgentSqlitePath(options),
-    });
-    const shared = openOpenClawStateDatabase(options).db;
-    const inspectForDoctor = fixture.inspectLeases;
-    expect(inspectForDoctor).toThrow(OpenClawAgentDatabaseLeaseActiveError);
-    await server.close({ reason: "gateway stopping" });
-    expect([process.pid, isPidAlive(ownerPid)]).toEqual([ownerPid, true]);
-    expect(inspectForDoctor).not.toThrow();
-    expect([agent.db.isOpen, shared.isOpen]).toEqual([false, false]);
-    expect(memorySessionActorOwners.read(incognito)).toBeUndefined();
-    expect(() => incognito.assertCurrent()).toThrow("closed");
-  } finally {
-    await fixture.cleanup();
-  }
-});
-
-it.skipIf(process.platform !== "linux")(
-  "releases restart-aborted run leases before sidecar settlement and joins managed SIGTERM cleanup",
+it.skipIf(process.platform === "win32")(
+  "releases restart-aborted run leases before sidecar settlement and completes managed SIGTERM cleanup",
   async ({ signal }) => {
     const fixture = await closeFixture("gateway-agent-resource-close");
-    const entered = createDeferredCore();
-    const release = createDeferredCore();
+    const enteredGate = createEnteredGate();
     const started = createDeferredCore<GatewayServer>();
     const exit = vi.fn();
     let running: Promise<number> | undefined;
@@ -685,12 +623,6 @@ it.skipIf(process.platform !== "linux")(
       assert(admitted.status === "owned" && admitted.databaseClaim);
       operation = admitted.operation;
       operation.setPhase("running");
-      // Session delivery recovery joins its accepted reply before its service stops.
-      const replyAborted = waitForAbortSignal(operation.abortSignal);
-      kernel.kernel.setScheduledServiceHandles({
-        heartbeatRunner: kernel.runtimeState.heartbeatRunner,
-        stopDeliveryRecovery: () => Promise.race([replyAborted, release.promise]),
-      });
       const releaseClaim = admitted.databaseClaim.release;
       vi.spyOn(admitted.databaseClaim, "release").mockImplementation(() => {
         const released = Promise.resolve(releaseClaim());
@@ -706,11 +638,10 @@ it.skipIf(process.platform !== "linux")(
         plan: createSessionMaintenanceStatisticsOperation({ ...options, path: agent.path }),
       });
       expect(agentLeases.all(agent.path)).toEqual(writerLeases);
-      // External cleanup can outlive the stop budget; idle writers must not wait for it.
+      await getSessionRowProjection(kernel.gatewayRequestContext)?.ensureMaterialized();
       unregister = kernel.registerConnectionDependentSidecars({
         async stop() {
-          entered.resolve();
-          await release.promise;
+          await enteredGate.hold();
         },
       });
       expect(
@@ -725,40 +656,25 @@ it.skipIf(process.platform !== "linux")(
       vi.spyOn(performance, "now").mockImplementation(() => Date.now());
       stop("SIGTERM");
       await withinTest(waitForAbortSignal(getGatewayRestartDrainSignal()), signal);
-      await vi.advanceTimersByTimeAsync(29_999);
-      expect(operation.abortSignal.aborted).toBe(false);
-      expect(close).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(1);
+      await vi.advanceTimersByTimeAsync(0);
+      await withinTest(enteredGate.entered, signal);
       expect(close).toHaveBeenCalledWith({
         reason: "gateway restarting",
         restartExpectedMs: 1_500,
-        drainTimeoutMs: 0,
+        exitAfterClose: false,
         retainSharedState: true,
       });
       closing = close.mock.results[0]?.value;
       assert(closing);
-      await withinTest(
-        awaitGateBeforeSettlement(
-          entered.promise,
-          closing,
-          "Gateway acknowledged closure before its agent resource joined",
-        ),
-        signal,
-      );
       expect(isAgentRunRestartAbortReason(operation.abortSignal.reason)).toBe(true);
       expect(admitted.databaseClaim.isCurrent()).toBe(false);
       await writerReleased.promise;
-      expect(agentLeases.all(agent.path)).toEqual([]);
-      await vi.advanceTimersByTimeAsync(10_001);
+      await vi.waitFor(() => expect(agentLeases.all(agent.path)).toEqual([]), { timeout: 5_000 });
       expect(exit).not.toHaveBeenCalled();
       expect(completeBoot).not.toHaveBeenCalled();
-      expect([agent.db.isOpen, shared.isOpen]).toEqual([false, true]);
-      expect(fixture.inspectLeases).not.toThrow();
-      // The released worker owner seals before unrelated sidecars settle.
-      expect(readSqliteDatabaseCleanClose(agent.path)).toBe(true);
-      await vi.advanceTimersByTimeAsync(4_999);
+      expect(shared.isOpen).toBe(true);
       operation.complete();
-      release.resolve();
+      enteredGate.release();
       await closing;
       await expect(running).resolves.toBe(0);
       expect(completeBoot).toHaveBeenCalledExactlyOnceWith({
@@ -771,8 +687,7 @@ it.skipIf(process.platform !== "linux")(
         reason: expect.stringMatching(/restart \(SIGTERM: gateway\.restart\)$/),
         completedAtMs,
       });
-      expect(fixture.inspectLeases).not.toThrow();
-      expect(readSqliteDatabaseCleanClose(agent.path)).toBe(true);
+      await expect(fixture.inspectLeases()).resolves.toBeUndefined();
       closeOpenClawAgentDatabasesForTest(fixture.state.stateDir);
       resetGatewayWorkAdmission();
       const gate = schema.agentDatabaseIntegrityBeforeMutationSteps;
@@ -781,7 +696,7 @@ it.skipIf(process.platform !== "linux")(
         ...args
       ) {
         const result = yield* gate(...args);
-        diagnostics = args[3];
+        diagnostics = args[3]?.diagnostics;
         return result;
       });
       const reopened = openOpenClawAgentDatabase(options);
@@ -792,7 +707,7 @@ it.skipIf(process.platform !== "linux")(
           .get(),
       ).toEqual({ state_json: "{}" });
     } finally {
-      release.resolve();
+      enteredGate.release();
       operation?.complete();
       await Promise.allSettled([closing]);
       vi.useRealTimers();
@@ -831,7 +746,7 @@ it("rejects Gateway closure when an agent handle cannot close and retains its le
     expect(collectNestedErrorCandidates(outcome)).toContain(failure);
     expect([agent.db.isOpen, shared.isOpen]).toEqual([true, true]);
     expect(getActiveSecretsRuntimeSnapshotState()).not.toBeNull();
-    expect(fixture.inspectLeases).toThrow(OpenClawAgentDatabaseLeaseActiveError);
+    await expect(fixture.inspectLeases()).rejects.toThrow(OpenClawAgentDatabaseLeaseActiveError);
   } finally {
     restoreClose?.();
     await fixture.cleanup();

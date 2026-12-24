@@ -1,9 +1,15 @@
 /* @vitest-environment jsdom */
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
-import { createStorageMock } from "../test-helpers/storage.ts";
-import { changedServerUiPrefs } from "./server-prefs-intent.ts";
-import { createProfilePrefsServer } from "./server-prefs.test-support.ts";
+import {
+  changedServerUiPrefs,
+  foldSidebarEntriesBase,
+  hasSidebarOrderIntent,
+} from "./server-prefs-intent.ts";
+import {
+  createProfilePrefsServer,
+  installServerPrefsStorage,
+} from "./server-prefs.test-support.ts";
 import { flushServerUiPrefs, pushServerUiPrefs, resetServerUiPrefsSync } from "./server-prefs.ts";
 import { loadSettings, patchSettings } from "./settings.ts";
 const scope = "ws://navigation";
@@ -39,16 +45,58 @@ function holdFirstReply(heldMethod = "users.prefs.set", firstOnly = true) {
 }
 const pushPins = (sidebarEntries: string[], sidebarEntriesBase: string[]) =>
   pushServerUiPrefs(a.writer, { sidebarEntries, sidebarEntriesBase }, hooks);
+installServerPrefsStorage(scope);
 beforeEach(() => {
-  vi.stubGlobal("localStorage", createStorageMock());
-  resetServerUiPrefsSync();
-  patchSettings({ gatewayUrl: scope });
   backend = createProfilePrefsServer({ a: { [pinsKey]: [usage] }, b: { [pinsKey]: [cron] } });
   a = backend.connect("a");
 });
-afterEach(() => {
-  resetServerUiPrefsSync();
-  vi.unstubAllGlobals();
+
+it("keeps duplicate observations and removals in source order when folding pins", () => {
+  expect(
+    foldSidebarEntriesBase(
+      [usage, plugins, cron, usage],
+      [systems, usage, systems],
+      [plugins, usage],
+    ),
+  ).toEqual([usage, cron, usage, systems, systems]);
+});
+
+it("compares first positions across new pins and permits repeated positions", () => {
+  const sidebarEntriesBase = [usage, cron, usage];
+  const reordered = (sidebarEntries: string[]) =>
+    hasSidebarOrderIntent({ sidebarEntriesBase, sidebarEntries });
+  expect(reordered([usage, usage, cron])).toBe(false);
+  expect(reordered([cron, plugins, usage])).toBe(true);
+  const sidebarEntries = [usage, cron, usage];
+  expect(hasSidebarOrderIntent({ sidebarEntriesBase: pair, sidebarEntries })).toBe(true);
+});
+
+it("bounds indexed reads when folding and checking ordered pins", () => {
+  const entries = Array.from({ length: 100 }, (_, index) => `route:${index}`);
+  let reads = 0;
+  const counted = () =>
+    new Proxy([...entries], {
+      get(target, key, receiver) {
+        if (typeof key === "string" && /^\d+$/.test(key)) {
+          reads++;
+        }
+        return Reflect.get(target, key, receiver);
+      },
+    });
+
+  expect(foldSidebarEntriesBase(counted(), counted(), counted())).toEqual(entries);
+  expect(reads).toBeLessThanOrEqual(10 * entries.length);
+
+  reads = 0;
+  const prefs = { sidebarEntriesBase: counted(), sidebarEntries: counted() };
+  expect(hasSidebarOrderIntent(prefs)).toBe(false);
+  expect(reads).toBeLessThanOrEqual(10 * entries.length);
+});
+
+it("honors sticky order even without entries", () => {
+  expect(hasSidebarOrderIntent({ sidebarEntriesOrder: true })).toBe(true);
+  expect(hasSidebarOrderIntent({ sidebarEntriesBase: pair })).toBe(false);
+  expect(hasSidebarOrderIntent({ sidebarEntries: pair })).toBe(false);
 });
 
 it.each(["a", "b"])("reconnect %s keeps the authenticated outbox", async (reconnectedId) => {

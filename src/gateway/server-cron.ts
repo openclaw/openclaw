@@ -1,58 +1,32 @@
-import { finiteSecondsToTimerSafeMilliseconds } from "@openclaw/normalization-core/number-coercion";
 import { captureSessionMcpRuntimeRetirement } from "../agents/agent-bundle-mcp-manager-api.js";
 import { prepareAgentRunTerminalReply } from "../agents/agent-run-terminal-reply.js";
-import {
-  listAgentIds,
-  resolveAgentEntry,
-  tryResolveAmbientOwnerAgentId,
-} from "../agents/agent-scope-config.js";
-import { abortAndDrainEmbeddedAgentRunByRunId } from "../agents/embedded-agent-runner/runs.js";
-import { abortAndDrainEmbeddedAgentRun } from "../agents/embedded-agent.js";
+import { listAgentIds, tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
+import * as embeddedRuns from "../agents/embedded-agent-runner/runs.js";
 import { loadPreparedInboundPluginRegistry } from "../agents/prepared-model-runtime.inbound-registry.js";
 import type { CliDeps } from "../cli/deps.types.js";
 import { DEFAULT_CRON_ENABLED } from "../config/cron-limits.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { resolveSessionStoreCompatibilityAgentId } from "../config/legacy.default-agent-owner.js";
-import {
-  canonicalizeMainSessionAlias,
-  resolveAgentIdFromSessionKey,
-  resolveAgentMainSessionKey,
-  resolveSystemMainSessionTarget,
-} from "../config/sessions.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { listKnownSessionStoreAgentIdsAsync } from "../config/sessions/targets-runtime.js";
 import { listConfiguredSessionStoreAgentIds } from "../config/sessions/targets.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import { redactCronCommandSummaryForExternalDelivery } from "../cron/command-output-summary.js";
-import { runCronCommandJob } from "../cron/command-runner.js";
-import { resolveCronStoredDeliveryContext } from "../cron/delivery-context.js";
-import { runCronIsolatedAgentTurn } from "../cron/isolated-agent.js";
-import { resolveCronJobBoundSessionKeys } from "../cron/job-session-bindings.js";
-import { cronScriptFailureMetadata } from "../cron/script-failure.js";
-import { CronService, type CronEvent } from "../cron/service.js";
+import { isCronExecutionIdle } from "../cron/execution-idle.js";
+import { cronScriptFailureMetadata, formatCronScriptFailure } from "../cron/script-failure.js";
+import { CronService } from "../cron/service.js";
 import { resolveCronSessionTargetSessionKey } from "../cron/session-target.js";
 import { createCronScriptRuntime } from "../cron/trigger-script.js";
-import type { CronJob } from "../cron/types.js";
+import type { CronJob, CronStoredJob } from "../cron/types.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
+import { isTruthyEnvValue } from "../infra/env.js";
 import { formatErrorMessage } from "../infra/errors.js";
-import { resolveMainScopedEventSessionKey } from "../infra/event-session-routing.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
-import {
-  resolveHeartbeatForWake,
-  resolveHeartbeatTimeoutOverrideSeconds,
-  sanitizeCronHeartbeatOverride,
-} from "../infra/heartbeat-config.js";
-import {
-  requestHeartbeat,
-  requestHeartbeatAndWait,
-  type HeartbeatWakeRequest,
-} from "../infra/heartbeat-wake.js";
+import { emitLegacyHeartbeatCronOutcome } from "../infra/heartbeat-events.js";
 import { mergeSsrFPolicies } from "../infra/net/ssrf.js";
 import { listConfiguredMessageChannels } from "../infra/outbound/channel-selection.js";
-import { withSystemEventOwner } from "../infra/system-event-ownership.js";
-import { enqueueSystemEventWithReceipt } from "../infra/system-events.js";
-import { getChildLogger, getResolvedLoggerSettings, toPinoLikeLogger } from "../logging.js";
+import { getChildLogger, getFileLogLevel, toPinoLikeLogger } from "../logging.js";
 import type {
   PluginHookCronChangedEvent,
   PluginHookGatewayCronService,
@@ -65,74 +39,58 @@ import {
   runWithGatewayIndependentRootWorkAdmission,
 } from "../process/gateway-work-admission.js";
 import { getProcessSupervisor } from "../process/supervisor/index.js";
-import {
-  normalizeAgentId,
-  resolveEventSessionKey,
-  toAgentStoreSessionKey,
-} from "../routing/session-key.js";
-import { parseAgentSessionKey } from "../sessions/session-key-utils.js";
+import { normalizeAgentId } from "../routing/session-key.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { truncateUtf16WithEllipsis } from "../shared/text-truncate.js";
-import {
-  assertAgentDatabaseAdmitted,
-  readAgentDatabaseAdmissionRefusal,
-} from "../state/agent-database-admission.js";
+import { bindAgentDatabaseAdmissionRefusalReader } from "../state/agent-database-admission.js";
+import { runCronCommandUnderSource, withCronHostProcessSource } from "./cron-command-source.js";
 import {
   createCronExitWatchers,
   type CronExitWatcherHandlers,
   type CronExitWatchers,
 } from "./cron-exit-watchers.js";
+import { captureCronJobTurnTarget } from "./cron-job-turn-target.js";
+import { assertCronOwnerSignIn } from "./cron-operator-source.js";
 import { createCronStreamWatchers, resolveStreamStopReason } from "./cron-stream-watchers.js";
 import {
   createScheduledGatewayRunner,
   fenceScheduledGatewayContextResolver,
 } from "./scheduled-run-gateway-context.js";
-import { finalizeCronCompletionAnnouncement, pickDefined } from "./server-cron-completion.js";
-import type { GatewayCronServiceContract } from "./server-cron-contract.js";
-import { drainGatewayCron } from "./server-cron-drain.js";
+import { createGatewayCronAgentDeps } from "./server-cron-agent-run.js";
+import { finalizeCronCompletionAnnouncement } from "./server-cron-completion.js";
+import type { GatewayCronState } from "./server-cron-contract.js";
 import {
+  bindCronStreamRemoval,
+  bindCronStreamUpdate,
+  drainGatewayCron,
+  withObservedCronStreamState,
+} from "./server-cron-drain.js";
+import {
+  admitGatewayCronOccurrence,
+  enqueueCronSystemEvent,
   fireOnExitJob,
   fireStreamJob,
   formatOnExitRunSummary,
+  resolveGatewayCronOriginDeliveryContext,
+  runGatewayCronSessionEvent,
 } from "./server-cron-event-dispatch.js";
-import { describeCronInferenceMigration } from "./server-cron-inference.js";
+import { createGatewayCronHeartbeatSummary } from "./server-cron-heartbeat-summary.js";
 import {
   dispatchGatewayCronFinishedNotifications,
   sendGatewayCronWebhook,
   sendGatewayCronFailureAlert,
   createGatewayCronFailureRepair,
 } from "./server-cron-notifications.js";
-import { toPluginCronJob } from "./server-cron-plugin-job.js";
-import {
-  createGatewayCronSystemJobReconciler,
-  type GatewaySystemJobReconciliationResult,
-} from "./server-cron-system-jobs.js";
+import { toCronBroadcastEvent, toPluginCronChangedEvent } from "./server-cron-plugin-job.js";
+import { createGatewayCronPublisher } from "./server-cron-publication.js";
+import { createGatewayCronTargetResolver } from "./server-cron-targets.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import {
-  invalidateSessionAutomationIndex,
+  createSessionAutomationSource,
   registerSessionAutomationSource,
   unregisterSessionAutomationSource,
 } from "./session-automation-index.js";
-import { getSessionRowProjection } from "./session-row-projection-access.js";
-
-export type GatewayCronState = {
-  cron: GatewayCronServiceContract;
-  storePath: string;
-  cronEnabled: boolean;
-  prepareExitWatcherHandoff?: () => Promise<GatewayCronExitWatcherHandoff | undefined>;
-  // The lazy proxy must preserve system-job reconciliation on the serving config.
-  reconcileExitWatchers: () => Promise<void>;
-  reconcileStreamWatchers: () => Promise<void>;
-  stopStreamWatchers: () => Promise<void>;
-  reconcileSystemJobs: () => Promise<GatewaySystemJobReconciliationResult>;
-};
-
-export type GatewayCronExitWatcherHandoff = {
-  current: () => CronExitWatchers;
-  adopt: (watchers: CronExitWatchers) => Promise<void> | void;
-  stopOwner: () => Promise<void>;
-};
 
 export function buildGatewayCronService(params: {
   scheduler: GatewayScheduler;
@@ -145,7 +103,7 @@ export function buildGatewayCronService(params: {
   resolvePluginRegistry?: () => PluginRegistry | undefined;
 }): GatewayCronState {
   const cronLogger = getChildLogger({ module: "cron" });
-  const cronServiceLogger = toPinoLikeLogger(cronLogger, getResolvedLoggerSettings().level);
+  const cronServiceLogger = toPinoLikeLogger(cronLogger, getFileLogLevel());
   const scheduledGatewayContextResolver = fenceScheduledGatewayContextResolver(
     params.resolveGatewayContext,
   );
@@ -153,128 +111,21 @@ export function buildGatewayCronService(params: {
     scheduledGatewayContextResolver,
     params.resolvePluginRegistry,
   );
-  const env = params.env ?? process.env;
-  const storePath = params.storePath;
+  const { storePath, env = process.env } = params;
   const cronEnabled =
     env.OPENCLAW_SKIP_CRON !== "1" && (params.cfg.cron?.enabled ?? DEFAULT_CRON_ENABLED);
-  // Resolve once per cron service snapshot so every webhook route shares the
-  // same explicit opt-in while omitted config keeps the guard strict.
+  const hostExecutionDisabled = isTruthyEnvValue(env.OPENCLAW_DISABLE_CRON_HOST_EXECUTION);
   const webhookSsrfPolicy = mergeSsrFPolicies(params.cfg.cron?.webhookSsrfPolicy);
 
-  const resolveCronAgent = (requested?: string | null) => {
-    const runtimeConfig = getRuntimeConfig();
-    const normalized =
-      typeof requested === "string" && requested.trim() ? normalizeAgentId(requested) : undefined;
-    const defaultAgentId = tryResolveAmbientOwnerAgentId(runtimeConfig);
-    if (
-      normalized !== undefined &&
-      normalized !== defaultAgentId &&
-      !resolveAgentEntry(runtimeConfig, normalized)
-    ) {
-      throw new Error(`cron job agent is unavailable: ${normalized}`);
-    }
-    const agentId = resolveCronJobEffectiveAgentId(
-      normalized ? { agentId: normalized } : {},
-      defaultAgentId,
+  const getStoreKey = (): string => cron.getStoreKey();
+  const { resolveCronAgent, resolveCronTarget, ...sessionEventDeps } =
+    createGatewayCronTargetResolver(
+      env,
+      cronLogger,
+      scheduledGatewayContextResolver,
+      getStoreKey,
+      (): readonly CronStoredJob[] | undefined => cron.getLoadedJobs(),
     );
-    assertAgentDatabaseAdmitted(agentId, { env });
-    return { agentId, cfg: runtimeConfig };
-  };
-
-  const resolveCronSessionKey = (paramsValue: {
-    runtimeConfig: OpenClawConfig;
-    agentId: string;
-    requestedSessionKey?: string | null;
-  }) => {
-    const requested = paramsValue.requestedSessionKey?.trim();
-    const candidate = toAgentStoreSessionKey({
-      agentId: paramsValue.agentId,
-      requestKey: requested,
-      mainKey: paramsValue.runtimeConfig.session?.mainKey,
-    });
-    const canonical = canonicalizeMainSessionAlias({
-      cfg: paramsValue.runtimeConfig,
-      agentId: paramsValue.agentId,
-      sessionKey: candidate,
-    });
-    if (canonical !== "global") {
-      const sessionAgentId = resolveAgentIdFromSessionKey(canonical);
-      if (normalizeAgentId(sessionAgentId) !== normalizeAgentId(paramsValue.agentId)) {
-        return resolveAgentMainSessionKey({
-          cfg: paramsValue.runtimeConfig,
-          agentId: paramsValue.agentId,
-        });
-      }
-    }
-    return (
-      resolveMainScopedEventSessionKey({
-        cfg: paramsValue.runtimeConfig,
-        sessionKey: canonical,
-        agentId: paramsValue.agentId,
-      }) ?? canonical
-    );
-  };
-
-  const resolveCronTarget = (opts?: {
-    agentId?: string | null;
-    sessionKey?: string | null;
-    preserveUntargeted?: boolean;
-  }) => {
-    const requestedAgentId =
-      typeof opts?.agentId === "string" && opts.agentId.trim()
-        ? normalizeAgentId(opts.agentId)
-        : undefined;
-    const requestedSessionKey =
-      typeof opts?.sessionKey === "string" && opts.sessionKey.trim() ? opts.sessionKey : undefined;
-    if (opts?.preserveUntargeted && !requestedAgentId && !requestedSessionKey) {
-      return { runtimeConfig: getRuntimeConfig(), agentId: undefined, sessionKey: undefined };
-    }
-    if (!requestedAgentId && !requestedSessionKey) {
-      const runtimeConfig = getRuntimeConfig();
-      return { runtimeConfig, ...resolveSystemMainSessionTarget(runtimeConfig) };
-    }
-
-    // Derive from canonical agent-prefixed keys only. Relative keys intentionally
-    // fall through to the configured default instead of hardcoding "main".
-    const derivedAgentId =
-      requestedSessionKey && parseAgentSessionKey(requestedSessionKey)
-        ? resolveAgentIdFromSessionKey(requestedSessionKey)
-        : undefined;
-    const { agentId, cfg: runtimeConfig } = resolveCronAgent(requestedAgentId ?? derivedAgentId);
-    const resolvedSessionKey = resolveCronSessionKey({
-      runtimeConfig,
-      agentId,
-      requestedSessionKey,
-    });
-    const sessionKey =
-      resolvedSessionKey && runtimeConfig.session?.scope === "global"
-        ? resolveEventSessionKey(
-            resolvedSessionKey,
-            runtimeConfig.session?.mainKey,
-            runtimeConfig.session?.scope,
-          )
-        : resolvedSessionKey;
-    return { runtimeConfig, agentId, sessionKey };
-  };
-
-  const resolveCronHeartbeatWake = (opts: HeartbeatWakeRequest): HeartbeatWakeRequest => {
-    const { agentId, sessionKey } = resolveCronTarget({
-      ...opts,
-      preserveUntargeted: opts.source !== "manual",
-    });
-    // Untargeted monitor ticks resolve their configured session in the runner.
-    const useConfiguredSession = opts.source === "interval" && !opts.sessionKey?.trim();
-    return {
-      source: opts.source,
-      intent: opts.intent,
-      reason: opts.reason,
-      agentId,
-      sessionKey: useConfiguredSession ? undefined : sessionKey,
-      heartbeat: sanitizeCronHeartbeatOverride(opts.heartbeat),
-      ...(opts.scheduledEveryMs !== undefined ? { scheduledEveryMs: opts.scheduledEveryMs } : {}),
-      ...(opts.tasks?.length ? { tasks: opts.tasks } : {}),
-    };
-  };
 
   const defaultAgentId = tryResolveAmbientOwnerAgentId(params.cfg);
   const resolveSessionStorePath = (agentId?: string) =>
@@ -283,9 +134,9 @@ export function buildGatewayCronService(params: {
     });
   const sessionStorePath = resolveSessionStorePath(defaultAgentId);
   const cronTriggersEnabled = params.cfg.cron?.triggers?.enabled !== false;
-  const scriptRuntime = cronTriggersEnabled
+  const cronScriptsEnabled = cronTriggersEnabled && !hostExecutionDisabled;
+  const scriptRuntime = cronScriptsEnabled
     ? createCronScriptRuntime({
-        config: params.cfg,
         loadPluginRegistry: loadPreparedInboundPluginRegistry,
         resolveGatewayContext: scheduledGatewayContextResolver,
       })
@@ -300,8 +151,6 @@ export function buildGatewayCronService(params: {
       config: getRuntimeConfig(),
       getCron: () => cron as PluginHookGatewayCronService,
     };
-    // Hook execution is detached from the cron mutation/tick that emitted it.
-    // Keep the whole plugin callback visible until its user-state effects settle.
     void runInDetachedAsyncContext(() =>
       runWithGatewayIndependentRootWorkAdmission(async () => {
         await runSchedulerOwned(() => hookRunner.runCronChanged(evt, hookCtx));
@@ -314,7 +163,6 @@ export function buildGatewayCronService(params: {
     );
   };
 
-  // Built after cron so watcher exit callbacks can call back into the service.
   let exitWatchers: CronExitWatchers | undefined;
   let exitWatcherReconciliations = 0;
   let streamWatcherReconciliations = 0;
@@ -335,10 +183,27 @@ export function buildGatewayCronService(params: {
       exitWatcherHandoffReady = undefined;
     }
   };
-  // Bumped when a direct watcher route begins; fences reconcile's async list
-  // snapshot against mutations that commit inside the list await.
   let streamWatcherMutationRevision = 0;
   let streamWatchersStopped = false;
+  let sandboxStreams:
+    | Promise<ReturnType<typeof import("./cron-stream-sandbox.js").createCronStreamSandboxExecutor>>
+    | undefined;
+  const getSandboxStreams = () =>
+    (sandboxStreams ??= import("./cron-stream-sandbox.js").then(
+      ({ createCronStreamSandboxExecutor }) =>
+        createCronStreamSandboxExecutor({
+          scheduler: params.scheduler,
+          storePath,
+          storeKey: getStoreKey(),
+          resolveGatewayContext: scheduledGatewayContextResolver,
+          getJob: (id) => cron.getJob(id),
+          assertCurrent: () => {
+            if (streamWatchersStopped || !cronEnabled || !cronTriggersEnabled) {
+              throw new Error("Sandbox stream execution is no longer enabled.");
+            }
+          },
+        }),
+    ));
   const reconcileExitWatchers = async () => {
     const revision = ++exitWatcherMutationRevision;
     exitWatcherReconciliations += 1;
@@ -350,7 +215,7 @@ export function buildGatewayCronService(params: {
       if (exitWatchersStopped || revision !== exitWatcherMutationRevision) {
         return;
       }
-      if (cronEnabled) {
+      if (cronEnabled && !hostExecutionDisabled) {
         exitWatchers.reconcile(jobs);
       } else {
         await exitWatchers.cancelAll();
@@ -370,11 +235,10 @@ export function buildGatewayCronService(params: {
       }
       const revision = streamWatcherMutationRevision;
       const jobs = await cron.list({ includeDisabled: true });
-      // Mutations route their own exact job; do not let an older sweep retire it.
       if (streamWatchersStopped || revision !== streamWatcherMutationRevision) {
         return;
       }
-      await watchers.reconcile(jobs, cronEnabled && cronTriggersEnabled, cronTriggersEnabled);
+      await watchers.reconcile(jobs, cronEnabled, cronTriggersEnabled);
     } catch (err) {
       cronLogger.warn({ err: String(err) }, "cron-stream: reconcile failed");
     } finally {
@@ -384,7 +248,6 @@ export function buildGatewayCronService(params: {
 
   const routeStreamWatcherMutation = async (
     jobId: string,
-    job: CronJob | undefined,
     action: "added" | "updated" | "removed" | "finished",
   ) => {
     const watchers = streamWatchers;
@@ -394,84 +257,109 @@ export function buildGatewayCronService(params: {
     streamWatcherMutationRevision += 1;
     streamWatcherReconciliations += 1;
     try {
-      if (action === "removed") {
+      const job = action === "removed" ? undefined : cron.getJob(jobId);
+      if (!job) {
         await watchers.stop(jobId, "removed");
         return;
       }
-      if (
-        job?.schedule.kind === "stream" &&
-        job.enabled &&
-        !job.state.streamRestartExhausted &&
-        cronEnabled &&
-        cronTriggersEnabled
-      ) {
+      const reason = resolveStreamStopReason(job, cronEnabled, cronTriggersEnabled);
+      if (reason) {
+        await watchers.stop(jobId, reason, job);
+      } else {
         await watchers.start(job);
-        return;
       }
-      const reason = resolveStreamStopReason({
-        triggersEnabled: cronTriggersEnabled,
-        cronEnabled,
-        restartExhausted: job?.state.streamRestartExhausted === true,
-        isStream: job?.schedule.kind === "stream",
-      });
-      await watchers.stop(jobId, reason, job);
     } finally {
       streamWatcherReconciliations -= 1;
     }
   };
 
-  // Cron job changes flip session automation badges; push refreshed rows so
-  // subscribed session lists update without waiting for unrelated session events.
-  const broadcastCronBoundSessionChanges = (evt: CronEvent) => {
-    const job = evt.job ?? cron.getJob(evt.jobId);
-    if (!job) {
-      return;
-    }
-    const boundKeys = resolveCronJobBoundSessionKeys(job, {
-      cfg: getRuntimeConfig(),
-      defaultAgentId: cron.getDefaultAgentId(),
-    });
-    for (const sessionKey of boundKeys) {
-      const context = scheduledGatewayContextResolver?.();
-      const projection = getSessionRowProjection(context);
-      const publish = () =>
-        params.broadcast(
-          "sessions.changed",
-          {
-            sessionKey,
-            reason: "cron-binding",
-            ts: Date.now(),
-          },
-          { dropIfSlow: true },
-        );
-      if (projection) {
-        void (async () => {
-          do {
-            await projection.ensureMaterialized();
-          } while (projection.needsMaterialization);
-          if (scheduledGatewayContextResolver?.() === context) {
-            publish();
-          }
-        })().catch((error: unknown) =>
-          cronLogger.warn({ error }, "Cron session publication failed"),
-        );
-      } else {
-        publish();
+  const publishCronInventoryChange = createGatewayCronPublisher({
+    broadcast: params.broadcast,
+    getCron: () => cron,
+    resolveGatewayContext: scheduledGatewayContextResolver,
+    logger: cronLogger,
+  });
+
+  const heartbeatSummary = createGatewayCronHeartbeatSummary({
+    storePath,
+    prepareStoreKey: () => cron.prepareStoreKey(),
+    isStopped: () => stopped,
+  });
+  const readHeartbeatSummary = (cfg: OpenClawConfig) => heartbeatSummary.read(cfg);
+  const legacyMonitorJobs = new Map<string, CronJob>();
+  let legacyProjectionClosed = false;
+  let legacyProjectionRevision = 0;
+  const refreshLegacyMonitorProjection = async () => {
+    const revision = ++legacyProjectionRevision;
+    const cfg = getRuntimeConfig();
+    try {
+      const jobs = await readHeartbeatSummary(cfg);
+      if (
+        legacyProjectionClosed ||
+        revision !== legacyProjectionRevision ||
+        cfg !== getRuntimeConfig()
+      ) {
+        return;
       }
+      legacyMonitorJobs.clear();
+      for (const job of jobs) {
+        legacyMonitorJobs.set(job.id, job);
+      }
+    } catch (error) {
+      cronLogger.warn({ error }, "Legacy heartbeat diagnostics could not read automation state");
     }
   };
-
+  const readAgentDatabaseAdmissionRefusal = bindAgentDatabaseAdmissionRefusalReader({ env });
   const cron = new CronService({
     env,
+    retiringOpenClawIdLineage: () =>
+      params.resolveGatewayContext?.()?.openclawIdService?.retiringScheduleLineage(),
+    resumeOpenClawIdSuspension: async () => {
+      const context = params.resolveGatewayContext?.();
+      if (params.resolveGatewayContext && !context) {
+        throw new Error("Gateway scheduler context is unavailable during reset recovery");
+      }
+      await context?.openclawIdService?.resumeResetSuspension();
+    },
+    onProvisionedJobsReloaded: async () => {
+      await Promise.all([
+        reconcileExitWatchers(),
+        reconcileStreamWatchers(),
+        started ? refreshLegacyMonitorProjection() : undefined,
+      ]);
+    },
+    isExecutionIdle: (job, ownSessionKey, ownReplyOperation) => {
+      const cfg = getRuntimeConfig();
+      const agentId = resolveCronJobEffectiveAgentId(job, tryResolveAmbientOwnerAgentId(cfg));
+      return Boolean(
+        agentId && isCronExecutionIdle(cfg, job, agentId, ownSessionKey, ownReplyOperation),
+      );
+    },
+    resolveUserTimezone: () => getRuntimeConfig().agents?.defaults?.userTimezone,
     scheduler: params.scheduler,
     storePath,
     cronEnabled,
     cronConfig: params.cfg.cron,
-    describeJobLoadWarning: (job) => describeCronInferenceMigration(getRuntimeConfig(), job),
+    hostExecutionDisabled,
     listConfiguredChannels: () => listConfiguredMessageChannels(getRuntimeConfig()),
+    admitScheduledOccurrence: async ({ job }) => {
+      await assertCronOwnerSignIn(job, scheduledGatewayContextResolver?.());
+      return await admitGatewayCronOccurrence(job, resolveCronAgent);
+    },
     ...(scriptRuntime ? { evaluateCronTrigger: scriptRuntime.evaluateTrigger } : {}),
     ...(defaultAgentId ? { defaultAgentId } : {}),
     resolveDefaultAgentId: () => tryResolveAmbientOwnerAgentId(getRuntimeConfig()),
+    resolveSessionEventTarget: resolveCronTarget,
+    captureSessionEventTarget: async (job) => {
+      const { agentId, sessionKey } = resolveCronTarget({
+        agentId: job.agentId,
+        sessionKey: resolveCronSessionTargetSessionKey(job.sessionTarget) ?? job.sessionKey,
+      });
+      const context = scheduledGatewayContextResolver?.();
+      return agentId && sessionKey && context
+        ? await captureCronJobTurnTarget({ job, agentId, sessionKey, context, purpose: "followup" })
+        : undefined;
+    },
     resolveSessionStoreAgentIds: async () => {
       const cfg = getRuntimeConfig();
       try {
@@ -486,76 +374,26 @@ export function buildGatewayCronService(params: {
     },
     isAgentAvailable: (agentId, facts) =>
       !facts.deletionBlocked &&
-      !readAgentDatabaseAdmissionRefusal(agentId, { env }) &&
+      !readAgentDatabaseAdmissionRefusal(agentId) &&
       listAgentIds(getRuntimeConfig()).some((id) => normalizeAgentId(id) === agentId),
     resolveSessionStorePath,
     sessionStorePath,
-    enqueueSystemEvent: (text, opts) => {
-      const { agentId, sessionKey } = resolveCronTarget(opts);
-      if (!agentId || !sessionKey) {
-        throw new Error("Cron system event target did not resolve an owner and session key.");
-      }
-      const remove = enqueueSystemEventWithReceipt(
-        text,
-        withSystemEventOwner(
-          {
-            sessionKey,
-            contextKey: opts?.contextKey,
-            deliveryContext: opts?.deliveryContext,
-          },
-          agentId,
-        ),
-      );
-      return remove ? { accepted: true, remove } : { accepted: false };
-    },
-    resolveOriginDeliveryContext: (opts) => {
-      // Global scope removes the key's agent prefix; retain the selected store owner.
-      const { runtimeConfig, agentId, sessionKey } = resolveCronTarget({
-        ...opts,
-        preserveUntargeted: true,
-      });
-      if (!sessionKey) {
-        return undefined;
-      }
-      return resolveCronStoredDeliveryContext({ cfg: runtimeConfig, agentId, sessionKey });
-    },
+    enqueueSystemEvent: (text, opts) => enqueueCronSystemEvent(text, opts, resolveCronTarget(opts)),
+    runSessionEvent: (request) => runGatewayCronSessionEvent(request, resolveCronTarget, storePath),
+    resolveOriginDeliveryContext: (opts) =>
+      resolveGatewayCronOriginDeliveryContext(opts, resolveCronTarget),
     runSchedulerOwned,
-    requestHeartbeat: (opts) => requestHeartbeat(resolveCronHeartbeatWake(opts)),
-    requestHeartbeatAndWait: (opts, lifecycle) =>
-      requestHeartbeatAndWait(resolveCronHeartbeatWake(opts), lifecycle),
-    resolveHeartbeatTimeoutMs: (opts) => {
-      const { agentId, cfg: runtimeConfig } = resolveCronAgent(opts.agentId);
-      const heartbeat = resolveHeartbeatForWake({
-        cfg: runtimeConfig,
-        agentId,
-        requestedHeartbeat: opts.heartbeat,
-        source: opts.source,
-      });
-      const timeoutMs = finiteSecondsToTimerSafeMilliseconds(
-        resolveHeartbeatTimeoutOverrideSeconds(runtimeConfig, heartbeat),
-      );
-      return timeoutMs === 0 ? undefined : timeoutMs;
-    },
-    runIsolatedAgentJob: async (request) => {
-      const { job } = request;
-      const { agentId, cfg: runtimeConfig } = resolveCronAgent(job.agentId);
-      const sessionKey = resolveCronSessionTargetSessionKey(job.sessionTarget) ?? `cron:${job.id}`;
-      return await runCronIsolatedAgentTurn({
-        ...request,
-        cfg: runtimeConfig,
-        deps: params.deps,
-        agentId,
-        sessionKey,
-        trigger: "cron",
-        lane: "cron",
-      });
-    },
-    runCommandJob: async ({ job, abortSignal, deliveryAttemptFence }) => {
-      const result = await runCronCommandJob({
-        job,
-        abortSignal,
-        nowMs: Date.now,
-      });
+    ...sessionEventDeps,
+    ...createGatewayCronAgentDeps({
+      deps: params.deps,
+      storePath,
+      resolveCronAgent,
+      resolveGatewayContext: scheduledGatewayContextResolver,
+      resolvePluginRegistry: params.resolvePluginRegistry,
+    }),
+    runCommandJob: async (run) => {
+      const { job, abortSignal, deliveryAttemptFence } = run;
+      const result = await runCronCommandUnderSource(run, scheduledGatewayContextResolver);
       const completion = await finalizeCronCompletionAnnouncement({
         deliveryAttemptFence,
         job,
@@ -583,13 +421,8 @@ export function buildGatewayCronService(params: {
         ssrfPolicy: webhookSsrfPolicy,
       });
     },
-    runScriptJob: async ({
-      job,
-      streamBatch,
-      abortSignal,
-      executionIdentity,
-      deliveryAttemptFence,
-    }) => {
+    runScriptJob: async (request) => {
+      const { job, abortSignal, deliveryAttemptFence } = request;
       if (!scriptRuntime || job.payload.kind !== "script") {
         return {
           status: "error",
@@ -597,17 +430,11 @@ export function buildGatewayCronService(params: {
           ...cronScriptFailureMetadata("payload", "runtime_unavailable"),
         };
       }
-      const execution = await scriptRuntime.executePayload({
-        job,
-        streamBatch,
-        abortSignal,
-        executionIdentity,
-        deliveryAttemptFence,
-      });
+      const execution = await scriptRuntime.executePayload(request);
       if (execution.kind === "error") {
         return {
           status: "error",
-          error: `cron script payload failed (${execution.code}): ${execution.error}`,
+          error: formatCronScriptFailure("payload", execution.code, execution.error),
           ...cronScriptFailureMetadata("payload", execution.code),
         };
       }
@@ -624,6 +451,8 @@ export function buildGatewayCronService(params: {
       const base = {
         status: "ok" as const,
         notify,
+        result: execution.result,
+        checks: execution.checks,
         wake: execution.wake,
         stateChanged: execution.stateChanged,
         ...(execution.stateChanged ? { state: execution.state } : {}),
@@ -633,6 +462,7 @@ export function buildGatewayCronService(params: {
         deliveryAttemptFence,
         job,
         text: job.sessionTarget === "main" ? undefined : notify,
+        runSessionKey: execution.sessionKey,
         suppressionReason:
           preparedNotify.terminalReply.disposition === "silent" ? "silent" : undefined,
         runStartedAtMs: job.state.runningAtMs,
@@ -660,8 +490,8 @@ export function buildGatewayCronService(params: {
         reason: "cron_timeout",
       };
       const result = await (execution.runId
-        ? abortAndDrainEmbeddedAgentRunByRunId({ ...cleanup, runId: execution.runId })
-        : abortAndDrainEmbeddedAgentRun(cleanup));
+        ? embeddedRuns.abortAndDrainEmbeddedAgentRunByRunId({ ...cleanup, runId: execution.runId })
+        : embeddedRuns.abortAndDrainEmbeddedAgentRun(cleanup));
       if (!result) {
         cronLogger.warn(
           { jobId: job.id, sessionId: execution.sessionId, sessionKey: execution.sessionKey },
@@ -712,46 +542,39 @@ export function buildGatewayCronService(params: {
     ...createGatewayCronFailureRepair(params.cfg, scheduledGatewayContextResolver),
     log: toPinoLikeLogger(
       getChildLogger({ module: "cron", storeKey: storePath }),
-      getResolvedLoggerSettings().level,
+      getFileLogLevel(),
     ),
-    onEvent: (evt) => {
-      // Any job/store change can alter session automation bindings, including
-      // in-place enable flips during runs; the index publishes only binding deltas.
-      invalidateSessionAutomationIndex();
+    stopSuspendedWatcher: async (job) => {
+      if (cron.getJob(job.id)?.openClawIdSuspension) {
+        cancelDisabledExitWatcher(job);
+        if (job.schedule.kind === "stream") {
+          await routeStreamWatcherMutation(job.id, "updated");
+        }
+      }
+    },
+    onDefinitionChange: publishCronInventoryChange,
+    onEvent: (evt, eventContext) => {
       const jobSnapshot = evt.job ?? cron.getJob(evt.jobId);
+      if (legacyMonitorJobs.has(evt.jobId)) {
+        legacyProjectionRevision += 1;
+        if (evt.action === "removed") {
+          legacyMonitorJobs.delete(evt.jobId);
+        } else if (jobSnapshot) {
+          legacyMonitorJobs.set(evt.jobId, jobSnapshot);
+        }
+        if (evt.action === "finished") {
+          emitLegacyHeartbeatCronOutcome(evt);
+        }
+      } else if (evt.action === "added") {
+        void refreshLegacyMonitorProjection();
+      }
       const scopedSessionKey =
         jobSnapshot?.owner?.sessionKey ??
         (jobSnapshot && resolveCronSessionTargetSessionKey(jobSnapshot.sessionTarget)) ??
         jobSnapshot?.sessionKey ??
         evt.sessionKey;
       const scopedAgentId = jobSnapshot?.owner?.agentId ?? jobSnapshot?.agentId;
-      // Views fetch definitions and run details on demand; the sidebar only needs
-      // attention state. Keep the full event for hooks and notifications below.
-      const {
-        job: eventJob,
-        summary: _summary,
-        diagnostics: _diagnostics,
-        delivery: _delivery,
-        ...event
-      } = evt;
-      const payload = {
-        ...event,
-        ...(eventJob
-          ? {
-              job: {
-                ...pickDefined(eventJob, ["id", "name", "agentId", "enabled", "updatedAtMs"]),
-                state: pickDefined(eventJob.state, [
-                  "nextRunAtMs",
-                  "lastRunAtMs",
-                  "lastRunStatus",
-                  "lastStatus",
-                  "runningAtMs",
-                  "autoDisabled",
-                ]),
-              },
-            }
-          : {}),
-      };
+      const payload = toCronBroadcastEvent(evt);
       params.broadcast("cron", payload, {
         dropIfSlow: true,
         ...(scopedSessionKey
@@ -761,59 +584,11 @@ export function buildGatewayCronService(params: {
             }
           : {}),
       });
-      // Build hook event from CronEvent. The job snapshot is carried on the
-      // internal event so it's available even for "removed" actions where
-      // getJob() would return undefined. `delivery` and `usage` are
-      // intentionally omitted — they contain internal channel/token detail
-      // that is not part of the public plugin SDK surface.
-      // Resolve job snapshot from the event or live service so top-level
-      // convenience fields (sessionTarget, agentId) are always populated
-      // when the job is known.
-      const pluginJob = jobSnapshot ? toPluginCronJob(jobSnapshot) : undefined;
-      const hookSummary =
-        jobSnapshot?.payload?.kind === "command" && typeof evt.summary === "string"
-          ? redactCronCommandSummaryForExternalDelivery(evt.summary)
-          : evt.summary;
-      const hookEvt: PluginHookCronChangedEvent = {
-        action: evt.action,
-        jobId: evt.jobId,
-        ...(pluginJob ? { job: pluginJob } : {}),
-        // Top-level routing fields so plugins don't have to dig into job.
-        sessionTarget: jobSnapshot?.sessionTarget,
-        agentId: jobSnapshot?.agentId,
-        ...pickDefined(evt, [
-          "runAtMs",
-          "durationMs",
-          "status",
-          "completionStatus",
-          "error",
-          "delivered",
-          "deliveryStatus",
-          "deliveryError",
-          "deliverySuppressionReason",
-          "sessionId",
-          "sessionKey",
-          "runId",
-          "nextRunAtMs",
-          "model",
-          "provider",
-        ]),
-        ...(hookSummary !== undefined ? { summary: hookSummary } : {}),
-      };
-      runCronChangedHook(hookEvt);
-      // Re-arm / cancel scheduler-owned process watchers when the job set changes.
+      runCronChangedHook(toPluginCronChangedEvent(evt, jobSnapshot));
       if (evt.action === "added" || evt.action === "updated" || evt.action === "removed") {
-        broadcastCronBoundSessionChanges(evt);
         void reconcileExitWatchers();
-        // cron.update and cron.add (including declarative convergence) route
-        // lifecycle after the mutation. Ignoring state-only update events keeps
-        // owner status/counter persistence from recursively restarting its process.
         if (evt.action !== "updated") {
-          void routeStreamWatcherMutation(
-            evt.jobId,
-            evt.job ?? cron.getJob(evt.jobId),
-            evt.action,
-          ).catch((err: unknown) => {
+          void routeStreamWatcherMutation(evt.jobId, evt.action).catch((err: unknown) => {
             cronLogger.warn(
               { err: formatErrorMessage(err), jobId: evt.jobId },
               "cron-stream: route failed",
@@ -821,27 +596,21 @@ export function buildGatewayCronService(params: {
           });
         }
       } else if (evt.action === "finished") {
-        // Runs can flip enabled without an "updated" event (one-shot success,
-        // trigger.once, schedule-error auto-disable); refresh badges then too.
-        // Fully deleted jobs emit their own "removed" event instead.
-        const finishedJob = evt.job ?? cron.getJob(evt.jobId);
-        if (finishedJob?.enabled === false) {
-          broadcastCronBoundSessionChanges(evt);
-          void routeStreamWatcherMutation(evt.jobId, finishedJob, "finished").catch(
-            (err: unknown) => {
-              cronLogger.warn(
-                { err: formatErrorMessage(err), jobId: evt.jobId },
-                "cron-stream: route failed",
-              );
-            },
-          );
+        if (jobSnapshot?.enabled === false) {
+          void routeStreamWatcherMutation(evt.jobId, "finished").catch((err: unknown) => {
+            cronLogger.warn(
+              { err: formatErrorMessage(err), jobId: evt.jobId },
+              "cron-stream: route failed",
+            );
+          });
         }
       }
       if (evt.action === "finished") {
-        const job = evt.job ?? cron.getJob(evt.jobId);
         dispatchGatewayCronFinishedNotifications({
           evt,
-          job,
+          job: jobSnapshot,
+          ...eventContext,
+          resolveCronAgent,
           logger: cronServiceLogger,
           webhookToken: params.cfg.cron?.webhookToken,
           ssrfPolicy: webhookSsrfPolicy,
@@ -851,11 +620,16 @@ export function buildGatewayCronService(params: {
   });
 
   const exitWatcherHandlers = {
+    runUnderSource: (job, sourceGuard, run) =>
+      withCronHostProcessSource(
+        { job, deliveryAttemptFence: null, sourceGuard },
+        scheduledGatewayContextResolver,
+        run,
+      ),
     getDefaultAgentId: () => cron.getDefaultAgentId(),
+    getJob: (id) => cron.getJob(id),
     getProcessSupervisor,
     fireOnExit: async (job, exit, controls) => {
-      // Reload adopts children before draining the previous scheduler. Its
-      // global run cancellation must finish before this owner admits their exits.
       if (
         exitWatcherHandoffReady &&
         !(await racePromiseWithAbortSignal(exitWatcherHandoffReady.result.promise, controls.signal))
@@ -873,8 +647,8 @@ export function buildGatewayCronService(params: {
         terminalExitCompletionTokens.set(job.id, completionToken);
         controls.onTerminalWriteStarted();
         try {
-          // Consume an already-owned exit during drain without admitting a new payload.
           await cron.updateWithPrecondition(job.id, { enabled: false }, completionToken, {
+            watchedCommandExited: true,
             commitGuard: controls.commitGuard,
           });
           controls.onReserved();
@@ -908,7 +682,6 @@ export function buildGatewayCronService(params: {
     updateWatcherState: async (job, patch) =>
       await runWithGatewayIndependentRootWorkAdmission(async () => {
         try {
-          // A retired watch must not write failure state onto its replacement.
           return await cron.updateWithPrecondition(job.id, { state: patch }, (current) => {
             if (
               !current.enabled ||
@@ -919,7 +692,6 @@ export function buildGatewayCronService(params: {
             }
           });
         } catch {
-          // Stale watcher identity is a no-op, not an error to surface.
           return undefined;
         }
       }, "cron:watcher-state"),
@@ -927,17 +699,18 @@ export function buildGatewayCronService(params: {
   } satisfies CronExitWatcherHandlers;
   exitWatchers = createCronExitWatchers(exitWatcherHandlers, params.scheduler);
   const streamWatchers = createCronStreamWatchers({
+    hostExecutionDisabled,
+    resolveGatewayContext: scheduledGatewayContextResolver,
     getDefaultAgentId: () => cron.getDefaultAgentId(),
+    getJob: (id) => cron.getJob(id),
     scheduler: params.scheduler,
     getProcessSupervisor,
-    updateState: async (jobId, patch, streamScheduleKey, streamSourceIdentity) => {
-      return await cron.updateExternalState(jobId, streamScheduleKey, streamSourceIdentity, patch);
-    },
+    spawnSandboxSource: async (input) => (await getSandboxStreams()).spawn(input),
+    updateState: (jobId, patch, streamScheduleKey, streamSourceIdentity) =>
+      cron.updateExternalState(jobId, streamScheduleKey, streamSourceIdentity, patch),
     retireSource: async (jobId, streamScheduleKey, streamSourceIdentity) =>
       await cron.retireExternalStreamSource(jobId, streamScheduleKey, streamSourceIdentity),
-    updateCounters: async (jobId, counters) => {
-      await cron.updateExternalCounters(jobId, counters);
-    },
+    updateCounters: (jobId, counters) => cron.updateExternalCounters(jobId, counters),
     recordFailure: async (jobId, error, patch, streamScheduleKey, streamSourceIdentity) => {
       await cron.recordExternalFailure(jobId, error, patch, {
         scheduleKey: streamScheduleKey,
@@ -950,7 +723,6 @@ export function buildGatewayCronService(params: {
           fireStreamJob(job, {
             run: async (jobId, onDisposition) => {
               const result = await cron.run(jobId, "force", {
-                evaluateTrigger: true,
                 streamBatch: batch,
                 streamScheduleKey,
                 streamSourceIdentity,
@@ -967,7 +739,6 @@ export function buildGatewayCronService(params: {
     if (job.enabled || job.schedule.kind !== "on-exit") {
       return;
     }
-    // An operator disable wins over a completion retained during owner handoff.
     exitWatcherMutationRevision += 1;
     exitWatchers?.cancel(job.id);
   };
@@ -978,31 +749,13 @@ export function buildGatewayCronService(params: {
     if (options?.enabledExplicit && !input.enabled) {
       cancelDisabledExitWatcher(addedJob);
     }
-    await routeStreamWatcherMutation(addedJob.id, addedJob, "added");
-    return result;
+    await routeStreamWatcherMutation(addedJob.id, "added");
+    const observed = withObservedCronStreamState(cron, addedJob);
+    return "job" in result ? { ...result, ...observed, job: observed } : observed;
   };
-  const settleStopAfterCommittedUpdate = async (
-    jobId: string,
-    lifecycleStop: Promise<PromiseSettledResult<void>[]> | undefined,
-  ) => {
-    const [settled] = (await lifecycleStop) ?? [];
-    if (settled?.status === "rejected") {
-      // The durable update already committed and the owner persisted its own
-      // terminal stream diagnostic. Failing the caller here would claim a
-      // rollback that never happened; routeLiveStreamJobLogged below retries teardown.
-      cronLogger.warn(
-        { jobId, err: String(settled.reason) },
-        "cron-stream: source teardown failed after committed update",
-      );
-    }
-  };
-  // Watcher routing after a committed mutation is lifecycle repair, not part
-  // of the mutation result: a stubborn child failing again must not turn an
-  // already-persisted change into a caller-visible error.
   const routeLiveStreamJobLogged = async (jobId: string) => {
     try {
-      const current = cron.getJob(jobId);
-      await routeStreamWatcherMutation(jobId, current, current ? "updated" : "removed");
+      await routeStreamWatcherMutation(jobId, "updated");
     } catch (error) {
       cronLogger.warn(
         { jobId, err: String(error) },
@@ -1010,64 +763,35 @@ export function buildGatewayCronService(params: {
       );
     }
   };
-  const updateCronWithPrecondition = cron.updateWithPrecondition.bind(cron);
-  const updateWithWatchers = async (
-    jobId: string,
-    patch: Parameters<CronService["update"]>[1],
-    opts?: Parameters<CronService["update"]>[2],
-    precondition?: Parameters<CronService["updateWithPrecondition"]>[2],
-  ) => {
-    let lifecycleStop: Promise<PromiseSettledResult<void>[]> | undefined;
-    const routeAfterValidation = (current: CronJob, nowMs: number) => {
-      const stop = streamWatchers.stopBeforeUpdate(current, patch, nowMs, params.cfg.cron);
-      lifecycleStop = stop ? Promise.allSettled([stop]) : undefined;
-    };
-    const beforeUpdate = precondition
-      ? async (current: CronJob, nowMs: number) => {
-          await precondition(current, nowMs);
-          routeAfterValidation(current, nowMs);
-        }
-      : routeAfterValidation;
-    try {
-      const result = await updateCronWithPrecondition(jobId, patch, beforeUpdate, opts);
-      if (
-        patch.enabled === false &&
-        (!precondition || terminalExitCompletionTokens.get(jobId) !== precondition)
-      ) {
-        cancelDisabledExitWatcher(result);
+  const reauthorize = cron.reauthorizeOpenClawIdJobs.bind(cron);
+  cron.reauthorizeOpenClawIdJobs = async (jobs, assertCurrent) => {
+    const result = await reauthorize(jobs, assertCurrent);
+    for (const { id, enabled } of result.restored) {
+      if (enabled && cron.getJob(id)?.schedule.kind === "stream") {
+        await routeLiveStreamJobLogged(id);
       }
-      await settleStopAfterCommittedUpdate(jobId, lifecycleStop);
-      await routeLiveStreamJobLogged(jobId);
-      return result;
-    } catch (error) {
-      await lifecycleStop;
-      if (lifecycleStop) {
-        await routeLiveStreamJobLogged(jobId);
-      }
-      throw error;
     }
+    return result;
   };
+  const updateWithWatchers = bindCronStreamUpdate({
+    cron,
+    streamWatchers,
+    reconcile: routeLiveStreamJobLogged,
+    cancelDisabledExitWatcher: (job, precondition) => {
+      if (!precondition || terminalExitCompletionTokens.get(job.id) !== precondition) {
+        cancelDisabledExitWatcher(job);
+      }
+    },
+    logger: cronLogger,
+  });
   cron.update = (jobId, patch, opts) => updateWithWatchers(jobId, patch, opts);
   cron.updateWithPrecondition = (jobId, patch, precondition, opts) =>
     updateWithWatchers(jobId, patch, opts, precondition);
-  const removeCron = cron.remove.bind(cron);
-  cron.remove = async (jobId, opts) => {
-    const previous = cron.getJob(jobId);
-    try {
-      if (previous?.schedule.kind === "stream") {
-        await streamWatchers?.stop(jobId, "removed", previous);
-      }
-      const result = await removeCron(jobId, opts);
-      if (!result.removed) {
-        await routeLiveStreamJobLogged(jobId);
-      }
-      return result;
-    } catch (error) {
-      // Preserve the original stop/removal error; recovery routing is advisory.
-      await routeLiveStreamJobLogged(jobId);
-      throw error;
-    }
-  };
+  cron.remove = bindCronStreamRemoval({
+    cron,
+    streamWatchers,
+    reconcile: routeLiveStreamJobLogged,
+  });
   const getCronSuspensionBlockerCount = cron.getSuspensionBlockerCount.bind(cron);
   cron.getSuspensionBlockerCount = () =>
     getCronSuspensionBlockerCount() +
@@ -1076,12 +800,8 @@ export function buildGatewayCronService(params: {
     streamWatcherReconciliations +
     (exitWatchers?.activeJobIds().length ?? 0) +
     (streamWatchers?.activeJobIds().length ?? 0);
-  // cron.stop begins cancellation synchronously; stopAndDrain joins this same
-  // settlement so a replacement owner cannot start over live predecessors.
   let exitWatchersStopPromise: Promise<void> | undefined;
   const stopExitWatchers = () => {
-    // Late completion cleanup can request reconciliation after shutdown.
-    // Fence new requests before cancellation so stopped children cannot respawn.
     exitWatchersStopped = true;
     exitWatcherMutationRevision += 1;
     if (!exitWatchersStopPromise) {
@@ -1094,9 +814,6 @@ export function buildGatewayCronService(params: {
       });
     }
   };
-  // cron.stop launches this teardown asynchronously and stopAndDrain awaits
-  // it; memoizing keeps that one drain instead of queueing every owner a
-  // second shutdown stop whose bounded wait could spuriously time out.
   let streamWatchersStopPromise: Promise<void> | undefined;
   const stopStreamWatchers = (): Promise<void> => {
     if (streamWatchersStopPromise) {
@@ -1109,41 +826,37 @@ export function buildGatewayCronService(params: {
     })();
     streamWatchersStopPromise = stopPromise;
     void stopPromise.catch(() => {
-      // Owners retain failed process handles so a later drain can retry them;
-      // only overlapping callers should share the rejected attempt.
       if (streamWatchersStopPromise === stopPromise) {
         streamWatchersStopPromise = undefined;
       }
     });
     return stopPromise;
   };
-  const automationSource = {
-    getJobs: () => cron.getLoadedJobs(),
-    getDefaultAgentId: () => cron.getDefaultAgentId(),
-  };
+  const automationSource = createSessionAutomationSource(cron, cronEnabled);
   const stopCron = cron.stop.bind(cron);
   let stopped = false;
   let started = false;
   let startPromise: Promise<void> | undefined;
   let schedulingPaused = false;
   let schedulingResume: Deferred | undefined;
-  const stopCronLifecycle = (preserveExitWatchers = false) => {
+  const stopCronLifecycle = (handover = false) => {
     stopped = true;
+    heartbeatSummary.clear();
     started = false;
+    legacyProjectionClosed = true;
+    legacyProjectionRevision += 1;
     schedulingResume?.resolve();
     schedulingResume = undefined;
     settleExitWatcherHandoff(false);
     try {
-      stopCron();
-      if (preserveExitWatchers) {
-        // A committed replacement owns these children; fence this scheduler
-        // without terminating the adopted manager.
+      if (handover) {
+        cron.handOver();
         exitWatchersStopped = true;
         exitWatcherMutationRevision += 1;
       } else {
+        stopCron();
         stopExitWatchers();
       }
-      systemJobs.stop();
       void stopStreamWatchers().catch((err: unknown) => {
         cronLogger.warn(
           { err: formatErrorMessage(err) },
@@ -1151,35 +864,22 @@ export function buildGatewayCronService(params: {
         );
       });
     } finally {
-      // Session rows must stop reporting automation from a stopped scheduler,
-      // but a reload's replacement service may already own the registration.
       unregisterSessionAutomationSource(automationSource);
     }
   };
-  cron.stop = () => {
+  cron.stop = () => stopCronLifecycle();
+  cron.stopAndDrain = async () => {
     stopCronLifecycle();
-  };
-  const stopAndDrainCron = async (preserveExitWatchers = false) => {
-    stopCronLifecycle(preserveExitWatchers);
     await drainGatewayCron({
       settlements: [
         cron.waitForIdle(),
         startPromise ?? Promise.resolve(),
-        systemJobs.drain(),
         exitWatchersStopPromise ?? Promise.resolve(),
         stopStreamWatchers(),
       ],
       logger: cronLogger,
     });
   };
-  cron.stopAndDrain = () => stopAndDrainCron();
-  const systemJobs = createGatewayCronSystemJobReconciler({
-    cron,
-    scheduler: params.scheduler,
-    storePath,
-    getRuntimeConfig,
-    logger: cronServiceLogger,
-  });
   const pauseScheduling = cron.pauseScheduling.bind(cron);
   const resumeScheduling = cron.resumeScheduling.bind(cron);
   cron.pauseScheduling = () => {
@@ -1197,7 +897,6 @@ export function buildGatewayCronService(params: {
     if (exitWatcherHandoffReady?.settled) {
       exitWatcherHandoffReady = { result: createDeferredCore<boolean>(), settled: false };
     }
-    // A failed start keeps observed exits parked for retry; stop cancels them.
     const handoff = exitWatcherHandoffReady;
     await Promise.all([exitWatchersStopPromise, streamWatchersStopPromise]);
     if (stopped) {
@@ -1214,13 +913,22 @@ export function buildGatewayCronService(params: {
     if (stopped) {
       return;
     }
+    try {
+      await (await getSandboxStreams()).recover();
+    } catch (error) {
+      cronLogger.warn(
+        { err: formatErrorMessage(error) },
+        "cron-stream: sandbox cleanup requires attention",
+      );
+    }
+    if (stopped) {
+      return;
+    }
     exitWatchersStopped = false;
     streamWatchersStopped = false;
-    // A restart owns a fresh watcher lifecycle; the next stop must drain it.
     exitWatchersStopPromise = undefined;
     streamWatchersStopPromise = undefined;
     streamWatchers?.resume();
-    // Persisted on-exit jobs have no change event to arm their children.
     await Promise.all([
       cronEnabled ? reconcileExitWatchers() : undefined,
       reconcileStreamWatchers(),
@@ -1228,15 +936,12 @@ export function buildGatewayCronService(params: {
     if (stopped) {
       return;
     }
-    systemJobs.resume();
-    await systemJobs.reconcile();
+    legacyProjectionClosed = false;
+    await refreshLegacyMonitorProjection();
     if (stopped) {
       return;
     }
     registerSessionAutomationSource(automationSource);
-    // Nudge subscribed clients into a canonical list refresh so automation
-    // badges match this scheduler's bindings — including clearing them when a
-    // reload lands on an empty or disabled store.
     params.broadcast(
       "sessions.changed",
       { reason: "cron-bindings-loaded", ts: Date.now() },
@@ -1252,8 +957,6 @@ export function buildGatewayCronService(params: {
       return;
     }
     if (startPromise) {
-      // A stop cancels this operation; callers retry after its drain, rather
-      // than replaying a new lifecycle inside the cancelled startup.
       return await startPromise;
     }
     stopped = false;
@@ -1267,6 +970,8 @@ export function buildGatewayCronService(params: {
 
   return {
     cron,
+    readHeartbeatSummary,
+    deferHookWake: (opts) => cron.deferHookWake(opts),
     storePath,
     cronEnabled,
     prepareExitWatcherHandoff: async () => ({
@@ -1281,13 +986,12 @@ export function buildGatewayCronService(params: {
         return watchers.updateHandlers(exitWatcherHandlers);
       },
       stopOwner: async () => {
-        await stopAndDrainCron(true);
+        stopCronLifecycle(true);
+        await Promise.all([startPromise, stopStreamWatchers()]);
       },
     }),
     reconcileExitWatchers,
     reconcileStreamWatchers,
     stopStreamWatchers,
-    reconcileSystemJobs: systemJobs.reconcile,
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

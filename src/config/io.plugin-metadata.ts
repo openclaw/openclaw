@@ -14,7 +14,9 @@ import {
 import { createPluginCache, getPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import {
   buildPluginMetadataSnapshot,
+  cachePluginMetadataSnapshot,
   projectPluginMetadataSnapshot,
+  readPluginMetadataSnapshotCache,
   resolvePluginMetadataSnapshot,
   resolvePluginMetadataSnapshotInput,
   resolvePluginMetadataSnapshotCacheKey,
@@ -54,12 +56,9 @@ function mergeRegistries(registries: readonly PluginManifestRegistry[]): PluginM
     });
     return [];
   });
-  // Registry order carries origin precedence for channel schema ownership.
-  // Preserve first discovery order while deduplicating repeated workspace views.
   return { plugins, diagnostics };
 }
 
-/** Read complete installed ownership for maintenance, including older partial index caches. */
 export function discoverConfigWidePluginManifestRegistry(params: {
   config?: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -109,13 +108,11 @@ function resolveReusableGatewayPluginMetadataSnapshot(
       config: params.config,
       env: params.env,
       allowWorkspaceScopedSnapshot: true,
-      requireAgentWorkspaceCompatibility: true,
       allowSynchronousPolicyRead,
     })
   );
 }
 
-/** Prepare database facts asynchronously before the existing metadata derivation. */
 export async function resolveConfigWidePluginMetadataSnapshotAsync(
   params: ResolveConfigWidePluginMetadataParams,
 ): Promise<PluginMetadataSnapshot> {
@@ -131,7 +128,6 @@ export async function resolveConfigWidePluginMetadataSnapshotAsync(
   }
   const cache = getPluginCache();
   return withPluginCache(cache, async () => {
-    // Policy and inventory share one worker read before synchronous metadata derivation.
     const activateDiscovery =
       captured.installRecords === undefined
         ? await preparePluginMetadataMachineStateAsync({
@@ -140,18 +136,6 @@ export async function resolveConfigWidePluginMetadataSnapshotAsync(
           })
         : await prepareBundledDiscoveryMode(captured.env);
     activateDiscovery();
-    const preparedCurrent = resolveReusableGatewayPluginMetadataSnapshot(captured);
-    if (preparedCurrent) {
-      return preparedCurrent;
-    }
-    const { key } = resolveConfigWideMetadataSelection(captured);
-    const existing = cache.metadata.snapshots.get(key);
-    if (existing) {
-      activateDiscovery();
-      return existing;
-    }
-    activateDiscovery();
-    // Parsing, recovery, trust checks and persisted/derived selection retain one owner.
     return resolveConfigWidePluginMetadataSnapshot(captured);
   });
 }
@@ -190,13 +174,12 @@ export function resolveConfigWidePluginMetadataSnapshot(
       });
     }
     const { key, workspaceDirs } = resolveConfigWideMetadataSelection(params);
-    const cache = getPluginCache();
-    const cached = cache.metadata.snapshots.get(key);
+    const cached = readPluginMetadataSnapshotCache(key);
     if (cached) {
       return cached;
     }
     const snapshot = resolveConfigWidePluginMetadataSnapshotImpl(params, workspaceDirs);
-    cache.metadata.snapshots.set(key, snapshot);
+    cachePluginMetadataSnapshot(key, snapshot);
     return snapshot;
   });
 }
@@ -238,8 +221,6 @@ function resolveConfigWidePluginMetadataSnapshotImpl(
   const selectedPlugins = new Map(
     manifestRegistry.plugins.map((plugin) => [normalizePluginPolicyId(plugin.id), plugin]),
   );
-  // Merge only the runtime inventory; registryIndex retains the original persistence scope.
-  // Later scopes must not lose secondary plugins or resurrect ambiguous owners.
   const indexPlugins = new Map(
     snapshots.flatMap((snapshot) =>
       snapshot.index.plugins.flatMap((record) => {

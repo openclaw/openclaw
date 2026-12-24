@@ -156,8 +156,9 @@ struct ChatFileAdmissionTests {
             let file = directory.appendingPathComponent(kind == "voice" ? "second.m4a" : "second.pdf")
             try Data("file".utf8).write(to: file)
             if kind == "voice" {
-                await model.addVoiceNoteAttachment(fileURL: file, durationSeconds: 1)
-                #expect(!FileManager.default.fileExists(atPath: file.path))
+                let staged = await model.addVoiceNoteAttachment(fileURL: file, durationSeconds: 1)
+                #expect(!staged)
+                #expect(try Data(contentsOf: file) == Data("file".utf8))
             } else {
                 await model.loadAttachments(urls: [file])
             }
@@ -170,6 +171,44 @@ struct ChatFileAdmissionTests {
         default: "second.pdf"
         }
         #expect(model.errorText == "Too large to send: \(rejectedName)")
+    }
+
+    @Test @MainActor func `picked video keeps bytes above inline limit`() async throws {
+        let original = Data(0..<32)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
+        try original.write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: FileAdmissionTransport(
+            limits: .init(maxBytes: 8, maxImageBytes: 8, maxVideoUploadBytes: original.count)))
+        defer { model.detachTransport() }
+        await model.addVideoAttachment(url: url, fileName: "original.mp4", mimeType: "video/mp4")
+        #expect(model.attachments.map(\.data) == [original])
+        #expect(model.errorText == nil)
+    }
+
+    @Test(arguments: [false, true])
+    @MainActor
+    func `video and inline files respect their separate and combined budgets`(separate: Bool) async {
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: FileAdmissionTransport(
+            limits: .init(maxBytes: 4, maxImageBytes: 4, maxVideoUploadBytes: separate ? 10 : nil)))
+        defer { model.detachTransport() }
+        let video = OpenClawPendingAttachment(
+            url: nil,
+            data: Data(count: 6),
+            fileName: "clip.mp4",
+            mimeType: "video/mp4",
+            preview: nil)
+        let document = OpenClawPendingAttachment(
+            url: nil,
+            data: Data(count: 4),
+            fileName: "notes.txt",
+            mimeType: "text/plain",
+            preview: nil)
+        let scope = model.currentSessionSnapshot()
+        let fits = await model.validateAttachmentBudgetForSend([video, document], session: scope)
+        #expect(fits == separate)
+        let tooMany = await model.validateAttachmentBudgetForSend([document, document, video], session: scope)
+        #expect(!tooMany)
     }
 
     @Test(arguments: [Int?.none, 6, 8])
@@ -193,6 +232,7 @@ struct ChatFileAdmissionTests {
             outbox: store,
             modelPickerStore: ChatModelPickerStore(defaults: defaults))
         defer { model.detachTransport() }
+        await settleComposerDraft(model)
         model.input = "Keep this draft"
         let data = maximumBytes == nil ? Data(count: 10 * 1024 * 1024) : Data("file".utf8)
         model.attachments = ["first.pdf", "second.pdf"].map {
@@ -208,6 +248,7 @@ struct ChatFileAdmissionTests {
             text: model.input,
             draftInput: model.input,
             draftRevision: model.composerRevision(for: model.sessionKey),
+            draftComposerKey: model.composerSessionKey(for: model.sessionKey),
             draftAttachments: model.attachments,
             session: model.currentSessionSnapshot())
         let commands = await store.loadCommands()
@@ -265,7 +306,7 @@ struct ChatFileAdmissionTests {
         let empty = directory.appendingPathComponent("empty.txt")
         try Data().write(to: empty)
         await model.loadAttachments(urls: [empty, directory])
-        #expect(model.errorText == "Could not attach: empty.txt, \(directory.lastPathComponent)")
+        #expect(model.errorText == "Couldn’t attach empty.txt, \(directory.lastPathComponent).")
         let pngData = try #require(Data(base64Encoded:
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4////GQAJ+wP/2hN8NwAAAABJRU5ErkJggg=="))
         if limits?.maxImageBytes == 2 {
@@ -334,35 +375,13 @@ struct ChatFileAdmissionTests {
     }
 }
 
-private struct FileAdmissionTransport: OpenClawChatTransport {
+private struct FileAdmissionTransport: CancellingChatTransportStub {
     let limits: GatewayAttachmentLimits?
     var policyReadGate: FileAdmissionPolicyReadGate?
 
     func attachmentLimits() async -> GatewayAttachmentLimits? {
         await self.policyReadGate?.read()
         return self.limits
-    }
-
-    func events() -> AsyncStream<OpenClawChatTransportEvent> {
-        AsyncStream { $0.finish() }
-    }
-
-    func requestHealth(timeoutMs _: Int) async throws -> Bool {
-        true
-    }
-
-    func requestHistory(sessionKey _: String) async throws -> OpenClawChatHistoryPayload {
-        throw CancellationError()
-    }
-
-    func sendMessage(
-        sessionKey _: String,
-        message _: String,
-        thinking _: String,
-        idempotencyKey _: String,
-        attachments _: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
-    {
-        throw CancellationError()
     }
 }
 

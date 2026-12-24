@@ -17,6 +17,7 @@ import {
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import {
+  createPluginRuntimeProcessEntrypoint,
   resolveRuntimeWorkerUrl,
   WorkerTaskError,
   WorkerTaskPool,
@@ -30,7 +31,6 @@ const getQuickJsModules = createLazyRuntimeModule(async () => {
   const resolve = createRequire(import.meta.url).resolve;
   const sourceExecution = /\.[cm]?ts$/u.test(new URL(import.meta.url).pathname);
   const compile = async (asset: string, sourceSpecifier: string) => {
-    // Packaged JavaScript includes the engine; its WASM assets belong to the plugin.
     const binary = sourceExecution
       ? resolve(sourceSpecifier)
       : new URL(`../assets/${asset}`, codeModeWorkerUrl());
@@ -39,7 +39,10 @@ const getQuickJsModules = createLazyRuntimeModule(async () => {
   const [wasmModule, encoding] = await Promise.all([
     compile("quickjs.wasm", "quickjs-wasi/quickjs.wasm"),
     compile("encoding.so", "quickjs-wasi/encoding.so"),
-  ]);
+  ]).catch((error: unknown) => {
+    getQuickJsModules.clear();
+    throw error;
+  });
   return {
     wasmModule,
     wasmExtensions: [{ name: "encoding", wasm: encoding }],
@@ -48,31 +51,23 @@ const getQuickJsModules = createLazyRuntimeModule(async () => {
 
 type QuickJsWorkerPool = WorkerTaskPool<QuickJsWorkerPayload, CodeModeWorkerThreadResult<Snapshot>>;
 
-let sharedPool: { url: string; pool: QuickJsWorkerPool } | undefined;
+let sharedPool: QuickJsWorkerPool | undefined;
 
 function codeModeWorkerUrl(): URL {
-  return resolveRuntimeWorkerUrl({
-    currentModuleUrl: import.meta.url,
-    sourceWorkerName: "code-mode.worker",
-    distWorkerPath: "extensions/code-mode-quickjs/src/code-mode.worker.js",
-    package: { name: "@openclaw/code-mode-quickjs", distWorkerPath: "src/code-mode.worker.js" },
-  });
+  return resolveRuntimeWorkerUrl(
+    createPluginRuntimeProcessEntrypoint("quickJsCodeMode", import.meta.url),
+  );
 }
 
 function getCodeModePool(): QuickJsWorkerPool {
-  const workerUrl = codeModeWorkerUrl();
-  if (sharedPool?.url !== workerUrl.href) {
-    void sharedPool?.pool.close();
-    sharedPool = {
-      url: workerUrl.href,
-      pool: new WorkerTaskPool<QuickJsWorkerPayload, CodeModeWorkerThreadResult<Snapshot>>({
-        workerUrl,
-        workerClass: "compute",
-        sharedCompute: true,
-      }),
-    };
-  }
-  return sharedPool.pool;
+  return (sharedPool ??= new WorkerTaskPool<
+    QuickJsWorkerPayload,
+    CodeModeWorkerThreadResult<Snapshot>
+  >({
+    workerUrl: codeModeWorkerUrl(),
+    workerClass: "compute",
+    sharedCompute: true,
+  }));
 }
 
 function failedResult(
@@ -122,7 +117,6 @@ async function runQuickJsWorker(
     const message = await getCodeModePool().run(
       async () => {
         const modules = await getQuickJsModules();
-        // Queueing and initialization consume the same budget as guest execution.
         admittedTimeoutMs = Math.max(
           0,
           workerData.config.timeoutMs - (performance.now() - startedAt),

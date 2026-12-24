@@ -1,6 +1,6 @@
 import type { Result } from "@openclaw/normalization-core/result";
-import { normalizeOptionalString as readTtsResultString } from "@openclaw/normalization-core/string-coerce";
-import { createRuntimeConfigReader } from "../config/runtime-snapshot.js";
+import { normalizeOptionalString } from "../../packages/normalization-core/src/string-coerce.js";
+import { selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig, ResolvedTtsPersona, TtsProvider } from "../config/types.js";
 import { logVerbose } from "../globals.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -11,16 +11,14 @@ import {
 } from "../plugins/capability-provider-acquisition.js";
 import { buildCapabilityProviderIndex } from "../plugins/provider-registry-shared.js";
 import type { SpeechProviderPlugin } from "../plugins/types.js";
+import { readTrimmedStringAlias } from "../utils/string-readers.js";
 import {
   createSpeechProviderRegistry,
   normalizeSpeechProviderId,
 } from "./provider-registry-core.js";
 import type {
-  SpeechProviderConfig,
-  SpeechProviderOverrides,
   SpeechProviderPrepareSynthesisContext,
   SpeechSynthesisRequest,
-  SpeechSynthesisTarget,
 } from "./provider-types.js";
 import {
   getResolvedSpeechProviderConfigForVoiceModel,
@@ -32,19 +30,21 @@ import {
   resolveTtsProviderCandidates,
   type TtsProviderRegistry,
 } from "./tts-provider-resolution.js";
-import type { TtsProviderAttempt } from "./tts-runtime-types.js";
+import type {
+  SpeechProviderConfig,
+  SpeechProviderOverrides,
+  SpeechSynthesisTarget,
+  TtsProviderAttempt,
+} from "./tts-runtime-types.js";
 import {
-  readTtsPrefs,
+  readTtsPrefsAsync,
   resolveTtsPersonaFromPrefs,
   resolveTtsConfig,
   resolveTtsPrefsPathAsync,
-  resolveTtsRuntimeConfig,
   type ResolvedTtsConfig,
 } from "./tts-settings.js";
 import type { VoiceModelRef, VoiceProviderCandidate } from "./voice-models.js";
 
-// The transport names its abort "TimeoutError" (fetch-timeout.ts) and provider
-// deadlines throw plain Errors ending in "timed out"; AbortError alone misses both.
 function isTtsTimeoutError(err: unknown): boolean {
   if (!(err instanceof Error)) {
     return false;
@@ -67,15 +67,15 @@ export function sanitizeTtsErrorForLog(err: unknown): string {
   return redactSensitiveText(raw).replace(/\r/g, "\\r").replace(/\n/g, "\\n").replace(/\t/g, "\\t");
 }
 
-/** Projection diagnostics remain primary when releasing an already-created synthesis also fails. */
 export async function throwTtsProjectionError(
   error: unknown,
   cleanup: () => void | Promise<void>,
 ): Promise<never> {
-  const [result] = await Promise.allSettled([Promise.resolve().then(cleanup)]);
-  if (result.status === "rejected") {
-    throw new AggregateError([error, result.reason], formatErrorMessage(error), { cause: error });
-  }
+  await Promise.resolve()
+    .then(cleanup)
+    .catch((cleanupError: unknown) => {
+      throw new AggregateError([error, cleanupError], formatErrorMessage(error), { cause: error });
+    });
   throw error;
 }
 
@@ -95,81 +95,6 @@ type TtsProviderReadyResolution =
       personaBinding?: "missing";
     };
 
-async function resolveReadySpeechProvider(params: {
-  provider: TtsProvider;
-  cfg: OpenClawConfig;
-  config: ResolvedTtsConfig;
-  persona?: ResolvedTtsPersona;
-  voiceModel?: VoiceModelRef;
-  target: SpeechSynthesisTarget;
-  providerRegistry: TtsProviderRegistry;
-}): Promise<TtsProviderReadyResolution> {
-  const resolvedProvider = params.providerRegistry.getSpeechProvider(params.provider, params.cfg);
-  if (!resolvedProvider) {
-    return {
-      kind: "skip",
-      reasonCode: "no_provider_registered",
-      message: `${params.provider}: no provider registered`,
-    };
-  }
-  const providerConfig = getResolvedSpeechProviderConfigForVoiceModel({
-    config: params.config,
-    providerId: resolvedProvider.id,
-    cfg: params.cfg,
-    voiceModel: params.voiceModel,
-    registry: params.providerRegistry,
-  });
-  const merged = mergeProviderConfigWithPersona({
-    providerConfig,
-    persona: params.persona,
-    providerId: resolvedProvider.id,
-  });
-  if (params.persona?.fallbackPolicy === "fail" && merged.personaBinding === "missing") {
-    return {
-      kind: "skip",
-      reasonCode: "not_configured",
-      message: `${params.provider}: persona ${params.persona.id} has no provider binding`,
-      personaBinding: "missing",
-    };
-  }
-  const context = {
-    cfg: params.cfg,
-    providerConfig: merged.providerConfig,
-    timeoutMs: resolveSpeechProviderTimeoutMs({
-      config: params.config,
-      provider: resolvedProvider,
-    }),
-  };
-  const configured = await (resolvedProvider.isConfiguredAsync
-    ? resolvedProvider.isConfiguredAsync(context)
-    : resolvedProvider.isConfigured(context));
-  if (!configured) {
-    return {
-      kind: "skip",
-      reasonCode: "not_configured",
-      message: `${params.provider}: not configured`,
-    };
-  }
-  if (params.target === "telephony" && !resolvedProvider.synthesizeTelephony) {
-    return {
-      kind: "skip",
-      reasonCode: "unsupported_for_telephony",
-      message: `${params.provider}: unsupported for telephony`,
-    };
-  }
-  return {
-    kind: "ready",
-    provider: resolvedProvider,
-    providerConfig: merged.providerConfig,
-    personaProviderConfig: merged.personaProviderConfig,
-    synthesisPersona:
-      params.persona?.fallbackPolicy === "provider-defaults" && merged.personaBinding === "missing"
-        ? undefined
-        : params.persona,
-    personaBinding: merged.personaBinding,
-  };
-}
-
 type TtsRequestSetupParams = {
   text: string;
   cfg: OpenClawConfig;
@@ -186,7 +111,7 @@ type TtsRequestSetup = {
   config: ResolvedTtsConfig;
   persona?: ResolvedTtsPersona;
   providers: VoiceProviderCandidate[];
-  prepareProviderRegistry: () => Promise<TtsProviderRegistry>;
+  providerRegistry: TtsProviderRegistry;
 };
 
 type AcquiredTtsRequest =
@@ -196,11 +121,10 @@ type AcquiredTtsRequest =
       "run" | "release"
     >);
 
-/** Keeps catalog and direct lookup selections in one explicit speech request owner. */
 export async function acquireTtsRequest(
   params: TtsRequestSetupParams,
 ): Promise<AcquiredTtsRequest> {
-  const cfg = resolveTtsRuntimeConfig(params.cfg);
+  const cfg = selectLiveRuntimeConfig(params.cfg);
   const config = resolveTtsConfig(cfg, {
     agentId: params.agentId,
     channelId: params.channelId,
@@ -212,10 +136,7 @@ export async function acquireTtsRequest(
       error: `Text too long (${params.text.length} chars, max ${config.maxTextLength})`,
     };
   }
-  // Bind before provider work can reload the snapshot; fallback follows a known runtime
-  // owner without letting an unrelated global snapshot replace explicit scoped config.
-  const readRuntimeConfig = createRuntimeConfigReader(cfg);
-  const prefs = readTtsPrefs(prefsPath);
+  const prefs = await readTtsPrefsAsync(prefsPath);
   const persona = resolveTtsPersonaFromPrefs(config, prefs);
   const queries = await acquirePluginCapabilityProviders({ key: "speechProviders", cfg });
   try {
@@ -239,52 +160,29 @@ export async function acquireTtsRequest(
         !overrideProvider && !preferredProvider ? config.provider : undefined,
         ...catalog.map((provider) => provider.id),
       ];
-      const prepareView = async (
-        queryConfig: OpenClawConfig,
-        providers: SpeechProviderPlugin[],
-      ) => {
-        const lookups = new Map<string, SpeechProviderPlugin | undefined>();
-        const requested = new Set(
-          [...requestedInputs, ...providers.map((provider) => provider.id)].flatMap((id) => {
-            const normalized = normalizeSpeechProviderId(id);
-            return normalized ? [normalized] : [];
-          }),
-        );
-        for (const providerId of requested) {
-          const provider = await queries.resolveProvider({ providerId, cfg: queryConfig });
-          lookups.set(providerId, provider);
-          const canonical = normalizeSpeechProviderId(provider?.id);
-          if (canonical) {
-            requested.add(canonical);
-          }
+      const providers = await queries.resolveProviders({ cfg });
+      const lookups = new Map<string, SpeechProviderPlugin | undefined>();
+      const requested = new Set(
+        [...requestedInputs, ...providers.map((provider) => provider.id)].flatMap((id) => {
+          const normalized = normalizeSpeechProviderId(id);
+          return normalized ? [normalized] : [];
+        }),
+      );
+      for (const providerId of requested) {
+        const provider = await queries.resolveProvider({ providerId, cfg });
+        lookups.set(providerId, provider);
+        const canonical = normalizeSpeechProviderId(provider?.id);
+        if (canonical) {
+          requested.add(canonical);
         }
-        return createSpeechProviderRegistry({
+      }
+      const providerRegistry: TtsProviderRegistry = {
+        ...createSpeechProviderRegistry({
           getProvider: (providerId) => lookups.get(providerId),
           listProviders: () => providers,
-        });
+        }),
+        runtimeConfig: cfg,
       };
-      const prepareProviderRegistry = async (): Promise<TtsProviderRegistry> => {
-        const inputView = await prepareView(cfg, await queries.resolveProviders({ cfg }));
-        const runtimeConfig = readRuntimeConfig();
-        const runtimeView =
-          runtimeConfig === cfg
-            ? inputView
-            : await prepareView(
-                runtimeConfig,
-                await queries.resolveProviders({ cfg: runtimeConfig }),
-              );
-        // Policy helpers use the request config or the applicable config prepared for this phase.
-        const selectRegistry = (queryConfig: OpenClawConfig | undefined) =>
-          queryConfig === cfg ? inputView : runtimeView;
-        return {
-          runtimeConfig,
-          getSpeechProvider: (id, queryConfig) => selectRegistry(queryConfig).getSpeechProvider(id),
-          canonicalizeSpeechProviderId: (id, queryConfig) =>
-            selectRegistry(queryConfig).canonicalizeSpeechProviderId(id),
-          listSpeechProviders: (queryConfig) => selectRegistry(queryConfig).listSpeechProviders(),
-        };
-      };
-      const providerRegistry = await prepareProviderRegistry();
       const userProvider =
         preferredProvider ??
         (await resolveTtsProviderAsync(config, prefsPath, providerRegistry, prefs));
@@ -297,7 +195,7 @@ export async function acquireTtsRequest(
         providers: params.disableFallback
           ? [resolvePrimaryTtsProviderCandidate(provider, cfg, providerRegistry)]
           : resolveTtsProviderCandidates(provider, cfg, providerRegistry),
-        prepareProviderRegistry,
+        providerRegistry,
       };
     });
     return { setup, run: queries.run, release: queries.release };
@@ -306,7 +204,6 @@ export async function acquireTtsRequest(
   }
 }
 
-/** Finite speech calls finish their work before returning a materialized result. */
 export async function withOwnedTtsRequest<T>(
   params: TtsRequestSetupParams,
   run: (setup: TtsRequestSetup | { error: string }) => T | Promise<T>,
@@ -354,11 +251,13 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
   persona?: ResolvedTtsPersona;
   providers: VoiceProviderCandidate[];
   synthesisText: string;
+  isTalk?: boolean;
   providerOverrides?: Record<string, SpeechProviderOverrides>;
   timeoutMs?: number;
+  signal?: AbortSignal;
   target: SpeechSynthesisTarget;
   logLabel: string;
-  prepareProviderRegistry: () => Promise<TtsProviderRegistry>;
+  providerRegistry: TtsProviderRegistry;
   selectOperation: (params: {
     provider: TtsProvider;
     resolvedProvider: ReadySpeechProvider;
@@ -368,6 +267,7 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
   const { cfg, config, persona, providers } = params;
   const errors: string[] = [];
   const attemptedProviders: string[] = [];
+  const attemptedVoiceModels = new Set<VoiceModelRef>();
   const attempts: TtsProviderAttempt[] = [];
   const primaryProvider = providers[0]?.provider;
   const recordSkipped = (
@@ -395,20 +295,101 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
     }`,
   );
 
-  for (const { provider, voiceModel } of providers) {
+  for (const [attemptIndex, { provider, voiceModel }] of providers.entries()) {
+    params.signal?.throwIfAborted();
+    if (voiceModel && attemptedVoiceModels.has(voiceModel)) {
+      continue;
+    }
+    const isModelFallback = attemptedProviders.includes(provider);
     attemptedProviders.push(provider);
     const providerStart = Date.now();
     try {
-      const providerRegistry = await params.prepareProviderRegistry();
-      const resolvedProvider = await resolveReadySpeechProvider({
-        provider,
-        cfg,
-        config,
-        persona,
-        voiceModel,
-        target: params.target,
-        providerRegistry,
-      });
+      const providerRegistry = params.providerRegistry;
+      const target = params.target;
+      const resolveReadyProvider = async (): Promise<TtsProviderReadyResolution> => {
+        const candidateProvider = providerRegistry.getSpeechProvider(provider, cfg);
+        if (!candidateProvider) {
+          return {
+            kind: "skip",
+            reasonCode: "no_provider_registered",
+            message: `${provider}: no provider registered`,
+          };
+        }
+        const { providerConfig, voiceModelApplied } = getResolvedSpeechProviderConfigForVoiceModel({
+          config,
+          provider: candidateProvider,
+          cfg,
+          voiceModel,
+          isModelFallback,
+          registry: providerRegistry,
+          onConfigError: (applied) => {
+            if (voiceModel && applied) {
+              attemptedVoiceModels.add(voiceModel);
+            }
+          },
+        });
+        const merged = mergeProviderConfigWithPersona({
+          providerConfig,
+          persona,
+          provider: candidateProvider,
+          isModelFallback,
+        });
+        const modelIsOverridden =
+          !isModelFallback &&
+          ["model", "modelId"].some(
+            (key) =>
+              normalizeOptionalString(providerConfig[key]) !== undefined &&
+              (Object.hasOwn(merged.personaProviderConfig ?? {}, key) ||
+                normalizeOptionalString(params.providerOverrides?.[candidateProvider.id]?.[key]) !==
+                  undefined),
+          );
+        if (voiceModel && voiceModelApplied && !modelIsOverridden) {
+          attemptedVoiceModels.add(voiceModel);
+        }
+        if (persona?.fallbackPolicy === "fail" && merged.personaBinding === "missing") {
+          return {
+            kind: "skip",
+            reasonCode: "not_configured",
+            message: `${provider}: persona ${persona.id} has no provider binding`,
+            personaBinding: "missing",
+          };
+        }
+        const context = {
+          cfg,
+          providerConfig: merged.providerConfig,
+          timeoutMs: resolveSpeechProviderTimeoutMs({ config, provider: candidateProvider }),
+        };
+        const configured = await (candidateProvider.isConfiguredAsync
+          ? candidateProvider.isConfiguredAsync(context)
+          : candidateProvider.isConfigured(context));
+        if (!configured) {
+          return {
+            kind: "skip",
+            reasonCode: "not_configured",
+            message: `${provider}: not configured`,
+          };
+        }
+        if (target === "telephony" && !candidateProvider.synthesizeTelephony) {
+          return {
+            kind: "skip",
+            reasonCode: "unsupported_for_telephony",
+            message: `${provider}: unsupported for telephony`,
+          };
+        }
+        return {
+          kind: "ready",
+          provider: candidateProvider,
+          providerConfig: merged.providerConfig,
+          personaProviderConfig: merged.personaProviderConfig,
+          synthesisPersona:
+            persona?.fallbackPolicy === "provider-defaults" && merged.personaBinding === "missing"
+              ? undefined
+              : persona,
+          personaBinding: merged.personaBinding,
+        };
+      };
+      const resolvedProvider = await resolveReadyProvider();
+      params.signal?.throwIfAborted();
       if (resolvedProvider.kind === "skip") {
         recordSkipped(
           provider,
@@ -436,12 +417,19 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
         cfg,
         providerConfig: resolvedProvider.providerConfig,
         providerOverrides: params.providerOverrides?.[resolvedProvider.provider.id],
+        isTalk: params.isTalk,
         persona: resolvedProvider.synthesisPersona,
         personaProviderConfig: resolvedProvider.personaProviderConfig,
         target: params.target,
         timeoutMs,
+        signal: params.signal,
       };
+      if (isModelFallback && request.providerOverrides) {
+        const { model: _model, modelId: _modelId, ...rest } = request.providerOverrides;
+        request.providerOverrides = rest;
+      }
       const overrides = await resolvedProvider.provider.prepareSynthesis?.({ ...request });
+      params.signal?.throwIfAborted();
       const prepared = {
         text: overrides?.text ?? request.text,
         providerConfig: overrides?.providerConfig
@@ -458,8 +446,10 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
         target: params.target,
         providerOverrides: prepared.providerOverrides,
         timeoutMs,
+        signal: params.signal,
       });
       try {
+        params.signal?.throwIfAborted();
         const latencyMs = Date.now() - providerStart;
         attempts.push({
           provider,
@@ -492,6 +482,7 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
         );
       }
     } catch (err) {
+      params.signal?.throwIfAborted();
       const errorMsg = formatTtsProviderError(provider, err);
       const reasonCode = isTtsTimeoutError(err) ? "timeout" : "provider_error";
       const latencyMs = Date.now() - providerStart;
@@ -502,17 +493,23 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
         reasonCode,
         latencyMs,
         persona: persona?.id,
-        personaBinding: resolvePersonaBinding(persona, provider),
+        personaBinding:
+          resolvePersonaProviderConfig(
+            persona,
+            params.providerRegistry.getSpeechProvider(provider, cfg) ?? { id: provider },
+          ) != null
+            ? "applied"
+            : persona
+              ? "missing"
+              : "none",
         error: errorMsg,
       });
-      if (provider === primaryProvider) {
-        const hasFallbacks = providers.length > 1;
-        logVerbose(
-          `${params.logLabel}: primary provider ${provider} failed (${reasonCode})${hasFallbacks ? "; trying fallback providers." : "; no fallback providers configured."}`,
-        );
-      } else {
-        logVerbose(`${params.logLabel}: ${provider} failed (${reasonCode}); trying next provider.`);
-      }
+      const hasFallbacks = providers
+        .slice(attemptIndex + 1)
+        .some((entry) => !entry.voiceModel || !attemptedVoiceModels.has(entry.voiceModel));
+      logVerbose(
+        `${params.logLabel}: ${provider === primaryProvider ? "primary provider " : ""}${provider} failed (${reasonCode})${hasFallbacks ? "; trying fallback providers." : "; no fallback providers remain."}`,
+      );
     }
   }
 
@@ -530,23 +527,10 @@ function resolveTtsResultDetail(
   keys: readonly string[],
 ): string | undefined {
   for (const config of [prepared.providerOverrides, prepared.providerConfig]) {
-    for (const key of keys) {
-      const value = readTtsResultString(config?.[key]);
-      if (value !== undefined) {
-        return value;
-      }
+    const value = config ? readTrimmedStringAlias(config, keys) : undefined;
+    if (value !== undefined) {
+      return value;
     }
   }
   return undefined;
-}
-
-function resolvePersonaBinding(
-  persona: ResolvedTtsPersona | undefined,
-  provider: string,
-): "applied" | "missing" | "none" {
-  return resolvePersonaProviderConfig(persona, provider) != null
-    ? "applied"
-    : persona
-      ? "missing"
-      : "none";
 }

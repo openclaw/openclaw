@@ -7,6 +7,7 @@ import { measureStartup, type GatewayStartupTrace } from "./server-startup-trace
 type Awaitable<T> = T | Promise<T>;
 
 export type GatewayPostReadySidecarHandle = {
+  name?: string;
   stop: () => Awaitable<void>;
   preparePluginReload?: (params: {
     previousRegistry: PluginRegistry;
@@ -26,7 +27,6 @@ export function schedulePostReadySidecarTask(params: {
   shouldRun?: () => boolean;
 }): GatewayPostReadySidecarHandle {
   const abortController = new AbortController();
-  // Closing retires producers before received work permits sidecar teardown.
   const isStopped = () => abortController.signal.aborted || params.shouldRun?.() === false;
   const handle = setImmediate(() => {
     void (async () => {
@@ -34,7 +34,6 @@ export function schedulePostReadySidecarTask(params: {
       if (isStopped()) {
         return;
       }
-      // Suspension can defer admission, so eligibility must be checked again inside it.
       await runWithGatewayIndependentRootWorkAdmission(async () => {
         if (isStopped()) {
           return;
@@ -46,12 +45,10 @@ export function schedulePostReadySidecarTask(params: {
     })().catch((err: unknown) => {
       params.log.warn(`${params.name} failed after gateway ready: ${String(err)}`);
     });
-  });
-  handle.unref?.();
+  }).unref();
   return {
+    name: params.name,
     stop: async () => {
-      // Sidecars get both a synchronous stopped predicate and an AbortSignal so
-      // lazy imports and long-running watchers can cooperate with shutdown.
       abortController.abort();
       clearImmediate(handle);
       await params.stop?.();
@@ -93,5 +90,5 @@ export function scheduleGatewayGenerationTimer(params: {
       });
     },
   });
-  return scope;
+  return { name: params.origin, stop: scope.stop };
 }

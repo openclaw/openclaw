@@ -39,6 +39,7 @@ const transport = vi.hoisted(() => {
     }
     start = () => this.hello();
     stop() {
+      this.connected = false;
       this.options.onClose?.(1000, "fixture stopped");
     }
     stopAndWait = async () => this.stop();
@@ -65,14 +66,41 @@ vi.mock("../../../../src/node-host/node-worker-supervisor.js", () => ({
   createNodeWorkerSupervisor: () => ({ initialize: async () => {}, close: async () => {} }),
 }));
 
+const review = vi.hoisted(() => ({
+  steps: [] as { step: string; clients: number }[],
+  clientCount: (): number => 0,
+}));
+vi.mock("../../../../src/node-host/startup-state-readiness.js", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("../../../../src/node-host/startup-state-readiness.js")
+  >()),
+  ensureNodeHostStateReady: async () => {
+    review.steps.push({ step: "credentials", clients: review.clientCount() });
+  },
+}));
+vi.mock("../../../../src/node-host/config.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../../src/node-host/config.js")>()),
+  configureNodeHost: async () => {
+    review.steps.push({ step: "config", clients: review.clientCount() });
+  },
+}));
+
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   beforeEach(({ onTestFinished: afterTest }) => afterTest(cleanup)),
 );
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
-function workspace(reconciling?: boolean) {
-  return { session: { placement: { state: "active", workspaceResultReconciling: reconciling } } };
+function workspace(reconciling?: boolean, manifestRef = "current") {
+  return {
+    session: {
+      placement: {
+        state: "active",
+        workspaceResultReconciling: reconciling,
+        workspaceBaseManifestRef: manifestRef,
+      },
+    },
+  };
 }
 
 function settlementFixture() {
@@ -94,9 +122,9 @@ function settlementFixture() {
       settlement.onEvent({ event: "sessions.changed", payload });
       await vi.advanceTimersByTimeAsync(0);
     },
-    observe(this: void, key: string) {
+    observe(this: void, key: string, previousManifestRef?: string) {
       waits.push(
-        settlement.wait(client, key, controller.signal).then(
+        settlement.wait(client, key, controller.signal, previousManifestRef).then(
           () => outcomes.set(key, "settled"),
           (error: unknown) => outcomes.set(key, error),
         ),
@@ -104,6 +132,59 @@ function settlementFixture() {
     },
   };
 }
+
+it.each([
+  { commands: ["system.run"], prepared: ["credentials", "config"] },
+  { commands: [], prepared: [] },
+])("prepares state before the first connection for $commands", async ({ commands, prepared }) => {
+  review.steps.length = 0;
+  const operator = new GatewayClient({});
+  transport.clients.at(-1)!.request.mockResolvedValue({
+    nodes: [
+      {
+        nodeId: "paired-fixture-node",
+        approvalState: "approved",
+        connected: true,
+        paired: true,
+        sessionHost: true,
+        commands,
+      },
+    ],
+  });
+  const clientsBefore = transport.clients.length;
+  review.clientCount = () => transport.clients.length - clientsBefore;
+  const host = await createPairedNodeWorkerHost({
+    gateway: {
+      wsUrl: "ws://fixture.invalid",
+      token: "fixture-token",
+      runtimeEnv: { OPENCLAW_STATE_DIR: "gateway-fixture-state" },
+    },
+    operator,
+    root: tempDirs.make("openclaw-paired-node-state-"),
+    pluginRuntime: {
+      manifest: { caps: [], commands },
+      workerHostingEnabled: false,
+      preparedWorkspacesEnabled: false,
+      nativeInferenceEnabled: false,
+      initialInventory: { skills: null, pluginTools: [] },
+      start: () => ({
+        invoke: async () => {},
+        handleInput: () => {},
+        cancel: () => {},
+        setLocalMcpAllowed: () => {},
+        cancelAll: async () => {},
+        tryPauseForUpdate: async () => true,
+        localAgentSessionConfig: () => undefined,
+        resumeAfterUpdate: () => {},
+        updateGatewayConnection: () => {},
+        close: async () => {},
+      }),
+    },
+  });
+  onTestFinished(async () => await host.stop());
+  expect(review.steps).toEqual(prepared.map((step) => ({ step, clients: 0 })));
+  expect(review.clientCount()).toBeGreaterThan(0);
+});
 
 it("gates inventory on current hello, propagates failures, and retires removed nodes", async () => {
   const operator = new GatewayClient({});
@@ -127,6 +208,26 @@ it("gates inventory on current hello, propagates failures, and retires removed n
     },
     operator,
     root,
+    // Fake timers would stall the default review runtime; this test covers inventory only.
+    pluginRuntime: {
+      manifest: { caps: [], commands: [] },
+      workerHostingEnabled: false,
+      preparedWorkspacesEnabled: false,
+      nativeInferenceEnabled: false,
+      initialInventory: { skills: null, pluginTools: [] },
+      start: () => ({
+        invoke: async () => {},
+        handleInput: () => {},
+        cancel: () => {},
+        setLocalMcpAllowed: () => {},
+        cancelAll: async () => {},
+        tryPauseForUpdate: async () => true,
+        localAgentSessionConfig: () => undefined,
+        resumeAfterUpdate: () => {},
+        updateGatewayConnection: () => {},
+        close: async () => {},
+      }),
+    },
   });
   const client = transport.clients.at(-1)!;
   onTestFinished(() => host.stop());
@@ -203,6 +304,158 @@ it("gates inventory on current hello, propagates failures, and retires removed n
   }
 });
 
+it("settles plugin requests during shutdown and dispatches recovery on the replacement runtime", async () => {
+  const command = "fixture.plugin";
+  const operator = new GatewayClient({});
+  transport.clients.at(-1)!.request.mockResolvedValue({
+    nodes: [
+      {
+        nodeId: "paired-fixture-node",
+        commands: [command],
+        approvalState: "approved",
+        connected: true,
+        paired: true,
+        sessionHost: true,
+      },
+    ],
+  });
+  const runtime = () => ({
+    invoke: vi.fn(async () => {}),
+    handleInput: vi.fn(),
+    cancel: vi.fn(),
+    setLocalMcpAllowed: vi.fn(),
+    cancelAll: vi.fn(async () => {}),
+    tryPauseForUpdate: vi.fn(async () => true),
+    localAgentSessionConfig: () => undefined,
+    resumeAfterUpdate: vi.fn(),
+    updateGatewayConnection: vi.fn(),
+    close: vi.fn(async () => {}),
+  });
+  const first = runtime();
+  const replacement = runtime();
+  const entered = createDeferred();
+  const resume = createDeferred();
+  const closeEntered = createDeferred();
+  const finishClose = createDeferred();
+  const shutdownEntered = createDeferred();
+  const finishShutdownInvoke = createDeferred();
+  first.close.mockImplementationOnce(async () => {
+    closeEntered.resolve();
+    await finishClose.promise;
+    throw new Error("fixture cleanup failed");
+  });
+  const afterInvoke = vi.fn(async () => {});
+  const host = await createPairedNodeWorkerHost({
+    gateway: {
+      wsUrl: "ws://fixture.invalid",
+      token: "fixture-token",
+      runtimeEnv: { OPENCLAW_STATE_DIR: "gateway-fixture-state" },
+    },
+    operator,
+    root: tempDirs.make("openclaw-paired-node-dispatch-"),
+    pluginRuntime: {
+      manifest: { caps: ["fixture"], commands: [command] },
+      workerHostingEnabled: false,
+      preparedWorkspacesEnabled: false,
+      nativeInferenceEnabled: false,
+      initialInventory: { skills: null, pluginTools: [] },
+      start: vi.fn(() => replacement).mockReturnValueOnce(first),
+    },
+    beforeInvoke: async (frame) => {
+      if (frame.id === "admitted") {
+        entered.resolve();
+        await resume.promise;
+      }
+      if (frame.id === "shutdown") {
+        shutdownEntered.resolve();
+        await finishShutdownInvoke.promise;
+      }
+    },
+    afterInvoke,
+  });
+  onTestFinished(() => host.stop());
+  const client = transport.clients.at(-1)!;
+  const invoke = (id: string) => ({ id, nodeId: "paired-fixture-node", command });
+  client.request.mockClear();
+  client.options.onEvent?.({
+    type: "event",
+    event: "node.invoke.request",
+    payload: invoke("admitted"),
+  });
+  await entered.promise;
+  const stopping = host.stopPluginCommands();
+  await closeEntered.promise;
+  client.options.onEvent?.({
+    type: "event",
+    event: "node.invoke.request",
+    payload: invoke("closing"),
+  });
+  resume.resolve();
+  await host.waitForInvokes();
+  expect(first.invoke).not.toHaveBeenCalled();
+  finishClose.resolve();
+  await expect(stopping).rejects.toThrow("fixture cleanup failed");
+
+  client.options.onEvent?.({
+    type: "event",
+    event: "node.invoke.request",
+    payload: invoke("unavailable"),
+  });
+  await host.waitForInvokes();
+  expect(client.request).toHaveBeenCalledTimes(3);
+  for (const id of ["admitted", "closing", "unavailable"]) {
+    expect(client.request).toHaveBeenCalledWith("node.invoke.result", {
+      id,
+      nodeId: "paired-fixture-node",
+      ok: false,
+      error: { code: "UNAVAILABLE", message: "paired worker plugin runtime is unavailable" },
+    });
+  }
+  expect(host.invokeErrors).toHaveLength(3);
+  for (const error of host.invokeErrors) {
+    expect(error).toMatchObject({ message: "paired worker plugin runtime is unavailable" });
+  }
+  expect(afterInvoke).not.toHaveBeenCalled();
+
+  await host.connect();
+  expect(first.close).toHaveBeenCalledTimes(2);
+  transport.clients.at(-1)!.options.onEvent?.({
+    type: "event",
+    event: "node.invoke.request",
+    payload: invoke("recovered"),
+  });
+  await host.waitForInvokes();
+  expect(replacement.invoke).toHaveBeenCalledExactlyOnceWith(invoke("recovered"));
+  expect(first.invoke).not.toHaveBeenCalled();
+  expect(afterInvoke).toHaveBeenCalledTimes(1);
+
+  const replacementClient = transport.clients.at(-1)!;
+  replacementClient.request.mockClear();
+  const delivered = vi.fn();
+  replacementClient.request.mockImplementation(async (method, params) => {
+    if (!replacementClient.connected) {
+      throw new Error("Gateway connection closed");
+    }
+    delivered(method, params);
+    return {};
+  });
+  replacementClient.options.onEvent?.({
+    type: "event",
+    event: "node.invoke.request",
+    payload: invoke("shutdown"),
+  });
+  await shutdownEntered.promise;
+  const shutdown = host.stop();
+  finishShutdownInvoke.resolve();
+  await shutdown;
+  expect(replacementClient.connected).toBe(false);
+  expect(delivered).not.toHaveBeenCalled();
+  expect(replacement.invoke).toHaveBeenCalledTimes(1);
+  expect(replacement.close).toHaveBeenCalledOnce();
+  expect(host.invokeErrors).toHaveLength(4);
+  expect(afterInvoke).toHaveBeenCalledTimes(1);
+});
+
 it.each(["keyless", "keyed"] as const)("refreshes waits on %s notices", async (notice) => {
   const { outcomes, client, observe, changed, onEvent } = settlementFixture();
   const keys = ["agent:qa:workspace-a", "agent:qa:workspace-b"];
@@ -211,7 +464,7 @@ it.each(["keyless", "keyed"] as const)("refreshes waits on %s notices", async (n
     expect(method).toBe("sessions.describe");
     return workspace(placements.get(key));
   });
-  keys.forEach(observe);
+  keys.forEach((key) => observe(key));
   await vi.advanceTimersByTimeAsync(0);
   expect(outcomes.size).toBe(0);
   placements.set(keys[0]!, false);
@@ -222,6 +475,23 @@ it.each(["keyless", "keyed"] as const)("refreshes waits on %s notices", async (n
   expect([...outcomes]).toEqual([[keys[0], "settled"]]);
   await changed({ session: { key: keys[1], ...workspace(false).session } });
   expect([...outcomes]).toEqual(keys.map((key) => [key, "settled"]));
+});
+
+it("waits for this turn's manifest before accepting a settled placement", async () => {
+  const { outcomes, client, observe, changed } = settlementFixture();
+  const key = "agent:qa:workspace-next-turn";
+  client.request.mockResolvedValue(workspace(false, "before"));
+  observe(key, "before");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(outcomes.get(key)).toBeUndefined();
+  await changed({ sessionKey: key, ...workspace(false, "before") });
+  expect(outcomes.get(key)).toBeUndefined();
+  await changed({ sessionKey: key, session: { placement: { state: "active" } } });
+  expect(outcomes.get(key)).toBeUndefined();
+  await changed({ sessionKey: key, ...workspace(true, "after") });
+  expect(outcomes.get(key)).toBeUndefined();
+  await changed({ sessionKey: key, ...workspace(false, "after") });
+  expect(outcomes.get(key)).toBe("settled");
 });
 
 it.each(["initial", "refresh"] as const)("retires failed %s describes", async (failureAt) => {

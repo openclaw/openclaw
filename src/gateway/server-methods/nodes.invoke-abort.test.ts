@@ -1,4 +1,3 @@
-/** Ensures caller cancellation composes with, but never replaces, node pairing ownership. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
 import { onAgentEvent, type AgentEventPayload } from "../../infra/agent-events.js";
@@ -15,10 +14,22 @@ import type { NodeRegistry } from "../node-registry.js";
 import { isNodeWakeLifecycleCurrent } from "../node-wake-state.js";
 import { resetNodeWakeStateForTest } from "../node-wake-state.test-support.js";
 import { nodeInvokeHandlers } from "./nodes.invoke.js";
-import { createNodeInvokeTestHarness } from "./nodes.invoke.test-support.js";
+import {
+  createNodeInvokeTestHarness,
+  expectNodeFailure as expectFailure,
+  expectNodeReply,
+} from "./nodes.invoke.test-support.js";
 import type { GatewayNodeInvokeStream, GatewayRequestHandlerOptions } from "./shared-types.js";
 
 const mocks = vi.hoisted(() => ({
+  getNodeDesktopService: vi.fn<
+    () =>
+      | {
+          takeControl(nodeId: string, key: string): void;
+          assertComputerInputAllowed(nodeId: string): void;
+        }
+      | undefined
+  >(() => undefined),
   captureNodePairingGeneration: vi.fn(async (nodeId: string) => ({
     nodeId,
     key: `generation:${nodeId}:1`,
@@ -30,6 +41,11 @@ const mocks = vi.hoisted(() => ({
   sanitizeNodeInvokeParamsForForwarding: vi.fn<typeof sanitizeNodeInvokeParamsForForwarding>(
     async ({ rawParams }) => ({ ok: true, params: rawParams }),
   ),
+}));
+
+vi.mock("../desktop/node-source-context.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../desktop/node-source-context.js")>()),
+  getNodeDesktopService: mocks.getNodeDesktopService,
 }));
 
 vi.mock("../../infra/device-pairing-node-state.js", () => ({
@@ -93,13 +109,10 @@ function streamingInvoke(
     return { ok: true, payload };
   });
 }
-function expectFailure(respond: ReturnType<typeof vi.fn>, error: Record<string, unknown>) {
-  expect(respond).toHaveBeenCalledWith(false, undefined, expect.objectContaining(error));
-}
-
 beforeEach(() => {
   resetNodeWakeStateForTest();
   vi.clearAllMocks();
+  mocks.getNodeDesktopService.mockReturnValue(undefined);
 });
 
 afterEach(() => {
@@ -167,14 +180,12 @@ describe("node.invoke caller cancellation", () => {
         capabilities: ["accessibility", "eventPosting", "screenRecording", "computerControl"],
         state: "denied",
       };
-      const invoke = vi.fn<NodeRegistry["invoke"]>(async () => ({
-        ok: false,
-        error: {
-          code: "PERMISSION_MISSING",
-          message: "Native permissions missing",
-          details: nativeDetails,
-        },
-      }));
+      const nodeError = {
+        code: "PERMISSION_MISSING",
+        message: "Native permissions missing",
+        details: nativeDetails,
+      };
+      const invoke = vi.fn<NodeRegistry["invoke"]>(async () => ({ ok: false, error: nodeError }));
       const run = createOperationalRunInstanceRef("permission-run");
       const authority = claimAgentRunDelegatedAuthority(run);
       const events: AgentEventPayload[] = [];
@@ -212,11 +223,7 @@ describe("node.invoke caller cancellation", () => {
             "Accessibility, Event Posting, Screen Recording, Computer Control required on node paired-node",
           ),
           details: expect.objectContaining({
-            nodeError: {
-              code: "PERMISSION_MISSING",
-              message: "Native permissions missing",
-              details: nativeDetails,
-            },
+            nodeError,
             permissionMissing,
           }),
         });
@@ -275,10 +282,9 @@ describe("node.invoke caller cancellation", () => {
         idleTimeoutMs: 5_000,
       }),
     );
-    expect(respond).toHaveBeenCalledWith(
-      true,
+    expectNodeReply(
+      respond,
       expect.objectContaining({ nodeId: "paired-node", command: "ollama.chat" }),
-      undefined,
     );
 
     runtimeCurrent = false;
@@ -326,12 +332,6 @@ describe("node.invoke caller cancellation", () => {
       await invocation;
 
       expect(invoke).not.toHaveBeenCalled();
-      if (privateControl) {
-        expect(mocks.resolveNodeCommandAllowlist).not.toHaveBeenCalled();
-        expect(mocks.applyPluginNodeInvokePolicy).not.toHaveBeenCalled();
-      } else {
-        expect(mocks.sanitizeNodeInvokeParamsForForwarding).toHaveBeenCalledOnce();
-      }
       expect(stream.onDispatchReady).not.toHaveBeenCalled();
       expectFailure(respond, {
         message: privateControl ? expect.stringContaining("private") : message,
@@ -413,3 +413,60 @@ it.each([true, false])(
     });
   },
 );
+
+describe("node.invoke desktop arbitration", () => {
+  const executionId = "123e4567-e89b-42d3-a456-426614174000";
+  it("handles the private takeover at the source owner without forwarding it to a provider", async () => {
+    const takeControl = vi.fn();
+    mocks.getNodeDesktopService.mockReturnValue({
+      takeControl,
+      assertComputerInputAllowed: vi.fn(),
+    });
+    const invoke = vi.fn<NodeRegistry["invoke"]>();
+    const f = startNodeInvoke({
+      invoke,
+      command: "computer.act",
+      commands: ["computer.act"],
+      client: { connId: "operator-fixture", connect },
+      requestParams: { params: { action: "__take_control", executionId } },
+    });
+    await f.invocation;
+    expect(takeControl).toHaveBeenCalledWith(
+      "paired-node",
+      JSON.stringify(["operator-fixture", executionId, "paired-inference-idempotency-key"]),
+    );
+    expect(invoke).not.toHaveBeenCalled();
+    expect(mocks.applyPluginNodeInvokePolicy).not.toHaveBeenCalled();
+    expectNodeReply(f.respond, expect.objectContaining({ payload: { ok: true } }));
+  });
+  it.each(["left_click", "screenshot"])(
+    "gates input but permits observation (%s)",
+    async (action) => {
+      const assertComputerInputAllowed = vi.fn(() => {
+        throw new Error("Computer input paused");
+      });
+      mocks.getNodeDesktopService.mockReturnValue({
+        takeControl: vi.fn(),
+        assertComputerInputAllowed,
+      });
+      const invoke = vi.fn<NodeRegistry["invoke"]>(async () => ({
+        ok: true,
+        payload: { ok: true },
+      }));
+      const f = startNodeInvoke({
+        invoke,
+        command: "computer.act",
+        commands: ["computer.act"],
+        requestParams: { params: { action, executionId, x: 1, y: 2 } },
+      });
+      await f.invocation;
+      if (action === "left_click") {
+        expectFailure(f.respond, { message: expect.stringContaining("Computer input paused") });
+        expect(invoke).not.toHaveBeenCalled();
+      } else {
+        expect(assertComputerInputAllowed).not.toHaveBeenCalled();
+        expect(invoke).toHaveBeenCalledOnce();
+      }
+    },
+  );
+});

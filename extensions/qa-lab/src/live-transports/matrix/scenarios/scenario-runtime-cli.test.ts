@@ -10,10 +10,10 @@ import {
   withinTest,
 } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { isProcessAlive as isProcessRunning } from "../../../../../test-support/process.test-support.js";
 import { killMatrixQaCliChild } from "./scenario-runtime-cli-process.js";
 import {
   formatMatrixQaCliCommand,
-  redactMatrixQaCliOutput,
   runMatrixQaOpenClawCli,
   startMatrixQaOpenClawCli,
 } from "./scenario-runtime-cli.js";
@@ -53,15 +53,6 @@ const cliParams = (cwd: string, timeoutMs = 500) => ({
 const waitForText = (session: ReturnType<typeof startMatrixQaOpenClawCli>, text: string) =>
   session.waitForOutput((output) => output.stdout.includes(text), text, 5_000);
 
-function isProcessRunning(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 async function readPidFile(pathToCheck: string): Promise<number> {
   const value = (await readFile(pathToCheck, "utf8")).trim();
   const pid = Number(value);
@@ -97,7 +88,6 @@ async function withReadyCliTimeout(
   let session: ReturnType<typeof startMatrixQaOpenClawCli> | undefined;
   try {
     session = startMatrixQaOpenClawCli(params);
-    // Only the execution deadline is held; process I/O and cleanup timers stay native.
     timer.mockRestore();
     await ready(session);
     expect(expire).toBeTypeOf("function");
@@ -126,12 +116,6 @@ describe("Matrix QA CLI runtime", () => {
     ],
   ])("redacts secret arguments in %s", (command, expected) => {
     expect(formatMatrixQaCliCommand(command.split(" "))).toBe(expected);
-  });
-
-  it("redacts Matrix token output before diagnostics and artifacts", () => {
-    expect(
-      redactMatrixQaCliOutput("GET /_matrix/client/v3/sync?access_token=abcdef1234567890ghij"),
-    ).toBe("GET /_matrix/client/v3/sync?access_token=abcdef…ghij");
   });
 
   it.each([
@@ -363,7 +347,6 @@ describe("Matrix QA CLI runtime", () => {
           pids[0] = await readPidFile(childPidPath);
           pids[1] = await readPidFile(grandchildPidPath);
         };
-        // PID records precede the receipt; a session result can overtake its separate socket.
         await withinTest(
           Promise.race([
             receipts.waitFor(childPidPath, "ready").then(readReadyPids),
@@ -383,7 +366,6 @@ describe("Matrix QA CLI runtime", () => {
         await session?.wait().catch(() => undefined);
       }
     });
-    // A timed-out test callback may finish before its async cleanup; join the whole fixture.
     onTestFinished(() => cleanup);
     await cleanup;
   });

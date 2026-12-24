@@ -2,6 +2,7 @@ import { embeddedAgentLog, formatErrorMessage } from "openclaw/plugin-sdk/agent-
 import type { CodexServiceTier, JsonObject } from "./protocol.js";
 
 export type ThreadOwnerToken = {
+  configFingerprint?: string;
   invalidated: boolean;
   invalidate: () => void;
   releaseAfterProtection?: () => Promise<void>;
@@ -14,23 +15,45 @@ export type ThreadReleaseTransition = {
   invalidated?: boolean;
 };
 
-/**
- * Exact lifecycle inputs a live ephemeral thread was told. The generic policy is
- * creation-owned and cannot be refreshed or cold-resumed; skills, persona, and memory
- * share one refreshable section recording what was last delivered to the thread.
- */
+export function isThreadBackgroundOnly(
+  runtime: ThreadOwnershipState | undefined,
+  threadId: string,
+  configFingerprint?: string,
+): boolean {
+  if (!runtime || runtime.closed || !runtime.protectedThreads.has(threadId)) {
+    return false;
+  }
+  const claim = runtime.claimedThreads.get(threadId);
+  const policy =
+    claim?.configFingerprint ?? runtime.retainedThreads.get(threadId)?.configFingerprint;
+  return (
+    (!claim || claim.releaseAfterProtection !== undefined) &&
+    (configFingerprint === undefined || policy === configFingerprint)
+  );
+}
+
 export type CodexEphemeralThreadPolicy = {
+  instructionSources?:
+    | readonly string[]
+    | { observedPaths: readonly string[]; workspaceHashes?: ReadonlyMap<string, string> }
+    | null;
   autoCompactTokenLimit?: number;
   autoCompactTokenLimitScope?: string;
+  baseInstructions?: string;
   developerInstructions?: string;
   refreshableInstructions?: string;
-  /**
-   * Refreshable section carried by the thread's creation-time native developer instructions.
-   * Compaction rebuilds initial context from those instructions and drops the
-   * client-authored refresh, so this is the section a compacted thread reverts to.
-   */
   nativeRefreshableInstructions?: string;
 };
+
+export function isEphemeralThreadPolicy(policy: CodexEphemeralThreadPolicy | undefined): boolean {
+  return policy?.developerInstructions !== undefined;
+}
+
+export function createCodexPersistentThreadPolicy(
+  refreshableInstructions: string | undefined,
+): CodexEphemeralThreadPolicy {
+  return { refreshableInstructions, nativeRefreshableInstructions: refreshableInstructions };
+}
 
 export type RetainedLiveThread = {
   ownerToken?: ThreadOwnerToken;
@@ -50,14 +73,13 @@ export type CodexAppServerLiveThreadOwnership = {
   configFingerprint?: string;
   ephemeralPolicy?: CodexEphemeralThreadPolicy;
   serviceTier?: CodexServiceTier | null;
-  /** Releases this active claim or the exact idle record it published. */
   release: RetainedLiveThread["release"];
-  /** Forgets this local owner after native shutdown, without unsubscribing a successor. */
   forget: () => void;
 };
 
 export type ThreadOwnershipState = {
   closed: boolean;
+  threadOwnershipListeners?: Set<() => void>;
   retainedThreads: Map<string, RetainedLiveThread>;
   claimedThreads: Map<string, ThreadOwnerToken>;
   releasingThreads: Map<string, ThreadReleaseTransition>;
@@ -91,8 +113,18 @@ export function createThreadOwnerToken(
 
 export function hasThreadOwnership(
   runtime: ThreadOwnershipState | undefined,
-  threadId: string,
+  threadId?: string,
 ): boolean {
+  if (threadId === undefined) {
+    return Boolean(
+      runtime &&
+      !runtime.closed &&
+      (runtime.retainedThreads.size > 0 ||
+        runtime.claimedThreads.size > 0 ||
+        runtime.releasingThreads.size > 0 ||
+        runtime.protectedThreads.size > 0),
+    );
+  }
   return (
     runtime !== undefined &&
     !runtime.closed &&
@@ -109,13 +141,11 @@ export function hasSiblingThreadWork(
   if (!runtime || runtime.closed) {
     return false;
   }
-  // A protected parent can be settled while its native children still write.
   if (runtime.protectedThreads.size > 0) {
     return true;
   }
-  // Ephemeral history exists only on this process, even after its turn settles.
   for (const [retainedThreadId, retained] of runtime.retainedThreads) {
-    if (retainedThreadId !== threadId && retained.ephemeralPolicy !== undefined) {
+    if (retainedThreadId !== threadId && isEphemeralThreadPolicy(retained.ephemeralPolicy)) {
       return true;
     }
   }
@@ -166,11 +196,13 @@ export function forgetThreadOwnership(
   return forgotten;
 }
 
-/** Compaction discards client-authored instruction refreshes, not creation policy. */
 export function revertRetainedThreadInstructions(
-  runtime: ThreadOwnershipState,
+  runtime: ThreadOwnershipState | undefined,
   threadId: string,
 ): void {
+  if (!runtime || runtime.closed) {
+    return;
+  }
   const retained = runtime.retainedThreads.get(threadId);
   if (retained?.ephemeralPolicy) {
     retained.ephemeralPolicy = {
@@ -182,10 +214,14 @@ export function revertRetainedThreadInstructions(
 
 export function createCodexEphemeralThreadPolicy(
   {
+    baseInstructions,
     developerInstructions,
     refreshableInstructions,
     config,
-  }: Pick<CodexEphemeralThreadPolicy, "developerInstructions" | "refreshableInstructions"> & {
+  }: Pick<
+    CodexEphemeralThreadPolicy,
+    "baseInstructions" | "developerInstructions" | "refreshableInstructions"
+  > & {
     config?: {
       model_auto_compact_token_limit?: unknown;
       model_auto_compact_token_limit_scope?: unknown;
@@ -202,13 +238,13 @@ export function createCodexEphemeralThreadPolicy(
   return {
     ...(typeof limit === "number" ? { autoCompactTokenLimit: limit } : {}),
     ...(typeof scope === "string" ? { autoCompactTokenLimitScope: scope } : {}),
+    baseInstructions,
     developerInstructions,
     refreshableInstructions,
     nativeRefreshableInstructions: refreshableInstructions,
   };
 }
 
-/** Final process settlement releases only the exact deferred physical claim. */
 export function releaseThreadProtection(runtime: ThreadOwnershipState, threadId: string): boolean {
   const count = runtime.protectedThreads.get(threadId) ?? 0;
   if (count > 1) {
@@ -230,4 +266,39 @@ export function releaseThreadProtection(runtime: ThreadOwnershipState, threadId:
     });
   }
   return true;
+}
+
+export async function waitForThreadBackgroundCleanup(
+  runtime: ThreadOwnershipState | undefined,
+  threadId: string,
+  signal: AbortSignal,
+): Promise<void> {
+  signal.throwIfAborted();
+  if (!runtime || runtime.closed || !isThreadBackgroundOnly(runtime, threadId)) {
+    return;
+  }
+  await new Promise<void>((resolve, reject) => {
+    const listeners = (runtime.threadOwnershipListeners ??= new Set());
+    const cleanup = () => {
+      listeners.delete(check);
+      signal.removeEventListener("abort", abort);
+    };
+    const check = () => {
+      if (runtime.closed || !isThreadBackgroundOnly(runtime, threadId)) {
+        cleanup();
+        resolve();
+      }
+    };
+    const abort = () => {
+      cleanup();
+      reject(
+        signal.reason instanceof Error
+          ? signal.reason
+          : new Error("Codex background cleanup wait aborted"),
+      );
+    };
+    listeners.add(check);
+    signal.addEventListener("abort", abort, { once: true });
+    check();
+  });
 }

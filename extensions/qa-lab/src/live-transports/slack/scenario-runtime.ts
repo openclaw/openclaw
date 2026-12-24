@@ -127,8 +127,6 @@ async function runSlackMessageScenario(
       };
     }
     if (run.captureBeforeReply) {
-      // Native presentation identity belongs to the successful write capture. Resolve it
-      // before shared channel history can evict the earlier message while awaiting the final reply.
       await waitForSlackPreReplyCapture({
         capture: run.captureBeforeReply,
         channelId,
@@ -234,7 +232,6 @@ export async function runSlackScenario(
     const label = run.kind === "approval" ? run.approvalKind : `Codex ${run.appServerMethod}`;
     return {
       details: `${label} approval resolved ${run.decision} in ${approval.rttMs}ms`,
-      artifacts: { approval: approval.artifact },
       ...buildLiveTransportRttResult(approval, "approval-request-to-resolution"),
     };
   }

@@ -19,13 +19,12 @@ import {
   resolveOpenClawAgentSqlitePath,
 } from "../state/openclaw-agent-db.js";
 import { sessionDeliveryRoute } from "../utils/delivery-context.read.js";
-import { inspectSessionSqliteRecovery } from "./doctor-session-sqlite-recovery-inventory.js";
-import { retireSessionSqliteRecovery } from "./doctor-session-sqlite-retirement.js";
 import {
   writeJson,
   sessionScope,
   runStoreDoctor,
   archivedSource,
+  retireRecovery,
 } from "./doctor-session-sqlite.fixtures.test-support.js";
 import {
   expectMissing,
@@ -160,7 +159,6 @@ it("repairs legacy transcript and route shapes at the import boundary", async ()
   });
 
   const { scope, entry: imported } = await importSession(store);
-  // The SQLite runtime does no read repair, so import must store canonical shapes.
   expect(typeof sessionDeliveryRoute(imported)).not.toBe("string");
   const events = readEvents(scope);
   const message = events[2];
@@ -298,12 +296,7 @@ it("archives legacy stores with valid sessions and invalid cron stubs without fa
     ),
   ).toBe(true);
   closeDatabases();
-  const cleanup = await retireSessionSqliteRecovery({
-    env: store.env,
-    preview: inspectSessionSqliteRecovery({ cfg: {}, env: store.env }),
-    readConfig: async () => ({}),
-    confirm: async () => true,
-  });
+  const cleanup = await retireRecovery(store);
   expect(cleanup.totals.removedFiles).toBe(0);
   expect(fs.existsSync(archivedStorePath)).toBe(true);
 });

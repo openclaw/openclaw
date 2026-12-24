@@ -43,11 +43,10 @@ export function unwrapSessionManagerPublication(
     : request;
 }
 
-/** Entry and transcript postimages share one native receipt and one observer boundary. */
 export function createSessionManagerPublicationHooks(params: {
   agentId: string;
   storePath: string;
-  databaseIdentity: string | (() => string | undefined);
+  databaseIdentity: () => string | undefined;
   initialWriter?: InitialSessionTranscriptWriter;
   beforeIdentityPublication?: (publication: SessionManagerAuthorityPublication) => void;
 }) {
@@ -76,10 +75,7 @@ export function createSessionManagerPublicationHooks(params: {
       const conversationPublication = parseConversationPublications(
         request.facts.conversationPublication,
       );
-      const databaseIdentity =
-        typeof params.databaseIdentity === "function"
-          ? params.databaseIdentity()
-          : params.databaseIdentity;
+      const databaseIdentity = params.databaseIdentity();
       if (
         !transcriptPublication ||
         !entryPublication ||
@@ -121,6 +117,16 @@ export function createSessionManagerPublicationHooks(params: {
             entryPublication.flatMap((receipt) =>
               [...receipt.facts].flatMap(([key, fact]) =>
                 fact.kind === "postimage" ? [[key, fact.value.entry] as const] : [],
+              ),
+            ),
+          ),
+          undefined,
+          new Map(
+            entryPublication.flatMap((receipt) =>
+              [...receipt.facts].flatMap(([key, fact]) =>
+                fact.kind === "postimage" && fact.value.fullEntry
+                  ? [[key, fact.value.fullEntry] as const]
+                  : [],
               ),
             ),
           ),
@@ -204,7 +210,6 @@ export function createSessionManagerPublicationHooks(params: {
         }
       });
       void retained.settled.then((outcome) => {
-        // Drain a queued COMMIT before classifying its native settlement.
         const nativeCommit = admission.committed;
         if (!committed) {
           const rolledBack =

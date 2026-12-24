@@ -1,4 +1,3 @@
-/** Redacted health diagnostics for durable channel ingress queues. */
 import { formatErrorMessage } from "../../infra/errors.js";
 import { executeExistingOpenClawStateRead } from "../../state/openclaw-state-db-readonly.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
@@ -12,21 +11,13 @@ import type {
 
 export async function countFailedChannelIngressQueueEntries(
   stateDir?: string,
-  context?: OpenClawStateWorkerContext,
 ): Promise<ChannelIngressFailedHealth[]> {
-  const cache = context ? channelIngressHealthCache(context) : undefined;
-  if (cache?.failed) {
-    return cache.failed;
-  }
   const reply = await executeExistingOpenClawStateRead(
     { env: resolveChannelIngressStateEnv(stateDir) },
     { type: "channelIngress.failedHealth" },
   );
   if (!reply) {
     return [];
-  }
-  if (cache) {
-    cache.failed = reply.result;
   }
   return reply.result;
 }

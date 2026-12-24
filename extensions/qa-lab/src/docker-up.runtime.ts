@@ -10,24 +10,18 @@ import {
   resolveHostPort,
   waitForDockerServiceHealth,
   waitForHealth,
-  type FetchLike,
 } from "./docker-runtime.js";
 
 const QA_DOCKER_HEALTH_REQUEST_TIMEOUT_MS = 2_000;
 
 async function isQaLabDockerHealthReachable(url: string) {
-  let response: Awaited<ReturnType<FetchLike>> | undefined;
   try {
-    response = await fetchHealthUrl(url, {
+    const response = await fetchHealthUrl(url, {
       signal: AbortSignal.timeout(QA_DOCKER_HEALTH_REQUEST_TIMEOUT_MS),
     });
     return response.ok;
   } catch {
     return false;
-  } finally {
-    try {
-      await response?.body?.cancel?.();
-    } catch {}
   }
 }
 
@@ -101,17 +95,13 @@ export async function runQaDockerUp(params: {
 
   const composeFile = path.join(outputDir, "docker-compose.qa.yml");
 
-  // Tear down any previous stack from this compose file so ports are freed
-  // and we get a clean restart every time.
   try {
     await execCommand(
       "docker",
       ["compose", "-f", composeFile, "down", "--remove-orphans"],
       repoRoot,
     );
-  } catch {
-    // First run or already stopped — ignore.
-  }
+  } catch {}
 
   const composeArgs = ["compose", "-f", composeFile, "up"];
   if (!params.usePrebuiltImage) {

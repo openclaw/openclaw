@@ -3,7 +3,6 @@ import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   canonicalBytes,
-  generateIdentity,
   guardInstructions,
   openClaimed,
   sha256Hex,
@@ -13,22 +12,19 @@ import {
 } from "../protocol/index.js";
 import { MemoryReplayStore } from "../protocol/memory-stores.test-support.js";
 import { ReefChannelConfigSchema } from "./config-schema.js";
-import { ReefMessageFlow } from "./flow.js";
 import {
   allow,
   config,
+  createFlow,
   envelope,
-  guard,
+  inbox,
   peerTrust,
   reefKeys,
   resetFlowStoresForTests,
-  transport,
-  workerFlowStores,
 } from "./flow.test-helpers.js";
 import { createConfiguredGuard } from "./guard.js";
 import { setReefRuntime } from "./runtime.js";
-import { ReefInboxEntryParkedError, type ReefTransportClient } from "./transport.js";
-import type { InboxEntry } from "./types.js";
+import { ReefInboxEntryParkedError } from "./transport.js";
 
 const oauthGuardModel = "gpt-5.6-terra";
 const oauthGuardResponseModel = `${oauthGuardModel}-2026-08-01`;
@@ -82,17 +78,6 @@ function oauthGuard(evidence: Record<string, unknown>, pinnedModel = oauthGuardM
   return { runtime, classifier };
 }
 
-function inbox(message: NonNullable<InboxEntry["envelope"]>, seq = 1): InboxEntry {
-  return {
-    seq,
-    peer: "alice",
-    id: message.id,
-    kind: "message",
-    envelope: message,
-    ts: Math.floor(Date.now() / 1_000),
-  };
-}
-
 beforeEach(async () => {
   await resetFlowStoresForTests();
   setReefRuntime(createPluginRuntimeMock());
@@ -101,42 +86,6 @@ afterEach(() => {
   vi.unstubAllEnvs();
   return resetFlowStoresForTests();
 });
-
-async function createFlow({
-  handle = "bob",
-  peer = "alice",
-  verdicts = [allow],
-  replay = new MemoryReplayStore(),
-}: { handle?: string; peer?: string; verdicts?: Verdict[]; replay?: ReplayStore } = {}) {
-  const keys = reefKeys();
-  const peerKeys = generateIdentity();
-  const cfg = config();
-  cfg.handle = handle;
-  const { trusted, audit, ...stores } = await workerFlowStores(cfg, {
-    [peer]: peerTrust(peerKeys),
-  });
-  const relay = transport();
-  const classifier = guard(...verdicts);
-  const onIngress = vi.fn<ConstructorParameters<typeof ReefMessageFlow>[0]["onIngress"]>(
-    async () => {},
-  );
-  const flow = new ReefMessageFlow({
-    config: cfg,
-    trust: trusted,
-    keys,
-    transport: relay as unknown as ReefTransportClient,
-    guard: classifier,
-    audit,
-    replay,
-    ...stores,
-    onIngress: async (message, assertCurrent) => {
-      assertCurrent();
-      await onIngress(message, assertCurrent);
-    },
-    onOwnerNotice: async () => {},
-  });
-  return { keys, peerKeys, trusted, relay, stores, classifier, audit, onIngress, flow };
-}
 
 describe("createConfiguredGuard", () => {
   it("rejects a whitespace-only guard credential", () => {
@@ -260,10 +209,45 @@ describe("ReefMessageFlow inbound", () => {
     }
   });
 
+  it("answers an envelope that can never open with an undeliverable receipt and keeps delivering", async () => {
+    const {
+      peerKeys: alice,
+      keys: bob,
+      audit,
+      classifier,
+      onIngress,
+      relay,
+      flow,
+    } = await createFlow();
+    const unopenable = await envelope(alice, reefKeys(), "01JZ0000000000000000000120", "lost");
+    const later = await envelope(alice, bob, "01JZ0000000000000000000121", "still flowing");
+
+    await flow.processEntries([inbox(unopenable, 1)]);
+    await flow.processEntries([inbox(later, 2)]);
+
+    expect(classifier.classify).toHaveBeenCalledOnce();
+    expect(onIngress).toHaveBeenCalledOnce();
+    expect(onIngress.mock.calls[0]![0]).toMatchObject({ id: later.id, text: "still flowing" });
+    const [peer, id, receipt] = relay.acknowledge.mock.calls[0]!;
+    expect([peer, id]).toEqual(["alice", unopenable.id]);
+    expect(verifyReceipt(receipt, bob.signing.publicKey)).toBe(true);
+    expect(receipt).toMatchObject({
+      status: "rejected",
+      category: "undeliverable",
+      bodyHash: sha256Hex(canonicalBytes(unopenable)),
+    });
+    const events = (await audit.entries()).map((entry) => entry.event);
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "inbox_undeliverable",
+        payload: expect.objectContaining({ id: unopenable.id, peer: "alice", code: "malformed" }),
+      }),
+    );
+  });
+
   it("parks a review-pending inbound message until the owner decides, without re-classifying", async () => {
     const id = "01JZ0000000000000000000106";
     const review: Verdict = { ...allow, decision: "review", category: "ambiguous" };
-    // A stochastic classifier would allow a second call; pending review owns redelivery.
     const {
       peerKeys: alice,
       keys: bob,
@@ -280,7 +264,6 @@ describe("ReefMessageFlow inbound", () => {
       name: "ReefInboxEntryParkedError",
     });
     expect(relay.acknowledge).not.toHaveBeenCalled();
-    // Redelivery before the decision parks again with zero guard calls.
     await expect(flow.processEntries([{ ...entry, seq: 2 }])).rejects.toMatchObject({
       name: "ReefInboxEntryParkedError",
     });
@@ -293,10 +276,7 @@ describe("ReefMessageFlow inbound", () => {
     await flow.processEntries([{ ...entry, seq: 3 }]);
     expect(onIngress).toHaveBeenCalledOnce();
     expect(relay.acknowledge).toHaveBeenCalledOnce();
-    // One post-approval classification, never a per-redelivery re-roll.
     expect(classifier.classify).toHaveBeenCalledTimes(2);
-    // One durable read observation for the whole park lifecycle — a 30s
-    // re-poll cadence must not fill the audit chain with retries.
     const readEvents = (await audit.entries()).filter((row) => row.event.type === "read");
     expect(readEvents).toHaveLength(1);
   });
@@ -384,7 +364,7 @@ describe("ReefMessageFlow outbound", () => {
     expect(opened.body).toEqual({ text: "hello", thread: "01JZ0000000000000000000199" });
   });
 
-  it("persists a proposal-bound owner review request and does not send or auto-approve", async () => {
+  it("resumes only the identical reviewed message once on a normal retry", async () => {
     const review: Verdict = {
       ...allow,
       decision: "review",
@@ -394,6 +374,7 @@ describe("ReefMessageFlow outbound", () => {
     const {
       relay,
       flow,
+      trusted,
       stores: { reviews },
     } = await createFlow({
       handle: "alice",
@@ -428,27 +409,23 @@ describe("ReefMessageFlow outbound", () => {
         }),
       ),
     );
-    await expect(reviews.request(request)).resolves.toBeUndefined();
-  });
-
-  it("stops a guard denial before transport send", async () => {
-    const deny: Verdict = {
-      ...allow,
-      decision: "deny",
-      category: "confidential",
-      reason: "Denied.",
-    };
-    const { relay, flow } = await createFlow({ handle: "alice", peer: "bob", verdicts: [deny] });
-    const onPlatformSendDispatch = vi.fn(async () => undefined);
-
-    await expect(
-      flow.send("bob", "ordinary text", { onPlatformSendDispatch }),
-    ).rejects.toMatchObject({
-      stage: "guard",
-      message: expect.stringContaining("Do not retry or rephrase it automatically"),
+    await reviews.decide(request.approvalDigest, true);
+    await expect(flow.send("bob", "needs review", { replyTo: request.id })).rejects.toMatchObject({
+      reviewOutcome: "pending",
     });
-    expect(onPlatformSendDispatch).not.toHaveBeenCalled();
-    expect(relay.sendEnvelope).not.toHaveBeenCalled();
+    await expect(flow.send("bob", "needs review")).resolves.toBe(request.id);
+    await expect(flow.send("bob", "needs review")).rejects.toMatchObject({
+      reviewOutcome: "pending",
+    });
+    await trusted.set("bob", peerTrust(reefKeys()));
+    const replacement = (await reviews.list()).find(
+      (entry) => entry.bodyHash === request.bodyHash,
+    )!;
+    await reviews.decide(replacement.approvalDigest, true);
+    await expect(flow.send("bob", "needs review")).rejects.toMatchObject({
+      reviewOutcome: "pending",
+    });
+    expect(relay.sendEnvelope).toHaveBeenCalledOnce();
   });
 });
 

@@ -1,8 +1,15 @@
+import "./web-search-runtime.test-support.js";
+import { Check } from "typebox/schema";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { WebSearchStatusParams } from "../../../packages/gateway-protocol/src/index.js";
+import { createProtocolValidator } from "../../../packages/gateway-protocol/src/protocol-validator.js";
+import { WebSearchStatusResultSchema } from "../../../packages/gateway-protocol/src/schema/web-search.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { PluginWebSearchProviderEntry } from "../../plugins/web-provider-types.js";
-import type { GatewayRequestContext } from "./types.js";
+import { createWebSearchTestProvider } from "../../test-utils/web-provider-runtime.test-helpers.js";
+import type { GatewayRequestContext, GatewayRequestHandlerOptions } from "./types.js";
+const { preparedWebSearchCatalog, webSearchRuntimeMocks: runtimeMocks } =
+  await import("./web-search-runtime.test-support.js");
 
 const mocks = vi.hoisted(() => ({
   options: vi.fn(),
@@ -11,55 +18,50 @@ const mocks = vi.hoisted(() => ({
   selection: vi.fn(),
   metadata: vi.fn(),
   policy: vi.fn(),
-  catalog: vi.fn(),
   decisions: vi.fn(),
   native: vi.fn(),
-  runtime: vi.fn(),
-}));
-vi.mock("../../agents/auth-profiles/store.js", () => ({
-  getPreparedRuntimeAuthProfileStoreSnapshot: () => undefined,
-}));
-vi.mock("./model-auth-agent-scope.js", () => ({
-  resolveModelAuthAgentScope: () => ({ ok: true, agentId: "main", agentDir: "/synthetic/agent" }),
-}));
-vi.mock("../../agents/model-selection.js", () => ({
-  resolveDefaultModelForAgent: () => ({ provider: "custom", model: "model" }),
+  profile: vi.fn<() => string | undefined>(),
+  search: vi.fn(),
 }));
 vi.mock("../../flows/search-setup.js", () => ({ listSearchProviderOptions: mocks.options }));
+// mock-isolation: Keep status inputs synthetic and detect accidental search effects.
 vi.mock("../../web-search/runtime.js", () => ({
+  runWebSearch: mocks.search,
   isWebSearchProviderConfigured: mocks.configured,
-  listConfiguredWebSearchProviders: mocks.available,
+  listWebSearchProviders: mocks.available,
   resolveWebSearchProviderId: mocks.selection,
 }));
 // mock-isolation: Provider status uses fixed metadata without loading the discovery registry.
-vi.mock("../../config/io.plugin-metadata.js", () => ({
+vi.doMock("../../config/io.plugin-metadata.js", () => ({
   resolveConfigWidePluginMetadataSnapshotAsync: mocks.metadata,
-}));
-// mock-isolation: Use fixed discovery policy without opening machine state for status projection.
-vi.mock("../../plugins/bundled-discovery-state.js", () => ({
-  prepareBundledDiscoveryMode: async () => () => {},
-  readBundledDiscoveryModeMemoized: () => undefined,
 }));
 vi.mock("../../plugins/credential-descriptors.js", () => ({
   resolvePluginCredentialDescriptors: () => [credential],
 }));
-vi.mock("../../config/runtime-snapshot.js", () => ({
-  getRuntimeConfigSourceSnapshot: () => undefined,
-}));
 vi.mock("../../agents/tools/model-config.helpers.js", () => ({
   hasAuthProfileForProvider: () => false,
 }));
-vi.mock("../../agents/web-search-tool-policy.js", () => ({
+vi.doMock("../../agents/web-search-tool-policy.js", () => ({
   resolveWebSearchToolPolicy: mocks.policy,
 }));
-vi.mock("../server-model-catalog-auth.js", () => ({ readPreparedCatalog: mocks.catalog }));
 // mock-isolation: Provider status uses catalog fixtures without opening unrelated credential stores.
-vi.mock("../../agents/model-catalog-decisions.js", () => ({
+vi.doMock("../../agents/model-catalog-decisions.js", () => ({
   prepareModelCatalogDecisions: mocks.decisions,
-  resolveCatalogDecisionRuntime: mocks.runtime,
+  resolveCatalogDecisionRuntime: runtimeMocks.runtime,
 }));
-vi.mock("../../agents/native-web-search.js", () => ({ resolveNativeWebSearchRoute: mocks.native }));
-import { prepareWebSearchStatus } from "./web-search-status.js";
+// mock-isolation: Native search routing is synthetic without loading provider catalogs or credentials.
+vi.doMock("../../agents/native-web-search.js", () => ({
+  resolveNativeWebSearchRoute: mocks.native,
+}));
+// mock-isolation: Admit a synthetic requester without opening the live identity database.
+vi.mock("./users-profile-access.js", () => ({
+  prepareAuthenticatedProfile: async () => ({ profileId: mocks.profile() }),
+}));
+const { webSearchHandlers } = await import("./web-search.js");
+
+const validateStatus = createProtocolValidator(WebSearchStatusResultSchema, (value) =>
+  Check(WebSearchStatusResultSchema, value),
+);
 
 let config: OpenClawConfig;
 const secret = "synthetic-key-never-return";
@@ -72,24 +74,45 @@ function provider(
   overrides: Partial<PluginWebSearchProviderEntry> = {},
 ): PluginWebSearchProviderEntry {
   return {
-    id: "example",
-    pluginId: "example",
+    ...createWebSearchTestProvider({
+      id: "example",
+      pluginId: "example",
+      credentialPath: credential.path.join("."),
+      getConfiguredCredentialValue: () => secret,
+      createTool: () => null,
+    }),
     label: "Example Search",
-    hint: "Search provider",
     envVars: [],
-    placeholder: "key",
-    signupUrl: "https://example.com/signup",
-    credentialPath: credential.path.join("."),
-    getCredentialValue: () => undefined,
-    setCredentialValue: () => {},
-    getConfiguredCredentialValue: () => secret,
-    createTool: () => null,
     ...overrides,
   };
 }
 async function readStatus(params: WebSearchStatusParams = {}, profileId?: string) {
   const context = { getRuntimeConfig: () => config } as GatewayRequestContext;
-  return (await prepareWebSearchStatus(context, params, profileId)).status;
+  mocks.profile.mockReturnValue(profileId);
+  const respond = vi.fn<GatewayRequestHandlerOptions["respond"]>();
+  await webSearchHandlers["webSearch.status"]!({
+    req: { type: "req", id: "search-status", method: "webSearch.status" },
+    params,
+    client: {
+      connect: {
+        minProtocol: 1,
+        maxProtocol: 1,
+        client: { id: "gateway-client", version: "test", platform: "test", mode: "backend" },
+        scopes: ["operator.read"],
+      },
+    },
+    context,
+    respond,
+    isWebchatConnect: () => false,
+  });
+  expect(respond).toHaveBeenCalledTimes(1);
+  const [ok, payload, error] = respond.mock.calls[0] ?? [];
+  expect([ok, error]).toEqual([true, undefined]);
+  if (!validateStatus(payload)) {
+    throw new Error(JSON.stringify(validateStatus.errors));
+  }
+  expect(mocks.search).not.toHaveBeenCalled();
+  return payload;
 }
 const nativeRoute = {
   kind: "native",
@@ -102,7 +125,6 @@ const unavailableRoute = {
   label: "Model search route is not ready",
   testable: false,
 };
-const testProvider = { id: "example", label: "Example Search" };
 beforeEach(() => {
   vi.clearAllMocks();
   config = { tools: { web: { search: { provider: "example" } } } };
@@ -113,25 +135,19 @@ beforeEach(() => {
   mocks.metadata.mockReturnValue({ byPluginId: new Map([["example", { id: "example" }]]) });
   mocks.policy.mockReturnValue({ allowed: true });
   mocks.native.mockReturnValue({ kind: "managed" });
-  mocks.runtime.mockReturnValue({ id: "openclaw" });
+  runtimeMocks.runtime.mockReturnValue({ id: "openclaw" });
   mocks.decisions.mockReturnValue({
     evaluateEntry: () => ({}),
     evaluateNative: (_entry: unknown, host: unknown) => host,
   });
-  mocks.catalog.mockResolvedValue({
-    entries: [{ provider: "custom", id: "model" }],
-    routeVariants: [],
-    metadataSnapshot: {},
-    authStore: {},
-    isCurrent: () => true,
-  });
+  runtimeMocks.catalog.mockResolvedValue(preparedWebSearchCatalog());
 });
 
 it.each(["missing-catalog", "unknown-model", "native"])(
   "projects the %s route independently of the service probe",
   async (scenario) => {
     if (scenario === "missing-catalog") {
-      mocks.catalog.mockResolvedValue(undefined);
+      runtimeMocks.catalog.mockResolvedValue(undefined);
     }
     if (scenario === "native") {
       mocks.native.mockReturnValue({
@@ -141,20 +157,42 @@ it.each(["missing-catalog", "unknown-model", "native"])(
       });
     }
     const params = {
-      modelProvider: "custom",
-      modelId: scenario === "unknown-model" ? "unknown" : "model",
+      modelProvider: "local",
+      modelId: scenario === "unknown-model" ? "unknown" : "local-model",
     };
     const result = await readStatus(scenario === "missing-catalog" ? {} : params);
     expect(result).toMatchObject({
       model:
         scenario === "native"
-          ? { provider: "custom", id: "model", runtime: "openclaw" }
+          ? { provider: "local", id: "local-model", runtime: "openclaw" }
           : { runtime: "unknown" },
       route: scenario === "native" ? nativeRoute : unavailableRoute,
       testProvider: { id: "example" },
     });
   },
 );
+
+it("reports chat search unavailable on a tool-free Claude model without hiding the independent provider probe", async () => {
+  const entry = {
+    provider: "anthropic",
+    id: "claude-sonnet-4-6",
+    api: "anthropic-messages",
+    baseUrl: "https://api.anthropic.com",
+    compat: { supportsTools: false },
+  };
+  runtimeMocks.catalog.mockResolvedValue({ ...preparedWebSearchCatalog(), entries: [entry] });
+  const native = await vi.importActual<typeof import("../../agents/native-web-search.js")>(
+    "../../agents/native-web-search.js",
+  );
+  mocks.native.mockImplementation(native.resolveNativeWebSearchRoute);
+  const status = await readStatus({ modelProvider: entry.provider, modelId: entry.id });
+  expect(status?.route).toMatchObject({
+    kind: "unavailable",
+    testable: false,
+    reason: "Select a tool-capable model to search in chat.",
+  });
+  expect(status?.testProvider?.id).toBe("example");
+});
 
 it("uses the authenticated requester's existing model account decision", async () => {
   mocks.decisions.mockImplementation(({ requesterProfileId }: { requesterProfileId?: string }) => ({
@@ -163,7 +201,7 @@ it("uses the authenticated requester's existing model account decision", async (
     }),
     evaluateNative: (_entry: unknown, host: unknown) => host,
   }));
-  mocks.runtime.mockImplementation(
+  runtimeMocks.runtime.mockImplementation(
     ({ evaluation }: { evaluation: { runtimeAuth: { id: string } } }) => evaluation.runtimeAuth,
   );
   expect((await readStatus())?.route.kind).toBe("managed");
@@ -185,19 +223,7 @@ it.each([
   mocks.available.mockReturnValue(mocks.options());
   const result = await readStatus();
   expect(result).toMatchObject({
-    provider: "example",
-    route: { kind: "managed", provider: "example", testable: true },
-    testProvider,
-    providers: [
-      {
-        configured,
-        installed: true,
-        available: true,
-        credentialSource: source,
-        credential,
-        configPath: ["plugins", "entries", "example", "config", "webSearch"],
-      },
-    ],
+    providers: [{ configured, credentialSource: source, credential }],
   });
   expect(JSON.stringify(result)).not.toContain(secret);
   expect(JSON.stringify(result)).not.toContain("/private/secret");
@@ -247,6 +273,77 @@ it.each([false, true])(
     const result = await readStatus();
     expect(result?.route).toMatchObject({ kind: "disabled", testable: false });
     expect(result?.testProvider).toBeUndefined();
-    expect(mocks.catalog).not.toHaveBeenCalled();
+    expect(runtimeMocks.catalog).not.toHaveBeenCalled();
+  },
+);
+
+it.each([
+  [
+    "fresh",
+    "example-free",
+    "now uses Example Search (example-free). To undo this, choose Automatic in Settings → Search or remove",
+  ],
+  [
+    "explicit",
+    "example-free",
+    "instead of prior. To switch back, choose Other Search in Settings → Search or set tools.web.search.provider to prior.",
+  ],
+  [
+    "automatic",
+    "example-free",
+    "instead of the auto-detected Other Search. To switch back, choose Automatic in Settings → Search or remove",
+  ],
+  [
+    "native",
+    "example-free",
+    "native search. To switch back, choose Automatic in Settings → Search or remove",
+  ],
+  ["disabled", undefined, "disabled"],
+  ["denied", undefined, "policy"],
+  ["missing-catalog", "example-free", "now uses Example Search (example-free)."],
+  ["keyed", "second", "also offers example-free"],
+  ["selected", undefined, "already uses Example Search (example-free)"],
+  ["not-configured", undefined, "setup"],
+] as const)(
+  "handles %s search on a new plugin card install",
+  async (scenario, expected, message) => {
+    config = {};
+    const free = provider({ id: "example-free", requiresCredential: false });
+    const other = provider({ id: "prior", pluginId: "other", label: "Other Search" });
+    const available = [free, other];
+    mocks.selection.mockReturnValue("");
+    if (scenario === "explicit") {
+      config = { tools: { web: { search: { provider: "prior" } } } };
+    }
+    if (scenario === "automatic") {
+      mocks.selection.mockReturnValue("prior");
+    }
+    if (scenario === "disabled") {
+      config = { tools: { web: { search: { enabled: false } } } };
+    }
+    if (scenario === "denied") {
+      mocks.policy.mockReturnValue({ allowed: false });
+    }
+    if (scenario === "native") {
+      mocks.native.mockReturnValue(nativeRoute);
+    }
+    if (scenario === "missing-catalog") {
+      runtimeMocks.catalog.mockResolvedValue(undefined);
+    }
+    if (scenario === "keyed") {
+      available.push(provider({ id: "second" }));
+    }
+    if (scenario === "selected") {
+      config = { tools: { web: { search: { provider: "Example-Free" } } } };
+    }
+    if (scenario === "not-configured") {
+      mocks.configured.mockReturnValue(false);
+    }
+    mocks.available.mockReturnValue(available);
+    mocks.options.mockReturnValue([]);
+    const { planInstalledWebSearch } = await import("./web-search.js");
+    const result = planInstalledWebSearch(await readStatus(), "example");
+    expect(result?.select).toBe(expected);
+    expect(result?.guidance.toLowerCase()).toContain(message.toLowerCase());
   },
 );

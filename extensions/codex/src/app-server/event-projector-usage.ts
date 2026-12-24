@@ -15,7 +15,6 @@ export function readCodexThreadContextSnapshot(params: JsonObject) {
   const modelContextWindow = tokenUsage
     ? readTokenCount(tokenUsage, "modelContextWindow")
     : undefined;
-  // `last.totalTokens` is the provider-backed active-context base; `tokenUsage.total` is billing.
   const activeContextTokens = last ? readTokenCount(last, "totalTokens") : undefined;
   const inputTokens = last ? readTokenCount(last, "inputTokens") : undefined;
   const cachedInputTokens = last ? readTokenCount(last, "cachedInputTokens") : undefined;
@@ -32,6 +31,12 @@ export function readCodexThreadContextSnapshot(params: JsonObject) {
   };
 }
 
+export function codexCompactionContextUsage(tokensAfter?: number) {
+  return tokensAfter === undefined
+    ? { state: "unavailable" as const }
+    : { state: "available" as const, promptTokens: tokensAfter, totalTokens: tokensAfter };
+}
+
 type CodexResponseUsage = Pick<
   NonNullable<ReturnType<typeof normalizeUsage>>,
   "input" | "output" | "cacheRead" | "cacheWrite" | "reasoningTokens" | "total"
@@ -42,8 +47,6 @@ function normalizeCodexResponseTokenUsage(
 ):
   | { usage: NonNullable<ReturnType<typeof normalizeUsage>>; observedUsage: CodexResponseUsage }
   | undefined {
-  // v2 TokenUsageBreakdown. inputTokens includes cached input; OpenClaw usage
-  // tracks uncached input, cache reads, and cache writes separately.
   const totalTokens = readTokenCount(record, "totalTokens");
   const inputTokens = readTokenCount(record, "inputTokens");
   const cacheRead = readTokenCount(record, "cachedInputTokens");
@@ -81,8 +84,6 @@ function normalizeCodexResponseTokenUsage(
         ? { state: "available", promptTokens: inputTokens, totalTokens }
         : { state: "unavailable" },
     },
-    // Aggregate compatibility defaults are not evidence that the provider
-    // reported a field. Uncached input needs every cache component to be known.
     observedUsage: {
       ...(hasCoherentInput && reportedCacheWrite !== undefined
         ? { input: inputTokens - cacheRead - reportedCacheWrite }
@@ -98,15 +99,15 @@ function normalizeCodexResponseTokenUsage(
 }
 
 export class CodexUsageProjection {
-  // Replayed notifications keep one upstream response equal to one model iteration.
   private readonly responseIds = new Set<string>();
   private responseUsage: ReturnType<typeof normalizeUsage>;
   private threadUsage: ReturnType<typeof normalizeUsage>;
   private contextUsage: NonNullable<ReturnType<typeof normalizeUsage>>["contextUsage"];
+  private compactionContext?: { tokensAfter?: number; completed: boolean };
 
   get usage(): ReturnType<typeof normalizeUsage> {
     const usage = this.responseUsage ?? this.threadUsage;
-    return usage ? { ...usage, contextUsage: this.contextUsage } : undefined;
+    return usage || this.contextUsage ? { ...usage, contextUsage: this.contextUsage } : undefined;
   }
 
   get modelIterations(): number {
@@ -117,7 +118,25 @@ export class CodexUsageProjection {
     this.contextUsage = { state: "unavailable" };
   }
 
+  beginCompaction(): void {
+    this.compactionContext = { completed: false };
+  }
+
+  completeCompaction(): number | undefined {
+    const tokensAfter = this.compactionContext?.tokensAfter;
+    this.compactionContext = { tokensAfter, completed: true };
+    this.contextUsage = codexCompactionContextUsage(tokensAfter);
+    return tokensAfter;
+  }
+
   recordThread(params: JsonObject): ReturnType<typeof readCodexThreadContextSnapshot> {
+    const snapshot = readCodexThreadContextSnapshot(params);
+    if (this.compactionContext) {
+      if (!this.compactionContext.completed) {
+        this.compactionContext.tokensAfter = snapshot.activeContextTokens;
+      }
+      return snapshot;
+    }
     const tokenUsage = isJsonObject(params.tokenUsage) ? params.tokenUsage : undefined;
     const last = tokenUsage && isJsonObject(tokenUsage.last) ? tokenUsage.last : undefined;
     const usage = last ? normalizeCodexResponseTokenUsage(last)?.usage : undefined;
@@ -125,7 +144,7 @@ export class CodexUsageProjection {
     if (!this.responseUsage && usage) {
       this.contextUsage = usage.contextUsage;
     }
-    return readCodexThreadContextSnapshot(params);
+    return snapshot;
   }
 
   record(
@@ -137,12 +156,13 @@ export class CodexUsageProjection {
       return undefined;
     }
     this.responseIds.add(responseId);
+    if (this.compactionContext?.completed) {
+      this.compactionContext = undefined;
+    }
     const normalized = isJsonObject(params.usage)
       ? normalizeCodexResponseTokenUsage(params.usage)
       : undefined;
     const usage = normalized?.usage;
-    // Billing sums completed calls; context belongs only to the latest call.
-    // Missing usage or a retry invalidates context without erasing paid work.
     this.contextUsage = usage?.contextUsage ?? { state: "unavailable" };
     this.responseUsage ??= {};
     for (const field of [

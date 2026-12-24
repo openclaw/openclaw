@@ -49,6 +49,8 @@ export class GitHubStatusPublicationError extends Error {
   }
 }
 
+export class GitHubStatusFailurePublishedError extends Error {}
+
 export class GitHubNoticePublicationError extends Error {
   constructor(cause) {
     super(cause.message, { cause });
@@ -56,6 +58,8 @@ export class GitHubNoticePublicationError extends Error {
 }
 
 export class GitHubDiffDataError extends Error {}
+
+export class GitHubCiEvidenceError extends Error {}
 
 export class GitHubReadTimeoutError extends Error {}
 
@@ -85,10 +89,12 @@ export async function withSecurityReviewRecovery(evaluate, { checkCurrent } = {}
     } catch (error) {
       const rateLimited = error instanceof GitHubRateLimitError;
       const inconsistentDiff = error instanceof GitHubDiffDataError;
+      const uncertainCi = error instanceof GitHubCiEvidenceError;
       const readTimedOut = error instanceof GitHubReadTimeoutError;
       if (
         !rateLimited &&
         !inconsistentDiff &&
+        !uncertainCi &&
         !readTimedOut &&
         !(error instanceof GitHubNoticePublicationError) &&
         !(error instanceof GitHubStatusPublicationError)
@@ -106,14 +112,16 @@ export async function withSecurityReviewRecovery(evaluate, { checkCurrent } = {}
           : githubApiRetryDelaysMs[attempt];
       if (attempt >= 3 || Date.now() + delay + GITHUB_API_REQUEST_TIMEOUT_MS > deadline) {
         throw new Error(
-          inconsistentDiff
-            ? `GitHub diff-data recovery budget exhausted; security review remains incomplete. ${error.message}`
-            : "GitHub API recovery budget exhausted; security review remains incomplete.",
+          uncertainCi
+            ? "CI evidence recovery budget exhausted; the CI gate remains pending."
+            : inconsistentDiff
+              ? `GitHub diff-data recovery budget exhausted; security review remains incomplete. ${error.message}`
+              : "GitHub API recovery budget exhausted; security review remains incomplete.",
           { cause: error },
         );
       }
       console.warn(
-        `${rateLimited ? `GitHub API rate limited (${error.status})` : inconsistentDiff || readTimedOut ? error.message : `GitHub ${error instanceof GitHubNoticePublicationError ? "notice" : "status"} publication failed (${error.message})`}; retrying the complete evaluation in ${Math.ceil(delay / 1_000)}s (attempt ${attempt + 1}/3).`,
+        `${rateLimited ? `GitHub API rate limited (${error.status})` : inconsistentDiff || uncertainCi || readTimedOut ? error.message : `GitHub ${error instanceof GitHubNoticePublicationError ? "notice" : "status"} publication failed (${error.message})`}; retrying the complete evaluation in ${Math.ceil(delay / 1_000)}s (attempt ${attempt + 1}/3).`,
       );
       // Never probe during server-directed quota backoff. A rate limit from a
       // checkpoint joins this same recovery budget instead of starting a poller.
@@ -182,7 +190,9 @@ export async function publishGuardStatus(guard, state, description) {
         "failure",
         "Review status capacity is nearly exhausted; push a new commit",
       );
-      throw new Error("Review status capacity is nearly exhausted; push a new commit.");
+      throw new GitHubStatusFailurePublishedError(
+        "Review status capacity is nearly exhausted; push a new commit.",
+      );
     }
     if (!history.pullRequestNumbers.includes(guard.pullRequest.number)) {
       throw new Error("The current PR's security review status was not recorded.");
@@ -202,7 +212,7 @@ export async function publishGuardStatus(guard, state, description) {
           "failure",
           "Multiple PRs use this head; close duplicates or push a distinct commit",
         );
-        throw new Error(
+        throw new GitHubStatusFailurePublishedError(
           "Multiple open PRs use the same head. Close duplicate PRs or push a distinct commit; security review updates automatically.",
         );
       }

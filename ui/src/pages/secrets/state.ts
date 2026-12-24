@@ -1,6 +1,11 @@
+import type {
+  SecretStoreEntry,
+  SecretsStoreAllowedHostsParams,
+} from "../../../../packages/gateway-protocol/src/index.js";
 import { ENV_SECRET_REF_ID_RE } from "../../../../src/config/types.secrets.js";
 import { isSensitiveEnvName } from "../../../../src/secrets/secret-env-name.js";
 import type { ApplicationContext } from "../../app/context.ts";
+import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
 import { createGatewayConnectionLifecycle } from "../../lib/gateway-connection-lifecycle.ts";
 import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
@@ -12,15 +17,24 @@ import {
   loadSecretsStore,
   parseSecretsStoreBulkInput,
   setSecretsStoreEntry,
+  updateSecretsStoreAllowedHosts,
   type SecretsStoreDraft,
   type SecretsStoreState,
 } from "../../lib/secrets-store/index.ts";
 
 const MAX_VALUE_BYTES = 64 * 1024;
 
+type ProtectedEntry = Extract<SecretStoreEntry, { kind: "secret" }>;
+type HostsEditTarget = Pick<SecretsStoreAllowedHostsParams, "name" | "expectedOwnerId"> & {
+  expectedEntry: NonNullable<SecretsStoreAllowedHostsParams["expectedEntry"]>;
+};
+
 export class SecretsPageState {
   store = createInitialSecretsStoreState();
-  dialogMode: "add" | "edit" | null = null;
+  readReceipt: { store: SecretsStoreState; result: Promise<void> } | null = null;
+  presentationLifetime = Promise.withResolvers<void>();
+  dialogMode: "add" | "edit" | "hosts" | null = null;
+  hostsEdit: HostsEditTarget | null = null;
   draft: SecretsStoreDraft = {
     name: "",
     value: "",
@@ -50,7 +64,6 @@ export class SecretsPageState {
     this.lifecycle.invalidate();
     this.lifecycle.transition(source.snapshot);
     this.resetGatewayState(source.snapshot);
-    // Gateway receipts replace secret request state and close dialogs before old requests can settle.
     const release = source.subscribe((snapshot) => {
       if (this.context.gateway !== source) {
         return;
@@ -75,12 +88,20 @@ export class SecretsPageState {
     this.resetGatewayState();
   }
 
+  retirePresentation() {
+    this.presentationLifetime.resolve();
+    this.presentationLifetime = Promise.withResolvers<void>();
+  }
+
   resetGatewayState(snapshot?: ApplicationContext["gateway"]["snapshot"]) {
+    this.retirePresentation();
+    this.readReceipt = null;
     this.store = createInitialSecretsStoreState({
       client: snapshot?.client ?? null,
       connected: snapshot?.phase === "connected",
     });
     this.dialogMode = null;
+    this.hostsEdit = null;
     this.bulkOpen = false;
     this.formError = null;
     this.notice = null;
@@ -90,10 +111,66 @@ export class SecretsPageState {
     return canCallGatewayMethod(this.context.gateway.snapshot, method, "operator.admin");
   }
 
+  canEditAllowedHosts() {
+    const { snapshot } = this.context.gateway;
+    return (
+      this.hostsInventoryReady &&
+      canCallGatewayMethod(snapshot, "secrets.store.allowedHosts", "operator.admin", {
+        requireAdvertisement: false,
+      })
+    );
+  }
+
+  get hostsInventoryReady() {
+    return !this.store.loading && this.store.loaded && Boolean(this.store.ownerId);
+  }
+
+  get hostsEditEntry() {
+    const name = this.hostsEdit?.name;
+    const entry = this.store.entries.find((item) => item.name === name);
+    return entry?.kind === "secret" ? entry : undefined;
+  }
+
+  get hostsEditCurrent() {
+    const target = this.hostsEdit;
+    if (!target || !this.hostsInventoryReady || target.expectedOwnerId !== this.store.ownerId) {
+      return false;
+    }
+    const entry = this.hostsEditEntry;
+    const expected = target.expectedEntry;
+    return (
+      entry !== undefined &&
+      entry.createdAtMs === expected.createdAtMs &&
+      entry.updatedAtMs === expected.updatedAtMs &&
+      (entry.allowedHosts?.length ?? 0) === expected.allowedHosts.length &&
+      expected.allowedHosts.every((host, index) => host === entry.allowedHosts?.[index])
+    );
+  }
+
+  unavailableMessage() {
+    const snapshot = this.context.gateway.snapshot;
+    if (!snapshot.client || snapshot.phase !== "connected") {
+      return t("secretsStore.unavailableOffline");
+    }
+    return t(
+      hasOperatorAdminAccess(snapshot.hello?.auth ?? null)
+        ? "secretsStore.unavailableGateway"
+        : "secretsStore.unavailableAdmin",
+    );
+  }
+
   ensureInitialData() {
     if (this.canCall("secrets.store.list") && !this.store.loaded && !this.store.loading) {
-      void this.runStoreTask(loadSecretsStore);
+      this.reload();
     }
+  }
+
+  reload() {
+    if (!this.canCall("secrets.store.list") || this.store.loading || this.store.busy) {
+      return;
+    }
+    this.readReceipt = { store: this.store, result: this.runStoreTask(loadSecretsStore) };
+    this.notify();
   }
 
   async runStoreTask(task: (store: SecretsStoreState) => Promise<unknown>): Promise<void> {
@@ -127,12 +204,39 @@ export class SecretsPageState {
     this.dialogMode = entry ? "edit" : "add";
   }
 
+  openAllowedHosts(entry: ProtectedEntry) {
+    const expectedOwnerId = this.store.ownerId;
+    if (!expectedOwnerId || !this.canEditAllowedHosts() || this.store.busy) {
+      return;
+    }
+    this.notice = null;
+    this.formError = null;
+    const allowedHosts = entry.allowedHosts ?? [];
+    this.hostsEdit = {
+      name: entry.name,
+      expectedOwnerId,
+      expectedEntry: {
+        createdAtMs: entry.createdAtMs,
+        updatedAtMs: entry.updatedAtMs,
+        allowedHosts: [...allowedHosts],
+      },
+    };
+    this.draft = {
+      name: entry.name,
+      value: "",
+      kind: "secret",
+      allowedHosts: allowedHosts.join("\n"),
+    };
+    this.dialogMode = "hosts";
+  }
+
   closeDialog(bulk = false) {
     if (!this.store.busy) {
       if (bulk) {
         this.bulkOpen = false;
       } else {
         this.dialogMode = null;
+        this.hostsEdit = null;
       }
       this.formError = null;
     }
@@ -149,7 +253,9 @@ export class SecretsPageState {
       }
     }
     this.draft = { ...this.draft, ...patch };
-    this.formError = null;
+    if (this.dialogMode !== "hosts") {
+      this.formError = null;
+    }
   }
 
   validateValue(value: string, kind: SecretsStoreDraft["kind"]): string | null {
@@ -166,7 +272,7 @@ export class SecretsPageState {
     save: (store: SecretsStoreState) => Promise<Result | null>,
     finish: (result: Result) => string,
   ) {
-    void this.runStoreTask(async (store) => {
+    return this.runStoreTask(async (store) => {
       const result = await save(store);
       if (this.store !== store) {
         return;
@@ -184,18 +290,34 @@ export class SecretsPageState {
   }
 
   submitDraft() {
+    if (this.dialogMode === "hosts") {
+      const target = this.hostsEdit;
+      if (!target || !this.canEditAllowedHosts() || !this.hostsEditCurrent || this.store.busy) {
+        return undefined;
+      }
+      const allowedHosts = this.draft.allowedHosts;
+      this.formError = null;
+      return this.saveEntryTask(
+        (store) => updateSecretsStoreAllowedHosts(store, { ...target, allowedHosts }),
+        () => {
+          this.dialogMode = null;
+          this.hostsEdit = null;
+          return t("secretsStore.savedAllowedHosts", { name: target.name });
+        },
+      );
+    }
     if (!this.canCall("secrets.store.set") || !this.dialogMode) {
-      return;
+      return undefined;
     }
     const error = ENV_SECRET_REF_ID_RE.test(this.draft.name)
       ? this.validateValue(this.draft.value, this.draft.kind)
       : t("secretsStore.badName");
     if (error) {
       this.formError = error;
-      return;
+      return undefined;
     }
     const draft = { ...this.draft };
-    this.saveEntryTask(
+    return this.saveEntryTask(
       (store) => setSecretsStoreEntry(store, draft),
       () => {
         this.dialogMode = null;
@@ -224,25 +346,25 @@ export class SecretsPageState {
 
   submitBulk() {
     if (!this.canCall("secrets.store.set") || !this.bulkOpen) {
-      return;
+      return undefined;
     }
     const parsed = this.bulkParsed;
     if (parsed.invalidNames.length > 0) {
       this.formError = `${t("secretsStore.badName")} ${parsed.invalidNames.join(", ")}`;
-      return;
+      return undefined;
     }
     if (parsed.entries.length === 0) {
       this.formError = t("secretsStore.required");
-      return;
+      return undefined;
     }
     for (const entry of parsed.entries) {
       const error = this.validateValue(entry.value, entry.kind);
       if (error) {
         this.formError = `${entry.name}: ${error}`;
-        return;
+        return undefined;
       }
     }
-    this.saveEntryTask(
+    return this.saveEntryTask(
       (store) => bulkSetSecretsStoreEntries(store, parsed.entries),
       (result) => {
         this.bulkOpen = false;
@@ -256,16 +378,14 @@ export class SecretsPageState {
   }
 
   async removeEntry(entry: (typeof this.store.entries)[number]) {
-    // A confirmation belongs to the client that opened it. Same-client reconnects remain valid,
-    // but a replacement client must never inherit this destructive action.
     const gateway = this.context.gateway;
     const client = this.store.client;
     if (
       !client ||
       !this.canCall("secrets.store.delete") ||
       !(await showConfirmDialog({
-        title: t("common.delete"),
-        message: t("secretsStore.confirmDelete", { name: entry.name }),
+        title: t("secretsStore.confirmDelete", { name: entry.name }),
+        message: t("secretsStore.confirmDeleteMessage"),
         confirmLabel: t("common.delete"),
         danger: true,
       }))

@@ -5,7 +5,6 @@ function copyModelIds(value: readonly string[]): string[] {
   return [...new Set(value.map((id) => id.trim()).filter(Boolean))];
 }
 
-/** Projects only diagnostic fields; provider-specific fields may contain credentials. */
 export function copyProviderCatalogOutcomes(
   result: { outcomes?: readonly ProviderCatalogOutcome[] } | null | undefined,
 ): ProviderCatalogOutcome[] {
@@ -21,6 +20,12 @@ export function copyProviderCatalogOutcomes(
       outcome.rejectionScope = entry.rejectionScope;
     }
     if (entry.status === "ready") {
+      if (entry.modelAccessPrograms) {
+        outcome.modelAccessPrograms = entry.modelAccessPrograms.map((model) => ({
+          ...model,
+          cyber: [...model.cyber],
+        }));
+      }
       if (entry.modelServiceTiers) {
         outcome.modelServiceTiers = entry.modelServiceTiers.map((model) => ({
           modelId: model.modelId.trim(),
@@ -34,7 +39,6 @@ export function copyProviderCatalogOutcomes(
       if (modelOrder.length > 0) {
         outcome.modelOrder = modelOrder;
       }
-      // An empty successful listing remains authoritative.
       if (entry.listedModelIds) {
         outcome.listedModelIds = copyModelIds(entry.listedModelIds);
       }
@@ -43,6 +47,13 @@ export function copyProviderCatalogOutcomes(
           baseUrl: entry.modelIdCatalog.baseUrl,
           modelIds: copyModelIds(entry.modelIdCatalog.modelIds),
         };
+        const exclusions = entry.modelIdCatalog.chatExclusions;
+        if (exclusions) {
+          outcome.modelIdCatalog.chatExclusions = {
+            requestScope: exclusions.requestScope,
+            modelIds: copyModelIds(exclusions.modelIds),
+          };
+        }
         if (entry.modelIdCatalog.aliases) {
           outcome.modelIdCatalog.aliases = copyModelIds(entry.modelIdCatalog.aliases);
         }
@@ -52,7 +63,6 @@ export function copyProviderCatalogOutcomes(
   });
 }
 
-/** Reads admitted plugin values by reference, applying aliases only to single-provider results. */
 export function readProviderCatalogResultEntries(params: {
   providerId: string;
   aliases?: readonly string[];

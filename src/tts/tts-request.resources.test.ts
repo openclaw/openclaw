@@ -3,12 +3,14 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { createTtsTool } from "../agents/tools/tts-tool.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { LegacyPluginSdkResourceHost } from "../plugins/legacy-sdk-resource-host.js";
+import { writeFixtureJson } from "../plugins/loader-fixture-builders.test-support.js";
 import { acquirePluginRegistryForInspection, loadPluginRegistryHandle } from "../plugins/loader.js";
 import {
   cleanupPluginLoaderFixturesForTest,
@@ -17,10 +19,14 @@ import {
   useNoBundledPlugins,
   writePlugin,
 } from "../plugins/loader.test-fixtures.js";
+import { cleanupNativeFixture, nativeFixtureEnv } from "../plugins/native-resource.test-support.js";
 import { waitForPluginCacheRetirement } from "../plugins/plugin-cache.js";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import { createPluginRuntime } from "../plugins/runtime/index.js";
+import { retainCommandProcessCleanup } from "../process/exec-spawn.js";
+import { runExec } from "../process/exec.js";
+import { waitForGatewayRootWorkIdle } from "../process/gateway-work-admission.js";
 import { trackAsyncWork } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withEnvAsync } from "../test-utils/env.js";
@@ -44,7 +50,10 @@ function createNativeSpeechFixture(
     disposals: number;
     requests: SpeechTelephonySynthesisRequest[];
   }> = [];
-  const callbacks: { onResolveConfig?: () => void; trackTail?: boolean } = {};
+  const callbacks: {
+    onResolveConfig?: () => void;
+    trackTail?: boolean | "process" | "abort" | "helper" | "abort-helper";
+  } = {};
   const tails: Promise<void>[] = [];
   const state = {
     connections,
@@ -58,6 +67,9 @@ function createNativeSpeechFixture(
     dir,
     tailStarted: createDeferredCore(),
     tailResume: createDeferredCore(),
+    cleanupOutput: "",
+    runExec,
+    retainCommandProcessCleanup,
     trackAsyncWork,
     tails,
   };
@@ -104,31 +116,40 @@ module.exports = { id: ${JSON.stringify(id)}, register(api) {
       };
     },
     async synthesizeTelephony(request) {
-      connection.requests.push(request); read(); state.synthesizeStarted.resolve();
+      connection.requests.push(request); read();
+      const trackTail = () => {
+        const run = async () => {
+          state.tailStarted.resolve(); await state.tailResume.promise;
+          if (state.callbacks.trackTail === "helper" || state.callbacks.trackTail === "abort-helper") {
+            const result = await state.runExec(process.execPath, ["-e", "process.stdout.write('cleanup complete')"], { timeoutMs: 5000, logOutput: false });
+            state.cleanupOutput = result.stdout;
+          }
+          read();
+        };
+        const tail = state.callbacks.trackTail === "process" ? run() : state.trackAsyncWork(run);
+        state.tails.push(tail);
+        if (state.callbacks.trackTail === "process") state.retainCommandProcessCleanup(tail);
+      };
+      if (state.callbacks.trackTail === "process") trackTail();
+      if (state.callbacks.trackTail === "abort" || state.callbacks.trackTail === "abort-helper") request.signal.addEventListener("abort", trackTail, { once: true });
+      state.synthesizeStarted.resolve();
       await state.synthesizeResume.promise; read();
-      if (state.callbacks.trackTail) {
-        state.tails.push(state.trackAsyncWork(async () => {
-          state.tailStarted.resolve(); await state.tailResume.promise; read();
-        }));
-      }
+      if (state.callbacks.trackTail === true || state.callbacks.trackTail === "helper") trackTail();
       if (${reject}) throw new Error("native speech failure");
       return { audioBuffer: state.pcm, outputFormat: "pcm", get sampleRate() { read(); return 8000; } };
     },
   });
 } };`,
   });
-  fs.writeFileSync(
-    path.join(dir, "openclaw.plugin.json"),
-    JSON.stringify({
-      id,
-      contracts: { speechProviders: [id] },
-      configSchema: {
-        type: "object",
-        additionalProperties: false,
-        properties: { voiceId: { type: "string" } },
-      },
-    }),
-  );
+  writeFixtureJson(dir, "openclaw.plugin.json", {
+    id,
+    contracts: { speechProviders: [id] },
+    configSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: { voiceId: { type: "string" } },
+    },
+  });
   const cfg: OpenClawConfig = {
     plugins: { allow: [id], load: { paths: [plugin.file] }, slots: { memory: "none" } },
     tts: { provider: id, providers: { [id]: {} } },
@@ -148,24 +169,11 @@ module.exports = { id: ${JSON.stringify(id)}, register(api) {
     state,
     run: (options: Partial<Parameters<typeof synthesize>[0]> = {}) =>
       synthesize({ text: "native speech", cfg, prefsPath, timeoutMs: 12345, ...options }),
-    withEnvironment: (run: () => Promise<void>) =>
-      withEnvAsync(
-        {
-          OPENCLAW_HOME: dir,
-          OPENCLAW_STATE_DIR: dir,
-          OPENCLAW_CONFIG_PATH: path.join(dir, "config.json"),
-        },
-        run,
-      ),
+    withEnvironment: (run: () => Promise<void>) => withEnvAsync(nativeFixtureEnv(dir), run),
     resume,
     cleanup() {
       resume();
-      for (const { database } of connections) {
-        if (database.isOpen) {
-          database.close();
-        }
-      }
-      Reflect.deleteProperty(globalThis, key);
+      cleanupNativeFixture(key, connections);
     },
   };
 }
@@ -262,9 +270,9 @@ describe.each([
             );
             expect(outcome.value?.providerVoice).toBe("native-voice");
           }
-          const requests = fixture.state.connections.flatMap((entry) => entry.requests);
-          expect(requests.length).toBe(1);
-          expect(requests[0]?.timeoutMs).toBe(12345);
+          expect(fixture.state.connections.flatMap((entry) => entry.requests)).toMatchObject([
+            { timeoutMs: 12345 },
+          ]);
           expectDisposed([fixture]);
         } finally {
           fixture.resume();
@@ -275,11 +283,10 @@ describe.each([
   );
 });
 
-// Talk shares the buffered request owner; settlement above covers its separate entry point.
 describe.each([
   ["telephony", textToSpeechTelephony],
   ["buffered speech", synthesizeSpeech],
-] as const)("%s provider selection and ownership", (_surface, synthesize) => {
+] as const)("%s provider selection and ownership", (surface, synthesize) => {
   const createFixture = (id = "native-speech", reject = false, order = 10) =>
     createNativeSpeechFixture(synthesize, id, reject, order);
   it.each(["managed", "managed-config", "raw"] as const)(
@@ -371,7 +378,7 @@ describe.each([
     });
   });
   it.each([true, false])(
-    "refreshes only runtime-owned fallback config without a source snapshot (runtimeOwned=%s)",
+    "keeps fallback config stable for one request and refreshes the next (runtimeOwned=%s)",
     async (runtimeOwned) => {
       const primary = createFixture("refresh-primary", true);
       const fallback = createFixture("refresh-fallback");
@@ -379,34 +386,29 @@ describe.each([
       fallback.resume();
       await withFixtures([primary, fallback], async () => {
         const base = combineConfig(primary, [fallback]);
-        const cfg: OpenClawConfig = {
+        const tts = { ...base.tts, providers: { [primary.id]: {}, [fallback.id]: {} } };
+        const voiceConfig = (voiceId: string): OpenClawConfig => ({
           ...base,
-          plugins: {
-            ...base.plugins,
-            entries: { [fallback.id]: { config: { voiceId: "before-refresh" } } },
-          },
-          tts: { ...base.tts, providers: { [primary.id]: {}, [fallback.id]: {} } },
-        };
+          plugins: { ...base.plugins, entries: { [fallback.id]: { config: { voiceId } } } },
+          tts,
+        });
+        const cfg = voiceConfig("before-refresh");
         setRuntimeConfigSnapshot(runtimeOwned ? cfg : { ...cfg });
         const pending = settle(primary.run({ cfg, timeoutMs: undefined }));
         try {
           await waitForHook(primary.state.synthesizeStarted.promise, pending);
-          setRuntimeConfigSnapshot({
-            ...cfg,
-            plugins: {
-              ...cfg.plugins,
-              entries: { [fallback.id]: { config: { voiceId: "after-refresh" } } },
-            },
-          });
+          const nextConfig = voiceConfig("after-refresh");
+          setRuntimeConfigSnapshot(nextConfig);
           primary.state.synthesizeResume.resolve();
           const result = await pending;
           expect(result.error).toBeUndefined();
           expect(result.value?.success).toBe(true);
           expect(result.value?.attemptedProviders).toEqual([primary.id, fallback.id]);
-          expect(result.value?.providerVoice).toBe(
-            runtimeOwned ? "after-refresh" : "before-refresh",
-          );
+          expect(result.value?.providerVoice).toBe("before-refresh");
           expect(result.value?.audioBuffer).toEqual(pcm);
+          const next = await primary.run({ cfg: nextConfig, timeoutMs: undefined });
+          expect(next.success).toBe(true);
+          expect(next.providerVoice).toBe("after-refresh");
           expectDisposed([primary, fallback]);
         } finally {
           primary.resume();
@@ -416,41 +418,74 @@ describe.each([
       });
     },
   );
-  it("joins provider work that outlives its buffered result before closing SQLite", async () => {
+  it.each(
+    surface === "buffered speech"
+      ? ["async", "process", "abort", "helper", "abort-helper", "tool-process"]
+      : ["async"],
+  )("joins %s cleanup before closing SQLite", async (owner) => {
     const fixture = createFixture();
-    fixture.state.callbacks.trackTail = true;
+    const controller = new AbortController();
+    const reason = new Error("speech stopped with cleanup pending");
+    const cancelled = owner === "process" || owner === "abort" || owner === "abort-helper";
+    const trackedOwner = owner === "tool-process" ? "process" : owner;
+    fixture.state.callbacks.trackTail =
+      trackedOwner === "process" ||
+      trackedOwner === "abort" ||
+      trackedOwner === "helper" ||
+      trackedOwner === "abort-helper"
+        ? trackedOwner
+        : true;
     fixture.state.prepareResume.resolve();
-    fixture.state.synthesizeResume.resolve();
+    if (!cancelled) {
+      fixture.state.synthesizeResume.resolve();
+    }
     await withFixtures([fixture], async () => {
       let settled = false;
-      const pending = settle(fixture.run()).then((result) => {
+      const pending = settle<unknown>(
+        owner === "tool-process"
+          ? createTtsTool({ config: fixture.cfg }).execute("speech", { text: "native speech" })
+          : fixture.run(owner === "async" ? {} : { signal: controller.signal }),
+      ).then((result) => {
         settled = true;
         return result;
       });
       try {
+        if (cancelled) {
+          await waitForHook(fixture.state.synthesizeStarted.promise, pending);
+          controller.abort(reason);
+          fixture.state.synthesizeResume.resolve();
+        }
         await waitForHook(fixture.state.tailStarted.promise, pending);
-        await new Promise<void>((resolve) => {
-          setImmediate(resolve);
-        });
+        await nextTurn();
         expect(settled).toBe(false);
         expect(fixture.state.connections.every((entry) => entry.database.isOpen)).toBe(true);
         fixture.state.tailResume.resolve();
         const result = await pending;
-        expect(result.error).toBeUndefined();
-        expect(result.value?.success).toBe(true);
+        if (cancelled) {
+          expect(result.error).toBe(reason);
+        } else {
+          expect(result.error).toBeUndefined();
+          expect(result.value).toMatchObject(
+            owner === "tool-process"
+              ? { details: { audioPath: expect.any(String) } }
+              : { success: true },
+          );
+        }
+        if (owner === "helper" || owner === "abort-helper") {
+          expect(fixture.state.cleanupOutput).toBe("cleanup complete");
+        }
         expectDisposed([fixture]);
         for (const entry of fixture.state.connections) {
-          const reopened = new DatabaseSync(entry.databasePath, { readOnly: true });
-          try {
-            expect(reopened.prepare("SELECT value FROM fixture").get()?.value).toBe(42);
-          } finally {
-            reopened.close();
-          }
+          using reopened = new DatabaseSync(entry.databasePath, { readOnly: true });
+          expect(reopened.prepare("SELECT value FROM fixture").get()?.value).toBe(42);
         }
       } finally {
         fixture.resume();
         await pending;
         await Promise.all(fixture.state.tails);
+        if (owner === "tool-process") {
+          await waitForGatewayRootWorkIdle({});
+        }
       }
     });
   });
@@ -527,10 +562,11 @@ module.exports = { id: ${JSON.stringify(id)}, register(api) {
   });
 } };`,
   });
-  fs.writeFileSync(
-    path.join(dir, "openclaw.plugin.json"),
-    JSON.stringify({ id, contracts: { speechProviders: [id] }, configSchema: { type: "object" } }),
-  );
+  writeFixtureJson(dir, "openclaw.plugin.json", {
+    id,
+    contracts: { speechProviders: [id] },
+    configSchema: { type: "object" },
+  });
   const cfg: OpenClawConfig = {
     plugins: { allow: [id], load: { paths: [plugin.file] }, slots: { memory: "none" } },
     tts: { provider: id, providers: { [id]: {} }, modelOverrides: { allowProvider: true } },
@@ -549,9 +585,7 @@ module.exports = { id: ${JSON.stringify(id)}, register(api) {
       try {
         await withEnvAsync(
           {
-            OPENCLAW_HOME: dir,
-            OPENCLAW_STATE_DIR: dir,
-            OPENCLAW_CONFIG_PATH: path.join(dir, "config.json"),
+            ...nativeFixtureEnv(dir),
             OPENCLAW_TTS_PREFS: path.join(dir, "prefs.json"),
           },
           () =>
@@ -569,12 +603,7 @@ module.exports = { id: ${JSON.stringify(id)}, register(api) {
           const cleanup = await waitForPluginCacheRetirement();
           expect(cleanup.failures).toEqual([]);
         } finally {
-          for (const { database } of connections) {
-            if (database.isOpen) {
-              database.close();
-            }
-          }
-          Reflect.deleteProperty(globalThis, key);
+          cleanupNativeFixture(key, connections);
         }
       }
     },
@@ -616,7 +645,6 @@ describe("async speech preparation resources", () => {
           overrides: first.directives.overrides,
         });
         expect(synthesis.success).toBe(true);
-        // Ordinary dispatch must restore the handle inside its exact owning plugin.
         expect(state.receivedOverrides[0] === state.connections[0]?.opaque).toBe(true);
         return first;
       });

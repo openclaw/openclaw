@@ -1,10 +1,12 @@
-// Control UI tests cover GitHub link hover card behavior.
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { BrowserContext, Locator, Page } from "playwright";
 import { expect, it } from "vitest";
-import { CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT } from "../../../src/gateway/control-ui-contract.js";
+import {
+  CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT,
+  SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
+} from "../../../src/gateway/control-ui-contract.js";
 import type { ControlUiLinkReaderPreview } from "../../../src/shared/control-ui-link-reader.js";
-import { SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD } from "../lib/session-pull-requests.ts";
+import { installControlUiE2eRendererStallProbe } from "../test-helpers/control-ui-e2e-renderer-stall.ts";
 import {
   defaultControlUiFeatureMethods,
   installMockGateway,
@@ -12,7 +14,11 @@ import {
 } from "../test-helpers/control-ui-e2e.ts";
 import { TEST_LINK_READER } from "../test-helpers/link-reader.ts";
 import { waitForWatchedSessionKey } from "./chat-github-publication.test-support.ts";
-import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { createLightDesktopControlUiContextOptions } from "./control-ui-browser-options.test-support.ts";
+import {
+  createControlUiE2eSuite,
+  holdModuleResponse,
+} from "./control-ui-e2e-suite.test-support.ts";
 import {
   expectModifiedNavigation,
   pullPreviewResponse,
@@ -28,12 +34,7 @@ const suite = createControlUiE2eSuite({
 });
 
 async function newBrowserContext(): Promise<BrowserContext> {
-  return suite.newBrowserContext({
-    colorScheme: "light",
-    locale: "en-US",
-    serviceWorkers: "block",
-    viewport: { height: 800, width: 1180 },
-  });
+  return suite.newBrowserContext(createLightDesktopControlUiContextOptions());
 }
 
 async function expectText(locator: Locator, ...texts: string[]): Promise<void> {
@@ -75,17 +76,18 @@ function referencePreview(url: string, subtitle: string, title: string) {
   };
 }
 
-// Shared page setup for lifecycle cases and cached permalink navigation.
 async function openPullPreviewPage(
   deferPreview = false,
   previewResponse: ControlUiLinkReaderPreview = pullPreviewResponse,
   detailResponse?: ControlUiLinkReaderPreview & { body: string },
+  deferHovercard = false,
 ): Promise<{
   card: Locator;
   commentLink: Locator;
   gateway: Awaited<ReturnType<typeof installMockGateway>>;
   page: Page;
   pullLink: Locator;
+  hovercardModule: Awaited<ReturnType<typeof holdModuleResponse>> | undefined;
 }> {
   const context = await newBrowserContext();
   await context.route("https://github.com/**", (route) =>
@@ -98,6 +100,10 @@ async function openPullPreviewPage(
   );
 
   const page = await context.newPage();
+  const hovercardModule = deferHovercard
+    ? await holdModuleResponse(page, /\/link-reader-hovercard-[^/]+\.js(?:\?|$)/u)
+    : undefined;
+  await installControlUiE2eRendererStallProbe(page);
   await page.clock.install();
   const gateway = await installPreview(page, {
     deferredMethods: deferPreview ? ["forge.preview"] : [],
@@ -125,7 +131,6 @@ async function openPullPreviewPage(
   const commentLink = page.getByRole("link", { name: "the review comment", exact: true });
   const card = page.locator(".link-reader-hovercard");
   await pullLink.waitFor({ state: "visible" });
-  // Count transient portals as well as empty mounts; settled DOM checks miss flashes.
   await page.evaluate((pullHref) => {
     const counts = { previewMounts: 0, previewEmptyMounts: 0, titleTooltipMounts: 0 };
     for (const key of Object.keys(counts)) {
@@ -140,7 +145,6 @@ async function openPullPreviewPage(
           if (node instanceof Element && node.matches("openclaw-tooltip")) {
             const tip = node as HTMLElement & { anchor?: Element | null; content?: string };
             const hintedLink = tip.anchor?.closest("a");
-            // The mobile sidebar can legitimately show its own unrelated hint.
             if (
               (hintedLink instanceof HTMLAnchorElement && hintedLink.href.startsWith(pullHref)) ||
               tip.content?.startsWith(pullHref)
@@ -158,10 +162,37 @@ async function openPullPreviewPage(
       }
     }).observe(document.body, { childList: true, subtree: true });
   }, PULL_HREF);
-  return { card, commentLink, gateway, page, pullLink };
+  return { card, commentLink, gateway, page, pullLink, hovercardModule };
 }
 
 suite.define(() => {
+  it.each(["Control", "Meta"] as const)(
+    "cancels lazy preview intent after %s is pressed and released",
+    async (modifier) => {
+      const { card, page, pullLink, hovercardModule } = await openPullPreviewPage(
+        false,
+        pullPreviewResponse,
+        undefined,
+        true,
+      );
+      await pullLink.hover();
+      await hovercardModule!.request;
+      await page.keyboard.down(modifier);
+      await page.keyboard.up(modifier);
+      hovercardModule!.release();
+      await page.waitForFunction(() =>
+        Boolean(customElements.get("openclaw-link-reader-hovercard-provider")),
+      );
+      await page.clock.runFor(300);
+      expect(await card.count()).toBe(0);
+      expect(await page.locator("body").getAttribute("data-preview-mounts")).toBe("0");
+      await page.mouse.move(1, 1);
+      await pullLink.hover();
+      await page.clock.runFor(300);
+      await expect.poll(() => card.count()).toBe(1);
+    },
+  );
+
   it.each([false, true])(
     "reconciles status and compact metrics (reader first: %s)",
     async (readerFirst) => {
@@ -196,6 +227,30 @@ suite.define(() => {
       expect((await gateway.getRequests("forge.preview")).length).toBeGreaterThan(0);
     },
   );
+
+  it("retains reader status while the hovercard module is still loading", async () => {
+    const { card, page, pullLink, hovercardModule } = await openPullPreviewPage(
+      false,
+      { ...pullPreviewResponse, badge: { label: "Open", tone: "positive" } },
+      { ...pullPreviewResponse, body: "The pull request is merged." },
+      true,
+    );
+    await pullLink.click();
+    await expectText(page.locator("openclaw-link-reader-panel .lr-state"), "Merged");
+    await hovercardModule!.request;
+    expect(
+      await page.evaluate(() =>
+        Boolean(customElements.get("openclaw-link-reader-hovercard-provider")),
+      ),
+    ).toBe(false);
+    hovercardModule!.release();
+    await page.mouse.move(1, 1);
+    await page.clock.runFor(150);
+    await pullLink.hover();
+    await page.clock.runFor(300);
+    await expectText(card.locator(".link-reader-hovercard__state"), "Merged");
+    await expectText(card.locator(".link-reader-hovercard__metadata"), "+101−12");
+  });
 
   it("keeps all preview metadata readable with long authors on narrow screens", async () => {
     const metadata: NonNullable<ControlUiLinkReaderPreview["metadata"]> = [
@@ -259,122 +314,112 @@ suite.define(() => {
     expect(await card.count()).toBe(0);
   });
 
-  it.each([false, true])(
-    "resolves named repository references through registered project context (late=%s)",
-    async (late) => {
-      const context = await newBrowserContext();
-      const page = await context.newPage();
-      const repository = { owner: "openclaw", repo: "openclaw" };
-      const namedRepository = { owner: "openclaw", repo: "clawsweeper" };
-      const projectName = late ? "clawsweeper" : "ClawSweeper";
-      const gateway = await installPreview(page, {
-        featureMethods: [
-          ...defaultControlUiFeatureMethods,
-          SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
-          "projects.list",
-          "forge.preview",
-          "forge.detail",
-        ],
-        deferredMethods: late ? ["projects.list"] : [],
-        historyMessages: [
-          assistantMessage(
-            [
-              "Synthetic cross-repository reproduction",
-              `Original ${projectName} PR **#1558 merged**`,
-              `Follow-up ${projectName} PR **#1576 opened**`,
-              "Same checkout: OpenClaw PR #1576.",
-            ].join("\n\n"),
-          ),
-        ],
-        methodResponses: {
-          [SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD]: { subscribed: true },
-          "projects.list": {
-            projects: [
-              ["openclaw", "OpenClaw"],
-              ["clawsweeper", "ClawSweeper"],
-            ].map(([id, displayName]) => ({
-              id,
-              displayName,
-              originUrl: `https://github.com/openclaw/${id}`,
-              source: "registered",
-            })),
-          },
-          "forge.preview": {
-            cases: [repository, namedRepository].flatMap((repo) =>
-              [1558, 1576].map((number) =>
-                referencePreview(
-                  `https://github.com/${repo.owner}/${repo.repo}/pull/${number}`,
-                  `${repo.owner}/${repo.repo} #${number}`,
-                  repo.repo === "clawsweeper"
-                    ? "Synthetic ClawSweeper pull request"
-                    : "Synthetic OpenClaw pull request",
-                ),
+  it("keeps explicit repository references independent of the checkout and project catalog", async () => {
+    const context = await newBrowserContext();
+    const page = await context.newPage();
+    const repository = { owner: "openclaw", repo: "openclaw" };
+    const namedRepository = { owner: "openclaw", repo: "clawsweeper" };
+    const gateway = await installPreview(page, {
+      featureMethods: [
+        ...defaultControlUiFeatureMethods,
+        SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
+        "projects.list",
+        "forge.preview",
+        "forge.detail",
+      ],
+      historyMessages: [
+        assistantMessage(
+          [
+            "Synthetic cross-repository reproduction",
+            "Original PR **openclaw/clawsweeper#1558 merged**",
+            "Follow-up PR **openclaw/clawsweeper#1576 opened**",
+            "Explicit checkout: PR openclaw/openclaw#1576.",
+            "Unqualified: OpenClaw PR #1576 and PR #1558.",
+          ].join("\n\n"),
+        ),
+      ],
+      methodResponses: {
+        [SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD]: { subscribed: true },
+        "projects.list": {
+          projects: [
+            ["openclaw", "OpenClaw"],
+            ["clawsweeper", "ClawSweeper"],
+          ].map(([id, displayName]) => ({
+            id,
+            displayName,
+            originUrl: `https://github.com/openclaw/${id}`,
+            source: "registered",
+          })),
+        },
+        "forge.preview": {
+          cases: [repository, namedRepository].flatMap((repo) =>
+            [1558, 1576].map((number) =>
+              referencePreview(
+                `https://github.com/${repo.owner}/${repo.repo}/pull/${number}`,
+                `${repo.owner}/${repo.repo} #${number}`,
+                repo.repo === "clawsweeper"
+                  ? "Synthetic ClawSweeper pull request"
+                  : "Synthetic OpenClaw pull request",
               ),
             ),
-          },
+          ),
         },
-      });
-      await page.goto(suite.server.baseUrl + "chat");
-      const key = await waitForWatchedSessionKey(gateway);
-      await gateway.emitGatewayEvent(CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT, {
-        sessions: { [key]: { repository, pullRequests: [], rateLimited: false, status: "ready" } },
-      });
-      const followUpRow = page
-        .locator(".chat-bubble p")
-        .filter({ hasText: "Follow-up " + projectName });
-      if (late) {
-        await followUpRow.waitFor({ state: "visible" });
-        expect(await followUpRow.locator("a").count()).toBe(0);
-        await expect.poll(async () => (await gateway.getRequests("projects.list")).length).toBe(1);
-        await gateway.resolveDeferred("projects.list");
+      },
+    });
+    await page.goto(suite.server.baseUrl + "chat");
+    const key = await waitForWatchedSessionKey(gateway);
+    await gateway.emitGatewayEvent(CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT, {
+      sessions: { [key]: { repository, pullRequests: [], rateLimited: false, status: "ready" } },
+    });
+    const followUpRow = page.locator(".chat-bubble p").filter({ hasText: "Follow-up PR" });
+    const unqualified = page.locator(".chat-bubble p").filter({ hasText: "Unqualified:" });
+    await unqualified.waitFor({ state: "visible" });
+    expect(await unqualified.locator("a").count()).toBe(0);
+    const followUp = followUpRow.locator("a");
+    await followUp.waitFor({ state: "visible" });
+    await followUp.focus();
+    const card = page.locator(".link-reader-hovercard");
+    await card.waitFor({ state: "visible" });
+    const href = "https://github.com/openclaw/clawsweeper/pull/1576";
+    await expectAttr(followUp, "href", href);
+    await expectAttr(part(card, "title"), "href", href);
+    await expectText(card, "Synthetic ClawSweeper pull request");
+    expect(
+      await page.locator('a[href="https://github.com/openclaw/clawsweeper/pull/1558"]').count(),
+    ).toBe(1);
+    expect(
+      await page.locator('a[href="https://github.com/openclaw/openclaw/pull/1576"]').count(),
+    ).toBe(1);
+    for (const [repo, number] of [
+      [namedRepository, 1558],
+      [repository, 1576],
+    ] as const) {
+      await page.keyboard.press("Escape");
+      const target = "https://github.com/" + repo.owner + "/" + repo.repo + "/pull/" + number;
+      await page.locator('a[href="' + target + '"]').focus();
+      await expectPolledAttr(part(card, "title"), "href", target);
+      await expectText(
+        card,
+        repo.repo === "clawsweeper"
+          ? "Synthetic ClawSweeper pull request"
+          : "Synthetic OpenClaw pull request",
+      );
+    }
+    const requests = (await gateway.getRequests("forge.preview")).map(({ params }) => {
+      if (!isRecord(params)) {
+        throw new Error("Expected GitHub preview parameters");
       }
-      const followUp = followUpRow.locator("a");
-      await followUp.waitFor({ state: "visible" });
-      await followUp.focus();
-      const card = page.locator(".link-reader-hovercard");
-      await card.waitFor({ state: "visible" });
-      const href = "https://github.com/openclaw/clawsweeper/pull/1576";
-      await expectAttr(followUp, "href", href);
-      await expectAttr(part(card, "title"), "href", href);
-      await expectText(card, "Synthetic ClawSweeper pull request");
-      expect(
-        await page.locator('a[href="https://github.com/openclaw/clawsweeper/pull/1558"]').count(),
-      ).toBe(1);
-      expect(
-        await page.locator('a[href="https://github.com/openclaw/openclaw/pull/1576"]').count(),
-      ).toBe(1);
-      for (const [repo, number] of [
-        [namedRepository, 1558],
-        [repository, 1576],
-      ] as const) {
-        await page.keyboard.press("Escape");
-        const target = "https://github.com/" + repo.owner + "/" + repo.repo + "/pull/" + number;
-        await page.locator('a[href="' + target + '"]').focus();
-        await expectPolledAttr(part(card, "title"), "href", target);
-        await expectText(
-          card,
-          repo.repo === "clawsweeper"
-            ? "Synthetic ClawSweeper pull request"
-            : "Synthetic OpenClaw pull request",
-        );
+      if (typeof params.url !== "string") {
+        throw new Error("Expected link-reader preview URL");
       }
-      const requests = (await gateway.getRequests("forge.preview")).map(({ params }) => {
-        if (!isRecord(params)) {
-          throw new Error("Expected GitHub preview parameters");
-        }
-        if (typeof params.url !== "string") {
-          throw new Error("Expected link-reader preview URL");
-        }
-        return new URL(params.url).pathname.slice(1);
-      });
-      expect(requests.toSorted()).toEqual([
-        "openclaw/clawsweeper/pull/1558",
-        "openclaw/clawsweeper/pull/1576",
-        "openclaw/openclaw/pull/1576",
-      ]);
-      expect(await gateway.getRequests("projects.list")).toHaveLength(1);
-    },
-  );
+      return new URL(params.url).pathname.slice(1);
+    });
+    expect(requests.toSorted()).toEqual([
+      "openclaw/clawsweeper/pull/1558",
+      "openclaw/clawsweeper/pull/1576",
+      "openclaw/openclaw/pull/1576",
+    ]);
+  });
 
   it("keeps formatted PR references and their hover targets consistent", async () => {
     const context = await newBrowserContext();
@@ -393,9 +438,9 @@ suite.define(() => {
         assistantMessage(
           [
             "Synthetic formatting example",
-            "Plain: PR #1576 opened.",
-            "Formatted: PR **#1576 opened**.",
-            "Short reference: **PR** #42 opened.",
+            "Plain: PR synthetic/formatting-demo#1576 opened.",
+            "Formatted: PR **synthetic/formatting-demo#1576 opened**.",
+            "Short reference: **PR** synthetic/formatting-demo#42 opened.",
             `Other repository: [#1576](${otherHref})`,
           ].join("\n\n"),
         ),
@@ -486,7 +531,7 @@ suite.define(() => {
         const error = "GitHub API rate limit exceeded (HTTP 403). Try again in 2 minutes.";
         await gateway.rejectDeferred("forge.preview", { message: error });
         await expectText(card.getByRole("status"), error);
-        await expectAttr(card, "aria-label", "Could not load preview");
+        await expectAttr(card, "aria-label", "Couldn’t load preview");
         const externalLink = card.getByRole("link", { name: "Open on Forge" });
         await expectAttr(externalLink, "href", PULL_HREF);
         await expectAttr(externalLink, "target", "_blank");
@@ -575,7 +620,6 @@ suite.define(() => {
     await pullLink.hover();
     await page.clock.runFor(300);
     expect(await card.count()).toBe(0);
-    // The transcript still owns this request after the popup activation ends.
     await gateway.resolveDeferred("forge.preview");
     await expectText(card, pullPreviewResponse.title);
     expect(await page.locator("body").getAttribute("data-preview-empty-mounts")).toBe("0");
@@ -753,7 +797,6 @@ suite.define(() => {
 
     await pullLink.hover();
     await expectText(card, "openclaw/openclaw #99816");
-    // Let preview response timers finish before freezing the pointer's grace.
     await pauseVirtualClock(page);
     const linkBox = await pullLink.boundingBox();
     expect(linkBox).not.toBeNull();
@@ -764,7 +807,6 @@ suite.define(() => {
     const cardEdgeY = below ? cardBox!.y : cardBox!.y + cardBox!.height;
     const gap = { x: linkBox!.x + linkBox!.width / 2, y: (linkEdgeY + cardEdgeY) / 2 };
 
-    // Enter the card through the real gap just before the 120 ms dismissal deadline.
     await page.mouse.move(gap.x, gap.y);
     expect(
       await page.evaluate(({ x, y }) => {
@@ -777,12 +819,10 @@ suite.define(() => {
     await page.mouse.move(cardBox!.x + cardBox!.width / 2, cardBox!.y + cardBox!.height / 2);
     expect(await card.count()).toBe(1);
 
-    // Remaining on the card must survive ten dismissal windows.
     await page.clock.runFor(1_200);
     expect(await card.count()).toBe(1);
     await expectText(card, "openclaw/openclaw #99816");
 
-    // Leaving both surfaces still dismisses after the traversal grace period.
     await page.mouse.move(1, 1);
     await page.clock.runFor(119);
     expect(await card.count()).toBe(1);
@@ -795,13 +835,11 @@ suite.define(() => {
 
     await pullLink.focus();
     await expectText(card, "openclaw/openclaw #99816");
-    // Interactive card links require dialog, not tooltip, semantics.
     await expect.poll(() => page.getByRole("dialog").count()).toBe(1);
     await expect.poll(() => tooltip(page).count()).toBe(0);
     await expectPolledAttr(pullLink, "aria-expanded", "true");
     await expectPolledAttr(pullLink, "aria-controls", await card.getAttribute("id"));
 
-    // Tab enters the card at its first link and then walks the rest natively.
     const focused = () => page.evaluate(() => document.activeElement?.className ?? "");
     await page.keyboard.press("Tab");
     await expect.poll(focused).toBe("link-reader-hovercard__subtitle");
@@ -813,8 +851,7 @@ suite.define(() => {
     await page.keyboard.press("Escape");
     await expect.poll(() => card.count()).toBe(0);
     await expect.poll(() => isFocused(pullLink)).toBe(true);
-    // Returning focus to the trigger must not reopen what Escape just dismissed.
-    await page.waitForTimeout(300);
+    await page.clock.runFor(300);
     expect(await card.count()).toBe(0);
   });
 
@@ -826,7 +863,6 @@ suite.define(() => {
     const titleLink = part(card, "title");
     await expectText(titleLink, pullPreviewResponse.title);
 
-    // Only the title is underlined, including on hover.
     for (const quiet of ["subtitle", "author"]) {
       const link = part(card, quiet);
       await link.hover();
@@ -856,11 +892,9 @@ suite.define(() => {
         await popup.waitForLoadState("domcontentloaded");
         destinations.push({ ...actual, popupHref: popup.url() });
 
-        // A pointer-opened card still dismisses after its clicked link gains focus.
         await popup.close();
         await moveOff(page, card);
       }
-      // Retain both actual destinations before failing on a lost comment hash.
       const expected = { titleHref: href, repoHref: href, requestCount: 1, popupHref: href };
       expect(destinations, `${state} title and subtitle navigation`).toEqual([expected, expected]);
     }

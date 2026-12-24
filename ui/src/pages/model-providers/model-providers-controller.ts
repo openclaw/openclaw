@@ -1,8 +1,10 @@
 import { asNullableRecord as asConfigRecord } from "@openclaw/normalization-core/record-coerce";
-import { createEffect, createSignal, onSettled } from "solid-js";
+import { createEffect, createMemo, createSignal, onSettled } from "solid-js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import type { ModelsProbeResult } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasOperatorAdminAccess, hasOperatorReadAccess } from "../../app/operator-access.ts";
+import { resolveAgentModelPrimary } from "../../lib/agents/display.ts";
 import { currentConfigObject } from "../../lib/config/config-state-model.ts";
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { GatewayPageBinding } from "../../lib/gateway-page-binding.ts";
@@ -16,25 +18,33 @@ import {
 import { projectAgents, projectRuntimeConfig } from "../../lib/reactive/domain-capabilities.ts";
 import { i18nRevision, t } from "../../lib/reactive/i18n.ts";
 import { observeState } from "../../lib/reactive/observe-state.ts";
+import { showToast } from "../../lib/toast.ts";
+import { navigateToAgent } from "../agents/route-navigation.ts";
 import { UsageRefreshPolicy } from "../usage/refresh-policy.ts";
-import type { ModelAccountUsageElement } from "./account-usage.tsx";
+import { createModelProviderConfigActions } from "./config-actions.ts";
+import { createModelProviderMutationPresentation } from "./config-mutation-presentation.ts";
 import {
   modelProviderConfigBusy,
   modelProviderConfigMutationBlockedReason,
   modelDefaultsActions,
   modelProviderErrorMessage,
   readModelBehaviorConfig,
-  runModelProviderApiKeyMutation,
-  runModelProviderDefaultsMutation,
+  type ModelDefaultsSaveField,
   type ModelProviderRowMessage,
 } from "./config-mutation.ts";
-import { ModelProviderCoreLoader, type ModelProviderRefreshReason } from "./core-load.ts";
+import {
+  ModelProviderCoreLoader,
+  type ModelProviderAuthReconciler,
+  type ModelProviderRefreshReason,
+} from "./core-load.ts";
 import { buildModelProviderPresentation, type DefaultsDraft } from "./data.ts";
 import { createModelProviderDiscovery } from "./discovery-controller.tsx";
 import { createInstalledAgents } from "./installed-agents.tsx";
 import { EMPTY_MODEL_PROVIDERS_DATA } from "./load.ts";
 import { createModelProviderLogin } from "./login-controller.ts";
-import { createModelProvidersState } from "./page-state.ts";
+import { connectAction, pendingModelConnection } from "./login-providers.ts";
+import { createModelPullSection } from "./model-pull-section.tsx";
+import type { ModelProvidersState } from "./page-state.ts";
 import { createModelProviderProfileActions } from "./profile-actions-controller.ts";
 import { updateRecordEntry } from "./record-state.ts";
 import type { ModelProvidersRouteData } from "./route.ts";
@@ -45,13 +55,27 @@ export function createModelProviders(
   inputs: { readonly routeData?: ModelProvidersRouteData; readonly loaderPending?: boolean },
 ) {
   const [providerQuery, setProviderQuery] = createSignal("");
-  const [addProviderOpen, setAddProviderOpen] = createSignal(false);
   const runtimeConfig = projectRuntimeConfig(context.runtimeConfig);
   const agents = projectAgents(context.agents);
   const gatewayState = projectGateway(context.gateway);
   const selection = projectAgentSelection(context.settingsAgentSelection);
   const overlays = projectOverlays(context.overlays);
-  const projection = observeState(createModelProvidersState());
+  const projection = observeState<ModelProvidersState>({
+    data: null,
+    busy: {},
+    messages: {},
+    probeResults: {},
+    keyEditorProvider: null,
+    keyDraft: "",
+    profileOrders: {},
+    profileNamePreviews: {},
+    addProvider: null,
+    addProviderKey: "",
+    addStartChat: null,
+    defaultsDraft: null,
+    selectedAgentId: "",
+    accountUsageRevision: 0,
+  });
   const state = projection.state;
   const notify = projection.invalidate;
   const mutationBlockedReason = (): string | null =>
@@ -61,47 +85,35 @@ export function createModelProviders(
     mutationBlockedReason() === null && !modelProviderConfigBusy(context);
   let loaderPending = false;
   let connected = false;
-  const accountUsages = new Set<ModelAccountUsageElement>();
-  let pendingConnection = false;
+  let pendingConnection: ModelProvidersRouteData | null = null;
   let pendingCredentialInvalidation = false;
   let profilesVisible = false;
   let readAccess = false;
   let stopCatalog: (() => void) | undefined;
+  let catalogSearch: HTMLInputElement | undefined;
 
-  /** Client the current data was loaded from; a new client means stale data. */
   let dataClient: GatewayBrowserClient | null = null;
   let routeDataObserved = false;
-  // Global config writes survive agent switches; their card state does not.
   let agentEpoch = 0;
   const core = new ModelProviderCoreLoader(notify, {
     onStart: (reason) => {
       supplemental.beginCoreRefresh(reason === "forced");
       if (reason === "forced") {
-        for (const account of accountUsages) {
-          account.refreshUsage();
-        }
+        state.accountUsageRevision += 1;
       }
     },
-    onComplete: ({ client, data }) => {
-      // A page refresh settles its feedback; an overlapping picker Retry is best effort.
-      core.resetCatalog();
-      supplemental.adoptCoreData(client, data);
-    },
+    onComplete: ({ client, data }) => supplemental.adoptCoreData(client, data),
     onCatalogComplete: (result) => {
-      if (state.data) {
-        state.data = {
-          ...state.data,
-          providerOutcomes: result.providerOutcomes ?? [],
-          catalogError: null,
-        };
-      }
+      state.data &&= {
+        ...state.data,
+        ...result,
+      };
     },
   });
   const refreshPolicy = new UsageRefreshPolicy({
-    isLoading: () =>
-      loaderPending || !routeDataObserved || core.loading || supplemental.usageLoading,
-    // Usage convergence must not restart the independent local-cost request.
-    reload: () => supplemental.loadUsage(),
+    isSessionLoading: () => loaderPending || !routeDataObserved,
+    isProviderLoading: () => supplemental.loading,
+    reload: ({ provider }) => (provider && readAccess ? supplemental.loadUsage() : undefined),
     onIncompleteUsageExhausted: notify,
   });
   const supplemental = new ModelProviderSupplementalLoader(notify, {
@@ -130,6 +142,7 @@ export function createModelProviders(
       if (change.initial) {
         resetConnectionState();
       } else if (change.connectionChanged && !change.identityChanged) {
+        mutations.retire();
         state.busy = {};
         installedAgents.reset({ preserveVisibleData: true });
       }
@@ -146,17 +159,52 @@ export function createModelProviders(
         readAccess = canRead;
       }
       installedAgents.synchronize();
+      login.synchronize();
       if (change.becameConnected && !change.initial && routeDataObserved && !loaderPending) {
         void refresh("replacement");
       }
     },
     onPageActivation: () => void refreshPolicy.request("focus"),
   });
-  const installedAgents = createInstalledAgents({
-    gateway,
-    context,
+  const installedAgents = createInstalledAgents({ gateway, context });
+  const mutations = createModelProviderMutationPresentation({
+    readScope: () => {
+      projection.read();
+      gatewayState.read();
+      return {
+        client: gateway.client,
+        connectionEpoch: gateway.epoch,
+        agentId: state.selectedAgentId,
+        agentEpoch,
+      };
+    },
+    isCurrent: (scope) =>
+      connected &&
+      scope.client !== null &&
+      gateway.isCurrent({ client: scope.client, epoch: scope.connectionEpoch }) &&
+      scope.agentId === state.selectedAgentId &&
+      scope.agentEpoch === agentEpoch,
+    readAuthStatus: () => {
+      projection.read();
+      return state.data?.authStatus ?? null;
+    },
+    readConfigObject: () => {
+      runtimeConfig.read();
+      gatewayState.read();
+      projection.read();
+      const snapshot = context.gateway.snapshot;
+      return (
+        currentConfigObject(context.runtimeConfig.state) ??
+        (snapshot.phase !== "connected" && dataClient && dataClient === snapshot.client
+          ? context.runtimeConfig.state.configForm
+          : null)
+      );
+    },
   });
+  const setProbeResult = (cardId: string, result: ModelsProbeResult | null) =>
+    (state.probeResults = updateRecordEntry(state.probeResults, cardId, result));
   const profileActions = createModelProviderProfileActions({
+    onLogoutStarted: (receipt) => void mutations.logoutStarted(receipt),
     getAgentEpoch: () => agentEpoch,
     getAgentId: () => state.selectedAgentId,
     getClient: () => context.gateway.snapshot.client,
@@ -165,16 +213,19 @@ export function createModelProviders(
     getOrders: () => state.profileOrders,
     setData: (data) => (state.data = data),
     setOrders: (orders) => (state.profileOrders = orders),
+    setRenamePreview: (profileId, name) => {
+      state.profileNamePreviews = updateRecordEntry(state.profileNamePreviews, profileId, name);
+    },
     clearMessage: (cardId) => setMessage(cardId, null),
     canMutate: () => canMutate(),
+    hasMutationAccess: () => mutationBlockedReason() === null,
     cancelRefresh: () => core.invalidate(),
-    refresh: () => refresh("forced"),
+    refresh: (force, reconcileAuth) =>
+      refresh(force === false ? "replacement" : "forced", undefined, reconcileAuth),
     isCurrentClient: (client, epoch) => gateway.isCurrent({ client, epoch }),
     isBusy: (key) => Boolean(state.busy[key]),
     setBusy: (key, value) => setBusy(key, value),
-    setProbeResult: (cardId, result) =>
-      (state.probeResults = updateRecordEntry(state.probeResults, cardId, result)),
-    setProbeError: (cardId, error) => setMessage(cardId, { kind: "error", text: error }),
+    setProbeResult,
     getConfig: () => context.runtimeConfig,
   });
   const discovery = createModelProviderDiscovery({
@@ -184,9 +235,21 @@ export function createModelProviders(
       agentId: context.settingsAgentSelection.state.selectedId,
     }),
     onClose: () => void refresh("replacement"),
-    onError: (error) =>
-      setMessage("connection", { kind: "error", text: modelProviderErrorMessage(error) }),
+    onError: (error, phase) => {
+      const text = modelProviderErrorMessage(error);
+      if (phase === "loading") {
+        showToast({ message: text, severity: "error" });
+      } else {
+        setMessage("connection", { kind: "error", text });
+      }
+    },
   });
+  function openApiKey(provider: string, profileId?: string) {
+    state.addProvider = { provider, profileId };
+    state.addProviderKey = "";
+    state.addStartChat = null;
+    setMessage("add", null);
+  }
   const login = createModelProviderLogin({
     getScope: () => {
       projection.read();
@@ -196,54 +259,36 @@ export function createModelProviders(
       overlays.read();
       return {
         context,
+        connectionEpoch: gateway.epoch,
+        firstRun: inputs.routeData?.firstRun === true,
         agentId: state.selectedAgentId,
         authStatus: state.data?.authStatus ?? null,
       };
     },
     canStart: canMutate,
-    onDiscover: () => {
-      setMessage("connection", null);
-      void discovery.open();
-    },
-    onApiKey: (provider) => {
-      state.addProviderId = provider;
-      state.addProviderKey = "";
-      setAddProviderOpen(true);
-      setMessage("add", null);
-    },
+    onApiKey: openApiKey,
     canContinue: () => mutationBlockedReason() === null,
     refresh: (providerId) => refresh("replacement", providerId),
   });
   let previousRouteData: ModelProvidersRouteData | undefined;
-  let previousLoaderPending: boolean | undefined;
 
   function synchronizeRoute(data: ModelProvidersRouteData | undefined, pending: boolean) {
+    const loaderChanged = pending !== loaderPending;
     loaderPending = pending;
     if (!connected) {
       return;
     }
     const previous = previousRouteData;
     const routeChanged = data !== previous;
-    const loaderChanged = pending !== previousLoaderPending;
     previousRouteData = data;
-    previousLoaderPending = pending;
     if (routeChanged && data) {
-      if (data.connect && !previous?.connect) {
-        pendingConnection = true;
-      }
-      // Revalidation must not replace a search edited after navigation.
+      pendingConnection = pendingModelConnection(data, previous, pendingConnection);
       if (data.provider !== previous?.provider) {
         setProviderQuery(canonicalModelAuthProviderId(data.provider ?? ""));
       }
       core.invalidate();
       routeDataObserved = true;
       setSelectedAgent(context.settingsAgentSelection.state.selectedId ?? "");
-      // The catalog can change after preload completes but before this page subscribes.
-      const catalogScope = { agentId: state.selectedAgentId };
-      const catalogCurrent =
-        !data.client ||
-        !modelCatalog.peekModelCatalog(data.client, catalogScope, { allowStale: true }) ||
-        modelCatalog.peekModelCatalog(data.client, catalogScope) !== undefined;
       if (
         readAccess &&
         (data.agentId ?? "") === state.selectedAgentId &&
@@ -251,10 +296,19 @@ export function createModelProviders(
         gateway.isRouteDataCurrent(data)
       ) {
         supplemental.adoptCoreData(data.client, data.data);
-        if (!catalogCurrent) {
-          retryCatalog();
-        }
+        const client = data.client;
+        const epoch = gateway.epoch;
+        const capturedAgentEpoch = agentEpoch;
+        void core.adoptPreloadedCatalog(
+          data,
+          () =>
+            client !== null &&
+            gateway.isCurrent({ client, epoch }) &&
+            state.selectedAgentId === data.agentId &&
+            agentEpoch === capturedAgentEpoch,
+        );
       } else {
+        data.catalog?.controller.abort();
         state.data = null;
         dataClient = null;
         refreshPolicy.resetPayload();
@@ -262,17 +316,17 @@ export function createModelProviders(
       ensureInitialData();
     }
     if (loaderChanged && !pending) {
+      ensureInitialData();
       supplemental.resume();
+      void refreshPolicy.flushPending();
     }
     notify();
   }
 
-  // Route results drive the Gateway loading owner while the page stays mounted.
   createEffect(
     () => ({ routeData: inputs.routeData, pending: inputs.loaderPending ?? false }),
     (value) => synchronizeRoute(value.routeData, value.pending),
   );
-  // Dispatch deferred login/catalog requests once their owner admits them.
   createEffect(
     () => ({
       revision: projection.revision(),
@@ -285,9 +339,31 @@ export function createModelProviders(
         return;
       }
       syncConfig();
-      if (pendingConnection && state.data && canMutate() && !core.loading) {
-        pendingConnection = false;
-        void login.open();
+      if (
+        pendingConnection?.connectProfile &&
+        (pendingConnection.agentId !== state.selectedAgentId ||
+          !gateway.isRouteDataCurrent(pendingConnection))
+      ) {
+        pendingConnection = null;
+      }
+      const connect = connectAction(
+        pendingConnection,
+        login,
+        catalogSearch,
+        state.data?.authStatus,
+        openApiKey,
+      );
+      if (connect && state.data && canMutate() && !core.loading) {
+        pendingConnection = null;
+        connect();
+        const { search, hash } = context.router.getState().location;
+        const query = new URLSearchParams(search);
+        if (query.get("connect") === "1" && query.has("provider")) {
+          query.delete("connect");
+          query.delete("connectProfile");
+          query.delete("connectAgent");
+          context.replace("model-providers", { search: `?${query}`, hash });
+        }
       }
       if (pendingCredentialInvalidation && !loginBusy) {
         void refresh("replacement");
@@ -303,12 +379,21 @@ export function createModelProviders(
   onSettled(() => {
     connected = true;
     gateway.connect();
+    void context.runtimeConfig.ensureLoaded().catch(() => undefined);
+    let location = context.router.getState().location;
     const syncAgent = () => {
       discovery.synchronize();
       syncSelectedAgent();
       installedAgents.synchronize();
+      login.synchronize();
     };
     const cleanups = [
+      context.router.subscribe((next) => {
+        if (next.location !== location) {
+          mutations.retire();
+          location = next.location;
+        }
+      }),
       modelCatalog.subscribeModelCatalogChanges(context.gateway, () => {
         if (login.busy) {
           pendingCredentialInvalidation = true;
@@ -316,15 +401,15 @@ export function createModelProviders(
           void refresh("publication");
         }
       }),
-      // Config-change events refresh installed agents after externally committed enablement changes.
       installedAgents.subscribe(context.gateway),
-      // Selection receipts retire probes, logins, confirmations, and queued orders for the old agent.
       context.settingsAgentSelection.subscribe(syncAgent),
     ];
     syncConfig();
     syncAgent();
     synchronizeRoute(inputs.routeData, inputs.loaderPending ?? false);
     return () => {
+      mutations.retire();
+      core.invalidate();
       projection.dispose();
       connected = false;
       for (const cleanup of cleanups) {
@@ -348,7 +433,6 @@ export function createModelProviders(
     ) {
       void context.agents.ensureList();
     }
-    // The route owns initial loading, even when its page module is already cached.
     const client = gateway.client;
     if (
       !routeDataObserved ||
@@ -383,6 +467,7 @@ export function createModelProviders(
 
   function invalidateRequests() {
     profileActions.cancelLogout();
+    state.profileNamePreviews = {};
     core.invalidate();
     supplemental.invalidate();
     login.invalidateInventory();
@@ -402,6 +487,7 @@ export function createModelProviders(
   }
 
   function resetAgentScopeState() {
+    mutations.retire();
     pendingCredentialInvalidation = false;
     login.reset();
     state.busy = {};
@@ -410,9 +496,9 @@ export function createModelProviders(
     closeKeyEditor();
     profileActions.cancelLogout();
     profileActions.resetOrders();
-    setAddProviderOpen(false);
-    state.addProviderId = "";
+    state.addProvider = null;
     state.addProviderKey = "";
+    state.addStartChat = null;
   }
 
   function setSelectedAgent(agentId: string): boolean {
@@ -433,23 +519,22 @@ export function createModelProviders(
     state.data = null;
     dataClient = null;
     refreshPolicy.resetPayload();
-    // probeEpochs stays: per-card counters must remain monotonic across agent
-    // switches, or an in-flight probe from the old agent can reuse an epoch
-    // and clobber a newer probe's state (A->B->A ABA race).
     notify();
     ensureInitialData();
   }
 
-  function refresh(reason: ModelProviderRefreshReason, providerId?: string): Promise<void> {
+  function refresh(
+    reason: ModelProviderRefreshReason,
+    providerId?: string,
+    reconcileAuth?: ModelProviderAuthReconciler,
+  ): Promise<void> {
     if (!state.selectedAgentId) {
       return Promise.resolve();
     }
     const client = gateway.client;
     if (!gateway.connected || !readAccess || !client) {
-      refreshPolicy.markLoadDeferred();
       return Promise.resolve();
     }
-    // Another client's write is outside the selected owner, so reconcile every provider.
     const crossClient = pendingCredentialInvalidation;
     pendingCredentialInvalidation = false;
     const reconcile = providerId !== undefined || crossClient;
@@ -462,6 +547,7 @@ export function createModelProviders(
         providerId: crossClient ? undefined : providerId,
         data: target,
       },
+      reconcileAuth,
     );
   }
 
@@ -471,100 +557,68 @@ export function createModelProviders(
   const setMessage = (key: string, message: ModelProviderRowMessage | null) =>
     (state.messages = updateRecordEntry(state.messages, key, message));
 
-  function closeKeyEditor() {
-    state.keyEditorProvider = null;
-    state.keyDraft = "";
-  }
+  const configActions = createModelProviderConfigActions({
+    context,
+    isFirstRun: () => inputs.routeData?.firstRun === true,
+    gateway,
+    state,
+    mutations,
+    getAgentEpoch: () => agentEpoch,
+    canMutate,
+    clearProbe: profileActions.clearProbe,
+    setProbeResult,
+    refresh: () => refresh("replacement"),
+    setBusy,
+    setMessage,
+  });
+  const { closeKeyEditor, mutateApiKey, saveDefaults } = configActions;
 
-  async function mutateApiKey(
-    provider: string,
-    configKey: string,
-    apiKey: string | null,
-    action: "edit" | "add" = "edit",
-  ) {
-    const client = gateway.client;
-    const key = action === "add" ? "add" : `key:${provider}`;
-    if (!client || !canMutate() || state.busy[key] || apiKey === "") {
-      return;
-    }
-    const clientEpoch = gateway.epoch;
-    const capturedAgentEpoch = agentEpoch;
-    const isCurrent = () =>
-      gateway.isCurrent({ client, epoch: clientEpoch }) && agentEpoch === capturedAgentEpoch;
-    profileActions.clearProbe(provider);
-    const result = await runModelProviderApiKeyMutation(
-      {
-        runtimeConfig: context.runtimeConfig,
-        isCurrentClient: isCurrent,
-        isCurrentAgent: isCurrent,
-        canMutate: () => canMutate(),
-        refreshProviders: async () => {
-          const previous = state.data;
-          await refresh("replacement");
-          if (isCurrent() && state.data?.error) {
-            const warning = state.data.error;
-            state.data = previous;
-            return warning;
-          }
-          return state.data?.error ?? state.data?.catalogError ?? null;
-        },
-        setBusy: (busy) => setBusy(key, busy),
-        setMessage: (message) => {
-          setMessage(provider, message);
-          if (action === "add") {
-            setMessage("add", message);
-          }
-        },
+  const providerData = createMemo(() => projection.read().data);
+  const selectedAgentId = createMemo(() => projection.read().selectedAgentId);
+  const defaultsDraft = createMemo(() => projection.read().defaultsDraft);
+  const catalogSnapshot = createMemo(() => {
+    projection.read();
+    gatewayState.read();
+    const client = readAccess ? context.gateway.snapshot.client : null;
+    const agentId = state.selectedAgentId;
+    return client && agentId
+      ? modelCatalog.peekModelCatalog(client, { agentId }, { allowStale: true })
+      : undefined;
+  });
+  const catalogRetired = createMemo(() => {
+    projection.read();
+    gatewayState.read();
+    const client = readAccess ? context.gateway.snapshot.client : null;
+    return modelCatalog.readAgentModelCatalog(client, state.selectedAgentId).retired;
+  });
+  const presentation = createMemo(() => {
+    i18nRevision();
+    runtimeConfig.read();
+    agents.read();
+    gatewayState.read();
+    selection.read();
+    overlays.read();
+    catalogSnapshot();
+    catalogRetired();
+    const configObject = mutations.configObject();
+    return buildModelProviderPresentation({
+      configObject,
+      behavior: readModelBehaviorConfig(
+        asConfigRecord(asConfigRecord(configObject?.agents)?.defaults),
+      ),
+      catalog: modelCatalog.readAgentModelCatalog(
+        readAccess ? context.gateway.snapshot.client : null,
+        state.selectedAgentId,
+      ),
+      data: {
+        ...(providerData() ?? EMPTY_MODEL_PROVIDERS_DATA),
+        authStatus: mutations.authStatus(),
       },
-      {
-        client,
-        agentId: state.selectedAgentId,
-        provider: configKey,
-        apiKey,
-        success: t(
-          action === "add"
-            ? "modelProviders.add.saved"
-            : apiKey === null
-              ? "modelProviders.apiKey.removed"
-              : "modelProviders.apiKey.saved",
-          { provider },
-        ),
-      },
-    );
-    if (!result.ok || !isCurrent()) {
-      return;
-    }
-    if (action === "add") {
-      if (state.addProviderId === provider && state.addProviderKey.trim() === apiKey) {
-        setAddProviderOpen(Boolean(result.warning));
-        if (!result.warning) {
-          state.addProviderId = "";
-        }
-        state.addProviderKey = "";
-      }
-    } else if (state.keyEditorProvider === provider && state.keyDraft.trim() === apiKey) {
-      closeKeyEditor();
-    }
-  }
-
-  async function saveDefaults() {
-    const defaults = state.defaultsDraft;
-    if (!defaults) {
-      return;
-    }
-    const capturedAgentEpoch = agentEpoch;
-    const settled = await runModelProviderDefaultsMutation(context, gateway, {
-      defaults,
-      busy: Boolean(state.busy.defaults),
-      isCurrentAgent: () => agentEpoch === capturedAgentEpoch,
-      setBusy: (busy) => setBusy("defaults", busy),
-      setMessage: (message) => setMessage("defaults", message),
+      agentsState: context.agents.state,
+      agentId: selectedAgentId(),
+      defaultsDraft: defaultsDraft(),
     });
-    // Retry retains rejected writes in the config owner; the picker shows saved defaults.
-    if (settled !== null && state.defaultsDraft === defaults) {
-      state.defaultsDraft = null;
-    }
-  }
+  });
 
   function viewProps() {
     i18nRevision();
@@ -575,62 +629,52 @@ export function createModelProviders(
     selection.read();
     overlays.read();
     const gatewaySnapshot = context.gateway.snapshot;
-    const data = state.data ?? EMPTY_MODEL_PROVIDERS_DATA;
-    const configState = context.runtimeConfig.state;
-    // Retained config is presentation only; mutation admission still requires a current snapshot.
-    const configObject =
-      currentConfigObject(configState) ??
-      (gatewaySnapshot.phase !== "connected" && dataClient && dataClient === gatewaySnapshot.client
-        ? configState.configForm
-        : null);
+    const data = {
+      ...(state.data ?? EMPTY_MODEL_PROVIDERS_DATA),
+      authStatus: mutations.authStatus(),
+    };
     const catalog = modelCatalog.readAgentModelCatalog(
       readAccess ? gatewaySnapshot.client : null,
       state.selectedAgentId,
     );
     const { configuredDefaults, cards, noSelectableAgents, rosterError, agentLabel, values } =
-      buildModelProviderPresentation({
-        configObject,
-        behavior: readModelBehaviorConfig(
-          asConfigRecord(asConfigRecord(configObject?.agents)?.defaults),
-        ),
-        catalog,
-        data,
-        agentsState: context.agents.state,
-        agentId: state.selectedAgentId,
-        defaultsDraft: state.defaultsDraft,
-      });
-    const stageDefaults = (patch: Partial<DefaultsDraft>) => {
+      presentation();
+    const stageDefaults = (
+      patch: Partial<DefaultsDraft>,
+      field: ModelDefaultsSaveField = "defaults",
+    ) => {
       state.defaultsDraft = {
         ...(state.defaultsDraft ?? configuredDefaults),
         ...patch,
       };
       setMessage("defaults", null);
-      void saveDefaults();
+      void saveDefaults(field);
     };
     const advertised = isGatewayMethodAdvertised(gatewaySnapshot, "models.probe");
     const usageAvailable = isGatewayMethodAdvertised(gatewaySnapshot, "codex.accountUsage");
-    const pageLogin = login.pageActions;
     const props = {
-      installedAgents: undefined,
       providerQuery: providerQuery(),
-      onProviderQueryChange: setProviderQuery,
-      onConnectProvider: () => void login.connectProvider(values.configuredModels),
-      usageClient: !mutationBlockedReason() && usageAvailable ? gatewaySnapshot.client : null,
-      usageAgentId: state.selectedAgentId,
-      registerAccountUsage: (element: ModelAccountUsageElement) => {
-        accountUsages.add(element);
-        return () => accountUsages.delete(element);
-      },
+      accountUsage:
+        !mutationBlockedReason() && usageAvailable && gatewaySnapshot.client
+          ? {
+              client: gatewaySnapshot.client,
+              agentId: state.selectedAgentId,
+              revision: state.accountUsageRevision,
+            }
+          : null,
       connected: gatewaySnapshot.phase === "connected",
       loading: state.data === null && !rosterError && !noSelectableAgents,
       refreshing: core.loading,
       error: rosterError ?? (noSelectableAgents ? t("agents.noAgents") : data.error),
-      providerUsageFailed: data.providerUsage?.ok === false,
-      supplementalLoading: loaderPending || supplemental.loading,
+      providerUsageFailed: data.providerUsageFailed,
       updatedAt: data.updatedAt,
+      onOpenAgent: (agentId: string) => navigateToAgent(context, agentId, null, "overview"),
+      basePath: context.basePath,
       credentialAgentLabel: agentLabel,
+      agentModelRef: resolveAgentModelPrimary(mutations.configObject(), state.selectedAgentId),
       cards: noSelectableAgents ? [] : installedAgents.filterProviders(cards),
       ...values,
+      catalogReceipt: core.catalogReceipt,
       catalogDiscovering: core.catalogLoading || Boolean(catalog?.pendingProviders?.length),
       catalogDiscoveryError: core.catalogLoading ? null : (core.catalogError ?? data.catalogError),
       configBusy: modelProviderConfigBusy(context),
@@ -645,8 +689,10 @@ export function createModelProviders(
       keyEditorProvider: state.keyEditorProvider,
       keyDraft: state.keyDraft,
       profileOrders: state.profileOrders,
-      addProviderOpen: addProviderOpen(),
-      addProviderId: state.addProviderId,
+      profileNamePreviews: state.profileNamePreviews,
+      addProviderOpen: state.addProvider !== null,
+      addProviderId: state.addProvider?.provider ?? "",
+      ...(state.addProvider?.profileId && { addProviderProfileId: state.addProvider.profileId }),
       addProviderKey: state.addProviderKey,
       onRefresh: () =>
         void (rosterError
@@ -662,55 +708,54 @@ export function createModelProviders(
       },
       onCloseKeyEditor: () => closeKeyEditor(),
       onKeyDraftChange: (value: string) => (state.keyDraft = value),
-      onSaveKey: (provider: string, configKey: string) =>
-        void mutateApiKey(provider, configKey, state.keyDraft.trim()),
-      onRemoveKey: (provider: string, configKey: string) =>
-        void mutateApiKey(provider, configKey, null),
-      onProbe: (cardId: string, providers: string[]) =>
-        void profileActions.probe(cardId, providers),
+      onSaveKey: (provider: string, configKey: string, profileId?: string) =>
+        void mutateApiKey(provider, configKey, state.keyDraft.trim(), profileId),
+      onProbe: (cardId: string, providerName: string, providers: string[]) =>
+        void profileActions.probe(cardId, providerName, providers),
       onRequestLogout: (pending: Parameters<typeof profileActions.requestLogout>[0]) =>
         void profileActions.requestLogout(pending),
-      onProfileOrderChange: profileActions.setOrder,
-      onAddProviderToggle: () => {
-        setAddProviderOpen((open) => !open);
-        state.addProviderKey = "";
-        setMessage("add", null);
-      },
-      onAddProviderKeyChange: (value: string) => (state.addProviderKey = value),
-      onAddProvider: () => {
-        const provider = state.addProviderId;
-        if (provider) {
-          void mutateApiKey(provider, provider, state.addProviderKey.trim(), "add");
-        }
-      },
+      ...profileActions.orderProps,
+      onRenameProfile: profileActions.renameProfile,
+      addStartChat: state.addStartChat,
+      ...configActions.addProviderActions,
       ...modelDefaultsActions(() => state.defaultsDraft ?? configuredDefaults, stageDefaults),
       onCatalogRetry: () => retryCatalog(),
+      onDiscover: () => {
+        setMessage("connection", null);
+        discovery.open();
+      },
+      catalogSearchRef: (element: HTMLInputElement) => {
+        catalogSearch = element;
+      },
       ...login.providerActions,
     };
     return {
       props,
       cards,
       installedAgentsAvailable: installedAgents.available(),
-      scope: {
-        agentLabel,
-        onConnect: pageLogin.onConnect,
-        connectDisabled: pageLogin.connectDisabled || discovery.busy || addProviderOpen(),
-      },
-      loginMessage: state.messages.connection ?? pageLogin.loginMessage,
+      loginMessage: state.messages.connection ?? login.loginMessage,
       discovery: {
         agentLabel,
         credentialChoices:
           data.authStatus?.providerCapabilities?.flatMap(
-            (provider) => provider.loginOptions?.map((option) => option.id) ?? [],
+            (provider) =>
+              provider.loginOptions?.map((option) =>
+                option.kind === "secret" && option.requiresSetup
+                  ? decodeURIComponent(option.id.slice(option.id.indexOf("/") + 1))
+                  : option.id,
+              ) ?? [],
           ) ?? [],
       },
     };
   }
   return {
+    ModelPullSection: createModelPullSection(context.gateway),
     viewProps,
     installedAgents,
     discovery,
     login,
+    mutations,
+    logoutSaving: mutations.logoutSaving,
     retryCatalog,
   };
 }

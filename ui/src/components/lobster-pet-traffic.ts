@@ -1,4 +1,3 @@
-// Passers and bottles have seeded clocks independent of the resident's visits.
 import { expectDefined } from "@openclaw/normalization-core";
 import {
   LOBSTER_BOTTLE_FORTUNES,
@@ -11,24 +10,9 @@ import {
 } from "./lobster-pet-plans.ts";
 import { LobsterPetTimers } from "./lobster-pet-timers.ts";
 
-// Facing, reactions, and the act loop stay owned by the pet element; the
-// controller only reports crossing milestones.
-type LobsterTrafficHooks = {
-  visitsEnabled: () => boolean;
-  passerOptions: () => LobsterPasserOptions;
-  onPasserStart: (plan: LobsterPasserPlan) => void;
-  // Fired at crossing start (toward the entry side) and mid-cross (travel
-  // direction) so the resident can watch the traffic go by.
-  onPasserFacing: (facing: 1 | -1) => void;
-  onPasserMidCross: () => void;
-  onPasserDone: () => void;
-};
-
-type LobsterBottleScene = { spotPct: number; opened: boolean; fortune: string };
-
 export class LobsterLedgeTraffic {
   passer: LobsterPasserPlan | null = null;
-  bottle: LobsterBottleScene | null = null;
+  bottle: { spotPct: number; opened: boolean; fortune: string } | null = null;
   private connected = false;
   private readonly timers = new LobsterPetTimers<
     "passerTimer" | "passerEndTimer" | "passerWatchTimer" | "bottleTimer" | "bottleEndTimer"
@@ -39,7 +23,14 @@ export class LobsterLedgeTraffic {
 
   constructor(
     private readonly notify: () => void,
-    private readonly hooks: LobsterTrafficHooks,
+    private readonly hooks: {
+      visitsEnabled: () => boolean;
+      passerOptions: () => LobsterPasserOptions;
+      onPasserStart: (plan: LobsterPasserPlan) => void;
+      onPasserFacing: (facing: 1 | -1) => void;
+      onPasserMidCross: () => void;
+      onPasserDone: () => void;
+    },
   ) {}
 
   connect() {
@@ -57,13 +48,11 @@ export class LobsterLedgeTraffic {
   dispose() {
     this.connected = false;
     this.clearTimers();
-    // Clear visible guests so a reconnect cannot show a stopped passer or bottle.
     this.passer = null;
     this.bottle = null;
     this.notify();
   }
 
-  // Only a new seed restores a crossing already consumed by this load.
   reset(seed: number) {
     if (seed !== this.seed) {
       this.seed = seed;
@@ -74,7 +63,25 @@ export class LobsterLedgeTraffic {
     this.bottle = null;
     if (this.connected && this.hooks.visitsEnabled()) {
       this.schedulePasser(seed);
-      this.scheduleBottle(seed);
+      const plan = planLobsterBottle(seed);
+      if (!plan) {
+        return;
+      }
+      this.timers.schedule("bottleTimer", plan.atMs, () => {
+        if (!this.connected || !this.hooks.visitsEnabled()) {
+          return;
+        }
+        this.bottle = {
+          spotPct: plan.spotPct,
+          opened: false,
+          fortune: expectDefined(
+            LOBSTER_BOTTLE_FORTUNES[plan.fortuneIndex],
+            "lobster bottle fortune",
+          ),
+        };
+        this.notify();
+        this.armBottleEbb(300_000);
+      });
     }
   }
 
@@ -134,7 +141,6 @@ export class LobsterLedgeTraffic {
       return;
     }
     this.timers.schedule("passerTimer", plan.atMs, () => {
-      // A crossing gets one chance per load, even after theme or preference refreshes.
       this.passerConsumed = true;
       if (
         !this.connected ||
@@ -163,28 +169,6 @@ export class LobsterLedgeTraffic {
         this.notify();
         this.hooks.onPasserDone();
       });
-    });
-  }
-
-  private scheduleBottle(seed: number) {
-    const plan = planLobsterBottle(seed);
-    if (!plan) {
-      return;
-    }
-    this.timers.schedule("bottleTimer", plan.atMs, () => {
-      if (!this.connected || !this.hooks.visitsEnabled()) {
-        return;
-      }
-      this.bottle = {
-        spotPct: plan.spotPct,
-        opened: false,
-        fortune: expectDefined(
-          LOBSTER_BOTTLE_FORTUNES[plan.fortuneIndex],
-          "lobster bottle fortune",
-        ),
-      };
-      this.notify();
-      this.armBottleEbb(300_000);
     });
   }
 

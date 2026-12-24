@@ -1,4 +1,3 @@
-// Native open/close and physical identity admission share one owner.
 import type { DatabaseSync } from "node:sqlite";
 import { assertStateDatabaseAccessAllowed } from "../infra/gateway-state-owner.js";
 import {
@@ -8,9 +7,10 @@ import {
 import { openNodeSqliteDatabase, resolveExistingSqliteFileUri } from "../infra/node-sqlite.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { isPostgresSqlConnection, sqlPublicationAnchor } from "../infra/sql-connection.js";
-import { prepareSqliteDatabaseCleanClose } from "../infra/sqlite-database-admission.js";
+import { setSqliteBusyTimeout } from "../infra/sqlite-busy-timeout.js";
 import { withSqliteNativeOpen } from "../infra/sqlite-error-diagnostics.js";
 import { isSqliteWalWorkerMaintained } from "../infra/sqlite-wal-write-admission.js";
+import { applySqlitePerformancePragmas, setSqliteSynchronous } from "../infra/sqlite-wal.js";
 import {
   assertExistingDatabaseIdentity,
   readDatabasePathIdentitySync,
@@ -24,7 +24,6 @@ const identities = resolveGlobalSingleton(
   () => new WeakMap<DatabaseSync, DatabasePathIdentity>(),
 );
 
-/** Physical identity admitted by the native opener, never a later pathname observation. */
 export function readTrackedStateDatabaseIdentity(database: EngineConnection) {
   return identities.get(sqlPublicationAnchor(database));
 }
@@ -35,6 +34,8 @@ type StateDatabaseOpenOptions = {
   readOnly?: boolean;
   timeout?: number;
   enableForeignKeyConstraints?: false;
+  // Omitted keeps SQLite's default (FULL), which rare ledger-style writers rely on.
+  synchronous?: "NORMAL";
 };
 
 export function openTrackedStateDatabase(
@@ -48,7 +49,6 @@ export function openTrackedStateDatabase(
   return result.database;
 }
 
-/** Native open failure is an ordinary read failure; admitted handles retain their own cleanup. */
 export function openTrackedStateDatabaseResult(
   pathname: string,
   options?: StateDatabaseOpenOptions,
@@ -69,6 +69,11 @@ export function openTrackedStateDatabaseResult(
     const database = withSqliteNativeOpen(() => openNodeSqliteDatabase(location, nativeOptions));
     try {
       assertStateDatabaseAccessAllowed(pathname);
+      if (options?.readOnly) {
+        applySqlitePerformancePragmas(database, { databasePath: pathname });
+      } else if (options?.synchronous) {
+        setSqliteSynchronous(database, options.synchronous);
+      }
       if (openingIdentity.key.startsWith("file:")) {
         assertExistingDatabaseIdentity(pathname, openingIdentity.key, openingIdentity.birthtime);
       }
@@ -98,7 +103,6 @@ export function closeTrackedStateDatabase(database: DatabaseSync): void {
   }
 }
 
-/** Finish all native close stages even when a previous stage failed. */
 export function closeStateDatabaseHandle(
   database: StateDatabaseHandle,
   options?: Parameters<OpenClawStateDatabase["walMaintenance"]["close"]>[0],
@@ -128,13 +132,12 @@ export function closeStateDatabaseHandle(
     }
     return { errors, cleanupPending };
   }
-  using seal = prepareSqliteDatabaseCleanClose(database.db);
   const delegated = isSqliteWalWorkerMaintained(database.db);
-  const priorCheckpointError = database.walMaintenance?.health?.state === "error";
-  let checkpointed = false;
   try {
-    checkpointed =
-      database.walMaintenance?.close(options) === true && options?.checkpointMode !== "PASSIVE";
+    if (database.db.isOpen && !delegated) {
+      setSqliteBusyTimeout(database.db, 0);
+    }
+    database.walMaintenance?.close(options);
   } catch (error) {
     errors.push(error);
   }
@@ -156,15 +159,6 @@ export function closeStateDatabaseHandle(
       errors.push(error);
       cleanupPending = true;
     }
-  }
-  if (
-    errors.length === 0 &&
-    !cleanupPending &&
-    options?.checkpointMode !== "PASSIVE" &&
-    (checkpointed || (delegated && !priorCheckpointError))
-  ) {
-    // Native last-close can drain delegated WAL; the seal owner still requires empty journals.
-    seal.publish();
   }
   return { errors, cleanupPending };
 }

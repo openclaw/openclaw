@@ -194,7 +194,6 @@ describe("context advancement through embedded attempt guards", () => {
         getPrePromptMessageCount: () => history.length,
         getPromptCache: () => ({ retention: "none" }),
         getPromptCacheRetention: () => "none",
-        getCompactionReplayEnabled: () => false,
         getServerToolClearingEnabled: () => false,
         toolResultPromptProjectionState: createToolResultPromptProjectionState(),
         getSystemPrompt: () => "system boundary text ".repeat(64),
@@ -226,9 +225,8 @@ describe("context advancement through embedded attempt guards", () => {
         expect(assemble.mock.calls[1]?.[0]).toMatchObject({
           prompt: promptText,
           availableTools: new Set(["read_fixture"]),
-          // 8192 context - 1024 reserve - 432 system pressure - 14 pending exchange.
-          tokenBudget: 6722,
         });
+        expect(assemble.mock.calls[1]?.[0].tokenBudget).toBe(6696);
         expect(commitTurn).not.toHaveBeenCalled();
         expect(remembered).toEqual([]);
         expect(guards.getAfterTurnCheckpoint()).toBeNull();
@@ -307,7 +305,6 @@ describe("context advancement through embedded attempt guards", () => {
           images: [],
           modelPrompt: promptContext.promptForModel,
           onFinalPromptText: () => {},
-          onSteeringAcknowledged: () => {},
           persistToolResultProjections: async () => {},
           promptActiveSession: (value, options) => session.prompt(value, options),
           runtimeOnly: false,
@@ -316,7 +313,6 @@ describe("context advancement through embedded attempt guards", () => {
           toolResultMaxChars: promptContext.promptToolResultMaxChars,
           toolResultPromptProjectionState: sessionPromptState.toolResults,
           trajectoryRecorder: null,
-          transcriptLeafId: null,
           transcriptPrompt: promptContext.promptForSession,
         });
         expect(modelRequests).toHaveLength(3);

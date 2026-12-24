@@ -1,4 +1,3 @@
-// Proves the Gateway node control plane across real authenticated WebSockets.
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
@@ -91,7 +90,6 @@ describe("Gateway node control plane", () => {
   let gateway: GatewayHandle;
   let pluginFixture: Awaited<ReturnType<typeof createFixturePlugin>> | undefined;
 
-  // Pairing and protocol behavior use distinct devices; Gateway startup is not under test.
   beforeAll(async () => {
     const fixture = (pluginFixture = await createFixturePlugin());
     gateway = await gatewayOwner.start({
@@ -100,7 +98,7 @@ describe("Gateway node control plane", () => {
         executablePath: process.execPath,
         argsPrefix: ["dist/entry.js"],
         cwd: process.cwd(),
-        usePackagedPlugins: true,
+        usePackagedPlugins: false,
       },
       transportBaseUrl: "http://127.0.0.1",
       controlUiEnabled: false,
@@ -110,7 +108,6 @@ describe("Gateway node control plane", () => {
         OPENCLAW_TEST_MINIMAL_GATEWAY: "1",
       },
       mutateConfig: (cfg) => {
-        // This control-plane fixture must not request unrelated QA runtime plugin installs.
         return {
           ...cfg,
           plugins: {
@@ -365,7 +362,6 @@ describe("Gateway node control plane", () => {
           },
         });
 
-        // hello.protocol reports the fixture Gateway's current server protocol.
         expect(fixtureHello?.protocol).toBe(MIN_NODE_PROTOCOL_VERSION);
         expect(fixture.connectFrames).toMatchObject([
           {
@@ -413,8 +409,6 @@ describe("Gateway node control plane", () => {
       let node: GatewayClient | undefined;
 
       try {
-        // runNodeHost owns one NODE_HOST GatewayClient. Keep this exact instance
-        // across server transitions so production negotiation owns every retry.
         node = await connectClient({
           gateway: fixture.gateway,
           role: "node",
@@ -570,7 +564,6 @@ describe("Gateway node control plane", () => {
           },
         });
 
-        // The client envelope is constrained to v3; hello reports the v4 server protocol.
         expect(constrainedHello?.protocol).toBe(PROTOCOL_VERSION);
         expect(constrainedHello?.pluginSurfaceUrls).toBeUndefined();
         const legacyListed = await waitForApprovedNode(operator, identity.deviceId, gateway.logs);
@@ -827,8 +820,6 @@ async function connectClient(params: {
       },
       onConnectError: (error) => finish(error),
       onClose: (code, reason) => {
-        // NODE_HOST uses this exact close to switch protocol envelopes. Keep the
-        // same client alive until its negotiated hello reaches the caller.
         if (
           params.clientName === GATEWAY_CLIENT_NAMES.NODE_HOST &&
           code === 1008 &&

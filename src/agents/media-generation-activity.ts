@@ -3,43 +3,44 @@ import { getAgentRunLifecycleGeneration } from "../infra/agent-run-registry.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import type { DeliveryContext } from "../utils/delivery-context.types.js";
 
-/** Process-owned provider work. Completion delivery belongs to the durable session queue. */
 export type MediaGenerationOperation = {
   taskId: string;
   runId?: string;
   taskKind: string;
   sourceId?: string;
+  provider?: string;
+  model?: string;
+  usedFallback?: true;
   requestKey?: string;
   requesterSessionKey: string;
   requesterAgentId?: string;
+  requesterSessionId?: string;
+  requesterStorePath?: string;
+  requesterLifecycleRevision?: string | null;
+  boundReplyOrigin?: DeliveryContext;
   task?: string;
   status: "queued" | "running" | "succeeded" | "failed";
-  createdAt: number;
-  startedAt?: number;
   endedAt?: number;
-  lastEventAt?: number;
   progressSummary?: string;
-  /** The durable queue owns delivery; the requester must release its turn. */
   completionDelivery?: "queued";
-  terminalSummary?: string;
   terminalOutcome?: "blocked";
-  error?: string;
+  superseded?: true;
 };
 
 type MediaProgressDraft = {
   draft: ProgressContinuationDraft;
-  /** Owed runs and their card titles. */
   runs: Map<string, string>;
   undelivered: boolean;
 };
 
 const state = resolveGlobalSingleton(Symbol.for("openclaw.mediaGenerationOperations"), () => ({
   operations: new Map<string, MediaGenerationOperation>(),
+  producedRetainers: new WeakMap<MediaGenerationOperation, () => Promise<void>>(),
   active: new Map<string, { sessionKey: string; agentId?: string; generation: string }>(),
   owners: new Map<string, string>(),
   admissions: new Map<string, string>(),
-  // Process-local like the channel transport that renders the retained card.
   drafts: new Map<string, MediaProgressDraft>(),
 }));
 const RECENT_COMPLETION_MS = 2 * 60_000;
@@ -89,11 +90,6 @@ export function registerGeneratedMediaTaskActivity(
     generation,
   });
 }
-/**
- * Every ending path clears activity after its completion wake. A retained card
- * leaves once every run delivered its result; otherwise it keeps the failed run
- * as the chat's visible outcome.
- */
 export function clearGeneratedMediaTaskActivity(runId: string): void {
   state.active.delete(runId);
   const live = state.drafts.get(runId);
@@ -119,11 +115,6 @@ export function clearGeneratedMediaTaskActivity(runId: string): void {
   });
 }
 
-/**
- * Keep a waiting turn's confirmed progress card while the media runs it delegated
- * to are still owed. The completion wake stays the only result owner; each run
- * shows as delegated work, whose terminal state the quiet card keeps.
- */
 export function adoptMediaGenerationProgressDraft(
   sessionKey: string,
   requesterAgentId: string | undefined,
@@ -174,12 +165,13 @@ export function updateMediaGenerationOperation(
       | "requestKey"
       | "status"
       | "endedAt"
-      | "lastEventAt"
       | "progressSummary"
+      | "provider"
+      | "model"
+      | "usedFallback"
+      | "boundReplyOrigin"
       | "completionDelivery"
-      | "terminalSummary"
       | "terminalOutcome"
-      | "error"
     >
   >,
 ): void {
@@ -189,6 +181,36 @@ export function updateMediaGenerationOperation(
   }
   Object.assign(operation, update);
 }
+export function supersedeMediaGenerationOperation(runId: string): void {
+  const operation = findMediaGenerationOperation(runId);
+  if (operation && !operation.superseded) {
+    operation.superseded = true;
+  }
+}
+
+export function registerMediaGenerationOutputRetainer(
+  runId: string,
+  acceptedOperation: Pick<MediaGenerationOperation, "superseded">,
+  retain: () => Promise<void>,
+): () => void {
+  const operation = findMediaGenerationOperation(runId);
+  if (operation !== acceptedOperation) {
+    return () => {};
+  }
+  state.producedRetainers.set(operation, retain);
+  return () => {
+    if (state.producedRetainers.get(operation) === retain) {
+      state.producedRetainers.delete(operation);
+    }
+  };
+}
+
+export function retainMediaGenerationProducedOutput(operation: MediaGenerationOperation) {
+  return operation.runId && findMediaGenerationOperation(operation.runId) === operation
+    ? state.producedRetainers.get(operation)?.()
+    : undefined;
+}
+
 export function findMediaGenerationOperation(runId: string): MediaGenerationOperation | undefined {
   return isMediaGenerationOperationCurrent(runId) ? state.operations.get(runId) : undefined;
 }
@@ -197,15 +219,16 @@ export function listMediaGenerationOperations(
   requesterAgentId?: string,
 ): MediaGenerationOperation[] {
   pruneCompletedOperations();
-  const agentId = requesterAgentId ?? parseAgentSessionKey(sessionKey)?.agentId;
+  let keyAgentId: string | undefined;
+  const agentId = requesterAgentId ?? (keyAgentId = parseAgentSessionKey(sessionKey)?.agentId);
   if (!agentId) {
     return [];
   }
   return [...state.operations.values()].filter(
     (operation) =>
       operation.requesterSessionKey === sessionKey &&
-      (operation.requesterAgentId ??
-        parseAgentSessionKey(operation.requesterSessionKey)?.agentId) === agentId &&
+      (operation.requesterAgentId ?? (keyAgentId ??= parseAgentSessionKey(sessionKey)?.agentId)) ===
+        agentId &&
       Boolean(operation.runId && isMediaGenerationOperationCurrent(operation.runId)),
   );
 }

@@ -1,17 +1,31 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
-import { createRequire } from "node:module";
+import { createRequire, isBuiltin } from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { moduleResolve } from "import-meta-resolve";
+import { createStandaloneLexicalBindings } from "./bun-standalone-bindings.mjs";
+import { standaloneDataExpression, standaloneLookupExpression } from "./bun-standalone-data.mjs";
+import { resolveStandaloneNativeExports } from "./bun-standalone-native-resolve.mjs";
 
 const TABLE_MARKER = "__OPENCLAW_STANDALONE_NATIVE_TABLE__";
 const NATIVE_LIBRARY = /\.(?:dylib|dll|so(?:\.\d+)*)$/;
 const NATIVE_ADDON = /\.node$/;
 const RESOURCE = /\.wasm$/;
-const COPILOT_RUNTIME_PACKAGE = /^@github\/copilot-sdk-(?:darwin|linux|linuxmusl|win32)-/;
+const DISK_PROGRAM_PACKAGES = new Set(["chrome-devtools-mcp"]);
+const COPILOT_RUNTIME_PACKAGE = /^@microsoft\/copilot-sdk-(?:darwin|linux|linuxmusl|win32)-/;
 const LICENSE = /^(?:licen[cs]e|copying|notice)(?:[.-].*)?$/i;
 const slash = (filename) => filename.split(path.sep).join("/");
+
+function staticString(node) {
+  if (node?.type === "Literal" && typeof node.value === "string") {
+    return node.value;
+  }
+  if (node?.type === "TemplateLiteral" && node.expressions.length === 0) {
+    return node.quasis[0].value.cooked ?? undefined;
+  }
+  return undefined;
+}
 
 function isCommonJsEntry(filename, packageType) {
   return filename.endsWith(".cjs") || (filename.endsWith(".js") && packageType !== "module");
@@ -77,7 +91,6 @@ function nativeResourceTarget(filename) {
   return { platform: "darwin", architectures };
 }
 
-// Native headers own target selection; directory labels cover opaque prebuilds.
 function hostResource(filename, platform, arch, target) {
   if (target?.portable) {
     return true;
@@ -109,8 +122,6 @@ function hostResource(filename, platform, arch, target) {
   return true;
 }
 
-// Copilot's runtimeArtifacts collector owns this separate process's package layout.
-// Its extension/plugin scripts are executed by that runtime, not by the host image.
 function copilotRuntimeResource(packageName, filename) {
   if (!COPILOT_RUNTIME_PACKAGE.test(packageName)) {
     return false;
@@ -147,8 +158,6 @@ function copilotRuntimeResource(packageName, filename) {
 }
 
 function resourceCategory(filename, executable, packageName) {
-  // Playwright loads its registry and Chromium icon from disk, and serves its own
-  // browser-side tools as static assets. Its injected server code is already inline.
   if (
     packageName === "playwright-core" &&
     (filename === "browsers.json" ||
@@ -160,6 +169,11 @@ function resourceCategory(filename, executable, packageName) {
   }
   if (COPILOT_RUNTIME_PACKAGE.test(packageName)) {
     return copilotRuntimeResource(packageName, filename) ? "externalRuntime" : undefined;
+  }
+  if (DISK_PROGRAM_PACKAGES.has(packageName)) {
+    return filename.startsWith("build/") && !/\.(?:map|d\.[cm]?ts)$/.test(filename)
+      ? "externalRuntime"
+      : undefined;
   }
   if (NATIVE_ADDON.test(filename)) {
     return "nativeAddons";
@@ -173,86 +187,6 @@ function resourceCategory(filename, executable, packageName) {
   return undefined;
 }
 
-// Module pseudo-globals are replaceable only when no lexical binding shadows them.
-function lexicalBindings(ast) {
-  const scopes = new WeakMap();
-  const root = { names: new Set(), callable: true };
-  const bind = (node, scope) => {
-    if (!node) {
-      return;
-    }
-    if (node.type === "Identifier") {
-      scope.names.add(node.name);
-    } else if (node.type === "RestElement") {
-      bind(node.argument, scope);
-    } else if (node.type === "AssignmentPattern") {
-      bind(node.left, scope);
-    } else if (node.type === "ArrayPattern") {
-      node.elements.forEach((entry) => bind(entry, scope));
-    } else if (node.type === "ObjectPattern") {
-      node.properties.forEach((entry) =>
-        bind(entry.type === "RestElement" ? entry.argument : entry.value, scope),
-      );
-    }
-  };
-  function visit(node, parent, parentScope) {
-    let scope = parentScope;
-    if (!node || typeof node !== "object") {
-      return;
-    }
-    const callable = /^(?:FunctionDeclaration|FunctionExpression|ArrowFunctionExpression)$/.test(
-      node.type,
-    );
-    if (node.type === "FunctionDeclaration" || node.type === "ClassDeclaration") {
-      bind(node.id, scope);
-    }
-    if (callable || node.type === "BlockStatement" || node.type === "CatchClause") {
-      scope = { parent: scope, names: new Set(), callable };
-    }
-    scopes.set(node, scope);
-    if (callable) {
-      bind(node.id, scope);
-      node.params.forEach((parameter) => bind(parameter, scope));
-    }
-    if (node.type === "CatchClause") {
-      bind(node.param, scope);
-    }
-    if (node.type === "VariableDeclarator") {
-      let target = scope;
-      if (parent.kind === "var") {
-        while (target.parent && !target.callable) {
-          target = target.parent;
-        }
-      }
-      bind(node.id, target);
-    }
-    if (/^Import(?:Default|Namespace)?Specifier$/.test(node.type)) {
-      bind(node.local, scope);
-    }
-    for (const value of Object.values(node)) {
-      if (Array.isArray(value)) {
-        value.forEach((child) => visit(child, node, scope));
-      } else if (value && typeof value === "object") {
-        visit(value, node, scope);
-      }
-    }
-  }
-  visit(ast, undefined, root);
-  const bindingScope = (node) => {
-    for (let scope = scopes.get(node); scope; scope = scope.parent) {
-      if (scope.names.has(node.name)) {
-        return scope;
-      }
-    }
-    return undefined;
-  };
-  return {
-    isBound: (node) => Boolean(bindingScope(node)),
-    isModuleBinding: (node) => bindingScope(node) === root,
-  };
-}
-
-/** Capture dependency resources and resolution before removing pnpm's installation topology. */
 export function createStandaloneNativeAdapter({
   runtimeRoot: inputRuntimeRoot,
   parse,
@@ -273,11 +207,10 @@ export function createStandaloneNativeAdapter({
     return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
   };
   const relative = (filename) => slash(path.relative(runtimeRoot, filename));
-  // Bun's built-in ws has no search paths; installed package discovery still needs Node's roots.
   const packageSearchPaths = (owner) =>
     owner?.require.resolve.paths("__standalone_package__") ?? [];
 
-  function register(inputDirectory) {
+  function register(inputDirectory, inputManifest) {
     const directory = fs.realpathSync(inputDirectory);
     if (packages.has(directory)) {
       return packages.get(directory);
@@ -285,7 +218,8 @@ export function createStandaloneNativeAdapter({
     if (!contained(directory)) {
       return undefined;
     }
-    const manifest = JSON.parse(fs.readFileSync(path.join(directory, "package.json"), "utf8"));
+    const manifest =
+      inputManifest ?? JSON.parse(fs.readFileSync(path.join(directory, "package.json"), "utf8"));
     if (
       (!manifest.name && directory !== runtimeRoot) ||
       !matchesPlatform(manifest.os, platform) ||
@@ -298,11 +232,28 @@ export function createStandaloneNativeAdapter({
     const namespace =
       storeMatch?.[1] ??
       `${(manifest.name ?? "root").replaceAll("/", "+")}@${manifest.version ?? "0"}`;
+    let scopeParent;
+    for (
+      let parent = path.dirname(directory);
+      contained(parent) && parent !== runtimeRoot && path.basename(parent) !== "node_modules";
+      parent = path.dirname(parent)
+    ) {
+      if (fs.existsSync(path.join(parent, "package.json"))) {
+        const candidate = register(parent);
+        if (candidate) {
+          scopeParent = candidate.relocate ? candidate : undefined;
+          break;
+        }
+      }
+    }
     const owner = {
       directory,
       manifest,
       original,
-      destination: `native/${namespace}/${manifest.name}`,
+      destination: scopeParent
+        ? `${scopeParent.destination}/${slash(path.relative(scopeParent.directory, directory))}`
+        : `native/${namespace}/${manifest.name}`,
+      scopeParent,
       relocate: /(?:^|\/)node_modules\//.test(original) || original.startsWith("packages/"),
       dependencies: new Map(),
       resources: [],
@@ -338,19 +289,20 @@ export function createStandaloneNativeAdapter({
         if (!entry.isFile() && !entry.isSymbolicLink()) {
           continue;
         }
-        const resolved = fs.realpathSync(source);
+        const resolved = entry.isSymbolicLink() ? fs.realpathSync(source) : source;
         if (!contained(resolved)) {
           throw new Error(`Dependency resource escapes runtime: ${source}`);
+        }
+        const mayBeExecutable =
+          !LICENSE.test(name) && !/\.(?:[cm]?[jt]s|map|json|md|sh|ps1|cmd|bat|d\.ts)$/.test(name);
+        if (!mayBeExecutable && !resourceCategory(name, false, manifest.name)) {
+          continue;
         }
         const stat = fs.statSync(resolved);
         if (!stat.isFile()) {
           continue;
         }
-        // Executable support programs (pty helper, browser driver, etc.) remain disk assets.
-        const executable =
-          (stat.mode & 0o111) !== 0 &&
-          !LICENSE.test(name) &&
-          !/\.(?:[cm]?[jt]s|map|json|md|sh|ps1|cmd|bat|d\.ts)$/.test(name);
+        const executable = mayBeExecutable && (stat.mode & 0o111) !== 0;
         const category = resourceCategory(name, executable, manifest.name);
         const target =
           category &&
@@ -382,8 +334,6 @@ export function createStandaloneNativeAdapter({
     })) {
       let manifestPath;
       try {
-        // package.json exports are often deliberately private; walking the Node search path
-        // keeps resolution faithful without evaluating package code.
         for (const search of packageSearchPaths(owner)) {
           const candidate = path.join(search, name, "package.json");
           if (fs.existsSync(candidate)) {
@@ -412,9 +362,14 @@ export function createStandaloneNativeAdapter({
     let directory = path.dirname(filename);
     let found;
     while (contained(directory) && directory !== runtimeRoot) {
-      if (fs.existsSync(path.join(directory, "package.json"))) {
-        found = register(directory);
-        break;
+      const manifestPath = path.join(directory, "package.json");
+      if (fs.existsSync(manifestPath)) {
+        const manifest =
+          packages.get(directory)?.manifest ?? JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+        if (manifest.name) {
+          found = register(directory, manifest);
+          break;
+        }
       }
       directory = path.dirname(directory);
     }
@@ -425,8 +380,11 @@ export function createStandaloneNativeAdapter({
     return found;
   }
 
+  const builtinModules = new Set();
+
   function requireBindings(ast, filename) {
-    const { isBound, isModuleBinding } = lexicalBindings(ast);
+    const lexicalBindings = createStandaloneLexicalBindings(ast);
+    const { isBound, isModuleBinding } = lexicalBindings;
     const origins = new Map();
     const factories = new Set();
     const moduleResolvers = new Set();
@@ -541,7 +499,6 @@ export function createStandaloneNativeAdapter({
           return filename;
         }
       }
-      // Rolldown exports its native require through this zero-argument closure.
       if (
         node.arguments.length === 0 &&
         node.callee.type === "ArrowFunctionExpression" &&
@@ -564,7 +521,7 @@ export function createStandaloneNativeAdapter({
         }
       }
     }
-    return { origins, moduleResolvers, isBound, isModuleBinding };
+    return { origins, moduleResolvers, isBound, isModuleBinding, lexicalBindings };
   }
 
   function staticModuleResolution(node, filename, bindings) {
@@ -578,11 +535,11 @@ export function createStandaloneNativeAdapter({
       return undefined;
     }
     const [specifier, parent, conditions] = node.arguments;
+    const request = staticString(specifier);
     const url = parent?.arguments?.[0];
     const values = conditions?.arguments?.[0];
     if (
-      specifier.type !== "Literal" ||
-      typeof specifier.value !== "string" ||
+      request === undefined ||
       parent?.type !== "NewExpression" ||
       parent.callee.type !== "Identifier" ||
       parent.callee.name !== "URL" ||
@@ -599,15 +556,15 @@ export function createStandaloneNativeAdapter({
       bindings.isBound(conditions.callee) ||
       conditions.arguments.length !== 1 ||
       values?.type !== "ArrayExpression" ||
-      values.elements.some((value) => value?.type !== "Literal" || typeof value.value !== "string")
+      values.elements.some((value) => staticString(value) === undefined)
     ) {
       return undefined;
     }
     try {
       const resolved = moduleResolve(
-        specifier.value,
+        request,
         pathToFileURL(filename),
-        new Set(values.elements.map((value) => value.value)),
+        new Set(values.elements.map(staticString)),
       );
       if (resolved.protocol !== "file:") {
         return undefined;
@@ -615,7 +572,6 @@ export function createStandaloneNativeAdapter({
       const target = fs.realpathSync(fileURLToPath(resolved));
       return contained(target) && /\.[cm]?js$/.test(target) ? target : undefined;
     } catch {
-      // Unavailable optional imports keep their existing runtime resolution behavior.
       return undefined;
     }
   }
@@ -624,11 +580,14 @@ export function createStandaloneNativeAdapter({
     if (typeof specifier !== "string" || /(?:^|\/)package\.json$/.test(specifier)) {
       return undefined;
     }
+    if (isBuiltin(specifier)) {
+      builtinModules.add(specifier);
+      return undefined;
+    }
     let target;
     try {
       target = createRequire(filename).resolve(specifier);
     } catch {
-      // Absent optional platform packages do not become runtime requirements.
       return undefined;
     }
     if (!path.isAbsolute(target) || !contained(target) || target.endsWith(".json")) {
@@ -677,7 +636,18 @@ export function createStandaloneNativeAdapter({
           "ImportExpression",
         ].includes(node.type)
       ) {
-        retainRuntimeReference(filename, node.source?.value);
+        retainRuntimeReference(
+          filename,
+          staticString(node.source) ?? bindings.lexicalBindings.constantString(node.source),
+        );
+      }
+      if (node.type === "CallExpression") {
+        const argument = node.arguments[0];
+        const specifier =
+          staticString(argument) ?? bindings.lexicalBindings.constantString(argument);
+        if (typeof specifier === "string" && isBuiltin(specifier)) {
+          builtinModules.add(specifier);
+        }
       }
       const resolveCall =
         node.callee?.type === "MemberExpression" &&
@@ -689,7 +659,7 @@ export function createStandaloneNativeAdapter({
         const origin =
           !bindings.isBound(callee) && callee.name === "require" ? filename : opaqueOrigin;
         if (origin) {
-          const target = retainRuntimeReference(origin, node.arguments[0]?.value);
+          const target = retainRuntimeReference(origin, staticString(node.arguments[0]));
           if (admitModules && !resolveCall && opaqueOrigin && target && /\.[cm]?js$/.test(target)) {
             admitModule(target);
           }
@@ -707,8 +677,6 @@ export function createStandaloneNativeAdapter({
     return { ...bindings, moduleResolutions };
   }
 
-  // Discover native optional wrappers before Bun's graph is fixed. Only production
-  // dependency declarations seed this pass; dev-tool prebuilds never become entries.
   const roots = [runtimeRoot];
   for (const rootName of ["extensions", "dist/extensions"]) {
     const directory = path.join(runtimeRoot, rootName);
@@ -731,6 +699,9 @@ export function createStandaloneNativeAdapter({
       if (directory !== runtimeRoot) {
         for (const dependency of rootOwner.dependencies.values()) {
           declaredPluginDependencies.add(dependency);
+          if (DISK_PROGRAM_PACKAGES.has(dependency.manifest.name)) {
+            runtimeReferenced.add(dependency);
+          }
         }
       }
     }
@@ -797,7 +768,7 @@ export function createStandaloneNativeAdapter({
     }
     const key = path.relative(root, target).split(path.sep).join("/");
     return table.files[key] ? path.join(root, table.files[key])
-      : table.embedded[key] ? path.join(root, key) : undefined;
+      : table.embedded(key) ? path.join(root, key) : undefined;
   };
   globalThis.__openclawStandaloneNativeResolvePaths = (parent, specifier) => {
     if (typeof specifier !== "string" || specifier.startsWith(".") || path.isAbsolute(specifier)) return undefined;
@@ -828,8 +799,13 @@ export function createStandaloneNativeAdapter({
 
   return {
     bootstrap,
-    discover(moduleEntries) {
-      const pending = new Set([...moduleEntries, ...additionalModuleEntries]);
+    /**
+     * Discover emitted companions before selecting original-source roots.
+     * @param {string[]} moduleEntries
+     * @param {{selectRuntimeEntries?: (entries: string[]) => string[], scanOnlyEntries?: string[]}} options
+     */
+    discover(moduleEntries, { selectRuntimeEntries, scanOnlyEntries = [] } = {}) {
+      const pending = new Set([...moduleEntries, ...scanOnlyEntries, ...additionalModuleEntries]);
       for (const entry of pending) {
         const filename = path.join(runtimeRoot, entry);
         const contents = fs.readFileSync(filename, "utf8");
@@ -842,11 +818,19 @@ export function createStandaloneNativeAdapter({
           allowReturnOutsideFunction: true,
         });
         collectRuntimeReferences(ast, filename, true);
-        // Bun owns ordinary imports/requires; only opaque require targets need entries.
         for (const additional of additionalModuleEntries) {
           pending.add(additional);
         }
       }
+      return [
+        ...new Set([
+          ...(selectRuntimeEntries ? selectRuntimeEntries(moduleEntries) : moduleEntries),
+          ...additionalModuleEntries.toSorted((left, right) => left.localeCompare(right)),
+        ]),
+      ];
+    },
+    get builtinModules() {
+      return [...builtinModules].toSorted((left, right) => left.localeCompare(right));
     },
     get additionalModuleEntries() {
       return additionalModuleEntries.toSorted((a, b) => a.localeCompare(b));
@@ -884,19 +868,14 @@ export function createStandaloneNativeAdapter({
         }
         const nativeFilename = (value) =>
           NATIVE_ADDON.test(value) || NATIVE_LIBRARY.test(value) || RESOURCE.test(value);
-        if (nativeFilename(argument.value)) {
-          return true;
-        }
         try {
           return nativeFilename(moduleRequire.resolve(argument.value));
         } catch {
-          // Optional packages for other platforms still use their original resolution path.
-          return false;
+          return nativeFilename(argument.value);
         }
       };
       const destination = `${owner.destination}/${slash(path.relative(owner.directory, filename))}`;
       const physical = `(globalThis.__openclawStandaloneRootUrl + ${JSON.stringify(destination)})`;
-      // Preserve lazy factory evaluation while pinning constant conditional-export edges.
       const rootUrl = pathToFileURL(runtimeRoot + path.sep).href;
       const edits = [...moduleResolutions].map(([node, target]) => [
         node.start,
@@ -982,10 +961,12 @@ export function createStandaloneNativeAdapter({
       }
       return { contents, count: edits.length };
     },
-    finalize({ metafile, embeddedPaths = {} } = {}) {
+    finalize({ metafile, embeddedPaths = {}, resolveFilename = (filename) => filename } = {}) {
       const graph = typeof metafile === "string" ? JSON.parse(metafile) : metafile;
       for (const filename of Object.keys(graph?.inputs ?? {})) {
-        const absolute = path.isAbsolute(filename) ? filename : path.resolve(filename);
+        const absolute = resolveFilename(
+          path.isAbsolute(filename) ? filename : path.resolve(filename),
+        );
         if (fs.existsSync(absolute)) {
           const canonical = fs.realpathSync(absolute);
           if (!contained(canonical)) {
@@ -999,6 +980,9 @@ export function createStandaloneNativeAdapter({
       }
       const retained = new Set([...observed, ...runtimeReferenced]);
       for (const owner of retained) {
+        if (owner.scopeParent) {
+          retained.add(owner.scopeParent);
+        }
         if (!owner.relocate) {
           continue;
         }
@@ -1008,7 +992,6 @@ export function createStandaloneNativeAdapter({
           }
         }
       }
-      // Doctor inspects declared plugin dependencies before their runtime is loaded.
       const metadataOwners = new Set([...retained, ...declaredPluginDependencies]);
       const files = [];
       for (const owner of metadataOwners) {
@@ -1072,8 +1055,6 @@ export function createStandaloneNativeAdapter({
       const retainedByDirectory = new Map(
         [...metadataOwners].map((owner) => [owner.directory, owner]),
       );
-      // Flattened root chunks can use graph-retained hoisted packages without a production
-      // declaration. Preserve their installed name/version mapping without retaining more files.
       const rootVisibleNames = new Set();
       const rootOwner = packages.get(runtimeRoot);
       for (const search of packageSearchPaths(rootOwner)) {
@@ -1094,7 +1075,10 @@ export function createStandaloneNativeAdapter({
         }
       }
       function resolutionDependencies(owner) {
-        const dependencies = new Map([[owner.manifest.name, owner], ...owner.dependencies]);
+        const dependencies = new Map([
+          ...(owner.manifest.name ? [[owner.manifest.name, owner]] : []),
+          ...owner.dependencies,
+        ]);
         const additionalNames =
           owner === rootOwner
             ? rootVisibleNames
@@ -1120,44 +1104,62 @@ export function createStandaloneNativeAdapter({
         }
         return dependencies;
       }
-      const owners = [...metadataOwners]
-        .map((owner) => ({
+      const resolutionOwners = [...metadataOwners].map((owner) => ({
+        owner,
+        dependencies: [...resolutionDependencies(owner)],
+      }));
+      const captured = resolveStandaloneNativeExports(
+        resolutionOwners.map(({ owner, dependencies }) => ({
+          parent: path.join(owner.directory, "package.json"),
+          dependencies: dependencies.map(([name, dependency]) => ({
+            name,
+            exports: dependency.manifest.exports,
+            main: dependency.manifest.main,
+          })),
+        })),
+      );
+      const owners = resolutionOwners
+        .map(({ owner, dependencies }, index) => ({
           original: owner.original,
           destination: owner.destination,
           dependencies: Object.fromEntries(
-            [...resolutionDependencies(owner)].map(([name, dependency]) => {
-              const entries = {};
-              const subpaths = Object.keys(dependency.manifest.exports ?? {}).filter(
-                (key) => key.startsWith("./") && !key.includes("*"),
-              );
-              // Public export names need not match filenames (fs-safe's secure-temp-root
-              // exports dist/secure-temp-dir.js). Capture Node's resolution before pruning.
-              for (const specifier of [name, ...subpaths.map((key) => name + key.slice(1))]) {
-                try {
-                  const resolved = owner.require.resolve(specifier);
-                  if (path.isAbsolute(resolved) && contained(resolved)) {
-                    entries[specifier] = relative(resolved);
-                  }
-                } catch {
-                  /* Optional packages and import-only exports may have no require entry. */
-                }
-              }
-              return [name, { original: dependency.original, entries }];
-            }),
+            dependencies.map(([name, dependency]) => [
+              name,
+              {
+                original: dependency.original,
+                entries: Object.fromEntries(
+                  Object.entries(captured[index][name]).flatMap(([specifier, resolved]) =>
+                    path.isAbsolute(resolved) && contained(resolved)
+                      ? [[specifier, relative(resolved)]]
+                      : [],
+                  ),
+                ),
+              },
+            ]),
           ),
         }))
-        .toSorted((a, b) => b.original.length - a.original.length);
+        .toSorted(
+          (a, b) =>
+            b.original.length - a.original.length ||
+            (a.original < b.original ? -1 : a.original > b.original ? 1 : 0),
+        );
       const table = {
         owners,
-        // Hoisted copies share emitted bytes but retain every original resolution path.
-        files: Object.fromEntries(files.map((file) => [file.source, file.destination])),
-        embedded: embeddedPaths,
+        files: Object.fromEntries(
+          files
+            .toSorted((a, b) => (a.source < b.source ? -1 : a.source > b.source ? 1 : 0))
+            .map((file) => [file.source, file.destination]),
+        ),
       };
       return {
         files: [...emittedFiles.values()],
         bootstrapReplacement: {
           search: JSON.stringify(TABLE_MARKER),
-          replacement: JSON.stringify(table),
+          replacement: `(() => {
+            const table = ${standaloneDataExpression(table)};
+            table.embedded = ${standaloneLookupExpression(embeddedPaths)};
+            return table;
+          })()`,
         },
       };
     },

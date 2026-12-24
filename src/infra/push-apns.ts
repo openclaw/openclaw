@@ -1,3 +1,5 @@
+import { createHash, createPrivateKey, sign as signJwt } from "node:crypto";
+import { readSecretFile } from "@openclaw/fs-safe/secret";
 import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
@@ -8,9 +10,8 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { ChannelApprovalKind } from "./approval-types.js";
 import { loadOrCreateProcessDeviceIdentityAsync } from "./device-identity-async.js";
 import { signDevicePayload } from "./device-identity.js";
-import { toErrorObject } from "./errors.js";
+import { formatErrorMessage, toErrorObject } from "./errors.js";
 import { readResponseWithLimit } from "./http-body.js";
-import { getApnsBearerToken, type ApnsAuthConfig } from "./push-apns-auth.js";
 import {
   APNS_HTTP2_CANCEL_CODE,
   appendApnsResponseBodyCapture,
@@ -18,6 +19,7 @@ import {
   createApnsResponseBodyCapture,
   getApnsResponseBodyCaptureText,
 } from "./push-apns-http2.js";
+import { captureRelayRejection } from "./push-apns-relay-recovery.js";
 import { apnsSendInvalidatedError, requireCurrentApnsSend } from "./push-apns-send-current.js";
 import {
   isLikelyApnsToken,
@@ -40,12 +42,93 @@ export {
   registerApnsRegistration,
 } from "./push-apns-store.js";
 export type { ApnsRegistration } from "./push-apns-store.js";
-export { resolveApnsAuthConfigFromEnv } from "./push-apns-auth.js";
-export type { ApnsAuthConfig } from "./push-apns-auth.js";
 
-// Hard cap on the relay response body. The hosted relay reply is a tiny JSON status object;
-// without a cap a buggy/hostile/compromised relay could stream an unbounded body and exhaust
-// gateway memory (the existing AbortSignal.timeout only bounds connection latency, not body size).
+export type ApnsAuthConfig = {
+  teamId: string;
+  keyId: string;
+  privateKey: string;
+};
+
+type ApnsAuthConfigResolution = { ok: true; value: ApnsAuthConfig } | { ok: false; error: string };
+
+const APNS_JWT_TTL_MS = 50 * 60 * 1000;
+
+let cachedJwt: { cacheKey: string; token: string; expiresAtMs: number } | null = null;
+
+function toBase64UrlJson(value: object): string {
+  return Buffer.from(JSON.stringify(value)).toString("base64url");
+}
+
+function getApnsBearerToken(auth: ApnsAuthConfig, nowMs: number = Date.now()): string {
+  const keyHash = createHash("sha256").update(auth.privateKey).digest("hex");
+  const cacheKey = `${auth.teamId}:${auth.keyId}:${keyHash}`;
+  if (cachedJwt && cachedJwt.cacheKey === cacheKey && nowMs < cachedJwt.expiresAtMs) {
+    return cachedJwt.token;
+  }
+
+  const iat = Math.floor(nowMs / 1000);
+  const header = toBase64UrlJson({ alg: "ES256", kid: auth.keyId, typ: "JWT" });
+  const payload = toBase64UrlJson({ iss: auth.teamId, iat });
+  const signingInput = `${header}.${payload}`;
+  const signature = signJwt("sha256", Buffer.from(signingInput, "utf8"), {
+    key: createPrivateKey(auth.privateKey),
+    dsaEncoding: "ieee-p1363",
+  });
+  const token = `${signingInput}.${signature.toString("base64url")}`;
+  cachedJwt = {
+    cacheKey,
+    token,
+    expiresAtMs: nowMs + APNS_JWT_TTL_MS,
+  };
+  return token;
+}
+
+function normalizePrivateKey(value: string): string {
+  return value.trim().replace(/\\n/g, "\n");
+}
+
+export async function resolveApnsAuthConfigFromEnv(
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<ApnsAuthConfigResolution> {
+  const teamId = normalizeOptionalString(env.OPENCLAW_APNS_TEAM_ID);
+  const keyId = normalizeOptionalString(env.OPENCLAW_APNS_KEY_ID);
+  if (!teamId || !keyId) {
+    return {
+      ok: false,
+      error: "APNs auth missing: set OPENCLAW_APNS_TEAM_ID and OPENCLAW_APNS_KEY_ID",
+    };
+  }
+
+  const inlineKeyRaw =
+    normalizeOptionalString(env.OPENCLAW_APNS_PRIVATE_KEY_P8) ??
+    normalizeOptionalString(env.OPENCLAW_APNS_PRIVATE_KEY);
+  const resolved = (privateKey: string): ApnsAuthConfigResolution => ({
+    ok: true,
+    value: { teamId, keyId, privateKey },
+  });
+  if (inlineKeyRaw) {
+    return resolved(normalizePrivateKey(inlineKeyRaw));
+  }
+
+  const keyPath = normalizeOptionalString(env.OPENCLAW_APNS_PRIVATE_KEY_PATH);
+  if (!keyPath) {
+    return {
+      ok: false,
+      error:
+        "APNs private key missing: set OPENCLAW_APNS_PRIVATE_KEY_P8 or OPENCLAW_APNS_PRIVATE_KEY_PATH",
+    };
+  }
+  try {
+    const privateKey = normalizePrivateKey(await readSecretFile(keyPath, "APNs private key"));
+    return resolved(privateKey);
+  } catch (err) {
+    return {
+      ok: false,
+      error: `failed reading OPENCLAW_APNS_PRIVATE_KEY_PATH (${keyPath}): ${formatErrorMessage(err)}`,
+    };
+  }
+}
+
 const APNS_RELAY_MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
 const GATEWAY_DEVICE_ID_HEADER = "x-openclaw-gateway-device-id";
 const GATEWAY_SIGNATURE_HEADER = "x-openclaw-gateway-signature";
@@ -65,14 +148,8 @@ type ApnsRelayPushResponse = {
   tokenSuffix?: string;
 };
 
-// Sentinel marking an over-cap relay body. Carried as a distinct type so the response-read
-// catch path can fail closed on overflow instead of swallowing it into the malformed-JSON
-// (treat-as-empty-body) fallback that would otherwise report a successful send.
 class ApnsRelayResponseTooLargeError extends Error {
-  constructor(
-    readonly size: number,
-    readonly maxBytes: number,
-  ) {
+  constructor(size: number, maxBytes: number) {
     super(`APNs relay response exceeded ${maxBytes} bytes (${size} bytes received)`);
     this.name = "ApnsRelayResponseTooLargeError";
   }
@@ -199,9 +276,6 @@ async function sendApnsRequest(params: ApnsRequestParams): Promise<ApnsRequestRe
     ...(params.signal ? { signal: params.signal } : {}),
   });
 
-  // Connection failures can arrive while the persistent ownership check is
-  // yielding. Keep a consuming owner until the session closes, while the
-  // request-specific listener below still rejects the active send.
   const consumeSessionError = () => undefined;
   client.on("error", consumeSessionError);
   client.once("close", () => client.off("error", consumeSessionError));
@@ -410,13 +484,32 @@ export async function sendApnsBackgroundWake(
   return await sendApnsPush({ transport: params, payload, pushType: "background" }, params);
 }
 
+export async function sendApnsAgentFinished(
+  params: ApnsAlertParams & { gatewayDeviceId: string; sessionId: string },
+): Promise<ApnsPushResult> {
+  return sendApnsPush(
+    {
+      transport: params,
+      pushType: "alert",
+      payload: {
+        aps: { alert: { title: params.title, body: params.body }, sound: "default" },
+        openclaw: {
+          kind: "agent.finished",
+          gatewayDeviceId: params.gatewayDeviceId,
+          sessionId: params.sessionId,
+        },
+      },
+    },
+    params,
+  );
+}
+
 async function sendApnsPush(
   params: {
     transport: ApnsTransportParams;
     payload: object;
     pushType: ApnsPushType;
   },
-  // Approval notifications have no lifecycle controls, including extra JS input fields.
   controls?: ApnsLifecycleControls,
 ): Promise<ApnsPushResult> {
   const transport = params.transport;
@@ -430,6 +523,18 @@ async function sendApnsPush(
     const registration = relayParams.registration;
     const gatewayIdentity = await loadOrCreateProcessDeviceIdentityAsync();
     await requireCurrentApnsSend(lifecycleControls);
+    const rejection = await captureRelayRejection(
+      registration,
+      gatewayIdentity.deviceId,
+      relayParams.relayConfig.baseUrl,
+    );
+    await requireCurrentApnsSend(lifecycleControls);
+    if (rejection?.knownStale()) {
+      return toPushResult({
+        registration,
+        response: { ok: false, status: 410, reason: "Unregistered" },
+      });
+    }
     const signedAtMs = Date.now();
     const bodyJson = JSON.stringify({
       relayHandle: registration.relayHandle,
@@ -439,7 +544,6 @@ async function sendApnsPush(
     });
     const signature = signDevicePayload(
       gatewayIdentity.privateKeyPem,
-      // Domain-separate relay send signatures from other gateway/device signatures.
       [
         "openclaw-relay-send-v1",
         gatewayIdentity.deviceId.trim(),
@@ -447,7 +551,6 @@ async function sendApnsPush(
         bodyJson,
       ].join("\n"),
     );
-    await requireCurrentApnsSend(lifecycleControls);
     const timeoutSignal = AbortSignal.timeout(relayParams.relayConfig.timeoutMs);
     const signal = lifecycleControls.signal
       ? AbortSignal.any([lifecycleControls.signal, timeoutSignal])
@@ -465,7 +568,6 @@ async function sendApnsPush(
       body: bodyJson,
       signal,
     });
-    // Do not follow relay redirects; grants and signatures are scoped to the configured relay origin.
     if (response.status >= 300 && response.status < 400) {
       await response.body?.cancel().catch(() => undefined);
       return toPushResult({
@@ -476,21 +578,17 @@ async function sendApnsPush(
 
     let json: unknown;
     try {
-      // Bound the relay body before buffering it; cancel the stream past the cap.
       const buffer = await readResponseWithLimit(response, APNS_RELAY_MAX_RESPONSE_BYTES, {
         onOverflow: ({ size, maxBytes }) => new ApnsRelayResponseTooLargeError(size, maxBytes),
       });
       json = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(buffer));
     } catch (err) {
       if (err instanceof ApnsRelayResponseTooLargeError) {
-        // Fail closed: an oversized relay body must never be reported as a delivered push.
         return toPushResult({
           registration,
           response: { ok: false, status: response.status, reason: "RelayResponseTooLarge" },
         });
       }
-      // Malformed/empty JSON (or a non-overflow body read error) keeps the prior behaviour:
-      // treat the body as absent and derive status/ok from the HTTP response.
       json = null;
     }
     const body = isRecord(json) ? json : {};
@@ -500,7 +598,7 @@ async function sendApnsPush(
         ? Math.trunc(body.status)
         : response.status;
     const environment = parseRelayEnvironment(body.environment);
-    return toPushResult({
+    const result = toPushResult({
       registration,
       response: {
         ok: typeof body.ok === "boolean" ? body.ok : response.ok && status >= 200 && status < 300,
@@ -511,6 +609,26 @@ async function sendApnsPush(
         tokenSuffix: normalizeOptionalString(body.tokenSuffix),
       },
     });
+    if (
+      !signal.aborted &&
+      (response.ok || response.status === 410) &&
+      body.ok === false &&
+      body.status === 410 &&
+      body.reason === "Unregistered" &&
+      (body.environment === undefined || body.environment === registration.environment)
+    ) {
+      await rejection?.record();
+    }
+    if (
+      !result.ok &&
+      result.status === 410 &&
+      result.reason === "Unregistered" &&
+      result.environment === registration.environment &&
+      (controls?.signal || controls?.isCurrent)
+    ) {
+      await requireCurrentApnsSend(lifecycleControls);
+    }
+    return result;
   }
   const { auth, registration, timeoutMs, requestSender } = transport as DirectApnsTransportParams;
   const token = normalizeApnsToken(registration.token);
@@ -544,37 +662,43 @@ async function sendApnsPush(
 }
 
 export async function sendApnsExecApprovalAlert(
-  params: ApnsApprovalParams,
+  params: ApnsApprovalParams & Pick<ApnsLifecycleControls, "isCurrent">,
 ): Promise<ApnsPushResult> {
-  return await sendApnsPush({
-    transport: params,
-    payload: createApnsApprovalAlertPayload({
-      kind: "exec",
-      approvalId: params.approvalId,
-      gatewayDeviceId: params.gatewayDeviceId,
-      title: "Exec approval required",
-      body: "Open OpenClaw to review this request.",
-      category: EXEC_APPROVAL_NOTIFICATION_CATEGORY,
-    }),
-    pushType: "alert",
-  });
+  return await sendApnsPush(
+    {
+      transport: params,
+      payload: createApnsApprovalAlertPayload({
+        kind: "exec",
+        approvalId: params.approvalId,
+        gatewayDeviceId: params.gatewayDeviceId,
+        title: "Exec approval required",
+        body: "Open OpenClaw to review this request.",
+        category: EXEC_APPROVAL_NOTIFICATION_CATEGORY,
+      }),
+      pushType: "alert",
+    },
+    { isCurrent: params.isCurrent },
+  );
 }
 
 export async function sendApnsPluginApprovalAlert(
-  params: ApnsPluginApprovalAlertParams,
+  params: ApnsPluginApprovalAlertParams & Pick<ApnsLifecycleControls, "isCurrent">,
 ): Promise<ApnsPushResult> {
-  return await sendApnsPush({
-    transport: params,
-    payload: createApnsApprovalAlertPayload({
-      kind: "plugin",
-      approvalId: params.approvalId,
-      gatewayDeviceId: params.gatewayDeviceId,
-      title: normalizeOptionalString(params.title) ?? "Approval required",
-      body: resolvePluginApprovalAlertBody(params.description),
-      category: PLUGIN_APPROVAL_NOTIFICATION_CATEGORY,
-    }),
-    pushType: "alert",
-  });
+  return await sendApnsPush(
+    {
+      transport: params,
+      payload: createApnsApprovalAlertPayload({
+        kind: "plugin",
+        approvalId: params.approvalId,
+        gatewayDeviceId: params.gatewayDeviceId,
+        title: normalizeOptionalString(params.title) ?? "Approval required",
+        body: resolvePluginApprovalAlertBody(params.description),
+        category: PLUGIN_APPROVAL_NOTIFICATION_CATEGORY,
+      }),
+      pushType: "alert",
+    },
+    { isCurrent: params.isCurrent },
+  );
 }
 
 async function sendApnsApprovalResolvedWake(params: {

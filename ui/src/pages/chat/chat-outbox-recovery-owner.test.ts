@@ -1,31 +1,41 @@
 // @vitest-environment jsdom
 import { flush } from "solid-js";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { t } from "../../i18n/index.ts";
+import { createComposerDraftSource } from "../../lib/chat/composer-draft-changes.ts";
 import { readChatOutboxRecovery } from "../../lib/chat/outbox-recovery.ts";
 import {
+  notifyStoredChatOutboxChanges,
   readStoredOutboxStore,
   storageTargetForComposer,
   storageTargetForGateway,
+  type StoredComposerRecovery,
 } from "../../lib/chat/outbox-store.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import {
+  answerConfirmDialog,
+  createModalDialogTestFixture,
+  waitForConfirmDialogActions,
+} from "../../test-helpers/modal-dialog.ts";
 import { mountSolid } from "../../test-helpers/solid-render.tsx";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
+import {
+  createComposerContainer,
+  createComposerProps,
+  renderComposerInto,
+} from "./chat-composer.test-support.ts";
 import { PaneOutboxRecovery } from "./chat-outbox-recovery.tsx";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
+import type { ChatComposerPersistenceState } from "./composer-persistence-state.ts";
+import { ChatComposerPersistence } from "./composer-persistence.ts";
 
+type DraftStore = typeof import("../../lib/chat/composer-draft-store.runtime.ts");
 const recoveryIo = vi.hoisted(() => ({
   confirm: vi.fn<(typeof import("../../components/confirm-dialog.ts"))["showConfirmDialog"]>(),
-  prepare:
-    vi.fn<
-      (typeof import("../../lib/chat/composer-draft-store.runtime.ts"))["prepareDurableComposerRecovery"]
-    >(),
-  readDraft:
-    vi.fn<
-      (typeof import("../../lib/chat/composer-draft-store.runtime.ts"))["readDurableComposerDraft"]
-    >(),
+  prepare: vi.fn<DraftStore["prepareDurableComposerRecovery"]>(),
+  readDraft: vi.fn<DraftStore["readDurableComposerDraft"]>(),
 }));
 
 // mock-isolation: Defer confirmation to test retirement while keeping recovery storage real.
@@ -52,14 +62,18 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function mountRecovery(kind: "draft" | "queue" = "draft") {
+async function mountRecovery(
+  kind: "draft" | "queue" = "draft",
+  sessionKey = "agent:main:main",
+  recovery?: StoredComposerRecovery,
+) {
   const request = vi.fn(async () => ({}));
-  const host: Parameters<typeof PaneOutboxRecovery>[0]["state"] = {
+  const host: Parameters<typeof PaneOutboxRecovery>[0]["state"] & ChatComposerPersistenceState = {
     settings: { gatewayUrl: "ws://recovery-owner.test" },
     connected: true,
     client: createTestGatewayClient(request),
     agentsList: { defaultId: "main", mainKey: "main", scope: "per-sender" },
-    sessionKey: "agent:main:main",
+    sessionKey,
     currentSessionId: "current-session",
     connectionEpoch: 1,
     chatMessage: "",
@@ -67,33 +81,39 @@ async function mountRecovery(kind: "draft" | "queue" = "draft") {
     chatQueue: [],
     chatMessages: [],
   };
-  const preview = kind === "draft" ? "Saved input for explicit review" : "Saved queued input";
-  const target = storageTargetForGateway(host.settings.gatewayUrl);
+  const preview =
+    recovery?.session.queue?.[0]?.text ??
+    (kind === "draft" ? "Saved input for explicit review" : "Saved queued input");
+  const target = recovery
+    ? storageTargetForComposer(host)
+    : storageTargetForGateway(host.settings.gatewayUrl);
   sessionStorage.setItem(
-    kind === "draft" ? target.previousKey : target.key,
+    !recovery && kind === "draft" ? target.previousKey : target.key,
     JSON.stringify({
-      version: kind === "draft" ? 2 : 4,
+      version: !recovery && kind === "draft" ? 2 : 4,
       gatewayOwner: host.settings.gatewayUrl,
-      recovery: {},
-      sessions: {
-        [kind === "draft" ? "global\u0000agent:main" : "agent:main:main\u0000agent:main"]: {
-          ...(kind === "draft"
-            ? { draft: preview }
-            : {
-                queue: [
-                  {
-                    id: "queued-input",
-                    text: preview,
-                    createdAt: 1,
-                    sendRunId: "pending-delivery",
-                    sessionId: host.currentSessionId,
-                  },
-                ],
-              }),
-          draftRevision: 1,
-          updatedAt: 1,
-        },
-      },
+      recovery: recovery ? { fixture: recovery } : {},
+      sessions: recovery
+        ? {}
+        : {
+            [kind === "draft" ? "global\u0000agent:main" : "agent:main:main\u0000agent:main"]: {
+              ...(kind === "draft"
+                ? { draft: preview }
+                : {
+                    queue: [
+                      {
+                        id: "queued-input",
+                        text: preview,
+                        createdAt: 1,
+                        sendRunId: "pending-delivery",
+                        sessionId: host.currentSessionId,
+                      },
+                    ],
+                  }),
+              draftRevision: 1,
+              updatedAt: 1,
+            },
+          },
     }),
   );
   const restored = vi.fn();
@@ -105,6 +125,7 @@ async function mountRecovery(kind: "draft" | "queue" = "draft") {
       preview,
     ),
   );
+  await waitForSolid(() => expect(recoveryIo.prepare).toHaveBeenCalled());
   const button = (action: "restore" | "discard") => {
     const label = t(
       action === "restore" ? "chat.outboxRecoveryRestore" : "chat.outboxRecoveryDelete",
@@ -155,20 +176,151 @@ it("retires durable delivery receipts from the run owner without bridge prop ref
   expect(readChatOutboxRecovery(host).entries).toEqual([]);
 });
 
-it("admits one review before Solid flushes and restores through the storage owner", async () => {
-  const confirmation = createDeferred<boolean>();
-  recoveryIo.confirm.mockReturnValue(confirmation.promise);
+it("reports capacity without hiding recoverable copies or deleting legacy input", async () => {
+  const { host, element, button, request } = await mountRecovery();
+  const target = storageTargetForGateway(host.settings.gatewayUrl);
+  const legacy = JSON.stringify({
+    version: 3,
+    gatewayOwner: target.gatewayOwner,
+    sessions: Object.fromEntries(
+      Array.from({ length: 81 }, (_, index) => [
+        String(index),
+        { draft: "Retained legacy input", updatedAt: index + 1 },
+      ]),
+    ),
+  });
+  sessionStorage.setItem(target.blobKey, legacy);
+  notifyStoredChatOutboxChanges();
+
+  await waitForSolid(() =>
+    expect(element.querySelector('[role="alert"]')?.textContent).toBe(
+      "Some messages are still saved but aren’t shown.",
+    ),
+  );
+  expect(button("restore").disabled).toBe(false);
+  expect(button("discard").disabled).toBe(false);
+  expect(sessionStorage.getItem(target.blobKey)).toBe(legacy);
+  expect(request).not.toHaveBeenCalled();
+});
+
+it("keeps a storage error visible until a background refresh succeeds", async () => {
+  recoveryIo.prepare.mockResolvedValue({ status: "storage-failed" });
+  const { element } = await mountRecovery();
+  await waitForSolid(() => expect(element.querySelector('[role="alert"]')).not.toBeNull());
+  const alert = element.querySelector('[role="alert"]');
+
+  for (const status of ["storage-failed", "ready"] as const) {
+    const refresh = createDeferred<Awaited<ReturnType<typeof recoveryIo.prepare>>>();
+    recoveryIo.prepare.mockReturnValue(refresh.promise);
+    const reads = recoveryIo.prepare.mock.calls.length;
+    notifyStoredChatOutboxChanges();
+    await waitForSolid(() => expect(recoveryIo.prepare).toHaveBeenCalledTimes(reads + 1));
+    expect(element.querySelector('[role="alert"]')).toBe(alert);
+    refresh.resolve(status === "ready" ? { status, entries: [] } : { status });
+    await waitForSolid(() =>
+      expect(element.querySelector('[role="alert"]')).toBe(status === "ready" ? null : alert),
+    );
+  }
+});
+
+it("keeps recovered draft rows mounted while refreshing their storage", async () => {
+  const entry = {
+    owner: { gatewayOwner: "ws://recovery-owner.test", recoveryScope: "owner" },
+    scopeKey: "global\u0000agent:main",
+    revision: 1,
+    writeId: "saved-draft",
+    updatedAt: 1,
+    text: "Retained durable draft",
+    attachmentNames: [],
+  };
+  recoveryIo.prepare.mockResolvedValue({ status: "ready", entries: [entry] });
+  const { element } = await mountRecovery();
+  await waitForSolid(() => expect(element.textContent).toContain(entry.text));
+  const row = element.querySelectorAll(".chat-outbox-recovery-row")[1];
+  const refresh = createDeferred<Awaited<ReturnType<typeof recoveryIo.prepare>>>();
+  recoveryIo.prepare.mockReturnValue(refresh.promise);
+  const reads = recoveryIo.prepare.mock.calls.length;
+  notifyStoredChatOutboxChanges();
+  await waitForSolid(() => expect(recoveryIo.prepare).toHaveBeenCalledTimes(reads + 1));
+  expect(element.querySelectorAll(".chat-outbox-recovery-row")[1]).toBe(row);
+  refresh.resolve({ status: "ready", entries: [{ ...entry }] });
+  await refresh.promise;
+  await Promise.resolve();
+  flush();
+  expect(element.querySelectorAll(".chat-outbox-recovery-row")[1]).toBe(row);
+});
+
+it("clears a failed restore on retry and admits one review before Solid flushes", async () => {
+  const dialogs = createModalDialogTestFixture();
+  const cancellation = new AbortController();
+  onTestFinished(async () => {
+    cancellation.abort();
+    await dialogs.cleanup();
+  });
+  const { showConfirmDialog } = await vi.importActual<
+    typeof import("../../components/confirm-dialog.ts")
+  >("../../components/confirm-dialog.ts");
+  await import("../../components/modal-dialog.tsx");
+  recoveryIo.confirm.mockImplementation((options) =>
+    dialogs.track(showConfirmDialog({ ...options, signal: cancellation.signal })),
+  );
   const fixture = await mountRecovery();
+  const host = Object.assign(fixture.host, { selectedChatSessionIncognito: false });
+  const draftSource = createComposerDraftSource(() => ({
+    draft: host.chatMessage,
+    mentions: [],
+    attachments: host.chatAttachments,
+    pendingAttachmentReads: 0,
+  }));
+  const persistence = new ChatComposerPersistence(() => host, draftSource.publish);
+  fixture.restored.mockImplementation(() => {
+    persistence.restore();
+    persistence.persistChangedState();
+  });
+  const composer = createComposerContainer();
+  document.body.append(composer);
+  renderComposerInto(
+    composer,
+    createComposerProps({
+      sessionKey: host.sessionKey,
+      getDraft: () => host.chatMessage,
+      draftSource,
+    }),
+  );
+  await waitForSolid(() => expect(composer.querySelector("textarea")?.value).toBe(""));
+  recoveryIo.readDraft.mockResolvedValueOnce({ status: "storage-failed" });
+  fixture.button("restore").click();
+  await waitForSolid(() => {
+    expect(fixture.element.querySelector(".chat-outbox-recovery__error")?.textContent).toBe(
+      t("chat.outboxRecoveryStorageFailed"),
+    );
+    expect(fixture.button("restore").disabled).toBe(false);
+  });
   fixture.button("restore").click();
   fixture.button("restore").click();
   await waitForSolid(() => {
     expect(recoveryIo.confirm).toHaveBeenCalledOnce();
     expect(fixture.button("restore").disabled).toBe(true);
     expect(fixture.button("discard").disabled).toBe(true);
+    expect(fixture.element.querySelector(".chat-outbox-recovery__error")).toBeNull();
   });
   expect(readChatOutboxRecovery(fixture.host).entries).toHaveLength(1);
+  const confirmation = await waitForConfirmDialogActions();
 
-  confirmation.resolve(true);
+  const refresh = createDeferred<Awaited<ReturnType<typeof recoveryIo.prepare>>>();
+  recoveryIo.prepare.mockReturnValue(refresh.promise);
+  try {
+    answerConfirmDialog(confirmation, "confirm");
+    await waitForSolid(() => expect(fixture.restored).toHaveBeenCalledOnce());
+    expect(host.chatMessage, "restored owner draft").toBe("Saved input for explicit review");
+    await waitForSolid(() =>
+      expect(composer.querySelector("textarea")?.value, "visible restored draft").toBe(
+        "Saved input for explicit review",
+      ),
+    );
+  } finally {
+    refresh.resolve({ status: "ready", entries: [] });
+  }
   await waitForSolid(() => {
     expect(fixture.restored).toHaveBeenCalledOnce();
     expect(fixture.element.querySelector(".chat-outbox-recovery-row")).toBeNull();
@@ -208,3 +360,105 @@ it.each(["restore", "discard"] as const)(
     expect(fixture.request).not.toHaveBeenCalled();
   },
 );
+
+it("uses the original bare address for rendered recovery draft reads and commits", async () => {
+  const sessionKey = "MAIN:THREAD:$Ab";
+  const storedKey = `${sessionKey}\u0000agent:main`;
+  recoveryIo.confirm.mockResolvedValue(true);
+  const { host, button, restored } = await mountRecovery("draft", sessionKey);
+  button("restore").click();
+  await waitForSolid(() => expect(restored).toHaveBeenCalledOnce());
+  expect(recoveryIo.readDraft.mock.calls.map(([scope]) => scope.scopeKey)).toEqual([
+    `chat:v3:${storedKey}`,
+    `chat:v3:${storedKey}`,
+  ]);
+  const stored = readStoredOutboxStore(sessionStorage, storageTargetForComposer(host));
+  expect(stored.sessions[storedKey]?.draft).toBe("Saved input for explicit review");
+  expect(stored.sessions["main:thread:$Ab\u0000agent:main"]).toBeUndefined();
+  expect(readChatOutboxRecovery(host).entries).toEqual([]);
+});
+
+it("blocks rendered bare-address recovery on its original durable draft", async () => {
+  const sessionKey = "MAIN:THREAD:$Ab";
+  const storedKey = `${sessionKey}\u0000agent:main`;
+  const durableKey = `chat:v3:${storedKey}`;
+  recoveryIo.confirm.mockResolvedValue(true);
+  recoveryIo.readDraft.mockImplementation(async (scope) =>
+    scope.scopeKey === durableKey
+      ? {
+          status: "found",
+          draft: {
+            text: "Existing durable draft",
+            revision: 1,
+            writeId: "occupied-original",
+            attachments: [],
+          },
+        }
+      : { status: "not-found", revision: 0 },
+  );
+  const { host, button, restored, element } = await mountRecovery("draft", sessionKey);
+  const before = readChatOutboxRecovery(host);
+  button("restore").click();
+  await waitForSolid(() =>
+    expect(element.querySelector(".chat-outbox-recovery__error")?.textContent).toBe(
+      t("chat.outboxRecoveryConflict"),
+    ),
+  );
+  expect(recoveryIo.readDraft).toHaveBeenCalledWith(
+    expect.objectContaining({ scopeKey: durableKey }),
+  );
+  expect(recoveryIo.confirm).not.toHaveBeenCalled();
+  expect(restored).not.toHaveBeenCalled();
+  expect(readChatOutboxRecovery(host)).toEqual(before);
+  expect(
+    readStoredOutboxStore(sessionStorage, storageTargetForComposer(host)).sessions[storedKey],
+  ).toBeUndefined();
+});
+
+it.each([
+  {
+    label: "requires its original destination",
+    known: true,
+    message:
+      "This saved action belongs to another session or agent. Open its original destination to restore it. Your saved copy is unchanged.",
+  },
+  {
+    label: "has an unverifiable destination",
+    known: false,
+    message:
+      "This saved action’s original destination cannot be verified. Review its contents and recreate it in the intended session. Your saved copy is unchanged.",
+  },
+])("explains that a saved action $label", async ({ known, message }) => {
+  recoveryIo.confirm.mockResolvedValue(true);
+  const source = "agent:main:original";
+  const fixture = await mountRecovery("queue", "agent:main:review", {
+    sourceVersion: 4,
+    sourceScopeKey: known ? `${source}\u0000agent:main` : "unverifiable",
+    session: {
+      updatedAt: 1,
+      queue: [
+        {
+          id: "restricted",
+          text: "Retained saved action",
+          createdAt: 1,
+          agentId: "main",
+          ...(known ? { sessionKey: source } : {}),
+          localCommandName: "compact",
+        },
+      ],
+    },
+  });
+  const before = readChatOutboxRecovery(fixture.host);
+  fixture.button("restore").click();
+  await waitForSolid(() =>
+    expect(fixture.element.querySelector(".chat-outbox-recovery__error")?.textContent).toBe(
+      message,
+    ),
+  );
+  expect(readChatOutboxRecovery(fixture.host)).toEqual(before);
+  expect(
+    readStoredOutboxStore(sessionStorage, storageTargetForComposer(fixture.host)).sessions,
+  ).toEqual({});
+  expect(fixture.request).not.toHaveBeenCalled();
+  expect(fixture.restored).not.toHaveBeenCalled();
+});

@@ -24,7 +24,6 @@ export function getCodexTestToolFactory(
   return toolFactories.get(params) ?? toolFactories.get(params.hostCapabilities);
 }
 
-/** Minimal host authority for tests that do not exercise host policy or approvals. */
 export function createCodexTestHostCapabilities(
   overrides: Partial<Omit<HostCapabilities, "createToolSurfaceAsync">> = {},
 ): HostCapabilities {
@@ -47,6 +46,7 @@ export function createCodexTestHostCapabilities(
     runBeforeToolCall: async (request) => ({ blocked: false, params: request.params }),
     requestApproval: async () => undefined,
     waitForApproval: async () => undefined,
+    prepareContextMedia: async () => ({ images: [] }),
     ...overrides,
   });
   toolFactories.set(host, undefined);

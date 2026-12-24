@@ -4,6 +4,11 @@ import { formatSlackError } from "../errors.js";
 const SLACK_AUTH_ERROR_RE =
   /account_inactive|invalid_auth|token_revoked|token_expired|not_authed|org_login_required|team_access_not_granted|user_removed_from_team|team_disabled|missing_scope|cannot_find_service|invalid_token/i;
 
+const SLACK_DEFINITIVE_AUTH_ERROR_RE =
+  /account_inactive|token_revoked|token_expired|not_authed|org_login_required|team_access_not_granted|user_removed_from_team|team_disabled|missing_scope|cannot_find_service|invalid_token/i;
+
+const SLACK_ISOLATED_INVALID_AUTH_TERMINAL_LIMIT = 3;
+
 export const SLACK_SOCKET_RECONNECT_POLICY = {
   initialMs: 2_000,
   maxMs: 30_000,
@@ -112,10 +117,27 @@ export function waitForSlackSocketDisconnect(
   });
 }
 
-/**
- * Detect permanent Slack account and credential failures.
- * Transient request and HTTP failures stay in OpenClaw's reconnect loop.
- */
 export function isNonRecoverableSlackAuthError(error: unknown): boolean {
   return SLACK_AUTH_ERROR_RE.test(formatSlackError(error, ""));
+}
+
+export function nextSlackAuthFailureState(
+  error: unknown,
+  consecutiveInvalidAuth: number,
+): { decision: "terminal" | "retry-isolated" | undefined; consecutiveInvalidAuth: number } {
+  if (error && isIsolatedInvalidAuthSlackError(error)) {
+    const next = consecutiveInvalidAuth + 1;
+    return next >= SLACK_ISOLATED_INVALID_AUTH_TERMINAL_LIMIT
+      ? { decision: "terminal", consecutiveInvalidAuth: next }
+      : { decision: "retry-isolated", consecutiveInvalidAuth: next };
+  }
+  return {
+    decision: error && isNonRecoverableSlackAuthError(error) ? "terminal" : undefined,
+    consecutiveInvalidAuth,
+  };
+}
+
+function isIsolatedInvalidAuthSlackError(error: unknown): boolean {
+  const text = formatSlackError(error, "");
+  return /invalid_auth/i.test(text) && !SLACK_DEFINITIVE_AUTH_ERROR_RE.test(text);
 }

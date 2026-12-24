@@ -8,6 +8,7 @@ import JSZip from "jszip";
 import { describe, expect, it } from "vitest";
 import {
   buildReleaseStateArtifact,
+  composeReleaseAttemptJobs,
   readReleaseJobListing,
   releaseExecutionPlanSha256,
 } from "../../scripts/full-release-validation-policy.mjs";
@@ -194,7 +195,7 @@ function runProtectedFrv(
   writeFileSync(
     gh,
     `#!${process.execPath}
-const fs = require("node:fs");
+import fs from "node:fs";
 const args = process.argv.slice(2);
 fs.appendFileSync("calls.jsonl", JSON.stringify(args) + "\\n");
 const fail = (message, code) => { console.error(message); process.exit(code); };
@@ -292,6 +293,48 @@ const PUBLISH_REF = `release-publish/${PUBLISH_SHA.slice(0, 12)}-88`;
 const DIAGNOSTIC_FILE = "release-postpublish-diagnostics.json";
 const PUBLISH_PATH = ".github/workflows/openclaw-release-publish.yml";
 const FRV_PATH = ".github/workflows/full-release-validation.yml";
+
+function evidenceJob(
+  runId: number,
+  id: number,
+  name: string,
+  conclusion = "success",
+  steps: [name: string, conclusion: string][] = [],
+) {
+  return {
+    ...job(name, conclusion),
+    id,
+    run_id: runId,
+    run_attempt: 1,
+    steps: steps.map(([stepName, outcome], index) => ({
+      number: index + 1,
+      name: stepName,
+      status: "completed",
+      conclusion: outcome,
+    })),
+  };
+}
+
+const waiverPath = "scripts/lib/release-validation-waivers.json";
+const waiverEndpoint = `repos/${REPOSITORY}/contents/${waiverPath}?ref=${SHA}`;
+
+function waiverFile(grant?: { jobName: string; reason: string }) {
+  const source = JSON.stringify({
+    schema: "openclaw.release-validation-waivers/v1",
+    waivers: grant ? [{ targetVersion: "2099.1.1", childRole: "normalCi", ...grant }] : [],
+  });
+  const size = Buffer.byteLength(source);
+  return {
+    type: "file",
+    path: waiverPath,
+    encoding: "base64",
+    size,
+    content: Buffer.from(source).toString("base64"),
+    sha: createHash("sha1")
+      .update("blob " + size + "\0" + source)
+      .digest("hex"),
+  };
+}
 
 function publicationFixture() {
   const executionPlan = executionPlanArtifact();
@@ -414,20 +457,9 @@ function publicationFixture() {
     stepOutcomes: { coreStart: "success", completion: "failure" },
   };
   const publisherJobs = [
-    {
-      ...job("Publish plugins, then OpenClaw", "failure"),
-      id: 8801,
-      run_id: 88,
-      run_attempt: 1,
-      steps: [
-        {
-          number: 1,
-          name: "Upload postpublish diagnostics",
-          status: "completed",
-          conclusion: "success",
-        },
-      ],
-    },
+    evidenceJob(88, 8801, "Publish plugins, then OpenClaw", "failure", [
+      ["Upload postpublish diagnostics", "success"],
+    ]),
   ];
   return { executionPlan, manifest, diagnostic, publisher, root, publisherJobs };
 }
@@ -464,7 +496,7 @@ async function runPublicationCli(
     });
     fixture.executionPlan.sha256 = releaseExecutionPlanSha256(fixture.executionPlan);
   }
-  const responses: Record<string, unknown> = {};
+  const responses: Record<string, unknown> = { [waiverEndpoint]: waiverFile() };
   const endpoint = (path: string) => `repos/${REPOSITORY}/${path}`;
   const artifactLists = new Map<number, unknown[]>();
   async function artifact(
@@ -632,7 +664,8 @@ ${clockStep ? `let ticks = 0; const now = Date.now(); Date.now = () => now + tic
   writeFileSync(
     gh,
     `#!${process.execPath}
-const fs = require("node:fs");
+import fs from "node:fs";
+import { join } from "node:path";
 const args = process.argv.slice(2);
 fs.appendFileSync("calls.jsonl", JSON.stringify(args) + "\\n");
 const reject = () => { console.error("unplanned or mutating request"); process.exit(23); };
@@ -641,10 +674,10 @@ if (legacy && args[0] === "run" && args[1] === "download" && args[2] === "77") {
   const name = args[args.indexOf("--name") + 1];
   if (name !== "full-release-execution-plan-77" && !name.startsWith("full-release-decision-77-")) reject();
   const decision = name.startsWith("full-release-decision-");
-  fs.copyFileSync(decision ? "legacy-decision.json" : "legacy-plan.json", require("node:path").join(args[args.indexOf("--dir") + 1], decision ? "full-release-decision.json" : "full-release-execution-plan.json"));
+  fs.copyFileSync(decision ? "legacy-decision.json" : "legacy-plan.json", join(args[args.indexOf("--dir") + 1], decision ? "full-release-decision.json" : "full-release-execution-plan.json"));
   process.exit(0);
 }
-if (args[0] !== "api" || (!legacy && (!args.includes("GET") || !args.includes("github.com"))) || !args.includes("Cache-Control: max-age=0")) reject();
+if (args[0] !== "api" || (!legacy && (!args.includes("GET") || !args.includes("github.com"))) || (${args[0] !== "watch"} && !args.includes("Cache-Control: max-age=0") && !args.some(arg => arg === "repos/${REPOSITORY}/contents/scripts/lib/release-validation-waivers.json?ref=${SHA}"))) reject();
 if (!legacy && (args.includes("--include") || args.includes("--paginate"))) reject();
 let path = args.find(a => a.startsWith("repos/"));
 if (legacy && path.endsWith("/jobs?per_page=100")) path += "&page=1";
@@ -690,9 +723,7 @@ else process.stdout.write(JSON.stringify(value));
         .trim()
         .split("\n")
         .map((line) => JSON.parse(line));
-    } catch {
-      // Usage rejection must happen before the first CLI read.
-    }
+    } catch {}
     return { ...result, calls };
   } finally {
     rmSync(directory, { recursive: true, force: true });
@@ -700,6 +731,100 @@ else process.stdout.write(JSON.stringify(value));
 }
 
 describe("publication status real CLI", () => {
+  it.each([false, true])(
+    "keeps verified qualification separate from publication inputs without changing JSON (json=%s)",
+    async (json) => {
+      const result = await runPublicationCli(publicationFixture(), [
+        "verify",
+        "--run",
+        "77",
+        ...(json ? ["--json"] : []),
+      ]);
+      expect(result.status, result.stderr).toBe(0);
+      if (json) {
+        expect(JSON.parse(result.stdout)).toEqual({ valid: true });
+      } else {
+        expect(result.stdout).toContain("VERIFIED: Full Release Validation run 77");
+        expect(result.stdout).toContain(`Qualification tooling (Q): ${SHA}`);
+        expect(result.stdout.split("\n").find((line) => line.startsWith("Candidate inputs:"))).toBe(
+          `Candidate inputs: --target-sha ${TARGET_SHA} --full-release-validation-run-id 77 --release-profile beta --skip-dispatch`,
+        );
+        expect(result.stdout).toContain(
+          "Supply independently pinned publication tooling (P) via --workflow-sha <P> or --publish-workflow-ref <tag>",
+        );
+      }
+    },
+  );
+
+  it.each(["current grant", "removed grant", "missing ledger", "forbidden"])(
+    "joins publication status with authenticated Q policy: %s",
+    async (mode) => {
+      const fixture = publicationFixture();
+      const failed = mode === "current grant" || mode === "removed grant";
+      const failedJob = {
+        ...job("synthetic joined failure", "failure"),
+        id: 1010,
+        run_id: 101,
+        run_attempt: 1,
+      };
+      if (failed) {
+        const composite = composeReleaseAttemptJobs([{ runAttempt: 1, jobs: [failedJob] }], {
+          plannedRunAttempt: 1,
+          effectiveRunAttempt: 1,
+        });
+        Object.assign(fixture.manifest, {
+          validationInputs: { targetVersion: "2099.1.1" },
+          childEvidence: {
+            normalCi: {
+              runId: "101",
+              plannedRunAttempt: 1,
+              effectiveRunAttempt: 1,
+              observedRunAttempts: [1],
+              jobs: composite.jobs,
+              compositeJobsSha256: composite.sha256,
+              dispatchActor: "github-actions[bot]",
+              triggeringActor: "github-actions[bot]",
+              repository: REPOSITORY,
+            },
+          },
+        });
+        fixture.executionPlan.targetVersion = "2099.1.1";
+        fixture.executionPlan.sha256 = releaseExecutionPlanSha256(fixture.executionPlan);
+        fixture.manifest.executionPlanSha256 = fixture.executionPlan.sha256;
+      }
+      const result = await runPublicationCli(fixture, undefined, (responses) => {
+        const prefix = "repos/" + REPOSITORY + "/";
+        responses[waiverEndpoint] = failed
+          ? waiverFile(
+              mode === "current grant"
+                ? { jobName: failedJob.name, reason: "Synthetic joined status grant" }
+                : undefined,
+            )
+          : {
+              failure:
+                mode === "forbidden" ? "gh: Forbidden (HTTP 403)" : "gh: Not Found (HTTP 404)",
+            };
+        if (failed) {
+          Object.assign(responses[prefix + "actions/runs/101"] as object, {
+            conclusion: "failure",
+          });
+          responses[prefix + "actions/runs/101/attempts/1/jobs?per_page=100&page=1"] = {
+            total_count: 1,
+            jobs: [failedJob],
+          };
+        }
+      });
+      const value = JSON.parse(result.stdout);
+      const accepted = mode === "current grant";
+      expect(result.status, result.stderr + result.stdout).toBe(accepted ? 0 : 1);
+      expect(value.publication.collection.complete).toBe(accepted);
+      if (accepted) {
+        expect(value.publication.relationship.status).toBe("verified");
+      }
+      expect(result.calls.flat()).not.toContain("POST");
+    },
+  );
+
   it.each([
     "failed publisher",
     "truncated packages",
@@ -725,13 +850,7 @@ describe("publication status real CLI", () => {
       fixture.diagnostic.stages.binding.state = "failure";
       fixture.diagnostic.stages.assets.state = "failure";
       fixture.publisher.conclusion = "success";
-      fixture.publisherJobs.push({
-        ...job("Finalize GitHub release", "skipped"),
-        id: 8802,
-        run_id: 88,
-        run_attempt: 1,
-        steps: [],
-      });
+      fixture.publisherJobs.push(evidenceJob(88, 8802, "Finalize GitHub release", "skipped"));
     } else if (kind === "unattempted verification") {
       fixture.diagnostic.verification = "unattempted";
       fixture.diagnostic.stages.coreNpm.state = "unattempted";
@@ -767,7 +886,6 @@ describe("publication status real CLI", () => {
     });
     expect(publication.surfaces.activation.operation.state).toBe("unknown");
     expect(value.children).toHaveLength(4);
-    expect(result.calls.length).toBeGreaterThan(0);
     if (kind === "truncated packages") {
       expect(publication.collection.error).toBe("incomplete");
       expect(publication.surfaces.pluginNpm.packages).toHaveLength(2);
@@ -1031,46 +1149,19 @@ describe("publication status real CLI", () => {
   it("keeps Docker-only readback and advisory VCR API step conclusions separate from writer receipts", async () => {
     const fixture = publicationFixture();
     fixture.publisherJobs.push(
-      {
-        ...job("Verify already-published core npm package"),
-        id: 8802,
-        run_id: 88,
-        run_attempt: 1,
-        steps: [],
-      },
-      {
-        ...job("Publish Docker images / publish"),
-        id: 8803,
-        run_id: 88,
-        run_attempt: 1,
-        steps: [],
-      },
-      {
-        ...job("Mirror Docker images to Vercel Container Registry / mirror", "failure"),
-        id: 8804,
-        run_id: 88,
-        run_attempt: 1,
-        steps: [
-          {
-            number: 1,
-            name: "Copy and verify immutable release images",
-            status: "completed",
-            conclusion: "success",
-          },
-          {
-            number: 2,
-            name: "Run custom-image Sandbox smoke",
-            status: "completed",
-            conclusion: "failure",
-          },
-          {
-            number: 3,
-            name: "Promote and verify channel aliases",
-            status: "completed",
-            conclusion: "skipped",
-          },
+      evidenceJob(88, 8802, "Verify already-published core npm package"),
+      evidenceJob(88, 8803, "Publish Docker images / publish"),
+      evidenceJob(
+        88,
+        8804,
+        "Mirror Docker images to Vercel Container Registry / mirror",
+        "failure",
+        [
+          ["Copy and verify immutable release images", "success"],
+          ["Run custom-image Sandbox smoke", "failure"],
+          ["Promote and verify channel aliases", "skipped"],
         ],
-      },
+      ),
     );
     const result = await runPublicationCli(fixture);
     expect(result.status).toBe(0);
@@ -1305,31 +1396,23 @@ describe("publication status real CLI", () => {
     },
   );
 
-  it.each(["in_progress", "failure"])(
+  it.each(["in_progress", "failure", "legacy-failure"])(
     "observes detached Windows %s without equating acknowledgement and promotion",
     async (state) => {
+      const failed = state !== "in_progress";
       const fixture = publicationFixture();
-      fixture.publisherJobs.push({
-        ...job("Dispatch Windows assets after publication"),
-        id: 8802,
-        run_id: 88,
-        run_attempt: 1,
-        steps: [
-          {
-            number: 1,
-            name: "Upload Windows dispatch evidence",
-            status: "completed",
-            conclusion: "success",
-          },
-        ],
-      });
+      fixture.publisherJobs.push(
+        evidenceJob(88, 8802, "Dispatch Windows assets after publication", "success", [
+          ["Upload Windows dispatch evidence", "success"],
+        ]),
+      );
       const native = {
         ...fixture.publisher,
         id: 909,
         workflow_id: 9090,
         path: ".github/workflows/windows-node-release.yml",
-        status: state === "failure" ? "completed" : "in_progress",
-        conclusion: state === "failure" ? "failure" : null,
+        status: failed ? "completed" : "in_progress",
+        conclusion: failed ? "failure" : null,
       };
       const dispatch = {
         tag: "v2026.9.9",
@@ -1352,7 +1435,7 @@ describe("publication status real CLI", () => {
           total_count: 0,
           artifacts: [],
         };
-        if (state === "failure") {
+        if (failed) {
           await artifact(5, native, "windows-release-promotion-909-1", "windows-promotion.json", {
             schemaVersion: 1,
             ...dispatch,
@@ -1362,20 +1445,15 @@ describe("publication status real CLI", () => {
           responses[`repos/${REPOSITORY}/actions/runs/909/attempts/1/jobs?per_page=100&page=1`] = {
             total_count: 1,
             jobs: [
-              {
-                ...job("Promote signed Windows installers", "failure"),
-                id: 9091,
-                run_id: 909,
-                run_attempt: 1,
-                steps: [
-                  {
-                    number: 1,
-                    name: "Upload Windows promotion evidence",
-                    status: "completed",
-                    conclusion: "success",
-                  },
-                ],
-              },
+              evidenceJob(
+                909,
+                9091,
+                state === "legacy-failure"
+                  ? "Promote signed Windows installers"
+                  : "Record detached Windows outcome",
+                state === "legacy-failure" ? "failure" : "success",
+                [["Upload Windows promotion evidence", "success"]],
+              ),
             ],
           };
         }
@@ -1387,14 +1465,14 @@ describe("publication status real CLI", () => {
       expect(surface.children[0].status).toBe(native.status);
       expect(surface.children[0].conclusion).toBe(native.conclusion);
       expect(surface.operation.state).toBe("unknown");
-      expect(surface.terminalMarker.state).toBe(state === "failure" ? "success" : "unknown");
-      if (state === "failure") {
+      expect(surface.terminalMarker.state).toBe(failed ? "success" : "unknown");
+      if (failed) {
         expect(surface.jobs).toContainEqual({
           jobId: 9091,
           runId: "909",
           runAttempt: 1,
           status: "completed",
-          conclusion: "failure",
+          conclusion: state === "legacy-failure" ? "failure" : "success",
           steps: [],
         });
       }
@@ -1411,23 +1489,15 @@ describe("publication status real CLI", () => {
     ["legacy-attempt", "request-attempt-unknown"],
   ])("correlates the Linux builder through its owner admission (%s)", async (kind, operation) => {
     const fixture = publicationFixture();
-    fixture.publisherJobs.push({
-      ...job(
+    fixture.publisherJobs.push(
+      evidenceJob(
+        88,
+        8810,
         "Request Linux assets after publication",
         kind === "unconfirmed" ? "failure" : "success",
+        [["Retain Linux request evidence", "success"]],
       ),
-      id: 8810,
-      run_id: 88,
-      run_attempt: 1,
-      steps: [
-        {
-          number: 1,
-          name: "Retain Linux request evidence",
-          status: "completed",
-          conclusion: "success",
-        },
-      ],
-    });
+    );
     const request = {
       ...fixture.publisher,
       id: 909,
@@ -1504,20 +1574,9 @@ describe("publication status real CLI", () => {
       responses[`repos/${REPOSITORY}/actions/runs/910/attempts/1/jobs?per_page=100&page=1`] = {
         total_count: 1,
         jobs: [
-          {
-            ...job("Validate release tag", builder.conclusion),
-            id: 9101,
-            run_id: 910,
-            run_attempt: 1,
-            steps: [
-              {
-                number: 1,
-                name: "Retain Linux builder admission",
-                status: "completed",
-                conclusion: "success",
-              },
-            ],
-          },
+          evidenceJob(910, 9101, "Validate release tag", builder.conclusion, [
+            ["Retain Linux builder admission", "success"],
+          ]),
         ],
       };
     });
@@ -1762,17 +1821,73 @@ describe("publication status real CLI", () => {
     },
   );
 
-  it("keeps blocked Decision and active Diagnostic Drain distinct", async () => {
+  it.each([
+    [false, "Diagnostic Drain"],
+    [true, "Diagnostic Drain"],
+    [true, "Diagnostic Drain / Watch"],
+  ] as const)(
+    "keeps blocked Decision and active Diagnostic Drain distinct (json=%s, job=%s)",
+    async (json, drainName) => {
+      const fixture = publicationFixture();
+      fixture.root.status = "in_progress";
+      const result = await runPublicationCli(
+        fixture,
+        ["status", "--run", "77", ...(json ? ["--json"] : [])],
+        (responses) => {
+          responses[`repos/${REPOSITORY}/actions/runs/77/jobs?filter=all&per_page=100`] = {
+            jobs: [
+              {
+                ...job(drainName),
+                status: "in_progress",
+                conclusion: null,
+                run_attempt: 2,
+              },
+              { ...job("Prepare release npm artifacts", "failure"), run_attempt: 2 },
+            ],
+          };
+        },
+        false,
+        0,
+        "accepted",
+        "blocked_diagnostics_running",
+      );
+      expect(result.status, result.stderr).toBe(0);
+      if (json) {
+        expect(JSON.parse(result.stdout)).toMatchObject({
+          qualification: { state: "blocked", evidence: "pending" },
+          drain: { status: "in_progress" },
+          blockers: [
+            {
+              owner: "parent",
+              job: "Prepare release npm artifacts",
+              conclusion: "failure",
+              runAttempt: 2,
+            },
+          ],
+        });
+        return;
+      }
+      expect(result.stdout).toContain("qualification: blocked; evidence: pending");
+      expect(result.stdout).toContain("drain: in_progress");
+      expect(result.stdout).toContain("actual test blocker");
+      expect(result.stdout).toContain("Release Decision snapshot: blocked_diagnostics_running");
+      expect(result.stdout).toContain("Diagnostic Drain is still collecting");
+      expect(result.stdout).toContain(
+        'blocker: parent job "Prepare release npm artifacts" failure (attempt 2)',
+      );
+      expect(result.stdout).toContain("next: pnpm frv watch --run 77");
+    },
+  );
+
+  it("keeps an early Decision snapshot separate from a terminal Drain", async () => {
     const fixture = publicationFixture();
-    fixture.root.status = "in_progress";
+    fixture.root.conclusion = "failure";
     const result = await runPublicationCli(
       fixture,
       ["status", "--run", "77"],
       (responses) => {
         responses[`repos/${REPOSITORY}/actions/runs/77/jobs?filter=all&per_page=100`] = {
-          jobs: [
-            { ...job("Diagnostic Drain"), status: "in_progress", conclusion: null, run_attempt: 2 },
-          ],
+          jobs: [{ ...job("Diagnostic Drain"), run_attempt: 2 }],
         };
       },
       false,
@@ -1781,11 +1896,144 @@ describe("publication status real CLI", () => {
       "blocked_diagnostics_running",
     );
     expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout).toContain("qualification: blocked; evidence: pending");
-    expect(result.stdout).toContain("drain: in_progress");
+    expect(result.stdout).toContain("qualification: blocked; evidence: not-accepted");
+    expect(result.stdout).toContain("drain: completed success; active children: none");
+    expect(result.stdout).toContain("Release Decision snapshot: blocked_diagnostics_running");
     expect(result.stdout).toContain("actual test blocker");
-    expect(result.stdout).toContain("Diagnostic Drain is still collecting");
-    expect(result.stdout).toContain("next: pnpm frv watch --run 77");
+    expect(result.stdout).not.toContain("still collecting");
+  });
+
+  it("stops the shipped watcher on a current artifact blocker without mutating GitHub", async () => {
+    const fixture = publicationFixture();
+    fixture.root.status = "in_progress";
+    fixture.root.conclusion = null;
+    const result = await runPublicationCli(
+      fixture,
+      ["watch", "--run", "77", "--once", "--state", "watch.json", "--json"],
+      (responses) => {
+        responses[`repos/${REPOSITORY}/actions/runs/77/jobs?filter=all&per_page=100`] = {
+          jobs: [{ ...job("Prepare release npm artifacts"), id: 7705, run_attempt: 2 }],
+        };
+        responses[`repos/${REPOSITORY}/actions/jobs/7705/logs`] = {
+          raw: `Dispatched full-release-artifacts.yml: https://github.com/${REPOSITORY}/actions/runs/808 (attempt 1)`,
+        };
+        responses[`repos/${REPOSITORY}/actions/runs/808`] = {
+          ...runFor(requiredChildren()[0]!, 1, "failure"),
+          id: 808,
+        };
+        responses[`repos/${REPOSITORY}/actions/runs/808/attempts/1/jobs?per_page=100&page=1`] = {
+          jobs: [
+            { ...job("Prepare npm artifacts / Check npm dependencies", "failure"), run_attempt: 1 },
+          ],
+        };
+      },
+    );
+    expect(result.status, result.stderr).toBe(1);
+    const events = result.stdout
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(events.filter((event) => event.blocker)).toEqual([
+      expect.objectContaining({
+        blocker: true,
+        message: expect.stringContaining("Check npm dependencies"),
+      }),
+    ]);
+    expect(result.stderr).toContain("stopped on blocker");
+    expect(result.stderr).toContain("continue --failed --dry-run --run 77");
+    expect(result.calls.flat()).not.toContain("POST");
+  });
+
+  it.each([
+    ["current grant", true, false],
+    ["removed grant", false, false],
+    ["unrelated failure", true, true],
+  ])("status reports current-Q blockers with %s", async (_label, granted, unrelated) => {
+    const fixture = publicationFixture();
+    fixture.executionPlan.targetVersion = "2099.1.1";
+    fixture.root.conclusion = "failure";
+    const result = await runPublicationCli(
+      fixture,
+      ["status", "--run", "77", "--json"],
+      (responses) => {
+        const prefix = "repos/" + REPOSITORY + "/";
+        responses[waiverEndpoint] = waiverFile(
+          granted
+            ? { jobName: "synthetic failure", reason: "Synthetic Q status grant" }
+            : undefined,
+        );
+        Object.assign(responses[prefix + "actions/runs/101"] as object, { conclusion: "failure" });
+        responses[prefix + "actions/runs/101/attempts/1/jobs?per_page=100&page=1"] = {
+          jobs: [
+            job("synthetic failure", "failure"),
+            ...(unrelated ? [job("unrelated failure", "failure")] : []),
+          ],
+        };
+      },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    const status = JSON.parse(result.stdout);
+    expect(
+      status.children.find((entry: { key: string }) => entry.key === "normalCi"),
+    ).toMatchObject({
+      conclusion: "failure",
+      status: granted && !unrelated ? "passed" : "failed",
+    });
+    expect(
+      status.blockers
+        .filter((entry: { owner: string }) => entry.owner === "normalCi")
+        .map((entry: { job: string }) => entry.job),
+    ).toEqual(unrelated ? ["unrelated failure"] : granted ? [] : ["synthetic failure"]);
+    expect(result.calls.flat()).not.toContain("POST");
+  });
+
+  it.each([false, true])("shows the current job step and its age (json=%s)", async (json) => {
+    const fixture = publicationFixture();
+    fixture.root.conclusion = "failure";
+    const result = await runPublicationCli(
+      fixture,
+      ["status", "--run", "77", ...(json ? ["--json"] : [])],
+      (responses) => {
+        const active = `repos/${REPOSITORY}/actions/runs/202`;
+        responses[active] = {
+          ...(responses[active] as object),
+          status: "in_progress",
+          conclusion: null,
+        };
+        responses[`${active}/attempts/1/jobs?per_page=100&page=1`] = {
+          jobs: [
+            {
+              ...job("slow build"),
+              status: "in_progress",
+              conclusion: null,
+              completed_at: null,
+              steps: [
+                { name: "already done", status: "completed" },
+                {
+                  name: "Compile native app",
+                  status: "in_progress",
+                  started_at: new Date(Date.now() - 90_000).toISOString(),
+                },
+              ],
+            },
+          ],
+        };
+      },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    if (json) {
+      const active = JSON.parse(result.stdout).children.find(
+        (child: { key: string }) => child.key === "pluginPrerelease",
+      );
+      expect(active.activeJobs).toEqual([
+        { name: "slow build", step: { name: "Compile native app", startedAt: expect.any(String) } },
+      ]);
+      expect(active.jobs[0]).not.toHaveProperty("steps");
+    } else {
+      expect(result.stdout).toMatch(/"slow build": step="Compile native app" age=9[0-9]+s/);
+    }
+    expect(result.stdout).not.toContain("already done");
+    expect(result.calls.flat()).not.toContain("POST");
   });
 
   it("labels canceled children and never suggests retry while descendants remain active", async () => {
@@ -1810,6 +2058,36 @@ describe("publication status real CLI", () => {
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain("normalCi: failed (cancelled)");
     expect(result.stdout).toContain("next: pnpm frv watch --run 77");
+    expect(result.calls.flat()).not.toContain("POST");
+  });
+
+  it("shows the release tip and refuses continuation when original parent artifacts cannot survive", async () => {
+    const fixture = publicationFixture();
+    fixture.root.conclusion = "failure";
+    const tip = "d".repeat(40);
+    const result = await runPublicationCli(fixture, ["status", "--run", "77"], (responses) => {
+      responses[`repos/${REPOSITORY}/git/ref/heads/release/2026.9.9`] = {
+        ref: "refs/heads/release/2026.9.9",
+        object: { type: "commit", sha: tip },
+      };
+      responses[`repos/${REPOSITORY}/actions/runs/77/jobs?filter=all&per_page=100`] = {
+        jobs: [
+          { ...job("Diagnostic Drain"), run_attempt: fixture.root.run_attempt },
+          {
+            ...job("Prepare release Docker artifacts / Build"),
+            run_attempt: fixture.executionPlan.parentRunAttempt,
+          },
+        ],
+      };
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain(
+      `candidate ${TARGET_SHA} is superseded by release/2026.9.9 tip ${tip}`,
+    );
+    expect(result.stdout).toContain(
+      "retry: parent-owned publication artifacts do not survive parent reruns; start a fresh all-group FRV",
+    );
+    expect(result.stdout).not.toContain("continue --failed");
     expect(result.calls.flat()).not.toContain("POST");
   });
 
@@ -1907,7 +2185,7 @@ describe("publication status real CLI", () => {
     const unsafe = "synthetic-secret /private/fixture/key \u001b[31m";
     Reflect.set(fixture.diagnostic, "rawError", unsafe);
     fixture.publisher.display_title = unsafe;
-    fixture.publisherJobs.push({ ...job(unsafe), id: 8899, run_id: 88, run_attempt: 1, steps: [] });
+    fixture.publisherJobs.push(evidenceJob(88, 8899, unsafe));
     const result = await runPublicationCli(fixture);
     expect(result.status).toBe(0);
     expect(

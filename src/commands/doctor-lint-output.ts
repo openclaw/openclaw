@@ -1,3 +1,4 @@
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { formatCliJsonFailure } from "../cli/failure-output.js";
 import { scrubDoctorErrorMessage } from "../flows/doctor-error-message.js";
 import { exitCodeFromFindings } from "../flows/doctor-lint-flow.js";
@@ -10,6 +11,7 @@ import { formatUpdateDoctorLintFinding } from "../infra/update-doctor-lint.js";
 import type { RuntimeEnv } from "../runtime.js";
 import type { DoctorLintCliOptions } from "./doctor-lint-options.js";
 import { isUpdateDoctorLintPass } from "./doctor/shared/update-phase.js";
+import type { RecoveryDiskUsage } from "./recovery-disk-usage.js";
 
 const DOCTOR_LINT_JSON_SCHEMA_VERSION = 1;
 
@@ -20,6 +22,7 @@ function formatJsonResult(result: {
   findings: readonly HealthFinding[];
   warnings?: readonly HealthFinding[];
   databaseStores?: readonly Record<string, unknown>[];
+  recoveryCopies?: RecoveryDiskUsage;
 }) {
   return {
     schemaVersion: DOCTOR_LINT_JSON_SCHEMA_VERSION,
@@ -28,7 +31,7 @@ function formatJsonResult(result: {
     checksSkipped: result.checksSkipped,
     findings: result.findings.map(toJsonFinding),
     ...(result.databaseStores ? { databaseStores: result.databaseStores } : {}),
-    // Shipped updater gates require findings to be empty on success.
+    ...(result.recoveryCopies ? { recoveryCopies: result.recoveryCopies } : {}),
     ...(result.warnings?.length ? { warnings: result.warnings.map(toJsonFinding) } : {}),
   };
 }
@@ -36,7 +39,6 @@ function formatJsonResult(result: {
 export function writeJsonResult(result: Parameters<typeof formatJsonResult>[0]): void {
   process.stdout.write(JSON.stringify(formatJsonResult(result)) + "\n");
   if (isUpdateDoctorLintPass(process.env)) {
-    // Shipped parents keep line tails; print blockers last, outside the single JSON line.
     for (const finding of [...(result.warnings ?? []), ...result.findings].toSorted(
       (a, b) => Number(a.severity === "error") - Number(b.severity === "error"),
     )) {
@@ -45,11 +47,11 @@ export function writeJsonResult(result: Parameters<typeof formatJsonResult>[0]):
   }
 }
 
-/** Shipped updaters parse failed lint output too; retain its readiness envelope. */
 export function formatDoctorLintFailure(error: unknown) {
   const failure = formatCliJsonFailure(error);
   return {
     ...failure,
+    status: "blocked",
     ...formatJsonResult({
       ok: false,
       checksRun: 0,
@@ -60,7 +62,7 @@ export function formatDoctorLintFailure(error: unknown) {
           severity: "error",
           source: "doctor",
           message: failure.error.message,
-          fixHint: "Resolve this inspection error, then rerun `openclaw doctor --lint`.",
+          fixHint: `Resolve this inspection error, then rerun \`${formatRecoveryCommand("openclaw doctor --lint")}\`.`,
         },
       ],
     }),
@@ -90,6 +92,7 @@ export type DoctorLintExecution = {
   checksSkipped: number;
   cleanupWarnings?: readonly HealthFinding[];
   databaseStores?: readonly Record<string, unknown>[];
+  recoveryCopies?: RecoveryDiskUsage;
   exitCode: number;
   findings: readonly HealthFinding[];
   warnings?: readonly HealthFinding[];
@@ -100,7 +103,6 @@ export function detectDoctorLintOutputMode(opts: DoctorLintCliOptions): "human" 
   return opts.json === true || !process.stdout.isTTY ? "json" : "human";
 }
 
-/** Rehearsal lint deferred by the update budget: no checks ran, and the deferral is the report. */
 export function createDeferredInspectionExecution(
   runtime: RuntimeEnv,
   opts: DoctorLintCliOptions,
@@ -161,6 +163,7 @@ export async function createStateSnapshotFailureExecution(
     findings: visible,
     cleanupWarnings: completed?.cleanupWarnings,
     databaseStores: completed?.databaseStores,
+    recoveryCopies: completed?.recoveryCopies,
     warnings: completed?.warnings,
     writeOutput() {
       if (detectDoctorLintOutputMode(opts) === "json") {
@@ -170,6 +173,7 @@ export async function createStateSnapshotFailureExecution(
           checksSkipped,
           findings: visible,
           databaseStores: completed?.databaseStores,
+          recoveryCopies: completed?.recoveryCopies,
           warnings: [...(completed?.warnings ?? []), ...(completed?.cleanupWarnings ?? [])],
         });
         return;

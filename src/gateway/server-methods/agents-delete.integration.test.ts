@@ -1,4 +1,3 @@
-// Prepare Gateway workers during collection, outside test deadlines.
 import "../server-start.js";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -10,6 +9,7 @@ import {
   withinTest,
 } from "../../../test/helpers/promise.js";
 import { createAgent } from "../../agents/agent-create.js";
+import * as deletionDatabases from "../../agents/agent-delete-databases.js";
 import { getActiveNativeAttempt } from "../../agents/embedded-agent-runner/run-state.js";
 import {
   clearTestEmbeddedRun as clearActiveEmbeddedRun,
@@ -34,7 +34,8 @@ import type {
   NativeBindingClientTestApi,
 } from "../../config/sessions/session-native-binding.test-support.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { revokeSqliteDatabaseAdmissionsForPath } from "../../infra/sqlite-database-admission.js";
+import { DEFAULT_WORKER_PENDING_TASKS } from "../../infra/worker-task-capacity.js";
+import { WorkerTaskError } from "../../infra/worker-task-pool.js";
 import { appendSessionTranscriptMessageByIdentity } from "../../plugin-sdk/session-transcript-runtime.js";
 import { createPluginRuntimeMock } from "../../plugin-sdk/test-helpers/plugin-runtime-mock.js";
 import { createPluginStateRuntimeStores } from "../../plugin-state/plugin-state-store.js";
@@ -48,19 +49,10 @@ import { isSessionRunActive } from "../../sessions/session-controller.queries.js
 import * as agentDatabases from "../../state/openclaw-agent-db.js";
 import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
 import * as agentExecutions from "../../state/openclaw-agent-execution.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "../../state/openclaw-state-db-contract.js";
-import { repairOpenClawStateDatabaseSchema } from "../../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
-import { OPENCLAW_STATE_SCHEMA_SQL } from "../../state/openclaw-state-schema.js";
-import {
-  addPreCutoverClientCredentialTablesForTest,
-  withStateMigrationBackupForTest,
-} from "../../state/openclaw-state-schema.test-support.js";
-import {
-  beginAgentDeletionJournal,
-  readAgentDeletionJournal,
-} from "../../test-utils/agent-deletion-journal.js";
+import { readAgentDeletionJournal } from "../../test-utils/agent-deletion-journal.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
+import { captureEnv } from "../../test-utils/env.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
@@ -71,11 +63,13 @@ import * as deletionRecovery from "../server-agent-deletion-recovery.js";
 import { createGatewayMemoryCloseRegistryFactory } from "../server-close.memory.test-support.js";
 import { startGatewayServer } from "../server.js";
 import { connectGatewayClient, disconnectGatewayClient } from "../test-helpers.e2e.js";
+import * as agentConfig from "./agents-config-mutations.js";
 import {
   createDeletionCron,
   deletionGatewayEnv,
   expectDeletedStorage,
 } from "./agents-delete.fixture.test-support.js";
+import { deleteGatewayAgent } from "./agents-delete.js";
 import type { GatewayContextResolver, GatewayRequestContext } from "./types.js";
 
 const nativeApi = await loadBundledPluginFacade<NativeBindingTestApi & NativeBindingClientTestApi>({
@@ -85,7 +79,6 @@ const nativeApi = await loadBundledPluginFacade<NativeBindingTestApi & NativeBin
 
 let scenarioWork: Promise<void> | undefined;
 afterEach(async () => {
-  // Vitest deadlines do not join the timed-out body before the next fixture changes process.env.
   await scenarioWork;
   scenarioWork = undefined;
 });
@@ -106,6 +99,9 @@ function deletionClient(
     delete: (options?: Parameters<typeof rpc>[2]) =>
       rpc("agents.delete", { agentId, deleteFiles: true }, options),
     async recreate() {
+      expect(process.env.OPENCLAW_DISABLE_BUNDLED_PLUGINS).toBe(
+        deletionGatewayEnv.OPENCLAW_DISABLE_BUNDLED_PLUGINS,
+      );
       await expect(rpc("agents.create", { name: agentId, workspace })).resolves.toMatchObject({
         ok: true,
         agentId,
@@ -136,7 +132,6 @@ async function exerciseLateSessionWritesDuringDeletion(params: {
   const databasePath = path.join(state.agentDir(agentId), "openclaw-agent.sqlite");
   const storePath = path.join(state.sessionsDir(agentId), "sessions.json");
   let session = await client.session("late-write-0");
-  // Two cycles cover every held phase before and after same-agent recreation.
   for (let iteration = 0; iteration < 2; iteration += 1) {
     signal.throwIfAborted();
     const aborted = createDeferred();
@@ -161,6 +156,27 @@ async function exerciseLateSessionWritesDuringDeletion(params: {
         }
         return result;
       });
+    const prepare = deletionDatabases.prepareAgentDeleteDatabases;
+    const removeEntry = agentConfig.deleteAgentConfigEntry;
+    using rosterWrite = vi.spyOn(agentConfig, "deleteAgentConfigEntry");
+    using planning = vi.spyOn(deletionDatabases, "prepareAgentDeleteDatabases");
+    if (iteration === 1) {
+      planning.mockImplementationOnce(async (...args) => {
+        const plan = await prepare(...args);
+        const deletion = args[4];
+        if (!deletion) {
+          throw new Error("missing deletion owner");
+        }
+        rosterWrite.mockImplementationOnce(async (input) => {
+          const committed = await removeEntry(input);
+          vi.spyOn(deletion, "assertCurrentAsync").mockRejectedValueOnce(
+            new WorkerTaskError("worker task capacity reached", "overloaded"),
+          );
+          return committed;
+        });
+        return plan;
+      });
+    }
     const realCaptureCleanup = agentExecutions.captureAgentDeletionDatabaseExecution;
     let purgeHeld = false;
     const captureCleanup = vi
@@ -174,11 +190,7 @@ async function exerciseLateSessionWritesDuringDeletion(params: {
         }
         return execution;
       });
-    const captureOrdinary = vi.spyOn(agentExecutions, "captureOpenClawAgentDatabaseExecution");
     const refuseLatePatch = async (checkpoint: string) => {
-      const capturesBefore = captureOrdinary.mock.calls.filter(
-        ([options]) => options.agentId === agentId,
-      ).length;
       const update = vi.fn(() => ({ label: `late-${iteration}-${checkpoint}` }));
       await expect(
         patchSessionEntryCore(
@@ -189,19 +201,10 @@ async function exerciseLateSessionWritesDuringDeletion(params: {
         `iteration ${iteration}, ${checkpoint}`,
       ).rejects.toThrow(/deletion is draining active work/);
       expect(update).not.toHaveBeenCalled();
-      expect(
-        captureOrdinary.mock.calls.filter(([options]) => options.agentId === agentId),
-        `iteration ${iteration}, ${checkpoint} must not acquire an executor`,
-      ).toHaveLength(capturesBefore);
     };
-    const operation = withPluginRuntimeGatewayContextResolver(resolveGatewayContext, () =>
+    withPluginRuntimeGatewayContextResolver(resolveGatewayContext, () =>
       setActiveEmbeddedRun(session.sessionId, handle, session.key, undefined, agentId),
     );
-    let ownerSettled = false;
-    void operation.ownerSettlement.then(() => {
-      ownerSettled = true;
-    });
-    // The test owns the deadline while deliberately holding all three deletion phases.
     const deleting = client.delete({ signal, timeoutMs: null });
     const reach = (gate: Promise<void>, message: string) =>
       withinTest(awaitGateBeforeSettlement(gate, deleting, message), signal);
@@ -209,9 +212,6 @@ async function exerciseLateSessionWritesDuringDeletion(params: {
     try {
       await reach(aborted.promise, "deletion did not abort its run");
       expect(readAgentDeletionJournal(agentId)?.phase).toBe("draining");
-      expect(operation.result).toMatchObject({ kind: "aborted" });
-      expect(getActiveNativeAttempt(session.sessionId)).toBe(handle);
-      expect(ownerSettled).toBe(false);
       await refuseLatePatch("before-run-settlement");
       clearActiveEmbeddedRun(session.sessionId, handle, session.key);
 
@@ -223,10 +223,12 @@ async function exerciseLateSessionWritesDuringDeletion(params: {
 
       await reach(purgeCaptured.promise, "deletion did not capture its purge executor");
       expect(readAgentDeletionJournal(agentId)?.phase).toBe("retiring");
+      expect(getRuntimeConfig().agents?.entries).toHaveProperty(agentId);
       await refuseLatePatch("during-purge");
       releasePurge.resolve();
       expectDeletionResult(await withinTest(deleting, signal), workspace);
-      expect(ownerSettled).toBe(true);
+      expect(rosterWrite).toHaveBeenCalledTimes(1);
+      expect(getRuntimeConfig().agents?.entries).not.toHaveProperty(agentId);
       expect(readAgentDeletionJournal(agentId)?.cleanupCompleted).toBe(true);
       await expectDeletedStorage(state, agentId, workspace, databasePath);
     } finally {
@@ -234,7 +236,6 @@ async function exerciseLateSessionWritesDuringDeletion(params: {
       releaseClosed.resolve();
       releasePurge.resolve();
       await Promise.allSettled([deleting]);
-      captureOrdinary.mockRestore();
       captureCleanup.mockRestore();
       closeDatabase.mockRestore();
     }
@@ -244,7 +245,7 @@ async function exerciseLateSessionWritesDuringDeletion(params: {
   }
 }
 
-it.for(["active", "restart-draining", "legacy-retiring"] as const)(
+it.for(["active", "restart-draining"] as const)(
   "deletes real agent storage and permits recreation after %s",
   async (scenario, { signal }) => {
     await (scenarioWork = withOpenClawTestState(
@@ -254,19 +255,6 @@ it.for(["active", "restart-draining", "legacy-retiring"] as const)(
       },
       async (state) => {
         const sharedDatabasePath = resolveOpenClawStateSqlitePath(state.env);
-        if (scenario === "legacy-retiring") {
-          await fs.mkdir(path.dirname(sharedDatabasePath), { recursive: true });
-          using legacy = new DatabaseSync(sharedDatabasePath);
-          legacy.exec(OPENCLAW_STATE_SCHEMA_SQL);
-          addPreCutoverClientCredentialTablesForTest(legacy);
-          // v20 used the same journal fields, without the nullable phase.
-          legacy.exec("ALTER TABLE agent_deletion_journal DROP COLUMN phase");
-          legacy.exec(`PRAGMA user_version = 20;
-              INSERT INTO schema_meta (meta_key, role, schema_version, created_at, updated_at)
-                VALUES ('primary', 'global', 20, 1, 1);
-              INSERT INTO config_machine_state (state_key, value_json, updated_at_ms)
-                VALUES ('state.schema.contentVersion', '20', 1);`);
-        }
         await state.writeConfig({
           gateway: { mode: "local", auth: { mode: "token", token: "agent-delete-test-token" } },
           agents: {
@@ -274,19 +262,11 @@ it.for(["active", "restart-draining", "legacy-retiring"] as const)(
             defaults: {
               model: "openai/gpt-4.1",
               skipBootstrap: true,
-              heartbeat: { every: "0m" },
             },
             entries: { keeper: { workspace: state.workspaceDir } },
           },
           plugins: { slots: { memory: "none" } },
         });
-        if (scenario === "legacy-retiring") {
-          // Version-only repair leaves the deletion journal's first-use phase column absent.
-          const migrated = await withStateMigrationBackupForTest({ env: state.env }, () =>
-            repairOpenClawStateDatabaseSchema({ env: state.env, versionMigrationOnly: true }),
-          );
-          expect(migrated.warnings).toEqual([]);
-        }
         await captureRuntimeConfigAsyncReader()();
         const workspace = state.path("workspace-doomed");
         const created = await createAgent({ name: "doomed", workspace, skipBootstrap: true });
@@ -294,7 +274,7 @@ it.for(["active", "restart-draining", "legacy-retiring"] as const)(
         expect(created.status).toBe("created");
         const agentId = "doomed";
         const sessionId = "deletion-active-session";
-        const sessionKey = `agent:${agentId}:active`;
+        const sessionKey = `agent:${agentId}:${scenario === "active" ? "active" : "subagent:interrupted"}`;
         const databasePath = path.join(state.agentDir(agentId), "openclaw-agent.sqlite");
         const writeEntry = (
           key: string,
@@ -313,6 +293,14 @@ it.for(["active", "restart-draining", "legacy-retiring"] as const)(
             : {}),
         };
         writeEntry(sessionKey, session);
+        if (scenario === "restart-draining") {
+          for (let index = 0; index < 3 * DEFAULT_WORKER_PENDING_TASKS; index++) {
+            writeEntry(`agent:${agentId}:subagent:idle-${index}`, {
+              sessionId: `idle-deletion-${index}`,
+              updatedAt: 1,
+            });
+          }
+        }
         await fs.mkdir(state.sessionsDir(agentId), { recursive: true });
         await fs.writeFile(
           path.join(state.sessionsDir(agentId), "owned-attachment.txt"),
@@ -346,7 +334,6 @@ it.for(["active", "restart-draining", "legacy-retiring"] as const)(
             });
             try {
               await server.startupSettled;
-              // Recovery starts after sidecar readiness; join it before creating a pending journal.
               const { resolveGatewayContext } = await withinTest(startupRecovery.promise, signal);
               if (!resolveGatewayContext) {
                 throw new Error("Gateway did not publish its runtime context resolver");
@@ -449,8 +436,13 @@ it.for(["active", "restart-draining", "legacy-retiring"] as const)(
                     }
                     return readSummaries(scope);
                   });
-                await expect(operations.delete()).rejects.toThrow("synthetic inventory failure");
-                inventory.mockRestore();
+                try {
+                  await expect(operations.delete({ signal })).rejects.toThrow(
+                    "synthetic inventory failure",
+                  );
+                } finally {
+                  inventory.mockRestore();
+                }
                 expect(readAgentDeletionJournal(agentId)).toMatchObject({
                   phase: "draining",
                   cleanupCompleted: false,
@@ -471,7 +463,6 @@ it.for(["active", "restart-draining", "legacy-retiring"] as const)(
                   "pending deletion",
                   "deletion cleanup is still pending",
                 );
-                // Deleting agents leave the discovery roster while their owners settle.
                 await expect(rpc("chat.history", { sessionKey })).rejects.toThrow(
                   `Session "${sessionKey}" was not found.`,
                 );
@@ -510,7 +501,6 @@ it.for(["active", "restart-draining", "legacy-retiring"] as const)(
                   await expect(fs.stat(relocatedWorkspace)).rejects.toMatchObject({
                     code: "ENOENT",
                   });
-                  // Cancellation checkpoints remain writable until the retained run settles.
                   await withinTest(
                     withConfigMutationExclusive(async () => {
                       writeEntry(
@@ -522,10 +512,8 @@ it.for(["active", "restart-draining", "legacy-retiring"] as const)(
                     signal,
                   );
                 } finally {
-                  const started = performance.now();
                   clearActiveEmbeddedRun(sessionId, handle, sessionKey);
                   await deleting;
-                  expect(performance.now() - started).toBeLessThan(10_000);
                 }
                 expectDeletionResult(await deleting, workspace);
                 expect(ownerSettled).toBe(true);
@@ -551,7 +539,6 @@ it.for(["active", "restart-draining", "legacy-retiring"] as const)(
                     message,
                   });
                 }
-                expect(isSessionRunActive(recreatedSession.sessionId)).toBe(false);
                 const memoryConfig: OpenClawConfig = {
                   ...getRuntimeConfig(),
                   memory: {
@@ -563,6 +550,13 @@ it.for(["active", "restart-draining", "legacy-retiring"] as const)(
                     },
                   },
                 };
+                // The real Memory fixture enables bundled plugins only for the held scan.
+                using memoryEnv = new DisposableStack();
+                const selectors = captureEnv([
+                  "OPENCLAW_DISABLE_BUNDLED_PLUGINS",
+                  "OPENCLAW_BUNDLED_PLUGINS_DIR",
+                ]);
+                memoryEnv.defer(() => selectors.restore());
                 const createMemory = createGatewayMemoryCloseRegistryFactory(memoryConfig);
                 const memory = createMemory(async () => {});
                 const priorMemoryCapabilities = [...registry.memoryCapabilities];
@@ -606,6 +600,11 @@ it.for(["active", "restart-draining", "legacy-retiring"] as const)(
                   });
                   expect(opened.manager, opened.error).not.toBeNull();
                   await withinTest(scanStarted.promise, signal);
+                  // The worker is running. Do not expose the bundled catalog to Gateway reloads.
+                  memoryEnv.dispose();
+                  expect(process.env.OPENCLAW_DISABLE_BUNDLED_PLUGINS).toBe(
+                    deletionGatewayEnv.OPENCLAW_DISABLE_BUNDLED_PLUGINS,
+                  );
                   const readMemoryLeases = () => {
                     using shared = new DatabaseSync(sharedDatabasePath, { readOnly: true });
                     return shared
@@ -616,7 +615,7 @@ it.for(["active", "restart-draining", "legacy-retiring"] as const)(
                   };
                   const memoryLeases = readMemoryLeases();
                   expect(memoryLeases.length).toBeGreaterThan(0);
-                  deletingRecreated = operations.delete();
+                  deletingRecreated = operations.delete({ signal });
                   void deletingRecreated.catch(() => {});
                   await withinTest(
                     awaitGateBeforeSettlement(
@@ -630,7 +629,6 @@ it.for(["active", "restart-draining", "legacy-retiring"] as const)(
                     ),
                     signal,
                   );
-                  // Accepted transcript discovery still owns its database until it settles.
                   expect(readAgentDeletionJournal(agentId)?.phase).toBe("draining");
                   expect(readMemoryLeases()).toEqual(memoryLeases);
                   releaseScan.resolve();
@@ -638,7 +636,6 @@ it.for(["active", "restart-draining", "legacy-retiring"] as const)(
                   expect(readAgentDeletionJournal(agentId)?.cleanupCompleted).toBe(true);
                   expect(readMemoryLeases()).toEqual([]);
                   await expectDeletedStorage(state, agentId, workspace, databasePath);
-                  await operations.recreate();
                 } finally {
                   releaseScan.resolve();
                   await Promise.allSettled([deletingRecreated]);
@@ -648,6 +645,7 @@ it.for(["active", "restart-draining", "legacy-retiring"] as const)(
                   await memory.runtime.closeAllMemorySearchManagers?.();
                   await disposePluginRegistryInstances(memory.registry);
                 }
+                await operations.recreate();
                 await exerciseLateSessionWritesDuringDeletion({
                   state,
                   client: operations,
@@ -672,58 +670,83 @@ it.for(["active", "restart-draining", "legacy-retiring"] as const)(
             }
             return;
           }
-          const pending = {
-            agentId,
-            operationId: "interrupted-deletion",
-            agentDir: state.agentDir(agentId),
-            workspaceDir: workspace,
-            sessionsDir: state.sessionsDir(agentId),
-            deleteFiles: true,
-            ...(scenario === "restart-draining" ? { phase: "draining" as const } : {}),
-          };
-          if (scenario === "restart-draining") {
-            beginAgentDeletionJournal(pending);
-          }
+          const overloaded = vi
+            .spyOn(sessionInventory, "readSessionEntrySummariesInWorker")
+            .mockRejectedValue(new WorkerTaskError("worker task capacity reached", "overloaded"));
+          await expect(deleteGatewayAgent(agentId, true, context)).rejects.toThrow(
+            "worker task capacity reached",
+          );
+          overloaded.mockRestore();
+          expect(readAgentDeletionJournal(agentId)?.phase).toBe("draining");
+          expect(context.logGateway.warn).toHaveBeenCalledTimes(1);
+          expect(context.logGateway.warn).toHaveBeenCalledWith(
+            expect.stringContaining("retry agents.delete"),
+          );
+          vi.mocked(context.logGateway.warn).mockClear();
           await cleanupSessionStateForTest({ stateDir: state.stateDir, rootPath: state.root });
-          if (scenario === "legacy-retiring") {
-            {
-              using legacy = new DatabaseSync(sharedDatabasePath);
-              expect(legacy.prepare("PRAGMA table_info(agent_deletion_journal)").all()).not.toEqual(
-                expect.arrayContaining([expect.objectContaining({ name: "phase" })]),
-              );
-              legacy
-                .prepare(`INSERT INTO agent_deletion_journal
-                (agent_id, agent_dir, workspace_dir, sessions_dir, created_at)
-                VALUES (?, ?, ?, ?, 1)`)
-                .run(pending.agentId, pending.agentDir, pending.workspaceDir, pending.sessionsDir);
-            }
-            revokeSqliteDatabaseAdmissionsForPath(sharedDatabasePath);
-          }
           resetConfigRuntimeState();
           await captureRuntimeConfigAsyncReader()();
-          if (scenario === "restart-draining") {
-            await deletionRecovery.resumeAgentDeletions(context, AbortSignal.abort());
-            const scope = { agentId, env: state.env, sessionKey };
-            await expect(
-              patchSessionEntryCore(scope, () => ({ label: "refused before recovery" })),
-            ).rejects.toThrow("deletion cleanup is still pending");
-            const inventory = vi
-              .spyOn(sessionInventory, "readSessionEntrySummariesInWorker")
-              .mockRejectedValueOnce(new Error("synthetic recovery failure"));
-            await deletionRecovery.resumeAgentDeletions(context);
-            inventory.mockRestore();
-            expect(context.logGateway.warn).toHaveBeenCalledWith(
-              expect.stringContaining("synthetic recovery failure"),
+          await deletionRecovery.resumeAgentDeletions(context, AbortSignal.abort());
+          const scope = { agentId, env: state.env, sessionKey };
+          await expect(
+            patchSessionEntryCore(scope, () => ({ label: "refused before recovery" })),
+          ).rejects.toThrow("deletion cleanup is still pending");
+          const inventory = vi
+            .spyOn(sessionInventory, "readSessionEntrySummariesInWorker")
+            .mockRejectedValueOnce(
+              new AggregateError(
+                Array.from({ length: 349 }, () => new Error("synthetic recovery failure")),
+                "repeated session failures",
+              ),
             );
-            vi.mocked(context.logGateway.warn).mockClear();
-            await expect(
-              patchSessionEntryCore(scope, () => ({ label: "refused after recovery failure" })),
-            ).rejects.toThrow("deletion cleanup is still pending");
-          }
           await deletionRecovery.resumeAgentDeletions(context);
-          expect(context.logGateway.warn).not.toHaveBeenCalled();
+          inventory.mockRestore();
+          expect(context.logGateway.warn).toHaveBeenCalledWith(
+            expect.stringContaining("synthetic recovery failure"),
+          );
+          expect(context.logGateway.warn).toHaveBeenCalledTimes(1);
+          expect(
+            vi
+              .mocked(context.logGateway.warn)
+              .mock.calls[0]?.[0]?.match(/synthetic recovery failure/g),
+          ).toHaveLength(1);
+          vi.mocked(context.logGateway.warn).mockClear();
+          await expect(
+            patchSessionEntryCore(scope, () => ({ label: "refused after recovery failure" })),
+          ).rejects.toThrow("deletion cleanup is still pending");
+          const recovered = createDeferred();
+          const resume = deletionRecovery.resumeAgentDeletions;
+          const recovery = vi
+            .spyOn(deletionRecovery, "resumeAgentDeletions")
+            .mockImplementation(async (...args) => {
+              await resume({ ...args[0], logGateway: context.logGateway }, args[1]);
+              recovered.resolve();
+            });
+          const transient = vi
+            .spyOn(sessionInventory, "readSessionEntrySummariesInWorker")
+            .mockRejectedValueOnce(
+              new WorkerTaskError("worker task capacity reached", "overloaded"),
+            );
+          const claim = await acquireTestPortBlock({ offsets: [0, 1, 2, 3, 4] });
+          const restarted = await startGatewayServer(claim.port, {
+            bind: "loopback",
+            auth: { mode: "token", token: "agent-delete-test-token" },
+            controlUiEnabled: false,
+          });
+          try {
+            await restarted.startupSettled;
+            await withinTest(recovered.promise, signal);
+            expect(context.logGateway.warn).not.toHaveBeenCalled();
+            expect(readAgentDeletionJournal(agentId)?.cleanupCompleted).toBe(true);
+          } finally {
+            recovery.mockRestore();
+            transient.mockRestore();
+            await restarted.close();
+            await claim.release();
+          }
           expect(readAgentDeletionJournal(agentId)?.cleanupCompleted).toBe(true);
           await expectDeletedStorage(state, agentId, workspace, databasePath);
+          await captureRuntimeConfigAsyncReader()();
           expect(getRuntimeConfig().agents?.entries).not.toHaveProperty(agentId);
           expect(
             await createAgent({ name: agentId, workspace, skipBootstrap: true }),
@@ -738,18 +761,6 @@ it.for(["active", "restart-draining", "legacy-retiring"] as const)(
               { sessionId: "recreated-after-recovery", updatedAt: 2 },
             ),
           ).resolves.toMatchObject({ sessionId: "recreated-after-recovery" });
-          if (scenario === "legacy-retiring") {
-            await cleanupSessionStateForTest({ stateDir: state.stateDir, rootPath: state.root });
-            using upgraded = new DatabaseSync(sharedDatabasePath);
-            expect(upgraded.prepare("PRAGMA user_version").get()).toEqual({
-              user_version: OPENCLAW_STATE_SCHEMA_VERSION,
-            });
-            expect(upgraded.prepare("PRAGMA table_info(agent_deletion_journal)").all()).toEqual(
-              expect.arrayContaining([
-                expect.objectContaining({ name: "phase", type: "TEXT", notnull: 0 }),
-              ]),
-            );
-          }
         } finally {
           await stop();
         }

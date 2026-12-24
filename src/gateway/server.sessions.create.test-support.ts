@@ -1,7 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, vi } from "vitest";
-import { managedWorktrees } from "../agents/worktrees/service.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { loadGatewayTestConfig } from "./test-helpers.config-runtime.js";
 import { testState } from "./test-helpers.js";
@@ -68,10 +67,8 @@ vi.mock("./server-methods/chat-send-background.js", async (importOriginal) => {
   return { ...actual, scheduleChatDashboardSessionTitle: dashboardTitleScheduleMocks.schedule };
 });
 
-// Shared Gateway helpers must register dispatch and lifecycle mocks before this graph loads.
 export const chatSendOwner = await import("./server-methods/chat-send-external-entry.js");
 
-// With isolate:false a warm graph can reach beforeEach before the mock factory runs.
 export async function actualDashboardTitleScheduler(): Promise<ScheduleChatDashboardSessionTitle> {
   const actual = await vi.importActual<typeof import("./server-methods/chat-send-background.js")>(
     "./server-methods/chat-send-background.js",
@@ -84,14 +81,12 @@ export function setupSessionCreateTestHarness(
 ) {
   const fixture = setupGatewaySessionsTestHarness(async (makeTempDir) => {
     await setup?.(makeTempDir);
-    // Load the lazy creation family before wire requests start their response deadline.
     await import("./server-methods/sessions-create.js");
   });
   installSessionCreateTestMocks();
   return fixture;
 }
 
-/** Direct handlers with nested state must not retain a Gateway on a different state root. */
 export function setupSessionCreateHandlerTestHarness(
   setup?: Parameters<typeof setupGatewaySessionsHandlerTestHarness>[0],
 ) {
@@ -116,7 +111,6 @@ function installSessionCreateTestMocks() {
   });
 }
 
-/** Ordinary main-session lifecycle cases can reset rows without reopening their store. */
 export function setupPersistentSessionCreateTestHarness() {
   let dir: string | undefined;
   const { openClient } = setupSessionCreateTestHarness(async (makeTempDir) => {
@@ -149,14 +143,9 @@ export function requireNonEmptyString(value: string | undefined, label: string):
 }
 
 export async function removeSessionWorktree(key: string | undefined) {
-  const worktree = key ? await managedWorktrees.findLiveByOwner("session", key) : undefined;
-  if (worktree) {
-    await managedWorktrees.remove({
-      id: worktree.id,
-      reason: "test-cleanup",
-      allowSnapshotLoss: true,
-    });
-  }
+  const { removeOwnedSessionWorktree } =
+    await import("./server.sessions.create.projects.test-support.js");
+  await removeOwnedSessionWorktree(key);
 }
 
 export async function withFixedOwnerSessionStore(
@@ -202,7 +191,6 @@ export async function withFixedOwnerSessionStore(
     await run({ storePath, cfg: config.getRuntimeConfig() });
   } finally {
     Object.assign(testState, previous);
-    // Opening a wire client persists fixture config; restore it before the next case.
     for (const [configPath, contents] of files) {
       if (contents === undefined) {
         await fs.rm(configPath, { force: true });
@@ -219,3 +207,24 @@ export async function withFixedOwnerSessionStore(
 }
 
 export { sessionDiffBaselineMocks, dashboardTitleGenerationMocks, dashboardTitleScheduleMocks };
+
+export function createGuestSandboxSessionConfig(storePath: string, others: "none" | "view") {
+  return {
+    ...getRuntimeConfig(),
+    session: { ...getRuntimeConfig().session, store: storePath },
+    gateway: {
+      ...getRuntimeConfig().gateway,
+      roles: {
+        default: "guest",
+        definitions: {
+          guest: {
+            sessions: { others },
+            agents: ["main"],
+            scopes: ["operator.read" as const, "operator.write" as const],
+            sandbox: "required" as const,
+          },
+        },
+      },
+    },
+  };
+}

@@ -1,12 +1,16 @@
+import { EventEmitter } from "node:events";
+import { chmod, mkdir, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { serialize } from "node:v8";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { throwCollectedErrors, throwSettledAggregate } from "../../infra/error-graph-internal.js";
 import { encodeNativeWorkerFailure } from "../../infra/worker-native-error.js";
 import type {
   NativeWorkerResourceModule,
   NativeWorkerResourceOwner,
+  NativeWorkerResourcePort,
 } from "../../infra/worker-native-lifecycle.types.js";
 import { MAX_PENDING_BYTES, MAX_PENDING_MESSAGES } from "./ipc.js";
-import { BrokerResourcePort } from "./resource-port.js";
 import {
   SPAWN_BROKER_STARTUP_TIMEOUT_MS,
   type BrokerResourceAttachment,
@@ -14,6 +18,36 @@ import {
   type BrokerResourceResponse,
 } from "./resource-protocol.js";
 import { createBrokerResourceSocket } from "./resource-socket.js";
+
+type PortEvents = { message: [unknown]; close: []; messageerror: [unknown] };
+
+class BrokerResourcePort extends EventEmitter<PortEvents> implements NativeWorkerResourcePort {
+  private closed = false;
+
+  constructor(private readonly send: (value: unknown) => void) {
+    super();
+  }
+
+  postMessage(value: unknown): void {
+    if (this.closed) {
+      throw new Error("Native resource message port is closed");
+    }
+    this.send(value);
+  }
+
+  receive(value: unknown): void {
+    if (!this.closed) {
+      this.emit("message", value);
+    }
+  }
+
+  close(): void {
+    if (!this.closed) {
+      this.closed = true;
+      this.emit("close");
+    }
+  }
+}
 
 type ResourceSocket = ReturnType<typeof createBrokerResourceSocket>;
 type ResourceRequest = Exclude<BrokerResourceRequest, { type: "resource-attach" }>;
@@ -35,18 +69,20 @@ type Resource = {
   ownerMessages: Map<number, { value: unknown; size: number }>;
 };
 
-/** The broker retains resource owners independently of their submitting Worker's socket. */
 export async function createBrokerNativeResourceServer(options: {
   endpoint: string;
+  directory: string | undefined;
   secret: string;
   generation: number;
   reportParent: (message: BrokerResourceResponse) => Promise<void>;
   canAdmit: () => boolean;
 }) {
   const resources = new Map<number, Resource>();
+  const { directory } = options;
   const connections = new Set<ResourceSocket>();
   let available = true;
   let sourceSealed = false;
+  let sourceLoaderRegistered = false;
   let closePromise: Promise<void> | undefined;
   let ownerBufferedBytes = 0;
   let ownerBufferedMessages = 0;
@@ -122,7 +158,6 @@ export async function createBrokerNativeResourceServer(options: {
     });
     resource.nativeClose = closing;
     void closing.catch(() => {
-      // Ordinary retained cleanup may retry; terminal retirement joins the same attempt.
       if (available) {
         resource.nativeClose = undefined;
       }
@@ -135,7 +170,6 @@ export async function createBrokerNativeResourceServer(options: {
       return;
     }
     try {
-      // Both transports join one native close; each request publishes its own receipt.
       await (resource.closing ??= (async () => {
         await new Promise<void>((resolve) => {
           if (sourceSealed) {
@@ -166,7 +200,6 @@ export async function createBrokerNativeResourceServer(options: {
     request: Extract<ResourceRequest, { type: "resource-owner" }>,
   ) => {
     if (request.sequence <= resource.ownerSequence) {
-      // The original receipt is already queued on both ordered return transports.
       return;
     }
     if (!resource.ownerPort || resource.closed || !resource.created) {
@@ -232,8 +265,6 @@ export async function createBrokerNativeResourceServer(options: {
       return;
     }
     if (request.type === "resource-seal") {
-      // Parent IPC orders this after supervisor join and before cleanup requests.
-      // No later attachment or suspended import can introduce a new native owner.
       sourceSealed = true;
       for (const resource of resources.values()) {
         resource.finishInitializationWait?.();
@@ -243,7 +274,6 @@ export async function createBrokerNativeResourceServer(options: {
     const resource = resources.get(request.id);
     if (!resource) {
       if (sourceSealed && request.type === "resource-close") {
-        // Sealing makes absence final: this ID has no owner and cannot acquire one.
         publishParent({ type: "resource-closed", id: request.id, requestId: request.requestId });
         return;
       }
@@ -303,7 +333,6 @@ export async function createBrokerNativeResourceServer(options: {
         // SAFETY: The captured secret authenticates this version-matched private peer.
         const request = value as BrokerResourceRequest;
         if (request.type === "resource-seal") {
-          // Only the surviving parent, never a submitting Worker, can seal the source.
           transport.close();
           return;
         }
@@ -332,12 +361,13 @@ export async function createBrokerNativeResourceServer(options: {
           !Number.isSafeInteger(attachment.id) ||
           attachment.id <= 0 ||
           typeof attachment.moduleUrl !== "string" ||
+          (attachment.sourceLoaderUrl !== undefined &&
+            typeof attachment.sourceLoaderUrl !== "string") ||
           typeof attachment.ownerPort !== "boolean"
         ) {
           transport.close();
           return;
         }
-        // Attachments have one transport lifetime; a lost Worker never reconnects.
         if (resources.has(attachment.id)) {
           transport.close();
           return;
@@ -397,6 +427,17 @@ export async function createBrokerNativeResourceServer(options: {
           if (!live() || sourceSealed) {
             return;
           }
+          if (!sourceLoaderRegistered && attachment.sourceLoaderUrl) {
+            const loader: unknown = await import(attachment.sourceLoaderUrl);
+            if (!live() || sourceSealed) {
+              return;
+            }
+            if (!isRecord(loader) || typeof loader.register !== "function") {
+              throw new Error("Native resource source loader is unavailable");
+            }
+            loader.register();
+            sourceLoaderRegistered = true;
+          }
           const module: NativeWorkerResourceModule = await import(attachment.moduleUrl);
           if (!live() || sourceSealed) {
             return;
@@ -445,7 +486,6 @@ export async function createBrokerNativeResourceServer(options: {
       resource.finishInitializationWait?.();
       seal(resource, [resource.target, resource.ownerPort]);
     }
-    // Transport loss revokes admission, not the retained native cleanup obligation.
     void close().catch(() => {
       process.exitCode = 1;
       process.stderr.write("Spawn broker native resource cleanup failed.\n");
@@ -460,25 +500,44 @@ export async function createBrokerNativeResourceServer(options: {
         }),
       );
       await serverClosed;
-      const errors = outcomes.flatMap((outcome) =>
-        outcome.status === "rejected" ? [outcome.reason] : [],
-      );
-      if (errors.length) {
-        throw new AggregateError(errors, "Spawn broker native resource cleanup failed");
+      if (directory) {
+        outcomes.push(
+          ...(await Promise.allSettled([rm(directory, { recursive: true, force: true })])),
+        );
       }
+      throwSettledAggregate(outcomes, "Spawn broker native resource cleanup failed");
       resources.clear();
     });
     disconnect();
     return closePromise;
   }
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(options.endpoint, () => {
-      server.off("error", reject);
-      server.on("error", disconnect);
-      resolve();
+  if (directory) {
+    await mkdir(directory, { mode: 0o700 });
+  }
+  try {
+    if (directory) {
+      await chmod(directory, 0o700);
+    }
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(options.endpoint, () => {
+        server.off("error", reject);
+        server.on("error", disconnect);
+        resolve();
+      });
     });
-  });
+  } catch (error) {
+    const errors = [error];
+    if (directory) {
+      try {
+        await rm(directory, { recursive: true, force: true });
+      } catch (cleanupError) {
+        errors.push(cleanupError);
+      }
+    }
+    throwCollectedErrors(errors, "Native resource server startup and cleanup failed");
+    throw error;
+  }
   return {
     receive,
     disconnect,

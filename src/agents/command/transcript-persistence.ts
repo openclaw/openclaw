@@ -1,5 +1,5 @@
-/** Persists CLI and ACP command fallbacks through the shared transcript owner. */
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { getReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import {
   persistSessionTranscriptTurn,
   type TranscriptMessageAppendResult,
@@ -7,20 +7,31 @@ import {
 import type { PrepareAssistantTranscriptMessage } from "../../config/sessions/transcript-assistant-delivery.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import type { StopReason } from "../../llm/types.js";
+import type { StopReason, Usage } from "../../llm/types.js";
 import { normalizeInputProvenance, type InputProvenance } from "../../sessions/input-provenance.js";
+import type {
+  PersistedUserTurnMessage,
+  UserTurnInput,
+} from "../../sessions/user-turn-input.types.js";
 import {
   buildPersistedUserTurnMessage,
   preparePersistedUserTurnMessageForTranscriptWrite,
-  type PersistedUserTurnMessage,
-  type UserTurnInput,
   type UserTurnTranscriptRecorder,
 } from "../../sessions/user-turn-transcript.js";
+import {
+  prepareModelPromptProjection,
+  readModelPromptProjection,
+} from "../../sessions/user-turn-transcript.message.js";
 import {
   classifyAgentRunTerminalOutcome,
   type AgentRunTerminalOutcome,
 } from "../agent-run-terminal-outcome.js";
-import { resolveCliTranscriptUsage, type CliTranscriptUsage } from "../cli-transcript-usage.js";
+import { cliUsageItemId } from "../cli-runner/assistant-identity.js";
+import {
+  buildCliTranscriptCounters,
+  resolveCliTranscriptUsage,
+  type CliTranscriptUsage,
+} from "../cli-transcript-usage.js";
 import type { EmbeddedAgentRunResult } from "../embedded-agent.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "../harness/hook-helpers.js";
 import { projectAgentHarnessTranscriptMessageForDisplay } from "../harness/transcript-visibility.js";
@@ -52,12 +63,13 @@ type PersistTextTurnTranscriptParams = TextTurnTranscriptContext & {
   expectedSessionId?: string;
   finalText: string;
   skipAssistantTurn?: boolean;
+  assistantUsageOnly?: boolean;
   assistant: {
     api: string;
     provider: string;
     model: string;
     stopReason: StopReason;
-    usage?: CliTranscriptUsage;
+    usage?: CliTranscriptUsage & { cost?: Partial<Usage["cost"]> };
   };
 };
 
@@ -74,14 +86,11 @@ function resolveTranscriptUsage(usage: PersistTextTurnTranscriptParams["assistan
   if (!usage) {
     return ACP_TRANSCRIPT_USAGE;
   }
-  const resolved = buildUsageWithNoCost({
-    input: usage.input,
-    output: usage.output,
-    cacheRead: usage.cacheRead,
-    cacheWrite: usage.cacheWrite,
-    totalTokens: usage.total,
-  });
-  return usage.contextUsage ? { ...resolved, contextUsage: usage.contextUsage } : resolved;
+  const resolved = buildCliTranscriptCounters(usage);
+  if (usage.cost) {
+    Object.assign(resolved.cost, usage.cost);
+  }
+  return resolved;
 }
 
 async function persistTextTurnTranscript(
@@ -89,7 +98,9 @@ async function persistTextTurnTranscript(
 ): Promise<PersistTextTurnTranscriptResult> {
   const promptText = params.transcriptBody ?? params.body;
   const replyText = params.skipAssistantTurn === true ? "" : params.finalText;
-  const userMessage =
+  const persistAssistantUsage =
+    params.skipAssistantTurn !== true && params.assistantUsageOnly === true;
+  let userMessage =
     params.userMessage ??
     (await params.userTurnTranscriptRecorder?.resolveMessage()) ??
     (promptText
@@ -99,7 +110,15 @@ async function persistTextTurnTranscript(
           provenance: params.inputProvenance,
         })
       : undefined);
-  if (!userMessage && !replyText) {
+  if (
+    userMessage &&
+    !params.userTurnTranscriptRecorder &&
+    userMessage.content !== params.body &&
+    readModelPromptProjection(userMessage) === undefined
+  ) {
+    userMessage = prepareModelPromptProjection(userMessage, params.body) ?? userMessage;
+  }
+  if (!userMessage && !replyText && !persistAssistantUsage) {
     return { kind: "persisted", sessionEntry: params.sessionEntry };
   }
   const inputProvenance =
@@ -109,7 +128,6 @@ async function persistTextTurnTranscript(
   if (userMessage) {
     messages.push({
       message: userMessage,
-      // Early persistence already owns this row, even when the input has no message key.
       eventId: params.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId,
       idempotencyLookup: "scan" as const,
       workerPreparation: {
@@ -135,7 +153,7 @@ async function persistTextTurnTranscript(
     });
   }
 
-  if (replyText) {
+  if (replyText || persistAssistantUsage) {
     const prepareAssistantTranscriptMessage = params.prepareAssistantTranscriptMessage;
     messages.push({
       idempotencyLookup: "scan-assistant" as const,
@@ -144,7 +162,7 @@ async function persistTextTurnTranscript(
         ...(params.assistantIdempotencyKey
           ? { idempotencyKey: params.assistantIdempotencyKey }
           : {}),
-        content: [{ type: "text", text: replyText }],
+        content: replyText ? [{ type: "text", text: replyText }] : [],
         api: params.assistant.api,
         provider: params.assistant.provider,
         model: params.assistant.model,
@@ -157,7 +175,8 @@ async function persistTextTurnTranscript(
           // SAFETY: This append creates the assistant row above; the preparer cannot receive another row.
           const assistant = message as Parameters<PrepareAssistantTranscriptMessage>[0];
           return projectAgentHarnessTranscriptMessageForDisplay({
-            hidden: params.privateCompletion === true,
+            runId: params.runId,
+            hidden: params.privateCompletion === true || persistAssistantUsage,
             inputProvenance,
             message: prepareAssistantTranscriptMessage
               ? prepareAssistantTranscriptMessage(assistant, replyText)
@@ -216,7 +235,21 @@ async function persistTextTurnTranscript(
   };
 }
 
+function hasSourceReplyTranscriptMirrors(result: EmbeddedAgentRunResult): boolean {
+  return (
+    result.payloads?.some(
+      (payload) => getReplyPayloadMetadata(payload)?.sourceReplyTranscriptMirror,
+    ) === true
+  );
+}
+
 export function resolveCliTranscriptReplyText(result: EmbeddedAgentRunResult): string {
+  if (result.meta.agentMeta?.cliUsageWrite === "blocked") {
+    return "";
+  }
+  if (hasSourceReplyTranscriptMirrors(result)) {
+    return "";
+  }
   const visibleText = result.meta.finalAssistantVisibleText?.trim();
   if (visibleText) {
     return visibleText;
@@ -264,6 +297,9 @@ export async function persistCliTurnTranscript(
   const { result, skipUserTurn: requestedSkipUserTurn, ...transcript } = params;
   const replyText = resolveCliTranscriptReplyText(result);
   const skipUserTurn = requestedSkipUserTurn === true;
+  const agentMeta = result.meta.agentMeta;
+  const usage = resolveCliTranscriptUsage(agentMeta?.lastCallUsage, agentMeta?.diagnosticUsage);
+  const assistantUsageOnly = !agentMeta?.cliUsageWrite && hasSourceReplyTranscriptMirrors(result);
 
   return await persistTextTurnTranscript({
     ...transcript,
@@ -271,17 +307,18 @@ export async function persistCliTurnTranscript(
     transcriptBody: skipUserTurn ? undefined : transcript.transcriptBody,
     userMessage: skipUserTurn ? undefined : transcript.userMessage,
     finalText: replyText,
+    assistantUsageOnly,
+    assistantIdempotencyKey:
+      assistantUsageOnly && params.runId ? cliUsageItemId(params.runId) : undefined,
     assistant: {
       api: "cli",
       provider: result.meta.agentMeta?.provider?.trim() ?? "cli",
       model: result.meta.agentMeta?.model?.trim() ?? "default",
       stopReason: "stop",
-      // The marker is terminal for fallback scans: without it, readers could
-      // skip this turn and revive an older cumulative usage record as fresh.
-      usage: resolveCliTranscriptUsage(
-        result.meta.agentMeta?.lastCallUsage,
-        result.meta.agentMeta?.diagnosticUsage,
-      ),
+      usage:
+        agentMeta?.cliUsageWrite === "recorded"
+          ? { contextUsage: usage.contextUsage }
+          : { ...usage, cost: agentMeta?.diagnosticUsage?.cost },
     },
   });
 }

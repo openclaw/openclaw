@@ -18,7 +18,6 @@ function expectTheme(post: ReturnType<typeof vi.fn>, theme: object, origin = "*"
 }
 
 beforeEach(() => {
-  // Other UI files can leave observers attached to the shared jsdom root.
   document.documentElement.replaceWith(document.documentElement.cloneNode(true));
 });
 
@@ -90,7 +89,6 @@ it("refreshes loaded or replaced stylesheets without a root attribute change", a
     link.href = `/themes/${color.slice(1)}.css`;
     await Promise.resolve();
     values["--bg"] = color;
-    // Resource load events do not bubble.
     link.dispatchEvent(new Event("load"));
     expectTheme(post, { tokens: { surface: color } }, "https://widget.example");
   }
@@ -135,6 +133,7 @@ it("posts host variables mapped to widget tokens, dropping empty values", () => 
     },
     "*",
   ]);
+  expect(frame.style.colorScheme).toBe("light");
 });
 
 it("targets the exact origin for authenticated cross-origin embeds", () => {
@@ -142,17 +141,11 @@ it("targets the exact origin for authenticated cross-origin embeds", () => {
   stubComputedStyles({ "--bg": "#0e1015", "--accent": "#ff5c5c" });
   const { frame, post } = makeFrame();
   postWidgetTheme(frame, "https://discussion.example");
-  expect(post.mock.calls[0]).toEqual([
-    {
-      type: "openclaw:widget-theme",
-      mode: "dark",
-      tokens: { surface: "#0e1015", accent: "#ff5c5c" },
-    },
-    "https://discussion.example",
-  ]);
+  expectTheme(post, { mode: "dark" }, "https://discussion.example");
 });
 
 it("shares one token sample across frames and refreshes mounted widgets on root changes", async () => {
+  document.documentElement.dataset.themeMode = "light";
   const values = { "--bg": "#ffffff", "--accent": "#c41e30" };
   stubComputedStyles(values);
   const readStyles = vi.mocked(getComputedStyle);
@@ -173,19 +166,21 @@ it("shares one token sample across frames and refreshes mounted widgets on root 
 
   for (const frame of [chatFrame, boardFrame, shadowFrame]) {
     postWidgetTheme(frame);
+    expect(frame.style.colorScheme).toBe("light");
   }
   expect(readStyles).toHaveBeenCalledTimes(1);
   expectTheme(chatPost, { tokens: { surface: "#ffffff", accent: "#c41e30" } });
 
   values["--bg"] = "#101010";
   document.documentElement.dataset.themeMode = "dark";
-  // A newly loaded frame must see the new palette before observer delivery.
   postWidgetTheme(chatFrame);
   const darkTheme = { mode: "dark", tokens: { surface: "#101010", accent: "#c41e30" } };
   expectTheme(chatPost, darkTheme);
   await Promise.resolve();
   expectTheme(boardPost, darkTheme);
   expectTheme(shadowPost, darkTheme, "https://widget.example");
+  expect(boardFrame.style.colorScheme).toBe("dark");
+  expect(shadowFrame.style.colorScheme).toBe("dark");
 
   readStyles.mockClear();
   values["--accent"] = "#207d82";

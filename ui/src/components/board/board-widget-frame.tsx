@@ -1,5 +1,6 @@
-import { createMemo, Match, Show, Switch } from "solid-js";
+import { createMemo, Match, onSettled, Show, Switch } from "solid-js";
 import type { ApplicationContext } from "../../app/context.ts";
+import { registerBoardEnglish } from "../../i18n/locales/en-board.ts";
 import { EventStream } from "../../lib/board/provider-signals.ts";
 import type { BoardWidget } from "../../lib/board/types.ts";
 import type { BoardWidgetFrameUrl } from "../../lib/board/view-types.ts";
@@ -7,9 +8,10 @@ import { BoardWidgetSandboxHost } from "../../lib/board/widget-sandbox-host.ts";
 import { remainingBoardWidgetTicketTtlMs } from "../../lib/board/widget-ticket-lifetime.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { isGatewayAvailable } from "../../lib/gateway-availability.ts";
-import { isLoopbackHostname } from "../../lib/gateway-locality.ts";
-import { t } from "../../lib/reactive/i18n.ts";
-import { listen } from "../../lib/reactive/listener.ts";
+import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { subscribeDocumentVisibility } from "../../lib/reactive/platform.ts";
+import { observeWindowMessage } from "../../lib/reactive/window-message.ts";
+import { showToast } from "../../lib/toast.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import { WidgetRenderTimeoutError } from "../../lib/widget-sandbox-host.ts";
 import { postWidgetTheme, registerWidgetThemeFrame } from "../../lib/widget-theme.ts";
@@ -18,47 +20,29 @@ import { McpAppConfirmation } from "../mcp-app-confirm-solid.tsx";
 import { createMcpAppConfirm } from "../mcp-app-confirm.ts";
 import { resolveGatewayHttpOrigin, resolveSandboxHostUrl } from "../sandbox-host.ts";
 import { PanelLoadingSkeleton } from "../solid/panel-loading-skeleton.tsx";
+import {
+  derivedRemoteSandboxOrigin,
+  resolveBoardFrameFailureMessage,
+} from "./board-widget-error.tsx";
+import { BoardWidgetTicketRefresh, type FrameRefresh } from "./board-widget-ticket-refresh.ts";
 
-// Keep in sync with the identical literal in chat widget-card.ts: a shared
-// module is not worth its startup-bundle cost for one string.
+registerEnglishCatalog(registerBoardEnglish);
+
 const WIDGET_SIZE_MESSAGE_TYPE = "openclaw:widget-size";
 const WIDGET_BOARD_HOST_MESSAGE_TYPE = "openclaw:widget-board-host";
 const WIDGET_SCROLL_MESSAGE_TYPE = "openclaw:widget-scroll";
 const WIDGET_COMMAND_PALETTE_MESSAGE_TYPE = "openclaw:widget-command-palette";
 const WIDGET_SHORTCUT_HOST_MESSAGE_TYPE = "openclaw:widget-shortcut-host";
 const MAX_FRAME_REFRESH_ATTEMPTS = 3;
-const TICKET_REFRESH_LEAD_MS = 15_000;
-const TICKET_REFRESH_MIN_DELAY_MS = 1_000;
-const TICKET_REFRESH_RETRY_MS = 1_000;
-const TICKET_REFRESH_MAX_RETRY_MS = 30_000;
 
 function documentHidden(): boolean {
   return typeof document !== "undefined" && document.visibilityState === "hidden";
 }
 
-// Without mcp.apps.sandboxOrigin the sandbox URL is the gateway origin with the
-// sandbox port substituted. On a non-loopback host that derived port often sits
-// behind a reverse proxy or tunnel that does not route it, and the browser
-// cannot distinguish that from a real authorization failure — so the terminal
-// message keeps the authorization fact but adds the deployment hint operators
-// otherwise never find.
-function resolveBoardFrameFailureMessage(
-  widget: Pick<BoardWidget, "sandboxOrigin">,
-  resolvedSandboxOrigin: string,
-): string {
-  if (
-    !widget.sandboxOrigin &&
-    resolvedSandboxOrigin &&
-    !isLoopbackHostname(new URL(resolvedSandboxOrigin).hostname)
-  ) {
-    return t("board.widget.sandboxOriginRequired");
-  }
-  return t("board.widget.frameAuthorizationFailed");
-}
+export class BoardWidgetSandboxUnavailableError extends Error {}
 
-type FrameRefresh = (name: string) => Promise<void>;
-
-type BoardWidgetFrameOwnerHost = {
+export type BoardWidgetFrameOwner = ReturnType<typeof createBoardWidgetFrame>;
+export function createBoardWidgetFrame(host: {
   active: () => boolean;
   loadingCovered?: () => boolean;
   bridgeEnabled?: () => boolean;
@@ -69,86 +53,16 @@ type BoardWidgetFrameOwnerHost = {
   scrollBy: (deltaY: number) => void;
   resolveFrameUrl: () => BoardWidgetFrameUrl | undefined;
   widget: () => BoardWidget | undefined;
-};
-
-class BoardWidgetTicketRefresh {
-  private timer: number | null = null;
-  private attempts = 0;
-  private scheduledTicket = "";
-
-  constructor(
-    private readonly currentTicket: () => string | undefined,
-    private readonly canRefresh: () => boolean,
-  ) {}
-
-  private clearTimer(): void {
-    if (this.timer !== null) {
-      window.clearTimeout(this.timer);
-      this.timer = null;
-    }
-  }
-
-  reset(): void {
-    this.clearTimer();
-    this.attempts = 0;
-    this.scheduledTicket = "";
-  }
-
-  schedule(widget: BoardWidget | undefined, refresh: FrameRefresh | undefined): void {
-    const ticket = widget?.viewTicket;
-    const remainingTtlMs = widget ? remainingBoardWidgetTicketTtlMs(widget) : undefined;
-    if (!this.canRefresh() || !widget || !refresh || !ticket || remainingTtlMs === undefined) {
-      this.reset();
-      return;
-    }
-    if (this.scheduledTicket === ticket) {
-      return;
-    }
-    this.clearTimer();
-    this.attempts = 0;
-    this.scheduledTicket = ticket;
-    const delayMs = Math.max(TICKET_REFRESH_MIN_DELAY_MS, remainingTtlMs - TICKET_REFRESH_LEAD_MS);
-    this.timer = window.setTimeout(() => {
-      this.timer = null;
-      this.refresh(widget.name, ticket, refresh);
-    }, delayMs);
-  }
-
-  private refresh(name: string, ticket: string, refresh: FrameRefresh): void {
-    if (!this.canRefresh()) {
-      this.reset();
-      return;
-    }
-    if (this.currentTicket() !== ticket || this.scheduledTicket !== ticket) {
-      return;
-    }
-    this.attempts += 1;
-    const retryIfUnchanged = () => {
-      if (this.currentTicket() !== ticket || this.scheduledTicket !== ticket) {
-        return;
-      }
-      // A fulfilled refresh may be discarded by a superseding provider mutation.
-      // Retry until this exact expiring ticket is actually replaced.
-      this.clearTimer();
-      this.timer = window.setTimeout(
-        () => {
-          this.timer = null;
-          this.refresh(name, ticket, refresh);
-        },
-        Math.min(TICKET_REFRESH_RETRY_MS * this.attempts, TICKET_REFRESH_MAX_RETRY_MS),
-      );
-    };
-    void refresh(name).then(retryIfUnchanged, retryIfUnchanged);
-  }
-}
-
-export type BoardWidgetFrameOwner = ReturnType<typeof createBoardWidgetFrame>;
-export function createBoardWidgetFrame(host: BoardWidgetFrameOwnerHost) {
+}) {
   const changes = new EventStream<void>();
+  let initialTheme = document.documentElement.dataset.themeMode === "light" ? "light" : "dark";
+  let sandboxRequestUrl = "";
   let frameError = "";
+  let linkFailureToast: AbortController | undefined;
   let frameElement: HTMLIFrameElement | undefined;
   let releaseTheme: (() => void) | undefined;
   let waiting = false;
+  let sandboxUnreachable = false;
   let renderStalled = false;
   let frameFailureKey = "";
   let frameRefreshAttempts = 0;
@@ -159,7 +73,7 @@ export function createBoardWidgetFrame(host: BoardWidgetFrameOwnerHost) {
   let sandboxOrigin = "";
   let sandboxHost: BoardWidgetSandboxHost | null = null;
   let contentVisible = false;
-  let revealFrame = 0;
+  let initialPaint = true;
   const confirmation = createMcpAppConfirm();
   const ticketRefresh = new BoardWidgetTicketRefresh(
     () => host.widget()?.viewTicket,
@@ -231,10 +145,42 @@ export function createBoardWidgetFrame(host: BoardWidgetFrameOwnerHost) {
     syncSandboxHost(frame, widget)?.handleMessage(event);
   };
   let stopMessages: (() => void) | undefined;
+  let messageFrame: HTMLIFrameElement | undefined;
+  let messagesConnected = false;
   let stopVisibility: (() => void) | undefined;
+  function releaseMessages(): void {
+    stopMessages?.();
+    stopMessages = undefined;
+    messageFrame = undefined;
+  }
+
+  function syncMessages(): void {
+    const frame = frameElement;
+    if (!messagesConnected || !frame?.isConnected) {
+      releaseMessages();
+      return;
+    }
+    if (messageFrame === frame) {
+      return;
+    }
+    releaseMessages();
+    messageFrame = frame;
+    stopMessages = observeWindowMessage(window, frame.contentWindow!, handleWindowMessage);
+  }
+
   function gatewayAvailable(): boolean {
     const snapshot = host.context()?.gateway.snapshot;
     return !snapshot || isGatewayAvailable(snapshot);
+  }
+
+  function documentAvailable(): boolean {
+    const snapshot = host.context()?.gateway.snapshot;
+    return (
+      gatewayAvailable() ||
+      (snapshot?.phase === "connecting" &&
+        !snapshot.hello &&
+        (remainingBoardWidgetTicketTtlMs(host.widget() ?? {}) ?? 0) > 0)
+    );
   }
 
   function suspend(): void {
@@ -244,6 +190,7 @@ export function createBoardWidgetFrame(host: BoardWidgetFrameOwnerHost) {
 
   function stopWork(): void {
     confirmation.cancel();
+    clearLinkFailureToast();
     stopVisibility?.();
     stopVisibility = undefined;
     ticketRefresh.reset();
@@ -259,37 +206,24 @@ export function createBoardWidgetFrame(host: BoardWidgetFrameOwnerHost) {
     }
   }
 
+  function clearLinkFailureToast(): void {
+    linkFailureToast?.abort();
+    linkFailureToast = undefined;
+  }
+
   function resetFailures(notify = true): void {
     confirmation.cancel();
+    clearLinkFailureToast();
     waiting = false;
+    sandboxUnreachable = false;
     renderStalled = false;
-    resetPresentation();
+    contentVisible = false;
+    initialPaint = false;
     frameProbeGeneration += 1;
     frameFailureKey = "";
     frameRefreshAttempts = 0;
     setError("", notify);
     sandboxHost?.reset();
-  }
-
-  function resetPresentation(): void {
-    window.cancelAnimationFrame(revealFrame);
-    revealFrame = 0;
-    contentVisible = false;
-  }
-
-  function revealContent(): void {
-    if (contentVisible || revealFrame) {
-      return;
-    }
-    // Apply the reported height before revealing the cross-origin frame; its
-    // compositor needs a paint opportunity at the final size to avoid a white flash.
-    revealFrame = window.requestAnimationFrame(() => {
-      revealFrame = window.requestAnimationFrame(() => {
-        revealFrame = 0;
-        contentVisible = true;
-        changes.emit();
-      });
-    });
   }
 
   function resolveSandboxFrameUrl(widget: BoardWidget): string | undefined {
@@ -302,15 +236,25 @@ export function createBoardWidgetFrame(host: BoardWidgetFrameOwnerHost) {
     ) {
       return undefined;
     }
-    const url = resolveSandboxHostUrl(
-      widget.sandboxUrl,
-      widget.sandboxPort,
-      widget.sandboxOrigin,
-      gatewayUrl,
-      window.location.origin,
+    const url = new URL(
+      resolveSandboxHostUrl(
+        widget.sandboxUrl,
+        widget.sandboxPort,
+        widget.sandboxOrigin,
+        gatewayUrl,
+        window.location.origin,
+      ),
     );
-    sandboxOrigin = new URL(url).origin;
-    return url;
+    if (url.href !== sandboxRequestUrl) {
+      sandboxRequestUrl = url.href;
+      initialTheme = document.documentElement.dataset.themeMode === "light" ? "light" : "dark";
+      if (frameElement) {
+        frameElement.style.colorScheme = initialTheme;
+      }
+    }
+    url.hash = `theme=${initialTheme}`;
+    sandboxOrigin = url.origin;
+    return url.href;
   }
 
   function sandboxHostOptions(
@@ -329,8 +273,8 @@ export function createBoardWidgetFrame(host: BoardWidgetFrameOwnerHost) {
       frame,
       widget,
       bridgeEnabled: host.bridgeEnabled?.() ?? true,
-      // A lifecycle pause does not retire this authenticated connection or its ticket.
       connected: !context || context.gateway.snapshot.phase === "connected",
+      documentActive: documentAvailable(),
       sandboxOrigin,
       sandboxUrl: frame.src,
       sourceOrigin: resolveGatewayHttpOrigin(
@@ -364,33 +308,55 @@ export function createBoardWidgetFrame(host: BoardWidgetFrameOwnerHost) {
             );
           },
         }),
+      onLinkResult: (ok) => {
+        if (ok) {
+          clearLinkFailureToast();
+          return;
+        }
+        const previous = linkFailureToast;
+        linkFailureToast = new AbortController();
+        showToast({
+          severity: "error",
+          message: t("board.widget.linkFailed"),
+          signal: linkFailureToast.signal,
+        });
+        previous?.abort();
+      },
       onFrameUrl: (url) => {
         lastFrameUrl = url;
       },
-      onLoadFailed: () => waitForConnection(),
+      onLoadFailed: () => {
+        sandboxUnreachable = false;
+        waitForConnection();
+      },
       onUnauthorized: (currentWidget) => api.refreshFailedFrame(currentWidget),
-      onReadyTimeout: () => waitForConnection(),
+      onReadyTimeout: () => {
+        sandboxUnreachable = true;
+        waitForConnection();
+      },
       onPending: () => waitForConnection(),
       onLoaded: () => {
         waiting = false;
-        resetPresentation();
+        sandboxUnreachable = false;
+        contentVisible = false;
         frameFailureKey = "";
         frameRefreshAttempts = 0;
         setError("", false);
         changes.emit();
       },
       onRendered: () => {
-        // The proxy replaces its inner document after the outer load event.
-        // Bind host state to that rendered document, including saved widgets
-        // whose wrapper predates the private bridge-ready notification.
         api.postBoardHostState(frame);
         waiting = false;
+        sandboxUnreachable = false;
         renderStalled = false;
         setError("");
-        revealContent();
+        initialPaint = false;
+        contentVisible = true;
+        changes.emit();
       },
       onError: (error) => {
         if (error instanceof WidgetRenderTimeoutError) {
+          initialPaint = false;
           renderStalled = true;
           changes.emit();
           return;
@@ -430,10 +396,7 @@ export function createBoardWidgetFrame(host: BoardWidgetFrameOwnerHost) {
     if (!options) {
       return undefined;
     }
-    const active = host.active() && gatewayAvailable();
-    // Pause before updating options, then resume only under current availability.
-    // Reuse the existing inactive lifecycle so pending work is fenced without
-    // requiring a new authorization ticket after suspension is canceled.
+    const active = host.active() && documentAvailable();
     if (!active) {
       sandboxHost?.setActive(false);
     }
@@ -450,6 +413,7 @@ export function createBoardWidgetFrame(host: BoardWidgetFrameOwnerHost) {
     retryContent(): void {
       renderStalled = false;
       waiting = false;
+      sandboxUnreachable = false;
       sandboxHost?.reset();
       changes.emit();
     },
@@ -460,34 +424,32 @@ export function createBoardWidgetFrame(host: BoardWidgetFrameOwnerHost) {
       return contentVisible || waiting || renderStalled || Boolean(frameError);
     },
     connect(): void {
-      stopMessages ??= listen(window, "message", handleWindowMessage);
+      messagesConnected = true;
+      syncMessages();
       if (host.active()) {
-        stopVisibility ??= listen(document, "visibilitychange", handleVisibilityChange);
+        stopVisibility ??= subscribeDocumentVisibility(document, handleVisibilityChange);
       }
     },
     disconnect(): void {
       releaseTheme?.();
       releaseTheme = undefined;
       frameProbeGeneration += 1;
-      resetPresentation();
+      contentVisible = false;
       stopWork();
-      stopMessages?.();
-      stopMessages = undefined;
+      messagesConnected = false;
+      releaseMessages();
       sandboxHost?.dispose();
       sandboxHost = null;
     },
     activityChanged(): void {
       if (host.active()) {
         api.connect();
-        sandboxHost?.setActive(gatewayAvailable());
-        // The inner document may have finished loading while this tab was hidden.
+        sandboxHost?.setActive(documentAvailable());
         const frame = frameElement;
         if (frame?.isConnected) {
           api.postBoardHostState(frame);
         }
       } else {
-        // Hidden dashboard cells retain their iframe and sandbox handshake;
-        // terminal disconnect is the only lifecycle edge that disposes them.
         suspend();
       }
     },
@@ -501,8 +463,6 @@ export function createBoardWidgetFrame(host: BoardWidgetFrameOwnerHost) {
       }
       const nextFrameUrl = host.resolveFrameUrl()?.(current.name, current.revision) ?? "";
       if (nextFrameUrl && nextFrameUrl !== lastFrameUrl) {
-        // A newly minted ticket gets one authorization probe, but keeps the
-        // existing remint budget until that probe proves the frame healthy.
         setError("");
       }
     },
@@ -568,8 +528,6 @@ export function createBoardWidgetFrame(host: BoardWidgetFrameOwnerHost) {
         host.active() &&
         host.widget()?.name === widget.name &&
         host.widget()?.revision === widget.revision;
-      // View tickets are reusable HMAC bindings until expiry. Iframe load events
-      // hide HTTP status, so a credentialed probe is the only 401 signal.
       void fetch(src, { cache: "no-store" })
         .then((response) => {
           if (!isCurrentProbe()) {
@@ -604,13 +562,21 @@ export function createBoardWidgetFrame(host: BoardWidgetFrameOwnerHost) {
         );
       }
     },
-    // Forward the widget owner's event stream to its projection subscribers.
     subscribe: (listener: () => void) => changes.subscribe(listener),
     confirmation,
     bindFrame(frame: HTMLIFrameElement) {
       releaseTheme?.();
       releaseTheme = undefined;
+      frame.style.colorScheme = initialTheme;
       frameElement = frame;
+    },
+    frameConnected(frame: HTMLIFrameElement): () => void {
+      syncMessages();
+      return () => {
+        if (messageFrame === frame) {
+          releaseMessages();
+        }
+      };
     },
     prepareView(value: BoardWidget) {
       const resolveFrameUrl = host.resolveFrameUrl();
@@ -621,13 +587,15 @@ export function createBoardWidgetFrame(host: BoardWidgetFrameOwnerHost) {
       lastFrameUrl = src;
       const sandboxSrc = resolveSandboxFrameUrl(value);
       if (!sandboxSrc && (value.sandboxUrl || value.sandboxPort || value.viewTicket)) {
-        throw new Error(t("board.widget.sandboxUnavailable"));
+        throw new BoardWidgetSandboxUnavailableError(t("board.widget.sandboxUnavailable"));
       }
       return {
         src,
         sandboxSrc,
         visible: contentVisible,
+        painting: initialPaint && !waiting && !renderStalled,
         waiting,
+        sandboxUnreachable: sandboxUnreachable && derivedRemoteSandboxOrigin(value, sandboxOrigin),
         stalled: renderStalled,
         covered: host.loadingCovered?.(),
       };
@@ -662,12 +630,20 @@ export function BoardWidgetFrame(props: {
   current: () => BoardWidget;
 }) {
   const view = createMemo(() => props.state().prepareView(props.current()));
+  function frameRef() {
+    let frame!: HTMLIFrameElement;
+    onSettled(() => props.state().frameConnected(frame));
+    return (element: HTMLIFrameElement) => {
+      frame = element;
+      props.state().bindFrame(element);
+    };
+  }
   return (
     <Show
       when={Boolean(view().sandboxSrc)}
       fallback={
         <iframe
-          ref={(frame) => props.state().bindFrame(frame)}
+          ref={[frameRef()]}
           class="board-widget__frame"
           allow="fullscreen"
           sandbox="allow-scripts"
@@ -705,17 +681,32 @@ export function BoardWidgetFrame(props: {
               </div>
             </Match>
             <Match when={view().waiting}>
-              <div class="board-widget__notice" role="status">
+              {}
+              <div
+                class="board-widget__notice"
+                style={
+                  view().sandboxUnreachable
+                    ? { "max-width": "64ch", "white-space": "normal", "overflow-y": "auto" }
+                    : undefined
+                }
+                role="status"
+              >
                 {t("board.widget.waitingForConnection")}
+                <Show when={view().sandboxUnreachable}>
+                  <details>
+                    <summary>{t("board.widget.moreInfo")}</summary>
+                    <p style={{ margin: "4px 0 0" }}>{t("board.widget.sandboxUnreachableHint")}</p>
+                  </details>
+                </Show>
               </div>
             </Match>
           </Switch>
         </Show>
         <iframe
-          ref={(frame) => props.state().bindFrame(frame)}
+          ref={[frameRef()]}
           class="board-widget__frame"
           allow="fullscreen"
-          style={{ opacity: view().visible ? undefined : 0 }}
+          style={{ opacity: view().visible || view().painting ? undefined : 0 }}
           inert={!view().visible}
           sandbox="allow-scripts allow-same-origin allow-forms"
           referrerpolicy="origin"

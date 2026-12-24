@@ -4,6 +4,7 @@ import {
   type ChannelProgressDraftLine,
   createChannelProgressDraftCompositor,
   createLivePreviewLifecycle,
+  resolveChannelPreviewStreamMode,
   resolveChannelDraftStreamingChunking,
   resolveChannelStreamingBlockEnabled,
   resolveChannelStreamingPreviewCommandText,
@@ -26,9 +27,7 @@ import {
   captureDiscordRequestAuthority,
   withDiscordRequestAuthority,
 } from "../internal/request-authority.js";
-import { DISCORD_TEXT_CHUNK_LIMIT } from "../outbound-adapter.js";
-import { resolveDiscordPreviewStreamMode } from "../preview-streaming.js";
-import { retainDiscordProgressDraft } from "./message-handler.progress-continuation.js";
+import { DISCORD_TEXT_CHUNK_LIMIT } from "../outbound-payload.js";
 
 type DraftReplyReference = {
   peek: () => string | undefined;
@@ -41,7 +40,6 @@ export function createDiscordDraftPreviewController(params: {
   discordConfig: DiscordConfig;
   accountId: string;
   abortSignal?: AbortSignal;
-  isPolicyCurrent?: () => boolean;
   sourceRepliesAreToolOnly: boolean;
   groupThread?: boolean;
   isRoomEvent?: boolean;
@@ -51,13 +49,9 @@ export function createDiscordDraftPreviewController(params: {
   replyReference: DraftReplyReference;
   log: (message: string) => void;
 }) {
-  // Capture the channel owner before per-reply delivery binds a requester assertion.
-  // Retained work restores this scope, never a settled requester or child tool scope.
   const runInChannelScope = AsyncLocalStorage.snapshot();
   const assertChannelAuthority = captureDiscordRequestAuthority();
-  const discordStreamMode = resolveDiscordPreviewStreamMode(params.discordConfig);
-  // Provider drafts are visible before outbound modifiers run. Keep them off whenever a hook
-  // can rewrite or cancel so the original payload cannot flash before durable delivery.
+  const discordStreamMode = resolveChannelPreviewStreamMode(params.discordConfig, "progress");
   const hookRunner = getGlobalHookRunner();
   const allowProviderPreview =
     !params.groupThread &&
@@ -107,9 +101,6 @@ export function createDiscordDraftPreviewController(params: {
     Boolean(draftStream) &&
     discordStreamMode === "progress" &&
     resolveChannelStreamingProgressNarration(params.discordConfig);
-  // Narration model input follows the channel's command-text display policy:
-  // "status" hides raw exec/bash text from viewers, so it must not reach the
-  // utility model either.
   const narrationHideCommandText =
     narrationProgressEnabled &&
     resolveChannelStreamingPreviewCommandText(params.discordConfig) === "status";
@@ -135,7 +126,6 @@ export function createDiscordDraftPreviewController(params: {
       if (options?.flush) {
         await draftStream.flush();
       }
-      // REST-backed draft work is pending until Discord returns a message id.
       return Boolean(draftStream.messageId());
     },
     deleteCurrent: async () => {
@@ -203,7 +193,6 @@ export function createDiscordDraftPreviewController(params: {
   const beginNewProgressTurn = (options?: { force?: boolean }) => {
     const beganNewTurn = progressDraft.beginNewTurn(options);
     if (beganNewTurn) {
-      // A retained continuation owns its old stream; queued work needs a new one.
       if (!draftStream && canStreamDraft) {
         draftStream = createDraftStream();
       }
@@ -269,7 +258,6 @@ export function createDiscordDraftPreviewController(params: {
       }
       const snapshot = progressDraft.getSnapshot();
       const text = progressDraft.getText().trimEnd();
-      // No label-only card can substitute for the required waiting reply.
       if (
         !text ||
         (!progressDraft.hasStatusHeadline &&
@@ -282,8 +270,6 @@ export function createDiscordDraftPreviewController(params: {
         params.abortSignal?.throwIfAborted();
         info.assertPlatformSendAuthorized?.();
       };
-      // beforeDeliver freezes the producer. Publish its existing state without
-      // reopening callbacks, then transfer only confirmed transport custody.
       freezeProgress();
       await withDiscordRequestAuthority(assertCurrent, async () => {
         await info.onPlatformSendDispatch?.();
@@ -301,19 +287,71 @@ export function createDiscordDraftPreviewController(params: {
         return false;
       }
       assertCurrent();
-      if (
-        !adopt(
-          retainDiscordProgressDraft({
-            stream,
-            snapshot,
-            entry: params.discordConfig,
-            seed: progressSeed,
-            log: params.log,
-            runInChannelScope,
-            assertChannelAuthority,
-            isPolicyCurrent: params.isPolicyCurrent,
+      const retainedEntry = params.discordConfig;
+      const retainedLog = params.log;
+      let retired = false;
+      const assertRetainedCurrent = () => {
+        assertChannelAuthority?.();
+        if (retired) {
+          throw new Error("Discord retained progress ended. Start a new turn to retry.");
+        }
+      };
+      const retainedCompositor = createChannelProgressDraftCompositor({
+        preparedItems: true,
+        entry: retainedEntry,
+        mode: "progress",
+        active: true,
+        seed: progressSeed,
+        reasoningGate: false,
+        toolIcons: true,
+        initialSnapshot: snapshot,
+        update: async (retainedText, options) => {
+          if (retired) {
+            return false;
+          }
+          stream.update(retainedText, { complete: true, assertCurrent: assertRetainedCurrent });
+          if (options.flush) {
+            await stream.flush();
+          }
+          return stream.lastDeliveredText() === retainedText;
+        },
+      });
+      let queue: Promise<unknown> = Promise.resolve();
+      const enqueue = (work: () => Promise<unknown>) => {
+        queue = runInChannelScope(() =>
+          queue.then(work).catch((error: unknown) => {
+            retainedLog("discord: retained progress failed (" + String(error) + ")");
           }),
-        )
+        );
+      };
+      let started = false;
+      if (
+        !adopt({
+          push: (item) =>
+            enqueue(async () => {
+              if (retired) {
+                return;
+              }
+              if (!started) {
+                started = true;
+                await retainedCompositor.start();
+              }
+              await retainedCompositor.pushItemEvent(item);
+            }),
+          retire: () => {
+            if (retired) {
+              return;
+            }
+            retired = true;
+            retainedCompositor.markFinalReplyStarted();
+            enqueue(() =>
+              withDiscordRequestAuthority(assertChannelAuthority, async () => {
+                await stream.clear();
+                await stream.cleanupPendingMessages();
+              }),
+            );
+          },
+        })
       ) {
         return false;
       }
@@ -334,14 +372,13 @@ export function createDiscordDraftPreviewController(params: {
       if (!progressText) {
         return false;
       }
-      // Seal the draft on its own last content. The finished draft is the turn
-      // record, so nothing synthesized gets appended to it.
       lifecycle.retainPreview();
       draftStream.update(progressText);
       await draftStream.stop();
       return Boolean(draftStream.messageId());
     },
     disableBlockStreamingForDraft: draftStream ? true : undefined,
+    canStreamDraft,
     pushToolEvent: progressDraft.pushToolEvent,
     pushItemEvent: progressDraft.pushItemEvent.bind(progressDraft),
     pushApprovalEvent: progressDraft.pushApprovalEvent.bind(progressDraft),
@@ -406,7 +443,6 @@ export function createDiscordDraftPreviewController(params: {
       });
     },
     handleAssistantMessageBoundary() {
-      // Queued/followup turns need a fresh progress draft after the primary final.
       return beginNewProgressTurn();
     },
     resetReasoningProgress: progressDraft.resetReasoningProgress,
@@ -416,6 +452,7 @@ export function createDiscordDraftPreviewController(params: {
     flush,
     async cleanup({ failed = false }: { failed?: boolean } = {}) {
       try {
+        progressNarratorLifecycle?.stopTurn();
         progressDraft.cancel();
         await lifecycle.cleanup({ failed });
         await draftStream?.cleanupPendingMessages();

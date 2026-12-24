@@ -1,16 +1,26 @@
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { isBunRuntime, resolveRuntimeScriptPosition } from "../daemon/runtime-binary.js";
+import { readProcessAncestry } from "@openclaw/proc-safe/identity";
+import {
+  isBunRuntime,
+  isNodeRuntime,
+  resolveRuntimeScriptPosition,
+} from "../daemon/runtime-binary.js";
 import { readDarwinProcessCommand } from "../process/supervisor/darwin-process-command.js";
 import {
   readProcessGroupMembers,
   type ProcessCommand,
 } from "../process/supervisor/service-child-group-ownership.js";
 import { parseWindowsNativeCommandLine } from "../process/windows-command-line.js";
-import { isPidDefinitelyDead } from "../shared/pid-alive.js";
+import { isPidDefinitelyDead, readLinuxProcessStat } from "../shared/pid-alive.js";
 import { escapeRegExp } from "../shared/regexp.js";
 import { isRosettaTranslatedProcess } from "../shared/rosetta-translation.js";
-import { getRootOptionAwareCommandPath } from "./cli-root-options.js";
+import {
+  getRootOptionAwareCommandPath,
+  isUpdateCommandArgv,
+  rewriteUpdateFlagArgv,
+} from "./cli-root-options.js";
 import { isContainerEnvironment } from "./container-environment.js";
 import {
   classifyOpenClawArgv,
@@ -29,12 +39,12 @@ const workerEntrypoints = Object.values(runtimeProcessEntrypoints).flatMap((entr
 ]);
 
 function isStandardSystemdUserManager(command: ProcessCommand | undefined): boolean {
+  const argv = command && "argv" in command ? command.argv : [];
   return (
-    command !== undefined &&
-    "argv" in command &&
-    command.argv.length === 2 &&
-    command.argv[1] === "--user" &&
-    (command.argv[0] === "/usr/lib/systemd/systemd" || command.argv[0] === "/lib/systemd/systemd")
+    argv.length <= 3 &&
+    argv[1] === "--user" &&
+    argv.slice(2).every((arg) => /^--deserialize=\d+$/u.test(arg)) &&
+    (argv[0] === "/usr/lib/systemd/systemd" || argv[0] === "/lib/systemd/systemd")
   );
 }
 
@@ -51,10 +61,6 @@ function isStandardSystemdLoginProcess(
   ) {
     return false;
   }
-  // The manager changes to / before serving, including on reexec. A census
-  // during early initialization can miss its inherited cwd, which it does not
-  // use for OpenClaw artifacts. PAM's child only settles that login session;
-  // require its same-account manager parent, never its process name alone.
   return (
     isStandardSystemdUserManager(command) ||
     (command.argv.length === 1 &&
@@ -66,14 +72,109 @@ function isStandardSystemdLoginProcess(
 
 type ArtifactCustody =
   | { kind: "not-holder" }
-  | { kind: "holder"; paths?: string[] }
+  | { kind: "holder"; paths?: string[]; nonUpdater?: true }
   | { kind: "unknown"; reason: string };
+
+const gatewayWorkerEntrypoints = [
+  runtimeProcessEntrypoints.spawnBroker,
+  runtimeProcessEntrypoints.directoryWatchHost,
+  runtimeProcessEntrypoints.serviceChildWindowsJobAnchor,
+].flatMap((entry) => [
+  path.posix.normalize(`src/infra/${entry.sourceWorkerName}.ts`),
+  `dist/${entry.distWorkerPath}`,
+]);
+const nonUpdaterCommands = new Set(["gateway", "node"]);
+
+function readCliCommand(
+  argv: readonly string[],
+  identity: ReturnType<typeof classifyOpenClawArgv>,
+): string | undefined {
+  return identity.kind === "openclaw" && identity.entryIndex !== undefined
+    ? getRootOptionAwareCommandPath(
+        rewriteUpdateFlagArgv(["node", ...argv.slice(identity.entryIndex)]),
+        1,
+      )[0]
+    : undefined;
+}
+
+function isNonUpdaterProcess(
+  argv: readonly string[],
+  identity: ReturnType<typeof classifyOpenClawArgv>,
+  executable: string | undefined,
+): boolean {
+  const title = path
+    .basename((argv[0] ?? "").replaceAll("\\", "/"))
+    .replace(/\.(exe|cmd|bat)$/iu, "");
+  if (title === "openclaw-gateway" || title === "openclaw-node-worker") {
+    return true;
+  }
+  if (
+    process.platform === "darwin" &&
+    executable &&
+    /\.app\/Contents\/MacOS\/[^/]+$/u.test(executable) &&
+    !isNodeRuntime(executable) &&
+    !isBunRuntime(executable)
+  ) {
+    return true;
+  }
+  if (identity.kind !== "openclaw" || identity.entryIndex === undefined) {
+    return false;
+  }
+  const entry = (argv[identity.entryIndex] ?? "").replaceAll("\\", "/");
+  return (
+    gatewayWorkerEntrypoints.some((worker) => entry.endsWith(`/${worker}`)) ||
+    nonUpdaterCommands.has(readCliCommand(argv, identity) ?? "")
+  );
+}
+
+function readLaunchedCliCommand(
+  argv: readonly string[],
+  parent: { pid: number; command?: ProcessCommand; cwd?: string } | undefined,
+): string | undefined {
+  if (
+    argv[0] !== "openclaw" ||
+    argv.slice(1).some(Boolean) ||
+    !parent?.command ||
+    !("argv" in parent.command)
+  ) {
+    return undefined;
+  }
+  const { argv: parentArgv, serviceMarker, serviceMarkerUnavailable } = parent.command;
+  return readCliCommand(
+    parentArgv,
+    classifyOpenClawArgv(parentArgv, {
+      pid: parent.pid,
+      cwd: parent.cwd ?? "",
+      serviceMarker,
+      serviceMarkerUnavailable,
+      additionalEntrypoints: workerEntrypoints,
+    }),
+  );
+}
+
+function resolveBarePreload(specifier: string, cwd: string): string | undefined {
+  const name = specifier
+    .split("/")
+    .slice(0, specifier.startsWith("@") ? 2 : 1)
+    .join("/");
+  for (let directory = cwd; ; directory = path.dirname(directory)) {
+    for (const extension of ["", ".js", ".json", ".node"]) {
+      try {
+        return fs.realpathSync(path.join(directory, "node_modules", name + extension));
+      } catch {}
+    }
+    if (path.dirname(directory) === directory) {
+      return undefined;
+    }
+  }
+}
 
 function classifyProcessArtifactCustody(
   command: ProcessCommand | undefined,
   pid: number,
   cwd: string | undefined,
-  parentCommand: ProcessCommand | undefined,
+  parent?: { pid: number; command?: ProcessCommand; cwd?: string },
+  creatorExited = false,
 ): ArtifactCustody {
   if (!command) {
     return { kind: "unknown", reason: "process command is unavailable" };
@@ -92,6 +193,7 @@ function classifyProcessArtifactCustody(
     pid,
     cwd: cwd ?? "",
     serviceMarker: command.serviceMarker,
+    serviceMarkerUnavailable: command.serviceMarkerUnavailable,
     additionalEntrypoints: workerEntrypoints,
     inspectPackage: true,
   };
@@ -108,11 +210,28 @@ function classifyProcessArtifactCustody(
     return unknown ? { kind: "unknown", reason: unknown } : { kind: "holder", paths };
   }
   const identity = classifyOpenClawArgv(argv, options);
+  const inspectorUid = process.getuid?.();
+  const opaqueForeignIdentity =
+    process.platform === "linux" &&
+    identity.kind === "unclassified" &&
+    identity.cause === "service-marker" &&
+    command.uid !== undefined &&
+    inspectorUid !== undefined &&
+    command.uid !== inspectorUid;
+  const nonUpdater =
+    creatorExited ||
+    isNonUpdaterProcess(argv, identity, command.executable) ||
+    nonUpdaterCommands.has(readLaunchedCliCommand(argv, parent) ?? "");
+  let artifactEvidence = references.length > 0 || paths.length > 0;
+  const unscoped = (): Extract<ArtifactCustody, { kind: "holder" }> =>
+    artifactEvidence || !nonUpdater ? { kind: "holder" } : { kind: "holder", nonUpdater: true };
   if (identity.kind === "openclaw") {
-    if (!identity.artifactPath) {
-      return { kind: "holder" };
+    if (identity.artifactPath) {
+      paths.push(identity.artifactPath);
+      artifactEvidence = true;
+    } else if (!creatorExited) {
+      return operands.some(({ module }) => module) ? { kind: "holder" } : unscoped();
     }
-    paths.push(identity.artifactPath);
   }
   let holder: Extract<ArtifactCustody, { kind: "holder" }> | undefined = paths.length
     ? { kind: "holder", paths }
@@ -122,26 +241,24 @@ function classifyProcessArtifactCustody(
       ? identity.reason
       : undefined;
   if (!cwd || !path.isAbsolute(cwd)) {
-    const inspectorUid = process.getuid?.();
     if (
-      cwd === undefined &&
       identity.kind === "other" &&
       typeof position !== "number" &&
       position.kind === "not-runtime" &&
-      (command.owner === "different" ||
-        (command.uid !== undefined && inspectorUid !== undefined && command.uid !== inspectorUid) ||
-        isStandardSystemdLoginProcess(command, parentCommand, inspectorUid))
+      references.length === 0
     ) {
       return { kind: "not-holder" };
     }
-    return { kind: "unknown", reason: unknown ?? "working directory is unavailable" };
+    if (!opaqueForeignIdentity) {
+      return { kind: "unknown", reason: unknown ?? "working directory is unavailable" };
+    }
   }
   const pkg =
-    typeof position !== "number" && position.kind !== "not-runtime"
+    cwd && path.isAbsolute(cwd) && typeof position !== "number" && position.kind !== "not-runtime"
       ? readProcessPackageIdentity(cwd, true)
       : undefined;
   if (pkg?.kind === "package" && pkg.name === "openclaw") {
-    holder = { kind: "holder" };
+    holder = unscoped();
   }
   const scripts = pkg?.kind === "package" ? pkg.scripts : {};
   if (pkg?.kind === "unknown") {
@@ -158,7 +275,16 @@ function classifyProcessArtifactCustody(
           continue;
         }
       } else if (!path.isAbsolute(value) && !value.startsWith("./") && !value.startsWith("../")) {
-        unknown ??= "runtime module package identity is unavailable";
+        const resolved = cwd && path.isAbsolute(cwd) ? resolveBarePreload(value, cwd) : undefined;
+        if (resolved && referencesRetainedArtifact(resolved)) {
+          artifactEvidence = true;
+          holder =
+            !holder || holder.paths
+              ? { kind: "holder", paths: [...(holder?.paths ?? []), resolved] }
+              : holder;
+        } else {
+          unknown ??= "runtime module package identity is unavailable";
+        }
         continue;
       }
     } else if (
@@ -174,27 +300,81 @@ function classifyProcessArtifactCustody(
     if (evidence.kind === "unclassified") {
       unknown ??= evidence.reason;
     } else if (evidence.kind === "openclaw") {
+      artifactEvidence ||= evidence.artifactPath !== undefined;
       holder =
         evidence.artifactPath && (!holder || holder.paths)
           ? { kind: "holder", paths: [...(holder?.paths ?? []), evidence.artifactPath] }
-          : { kind: "holder" };
+          : unscoped();
     }
   }
-  return unknown ? { kind: "unknown", reason: unknown } : (holder ?? { kind: "not-holder" });
+  if (opaqueForeignIdentity && !artifactEvidence && !holder) {
+    return { kind: "not-holder" };
+  }
+  return unknown && !(creatorExited && !artifactEvidence)
+    ? { kind: "unknown", reason: unknown }
+    : (holder ?? { kind: "not-holder" });
 }
 
-type HandoffReferences = {
+export type HandoffReferences = {
   runId: string;
   artifactPaths: readonly string[];
+  artifactPathsOnly?: true;
+  sharedRoots?: readonly string[];
+  familyDeadline?: number;
   windowsUserSid?: string;
   drivers?: readonly { pid: number; startIdentity: string }[];
+  familyExited?: boolean;
 };
-type CensusResult = { matchingPids: number[]; unverifiedPids: number[]; error?: string };
-type CensusProcess = { pid: number; state: string; command?: { ppid: number } & ProcessCommand };
+type CensusResult = {
+  matchingPids: number[];
+  unverifiedPids: number[];
+  warnings?: string[];
+  error?: string;
+};
+type CensusProcess = {
+  pid: number;
+  ppid?: number;
+  state: string;
+  command?: { ppid: number } & ProcessCommand;
+};
+
+type WindowsCensusRow = ReturnType<typeof readWindowsProcessCensus>[number];
+
+function classifyOpaqueWindowsCustody(
+  observation: WindowsCensusRow,
+  pid: number,
+  creatorExited: boolean,
+): ArtifactCustody {
+  const argv = observation.commandLine
+    ? parseWindowsNativeCommandLine(observation.commandLine)
+    : null;
+  if (argv?.length) {
+    return classifyProcessArtifactCustody(
+      { argv, ...(observation.executable ? { executable: observation.executable } : {}) },
+      pid,
+      observation.cwd,
+      undefined,
+      creatorExited,
+    );
+  }
+  if ([observation.executable, observation.cwd].some((v) => v && referencesRetainedArtifact(v))) {
+    return { kind: "holder" };
+  }
+  if (observation.foreignOwner || observation.accessDenied) {
+    return { kind: "not-holder" };
+  }
+  const image = observation.executable;
+  return image &&
+    !isNodeRuntime(image) &&
+    !isBunRuntime(image) &&
+    !/openclaw/iu.test(path.win32.basename(image))
+    ? { kind: "not-holder" }
+    : { kind: "unknown", reason: "process command line is unavailable" };
+}
 
 function classifyWindowsHandoffAncestry(
-  process: ReturnType<typeof readWindowsProcessCensus>[number],
-  byPid: ReadonlyMap<number, ReturnType<typeof readWindowsProcessCensus>[number]>,
+  process: WindowsCensusRow,
+  byPid: ReadonlyMap<number, WindowsCensusRow>,
   drivers: NonNullable<HandoffReferences["drivers"]>,
 ): "descendant" | "unrelated" | "unknown" {
   const startedAt = process.startIdentity;
@@ -215,27 +395,20 @@ function classifyWindowsHandoffAncestry(
     visited.add(child.pid);
     if (
       drivers.some(
-        ({ pid, startIdentity }) => pid === child.pid && startIdentity === child.startIdentity,
+        ({ pid, startIdentity }) =>
+          (pid === child.pid && startIdentity === childStart) ||
+          (pid === child.parentPid &&
+            /^\d+$/.test(startIdentity) &&
+            BigInt(startIdentity) <= BigInt(childStart)),
       )
     ) {
       return "descendant";
     }
-    const parent = byPid.get(child.parentPid ?? 0);
-    const driver = drivers.find(
-      ({ pid, startIdentity }) =>
-        pid === child.parentPid &&
-        /^\d+$/.test(startIdentity) &&
-        BigInt(startIdentity) <= BigInt(childStart),
-    );
-    if (driver) {
-      return !parent || parent.startIdentity === driver.startIdentity ? "descendant" : "unknown";
-    }
     if (child.parentPid === 0 || child.parentPid === 4) {
       return "unrelated";
     }
-    // Persisted Windows identities have millisecond resolution; equal births
-    // cannot exclude a child created in the same clock tick.
-    if (!parent?.startIdentity || BigInt(parent.startIdentity) > BigInt(child.startIdentity)) {
+    const parent = byPid.get(child.parentPid ?? 0);
+    if (!parent?.startIdentity || BigInt(parent.startIdentity) > BigInt(childStart)) {
       break;
     }
     child = parent;
@@ -243,12 +416,15 @@ function classifyWindowsHandoffAncestry(
   return "unknown";
 }
 
-/** Default custody decisions stay conservative; reference inspection also reports partial evidence. */
 export function inspectOtherOpenClawProcesses(references: HandoffReferences): CensusResult;
 export function inspectOtherOpenClawProcesses(
   runtimeDirectory?: string,
+  options?: { creatorExited: boolean },
 ): { pids: number[]; warnings?: string[] } | { error: string };
-export function inspectOtherOpenClawProcesses(references?: HandoffReferences | string) {
+export function inspectOtherOpenClawProcesses(
+  references?: HandoffReferences | string,
+  options?: { creatorExited: boolean },
+) {
   const handoff = typeof references === "object" ? references : undefined;
   const runtimeDirectory = typeof references === "string" ? references : undefined;
   const warnings: string[] = [];
@@ -261,7 +437,7 @@ export function inspectOtherOpenClawProcesses(references?: HandoffReferences | s
     }
     const windows = process.platform === "win32";
     const deadline = Date.now() + (handoff ? 15_000 : 1_000);
-    const native = windows && handoff ? [...readWindowsProcessCensus(15_000)] : undefined;
+    const native = windows ? [...readWindowsProcessCensus(15_000)] : undefined;
     const nativeByPid = new Map(native?.map((entry) => [entry.pid, entry]));
     const sameWindowsUser =
       windows &&
@@ -276,7 +452,9 @@ export function inspectOtherOpenClawProcesses(references?: HandoffReferences | s
       };
     }) ?? [
       ...readProcessGroupMembers(handoff ? 15_000 : 1_000, {
-        readDarwinCommand: readDarwinProcessCommand,
+        readDarwinCommand: handoff
+          ? (pid, owner) => readDarwinProcessCommand(pid, owner, { serviceMarker: false })
+          : readDarwinProcessCommand,
       }),
     ];
     const byPid = new Map(processes.map((entry) => [entry.pid, entry]));
@@ -284,7 +462,7 @@ export function inspectOtherOpenClawProcesses(references?: HandoffReferences | s
     if (
       !current ||
       (!handoff &&
-        (!current.command ||
+        ((!current.command && process.platform !== "darwin") ||
           (process.platform === "linux" &&
             processes.some((entry) => entry.command && !("argv" in entry.command)))))
     ) {
@@ -294,13 +472,14 @@ export function inspectOtherOpenClawProcesses(references?: HandoffReferences | s
       ? new Map(native.map(({ pid, cwd }) => [pid, cwd]))
       : readProcessWorkingDirectories(processes.map(({ pid }) => pid));
     const launchers = new Set<number>();
+    const updateInspector = !handoff && isUpdateCommandArgv(process.argv);
     const ancestors = new Set<number>([process.pid]);
     let child = current;
-    let parentPid = current.command?.ppid ?? 0;
+    let parentPid = current.command?.ppid ?? current.ppid ?? 0;
     while (parentPid > 0) {
       const parent = byPid.get(parentPid);
       if (!parent?.command || ancestors.has(parentPid)) {
-        if (handoff) {
+        if (handoff || (parent ? !parent.command : windows)) {
           break;
         }
         throw new Error("OpenClaw process ancestry is incomplete.");
@@ -312,19 +491,20 @@ export function inspectOtherOpenClawProcesses(references?: HandoffReferences | s
       }
       ancestors.add(parentPid);
       if ("argv" in parent.command) {
-        const { argv, serviceMarker } = parent.command;
+        const { argv, serviceMarker, serviceMarkerUnavailable } = parent.command;
         const identity = classifyOpenClawArgv(argv, {
           pid: parentPid,
           serviceMarker,
+          serviceMarkerUnavailable,
           cwd: directories.get(parentPid) ?? "",
           additionalEntrypoints: workerEntrypoints,
         });
-        // Only a verified CLI launcher in this inspector's ancestry is exempt.
+        const command = readCliCommand(argv, identity);
         if (
-          identity.kind === "openclaw" &&
-          identity.entryIndex !== undefined &&
-          getRootOptionAwareCommandPath(["node", ...argv.slice(identity.entryIndex)], 1)[0] ===
-            (handoff ? "update" : "doctor")
+          command === (handoff ? "update" : "doctor") ||
+          (updateInspector &&
+            command === "update" &&
+            parentPid === (current.command?.ppid ?? current.ppid))
         ) {
           launchers.add(parentPid);
         }
@@ -341,13 +521,58 @@ export function inspectOtherOpenClawProcesses(references?: HandoffReferences | s
             .replace(/\/{2,}/g, "/")
             .toLowerCase()
         : value;
-    const paths = (handoff?.artifactPaths ?? (runtimeDirectory ? [runtimeDirectory] : [])).flatMap(
-      (value) => [value.replace(/[\\/]+$/, ""), pathToFileURL(value, { windows }).href],
-    );
     const literal = (value: string) => escapeRegExp(normalize(value));
-    const matches = new RegExp(
-      `(?:^|[^\\w-])(?:${handoff ? literal(handoff.runId) : "(?!)"}(?=$|[^\\w-])|(?:${paths.map(literal).join("|") || "(?!)"})(?=$|[/\\s"'\x60);,\\]]))`,
+    const referencePattern = (values: readonly string[]) => {
+      const paths = values.flatMap((value) => [
+        value.replace(/[\\/]+$/, ""),
+        pathToFileURL(value, { windows }).href,
+      ]);
+      return new RegExp(
+        `(?:^|[^\\w-])(?:${handoff ? literal(handoff.runId) : "(?!)"}(?=$|[^\\w-])|(?:${paths.map(literal).join("|") || "(?!)"})(?=$|[/\\s"'\x60);,\\]]))`,
+      );
+    };
+    const artifactPaths = handoff?.artifactPaths ?? (runtimeDirectory ? [runtimeDirectory] : []);
+    const matches = referencePattern(artifactPaths);
+    const rootKey = (value: string) => normalize(value.replace(/[\\/]+$/, ""));
+    const sharedRoots = new Set(handoff?.sharedRoots?.map(rootKey));
+    const runReferences = referencePattern(
+      artifactPaths.filter((value) => !sharedRoots.has(rootKey(value))),
     );
+    const inspectorUid = process.getuid?.();
+    const outsideHandoffFamily = (pid: number, familyDeadline?: number) => {
+      let ancestry: ReturnType<typeof readProcessAncestry>;
+      try {
+        ancestry = readProcessAncestry(pid, { throughPid: process.pid });
+      } catch {
+        return false;
+      }
+      if (ancestry?.stoppedBy === "through-pid") {
+        return true;
+      }
+      return (
+        familyDeadline !== undefined &&
+        ancestry?.stoppedBy === "root" &&
+        ancestry.chain.every((member) => {
+          const command = byPid.get(member.pid)?.command;
+          return (
+            member.startTimeMicros > familyDeadline * 1000 ||
+            (process.platform === "linux" &&
+              command?.uid === inspectorUid &&
+              isStandardSystemdUserManager(command))
+          );
+        })
+      );
+    };
+    const predatesHandoffDrivers = (pid: number) => {
+      if (process.platform !== "linux" || !handoff?.drivers?.length) {
+        return false;
+      }
+      const startedAt = readLinuxProcessStat(pid)?.startedAt;
+      return (
+        startedAt !== undefined &&
+        handoff.drivers.every(({ startIdentity }) => BigInt(startIdentity) > BigInt(startedAt))
+      );
+    };
     for (const { pid, state, command } of processes) {
       if (handoff && Date.now() >= deadline) {
         throw new Error("Process census deadline exceeded");
@@ -365,25 +590,39 @@ export function inspectOtherOpenClawProcesses(references?: HandoffReferences | s
         }
         const observation = nativeByPid.get(pid);
         const cwd = directories.get(pid);
-        const texts = [...(argv ?? []), observation?.commandLine ?? "", cwd ?? ""];
-        if (texts.some((value) => matches.test(normalize(value)))) {
-          result.matchingPids.push(pid);
+        const texts = [
+          ...(argv ?? []),
+          observation?.commandLine ?? "",
+          observation?.executable ?? "",
+          cwd ?? "",
+        ];
+        const identity = classifyOpenClawArgv(argv ?? [observation?.executable ?? ""], {
+          pid,
+          cwd: cwd ?? "",
+          serviceMarker: command && "argv" in command ? command.serviceMarker : undefined,
+          additionalEntrypoints: workerEntrypoints,
+        });
+        if (
+          texts.some((value) => matches.test(normalize(value))) ||
+          (!handoff.artifactPathsOnly && identity.kind === "openclaw")
+        ) {
+          const runReference = texts.some((value) => runReferences.test(normalize(value)));
+          if (!outsideHandoffFamily(pid, runReference ? undefined : handoff.familyDeadline)) {
+            result.matchingPids.push(pid);
+          }
           continue;
         }
-        const ancestry =
-          observation &&
-          classifyWindowsHandoffAncestry(observation, nativeByPid, handoff.drivers ?? []);
+        const ancestry = handoff.familyExited
+          ? "unrelated"
+          : observation &&
+            classifyWindowsHandoffAncestry(observation, nativeByPid, handoff.drivers ?? []);
         if (ancestry === "descendant") {
           result.matchingPids.push(pid);
           continue;
         }
-        // Handoff spawn never elevates or changes accounts. A denied process
-        // cannot be its child when inspecting from the recorded launching SID.
-        // Missing intermediate parents still leave surviving work unverified.
         if (ancestry === "unrelated" || (sameWindowsUser && observation?.accessDenied)) {
           continue;
         }
-        const inspectorUid = process.getuid?.();
         const foreign =
           observation?.foreignOwner ||
           command?.owner === "different" ||
@@ -397,30 +636,42 @@ export function inspectOtherOpenClawProcesses(references?: HandoffReferences | s
             command,
             byPid.get(command?.ppid ?? 0)?.command,
             inspectorUid,
-          )
+          ) &&
+          !outsideHandoffFamily(pid) &&
+          !predatesHandoffDrivers(pid)
         ) {
           result.unverifiedPids.push(pid);
-          if (windows) {
-            result.error =
-              "Please run update repair as the same Windows account that started the update.";
-          }
+          const image = observation?.executable ?? argv?.[0];
+          warnings.push(
+            `Could not verify handoff ancestry for PID ${pid} (${image ? (windows ? path.win32 : path).basename(image) : "image unavailable"}).`,
+          );
         }
         continue;
       }
-      const custody = classifyProcessArtifactCustody(
-        command,
-        pid,
-        directories.get(pid),
-        byPid.get(command?.ppid ?? 0)?.command,
-      );
+      const observation = nativeByPid.get(pid);
+      const parent = byPid.get(command?.ppid ?? 0);
+      const custody =
+        observation && !command
+          ? classifyOpaqueWindowsCustody(observation, pid, options?.creatorExited ?? false)
+          : classifyProcessArtifactCustody(
+              command,
+              pid,
+              directories.get(pid),
+              parent && {
+                ...parent,
+                cwd: directories.get(parent.pid),
+              },
+              options?.creatorExited,
+            );
       if (custody.kind === "not-holder") {
         continue;
       }
       if (
         custody.kind === "holder" &&
         runtimeDirectory &&
-        custody.paths &&
-        !custody.paths.some((value) => matches.test(normalize(value)))
+        (custody.paths
+          ? !custody.paths.some((value) => matches.test(normalize(value)))
+          : custody.nonUpdater)
       ) {
         continue;
       }
@@ -441,7 +692,7 @@ export function inspectOtherOpenClawProcesses(references?: HandoffReferences | s
         : "Host process census is incomplete; verify process-inspection permissions and retry update repair.";
   }
   return handoff
-    ? result
+    ? { ...result, ...(warnings.length ? { warnings } : {}) }
     : result.error
       ? { error: result.error }
       : {

@@ -95,7 +95,7 @@ describe("update-cli child-owned deferred completion", () => {
         ]);
         expect(cli.replaceConfigFile).not.toHaveBeenCalled();
       }
-      expect(cli.updateGitCheckout).not.toHaveBeenCalled();
+      expect(cli.updateGitRelease).not.toHaveBeenCalled();
     },
   );
 
@@ -109,7 +109,6 @@ describe("update-cli child-owned deferred completion", () => {
     vi.mocked(cli.readConfigFileSnapshot).mockResolvedValue(f.configSnapshot(config));
     cli.loadInstalledPluginIndexInstallRecords.mockResolvedValue(records);
     f.mockFileBackedPathExists();
-    // Child-owned completion needs the installed candidate's Doctor entrypoint.
     vi.mocked(cli.resolveGatewayInstallEntrypoint).mockImplementation(async (root) => {
       expect(root).toBe(process.cwd());
       return f.FRESH_POST_UPDATE_ENTRYPOINT;
@@ -156,7 +155,7 @@ describe("update-cli child-owned deferred completion", () => {
     expect(f.getLogOutput()).not.toContain("1 skipped");
   });
 
-  it.each(["channel-less", "pre-attempt", "expired"] as const)(
+  it.each(["channel-less", "pre-attempt", "expired", "torn"] as const)(
     "does not restore backup channels from a %s snapshot",
     async (kind) => {
       const expired = kind === "expired";
@@ -178,6 +177,9 @@ describe("update-cli child-owned deferred completion", () => {
           snapshotPath,
           suffix === ".bak" ? f.stableWhatsAppConfig() : snapshot,
         );
+        if (kind === "torn" && suffix === ".pre-update") {
+          await fs.writeFile(snapshotPath, '{"channels":{"whatsapp":');
+        }
         if (ageMs) {
           const staleTime = new Date(now - ageMs);
           await fs.utimes(snapshotPath, staleTime, staleTime);

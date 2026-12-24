@@ -9,16 +9,16 @@ type SchemaMigration = {
   kind: "agent" | "state";
   foundVersion: number;
   supportedVersion: number;
+  versionMigrationOnly?: boolean;
 };
 
 const indexStatistics = ["sqlite_stat1", "sqlite_stat4"];
 
-// Historical convergence can install these projections alongside a version step.
-// This is an integrity scope, not permission to back up only these tables.
 export const SCHEMA_MIGRATION_HISTORICAL_REPAIR_TABLES: Readonly<
   Record<SchemaMigration["kind"], readonly string[]>
 > = {
   agent: [
+    ...STARTUP_ADDITIVE_AGENT_COLUMN_DEFINITIONS.map(({ tableName }) => tableName),
     "auth_profile_store",
     "auth_profile_state",
     "session_nodes",
@@ -44,6 +44,10 @@ export const SCHEMA_MIGRATION_HISTORICAL_REPAIR_TABLES: Readonly<
     "operator_approvals",
     "session_watch_cursors",
     "subagent_runs",
+    "worker_session_placements",
+    "meeting_transcript_sessions",
+    "meeting_transcript_summaries",
+    "delivery_queue_entries",
     "worker_turn_tool_authorities",
     "worker_session_tool_operations",
     "migration_runs",
@@ -52,13 +56,12 @@ export const SCHEMA_MIGRATION_HISTORICAL_REPAIR_TABLES: Readonly<
   ],
 };
 
-// Source tables remain listed when a migration consumes and then drops them.
-// Preflight can check them; the finalizer skips tables absent after the cutover.
 const migrationTables: Readonly<
   Record<SchemaMigration["kind"], Readonly<Partial<Record<number, readonly string[]>>>>
 > = {
   agent: {
     ...SCHEMA_MIGRATION_BACKUP_TABLES.agent,
+    39: [],
     10: ["session_transcript_active_events", "session_transcript_index_state"],
     11: ["sessions", "conversations", "session_conversations"],
     13: ["transcript_rewrite_watermarks"],
@@ -97,12 +100,14 @@ const migrationTables: Readonly<
     ],
     24: ["session_nodes", "session_entry_snapshots"],
     25: [
+      "session_pending_inputs",
       "session_nodes",
       "session_windows",
       "session_key_contract",
       "session_canonical_validation_pending",
     ],
     26: ["session_nodes", "context_engine_turn_outbox", "transcript_events"],
+    43: ["session_pending_inputs"],
   },
   state: {
     ...SCHEMA_MIGRATION_BACKUP_TABLES.state,
@@ -160,6 +165,10 @@ const migrationTables: Readonly<
       ...indexStatistics,
     ],
     22: [
+      "worker_session_placements",
+      "meeting_transcript_sessions",
+      "meeting_transcript_summaries",
+      "delivery_queue_entries",
       "acp_sessions",
       "operator_approvals",
       "cron_run_receipts",
@@ -168,15 +177,33 @@ const migrationTables: Readonly<
       ...indexStatistics,
     ],
     24: ["task_runs", ...indexStatistics],
-    // v25 only advances the version fence; it has no row or table migration.
     25: [],
   },
 };
 
-/** Cumulative mutation scope; STRICT and index-repair owners check their actual rebuilds. */
 export function resolveSchemaMigrationIntegrityTables(
   migration: SchemaMigration,
 ): readonly string[] {
+  if (
+    migration.kind === "agent" &&
+    migration.foundVersion >= 38 &&
+    migration.foundVersion < migration.supportedVersion &&
+    migration.supportedVersion <= 40
+  ) {
+    return ["schema_meta"];
+  }
+  if (
+    migration.kind === "agent" &&
+    migration.foundVersion >= 40 &&
+    migration.foundVersion < migration.supportedVersion &&
+    migration.supportedVersion <= 42
+  ) {
+    return [
+      "schema_meta",
+      ...(migration.foundVersion < 41 ? ["session_transcript_active_event_facts"] : []),
+      ...(migration.supportedVersion >= 42 ? ["agent_tool_usage"] : []),
+    ];
+  }
   const tables = new Set(["schema_meta"]);
   if (migration.foundVersion === migration.supportedVersion) {
     for (const table of SCHEMA_MIGRATION_HISTORICAL_REPAIR_TABLES[migration.kind]) {
@@ -189,8 +216,10 @@ export function resolveSchemaMigrationIntegrityTables(
     }
   }
   if (migration.kind === "agent") {
-    for (const { tableName } of STARTUP_ADDITIVE_AGENT_COLUMN_DEFINITIONS) {
-      tables.add(tableName);
+    if (!migration.versionMigrationOnly) {
+      for (const { tableName } of STARTUP_ADDITIVE_AGENT_COLUMN_DEFINITIONS) {
+        tables.add(tableName);
+      }
     }
     if (migration.foundVersion < 20) {
       tables.add("board_widgets");

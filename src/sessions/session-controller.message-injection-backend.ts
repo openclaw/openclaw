@@ -1,19 +1,21 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { canSteerEmbeddedRunDuringCompaction } from "../agents/embedded-agent-runner/runs.probes.js";
+import { resolveEmbeddedRunCompactionSteeringRejection } from "../agents/embedded-agent-runner/runs.probes.js";
 import {
   bindMessageInjectionV2,
   createLegacyToolAuthorityQueuePreflight,
 } from "../agents/harness/tool-authority-preparation.js";
 import { createMessageInjectionAuthority } from "../auto-reply/reply/message-injection-authority.js";
-import { hasPromptImageInput } from "../media/prompt-image-input.js";
-import type {
-  ReplyBackendHandle,
-  ReplyBackendMessageInjection,
-  ReplyBackendQueueMessageOptions,
-  ReplyMessageInjectionOptions,
-  ReplyMessageInjectionResolution,
-  ReplyTurnParticipants,
-  ReplyToolAuthorityPreparation,
+import { promptAnswerMediaKind, promptInputMedia } from "../media/prompt-image-input.js";
+import {
+  replyMessageInjectionTargetOwner,
+  type ReplyMessageInjectionTarget,
+  type ReplyBackendHandle,
+  type ReplyBackendMessageInjection,
+  type ReplyBackendQueueMessageOptions,
+  type ReplyMessageInjectionOptions,
+  type ReplyMessageInjectionResolution,
+  type ReplyTurnParticipants,
+  type ReplyToolAuthorityPreparation,
 } from "./session-controller.contracts.js";
 import { resolveReplyBackendQueueMessageMismatch } from "./session-controller.message-injection-failure.js";
 
@@ -55,9 +57,6 @@ function resolveReplyBackendMessageInjection(
     cancelPendingUserInput: backend.cancelPendingUserInput?.bind(backend),
     prepareQueueMessage: legacy?.prepareQueueMessage,
     isAvailable: () => {
-      // Legacy handles already expose the only capability that matters here:
-      // queueMessage. Let the runtime accept or reject instead of guessing from
-      // unrelated token-stream state.
       return injection ? injection.isAvailable() : !backend.isStopped?.();
     },
     queueMessage: (text, options) => {
@@ -71,9 +70,9 @@ function resolveReplyBackendMessageInjection(
   };
 }
 
-/** The source and concrete execution owner compose their authority at the same V2 sink. */
 export function resolveReplyBackendMessageInjectionRejection(params: {
   sessionId: string;
+  directTurn?: boolean;
   backend: ReplyBackendHandle | undefined;
   canInject: () => boolean;
   toolAuthorityFingerprint?: string;
@@ -111,15 +110,23 @@ export function resolveReplyBackendMessageInjectionRejection(params: {
         backend && params.assertCurrent && backend.messageInjectionV2?.version !== 2
           ? "guarded_injection_unsupported"
           : "injection_unavailable",
+      runtimeReason: "injection_unsupported",
     };
   }
   try {
-    const compactionAllowsSteering = canSteerEmbeddedRunDuringCompaction(params.sessionId, backend);
-    if (!injection.isAvailable() || !compactionAllowsSteering) {
-      return { reason: "injection_unavailable" };
+    const runtimeReason = resolveEmbeddedRunCompactionSteeringRejection(params.sessionId, backend);
+    if (runtimeReason) {
+      return { reason: "injection_unavailable", runtimeReason };
+    }
+    if (!injection.isAvailable()) {
+      return { reason: "injection_unavailable", runtimeReason: "turn_not_steerable" };
     }
   } catch (error) {
-    return { reason: "injection_unavailable", errorMessage: String(error) };
+    return {
+      reason: "injection_unavailable",
+      runtimeReason: "availability_check_failed",
+      errorMessage: String(error),
+    };
   }
   if (
     backend.supportsCrossProfileSteering === false &&
@@ -128,8 +135,6 @@ export function resolveReplyBackendMessageInjectionRejection(params: {
     params.personalToolParticipant.operatorAuthority.profileId !==
       params.personalToolParticipants?.resolve(undefined, { allowTurnOwner: () => true })?.profileId
   ) {
-    // Question answers through injection also record participants. Leave another
-    // profile's input with followup custody before any question-only bypass.
     return { reason: "tool_authority_mismatch", backend };
   }
   const mismatch = resolveReplyBackendQueueMessageMismatch(backend, params.options, params);
@@ -142,8 +147,6 @@ export function resolveReplyBackendMessageInjectionRejection(params: {
   const pendingInputAuthorityProven =
     activeFingerprint !== undefined &&
     normalizeOptionalString(params.options?.pendingInputAuthorityFingerprint) === activeFingerprint;
-  // Hidden coordination can settle its own question, but cannot own the visible
-  // answer to a new human turn through ordinary steering.
   const hiddenPendingInputAuthorized =
     mismatch === "input_visibility_mismatch" &&
     params.options?.isInboundUserMessage === true &&
@@ -154,7 +157,7 @@ export function resolveReplyBackendMessageInjectionRejection(params: {
     ((mismatch === "tool_authority_mismatch" && pendingInputAuthorityProven) ||
       hiddenPendingInputAuthorized) &&
     params.allowPendingUserInputAnswer !== false &&
-    !hasPromptImageInput(params.options) &&
+    !promptAnswerMediaKind(params.options) &&
     injection.claimPendingUserInputAnswer
   ) {
     return {
@@ -176,9 +179,65 @@ export function resolveReplyBackendMessageInjectionRejection(params: {
         reason: mismatch,
         backend,
         cancelPendingUserInput:
-          mismatch !== "input_visibility_mismatch" || hiddenPendingInputAuthorized
+          (mismatch !== "input_visibility_mismatch" || hiddenPendingInputAuthorized) &&
+          (mismatch !== "tool_authority_mismatch" ||
+            pendingInputAuthorityProven ||
+            !promptInputMedia(params.options).audio)
             ? injection.cancelPendingUserInput
             : undefined,
       }
-    : { backend, injection, prepareQueueMessage: injection.prepareQueueMessage };
+    : {
+        backend,
+        injection,
+        prepareQueueMessage: injection.prepareQueueMessage,
+      };
+}
+
+export function canInjectReplyMessageTarget(
+  target: ReplyMessageInjectionTarget,
+  options?: ReplyMessageInjectionOptions,
+): boolean {
+  try {
+    if (options?.canAdmit?.() === false) {
+      return false;
+    }
+    const owner = target[replyMessageInjectionTargetOwner];
+    const {
+      toolAuthorityOverlay,
+      requesterToolAuthority,
+      toolAuthorityPreparation,
+      personalToolParticipant,
+      assertCurrent,
+      allowPendingUserInputAnswer,
+      inboundAudio,
+      canAdmit: _canAdmit,
+      allowCollaborativeSteering: _allowCollaborativeSteering,
+      ...backendOptions
+    } = options ?? {};
+    toolAuthorityPreparation?.compatAssertCurrent();
+    assertCurrent?.();
+    return (
+      "injection" in
+      owner.resolve({
+        options: {
+          ...backendOptions,
+          ...(requesterToolAuthority || toolAuthorityOverlay
+            ? {
+                toolAuthorityFingerprint: requesterToolAuthority
+                  ? owner.projectRequesterToolAuthorityFingerprint(requesterToolAuthority)
+                  : toolAuthorityOverlay &&
+                    owner.projectToolAuthorityFingerprint(toolAuthorityOverlay),
+              }
+            : {}),
+        },
+        requesterToolAuthority,
+        personalToolParticipant: toolAuthorityOverlay ?? personalToolParticipant,
+        inboundAudio,
+        allowPendingUserInputAnswer,
+        assertCurrent,
+      })
+    );
+  } catch {
+    return false;
+  }
 }

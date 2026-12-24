@@ -17,11 +17,53 @@ import {
   normalizeAgentId,
   parseAgentSessionKey,
 } from "../../lib/sessions/session-key.ts";
+import { peekPrewarmedChatSnapshot } from "./chat-snapshot-prewarm.ts";
 import type { SessionRouteContext as ApplicationContext } from "./route-loader-context.ts";
+import { resolveChatSnapshotKey } from "./session-snapshot-key.ts";
 
 export function sessionKeyUuid(sessionKey: string): string | null {
   const uuid = parseAgentSessionKey(sessionKey)?.rest.match(SESSION_UUID_SUFFIX_RE)?.[1];
   return uuid ? uuid.toLowerCase().replaceAll("-", "") : null;
+}
+
+export async function findSnapshotSessionReference(
+  context: ApplicationContext,
+  target: Extract<SessionPathTarget, { kind: "short" }>,
+): Promise<{ key: string; agentId: string } | undefined> {
+  const reference =
+    target.shortId.length === 32
+      ? target.shortId
+      : (parseAgentSessionKey(target.literalSessionKey)?.rest ?? target.shortId);
+  const uuid = reference.toLowerCase().replaceAll("-", "");
+  const entry = peekPrewarmedChatSnapshot();
+  if (!/^[0-9a-f]{32}$/u.test(uuid) || !entry) {
+    return undefined;
+  }
+  const key = entry.cacheKey.slice(entry.cacheKey.indexOf("\u0000") + 1);
+  if (sessionKeyUuid(key) !== uuid || parseAgentSessionKey(key)?.agentId !== target.agentId) {
+    return undefined;
+  }
+  const scopeKey = () =>
+    resolveChatSnapshotKey(
+      {
+        settings: context.gateway.connection,
+        client: context.gateway.snapshot.client,
+        agentsList: context.agents.state.agentsList,
+        hello: context.gateway.snapshot.hello,
+      },
+      { sessionKey: key },
+    );
+  if (scopeKey() !== entry.cacheKey) {
+    return undefined;
+  }
+  const revision = context.gateway.connectionRevision;
+  const { readPrewarmedChatSnapshot } = await import("./session-snapshot-store.ts");
+  const admitted = await readPrewarmedChatSnapshot(entry.cacheKey);
+  return admitted &&
+    scopeKey() === entry.cacheKey &&
+    context.gateway.connectionRevision === revision
+    ? { key, agentId: target.agentId }
+    : undefined;
 }
 
 export function findLocalSessionReference(
@@ -53,7 +95,6 @@ export function findLocalSessionReference(
   const slugMatches = slug
     ? matches.filter((row) => controlUiSessionSlug(row.displayName) === slug)
     : [];
-  // A stale name can narrow a short-id tie, but only slug matches resolve a slug-only URL.
   const narrowed = slugMatches.length || target.kind !== "short" ? slugMatches : matches;
   return narrowed.length === 1 ? narrowed[0] : undefined;
 }
@@ -61,6 +102,7 @@ export function findLocalSessionReference(
 type CachedShortSession = {
   sessionKey: string;
   row?: GatewaySessionRow;
+  fromCurrentNavigation: boolean;
 };
 
 export function findCachedShortSession(
@@ -70,13 +112,14 @@ export function findCachedShortSession(
 ): CachedShortSession | undefined {
   const search = new URLSearchParams(location.search);
   const locationKey = search.get(SESSION_NAVIGATION_KEY_PARAM)?.trim();
-  const handoffKey = consumeSessionNavigationHandoff(context.gateway, location.pathname);
+  const handoffKey = consumeSessionNavigationHandoff(
+    context.gateway,
+    location.pathname,
+  )?.sessionKey;
   const carriedKey = locationKey ?? handoffKey;
   const carriedByCurrentNavigation = Boolean(handoffKey && handoffKey === carriedKey);
   if (carriedKey) {
     const preserveHandoffForCanonicalReload = () => {
-      // Navigation-key cleanup can precede the pane consuming its draft/focus
-      // hint. Carry this validated key through both same-connection reloads.
       if (locationKey || search.get("draft") || search.get(SESSION_COMPOSER_FOCUS_PARAM) === "1") {
         prepareSessionNavigationHandoff(context.gateway, location.pathname, carriedKey);
       }
@@ -84,7 +127,11 @@ export function findCachedShortSession(
     const carried = findUiSessionRow(context, carriedKey, target.agentId);
     if (carried && findLocalSessionReference([carried], target)) {
       preserveHandoffForCanonicalReload();
-      return { sessionKey: carried.key, row: carried };
+      return {
+        sessionKey: carried.key,
+        row: carried,
+        fromCurrentNavigation: carriedByCurrentNavigation,
+      };
     }
     const carriedUuid = sessionKeyUuid(carriedKey);
     const carriedAgentId = parseAgentSessionKey(carriedKey)?.agentId;
@@ -95,7 +142,7 @@ export function findCachedShortSession(
       normalizeAgentId(carriedAgentId) === normalizeAgentId(target.agentId)
     ) {
       preserveHandoffForCanonicalReload();
-      return { sessionKey: carriedKey };
+      return { sessionKey: carriedKey, fromCurrentNavigation: true };
     }
   }
   return undefined;

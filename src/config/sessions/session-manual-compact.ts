@@ -1,5 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { publishCommittedSessionIdentity } from "./session-accessor.sqlite-identity.js";
+import { createSessionIdentityResultPublisher } from "./session-accessor.sqlite-identity.js";
 import {
   toDatabaseOptions,
   type ResolvedTranscriptScope,
@@ -18,7 +18,6 @@ import {
   type SessionSourceValidation,
 } from "./session-source-authority.js";
 
-/** Keep the admitted physical owner and host authority until the combined write settles. */
 export function trimSessionTranscriptInWorker(
   scope: ResolvedTranscriptScope & { path: string },
   input: Pick<ManualCompactInput, "maxLines" | "nowMs" | "entries">,
@@ -73,17 +72,6 @@ export function trimSessionTranscriptInWorker(
           },
         }),
       ),
-    onCommitted(candidate, published, identity) {
-      if (published) {
-        publishCommittedSessionIdentity(
-          scope.agentId,
-          identity,
-          published.previous,
-          published.current,
-          published.prepared,
-        );
-      }
-      return candidate.result;
-    },
+    onCommitted: createSessionIdentityResultPublisher(scope),
   });
 }

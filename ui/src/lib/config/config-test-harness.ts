@@ -3,6 +3,7 @@ import { createDeferred as deferred } from "../../../../test/helpers/promise.js"
 import type { GatewayBrowserClient, GatewayHelloOk } from "../../api/gateway.ts";
 import type { ApplicationGatewayPhase } from "../../app/gateway.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
+import { configSnapshot } from "./config-snapshot.test-support.ts";
 import { createRuntimeConfigCapability } from "./runtime-config-capability.ts";
 
 export const CONFIG_FORM_AUTO_SAVE_DEBOUNCE_MS = 800;
@@ -55,7 +56,6 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-/** Simple hash-tracking config.get/config.set/config.apply mock gateway. */
 export function createConfigServerMock() {
   let hashCounter = 1;
   let appliedHash = "hash-1";
@@ -81,7 +81,6 @@ export function createConfigServerMock() {
       if (method === "config.apply") {
         appliedHash = `hash-${hashCounter}`;
       }
-      // Like the real gateway: ack with the persisted snapshot hash.
       return { config: JSON.parse(storedRaw), hash: `hash-${hashCounter}` };
     }
     return {};
@@ -89,10 +88,6 @@ export function createConfigServerMock() {
   return { request, submissions, currentHash: () => `hash-${hashCounter}` };
 }
 
-/**
- * createConfigServerMock variant whose FIRST config.set stays pending until
- * `firstSet` resolves — for exercising mid-flight edits/reverts/teardown.
- */
 export function createDeferredSetServerMock(firstAckConfig?: Record<string, unknown>) {
   const firstSet = deferred<unknown>();
   let hashCounter = 1;
@@ -101,13 +96,13 @@ export function createDeferredSetServerMock(firstAckConfig?: Record<string, unkn
   const applySubmissions: Array<{ raw: string; baseHash: string }> = [];
   const request = vi.fn((method: string, params?: unknown) => {
     if (method === "config.get") {
-      return Promise.resolve({
-        config: JSON.parse(storedRaw) as Record<string, unknown>,
-        raw: storedRaw,
-        hash: `hash-${hashCounter}`,
-        valid: true,
-        issues: [],
-      });
+      return Promise.resolve(
+        configSnapshot(
+          JSON.parse(storedRaw) as Record<string, unknown>,
+          `hash-${hashCounter}`,
+          storedRaw,
+        ),
+      );
     }
     if (method === "config.set") {
       const { raw, baseHash } = params as { raw: string; baseHash: string };

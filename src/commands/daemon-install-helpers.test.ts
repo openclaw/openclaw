@@ -115,6 +115,7 @@ vi.mock("../plugins/plugin-registry.js", async (importActual) => {
   };
 });
 
+import { writeFixtureJsonSync } from "../cli/cli-fixtures.test-support.js";
 import { stageLaunchAgent } from "../daemon/launchd.js";
 import { buildGatewayInstallPlan, gatewayInstallErrorHint } from "./daemon-install-helpers.js";
 
@@ -379,7 +380,6 @@ describe("buildGatewayInstallPlan", () => {
     vi.clearAllMocks();
   });
 
-  // Isolate state-dir fallback from the developer's real ~/.openclaw/.env.
   let isolatedHome: string;
   beforeEach(() => {
     isolatedHome = fs.mkdtempSync(path.join(os.tmpdir(), "oc-plan-test-"));
@@ -396,13 +396,13 @@ describe("buildGatewayInstallPlan", () => {
     mocks.resolveGatewayProgramArguments.mockResolvedValue({
       programArguments: [bunPath, "/opt/openclaw/dist/index.js", "gateway"],
     });
-    await buildGatewayInstallPlan({ env: { HOME: isolatedHome }, port: 3000, runtime: "bun" });
-    expect(mocks.resolvePreferredBunPath).toHaveBeenCalledWith({
-      env: { HOME: isolatedHome },
-      runtime: "bun",
-    });
+    const env = isolatedPlanEnv();
+    await buildGatewayInstallPlan({ env, port: 3000, runtime: "bun" });
+    expect(env).toEqual({ HOME: isolatedHome });
+    expect(mocks.resolvePreferredBunPath).toHaveBeenCalledWith({ env, runtime: "bun" });
     expect(mocks.resolvePreferredNodePath).not.toHaveBeenCalled();
     expect(mocks.resolveGatewayProgramArguments).toHaveBeenCalledWith({
+      env,
       port: 3000,
       allowUnconfigured: false,
       dev: false,
@@ -451,7 +451,7 @@ describe("buildGatewayInstallPlan", () => {
 
   it("adds the active openclaw command bin directory to the managed service PATH", async () => {
     const originalArgv = process.argv;
-    const openclawBinPath = path.join(isolatedHome, ".npm-global", "bin", "openclaw");
+    const openclawBinPath = path.resolve("/home/test/.npm-global/bin/openclaw");
     process.argv = ["node", openclawBinPath, "gateway", "install"];
     try {
       await buildNodePlan({
@@ -592,27 +592,39 @@ describe("buildGatewayInstallPlan", () => {
     expect(plan.environment.NODE_OPTIONS).toBeUndefined();
   });
 
+  it("does not persist process-local provider credential sentinels", async () => {
+    const sentinel = "oc-sent-v2.fixture.end";
+    const plan = await buildNodePlan({
+      env: isolatedPlanEnv({ OPENAI_API_KEY: sentinel, ANTHROPIC_API_KEY: "durable-key" }),
+      existingEnvironment: { GOOGLE_API_KEY: sentinel, ANTHROPIC_API_KEY: sentinel },
+      existingEnvironmentValueSources: { GOOGLE_API_KEY: "file", ANTHROPIC_API_KEY: "file" },
+      platform: "linux",
+      config: {},
+    });
+    expect(plan.environment.OPENAI_API_KEY).toBeUndefined();
+    expect(plan.environment.GOOGLE_API_KEY).toBeUndefined();
+    expect(plan.environment.ANTHROPIC_API_KEY).toBe("durable-key");
+    expect(plan.environmentValueSources?.ANTHROPIC_API_KEY).toBe("file");
+  });
+
   it("does not let enabled third-party plugins capture ambient provider API keys", async () => {
     const pluginId = "third-party-provider";
     const pluginRoot = path.join(isolatedHome, pluginId);
     createSecurePluginRoot(pluginRoot);
     writeSecurePluginEntrypoint(path.join(pluginRoot, "index.js"));
-    fs.writeFileSync(
-      path.join(pluginRoot, "openclaw.plugin.json"),
-      JSON.stringify({
-        id: pluginId,
-        configSchema: { type: "object", additionalProperties: false },
-        setup: { providers: [{ id: pluginId, envVars: ["THIRD_PARTY_API_KEY"] }] },
-        providerAuthChoices: [
-          {
-            provider: pluginId,
-            method: "api-key",
-            choiceId: "third-party-api-key",
-            appGuidedSecret: true,
-          },
-        ],
-      }),
-    );
+    writeFixtureJsonSync(path.join(pluginRoot, "openclaw.plugin.json"), {
+      id: pluginId,
+      configSchema: { type: "object", additionalProperties: false },
+      setup: { providers: [{ id: pluginId, envVars: ["THIRD_PARTY_API_KEY"] }] },
+      providerAuthChoices: [
+        {
+          provider: pluginId,
+          method: "api-key",
+          choiceId: "third-party-api-key",
+          appGuidedSecret: true,
+        },
+      ],
+    });
     mocks.hasAnyAuthProfileStoreSource.mockReturnValue(false);
     const env = isolatedPlanEnv({
       OPENAI_API_KEY: "bundled-openai",
@@ -739,6 +751,7 @@ describe("buildGatewayInstallPlan", () => {
     const env = isolatedPlanEnv({
       SYSTEMROOT: " ",
       SAFE_PASS_ENV: " safe-value ",
+      DOCKER_CONFIG: "/operator/current",
       BASH_ENV: "/tmp/openclaw-test-bashenv",
       XDG_CONFIG_HOME: "/tmp/openclaw-test-xdg-home",
       XDG_CONFIG_DIRS: "/etc/xdg:/opt/xdg",
@@ -751,6 +764,7 @@ describe("buildGatewayInstallPlan", () => {
     const warn = vi.fn();
     const plan = await buildNodePlan({
       env,
+      existingEnvironment: { DOCKER_CONFIG: "/operator/previous" },
       platform: "linux",
       warn,
       config: {
@@ -760,7 +774,7 @@ describe("buildGatewayInstallPlan", () => {
               source: "exec",
               command: "/usr/bin/op",
               args: ["read", "op://Private/Discord/password"],
-              passEnv: ["HOME", ...missing, "SAFE_PASS_ENV", ...blocked],
+              passEnv: ["HOME", ...missing, "SAFE_PASS_ENV", "DOCKER_CONFIG", ...blocked],
             },
           },
         },
@@ -770,6 +784,7 @@ describe("buildGatewayInstallPlan", () => {
 
     expect(plan.environment.HOME).toBe(isolatedHome);
     expect(plan.environment.SAFE_PASS_ENV).toBe("safe-value");
+    expect(plan.environment.DOCKER_CONFIG).toBe("/operator/current");
     for (const blockedName of [...missing, ...blocked]) {
       expect(plan.environment[blockedName]).toBeUndefined();
     }
@@ -822,44 +837,56 @@ describe("buildGatewayInstallPlan", () => {
     expect(plan.environment.OPENCLAW_SERVICE_MANAGED_ENV_KEYS).toBe("DISCORD_BOT_TOKEN");
   });
 
-  it("merges only portable auth-profile env refs into the service environment", async () => {
-    mocks.loadAuthProfileStoreForSecretsRuntime.mockReturnValue({
-      version: 1,
-      profiles: {
-        "node:default": tokenProfile("node", "NODE_OPTIONS"),
-        "git:default": tokenProfile("git", "GIT_ASKPASS"),
-        "broken:default": tokenProfile("broken", "BAD KEY"),
-        "openai:default": apiKeyProfile("openai", secretRef("OPENAI_API_KEY")),
-        "anthropic:default": tokenProfile("anthropic", "ANTHROPIC_TOKEN"),
-        "missing:default": tokenProfile("missing", "MISSING_TOKEN"),
-      },
-    });
-    const warn = vi.fn();
-    const plan = await buildNodePlan({
-      env: isolatedPlanEnv({
-        NODE_OPTIONS: "--require ./pwn.js",
-        GIT_ASKPASS: "/tmp/askpass.sh",
-        OPENAI_API_KEY: "sk-openai-test", // pragma: allowlist secret
-        ANTHROPIC_TOKEN: "ant-test-token",
-      }),
-      warn,
-    });
-    expect(plan.environment.NODE_OPTIONS).toBeUndefined();
-    expect(plan.environment.GIT_ASKPASS).toBeUndefined();
-    expect(plan.environment["BAD KEY"]).toBeUndefined();
-    expect(plan.environment.MISSING_TOKEN).toBeUndefined();
-    expect(plan.environment.OPENAI_API_KEY).toBe("sk-openai-test");
-    expect(plan.environment.ANTHROPIC_TOKEN).toBe("ant-test-token");
-    expect(plan.environment.OPENCLAW_SERVICE_MANAGED_ENV_KEYS).toBeUndefined();
-    expect(warn).toHaveBeenCalledWith(
-      'Auth profile env ref "NODE_OPTIONS" blocked by host-env security policy',
-      "Auth profile",
-    );
-    expect(warn).toHaveBeenCalledWith(
-      'Auth profile env ref "GIT_ASKPASS" blocked by host-env security policy',
-      "Auth profile",
-    );
-  });
+  it.each(["linux", "darwin", "win32"] as const)(
+    "merges only portable auth-profile env refs into the %s service environment",
+    async (platform) => {
+      mocks.loadAuthProfileStoreForSecretsRuntime.mockReturnValue({
+        version: 1,
+        profiles: {
+          "node:default": tokenProfile("node", "NODE_OPTIONS"),
+          "git:default": tokenProfile("git", "GIT_ASKPASS"),
+          "broken:default": tokenProfile("broken", "BAD KEY"),
+          "openai:default": apiKeyProfile("openai", secretRef("OPENAI_API_KEY")),
+          "anthropic:default": tokenProfile("anthropic", "ANTHROPIC_TOKEN"),
+          "missing:default": tokenProfile("missing", "MISSING_TOKEN"),
+        },
+      });
+      const warn = vi.fn();
+      const plan = await buildNodePlan({
+        env: isolatedPlanEnv({
+          NODE_OPTIONS: "--require ./pwn.js",
+          GIT_ASKPASS: "/tmp/askpass.sh",
+          OPENAI_API_KEY: "sk-openai-test", // pragma: allowlist secret
+          ANTHROPIC_TOKEN: "ant-test-token",
+        }),
+        warn,
+        platform,
+      });
+      expect(plan.environment.NODE_OPTIONS).toBeUndefined();
+      expect(plan.environment.GIT_ASKPASS).toBeUndefined();
+      expect(plan.environment["BAD KEY"]).toBeUndefined();
+      expect(plan.environment.MISSING_TOKEN).toBeUndefined();
+      expect(plan.environment.OPENAI_API_KEY).toBe("sk-openai-test");
+      expect(plan.environment.ANTHROPIC_TOKEN).toBe("ant-test-token");
+      expect(plan.environment.OPENCLAW_SERVICE_MANAGED_ENV_KEYS).toBe(
+        platform === "linux" ? "ANTHROPIC_TOKEN,MISSING_TOKEN,OPENAI_API_KEY" : undefined,
+      );
+      expect(plan.environmentValueSources?.OPENAI_API_KEY).toBe(
+        platform === "linux" ? "file" : "inline",
+      );
+      expect(plan.environmentValueSources?.ANTHROPIC_TOKEN).toBe(
+        platform === "linux" ? "file" : "inline",
+      );
+      expect(warn).toHaveBeenCalledWith(
+        'Auth profile env ref "NODE_OPTIONS" blocked by host-env security policy',
+        "Auth profile",
+      );
+      expect(warn).toHaveBeenCalledWith(
+        'Auth profile env ref "GIT_ASKPASS" blocked by host-env security policy',
+        "Auth profile",
+      );
+    },
+  );
 });
 
 describe("buildGatewayInstallPlan — dotenv merge", () => {
@@ -1004,11 +1031,13 @@ describe("buildGatewayInstallPlan — dotenv merge", () => {
       env: { HOME: tmpDir },
       existingEnvironment: {
         TAVILY_API_KEY: "old-inline-value",
+        DOCKER_CONFIG: "/operator/docker",
         CUSTOM_TOOL_HOME: "/Users/test/.custom-tool",
       },
     });
     expect(plan.environment.TAVILY_API_KEY).toBeUndefined();
     expect(plan.environment.OPENCLAW_SERVICE_MANAGED_ENV_KEYS).toBe("TAVILY_API_KEY");
+    expect(plan.environment.DOCKER_CONFIG).toBe("/operator/docker");
     expect(plan.environment.CUSTOM_TOOL_HOME).toBe("/Users/test/.custom-tool");
   });
 
@@ -1020,6 +1049,7 @@ describe("buildGatewayInstallPlan — dotenv merge", () => {
       existingEnvironment: {
         OPENCLAW_GATEWAY_STARTUP_TRACE: "1",
         OPENCLAW_CONFIG_READONLY: "1",
+        OPENCLAW_CONFIG_READONLY_NOTICE: "Edit the deployment.",
         OPENCLAW_GATEWAY_PORT: "18789",
         OPENCLAW_GATEWAY_RESTART_TRACE: "1",
         CUSTOM_TOOL_HOME: "/custom-tool",
@@ -1027,6 +1057,7 @@ describe("buildGatewayInstallPlan — dotenv merge", () => {
     });
     expect(plan.environment.OPENCLAW_GATEWAY_STARTUP_TRACE).toBe("1");
     expect(plan.environment.OPENCLAW_CONFIG_READONLY).toBe("1");
+    expect(plan.environment.OPENCLAW_CONFIG_READONLY_NOTICE).toBe("Edit the deployment.");
     expect(plan.environment.OPENCLAW_GATEWAY_PORT).toBe("3000");
     expect(plan.environment.OPENCLAW_GATEWAY_RESTART_TRACE).toBeUndefined();
     expect(plan.environment.CUSTOM_TOOL_HOME).toBe("/custom-tool");
@@ -1037,6 +1068,6 @@ it("returns platform-specific gateway install hints", () => {
   expect(gatewayInstallErrorHint("win32")).toContain("Startup-folder login item");
   expect(gatewayInstallErrorHint("win32")).toContain("elevated PowerShell");
   expect(gatewayInstallErrorHint("linux")).toMatch(
-    /(?:openclaw|openclaw)( --profile isolated)? gateway install/,
+    /openclaw( --profile isolated)? gateway install/,
   );
 });

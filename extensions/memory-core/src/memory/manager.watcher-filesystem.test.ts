@@ -12,15 +12,11 @@ import {
 import { MEMORY_INDEX_CHUNKS_TABLE } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import {
-  configureMemoryCoreDreamingStateForTests,
-  resetMemoryCoreDreamingStateForTests,
-} from "../test-helpers.js";
+import { configureMemoryCoreStateForTests, resetMemoryCoreStateForTests } from "../test-helpers.js";
 import { runInMemoryTestBackgroundContext } from "./background-context.test-support.js";
 import { MemoryFileWatcher } from "./file-watcher.js";
 import { MemoryIndexManager } from "./manager.js";
 
-// Keep owner fault injection in this process; real worker transport has separate coverage.
 vi.mock("./local-file-watcher.js", async (original) => {
   const watcher = await import("./file-watcher.js");
   return {
@@ -53,7 +49,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
   vi.useRealTimers();
   vi.unstubAllEnvs();
-  resetMemoryCoreDreamingStateForTests();
+  resetMemoryCoreStateForTests();
   await state.cleanup();
 });
 const expectClosed = () =>
@@ -71,7 +67,6 @@ it("indexes real edits, deletion and root replacement, then joins every subscrip
   const visited = new Set<string>();
   const bootstrap = createDeferred<void>();
   const originalWatch = observation.watch;
-  // Drive guarded scans explicitly so native hints cannot race the frozen settling clock.
   vi.spyOn(observation, "watch").mockImplementation((authority, options) => {
     contexts.push(turn.getStore());
     const subscription = originalWatch(authority, {
@@ -92,7 +87,7 @@ it("indexes real edits, deletion and root replacement, then joins every subscrip
     subscriptions.push(subscription);
     return subscription;
   });
-  await configureMemoryCoreDreamingStateForTests(state.env);
+  await configureMemoryCoreStateForTests(state.env);
   const memory = path.join(state.workspaceDir, "memory");
   const note = path.join(memory, "note.md");
   const unrelated = path.join(state.workspaceDir, "unrelated", "nested");
@@ -150,35 +145,21 @@ it("indexes real edits, deletion and root replacement, then joins every subscrip
     ...files,
   ];
   expect(rows.all()).toEqual(expected([{ path: "memory/note.md", text: "Amethyst sentinel." }]));
-  let indexed = createDeferred<void>();
-  const sync = manager.sync.bind(manager);
-  vi.spyOn(manager, "sync").mockImplementation(async (options) => {
-    try {
-      await sync(options);
-      if (options?.reason === "watch") {
-        indexed.resolve();
-      }
-    } catch (error) {
-      indexed.reject(error);
-      throw error;
-    }
-  });
+  const idle = () =>
+    (manager as unknown as { awaitManagerIdle(): Promise<void> }).awaitManagerIdle();
   const flush = async (files: Array<{ path: string; text: string }>) => {
-    indexed = createDeferred<void>();
     await Promise.all(
       subscriptions
         .filter((entry) => entry.health().state !== "closed")
         .map((entry) => entry.reconcile()),
     );
     await vi.advanceTimersByTimeAsync(debounceMs);
-    await indexed.promise;
-    // Read published rows directly: search could repair a broken watcher itself.
-    expect(rows.all()).toEqual(expected(files));
+    await vi.waitFor(() => expect(rows.all()).toEqual(expected(files)));
+    await idle();
   };
-  // Join the actual bootstrap invalidation; an unchanged reconcile emits no callback.
   await bootstrap.promise;
   await vi.advanceTimersByTimeAsync(debounceMs);
-  await indexed.promise;
+  await idle();
   expect(rows.all()).toEqual(expected([{ path: "memory/note.md", text: "Amethyst sentinel." }]));
   await fs.writeFile(note, "Cobalt sentinel after edit.");
   await flush([{ path: "memory/note.md", text: "Cobalt sentinel after edit." }]);

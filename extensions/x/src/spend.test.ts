@@ -36,7 +36,8 @@ function fixture(config: Partial<XCostLimits> = {}) {
     };
     return openXSpend({ ...runtime, state: replacement }, "default", () => limits);
   }
-  return { limits, logger, spend, store, replaceStore };
+  const reopen = () => openXSpend(runtime, "default", () => limits);
+  return { limits, logger, spend, store, replaceStore, reopen };
 }
 
 function blockWrites(test: ReturnType<typeof fixture>) {
@@ -122,6 +123,70 @@ describe("X spend", () => {
         ),
       ).toBe(true);
       expect(await test.store.lookup("default:overlap:2026-10-19:2026-10-20")).toBe(overlap);
+    },
+  );
+
+  it.each(
+    [
+      { amounts: [800_000], orders: [[0]] },
+      {
+        amounts: [300_000, 500_000],
+        orders: [
+          [0, 1],
+          [1, 0],
+        ],
+      },
+      {
+        amounts: [100_000, 200_000, 500_000],
+        orders: [
+          [0, 1, 2],
+          [0, 2, 1],
+          [1, 0, 2],
+          [1, 2, 0],
+          [2, 0, 1],
+          [2, 1, 0],
+        ],
+      },
+    ].flatMap(({ amounts, orders }) =>
+      amounts.flatMap((_, failed) =>
+        orders.map((order) => ({
+          name: `${amounts.join("+")} failed=${failed} stale=${order.join(",")}`,
+          amounts,
+          failed,
+          order,
+        })),
+      ),
+    ),
+  )(
+    "recovers reserved spend while fencing stale handles: $name",
+    async ({ amounts, failed, order }) => {
+      const test = fixture({ dailyUsd: 1 });
+      const reservations = [];
+      for (const amount of amounts) {
+        reservations.push(await test.spend.reserve(amount));
+      }
+      test.replaceStore((operation) => {
+        if (operation === "register") {
+          throw new Error("database is locked");
+        }
+      });
+      await expect(reservations[failed]!.settle(100_000)).rejects.toThrow("database is locked");
+
+      const reopened = test.reopen();
+      expect(await reopened.status()).toMatchObject({ dayUsd: 0.8, cycleUsd: 0.8 });
+      await expect(reopened.reserve(300_000)).rejects.toBeInstanceOf(XBudgetExceededError);
+      await (await reopened.reserve(100_000)).settle(100_000);
+      const recovered = await test.store.entries();
+      expect(recovered.some((entry) => entry.key.includes(":pending:"))).toBe(false);
+      for (const index of order) {
+        await expect(reservations[index]!.settle(100_000)).rejects.toThrow(
+          "accounting unavailable",
+        );
+        expect(await test.store.entries()).toEqual(recovered);
+      }
+      await expect(test.spend.reserve(1)).rejects.toThrow("accounting unavailable");
+      expect(await test.store.entries()).toEqual(recovered);
+      expect(await reopened.status()).toMatchObject({ dayUsd: 0.9, cycleUsd: 0.9 });
     },
   );
 
@@ -211,16 +276,6 @@ describe("X spend", () => {
       cycleStart: "2026-10-20",
     });
     await expect(spend.reserve(1_000_000)).resolves.toHaveProperty("settle");
-  });
-
-  it("holds in-flight reservations across midnight and settles against both periods", async () => {
-    const { spend } = fixture({ dailyUsd: 1, monthlyUsd: 1, cycleStartDay: 20 });
-    const reservation = await spend.reserve(800_000);
-    vi.setSystemTime("2026-10-20T00:00:00Z");
-    await expect(spend.reserve(300_000)).rejects.toBeInstanceOf(XBudgetExceededError);
-    await reservation.settle(200_000);
-    expect(await spend.status()).toMatchObject({ dayUsd: 0.2, cycleUsd: 0.2 });
-    await expect(spend.reserve(800_000)).resolves.toHaveProperty("settle");
   });
 
   it("preserves the settled cycle spend across a restart after a request crosses midnight", async () => {

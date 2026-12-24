@@ -9,19 +9,21 @@ import {
   type ComputerToolOptions,
   createVisionComputerTool,
   EFFECTIVE_REF_WIDTH,
+  gatewayComputerStatusMock,
   listNodesMock,
   macComputerNode,
   readFrameId,
   readLastComputerActParams,
   resetComputerToolMocks,
   screenshotPayload,
+  sleepMock,
   TINY_PNG_BASE64,
 } from "./computer-tool.test-helpers.js";
 
 const INVALID_SCROLL_AMOUNT = /scrollAmount must be a positive integer/;
 const INVALID_HOLD_DURATION = /duration must be >0 and <=10 seconds/;
 
-function expectedAct(action: string, fields: Record<string, unknown> = {}) {
+function expectedAct(action: string, fields: Record<string, unknown>) {
   return { action, screenIndex: 0, refWidth: EFFECTIVE_REF_WIDTH, ...fields };
 }
 
@@ -152,6 +154,28 @@ async function executeComputerAction(params: Record<string, unknown>) {
 
 describe("createComputerTool v1 execution", () => {
   beforeEach(resetComputerToolMocks);
+
+  it.each([false, true])(
+    "accepts older-node cursor receipts (JSON string: %s)",
+    async (encoded) => {
+      const receipt = { ok: true, cursorX: 12.5, cursorY: -4 };
+      callGatewayToolMock.mockImplementation(async (_method, _opts, body) => {
+        if ((body as ComputerActBody).command === COMPUTER_ACT_COMMAND) {
+          return { payload: encoded ? JSON.stringify(receipt) : receipt };
+        }
+        throw new Error("fixture capture unavailable");
+      });
+
+      const result = await createVisionComputerTool().execute("act", { action: "key", text: "a" });
+
+      expect(result.details).toMatchObject({ action: "key", result: receipt });
+      expect(result.content).toContainEqual({
+        type: "text",
+        text: `${JSON.stringify({ action: "key", ...receipt })}\nfollow-up screenshot failed: fixture capture unavailable`,
+      });
+      expect(computerActBodies()).toHaveLength(1);
+    },
+  );
 
   it.each([
     [
@@ -410,13 +434,22 @@ describe("createComputerTool v1 execution", () => {
   });
 
   it.each<InvalidCase>([
+    ["empty text", { action: "type", text: "" }, /text required for type/],
+    ["missing coordinate", { action: "left_click" }, /coordinate.*required/],
     invalidScrollCase("zero scroll amount", 0),
     invalidScrollCase("string scroll amount", "many"),
     ["missing scroll direction", { action: "scroll" }, /scrollDirection/],
     invalidHoldCase("oversized hold duration", 11),
-  ])("rejects invalid %s before invoking the node", async (_label, params, error) => {
-    await expect(createVisionComputerTool().execute("call", params)).rejects.toThrow(error);
+    ["boolean wait duration", { action: "wait", duration: true }, /duration must be 0-100 seconds/],
+  ])("rejects invalid %s before desktop discovery", async (_label, params, error) => {
+    const tool = createVisionComputerTool();
+    for (const target of [undefined, "node", "gateway"] as const) {
+      await expect(tool.execute("call", { ...params, target })).rejects.toThrow(error);
+    }
+    expect(listNodesMock).not.toHaveBeenCalled();
+    expect(gatewayComputerStatusMock).not.toHaveBeenCalled();
     expect(callGatewayToolMock).not.toHaveBeenCalled();
+    expect(sleepMock).not.toHaveBeenCalled();
   });
 
   it("refuses to arm coordinates from a snapshot without physical display identity", async () => {

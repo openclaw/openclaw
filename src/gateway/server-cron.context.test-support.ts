@@ -2,16 +2,19 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import {
-  captureGatewayToolCallerAssertion,
+  getGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
 } from "../agents/tools/gateway-caller-context.js";
 import { getInProcessGatewayToolContext } from "../agents/tools/in-process-gateway.js";
 import { setRuntimeConfigSnapshot, type OpenClawConfig } from "../config/config.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import {
+  composePreparedOnlySessionSource,
+  type SessionSourceAssertion,
+} from "../config/sessions/session-source-authority.js";
 import { refreshCronScheduler } from "../cron/service/scheduler-actor.js";
 import type { CronServiceState } from "../cron/service/state.js";
 import type { CronJobCreate } from "../cron/types.js";
-import type { HeartbeatRunResult } from "../infra/heartbeat-wake.js";
 import {
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayRequestScope,
@@ -19,6 +22,12 @@ import {
 import { getSpawnBroker, runWithSpawnBroker } from "../process/spawn-broker/context.js";
 import { useSpawnBrokerTestFixture } from "../process/spawn-broker/host.test-support.js";
 import { AsyncWorkScope, trackAsyncWork } from "../shared/async-work-scope.js";
+import {
+  preparePendingAgentDatabase,
+  recordAgentDatabaseAdmissions,
+  type AgentDatabaseAdmissionRefusal,
+} from "../state/agent-database-admission.js";
+import * as stateDatabasePaths from "../state/openclaw-state-db.paths.js";
 import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
@@ -36,7 +45,16 @@ export type AddCronJob = (
   overrides?: CronJobOverrides,
 ) => ReturnType<CronFixture["cron"]["add"]>;
 type GatewayCronContextTestHarness = {
-  createCronConfig: (name: string) => OpenClawConfig;
+  createCronConfig: (name: string, overrides?: OpenClawConfig) => OpenClawConfig;
+  createMultiAgentConfig: (name: string) => OpenClawConfig;
+  withCronService: (
+    cfg: OpenClawConfig,
+    run: (state: CronFixture) => void | Promise<void>,
+  ) => Promise<void>;
+  finishedEvent: (jobId?: string) => Record<string, unknown> | undefined;
+  legacyEventMocks: {
+    enqueue: typeof import("../infra/system-events.js").enqueueSystemEvent;
+  };
   createCronService: (
     cfg: OpenClawConfig,
     overrides?: Partial<
@@ -52,26 +70,39 @@ type GatewayCronContextTestHarness = {
       implementation: () => Promise<{ status: "ok"; summary: string }>,
     ) => unknown;
   };
-  requestHeartbeatAndWaitMock: {
-    mockImplementationOnce: (implementation: () => Promise<HeartbeatRunResult>) => unknown;
+  runCronSessionTurnMock: {
+    mockImplementationOnce: (implementation: () => Promise<{ status: "ok" }>) => unknown;
   };
+  enqueueSessionEventMock: typeof import("../auto-reply/reply/session-event-handoff.js").enqueueSessionEventForHost;
 };
 
 export function registerGatewayCronContextTests({
   createCronConfig,
+  createMultiAgentConfig,
+  withCronService,
+  finishedEvent,
+  legacyEventMocks,
   createCronService,
   getCronState,
   addAgentTurnJob,
   addSystemEventJob,
   loadConfigMock,
   runCronIsolatedAgentTurnMock,
-  requestHeartbeatAndWaitMock,
+  runCronSessionTurnMock,
+  enqueueSessionEventMock,
 }: GatewayCronContextTestHarness) {
   const createBroker = useSpawnBrokerTestFixture(afterEach);
   function config(name: string) {
     const cfg = createCronConfig(name);
     loadConfigMock.mockReturnValue(cfg);
     return cfg;
+  }
+  function expectWake(text: string, route: Record<string, unknown>) {
+    expect(enqueueSessionEventMock).toHaveBeenCalledExactlyOnceWith(
+      text,
+      expect.objectContaining({ source: "cron", ...route }),
+    );
+    expect(legacyEventMocks.enqueue).not.toHaveBeenCalled();
   }
   function timedConfig(name: string, hour: string) {
     vi.useFakeTimers();
@@ -101,17 +132,21 @@ export function registerGatewayCronContextTests({
   ) {
     const caller = {
       active: true,
-      assertCurrent: captureGatewayToolCallerAssertion(),
+      assertCurrent: composePreparedOnlySessionSource(getGatewayToolCallerIdentity()),
       run<T>(run: () => T) {
         return withGatewayToolCallerIdentity(
           {
             agentId: "main",
             sessionKey: `agent:main:${name}`,
             operationalRunInstance: { runId: name, instanceId: `${name}-instance` },
-            receiptAuthority: () => caller.active,
+            receiptAuthority: () => {
+              if (!caller.active) {
+                throw new Error("agent tool caller authority is no longer active");
+              }
+            },
           },
           () => {
-            caller.assertCurrent = captureGatewayToolCallerAssertion();
+            caller.assertCurrent = composePreparedOnlySessionSource(getGatewayToolCallerIdentity());
             return withPluginRuntimeGatewayRequestScope(scope, run);
           },
         );
@@ -119,6 +154,85 @@ export function registerGatewayCronContextTests({
     };
     return caller;
   }
+  it("checks live agent admission without resolving the Gateway state path again", async () => {
+    const cfg = createMultiAgentConfig("cron-availability-state");
+    using resolveStatePath = vi.spyOn(stateDatabasePaths, "resolveOpenClawStateSqlitePath");
+    await withCronService(cfg, async (service) => {
+      const { env, isAgentAvailable } = getCronState(service).deps;
+      const check = (agentId: string) => isAgentAvailable?.(agentId, { deletionBlocked: false });
+      resolveStatePath.mockClear();
+      for (let i = 0; i < 20; i++) {
+        expect(check("primary")).toBe(true);
+        expect(check("ops")).toBe(true);
+      }
+      expect(resolveStatePath).not.toHaveBeenCalled();
+
+      const pending: AgentDatabaseAdmissionRefusal = {
+        agentId: "ops",
+        code: "agent-database-inspection-pending",
+        paths: [],
+        reason: "Synthetic inspection",
+        repairHint: "Wait for preparation",
+      };
+      recordAgentDatabaseAdmissions([pending], { env });
+      expect(check("ops")).toBe(false);
+      await preparePendingAgentDatabase(pending, { env, assertCurrent() {} }, async () => {
+        expect(check("ops")).toBe(true);
+      });
+      expect(check("ops")).toBe(true);
+    });
+  });
+
+  it.each(["next-heartbeat", "now"] as const)(
+    "routes global-scope main Cron jobs through ordinary sessions (%s)",
+    async (wakeMode) => {
+      const cfg = createCronConfig("server-cron-global", {
+        session: { mainKey: "main", scope: "global" },
+      });
+      await withCronService(cfg, async (state) => {
+        const job = await addSystemEventJob(state, "global", "hello global", {
+          sessionTarget: "main",
+          wakeMode,
+        });
+        await state.cron.run(job.id, "force");
+        expect(runCronSessionTurnMock).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            agentId: "main",
+            sessionKey: "global",
+            text: "hello global",
+            job: expect.objectContaining({ id: job.id }),
+          }),
+        );
+        expect(finishedEvent(job.id)).toMatchObject({ status: "ok" });
+        expect(legacyEventMocks.enqueue).not.toHaveBeenCalled();
+      });
+    },
+  );
+
+  it("threads cron wake sessionKey through the ordinary session admission adapter", async () => {
+    const cfg = createMultiAgentConfig("server-cron-wake-service");
+    await withCronService(cfg, async (state) => {
+      const sessionKey = "agent:ops:cron:nightly:run:abc-123";
+      await expect(state.cron.wake({ mode: "now", text: "hello", sessionKey })).resolves.toEqual({
+        ok: true,
+      });
+
+      expectWake("hello", { agentId: "ops", sessionKey: expect.stringMatching(/^agent:ops:/) });
+    });
+  });
+
+  it("routes a targetless cron wake through the configured system agent", async () => {
+    const cfg = {
+      ...createCronConfig("server-cron-system-owner-wake"),
+      agents: { defaults: { systemAgent: { agentId: "ops" } }, entries: { main: {}, ops: {} } },
+    } as OpenClawConfig;
+    await withCronService(cfg, async (state) => {
+      expect(await state.cron.wake({ mode: "now", text: "system wake" })).toEqual({ ok: true });
+
+      expectWake("system wake", { agentId: "ops", sessionKey: "agent:ops:main" });
+    });
+  });
+
   it.each(["main", "agent:ops:cron:job-1:run:one"])(
     "keeps a targeted global wake on its selected agent's stored route (%s)",
     async (sessionKey) => {
@@ -150,7 +264,6 @@ export function registerGatewayCronContextTests({
         }
         const service = createCronService(cfg);
         try {
-          const enqueue = vi.spyOn(getCronState(service).deps, "enqueueSystemEvent");
           expect(
             await service.cron.wake({
               mode: "next-heartbeat",
@@ -159,11 +272,15 @@ export function registerGatewayCronContextTests({
               sessionKey,
             }),
           ).toEqual({ ok: true });
-          expect(enqueue).toHaveBeenCalledWith("wake ops", {
-            agentId: "ops",
-            sessionKey,
-            deliveryContext: routes.ops,
-          });
+          expect(enqueueSessionEventMock).toHaveBeenCalledExactlyOnceWith(
+            "wake ops",
+            expect.objectContaining({
+              source: "cron",
+              agentId: "ops",
+              sessionKey: "global",
+              deliveryContext: routes.ops,
+            }),
+          );
         } finally {
           await service.cron.stopAndDrain?.();
         }
@@ -194,7 +311,7 @@ export function registerGatewayCronContextTests({
     let observedBroker: unknown = "never-ran";
     const settled = createDeferred();
     let settlementContext: unknown = "never-settled";
-    let assertScheduledCaller: ReturnType<typeof captureGatewayToolCallerAssertion>;
+    let assertScheduledCaller: SessionSourceAssertion | undefined;
     const ran = createDeferred();
     runCronIsolatedAgentTurnMock.mockImplementationOnce(async () => {
       observed = getInProcessGatewayToolContext();
@@ -202,7 +319,7 @@ export function registerGatewayCronContextTests({
       observedCreator = creatorContext.getStore();
       observedBroker = getSpawnBroker();
       observedWork = await trackAsyncWork(() => "completed").catch((error: unknown) => error);
-      assertScheduledCaller = captureGatewayToolCallerAssertion();
+      assertScheduledCaller = composePreparedOnlySessionSource(getGatewayToolCallerIdentity());
       ran.resolve();
       return { status: "ok", text: "done" } as never;
     });
@@ -245,13 +362,10 @@ export function registerGatewayCronContextTests({
     expect(settlementContext).toBe(context);
     expect(observed).toBe(context);
     expect(observedBroker).toBe(broker);
-    expect(() => assertScheduledCaller?.("chat.history")).not.toThrow();
-    expect(() => caller.assertCurrent?.("chat.history")).toThrow(
-      "agent tool caller authority is no longer active",
-    );
+    expect(() => assertScheduledCaller?.()).not.toThrow();
   });
 
-  it.each(["absent", "retired", "heartbeat"] as const)(
+  it.each(["absent", "retired", "session"] as const)(
     "exposes only a live scheduler-owned context (%s)",
     async (mode) => {
       const name = `server-cron-gateway-context-${mode}`;
@@ -267,10 +381,10 @@ export function registerGatewayCronContextTests({
         observed = getInProcessGatewayToolContext();
         ran.resolve();
       };
-      if (mode === "heartbeat") {
-        requestHeartbeatAndWaitMock.mockImplementationOnce(async () => {
+      if (mode === "session") {
+        runCronSessionTurnMock.mockImplementationOnce(async () => {
           observe();
-          return { status: "ran", durationMs: 1 };
+          return { status: "ok" };
         });
       } else {
         runCronIsolatedAgentTurnMock.mockImplementationOnce(async () => {
@@ -290,10 +404,10 @@ export function registerGatewayCronContextTests({
       if (clock) {
         await state.cron.start();
       }
-      const addJob = mode === "heartbeat" ? addSystemEventJob : addAgentTurnJob;
+      const addJob = mode === "session" ? addSystemEventJob : addAgentTurnJob;
       const job = await addJob(state, name, "run it", {
         ...(clock ? scheduledJob() : { deleteAfterRun: false }),
-        ...(mode === "heartbeat" ? { sessionTarget: "main", wakeMode: "now" } : {}),
+        ...(mode === "session" ? { sessionTarget: "main", wakeMode: "now" } : {}),
       });
       if (clock) {
         await clock.advanceBy(60_000);
@@ -301,7 +415,7 @@ export function registerGatewayCronContextTests({
         await state.cron.run(job.id, "force");
       }
       await ran.promise;
-      expect(observed).toBe(mode === "heartbeat" ? context : undefined);
+      expect(observed).toBe(mode === "session" ? context : undefined);
     },
   );
 
@@ -311,14 +425,14 @@ export function registerGatewayCronContextTests({
     const schedulerContext = gatewayContext();
     const resolveGatewayContext = vi.fn(() => schedulerContext);
     let observed: unknown = "never-ran";
-    let assertCaller: ReturnType<typeof captureGatewayToolCallerAssertion>;
+    let assertCaller: SessionSourceAssertion | undefined;
     const caller = callerFixture("manual-run", {
       context: rpcContext,
       isWebchatConnect: () => false,
     } as never);
     runCronIsolatedAgentTurnMock.mockImplementationOnce(async () => {
       observed = getInProcessGatewayToolContext();
-      assertCaller = captureGatewayToolCallerAssertion();
+      assertCaller = composePreparedOnlySessionSource(getGatewayToolCallerIdentity());
       return { status: "ok", text: "done" } as never;
     });
 
@@ -332,10 +446,6 @@ export function registerGatewayCronContextTests({
     expect(observed).toBe(schedulerContext);
     expect(assertCaller).toBeUndefined();
     expect(caller.assertCurrent).toBeTypeOf("function");
-    expect(() => caller.assertCurrent?.("chat.history")).not.toThrow();
-    caller.active = false;
-    expect(() => caller.assertCurrent?.("chat.history")).toThrow(
-      "agent tool caller authority is no longer active",
-    );
+    expect(() => caller.assertCurrent?.()).not.toThrow();
   });
 }

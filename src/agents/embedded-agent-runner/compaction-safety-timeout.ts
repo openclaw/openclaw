@@ -7,9 +7,6 @@ import { runAbortableTimeout } from "../../node-host/with-timeout.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
 
 const EMBEDDED_COMPACTION_TIMEOUT_MS = 180_000;
-// Progress resets keep a streaming request alive, so the whole operation also has a
-// hard ceiling. Ten windows leaves several times the headroom a near-full-context
-// staged compaction needs, while still stopping a stream that trickles forever.
 const COMPACTION_CEILING_WINDOWS = 10;
 
 export function resolveCompactionTimeoutMs(cfg?: OpenClawConfig): number {
@@ -20,17 +17,20 @@ export function resolveCompactionTimeoutMs(cfg?: OpenClawConfig): number {
   );
 }
 
+export function compactionDeadlineAt(timeoutMs: number): number {
+  return Date.now() + timeoutMs * COMPACTION_CEILING_WINDOWS;
+}
+
 export async function compactWithSafetyTimeout<T>(
   compact: (abortSignal: AbortSignal | undefined, resetTimeout: () => void) => Promise<T>,
   timeoutMs: number = EMBEDDED_COMPACTION_TIMEOUT_MS,
   opts?: {
     abortSignal?: AbortSignal;
     onCancel?: () => void;
-    /** Epoch ms ceiling; defaults to COMPACTION_CEILING_WINDOWS windows from now. */
     deadlineAt?: number;
   },
 ): Promise<T> {
-  const deadlineAt = opts?.deadlineAt ?? Date.now() + timeoutMs * COMPACTION_CEILING_WINDOWS;
+  const deadlineAt = opts?.deadlineAt ?? compactionDeadlineAt(timeoutMs);
   let canceled = false;
   const cancel = () => {
     if (canceled) {
@@ -39,10 +39,7 @@ export async function compactWithSafetyTimeout<T>(
     canceled = true;
     try {
       opts?.onCancel?.();
-    } catch {
-      // Best-effort cancellation hook. Keep the timeout/abort path intact even
-      // if the underlying compaction cancel operation throws.
-    }
+    } catch {}
   };
 
   return await runAbortableTimeout(
@@ -79,17 +76,13 @@ export async function compactWithSafetyTimeout<T>(
 
 type ContextEngineCompactParams = Parameters<ContextEngine["compact"]>[0];
 
-/**
- * Built-in delegation and engines declaring onProgress may refresh the host
- * window. Both share the composed cancellation signal and finite ceiling.
- */
 export function compactContextEngineWithSafetyTimeout(
   contextEngine: Pick<ContextEngine, "compact" | "info">,
   params: ContextEngineCompactParams,
   timeoutMs: number = EMBEDDED_COMPACTION_TIMEOUT_MS,
   abortSignal?: AbortSignal,
 ): Promise<CompactResult> {
-  const deadlineAt = Date.now() + timeoutMs * COMPACTION_CEILING_WINDOWS;
+  const deadlineAt = compactionDeadlineAt(timeoutMs);
   return compactWithSafetyTimeout(
     (compactionAbortSignal, resetTimeout) => {
       if (!compactionAbortSignal) {

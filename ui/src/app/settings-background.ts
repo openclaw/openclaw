@@ -3,21 +3,14 @@ import {
   normalizeBackgroundPreference,
   type BackgroundPreference,
 } from "../../../packages/gateway-protocol/src/schema/background-preferences.ts";
+import { createChangeListeners } from "../../../src/shared/listeners.js";
 import { getSafeLocalStorage } from "../local-storage.ts";
 
-// The active identity is learned from hello, never from the general settings blob.
-// Do not restore private artwork before hello identifies the viewer on this boot.
 let identity: { gateway: string; profileId: string } | null = null;
 let unpersisted: { key: string; value: BackgroundPreference | undefined } | null = null;
-const identityListeners = new Set<() => void>();
+const identityListeners = createChangeListeners();
 export function subscribeBackgroundPreferenceIdentity(listener: () => void): () => void {
-  identityListeners.add(listener);
-  return () => identityListeners.delete(listener);
-}
-function publishIdentity(): void {
-  for (const listener of identityListeners) {
-    listener();
-  }
+  return identityListeners.subscribe(listener);
 }
 
 const PREFIX = "openclaw.control.background.v1:";
@@ -42,14 +35,14 @@ export function setBackgroundPreferenceIdentity(
   }
   identity = profileId ? { gateway, profileId } : null;
   unpersisted = null;
-  publishIdentity();
+  identityListeners.publish();
   return true;
 }
 
 export function clearBackgroundPreferenceIdentity(): void {
   identity = null;
   unpersisted = null;
-  publishIdentity();
+  identityListeners.publish();
 }
 
 export function loadBackgroundPreference(gatewayUrl: string): BackgroundPreference | undefined {
@@ -76,7 +69,6 @@ export function saveBackgroundPreference(gatewayUrl: string, value: unknown): vo
     return;
   }
   const normalized = normalizeBackgroundPreference(value);
-  // Anonymous viewers may opt out or use bundled artwork, never retain private asset references.
   if (!identity && normalized?.source.kind === "custom") {
     return;
   }
@@ -91,7 +83,5 @@ export function saveBackgroundPreference(gatewayUrl: string, value: unknown): vo
     if (storage) {
       unpersisted = null;
     }
-  } catch {
-    // Keep the current viewer's same-tab edit without leaking it into another identity.
-  }
+  } catch {}
 }

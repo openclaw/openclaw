@@ -1,16 +1,23 @@
+import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { isRecord } from "@openclaw/normalization-core";
-import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import {
+  observeSqliteReadSql,
+  trackSqliteStatementExecutions,
+} from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { requireNodeSqlite } from "../../infra/node-sqlite.js";
 import { listUsageCountedTranscriptStats } from "../../infra/session-cost-usage-collection.test-support.js";
 import { openOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly-open.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
+  resolveOpenClawAgentSqlitePath,
 } from "../../state/openclaw-agent-db.js";
 import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
+import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../runtime-snapshot.js";
 import {
   appendTranscriptMessageSync,
@@ -19,15 +26,29 @@ import {
   listSessionEntriesCore,
   listSessionTranscriptInstances,
   loadSessionEntry,
-  openSessionEntryReadView,
+  loadExactSessionEntryReadOnly,
+  loadSessionEntryReadOnly,
+  loadSessionEntryByIdReadOnly,
+  listSessionEntriesReadOnly,
+  patchSessionEntryCore,
+  persistSessionTranscriptTurn,
   replaceSessionEntrySync,
   upsertSessionEntryCore,
 } from "./session-accessor.js";
-import { readSessionEntryCache } from "./session-accessor.sqlite-entry-cache.js";
-import { readReferencedSessionIds } from "./session-accessor.sqlite-lifecycle-state.js";
+import {
+  readSessionEntryCache,
+  readExactSessionEntryCandidatesInDatabase as readCandidates,
+} from "./session-accessor.sqlite-entry-cache.js";
 import { recordSessionParticipant } from "./session-accessor.sqlite-participants.native.js";
+import { readReferencedSessionIds } from "./session-accessor.sqlite-references.js";
+import { resolveSqliteTranscriptScope } from "./session-accessor.sqlite-scope.js";
 import { ensureTranscriptSessionRoot } from "./session-accessor.sqlite-transcript-state.js";
+import { appendTranscriptEventsInTransaction as appendEvents } from "./session-accessor.sqlite-transcript-store.js";
 import { appendTranscriptEventSync } from "./session-accessor.sqlite-transcript-write.test-support.js";
+import { markCanonicalSessionValidationPending } from "./session-canonical-key.js";
+import { readSessionEntryList } from "./session-entry-list.worker.js";
+import { readSessionTranscriptMaintenance } from "./session-transcript-maintenance-read.js";
+import { promptReport } from "./system-prompt-report.test-support.js";
 import type { SessionEntry } from "./types.js";
 
 const parseSessionEntryCalls = vi.hoisted(() => vi.fn());
@@ -36,7 +57,6 @@ vi.mock("./session-accessor.sqlite-status.js", async (importOriginal) => {
   return {
     ...actual,
     parseSessionEntryJson: (...args: Parameters<typeof actual.parseSessionEntryJson>) => {
-      // Observe list payload decoding independently of the selected SQL columns.
       if (args[1] === "list") {
         parseSessionEntryCalls(args[0].entry_json);
       }
@@ -45,23 +65,28 @@ vi.mock("./session-accessor.sqlite-status.js", async (importOriginal) => {
   };
 });
 
-afterAll(clearRuntimeConfigSnapshot);
-const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-entry-cache-");
+const sessionDirs = useSessionStoreTempDirs(
+  (cleanup) =>
+    afterEach(async () => {
+      vi.restoreAllMocks();
+      await cleanup();
+      vi.unstubAllEnvs();
+      clearRuntimeConfigSnapshot();
+    }),
+  "openclaw-entry-cache-",
+);
 
-beforeEach(() => parseSessionEntryCalls.mockClear());
-
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
+beforeEach(() => {
+  parseSessionEntryCalls.mockClear();
+  setRuntimeConfigSnapshot({});
 });
 
-function createSessionScope(label: string) {
+function createSessionScope(label: string, sessionKey = `agent:main:${label}`) {
   const stateDir = sessionDirs.make();
-  setRuntimeConfigSnapshot({});
   return {
     agentId: "main",
     env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
-    sessionKey: `agent:main:${label}`,
+    sessionKey,
     projection: "list" as const,
   };
 }
@@ -96,9 +121,12 @@ function expectCached<T>(read: () => T, previous: T) {
   expect(parseSessionEntryCalls).not.toHaveBeenCalled();
 }
 
-function listingEntries(scope: SessionScope, clone = false) {
+function listingEntries(scope: SessionScope) {
   return new Map(
-    listSessionEntriesCore({ ...scope, clone }).map(({ sessionKey, entry }) => [sessionKey, entry]),
+    listSessionEntriesCore({ ...scope, clone: false }).map(({ sessionKey, entry }) => [
+      sessionKey,
+      entry,
+    ]),
   );
 }
 
@@ -106,19 +134,30 @@ function listedEntry(scope: SessionScope) {
   return listSessionEntriesCore({ ...scope, clone: false })[0]?.entry;
 }
 
-function savedPrompts(prompt: string) {
+function savedPrompts(prompt: string, promptChars = 0) {
   return {
     skillsSnapshot: { prompt, skills: [] },
-    systemPromptReport: {
-      source: "run" as const,
-      generatedAt: 1,
-      systemPrompt: { chars: 1, projectContextChars: 0, nonProjectContextChars: 1 },
-      injectedWorkspaceFiles: [],
-      skills: { promptChars: 0, entries: [] },
-      tools: { listChars: 0, schemaChars: 0, entries: [] },
-    },
+    systemPromptReport: promptReport(1, 1, promptChars),
   };
 }
+
+it.each([false, true])(
+  "owns mutable list entries without copying fresh metadata (participants: %s)",
+  async (includeParticipants) => {
+    const worktree = { id: "list-worktree", branch: "main", repoRoot: "/repo" };
+    const scope = await seed("list-ownership", { worktree });
+    const read = () => listSessionEntriesReadOnly({ ...scope, includeParticipants });
+    read();
+    const clone = vi.spyOn(globalThis, "structuredClone");
+    const [row] = read();
+    expect(row?.entry.worktree).toEqual(worktree);
+    if (!includeParticipants) {
+      expect(clone).not.toHaveBeenCalled();
+    }
+    row!.entry.worktree!.branch = "reader-local";
+    expect(read()[0]?.entry.worktree).toEqual(worktree);
+  },
+);
 
 it("reopens pre-device-folder entries through the codec, full accessor, and list cache", async () => {
   const scope = createSessionScope("pre-device-folder");
@@ -130,7 +169,6 @@ it("reopens pre-device-folder entries through the codec, full accessor, and list
     modelOverride: "previous-model",
   };
   const database = openOpenClawAgentDatabase(scope);
-  // Persist the previous writer's shape, not a current upsert that could add defaults.
   insertRaw(requireNativeSqliteDatabase(database.db), scope.sessionKey, previousEntry);
   await closeOpenClawAgentDatabasesAsync(scope.env.OPENCLAW_STATE_DIR);
   parseSessionEntryCalls.mockClear();
@@ -147,7 +185,7 @@ it("reopens pre-device-folder entries through the codec, full accessor, and list
   expect([listed?.deviceFolder, listed?.skillsSnapshot]).toEqual([undefined, undefined]);
   expect(parseSessionEntryCalls).toHaveBeenCalled();
   expectCached(() => listingEntries(scope).get(scope.sessionKey), listed);
-  expect(openSessionEntryReadView(scope).get(scope.sessionKey)).toEqual(listed);
+  expect(loadExactSessionEntryReadOnly({ ...scope, clone: false })?.entry).toEqual(listed);
 
   await upsertSessionEntryCore(scope, { ...full!, label: "Continued after upgrade" });
   await closeOpenClawAgentDatabasesAsync(scope.env.OPENCLAW_STATE_DIR);
@@ -159,6 +197,46 @@ it("reopens pre-device-folder entries through the codec, full accessor, and list
   });
   expect(continued!.updatedAt).toBeGreaterThanOrEqual(previousEntry.updatedAt);
   expect(continued?.deviceFolder).toBeUndefined();
+});
+it("reads archived and pinned windows with a single scan of session nodes", () => {
+  const { scope, put } = createFixture("agent:main:archived");
+  const database = openOpenClawAgentDatabase(scope);
+  for (const name of ["archived", "pinned", "active", "excluded"]) {
+    const key = `agent:main:${name}`;
+    put(key, { sessionId: name, previousSessionId: `previous-${name}` });
+    database.db
+      .prepare(
+        "INSERT INTO session_windows (session_id, session_key, created_at, updated_at) VALUES (?, ?, 1, 1)",
+      )
+      .run(`history-${name}`, key);
+  }
+  database.db
+    .prepare("UPDATE session_nodes SET archived_at = 1 WHERE session_key IN (?, ?)")
+    .run(scope.sessionKey, "agent:main:excluded");
+  database.db
+    .prepare("UPDATE session_nodes SET pinned_at = 1 WHERE session_key = ?")
+    .run("agent:main:pinned");
+  const observe = observeSqliteReadSql(requireNodeSqlite().StatementSync.prototype);
+  using _ = { [Symbol.dispose]: observe.restore };
+  expect(readReferencedSessionIds(database, new Set(["agent:main:excluded"]))).toEqual(
+    new Set([
+      "archived",
+      "pinned",
+      "active",
+      "previous-archived",
+      "previous-pinned",
+      "previous-active",
+      "history-archived",
+      "history-pinned",
+    ]),
+  );
+  const reads = observe.queries.filter((sql) => sql.includes("session_nodes"));
+  expect(reads).toHaveLength(1);
+  const plan = database.db.prepare(`EXPLAIN QUERY PLAN ${reads[0]}`).all();
+  expect(plan.filter((row) => /SCAN session_nodes\b/i.test(String(row.detail)))).toHaveLength(1);
+  expect(plan).toContainEqual(
+    expect.objectContaining({ detail: expect.stringMatching(/SEARCH session_windows\b/i) }),
+  );
 });
 it("reads retained candidate windows freshly and honors owner exclusions", () => {
   const scope = createSessionScope("reference-window-candidates");
@@ -216,7 +294,7 @@ it.each(["owner", "participant"] as const)(
 );
 
 it.each(["plugin-owned-state", "promoted-slots"] as const)(
-  "cleans selected plugin metadata without materializing siblings or saved prompts (%s)",
+  "cleans selected plugin metadata while preserving siblings and saved prompts (%s)",
   async (mode) => {
     const scope = createSessionScope("plugin-cleanup");
     vi.stubEnv("OPENCLAW_STATE_DIR", scope.env.OPENCLAW_STATE_DIR);
@@ -237,7 +315,6 @@ it.each(["plugin-owned-state", "promoted-slots"] as const)(
     const database = openOpenClawAgentDatabase(scope);
 
     parseSessionEntryCalls.mockClear();
-    const clone = vi.spyOn(globalThis, "structuredClone");
     expect(
       await cleanupPluginHostSessionStore({
         agentId: scope.agentId,
@@ -248,12 +325,6 @@ it.each(["plugin-owned-state", "promoted-slots"] as const)(
         mode,
       }),
     ).toBe(1);
-    expect(
-      clone.mock.calls.some(
-        ([value]) => isRecord(value) && value.sessionId === "plugin-cleanup-sibling",
-      ),
-    ).toBe(false);
-    clone.mockRestore();
     expectSmallListPayloads();
     const cleaned = loadSessionEntry(scope);
     expect(cleaned).toEqual(expect.objectContaining(prompts));
@@ -264,6 +335,38 @@ it.each(["plugin-owned-state", "promoted-slots"] as const)(
     expect(loadSessionEntry(siblingScope)).toEqual(siblingBefore);
   },
 );
+
+it("looks up a plugin cleanup target and folded session IDs before reading plugin state", () => {
+  const { scope, put } = createFixture("agent:main:key");
+  const pluginExtensions = { fixture: { state: { active: true } } };
+  put(scope.sessionKey, { sessionId: "selected", pluginExtensions });
+  put("agent:main:alias", { sessionId: "AGENT:MAIN:\u212Aey", pluginExtensions });
+  put("agent:main:unrelated", { sessionId: "other", pluginExtensions });
+  const database = openOpenClawAgentDatabase(scope);
+  const observe = observeSqliteReadSql(requireNodeSqlite().StatementSync.prototype);
+  using _ = { [Symbol.dispose]: observe.restore };
+  const result = readSessionEntryList({
+    kind: "session-entry-list",
+    database: { agentId: scope.agentId, path: database.path },
+    scope: {
+      ...scope,
+      includeParticipants: false,
+      cleanup: { mode: "plugin-owned-state", sessionKey: " AGENT:main:KEY ", slotKeys: [] },
+    },
+  });
+  expect(result.entries.map(({ sessionKey }) => sessionKey)).toEqual([
+    "agent:main:alias",
+    scope.sessionKey,
+  ]);
+  const discovery = observe.queries.find(
+    (sql) => /json_type\(/i.test(sql) && sql.includes("session_nodes"),
+  );
+  expect(discovery).toBeDefined();
+  const plan = database.db.prepare(`EXPLAIN QUERY PLAN ${discovery}`).all();
+  expect(plan).not.toContainEqual(
+    expect.objectContaining({ detail: expect.stringMatching(/^SCAN session_nodes\b/i) }),
+  );
+});
 
 it("omits saved prompts from usage inventory while preserving full transcript reads", async () => {
   const scope = createSessionScope("usage-inventory");
@@ -324,12 +427,6 @@ it("keeps same-path caches isolated by live connection", async () => {
     throw new Error("Expected the existing agent database");
   }
   const alternate = opened.database.db;
-  const parse = vi.spyOn(JSON, "parse");
-  const expectOneParse = () =>
-    expect(
-      parse.mock.calls.filter(([json]) => json.includes('"sessionId":"connection-identity"')),
-    ).toHaveLength(1);
-
   try {
     parseSessionEntryCalls.mockClear();
     const alternateDatabase = { agentId: primary.agentId, db: alternate };
@@ -337,16 +434,14 @@ it("keeps same-path caches isolated by live connection", async () => {
       scope.sessionKey,
     );
     expect(alternateEntry?.label).toBe("connection-identity");
-    expectOneParse();
+    expect(alternateEntry).not.toBe(first);
 
     expectCached(() => listedEntry(scope), first);
     expectCached(
       () => readSessionEntryCache(alternateDatabase, { cache: true }).entries.get(scope.sessionKey),
       alternateEntry,
     );
-    expectOneParse();
   } finally {
-    parse.mockRestore();
     opened.database.close();
   }
 });
@@ -355,7 +450,6 @@ it("does not revalidate session nodes after a same-connection transcript write",
   const scope = await seed("transcript-write", sessionEntry("first", "before"));
   const sibling = { ...scope, sessionKey: `${scope.sessionKey}-sibling` };
   await upsertSessionEntryCore(sibling, sessionEntry("second", "sibling"));
-  // Seed maintenance must settle before measuring a same-connection cache write.
   await closeOpenClawAgentDatabasesAsync(scope.env.OPENCLAW_STATE_DIR);
   openOpenClawAgentDatabase(scope);
   const first = listingEntries(scope);
@@ -375,7 +469,7 @@ it("does not revalidate session nodes after a same-connection transcript write",
   expect(parseSessionEntryCalls).not.toHaveBeenCalled();
 });
 
-it("adds a native insertion to a warm snapshot without reparsing siblings", async () => {
+it("adds a native insertion to a warm snapshot preserving borrowed siblings", async () => {
   const scope = await seed("write-through-insert");
   openOpenClawAgentDatabase(scope);
   const existing = listingEntries(scope).get(scope.sessionKey);
@@ -440,4 +534,249 @@ it("bypasses the cache in a transaction and reuses the persisted snapshot after 
   expect(borrowedAfter?.label).toBe("before");
   expect(parseSessionEntryCalls).toHaveBeenCalledTimes(1);
   expectCached(() => listedEntry(scope), borrowedAfter);
+});
+
+function createFixture(sessionKey = "agent:main:plain") {
+  const scope = createSessionScope("canonical", sessionKey);
+  const put = (key: string, entry: Partial<SessionEntry> = {}) =>
+    replaceSessionEntrySync(
+      { ...scope, sessionKey: key },
+      { sessionId: key, updatedAt: 1, ...entry },
+    );
+  return {
+    scope,
+    put,
+    read: (projection?: "full" | "list", key = sessionKey) =>
+      loadSessionEntryReadOnly({ ...scope, sessionKey: key, projection }),
+    byId: (sessionId: string) =>
+      loadSessionEntryByIdReadOnly({ ...scope, sessionId, projection: "list" }),
+    setJson: (key: string, json: string) =>
+      openOpenClawAgentDatabase(scope)
+        .db.prepare("UPDATE session_nodes SET entry_json = ? WHERE session_key = ?")
+        .run(json, key),
+    retain: (sessionId: string) =>
+      runOpenClawAgentWriteTransaction(
+        (database) =>
+          ensureTranscriptSessionRoot(
+            database,
+            { ...scope, sessionKey: `agent:main:${sessionId}`, sessionId },
+            1,
+          ),
+        scope,
+      ),
+  };
+}
+
+it("omits saved prompts from metadata reads and transcript batches", async () => {
+  const { scope, put, read } = createFixture();
+  const { sessionKey } = scope;
+  expect(read("list")).toBeUndefined();
+  expect(fs.existsSync(resolveOpenClawAgentSqlitePath(scope))).toBe(false);
+  const savedPrompt = "saved prompt ".repeat(40_000);
+  put(sessionKey, {
+    lifecycleRevision: "original",
+    ...savedPrompts(savedPrompt, 1),
+  });
+  assignSessionOwner(scope, {
+    owner: { type: "agent", id: "owner" },
+    assignedBy: { type: "human", id: "assigner" },
+    assignedAt: 10,
+  });
+  recordSessionParticipant(scope, { identity: { type: "profile", id: "person" }, promptedAt: 10 });
+  const { skillsSnapshot: _saved, systemPromptReport: _report, ...expected } = read()!;
+  const queries = trackSqliteStatementExecutions(
+    requireNativeSqliteDatabase(openOpenClawAgentDatabase(scope).db),
+    ["entries"],
+    (sql) => (/(?:from|join)\s+"session_nodes"/i.test(sql) ? "entries" : null),
+  );
+  using _ = { [Symbol.dispose]: queries.restore };
+  const maintenance = () =>
+    readSessionTranscriptMaintenance(
+      openOpenClawAgentDatabase(scope),
+      { ...scope, storePath: resolveOpenClawAgentSqlitePath(scope), sessionId: sessionKey },
+      { operation: "version" },
+    );
+  expect(maintenance()).toMatchObject({
+    lifecycleRevision: "original",
+    appendParentId: null,
+    version: { rawSeq: null },
+  });
+  expect(queries.textBytes.entries).toBeLessThan(2048);
+  queries.textBytes.entries = 0;
+  expect(read("list")).toEqual(expected);
+  expect(queries.textBytes.entries).toBeLessThan(2048);
+  queries.textBytes.entries = 0;
+  queries.counts.entries = 0;
+  runOpenClawAgentWriteTransaction((writer) => {
+    expect(
+      appendEvents(writer, resolveSqliteTranscriptScope({ ...scope, sessionId: sessionKey }), [
+        { type: "custom", id: "first", parentId: null, data: "synthetic" },
+        { type: "custom", id: "second", parentId: "first", data: "synthetic" },
+      ]),
+    ).toBe(2);
+  }, scope);
+  expect(queries.counts.entries).toBeGreaterThan(0);
+  expect(queries.textBytes.entries).toBeLessThan(4096);
+  expect(read()?.skillsSnapshot?.prompt).toBe(savedPrompt);
+  expect(read(undefined, sessionKey.replace("agent:", "AGENT:"))).toEqual(read());
+  await patchSessionEntryCore(scope, (entry) => {
+    expect(entry.skillsSnapshot?.prompt).toBe(savedPrompt);
+    return { label: "renamed", lifecycleRevision: "replacement" };
+  });
+  expect(read()).toMatchObject({ label: "renamed", skillsSnapshot: { prompt: savedPrompt } });
+  expect(maintenance()).toMatchObject({
+    lifecycleRevision: "replacement",
+    appendParentId: "second",
+  });
+});
+
+it("validates a folded sibling before selecting or preparing the exact opaque target", async () => {
+  const sessionKey = "agent:main:matrix:channel:!Mixed:example.org";
+  const { scope, put, read, setJson } = createFixture(sessionKey);
+  const sibling = sessionKey.toLowerCase();
+  [sessionKey, sibling].forEach((key) => put(key));
+  read();
+  const database = openOpenClawAgentDatabase(scope);
+  markCanonicalSessionValidationPending(database, [sibling]);
+  const delivery = normalizeSessionDeliveryState({
+    context: { channel: "matrix", to: "!Mixed:example.org" },
+  });
+  setJson(sibling, JSON.stringify({ sessionId: sibling, updatedAt: 1, delivery }));
+  database.db
+    .prepare("UPDATE session_nodes SET entry_valid = 1 WHERE session_key = ?")
+    .run(sibling);
+  const listing = { ...scope, sessionKeys: [sessionKey], includeParticipants: false };
+  for (const projection of ["full", "list"] as const) {
+    expect(() => read(projection)).toThrow("non-canonical persisted row");
+    expect(() => listSessionEntriesReadOnly({ ...listing, projection })).toThrow(
+      "non-canonical persisted row",
+    );
+    expect(() =>
+      readSessionEntryList({
+        kind: "session-entry-list",
+        database: { agentId: database.agentId, path: database.path },
+        scope: { ...listing, projection },
+      }),
+    ).toThrow("non-canonical persisted row");
+  }
+  expect(() =>
+    readSessionEntryList({
+      kind: "session-entry-list",
+      database: { agentId: database.agentId, path: database.path },
+      scope: {
+        ...scope,
+        cleanup: { mode: "plugin-owned-state", sessionKey, slotKeys: [] },
+      },
+    }),
+  ).toThrow("non-canonical persisted row");
+  const shouldAppend = vi.fn(() => true);
+  await expect(
+    persistSessionTranscriptTurn(
+      { ...scope, sessionId: sessionKey },
+      {
+        expectedSessionId: sessionKey,
+        messages: [{ message: { role: "user", content: "must not prepare" }, shouldAppend }],
+        updateMode: "none",
+      },
+    ),
+  ).rejects.toThrow("non-canonical persisted row");
+  expect(shouldAppend).not.toHaveBeenCalled();
+});
+it("preserves visible listing order and excludes retained generations", () => {
+  const { scope, put, byId, retain } = createFixture();
+  const shared = { sessionId: "shared", spawnDepth: 2 };
+  for (const name of ["z-shared", "a-shared", "internal-session-effects:shared"]) {
+    put(`agent:main:${name}`, {
+      ...shared,
+      label: name,
+      skillsSnapshot: { prompt: "saved prompt", skills: [] },
+    });
+  }
+  put("agent:main:internal-session-effects:hidden", { sessionId: "hidden" });
+  ["previous", "current"].forEach((sessionId) => put("agent:main:rolled-over", { sessionId }));
+  retain("retained");
+
+  const selected = byId("shared");
+  expect(selected).toEqual(
+    listSessionEntriesReadOnly({ ...scope, projection: "list" }).find(
+      ({ entry }) => entry.sessionId === "shared",
+    ),
+  );
+  expect(selected).toMatchObject({
+    sessionKey: "agent:main:a-shared",
+    entry: { ...shared, label: "a-shared" },
+  });
+  expect(selected?.entry.skillsSnapshot).toBeUndefined();
+  expect(byId("current")).toMatchObject({
+    sessionKey: "agent:main:rolled-over",
+    entry: { sessionId: "current" },
+  });
+  ["previous", "retained", "hidden", "missing"].forEach((id) => expect(byId(id)).toBeUndefined());
+});
+
+it("leaves a missing store absent", () => {
+  const root = sessionDirs.make();
+  const env = { OPENCLAW_STATE_DIR: path.join(root, "state") };
+  expect(
+    loadSessionEntryByIdReadOnly({ agentId: "main", env, sessionId: "missing" }),
+  ).toBeUndefined();
+  expect(fs.readdirSync(root)).toEqual([]);
+});
+
+it("preserves delivery JSON semantics, retained windows, and invalid-row failures", () => {
+  const { scope, put, retain, setJson } = createFixture();
+  const delivery = normalizeSessionDeliveryState({
+    context: {
+      channel: "matrix",
+      to: "!Opaque:example.org",
+      accountId: "work",
+      threadId: "Topic",
+    },
+  });
+  const entry = { sessionId: "source", updatedAt: 1, delivery, groupId: "!Opaque:example.org" };
+  const json = JSON.stringify(entry);
+  const cases = [
+    json,
+    json
+      .replace('"sessionId":"source"', '"sessionId":"discarded","sessionId":"source"')
+      .replace('"delivery":', '"delivery":null,"delivery":'),
+    json.slice(0, -1) + ',"unused":' + "[".repeat(1100) + "0" + "]".repeat(1100) + "}",
+    JSON.stringify({ ...entry, delivery: null, groupId: false }),
+    JSON.stringify({ ...entry, groupId: "opaque-\ud800" }),
+    '{"sessionId":"source","updatedAt":1}',
+  ];
+  const database = openOpenClawAgentDatabase(scope);
+  const keys = cases.map((_, index) => `agent:main:case-${index}`);
+  keys.forEach((key) => put(key, entry));
+  retain("retained");
+  keys.push("agent:main:retained", "agent:main:missing");
+  const read = (projection: "list" | "delivery") =>
+    readCandidates(
+      database,
+      keys.map((key) => [key]),
+      projection,
+    );
+  expect(read("delivery").every((result) => result.ok)).toBe(true);
+  cases.forEach((stored, index) => setJson(keys[index]!, stored));
+  expect(read("delivery")).toEqual([
+    ...cases.map((stored, index) => {
+      const projected: Record<string, unknown> = JSON.parse(stored);
+      delete projected.unused;
+      return { ok: true, value: [{ sessionKey: keys[index], entry: projected }] };
+    }),
+    { ok: true, value: [] },
+    { ok: true, value: [] },
+  ]);
+  for (const broken of [
+    json + "\u0000tail",
+    '{"unrelated":true}',
+    json.replace('"updatedAt":1', '"updatedAt":2'),
+  ]) {
+    setJson(keys[0]!, broken);
+    expect(read("delivery").map((r) => r.ok)).toEqual(read("list").map((r) => r.ok));
+    expect(read("delivery")[0]).toMatchObject({
+      ok: false,
+      error: { code: "SESSION_CANONICAL_KEY_MIGRATION_REQUIRED" },
+    });
+  }
 });

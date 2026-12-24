@@ -2,29 +2,34 @@
 import { createSignal } from "solid-js";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
+import { createSolidApplicationContextProvider } from "../../../test-helpers/solid-application-context.tsx";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
-import { createChatAttachmentInputHandle } from "./chat-attachment-inputs.ts";
+import * as iconLoader from "../../plugins/icon-loader.ts";
+import {
+  createClient,
+  createContext,
+  createGateway,
+} from "../../plugins/plugins-page.test-support.ts";
+import {
+  docsServer,
+  docsTools,
+  makeCapabilities,
+  makeMenu,
+} from "./chat-composer-menu.test-support.ts";
 import { ChatComposerPlusMenu } from "./chat-composer-plus-menu.tsx";
 import type { ChatComposerPlusMenuProps } from "./chat-composer-plus-menu.types.ts";
 
-it.each(["root", "skills", "connectors", "tools:docs", "library:missing"] as const)(
+it.each(["root", "skills", "connectors", "libraries", "library:missing"] as const)(
   "retains %s menu content on unrelated publications and admits in-place display changes",
   async (view) => {
     const skillName = vi.fn(() => "Focused skill");
-    const menu: ChatComposerPlusMenuProps = {
-      attachments: {},
-      inputHandle: createChatAttachmentInputHandle(),
-      disabled: false,
-      open: false,
+    const menu: ChatComposerPlusMenuProps = makeMenu({
       view,
-      toolOverrides: null,
       onOpenChange: (open) => {
         menu.open = open;
         setProps(snapshot());
       },
-      onViewChange: vi.fn(),
-      capabilityMenu: {
-        basePath: "/control",
+      capabilityMenu: makeCapabilities({
         skills: [
           {
             key: "focused",
@@ -38,92 +43,77 @@ it.each(["root", "skills", "connectors", "tools:docs", "library:missing"] as con
             baseEnabled: true,
           },
         ],
-        skillsLoading: false,
-        skillsError: false,
-        mcpServers: [
-          {
-            name: "docs",
-            enabled: true,
-            transport: "stdio",
-            target: "docs-server",
-            auth: null,
-            signIn: null,
-            toolFilter: false,
-            parallel: false,
-            tls: null,
-          },
-        ],
-        toolsEffectiveResult: {
-          agentId: "main",
-          profile: "full",
-          groups: [
-            {
-              id: "mcp",
-              label: "MCP",
-              source: "mcp",
-              tools: [
-                {
-                  id: "docs_search",
-                  label: "Search documents",
-                  description: "Search",
-                  rawDescription: "Search",
-                  source: "mcp",
-                  mcpServer: "docs",
-                  mcpToolName: "search",
-                },
-              ],
-            },
-          ],
-        },
-        toolsEffectiveLoading: false,
-        toolsEffectiveError: false,
-        toolAccessMutationBlockedReason: null,
-        webSearchBaseEnabled: true,
-        mutationBlockedReason: null,
-        canAdmin: true,
-        adminBlockedReason: null,
-        onLoadSkills: vi.fn(),
-        onPatchToolOverrides: vi.fn(),
-        onNavigate: vi.fn(),
+        mcpServers: [docsServer(true)],
+        toolsEffectiveResult: docsTools(),
         onOpenToolAccess: vi.fn(),
         library: {
           result: null,
           loading: false,
           busy: false,
-          error: null,
-          notice: "Library ready",
+          error: "Library unavailable",
           canWrite: true,
           onReload: vi.fn(),
           onRead: vi.fn(),
           onActivate: vi.fn(),
         },
-      },
-    };
+      }),
+    });
+    const [attachments, setAttachments] = createSignal(menu.attachments);
+    if (view === "root") {
+      menu.attachments = {
+        get imagesOnly() {
+          return attachments().imagesOnly;
+        },
+      };
+      menu.pluginActions = [
+        {
+          key: "a",
+          pluginId: "example",
+          pluginName: "Example",
+          label: "Run",
+          icon: "plug",
+          disabled: false,
+          running: false,
+          run: vi.fn(),
+        },
+      ];
+    }
     const snapshot = () => ({ ...menu, capabilityMenu: { ...menu.capabilityMenu! } });
     const [props, setProps] = createSignal(snapshot());
-    const mounted = mountSolid(() => <ChatComposerPlusMenu menu={props()} />);
+    const load = vi.spyOn(iconLoader, "fetchPluginIconBlobUrl").mockResolvedValue("blob:example");
+    onTestFinished(() => {
+      load.mockRestore();
+    });
+    const { client } = createClient(async () => {
+      throw new Error("Unexpected RPC");
+    });
+    const mounted = mountSolid(() => <ChatComposerPlusMenu menu={props()} />, {
+      wrapper: createSolidApplicationContextProvider(createContext(createGateway(client).gateway))
+        .wrapper,
+    });
     flush();
     expect(skillName).not.toHaveBeenCalled();
     mounted.container.querySelector<HTMLButtonElement>(".agent-chat__input-btn--attach")!.click();
-    await waitForSolid(() =>
-      expect(
-        mounted.container
-          .querySelector(".agent-chat__capability-menu-panel")
-          ?.matches(":popover-open"),
-      ).toBe(true),
-    );
+    await import("./chat-composer-plus-menu-content.tsx");
+    const content = mounted.container.querySelector(".agent-chat__capability-menu-panel")!;
+    await waitForSolid(() => expect(content.matches(":popover-open")).toBe(true));
     const expectedContent = {
       root: "Web search",
       skills: "Focused skill",
       connectors: "docs",
-      "tools:docs": "Search documents",
-      "library:missing": "Library ready",
+      libraries: "Library unavailable",
+      "library:missing": "Library unavailable",
     }[view];
-    await waitForSolid(() =>
-      expect(
-        mounted.container.querySelector(".agent-chat__capability-menu-panel")?.textContent,
-      ).toContain(expectedContent),
-    );
+    await waitForSolid(() => expect(content.textContent).toContain(expectedContent));
+    if (view === "connectors") {
+      (content.querySelector('[data-value="server:docs"]') as HTMLElement).click();
+      await waitForSolid(() => expect(content.textContent).toContain("Search documents"));
+    }
+    const artwork = () => content.querySelector('[data-value="plugin:example"] img');
+    if (view === "root") {
+      await waitForSolid(() => expect(artwork()).not.toBeNull());
+    }
+    const original = artwork();
     const observer = new MutationObserver(() => {});
     observer.observe(mounted.container, { childList: true, subtree: true });
     onTestFinished(() => observer.disconnect());
@@ -131,54 +121,63 @@ it.each(["root", "skills", "connectors", "tools:docs", "library:missing"] as con
       setProps(snapshot());
       flush();
     };
-    const content = mounted.container.querySelector(".agent-chat__capability-menu-panel")!;
+    const item = (value: string) => {
+      const row = content.querySelector(`[data-value="${value}"]`)!;
+      return {
+        checked: row.getAttribute("aria-checked"),
+        disabled: row.matches(":disabled"),
+        text: row.textContent,
+      };
+    };
     const children = [...content.querySelectorAll("*")];
+    setAttachments((current) => ({ ...current }));
     refresh();
     expect(observer.takeRecords()).toHaveLength(0);
     expect([...content.querySelectorAll("*")]).toEqual(children);
 
-    const capability = menu.capabilityMenu!;
+    const capability = menu.capabilityMenu!.read()!;
     switch (view) {
       case "root":
         capability.webSearchBaseEnabled = false;
         refresh();
-        expect(
-          content.querySelector('[data-value="toggle-web-search"]')?.getAttribute("aria-checked"),
-        ).toBe("false");
-        expect(
-          content.querySelector('[data-value="toggle-web-search"]')?.matches(":disabled"),
-        ).toBe(true);
+        expect(item("toggle-web-search")).toMatchObject({ checked: "false", disabled: true });
+        setAttachments({ imagesOnly: true });
+        flush();
+        expect(content.querySelector('[data-value="photo"]')).not.toBeNull();
+        expect(content.querySelector('[data-value="file"]')).toBeNull();
+        expect(artwork()).toBe(original);
+        expect(load).toHaveBeenCalledOnce();
         break;
       case "skills":
         capability.skills![0]!.name = "Renamed skill";
         capability.skills![0]!.enabled = false;
         refresh();
-        expect(content.querySelector('[data-value="skill:focused"]')?.textContent).toContain(
-          "Renamed skill",
-        );
-        expect(
-          content.querySelector('[data-value="skill:focused"]')?.getAttribute("aria-checked"),
-        ).toBe("false");
+        expect(item("skill:focused")).toMatchObject({
+          checked: "false",
+          text: expect.stringContaining("Renamed skill"),
+        });
         break;
-      case "connectors":
+      case "connectors": {
         capability.mcpServers[0]!.enabled = false;
         refresh();
-        expect(content.querySelector('[data-value="connector:docs"]')?.textContent).toContain(
-          "Disabled",
-        );
         expect(
-          content.querySelector('[data-value="connector:docs"]')?.getAttribute("aria-checked"),
+          content.querySelector('[role="switch"][aria-label="docs"]')?.getAttribute("aria-checked"),
         ).toBe("false");
-        break;
-      case "tools:docs":
         menu.toolOverrides = { mcpToolsDeny: { docs: ["search"] } };
         refresh();
-        expect(
-          content.querySelector('[data-value="mcp-tool:search"]')?.getAttribute("aria-checked"),
-        ).toBe("false");
+        expect(item("mcp-tool:search").checked).toBe("false");
+        capability.toolsEffectiveError = true;
+        refresh();
+        const retry = vi.fn();
+        capability.onOpenToolAccess = retry;
+        refresh();
+        mounted.getByRole("button", { name: "Retry", hidden: true }).click();
+        expect(retry).toHaveBeenCalledExactlyOnceWith("docs");
         break;
+      }
+      case "libraries":
       case "library:missing":
-        capability.library!.notice = "Refreshed library";
+        capability.library!.error = "Refreshed library";
         refresh();
         expect(content.textContent).toContain("Refreshed library");
         break;

@@ -1,27 +1,89 @@
 import fs from "node:fs";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { note } from "../../packages/terminal-core/src/note.js";
 import { listAgentIds, resolveAgentDir, resolveDefaultAgentDir } from "../agents/agent-scope.js";
 import { parseModelCatalogJson } from "../agents/model-catalog-json.js";
+import { inspectLegacyPluginModelCatalogs } from "../agents/plugin-model-catalog-legacy-source.js";
 import { repairPluginModelCatalogTransportMetadata } from "../agents/plugin-model-catalog-repair.js";
 import {
-  reviewRootProviderCopies,
-  type RootProviderCopyReview,
-} from "../agents/plugin-model-catalog-root-copies.js";
-import {
-  inspectLegacyPluginModelCatalogs,
+  isGeneratedPluginModelCatalog,
   loadPersistedPluginModelCatalogsReadOnly,
   migrateLegacyPluginModelCatalogs,
   repairPersistedPluginModelCatalogs,
+  resolvePluginModelCatalogOwnerPluginId,
+  type PersistedPluginModelCatalog,
+  type PluginModelCatalogMigrationIssue,
 } from "../agents/plugin-model-catalog.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { HealthFinding } from "../flows/health-checks.js";
+import { hasErrnoCode } from "../infra/errno.js";
 import { privateFileStore } from "../infra/private-file-store.js";
+import { decodeUtf8Input, Utf8InputError } from "../infra/utf8-input.js";
 import { resolvePluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { shortenHomePath } from "../utils.js";
 import type { DoctorPrompter } from "./doctor-prompter.js";
+
+function catalogMigrationFinding(issue: PluginModelCatalogMigrationIssue): HealthFinding {
+  const historical = issue.kind === "superseded-source" || issue.kind === "cleanup-failed";
+  const fixHint =
+    issue.kind === "conflicting-sources"
+      ? "Keep every retained source. Compare their accounts and credentials with the current catalog before selecting an authoritative recovery source; do not overwrite either copy. Rerun openclaw doctor --fix after reconciling the conflict."
+      : issue.kind === "superseded-source"
+        ? "No cleanup is required merely because this older source was retained. Keep it for recovery and verify your expected accounts with openclaw models status."
+        : issue.kind === "cleanup-failed"
+          ? "The catalog was verified in SQLite, but its source could not be removed. Keep the source, correct its directory permissions, and rerun openclaw doctor --fix to retry cleanup. Verify current accounts with openclaw models status."
+          : "Keep the retained catalog sources and recovery copy. Correct the reported source access or concurrent-writer problem, then rerun openclaw doctor --fix to verify the import. Check openclaw models status for the expected providers.";
+  return {
+    checkId: `core/doctor/plugin-model-catalog/${issue.kind}`,
+    target: issue.pathname,
+    severity: issue.kind === "superseded-source" ? "info" : "warning",
+    category: historical ? "historical" : "fix-now",
+    message: shortenHomePath(issue.message),
+    fixHint,
+    docsUrl: "https://docs.openclaw.ai/cli/doctor/running#auth-migration-recovery",
+  };
+}
+
+const GENERATED_PROVIDER_KEYS = ["api", "baseUrl", "models"];
+
+type RootProviderCopy = Readonly<{
+  providerId: string;
+  pluginId: string;
+  catalogProviderId: string;
+}>;
+
+type RootProviderCopyReview = Readonly<{
+  copies: RootProviderCopy[];
+  keptPluginOwnedIds: string[];
+}>;
+
+type GeneratedBlock = Readonly<{ pluginId: string; providerId: string; block: unknown }>;
+
+function readGeneratedBlocks(catalogs: readonly PersistedPluginModelCatalog[]): GeneratedBlock[] {
+  return catalogs.flatMap(({ pluginId, contents }) => {
+    const catalog = safeParseJsonRecord(contents);
+    if (!isGeneratedPluginModelCatalog(catalog) || !isRecord(catalog.providers)) {
+      return [];
+    }
+    return Object.entries(catalog.providers).map(([providerId, block]) => ({
+      pluginId,
+      providerId,
+      block,
+    }));
+  });
+}
+
+function hasOnlyGeneratedProviderKeys(block: Record<string, unknown>): boolean {
+  return (
+    isDeepStrictEqual(Object.keys(block).toSorted(), GENERATED_PROVIDER_KEYS) &&
+    Array.isArray(block.models)
+  );
+}
 
 function resolveMigrationAgentDirs(params: {
   cfg: OpenClawConfig;
@@ -46,27 +108,31 @@ type RootModelsFile = Readonly<{
   providers: Record<string, unknown>;
 }>;
 
-function readRootModelsFile(agentDir: string): RootModelsFile | undefined {
-  let raw: string;
+function readRootModelsFile(
+  agentDir: string,
+  runtime: RuntimeEnv,
+  onReadError: () => void,
+): RootModelsFile | undefined {
+  const pathname = path.join(agentDir, "models.json");
   try {
-    raw = fs.readFileSync(path.join(agentDir, "models.json"), "utf8");
-  } catch {
-    return undefined;
-  }
-  try {
+    const raw = decodeUtf8Input(fs.readFileSync(pathname), `Model catalog ${pathname}`);
     const root = parseModelCatalogJson(raw);
-    return isRecord(root) && isRecord(root.providers)
-      ? { raw, root, providers: root.providers }
-      : undefined;
-  } catch {
+    if (isRecord(root) && isRecord(root.providers)) {
+      return { raw, root, providers: root.providers };
+    }
+    onReadError();
+    return undefined;
+  } catch (error) {
+    if (!hasErrnoCode(error, "ENOENT")) {
+      onReadError();
+    }
+    if (error instanceof Utf8InputError) {
+      runtime.error(`${error.message} Left source unchanged.`);
+    }
     return undefined;
   }
 }
 
-/**
- * Removes generated plugin copies from the root file. The exact previous bytes stay beside it as
- * `models.json.bak-<ms>`; the file is rewritten, never deleted, because registry reads require it.
- */
 async function removeRootProviderCopies(params: {
   agentDir: string;
   file: RootModelsFile;
@@ -100,26 +166,29 @@ function describeRootProviderCopies(agentDir: string, review: RootProviderCopyRe
   ];
 }
 
-/** Imports released sidecars and repairs persisted SQLite catalogs only with Doctor authority. */
 export async function maybeMigrateLegacyPluginModelCatalogs(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
   agentDirs?: readonly string[];
   prompter: DoctorPrompter;
   runtime: RuntimeEnv;
-  note?: typeof note;
-}): Promise<{
-  detected: number;
-  migrated: number;
-  repaired: number;
-  removedRootCopies: number;
-  warnings: string[];
-}> {
+  reportFindings?: (findings: readonly HealthFinding[], warnings?: readonly string[]) => void;
+}): Promise<boolean> {
+  let inspectionIncomplete = false;
+  const onReadError = () => {
+    inspectionIncomplete = true;
+  };
   const warnings: string[] = [];
+  const findings: HealthFinding[] = [];
+  const report = (reported: readonly HealthFinding[], rawWarnings?: readonly string[]) => {
+    findings.push(...reported);
+    params.reportFindings?.(reported, rawWarnings);
+  };
   const agents: Array<{
     agentDir: string;
     migrations: ReturnType<typeof inspectLegacyPluginModelCatalogs>["catalogs"];
     warnings: string[];
+    inspectionFindings: readonly HealthFinding[];
     repairablePluginIds: string[];
     rootCopies: RootProviderCopyReview;
   }> = [];
@@ -131,21 +200,48 @@ export async function maybeMigrateLegacyPluginModelCatalogs(params: {
   let pluginMetadataSnapshot: ReturnType<typeof resolvePluginMetadataSnapshot> | undefined;
   const reviewRootFile = (
     file: RootModelsFile | undefined,
-    catalogs: Parameters<typeof reviewRootProviderCopies>[0]["catalogs"],
+    catalogs: readonly PersistedPluginModelCatalog[],
   ): RootProviderCopyReview => {
-    if (!file || catalogs.length === 0) {
+    if (!file) {
       return { copies: [], keptPluginOwnedIds: [] };
     }
-    pluginMetadataSnapshot ??= resolvePluginMetadataSnapshot({
-      config: params.cfg,
-      env: params.env ?? process.env,
-    });
-    return reviewRootProviderCopies({
-      rootProviders: file.providers,
-      explicitProviderIds,
-      catalogs,
-      pluginMetadataSnapshot,
-    });
+    const generated = readGeneratedBlocks(catalogs);
+    const copies: RootProviderCopy[] = [];
+    const keptPluginOwnedIds: string[] = [];
+    for (const [providerId, block] of Object.entries(file.providers)) {
+      if (!isRecord(block)) {
+        inspectionIncomplete = true;
+        continue;
+      }
+      if (catalogs.length === 0 || explicitProviderIds.has(normalizeProviderId(providerId))) {
+        continue;
+      }
+      pluginMetadataSnapshot ??= resolvePluginMetadataSnapshot({
+        config: params.cfg,
+        env: params.env ?? process.env,
+      });
+      const owner = resolvePluginModelCatalogOwnerPluginId({
+        providerId,
+        pluginMetadataSnapshot,
+      });
+      const matchingGeneratedBlock = hasOnlyGeneratedProviderKeys(block)
+        ? generated.find(
+            (candidate) =>
+              (owner === undefined || owner === candidate.pluginId) &&
+              isDeepStrictEqual(candidate.block, block),
+          )
+        : undefined;
+      if (matchingGeneratedBlock) {
+        copies.push({
+          providerId,
+          pluginId: matchingGeneratedBlock.pluginId,
+          catalogProviderId: matchingGeneratedBlock.providerId,
+        });
+      } else if (owner !== undefined) {
+        keptPluginOwnedIds.push(providerId);
+      }
+    }
+    return { copies, keptPluginOwnedIds };
   };
   for (const agentDir of resolveMigrationAgentDirs(params)) {
     const inspected = inspectLegacyPluginModelCatalogs(agentDir);
@@ -154,12 +250,25 @@ export async function maybeMigrateLegacyPluginModelCatalogs(params: {
     const persisted = loadPersistedPluginModelCatalogsReadOnly(agentDir);
     const repairablePluginIds = persisted
       .filter(({ contents }) => {
-        return repairPluginModelCatalogTransportMetadata(contents).contents !== contents;
+        const repair = repairPluginModelCatalogTransportMetadata(contents);
+        inspectionIncomplete ||= repair.inspectionIncomplete;
+        return repair.contents !== contents;
       })
       .map(({ pluginId }) => pluginId);
-    const rootCopies = reviewRootFile(readRootModelsFile(agentDir), [...persisted, ...migrations]);
-    agents.push({ agentDir, migrations, warnings: agentWarnings, repairablePluginIds, rootCopies });
+    const rootCopies = reviewRootFile(readRootModelsFile(agentDir, params.runtime, onReadError), [
+      ...persisted,
+      ...migrations,
+    ]);
+    agents.push({
+      agentDir,
+      migrations,
+      warnings: agentWarnings,
+      repairablePluginIds,
+      rootCopies,
+      inspectionFindings: inspected.issues.map(catalogMigrationFinding),
+    });
     warnings.push(...agentWarnings);
+    params.reportFindings?.([], agentWarnings);
   }
   const migrations = agents.flatMap((agent) => agent.migrations);
   const detected =
@@ -172,7 +281,6 @@ export async function maybeMigrateLegacyPluginModelCatalogs(params: {
     params.runtime.error(warning);
   }
 
-  const emitNote = params.note ?? note;
   if (detected > 0) {
     const details =
       migrations.length > 0
@@ -192,7 +300,7 @@ export async function maybeMigrateLegacyPluginModelCatalogs(params: {
       }
     }
     details.push("Run openclaw doctor --fix to verify and repair these catalogs.");
-    emitNote(details.join("\n"), "Plugin model catalogs");
+    note(details.join("\n"), "Plugin model catalogs");
   }
   const shouldRepair =
     params.prompter.shouldRepair ||
@@ -202,26 +310,71 @@ export async function maybeMigrateLegacyPluginModelCatalogs(params: {
         initialValue: true,
       })));
   if (!shouldRepair) {
-    return { detected, migrated: 0, repaired: 0, removedRootCopies: 0, warnings };
+    report(
+      agents.flatMap((agent) => agent.inspectionFindings),
+      [],
+    );
+    if (detected > 0) {
+      report([
+        {
+          checkId: "core/doctor/plugin-model-catalog/repair-pending",
+          severity: "warning",
+          category: "fix-now",
+          message: `${detected} generated provider catalog repair${detected === 1 ? "" : "s"} remain pending.`,
+          fixHint:
+            "Run openclaw doctor --fix to verify legacy catalog imports and repair model transport metadata. Keep the original catalogs and recovery copies until verification completes.",
+          docsUrl: "https://docs.openclaw.ai/cli/doctor/running#auth-migration-recovery",
+        },
+      ]);
+    }
+    return inspectionIncomplete || detected > 0 || warnings.length > 0 || findings.length > 0;
   }
 
   let migrated = 0;
-  let removedRootCopies = 0;
   const rootCopyChanges: string[] = [];
   const repairs: ReturnType<typeof repairPersistedPluginModelCatalogs> = [];
   for (const agent of agents) {
-    // Fix also retires verified orphaned migration recovery rows when no sidecar remains.
-    const result = migrateLegacyPluginModelCatalogs({
-      agentDir: agent.agentDir,
-      ...(agent.migrations.length > 0
-        ? {
-            expectedContents: new Map(
-              agent.migrations.map((migration) => [migration.pluginId, migration.contents]),
-            ),
-          }
-        : {}),
-    });
+    let result: ReturnType<typeof migrateLegacyPluginModelCatalogs>;
+    try {
+      result = migrateLegacyPluginModelCatalogs({
+        agentDir: agent.agentDir,
+        ...(agent.migrations.length > 0
+          ? {
+              expectedContents: new Map(
+                agent.migrations.map((migration) => [migration.pluginId, migration.contents]),
+              ),
+            }
+          : {}),
+      });
+    } catch (error) {
+      report([
+        {
+          checkId: "core/doctor/plugin-model-catalog/import-failed",
+          target: agent.agentDir,
+          severity: "warning",
+          category: "fix-now",
+          message: `Generated provider catalog migration could not complete: ${error instanceof Error ? error.message : String(error)}`,
+          fixHint:
+            "Keep the retained catalog sources and recovery copy. Resolve the reported changed source or database error, then rerun openclaw doctor --fix. Avoid running an older catalog writer during migration.",
+          docsUrl: "https://docs.openclaw.ai/cli/doctor/running#auth-migration-recovery",
+        },
+      ]);
+      throw error;
+    }
     migrated += result.migrated;
+    params.reportFindings?.([], result.warnings.map(shortenHomePath));
+    report(
+      result.issues
+        .map(catalogMigrationFinding)
+        .filter(
+          (finding) =>
+            !findings.some(
+              (existing) =>
+                existing.checkId === finding.checkId && existing.target === finding.target,
+            ),
+        ),
+      [],
+    );
     for (const warning of result.warnings) {
       const displayWarning = shortenHomePath(warning);
       if (warnings.includes(displayWarning)) {
@@ -230,9 +383,7 @@ export async function maybeMigrateLegacyPluginModelCatalogs(params: {
       warnings.push(displayWarning);
       params.runtime.error(displayWarning);
     }
-    if (agent.warnings.length === 0 && result.warnings.length === 0) {
-      // Migration can publish a malformed legacy payload. Re-read it before planning
-      // repair; the storage owner still compares those bytes at the write boundary.
+    if (result.warnings.length === 0) {
       repairs.push(
         ...repairPersistedPluginModelCatalogs({
           agentDir: agent.agentDir,
@@ -243,15 +394,13 @@ export async function maybeMigrateLegacyPluginModelCatalogs(params: {
     if (agent.rootCopies.copies.length === 0) {
       continue;
     }
-    // Compare against the catalogs as they stand after migration, from the bytes being replaced.
-    const file = readRootModelsFile(agent.agentDir);
+    const file = readRootModelsFile(agent.agentDir, params.runtime, onReadError);
     const review = reviewRootFile(file, loadPersistedPluginModelCatalogsReadOnly(agent.agentDir));
     if (!file || review.copies.length === 0) {
       continue;
     }
     try {
       const backupPath = await removeRootProviderCopies({ agentDir: agent.agentDir, file, review });
-      removedRootCopies += review.copies.length;
       rootCopyChanges.push(
         ...review.copies.map(
           ({ providerId, pluginId }) =>
@@ -266,13 +415,13 @@ export async function maybeMigrateLegacyPluginModelCatalogs(params: {
   }
 
   if (migrated > 0) {
-    emitNote(
+    note(
       `Migrated and verified ${migrated} generated provider catalog${migrated === 1 ? "" : "s"} in agent SQLite.`,
       "Doctor changes",
     );
   }
   if (repairs.length > 0) {
-    emitNote(
+    note(
       repairs
         .map(({ pluginId, removedModelCount, completedCostModelCount }) => {
           const actions = [
@@ -290,7 +439,15 @@ export async function maybeMigrateLegacyPluginModelCatalogs(params: {
     );
   }
   if (rootCopyChanges.length > 0) {
-    emitNote(rootCopyChanges.join("\n"), "Doctor changes");
+    note(rootCopyChanges.join("\n"), "Doctor changes");
   }
-  return { detected, migrated, repaired: repairs.length, removedRootCopies, warnings };
+  return (
+    inspectionIncomplete ||
+    detected > 0 ||
+    migrated > 0 ||
+    repairs.length > 0 ||
+    rootCopyChanges.length > 0 ||
+    warnings.length > 0 ||
+    findings.length > 0
+  );
 }

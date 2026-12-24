@@ -5,7 +5,9 @@ import {
 } from "../agents/inherited-tool-deny.js";
 import { MODEL_SELECTION_LOCKED_PARENT_FORK_MESSAGE } from "../auto-reply/reply/session-fork.js";
 import type { InternalSessionEntry, SessionEntry } from "../config/sessions.js";
+import { inheritTelegramPostingLimits } from "../config/sessions/session-entry-lineage.js";
 import {
+  attributeDelegatedSessionCreator,
   inheritSessionCreationPolicy,
   inheritSessionGitContributorProfileIds,
   inheritSpawnSessionOwner,
@@ -25,15 +27,40 @@ import { resolveGatewaySessionStoreTargetInWorker } from "./session-utils-store-
 type SessionCreation = NonNullable<CreateGatewaySessionParams["creation"]> &
   Pick<SessionEntry, "inheritedGitContributorProfileIds">;
 
-/** Inherit parent selection without replacing explicitly requested choices. */
+export function isStandaloneSessionCreate(
+  params: Pick<CreateGatewaySessionParams, "authorizedPluginId" | "fork">,
+  facts: {
+    parentSessionKey: string | undefined;
+    incognito: boolean;
+    targetSessionKey: string;
+    mainSessionKey: string;
+  },
+): boolean {
+  return (
+    !facts.parentSessionKey &&
+    !params.authorizedPluginId &&
+    !facts.incognito &&
+    params.fork !== true &&
+    facts.targetSessionKey !== facts.mainSessionKey
+  );
+}
+
 export function inheritSessionCreateParentFields(params: {
   parent: SessionEntry | undefined;
   newExplicitChild: boolean;
-  newDashboardRoot: boolean;
+  newStandaloneRoot: boolean;
+  newOperatorRoot: boolean;
   selectedModel?: string;
   overrides: Pick<
     CreateGatewaySessionParams,
-    "catalogTarget" | "model" | "toolOverrides" | "fastMode" | "communication"
+    | "catalogTarget"
+    | "model"
+    | "contextWindow"
+    | "thinkingLevel"
+    | "toolOverrides"
+    | "fastMode"
+    | "communication"
+    | "cyberAccessProgram"
   >;
 }): Partial<InternalSessionEntry> {
   const { parent, overrides } = params;
@@ -41,26 +68,33 @@ export function inheritSessionCreateParentFields(params: {
     overrides.catalogTarget?.model.trim() || overrides.model?.trim()
       ? {}
       : inheritSessionSelection(parent);
+  if (normalizeOptionalString(overrides.contextWindow)) {
+    delete inherited.contextWindow;
+  }
+  if (normalizeOptionalString(overrides.thinkingLevel)) {
+    delete inherited.thinkingLevel;
+  }
   if (overrides.toolOverrides !== undefined) {
     delete inherited.toolOverrides;
   }
+  if (overrides.cyberAccessProgram !== undefined) {
+    delete inherited.cyberAccessProgram;
+  }
   if (overrides.fastMode !== undefined) {
-    // Explicit choices have already been validated by the canonical patch owner.
     delete inherited.fastMode;
   }
-  // Communication inheritance initializes only a new explicit child. Adopting a
-  // key or automatically grouping a dashboard root cannot replace its policy.
   if (params.newExplicitChild && overrides.communication === undefined && parent?.communication) {
     inherited.communication = { ...parent.communication };
   }
-  // Main groups dashboard roots; it must not supply their reply-time model.
-  if (params.newDashboardRoot && !params.selectedModel) {
+  if (params.newStandaloneRoot && !params.selectedModel) {
     inherited.modelOverrideSource = "default";
+  }
+  if (params.newOperatorRoot) {
+    inherited.chatType = "direct";
   }
   return inherited;
 }
 
-/** Prepare the parent before lifecycle custody, while accepted input can still settle. */
 export async function prepareSessionCreateParent(input: {
   params: Pick<CreateGatewaySessionParams, "cfg" | "creation" | "fork" | "authorizedPluginId">;
   key: string;
@@ -111,12 +145,10 @@ function resolveResidentProfileId(profileId: string): string | undefined {
   try {
     return readResidentUserProfileId(profileId);
   } catch {
-    // Catalog readiness never expands ownership: unresolved aliases fall back to the agent.
     return undefined;
   }
 }
 
-/** Derives trusted child policy and ownership from the locked spawn parent. */
 export function resolveSessionCreateInheritance(params: {
   request: Pick<CreateGatewaySessionParams, "cfg" | "creation">;
   parent: {
@@ -130,17 +162,32 @@ export function resolveSessionCreateInheritance(params: {
   if (params.request.creation?.via !== "spawn") {
     return { creation: params.request.creation };
   }
+  const initiator = params.request.creation.actor?.delegatedBy;
   const ownerAssignment = inheritSpawnSessionOwner(
     params.parent.entry,
     params.request.creation.actor,
-    params.request.creation.requesterProfileId,
+    initiator
+      ? initiator.type === "human"
+        ? initiator.id
+        : undefined
+      : params.request.creation.requesterProfileId,
     Date.now(),
     resolveResidentProfileId,
   );
+  const policy = inheritSessionCreationPolicy(params.parent.entry, params.request.creation.actor);
   return {
     creation: {
       ...params.request.creation,
-      ...inheritSessionCreationPolicy(params.parent.entry, params.request.creation.actor),
+      ...policy,
+      actor: attributeDelegatedSessionCreator(
+        policy.actor,
+        params.request.creation.actor?.delegatedBy?.type === "human"
+          ? params.request.creation.actor.delegatedBy.id
+          : undefined,
+        params.request.creation.actor?.type === "agent"
+          ? params.request.creation.actor.id
+          : undefined,
+      ),
       inheritedGitContributorProfileIds: params.parent.target
         ? inheritSessionGitContributorProfileIds(params.parent.entry, {
             config: params.request.cfg,
@@ -154,10 +201,10 @@ export function resolveSessionCreateInheritance(params: {
   };
 }
 
-/** Project the trusted spawn policy only onto a genuinely new child row. */
-export function resolveSessionCreateSpawnPolicy(
+export function resolveSpawnPolicy(
   params: Pick<CreateGatewaySessionParams, "spawnToolPolicy" | "preparedPermissionSelection">,
   parentSessionKey: string | undefined,
+  parent: SessionEntry | undefined,
 ): Partial<SessionEntry> | undefined {
   if (!params.spawnToolPolicy || !parentSessionKey) {
     return undefined;
@@ -167,10 +214,14 @@ export function resolveSessionCreateSpawnPolicy(
   );
   const allow = normalizeInheritedToolAllowlist(params.spawnToolPolicy.allow);
   const deny = normalizeInheritedToolDenylist(params.spawnToolPolicy.deny);
+  const telegramPostingRestrictions = inheritTelegramPostingLimits(parent, params.spawnToolPolicy);
   return {
     spawnedBy: parentSessionKey,
     ...(completionOwnerSessionKey ? { completionOwnerSessionKey } : {}),
     inheritedToolPolicyVersion: 1,
+    ...(telegramPostingRestrictions?.length
+      ? { inheritedTelegramPostingRestrictions: telegramPostingRestrictions }
+      : {}),
     ...(params.spawnToolPolicy.delegatedToolPolicy
       ? { delegatedToolPolicy: params.spawnToolPolicy.delegatedToolPolicy }
       : {}),

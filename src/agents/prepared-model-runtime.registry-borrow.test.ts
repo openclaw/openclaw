@@ -1,9 +1,10 @@
-// Preserve module setup before modules that consume it.
+import { createToolLoadContext } from "../plugins/tools.test-support.js";
+
 // oxfmt-ignore
 import { usePreparedModelRuntimeHarness } from "./prepared-model-runtime.test-harness.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import {
   createPluginMetadataSnapshot,
   makeRegistry,
@@ -21,8 +22,13 @@ import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-reque
 import { setPluginRuntimeLoadContext } from "../plugins/runtime/load-context.js";
 import { createPluginRecord } from "../plugins/status.test-helpers.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
-import { loadPreparedInboundPluginRegistry } from "./prepared-model-runtime.inbound-registry.js";
+import {
+  createPreparedInboundRegistryLoader,
+  loadPreparedInboundPluginRegistry,
+  prepareWorkspacePluginRegistries,
+} from "./prepared-model-runtime.inbound-registry.js";
 import {
   acquireAgentRunPreparedModelRuntime,
   acquirePublishedPreparedModelRuntime,
@@ -74,17 +80,13 @@ async function acquireBorrower(
         preferBuiltPluginArtifacts: false,
       }),
     });
-    setPluginRuntimeLoadContext(registry, {
-      rawConfig: config,
-      config,
-      activationSourceConfig: config,
-      autoEnabledReasons: {},
-      workspaceDir,
-      env: process.env,
-      metadataSnapshot: metadata,
-      manifestRegistry: metadata.manifestRegistry,
-      logger: { info() {}, warn() {}, error() {}, debug() {} },
-    });
+    setPluginRuntimeLoadContext(
+      registry,
+      createToolLoadContext(config, workspaceDir, {
+        metadataSnapshot: metadata,
+        manifestRegistry: metadata.manifestRegistry,
+      }),
+    );
     setActivePluginRegistry(registry, undefined, "gateway-bindable", workspaceDir);
     resources.defer(() => clearActivePluginRegistry(registry));
     expect(runInScope(() => loadPreparedInboundPluginRegistry(input, metadata))).toBe(registry);
@@ -112,12 +114,10 @@ it("retires a prepared registry after its borrowing request scope has closed", a
   const record = createPluginRecord({ id: "late-catalog-lease", status: "loaded" });
   registry.plugins.push(record);
   const instance = new PluginInstance(record.id, { record, registry });
-  const entered = createDeferred();
-  const finish = createDeferred();
+  const gate = createEnteredGate();
   const cleaned = vi.fn();
   instance.lifecycle.onDispose(async () => {
-    entered.resolve();
-    await finish.promise;
+    await gate.wait();
     cleaned();
   });
   const borrower = await caller.track(() => {
@@ -130,16 +130,16 @@ it("retires a prepared registry after its borrowing request scope has closed", a
   const closing = Promise.resolve(borrower.run(borrower.release)).then(retired);
   void closing.catch(() => {});
   try {
-    await Promise.race([entered.promise, closing]);
+    await Promise.race([gate.entered, closing]);
     expect(retired).not.toHaveBeenCalled();
-    finish.resolve();
+    gate.release();
     await closing;
     expect(cleaned).toHaveBeenCalledOnce();
     expect(retired).toHaveBeenCalledOnce();
     await expect(caller.track(() => undefined)).rejects.toThrow("Async work scope is closed");
     expect(() => instance.run(() => "retired")).toThrow("reloaded or disabled");
   } finally {
-    finish.resolve();
+    gate.release();
     await closing.catch(() => {});
   }
 });
@@ -167,16 +167,14 @@ it("rejects admission after construction closes", async () => {
 it("retains selected inbound resources until a cancelled initial run inspection settles", async () => {
   await using resources = new AsyncDisposableStack();
   const { registry, input, borrower, instance } = await acquireBorrower(resources);
-  const inspecting = createDeferred();
-  const finishInspection = createDeferred();
+  const gate = createEnteredGate();
   const acquire = runtimePlugins.acquireAgentRuntimePluginRegistry;
   mocks.loadAgentRuntimePluginRegistryHandle.mockReturnValueOnce(createEmptyPluginRegistry());
   const inspection = vi
     .spyOn(runtimePlugins, "acquireAgentRuntimePluginRegistry")
     .mockImplementationOnce(async (...args) => {
       const acquired = await acquire(...args);
-      inspecting.resolve();
-      await finishInspection.promise;
+      await gate.wait();
       return acquired;
     });
   const pending = acquireAgentRunPreparedModelRuntime(
@@ -189,7 +187,7 @@ it("retains selected inbound resources until a cancelled initial run inspection 
   const settled = Promise.allSettled([pending]);
   try {
     await awaitGateBeforeSettlement(
-      inspecting.promise,
+      gate.entered,
       pending,
       "Initial run skipped inspection acquisition",
     );
@@ -197,15 +195,76 @@ it("retains selected inbound resources until a cancelled initial run inspection 
     await borrower[Symbol.asyncDispose]();
     expect(isPluginRegistryRetired(registry)).toBe(false);
     expect(instance.retainedWorkCount).toBeGreaterThan(0);
-    finishInspection.resolve();
+    gate.release();
     await expect(pending).rejects.toThrow("superseded");
     await expect(pending).rejects.toBeInstanceOf(PreparedModelRuntimePublicationSupersededError);
     expect(isPluginRegistryRetired(registry)).toBe(true);
     expect(instance.retainedWorkCount).toBe(0);
   } finally {
-    finishInspection.resolve();
+    gate.release();
     await settled;
     inspection.mockRestore();
+  }
+});
+
+it("hands borrowed inbound work to the build before retiring the lender on abort", async () => {
+  const admitted = createEmptyPluginRegistry();
+  const lender = createEmptyPluginRegistry();
+  const record = createPluginRecord({ id: "inbound-lender", status: "loaded" });
+  lender.plugins.push(record);
+  const instance = new PluginInstance(record.id, { record, registry: lender });
+  bindPluginRegistryGatewayOwner(admitted, { current: () => lender });
+  const config = {};
+  const input = {
+    ...fixture.agentInput("default", config),
+    allowGatewaySubagentBinding: true,
+    runtimePluginSelections: [{ provider: "custom", modelId: "selected", runtime: "openclaw" }],
+  };
+  const metadata = createPluginMetadataSnapshot({ config, manifestRegistry: makeRegistry([]) });
+  const gate = createEnteredGate();
+  const inbound = createEmptyPluginRegistry();
+  inbound.plugins.push(record);
+  mocks.loadAgentRuntimePluginRegistryHandle.mockImplementationOnce(async () => {
+    await gate.wait();
+    return inbound;
+  });
+  await using resources = new PreparedModelRuntimeBuildResources(() => undefined);
+  const loadRuntime = vi.fn(async () => createEmptyPluginRegistry());
+  const controller = new AbortController();
+  const pending = withPluginRuntimeRegistryScope(admitted, () =>
+    prepareWorkspacePluginRegistries(
+      input,
+      metadata,
+      resources.retainRegistry.bind(resources),
+      createPreparedInboundRegistryLoader(),
+      false,
+      undefined,
+      undefined,
+      undefined,
+      loadRuntime,
+      controller.signal,
+    ),
+  );
+  const settled = Promise.allSettled([pending]);
+  try {
+    await awaitGateBeforeSettlement(gate.entered, pending, "Inbound loader did not start");
+    expect(instance.retainedWorkCount).toBeGreaterThan(0);
+    instance.quiesce();
+    const retired = vi.fn();
+    const retiring = instance.waitForRetainedWork(AbortSignal.timeout(5_000)).then(retired);
+    void retiring.catch(() => {});
+    const reason = new Error("Synthetic build cancellation");
+    controller.abort(reason);
+    gate.release();
+    await expect(pending).rejects.toBe(reason);
+    expect(loadRuntime).not.toHaveBeenCalled();
+    expect(retired).not.toHaveBeenCalled();
+    await resources[Symbol.asyncDispose]();
+    await retiring;
+    expect(instance.retainedWorkCount).toBe(0);
+  } finally {
+    gate.release();
+    await settled;
   }
 });
 
@@ -215,11 +274,9 @@ it("retains borrowed Gateway work through post-facts projection, then releases i
     resources,
     "gateway",
   );
-  const projecting = createDeferred();
-  const finishProjection = createDeferred();
+  const gate = createEnteredGate();
   mocks.buildPreparedModelCatalogSnapshot.mockImplementationOnce(async () => {
-    projecting.resolve();
-    await finishProjection.promise;
+    await gate.wait();
     return { entries: [], routeVariants: [] };
   });
   const pending = runInScope(async () => {
@@ -229,20 +286,20 @@ it("retains borrowed Gateway work through post-facts projection, then releases i
   const settled = Promise.allSettled([pending]);
   try {
     await awaitGateBeforeSettlement(
-      projecting.promise,
+      gate.entered,
       pending,
       "Preparation skipped live catalog projection",
     );
     await borrower[Symbol.asyncDispose]();
     expect(isPluginRegistryRetired(registry)).toBe(false);
     expect(instance.retainedWorkCount).toBeGreaterThan(0);
-    finishProjection.resolve();
+    gate.release();
     const snapshot = await pending;
     expect(snapshot.pluginRegistry).toBe(registry);
     expect(isPluginRegistryRetired(registry)).toBe(false);
     expect(instance.retainedWorkCount).toBe(0);
   } finally {
-    finishProjection.resolve();
+    gate.release();
     await settled;
   }
 });

@@ -1,8 +1,9 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { mockSessionReplacementForStore } from "./subagent-control.leaf-mocks.test-support.js";
 // oxfmt-ignore
 import { runSubagentStateWorkerOperation, useSubagentControlFixture, useSubagentControlSessionStores } from "./subagent-control.test-support.js";
+import fs from "node:fs";
+import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   awaitGateBeforeSettlement,
@@ -11,7 +12,11 @@ import {
 } from "../../../../test/helpers/promise.js";
 import { stopSubagentsForRequester } from "../../../auto-reply/reply/abort-operation.js";
 import { cleanupBrowserSessionsForLifecycleEnd } from "../../../browser-lifecycle-cleanup.js";
-import { captureRuntimeConfigAsyncReader } from "../../../config/config.js";
+import {
+  captureRuntimeConfigAsyncReader,
+  getRuntimeConfig,
+  setRuntimeConfigSnapshot,
+} from "../../../config/config.js";
 import {
   loadSessionEntry,
   replaceSessionEntrySync,
@@ -20,40 +25,87 @@ import { applySessionEntryExactReplacements } from "../../../config/sessions/ses
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import { ensureContextEnginesInitialized } from "../../../context-engine/init.js";
 import { resolveContextEngine } from "../../../context-engine/registry.js";
+import { createContext as createGatewayContext } from "../../../gateway/server-plugin-in-process-dispatch.test-support.js";
+import { SqliteWorkerError } from "../../../infra/sqlite-worker-contract.js";
+import { readDatabasePathIdentitySync } from "../../../infra/sqlite-worker-identity.js";
+import type { SqliteWorkerOperationAdmission } from "../../../infra/sqlite-worker-operation-admission.js";
+import {
+  bindGatewayContextResolver,
+  getGatewayContextResolver,
+} from "../../../plugins/runtime/gateway-context-binding.js";
 import * as controllerLifecycle from "../../../sessions/session-controller.lifecycle.js";
 import {
-  beginSessionEffect,
   consumeSessionEffectHandoff,
-  getSessionMutationCount,
+  captureSessionTarget,
   isSessionMutationActive,
   SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
 } from "../../../sessions/session-controller.lifecycle.js";
+import {
+  reserveSessionControllerSource,
+  retireSessionControllerInput,
+  releaseSessionControllerClaim,
+  tryClaimSessionControllerTask,
+  trackSessionControllerSourceWork,
+  holdSessionControllerSourceWithdrawal,
+  beginSessionControllerSourceInjection,
+} from "../../../sessions/session-controller.mailbox.js";
+import {
+  closeOpenClawStateDatabaseAsync,
+  openOpenClawStateDatabase,
+} from "../../../state/openclaw-state-db.js";
+import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
+import { setTestEnvValue } from "../../../test-utils/env.js";
 import { loadAgentRuntimePluginRegistryHandle } from "../../runtime-plugins.js";
 import {
   createSubagentRunRecord,
+  isSubagentRegistryWriteCommand,
   type SubagentRunRecordOverrides,
 } from "../../subagent-test-fixtures.test-helpers.js";
-import { enqueueSwarmRun } from "../swarm/swarm-scheduler.js";
-import { testing as swarmSchedulerTesting } from "../swarm/swarm-scheduler.test-support.js";
+import { reserveSubagentCompletionControllerSource } from "../announce/subagent-announce-controller-source.js";
+import * as announceSources from "../announce/subagent-announce-controller-source.js";
+import * as announceDelivery from "../announce/subagent-announce-delivery.runtime.js";
+import { loadRequesterSessionEntry } from "../announce/subagent-announce-delivery.runtime.js";
+import { setSubagentAnnounceDeliveryDepsForTest } from "../announce/subagent-announce-overrides.test-support.js";
+import { killSessionSubagentRuns } from "./subagent-control-kill.js";
 import { startControlProducer as startProducer } from "./subagent-control-native.test-support.js";
 import * as killSession from "./subagent-control-session.js";
-import { registerAdmissionDrainControlTests } from "./subagent-control.admission-drain.test-support.js";
+import {
+  beginControlAdmission,
+  enqueueControlRun,
+} from "./subagent-control.fixtures.test-support.js";
 import { killAllControlledSubagentRuns, killSubagentRunAdmin } from "./subagent-control.js";
-import { registerLateDescendantControlTests } from "./subagent-control.late-registration.test-support.js";
-import { registerQueuedReservationFailureTests } from "./subagent-control.queued-failure.test-support.js";
+import {
+  registerAdmissionDrainControlTests,
+  registerLateDescendantControlTests,
+  registerQueuedReservationFailureTests,
+} from "./subagent-control.late-registration.test-support.js";
 import { registerControlledSubagentReadTests } from "./subagent-control.reads.test-support.js";
 import {
   registerQueuedStopControlTests,
   registerRequestFrontierControlTests,
 } from "./subagent-control.stop-selection.test-support.js";
+import { registerSuccessorAdmissionControlTests } from "./subagent-control.successor-admission.test-support.js";
 import { SUBAGENT_KILL_TASK_ERROR } from "./subagent-control.types.js";
+import {
+  hasSubagentControllerInput,
+  subagentCompletionSourceId,
+} from "./subagent-controller-inputs.js";
 import {
   SUBAGENT_ENDED_REASON_COMPLETE,
   SUBAGENT_ENDED_REASON_KILLED,
 } from "./subagent-lifecycle-events.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
-import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
-import { replaceSubagentRunAfterSteerCore, startQueuedSubagentRun } from "./subagent-registry.js";
+import {
+  mutateSubagentRuns,
+  restoreSubagentRunsFromDisk,
+} from "./subagent-registry-persistence.js";
+import * as registryPersistence from "./subagent-registry-persistence.js";
+import { subscribeSubagentRunChanges } from "./subagent-registry-publication.js";
+import { readFullSubagentRuns } from "./subagent-registry-read-cache.js";
+import * as registryReadCache from "./subagent-registry-read-cache.js";
+import { listUnsettledRequesterChildren, startQueuedSubagentRun } from "./subagent-registry.js";
+import * as subagentRegistry from "./subagent-registry.js";
+import { rowToSubagentRunRecord } from "./subagent-registry.store.codec.js";
 import {
   addSubagentRunForTests,
   getSubagentRunByChildSessionKey as latestRun,
@@ -92,10 +144,7 @@ function writeSessionStoreFixture(label: string, store: Record<string, unknown>)
 type ControlRuntime = typeof import("./subagent-control.runtime.js");
 
 const controlRuntimeMocks = vi.hoisted(() => ({
-  clearSessionQueues: vi.fn<ControlRuntime["clearSessionQueues"]>(() => ({
-    followupCleared: 0,
-    keys: [],
-  })),
+  clearSessionQueues: vi.fn<ControlRuntime["clearSessionQueues"]>(() => []),
 }));
 
 vi.mock("./subagent-control.runtime.js", () => controlRuntimeMocks);
@@ -193,26 +242,11 @@ function writeSession(label: string, sessionKey: string, entry: Partial<SessionE
 }
 
 function onPersistenceWrite(onWrite: () => void, phase: "before" | "after" = "before") {
-  fixture.worker.mockImplementation((context, operation, options) =>
-    runSubagentStateWorkerOperation(
-      context,
-      (scope) =>
-        operation({
-          ...scope,
-          execute: async (command, commandOptions) => {
-            if (command.type === "subagents.persistChanges" && phase === "before") {
-              onWrite();
-            }
-            const receipt = await scope.execute(command, commandOptions);
-            if (command.type === "subagents.persistChanges" && phase === "after") {
-              onWrite();
-            }
-            return receipt;
-          },
-        }),
-      options,
-    ),
-  );
+  fixture.interceptWorkerCommand((command) => {
+    if (command.type === "subagents.persistChanges") {
+      onWrite();
+    }
+  }, phase);
 }
 
 function publishRun(runId: string, update: (current: SubagentRunRecord) => SubagentRunRecord) {
@@ -220,6 +254,12 @@ function publishRun(runId: string, update: (current: SubagentRunRecord) => Subag
     value: undefined,
     postimages: new Map([[runId, update(rows.get(runId)!)]]),
   }));
+}
+
+async function expectRunning(sessionKey: string, expected: Partial<SubagentRunRecord>) {
+  const run = await latestRun(sessionKey);
+  expect(run).toMatchObject({ ...expected, execution: { status: "running" } });
+  expect(run?.execution.endedAt).toBeUndefined();
 }
 
 function runFixture(suffix: string, overrides: Partial<SubagentRunRecordOverrides> = {}) {
@@ -249,6 +289,37 @@ async function storedRun(
   return { run, storePath, childSessionKey: run.childSessionKey };
 }
 
+function pendingCompletion(endedAt: number, resultText = "completed") {
+  return {
+    endedAt,
+    endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
+    outcome: { status: "ok" },
+    expectsCompletionMessage: true,
+    completion: { required: true, resultText, capturedAt: endedAt },
+    delivery: { status: "pending" },
+  } satisfies Partial<SubagentRunRecordOverrides>;
+}
+
+function reserveCompletionNotice(
+  run: SubagentRunRecord,
+  storePath: string,
+  incarnation: string,
+  adapter?: Parameters<typeof reserveSessionControllerSource>[1]["adapter"],
+) {
+  return reserveSessionControllerSource(run.requesterSessionKey, {
+    sourceTurnId: subagentCompletionSourceId(run),
+    policy: { mode: "followup" },
+    ...(adapter ? { adapter } : {}),
+    target: captureSessionTarget({
+      storeScope: run.requesterStorePath ?? storePath,
+      physicalStorePath: run.requesterStorePath,
+      sessionKey: run.requesterSessionKey,
+      agentId: run.requesterAgentId ?? "main",
+      incarnation,
+    }),
+  });
+}
+
 const controlTestDeps = {
   addRun,
   cfgWithSessionStore,
@@ -259,8 +330,8 @@ const controlTestDeps = {
 };
 
 describe("killSubagentRunAdmin", () => {
-  it.each(["verified", "legacy-unverified"] as const)(
-    "does not mark a finalizing %s run killed when its abort is rejected",
+  it.each(["verified", "legacy-unverified", "stale-predecessor"] as const)(
+    "does not kill a finalizing %s run",
     async (authority) => {
       const suffix = `worker-finalizing-${authority}`;
       const sessionId = `sess-${suffix}`;
@@ -274,9 +345,30 @@ describe("killSubagentRunAdmin", () => {
           ...otherOwner,
           task: "finish the reply",
           ...(authority === "legacy-unverified" ? { childSessionIdentity: undefined } : {}),
+          ...(authority === "stale-predecessor"
+            ? { endedAt: Date.now() - 1_000, outcome: { status: "ok" as const } }
+            : {}),
         },
         { sessionId },
       );
+      if (authority === "stale-predecessor") {
+        await addRun({
+          runId: "stale-predecessor",
+          childSessionKey,
+          childSessionIdentity: { sessionId },
+          ...otherOwner,
+          createdAt: 1,
+          startedAt: 2,
+        });
+        expect(await adminKill(childSessionKey, storePath)).toMatchObject({
+          found: true,
+          killed: false,
+          runId,
+          sessionKey: childSessionKey,
+          targetState: { state: "finalizing" },
+        });
+        return;
+      }
       const { operation, cancel } = startProducer(
         childSessionKey,
         sessionId,
@@ -285,10 +377,7 @@ describe("killSubagentRunAdmin", () => {
         runId,
       );
       operation.freezeAbort();
-      const result = await killSubagentRunAdmin({
-        cfg: cfgWithSessionStore(storePath),
-        sessionKey: childSessionKey,
-      });
+      const result = await adminKill(childSessionKey, storePath);
       expect(result).toMatchObject({
         found: true,
         killed: false,
@@ -296,8 +385,7 @@ describe("killSubagentRunAdmin", () => {
         sessionKey: childSessionKey,
       });
       expect(cancel).not.toHaveBeenCalled();
-      expect(operation.abortSignal.aborted).toBe(false);
-      expect(operation.result).toBeNull();
+      expect(operation).toMatchObject({ abortSignal: { aborted: false }, result: null });
       expect((await latestRun(childSessionKey))?.execution.endedAt).toBeUndefined();
       expect(
         loadSessionEntry({ storePath, sessionKey: childSessionKey })?.abortedLastRun,
@@ -311,136 +399,1614 @@ describe("killSubagentRunAdmin", () => {
     expect(result).toEqual({ found: false, killed: false });
   });
 
-  it.each([
-    {
-      identity: "run ID",
-      runId: "run-current",
-      suffix: "replacement",
-      generation: undefined,
-      constraints: [{ expectedRunId: "run-stale" }],
-    },
-    {
-      identity: "generation or owner",
-      runId: "run-reused",
-      suffix: "same-id-replacement",
-      generation: 2,
-      constraints: [
-        { expectedRunId: "run-reused", expectedGeneration: 1, expectedOwnerKey: "agent:main:main" },
-        {
-          expectedRunId: "run-reused",
-          expectedGeneration: 2,
-          expectedOwnerKey: "agent:main:other",
-        },
-      ],
-    },
-  ])(
-    "does not kill a replacement with a mismatched $identity",
-    async ({ runId, suffix, generation, constraints }) => {
-      const childSessionKey = `agent:main:subagent:${suffix}`;
-      await addRun({
-        runId,
-        childSessionKey,
-        childSessionIdentity: { sessionId: `${suffix}-session` },
-        task: "replacement work",
-        generation,
-        createdAt: Date.now() - 1_000,
-        startedAt: Date.now() - 900,
+  it.each([false, true])(
+    "repairs an accepted Stop's session marker (claimed notice: %s)",
+    async (claimed) => {
+      const { run, storePath, childSessionKey } = await storedRun("retry-abort-marker", {
+        ...adminOwner,
+        expectsCompletionMessage: true,
+        completion: { required: true },
       });
-      for (const expected of constraints) {
-        expect(await adminKill(childSessionKey, undefined, expected)).toEqual({
-          found: false,
-          killed: false,
-        });
+      const producer = startProducer(childSessionKey, "sess-retry-abort-marker", storePath);
+      const persist = killSession.persistSubagentAbortedLastRun;
+      using marker = vi.spyOn(killSession, "persistSubagentAbortedLastRun");
+      marker.mockResolvedValueOnce(false).mockImplementation(persist);
+      expect(
+        await adminKill(childSessionKey, storePath, { suppressTaskDelivery: true }),
+      ).toMatchObject({
+        killed: true,
+      });
+      const killed = subagentRuns.get(run.runId)!;
+      expect(killed.endedReason).toBe(SUBAGENT_ENDED_REASON_KILLED);
+      expect(killed.killReconciliation?.suppressTaskDelivery).toBe(true);
+      const killedAt = killed.killReconciliation?.killedAt;
+      expect(loadSessionEntry({ storePath, sessionKey: childSessionKey })?.abortedLastRun).not.toBe(
+        true,
+      );
+      const notice = claimed ? reserveCompletionNotice(run, storePath, "retry-notice") : undefined;
+      const claim = notice && tryClaimSessionControllerTask(notice);
+      if (claimed) {
+        expect(claim).toBeDefined();
       }
-      expect((await latestRun(childSessionKey))?.execution.endedAt).toBeUndefined();
+      try {
+        const retried = await adminKill(childSessionKey, storePath, { suppressTaskDelivery: true });
+        expect(retried).not.toHaveProperty("continuationRetired");
+        expect(loadSessionEntry({ storePath, sessionKey: childSessionKey })?.abortedLastRun).toBe(
+          true,
+        );
+        expect(marker).toHaveBeenCalledTimes(2);
+        expect(producer.cancel).toHaveBeenCalledOnce();
+        expect(subagentRuns.get(run.runId)?.killReconciliation?.killedAt).toBe(killedAt);
+        if (notice) {
+          expect(notice.abortSignal.aborted).toBe(false);
+          expect(notice.claim).toBe(claim);
+        }
+      } finally {
+        if (claim) {
+          releaseSessionControllerClaim(claim);
+          await claim.settlement.promise;
+        }
+        if (notice) {
+          retireSessionControllerInput(notice);
+          await notice.settlement.promise;
+        }
+      }
     },
   );
 
-  it("does not retarget a same-id recovery successor in the admin path", async () => {
-    const childSessionKey = "agent:main:subagent:admin-same-id-successor";
-    const runId = "run-admin-same-id";
-    const source = await addRun({
-      runId,
-      childSessionKey,
-      childSessionIdentity: { sessionId: "sess-fenced-same-id-successor" },
-      ...adminOwner,
-      task: "admin source",
-      generation: 1,
-      execution: {
-        status: "interrupted",
-        startedAt: Date.now() - 1_000,
-        restartRecovery: {
-          sessionId: "sess-fenced-same-id-successor",
-          sessionMarker: "sess-fenced-same-id-successor:1",
-          idempotencyKey: runId,
-          phase: "accepted",
-        },
-      },
-    });
-    const cfg = cfgWithSessionStore();
-    const { cancel: abort } = startProducer(
-      childSessionKey,
-      "sess-fenced-same-id-successor",
-      cfg.session!.store!,
-      undefined,
-      runId,
-    );
+  it.each(["kept", "suppressed", "rejected", "superseded", "claimed", "callback failed"] as const)(
+    "preserves a pending cancellation notice unless suppression succeeds (%s)",
+    async (mode) => {
+      const suppressTaskDelivery = mode !== "kept";
+      const retired = mode === "suppressed" || mode === "callback failed";
+      const endedAt = Date.now() - 1_000;
+      const { run, storePath, childSessionKey } = await storedRun("pending-cancellation-notice", {
+        ...adminOwner,
+        endedAt,
+        endedReason: SUBAGENT_ENDED_REASON_KILLED,
+        killReconciliation: { killedAt: endedAt },
+        suppressAnnounceReason: "killed",
+        outcome: { status: "error", error: "agent run aborted" },
+        expectsCompletionMessage: true,
+        completion: { required: true, resultText: null, capturedAt: endedAt },
+        delivery: { status: "pending" },
+      });
+      const notice = reserveCompletionNotice(
+        run,
+        storePath,
+        "requester-notice",
+        mode === "callback failed"
+          ? {
+              cancel: () => {
+                throw new Error("notice callback failed");
+              },
+            }
+          : undefined,
+      );
+      const claim = mode === "claimed" ? tryClaimSessionControllerTask(notice) : undefined;
+      if (mode === "rejected") {
+        fixture.rejectRegistryWrites(
+          (row) => row.delivery?.status === "not_required",
+          "notice retirement rejected",
+        );
+      }
+      const retire = subagentRegistry.retireSubagentObligations;
+      using mocks = new DisposableStack();
+      if (mode === "superseded") {
+        mocks.use(
+          vi
+            .spyOn(subagentRegistry, "retireSubagentObligations")
+            .mockImplementation(async (...args) => {
+              await addRun(
+                runFixture("notice-successor", {
+                  ...adminOwner,
+                  childSessionKey,
+                  createdAt: Date.now(),
+                  generation: 2,
+                }),
+              );
+              return retire(...args);
+            }),
+        );
+      }
+      try {
+        expect(hasSubagentControllerInput(run)).toBe(true);
+        const result = await adminKill(childSessionKey, storePath, { suppressTaskDelivery });
+        expect(result).toMatchObject({ found: true, killed: false });
+        expect(notice.abortSignal.aborted).toBe(retired);
+        if (mode === "rejected") {
+          expect(result).toMatchObject({
+            error: expect.stringContaining("notice retirement rejected"),
+          });
+        }
+        if (!retired) {
+          expect(subagentRuns.get(run.runId)?.delivery?.status).toBe("pending");
+          expect(subagentRuns.get(run.runId)?.killReconciliation?.suppressTaskDelivery).not.toBe(
+            true,
+          );
+          expect(result).not.toHaveProperty("continuationRetired");
+        } else {
+          expect(subagentRuns.get(run.runId)?.killReconciliation?.suppressTaskDelivery).toBe(true);
+        }
+        if (mode === "callback failed") {
+          expect(result).toMatchObject({ error: expect.stringContaining("withdrawal") });
+          await subagentRegistry.completeSubagentRunWithRecovery(
+            {
+              runId: run.runId,
+              expectedEntry: subagentRuns.get(run.runId)!,
+              endedAt: endedAt + 1,
+              outcome: { status: "ok" },
+              reason: SUBAGENT_ENDED_REASON_COMPLETE,
+              triggerCleanup: false,
+              suppressSessionEffects: true,
+              terminalReply: { disposition: "visible", text: "late completion" },
+            },
+            "notice-after-withdrawal",
+          );
+          expect(subagentRuns.get(run.runId)?.suppressCompletionDelivery).toBe(true);
+        }
+      } finally {
+        if (claim) {
+          releaseSessionControllerClaim(claim);
+          await claim.settlement.promise;
+        }
+        retireSessionControllerInput(notice);
+        await notice.settlement.promise;
+      }
+    },
+  );
 
-    const replacementReady = createDeferred();
-    let replacementPending = true;
-    const pendingKill = killSubagentRunAdmin(
-      {
-        cfg,
-        sessionKey: childSessionKey,
-        expectedRunId: runId,
-      },
-      {
-        assertCurrent: () => {},
-        prepareRead: () => (replacementPending ? replacementReady.promise : undefined),
-      },
+  it("reports rejected terminal retirement while cancelling its active descendant", async () => {
+    const endedAt = Date.now() - 1_000;
+    const root = await addRun(
+      runFixture("terminal-retirement-refusal", {
+        ...adminOwner,
+        ...pendingCompletion(endedAt),
+        requesterSettleWake: { status: "pending", attemptCount: 0, rearmGeneration: 1 },
+      }),
     );
-    await addRun({
-      ...source,
-      task: "admin successor",
-      generation: 2,
-      createdAt: Date.now(),
-      execution: { status: "running", startedAt: Date.now() },
+    const child = await addRun(
+      runFixture("terminal-retirement-descendant", {
+        ...runOwner(root.childSessionKey),
+        task: "active descendant",
+      }),
+    );
+    const storePath = await writeSessionStoreFixture("terminal-retirement-tree", {
+      [root.childSessionKey]: { ...root.childSessionIdentity, updatedAt: Date.now() },
+      [child.childSessionKey]: { ...child.childSessionIdentity, updatedAt: Date.now() },
     });
-
-    replacementPending = false;
-    replacementReady.resolve();
-    await expect(pendingKill).resolves.toMatchObject({
+    const producer = startProducer(
+      child.childSessionKey,
+      child.childSessionIdentity!.sessionId,
+      storePath,
+    );
+    fixture.rejectRegistryWrites(
+      (row) => row.runId === root.runId && row.suppressCompletionDelivery === true,
+      "root retirement rejected",
+    );
+    const result = await adminKill(root.childSessionKey, storePath, { suppressTaskDelivery: true });
+    expect(result).toMatchObject({
       found: true,
-      killed: false,
-      runId,
+      killed: true,
+      cascadeKilled: 1,
+      error: expect.stringContaining("root retirement rejected"),
     });
-    const persistedChild = await latestRun(childSessionKey);
-    expect(persistedChild).toMatchObject({
-      runId,
-      generation: 2,
-      execution: { status: "running" },
-    });
-    expect(persistedChild?.execution.endedAt).toBeUndefined();
-    expect(abort).not.toHaveBeenCalled();
+    expect(result).not.toHaveProperty("continuationRetired");
+    expect(subagentRuns.get(root.runId)?.delivery?.status).toBe("pending");
+    expect(subagentRuns.get(root.runId)?.endedReason).toBe(SUBAGENT_ENDED_REASON_COMPLETE);
+    expect(subagentRuns.get(root.runId)?.requesterSettleWake).toBeDefined();
+    expect(producer.cancel).toHaveBeenCalledOnce();
+    expect(subagentRuns.get(child.runId)?.endedReason).toBe(SUBAGENT_ENDED_REASON_KILLED);
   });
 
-  it("keeps a killed steer-restart run on its failed projection", async () => {
-    const childSessionKey = "agent:main:subagent:steer-restart";
+  it.for(["announcement", "reservation"] as const)(
+    "settles a retired announcement input without replacement registry readback (%s)",
+    async (phase, ctx) => {
+      const requesterSessionKey = "agent:main:retired-announcement-requester";
+      replaceSessionEntrySync(
+        { agentId: "main", sessionKey: requesterSessionKey },
+        {
+          sessionId: "retired-announcement-requester",
+          lifecycleRevision: "requester-revision",
+          updatedAt: Date.now(),
+        },
+      );
+      const endedAt = Date.now() - 1_000;
+      const { run, storePath, childSessionKey } = await storedRun("retired-announcement", {
+        ...adminOwner,
+        requesterSessionKey,
+        completionTarget: "parent",
+        completionRequesterSessionId: "retired-announcement-requester",
+        cleanup: "keep",
+        ...pendingCompletion(endedAt),
+      });
+      const source = captureOpenClawStateWorkerContext();
+      const scratch = fs.mkdtempSync(path.join(path.dirname(fixture.stateDir), "retired-input-"));
+      const replacementDir = path.join(scratch, "replacement");
+      openOpenClawStateDatabase({
+        path: path.join(replacementDir, path.basename(source.admission.databasePath)),
+      });
+      const entered = createDeferred();
+      const release = createDeferred();
+      const producerFinished = createDeferred();
+      const cancel = vi.fn();
+      let input: ReturnType<typeof reserveSessionControllerSource> | undefined;
+      let successor: ReturnType<typeof reserveSessionControllerSource> | undefined;
+      let claim: ReturnType<typeof tryClaimSessionControllerTask>;
+      const actual = await vi.importActual<typeof import("../announce/subagent-announce.js")>(
+        "../announce/subagent-announce.js",
+      );
+      const reserve = announceSources.reserveSubagentCompletionControllerSource;
+      let reservationHeld = false;
+      using reservations = new DisposableStack();
+      reservations.use(
+        vi
+          .spyOn(announceSources, "reserveSubagentCompletionControllerSource")
+          .mockImplementation(async (...args) => {
+            const reserved = await reserve(...args);
+            if (reserved && !input) {
+              input = reserved;
+              reserved.sourceAdapter = { ...reserved.sourceAdapter, cancel };
+            }
+            if (phase === "reservation" && !reservationHeld) {
+              reservationHeld = true;
+              entered.resolve();
+              await release.promise;
+            }
+            return reserved;
+          }),
+      );
+      fixture.announce.mockImplementation(
+        async (params: Parameters<typeof actual.runSubagentAnnounceFlow>[0]) => {
+          try {
+            return await actual.runSubagentAnnounceFlow({
+              ...params,
+              prepareChildSessionEffects: async () => {
+                if (phase === "announcement") {
+                  entered.resolve();
+                  await release.promise;
+                }
+                return (await params.prepareChildSessionEffects?.()) ?? true;
+              },
+            });
+          } finally {
+            producerFinished.resolve();
+          }
+        },
+      );
+      let switched = false;
+      fixture.worker.mockImplementation(async (context, operation, options) => {
+        let retirementCommitted = false;
+        const result = await runSubagentStateWorkerOperation(
+          context,
+          (scope) =>
+            operation({
+              ...scope,
+              execute: async (command, executeOptions) => {
+                const value = await scope.execute(command, executeOptions);
+                if (
+                  isSubagentRegistryWriteCommand(command) &&
+                  command.input.values.some((encodedRow) => {
+                    const row = rowToSubagentRunRecord(encodedRow);
+                    return row?.runId === run.runId && row.delivery?.status === "not_required";
+                  })
+                ) {
+                  retirementCommitted = true;
+                }
+                return value;
+              },
+            }),
+          options,
+        );
+        if (retirementCommitted && !switched) {
+          switched = true;
+          setTestEnvValue("OPENCLAW_STATE_DIR", replacementDir);
+        }
+        return result;
+      });
+      try {
+        subagentRegistry.resumeSubagentRun(run.runId);
+        await withinTest(entered.promise, ctx.signal);
+        const reserved = input;
+        if (!reserved) {
+          throw new Error("announcement did not supply its reserved input");
+        }
+        await expect(
+          adminKill(childSessionKey, storePath, { suppressTaskDelivery: true }),
+        ).rejects.toThrow(/original database|admission|identity|source/i);
+        expect(switched).toBe(true);
+        await registryPersistence.restoreUncertainSubagentWrites(subagentRuns);
+        expect(reserved.withdrawalHolds).toBe(1);
+        expect(reserved.custody.rpcAdopted).not.toBe(true);
+        release.resolve();
+        if (phase === "announcement") {
+          await withinTest(producerFinished.promise, ctx.signal);
+        }
+        await expect(fixture.settle()).rejects.toMatchObject({
+          errors: [
+            expect.objectContaining({ message: expect.stringMatching(/original database/) }),
+          ],
+        });
+        if (phase === "reservation") {
+          expect(fixture.announce).not.toHaveBeenCalled();
+        }
+        successor = reserveSessionControllerSource(requesterSessionKey, {
+          sourceTurnId: "unrelated-successor",
+          policy: { mode: "followup" },
+          target: reserved.target,
+        });
+        await withinTest(reserved.settlement.promise, ctx.signal);
+        expect(reserved.withdrawalHolds).toBe(0);
+        expect(cancel).toHaveBeenCalledOnce();
+        claim = tryClaimSessionControllerTask(successor);
+        expect(claim).toBeDefined();
+        setTestEnvValue("OPENCLAW_STATE_DIR", fixture.stateDir);
+        fixture.worker.mockImplementation(runSubagentStateWorkerOperation);
+        await restoreSubagentRunsFromDisk({ runs: subagentRuns });
+        expect(cancel).toHaveBeenCalledOnce();
+        expect(successor.abortSignal.aborted).toBe(false);
+      } finally {
+        release.resolve();
+        setTestEnvValue("OPENCLAW_STATE_DIR", fixture.stateDir);
+        fixture.worker.mockImplementation(runSubagentStateWorkerOperation);
+        await restoreSubagentRunsFromDisk({ runs: subagentRuns });
+        if (claim) {
+          releaseSessionControllerClaim(claim);
+          await claim.settlement.promise;
+        }
+        for (const reserved of [input, successor]) {
+          if (reserved) {
+            retireSessionControllerInput(reserved);
+            await reserved.settlement.promise;
+          }
+        }
+        fs.rmSync(scratch, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.each([
+    "unclaimed",
+    "claimed",
+    "cleanup pending",
+    "late reservation",
+    "withdrawal held",
+    "injection accepted",
+    "write rejected",
+  ] as const)("respects requester input ownership (%s)", async (mode) => {
+    const claimed = mode === "claimed";
+    const retainedWork = mode === "cleanup pending";
+    const late = mode === "late reservation" || mode === "write rejected";
+    const withdrawalHeld = mode === "withdrawal held";
+    const injectionAccepted = mode === "injection accepted";
+    const writeRejected = mode === "write rejected";
+    const retired = !claimed && !withdrawalHeld && !injectionAccepted && !writeRejected;
     const endedAt = Date.now() - 1_000;
-    await addRun({
-      runId: "run-steer-restart",
-      childSessionKey,
-      childSessionIdentity: { sessionId: "steer-restart-session" },
+    const { run, storePath, childSessionKey } = await storedRun("requester-claimed-completion", {
       ...adminOwner,
-      task: "replace active run",
-      createdAt: endedAt - 4_000,
-      startedAt: endedAt - 3_000,
-      endedAt,
-      endedReason: SUBAGENT_ENDED_REASON_KILLED,
-      suppressAnnounceReason: "steer-restart",
-      outcome: { status: "error", error: "agent run aborted" },
-      completion: { required: false, resultText: null, capturedAt: endedAt },
+      ...pendingCompletion(endedAt),
     });
+    const reserve = () => reserveCompletionNotice(run, storePath, "requester-claim");
+    let input = late ? undefined : reserve();
+    const heldWork = createDeferred();
+    if (input && retainedWork) {
+      trackSessionControllerSourceWork(input, heldWork.promise);
+    }
+    const claim = input && claimed ? tryClaimSessionControllerTask(input) : undefined;
+    let probeClaim: typeof claim;
+    const hold = input && withdrawalHeld ? holdSessionControllerSourceWithdrawal(input) : undefined;
+    const injection =
+      input && injectionAccepted ? beginSessionControllerSourceInjection(input) : undefined;
+    if (injection) {
+      expect(await injection.admit()).toBe(true);
+      injection.accepted(true);
+    }
+    if (writeRejected) {
+      fixture.rejectRegistryWrites(
+        (row) => row.delivery?.status === "not_required",
+        "retirement write rejected",
+      );
+    }
+    const retire = subagentRegistry.retireSubagentObligations;
+    using retirement = vi.spyOn(subagentRegistry, "retireSubagentObligations");
+    retirement.mockImplementation((...args) => {
+      const pending = retire(...args);
+      if (late) {
+        input = reserve();
+      }
+      return pending;
+    });
+    try {
+      if (claimed) {
+        expect(claim).toBeDefined();
+        expect(subagentRuns.get(run.runId)?.delivery?.requesterDelivery).toBeUndefined();
+      }
+      expect(hasSubagentControllerInput(run)).toBe(!late);
+      const result = await adminKill(childSessionKey, storePath, { suppressTaskDelivery: true });
+      if (writeRejected) {
+        expect(result).toMatchObject({
+          error: expect.stringContaining("retirement write rejected"),
+        });
+      } else {
+        expect(result).not.toHaveProperty("error");
+      }
+      if (!input) {
+        throw new Error("Expected a requester input reservation");
+      }
+      if (retired) {
+        expect(result).toMatchObject({ continuationRetired: true });
+        probeClaim = tryClaimSessionControllerTask(input);
+        expect(probeClaim).toBeUndefined();
+      } else {
+        expect(result).not.toHaveProperty("continuationRetired");
+        expect(input.claim).toBe(claim);
+        expect(subagentRuns.get(run.runId)?.delivery?.requesterDelivery).toBeUndefined();
+      }
+      expect(input.abortSignal.aborted).toBe(retired);
+      expect(subagentRuns.get(run.runId)?.delivery?.status).toBe(
+        retired ? "not_required" : "pending",
+      );
+      if (withdrawalHeld || writeRejected) {
+        hold?.release();
+        probeClaim = tryClaimSessionControllerTask(input);
+        expect(probeClaim).toBeDefined();
+      }
+      if (injectionAccepted) {
+        expect(input.injection?.accepted).toBe(true);
+      }
+    } finally {
+      heldWork.resolve();
+      hold?.release();
+      injection?.finish(injectionAccepted);
+      for (const retainedClaim of new Set([claim, probeClaim])) {
+        if (retainedClaim) {
+          releaseSessionControllerClaim(retainedClaim);
+          await retainedClaim.settlement.promise;
+        }
+      }
+      if (input) {
+        retireSessionControllerInput(input);
+        await input.settlement.promise;
+      }
+    }
+  });
+
+  it.each(
+    ["explicit", "legacy", "configured", "reassigned", "unresolved"].flatMap((owner) =>
+      [false, true].map((claimed) => ({ owner, claimed })),
+    ),
+  )("respects a $owner requester mailbox alias (claimed=$claimed)", async ({ owner, claimed }) => {
+    const previous = getRuntimeConfig();
+    const requesterKey = owner === "explicit" ? "work" : "main";
+    const fixedStore = owner === "configured" || owner === "reassigned";
+    const requesterStorePath = fixedStore
+      ? path.join(fixture.stateDir, "shared", "sessions.json")
+      : undefined;
+    setRuntimeConfigSnapshot({
+      ...previous,
+      agents: {
+        ...previous.agents,
+        ownership: "explicit",
+        entries: { main: {}, research: {} },
+        defaults: {
+          ...previous.agents?.defaults,
+          systemAgent: owner === "legacy" ? { agentId: "research" } : undefined,
+          sessionStore: fixedStore ? { agentId: "research" } : undefined,
+        },
+      },
+      session: {
+        ...previous.session,
+        mainKey: requesterKey,
+        store: requesterStorePath,
+      },
+    });
+    replaceSessionEntrySync(
+      {
+        agentId: "research",
+        sessionKey: `agent:research:${requesterKey}`,
+        storePath: requesterStorePath,
+      },
+      {
+        sessionId: "alias-requester",
+        lifecycleRevision: "alias-revision",
+        updatedAt: Date.now(),
+      },
+    );
+    const requester = await loadRequesterSessionEntry(requesterKey, "research");
+    const endedAt = Date.now() - 1_000;
+    const { run, storePath, childSessionKey } = await storedRun("canonical-requester-alias", {
+      ...adminOwner,
+      requesterSessionKey: requesterKey,
+      requesterAgentId: owner === "explicit" ? "research" : undefined,
+      requesterStorePath: requester.physicalStorePath ?? requester.storePath,
+      ...pendingCompletion(endedAt),
+    });
+    const input = await reserveSubagentCompletionControllerSource(run, undefined, { requester });
+    if (!input) {
+      throw new Error("Expected the canonical requester reservation");
+    }
+    const claim = claimed ? tryClaimSessionControllerTask(input) : undefined;
+    try {
+      expect(input.mailbox.key).toBe(`agent:research:${requesterKey}`);
+      expect(input.target?.aliases).toContain(requesterKey);
+      expect(hasSubagentControllerInput(run)).toBe(owner !== "unresolved");
+      if (owner === "reassigned") {
+        const current = getRuntimeConfig();
+        setRuntimeConfigSnapshot({
+          ...current,
+          agents: {
+            ...current.agents,
+            defaults: { ...current.agents?.defaults, sessionStore: { agentId: "main" } },
+          },
+        });
+      }
+      const result = await adminKill(childSessionKey, storePath, { suppressTaskDelivery: true });
+      const retired = !claimed && owner !== "unresolved" && owner !== "reassigned";
+      if (claimed) {
+        expect(claim).toBeDefined();
+        expect(input.claim).toBe(claim);
+      }
+      if (retired) {
+        expect(result).toMatchObject({ continuationRetired: true });
+      } else {
+        expect(result).not.toHaveProperty("continuationRetired");
+      }
+      expect(input.abortSignal.aborted).toBe(retired);
+      expect(subagentRuns.get(run.runId)?.delivery?.status).toBe(
+        retired ? "not_required" : "pending",
+      );
+      expect(subagentRuns.get(run.runId)?.completion?.resultText).toBe("completed");
+    } finally {
+      if (claim) {
+        releaseSessionControllerClaim(claim);
+        await claim.settlement.promise;
+      }
+      retireSessionControllerInput(input);
+      await input.settlement.promise;
+    }
+  });
+
+  it.each(["directory", "empty replacement", "matching replacement"] as const)(
+    "holds requester withdrawal when the state source changes after commit (%s)",
+    async (replacement) => {
+      const endedAt = Date.now() - 1_000;
+      const { run, storePath, childSessionKey } = await storedRun("withdrawal-source-change", {
+        ...adminOwner,
+        ...pendingCompletion(endedAt),
+      });
+      const source = captureOpenClawStateWorkerContext();
+      const physicalReplacement = replacement !== "directory";
+      const scratch = fs.mkdtempSync(
+        path.join(path.dirname(fixture.stateDir), "openclaw-source-swap-"),
+      );
+      const replacementDir = path.join(scratch, "replacement");
+      const originalDir = path.join(scratch, "original");
+      const replacedDir = path.join(scratch, "discarded");
+      const databaseName = path.basename(source.admission.databasePath);
+      if (replacement !== "matching replacement") {
+        openOpenClawStateDatabase({ path: path.join(replacementDir, databaseName) });
+      }
+      const restoreOriginal = async () => {
+        if (fs.existsSync(originalDir)) {
+          await closeOpenClawStateDatabaseAsync();
+          fs.renameSync(fixture.stateDir, replacedDir);
+          fs.renameSync(originalDir, fixture.stateDir);
+          expect(readDatabasePathIdentitySync(source.admission.databasePath).key).toBe(
+            source.admission.identity.key,
+          );
+        }
+      };
+      let switched = false;
+      fixture.worker.mockImplementation(async (context, operation, options) => {
+        let retirementCommitted = false;
+        const result = await runSubagentStateWorkerOperation(
+          context,
+          (scope) =>
+            operation({
+              ...scope,
+              execute: async (command, executeOptions) => {
+                const value = await scope.execute(command, executeOptions);
+                if (
+                  isSubagentRegistryWriteCommand(command) &&
+                  command.input.values.some((row) => row.run_id === run.runId)
+                ) {
+                  retirementCommitted = true;
+                }
+                return value;
+              },
+            }),
+          options,
+        );
+        if (retirementCommitted && !switched) {
+          switched = true;
+          if (physicalReplacement) {
+            await closeOpenClawStateDatabaseAsync();
+            if (replacement === "matching replacement") {
+              fs.cpSync(fixture.stateDir, replacementDir, { recursive: true });
+            }
+            fs.renameSync(fixture.stateDir, originalDir);
+            fs.renameSync(replacementDir, fixture.stateDir);
+            expect(readDatabasePathIdentitySync(source.admission.databasePath).key).not.toBe(
+              source.admission.identity.key,
+            );
+          } else {
+            setTestEnvValue("OPENCLAW_STATE_DIR", replacementDir);
+          }
+        }
+        return result;
+      });
+      let input: ReturnType<typeof reserveSessionControllerSource> | undefined;
+      const cancel = vi.fn();
+      const retire = subagentRegistry.retireSubagentObligations;
+      using retirement = vi.spyOn(subagentRegistry, "retireSubagentObligations");
+      retirement.mockImplementation((...args) => {
+        const pending = retire(...args);
+        input = reserveCompletionNotice(run, storePath, "withdrawal-recovery", { cancel });
+        return pending;
+      });
+      try {
+        await expect(
+          adminKill(childSessionKey, storePath, { suppressTaskDelivery: true }),
+        ).rejects.toThrow(/original database|admission|identity|source/i);
+        expect(switched).toBe(true);
+        expect(input).toBeDefined();
+        await registryPersistence.restoreUncertainSubagentWrites(subagentRuns);
+        expect(input!.withdrawalHolds).toBe(1);
+        expect(input!.abortSignal.aborted).toBe(false);
+        expect(cancel).not.toHaveBeenCalled();
+        await restoreOriginal();
+        setTestEnvValue("OPENCLAW_STATE_DIR", fixture.stateDir);
+        fixture.worker.mockImplementation(runSubagentStateWorkerOperation);
+        await restoreSubagentRunsFromDisk({ runs: subagentRuns });
+        expect(input!.withdrawalHolds).toBe(0);
+        expect(input!.abortSignal.aborted).toBe(true);
+        expect(cancel).toHaveBeenCalledOnce();
+        expect(subagentRuns.get(run.runId)?.delivery?.status).toBe("not_required");
+      } finally {
+        await restoreOriginal();
+        setTestEnvValue("OPENCLAW_STATE_DIR", fixture.stateDir);
+        fixture.worker.mockImplementation(runSubagentStateWorkerOperation);
+        await restoreSubagentRunsFromDisk({ runs: subagentRuns });
+        if (input) {
+          retireSessionControllerInput(input);
+          await input.settlement.promise;
+        }
+        fs.rmSync(scratch, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.for([
+    "before write",
+    "lost receipt",
+    "live sibling",
+    "held readback",
+    "readback retry",
+    "readback throw",
+    "readback publication",
+    "publication refused",
+    "withdrawal callback",
+  ] as const)("settles requester withdrawal after %s", async (fault, ctx) => {
+    const endedAt = Date.now() - 1_000;
+    const { run, storePath, childSessionKey } = await storedRun("withdrawal-outcome", {
+      ...adminOwner,
+      ...pendingCompletion(endedAt),
+    });
+    const failure = new SqliteWorkerError("withdrawal outcome unknown", "outcome-unknown");
+    const uncertain =
+      fault === "before write" ||
+      fault === "lost receipt" ||
+      fault === "readback retry" ||
+      fault === "readback throw" ||
+      fault === "readback publication" ||
+      fault === "held readback" ||
+      fault === "live sibling";
+    const sibling =
+      fault === "live sibling" || fault === "held readback"
+        ? (
+            await storedRun("readback-sibling", {
+              ...adminOwner,
+              ...pendingCompletion(endedAt, "sibling reply"),
+              ...(fault === "held readback"
+                ? { requesterSettleWake: { status: "pending" as const, attemptCount: 0 } }
+                : {}),
+            })
+          ).run
+        : undefined;
+    if (sibling) {
+      replaceSessionEntrySync(
+        { agentId: "main", sessionKey: run.requesterSessionKey },
+        {
+          sessionId: "withdrawal-recovery",
+          lifecycleRevision: "requester-revision",
+          updatedAt: Date.now(),
+        },
+      );
+      fixture.announce.mockResolvedValue("delivered");
+      expect(subagentRuns.isCompletionAuthorityRetired(sibling)).toBe(false);
+    }
+    let readbackFailed = false;
+    const readbackEntered = createDeferred();
+    const releaseReadback = createDeferred();
+    let siblingWrite: Promise<unknown> | undefined;
+    const restore = registryPersistence.restoreUncertainSubagentWrites;
+    using readbackFault = new DisposableStack();
+    if (fault === "held readback") {
+      fixture.wake.mockResolvedValue(false);
+      let held = false;
+      const read = registryReadCache.readFullSubagentRuns;
+      readbackFault.use(
+        vi.spyOn(registryReadCache, "readFullSubagentRuns").mockImplementation(async (...args) => {
+          const result = await read(...args);
+          if (faulted && !held && args[1]?.kind === "ids" && args[1].runIds.includes(run.runId)) {
+            held = true;
+            readbackEntered.resolve();
+            await releaseReadback.promise;
+          }
+          return result;
+        }),
+      );
+    }
+    if (fault === "readback retry" || fault === "readback throw") {
+      readbackFault.use(
+        vi
+          .spyOn(registryPersistence, "restoreUncertainSubagentWrites")
+          .mockImplementation((...args) => {
+            if (!readbackFailed) {
+              readbackFailed = true;
+              if (fault === "readback throw") {
+                throw new Error("temporary synchronous readback failure");
+              }
+              return Promise.reject(new Error("temporary readback failure"));
+            }
+            return restore(...args);
+          }),
+      );
+    }
+    let faulted = false;
+    const recoveredPublications: SubagentRunRecord[] = [];
+    let persistenceNotified = false;
+    const stopProjection = subscribeSubagentRunChanges("projection", () => {
+      const current = subagentRuns.get(run.runId);
+      if (fault !== "readback publication" || current?.delivery?.status !== "not_required") {
+        return;
+      }
+      recoveredPublications.push(structuredClone(current));
+      if (recoveredPublications.length === 1) {
+        throw new Error("readback projection failed");
+      }
+    });
+    const stopPersistence = subscribeSubagentRunChanges("persistence", () => {
+      if (subagentRuns.get(run.runId)?.delivery?.status === "not_required") {
+        persistenceNotified = true;
+      }
+    });
+    fixture.worker.mockImplementation((context, operation, options) => {
+      let admission: SqliteWorkerOperationAdmission | undefined;
+      const createAdmission = options?.createAdmission;
+      return runSubagentStateWorkerOperation(
+        context,
+        (scope) =>
+          operation({
+            ...scope,
+            execute: async (command, executeOptions) => {
+              const selected = command.type === "subagents.persistChanges" && !faulted;
+              if (selected && fault === "before write") {
+                faulted = true;
+                throw failure;
+              }
+              const value = await scope.execute(command, executeOptions);
+              if (
+                selected &&
+                (fault === "lost receipt" ||
+                  fault === "readback retry" ||
+                  fault === "readback throw" ||
+                  fault === "readback publication" ||
+                  fault === "held readback" ||
+                  fault === "live sibling")
+              ) {
+                faulted = true;
+                if (!admission?.committed) {
+                  throw new Error("Expected a native committed receipt");
+                }
+                Object.defineProperty(admission, "committed", { value: undefined });
+                throw failure;
+              }
+              return value;
+            },
+          }),
+        {
+          ...options,
+          ...(createAdmission
+            ? {
+                createAdmission: (nativeOperation) => {
+                  const prepared = createAdmission(nativeOperation);
+                  admission = prepared.admission;
+                  return prepared;
+                },
+              }
+            : {}),
+        },
+      );
+    });
+    const set = subagentRuns.set.bind(subagentRuns);
+    using publication = vi.spyOn(subagentRuns, "set");
+    publication.mockImplementation((key, row) => {
+      if (
+        fault === "publication refused" &&
+        !faulted &&
+        key === run.runId &&
+        row.delivery?.status === "not_required"
+      ) {
+        faulted = true;
+        throw new Error("local publication refused");
+      }
+      return set(key, row);
+    });
+    let input: ReturnType<typeof reserveSessionControllerSource> | undefined;
+    const cancelInput = vi.fn(() => {
+      if (fault === "withdrawal callback") {
+        faulted = true;
+        throw new Error("withdrawal callback failed");
+      }
+    });
+    let probeClaim: ReturnType<typeof tryClaimSessionControllerTask>;
+    const retire = subagentRegistry.retireSubagentObligations;
+    using retirement = vi.spyOn(subagentRegistry, "retireSubagentObligations");
+    retirement.mockImplementation((...args) => {
+      const pending = retire(...args);
+      input = reserveCompletionNotice(run, storePath, "withdrawal-recovery", {
+        cancel: cancelInput,
+      });
+      return pending;
+    });
+    let restored = false;
+    try {
+      const stop = adminKill(childSessionKey, storePath, { suppressTaskDelivery: true });
+      if (fault === "publication refused" || fault === "withdrawal callback") {
+        expect(await stop).toMatchObject({
+          error: expect.stringContaining(
+            fault === "publication refused" ? "local publication refused" : "withdrawal",
+          ),
+        });
+      } else {
+        await expect(stop).rejects.toMatchObject({ outcome: "unknown" });
+      }
+      expect(faulted).toBe(true);
+      if (!input) {
+        throw new Error("Expected requester input");
+      }
+      if (uncertain) {
+        expect(input.withdrawalHolds).toBe(1);
+        expect(input.abortSignal.aborted).toBe(false);
+        probeClaim = tryClaimSessionControllerTask(input);
+        expect(probeClaim).toBeUndefined();
+      } else {
+        expect(input.abortSignal.aborted).toBe(true);
+      }
+      if (fault === "publication refused") {
+        await expect(
+          publishRun(run.runId, (current) => ({ ...current, task: "after failed publication" })),
+        ).rejects.toMatchObject({ outcome: "committed" });
+      }
+      if (fault === "withdrawal callback") {
+        expect(subagentRuns.get(run.runId)?.delivery?.status).toBe("not_required");
+        await publishRun(run.runId, (current) => ({ ...current, task: "after callback" }));
+        expect(subagentRuns.get(run.runId)?.delivery?.status).toBe("not_required");
+      }
+      if (fault === "held readback") {
+        await withinTest(readbackEntered.promise, ctx.signal);
+        if (!sibling) {
+          throw new Error("Expected the independent sibling");
+        }
+        siblingWrite = publishRun(sibling.runId, (current) => ({
+          ...current,
+          task: "independent write",
+        }));
+        await withinTest(siblingWrite, ctx.signal);
+        await vi.waitFor(() =>
+          expect(fixture.wake).toHaveBeenCalledWith(
+            expect.objectContaining({
+              settledEntry: expect.objectContaining({ runId: sibling.runId }),
+            }),
+          ),
+        );
+        expect(input.withdrawalHolds).toBe(1);
+        releaseReadback.resolve();
+      }
+      fixture.worker.mockImplementation(runSubagentStateWorkerOperation);
+      publication.mockRestore();
+      if (uncertain) {
+        if (fault === "readback retry" || fault === "readback throw") {
+          await vi.waitFor(() => expect(readbackFailed).toBe(true));
+          expect(input.withdrawalHolds).toBe(1);
+        }
+        await vi.waitFor(() => expect(input?.withdrawalHolds).toBe(0), { timeout: 10_000 });
+        if (fault === "readback publication") {
+          await vi.waitFor(() => expect(recoveredPublications.length).toBeGreaterThan(0), {
+            timeout: 15_000,
+          });
+          // Cleanup can publish new state; an observer failure must not replay the retired row.
+          for (const published of recoveredPublications.slice(1)) {
+            expect(published).not.toEqual(recoveredPublications[0]);
+          }
+          expect(persistenceNotified).toBe(true);
+          await publishRun(run.runId, (current) => ({
+            ...current,
+            task: "after readback publication",
+          }));
+        }
+      } else if (fault === "publication refused") {
+        await vi.waitFor(() =>
+          expect(subagentRuns.get(run.runId)?.delivery?.status).toBe("not_required"),
+        );
+        await publishRun(run.runId, (current) => ({ ...current, task: "after readback" }));
+      } else {
+        await restoreSubagentRunsFromDisk({ runs: subagentRuns });
+      }
+      restored = true;
+      if (sibling && fault !== "held readback") {
+        expect(subagentRuns.isCompletionAuthorityRetired(sibling)).toBe(false);
+        subagentRegistry.resumeSubagentRun(sibling.runId);
+        await vi.waitFor(() =>
+          expect(fixture.announce).toHaveBeenCalledWith(
+            expect.objectContaining({ childSessionKey: sibling.childSessionKey }),
+          ),
+        );
+      }
+      const committed = fault !== "before write";
+      expect(input.withdrawalHolds).toBe(0);
+      expect(input.abortSignal.aborted).toBe(committed);
+      expect(cancelInput).toHaveBeenCalledTimes(committed ? 1 : 0);
+      expect(subagentRuns.get(run.runId)?.delivery?.status).toBe(
+        committed ? "not_required" : "pending",
+      );
+      probeClaim = tryClaimSessionControllerTask(input);
+      if (committed) {
+        expect(probeClaim).toBeUndefined();
+      } else {
+        expect(probeClaim).toBeDefined();
+      }
+    } finally {
+      releaseReadback.resolve();
+      await siblingWrite?.catch(() => {});
+      stopProjection();
+      stopPersistence();
+      fixture.worker.mockImplementation(runSubagentStateWorkerOperation);
+      publication.mockRestore();
+      if (!restored) {
+        await restoreSubagentRunsFromDisk({ runs: subagentRuns });
+      }
+      if (probeClaim) {
+        releaseSessionControllerClaim(probeClaim);
+        await probeClaim.settlement.promise;
+      }
+      if (input) {
+        retireSessionControllerInput(input);
+        await input.settlement.promise;
+      }
+    }
+  });
+
+  it.each(["first read succeeds", "first read fails"] as const)(
+    "recovers a nonresident registration when its %s",
+    async (readback) => {
+      const endedAt = Date.now() - 1_000;
+      const run = runFixture("nonresident-readback", {
+        ...adminOwner,
+        endedAt,
+        outcome: { status: "ok" },
+        cleanupHandled: true,
+        cleanupCompletedAt: endedAt,
+        expectsCompletionMessage: false,
+        delivery: { status: "not_required" },
+      });
+      expect(subagentRuns.size).toBe(0);
+      let refused = false;
+      const set = subagentRuns.set.bind(subagentRuns);
+      using publication = vi.spyOn(subagentRuns, "set");
+      publication.mockImplementation((id, row) => {
+        if (!refused && id === run.runId) {
+          refused = true;
+          throw new Error("registration publication failed");
+        }
+        return set(id, row);
+      });
+      const restore = registryPersistence.restoreUncertainSubagentWrites;
+      using recovery = vi.spyOn(registryPersistence, "restoreUncertainSubagentWrites");
+      recovery.mockImplementation((...args) => {
+        if (readback === "first read fails" && recovery.mock.calls.length === 1) {
+          throw new Error("temporary first-registration read failure");
+        }
+        return restore(...args);
+      });
+      try {
+        await expect(
+          mutateSubagentRuns([run.runId], () => ({
+            value: undefined,
+            postimages: new Map([[run.runId, run]]),
+          })),
+        ).rejects.toMatchObject({ outcome: "committed", publication: "superseded" });
+        expect(refused).toBe(true);
+        await vi.waitFor(() => expect(subagentRuns.get(run.runId)).toBeDefined(), {
+          timeout: 10_000,
+        });
+        const recovered = subagentRuns.get(run.runId)!;
+        expect(subagentRuns.isCompletionAuthorityRetired(recovered)).toBe(true);
+        if (readback === "first read fails") {
+          expect(recovery.mock.calls.length).toBeGreaterThanOrEqual(2);
+        }
+        await publishRun(run.runId, (current) => ({ ...current, label: "recovered" }));
+      } finally {
+        await restoreSubagentRunsFromDisk({ runs: subagentRuns });
+      }
+    },
+  );
+
+  it.each(["unknown", "unpublished"] as const)(
+    "automatically reconciles a generic %s registry write",
+    async (fault) => {
+      const endedAt = Date.now() - 1_000;
+      const { run } = await storedRun("generic-readback", {
+        ...adminOwner,
+        endedAt,
+        endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
+        outcome: { status: "ok" },
+        cleanupHandled: true,
+        cleanupCompletedAt: endedAt,
+        delivery: { status: "not_required" },
+      });
+      let faulted = false;
+      fixture.interceptWorkerCommand((command) => {
+        if (
+          fault === "unknown" &&
+          !faulted &&
+          isSubagentRegistryWriteCommand(command) &&
+          command.input.values.some((value) => {
+            const row = rowToSubagentRunRecord(value);
+            return row?.runId === run.runId && row.label === "first write";
+          })
+        ) {
+          faulted = true;
+          throw new SqliteWorkerError("generic write outcome unknown", "outcome-unknown");
+        }
+      });
+      const set = subagentRuns.set.bind(subagentRuns);
+      using publication = vi.spyOn(subagentRuns, "set");
+      publication.mockImplementation((id, row) => {
+        if (
+          fault === "unpublished" &&
+          !faulted &&
+          id === run.runId &&
+          row.label === "first write"
+        ) {
+          faulted = true;
+          throw new Error("generic write publication failed");
+        }
+        return set(id, row);
+      });
+      const rename = (label: string) => publishRun(run.runId, (current) => ({ ...current, label }));
+      try {
+        await expect(rename("first write")).rejects.toMatchObject({
+          outcome: fault === "unknown" ? "unknown" : "committed",
+          ...(fault === "unpublished" ? { publication: "superseded" } : {}),
+        });
+        expect(faulted).toBe(true);
+        await vi.waitFor(() => {
+          expect(() =>
+            registryPersistence.assertSubagentRegistryWriteOutcomeKnown(
+              [run.runId],
+              captureOpenClawStateWorkerContext().admission,
+            ),
+          ).not.toThrow();
+          if (fault === "unpublished") {
+            expect(subagentRuns.get(run.runId)?.label).toBe("first write");
+          }
+        });
+        await rename("second write");
+        const stored = await readFullSubagentRuns(
+          captureOpenClawStateWorkerContext(),
+          { kind: "ids", runIds: [run.runId] },
+          { current: true },
+        );
+        expect(stored.get(run.runId)?.label).toBe("second write");
+      } finally {
+        // Let a red baseline release its injected fence after the automatic-recovery assertions.
+        await restoreSubagentRunsFromDisk({ runs: subagentRuns });
+      }
+    },
+  );
+
+  it.for([
+    "attempt exits first",
+    "readback finishes first",
+    "cleanup start pending",
+    "queued follower",
+    "full restore",
+    "committed: attempt exits first",
+    "committed: readback finishes first",
+    "generic metadata",
+    "delivered metadata",
+    "unpublished: attempt exits first",
+    "unpublished: readback finishes first",
+    "unpublished: retry before readback",
+  ] as const)("settles interrupted reply cleanup after readback (%s)", async (order, ctx) => {
+    const genericMetadata = order.endsWith("metadata");
+    const deliveredMetadata = order === "delivered metadata";
+    const lostReceipt = order.startsWith("committed:");
+    const publicationRefused = order.startsWith("unpublished:");
+    const cancelled = lostReceipt || publicationRefused;
+    const attemptExitsFirst =
+      order.endsWith("attempt exits first") || order === "unpublished: retry before readback";
+    const requesterSessionKey = "agent:main:recovery-requester";
+    replaceSessionEntrySync(
+      { agentId: "main", sessionKey: requesterSessionKey },
+      {
+        sessionId: "recovery-requester",
+        lifecycleRevision: "recovery-revision",
+        updatedAt: Date.now(),
+      },
+    );
+    const endedAt = Date.now() - 1_000;
+    const { run, storePath, childSessionKey } = await storedRun("interrupted-reply", {
+      ...adminOwner,
+      requesterSessionKey,
+      completionTarget: "parent",
+      completionRequesterSessionId: "recovery-requester",
+      ...pendingCompletion(endedAt),
+    });
+    const gateway = order === "full restore" ? createGatewayContext() : undefined;
+    if (gateway) {
+      bindGatewayContextResolver(subagentRuns.get(run.runId)!, () => gateway);
+    }
+    const deliveryCommitted = createDeferred();
+    const releaseDelivered = createDeferred();
+    const lookupEntered = createDeferred();
+    const releaseLookup = createDeferred();
+    const readbackEntered = createDeferred();
+    const releaseReadback = createDeferred();
+    const cleanupStartEntered = createDeferred();
+    const releaseCleanupStart = createDeferred();
+    const retirementEntered = createDeferred();
+    const retryChecked = createDeferred();
+    let watchRetry = false;
+    const inputs: NonNullable<
+      Awaited<ReturnType<typeof reserveSubagentCompletionControllerSource>>
+    >[] = [];
+    const lookup = announceDelivery.loadRequesterSessionEntry;
+    const reserve = announceSources.reserveSubagentCompletionControllerSource;
+    const restore = registryPersistence.restoreUncertainSubagentWrites;
+    let firstReadback = true;
+    let follower: Promise<unknown> | undefined;
+    using observers = new DisposableStack();
+    const assertKnown = registryPersistence.assertSubagentRegistryWriteOutcomeKnown;
+    observers.use(
+      vi
+        .spyOn(registryPersistence, "assertSubagentRegistryWriteOutcomeKnown")
+        .mockImplementation((...args) => {
+          if (watchRetry && args[0]?.includes(run.runId)) {
+            retryChecked.resolve();
+          }
+          return assertKnown(...args);
+        }),
+    );
+    observers.use(
+      vi
+        .spyOn(announceDelivery, "loadRequesterSessionEntry")
+        .mockImplementationOnce(async (...args) => {
+          const requester = await lookup(...args);
+          lookupEntered.resolve();
+          if (!deliveredMetadata) {
+            await releaseLookup.promise;
+          }
+          return requester;
+        }),
+    );
+    observers.use(
+      vi
+        .spyOn(announceSources, "reserveSubagentCompletionControllerSource")
+        .mockImplementation(async (...args) => {
+          const input = await reserve(...args);
+          if (input) {
+            inputs.push(input);
+            void input.settlement.promise.catch(() => {});
+          }
+          return input;
+        }),
+    );
+    observers.use(
+      vi
+        .spyOn(registryPersistence, "restoreUncertainSubagentWrites")
+        .mockImplementation((...args) => {
+          if (!firstReadback) {
+            return restore(...args);
+          }
+          firstReadback = false;
+          const [runs, runReadback] = args;
+          const readback = async () => {
+            readbackEntered.resolve();
+            await releaseReadback.promise;
+            return order === "full restore"
+              ? restoreSubagentRunsFromDisk({ runs })
+              : (restore(runs) ?? 0);
+          };
+          return runReadback ? runReadback(readback) : readback();
+        }),
+    );
+    const retire = subagentRegistry.retireSubagentObligations;
+    observers.use(
+      vi.spyOn(subagentRegistry, "retireSubagentObligations").mockImplementation((...args) => {
+        const pending = retire(...args);
+        retirementEntered.resolve();
+        return pending;
+      }),
+    );
+    const actual = await vi.importActual<typeof import("../announce/subagent-announce.js")>(
+      "../announce/subagent-announce.js",
+    );
+    fixture.announce.mockImplementation((params) =>
+      actual.runSubagentAnnounceFlow(
+        deliveredMetadata
+          ? {
+              ...params,
+              onDeliveryResult: async (delivery) => {
+                await params.onDeliveryResult?.(delivery);
+                if (delivery.delivered) {
+                  deliveryCommitted.resolve();
+                  await releaseDelivered.promise;
+                }
+              },
+            }
+          : params,
+      ),
+    );
+    fixture.gateway.mockResolvedValue({
+      status: "ok",
+      inputProcessingCompleted: true,
+      result: { payloads: [] },
+    });
+    setSubagentAnnounceDeliveryDepsForTest({ callGateway: fixture.gateway });
+    let faulted = false;
+    let cleanupStartHeld = false;
+    const set = subagentRuns.set.bind(subagentRuns);
+    observers.use(
+      vi.spyOn(subagentRuns, "set").mockImplementation((id, row) => {
+        if (
+          publicationRefused &&
+          !faulted &&
+          id === run.runId &&
+          row.delivery?.status === "not_required"
+        ) {
+          faulted = true;
+          throw new Error("retirement publication failed");
+        }
+        return set(id, row);
+      }),
+    );
+    fixture.worker.mockImplementation((context, operation, options) => {
+      let admission: SqliteWorkerOperationAdmission | undefined;
+      const createAdmission = options?.createAdmission;
+      return runSubagentStateWorkerOperation(
+        context,
+        (scope) =>
+          operation({
+            ...scope,
+            execute: async (command, executeOptions) => {
+              if (
+                order === "cleanup start pending" &&
+                !cleanupStartHeld &&
+                isSubagentRegistryWriteCommand(command) &&
+                command.input.values.some(
+                  (value) => rowToSubagentRunRecord(value)?.runId === run.runId,
+                )
+              ) {
+                cleanupStartHeld = true;
+                cleanupStartEntered.resolve();
+                await releaseCleanupStart.promise;
+              }
+              const selected =
+                !publicationRefused &&
+                !faulted &&
+                isSubagentRegistryWriteCommand(command) &&
+                command.input.values.some((value) => {
+                  const row = rowToSubagentRunRecord(value);
+                  return (
+                    row?.runId === run.runId &&
+                    (genericMetadata
+                      ? row.label === "readback metadata"
+                      : row.delivery?.status === "not_required")
+                  );
+                });
+              if (selected) {
+                faulted = true;
+                if (order === "queued follower") {
+                  follower = mutateSubagentRuns([run.runId], () => ({ value: undefined }));
+                  void follower.catch(() => {});
+                }
+                if (!lostReceipt) {
+                  throw new SqliteWorkerError("retirement did not commit", "outcome-unknown");
+                }
+              }
+              const result = await scope.execute(command, executeOptions);
+              if (selected && lostReceipt) {
+                expect(admission?.committed).toBeDefined();
+                Object.defineProperty(admission, "committed", { value: undefined });
+                throw new SqliteWorkerError("retirement receipt lost", "outcome-unknown");
+              }
+              return result;
+            },
+          }),
+        {
+          ...options,
+          ...(createAdmission
+            ? {
+                createAdmission: (nativeOperation) => {
+                  const prepared = createAdmission(nativeOperation);
+                  admission = prepared.admission;
+                  return prepared;
+                },
+              }
+            : {}),
+        },
+      );
+    });
+    try {
+      subagentRegistry.resumeSubagentRun(run.runId);
+      let stopped: Promise<unknown>;
+      if (order === "cleanup start pending") {
+        await withinTest(cleanupStartEntered.promise, ctx.signal);
+        stopped = expect(
+          adminKill(childSessionKey, storePath, { suppressTaskDelivery: true }),
+        ).rejects.toMatchObject({ outcome: "unknown" });
+        await withinTest(
+          awaitGateBeforeSettlement(
+            retirementEntered.promise,
+            stopped,
+            "Stop settled before retirement began",
+          ),
+          ctx.signal,
+        );
+        releaseCleanupStart.resolve();
+        await withinTest(lookupEntered.promise, ctx.signal);
+      } else {
+        await withinTest(
+          deliveredMetadata ? deliveryCommitted.promise : lookupEntered.promise,
+          ctx.signal,
+        );
+        if (deliveredMetadata) {
+          expect(subagentRuns.get(run.runId)?.delivery?.status).toBe("delivered");
+          expect(subagentRuns.get(run.runId)?.cleanupCompletedAt).toBeUndefined();
+        }
+        const write = genericMetadata
+          ? publishRun(run.runId, (current) => ({ ...current, label: "readback metadata" }))
+          : adminKill(childSessionKey, storePath, { suppressTaskDelivery: true });
+        stopped = publicationRefused
+          ? expect(write).resolves.toMatchObject({
+              found: true,
+              killed: false,
+              error: expect.stringContaining("retirement publication failed"),
+            })
+          : expect(write).rejects.toMatchObject({ outcome: "unknown" });
+      }
+      await stopped;
+      if (gateway) {
+        expect(getGatewayContextResolver(subagentRuns.get(run.runId)!)?.()).toBe(gateway);
+      }
+      if (follower) {
+        await expect(follower).rejects.toMatchObject({ outcome: "unknown" });
+      }
+      await withinTest(readbackEntered.promise, ctx.signal);
+      if (attemptExitsFirst) {
+        releaseLookup.resolve();
+        await vi.waitFor(() => expect(inputs).toHaveLength(1));
+        await Promise.allSettled([inputs[0]!.settlement.promise]);
+        expect(fixture.gateway).not.toHaveBeenCalled();
+        if (order === "unpublished: retry before readback") {
+          await new Promise<void>((resolve) => {
+            setImmediate(resolve);
+          });
+          watchRetry = true;
+          await withinTest(retryChecked.promise, ctx.signal);
+        }
+        releaseReadback.resolve();
+      } else {
+        releaseReadback.resolve();
+        await vi.waitFor(() =>
+          expect(() =>
+            registryPersistence.assertSubagentRegistryWriteOutcomeKnown(
+              [run.runId],
+              captureOpenClawStateWorkerContext().admission,
+            ),
+          ).not.toThrow(),
+        );
+        releaseLookup.resolve();
+        releaseDelivered.resolve();
+      }
+      await vi.waitFor(
+        () => expect(subagentRuns.get(run.runId)?.cleanupCompletedAt).toBeDefined(),
+        {
+          timeout: 30_000,
+        },
+      );
+      expect(fixture.gateway).toHaveBeenCalledTimes(cancelled ? 0 : 1);
+      if (cancelled) {
+        expect(fixture.wake).not.toHaveBeenCalled();
+      }
+      expect(inputs).toHaveLength(attemptExitsFirst && !cancelled ? 2 : 1);
+      await Promise.allSettled(inputs.map((input) => input.settlement.promise));
+      const stored = await readFullSubagentRuns(
+        captureOpenClawStateWorkerContext(),
+        { kind: "ids", runIds: [run.runId] },
+        { current: true },
+      );
+      expect(stored.get(run.runId)?.completion?.resultText).toBe("completed");
+      expect(stored.get(run.runId)?.cleanupCompletedAt).toBeDefined();
+      expect(subagentRuns.get(run.runId)?.delivery?.status).toBe(
+        cancelled ? "not_required" : "delivered",
+      );
+    } finally {
+      releaseCleanupStart.resolve();
+      releaseDelivered.resolve();
+      releaseLookup.resolve();
+      releaseReadback.resolve();
+      setSubagentAnnounceDeliveryDepsForTest();
+    }
+  });
+
+  it("keeps pending delivery while a parent declines Stop", async () => {
+    const endedAt = Date.now() - 1_000;
+    const { run, storePath } = await storedRun("declined-parent-stop", {
+      ...adminOwner,
+      endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
+      execution: {
+        status: "terminal",
+        endedAt,
+        outcome: { status: "ok" },
+        suppressSessionEffects: true,
+      },
+      expectsCompletionMessage: true,
+      completion: { required: true, resultText: "retained result", capturedAt: endedAt },
+      delivery: { status: "pending" },
+    });
+    const beforeKill = vi.fn(() => {
+      expect(subagentRuns.get(run.runId)?.delivery?.status).toBe("pending");
+      return false;
+    });
+    await killSessionSubagentRuns({
+      cfg: cfgWithSessionStore(storePath),
+      sessionKey: run.requesterSessionKey,
+      agentId: "main",
+      beforeKill,
+    });
+    expect(beforeKill).toHaveBeenCalledOnce();
+    expect(subagentRuns.get(run.runId)).toMatchObject({
+      delivery: { status: "pending" },
+      completion: { resultText: "retained result" },
+    });
+    expect(subagentRuns.get(run.runId)?.suppressCompletionDelivery).not.toBe(true);
+  });
+
+  it("retires a completed child’s pending delivery only when requested", async () => {
+    const endedAt = Date.now() - 1_000;
+    const { run, storePath, childSessionKey } = await storedRun("pending-completion", {
+      endedAt,
+      outcome: { status: "ok" },
+      expectsCompletionMessage: true,
+      completion: { required: true, resultText: "done", capturedAt: endedAt },
+      requesterSettleWake: { status: "pending", attemptCount: 0 },
+    });
+    const requester = { requesterSessionKey: run.requesterSessionKey };
+    const selection = { expectedRunId: run.runId, expectedOwnerKey: run.requesterSessionKey };
+
+    await adminKill(childSessionKey, storePath, selection);
+    expect(await listUnsettledRequesterChildren(requester)).toMatchObject([
+      { runId: run.runId, state: "completing" },
+    ]);
+
+    expect(
+      await adminKill(childSessionKey, storePath, { ...selection, suppressTaskDelivery: true }),
+    ).toMatchObject({
+      found: true,
+      killed: false,
+      continuationRetired: true,
+      targetState: { state: "terminal", task: { status: "succeeded" } },
+    });
+    expect(await listUnsettledRequesterChildren(requester)).toEqual([]);
+  });
+
+  it.each([
+    { expectedRunId: "run-stale" },
+    { expectedRunId: "run-replacement", expectedGeneration: 1 },
+    {
+      expectedRunId: "run-replacement",
+      expectedGeneration: 2,
+      expectedOwnerKey: "agent:main:other",
+    },
+  ])("rejects mismatched admin selection %j", async (expected) => {
+    const { childSessionKey } = await addRun(runFixture("replacement", { generation: 2 }));
+    expect(await adminKill(childSessionKey, undefined, expected)).toEqual({
+      found: false,
+      killed: false,
+    });
+    await expectRunning(childSessionKey, { runId: "run-replacement", generation: 2 });
+  });
+
+  it.each([false, true])(
+    "does not retarget a same-id admin successor (live producer=%s)",
+    async (liveProducer) => {
+      const childSessionKey = "agent:main:subagent:admin-same-id-successor";
+      const runId = "run-admin-same-id";
+      const source = await addRun({
+        runId,
+        childSessionKey,
+        ...(liveProducer
+          ? { childSessionIdentity: { sessionId: "sess-fenced-same-id-successor" } }
+          : {}),
+        ...adminOwner,
+        task: "admin source",
+        generation: 1,
+      });
+      const cfg = cfgWithSessionStore();
+      const producer = liveProducer
+        ? startProducer(
+            childSessionKey,
+            "sess-fenced-same-id-successor",
+            cfg.session!.store!,
+            undefined,
+            runId,
+          )
+        : undefined;
+
+      const replacementReady = createDeferred();
+      let replacementPending = true;
+      const pendingKill = killSubagentRunAdmin(
+        {
+          cfg,
+          sessionKey: childSessionKey,
+          ...(liveProducer ? { expectedRunId: runId } : {}),
+        },
+        {
+          assertCurrent: () => {},
+          prepareRead: () => (replacementPending ? replacementReady.promise : undefined),
+        },
+      );
+      await addRun({
+        ...source,
+        task: "admin successor",
+        generation: 2,
+        createdAt: Date.now(),
+        execution: { status: "running", startedAt: Date.now() },
+      });
+
+      replacementPending = false;
+      replacementReady.resolve();
+      await expect(pendingKill).resolves.toMatchObject({
+        found: true,
+        killed: false,
+        runId,
+      });
+      await expectRunning(childSessionKey, { runId, generation: 2 });
+      if (producer) {
+        expect(producer.cancel).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it("keeps a killed steer-restart run on its failed projection", async () => {
+    const endedAt = Date.now() - 1_000;
+    const { childSessionKey } = await addRun(
+      runFixture("steer-restart", {
+        ...adminOwner,
+        task: "replace active run",
+        createdAt: endedAt - 4_000,
+        startedAt: endedAt - 3_000,
+        endedAt,
+        endedReason: SUBAGENT_ENDED_REASON_KILLED,
+        suppressAnnounceReason: "steer-restart",
+        outcome: { status: "error", error: "agent run aborted" },
+        completion: { required: false, resultText: null, capturedAt: endedAt },
+      }),
+    );
 
     const result = await killSubagentRunAdmin({ cfg: {}, sessionKey: childSessionKey });
 
@@ -473,26 +2039,17 @@ describe("killSubagentRunAdmin", () => {
     },
   ])("$name", async ({ suffix, task, completed }) => {
     const childSessionKey = `agent:main:subagent:${suffix}`;
-    const current: SessionEntry = withFixtureRevision({
-      sessionId: `sess-${suffix}`,
-      updatedAt: Date.now(),
-    });
-    const storePath = await writeSession(`admin-kill-${suffix}`, childSessionKey, current);
-    const input = runFixture(suffix, {
-      childSessionIdentity: current,
-      ...adminOwner,
-      task,
-    });
+    const { run, storePath } = await storedRun(suffix, { ...adminOwner, task });
+    const current = loadSessionEntry({ storePath, sessionKey: childSessionKey })!;
     if (completed) {
       await addRun({
-        ...input,
+        ...run,
         runId: "run-stale-completion-race",
         task: "stale older row",
         createdAt: Date.now() - 9_000,
         execution: { status: "running", startedAt: Date.now() - 8_000 },
       });
     }
-    const run = await addRun(input);
     const abortedLastRunWrites: boolean[] = [];
     let terminalPublication = Promise.resolve();
     const publishTerminal = async () => {
@@ -637,12 +2194,7 @@ describe("killSubagentRunAdmin", () => {
     expect(result).toMatchObject({
       found: true,
       killed: true,
-      targetState: {
-        state: "terminal",
-        task: {
-          status: "succeeded",
-        },
-      },
+      targetState: { state: "terminal", task: { status: "succeeded" } },
     });
     expect(abortedLastRunWrites).toEqual([true, false]);
   });
@@ -719,153 +2271,6 @@ describe("killSubagentRunAdmin", () => {
         task: { status: "cancelled", endedAt: killedAt },
       },
     });
-  });
-
-  it("does not kill a newest finalizing run when only a stale older row is still active", async () => {
-    const childSessionKey = "agent:main:subagent:worker-stale-admin";
-
-    await addRun({
-      runId: "run-stale-admin",
-      childSessionKey,
-      childSessionIdentity: { sessionId: "worker-stale-admin-session" },
-      ...otherOwner,
-      task: "stale admin task",
-      createdAt: Date.now() - 9_000,
-      startedAt: Date.now() - 8_000,
-    });
-    await addRun({
-      runId: "run-current-admin",
-      childSessionKey,
-      childSessionIdentity: { sessionId: "worker-stale-admin-session" },
-      ...otherOwner,
-      task: "current admin task",
-      endedAt: Date.now() - 1_000,
-      outcome: { status: "ok" },
-    });
-
-    const result = await adminKill(childSessionKey);
-
-    expect(result).toMatchObject({
-      found: true,
-      killed: false,
-      runId: "run-current-admin",
-      sessionKey: childSessionKey,
-    });
-    expect(result.found && result.targetState).toEqual({ state: "finalizing" });
-  });
-
-  it("does not retarget an ordinary same-id successor in the admin path", async () => {
-    const childSessionKey = "agent:main:subagent:admin-same-id-successor";
-    let source = createSubagentRunRecord({
-      runId: "run-admin-same-id",
-      childSessionKey,
-      controllerSessionKey: "agent:main:controller",
-      requesterSessionKey: "agent:main:requester",
-      requesterDisplayKey: "requester",
-      task: "admin source",
-      generation: 1,
-      createdAt: Date.now() - 5_000,
-      startedAt: Date.now() - 4_000,
-    });
-    await addSubagentRunForTests(source);
-    source = subagentRuns.get(source.runId)!;
-    setSubagentControlDepsForTest({
-      clearSessionQueues: () => ({ followupCleared: 0, keys: [] }),
-    });
-
-    const replacementReady = createDeferred();
-    let replacementPending = true;
-    const pendingKill = killSubagentRunAdmin(
-      {
-        cfg: cfgWithSessionStore(),
-        sessionKey: childSessionKey,
-      },
-      {
-        assertCurrent: () => {},
-        prepareRead: () => (replacementPending ? replacementReady.promise : undefined),
-      },
-    );
-    await addSubagentRunForTests({
-      ...source,
-      task: "admin successor",
-      generation: 2,
-      createdAt: Date.now(),
-      execution: { status: "running", startedAt: Date.now() },
-    });
-
-    replacementPending = false;
-    replacementReady.resolve();
-    await expect(pendingKill).resolves.toMatchObject({
-      found: true,
-      killed: false,
-      runId: source.runId,
-    });
-    expect(await latestRun(childSessionKey)).toMatchObject({
-      runId: source.runId,
-      generation: 2,
-      execution: { status: "running" },
-    });
-  });
-
-  it("does not mutate the run when the durable kill intent cannot persist", async () => {
-    const childSessionKey = "agent:main:subagent:worker-store-fail";
-    const storePath = await writeSessionStoreFixture("admin-kill-store-fail", {
-      [childSessionKey]: {
-        sessionId: "sess-worker-store-fail",
-        updatedAt: Date.now(),
-      },
-    });
-
-    await addSubagentRunForTests({
-      runId: "run-worker-store-fail",
-      childSessionKey,
-      childSessionIdentity: {
-        sessionId: "sess-worker-store-fail",
-        lifecycleRevision: "sess-worker-store-fail-revision",
-      },
-      controllerSessionKey: "agent:main:other-controller",
-      requesterSessionKey: "agent:main:other-requester",
-      requesterDisplayKey: "other-requester",
-      task: "do the work",
-      createdAt: Date.now() - 5_000,
-      startedAt: Date.now() - 4_000,
-    });
-
-    resetRegistryLeafMocks();
-    fixture.worker.mockImplementation((context, operation, options) =>
-      runSubagentStateWorkerOperation(
-        context,
-        (scope) =>
-          operation({
-            ...scope,
-            execute: async (command, commandOptions) => {
-              if (command.type === "subagents.persistChanges") {
-                throw new Error("session store unavailable");
-              }
-              return scope.execute(command, commandOptions);
-            },
-          }),
-        options,
-      ),
-    );
-
-    const result = await killSubagentRunAdmin({
-      cfg: cfgWithSessionStore(storePath),
-      sessionKey: childSessionKey,
-    });
-
-    expect(result).toMatchObject({
-      found: true,
-      killed: false,
-      runId: "run-worker-store-fail",
-      sessionKey: childSessionKey,
-      error: expect.stringContaining("Failed to persist subagent kill intent"),
-    });
-    expect(await latestRun(childSessionKey)).toMatchObject({
-      runId: "run-worker-store-fail",
-      execution: { status: "running" },
-    });
-    expect((await latestRun(childSessionKey))?.execution.endedAt).toBeUndefined();
   });
 });
 
@@ -948,38 +2353,30 @@ describe("controlled subagent cancellation races", () => {
     expect(successorProducers.every(({ operation }) => !operation.abortSignal.aborted)).toBe(true);
     expect(clearQueues).not.toHaveBeenCalled();
     for (const [index, childSessionKey] of successorKeys.entries()) {
-      const persistedChild = await latestRun(childSessionKey);
-      expect(persistedChild).toMatchObject({
+      await expectRunning(childSessionKey, {
         runId: `run-old-${index}`,
         controllerSessionKey,
         generation: 2,
-        execution: { status: "running" },
       });
-      expect(persistedChild?.execution.endedAt).toBeUndefined();
-      const persistedDescendant = await latestRun(descendantKeys[index]!);
-      expect(persistedDescendant).toMatchObject({
+      await expectRunning(descendantKeys[index]!, {
         runId: `run-successor-leaf-${index}`,
-        execution: { status: "running" },
       });
-      expect(persistedDescendant?.execution.endedAt).toBeUndefined();
     }
   });
 
   it("fences a successor that appears while kill persistence is pending", async () => {
-    const childSessionKey = "agent:main:subagent:persist-generation-race";
-    const descendantSessionKey = `${childSessionKey}:subagent:leaf`;
     const controllerSessionKey = "agent:main:main";
-    const oldRunFixture = runFixture("persist-generation-race", {
+    const {
+      run: oldRun,
+      storePath,
+      childSessionKey,
+    } = await storedRun("persist-generation-race", {
       runId: "run-persist-old",
       requesterSessionKey: controllerSessionKey,
       task: "old persisted task",
       generation: 1,
     });
-    const storePath = await writeSession("persist-generation-race", childSessionKey, {
-      sessionId: "sess-persist-generation-race",
-      updatedAt: Date.now(),
-    });
-    const oldRun = await addRun(oldRunFixture);
+    const descendantSessionKey = `${childSessionKey}:subagent:leaf`;
     const { cancel } = startProducer(childSessionKey, "sess-persist-generation-race", storePath);
 
     const persistenceStarted = createDeferred();
@@ -1001,7 +2398,7 @@ describe("controlled subagent cancellation races", () => {
       await persistenceStarted.promise;
 
       await addRun({
-        ...oldRunFixture,
+        ...oldRun,
         runId: "run-persist-successor",
         ...runOwner("agent:foreign:controller"),
         task: "successor persisted task",
@@ -1010,7 +2407,7 @@ describe("controlled subagent cancellation races", () => {
         execution: { status: "running", startedAt: Date.now() },
       });
       await addRun({
-        ...oldRunFixture,
+        ...oldRun,
         runId: "run-persist-successor-leaf",
         childSessionKey: descendantSessionKey,
         childSessionIdentity: { sessionId: "persist-successor-leaf-session" },
@@ -1035,16 +2432,11 @@ describe("controlled subagent cancellation races", () => {
       [childSessionKey, "run-persist-successor"],
       [descendantSessionKey, "run-persist-successor-leaf"],
     ] as const) {
-      const successor = await latestRun(sessionKey);
-      expect(successor).toMatchObject({
-        runId,
-        execution: { status: "running" },
-      });
-      expect(successor?.execution.endedAt).toBeUndefined();
+      await expectRunning(sessionKey, { runId });
     }
   });
 
-  it("does not abort or clear queues after the child session incarnation resets", async () => {
+  it("finishes the claimed original run after the child session incarnation resets", async () => {
     const {
       run: entry,
       storePath,
@@ -1070,16 +2462,16 @@ describe("controlled subagent cancellation races", () => {
     }, "after");
 
     await expect(controlledKill([entry], storePath)).resolves.toMatchObject({
-      status: "error",
-      error: "old session work: Subagent session changed while the kill was pending; retry.",
+      status: "ok",
+      killed: 1,
     });
 
-    expect(abort).not.toHaveBeenCalled();
-    expect(clearQueues).not.toHaveBeenCalled();
+    expect(abort).toHaveBeenCalledOnce();
+    expect(clearQueues).toHaveBeenCalledOnce();
     expect(await latestRun(childSessionKey)).toMatchObject({
       runId: entry.runId,
       killIntent: undefined,
-      execution: { status: "running" },
+      execution: { status: "terminal" },
     });
   });
 
@@ -1185,182 +2577,69 @@ describe("controlled subagent cancellation races", () => {
     },
   );
 
-  it.each(["exact admin", "controlled"] as const)(
-    "interrupts selected admission without retargeting an exact admin kill (%s)",
-    async (mode) => {
-      const exact = mode === "exact admin";
-      const sessionId = "sess-recovery-admission";
-      const entry = await addRun(
-        runFixture("recovery-admission", {
-          childSessionIdentity: { sessionId },
-          createdAt: Date.now() - 2_000,
-          ...(exact
-            ? {
-                ...adminOwner,
-                completion: { required: false },
-                delivery: { status: "pending" },
-                generation: 1,
-              }
-            : { requesterSessionKey: "agent:main:main" }),
-          execution: {
-            status: exact ? "interrupted" : "running",
-            startedAt: Date.now() - 1_000,
-            ...(exact
-              ? {
-                  restartRecovery: {
-                    sessionId,
-                    sessionMarker: `${sessionId}:1`,
-                    idempotencyKey: "recovery-successor",
-                    phase: "accepted" as const,
-                  },
-                }
-              : {}),
-          },
-        }),
-      );
-      const { childSessionKey } = entry;
-      const storePath = await writeSession("recovery-admission", childSessionKey, {
-        sessionId,
-        updatedAt: Date.now(),
-        abortedLastRun: true,
-      });
-      const interrupted = createDeferred();
-      const admission = await beginSessionEffect({
-        scope: storePath,
-        identities: [childSessionKey, sessionId],
-        run: { runId: entry.runId, sessionKey: childSessionKey, sessionId, agentId: "main" },
-        assertAllowed: () => {},
-        onInterrupt: () => {
-          interrupted.resolve();
-          return { runId: entry.runId };
-        },
-      });
-      const handoffId = admission.createHandoff();
-      const recoveryInterrupted = vi.fn();
-      const abort = exact
-        ? startProducer(childSessionKey, sessionId, storePath, undefined, "recovery-successor")
-            .cancel
-        : undefined;
-      const pendingKill = exact
-        ? adminKill(childSessionKey, storePath, { expectedRunId: entry.runId })
-        : controlledKill([entry], storePath);
-      let adopted: ReturnType<typeof consumeSessionEffectHandoff>;
-      try {
-        await interrupted.promise;
-        expect(getSessionMutationCount()).toBeGreaterThan(0);
-        adopted = consumeSessionEffectHandoff({
-          handoffId,
-          scope: storePath,
-          identities: [childSessionKey, sessionId],
-          onInterrupt: recoveryInterrupted,
-        });
-        expect(adopted).toBeDefined();
-        if (exact) {
-          expect(
-            await replaceSubagentRunAfterSteerCore({
-              previousRunId: entry.runId,
-              nextRunId: "recovery-successor",
-              expected: entry,
-            }),
-          ).toBe(true);
-        } else {
-          expect(recoveryInterrupted).toHaveBeenCalledOnce();
-        }
-        adopted?.release();
-        if (exact) {
-          await expect(pendingKill).resolves.toMatchObject({
-            found: true,
-            killed: false,
-            runId: entry.runId,
-          });
-          const recoveredSuccessor = await latestRun(childSessionKey);
-          expect(recoveredSuccessor).toMatchObject({
-            runId: "recovery-successor",
-            execution: { status: "running" },
-          });
-          expect(recoveredSuccessor?.execution.endedAt).toBeUndefined();
-          expect(abort).not.toHaveBeenCalled();
-        } else {
-          await expect(pendingKill).resolves.toMatchObject({ status: "ok" });
-          await expect(admission.released).resolves.toBeUndefined();
-          expect(await latestRun(childSessionKey)).toMatchObject({
-            endedReason: SUBAGENT_ENDED_REASON_KILLED,
-            execution: { status: "terminal" },
-          });
-        }
-      } finally {
-        adopted?.release();
-        admission.release();
-        await pendingKill;
-      }
-    },
-  );
+  registerSuccessorAdmissionControlTests({
+    addRun,
+    runFixture,
+    writeSession,
+    adminKill,
+    controlledKill,
+    expectRunning,
+    adminOwner,
+  });
 
   registerAdmissionDrainControlTests(controlTestDeps);
 
-  it("leaves restart recovery disabled when the kill tombstone cannot persist", async () => {
-    const controllerSessionKey = "agent:main:main";
-    const childSessionKey = "agent:main:subagent:kill-tombstone-failure";
-    const sessionId = "sess-kill-tombstone-failure";
-    const entry = await addRun({
-      runId: "run-kill-tombstone-failure",
-      childSessionKey,
-      childSessionIdentity: { sessionId },
-      controllerSessionKey,
-      requesterSessionKey: controllerSessionKey,
-      task: "kill tombstone failure",
-      createdAt: Date.now() - 2_000,
-      execution: {
-        status: "interrupted",
-        startedAt: Date.now() - 1_000,
-        restartRecovery: {
-          sessionId,
-          sessionMarker: `${sessionId}:1`,
-          idempotencyKey: "recovery-kill-tombstone-failure",
-          phase: "reserved",
+  it.each(["intent", "tombstone"] as const)(
+    "preserves the original run when the kill %s cannot persist",
+    async (phase) => {
+      const sessionId = "sess-kill-write-failure";
+      const { run, storePath, childSessionKey } = await storedRun(
+        "kill-write-failure",
+        {
+          ...(phase === "intent" ? otherOwner : runOwner("agent:main:main")),
         },
-      },
-    });
-    const storePath = await writeSession("kill-tombstone-failure", childSessionKey, {
-      sessionId,
-      updatedAt: 1,
-      abortedLastRun: true,
-    });
-    const abortedLastRunWrites: boolean[] = [];
-    let persistenceWrites = 0;
-    mockSessionReplacementForStore(storePath, async (params) => {
-      const current = { sessionId, updatedAt: 1, abortedLastRun: true };
-      const operation = await params.update([{ sessionKey: childSessionKey, entry: current }]);
-      for (const { entry: replacement } of operation.replacements ?? []) {
-        abortedLastRunWrites.push(replacement.abortedLastRun === true);
-      }
-      return operation.result;
-    });
-    resetRegistryLeafMocks();
-    onPersistenceWrite(() => {
-      if (++persistenceWrites === 2) {
-        throw new Error("sqlite busy");
-      }
-    });
+        { abortedLastRun: true },
+      );
+      const abortedLastRunWrites: boolean[] = [];
+      let persistenceWrites = 0;
+      mockSessionReplacementForStore(storePath, async (params) => {
+        const current = { sessionId, updatedAt: 1, abortedLastRun: true };
+        const operation = await params.update([{ sessionKey: childSessionKey, entry: current }]);
+        for (const { entry: replacement } of operation.replacements ?? []) {
+          abortedLastRunWrites.push(replacement.abortedLastRun === true);
+        }
+        return operation.result;
+      });
+      resetRegistryLeafMocks();
+      onPersistenceWrite(() => {
+        if (++persistenceWrites === (phase === "intent" ? 1 : 2)) {
+          throw new Error("sqlite busy");
+        }
+      });
 
-    await expect(
-      controlledKill([entry], storePath, { controller: controllerFor(controllerSessionKey) }),
-    ).resolves.toMatchObject({
-      status: "error",
-      error: expect.stringContaining("Failed to persist subagent kill tombstone"),
-    });
+      const result =
+        phase === "intent"
+          ? await adminKill(childSessionKey, storePath)
+          : await controlledKill([run], storePath);
+      expect(result).toMatchObject({
+        ...(phase === "intent"
+          ? { found: true, killed: false, runId: run.runId, sessionKey: childSessionKey }
+          : { status: "error" }),
+        error: expect.stringContaining(`Failed to persist subagent kill ${phase}`),
+      });
 
-    expect(abortedLastRunWrites).toEqual([]);
-    expect(await latestRun(childSessionKey)).toMatchObject({
-      runId: entry.runId,
-      killIntent: { reason: "killed", sessionId },
-      execution: {
-        status: "interrupted",
-        restartRecovery: { phase: "reserved" },
-      },
-    });
-    expect((await latestRun(childSessionKey))?.execution.endedAt).toBeUndefined();
-  });
+      expect(abortedLastRunWrites).toEqual([]);
+      const persisted = await latestRun(childSessionKey);
+      expect(persisted).toMatchObject({
+        runId: run.runId,
+        execution: { status: "running" },
+      });
+      expect(persisted?.killIntent).toEqual(
+        phase === "intent" ? undefined : expect.objectContaining({ reason: "killed", sessionId }),
+      );
+      expect(persisted?.execution.endedAt).toBeUndefined();
+    },
+  );
 
   it.for([
     { mode: "admin", blockedDepth: 0 },
@@ -1428,7 +2707,6 @@ describe("controlled subagent cancellation races", () => {
           ? adminKill(runs[0]!.childSessionKey, storePath)
           : controlledKill([runs[0]!], storePath);
       try {
-        // The deadline starts after durable kill publication releases its mutation.
         await withinTest(
           awaitGateBeforeSettlement(
             mutationReleased.promise,
@@ -1507,12 +2785,13 @@ describe("killAllControlledSubagentRuns", () => {
         sessionId,
         updatedAt: 1,
       });
-      const admission = await beginSessionEffect({
-        scope: storePath,
-        identities: [childSessionKey, sessionId],
-        run: { runId, sessionKey: childSessionKey, sessionId, agentId: "main" },
-        assertAllowed: () => {},
-      });
+      const admission = await beginControlAdmission(
+        storePath,
+        childSessionKey,
+        sessionId,
+        undefined,
+        runId,
+      );
       const response = createDeferred();
       const started = createDeferred();
       const launchDone = createDeferred();
@@ -1525,22 +2804,15 @@ describe("killAllControlledSubagentRuns", () => {
           return { runId };
         },
       });
-      enqueueSwarmRun({
-        groupId: "remapping",
-        runId,
-        maxConcurrent: 1,
-        activeRunIds: [],
-        start: async () => {
-          started.resolve();
-          try {
-            await response.promise;
-            expect(await startQueuedSubagentRun(runId, "accepted-launch")).toBe(true);
-          } finally {
-            lease?.release();
-            launchDone.resolve();
-          }
-        },
-        onStartFailure: () => true,
+      enqueueControlRun("remapping", runId, [], async () => {
+        started.resolve();
+        try {
+          await response.promise;
+          expect(await startQueuedSubagentRun(runId, "accepted-launch")).toBe(true);
+        } finally {
+          lease?.release();
+          launchDone.resolve();
+        }
       });
       try {
         await started.promise;
@@ -1563,7 +2835,6 @@ describe("killAllControlledSubagentRuns", () => {
         response.resolve();
         await launchDone.promise;
         lease?.release();
-        swarmSchedulerTesting.reset();
       }
     },
   );
@@ -1589,48 +2860,34 @@ describe("killAllControlledSubagentRuns", () => {
       entries[index] = await addRun(entry);
     }
     for (const entry of entries) {
-      enqueueSwarmRun({
-        groupId: entry.runId,
-        runId: entry.runId,
-        maxConcurrent: 1,
-        activeRunIds: [],
-        start: async () => {
-          started.push(entry.requesterAgentId!);
-        },
-        onStartFailure: () => true,
+      enqueueControlRun(entry.runId, entry.runId, [], async () => {
+        started.push(entry.requesterAgentId!);
       });
     }
-    try {
-      const result = await killAllControlledSubagentRuns({
-        cfg: cfgWithSessionStore(),
-        controller: {
-          controllerSessionKey: "global",
-          controllerAgentId: "main",
-          callerSessionKey: "global",
-          callerIsSubagent: false,
-          controlScope: "children",
-        },
-        runs: entries,
-        beforeKill: async () => {
-          await Promise.resolve();
-          expect(started).toEqual(["work"]);
-          return true;
-        },
-      });
-      expect(result).toMatchObject({ killed: 1, labels: ["main"] });
-      expect(started).toEqual(["work"]);
-    } finally {
-      swarmSchedulerTesting.reset();
-    }
+    const result = await killAllControlledSubagentRuns({
+      cfg: cfgWithSessionStore(),
+      controller: {
+        controllerSessionKey: "global",
+        controllerAgentId: "main",
+        callerSessionKey: "global",
+        callerIsSubagent: false,
+        controlScope: "children",
+      },
+      runs: entries,
+      beforeKill: async () => {
+        await Promise.resolve();
+        expect(started).toEqual(["work"]);
+        return true;
+      },
+    });
+    expect(result).toMatchObject({ killed: 1, labels: ["main"] });
+    expect(started).toEqual(["work"]);
   });
 
   it("continues channel stop cancellation after one registry persistence failure", async () => {
     let failNextPersistence = true;
-    const firstFixture = createSubagentRunRecord({
-      runId: "run-bulk-persistence-failure-first",
-      childSessionKey: "agent:main:subagent:bulk-persistence-failure-first",
+    const firstFixture = runFixture("bulk-persistence-failure-first", {
       childSessionIdentity: { sessionId: "bulk-persistence-first-session" },
-      controllerSessionKey: "agent:main:main",
       task: "first bulk task",
       createdAt: Date.now() - 2_000,
       startedAt: Date.now() - 1_900,
@@ -1664,21 +2921,17 @@ describe("killAllControlledSubagentRuns", () => {
   });
 
   it("does not let a stale bulk entry suppress the current yielded entry", async () => {
-    const childSessionKey = "agent:main:subagent:stale-kill-all-shadow-worker";
-    const storePath = await writeSession("stale-kill-all-shadow", childSessionKey, {
-      sessionId: "shadow-session",
-      updatedAt: Date.now(),
-    });
-
-    await addRun({
-      runId: "run-stale-shadow",
+    const {
       childSessionKey,
+      storePath,
+      run: stale,
+    } = await storedRun("stale-kill-all-shadow-worker", {
+      runId: "run-stale-shadow",
       childSessionIdentity: { sessionId: "shadow-session" },
       task: "stale shadow task",
       createdAt: Date.now() - 9_000,
       startedAt: Date.now() - 8_000,
     });
-    const stale = subagentRuns.get("run-stale-shadow")!;
     const currentShadowRun = await addRun({
       runId: "run-current-shadow",
       childSessionKey,
@@ -1706,4 +2959,3 @@ describe("killAllControlledSubagentRuns", () => {
 });
 
 registerControlledSubagentReadTests(addRun);
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

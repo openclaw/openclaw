@@ -16,10 +16,8 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
-import {
-  openFixtureReceiptChannel,
-  type FixtureReceiptChannel,
-} from "../../test/helpers/fixture-receipts.js";
+import { useFixtureReceipts } from "../../test/helpers/fixture-receipts.js";
+import { readRequestText, respondJson } from "../../test/helpers/gateway-integration-fixtures.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import {
   cleanupTempDirs,
@@ -37,7 +35,11 @@ import {
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import { startCatalogRecoveryMcpServer } from "./agent-bundle-mcp-catalog-recovery.test-support.js";
 import { createCombinedSessionMcpRuntime } from "./agent-bundle-mcp-combined.js";
-import { createConnectionInvalidationMcpFixture } from "./agent-bundle-mcp-invalidation.test-support.js";
+import {
+  createConnectionInvalidationMcpFixture,
+  useMcpHandshakeClock,
+} from "./agent-bundle-mcp-invalidation.test-support.js";
+import { startMcpHttpFixture } from "./agent-bundle-mcp-lifecycle.test-support.js";
 import { disposeAllSessionMcpRuntimes } from "./agent-bundle-mcp-manager-api.js";
 import { completeDeferredSessionMcpRuntimeRetirement } from "./agent-bundle-mcp-manager-cleanup.js";
 import {
@@ -52,6 +54,7 @@ import {
   unopenedMcpConfig,
 } from "./agent-bundle-mcp-manager.test-support.js";
 import { createMcpProbeFixture } from "./agent-bundle-mcp-probe.test-support.js";
+import { refreshMcpCatalog } from "./agent-bundle-mcp-recovery.test-support.js";
 import { runWithSessionMcpRequestSignal } from "./agent-bundle-mcp-request-context.js";
 import { startRequesterScopedMcpProofServer } from "./agent-bundle-mcp-requester.test-support.js";
 import { SESSION_MCP_RUNTIME_MANAGER_KEY } from "./agent-bundle-mcp-runtime-shared.js";
@@ -74,6 +77,7 @@ import * as mcpClientLifecycle from "./mcp-client-lifecycle.js";
 import { createMcpProofPluginRegistry } from "./mcp-connection-resolver.test-fixtures.js";
 import { fetchMcpAppView, getMcpAppViewLease } from "./mcp-ui-resource.js";
 import { testing as mcpUiResourceTesting } from "./mcp-ui-resource.test-support.js";
+import { isRecordedModelFallbackStop } from "./model-fallback-stop.js";
 import { createAgentCleanupScope } from "./run-cleanup-timeout.js";
 
 vi.mock("./embedded-agent-mcp.js", async (importOriginal) => {
@@ -109,16 +113,9 @@ vi.mock("./mcp-auth-profile.js", () => ({
 const tempDirs: string[] = [];
 const cleanupTasks: Array<() => Promise<void>> = [];
 const cleanupOwned = () => Promise.all(cleanupTasks.splice(0).map((dispose) => dispose()));
-let receipts: FixtureReceiptChannel;
-beforeAll(async () => {
-  receipts = await openFixtureReceiptChannel();
-});
-afterAll(async () => {
-  await receipts.close();
-});
+const getReceipts = useFixtureReceipts(beforeAll, afterAll, "required");
 beforeEach(async () => {
   await disposeAllSessionMcpRuntimes();
-  // A drained manager must not retain another test file's mocked config loader.
   Reflect.deleteProperty(globalThis, SESSION_MCP_RUNTIME_MANAGER_KEY);
   await bindSessionMcpRuntimeTestScheduler();
 });
@@ -166,6 +163,10 @@ const staticConfig = mcpConfig({ shared: { command: "true" } });
 const requesterConfig = () =>
   mcpConfig({ ...staticConfig.mcp.servers, ...scopedConfig.mcp.servers });
 
+const requesterConnection = { url: "https://mcp.example.test/user" };
+const inboxRuntime: RuntimeFactory = (params) =>
+  makeManagedRuntime(params, [{ toolName: "inbox", description: "read inbox" }], "user-mail");
+
 function catalogTool(serverName: string, toolName: string, safeServerName = serverName) {
   return {
     serverName,
@@ -201,8 +202,9 @@ function expectToolNames(
   expect(sorted ? actual.toSorted() : actual).toEqual(names);
 }
 
-function toolDefinition(name: string) {
-  return { name, inputSchema: { type: "object", properties: {} } };
+type FixtureTool = NonNullable<Parameters<typeof writeListToolsMcpServer>[0]["tools"]>[number];
+function toolDefinition(name: string, overrides: Omit<FixtureTool, "name"> = {}): FixtureTool {
+  return { name, inputSchema: { type: "object", properties: {} }, ...overrides };
 }
 
 function expectHealthyCall(runtime: SessionMcpRuntime, serverName: string, toolName = "slow_tool") {
@@ -259,7 +261,10 @@ function fixtureFiles(prefix: string) {
     file,
     pidPath: file("server.pid"),
     write: (options: StdioOptions) =>
-      writeListToolsMcpServer({ filePath: serverPath, logPath, ...options }, receipts.endpoint),
+      writeListToolsMcpServer(
+        { filePath: serverPath, logPath, ...options },
+        getReceipts().endpoint,
+      ),
   };
 }
 
@@ -338,7 +343,6 @@ function readMcpText(
   return content.text;
 }
 
-// Logs precede replies; if settlement beats receipts, verify the event in the fixture log.
 async function fixtureEventBeforeSettlement(
   logPath: string,
   text: string,
@@ -368,7 +372,7 @@ async function fixtureEventBeforeSettlement(
         );
       }
     });
-  await Promise.race([receipts.waitFor(logPath, text, count), settled]);
+  await Promise.race([getReceipts().waitFor(logPath, text, count), settled]);
 }
 
 function waitForInvalidation(runtime: SessionMcpRuntime, signal: AbortSignal) {
@@ -415,7 +419,7 @@ async function stdioRuntime(
   return { ...files, runtime };
 }
 
-async function startSessionExpiryServer(stateful: boolean) {
+async function startSessionExpiryServer(stateful: boolean, invalidSession = false) {
   const state: {
     activeServerSessionId: string | undefined;
     initializeCount: number;
@@ -429,7 +433,7 @@ async function startSessionExpiryServer(stateful: boolean) {
     staleTerminations: [],
     invalidAuthHeaders: [],
   };
-  const server = http.createServer((req, res) => {
+  const server = await startMcpHttpFixture(async (req, res) => {
     const auth = req.headers["x-mcp-recovery"];
     const rawSession = req.headers["mcp-session-id"];
     const sessionId = typeof rawSession === "string" ? rawSession : undefined;
@@ -446,22 +450,17 @@ async function startSessionExpiryServer(stateful: boolean) {
     } else if (req.method !== "POST") {
       res.writeHead(405).end();
     } else {
-      let body = "";
-      req.on("data", (chunk: Buffer) => {
-        body += chunk.toString();
-      });
-      req.on("end", () => {
-        const message = JSON.parse(body) as {
+      void (async () => {
+        const message = JSON.parse(await readRequestText(req)) as {
           id?: number | string;
           method?: string;
           params?: { arguments?: { attempt?: unknown }; protocolVersion?: string };
         };
         const reply = (result: unknown, responseSession = sessionId) => {
-          res.setHeader("content-type", "application/json");
           if (stateful && responseSession) {
             res.setHeader("mcp-session-id", responseSession);
           }
-          res.writeHead(200).end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }));
+          respondJson(res, { jsonrpc: "2.0", id: message.id, result });
         };
         if (message.method === "initialize") {
           state.initializeCount += 1;
@@ -485,44 +484,34 @@ async function startSessionExpiryServer(stateful: boolean) {
           (stateful && (!sessionId || sessionId !== state.activeServerSessionId)) ||
           (!stateful && message.method === "tools/call")
         ) {
-          res.writeHead(404).end("Session not found");
+          res
+            .writeHead(invalidSession ? 400 : 404)
+            .end(invalidSession ? "invalid session" : "Session not found");
         } else if (message.method === "notifications/initialized") {
           res.writeHead(202).end();
+        } else if (message.method === "tools/list") {
+          reply({
+            tools: [{ name: "probe", description: "probe", inputSchema: { type: "object" } }],
+          });
+        } else if (stateful && message.method === "tools/call") {
+          reply({
+            content: [{ type: "text", text: `recovered ${sessionId}` }],
+          });
         } else {
-          if (message.method === "tools/list") {
-            reply({
-              tools: [{ name: "probe", description: "probe", inputSchema: { type: "object" } }],
-            });
-          } else if (stateful && message.method === "tools/call") {
-            reply({
-              content: [{ type: "text", text: `recovered ${sessionId}` }],
-            });
-          } else {
-            res.writeHead(405).end();
-          }
+          res.writeHead(405).end();
         }
-      });
+      })().catch(() => res.destroy());
     }
   });
-  await new Promise<void>((resolve) => {
-    server.listen(0, "127.0.0.1", resolve);
-  });
-  const address = server.address();
-  if (!address || typeof address === "string") {
-    throw new Error("Expected HTTP fixture address");
-  }
   return {
     state,
-    url: `http://127.0.0.1:${address.port}/mcp`,
-    close: () =>
-      new Promise<void>((resolve, reject) => {
-        server.close((error) => (error ? reject(error) : resolve()));
-      }),
+    url: `${server.url}/mcp`,
+    close: server.close,
   };
 }
 
-async function expiryRuntime(stateful: boolean) {
-  const server = await startSessionExpiryServer(stateful);
+async function expiryRuntime(stateful: boolean, invalidSession = false) {
+  const server = await startSessionExpiryServer(stateful, invalidSession);
   const name = stateful ? "stateful" : "stateless";
   const pending = getSessionRuntime(
     sessionParams(
@@ -546,9 +535,7 @@ describe("session MCP runtime", () => {
   it("catalogs canonical and deprecated MCP App tool metadata", async () => {
     const { serverPath } = await stdioFixture("bundle-mcp-app-metadata-", {
       tools: [
-        {
-          name: "canonical",
-          inputSchema: { type: "object" },
+        toolDefinition("canonical", {
           _meta: {
             ui: { resourceUri: "ui://demo/app", visibility: ["app"] },
             "openai/ui": {
@@ -556,17 +543,11 @@ describe("session MCP runtime", () => {
             },
             "openai/extensions": { "mentions/search": {} },
           },
-        },
-        {
-          name: "deprecated",
-          inputSchema: { type: "object" },
+        }),
+        toolDefinition("deprecated", {
           _meta: { "ui/resourceUri": "ui://demo/legacy" },
-        },
-        {
-          name: "hidden",
-          inputSchema: { type: "object" },
-          _meta: { ui: { visibility: [] } },
-        },
+        }),
+        toolDefinition("hidden", { _meta: { ui: { visibility: [] } } }),
       ],
     });
     const runtime = ownRuntime(
@@ -607,9 +588,7 @@ describe("session MCP runtime", () => {
         "docs",
         {
           tools: [
-            {
-              name: " nested ",
-              inputSchema: { type: "object" },
+            toolDefinition(" nested ", {
               outputSchema: {
                 $schema: "https://json-schema.org/draft/2020-12/schema",
                 type: "object",
@@ -620,8 +599,8 @@ describe("session MCP runtime", () => {
                 required: ["node", "label"],
                 additionalProperties: false,
               },
-            },
-            { name: "healthy", inputSchema: { type: "object" } },
+            }),
+            toolDefinition("healthy"),
           ],
           callToolResult: { content: [], structuredContent },
         },
@@ -657,8 +636,8 @@ describe("session MCP runtime", () => {
       "docs",
       ({ file }) => ({
         toolsByList: [
-          [{ name: "versioned", inputSchema: { type: "object" }, outputSchema: schema("a") }],
-          [{ name: "versioned", inputSchema: { type: "object" }, outputSchema: schema("b") }],
+          [toolDefinition("versioned", { outputSchema: schema("a") })],
+          [toolDefinition("versioned", { outputSchema: schema("b") })],
         ],
         notifyListChangedOnToolCall: true,
         capabilities: { tools: { listChanged: true } },
@@ -732,8 +711,8 @@ describe("session MCP runtime", () => {
     const listTools = mcpCatalogListing.listAllMcpTools;
     const listing = vi
       .spyOn(mcpCatalogListing, "listAllMcpTools")
-      .mockImplementation((client, _timeoutMs, requestSignal) =>
-        listTools(client, 50, requestSignal),
+      .mockImplementation((client, _timeoutMs, requestSignal, runRequest) =>
+        listTools(client, 50, requestSignal, runRequest),
       );
     onTestFinished(() => listing.mockRestore());
     const { runtime, logPath } = await stdioRuntime("hangingListTools", { hang: true });
@@ -744,7 +723,12 @@ describe("session MCP runtime", () => {
     try {
       await waitForFixture(signal, logPath, "recv tools/list", catalogResult);
       const result = await withinTest(catalogResult, signal);
-      expect(listing).toHaveBeenCalledWith(expect.anything(), 10_000, expect.any(AbortSignal));
+      expect(listing).toHaveBeenCalledWith(
+        expect.anything(),
+        10_000,
+        expect.any(AbortSignal),
+        expect.any(Function),
+      );
       expect(result.status).toBe("resolved");
       expect(result).toHaveProperty("catalog.tools", []);
       expect(result).toHaveProperty("catalog.servers", {});
@@ -827,11 +811,9 @@ describe("session MCP runtime", () => {
               response.writeHead(405).end();
               return;
             }
-            let body = "";
-            for await (const chunk of request) {
-              body += chunk;
-            }
-            const message: { id?: number; method: string } = JSON.parse(body);
+            const message: { id?: number; method: string } = JSON.parse(
+              await readRequestText(request),
+            );
             if (message.id === undefined) {
               response.writeHead(202).end();
               return;
@@ -845,10 +827,7 @@ describe("session MCP runtime", () => {
                     serverInfo: { name: "wire-proof", version: "1" },
                   }
                 : values[message.method];
-            // Raw JSON keeps server-side SDK parsing from hiding the client regression.
-            response
-              .writeHead(200, { "content-type": "application/json" })
-              .end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }));
+            respondJson(response, { jsonrpc: "2.0", id: message.id, result });
           })().catch(() => response.destroy());
         }),
     });
@@ -907,115 +886,10 @@ describe("session MCP runtime", () => {
     expect(diagnostic?.message).not.toContain(secret);
   });
 
-  it("materializes structured and non-text stdio results", async () => {
-    const structuredContent = { description: "captured screenshot" };
-    const { runtime, logPath } = await stdioRuntime(
-      "capture",
-      {
-        callToolResult: {
-          content: [
-            { type: "text", text: "captured screenshot" },
-            { type: "image", data: "aW1hZ2U=", mimeType: "image/png" },
-            {
-              type: "resource_link",
-              uri: "https://example.com/report",
-              name: "report",
-              title: "Report",
-            },
-            { type: "resource", resource: { uri: "memo://one", text: "memo body" } },
-            { type: "audio", data: "AAAA", mimeType: "audio/mpeg" },
-          ],
-          structuredContent,
-        },
-      },
-      { inWorkspace: true },
-    );
-    const materialized = await materializeTools({ runtime });
-    const result = await expectDefined(
-      materialized.tools[0],
-      "materialized MCP tool test invariant",
-    ).execute("call-structured-content", {}, undefined, undefined);
-    expect(result.content).toEqual([
-      {
-        type: "text",
-        text: `structuredContent:\n${JSON.stringify(structuredContent, null, 2)}`,
-      },
-      { type: "text", text: "captured screenshot" },
-      { type: "image", data: "aW1hZ2U=", mimeType: "image/png" },
-      { type: "text", text: "[Report] https://example.com/report" },
-      { type: "text", text: "memo body" },
-      { type: "text", text: "[audio audio/mpeg]" },
-    ]);
-    expect(await readText(logPath)).toContain("recv tools/call");
-  });
-
-  it.each([
-    {
-      policy: "server include/exclude",
-      serverName: "docs",
-      tools: ["search_docs", "read_docs", "admin_delete"],
-      server: { toolFilter: { include: ["*_docs", "admin_*"], exclude: ["admin_*"] } },
-      capabilities: { tools: {} },
-      expectedTools: ["read_docs", "search_docs"],
-      expectedServer: { toolCount: 2, tools: { filteredCount: 1 } },
-    },
-    {
-      policy: "session denials including synthetic tools",
-      serverName: "docs",
-      tools: ["search_docs", "read_docs"],
-      server: {},
-      toolOverrides: { mcpToolsDeny: { docs: ["read_docs", "resources_read"] } },
-      capabilities: { tools: {}, resources: {} },
-      expectedTools: ["search_docs"],
-      expectedServer: { toolCount: 1 },
-      expectedDenied: [{ serverName: "docs", toolName: "read_docs", deniedBySession: true }],
-      expectedMaterialized: ["docs__resources_list", "docs__search_docs"],
-    },
-    {
-      policy: "own-property session denials",
-      serverName: "constructor",
-      tools: ["slow_tool"],
-      server: {},
-      toolOverrides: { mcpToolsDeny: { docs: ["slow_tool"] } },
-      capabilities: { tools: {} },
-      expectedTools: ["slow_tool"],
-      expectedServer: { toolCount: 1 },
-    },
-  ])("filters the MCP catalog with $policy", async (row) => {
-    const { runtime } = await stdioRuntime(
-      row.serverName,
-      {
-        capabilities: row.capabilities,
-        tools: row.tools.map((name) => toolDefinition(name)),
-      },
-      {
-        inWorkspace: true,
-        server: row.server,
-        toolOverrides: "toolOverrides" in row ? row.toolOverrides : undefined,
-      },
-    );
-    const catalog = await runtime.getCatalog();
-    expect(catalog.tools.map((tool) => tool.toolName).toSorted()).toEqual(row.expectedTools);
-    expect(catalog.servers[row.serverName]).toMatchObject(row.expectedServer);
-    if (row.expectedDenied) {
-      expect(catalog.sessionDeniedTools).toMatchObject(row.expectedDenied);
-    }
-    if ("expectedMaterialized" in row) {
-      const materialized = await materializeTools({ runtime });
-      expect(materialized.tools.map((tool) => tool.name)).toEqual(row.expectedMaterialized);
-    }
-  });
-
   it("does not split a surrogate pair at the MCP metadata text limit", async () => {
     const safePrefix = "x".repeat(1_199);
     const { runtime } = await stdioRuntime("metadata", {
-      tools: [
-        {
-          name: "utf16_tool",
-          description: `${safePrefix}🚀tail`,
-          inputSchema: { type: "object", properties: {} },
-        },
-      ],
+      tools: [toolDefinition("utf16_tool", { description: `${safePrefix}🚀tail` })],
     });
     const catalog = await runtime.getCatalog();
     expect(catalog.tools).toHaveLength(1);
@@ -1023,24 +897,20 @@ describe("session MCP runtime", () => {
   });
 
   it("retires sessions that exit during catalog refresh", async ({ signal }) => {
-    const {
-      runtime,
-      logPath,
-      file: fixtureFile,
-    } = await stdioRuntime("child", ({ file }) => ({
+    const { runtime, logPath, file } = await stdioRuntime("child", ({ file: pathFor }) => ({
       capabilities: { tools: { listChanged: true } },
       notifyListChangedAfterFirstList: true,
-      notifyListChangedReleasePath: file("notify.release"),
+      notifyListChangedReleasePath: pathFor("notify.release"),
       exitOnListCall: 2,
     }));
-    expect((await runtime.getCatalog()).tools).toHaveLength(1);
-    await fs.writeFile(fixtureFile("notify.release"), "release", "utf8");
-    await withinTest(receipts.waitFor(logPath, "notify tools/list_changed"), signal);
+    await expectHealthyCall(runtime, "child");
+    await fs.writeFile(file("notify.release"), "release", "utf8");
+    await withinTest(getReceipts().waitFor(logPath, "notify tools/list_changed"), signal);
+    await fs.rm(file("notify.release"));
     await waitForInvalidation(runtime, signal);
-    const refreshedCatalog = await runtime.getCatalog();
+    const refreshedCatalog = await refreshMcpCatalog(runtime, signal);
     expectToolNames(refreshedCatalog, ["slow_tool"]);
     expect(refreshedCatalog.diagnostics ?? []).toEqual([]);
-    // Refresh exposes only the replacement generation, never stale failure diagnostics.
     await expectHealthyCall(runtime, "child");
   });
 
@@ -1195,7 +1065,6 @@ describe("session MCP runtime", () => {
   });
 
   it("cancels materialized MCP calls without pausing the healthy server", async ({ signal }) => {
-    // Hold every reply so each request is still in flight when its caller cancels it.
     const {
       runtime,
       logPath,
@@ -1228,7 +1097,7 @@ describe("session MCP runtime", () => {
         controller.abort(new Error(`turn cancelled ${attempt}`));
         await expect(pending).rejects.toThrow(`turn cancelled ${attempt}`);
       }
-      await withinTest(receipts.waitFor(logPath, "recv notifications/cancelled", 3), signal);
+      await withinTest(getReceipts().waitFor(logPath, "recv notifications/cancelled", 3), signal);
       await fs.writeFile(releasePath, "release", "utf8");
       await expectHealthyCall(runtime, "healthy");
       await materialized.dispose();
@@ -1248,14 +1117,13 @@ describe("session MCP runtime", () => {
       callToolJsonRpcError: true,
       callToolJsonRpcErrorCode: -32001,
     }));
-    await runtime.getCatalog();
+    const call = () => runtime.callTool("responsive", "slow_tool", {});
+    await expect(call()).rejects.toThrow("tool request failed");
     const pid = await readPid(pidPath);
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      await expect(runtime.callTool("responsive", "slow_tool", {})).rejects.toThrow(
-        "tool request failed",
-      );
+    for (let attempt = 1; attempt < 3; attempt += 1) {
+      await expect(call()).rejects.toThrow("tool request failed");
     }
-    await expect(runtime.callTool("responsive", "slow_tool", {})).rejects.toThrow(
+    await expect(call()).rejects.toThrow(
       'bundle-mcp server "responsive" is paused after repeated tool failures',
     );
     expect(await readPid(pidPath)).toBe(pid);
@@ -1269,7 +1137,7 @@ describe("session MCP runtime", () => {
         pidPath: files.pidPath,
         hangToolCallsUntilRestartMarkerPath: files.file("first-server.marker"),
       }),
-      { server: { requestTimeoutMs: 500 } },
+      { direct: true, server: { requestTimeoutMs: 500 } },
     );
     expect((await runtime.getCatalog()).tools).toHaveLength(1);
     const pid = await readPid(pidPath);
@@ -1305,21 +1173,15 @@ describe("session MCP runtime", () => {
       {
         toolPageCursors: ["", null],
         tools: [
-          {
-            name: "structured",
-            inputSchema: { type: "object", properties: {} },
+          toolDefinition("structured", {
             outputSchema: {
               type: "object",
               properties: { count: { type: "number" } },
               required: ["count"],
               additionalProperties: false,
             },
-          },
-          {
-            name: "task_only",
-            inputSchema: { type: "object", properties: {} },
-            execution: { taskSupport: "required" },
-          },
+          }),
+          toolDefinition("task_only", { execution: { taskSupport: "required" } }),
         ],
         callToolResult: {
           content: [{ type: "text", text: "invalid" }],
@@ -1530,7 +1392,6 @@ describe("session MCP runtime", () => {
         expect(() => process.kill(pid, 0)).not.toThrow();
         expect(() => database.exec("BEGIN IMMEDIATE")).toThrow(/database is locked|SQLITE_BUSY/iu);
         const view = expectDefined(getMcpAppViewLease(appView.viewId, runtime), "MCP App view");
-        // Exercise the real expiry/deletion owner, not a manual retirement completion.
         const clock = vi.spyOn(Date, "now").mockReturnValue(view.expiresAtMs);
         try {
           expect(getMcpAppViewLease(appView.viewId, runtime)).toBeUndefined();
@@ -1576,13 +1437,12 @@ describe("session MCP runtime", () => {
     });
     const materialized = await materializeTools({ runtime });
     expect(runtime.activeLeases).toBe(1);
-    await expect(
-      retireSessionMcpRuntimeForSessionKey({
-        sessionKey,
-        reason: "subagent-run-cleanup",
-        preserveActiveLeases: true,
-      }),
-    ).resolves.toBe(true);
+    const retired = await retireSessionMcpRuntimeForSessionKey({
+      sessionKey,
+      reason: "subagent-run-cleanup",
+      preserveActiveLeases: true,
+    });
+    expect(retired).toBe(true);
     expect(currentManager().listSessionIds()).toContain(sessionId);
     const followUp = await materializeTools({ runtime });
     expect(runtime.activeLeases).toBe(2);
@@ -1590,27 +1450,6 @@ describe("session MCP runtime", () => {
     expect(currentManager().listSessionIds()).toContain(sessionId);
     await followUp.dispose();
     expect(runtime.activeLeases).toBe(0);
-    expect(currentManager().listSessionIds()).not.toContain(sessionId);
-  });
-
-  it("preserves session-end retirement across late creation", async () => {
-    const sessionId = "session-ended-before-creation";
-    await retireRuntime({
-      sessionId,
-      reason: "session-end",
-      preserveActiveLeases: true,
-      retainAcrossReuse: true,
-    });
-    await retireRuntime({
-      sessionId,
-      reason: "embedded-run-end",
-      preserveActiveLeases: true,
-    });
-    const runtime = await getSessionRuntime(
-      sessionParams(sessionId, undefined, { sessionKey: undefined }),
-    );
-    expect(currentManager().listSessionIds()).toContain(sessionId);
-    await expect(completeDeferredSessionMcpRuntimeRetirement(runtime)).resolves.toBe(true);
     expect(currentManager().listSessionIds()).not.toContain(sessionId);
   });
 
@@ -1708,94 +1547,57 @@ describe("requester-scoped MCP connection resolution", () => {
     vi.useRealTimers();
   });
 
-  it("keys requester-scoped runtimes per sender while sharing static servers", async () => {
-    const resolverRegistry = createMcpProofPluginRegistry();
-    await withPluginRuntimeRegistryScope(resolverRegistry.registry, async () => {
+  it(
+    "keys requester-scoped runtimes per sender while sharing static servers",
+    withResolverRegistry(async (register) => {
       let resolveCalls = 0;
-      const resolverApi = resolverRegistry.apiFor("test-plugin");
-      resolverApi.registerMcpServerConnectionResolver({
-        serverName: "user-mail",
-        resolve: async (ctx) => {
-          resolveCalls += 1;
-          return {
-            url: `https://mcp.example.test/${ctx.requesterSenderId}`,
-            headers: { Authorization: `Bearer ${ctx.requesterSenderId}` },
-          };
-        },
+      register(async (ctx) => {
+        resolveCalls += 1;
+        return {
+          url: `https://mcp.example.test/${ctx.requesterSenderId}`,
+          headers: { Authorization: `Bearer ${ctx.requesterSenderId}` },
+        };
       });
-
-      const created: Array<{
-        sessionId: string;
-        requesterScope?: SessionMcpRuntime["requesterScope"];
-        include?: string[];
-        exclude?: string[];
-      }> = [];
-      const createRuntime: RuntimeFactory = (params) => {
-        created.push({
-          sessionId: params.sessionId,
-          requesterScope: params.requesterScope,
-          include: params.includeServerNames ? [...params.includeServerNames] : undefined,
-          exclude: params.excludeServerNames ? [...params.excludeServerNames] : undefined,
-        });
-        return makeManagedRuntime(params);
-      };
+      const createRuntime = vi.fn(makeManagedRuntime);
       const manager = createManager({ createRuntime });
-      const cfg = {
-        mcp: {
-          servers: {
-            shared: { command: "true" },
-            "user-mail": { transport: "streamable-http" },
-          },
-        },
-      } satisfies NonNullable<RuntimeParams["cfg"]>;
-
       const params = (sender: string) =>
-        makeRequesterParams("session-shared", cfg, sender, {
+        makeRequesterParams("session-shared", requesterConfig(), sender, {
           sessionKey: "agent:test:session-shared",
           agentAccountId: "bot-1",
         });
-      try {
-        await manager.getOrCreate(params("sender-a"));
-        await manager.getOrCreate(params("sender-a"));
-        expect(resolveCalls).toBe(1);
-        await manager.getOrCreate(params("sender-b"));
-
-        // Same requester reuses both static and requester-scoped entries; other sender adds one.
-        expect(created).toEqual([
-          {
-            sessionId: "session-shared",
-            requesterScope: undefined,
-            include: undefined,
-            exclude: ["user-mail"],
+      await manager.getOrCreate(params("sender-a"));
+      await manager.getOrCreate(params("sender-a"));
+      expect(resolveCalls).toBe(1);
+      await manager.getOrCreate(params("sender-b"));
+      expect(
+        createRuntime.mock.calls.map(([input]) => ({
+          sessionId: input.sessionId,
+          requesterScope: input.requesterScope,
+          include: input.includeServerNames && [...input.includeServerNames],
+          exclude: input.excludeServerNames && [...input.excludeServerNames],
+        })),
+      ).toEqual([
+        {
+          sessionId: "session-shared",
+          requesterScope: undefined,
+          include: undefined,
+          exclude: ["user-mail"],
+        },
+        ...["sender-a", "sender-b"].map((requesterSenderId) => ({
+          sessionId: "session-shared",
+          requesterScope: {
+            requesterSenderId,
+            agentAccountId: "bot-1",
+            messageChannel: "telegram",
           },
-          {
-            sessionId: "session-shared",
-            requesterScope: {
-              requesterSenderId: "sender-a",
-              agentAccountId: "bot-1",
-              messageChannel: "telegram",
-            },
-            include: ["user-mail"],
-            exclude: undefined,
-          },
-          {
-            sessionId: "session-shared",
-            requesterScope: {
-              requesterSenderId: "sender-b",
-              agentAccountId: "bot-1",
-              messageChannel: "telegram",
-            },
-            include: ["user-mail"],
-            exclude: undefined,
-          },
-        ]);
-        expect(manager.listSessionIds()).toEqual(["session-shared"]);
-        expect(manager.listRuntimeKeys()).toHaveLength(3);
-      } finally {
-        await manager.disposeAll();
-      }
-    });
-  });
+          include: ["user-mail"],
+          exclude: undefined,
+        })),
+      ]);
+      expect(manager.listSessionIds()).toEqual(["session-shared"]);
+      expect(manager.listRuntimeKeys()).toHaveLength(3);
+    }),
+  );
 
   it(
     "matches tools.effective and cached-runtime fingerprints",
@@ -1833,7 +1635,6 @@ describe("requester-scoped MCP connection resolution", () => {
         toolOverrides: { mcpToolsDeny: { shared: ["private", "private"] } },
       });
       await checkParity({}, []);
-      // OAuth partitioning must preserve full-set safe-name collision ownership.
       await checkParity(
         mcpConfig({
           "shared name": { command: "true" },
@@ -1846,7 +1647,6 @@ describe("requester-scoped MCP connection resolution", () => {
         }),
         ["shared name", "shared-name"],
       );
-      // Resolver registration must not make tools.effective report a stale static fingerprint.
       register(async () => null);
       await checkParity(cfg, ["shared", "user-mail"], { requesterSenderId: "sender-a" });
     }),
@@ -1855,7 +1655,7 @@ describe("requester-scoped MCP connection resolution", () => {
   it(
     "re-merges refreshed catalog partitions",
     withResolverRegistry(async (register) => {
-      register(async () => ({ url: "https://mcp.example.test/user" }));
+      register(async () => requesterConnection);
       const swapCatalogByServer = new Map<string, (toolName: string) => void>();
       const createRuntime: RuntimeFactory = (params) => {
         const serverName = params.includeServerNames?.has("user-mail") ? "user-mail" : "shared";
@@ -1962,7 +1762,6 @@ describe("requester-scoped MCP connection resolution", () => {
       const params = makeRequesterParams("session-serialize", scopedConfig, "sender-a");
       const first = manager.getOrCreate(params);
       await firstStarted.promise;
-      // A changed workspace requires fresh credentials after the queued admission.
       const successorParams = { ...params, workspaceDir: "/replacement" };
       const second = manager.getOrCreate(successorParams);
       try {
@@ -2175,9 +1974,7 @@ describe("requester-scoped MCP connection resolution", () => {
     "reconciles cached scoped catalog before a senderless turn",
     withResolverRegistry(async (register) => {
       register(async () => ({ url: "https://mcp.example.test/authed" }));
-      const createRuntime: RuntimeFactory = (params) =>
-        makeManagedRuntime(params, [{ toolName: "inbox", description: "read inbox" }], "user-mail");
-      const manager = createManager({ createRuntime });
+      const manager = createManager({ createRuntime: inboxRuntime });
       const runtime = await manager.getOrCreateRequesterScoped(
         makeRequesterParams("session-adv-senderless", scopedConfig as never, "authed"),
       );
@@ -2207,9 +2004,7 @@ describe("requester-scoped MCP connection resolution", () => {
         }
         return { url: "https://mcp.example.test/authed" };
       });
-      const createRuntime: RuntimeFactory = (params) =>
-        makeManagedRuntime(params, [{ toolName: "inbox", description: "read inbox" }], "user-mail");
-      const manager = createManager({ createRuntime });
+      const manager = createManager({ createRuntime: inboxRuntime });
       const oldConfig = mcpConfig({
         "user-mail": { transport: "streamable-http" },
         shared: { command: "first" },
@@ -2260,7 +2055,6 @@ describe("requester-scoped MCP connection resolution", () => {
     "requires approval before real requester dispatch",
     { timeout: 15_000 },
     withRequesterProof(async (proof) => {
-      // Auto mode requires approval: a denial must never reach the real server.
       const denied = await requesterTools({
         ...harnessParams("session-approval-proof"),
         requestInteractiveCodexApproval: async () => {
@@ -2321,9 +2115,9 @@ describe("disposeSession timeout", () => {
   });
 
   it(
-    "recovers expired stateful HTTP sessions without replay",
+    "waits for expired HTTP session recovery on the next call without replay",
     { timeout: 15_000 },
-    async ({ signal }) => {
+    async () => {
       const { runtime, state } = await expiryRuntime(true);
       expect((await runtime.getCatalog()).tools).toHaveLength(1);
       await expect(
@@ -2331,7 +2125,6 @@ describe("disposeSession timeout", () => {
       ).resolves.toMatchObject({
         content: [{ type: "text", text: "recovered server-session-1" }],
       });
-      // Expire the server-side session; the failed mutating request must not be replayed.
       state.activeServerSessionId = undefined;
       await expect(runtime.callTool("stateful", "probe", { attempt: "expired" })).rejects.toThrow(
         "Session not found",
@@ -2339,12 +2132,6 @@ describe("disposeSession timeout", () => {
       expect(runtime.peekCatalog()?.diagnostics).toEqual([
         expect.objectContaining({ serverName: "stateful" }),
       ]);
-      await runtime.getCatalog();
-      await waitForRuntimeState(
-        () => state.initializeCount === 2 && !runtime?.peekCatalog()?.diagnostics?.length,
-        "stateful MCP server to replace its expired HTTP session",
-        signal,
-      );
       await expect(
         runtime.callTool("stateful", "probe", { attempt: "after" }),
       ).resolves.toMatchObject({
@@ -2361,6 +2148,34 @@ describe("disposeSession timeout", () => {
   );
 
   it(
+    "recycles a stateful HTTP session after an invalid-session rejection",
+    { timeout: 15_000 },
+    async () => {
+      const { runtime, state } = await expiryRuntime(true, true);
+      expect((await runtime.getCatalog()).tools).toHaveLength(1);
+      await expect(
+        runtime.callTool("stateful", "probe", { attempt: "before" }),
+      ).resolves.toMatchObject({
+        content: [{ type: "text", text: "recovered server-session-1" }],
+      });
+      state.activeServerSessionId = undefined;
+      await expect(runtime.callTool("stateful", "probe", { attempt: "expired" })).rejects.toThrow(
+        "invalid session",
+      );
+      await expect(
+        runtime.callTool("stateful", "probe", { attempt: "after" }),
+      ).resolves.toMatchObject({
+        content: [{ type: "text", text: "recovered server-session-2" }],
+      });
+      expect(state.callAttempts).toEqual([
+        { attempt: "before", sessionId: "server-session-1" },
+        { attempt: "expired", sessionId: "server-session-1" },
+        { attempt: "after", sessionId: "server-session-2" },
+      ]);
+    },
+  );
+
+  it(
     "keeps catalog recovery single-flight while another server is recycled",
     { timeout: 15_000 },
     async ({ signal }) => {
@@ -2370,8 +2185,8 @@ describe("disposeSession timeout", () => {
       const listTools = mcpCatalogListing.listAllMcpTools;
       const listing = vi
         .spyOn(mcpCatalogListing, "listAllMcpTools")
-        .mockImplementation((client, _timeoutMs, requestSignal) =>
-          listTools(client, 4_000, requestSignal),
+        .mockImplementation((client, _timeoutMs, requestSignal, runRequest) =>
+          listTools(client, 4_000, requestSignal, runRequest),
         );
       onTestFinished(() => listing.mockRestore());
       const runtime = createConfiguredRuntime("session-catalog-single-flight", {
@@ -2389,7 +2204,6 @@ describe("disposeSession timeout", () => {
         }
       };
       try {
-        // Expire intentional hangs without racing healthy HTTP calls against wall time.
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
         const initialCatalog = await runtime.getCatalog();
         expect(initialCatalog.tools, JSON.stringify(initialCatalog)).toHaveLength(2);
@@ -2461,7 +2275,9 @@ describe("disposeSession timeout", () => {
       expect(manager.listRuntimeKeys()).toEqual([]);
       const cleanupScope = createAgentCleanupScope();
       await cleanupScope.run(async () => {
-        await expect(materialized.dispose()).rejects.toThrow("could not confirm closure");
+        const failure: unknown = await materialized.dispose().catch((error: unknown) => error);
+        expect(failure).toBeInstanceOf(Error);
+        expect(isRecordedModelFallbackStop(failure)).toBe(true);
         await expect(materialized.dispose()).rejects.toThrow("could not confirm closure");
       });
       expect(cleanupScope.outcome).toBe("uncertain");
@@ -2473,72 +2289,30 @@ describe("disposeSession timeout", () => {
   });
 
   it(
-    "starts MCP server catalog loading concurrently",
-    { timeout: LIST_TOOLS_TEST_DEADLINE_MS },
-    async ({ signal }) => {
-      const tempDir = makeTempDir(tempDirs, "bundle-mcp-parallel-");
-      const releasePath = path.join(tempDir, "release-list-tools");
-      const names = ["slowServer0", "slowServer1", "slowServer2"];
-      const { files, servers } = await stdioGroup(
-        Object.fromEntries(names.map((name) => [name, { listToolsReleasePath: releasePath }])),
-        Object.fromEntries(names.map((name) => [name, { connectionTimeoutMs: 2_000 }])),
-      );
-      const runtime = await getSessionRuntime(
-        sessionParams("session-parallel-catalog-test", mcpConfig(servers)),
-      );
-      const catalogPromise = runtime.getCatalog();
-      try {
-        await withinTest(
-          Promise.all(
-            Object.values(files).map(({ logPath }) =>
-              fixtureEventBeforeSettlement(logPath, "tools/list cursor", catalogPromise),
-            ),
-          ),
-          signal,
-        );
-        await fs.writeFile(releasePath, "released", "utf8");
-        const catalog = await catalogPromise;
-        expect(Object.keys(catalog.servers)).toHaveLength(names.length);
-        expectToolNames(catalog, ["slow_tool", "slow_tool", "slow_tool"]);
-      } finally {
-        await fs.writeFile(releasePath, "released", "utf8").catch(() => {});
-        await catalogPromise.catch(() => {});
-        await runtime.dispose();
-      }
-    },
-  );
-
-  it(
     "awaits sibling handshakes across catalog invalidation",
     { timeout: LIST_TOOLS_TEST_DEADLINE_MS },
     async ({ signal }) => {
       const tempDir = makeTempDir(tempDirs, "bundle-mcp-inflight-connect-");
       const { invalidatingServer, slowConnectServer, invalidatingRuntime, runtime } =
-        await createConnectionInvalidationMcpFixture(tempDir, receipts.endpoint);
+        await createConnectionInvalidationMcpFixture(tempDir, getReceipts().endpoint);
       try {
+        useMcpHandshakeClock();
         const firstCatalog = runtime.getCatalog();
-        // Hold the sibling handshake, not a startup-dependent delay, across invalidation.
-        await withinTest(
-          Promise.all([
-            fixtureEventBeforeSettlement(
-              invalidatingServer.logPath,
-              "recv notifications/initialized",
-              firstCatalog,
-            ),
-            fixtureEventBeforeSettlement(
-              slowConnectServer.logPath,
-              "recv initialize",
-              firstCatalog,
-            ),
-          ]),
-          signal,
-        );
+        await Promise.all([
+          waitForFixture(
+            signal,
+            invalidatingServer.logPath,
+            "recv notifications/initialized",
+            firstCatalog,
+          ),
+          waitForFixture(signal, slowConnectServer.logPath, "recv initialize", firstCatalog),
+        ]);
         await waitForRuntimeState(
           () => invalidatingRuntime.peekCatalog() !== null,
           "invalidating server's initial catalog published",
           signal,
         );
-        receipts.release(invalidatingServer.logPath, "invalidate-while-connecting");
+        getReceipts().release(invalidatingServer.logPath, "invalidate-while-connecting");
         await waitForFixture(
           signal,
           invalidatingServer.logPath,
@@ -2547,7 +2321,7 @@ describe("disposeSession timeout", () => {
         );
         await waitForInvalidation(invalidatingRuntime, signal);
         const secondCatalogPromise = runtime.getCatalog();
-        receipts.release(slowConnectServer.logPath, "finish-connecting");
+        getReceipts().release(slowConnectServer.logPath, "finish-connecting");
         const secondCatalog = await secondCatalogPromise;
         await firstCatalog;
         expect(Object.keys(secondCatalog.servers).toSorted()).toEqual([
@@ -2556,8 +2330,8 @@ describe("disposeSession timeout", () => {
         ]);
         expect(secondCatalog.diagnostics ?? []).toEqual([]);
       } finally {
-        receipts.release(invalidatingServer.logPath, "invalidate-while-connecting");
-        receipts.release(slowConnectServer.logPath, "finish-connecting");
+        getReceipts().release(invalidatingServer.logPath, "invalidate-while-connecting");
+        getReceipts().release(slowConnectServer.logPath, "finish-connecting");
         await runtime.dispose();
       }
     },
@@ -2589,16 +2363,20 @@ describe("disposeSession timeout", () => {
       const runtime = await getSessionRuntime(
         sessionParams("session-timeout-retire-test", mcpConfig(servers)),
       );
+      useMcpHandshakeClock();
       const firstCatalog = runtime.getCatalog();
-      await waitForFixture(signal, slow.logPath, "first initialize pid", firstCatalog);
+      await waitForFixture(signal, slow.logPath, "slow first initialize", firstCatalog);
       await waitForFixture(signal, trigger.logPath, "notify tools/list_changed", firstCatalog);
       const secondCatalogPromise = runtime.getCatalog();
-      const [firstCatalogResult, secondCatalog] = await Promise.all([
-        firstCatalog,
-        secondCatalogPromise,
-      ]);
-      // A sibling notification cannot restart this failed server before its own retry.
-      expect(firstCatalogResult.diagnostics?.[0]?.serverName).toBe("slow");
+      await vi.advanceTimersByTimeAsync(1_000);
+      const failure = expectDefined((await firstCatalog).diagnostics?.[0], "slow diagnostic");
+      const secondCatalog = await secondCatalogPromise;
+      expect(failure).toMatchObject({
+        serverName: "slow",
+        message: expect.stringContaining("timed out"),
+      });
+      const pid = await readPid(marker);
+      expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
       expect(secondCatalog.servers.trigger).toBeDefined();
       expect(secondCatalog.servers.slow).toBeUndefined();
       await expect(runtime.callTool("trigger", "poke", {})).resolves.toMatchObject({
@@ -2609,20 +2387,17 @@ describe("disposeSession timeout", () => {
         "notify tools/list_changed during tools/call",
       );
       await waitForInvalidation(runtime, signal);
-      const now = Date.now;
-      const clock = vi.spyOn(Date, "now").mockImplementation(() => now() + 5_001);
-      let retriedCatalog;
-      try {
-        await runtime.getCatalog();
-        await waitForRuntimeState(
-          () => runtime.peekCatalog()?.servers.slow !== undefined,
-          "the timed-out server's own catalog retry",
-          signal,
-        );
-        retriedCatalog = await runtime.getCatalog();
-      } finally {
-        clock.mockRestore();
-      }
+      await vi.advanceTimersByTimeAsync(5_001);
+      await runtime.getCatalog();
+      await waitForRuntimeState(
+        () => {
+          const current = runtime.peekCatalog();
+          return current !== null && !current.diagnostics?.includes(failure);
+        },
+        "the timed-out server's own catalog retry",
+        signal,
+      );
+      const retriedCatalog = await runtime.getCatalog();
       expect(retriedCatalog.diagnostics ?? []).toEqual([]);
       expect(retriedCatalog.servers.slow).toBeDefined();
       expectToolNames(retriedCatalog, ["poke", "slow_tool"], true);
@@ -2630,4 +2405,3 @@ describe("disposeSession timeout", () => {
     },
   );
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

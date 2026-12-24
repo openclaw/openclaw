@@ -1,5 +1,6 @@
 package ai.openclaw.app.ui.chat
 
+import ai.openclaw.app.chat.CHAT_COMPOSER_MAX_IMAGE_DECODED_BYTES
 import ai.openclaw.app.chat.CHAT_IMAGE_MAX_BASE64_CHARS
 import ai.openclaw.app.ui.image.imageSampleSize
 import android.content.ContentProvider
@@ -205,6 +206,15 @@ class ChatImageCodecTest {
     val attachment = loadProviderImage(displayName = "旅-été.png")
 
     assertEquals("旅-été.jpg", attachment.fileName)
+  }
+
+  @Test
+  fun pickedImageShortensTheProviderNameWithoutSplittingASurrogatePair() {
+    val prefix = "A".repeat(127)
+    assertEquals("$prefix.jpg", loadProviderImage(displayName = "$prefix📷.png").fileName)
+
+    val fittingStem = "A".repeat(126) + "📷"
+    assertEquals("$fittingStem.jpg", loadProviderImage(displayName = "$fittingStem.png").fileName)
   }
 
   @Test

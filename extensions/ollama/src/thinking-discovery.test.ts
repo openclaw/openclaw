@@ -7,6 +7,7 @@ import type {
 import { jsonResponse, requestUrl } from "openclaw/plugin-sdk/test-env";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createModel } from "../model.test-support.js";
 import { ollamaProviderDiscovery } from "../provider-discovery.js";
 import { resolveThinkingProfile } from "../provider-policy-api.js";
 import { toDynamicOllamaModel } from "./provider-models.js";
@@ -128,11 +129,8 @@ describe("Ollama discovered thinking contracts", () => {
       compat: { supportsTools: false },
     };
     const model = await fixture.discover("ollama", {
+      ...createModel("manual-mandatory-thinking:latest", settings.name, { reasoning: true }),
       ...settings,
-      id: "manual-mandatory-thinking:latest",
-      reasoning: true,
-      input: ["text"],
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     });
     expect(model).toMatchObject({ ...settings, parameterCount: 70_000_000_000 });
     await sendThinking(model, "off", "high");
@@ -221,16 +219,32 @@ describe("Ollama discovered thinking contracts", () => {
     expect(fixture.chatBodies.map((body) => body.think)).toEqual(["medium", "medium", "low"]);
   });
 
-  it("reuses cached thinking metadata until the advertised model digest changes", async () => {
+  it("refreshes model size and native thinking together when the advertised digest changes", async () => {
     const fixture = mockOllama("thinking-cache-version:latest", { values: [false, true] });
-    await sendThinking(await fixture.discover(), "high");
-    await sendThinking(await fixture.discover(), "high");
+    const send = async (level: ThinkingLevel) => {
+      const model = await fixture.discover();
+      await sendThinking(model, level);
+      return model.parameterCount;
+    };
+    fixture.metadata.parameterCount = 596_049_920;
+    expect(await send("high")).toBe(596_049_920);
+
+    // A tag alone cannot invalidate a warm descriptor. Both fields belong to its digest.
+    fixture.metadata.parameterCount = 70_000_000_000;
+    fixture.metadata.thinking = { values: extended };
+    expect(await send("high")).toBe(596_049_920);
     expect(fixture.requests.filter((path) => path === "/api/show")).toHaveLength(1);
 
     fixture.metadata.digest = "second";
-    fixture.metadata.thinking = { values: extended };
-    await sendThinking(await fixture.discover(), "high");
+    expect(await send("high")).toBe(70_000_000_000);
     expect(fixture.chatBodies.map((body) => body.think)).toEqual([true, true, "xhigh"]);
     expect(fixture.requests.filter((path) => path === "/api/show")).toHaveLength(2);
+
+    fixture.metadata.digest = "third";
+    delete fixture.metadata.parameterCount;
+    fixture.metadata.thinking = { values: [false], default: false };
+    expect(await send("off")).toBeUndefined();
+    expect(fixture.chatBodies.at(-1)?.think).toBe(false);
+    expect(fixture.requests.filter((path) => path === "/api/show")).toHaveLength(3);
   });
 });

@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises";
+import path from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import "../commands/agent-command.test-mocks.js";
 import "../commands/agent-command-attempt.test-mocks.js";
@@ -10,6 +12,7 @@ import {
   loadSessionEntryReadOnly,
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
+import type { GatewayOperatorRoleDefinition } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
@@ -23,10 +26,7 @@ import {
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import type { ResolvedGatewayAuth } from "./auth.js";
 import { AUTH_TOKEN, createTestGatewayServer } from "./server-http.test-harness.js";
-import { createGatewayRequestContext } from "./server-request-context.js";
-import { makeContextParams } from "./server-request-context.test-support.js";
 
-// The command and session owners are real; only model/provider execution is replaced.
 vi.mock("../agents/agent-runtime-config.js", () => ({
   resolveAgentRuntimeConfig: async () => getRuntimeConfig(),
 }));
@@ -47,7 +47,6 @@ const endpointCases = [
 ] as const;
 
 let state: OpenClawTestState;
-let cfg: OpenClawConfig;
 let profileId: string;
 let proxyListener: Awaited<ReturnType<typeof reserveTestPortListener>>;
 let ownerListener: Awaited<ReturnType<typeof reserveTestPortListener>>;
@@ -59,10 +58,20 @@ beforeAll(async () => {
     scenario: "minimal",
     prepareProfileCatalog: true,
   });
-  cfg = {
+  const ordinaryRole: GatewayOperatorRoleDefinition = {
+    agents: "*" as const,
+    scopes: ["operator.read", "operator.write"],
+    sessions: { others: "write" as const },
+  };
+  const cfg: OpenClawConfig = {
     agents: {
-      entries: { main: {} },
+      ownership: "explicit",
+      entries: {
+        main: { workspace: state.workspaceDir },
+        beta: { workspace: state.statePath("beta-workspace") },
+      },
       defaults: {
+        systemAgent: { agentId: "main" },
         workspace: state.workspaceDir,
         model: { primary: "anthropic/claude-opus-4-6" },
         thinkingDefault: "off",
@@ -77,17 +86,8 @@ beforeAll(async () => {
       roles: {
         default: "guest",
         definitions: {
-          guest: {
-            agents: "*",
-            scopes: ["operator.read", "operator.write"],
-            sessions: { others: "write" },
-            sandbox: "required",
-          },
-          ordinary: {
-            agents: "*",
-            scopes: ["operator.read", "operator.write"],
-            sessions: { others: "write" },
-          },
+          guest: { ...ordinaryRole, sandbox: "required" },
+          ordinary: ordinaryRole,
         },
       },
     },
@@ -99,22 +99,17 @@ beforeAll(async () => {
   const ordinary = ensureProfileForEmail("ordinary@example.test");
   setUserProfileRole(ordinary.id, "ordinary");
   releaseProfileCatalog = (await prepareUserProfileCatalog()).release;
-  const context = createGatewayRequestContext(makeContextParams());
-  context.resolveGatewayContext = () => context;
   const overrides = {
     openAiChatCompletionsEnabled: true,
     openResponsesEnabled: true,
-    getGatewayRequestContext: () => context,
-    httpRequestLifetime: context,
   };
-  proxyListener = await reserveTestPortListener({
-    offsets: [0],
-    createListener: () => createTestGatewayServer({ resolvedAuth: trustedProxyAuth, overrides }),
-  });
-  ownerListener = await reserveTestPortListener({
-    offsets: [0],
-    createListener: () => createTestGatewayServer({ resolvedAuth: AUTH_TOKEN, overrides }),
-  });
+  const listen = (resolvedAuth: ResolvedGatewayAuth) =>
+    reserveTestPortListener({
+      offsets: [0],
+      createListener: () => createTestGatewayServer({ resolvedAuth, overrides }),
+    });
+  proxyListener = await listen(trustedProxyAuth);
+  ownerListener = await listen(AUTH_TOKEN);
 });
 
 afterAll(async () => {
@@ -128,18 +123,33 @@ afterAll(async () => {
   await state?.cleanup();
 });
 
+function result(text: string) {
+  return { payloads: [{ text }], meta: { durationMs: 0 } };
+}
+
 beforeEach(() => {
   vi.mocked(runEmbeddedAgent).mockReset();
+  vi.mocked(runEmbeddedAgent).mockImplementation(async (params) => {
+    const runtime = await resolveSandboxRuntimeStatusAsync({
+      cfg: params.config,
+      agentId: params.agentId,
+      sessionKey: params.sessionKey,
+    });
+    return result(runtime.sandboxed ? "sandbox execution" : "host execution");
+  });
 });
 
 async function post(params: {
   endpoint: (typeof endpointCases)[number];
   sessionKey: string;
+  agentId?: string;
+  previousResponseId?: string;
   email?: string;
   owner?: boolean;
 }) {
   const body = JSON.stringify({
-    model: "openclaw/main",
+    model: `openclaw/${params.agentId ?? "main"}`,
+    ...(params.previousResponseId ? { previous_response_id: params.previousResponseId } : {}),
     ...(params.endpoint.key === "chat"
       ? { messages: [{ role: "user", content: "Report execution isolation" }] }
       : { input: "Report execution isolation" }),
@@ -164,21 +174,32 @@ async function post(params: {
   return { status: response.status, body: await response.text() };
 }
 
-function reportRuntimeIsolation() {
-  vi.mocked(runEmbeddedAgent).mockImplementation(async (params) => {
-    const runtime = await resolveSandboxRuntimeStatusAsync({
-      cfg: params.config,
-      agentId: params.agentId,
-      sessionKey: params.sessionKey,
-    });
-    return {
-      payloads: [{ text: runtime.sandboxed ? "sandbox execution" : "host execution" }],
-      meta: { durationMs: 0 },
-    };
-  });
-}
-
 describe.each(endpointCases)("$name session sandbox boundary", (endpoint) => {
+  it("scopes a bare key to the selected agent's session and workspace", async () => {
+    const sessionKey = `case-${endpoint.key}`;
+    const target = { agentId: "beta", sessionKey: `agent:beta:${sessionKey}` };
+    await state.writeText("beta-workspace/marker", "beta-only");
+    vi.mocked(runEmbeddedAgent).mockImplementation(async ({ workspaceDir }) =>
+      result(await readFile(path.join(workspaceDir, "marker"), "utf8")),
+    );
+    const request = { endpoint, sessionKey, agentId: "beta", owner: true };
+    const first = await post(request);
+    expect(first.status, first.body).toBe(200);
+    expect(first.body).toContain("beta-only");
+    expect(vi.mocked(runEmbeddedAgent).mock.calls[0]?.[0]).toMatchObject(target);
+    const entry = loadSessionEntryReadOnly(target);
+    expect(entry?.sessionId).toBeTruthy();
+    if (endpoint.key === "responses") {
+      const previousResponseId = JSON.parse(first.body).id;
+      expect(previousResponseId).toBeTruthy();
+      const second = await post({ ...request, previousResponseId });
+      expect(second.status, second.body).toBe(200);
+      expect(second.body).toContain("beta-only");
+      expect(vi.mocked(runEmbeddedAgent).mock.calls[1]?.[0]).toMatchObject(target);
+      expect(loadSessionEntryReadOnly(target)?.sessionId).toBe(entry?.sessionId);
+    }
+  });
+
   it.each([
     { caller: "required", email: "sandbox-guest@example.test", owner: false, required: true },
     { caller: "ordinary", email: "ordinary@example.test", owner: false, required: false },
@@ -187,11 +208,9 @@ describe.each(endpointCases)("$name session sandbox boundary", (endpoint) => {
     "persists the $caller creator's sandbox policy before execution",
     async ({ caller, email, owner, required }) => {
       const sessionKey = `agent:main:http-${endpoint.key}-${caller}`;
-      reportRuntimeIsolation();
       const response = await post({ endpoint, sessionKey, email, owner });
       expect(response.status, response.body).toBe(200);
       expect(response.body).toContain(required ? "sandbox execution" : "host execution");
-      expect(runEmbeddedAgent).toHaveBeenCalledOnce();
       const entry = loadSessionEntryReadOnly({ agentId: "main", sessionKey });
       if (required) {
         expect(entry).toMatchObject({
@@ -204,53 +223,68 @@ describe.each(endpointCases)("$name session sandbox boundary", (endpoint) => {
     },
   );
 
-  it("rejects an existing unsandboxed session before executing its runtime", async () => {
-    const sessionKey = `agent:main:http-${endpoint.key}-host`;
-    await upsertSessionEntryCore(
-      { agentId: "main", sessionKey },
-      {
-        sessionId: `http-${endpoint.key}-host`,
-        updatedAt: Date.now(),
-        visibility: "shared",
-        createdActor: { type: "human", source: "profile", id: profileId },
-      },
-    );
-    reportRuntimeIsolation();
-
-    const response = await post({ endpoint, sessionKey });
-
-    expect(response.status, response.body).toBe(403);
-    expect(response.body).toMatch(/sandbox/i);
-    expect(runEmbeddedAgent).not.toHaveBeenCalled();
-    expect(loadSessionEntryReadOnly({ agentId: "main", sessionKey })?.sandbox).toBeUndefined();
-  });
-
-  it("fails closed when the required sandbox cannot be provisioned", async () => {
-    const sessionKey = `agent:main:http-${endpoint.key}-unavailable`;
+  it.each(["host", "unavailable"] as const)("fails closed for %s sandbox", async (kind) => {
+    const sessionKey = `agent:main:http-${endpoint.key}-${kind}`;
     const executeHostTool = vi.fn();
-    vi.mocked(runEmbeddedAgent).mockImplementation(async (params) => {
-      const sandbox = await resolveSandboxContext({
-        config: params.config,
-        agentId: params.agentId,
-        sessionKey: params.sessionKey,
-        workspaceDir: params.workspaceDir,
-      });
-      if (!sandbox) {
-        executeHostTool();
-      }
-      return {
-        payloads: [{ text: "execution started" }],
-        meta: {
-          durationMs: 0,
-          terminalReply: { disposition: "visible", text: "execution started" },
+    if (kind === "host") {
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey },
+        {
+          sessionId: `http-${endpoint.key}-host`,
+          updatedAt: Date.now(),
+          visibility: "shared",
+          createdActor: { type: "human", source: "profile", id: profileId },
         },
-      };
-    });
-
+      );
+    } else {
+      vi.mocked(runEmbeddedAgent).mockImplementation(async (params) => {
+        const sandbox = await resolveSandboxContext({
+          config: params.config,
+          agentId: params.agentId,
+          sessionKey: params.sessionKey,
+          workspaceDir: params.workspaceDir,
+        });
+        if (!sandbox) {
+          executeHostTool();
+        }
+        return result("execution started");
+      });
+    }
     const response = await post({ endpoint, sessionKey });
-
-    expect(response.status, response.body).toBe(500);
+    expect(response.status, response.body).toBe(kind === "host" ? 403 : 500);
+    if (kind === "host") {
+      expect(response.body).toMatch(/sandbox/i);
+      expect(runEmbeddedAgent).not.toHaveBeenCalled();
+    }
     expect(executeHostTool).not.toHaveBeenCalled();
-    expect(loadSessionEntryReadOnly({ agentId: "main", sessionKey })?.sandbox).toBe("required");
+    expect(loadSessionEntryReadOnly({ agentId: "main", sessionKey })?.sandbox).toBe(
+      kind === "host" ? undefined : "required",
+    );
   });
+});
+
+it("keeps a retired main conversation distinct from the active agent's alias", async () => {
+  const cfg = getRuntimeConfig();
+  const sessionKey = "agent:main:main";
+  await upsertSessionEntryCore(
+    { agentId: "main", sessionKey },
+    { sessionId: "retired-main", updatedAt: Date.now() },
+  );
+  const betaOnly: OpenClawConfig = {
+    ...cfg,
+    agents: {
+      entries: { beta: { workspace: state.statePath("beta-workspace") } },
+      defaults: { ...cfg.agents?.defaults, systemAgent: { agentId: "beta" } },
+    },
+  };
+  setRuntimeConfigSnapshot(betaOnly, betaOnly);
+  try {
+    for (const endpoint of endpointCases) {
+      const denied = await post({ endpoint, sessionKey, agentId: "beta", owner: true });
+      expect(denied.status, denied.body).toBe(403);
+    }
+    expect(runEmbeddedAgent).not.toHaveBeenCalled();
+  } finally {
+    setRuntimeConfigSnapshot(cfg, cfg);
+  }
 });

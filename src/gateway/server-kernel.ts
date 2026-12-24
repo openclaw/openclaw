@@ -1,12 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { closePreparedModelRuntimeSnapshots } from "../agents/prepared-model-runtime.lifecycle.js";
+import { measureGatewayBootstrapStep } from "../cli/startup-trace.js";
 import { isNixMode, resolveIsConfigReadOnly } from "../config/paths.js";
 import { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { clearGatewayAgentCliShim } from "../infra/openclaw-cli-shim.js";
 import { ensureOpenClawCliOnPath } from "../infra/path-env.js";
 import { createSubsystemLogger, runtimeForLogger } from "../logging/subsystem.js";
 import { prepareRemoteModelCatalogStartupSnapshot } from "../model-catalog/remote-overlay.js";
+import { createLegacyPluginSdkReplyDispatch } from "../plugins/legacy-sdk-reply-dispatch.js";
 import {
   LegacyPluginSdkResourceHost,
   bindLegacyPluginSdkResourceHost,
@@ -102,12 +104,11 @@ function formatRuntimeGatewayAuthTokenWarning(): string {
 
 type GatewayKernelOptions = {
   deferEarlyRuntime?: boolean;
-  /** HTTP startup binds its listener before awaiting session projection readiness. */
   deferRequestRuntime?: boolean;
+  waitForPostReadyWork?: () => Promise<void>;
   sdkResourceHost?: LegacyPluginSdkResourceHost;
 };
 
-/** Builds the Gateway kernel and internal dispatch surface without creating HTTP servers. */
 export async function createGatewayKernel(
   port = 18789,
   opts: GatewayServerOptions = {},
@@ -118,7 +119,9 @@ export async function createGatewayKernel(
     opts.startupConfigSnapshotRead?.databaseEngineSelection,
   );
   const scheduler = new GatewayScheduler();
-  const sdkResourceHost = options.sdkResourceHost ?? new LegacyPluginSdkResourceHost();
+  const sdkResourceHost =
+    options.sdkResourceHost ??
+    new LegacyPluginSdkResourceHost(createLegacyPluginSdkReplyDispatch());
   sdkResourceHost.bindScheduler(scheduler);
   return await sdkResourceHost.run(() =>
     createGatewayKernelWithSdkHost(port, opts, options, sdkResourceHost, scheduler),
@@ -132,7 +135,6 @@ async function createGatewayKernelWithSdkHost(
   sdkResourceHost: LegacyPluginSdkResourceHost,
   scheduler: GatewayScheduler,
 ) {
-  // Listener and socket-free embedders share one generation for instance-owned state.
   const suppliedBootId = opts.bootId;
   if (
     suppliedBootId !== undefined &&
@@ -141,10 +143,14 @@ async function createGatewayKernelWithSdkHost(
     throw new Error("Gateway boot ID must contain 1 to 96 characters");
   }
   const bootId = suppliedBootId ?? randomUUID();
-  // Join catalog publication and retained cancellation code before bootstrap owns resources.
   const [, { cancelPreparedModelRuntimeRefresh }] = await Promise.all([
-    prepareRemoteModelCatalogStartupSnapshot(),
-    import("../agents/prepared-model-runtime.js"),
+    measureGatewayBootstrapStep("gateway.catalog-startup-snapshot", () =>
+      prepareRemoteModelCatalogStartupSnapshot(),
+    ),
+    measureGatewayBootstrapStep(
+      "gateway.model-runtime-import",
+      () => import("../agents/prepared-model-runtime.js"),
+    ),
   ]);
   ensureOpenClawCliOnPath();
   const pluginMetadata = retainGatewayPluginMetadata(scheduler, async () => {
@@ -193,8 +199,6 @@ async function createGatewayKernelWithSdkHost(
     );
     kernelState = runtime;
     bindLegacyPluginSdkResourceHost(runtime.resolvePluginGatewayContext, sdkResourceHost);
-    // An in-place update may replace every hashed chunk before SIGTERM arrives.
-    // Resolve and retain the complete shutdown graph while the install is healthy.
     const shutdownRuntime = await runtime.startupTrace.measure(
       "gateway.shutdown-runtime-import",
       async () => (await import("./server-shutdown.runtime.js")).prepareGatewayShutdownRuntime(),
@@ -208,14 +212,17 @@ async function createGatewayKernelWithSdkHost(
         log,
         logCron,
         shutdownRuntime,
+        exitAfterStartupFailure: opts.exitAfterStartupFailure,
       }),
     );
     lifecycleRuntime = preparedLifecycleRuntime;
     const databaseStartupAdmission = getAgentDatabaseStartupAdmission();
     if (databaseStartupAdmission) {
-      preparedLifecycleRuntime.registerGatewayLifetimeSidecars(databaseStartupAdmission.adopt());
+      preparedLifecycleRuntime.registerGatewayLifetimeSidecars({
+        name: "database-admission",
+        ...databaseStartupAdmission.adopt(),
+      });
     }
-    // Retain teardown first. A timer turn lets I/O run before more cached imports.
     await delay(0, undefined, { signal: runtime.connectionWork.signal });
     runtime.connectionWork.signal.throwIfAborted();
     if (bootstrap.cfgAtStart.gateway?.tls?.enabled && !runtime.gatewayTls.enabled) {
@@ -245,6 +252,7 @@ async function createGatewayKernelWithSdkHost(
         log,
         logHealth,
         hostLifecycle: opts.hostLifecycle,
+        waitForPostReadyWork: options.waitForPostReadyWork,
       }),
     );
     if (!options.deferRequestRuntime) {
@@ -259,8 +267,7 @@ async function createGatewayKernelWithSdkHost(
     scheduler.beginClose();
     await prelude;
     if (lifecycleRuntime) {
-      // The lifecycle releases metadata only after its required joins succeed.
-      await lifecycleRuntime.closeOnStartupFailure();
+      await lifecycleRuntime.closeOnStartupFailure(startupError);
     } else {
       closeStartupTrace?.();
       await kernelState?.mentionInbox.dispose();

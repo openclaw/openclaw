@@ -21,6 +21,7 @@ import {
   withGatewayWorkerSessionAdmission,
 } from "./server-worker-placement-dispatch-admission.js";
 import { commitPreparedSessionWorkspace } from "./session-lifecycle-preparation.js";
+import type { WorkerPlacementDispatchAdmission } from "./worker-environments/service-contract.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 beforeEach(() => setRuntimeConfigSnapshot({}));
@@ -47,7 +48,6 @@ async function makeSession(sessionId: string) {
 
 it("binds a workspace while retaining an admitted canonical session reader", async () => {
   const { identity, scope, target } = await makeSession("workspace");
-  // A warm native reader is retained by worker admission across workspace preparation.
   expect(loadSessionEntry(scope)?.sessionId).toBe(identity.sessionId);
   const sessionRoot = path.join(tempDirs.make("worker-root-"), identity.sessionId);
   await withGatewayWorkerSessionAdmission({ identity, target }, async (source) => {
@@ -63,6 +63,53 @@ it("binds a workspace while retaining an admitted canonical session reader", asy
     expect(source.assertCurrent().sessionId).toBe(identity.sessionId);
   });
   expect(loadSessionEntry(scope)).toMatchObject({ sessionRoot, spawnedCwd: sessionRoot });
+});
+
+it.each<
+  [
+    string,
+    Omit<Parameters<WorkerPlacementDispatchAdmission>[0], "sessionId" | "sessionKey" | "agentId">,
+    boolean,
+  ]
+>([
+  ["direct device", { deviceId: "node" }, false],
+  ["configured device", { profileId: "native" }, false],
+  ["configured mixed-case device", { profileId: "nativeCase" }, false],
+  [
+    "recorded device",
+    { profileId: "cloud", inheritedProfile: { providerId: "device", profileSnapshot: {} } },
+    false,
+  ],
+  ["device move", { target: { kind: "device", deviceId: "node" } }, false],
+  ["cloud worker", { profileId: "cloud" }, true],
+  ["Gateway move", { target: { kind: "gateway" } }, true],
+])("admits a required-sandbox placement on %s", async (_label, destination, allowed) => {
+  const { identity, scope, entry, target } = await makeSession("sandbox");
+  const requiredEntry = { ...entry, sandbox: "required" as const };
+  await replaceSessionEntry(scope, requiredEntry);
+  expect(loadSessionEntry(scope)?.sandbox).toBe("required");
+  setRuntimeConfigSnapshot({
+    cloudWorkers: {
+      profiles: {
+        native: { provider: "device" },
+        nativeCase: { provider: "Device" },
+        cloud: { provider: "fake" },
+      },
+    },
+  });
+  const admit = createGatewayWorkerDispatchAdmission(async () => ({
+    managedWorktrees: { findLiveByOwner: async () => undefined },
+    resolveGatewaySessionStoreTargetInWorker: async () => target,
+    resolveCanonicalSessionEntryFromStoreKeys: () => requiredEntry,
+  }));
+  const provision = vi.fn(async () => "started");
+  const operation = admit({ ...identity, ...destination }, provision);
+  if (allowed) {
+    await expect(operation).resolves.toBe("started");
+  } else {
+    await expect(operation).rejects.toThrow("This session requires a sandbox");
+  }
+  expect(provision).toHaveBeenCalledTimes(allowed ? 1 : 0);
 });
 
 it.each(["replacement", "database-close"] as const)(
@@ -106,7 +153,6 @@ it.each(["replacement", "database-close"] as const)(
         void closing.then(() => {
           closed = true;
         });
-        // Cross the close owner's scheduling boundary, not a timer or polling loop.
         await Promise.resolve();
         expect(closed).toBe(false);
       }
@@ -125,28 +171,44 @@ it.each(["replacement", "database-close"] as const)(
   },
 );
 
-it.each([
-  ["displayName", true],
-  ["participants", true],
+const participantFacts = { kind: "participants", projection: { participantCount: 1 } } as const;
+it.each<
+  [string, boolean, ReturnType<Parameters<typeof patchSessionEntryCore>[1]>?, SessionRowFacts?]
+>([
+  ["displayName", true, { displayName: "changed" }],
+  ["participants", true, { participantCount: 1 }],
   ["transcript", true],
   ["unknown", false],
-  ["lifecycleRevision", false],
-  ["deviceFolder", false],
+  ["lifecycleRevision", false, { lifecycleRevision: "changed" }],
+  ["deviceFolder", false, { deviceFolder: { deviceId: "device", path: "/replacement" } }],
   ["replacement-before-read", false],
-  ["partial-participants", true],
-  ["unknown-participants", false],
-  ["retained-participants", false],
-  ["owner-generation", false],
-  ["category-generation", false],
-  ["member-generation", false],
-] as const)(
+  ["partial-participants", true, undefined, participantFacts],
+  ["unknown-participants", false, undefined, { kind: "participants" }],
+  ["retained-participants", false, undefined, participantFacts],
+  [
+    "owner-generation",
+    false,
+    undefined,
+    { kind: "owner", sessionId: "acquiring", lifecycleRevision: "replacement", owner: undefined },
+  ],
+  [
+    "category-generation",
+    false,
+    undefined,
+    { kind: "category", sessionId: "replacement", category: null },
+  ],
+  [
+    "member-generation",
+    false,
+    undefined,
+    { kind: "member", sessionId: "replacement", identityId: "user", present: true },
+  ],
+])(
   "reconciles a %s publication during worker source acquisition",
-  async (field, accepted) => {
+  async (field, accepted, patch, facts) => {
     const { identity, scope, target } = await makeSession("acquiring");
-    const publish = (facts: SessionRowFacts) =>
-      sessionChanges.emit({ ...scope, scope: "session-entry", facts });
     const originalRead = sessionEntryReads.withSessionEntryReadOnlyInWorker;
-    const read = vi.spyOn(sessionEntryReads, "withSessionEntryReadOnlyInWorker");
+    using read = vi.spyOn(sessionEntryReads, "withSessionEntryReadOnlyInWorker");
     read.mockImplementationOnce(async (input, assertCurrent, consume, ...rest) => {
       if (field === "replacement-before-read") {
         await patchSessionEntryCore(scope, () => ({ lifecycleRevision: "replacement" }));
@@ -155,25 +217,8 @@ it.each([
         input,
         assertCurrent,
         async (result, owner) => {
-          // The UI can publish metadata while dispatch is acquiring its exact row.
-          if (field.endsWith("-participants")) {
-            publish({
-              kind: "participants",
-              ...(field !== "unknown-participants" ? { projection: { participantCount: 1 } } : {}),
-            });
-          } else if (field.endsWith("-generation")) {
-            publish(
-              field === "owner-generation"
-                ? {
-                    kind: "owner",
-                    sessionId: scope.sessionId,
-                    lifecycleRevision: "replacement",
-                    owner: undefined,
-                  }
-                : field === "category-generation"
-                  ? { kind: "category", sessionId: "replacement", category: null }
-                  : { kind: "member", sessionId: "replacement", identityId: "user", present: true },
-            );
+          if (facts) {
+            sessionChanges.emit({ ...scope, scope: "session-entry", facts });
           } else if (field === "transcript" || field === "unknown") {
             sessionChanges.emit({
               ...scope,
@@ -182,14 +227,8 @@ it.each([
                 ? { facts: { kind: "unchanged" as const } }
                 : { factsInvalidated: true as const }),
             });
-          } else if (field !== "replacement-before-read") {
-            await patchSessionEntryCore(scope, () =>
-              field === "deviceFolder"
-                ? { deviceFolder: { deviceId: "device", path: "/replacement" } }
-                : field === "participants"
-                  ? { participantCount: 1 }
-                  : { [field]: "changed" },
-            );
+          } else if (patch) {
+            await patchSessionEntryCore(scope, () => patch);
           }
           return consume(result, owner);
         },
@@ -197,24 +236,20 @@ it.each([
       );
     });
     const run = vi.fn(async (source: { assertCurrent: () => unknown }) => source.assertCurrent());
-    try {
-      const operation = withGatewayWorkerSessionAdmission(
-        {
-          identity,
-          retainEntryFields:
-            field === "retained-participants" ? ["participantCount"] : ["deviceFolder"],
-          target,
-        },
-        run,
-      );
-      if (accepted) {
-        await expect(operation).resolves.toMatchObject({ sessionId: identity.sessionId });
-      } else {
-        await expect(operation).rejects.toThrow("changed during admission");
-      }
-      expect(run).toHaveBeenCalledTimes(accepted ? 1 : 0);
-    } finally {
-      read.mockRestore();
+    const operation = withGatewayWorkerSessionAdmission(
+      {
+        identity,
+        retainEntryFields:
+          field === "retained-participants" ? ["participantCount"] : ["deviceFolder"],
+        target,
+      },
+      run,
+    );
+    if (accepted) {
+      await expect(operation).resolves.toMatchObject({ sessionId: identity.sessionId });
+    } else {
+      await expect(operation).rejects.toThrow("changed during admission");
     }
+    expect(run).toHaveBeenCalledTimes(accepted ? 1 : 0);
   },
 );
