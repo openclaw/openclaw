@@ -605,12 +605,6 @@ vi.mock("./model-visibility-policy.js", () => ({
   createModelVisibilityPolicy: createTestModelVisibilityPolicy,
 }));
 
-vi.mock("./provider-auth-aliases.js", () => ({
-  resolveProviderAuthAliasMap: () => ({}),
-  resolveProviderIdForAuth: (provider: string) =>
-    provider.trim().toLowerCase() === "codex-cli" ? "openai" : provider.trim().toLowerCase(),
-}));
-
 vi.mock("../skills/discovery/agent-filter.js", () => ({
   resolveEffectiveAgentSkillFilter: (_cfg: unknown, agentId: string) =>
     state.resolveAgentSkillsFilterMock(_cfg, agentId),
@@ -1315,6 +1309,11 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
             }),
       });
       if (!configured) {
+        state.resolvePluginMetadataSnapshotMock.mockReturnValue(
+          createPluginMetadataSnapshotFixture({
+            plugins: [{ id: "openai", providerAuthAliases: { "codex-cli": "openai" } }],
+          }),
+        );
         state.authProfileStoreMock = {
           profiles: { "openai:work": createApiKeyCredential("openai", "sk-test") },
         };
@@ -1533,7 +1532,18 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
         kind === "cli"
           ? { provider: "claude-cli", model: "claude" }
           : { provider: "openai", model: "gpt-5.4" };
-      const fallbacks = ["anthropic/claude"];
+      const namedBackup = kind === "announce";
+      const fallbacks = [namedBackup ? "anthropic/claude@anthropic:backup" : "anthropic/claude"];
+      const route = vi.spyOn(
+        await import("./embedded-agent-runner/run-entry-runtime.js"),
+        "resolveRunEntryCandidateRoute",
+      );
+      state.authProfileStoreMock = {
+        profiles: {
+          "openai:work": createApiKeyCredential("openai", "synthetic-primary"),
+          "anthropic:backup": createApiKeyCredential("anthropic", "synthetic-backup"),
+        },
+      };
       const cfg = {
         agents: {
           defaults: {
@@ -1551,6 +1561,9 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
         providerOverride: selected.provider,
         modelOverride: selected.model,
         modelOverrideSource: "user" as const,
+        ...(namedBackup
+          ? { authProfileOverride: "openai:work", authProfileOverrideSource: "user" as const }
+          : {}),
       };
       const { entry, store } = setupStoredSession(
         {
@@ -1660,6 +1673,17 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
       if (eligible) {
         expect(state.deliverAgentCommandResultMock).toHaveBeenCalledOnce();
         expect(verifiedRoutes).toEqual(["openai/gpt-5.4", "anthropic/claude"]);
+        if (namedBackup) {
+          expect(route).toHaveBeenCalledWith(
+            expect.objectContaining({ provider: "openai", authProfileId: "openai:work" }),
+          );
+          expect(route).toHaveBeenCalledWith(
+            expect.objectContaining({ provider: "anthropic", authProfileId: "anthropic:backup" }),
+          );
+          expect(mockCallArg(state.runAgentAttemptMock, 1)).toMatchObject({
+            configuredAuthProfileId: "anthropic:backup",
+          });
+        }
       }
       expect(store[sessionKey]).toMatchObject(selection);
     },
@@ -3133,6 +3157,8 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
         modelOverrideSource: "auto" as const,
         modelOverrideFallbackOriginProvider: "anthropic",
         modelOverrideFallbackOriginModel: "claude",
+        authProfileOverride: "openai:fallback",
+        authProfileOverrideSource: "auto" as const,
       };
       const { store } = setupStoredSession(
         { updatedAt: Date.now(), ...selection },
@@ -3181,6 +3207,10 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
       await runBasicAgentCommand();
 
       if (locked) {
+        expectAttempt({
+          authProfileProvider: "openai",
+          sessionEntry: expect.objectContaining({ authProfileOverride: "openai:fallback" }),
+        });
         const lockedSelection = { ...selection, modelSelectionLocked: true };
         for (const [params] of state.persistSessionEntryMock.mock.calls) {
           expectRecordFields(requireRecord(params, "post-probe write").entry, lockedSelection);

@@ -326,15 +326,34 @@ async function runCommandAttempts(
   let attemptMediaTaskIds = liveSwitchMediaTaskIds;
   const currentAttemptCommittedCronMedia = () =>
     hasNewGeneratedMediaTaskForSessionKey(sessionKey, attemptMediaTaskIds, sessionAgentId);
-  const resolveAttemptSessionEntry = (candidateProvider: string, candidateModel: string) =>
-    autoFallbackPrimaryProbe &&
-    candidateProvider === autoFallbackPrimaryProbe.fallbackProvider &&
-    !(
-      candidateProvider === autoFallbackPrimaryProbe.provider &&
-      candidateModel === autoFallbackPrimaryProbe.model
-    )
-      ? sessionEntry
-      : sessionEntryForAttempt;
+  const resolveAttemptSelection = (
+    providerOverride: string,
+    modelOverride: string,
+    configuredFallbackProfileId?: string,
+  ) => {
+    // Returning from a primary probe restores both the fallback's saved pin and its provider.
+    const resumesFallback =
+      autoFallbackPrimaryProbe &&
+      !autoFallbackPrimaryProbeInterruptedByLiveSwitch &&
+      providerOverride === autoFallbackPrimaryProbe.fallbackProvider &&
+      !(
+        providerOverride === autoFallbackPrimaryProbe.provider &&
+        modelOverride === autoFallbackPrimaryProbe.model
+      );
+    return {
+      cfg,
+      workspaceDir,
+      pluginsEnabled,
+      ...(manifestMetadataSnapshot ? { metadataSnapshot: manifestMetadataSnapshot } : {}),
+      providerOverride,
+      modelOverride,
+      sessionEntry: resumesFallback ? sessionEntry : sessionEntryForAttempt,
+      authProfileProvider: resumesFallback ? providerOverride : providerForAuthProfileValidation,
+      configuredAuthProfileId:
+        configuredFallbackProfileId ??
+        resolveConfiguredAuthProfileId(providerOverride, modelOverride),
+    };
+  };
   const parentChatCompletion =
     params.opts.trustedInternalHandoff?.kind === "subagent-completion" &&
     params.preserveUserFacingSessionModelState &&
@@ -486,13 +505,8 @@ async function runCommandAttempts(
           sessionKey,
           preparation: { kind: "direct" },
           resolveRuntimeOverride,
-          resolveAuthProfileId: (candidateProvider, candidateModel, configuredFallbackProfileId) =>
-            resolveCommandAuthProfileSelection({
-              sessionEntry: resolveAttemptSessionEntry(candidateProvider, candidateModel),
-              configuredAuthProfileId:
-                configuredFallbackProfileId ??
-                resolveConfiguredAuthProfileId(candidateProvider, candidateModel),
-            })?.id,
+          resolveAuthProfileId: (...candidate) =>
+            resolveCommandAuthProfileSelection(resolveAttemptSelection(...candidate))?.id,
         },
         behavior: {
           kind: "command-rpc",
@@ -554,7 +568,11 @@ async function runCommandAttempts(
             autoFallbackPrimaryProbe &&
             providerOverride === autoFallbackPrimaryProbe.provider &&
             modelOverride === autoFallbackPrimaryProbe.model;
-          const attemptSessionEntry = resolveAttemptSessionEntry(providerOverride, modelOverride);
+          const attemptSelection = resolveAttemptSelection(
+            providerOverride,
+            modelOverride,
+            runOptions.authProfileId,
+          );
           if (isAutoFallbackPrimaryProbeCandidate) {
             markAutoFallbackPrimaryProbe({ probe: autoFallbackPrimaryProbe, sessionKey });
           }
@@ -579,25 +597,18 @@ async function runCommandAttempts(
             const candidateResult = await attemptExecutionRuntime.runAgentAttempt({
               ...runOptions,
               preparedRunAdmission: params.preparedRunAdmission,
-              providerOverride,
-              modelOverride,
+              ...attemptSelection,
               preparedModelProfile: plan.preparedModelProfile,
               modelHasVision: plan.modelHasVision,
               modelThinkingCapability: plan.modelThinkingCapability,
-              configuredAuthProfileId:
-                runOptions.authProfileId ??
-                resolveConfiguredAuthProfileId(providerOverride, modelOverride),
               beforeRecoveryCompaction,
               modelFallbacksOverride: runOptions.modelFallbacksOverride,
               originalProvider: provider,
-              cfg,
-              sessionEntry: attemptSessionEntry,
               sessionId: attemptSessionTarget?.sessionId ?? sessionId,
               sessionKey,
               ...(attemptSessionTarget ? { sessionTarget: attemptSessionTarget } : {}),
               sessionAgentId,
               sessionFile: attemptSessionFile,
-              workspaceDir,
               cwd,
               body,
               transcriptBody,
@@ -621,11 +632,8 @@ async function runCommandAttempts(
               skillsSnapshot,
               resolvedVerboseLevel,
               agentDir,
-              authProfileProvider: providerForAuthProfileValidation,
               sessionStore: params.suppressVisibleSessionEffects ? undefined : sessionStore,
               storePath: params.suppressVisibleSessionEffects ? undefined : storePath,
-              pluginsEnabled,
-              ...(manifestMetadataSnapshot ? { metadataSnapshot: manifestMetadataSnapshot } : {}),
               pluginGeneration: params.prepared.commandRuntimeContext?.pluginGeneration,
               sessionHasHistory:
                 !isNewSession ||
