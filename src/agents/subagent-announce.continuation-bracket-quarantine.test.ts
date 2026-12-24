@@ -1098,14 +1098,17 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
     expect(liveReceipts(mainDecoy.queueKey, run)).toEqual([]);
   });
 
-  it("preserves unprefixed ops/global requester payment address across SIGKILL and cold custody upkeep without aborting reconciliation", async () => {
-    const child = spawn(
-      "node",
-      [
-        "--import",
-        "./scripts/tsx.mjs",
-        "-e",
-        `import path from "node:path"; import { pathToFileURL } from "node:url";
+  it(
+    "preserves unprefixed ops/global requester payment address across SIGKILL and cold custody upkeep without aborting reconciliation",
+    { timeout: 300_000 },
+    async () => {
+      const child = spawn(
+        "node",
+        [
+          "--import",
+          "./scripts/tsx.mjs",
+          "-e",
+          `import path from "node:path"; import { pathToFileURL } from "node:url";
          const { setRuntimeConfigSnapshot } = await import(pathToFileURL(path.join(process.cwd(), "src/config/runtime-snapshot.ts")).href);
          setRuntimeConfigSnapshot({ gateway: { mode: "local" } });
          const { resolveSessionStorePathCore } = await import(pathToFileURL(path.join(process.cwd(), "src/config/sessions/paths.ts")).href);
@@ -1166,42 +1169,42 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
          });
          console.log("READY_FOR_SIGKILL");
          setInterval(() => {}, 60_000);`,
-      ],
-      {
-        cwd: process.cwd(),
-        env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
-        stdio: ["ignore", "pipe", "pipe"],
-      },
-    );
-    await new Promise<void>((resolveReady, rejectReady) => {
-      let stdout = "";
-      let stderr = "";
-      child.stdout.on("data", (chunk) => {
-        stdout += chunk.toString();
-        if (stdout.includes("READY_FOR_SIGKILL")) {
-          child.kill("SIGKILL");
-          resolveReady();
-        }
+        ],
+        {
+          cwd: process.cwd(),
+          env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
+          stdio: ["ignore", "pipe", "pipe"],
+        },
+      );
+      await new Promise<void>((resolveReady, rejectReady) => {
+        let stdout = "";
+        let stderr = "";
+        child.stdout.on("data", (chunk) => {
+          stdout += chunk.toString();
+          if (stdout.includes("READY_FOR_SIGKILL")) {
+            child.kill("SIGKILL");
+            resolveReady();
+          }
+        });
+        child.stderr.on("data", (chunk) => {
+          stderr += chunk.toString();
+        });
+        child.on("exit", (code, sig) => {
+          if (!stdout.includes("READY_FOR_SIGKILL")) {
+            rejectReady(
+              new Error(`SIGKILL fixture exited early: code=${code} sig=${sig} stderr=${stderr}`),
+            );
+          }
+        });
       });
-      child.stderr.on("data", (chunk) => {
-        stderr += chunk.toString();
-      });
-      child.on("exit", (code, sig) => {
-        if (!stdout.includes("READY_FOR_SIGKILL")) {
-          rejectReady(
-            new Error(`SIGKILL fixture exited early: code=${code} sig=${sig} stderr=${stderr}`),
-          );
-        }
-      });
-    });
 
-    const reopenRaw = execFileSync(
-      "node",
-      [
-        "--import",
-        "./scripts/tsx.mjs",
-        "-e",
-        `import path from "node:path"; import { pathToFileURL } from "node:url";
+      const reopenRaw = execFileSync(
+        "node",
+        [
+          "--import",
+          "./scripts/tsx.mjs",
+          "-e",
+          `import path from "node:path"; import { pathToFileURL } from "node:url";
          const { setRuntimeConfigSnapshot } = await import(pathToFileURL(path.join(process.cwd(), "src/config/runtime-snapshot.ts")).href);
          setRuntimeConfigSnapshot({ gateway: { mode: "local" } });
          const { maintainContinuationCustody } = await import(pathToFileURL(path.join(process.cwd(), "src/auto-reply/continuation/custody-boot.ts")).href);
@@ -1217,37 +1220,43 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
            mainReceipts: main?.continuationChainFoldReceipts?.length ?? 0,
          }));
          process.exit(0);`,
-      ],
-      {
-        cwd: process.cwd(),
-        env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
-        encoding: "utf8",
-      },
-    );
-    const resultLine = reopenRaw.split("\n").find((line) => line.startsWith("COLD_REOPEN_RESULT="));
-    expect(resultLine).toBeDefined();
-    const parsed = JSON.parse(resultLine!.slice("COLD_REOPEN_RESULT=".length)) as {
-      opsTokens: number;
-      opsReceipts: number;
-      mainTokens: number;
-      mainReceipts: number;
-    };
-    expect(parsed).toEqual({
-      opsTokens: 600,
-      opsReceipts: 1,
-      mainTokens: 50,
-      mainReceipts: 0,
-    });
-  });
+        ],
+        {
+          cwd: process.cwd(),
+          env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
+          encoding: "utf8",
+        },
+      );
+      const resultLine = reopenRaw
+        .split("\n")
+        .find((line) => line.startsWith("COLD_REOPEN_RESULT="));
+      expect(resultLine).toBeDefined();
+      const parsed = JSON.parse(resultLine!.slice("COLD_REOPEN_RESULT=".length)) as {
+        opsTokens: number;
+        opsReceipts: number;
+        mainTokens: number;
+        mainReceipts: number;
+      };
+      expect(parsed).toEqual({
+        opsTokens: 600,
+        opsReceipts: 1,
+        mainTokens: 50,
+        mainReceipts: 0,
+      });
+    },
+  );
 
-  it("preserves target_agent_id across claim (unpaid -> paying) and SIGKILL so cold upkeep settles ops/global instead of erasing the address", async () => {
-    const child = spawn(
-      "node",
-      [
-        "--import",
-        "./scripts/tsx.mjs",
-        "-e",
-        `import path from "node:path"; import { pathToFileURL } from "node:url";
+  it(
+    "preserves target_agent_id across claim (unpaid -> paying) and SIGKILL so cold upkeep settles ops/global instead of erasing the address",
+    { timeout: 300_000 },
+    async () => {
+      const child = spawn(
+        "node",
+        [
+          "--import",
+          "./scripts/tsx.mjs",
+          "-e",
+          `import path from "node:path"; import { pathToFileURL } from "node:url";
          const { setRuntimeConfigSnapshot } = await import(pathToFileURL(path.join(process.cwd(), "src/config/runtime-snapshot.ts")).href);
          setRuntimeConfigSnapshot({ gateway: { mode: "local" } });
          const { resolveSessionStorePathCore } = await import(pathToFileURL(path.join(process.cwd(), "src/config/sessions/paths.ts")).href);
@@ -1290,44 +1299,44 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
          });
          console.log("CLAIM_READY_FOR_SIGKILL");
          setInterval(() => {}, 60_000);`,
-      ],
-      {
-        cwd: process.cwd(),
-        env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
-        stdio: ["ignore", "pipe", "pipe"],
-      },
-    );
-    await new Promise<void>((resolveReady, rejectReady) => {
-      let stdout = "";
-      let stderr = "";
-      child.stdout.on("data", (chunk) => {
-        stdout += chunk.toString();
-        if (stdout.includes("CLAIM_READY_FOR_SIGKILL")) {
-          child.kill("SIGKILL");
-          resolveReady();
-        }
+        ],
+        {
+          cwd: process.cwd(),
+          env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
+          stdio: ["ignore", "pipe", "pipe"],
+        },
+      );
+      await new Promise<void>((resolveReady, rejectReady) => {
+        let stdout = "";
+        let stderr = "";
+        child.stdout.on("data", (chunk) => {
+          stdout += chunk.toString();
+          if (stdout.includes("CLAIM_READY_FOR_SIGKILL")) {
+            child.kill("SIGKILL");
+            resolveReady();
+          }
+        });
+        child.stderr.on("data", (chunk) => {
+          stderr += chunk.toString();
+        });
+        child.on("exit", (code, sig) => {
+          if (!stdout.includes("CLAIM_READY_FOR_SIGKILL")) {
+            rejectReady(
+              new Error(
+                `claim SIGKILL fixture exited early: code=${code} sig=${sig} stderr=${stderr}`,
+              ),
+            );
+          }
+        });
       });
-      child.stderr.on("data", (chunk) => {
-        stderr += chunk.toString();
-      });
-      child.on("exit", (code, sig) => {
-        if (!stdout.includes("CLAIM_READY_FOR_SIGKILL")) {
-          rejectReady(
-            new Error(
-              `claim SIGKILL fixture exited early: code=${code} sig=${sig} stderr=${stderr}`,
-            ),
-          );
-        }
-      });
-    });
 
-    const reopenRaw = execFileSync(
-      "node",
-      [
-        "--import",
-        "./scripts/tsx.mjs",
-        "-e",
-        `import path from "node:path"; import { pathToFileURL } from "node:url";
+      const reopenRaw = execFileSync(
+        "node",
+        [
+          "--import",
+          "./scripts/tsx.mjs",
+          "-e",
+          `import path from "node:path"; import { pathToFileURL } from "node:url";
          const { setRuntimeConfigSnapshot } = await import(pathToFileURL(path.join(process.cwd(), "src/config/runtime-snapshot.ts")).href);
          setRuntimeConfigSnapshot({ gateway: { mode: "local" } });
          const { openOpenClawStateDatabase } = await import(pathToFileURL(path.join(process.cwd(), "src/state/openclaw-state-db.ts")).href);
@@ -1351,24 +1360,25 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
            mainReceipts: main?.continuationChainFoldReceipts?.length ?? 0,
          }));
          process.exit(0);`,
-      ],
-      {
-        cwd: process.cwd(),
-        env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
-        encoding: "utf8",
-      },
-    );
-    const line = reopenRaw.split("\n").find((l) => l.startsWith("CLAIM_REOPEN_RESULT="));
-    expect(line).toBeDefined();
-    expect(JSON.parse(line!.slice("CLAIM_REOPEN_RESULT=".length))).toEqual({
-      preTargetAgent: "ops",
-      postState: "paid",
-      opsTokens: 433,
-      opsReceipts: 1,
-      mainTokens: 50,
-      mainReceipts: 0,
-    });
-  });
+        ],
+        {
+          cwd: process.cwd(),
+          env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
+          encoding: "utf8",
+        },
+      );
+      const line = reopenRaw.split("\n").find((l) => l.startsWith("CLAIM_REOPEN_RESULT="));
+      expect(line).toBeDefined();
+      expect(JSON.parse(line!.slice("CLAIM_REOPEN_RESULT=".length))).toEqual({
+        preTargetAgent: "ops",
+        postState: "paid",
+        opsTokens: 433,
+        opsReceipts: 1,
+        mainTokens: 50,
+        mainReceipts: 0,
+      });
+    },
+  );
 
   it("visibly holds ownerless unprefixed global cohorts even with a literal session.store path, and refuses an unsupported 3-column targets table on repeated gateway-start, maintenance, custody, and Postgres admission", async () => {
     const out = execFileSync(

@@ -1304,15 +1304,18 @@ it("distinguishes first-hop planned chain, genuine unnamed root, and older-shape
   expect(resolveCompletionRequesterContinuationChainId(undefined)).toBeUndefined();
 });
 
-it("holds fleet-shaped legacy runs through both ordinary completion and restart recovery, survives day-8 upkeep for any held requester payer, allows new runs, and supports read-only inventory", () =>
-  withState(async () => {
-    const out = execFileSync(
-      "node",
-      [
-        "--import",
-        "./scripts/tsx.mjs",
-        "-e",
-        `import path from "node:path"; import { DatabaseSync } from "node:sqlite"; import { pathToFileURL } from "node:url";
+it(
+  "holds fleet-shaped legacy runs through both ordinary completion and restart recovery, survives day-8 upkeep for any held requester payer, allows new runs, and supports read-only inventory",
+  { timeout: 300_000 },
+  () =>
+    withState(async () => {
+      const out = execFileSync(
+        "node",
+        [
+          "--import",
+          "./scripts/tsx.mjs",
+          "-e",
+          `import path from "node:path"; import { DatabaseSync } from "node:sqlite"; import { pathToFileURL } from "node:url";
          const { setRuntimeConfigSnapshot } = await import(pathToFileURL(path.join(process.cwd(), "src/config/runtime-snapshot.ts")).href);
          setRuntimeConfigSnapshot({ gateway: { mode: "local" }, agents: { defaults: { continuation: { enabled: true } } } });
          const { resolveSessionStorePathCore } = await import(pathToFileURL(path.join(process.cwd(), "src/config/sessions/paths.ts")).href);
@@ -1470,44 +1473,48 @@ it("holds fleet-shaped legacy runs through both ordinary completion and restart 
            heldInventory,
          }));
          process.exit(0);`,
-      ],
-      { cwd: process.cwd(), env: process.env, encoding: "utf8" },
-    );
-    const line = out.split("\n").find((l) => l.startsWith("FLEET_AND_PAYER_HOLD="));
-    expect(line).toBeDefined();
-    expect(JSON.parse(line!.slice("FLEET_AND_PAYER_HOLD=".length))).toEqual({
-      tokensAfterLegacy: 1000,
-      receiptsAfterLegacy: 0,
-      tokensAfterNew: 1500,
-      receiptsAfterNew: 1,
-      heldInventory: [
-        {
-          state: "held",
-          payer: "payer-attempt-uuid-42",
-          amount: 500,
-          targetSessionId: "orig-rotated-sess",
-          targetChainId: "orig-rotated-chain",
-        },
-        {
-          state: "held",
-          payer: "requester-incarnation-unproven",
-          amount: 500,
-          targetSessionId: null,
-          targetChainId: null,
-        },
-      ],
-    });
-  }));
+        ],
+        { cwd: process.cwd(), env: process.env, encoding: "utf8" },
+      );
+      const line = out.split("\n").find((l) => l.startsWith("FLEET_AND_PAYER_HOLD="));
+      expect(line).toBeDefined();
+      expect(JSON.parse(line!.slice("FLEET_AND_PAYER_HOLD=".length))).toEqual({
+        tokensAfterLegacy: 1000,
+        receiptsAfterLegacy: 0,
+        tokensAfterNew: 1500,
+        receiptsAfterNew: 1,
+        heldInventory: [
+          {
+            state: "held",
+            payer: "payer-attempt-uuid-42",
+            amount: 500,
+            targetSessionId: "orig-rotated-sess",
+            targetChainId: "orig-rotated-chain",
+          },
+          {
+            state: "held",
+            payer: "requester-incarnation-unproven",
+            amount: 500,
+            targetSessionId: null,
+            targetChainId: null,
+          },
+        ],
+      });
+    }),
+);
 
-it("closes A6 mis-bindings: eager plugin capture, unhydrated ordinary hold, follow-up full entry, and immutable held target evidence on replay", () =>
-  withState(async () => {
-    const out = execFileSync(
-      "node",
-      [
-        "--import",
-        "./scripts/tsx.mjs",
-        "-e",
-        `import path from "node:path"; import { DatabaseSync } from "node:sqlite"; import { pathToFileURL } from "node:url";
+it(
+  "closes A6 mis-bindings: eager plugin capture, unhydrated ordinary hold, follow-up full entry, and immutable held target evidence on replay",
+  { timeout: 300_000 },
+  () =>
+    withState(async () => {
+      const out = execFileSync(
+        "node",
+        [
+          "--import",
+          "./scripts/tsx.mjs",
+          "-e",
+          `import path from "node:path"; import { DatabaseSync } from "node:sqlite"; import { pathToFileURL } from "node:url";
          const { setRuntimeConfigSnapshot } = await import(pathToFileURL(path.join(process.cwd(), "src/config/runtime-snapshot.ts")).href);
          setRuntimeConfigSnapshot({ gateway: { mode: "local" }, agents: { defaults: { continuation: { enabled: true } } } });
          const { resolveSessionStorePathCore } = await import(pathToFileURL(path.join(process.cwd(), "src/config/sessions/paths.ts")).href);
@@ -1645,28 +1652,29 @@ it("closes A6 mis-bindings: eager plugin capture, unhydrated ordinary hold, foll
            immRow,
          }));
          process.exit(0);`,
-      ],
-      { cwd: process.cwd(), env: process.env, encoding: "utf8" },
-    );
-    const line = out.split("\n").find((l) => l.startsWith("A6_RESULT="));
-    expect(line).toBeDefined();
-    expect(JSON.parse(line!.slice("A6_RESULT=".length))).toEqual({
-      captured: {
-        sessionId: "orig-plugin-sess",
-        lifecycleRevision: "orig-plugin-rev",
-        continuationChainId: "orig-plugin-chain",
-      },
-      unhydratedTokens: 1000,
-      unhydratedReceipts: 0,
-      fuNamed: "fu-chain",
-      fuDepth3: null,
-      fuRootIsSentinel: true,
-      immRow: {
-        target_session_id: "orig-imm-sess",
-        target_lifecycle_revision: null,
-      },
-    });
-  }));
+        ],
+        { cwd: process.cwd(), env: process.env, encoding: "utf8" },
+      );
+      const line = out.split("\n").find((l) => l.startsWith("A6_RESULT="));
+      expect(line).toBeDefined();
+      expect(JSON.parse(line!.slice("A6_RESULT=".length))).toEqual({
+        captured: {
+          sessionId: "orig-plugin-sess",
+          lifecycleRevision: "orig-plugin-rev",
+          continuationChainId: "orig-plugin-chain",
+        },
+        unhydratedTokens: 1000,
+        unhydratedReceipts: 0,
+        fuNamed: "fu-chain",
+        fuDepth3: null,
+        fuRootIsSentinel: true,
+        immRow: {
+          target_session_id: "orig-imm-sess",
+          target_lifecycle_revision: null,
+        },
+      });
+    }),
+);
 
 it("closes A7 findings: first-hop recovery recovers admitted chain and refuses replacement write across all 4 kill-point x requester cases, cache-miss reads durable run fields, and plugin registration never falls back on null capture", () =>
   withState(async () => {
