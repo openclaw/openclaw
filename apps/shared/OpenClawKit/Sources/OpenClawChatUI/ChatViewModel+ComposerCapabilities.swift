@@ -68,15 +68,17 @@ extension OpenClawChatViewModel {
     }
 
     var composerCapabilityControlsAvailable: Bool {
-        self.composerCapabilityCatalog.sessionSettingsAvailable
+        !self.isAwaitingSessionOpen && self.composerCapabilityCatalog.sessionSettingsAvailable
     }
 
     var composerModelMutationAvailable: Bool {
+        guard !self.isAwaitingSessionOpen else { return false }
         guard !self.isSubmittingDraft || self.newChatDraft?.key != self.sessionKey else { return false }
         return !self.supportsComposerCapabilities || self.composerCapabilityCatalog.modelMutationAvailable
     }
 
     var composerEffortMutationAvailable: Bool {
+        guard !self.isAwaitingSessionOpen else { return false }
         guard !self.isSubmittingDraft || self.newChatDraft?.key != self.sessionKey else { return false }
         return !self.supportsComposerCapabilities || self.composerCapabilityCatalog.effortMutationAvailable
     }
@@ -97,6 +99,7 @@ extension OpenClawChatViewModel {
     }
 
     public var composerVerboseMutationAvailable: Bool {
+        guard !self.isAwaitingSessionOpen else { return false }
         guard !self.isSubmittingDraft || self.newChatDraft?.key != self.sessionKey else { return false }
         return !self.supportsComposerCapabilities || self.composerCapabilityCatalog.verboseMutationAvailable
     }
@@ -328,7 +331,7 @@ extension OpenClawChatViewModel {
     }
 
     func loadComposerCapabilities(force: Bool = false) async {
-        guard self.supportsComposerCapabilities else { return }
+        guard self.supportsComposerCapabilities, !self.isAwaitingSessionOpen else { return }
         let ownerID = self.composerCapabilityOwnerID
         if !force,
            self.composerCapabilityState.ownerID == ownerID,

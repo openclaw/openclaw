@@ -43,7 +43,7 @@ struct ChatSideChatTests {
         #expect(messages.allSatisfy { !$0.isEmpty && !$0.contains("private-key") })
     }
 
-    @Test func `side chat follows the parent agent and never sends a turn`() {
+    @Test func `an incognito side chat is forked on open without a turn`() {
         let request = ChatSideChat.request(
             target: .init(sessionKey: "agent:design:dashboard:review", agentID: nil), running: false, incognito: false)
         #expect(request.method == "sessions.create")
@@ -54,6 +54,59 @@ struct ChatSideChatTests {
         #expect(request.params["message"] == nil)
         #expect(request.params["forkFrom"] == nil)
         #expect(request.params["incognito"] == nil)
+    }
+
+    @Test func `the first message forks the parent in the same request`() throws {
+        let key = ChatSideChat.draftKey(agentID: "design")
+        let turn = OpenClawChatOpeningTurn(
+            message: "@Ana what changed?",
+            mentions: [OpenClawChatHumanMention(profileId: "ana", start: 0, end: 4)],
+            attachments: [OpenClawChatAttachmentPayload(
+                type: "image", mimeType: "image/png", fileName: "shot.png", content: "AAAA")],
+            idempotencyKey: "run-1")
+        let request = ChatSideChat.request(
+            target: .init(sessionKey: "agent:design:dashboard:review", agentID: nil),
+            running: true,
+            incognito: false,
+            key: key,
+            turn: turn)
+        #expect(key.hasPrefix("agent:design:dashboard:"))
+        #expect(key == key.lowercased())
+        #expect(request.method == "sessions.create")
+        #expect(request.params["key"]?.value as? String == key)
+        #expect(request.params["parentSessionKey"]?.value as? String == "agent:design:dashboard:review")
+        #expect(request.params["fork"]?.value as? Bool == true)
+        #expect(request.params["forkFrom"]?.value as? String == "last-completed")
+        #expect(request.params["surface"]?.value as? String == "side-chat")
+        #expect(request.params["message"]?.value as? String == "@Ana what changed?")
+        #expect(request.params["idempotencyKey"]?.value as? String == "run-1")
+        #expect((request.params["mentions"]?.value as? [Any])?.count == 1)
+        #expect((request.params["attachments"]?.value as? [Any])?.count == 1)
+        #expect(request.params["incognito"] == nil)
+        #expect(request.timeoutMs > OpenClawChatGatewayRequests.forkSession(
+            parentSessionKey: "agent:design:dashboard:review", agentID: "design").timeoutMs)
+    }
+
+    @Test func `the create response gives the first run or hands the message back`() throws {
+        let key = "agent:main:dashboard:side"
+        let turn = OpenClawChatOpeningTurn(message: "hi", mentions: [], attachments: [], idempotencyKey: "local-run")
+        func opened(_ fields: [String: Any]) throws -> OpenClawChatSendResponse {
+            let body = fields.merging(["ok": true, "key": key]) { field, _ in field }
+            return try ChatSideChat.openedTurn(
+                JSONSerialization.data(withJSONObject: body), key: key, turn: turn)
+        }
+        let started = try opened(["runStarted": true, "runId": "server-run"])
+        #expect(started.runId == "server-run")
+        #expect(started.status == "started")
+
+        let refusal = ["code": "UNAVAILABLE", "message": "Model unavailable"]
+        let rejected = #expect(throws: OpenClawChatOpeningTurnRejected.self) {
+            try opened(["runStarted": false, "runError": refusal])
+        }
+        #expect(rejected?.message == "Model unavailable")
+        #expect(throws: CocoaError.self) {
+            try opened(["key": "agent:main:dashboard:other", "runStarted": true])
+        }
     }
 
     @Test func `a partial incognito row stays private without a flag`() throws {

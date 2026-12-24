@@ -66,6 +66,13 @@ struct ChatProTab: View {
             guard self.sideChat == nil, self.sideChatRequest == nil, supported.generation == self.sideChatGeneration,
                   self.viewModel === model, model.currentSessionTarget == target,
                   let row = model.activeSessionEntry() else { return }
+            // An incognito side chat is created right away; others wait for the first message.
+            if !row.isIncognitoSession,
+               let agentID = ChatSideChat.agentID(for: target) ?? self.appModel.chatDeliveryAgentId
+            {
+                self.openSideChatDraft(agentID: agentID, parent: model, target: target, supported: supported)
+                return
+            }
             let id = UUID()
             self.sideChatRequest = id
             let request = ChatSideChat.request(
@@ -91,6 +98,37 @@ struct ChatProTab: View {
                 }
             }
         }
+    }
+
+    /// Opens Side chat without copying the conversation. The first send forks the parent and sends the message
+    /// in one `sessions.create`; closing the sheet before that creates nothing.
+    private func openSideChatDraft(
+        agentID: String,
+        parent model: OpenClawChatViewModel,
+        target: OpenClawChatSessionTarget,
+        supported: (generation: UInt64, route: GatewayNodeSessionRoute))
+    {
+        let key = ChatSideChat.draftKey(agentID: agentID)
+        let visit = ChatSideChatVisit(key: key, appModel: self.appModel, incognito: false)
+        visit.model.opensSessionOnFirstSend { turn in
+            guard supported.generation == self.sideChatGeneration else {
+                throw OpenClawChatTransportSendError.notDispatched
+            }
+            let running = model.activeSessionEntry()?.hasActiveRun == true || model.isSending
+            let request = ChatSideChat.request(
+                target: target, running: running, incognito: false, key: key, turn: turn)
+            do {
+                let data = try await self.appModel.operatorSession.request(request, ifCurrentRoute: supported.route)
+                return try ChatSideChat.openedTurn(data, key: key, turn: turn)
+            } catch let rejected as OpenClawChatOpeningTurnRejected {
+                self.appModel.toasts.post(.failure(rejected.message))
+                throw rejected
+            } catch {
+                self.appModel.toasts.post(.failure(ChatSideChat.creationFailure(error)))
+                throw error
+            }
+        }
+        self.sideChat = visit
     }
 
     @State private var linkedAutomation: AutomationLinkTarget?

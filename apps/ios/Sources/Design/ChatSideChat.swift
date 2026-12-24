@@ -37,19 +37,61 @@ enum ChatSideChat {
         return String(localized: "Couldn’t open Side chat. Check your Gateway connection and try again.")
     }
 
+    static func agentID(for target: OpenClawChatSessionTarget) -> String? {
+        target.agentID ?? OpenClawChatSessionKey.agentID(from: target.sessionKey)
+    }
+
+    /// The key an unsent side chat reserves; its first send creates the session under it.
+    static func draftKey(agentID: String) -> String {
+        "agent:\(agentID):dashboard:\(UUID().uuidString.lowercased())"
+    }
+
+    /// Forks the parent into a side chat. With `turn`, the side chat is created under `key` with that first
+    /// message in the same request.
     static func request(
         target: OpenClawChatSessionTarget,
         running: Bool,
-        incognito: Bool) -> OpenClawChatGatewayRequest
+        incognito: Bool,
+        key: String? = nil,
+        turn: OpenClawChatOpeningTurn? = nil) -> OpenClawChatGatewayRequest
     {
         let fork = OpenClawChatGatewayRequests.forkSession(
             parentSessionKey: target.sessionKey,
-            agentID: target.agentID ?? OpenClawChatSessionKey.agentID(from: target.sessionKey),
+            agentID: self.agentID(for: target),
             fromLastCompleted: running)
         var params = fork.params
         params["surface"] = AnyCodable("side-chat")
         if incognito { params["incognito"] = AnyCodable(true) }
-        return OpenClawChatGatewayRequest(method: fork.method, params: params, timeoutMs: fork.timeoutMs)
+        if let key { params["key"] = AnyCodable(key) }
+        var timeoutMs = fork.timeoutMs
+        if let turn {
+            params["idempotencyKey"] = AnyCodable(turn.idempotencyKey)
+            if !turn.message.isEmpty { params["message"] = AnyCodable(turn.message) }
+            OpenClawChatGatewayRequests.addTurnContent(
+                mentions: turn.mentions,
+                attachments: turn.attachments,
+                to: &params)
+            if !turn.attachments.isEmpty {
+                let upload = OpenClawChatGatewayRequests.sendTimeoutMs(turn.attachments)
+                timeoutMs = upload == 0 ? 0 : fork.timeoutMs + Double(upload)
+            }
+        }
+        return OpenClawChatGatewayRequest(method: fork.method, params: params, timeoutMs: timeoutMs)
+    }
+
+    /// The run the first message started in the side chat created under `key`.
+    static func openedTurn(_ data: Data, key: String, turn: OpenClawChatOpeningTurn) throws
+        -> OpenClawChatSendResponse
+    {
+        let response = try JSONDecoder().decode(OpenClawChatCreateSessionResponse.self, from: data)
+        guard response.ok != false, response.key == key else { throw CocoaError(.coderInvalidValue) }
+        if let error = response.runError {
+            throw OpenClawChatOpeningTurnRejected(message: error.message?.trimmedNonEmpty ?? String(
+                localized: "Side chat started, but your message wasn’t sent. Try sending it again."))
+        }
+        return OpenClawChatSendResponse(
+            runId: response.runId ?? turn.idempotencyKey,
+            status: response.runStarted == true ? "started" : "ok")
     }
 }
 
