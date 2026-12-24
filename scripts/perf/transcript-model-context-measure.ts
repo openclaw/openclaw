@@ -33,6 +33,7 @@ const { values } = parseArgs({
     sessions: { type: "string", default: "16" },
     turns: { type: "string", default: "64" },
     "compacted-prefix-turns": { type: "string", default: "0" },
+    "pending-result": { type: "boolean" },
     "result-bytes": { type: "string" },
     warmups: { type: "string", default: "32" },
     "vfs-probe": { type: "string" },
@@ -47,6 +48,9 @@ const iterations = Number(values.iterations);
 const sessions = Number(values.sessions);
 const turns = Number(values.turns);
 const prefixTurns = Number(values["compacted-prefix-turns"]);
+if (values["pending-result"]) {
+  assert(prefixTurns > 1, "--pending-result needs at least two compacted prefix turns");
+}
 if (reader !== "model" && prefixTurns > 0) {
   assert.equal(
     Boolean(values["owner-file"]),
@@ -198,6 +202,19 @@ function events(sessionId: string): TranscriptEvent[] {
         stopReason: "stop",
         timestamp: turn,
       },
+      ...(turn === 0 && values["pending-result"]
+        ? [
+            {
+              role: "assistant",
+              provider: "openclaw",
+              model: "automation-result",
+              excludeFromContext: true,
+              openclawModelPlacement: "pending",
+              content: [{ type: "text", text: "Synthetic pending result" }],
+              timestamp: turn,
+            },
+          ]
+        : []),
     ];
     for (const message of messages) {
       const id = `entry-${result.length}`;
@@ -365,6 +382,7 @@ try {
         sessions,
         turns,
         prefixTurns,
+        pendingResult: values["pending-result"],
         resultBytes,
         sqliteReadSamples: probe ? sqliteReadSamples : undefined,
         limits: reader === "model" ? limits : reader === "seed" ? seed : undefined,

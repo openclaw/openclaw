@@ -129,6 +129,7 @@ const cases = [
   "reset",
   "branch",
   "pending",
+  "two-pending",
   "placed",
   "restart",
   "missing-facts",
@@ -158,6 +159,7 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
     const scope = scopeFor(kind);
     const rewriteTarget = kind === "sibling-rewrite" ? scopeFor("sibling") : scope;
     let rewritePrefix = false;
+    const hasPending = kind === "pending" || kind === "two-pending";
     const forward = kind.startsWith("forward-thinking");
     const imported = importedCases.some((scenario) => scenario === kind);
     const seed = (target = scope) =>
@@ -281,8 +283,8 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
                   timestamp: turn,
                 });
               }
-              if (turn === 1 && (kind === "pending" || kind === "placed" || rewritePrefix)) {
-                message("pending-result", {
+              if (turn === 1 && (hasPending || kind === "placed" || rewritePrefix)) {
+                const result = {
                   role: "assistant",
                   provider: "openclaw",
                   model: "automation-result",
@@ -290,7 +292,14 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
                   openclawModelPlacement: "pending",
                   content: [{ type: "text", text: "Accepted background result" }],
                   timestamp: 1,
-                });
+                };
+                message("pending-result", result);
+                if (kind === "two-pending") {
+                  message("other-pending", {
+                    ...result,
+                    content: [{ type: "text", text: "Another background result" }],
+                  });
+                }
               }
               if (turn === 1 && (kind === "restart" || kind === "excluded-prefix")) {
                 add("restart", {
@@ -299,7 +308,7 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
                   data: { restart: true },
                 });
               }
-              if (turn === 2 && kind === "excluded-prefix") {
+              if (turn === 2 && (kind === "excluded-prefix" || kind === "pending")) {
                 message("settled", {
                   role: "assistant",
                   provider: "openclaw",
@@ -478,7 +487,7 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
       through: kind === "anchor" ? anchor : undefined,
       admission,
     }));
-    if (kind === "pending" || kind === "excluded-prefix") {
+    if (hasPending || kind === "excluded-prefix") {
       requests.push({ mode: "messages" }, { limits: { ...requests[0]!.limits!, maxEvents: 200 } });
     }
     if (kind === "placed" || kind === "prefix-model" || imported) {
@@ -663,10 +672,20 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
     }
     if (kind === "pending") {
       expect(actual[0]!.json).toContain("Accepted background result");
-      expect(actual[0]!.dependencyChecks).toBe(1);
+      expect(actual[0]!.dependencyChecks).toBe(3);
       expect(actual[2]!.dependencyChecks).toBe(1);
       expect(actual[3]!.dependencyChecks).toBe(1);
       expect(actual[3]!.json).toContain("Accepted background result");
+    }
+    if (kind === "two-pending") {
+      expect(actual[2]!.dependencyChecks).toBe(2);
+      expect(actual[3]!.dependencyChecks).toBe(2);
+      expect(actual[2]!.json).not.toContain("Accepted background result");
+      expect(actual[2]!.json).not.toContain("Another background result");
+      for (const index of [0, 1, 3]) {
+        expect(actual[index]!.json).toContain("Accepted background result");
+        expect(actual[index]!.json).toContain("Another background result");
+      }
     }
     if (kind === "excluded-prefix") {
       expect(actual[0]!.dependencyChecks).toBeGreaterThan(0);
@@ -688,6 +707,7 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
         "branch",
         "prior-reset",
         "pending",
+        "two-pending",
         "placed",
         "restart",
         "missing-facts",
