@@ -75,7 +75,7 @@ openclaw-assistant-panel {
 }
 
 [data-assistant-sheet]
-  > :is(main, .shell-nav:not(.nav-drawer), openclaw-app-topbar, .shell-chrome-controls) {
+  > :has(~ openclaw-assistant-panel):not(.nav-drawer, .shell-nav-backdrop, .sr-only) {
   visibility: hidden;
 }
 
