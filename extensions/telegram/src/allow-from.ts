@@ -1,6 +1,5 @@
 import { parseAccessGroupAllowFromEntry } from "openclaw/plugin-sdk/access-groups";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import type { NormalizedAllowFrom } from "./bot-access.js";
 
 export function normalizeTelegramAllowFromEntry(raw: unknown): string {
   const base = typeof raw === "string" ? raw : typeof raw === "number" ? String(raw) : "";
@@ -20,24 +19,22 @@ export function isNumericTelegramSenderUserId(raw: string): boolean {
 
 export function resolveTelegramSenders(
   accessGroups: OpenClawConfig["accessGroups"],
-  allowFrom: Array<string | number> | null | undefined,
-): NormalizedAllowFrom {
-  const senders: NormalizedAllowFrom = {
-    entries: [],
-    hasWildcard: false,
-    hasEntries: false,
-    invalidEntries: [],
-  };
-  const add = (value: string | number, source = "") => {
+  allowFrom: unknown,
+) {
+  const entries: string[] = [];
+  const invalidEntries: string[] = [];
+  let hasEntries = false;
+  let hasWildcard = false;
+  const add = (value: unknown, source = "") => {
     const entry = String(value).trim();
     const id = entry.replace(/^(telegram|tg):/i, "");
-    senders.hasEntries ||= entry !== "";
+    hasEntries ||= entry !== "";
     if (entry === "*") {
-      senders.hasWildcard = true;
+      hasWildcard = true;
     } else if (isNumericTelegramSenderUserId(id)) {
-      senders.entries.push(id);
+      entries.push(id);
     } else if (entry) {
-      senders.invalidEntries.push(`${source}${entry}`);
+      invalidEntries.push(`${source}${entry}`);
     }
   };
   for (const entry of Array.isArray(allowFrom) ? allowFrom : []) {
@@ -55,8 +52,8 @@ export function resolveTelegramSenders(
       add(id, `accessGroups.${name}.members.${key}: `);
     }
     const hasOnlyBlankMembers = members.length > 0 && members.every(({ id }) => !id);
-    senders.hasEntries = true;
-    senders.hasWildcard ||= hasOnlyBlankMembers;
+    hasEntries = true;
+    hasWildcard ||= hasOnlyBlankMembers;
   }
-  return senders;
+  return { entries, invalidEntries, hasEntries, hasWildcard };
 }

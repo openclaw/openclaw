@@ -1,7 +1,6 @@
 import { readChannelAllowFromStore } from "openclaw/plugin-sdk/conversation-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { OpenClawConfig } from "../runtime-api.js";
-import { resolveTelegramAccountConfig } from "./account-config.js";
 import type { ResolvedTelegramAccount } from "./accounts.js";
 import { resolveTelegramSenders } from "./allow-from.js";
 
@@ -27,10 +26,7 @@ export async function collectTelegramSecurityAuditFindings(params: {
   const accountId =
     normalizeOptionalString(params.accountId) ?? params.account.accountId ?? "default";
   const invalidTelegramAllowFromEntries = new Set<string>();
-  const readSenders = (
-    allowFrom: Array<string | number> | undefined,
-    accessGroups = params.cfg.accessGroups,
-  ) => {
+  const readSenders = (allowFrom: unknown, accessGroups = params.cfg.accessGroups) => {
     const senders = resolveTelegramSenders(accessGroups, allowFrom);
     for (const entry of senders.invalidEntries) {
       invalidTelegramAllowFromEntries.add(entry);
@@ -109,9 +105,8 @@ export async function collectTelegramSecurityAuditFindings(params: {
 
   appendInvalidAllowFromFinding();
 
-  const groupAllowFromPath = resolveTelegramAccountConfig(params.cfg, accountId)?.groupAllowFrom
-    ? `channels.telegram.accounts.${accountId}.groupAllowFrom`
-    : "channels.telegram.groupAllowFrom";
+  const accountList =
+    "the account's groupAllowFrom (channels.telegram.accounts.<id>.groupAllowFrom if that account sets one, otherwise channels.telegram.groupAllowFrom)";
   const openGroupRemediation =
     'When the effective groupPolicy is "open", account-level lists do not limit messages: give the group or topic its own allowFrom, or use groupPolicy "allowlist" together with a numeric sender list.';
 
@@ -121,7 +116,7 @@ export async function collectTelegramSecurityAuditFindings(params: {
       severity: "critical",
       title: "Telegram group allowlist contains wildcard",
       detail: `At least one group or topic of Telegram account "${accountId}" uses a sender allowlist with "*" or an access group that matches every sender; any member there can send messages to the agent.`,
-      remediation: `Remove "*" and access groups that match every sender from ${groupAllowFromPath} and per-group or per-topic allowFrom; prefer explicit numeric Telegram user IDs. ${openGroupRemediation}`,
+      remediation: `Remove "*" and access groups that match every sender from ${accountList} and per-group or per-topic allowFrom; prefer explicit numeric Telegram user IDs. ${openGroupRemediation}`,
     });
   }
 
@@ -131,7 +126,7 @@ export async function collectTelegramSecurityAuditFindings(params: {
       severity: "critical",
       title: "Telegram group has no effective sender allowlist",
       detail: `At least one group or topic of Telegram account "${accountId}" has no sender allowlist in effect; any member there can send messages to the agent.`,
-      remediation: `Set ${groupAllowFromPath} or per-group groups.<id>.allowFrom to explicit numeric Telegram user IDs. ${openGroupRemediation} Pairing authorizes DM senders only.`,
+      remediation: `Set ${accountList} or per-group groups.<id>.allowFrom to explicit numeric Telegram user IDs. ${openGroupRemediation} Pairing authorizes DM senders only.`,
     });
   }
 

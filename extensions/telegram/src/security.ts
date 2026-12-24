@@ -14,6 +14,9 @@ import {
   resolveTelegramScopedGroupConfig,
 } from "./group-config-helpers.js";
 
+const DM_ALLOWLIST_HINT =
+  "Add numeric Telegram user IDs to the account's allowFrom (channels.telegram.accounts.<id>.allowFrom if that account sets one, otherwise channels.telegram.allowFrom).";
+
 const resolveTelegramDmPolicy = createScopedDmSecurityResolver<ResolvedTelegramAccount>({
   channelKey: "telegram",
   resolvePolicy: (account) => account.config.dmPolicy,
@@ -64,12 +67,12 @@ export const telegramSecurityAdapter = {
   resolveDmPolicy(params) {
     const dmPolicy = resolveTelegramDmPolicy(params);
     const senders = resolveTelegramSenders(params.cfg.accessGroups, dmPolicy.allowFrom);
+    const literal = resolveTelegramSenders(undefined, dmPolicy.allowFrom);
+    const { hasWildcard } = dmPolicy.policy === "open" ? literal : senders;
     return {
       ...dmPolicy,
-      allowFrom: senders.hasWildcard ? ["*", ...senders.entries] : senders.entries,
-      ...(dmPolicy.policy === "allowlist"
-        ? { approveHint: `Add numeric Telegram user IDs to ${dmPolicy.allowFromPath}allowFrom.` }
-        : {}),
+      allowFrom: hasWildcard ? ["*", ...senders.entries] : senders.entries,
+      ...(dmPolicy.policy === "allowlist" ? { approveHint: DM_ALLOWLIST_HINT } : {}),
     };
   },
   dmRouting: {

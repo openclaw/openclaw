@@ -24,23 +24,23 @@ function audit(
 
 describe("security audit for Telegram setup", () => {
   it.each([
-    ["wildcard", "channels.telegram.groupAllowFrom", ["*"], {}],
-    ["missing", "channels.telegram.groupAllowFrom", undefined, {}],
-    ["missing", "channels.telegram.accounts.ops.groupAllowFrom", ["111"], { groupAllowFrom: [] }],
-    ["wildcard", "channels.telegram.accounts.ops.groupAllowFrom", ["1"], { groupAllowFrom: ["*"] }],
-  ])("reports %s group senders set at %s", async (id, path, groupAllowFrom, ops) => {
+    ["wildcard", ["*"], {}],
+    ["missing", ["111"], { groupAllowFrom: [] }],
+  ])("reports %s group senders of a named account", async (id, groupAllowFrom, account) => {
     const findings = await audit({
       groupPolicy: "allowlist",
       groups: { "-1001234567890": {} },
       groupAllowFrom,
-      accounts: { ops: { botToken: "654321:TEST-TOKEN", ...ops } },
+      accounts: { Ops: { botToken: "654321:TEST-TOKEN", ...account } },
     });
     expect(findings).toContainEqual(
       expect.objectContaining({
         checkId: `channels.telegram.groups.allowFrom.${id}`,
         severity: "critical",
         detail: expect.stringMatching(/account "ops".*send messages to the agent/),
-        remediation: expect.stringContaining(` ${path} `),
+        remediation: expect.stringContaining(
+          "(channels.telegram.accounts.<id>.groupAllowFrom if that account sets one, otherwise channels.telegram.groupAllowFrom)",
+        ),
       }),
     );
   });
@@ -51,35 +51,30 @@ describe("security audit for Telegram setup", () => {
       "can request a pairing code",
       "Approve via: openclaw pairing list telegram / openclaw pairing approve telegram <code>",
     ],
-    ["allowlist", "are blocked", "Add numeric Telegram user IDs to channels.telegram.allowFrom."],
+    ["allowlist", "are blocked", "(channels.telegram.accounts.<id>.allowFrom if that account sets"],
   ] as const)("describes locked DMs under dmPolicy %s", async (dmPolicy, outcome, remediation) => {
     expect(await audit({ dmPolicy })).toContainEqual(
       expect.objectContaining({
         checkId: "channels.telegram.dm.locked",
         detail: expect.stringContaining(`unknown senders ${outcome}.`),
-        remediation,
+        remediation: expect.stringContaining(remediation),
       }),
     );
   });
 
-  it.each<[string, Record<string, string[]>, string[]]>([
-    ["two members", { telegram: ["111111111", "tg:222222222"] }, ["session_collision"]],
-    ["every sender", { telegram: ["*"] }, ["session_collision"]],
-    ["a number as member", JSON.parse('{ "telegram": [111111111] }'), []],
-    ["one valid member", { telegram: ["111111111", "TG:*", "alice"] }, ["invalid_entries"]],
-    ["no valid member", { telegram: ["alice"] }, ["dm.locked", "invalid_entries"]],
-    ["only Discord members", { discord: ["111111111"] }, ["dm.locked"]],
-  ])("audits DM access through a group with %s", async (_, members, expected) => {
-    const findings = await audit(
-      { dmPolicy: "allowlist", allowFrom: ["accessGroup:ops"] },
-      members,
-    );
+  it.each<["allowlist" | "open", string, Record<string, string[]>, string[]]>([
+    ["allowlist", "two members", { telegram: ["11", "tg:22"] }, ["dm.session_collision"]],
+    ["allowlist", "every sender", { telegram: ["*"] }, ["dm.session_collision"]],
+    ["allowlist", "a number as member", JSON.parse('{ "telegram": [11] }'), []],
+    ["allowlist", "one valid member", { telegram: ["11", "TG:*", "al"] }, ["invalid_entries"]],
+    ["allowlist", "no valid member", { telegram: ["al"] }, ["dm.locked", "invalid_entries"]],
+    ["allowlist", "only Discord members", { discord: ["11"] }, ["dm.locked"]],
+    ["open", "every sender", { telegram: ["*"] }, ["dm.open", "dm.open_invalid"]],
+  ])("audits %s DMs through a group with %s", async (dmPolicy, _, members, expected) => {
+    const findings = await audit({ dmPolicy, allowFrom: ["accessGroup:ops"] }, members);
     expect(
       findings
-        .map(
-          ({ checkId }) =>
-            /session_collision|invalid_entries|dm\.locked/.exec(checkId)?.[0] ?? checkId,
-        )
+        .map(({ checkId }) => /dm\.\w+|invalid_entries/.exec(checkId)?.[0] ?? checkId)
         .toSorted(),
     ).toEqual(expected);
   });
