@@ -45,6 +45,7 @@ import {
   resolveTalkVoiceSession,
 } from "../voice-selection.js";
 import { bindTalkRealtimeRelayAgentConsult } from "./agent-consult.js";
+import { submitRelayAgentControlProviderResults } from "./forced-consults.js";
 import {
   createIdleRelayProvider,
   createRelayAgentConfig,
@@ -1896,25 +1897,115 @@ describe("talk realtime gateway relay", () => {
 
   it("holds a steered reply until its client played the queued audio", async () => {
     const fixture = await createSteeredPlaybackFixture();
-    fixture.speak();
+    for (let second = 0; second < 10; second += 1) {
+      fixture.speak();
+    }
     const submission = submitSteeredReply("Photos are added.", "run-1");
-    const activeFinal = submitResult(fixture.session, "call-1", {
-      result: "Photos are added.\n\nStorage is fine.",
-    });
-    await vi.advanceTimersByTimeAsync(5_000);
+    // Nothing to wait for: Android gives up on this request after 15 seconds.
+    const submitFinal = () =>
+      submitResult(fixture.session, "call-1", {
+        result: "Photos are added.\n\nStorage is fine.",
+      });
+    expect(submitFinal()).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(16_000);
+    expect(submitFinal()).toBeUndefined();
     fixture.acknowledge("provider-mark");
     await vi.advanceTimersByTimeAsync(0);
     expect(fixture.submitToolResult).not.toHaveBeenCalled();
 
     fixture.acknowledge(fixture.playbackMark());
     await expect(submission).resolves.toBe(true);
-    await activeFinal;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(submitFinal()).toBeUndefined();
 
     expect(fixture.submitToolResult.mock.calls).toEqual([
       ["steered-call", { result: "Photos are added." }, undefined],
       ["call-1", { result: "Storage is fine." }, undefined],
     ]);
     expect(fixture.acknowledgeMark.mock.calls).toEqual([["provider-mark"]]);
+  });
+
+  it.each([
+    { label: "a stop of the active run", end: "stop" },
+    { label: "a turn cancellation", end: "cancel" },
+    { label: "a hang-up", end: "hang-up" },
+    { label: "a continuity reset", end: "reset" },
+  ])("drops an accepted final after $label", async ({ end }) => {
+    const fixture = await createSteeredPlaybackFixture();
+    fixture.speak();
+    void submitSteeredReply("Photos are added.", "run-1");
+    void submitResult(fixture.session, "call-1", { result: "Storage is fine." });
+    if (end === "stop") {
+      const relay = expectDefined(relaySessions.get(fixture.session.relaySessionId), "relay");
+      submitRelayAgentControlProviderResults(
+        relay,
+        { ok: true, mode: "cancel", providerResult: CANCELLED_RESULT } as never,
+        ensureActiveRelayTurnId(relay.id),
+      );
+    } else if (end === "cancel") {
+      void cancelTurn(
+        fixture.session,
+        ensureActiveRelayTurnId(fixture.session.relaySessionId),
+        "user",
+      );
+    } else if (end === "hang-up") {
+      void stopRelay(relayTarget(fixture.session));
+    } else {
+      resetContinuity(fixture.request);
+    }
+    await vi.advanceTimersByTimeAsync(12_000);
+
+    expect(
+      fixture.submitToolResult.mock.calls.filter(
+        ([, result]) => JSON.stringify(result) !== JSON.stringify(CANCELLED_RESULT),
+      ),
+    ).toEqual([]);
+    expect(eventPayloads(fixture.events, "error")).toEqual([]);
+  });
+
+  it("reports an accepted final that the provider refuses later", async () => {
+    const fixture = await createSteeredPlaybackFixture();
+    fixture.speak();
+    void submitSteeredReply("Photos are added.", "run-1");
+    fixture.submitToolResult
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error("offline"));
+    const final = { result: "Storage is fine." };
+    expect(submitResult(fixture.session, "call-1", final)).toBeUndefined();
+
+    fixture.acknowledge(fixture.playbackMark());
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(eventPayloads(fixture.events, "error")).toMatchObject([
+      {
+        message: RELAY_GENERIC_ERROR,
+        talkEvent: { type: "session.error", final: true },
+      },
+    ]);
+    // The call stays open, so the client may still answer it.
+    await submitResult(fixture.session, "call-1", final);
+    expect(fixture.submitToolResult).toHaveBeenCalledTimes(3);
+    expect(fixture.submitToolResult).toHaveBeenLastCalledWith("call-1", final, undefined);
+  });
+
+  it("accepts a final at once while the provider reconnects", async () => {
+    const acceptance = createDeferred();
+    const submitToolResult = vi.fn<RealtimeVoiceBridge["submitToolResult"]>();
+    submitToolResult.mockReturnValue(acceptance.promise);
+    const { captured, session } = await createRunRelay({
+      submitToolResult,
+      isConnected: () => false,
+    });
+    consultCall(captured.request, "call-1", "call-1", "Check the storage");
+    const final = { result: "Storage is fine." };
+
+    expect(submitResult(session, "call-1", final)).toBeUndefined();
+    expect(submitResult(session, "call-1", final)).toBeUndefined();
+    acceptance.resolve();
+    await nextEventLoopTurn();
+
+    expect(submitToolResult).toHaveBeenCalledExactlyOnceWith("call-1", final, undefined);
+    expect(relaySessions.get(session.relaySessionId)?.activeAgentToolCalls.size).toBe(0);
   });
 
   it.each([

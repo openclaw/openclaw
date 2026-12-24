@@ -307,6 +307,8 @@ export type RelaySession = {
   toolCalls: RelayToolCallLedger;
   providerToolCallIds: Map<string, string>;
   relayToolCallIdsByProviderId: Map<string, string>;
+  /** Client finals that were acknowledged before the provider took them. */
+  acceptedToolResults?: Set<string>;
   pendingFinalToolResults: Map<string, Promise<void>>;
   pendingProviderToolResults: Map<string, Promise<void>>;
   pendingWorkingToolResults: Map<string, Promise<void>>;
@@ -327,6 +329,8 @@ export type RelaySession = {
     runTranscript?: (run: () => boolean) => boolean;
   };
   failSession: (message: string) => void;
+  /** Tells the client about a provider error that leaves the session open. */
+  reportError: (error: unknown) => void;
 };
 
 export type CreateTalkRealtimeRelaySessionParams = {

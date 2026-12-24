@@ -323,21 +323,60 @@ type RelayToolResultParams = {
   signal?: AbortSignal;
 };
 
+/**
+ * Takes a result from the client. A final that has to wait is accepted at once, because clients
+ * give up on this call after a few seconds; the relay then sends it when its turn comes.
+ */
 export function submitTalkRealtimeRelayToolResult(
   params: RelayToolResultParams,
 ): void | Promise<void> {
   const session = getAgentRelaySession(params.relaySessionId, params.connId);
-  const runId = session.activeAgentToolCalls.get(params.callId)?.run.runId;
-  if (!runId || params.options?.willContinue === true) {
+  const { callId } = params;
+  if (params.options?.willContinue === true) {
     return submitRelayToolResult(params);
   }
-  const pendingReplies = session.pendingSteeredReplies?.get(runId);
-  if (pendingReplies && !session.toolCalls.hasCancelled(params.callId)) {
+  if (session.acceptedToolResults?.has(callId)) {
+    return;
+  }
+  const waits =
+    pendingRepliesBefore(session, callId) !== undefined || !session.bridge.bridge.isConnected();
+  const submission = submitRelayRunToolResult(params);
+  if (!submission || !waits) {
+    return submission;
+  }
+  const accepted = (session.acceptedToolResults ??= new Set<string>()).add(callId);
+  void submission
+    .catch((error: unknown) => {
+      session.context.logGateway.warn(
+        `failed to submit accepted realtime relay result: ${formatError(error)}`,
+      );
+      if (relaySessions.get(session.id) === session) {
+        session.reportError(error);
+      }
+    })
+    .finally(() => accepted.delete(callId));
+}
+
+/** The steered replies that have to reach the provider before the final of this call. */
+function pendingRepliesBefore(session: RelaySession, callId: string): Promise<unknown> | undefined {
+  const runId = session.activeAgentToolCalls.get(callId)?.run.runId;
+  return runId && !session.toolCalls.hasCancelled(callId)
+    ? session.pendingSteeredReplies?.get(runId)
+    : undefined;
+}
+
+/** Settles with the provider, so internal callers can rely on the order. */
+function submitRelayRunToolResult(params: RelayToolResultParams): void | Promise<void> {
+  const session = getAgentRelaySession(params.relaySessionId, params.connId);
+  const pendingReplies = pendingRepliesBefore(session, params.callId);
+  if (pendingReplies) {
     return pendingReplies.then(() =>
-      relaySessions.get(session.id) === session
-        ? submitTalkRealtimeRelayToolResult(params)
-        : undefined,
+      relaySessions.get(session.id) === session ? submitRelayRunToolResult(params) : undefined,
     );
+  }
+  const runId = session.activeAgentToolCalls.get(params.callId)?.run.runId;
+  if (!runId) {
+    return submitRelayToolResult(params);
   }
   const spoken = removeSpokenSteeredReplies(
     params.result,
@@ -430,7 +469,7 @@ export async function submitTalkRealtimeRelayRunResult(params: {
     }
     const superseded = isSuperseded();
     try {
-      await submitTalkRealtimeRelayToolResult({
+      await submitRelayRunToolResult({
         relaySessionId: session.id,
         connId: session.connId,
         callId,
@@ -856,7 +895,7 @@ export async function cancelTalkRealtimeRelayTurn(params: {
   scheduleRelayCancellationDeadline(session, { turnId, reason, terminalEpoch });
   void Promise.allSettled(
     [...rootCallIds].map(async (callId) => {
-      await submitTalkRealtimeRelayToolResult({
+      await submitRelayRunToolResult({
         relaySessionId: session.id,
         connId: session.connId,
         callId,

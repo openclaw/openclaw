@@ -666,6 +666,7 @@ export function createTalkRealtimeRelaySession(
     transcriptReadiness,
     runAuthority: params.runAuthority,
     failSession,
+    reportError: (error) => emitError(realtimeRelayIssue(publicError(error).message, "response")),
   };
   relayRef.current = relay;
   adoptTalkRealtimeRelaySession(relay, {
