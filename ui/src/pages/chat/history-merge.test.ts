@@ -778,3 +778,60 @@ it("keeps the cost card above a later pending row when the refresh ends at the c
   expect(pendingIndex).toBeGreaterThan(-1);
   expect(cardIndex).toBeLessThan(pendingIndex);
 });
+
+it("keeps the card after a live-subscription message that the snapshot confirms across a leaf advance", () => {
+  const owner = emptyPane();
+  const scope = branchScope("leaf-1");
+  const card = {
+    role: "system",
+    content: "Usage cost (partial)",
+    timestamp: 1,
+    __openclaw: { id: "usage-card-1", localPresentation: true },
+  };
+  const indexOfId = (id: string) =>
+    owner.chatMessages.findIndex((msg) => readSessionMessageIdentity(msg)?.id === id);
+
+  snapshot(owner, [persistedMessage("user", "seq-one", "srv-1", 1)], { scope });
+  projectLiveMessage(owner, persistedMessage("user", "seq-two", "srv-2", 2), scope);
+  publishMessages(owner, [...owner.chatMessages, card], { scope });
+  expect(indexOfId("usage-card-1")).toBeGreaterThan(indexOfId("srv-2"));
+
+  snapshot(
+    owner,
+    [
+      persistedMessage("user", "seq-one", "srv-1", 1),
+      persistedMessage("user", "seq-two", "srv-2", 2),
+      persistedMessage("user", "seq-three", "srv-3", 3),
+    ],
+    { scope: branchScope("leaf-2") },
+  );
+
+  expect(indexOfId("usage-card-1")).toBeGreaterThan(indexOfId("srv-2"));
+  expect(indexOfId("usage-card-1")).toBeLessThan(indexOfId("srv-3"));
+});
+
+it("keeps the card after a pending row that preceded it when the refresh ends at the card anchor", () => {
+  const owner = emptyPane();
+  const scope: SessionProjectionScope = {
+    sessionKey: "agent:main:shared",
+    sessionId: "shared-session",
+  };
+  const card = {
+    role: "system",
+    content: "Usage cost (partial)",
+    timestamp: 1,
+    __openclaw: { id: "usage-card-1", localPresentation: true },
+  };
+  const pendingMsg = message("user", "pending-pre", { idempotencyKey: "pending-pre:user" });
+  const indexOfId = (id: string) =>
+    owner.chatMessages.findIndex((msg) => readSessionMessageIdentity(msg)?.id === id);
+
+  snapshot(owner, [persistedMessage("user", "anchor", "srv-anchor", 1)], { scope });
+  reduceChat(owner, { type: "sendPending", runId: "pending-pre", message: pendingMsg });
+  publishMessages(owner, [...owner.chatMessages, card], { scope });
+  expect(owner.chatMessages.indexOf(pendingMsg)).toBeLessThan(indexOfId("usage-card-1"));
+
+  snapshot(owner, [persistedMessage("user", "anchor", "srv-anchor", 1)], { scope });
+
+  expect(owner.chatMessages.indexOf(pendingMsg)).toBeLessThan(indexOfId("usage-card-1"));
+});

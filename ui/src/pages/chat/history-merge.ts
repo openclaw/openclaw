@@ -449,9 +449,14 @@ export function getChatSessionProjection(
     if (cardIndex < 0) {
       return createSessionProjection(scope);
     }
-    const retained = current.entries
-      .slice(0, cardIndex + 1)
-      .filter((entry) => isLocalPresentationMessage(entry.message) || !entry.live);
+    const retained: SessionProjectionEntry[] = [];
+    for (const entry of current.entries.slice(0, cardIndex + 1)) {
+      retained.push(
+        isLocalPresentationMessage(entry.message) || !entry.live
+          ? entry
+          : { ...entry, live: false },
+      );
+    }
     return {
       ...createSessionProjection(scope),
       entries: retained,
@@ -773,8 +778,11 @@ function retainLocalPresentationEntryOrder(
     }
     let at = found;
     if (found < 0) {
-      const firstPending = withoutCard.findIndex((entry) => entry.pending);
-      at = firstPending < 0 ? withoutCard.length : firstPending;
+      const afterCard = new Set(previous.entries.slice(previousIndex + 1));
+      const firstPendingAfter = withoutCard.findIndex(
+        (entry) => entry.pending && afterCard.has(entry),
+      );
+      at = firstPendingAfter < 0 ? withoutCard.length : firstPendingAfter;
     }
     const next = [...withoutCard.slice(0, at), cardEntry, ...withoutCard.slice(at)];
     if (next.length === entries.length && next.every((entry, index) => entry === entries[index])) {
