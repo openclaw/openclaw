@@ -2,6 +2,7 @@ import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensit
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
 import { runCommandWithTimeout } from "../process/exec.js";
+import { isImmutableGitCommitRef } from "./git-commit-ref.js";
 import { resolveInstallWorkTimeoutMs } from "./install-mode-options.js";
 
 type GitSourceFailure = {
@@ -103,12 +104,22 @@ export async function acquireGitSource(params: {
     }
   }
 
-  if (params.recordCommit === false) {
+  const pin = isImmutableGitCommitRef(params.ref) ? params.ref?.toLowerCase() : undefined;
+  if (params.recordCommit === false && !pin) {
     return { ok: true };
   }
   const rev = await run(["git", "rev-parse", "HEAD"], params.repoDir);
   if (rev.code !== 0) {
     return await failure({ action: "resolve commit for", ...rev });
   }
-  return { ok: true, commit: normalizeOptionalString(rev.stdout) };
+  const commit = normalizeOptionalString(rev.stdout);
+  if (pin && commit?.toLowerCase() !== pin) {
+    return await failure({
+      action: "checkout",
+      stdout: "",
+      stderr:
+        "HEAD does not match the requested commit. Verify the repository URL and pinned commit before retrying.",
+    });
+  }
+  return params.recordCommit === false ? { ok: true } : { ok: true, commit };
 }
