@@ -1133,7 +1133,7 @@ src/gateway/worker-environments/session-attachment-service.ts	22
 src/gateway/worker-environments/session-attachment-session.ts	4
 src/gateway/worker-environments/session-attachment-store.ts	5
 src/gateway/worker-environments/session-placement-lifecycle.ts	6
-src/gateway/worker-environments/store-transitions.ts	3
+src/gateway/worker-environments/store-transitions.ts	2
 src/gateway/worker-environments/store-validation.ts	1
 src/gateway/worker-environments/store.kernel.ts	3
 src/gateway/worker-environments/transcript-commit-policy.ts	7
