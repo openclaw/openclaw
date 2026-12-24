@@ -36,8 +36,8 @@ To set up your first reminder, follow the [Automations quick start](/automation/
 
 ### Webhook results
 
-- A successful run with an empty summary skips the POST and records `deliverySuppressionReason: "empty"`. Execution errors still send the error event.
-- An HTTP 2xx records **Delivered**. An HTTP rejection records **Not delivered**. A lost or timed-out response records **Unknown** and is not retried.
+- A successful run with an empty summary skips the POST and records `deliverySuppressionReason: "empty"`. Execution errors send the error event; trigger script errors can only send a [failure alert](#failure-notifications).
+- HTTP 2xx records **Delivered**. A rejection records **Not delivered**. Lost or timed-out responses record **Unknown** and are not retried.
 - If a Gateway restart interrupts a script before delivery, OpenClaw tries once to send a `finished` / `error` event. The script is not rerun. Operator cancellation sends no event.
 
 ### Chat results

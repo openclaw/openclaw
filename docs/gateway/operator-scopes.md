@@ -180,7 +180,7 @@ Set `accessPolicyPlugin` to a plugin that must confirm each person's current acc
 
 ### Live reload
 
-Changes to `gateway.roles` and `gateway.auth.identityScopes` apply without a restart, and affected clients reconnect. Reducing a person's access also stops their running work. Restoring it does not resume that work.
+Changes to `gateway.roles` and `gateway.auth.identityScopes` apply without a restart, and affected clients reconnect. Work already running continues. Reduced access applies from the person's next message or run.
 
 ### Other people's sessions
 
@@ -192,7 +192,9 @@ People always own the sessions they create. `sessions.others` controls sessions 
 | `"invited"` | Visible only while the person is a member. Gateway-wide cost and meeting transcript archives are denied. |
 | `"view"`    | Read only. Shows complete shared transcripts, tool output included, from every agent.                    |
 | `"suggest"` | View, plus suggest messages.                                                                             |
-| `"write"`   | Take part. Drafts and incognito sessions stay private.                                                   |
+| `"write"`   | Take part, excluding drafts and incognito sessions.                                                      |
+
+Drafts are not a security boundary: people allowed unsandboxed commands can still read them. A role's [`sandbox: "required"`](#sandbox-requirement) blocks this for covered session commands; [exclusions apply](#sandbox-exclusions).
 
 The creator or an admin adds members directly or by an @mention in the chat. On `"view"` and `"suggest"` roles, a mention works only with `maxInvitedAccess`. Removing a member revokes access.
 
@@ -267,7 +269,7 @@ An invited collaborator can approve only requests from their own messages, and o
 
 ### OpenClaw ID member roles
 
-OpenClaw ID members use the role of their linked Gateway profile. An invitation assigns its role. Change it with `users.setRole` or in **Settings → Team → Roles**. A role change disconnects the person and stops their work.
+OpenClaw ID members use the role of their linked Gateway profile. An invitation assigns its role. Change it with `users.setRole` or in **Settings → Team → Roles**. Changes disconnect the person; [lowering the role](/concepts/multi-user#lowering-someones-role) stops their work.
 
 Turning on OpenClaw ID adds any missing preset below and keeps your own roles. This rewrites the config file as JSON and removes its comments, even with `gateway.reload.mode: "off"`. Restart the Gateway if the OpenClaw ID status asks for it.
 
@@ -344,7 +346,7 @@ Configure these paths before you admit people you do not trust with the host.
 - Code Mode with the default `node` executor runs in the Gateway process. Use the [QuickJS executor](/tools/code-mode/executors#choose-an-executor).
 - [CLI backends](/gateway/cli-backends) such as Claude CLI run their own tools on the Gateway host. Exclude them with `modelPolicy`.
 - A role with `operator.write` or `operator.admin` can run commands on a paired node with `node.invoke`. Node policy and approvals still apply. The guest preset lacks these scopes.
-- `sessions.others: "view"` shows complete shared transcripts. Keep sensitive work in drafts.
+- `sessions.others: "view"` shows complete shared transcripts.
 - GitHub publication uses the shared account. See [Workflow and CI changes](/gateway/config-tools/github-identity#workflow-and-ci-changes).
 
 ### Scope ceiling

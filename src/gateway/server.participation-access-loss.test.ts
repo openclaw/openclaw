@@ -2,10 +2,12 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, assert, expect, it, vi } from "vitest";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { listRunningSessions } from "../agents/bash-process-registry.js";
 import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { createAgentRunDirectAbortError } from "../agents/run-termination.js";
 import * as descendants from "../agents/subagents/cancel-descendants.js";
 import * as agentExecution from "../auto-reply/reply/agent-runner-execution.js";
+import { getFollowupQueueDepth } from "../auto-reply/reply/queue/enqueue.js";
 import { enqueueSessionEventForHost } from "../auto-reply/reply/session-event-handoff.js";
 import { loadTranscriptEvents } from "../config/sessions/session-accessor.js";
 import * as withdrawal from "../config/sessions/session-pending-input-withdrawal.js";
@@ -15,6 +17,7 @@ import {
   getGatewayContextResolver,
   withPluginRuntimeGatewayRequestScope,
 } from "../plugins/runtime/gateway-request-scope.js";
+import { getProcessSupervisor } from "../process/supervisor/index.js";
 import { findSessionControllerOperationByRunId } from "../sessions/session-controller.queries.js";
 import {
   getRpcSource,
@@ -25,12 +28,14 @@ import {
 import { hasReplyOperationExecutionStarted } from "../sessions/session-controller.state.js";
 import { STOPPED_PARTIAL_MODEL_TAG } from "../shared/transcript-only-openclaw-assistant.js";
 import type * as ChatAbortLifecycle from "./chat-abort-lifecycle-internal.js";
+import { stopWorkStartedBy } from "./chat-abort-stop-work.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import { withInvitedGuestGateway } from "./guest-session-access.test-support.js";
 import * as abortMetadata from "./server-methods/chat-aborted-partial.js";
 import * as ChatInject from "./server-methods/chat-inject.js";
 import * as chatDispatch from "./server-methods/chat-send-agent-dispatch.js";
 import * as transcriptPersistence from "./server-methods/chat-transcript-persistence.js";
+import type { GatewayRequestContext } from "./server-methods/types.js";
 import {
   chatEvents,
   holdReplies,
@@ -776,7 +781,7 @@ it("stops nothing on an equal access write or a role upgrade, the lowered sessio
   );
 });
 
-it("stops a worker and a woken turn running with a lowered person's rights, and nobody else's", async ({
+it("stops a worker, a woken turn and an automation running with a lowered person's rights, and nobody else's", async ({
   signal,
 }) => {
   await withInvitedGuestGateway(
@@ -786,7 +791,13 @@ it("stops a worker and a woken turn running with a lowered person's rights, and 
       const reply = fixture.providerReplies.reply!;
       fixture.providerReplies.reply = (body, response) => {
         const start = /Start (hold-[a-z-]+) in ([a-z0-9:-]+)/.exec(body);
-        if (!start || body.includes("Generate a concise session title")) {
+        const automation = /Reply to hold-([a-z]+)-automation/.exec(body);
+        if (automation && !body.includes("function_call_output")) {
+          writeToolCall(response, "exec", {
+            command: `echo ${automation[1]}; sleep 300`,
+            background: true,
+          });
+        } else if (!start || body.includes("Generate a concise session title")) {
           reply(body, response);
         } else if (body.includes("function_call_output")) {
           writeOpenAiResponsesText(response, { text: "Done.", messageId: "m", responseId: "r" });
@@ -798,6 +809,8 @@ it("stops a worker and a woken turn running with a lowered person's rights, and 
           });
         }
       };
+      const automations = new Map<string, string>();
+      let gatewayContext: GatewayRequestContext | undefined;
       try {
         for (const [who, name] of [
           ["invited", "carol"],
@@ -824,10 +837,12 @@ it("stops a worker and a woken turn running with a lowered person's rights, and 
           await until(() => replies.held(`hold-${name}-worker`), `${name}'s worker`);
           const [source] = listRpcSourceEntries();
           assert.isDefined(source);
+          const resolveGatewayContext = getGatewayContextResolver(source[1].input);
+          gatewayContext = resolveGatewayContext?.();
           const sessionKey = await create();
           await withPluginRuntimeGatewayRequestScope(
             {
-              resolveGatewayContext: getGatewayContextResolver(source[1].input),
+              resolveGatewayContext,
               isWebchatConnect: () => false,
             },
             async () => {
@@ -838,10 +853,48 @@ it("stops a worker and a woken turn running with a lowered person's rights, and 
               });
             },
           );
+          const { id } = await fixture[who].request<{ id: string }>(
+            "cron.add",
+            {
+              name: `${name} automation`,
+              agentId: "main",
+              schedule: { kind: "every", everyMs: 86_400_000 },
+              sessionTarget: "isolated",
+              wakeMode: "now",
+              delivery: { mode: "none" },
+              payload: { kind: "agentTurn", message: `Reply to hold-${name}-automation` },
+            },
+            { signal },
+          );
+          automations.set(name, id);
+          await fixture[who].request("cron.run", { id, mode: "force" }, { signal });
         }
         const held = (name: string) =>
-          ["worker", "wake"].map((work) => replies.held(`hold-${name}-${work}`));
+          ["worker", "wake", "automation"].map((work) => replies.held(`hold-${name}-${work}`));
+        const commandRunning = (name: string) =>
+          listRunningSessions().some((session) => session.command.includes(`echo ${name}`));
         await until(() => [...held("carol"), ...held("alice")].every(Boolean), "running work");
+        await startHeld(fixture, signal, "sender", "agent:main:main", "hold-main-chat");
+        await until(() => replies.held("hold-main-chat"), "Alice's reply in the main chat");
+        const { id: waitingId } = await fixture.invited.request<{ id: string }>(
+          "cron.add",
+          {
+            name: "carol waiting",
+            agentId: "main",
+            schedule: { kind: "every", everyMs: 86_400_000 },
+            sessionTarget: "main",
+            wakeMode: "now",
+            payload: { kind: "systemEvent", text: "Reply to hold-carol-waiting" },
+          },
+          { signal },
+        );
+        automations.set("waiting", waitingId);
+        await fixture.invited.request("cron.run", { id: waitingId, mode: "force" }, { signal });
+        await until(
+          () => getFollowupQueueDepth("agent:main:main") === 1,
+          "Carol's automation waiting for the main chat",
+        );
+        expect(["carol", "alice"].map(commandRunning)).toEqual([true, true]);
 
         await fixture.sender.request(
           "users.setRole",
@@ -849,19 +902,70 @@ it("stops a worker and a woken turn running with a lowered person's rights, and 
           { signal },
         );
         await until(() => !held("carol").some(Boolean), "Carol's work stopped");
-        expect(held("alice")).toEqual([true, true]);
+        expect(held("alice")).toEqual([true, true, true]);
+        await until(() => !commandRunning("carol"), "Carol's background command stopped");
+        expect(commandRunning("alice")).toBe(true);
+        const lastRun = async (name: string) =>
+          (
+            await fixture.sender.request<{ entries: { error?: string }[] }>(
+              "cron.runs",
+              { id: automations.get(name), limit: 1 },
+              { signal },
+            )
+          ).entries[0];
+        const expectStopReason = (name: string) =>
+          vi.waitFor(
+            async () =>
+              expect((await lastRun(name))?.error).toContain(
+                "the role of the person this automation runs as was lowered",
+              ),
+            { timeout: 10_000 },
+          );
+        await expectStopReason("carol");
+        expect(await lastRun("alice")).toBeUndefined();
+        expect(await lastRun("waiting")).toBeUndefined();
+
+        replies.release("hold-main-chat");
+        await until(() => replies.held("hold-carol-waiting"), "the waiting automation to run");
+        await fixture.sender.request(
+          "users.setRole",
+          { profileId: fixture.carol.id, role: "guest" },
+          { signal },
+        );
+        await expectStopReason("waiting");
+
+        const { profile } = await fixture.sender.request<{ profile: { id: string } }>(
+          "users.self",
+          {},
+          { signal },
+        );
+        await stopWorkStartedBy(gatewayContext!, {
+          profileId: profile.id,
+          stopReason: "access-removed",
+        });
+        expect(held("alice")).toEqual([false, false, true]);
+        expect(commandRunning("alice")).toBe(true);
       } finally {
+        replies.release("hold-main-chat");
+        replies.release("hold-carol-waiting");
         for (const name of ["alice", "carol"]) {
+          replies.release(`hold-${name}-automation`);
           replies.release(`hold-${name}-worker`);
           replies.release(`hold-${name}-wake`);
+        }
+        for (const session of listRunningSessions()) {
+          getProcessSupervisor().cancel(session.id, "manual-cancel");
         }
       }
     },
     {
+      cronEnabled: true,
       carolRole: "administrator",
+      invitedScopes: ["operator.admin"],
       tools: {
         profile: "minimal",
-        alsoAllow: ["sessions_send"],
+        alsoAllow: ["sessions_send", "exec", "process"],
+        exec: { host: "gateway", security: "full", ask: "off" },
         sessions: { visibility: "all" },
       },
     },
