@@ -636,7 +636,11 @@ export type SessionControllerMailbox = {
 };
 
 export type SessionControllerSourceAdapter = {
-  readonly channelMessage?: SessionAbortTargetCutoff & { channel?: string; accountId?: string };
+  readonly channelMessage?: SessionAbortTargetCutoff & {
+    channel?: string;
+    accountId?: string;
+    chatId?: string;
+  };
   admittedOperatorAuthority?: AdmittedRunOperatorAuthority;
   /** Sender ceiling of the admitted run, kept for restart recovery. */
   permissionCeiling?: SessionPermissionMode;

@@ -238,17 +238,25 @@ function combineChannelStopCaptures(
 
 export function prepareChannelStop(ctx: MsgContext) {
   const messageIdentity = resolveAbortCutoffFromContext(ctx);
+  const sentAt = messageIdentity?.timestamp;
+  const cutoffTimestamp =
+    sentAt !== undefined && sentAt === ctx.ProviderMessageTimestamp && sentAt % 1000 === 0
+      ? sentAt + 999
+      : sentAt;
   const channel = ctx.Surface ?? ctx.Provider ?? ctx.OriginatingChannel;
   const isNewer = (input: SessionControllerInput) => {
     const message = input.sourceAdapter?.channelMessage;
     if (!message || !messageIdentity) {
       return false;
     }
-    const sameChannel = message.channel === channel && message.accountId === ctx.AccountId;
+    const sameChat =
+      message.channel === channel &&
+      message.accountId === ctx.AccountId &&
+      message.chatId === ctx.ChatId;
     return (
       isMessageAtOrBeforeAbortCutoff({
-        cutoffMessageSid: sameChannel ? messageIdentity.messageSid : undefined,
-        cutoffTimestamp: messageIdentity.timestamp,
+        cutoffMessageSid: sameChat ? messageIdentity.messageSid : undefined,
+        cutoffTimestamp,
         messageSid: message.messageSid,
         timestamp: message.timestamp,
       }) === false
@@ -256,6 +264,7 @@ export function prepareChannelStop(ctx: MsgContext) {
   };
   return {
     messageIdentity,
+    cutoffTimestamp,
     hasNewerReply: (capture: ChannelStopCapture) =>
       capture.controller.activeInputs.some((input) => input.claim?.operation && isNewer(input)),
     cancelInput: (input: SessionControllerInput, cancel: () => boolean) =>
@@ -581,16 +590,11 @@ export async function executeFastAbortRequest(
               return false;
             }
             const route = readConversationBindingRouteFacts(ctx);
-            const sentAt = stop.messageIdentity?.timestamp;
-            const bindingCutoff =
-              sentAt !== undefined && sentAt === ctx.ProviderMessageTimestamp && sentAt % 1000 === 0
-                ? sentAt + 999
-                : sentAt;
             if (
               stop.hasNewerReply(mainCapture) ||
               (route?.kind === "agent" &&
-                bindingCutoff !== undefined &&
-                route.boundAt > bindingCutoff &&
+                stop.cutoffTimestamp !== undefined &&
+                route.boundAt > stop.cutoffTimestamp &&
                 normalizeStoreSessionKey(route.targetSessionKey) === resolvedTargetKey)
             ) {
               staleTarget = true;
@@ -605,7 +609,7 @@ export async function executeFastAbortRequest(
                     cfg,
                     ...bindingContext,
                     activeSessionKey: commandSessionKey,
-                    boundAtOrBeforeMs: bindingCutoff,
+                    boundAtOrBeforeMs: stop.cutoffTimestamp,
                     skipConfiguredFallbackWhenActiveSessionNonAcp: false,
                     fallbackToActiveAcpWhenUnbound: false,
                   })

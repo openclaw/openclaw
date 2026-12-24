@@ -216,6 +216,7 @@ export async function prepareReplySourceInput(
       channelMessage: {
         channel: ctx.Surface ?? ctx.Provider ?? ctx.OriginatingChannel,
         accountId: ctx.AccountId,
+        chatId: ctx.ChatId,
         messageSid: ctx.MessageSidFull ?? ctx.MessageSid,
         timestamp: ctx.Timestamp,
       },

@@ -113,6 +113,8 @@ describe("abort handling", () => {
     commandSource?: "native" | "text";
     targetSessionKey?: string;
     messageSid?: string;
+    chatId?: string;
+    providerMessageTimestamp?: number;
     timestamp?: number;
     body?: string;
   }) {
@@ -131,6 +133,8 @@ describe("abort handling", () => {
         CommandAuthorized: true,
         Provider: "telegram",
         Surface: "telegram",
+        ChatId: params.chatId,
+        ProviderMessageTimestamp: params.providerMessageTimestamp,
         From: from,
         To: to,
         ...(params.sessionKey ? { SessionKey: params.sessionKey } : {}),
@@ -282,32 +286,36 @@ describe("abort handling", () => {
   });
 
   it("keeps the next channel message when a delayed native stop reaches the queue", async () => {
-    const sessionKey = "agent:main:telegram:direct:123";
+    const sessionKey = "agent:main:main";
     const { cfg, start, stop } = await storedSession(sessionKey);
     const active = start();
-    const prepare = async (id: string) => {
+    const prepare = async (ctx: Parameters<typeof prepareReplySourceInput>[0]) => {
       const { input } = await prepareReplySourceInput(
-        { SessionKey: sessionKey, Provider: "telegram", MessageSid: id, Timestamp: 1000 },
+        { SessionKey: sessionKey, Provider: "telegram", ChatId: "123", Timestamp: 1000, ...ctx },
         cfg,
         undefined,
       );
       onTestFinished(() => retireUnadoptedReplySource(input));
       return input?.abortSignal;
     };
-    const older = await prepare("41");
-    const newer = await prepare("43");
+    const otherChat = await prepare({ ChatId: "456", MessageSid: "900" });
+    const slack = await prepare({ Provider: "slack", ChatId: "D123", Timestamp: 1250 });
+    const newer = await prepare({ MessageSid: "43" });
 
     const result = await stop({
       commandSource: "native",
       sessionKey: "agent:main:telegram:slash:123",
       targetSessionKey: sessionKey,
+      chatId: "123",
+      providerMessageTimestamp: 1000,
       messageSid: "42",
       timestamp: 1000,
     });
 
-    expect(result).toMatchObject({ aborted: true, queuedCancelled: 1 });
+    expect(result).toMatchObject({ aborted: true, queuedCancelled: 2 });
     expect(active.cancel).toHaveBeenCalledOnce();
-    expect(older?.aborted).toBe(true);
+    expect(otherChat?.aborted).toBe(true);
+    expect(slack?.aborted).toBe(true);
     expect(newer?.aborted).toBe(false);
   });
 
