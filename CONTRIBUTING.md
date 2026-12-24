@@ -23,6 +23,13 @@ OpenClaw people page: https://www.openclaw.org/people
 4. **Test/CI-only PRs for known `main` failures** → Don't open a PR. The Maintainer team is already tracking those failures, and PRs that only tweak tests or CI to chase them will be closed unless they are required to validate a new fix.
 5. **Questions and setup help** → [Official OpenClaw support](https://community.openclaw.ai/)
 
+## Cloning
+
+For a development checkout, follow the [README development instructions](README.md#development).
+The clone includes the default branch’s full commit history. Git downloads older file contents when you need them.
+
+If you use the maintainer PR tools, follow the [workspace setup instructions](contributing/reference/scripts/pr-tooling.md#qualify-the-workspace-before-review).
+
 ## Issue, PR, and Contact Routing
 
 Start from this routing map before creating GitHub items:
@@ -121,10 +128,9 @@ must declare their own development dependencies rather than rely on hoisting.
   - For targeted shared-surface work, use `pnpm test:contracts:channels` or `pnpm test:contracts:plugins`
   - These commands also cover the shared integration/smoke files that the default unit lane skips
   - For broader runtime changes, select focused tests that cover the touched contracts; PR CI runs the wider lanes (`pnpm test:extensions`, `pnpm test:channels`, or `pnpm test`) before landing
-- If you touched bundled-plugin boundaries in shared code, run the matching inventories:
-  - `node --import tsx scripts/check-src-extension-import-boundary.mts --json` for `src/**`
-  - `node --import tsx scripts/check-sdk-package-extension-import-boundary.mts --json` for `src/plugin-sdk/**` and `packages/**`
-  - `node --import tsx scripts/check-test-helper-extension-import-boundary.mts --json` for `test/helpers/**`
+- If you changed how shared code imports bundled plugins, run the relevant check:
+  - `pnpm lint:plugins:no-extension-imports` for bundled-plugin imports in `src/plugins/**` or imports of Skill Workshop from core, the UI, or packages.
+  - `node --import ./scripts/tsx.mjs scripts/check-test-helper-extension-import-boundary.mts --json` for `test/helpers/**` and `src/channels/plugins/contracts/test-helpers/**`.
 - Shared test helpers must use `src/test-utils/bundled-plugin-public-surface.ts` instead of repo-relative `extensions/**` imports. Keep plugin-local deep mocks inside the owning bundled plugin package.
 - Local review is strongly encouraged for contributors: use autoreview or optional local ClawSweeper. Follow the [local review route](https://github.com/openclaw/openclaw/blob/main/contributing/reference/pull-request-review-flow.md#local-review-before-a-pr) for public setup, maintainer requirements, and review evidence. Address actionable findings before asking for review.
 - Do not submit refactor-only PRs unless a maintainer explicitly requested that refactor for an active fix or deliverable.

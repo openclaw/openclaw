@@ -106,6 +106,12 @@ describe("channelsLogsCommand", () => {
 
   it.each([
     {
+      label: "channel auto-reply module",
+      channel: "telegram",
+      shadow: { module: "telegram-auto-reply-archive" },
+      match: { module: "telegram-auto-reply" },
+    },
+    {
       label: "nested channel runtime module",
       channel: "discord",
       shadow: { module: "channels/discord-archive/send" },
