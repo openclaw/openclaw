@@ -48,6 +48,7 @@ import {
 } from "./tools/gateway-caller-context.js";
 
 const DEFAULT_FOREGROUND_MS = 10_000;
+const MAX_RESULT_CHARS = 800_000;
 
 type McpTaskResult = Awaited<ReturnType<McpTaskFollower>>;
 
@@ -207,7 +208,7 @@ export async function followMcpTask(
         settled.resolve(result);
       }
       const text = session.backgrounded ? await renderResult(result, session) : "";
-      session.maxOutputChars += text.length;
+      session.maxOutputChars += Math.min(text.length, MAX_RESULT_CHARS);
       if (result.isError) {
         await finish(failure(text));
       } else {
