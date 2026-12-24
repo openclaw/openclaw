@@ -526,6 +526,12 @@ describe("barnacle-auto-response", () => {
     expect(
       classifyPullRequestCandidateLabels(change, [
         manifest,
+        file("extensions/example/runtime-api.ts", "modified"),
+      ]),
+    ).toEqual([]);
+    expect(
+      classifyPullRequestCandidateLabels(change, [
+        manifest,
         file("extensions/example/index.ts", "added"),
       ]),
     ).toEqual([candidateLabels.externalPluginCandidate]);

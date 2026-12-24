@@ -491,6 +491,7 @@ export function classifyPullRequestCandidateLabels(pullRequest, files) {
 
   if (
     !clearDesignContext &&
+    files.every((file) => file.status === "added") &&
     isStandaloneSubmission(files, /^extensions\/[^/]+\/openclaw\.plugin\.json$/i)
   ) {
     labelsToAdd.push(candidateLabels.externalPluginCandidate);
