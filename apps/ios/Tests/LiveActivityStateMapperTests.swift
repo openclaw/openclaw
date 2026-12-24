@@ -166,7 +166,7 @@ struct LiveActivityStateMapperTests {
     }
 
     @MainActor
-    @Test func `an untitled chat is captioned with the agent and a titled chat keeps its title`() async throws {
+    @Test func `the caption is the chat's given name and otherwise the agent`() async throws {
         let app = NodeAppModel()
         defer { app.voiceWake.stop() }
         app.enterScreenshotFixtureMode()
@@ -187,6 +187,14 @@ struct LiveActivityStateMapperTests {
         model.sessions[0].autoLabel = "Fix login redirect"
         let titled = try caption()
         #expect(titled == "Fix login redirect")
+        model.sessions[0].autoLabel = nil
+        model.sessions[0].derivedTitle = "Plan a picnic for Saturday"
+        let transcriptTitled = try caption()
+        #expect(transcriptTitled == "Molty")
+        model.sessions[0].derivedTitle = nil
+        model.sessions[0].subject = "Weekend hikers"
+        let subjectTitled = try caption()
+        #expect(subjectTitled == "Molty")
     }
 
     @Test func `a turn without a step yet is thinking`() throws {
