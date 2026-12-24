@@ -151,7 +151,13 @@ it("keeps provider speech separate from answer ownership and completed-work roll
   expect(collapseCompletedTurnWork(groups, { sessionKey, runWorking: false })).toEqual(groups);
 });
 
-it("keeps stopped non-OpenAI turns out of the completed-work fold", () => {
+it.each([
+  {
+    name: "stopped partial reply",
+    terminal: { stopReason: "aborted", openclawAbort: { aborted: true } },
+  },
+  { name: "failed partial reply", terminal: { stopReason: "error" } },
+])("keeps a non-OpenAI $name out of the completed-work fold", ({ terminal }) => {
   const provider = { provider: "clawrouter", model: "anthropic/claude-opus-5-5" };
   const messages = [
     message("user", "Inspect the layout", 1),
@@ -162,8 +168,7 @@ it("keeps stopped non-OpenAI turns out of the completed-work fold", () => {
     tool("read", 3),
     message("assistant", "I started inspecting the layout.", 4, {
       ...provider,
-      stopReason: "aborted",
-      openclawAbort: { aborted: true },
+      ...terminal,
     }),
   ];
   const groups = cachedGroups(messages);
@@ -321,6 +326,42 @@ it("folds non-OpenAI reasoning work while keeping a mixed reasoning and answer m
   expect(JSON.stringify(collapsed[1])).toContain("Confirming the fix.");
   expect(JSON.stringify(collapsed[1])).not.toContain("The layout is fixed.");
   expect(JSON.stringify(collapsed[2])).not.toContain("Confirming the fix.");
+});
+
+it("keeps persisted attachments on the visible mixed-message reply", () => {
+  const provider = { provider: "clawrouter", model: "anthropic/claude-opus-5-5" };
+  const attachment = {
+    path: "/tmp/diagram.png",
+    contentType: "image/png",
+    fileName: "diagram.png",
+  };
+  const messages = [
+    message("user", "Review the diagram.", 1),
+    message(
+      "assistant",
+      [
+        { type: "thinking", thinking: "Checking the diagram." },
+        { type: "text", text: "The diagram is correct." },
+      ],
+      2,
+      { ...provider, __openclaw: { media: [attachment] } },
+    ),
+  ];
+  const groups = groupHistory(messages, true);
+  const collapsed = collapseCompletedTurnWork(groups, { sessionKey, runWorking: false });
+  expect(collapsed).toMatchObject([
+    { kind: "group", role: "user" },
+    {
+      kind: "work-group",
+      groups: [{ messages: [{ message: { content: [{ type: "thinking" }] } }] }],
+    },
+    {
+      kind: "group",
+      messages: [{ message: { content: [{ type: "text", text: "The diagram is correct." }] } }],
+    },
+  ]);
+  expect(JSON.stringify(collapsed[1])).not.toContain("diagram.png");
+  expect(JSON.stringify(collapsed[2])).toContain("diagram.png");
 });
 
 it("preserves malformed user content", () => {
