@@ -113,12 +113,12 @@ it("keeps independent lessons when a date fails and checkpoints only after repai
   await expect(
     f.stopAt("after-accept").finishConversation(window("fact"), accessFor(f.owner, true), through),
   ).rejects.toThrow("interrupted");
-  const blocked = await f.service
-    .plan_conversations({ sources: [{ sessionKey, updatedAt: through }] }, f.owner)
-    .then(
-      () => "",
-      (error: unknown) => (error instanceof Error ? error.message : String(error)),
-    );
+  let blocked = "";
+  try {
+    await f.service.plan_conversations({ sources: [{ sessionKey, updatedAt: through }] }, f.owner);
+  } catch (error) {
+    blocked = error instanceof Error ? error.message : String(error);
+  }
   const requestId = /\b[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\b/.exec(blocked)?.[0];
   expect(requestId).toBeDefined();
   expect(
