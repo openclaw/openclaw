@@ -909,7 +909,7 @@ it.each(["browser", "cancelled", "gateway"] as const)(
         }),
       },
       new Set([client.connId]),
-      { dropIfSlow: false },
+      { dropIfSlow: true },
     );
     expect(broadcast).toHaveBeenCalledBefore(mocks.runEmbeddedAgent);
   },

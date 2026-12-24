@@ -93,7 +93,7 @@ export function createTalkClientGatewayControlOwner(
         "talk.event",
         { voiceSessionId: params.voiceSessionId, talkEvent },
         new Set([params.connId]),
-        { dropIfSlow: talkEvent.type !== "tool.call" && talkEvent.final !== true },
+        { dropIfSlow: talkEvent.final !== true },
       ),
     captureBridgeEvents: false,
   });
