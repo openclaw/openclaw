@@ -1383,6 +1383,8 @@ forensic corrupt databases, operator backups, and unmanifested artifacts stay
 protected by default. Old manifests are verified offline where possible; missing evidence
 is a reason to retain an artifact. Automatic post-update retirement uses these
 same eligibility rules, without adopting historical originals.
+Cleanup keeps imported originals marked `chats-not-in-database` when it cannot
+confirm their chats in the agent database. This includes chats you deleted.
 Immutable release-retention inspection is separate from this migration-backup
 cleanup and remains gated on a compatible serving bridge. Its descriptor policy
 and release-generation inventory record ownership without deleting directories

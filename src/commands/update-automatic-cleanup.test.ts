@@ -10,6 +10,8 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { writeFixtureJsonSync } from "../cli/cli-fixtures.test-support.js";
 import { automaticallyCleanUpdateRecovery } from "../cli/update-cli/automatic-cleanup.js";
 import { prepareUpdateCommandTerminalResult } from "../cli/update-cli/update-command-terminal.js";
+import { upsertSessionEntryCore } from "../config/sessions/session-accessor.sqlite-entry.js";
+import { appendTranscriptMessage } from "../config/sessions/session-accessor.sqlite-transcript-write.js";
 import { finalizeRestartUpdateRun } from "../gateway/server-restart-update-run.js";
 import { cleanupGatewayUpdateRecovery } from "../gateway/update-automatic-cleanup.js";
 import { readGatewayLockProcessNamespace } from "../infra/gateway-lock-payload.js";
@@ -39,6 +41,8 @@ import type { UpdateRunPhase, UpdateRunRecord } from "../infra/update-run-record
 import * as updateRunWrites from "../infra/update-run-write.async.js";
 import type { UpdateRunResult } from "../infra/update-runner-types.js";
 import { defaultRuntime } from "../runtime.js";
+import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db-lifecycle.js";
+import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.js";
@@ -48,7 +52,10 @@ import {
 } from "./doctor-migration-backup-artifacts.js";
 import { inspectSessionSqliteRecovery } from "./doctor-session-sqlite-recovery-inventory.js";
 import { retireSessionSqliteRecovery } from "./doctor-session-sqlite-retirement.js";
-import { useDoctorSessionSqliteTestFixture } from "./doctor-session-sqlite.test-support.js";
+import {
+  runPublicSessionSqlite,
+  useDoctorSessionSqliteTestFixture,
+} from "./doctor-session-sqlite.test-support.js";
 import { withDoctorSqliteMaintenanceLock } from "./doctor-sqlite-maintenance-lock.js";
 import { cleanupCompletedUpdateRecovery } from "./update-automatic-cleanup.js";
 import { createMissingConfigRecoveryManifest } from "./update-recovery-manifest.test-support.js";
@@ -141,8 +148,16 @@ async function fail(runId: string, at: number) {
   expect(getUpdateRun(runId, { env })?.status).toBe("failed");
   return result;
 }
-async function recoveryFixture() {
-  const fixture = await createVerifiedRecoveryStore();
+function verifyHealthy(runId: string) {
+  const ready = { serviceRunning: true, versionMatch: true, settled: true, readyz: true };
+  recordUpdateRunVerification(
+    runId,
+    { ...ready, channelsReady: true, coreReady: true, pluginErrors: [] },
+    { env },
+  );
+}
+async function recoveryFixture(beforeImport?: Parameters<typeof createVerifiedRecoveryStore>[1]) {
+  const fixture = await createVerifiedRecoveryStore(undefined, beforeImport);
   env = fixture.store.env;
   stateDir = fixture.store.stateDir;
   return fixture;
@@ -911,3 +926,115 @@ it.each(["intent", "unlink-pending", "retained"] as const)(
     }
   },
 );
+
+const openAgentDatabase = async () => {
+  openOpenClawAgentDatabase({ agentId: "main", env });
+};
+const addChat = (sessionId: string) => async (storePath: string) => {
+  await upsertSessionEntryCore(
+    { agentId: "main", sessionKey: "agent:main:main", storePath, env },
+    { sessionId, updatedAt: now },
+  );
+};
+const recreateChat = async (storePath: string) => {
+  const scope = { agentId: "main", sessionKey: "agent:main:main", storePath, env };
+  await addChat("session-1")(storePath);
+  await appendTranscriptMessage(
+    { ...scope, sessionId: "session-1" },
+    { message: { role: "user", content: "new" } },
+  );
+};
+const rolledBackDatabases = [
+  { state: "an empty database", rebuild: openAgentDatabase },
+  { state: "only a new chat", rebuild: addChat("chat-after-rollback") },
+  { state: "only some of the chats", rebuild: addChat("session-1") },
+  {
+    state: "the only chat recreated under its old ID",
+    rebuild: recreateChat,
+    beforeImport: undefined,
+  },
+];
+const cleanupCases = ["automatic", "explicit"].flatMap((mode) =>
+  rolledBackDatabases.map((database) => ({ mode, state: database.state, database })),
+);
+it.each(cleanupCases)(
+  "$mode cleanup keeps every imported original when a rollback leaves $state",
+  async ({ mode, database }) => {
+    const fixture = await recoveryFixture(
+      "beforeImport" in database ? database.beforeImport : addSecondLegacyChat,
+    );
+    const originals = originalBytes(fixture);
+    await closeOpenClawAgentDatabasesAsync();
+    for (const suffix of ["", "-wal", "-shm"]) {
+      fs.rmSync(`${fixture.target.sqlitePath}${suffix}`, { force: true });
+    }
+    await database.rebuild(fixture.target.storePath);
+    await closeOpenClawAgentDatabasesAsync();
+    expect(fs.existsSync(fixture.target.sqlitePath)).toBe(true);
+
+    if (mode === "automatic") {
+      const { runId } = capturedRun(now);
+      verifyHealthy(runId);
+      await complete(runId, now + 1);
+    } else {
+      const item = (await cleanUp())(fixture.archivePath);
+      expect(item).toMatchObject({ outcome: "protected", reason: "chats-not-in-database" });
+      expect(item?.detail).toContain("Chats you deleted are counted too.");
+    }
+
+    expectOriginals(originals);
+    await closeOpenClawStateDatabaseAsync();
+    const restored = await runPublicSessionSqlite(fixture.store, "restore");
+    expect(restored.exitCode, JSON.stringify(restored.report.targets)).toBe(0);
+    for (const move of fixture.target.completedMoves) {
+      expectBytesEqual(
+        fs.readFileSync(move.sourcePath),
+        originals.get(move.archivePath)!,
+        move.sourcePath,
+      );
+    }
+  },
+);
+it("still removes an imported original after its chat continued", async () => {
+  const fixture = await recoveryFixture();
+  await appendTranscriptMessage(
+    {
+      agentId: "main",
+      sessionKey: "agent:main:main",
+      sessionId: "session-1",
+      storePath: fixture.target.storePath,
+      env,
+    },
+    { message: { role: "user", content: "continued" } },
+  );
+  await closeOpenClawAgentDatabasesAsync();
+  const { runId } = capturedRun(now);
+  verifyHealthy(runId);
+  await complete(runId, now + 1);
+  expect(fs.existsSync(fixture.archivePath)).toBe(false);
+});
+it("keeps imported originals when the agent database cannot be read", async () => {
+  const fixture = await recoveryFixture();
+  const originals = originalBytes(fixture);
+  await closeOpenClawAgentDatabasesAsync();
+  for (const suffix of ["-wal", "-shm"]) {
+    fs.rmSync(`${fixture.target.sqlitePath}${suffix}`, { force: true });
+  }
+  fs.writeFileSync(fixture.target.sqlitePath, "not a database");
+  expect((await cleanUp())(fixture.archivePath)?.outcome).not.toBe("removed");
+  expectOriginals(originals);
+});
+function addSecondLegacyChat(store: Awaited<ReturnType<typeof recoveryFixture>>["store"]) {
+  const entries = JSON.parse(fs.readFileSync(store.storePath, "utf8"));
+  entries["agent:main:second"] = {
+    ...entries["agent:main:main"],
+    sessionId: "session-2",
+    sessionFile: "session-2.jsonl",
+  };
+  fs.writeFileSync(store.storePath, JSON.stringify(entries));
+  fs.writeFileSync(
+    path.join(path.dirname(store.storePath), "session-2.jsonl"),
+    fs.readFileSync(store.transcriptPath, "utf8").replaceAll("session-1", "session-2"),
+    { mode: 0o600 },
+  );
+}

@@ -622,6 +622,9 @@ it does not reverse SQLite schema migrations or replace a pre-update backup.
 
 Run recovery before `openclaw update cleanup` retires those originals. After
 cleanup, restore reports intentional disposal and cannot recreate them.
+Restore can also bring back deleted chats. If a new session reused an old ID,
+conflicting restored files can block import and Gateway startup. Stop the Gateway
+and move those files out of the agent's `sessions` folder before retrying.
 Shared-state discovery uses private read-only snapshots, including for custom
 stores, so a refused restore leaves the shared database and its WAL unchanged.
 Sessions created only in SQLite will not appear to an older file-backed runtime. If you
