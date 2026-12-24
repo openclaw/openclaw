@@ -31,6 +31,7 @@ const { configMocks, backendMocks, registryMocks, runtimeMocks, bridgeMocks, per
     },
     registryMocks: {
       assertSandboxBrowserRegistryEntryCurrent: vi.fn(),
+      listSharedWorkspaceFilesRecoveryMigrations: vi.fn(),
       readBrowserRegistry: vi.fn(),
       readRegistry: vi.fn(),
       readRegistryEntry: vi.fn(),
@@ -160,6 +161,7 @@ beforeEach(async () => {
   );
 
   configMocks.getRuntimeConfig.mockReturnValue({});
+  registryMocks.listSharedWorkspaceFilesRecoveryMigrations.mockResolvedValue([]);
   registryMocks.readBrowserRegistry.mockResolvedValue({ entries: [] });
   registryMocks.readSharedWorkspaceFilesMigration.mockResolvedValue(undefined);
   registryMocks.readSharedWorkspaceMigrations.mockResolvedValue([]);

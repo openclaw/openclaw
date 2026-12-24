@@ -112,13 +112,11 @@ function createSharedWorkspaceProgress(publish: SharedWorkspaceProgressReporter)
       discovered = true;
       await emit();
     },
-    async begin(key: string, operation: string, options?: { preserveWarning?: boolean }) {
+    async begin(key: string, operation: string) {
       const entry = root(key);
       const token = Symbol(operation);
       entry.active.set(token, operation);
-      if (!options?.preserveWarning) {
-        entry.warning = undefined;
-      }
+      entry.warning = undefined;
       await emit();
       return async (result: { completed?: boolean; error?: unknown } = {}) => {
         entry.active.delete(token);

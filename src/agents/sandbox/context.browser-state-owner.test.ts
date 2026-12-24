@@ -22,6 +22,7 @@ vi.mock("./registry.js", () => ({
   readRegisteredSandboxRuntimeIds: async () => [],
   updateRegistry: vi.fn(),
   readBrowserRegistry: async () => ({ entries: [] }),
+  listSharedWorkspaceFilesRecoveryMigrations: async () => [],
   readSharedWorkspaceMigrations: async () => [],
   readSharedWorkspaceFilesMigration: async () => undefined,
   sharedWorkspaceFilesMigrated: async () => false,

@@ -772,20 +772,32 @@ function readSharedWorkspaceFilesMigrationStatusInDatabase(
     type: "sandboxRegistry.workspaceFilesMigrated" as const,
     completed: migration !== undefined && migration.phase !== "pending",
     migration,
-    candidates: migration
-      ? []
-      : executeSqliteQuerySync(
-          db,
-          getNodeSqliteKysely<Pick<DB, "migration_sources">>(db)
-            .selectFrom("migration_sources")
-            .select(["source_key", "report_json"])
-            .where("migration_kind", "=", "sandbox-shared-files-v1"),
-        ).rows.map((row) => parseSharedWorkspaceFilesMigration(row.source_key, row.report_json)),
+    candidates: migration ? [] : readSharedWorkspaceFilesMigrationsInDatabase(db),
   };
+}
+
+function readSharedWorkspaceFilesMigrationsInDatabase(db: EngineConnection, completed = false) {
+  return executeSqliteQuerySync(
+    db,
+    getNodeSqliteKysely<Pick<DB, "migration_sources">>(db)
+      .selectFrom("migration_sources")
+      .select(["source_key", "report_json"])
+      .where("migration_kind", "=", "sandbox-shared-files-v1")
+      .$if(completed, (query) => query.where("status", "=", "completed")),
+  ).rows.map((row) => parseSharedWorkspaceFilesMigration(row.source_key, row.report_json));
 }
 
 export const sandboxRegistryReadOperations = {
   "sandboxRegistry.workspaceFilesMigrated": readSharedWorkspaceFilesMigrationStatusInDatabase,
+  "sandboxRegistry.workspaceFilesRecovery": (
+    _input: Record<string, never>,
+    db: EngineConnection,
+  ) => ({
+    type: "sandboxRegistry.workspaceFilesRecovery" as const,
+    migrations: readSharedWorkspaceFilesMigrationsInDatabase(db, true).filter(
+      (migration) => migration.skipped.length > 0,
+    ),
+  }),
   "sandboxRegistry.workspaceMigrations": (
     { rootDir, retained }: { rootDir?: string; retained?: boolean },
     db: EngineConnection,

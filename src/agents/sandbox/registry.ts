@@ -111,13 +111,15 @@ export async function sharedWorkspaceFilesMigrated(target: WorkspaceFilesTarget)
 
 export async function readSharedWorkspaceFilesMigration(
   target: WorkspaceFilesTarget,
+  migrations?: readonly SharedWorkspaceFilesMigration[],
 ): Promise<SharedWorkspaceFilesMigration | undefined> {
-  const context = captureOpenClawStateReadWorkerContext();
-  const reply = await executeExistingOpenClawStateRead(
-    {},
-    { type: "sandboxRegistry.workspaceFilesMigrated", input: { key: target.key } },
-    { context },
-  );
+  const reply = migrations
+    ? { migration: migrations.find((item) => item.key === target.key), candidates: migrations }
+    : await executeExistingOpenClawStateRead(
+        {},
+        { type: "sandboxRegistry.workspaceFilesMigrated", input: { key: target.key } },
+        { context: captureOpenClawStateReadWorkerContext() },
+      );
   if (reply?.migration) {
     return reply.migration;
   }
@@ -133,6 +135,17 @@ export async function readSharedWorkspaceFilesMigration(
     }
   }
   return undefined;
+}
+
+export async function listSharedWorkspaceFilesRecoveryMigrations(): Promise<
+  SharedWorkspaceFilesMigration[]
+> {
+  const reply = await executeExistingOpenClawStateRead(
+    {},
+    { type: "sandboxRegistry.workspaceFilesRecovery", input: {} },
+    { context: captureOpenClawStateReadWorkerContext() },
+  );
+  return reply?.migrations ?? [];
 }
 
 export async function writeSharedWorkspaceMigration(

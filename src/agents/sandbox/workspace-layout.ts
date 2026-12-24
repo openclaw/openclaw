@@ -20,6 +20,7 @@ import { resolveSandboxHostPathViaExistingAncestor } from "./host-paths.js";
 import type { prepareLocalSandboxWorkspace } from "./local-workspace.js";
 import { acquireSandboxRuntimeUse } from "./registry-lifecycle.js";
 import {
+  listSharedWorkspaceFilesRecoveryMigrations,
   readBrowserRegistry,
   readRegistry,
   readSharedWorkspaceMigrations,
@@ -175,26 +176,18 @@ async function settleSandboxWorkspaceReplacement(
     if (!prepared.has(root)) {
       continue;
     }
-    const progress = captureSharedWorkspaceProgress();
-    const finish = await progress.begin(root, "Checking existing sandboxes", {
-      preserveWarning: true,
-    });
-    try {
-      const ready = await markRetainedSharedWorkspaceReplaced(
-        root,
-        params.guard,
-        params.assertCurrent ?? (() => {}),
-        params.config,
-      );
-      if (ready) {
-        const recovery = await sharedWorkspaceFilesRecoveryWarning({
-          rootDir: root,
-          workspaceDir: resolveSandboxWorkspaceDir(root, "shared"),
-        });
-        await progress.complete(root, recovery);
-      }
-    } finally {
-      await finish();
+    const ready = await markRetainedSharedWorkspaceReplaced(
+      root,
+      params.guard,
+      params.assertCurrent ?? (() => {}),
+      params.config,
+    );
+    if (ready) {
+      const recovery = await sharedWorkspaceFilesRecoveryWarning({
+        rootDir: root,
+        workspaceDir: resolveSandboxWorkspaceDir(root, "shared"),
+      });
+      await captureSharedWorkspaceProgress().complete(root, recovery);
     }
   }
 }
@@ -306,23 +299,31 @@ async function prepareSharedWorkspaceRepairs(
         (workspaceDir) =>
           isPathInside(canonicalRoot, workspaceDir) || isPathInside(workspaceDir, canonicalRoot),
       );
-      const filesReady = await sharedWorkspaceFilesReady(repair);
-      if (legacy || !filesReady) {
+      if (legacy || !(await sharedWorkspaceFilesReady(repair))) {
         repairs.push(repair);
       } else {
         completedRoots.push(canonicalRoot);
-      }
-      if (filesReady) {
-        const warning = await sharedWorkspaceFilesRecoveryWarning(repair);
-        if (warning) {
-          recoveryWarnings.set(canonicalRoot, warning);
-        }
       }
     } catch (error) {
       repairs.push({
         ...repair,
         discoveryFailure: `Cannot inspect shared sandbox workspace ${repair.rootDir}: ${error instanceof Error ? error.message : String(error)}`,
       });
+    }
+  }
+  const recoveryMigrations = await listSharedWorkspaceFilesRecoveryMigrations();
+  if (recoveryMigrations.length > 0) {
+    for (const [canonicalRoot, cfg] of managedRoots) {
+      const warning = await sharedWorkspaceFilesRecoveryWarning(
+        sharedWorkspaceRepair(cfg, canonicalRoot),
+        recoveryMigrations,
+      );
+      if (warning) {
+        recoveryWarnings.set(canonicalRoot, warning);
+        if (!candidates.has(canonicalRoot)) {
+          completedRoots.push(canonicalRoot);
+        }
+      }
     }
   }
   return {
@@ -348,7 +349,9 @@ export async function inspectSharedSandboxWorkspaceFileRecovery(
       return [resolveSandboxHostPathViaExistingAncestor(repair.rootDir), repair] as const;
     }),
   );
-  const warnings = await Promise.all([...roots.values()].map(sharedWorkspaceFilesRecoveryWarning));
+  const warnings = await Promise.all(
+    [...roots.values()].map((repair) => sharedWorkspaceFilesRecoveryWarning(repair)),
+  );
   return warnings.filter((warning): warning is string => warning !== undefined);
 }
 

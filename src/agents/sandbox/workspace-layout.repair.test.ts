@@ -6,6 +6,7 @@ import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { acquireFileLock } from "../../infra/file-lock.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
+import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import { DOCKER_SANDBOX_ENGINE } from "./container-engine.js";
 import {
   readRegistry,
@@ -561,6 +562,60 @@ it.each(["first Files access", "resumed repair", "private access during discover
     }
   },
 );
+
+it("rebuilds retained file recovery across roots and restart after switching to private scope", async () => {
+  const rootDir = path.join(state.root, "sandboxes");
+  const workspaceDir = path.join(rootDir, "shared-a4d26868");
+  const otherRoot = path.join(state.root, "other-sandboxes");
+  await fs.mkdir(workspaceDir, { recursive: true });
+  await fs.mkdir(otherRoot);
+  await fs.writeFile(path.join(rootDir, "notes.md"), "old");
+  await fs.writeFile(path.join(workspaceDir, "notes.md"), "new");
+  const config: OpenClawConfig = {
+    agents: {
+      defaults: { sandbox: { ...shared(rootDir), scope: "agent" } },
+      entries: { main: {}, other: { sandbox: shared(otherRoot) } },
+    },
+  };
+  setRuntimeConfigSnapshot(config);
+  {
+    using owner = acquireSandboxGatewayOwner(state.root);
+    await migrateSharedWorkspaceFiles({
+      config,
+      rootDir,
+      workspaceDir,
+      assertCurrent: owner.assertCurrent,
+    });
+    mocks.retire.mockRejectedValueOnce(new Error("Restore original engine"));
+    const result = await runSharedSandboxWorkspaceRepair({
+      config,
+      assertCurrent: owner.assertCurrent,
+    });
+    expect(result.pending).toBe(true);
+    expect(captureSharedWorkspaceProgress().snapshot()).toMatchObject({
+      state: "blocked",
+      warnings: expect.arrayContaining([expect.stringContaining("notes.md")]),
+    });
+  }
+  await closeStateDatabaseForTest();
+  using owner = acquireSandboxGatewayOwner(state.root);
+  const report = vi.fn<SharedWorkspaceProgressReporter>().mockResolvedValue(undefined);
+  const detach = attachSharedWorkspaceProgressReporter(
+    captureOpenClawStateWorkerContext(),
+    async () => report,
+  );
+  try {
+    await runSharedSandboxWorkspaceRepair({ config, assertCurrent: owner.assertCurrent });
+    const firstCompletion = report.mock.calls.find(([status]) => status.state === "completed")?.[0];
+    expect(firstCompletion).toMatchObject({
+      completed: 2,
+      remaining: 0,
+      warnings: [expect.stringContaining("notes.md")],
+    });
+  } finally {
+    detach();
+  }
+});
 
 it("revisits a completed shared root when an overlapping retirement is pending", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);
