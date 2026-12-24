@@ -34,6 +34,8 @@ async function runSetup(params: {
   failure?: { status: number; body: string };
   direct?: Record<string, object>;
   groups?: Record<string, object>;
+  groupPolicy?: "allowlist";
+  groupAllowFrom?: string[];
   accounts?: Record<string, object>;
 }) {
   let code = "";
@@ -81,7 +83,9 @@ async function runSetup(params: {
         telegram: {
           apiRoot,
           direct: params.direct,
-          ...(params.groups ? { groups: params.groups } : {}),
+          groups: params.groups,
+          groupPolicy: params.groupPolicy,
+          groupAllowFrom: params.groupAllowFrom,
           accounts: params.accounts,
           ...(params.previousToken ? { botToken: params.previousToken } : {}),
         },
@@ -128,7 +132,7 @@ describe("connecting your own Telegram account during setup", () => {
     });
     expect(telegram).toMatchObject({ dmPolicy: "allowlist", allowFrom: ["42"] });
     expect(questions).toContain(
-      "That was Sam (42). Is this your own account? Only it will be able to DM @my_bot. It can also open and control OpenClaw from Telegram if your Gateway has a public HTTPS address.",
+      "That was Sam (42). Is this your own account? Only it will be able to DM @my_bot. It can also use the bot in groups, and open and control OpenClaw from Telegram if your Gateway has a public HTTPS address.",
     );
     expect(offsets).toEqual([undefined]);
     expect(prompter.note).not.toHaveBeenCalledWith(expect.anything(), "Telegram DM access warning");
@@ -227,13 +231,10 @@ describe("connecting your own Telegram account during setup", () => {
     { name: "an account with its own direct chat rules", direct: { "43": {} } },
     { name: "an account with its own group rules", groups: { "-1001": {} } },
     { name: "an account with a rule for every group", groups: { "*": { requireMention: false } } },
-  ])("does not offer exclusive access on $name", async ({ previousToken, direct, groups }) => {
-    const { offsets, questions } = await runSetup({
-      messages: () => [],
-      previousToken,
-      direct,
-      groups,
-    });
+    { name: "an account with its own group policy", groupPolicy: "allowlist" as const },
+    { name: "an account with its own group senders", groupAllowFrom: ["43"] },
+  ])("does not offer exclusive access on $name", async ({ name: _name, ...account }) => {
+    const { offsets, questions } = await runSetup({ messages: () => [], ...account });
     expect(offsets).toEqual([]);
     expect(questions.some((message) => message.startsWith("Connect your own"))).toBe(false);
   });

@@ -695,7 +695,7 @@ export const zh_TW = {
       linkCheckFailed:
         "Telegram 無法檢查你的訊息：{reason}\n如果提示需要等待，請稍後再試。如果有其他程式正在使用此機器人，請先停止該程式。你也可以略過，稍後使用配對碼。",
       linkConfirm:
-        "剛才是 {account}。這是你自己的帳號嗎？只有它可以私訊 @{bot}。如果你的 Gateway 有公開的 HTTPS 位址，它還可以從 Telegram 開啟並控制 OpenClaw。",
+        "剛才是 {account}。這是你自己的帳號嗎？只有它可以私訊 @{bot}。它還可以在群組中使用此機器人；如果你的 Gateway 有公開的 HTTPS 位址，它還可以從 Telegram 開啟並控制 OpenClaw。",
       linkNoReply: "未收到 Telegram 的有效回覆。",
       linkNotSeen:
         "OpenClaw 尚未收到你的「開始」訊息。請開啟連結並再次點按「開始」，或略過並稍後使用配對碼。",

@@ -32,12 +32,12 @@ openclaw channels add --channel telegram
     only that account, so you can skip the pairing step below. The link carries
     a one-time code.
 
-    Confirm only your own account. An allowed account can also open the Control
-    UI with [`/controlui`](/channels/telegram/mini-app) when the Gateway has a
+    Confirm only your own account. An allowed account can also use the bot in
+    groups, and open the Control UI with [`/controlui`](/channels/telegram/mini-app) when the Gateway has a
     public HTTPS address.
 
     Setup offers this only for a new account that uses pairing and has no
-    approved senders, direct chat rules, or group rules. If you skip it, DMs keep using
+    approved senders, direct chat rules, or group access settings. If you skip it, DMs keep using
     pairing.
 
     To save a token without the guided steps:

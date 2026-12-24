@@ -92,7 +92,15 @@ export const telegramSetupWizard: ChannelSetupWizard = {
   }),
   prepare: async ({ cfg, accountId, credentialValues, prompter }) => {
     const { configured, config } = inspectTelegramAccount({ cfg, accountId });
-    const newAccount = !configured && !Object.keys(config.groups ?? {}).length;
+    const newAccount =
+      !configured &&
+      [
+        config.allowFrom,
+        config.direct,
+        config.groupAllowFrom,
+        config.groupPolicy,
+        config.groups,
+      ].every((setting) => setting === undefined);
     if (!configured) {
       await showTelegramLink(prompter, TELEGRAM_BOTFATHER_URL);
     }
@@ -193,7 +201,6 @@ export const telegramSetupWizard: ChannelSetupWizard = {
       bot?.username &&
       credentialValues.newAccount &&
       !account.allowFrom?.length &&
-      !Object.keys(account.direct ?? {}).length &&
       (account.dmPolicy ?? "pairing") === "pairing" &&
       !(await readChannelAllowFromStore(channel, process.env, accountId)).length &&
       !(await usedByAnotherAccount())
