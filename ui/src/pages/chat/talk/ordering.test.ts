@@ -145,7 +145,7 @@ describe("browser Talk provider item ordering", () => {
     const persistedIds = new Map(
       writes().map(({ params }) => [
         params.text,
-        `voice:${params.voiceSessionId}:${params.entryId}`,
+        `voice:${String(params.voiceSessionId)}:${String(params.entryId)}`,
       ]),
     );
     expect(entryStates().map(({ text, transcriptId }) => ({ text, transcriptId }))).toEqual([
@@ -396,7 +396,10 @@ describe("browser Talk provider item ordering", () => {
       const persistedIds = new Map(
         call
           .writes()
-          .map(({ params }) => [params.text, `voice:${params.voiceSessionId}:${params.entryId}`]),
+          .map(({ params }) => [
+            params.text,
+            `voice:${String(params.voiceSessionId)}:${String(params.entryId)}`,
+          ]),
       );
       expect(call.entryStates().map(({ text, transcriptId }) => [text, transcriptId])).toEqual(
         expected.map((text) => [text, persistedIds.get(text)]),
