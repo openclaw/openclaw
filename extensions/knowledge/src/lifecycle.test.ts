@@ -311,7 +311,12 @@ it("corrects only the selected claim with the current user's verified statement 
     expires_at: "2098-01-01T00:00:00Z",
   };
   const original = await f.service.create_claim(
-    f.claim({ dependencies: [], occurred_at: "2026-09-23", ...dates }),
+    f.claim({
+      dependencies: [],
+      occurred_at: "2026-09-23",
+      attribution_confidence: { level: "high", basis: "Speaker label", evidence: [f.evidence] },
+      ...dates,
+    }),
     f.owner,
   );
   const sibling = await f.service.create_claim(f.claim({ body: "Keep the other hold." }), f.owner);
@@ -361,6 +366,7 @@ it("corrects only the selected claim with the current user's verified statement 
     },
   });
   expect(fresh.metadata.occurred_at).toBeUndefined();
+  expect(fresh.metadata.attribution_confidence).toBeUndefined();
   const [source] = fresh.metadata.evidence;
   expect(await readFile(path.join(f.root, "private", source.path), "utf8")).toBe(userExcerpt);
   expect((await read(f, original.id)).metadata).toMatchObject({ superseded_by: receipt.id });
