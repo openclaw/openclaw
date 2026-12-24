@@ -5,8 +5,8 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { z } from "zod";
-import { resolveOpenClawPackageRoot } from "../../infra/openclaw-root.js";
 import { VERSION } from "../../version.js";
+import { downloadMacGatewayRelease } from "./mac-gateway-release.js";
 import type { DesktopComputerLease } from "./managed-linux.js";
 
 const appName = "OpenClawGatewayDesktop.app";
@@ -97,12 +97,6 @@ async function install(options: Options, home: string) {
     },
   );
   if (!exists) {
-    const root = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url, signal });
-    if (!root) {
-      throw new Error("Missing Gateway installation");
-    }
-    const source = path.join(root, "dist", appName);
-    await verify(source, signal);
     check(options);
     await fs.mkdir(parent, { recursive: true, mode: 0o700 });
     if ((await fs.realpath(parent)) !== parent) {
@@ -110,9 +104,16 @@ async function install(options: Options, home: string) {
     }
     const stage = await fs.mkdtemp(path.join(parent, ".install-"));
     try {
-      const copy = path.join(stage, appName);
+      const archive = path.join(stage, "release.zip");
+      const extracted = path.join(stage, "unpacked");
+      const copy = path.join(extracted, "OpenClaw.app/Contents/Helpers", appName);
+      const payload = await downloadMacGatewayRelease(VERSION, signal, () =>
+        options.assertCurrent(),
+      );
       check(options);
-      await run("/usr/bin/ditto", [source, copy], {
+      await fs.writeFile(archive, payload, { signal, mode: 0o600, flag: "wx" });
+      check(options);
+      await run("/usr/bin/ditto", ["-x", "-k", archive, extracted], {
         signal,
         timeout: 120000,
         env: { PATH: "/usr/bin:/bin" },

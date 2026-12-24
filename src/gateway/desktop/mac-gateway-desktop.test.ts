@@ -12,6 +12,10 @@ const mac = vi.hoisted(() => ({
   uid: 501,
   installed: true,
   rename: vi.fn(),
+  fetch: vi.fn(),
+  write: vi.fn(),
+  verify: vi.fn(),
+  cleanup: vi.fn(),
 }));
 vi.mock("node:child_process", async (importOriginal) => {
   const original = await importOriginal<typeof import("node:child_process")>();
@@ -33,10 +37,19 @@ vi.mock("node:os", async (importOriginal) => {
     default: { ...original, userInfo: () => ({ uid: 501, homedir: "/Users/test" }) },
   };
 });
-vi.mock("../../infra/openclaw-root.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../infra/openclaw-root.js")>()),
-  resolveOpenClawPackageRoot: async () => "/package",
+vi.mock("../../infra/net/fetch-guard.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../infra/net/fetch-guard.js")>()),
+  fetchWithSsrFGuard: mac.fetch,
 }));
+vi.mock("../../infra/ed25519-signature.js", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../../infra/ed25519-signature.js")>();
+  return {
+    ...original,
+    verifyEd25519SignatureBytes: mac.verify.mockImplementation(
+      original.verifyEd25519SignatureBytes,
+    ),
+  };
+});
 vi.mock("node:fs/promises", async (importOriginal) => {
   const original = await importOriginal<typeof import("node:fs/promises")>();
   return {
@@ -48,7 +61,8 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       mkdir: vi.fn(),
       mkdtemp: async (prefix: string) => prefix + "fixture",
       rename: mac.rename,
-      rm: vi.fn(),
+      rm: mac.cleanup,
+      writeFile: mac.write,
       lstat: async (file: string) => {
         if (!mac.installed && file.endsWith(".app")) {
           throw Object.assign(new Error("missing"), { code: "ENOENT" });
@@ -100,6 +114,7 @@ beforeEach(() => {
   mockProcessPlatform("darwin");
   mac.uid = 501;
   mac.installed = true;
+  mac.fetch.mockReset();
   mac.run.mockResolvedValue({ stdout: VERSION });
 });
 afterEach(() => {
@@ -132,6 +147,7 @@ it("requests only the missing permission once, rechecks and retires the private 
 it("resumes without prompting and stops on disable", async () => {
   const { options, controller } = fixture(JSON.stringify(endpoint));
   const lease = await acquireMacGatewayDesktop({ ...options, interactive: false });
+  expect(mac.fetch).not.toHaveBeenCalled();
   controller.abort();
   expect(lease.isCurrent()).toBe(false);
   lease.release();
@@ -149,25 +165,98 @@ it("refuses a different console user before installation", async () => {
   await expect(acquireMacGatewayDesktop(fixture().options)).rejects.toThrow("Sign in");
   expect(mac.run).not.toHaveBeenCalled();
 });
-it("verifies the packaged bundle and staged copy before activation", async () => {
+const releaseUrl = `https://github.com/openclaw/openclaw/releases/download/v${VERSION}/OpenClaw-${VERSION}.zip`;
+const signature = Buffer.alloc(64).toString("base64");
+function releaseFixture(url = releaseUrl, body = "ZIP") {
   mac.installed = false;
+  const feed = `<item><enclosure url="${url}" length="3" type="application/octet-stream" sparkle:edSignature="${signature}"/></item>`;
+  const release = vi.fn(async () => {});
+  mac.fetch
+    .mockResolvedValueOnce({ response: new Response(feed), release })
+    .mockResolvedValueOnce({ response: new Response(body), release });
+  return release;
+}
+it("authenticates the exact Sparkle archive before extraction and installs only the helper", async () => {
+  const cleanup = releaseFixture();
+  mac.verify.mockReturnValueOnce(true);
   const { options } = fixture(JSON.stringify(endpoint));
   const lease = await acquireMacGatewayDesktop(options);
   lease.release();
-  const verification = [
+  expect(mac.fetch.mock.calls.map(([request]) => request.url)).toEqual([
+    "https://raw.githubusercontent.com/openclaw/openclaw/main/appcast.xml",
+    releaseUrl,
+  ]);
+  expect(cleanup).toHaveBeenCalledTimes(2);
+  expect(mac.verify).toHaveBeenCalledWith({
+    publicKey: "AGCY8w5vHirVfGGDGc8Szc5iuOqupZSh9pMj/Qs67XI=",
+    signatureBase64Url: signature,
+    payload: Buffer.from("ZIP"),
+  });
+  expect(mac.write).toHaveBeenCalledAfter(mac.verify);
+  expect(mac.run.mock.calls.map(([file]) => file)).toEqual([
+    "/usr/bin/ditto",
     "/usr/bin/codesign",
     "/usr/bin/codesign",
     "/usr/sbin/spctl",
     "/usr/bin/plutil",
-  ];
-  expect(mac.run.mock.calls.map(([file]) => file)).toEqual([
-    ...verification,
-    "/usr/bin/ditto",
-    ...verification,
   ]);
+  const requirement = mac.run.mock.calls[1]?.[1][3];
+  expect(requirement).toContain('identifier "ai.openclaw.gateway-desktop"');
+  expect(requirement).toContain('certificate leaf[subject.OU] = "FWJYW4S8P8"');
+  expect(mac.rename).toHaveBeenCalledWith(
+    expect.stringMatching(/OpenClaw[.]app\/Contents\/Helpers\/OpenClawGatewayDesktop[.]app$/),
+    expect.stringContaining("GatewayDesktop/" + VERSION + "/OpenClawGatewayDesktop.app"),
+  );
   expect(mac.rename).toHaveBeenCalledAfter(mac.run);
   expect(mac.spawn).toHaveBeenCalledAfter(mac.rename);
+  expect(mac.cleanup).toHaveBeenCalledOnce();
 });
+it.each(["absent", "wrong-version", "wrong-host", "truncated", "oversized", "invalid-signature"])(
+  "rejects release before extraction: %s",
+  async (reason) => {
+    const urls: Record<string, string> = {
+      absent: "",
+      "wrong-version": releaseUrl.replaceAll(VERSION, "2000.1.1"),
+      "wrong-host": releaseUrl.replace("github.com", "example.test"),
+    };
+    releaseFixture(
+      urls[reason] ?? releaseUrl,
+      reason === "truncated" ? "ZI" : reason === "oversized" ? "ZIP!" : "ZIP",
+    );
+    await expect(acquireMacGatewayDesktop(fixture().options)).rejects.toThrow("verified");
+    expect(mac.fetch).toHaveBeenCalledTimes(reason in urls ? 1 : 2);
+    expect(mac.verify).toHaveBeenCalledTimes(reason === "invalid-signature" ? 1 : 0);
+    expect(mac.write).not.toHaveBeenCalled();
+    expect(mac.run).not.toHaveBeenCalled();
+    expect(mac.rename).not.toHaveBeenCalled();
+    expect(mac.spawn).not.toHaveBeenCalled();
+    expect(mac.cleanup).toHaveBeenCalledOnce();
+  },
+);
+it.each(["identity", "version", "notarization"])(
+  "rejects incorrect helper %s inside an authenticated archive",
+  async (reason) => {
+    releaseFixture();
+    mac.verify.mockReturnValueOnce(true);
+    mac.run.mockImplementation(async (file: string) => {
+      if (
+        file ===
+        (reason === "identity"
+          ? "/usr/bin/codesign"
+          : reason === "notarization"
+            ? "/usr/sbin/spctl"
+            : "")
+      ) {
+        throw new Error("rejected");
+      }
+      return { stdout: "2000.1.1" };
+    });
+    await expect(acquireMacGatewayDesktop(fixture().options)).rejects.toThrow("verified");
+    expect(mac.rename).not.toHaveBeenCalled();
+    expect(mac.spawn).not.toHaveBeenCalled();
+    expect(mac.cleanup).toHaveBeenCalledOnce();
+  },
+);
 it("never starts an unverifiable app", async () => {
   mac.run.mockRejectedValueOnce(new Error("invalid signature"));
   await expect(acquireMacGatewayDesktop(fixture().options)).rejects.toThrow("verified");

@@ -663,6 +663,32 @@ stop_packaged_app_if_running() {
   return 1
 }
 
+if [[ "$BUILD_CONFIG" == release && "$SIGNING_VARIANT" == standard && "${BUNDLE_ID:-}" == ai.openclaw.mac ]]; then
+  desktop_app="$APP_ROOT/Contents/Helpers/OpenClawGatewayDesktop.app"
+  desktop_plist="$desktop_app/Contents/Info.plist"
+  mkdir -p "$desktop_app/Contents/MacOS" "$desktop_app/Contents/Resources"
+  cp "$APP_ROOT/Contents/MacOS/OpenClaw" "$desktop_app/Contents/MacOS/"
+  cp -R "$APP_ROOT/Contents/Frameworks" "$desktop_app/Contents/"
+  cp "$APP_ROOT/Contents/Resources/"{cua-driver,OpenClaw.icns} "$desktop_app/Contents/Resources/"
+  /usr/bin/python3 - "$APP_ROOT/Contents/Info.plist" "$desktop_plist" <<'PY'
+import plistlib, sys
+
+with open(sys.argv[1], "rb") as source:
+    app = plistlib.load(source)
+keys = ("CFBundleDevelopmentRegion", "CFBundleExecutable", "CFBundleInfoDictionaryVersion",
+        "CFBundlePackageType", "CFBundleShortVersionString", "CFBundleVersion", "CFBundleIconFile",
+        "LSMinimumSystemVersion", "LSUIElement", "NSScreenCaptureDescription", "OpenClawGitCommit")
+helper = {key: app[key] for key in keys}
+helper.update(CFBundleIdentifier="ai.openclaw.gateway-desktop", CFBundleName="OpenClaw Gateway Desktop",
+              CFBundleDisplayName="OpenClaw Gateway Desktop")
+with open(sys.argv[2], "xb") as target:
+    plistlib.dump(helper, target)
+PY
+  node "$ROOT_DIR/scripts/lib/mac-runtime-portability.mjs" "$desktop_app"
+  "$ROOT_DIR/scripts/codesign-mac-app.sh" "$desktop_app"
+  codesign --verify --deep --strict "$desktop_app"
+fi
+
 echo "🔎 Verifying app native dependency closure"
 node "$ROOT_DIR/scripts/lib/mac-runtime-portability.mjs" "$APP_ROOT"
 
@@ -680,7 +706,7 @@ if [[ "${CLOUD_WORKER_HOST:-0}" == "1" ]]; then
     echo "ERROR: Cloud worker app did not receive a Developer ID Application signature." >&2
     exit 1
   fi
-elif [[ "$BUNDLE_ID" == ai.openclaw.gateway-desktop ]]; then
+elif [[ "${BUNDLE_ID:-}" == ai.openclaw.gateway-desktop ]]; then
   codesign --verify --strict -R='identifier "ai.openclaw.gateway-desktop" and anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "FWJYW4S8P8"' "$APP_ROOT"
 fi
 for arch in "${BUILD_ARCHS[@]}"; do
