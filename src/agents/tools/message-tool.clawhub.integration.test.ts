@@ -347,6 +347,28 @@ it.each([
   },
 );
 
+it.each(["plugin", "skill"] as const)(
+  "keeps uncertainty when a different %s fallback is displayed",
+  async (kind) => {
+    registry.plugins.mockImplementation(async ({ intent }) => ({
+      items:
+        kind === "plugin" && intent !== "official" ? [{ ...remotePlugin, isOfficial: false }] : [],
+    }));
+    registry.skills.mockResolvedValue([
+      ...["one", "two", "three"].map((owner) => skill("Backup", owner)),
+      { ...skill("Backup", "unknown"), official: undefined },
+    ]);
+    const { recommendations, reply } = await search({ query: "backup" }, undefined, "/workspace");
+    expect(recommendations.map((card) => card.kind)).toEqual(
+      kind === "plugin" ? ["plugin"] : ["skill", "skill", "skill"],
+    );
+    expect(reply?.text).not.toContain("There is no official");
+    expect(reply?.text).toContain("couldn’t verify every publisher");
+    expect(reply?.text).toContain("community");
+    expect(reply?.text).not.toContain("@unknown/backup");
+  },
+);
+
 it("offers a semantic official skill before any community package when the official listing search misses", async () => {
   registry.plugins.mockImplementation(async ({ intent }) => ({
     items: intent === "official" ? [] : [{ ...remotePlugin, isOfficial: false }],

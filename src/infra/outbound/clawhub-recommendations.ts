@@ -104,15 +104,15 @@ function skillPublisherStatus(official: unknown) {
   return official === true ? "official" : official === false ? "community" : "unknown";
 }
 
-function skillReviewNotice(entry: SkillEntry) {
-  switch (skillPublisherStatus(entry.official)) {
-    case "official":
-      return undefined;
-    case "community":
-      return `${entry.installRef} is a community package. Review it before you install it.`;
-    case "unknown":
-      return `ClawHub couldn’t verify whether ${entry.installRef} is official or community. Review the publisher before installing.`;
+function skillReviewNotice(entry: SkillEntry): string | undefined {
+  const status = skillPublisherStatus(entry.official);
+  if (status === "community") {
+    return `${entry.installRef} is a community package. Review it before you install it.`;
   }
+  if (status === "unknown") {
+    return `ClawHub couldn’t verify whether ${entry.installRef} is official or community. Review the publisher before installing.`;
+  }
+  return undefined;
 }
 
 async function skillCards(
@@ -312,6 +312,7 @@ export async function resolveClawHubRecommendations(
         local,
       );
     };
+    let publisherUnknown = false;
     let fallbackSkills: ClawHubSkillSearchResult[] = [];
     const skills = async (official: boolean) => {
       if (!official) {
@@ -332,7 +333,8 @@ export async function resolveClawHubRecommendations(
       const catalog = await fetchClawHubSkillCatalog({ ...options, officialOnly: true }).catch(
         lookupFailed("Skills"),
       );
-      const listed = officialMatches(eligible(catalog?.items ?? []));
+      const catalogSkills = eligible(catalog?.items ?? []);
+      const listed = officialMatches(catalogSkills);
       if (listed.length) {
         return skillCards(listed, params);
       }
@@ -348,6 +350,9 @@ export async function resolveClawHubRecommendations(
       if (!catalog) {
         return undefined;
       }
+      publisherUnknown = [...catalogSkills, ...candidates].some(
+        (entry) => skillPublisherStatus(entry.official) === "unknown",
+      );
       fallbackSkills = candidates.slice(0, CLAWHUB_RECOMMENDATION_LIMIT);
       return [];
     };
@@ -379,7 +384,9 @@ export async function resolveClawHubRecommendations(
         const subject = appName ? `with “${appName}” in its title` : `for “${query}”`;
         const absent = officialBounded
           ? `No plugin ${subject} appeared in the first ${APP_TITLE_SEARCH_LIMIT} official results`
-          : `There is no official ${wanted} ${subject}`;
+          : publisherUnknown
+            ? `ClawHub couldn’t verify every publisher ${subject}`
+            : `There is no official ${wanted} ${subject}`;
         notice = `${absent}, but ${found}. Review a community package before you install it.`;
       }
       break;
