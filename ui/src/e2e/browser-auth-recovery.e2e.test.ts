@@ -28,7 +28,6 @@ const imageContent = (url: string, alt: string, extra: Record<string, unknown> =
 let signInUrl: string;
 let callbackUrl: string;
 const forwardedCredentials: boolean[] = [];
-// Redirects bypass Playwright interception; real HTTP proves cross-site cookie delivery.
 const accessServer = createServer((request, response) => {
   forwardedCredentials.push(Boolean(request.headers.authorization));
   if (
@@ -179,7 +178,6 @@ suite.define(() => {
             { "set-cookie": renewedCookie },
           );
           await page.goto(controlUiSessionUrl(suite.server.baseUrl, "agent:main:main"));
-          // Apply shipped CSP after UI boot without relaxing frames or IdP access.
           await page.evaluate((policy) => {
             const meta = document.createElement("meta");
             meta.httpEquiv = "Content-Security-Policy";
@@ -190,14 +188,14 @@ suite.define(() => {
           const draft = "Keep this unsent draft while I sign in.";
           await composer.fill(draft);
           if (serviceWorkers === "allow") {
-            await page.evaluate(async () => {
-              await navigator.serviceWorker.register("/sw.js?v=sign-in-proof");
-              await navigator.serviceWorker.ready;
-            });
             await page.waitForFunction(
               () => navigator.serviceWorker.controller?.state === "activated",
             );
           }
+          await page.waitForFunction(() => customElements.get("openclaw-modal-dialog"));
+          await context.route("**/assets/**", async (route) =>
+            (await expired(route)) ? route.fulfill(redirect()) : route.fallback(),
+          );
           const originalUrl = page.url();
           const initialConnects = (await gateway.getRequests("connect")).length;
           const expectConversationRetained = async () => {
@@ -207,7 +205,9 @@ suite.define(() => {
           };
           expect(initialConnects).toBe(1);
           mediaGate.resolve();
-          await page.getByRole("button", { name: "Retry", exact: true }).first().waitFor();
+          await page
+            .getByRole("button", { name: "Retry Synthetic attachment", exact: true })
+            .waitFor();
           probeGate.resolve();
           const modal = page
             .locator("openclaw-modal-dialog")
@@ -215,6 +215,8 @@ suite.define(() => {
           if (renewal === "interactive") {
             await modal.waitFor();
             expect(await modal.count()).toBe(1);
+            await modal.getByText("The website blocked access.", { exact: false }).waitFor();
+            expect(await modal.textContent()).not.toContain("Couldn’t load this panel.");
             expect({ probes, metadataRequests }).toEqual({ probes: 2, metadataRequests: 2 });
             await expectConversationRetained();
             const expectDialogToFit = async () => {
@@ -234,7 +236,6 @@ suite.define(() => {
             await page.setViewportSize({ width: 390, height: 844 });
             await expectDialogToFit();
             await page.setViewportSize({ width: 1280, height: 900 });
-            // Exhaust the automatic retry; restoration must wake the failed resource.
             await expect.poll(() => outgoingRequests).toBe(2);
             await expect.poll(() => metadataRequests).toBe(4);
             const popupPromise = context.waitForEvent("page");
@@ -244,7 +245,6 @@ suite.define(() => {
             expect(await signIn.evaluate(() => window.opener === null)).toBe(true);
             await signIn.getByRole("link", { name: "Complete sign-in" }).click();
             await signIn.getByText("Signed in. Return to your conversation.").waitFor();
-            // Playwright focuses every document; Check again exercises real recovery.
             await modal.getByRole("button", { name: "Check again", exact: true }).click();
             await modal.waitFor({ state: "detached" });
           }
@@ -271,4 +271,54 @@ suite.define(() => {
       );
     },
   );
+
+  it("offers sign-in when a proxy refuses an established tab's reconnect", async () => {
+    await suite.withPage(
+      { viewport: { width: 1280, height: 900 }, locale: "en-US" },
+      async ({ context, page }) => {
+        let signedIn = true;
+        const proxy = (route: Route) =>
+          signedIn ? route.fallback() : route.fulfill({ status: 401 });
+        await page.addInitScript(createControlUiMockSameOriginGatewayScript());
+        const gateway = await installMockGateway(page, {
+          deviceToken: "synthetic-recovery-device-token",
+        });
+        await page.route("**/healthz", proxy);
+        await page.route(`**${CONTROL_UI_BOOTSTRAP_CONFIG_PATH}`, proxy);
+        const rootUrl = new URL("/", suite.server.baseUrl).href;
+        await context.route(rootUrl, (route) =>
+          route.fulfill({ contentType: "text/html", body: "Synthetic sign-in page" }),
+        );
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, "agent:main:main"));
+        const composer = page.locator(".agent-chat__composer-combobox textarea");
+        const draft = "Keep this unsent draft while I sign in.";
+        await composer.fill(draft);
+        await page.waitForFunction(() => customElements.get("openclaw-modal-dialog"));
+        const sockets = await gateway.getSocketCount();
+        signedIn = false;
+        await gateway.setOnline(false);
+        await expect.poll(() => gateway.getSocketCount()).toBeGreaterThan(sockets);
+        await gateway.closeLatest(1006, "");
+        const modal = page
+          .locator("openclaw-modal-dialog")
+          .filter({ hasText: "Sign in to continue loading content" });
+        await modal.waitFor();
+        expect(await composer.inputValue()).toBe(draft);
+        const popup = context.waitForEvent("page");
+        await modal.getByRole("button", { name: "Sign in", exact: true }).click();
+        await (await popup).waitForURL(rootUrl);
+        signedIn = true;
+        await gateway.setOnline(true);
+        await modal.getByRole("button", { name: "Check again", exact: true }).click();
+        await modal.waitFor({ state: "detached" });
+        await page.waitForFunction(
+          () => window.openclawControlUi?.snapshot().gatewayPhase === "connected",
+        );
+        expect(await composer.inputValue()).toBe(draft);
+        await composer.press("Enter");
+        const sent = await gateway.waitForRequest("chat.send");
+        expect(sent.params).toMatchObject({ message: draft, sessionKey: "agent:main:main" });
+      },
+    );
+  });
 });

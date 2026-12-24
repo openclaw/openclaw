@@ -18,6 +18,7 @@ import {
 import { PanelTabStrip } from "../../../components/panel-tab-strip-solid.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import "../../../components/resizable-divider.ts";
+import { InlineAlert } from "../../../components/solid/inline-alert.tsx";
 import { PanelEmptyState } from "../../../components/solid/panel-empty-state.tsx";
 import { PanelLoadingSkeleton } from "../../../components/solid/panel-loading-skeleton.tsx";
 import { createTextOverflow } from "../../../components/solid/text-overflow.ts";
@@ -65,7 +66,6 @@ let filesPanelSequence = 0;
 const hostedTabNotifiers = new WeakMap<HTMLElement, () => void>();
 const FILE_COLUMN_MIN_WIDTH = 176;
 
-/** The workspace owns tab order and selection; this view retains retiring app DOM. */
 export const ChatFilesPanel = defineSolidBridge<Props, Methods>(
   "openclaw-chat-files-panel",
   (props, host) => {
@@ -79,7 +79,6 @@ export const ChatFilesPanel = defineSolidBridge<Props, Methods>(
       });
     let contentElement!: HTMLDivElement;
     let catalog!: HTMLDivElement;
-    // Local geometry survives file navigation, but not a change of session.
     const [treeWidth, setTreeWidth] = createSignal(() => {
       void props.sessionKey;
       return 240;
@@ -187,11 +186,10 @@ export const ChatFilesPanel = defineSolidBridge<Props, Methods>(
     );
     let browseAction!: HTMLButtonElement;
     const showBrowser = () => props.onSelect(null);
-    // The hosted header moves this action outside the panel's delegated event root.
     const browseClick = nativeListener("click", showBrowser);
     <button
       ref={[(element) => (browseAction = element), browseClick]}
-      class="rail-header__action"
+      class="oc-icon-button oc-icon-button--28 rail-header__action"
       type="button"
       aria-label={t("chat.sidePanel.files")}
       title={t("chat.sidePanel.files")}
@@ -305,7 +303,6 @@ export const ChatFilesPanel = defineSolidBridge<Props, Methods>(
               }
               prop:measureSize={() => contentElement.clientWidth}
               onResize={(event: CustomEvent<{ splitRatio: number }>) => {
-                // Resize is direct manipulation; the existing tree toggle restores its own motion.
                 contentElement.dataset.treeMotion = "instant";
                 const ratio =
                   getComputedStyle(contentElement).direction === "rtl"
@@ -362,7 +359,6 @@ export const ChatFilesPanel = defineSolidBridge<Props, Methods>(
                   }
                   return value.kind === "loading" ? undefined : value;
                 };
-                // App views and other tabs without an admitted read mount synchronously.
                 return pending ? pending.then(resolved) : resolved();
               });
               return (
@@ -395,9 +391,9 @@ export const ChatFilesPanel = defineSolidBridge<Props, Methods>(
                         <Show
                           when={rendered().presentation === "desktop"}
                           fallback={
-                            <div class="callout danger" role="alert">
+                            <InlineAlert tone="danger" role="alert">
                               {formatUiError(error())}
-                            </div>
+                            </InlineAlert>
                           }
                         >
                           <section class="sidebar-file-view sidebar-file-view--desktop">

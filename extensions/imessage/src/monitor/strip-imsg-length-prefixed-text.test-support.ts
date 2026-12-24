@@ -1,4 +1,3 @@
-// Imessage test support covers strip imsg length prefixed text plugin behavior.
 import { describe, expect, it } from "vitest";
 import { stripImessageLengthPrefixedUtf8Text } from "./strip-imsg-length-prefixed-text.js";
 

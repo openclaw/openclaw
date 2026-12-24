@@ -4,6 +4,7 @@ import type {
   SignalDataTypeMap,
   SignalKeyStore,
   WAMessageKey,
+  WAVersion,
   proto,
 } from "baileys";
 import { formatCliCommand, VERSION } from "openclaw/plugin-sdk/cli-runtime";
@@ -26,10 +27,11 @@ import {
   writeWebCredsRawAtomically,
 } from "./creds-persistence.js";
 import { renderQrTerminal } from "./qr-terminal.js";
-import { getStatusCode } from "./session-errors.js";
+import { formatError, getStatusCode } from "./session-errors.js";
 import {
   createBaileysSignalRepository,
   fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   makeCacheableSignalKeyStore,
   makeWASocket,
   useMultiFileAuthState,
@@ -61,6 +63,7 @@ const WHATSAPP_WEBSOCKET_PROXY_TARGET = "https://mmg.whatsapp.net/";
 const CREDS_FLUSH_TIMEOUT_MESSAGE =
   "Queued WhatsApp creds save did not finish before auth bootstrap; skipping repair and continuing with primary creds.";
 const OPENCLAW_WHATSAPP_WEB_SOCKET_URL_ENV = "OPENCLAW_WHATSAPP_WEB_SOCKET_URL";
+const LIVE_WA_WEB_VERSION_TIMEOUT_MS = 10_000;
 
 async function rejectUnsafeWebCredsPath(authDir: string): Promise<void> {
   await assertWebCredsPathRegularFileOrMissing(resolveWebCredsPath(authDir));
@@ -75,9 +78,7 @@ function abortSocketAfterCredentialPersistenceFailure(
   const closeWebSocket = () => {
     try {
       void sock.ws?.close?.();
-    } catch {
-      // ignore best-effort shutdown failures
-    }
+    } catch {}
   };
   try {
     void sock.end(failure).catch(closeWebSocket);
@@ -164,9 +165,8 @@ async function createWaSocketInternal(
   const saveCreds = async () => {
     await writeCredsJsonAtomically(authDir, state.creds);
   };
-  const { version } = await fetchLatestBaileysVersion();
+  const version = await resolveWaWebVersion(sessionLogger);
   const waWebSocketUrl = resolveWaWebSocketUrl(opts.waWebSocketUrl) ?? resolveEnvWaWebSocketUrl();
-  // The media agent owns proxy failures; an absent agent permits direct uploads.
   const fetchAgent = createNodeProxyAgent({ mode: "env", protocol: "https" });
   const agent = resolveEnvProxyAgent(sessionLogger, WHATSAPP_WEBSOCKET_PROXY_TARGET);
   const socketTiming = {
@@ -242,20 +242,24 @@ async function createWaSocketInternal(
     markOnlineOnConnect: false,
     ...socketTiming,
     agent,
-    // Baileys uploads through node:https; its media hosts need per-request proxy routing.
     fetchAgent,
     ...(makeSignalRepository ? { makeSignalRepository } : {}),
     ...(waWebSocketUrl ? { waWebSocketUrl } : {}),
     ...(opts.getMessage ? { getMessage: opts.getMessage } : {}),
     ...(opts.cachedGroupMetadata ? { cachedGroupMetadata: opts.cachedGroupMetadata } : {}),
   });
+  if (opts.getMessage && sock.messageRetryManager) {
+    // Baileys' retry cache also holds every received message and answers retry receipts
+    // before getMessage, resending other senders' messages as this account. Resend only
+    // what getMessage returns. Baileys keeps its retry counters and session recovery.
+    sock.messageRetryManager.getRecentMessage = () => undefined;
+  }
   if (receiveMode === "directory") {
-    // A standalone directory lookup must not consume, acknowledge, or react to user
-    // traffic. Keep only Baileys connection/query machinery for the group IQ request.
     for (const event of [
       "CB:message",
       "CB:call",
       "CB:receipt",
+      "CB:status",
       "CB:notification",
       "CB:ack,class:message",
       "CB:presence",
@@ -280,8 +284,6 @@ async function createWaSocketInternal(
         const beforeCredentialPersistence = opts.beforeCredentialPersistence;
         let backup: { content: string; filePath: string } | undefined;
         try {
-          // Best-effort backup so we can recover after abrupt restarts.
-          // Important: don't clobber a good backup with a corrupted/truncated creds.json.
           const credsPath = resolveWebCredsPath(authDir);
           const backupPath = resolveWebCredsBackupPath(authDir);
           const raw = readCredsJsonRaw(credsPath);
@@ -289,13 +291,9 @@ async function createWaSocketInternal(
             try {
               JSON.parse(raw);
               backup = { content: raw, filePath: backupPath };
-            } catch {
-              // keep existing backup
-            }
+            } catch {}
           }
-        } catch {
-          // ignore backup failures
-        }
+        } catch {}
 
         if (backup) {
           await beforeCredentialPersistence?.();
@@ -305,9 +303,7 @@ async function createWaSocketInternal(
               content: backup.content,
               tempPrefix: ".creds.backup",
             });
-          } catch {
-            // keep existing backup
-          }
+          } catch {}
         }
 
         await beforeCredentialPersistence?.();
@@ -358,7 +354,6 @@ async function createWaSocketInternal(
     }
   });
 
-  // Handle WebSocket-level errors to prevent unhandled exceptions from crashing the process
   if (sock.ws && typeof (sock.ws as unknown as { on?: unknown }).on === "function") {
     sock.ws.on("error", (err: Error) => {
       sessionLogger.error({ error: String(err) }, "WebSocket error");
@@ -372,6 +367,21 @@ export async function createWaDirectorySocket(
   authDir: string,
 ): Promise<ReturnType<typeof makeWASocket>> {
   return await createWaSocketInternal(false, false, { authDir }, "directory");
+}
+
+async function resolveWaWebVersion(logger: ReturnType<typeof getChildLogger>): Promise<WAVersion> {
+  const live = await fetchLatestWaWebVersion({
+    signal: AbortSignal.timeout(LIVE_WA_WEB_VERSION_TIMEOUT_MS),
+  });
+  if (live.isLatest) {
+    return live.version;
+  }
+  const { version } = await fetchLatestBaileysVersion();
+  logger.warn(
+    { error: formatError(live.error), version: version.join(".") },
+    "Failed to read the live WhatsApp Web version; using the Baileys version",
+  );
+  return version;
 }
 
 function resolveEnvProxyAgent(

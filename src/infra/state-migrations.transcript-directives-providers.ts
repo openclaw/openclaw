@@ -7,27 +7,20 @@ import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
+  iterateSqliteQuerySync,
 } from "./kysely-sync.js";
-import type { EngineConnection } from "./sql-connection.js";
+import { isPostgresSqlConnection, type EngineConnection } from "./sql-connection.js";
 import { MASKED_TRANSCRIPT_PROVIDER } from "./state-migrations.transcript-directives-transform.js";
 
-// Restored providers were all "***", so this row list is the complete undo record.
 const RESTORED_PROVIDERS_META_KEY = "historical-transcript-masked-provider-restored-v1";
 
 type RestoredProviderRecord = {
-  // Archive line owners: `<sessionId>:<generation>:<line>`.
   archiveLines: string[];
   transcriptRows: Record<string, number[]>;
 };
 
-/** Resolves masked providers per session from recorded runtime facts, cached for one run. */
 export type MaskedProviderResolver = (sessionId: string) => (model: string) => string | undefined;
 
-/**
- * Providers are restored only from facts the runtime recorded for the same session: the
- * unmasked provider of trajectory runtime events for that model. A model recorded with
- * more than one provider in the session, or not at all, stays masked.
- */
 export function createMaskedProviderResolver(database: EngineConnection): MaskedProviderResolver {
   const db =
     getNodeSqliteKysely<Pick<OpenClawAgentKyselyDatabase, "trajectory_runtime_events">>(database);
@@ -37,7 +30,7 @@ export function createMaskedProviderResolver(database: EngineConnection): Masked
     let providers = sessions.get(sessionId);
     if (!providers) {
       providers = new Map();
-      const rows = executeSqliteQuerySync(
+      const rows = iterateSqliteQuerySync(
         database,
         db
           .selectFrom("trajectory_runtime_events")
@@ -45,9 +38,9 @@ export function createMaskedProviderResolver(database: EngineConnection): Masked
             jsonPathValue<unknown>(database, eventJson, sql.lit("$.modelId")).as("model"),
             jsonPathValue<unknown>(database, eventJson, sql.lit("$.provider")).as("provider"),
           ])
-          .distinct()
+          .$if(isPostgresSqlConnection(database), (query) => query.distinct())
           .where("session_id", "=", sessionId),
-      ).rows;
+      );
       for (const row of rows) {
         if (
           typeof row.model !== "string" ||
@@ -69,7 +62,6 @@ export function createMaskedProviderResolver(database: EngineConnection): Masked
   };
 }
 
-/** Appends restored rows to the undo record inside the caller's write transaction. */
 export function recordRestoredProviders(
   database: DatabaseSync,
   agentId: string,

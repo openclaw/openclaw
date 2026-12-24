@@ -18,6 +18,7 @@ import {
   claimOpenClawAgentDatabaseLease,
   releaseOpenClawAgentDatabaseLease,
 } from "../state/openclaw-agent-db-lease.js";
+import { persistAgentSchemaMetadata } from "../state/openclaw-agent-db-metadata-write.js";
 import {
   openOpenClawAgentDatabase,
   resolveOpenClawAgentSqlitePath,
@@ -79,7 +80,8 @@ async function createHistoricalSharedStore() {
   database.exec("DROP TABLE session_participants;");
   database.exec(LEGACY_PARTICIPANTS_SCHEMA);
   sql`INSERT INTO session_participants VALUES (${store.scope.sessionKey}, 'human', 'person', 'profile', 3, 10, 20)`.run();
-  database.exec("PRAGMA user_version = 17; UPDATE schema_meta SET schema_version = 17;");
+  database.exec("PRAGMA user_version = 17;");
+  persistAgentSchemaMetadata(database, store.scope.defaultAgentId, 17);
   database.exec(`
       INSERT INTO cache_entries (scope, key, value_json, expires_at, updated_at)
         VALUES ('doctor', 'preserved', '{"ok":true}', 100, 1);
@@ -130,8 +132,6 @@ describe("Doctor canonical session SQLite targets", () => {
   it("fences live writers before recovering the physical shared owner", async () => {
     const store = await createHistoricalSharedStore();
     const before = fs.readFileSync(store.sqlitePath);
-    // A real lease not attached to a cached handle survives maintenance's
-    // local handle cleanup, just like another process's active writer.
     const lease = claimOpenClawAgentDatabaseLease({
       agentId: "main",
       path: store.sqlitePath,

@@ -171,7 +171,6 @@ it.skipIf(process.platform === "win32").each(["HEAD", "refs/heads/main", "packed
     const fifo = path.join(directory, name);
     await execFileAsync("mkfifo", [fifo]);
     const contents = `${"a".repeat(40)}${name === "packed-refs" ? " refs/heads/main" : ""}\n`;
-    // A writer lets the old blocking reader finish too, without a timer or a hung worker.
     const writer = execFileAsync(process.execPath, [
       "-e",
       "require('node:fs').writeFileSync(process.argv[1], process.argv[2])",
@@ -200,7 +199,6 @@ it.each([
     await write(path.join(gitDir, "HEAD"), `${"a".repeat(40)}\n`);
   }
   await fs.writeFile(path.join(repoRoot, ".git"), pointer);
-  // Bound discovery to this fixture, never host-owned ancestors.
   const maxDepth = path.relative(root, workspace).split(path.sep).filter(Boolean).length + 1;
   expect(findGitRoot(workspace, { maxDepth })).toBe(repoRoot);
   expect(readGitHead(workspace, { maxDepth })?.headPath ?? null).toBe(
@@ -223,7 +221,6 @@ it("matches native Git storage across normal, bare, and relocated linked layouts
   await fs.mkdir(redirected, { recursive: true });
   await fs.symlink(redirected, redirect, directoryLink);
   await relocate(originalAdmin, admin);
-  // Long native pointers must be read completely, including meaningful trailing spaces.
   const padding = "./".repeat(140);
   const pointer = `gitdir: ../redirect/../${padding}private admin\r\n`;
   await fs.writeFile(path.join(checkout, ".git"), pointer);
@@ -275,6 +272,35 @@ it("matches native Git storage across normal, bare, and relocated linked layouts
   await fs.mkdir(nested);
   expect(readGitMetadataDirectories(nested)).toBeUndefined();
 });
+
+it.skipIf(!fsSync.constants.O_NOFOLLOW)(
+  "reads regular linked Git control files without probing their canonical paths again",
+  async () => {
+    const repo = at("repo");
+    const checkout = at("checkout");
+    await git(root, "init", "--template=", "-b", "main", repo);
+    await initialCommit(repo, "git@example.invalid");
+    await git(repo, "worktree", "add", "--detach", checkout, "HEAD");
+    const physicalRoot = await fs.realpath(checkout);
+    const gitDir = await fs.realpath(await git(checkout, "rev-parse", "--absolute-git-dir"));
+    const commonDir = await fs.realpath(path.join(repo, ".git"));
+    const markers = [path.join(physicalRoot, ".git"), path.join(gitDir, "commondir")];
+    const realpath = vi.spyOn(fsSync.realpathSync, "native");
+    try {
+      expect(readGitMetadataDirectories(checkout)).toEqual({
+        physicalRoot,
+        gitDir,
+        commonDir,
+        paths: expect.arrayContaining(markers),
+      });
+      expect(realpath.mock.calls.filter(([lookup]) => markers.includes(String(lookup)))).toEqual(
+        [],
+      );
+    } finally {
+      realpath.mockRestore();
+    }
+  },
+);
 
 it.each([
   ["malformed gitfile", "checkout/.git", "not-a-gitfile\ngitdir: ../admin\n"],

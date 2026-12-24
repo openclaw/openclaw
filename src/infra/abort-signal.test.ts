@@ -98,8 +98,6 @@ describe("abandoned abort waits", () => {
         for (let index = 0; index < 12; index++) {
           const source = outcome === "fulfilled" ? Promise.resolve() : Promise.reject(failure);
           const wait = waitForAbortSignal(controller.signal, source);
-          // Observe the source independently so the original implementation can
-          // finish this reproduction even though its abandoned wait never settles.
           await Promise.race([source, wait]).catch((error: unknown) => expect(error).toBe(failure));
         }
         await nextEventLoopTurn();
@@ -188,7 +186,6 @@ describe("racePromiseWithAbortSignal", () => {
       if (state === "pending") {
         deferred.reject(sourceError);
       }
-      // Let Node report an unobserved rejection before this regression finishes.
       await nextEventLoopTurn();
       expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
     },

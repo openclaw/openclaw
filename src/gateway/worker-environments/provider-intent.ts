@@ -1,12 +1,16 @@
 import fsp from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import * as agents from "../../agents/agent-lifecycle-registry.js";
 import type { GitHubCredentialReader } from "../../agents/github-credential-reader.js";
 import { resolveConfiguredGitHubToolIdentity } from "../../agents/github-tool-identity.js";
 import { resolveGitRepositoryPaths } from "../../agents/worktrees/git.js";
 import { normalizeCapabilityProviderId } from "../../plugins/provider-registry-shared.js";
 import type { WorkerExecutionMode, WorkerProfile, WorkerProvider } from "../../plugins/types.js";
+import type { QueuedOperatorRecoverySource } from "../operator-run-recovery-source.codec.js";
+import { sessionLog } from "../session-log.js";
+import { startSlowRequestDiagnostics } from "../slow-request-diagnostics.js";
 import { workerEnvironmentServiceError as serviceError } from "./environment-errors.js";
 import { assertEnvironmentRecipeSecretsMapped } from "./environment-recipe.js";
 import {
@@ -16,17 +20,20 @@ import {
 import * as prep from "./preparation-identity.schema.js";
 import * as projects from "./project-preparation.js";
 import type { WorkerProviderLifecycleOptions } from "./provider-lifecycle.types.js";
+import { assertWorkerProviderEnabled } from "./provider-node-admission.js";
 import type { WorkerProviderRepositorySource } from "./provider-project-preparation.js";
 import {
   prepareWorkerRetentionPolicy,
   requireAdmittedWorkerRetentionPolicy,
 } from "./provider-retention-policy.js";
-import { prepareRepositoryWorkerProjectSource } from "./repository-project-admission.js";
+import {
+  prepareRepositoryWorkerProjectSource,
+  type RepositorySourceFacts,
+} from "./repository-project-admission.js";
 import type { RepositoryWorkerProjectSnapshot } from "./repository-project-source.schema.js";
 import { deriveEnvironmentIntent } from "./service-contract.js";
 import * as validation from "./service-validation.js";
 import type { WorkerEnvironmentRecord } from "./store.js";
-import { boundedWorkerError } from "./worker-error.js";
 import { prepareWorkerProjectSnapshot, workerLocalProjectKey } from "./workspace-git-base.js";
 
 type WorkerProviderIntentOptions = Pick<
@@ -42,6 +49,7 @@ type WorkerProviderIntentOptions = Pick<
     beforeProvision?: () => void,
     repositorySource?: WorkerProviderRepositorySource,
     wakeRetained?: () => void,
+    originalSource?: () => void,
   ) => Promise<WorkerEnvironmentRecord>;
 };
 
@@ -53,9 +61,7 @@ export type WorkerProviderIntentPreparationOptions = {
   executionMode?: WorkerExecutionMode;
   projectPath?: string;
   projectCommit?: string;
-  /** Refill only: the retained source already admitted an empty committed workspace. */
   emptyWorkspace?: true;
-  /** Dedicated runtime capacity without repository contents or read authority. */
   imageReserve?: true;
   repository?: {
     agentId: string;
@@ -68,7 +74,9 @@ export type WorkerProviderIntentPreparationOptions = {
   runSetupScript?: boolean;
   signal?: AbortSignal;
   setupAuthorized?: boolean;
+  reusePreparedSetup?: true;
   beforeProvision?: () => void;
+  provisionSource?: QueuedOperatorRecoverySource;
   assertCurrent?: () => void;
   readNativeCredential?: GitHubCredentialReader;
   retainCredentialCleanup?: (revoke: () => Promise<void>) => void;
@@ -78,7 +86,6 @@ function allocationSnapshot(
   profile: WorkerProfile,
   { machineClass, os, executionMode }: WorkerProviderIntentPreparationOptions,
 ): WorkerProfile {
-  // A new allocation admits its own project, even when it inherits provider settings.
   const { project: _project, runtimePreparation: _runtimePreparation, ...snapshot } = profile;
   return {
     ...snapshot,
@@ -88,33 +95,11 @@ function allocationSnapshot(
   };
 }
 
-export async function failUnallocatedImageIntent(
-  options: Pick<WorkerProviderLifecycleOptions, "store" | "move">,
-  record: WorkerEnvironmentRecord,
-  error: unknown,
-  signal: AbortSignal,
-): Promise<never> {
-  const preparation = prep.readWorkerPreparation(record.profileSnapshot);
-  const current = options.store.get(record.environmentId);
-  // Reconciliation must not retry a refused image without its live admission.
-  // Provisioning rows can already own a paid lease; cancellation owns its teardown.
-  if (
-    !signal.aborted &&
-    preparation &&
-    "source" in preparation &&
-    preparation.source === "image" &&
-    current?.state === "requested" &&
-    current.provisionOperationId === record.provisionOperationId &&
-    current.ownerEpoch === record.ownerEpoch &&
-    current.destroyRequestedAtMs === null
-  ) {
-    await options.move(current, "failed", { lastError: boundedWorkerError(error) });
-  }
-  throw error;
-}
-
-/** Admits one immutable allocation intent before the provider lifecycle can allocate a lease. */
 export function createWorkerProviderIntent(options: WorkerProviderIntentOptions) {
+  const repositorySources = new WeakMap<
+    ReturnType<typeof options.getConfig>,
+    Map<string, RepositorySourceFacts>
+  >();
   const preparedIntents = new WeakMap<
     WorkerProviderPreparedIntent,
     { profileId: string; assertCurrent: () => void; repository?: WorkerProviderRepositorySource }
@@ -125,6 +110,10 @@ export function createWorkerProviderIntent(options: WorkerProviderIntentOptions)
       throw serviceError("invalid_state", "Worker preparation is not owned by this lifecycle");
     }
     prepared.assertCurrent();
+  };
+  const getPreparedRepositorySource = (profileId: string, intent: WorkerProviderPreparedIntent) => {
+    assertPreparedIntentCurrent(profileId, intent);
+    return preparedIntents.get(intent)!.repository;
   };
   const { store, withLock, providerFor, resumeProvision } = options;
   const requireProfileId = (profileId: string, signal?: AbortSignal) => {
@@ -181,6 +170,7 @@ export function createWorkerProviderIntent(options: WorkerProviderIntentOptions)
       profileSnapshot = validation.snapshotWorkerAllocationProfile(configuredProfile);
     }
     const snapshot = allocationSnapshot(profileSnapshot, createOptions);
+    assertWorkerProviderEnabled(provider, snapshot.executionMode);
     validation.requireWorkerProfile(snapshot);
     return {
       provider,
@@ -218,6 +208,12 @@ export function createWorkerProviderIntent(options: WorkerProviderIntentOptions)
     profileId: string,
     createOptions: WorkerProviderIntentPreparationOptions = {},
   ): Promise<WorkerProviderPreparedIntent> => {
+    using diagnostics = startSlowRequestDiagnostics<string>(
+      sessionLog,
+      "slow worker project intent preparation",
+      "worker.prepareProjectIntent",
+      "profileResolution",
+    );
     const resolved = resolveProfile(profileId, createOptions);
     const { provider, providerId } = resolved;
     const { signal, projectPath } = createOptions;
@@ -252,7 +248,6 @@ export function createWorkerProviderIntent(options: WorkerProviderIntentOptions)
         "Worker preparation must have exactly one project source",
       );
     }
-    // A session-private retained disk cannot consume a fixed-lease prepared image/reserve.
     const supportsProjectPreparation =
       !retainedPolicy && provider.supportsProjectPreparation?.(profile, machineClass, os);
     if (
@@ -267,6 +262,13 @@ export function createWorkerProviderIntent(options: WorkerProviderIntentOptions)
         throw serviceError("invalid_state", "Worker project preparation namespace is unavailable");
       }
       if (createOptions.repository || createOptions.projectRepository) {
+        diagnostics?.mark("repositorySourceAdmission");
+        const config = options.getConfig();
+        let entries = repositorySources.get(config);
+        if (!entries) {
+          entries = new Map();
+          repositorySources.set(config, entries);
+        }
         repositoryAdmission = await prepareRepositoryWorkerProjectSource({
           ...(createOptions.projectRepository
             ? { expected: createOptions.projectRepository }
@@ -280,6 +282,10 @@ export function createWorkerProviderIntent(options: WorkerProviderIntentOptions)
           readNativeCredential: createOptions.readNativeCredential,
           retainCredentialCleanup: createOptions.retainCredentialCleanup,
           signal,
+          retainedSources: {
+            scope: stableStringify([profileId, providerId]),
+            entries,
+          },
           knownRecipe: (admittedProject) => {
             for (const record of store.list()) {
               const value = record.profileSnapshot.project;
@@ -323,6 +329,7 @@ export function createWorkerProviderIntent(options: WorkerProviderIntentOptions)
               : undefined));
       signal?.throwIfAborted();
       if (project !== undefined) {
+        diagnostics?.mark("recipeAdmission");
         const target = provider.resolvePreparationTarget?.(profile, machineClass, os);
         const recipe = project
           ? "source" in project
@@ -333,14 +340,45 @@ export function createWorkerProviderIntent(options: WorkerProviderIntentOptions)
         const setupRecipe = recipe?.identity;
         const runSetupScript =
           profile.runSetupScript === false ? false : createOptions.runSetupScript;
+        const inheritedProject =
+          createOptions.reusePreparedSetup && createOptions.inherited
+            ? projects.readWorkerProjectSnapshot(createOptions.inherited.profileSnapshot.project)
+            : undefined;
+        const inheritedPreparation = inheritedProject
+          ? prep.readWorkerProjectPreparation(createOptions.inherited?.profileSnapshot.project)
+          : undefined;
+        const setupAuthorized =
+          createOptions.setupAuthorized === true ||
+          (createOptions.reusePreparedSetup === true &&
+            project &&
+            "source" in project &&
+            setupRecipe !== undefined &&
+            (!createOptions.inherited ||
+              (inheritedProject?.key === project.key &&
+                inheritedProject.baseCommit === project.baseCommit &&
+                inheritedPreparation?.setupRecipe === setupRecipe &&
+                inheritedPreparation.runSetupScript !== false)) &&
+            store.list().some((record) => {
+              const previous = prep.readWorkerProjectPreparation(record.profileSnapshot.project);
+              return (
+                record.providerId === providerId &&
+                record.profileId === profileId &&
+                record.preparation?.purpose === "reserve" &&
+                projects.readWorkerProjectSnapshot(record.profileSnapshot.project)?.key ===
+                  project.key &&
+                (!createOptions.inherited ||
+                  projects.readWorkerProjectSnapshot(record.profileSnapshot.project)?.baseCommit ===
+                    project.baseCommit) &&
+                previous?.setupRecipe === setupRecipe &&
+                previous.runSetupScript !== false
+              );
+            }));
         signal?.throwIfAborted();
-        // An executable recipe does not authorize itself. Non-admin callers retain
-        // ordinary checkout preparation without executing it or filling a reserve.
         if (
           target &&
           provider.requiresNodeEnrollment &&
           options.prepareNodeArtifacts &&
-          (!setupRecipe || runSetupScript === false || createOptions.setupAuthorized === true)
+          (!setupRecipe || runSetupScript === false || setupAuthorized)
         ) {
           if (createOptions.imageReserve) {
             const admittedTarget = structuredClone(target);
@@ -352,9 +390,15 @@ export function createWorkerProviderIntent(options: WorkerProviderIntentOptions)
             };
             assertImageCurrent();
           }
-          const prepared = await options.prepareNodeArtifacts(profileSnapshot, signal);
+          diagnostics?.mark("runtimeArtifactAdmission");
+          const prepared = await options.prepareNodeArtifacts(
+            profileSnapshot,
+            signal,
+            provider.resolveNodeRuntimeTarget?.(profile, machineClass, os),
+          );
           signal?.throwIfAborted();
           assertImageCurrent?.();
+          diagnostics?.mark("preparationIdentity");
           const preparation = createWorkerPreparationIdentity({
             namespace: options.projectNamespace,
             providerId,
@@ -395,8 +439,6 @@ export function createWorkerProviderIntent(options: WorkerProviderIntentOptions)
     };
     preparedIntents.set(intent, {
       profileId,
-      // Reusable local artifacts outlive their producer. Repository authority and
-      // runtime-only image policy remain live until the allocation or claim.
       assertCurrent: () => {
         repositoryAdmission?.assertCurrent();
         assertImageCurrent?.();
@@ -406,9 +448,6 @@ export function createWorkerProviderIntent(options: WorkerProviderIntentOptions)
     return intent;
   };
 
-  // Retention checks immutable contents against local policy/runtime facts.
-  // Unknown observations throw; only confirmed incompatibility returns undefined/false.
-  // This closure cannot authorize an allocation or claim private source.
   const prepareRetention = async (
     record: WorkerEnvironmentRecord,
     preparation: prep.WorkerProjectPreparationIdentity | prep.WorkerRuntimePreparationIdentity,
@@ -509,7 +548,11 @@ export function createWorkerProviderIntent(options: WorkerProviderIntentOptions)
     ) {
       return invalid("provider preparation target changed");
     }
-    const prepared = await options.prepareNodeArtifacts(profileSnapshot, signal);
+    const prepared = await options.prepareNodeArtifacts(
+      profileSnapshot,
+      signal,
+      provider.resolveNodeRuntimeTarget?.(profile, createOptions.machineClass, createOptions.os),
+    );
     const isCurrent = () => {
       if (
         source === "image" &&
@@ -600,7 +643,6 @@ export function createWorkerProviderIntent(options: WorkerProviderIntentOptions)
               "Worker project preparation namespace is unavailable",
             );
           }
-          // Replay identifies the repository; it retains the already-admitted root and commit.
           const { commonDir } = await resolveGitRepositoryPaths(await fsp.realpath(projectPath), {
             signal,
           });
@@ -618,7 +660,6 @@ export function createWorkerProviderIntent(options: WorkerProviderIntentOptions)
             );
           }
         }
-        // Replay settles this stored allocation, rather than selecting a new image profile.
         const imageReplay = prep.workerPreparationSourceKey(existing.profileSnapshot) === "image";
         if (imageReplay && (projectPath || createOptions.emptyWorkspace)) {
           throw serviceError(
@@ -697,6 +738,7 @@ export function createWorkerProviderIntent(options: WorkerProviderIntentOptions)
       assertPreparedIntentCurrent(profileId, admitted);
       const { providerId, profileSnapshot } = admitted;
       const provider = providerFor(providerId);
+      assertWorkerProviderEnabled(provider, profileSnapshot.executionMode);
       const intent = await store.createIntent(
         {
           environmentId,
@@ -704,10 +746,12 @@ export function createWorkerProviderIntent(options: WorkerProviderIntentOptions)
           profileId: normalizedProfileId,
           profileSnapshot,
           provisionOperationId,
+          provisionSource: createOptions.provisionSource,
           retention: retainedPolicy ?? admitted.retainedPolicy,
         },
         () => {
           signal?.throwIfAborted();
+          createOptions.beforeProvision?.();
           assertPreparedIntentCurrent(profileId, admitted);
         },
       );
@@ -718,8 +762,16 @@ export function createWorkerProviderIntent(options: WorkerProviderIntentOptions)
         undefined,
         beforeProvision(admitted),
         preparedIntents.get(admitted)?.repository,
+        undefined,
+        createOptions.provisionSource ? createOptions.beforeProvision : undefined,
       );
     });
   };
-  return { prepareIntent, prepareRetention, assertPreparedIntentCurrent, createWithProfile };
+  return {
+    prepareIntent,
+    prepareRetention,
+    assertPreparedIntentCurrent,
+    getPreparedRepositorySource,
+    createWithProfile,
+  };
 }

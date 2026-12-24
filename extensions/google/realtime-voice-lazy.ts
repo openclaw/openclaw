@@ -12,7 +12,12 @@ import {
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveGoogleEnvApiKey } from "./gemini-auth.js";
-import { GOOGLE_REALTIME_VOICE_METADATA } from "./realtime-voice-metadata.js";
+import {
+  GOOGLE_REALTIME_VOICE_METADATA,
+  isGoogleLiveDuplexModel,
+  isGoogleLiveTranslateModel,
+  withGoogleLiveCapabilities,
+} from "./realtime-voice-metadata.js";
 
 const loadGoogleRealtimeVoiceProvider = createLazyRuntimeSurface(
   () => import("./realtime-voice-provider.js"),
@@ -25,9 +30,10 @@ const GOOGLE_REALTIME_LAZY_MAX_PENDING_USER_MESSAGE_BYTES = 256 * 1024;
 function createLazyGoogleRealtimeVoiceBridge(
   req: RealtimeVoiceBridgeCreateRequest,
 ): RealtimeVoiceBridge {
+  const model = normalizeOptionalString(req.providerConfig.model) ?? "";
+  const duplex = isGoogleLiveDuplexModel(model);
   let bridgeReady = false;
   let pendingGreeting: string | undefined;
-  // Lazy startup keeps the newest microphone tail when loading stalls.
   const pendingAudio = createRealtimeVoiceAudioQueue("drop-oldest");
   const pendingUserMessages: string[] = [];
   let pendingUserMessageBytes = 0;
@@ -75,10 +81,22 @@ function createLazyGoogleRealtimeVoiceBridge(
     }
   };
   return {
+    pacesInputAudio: duplex,
+    handlesInputAudioBargeIn: duplex || undefined,
+    get outputAudioMode() {
+      return (
+        lifecycle.bridge?.outputAudioMode ??
+        (duplex || isGoogleLiveTranslateModel(model) ? "continuous" : "response")
+      );
+    },
+    get outputAudioTargetMs() {
+      return lifecycle.bridge?.outputAudioTargetMs;
+    },
     get supportsToolResultContinuation() {
       return lifecycle.bridge?.supportsToolResultContinuation ?? false;
     },
     supportsToolResultSuppression: false,
+    announcesResponseStart: false,
     connect: lifecycle.connect,
     sendAudio: (audio) => {
       if (!lifecycle.isActive()) {
@@ -92,44 +110,51 @@ function createLazyGoogleRealtimeVoiceBridge(
       pendingAudio.enqueue(audio);
     },
     setMediaTimestamp: () => {},
-    sendUserMessage: (text) => {
-      if (!lifecycle.isActive()) {
-        return;
-      }
-      const bridge = lifecycle.bridge;
-      if (bridgeReady && bridge) {
-        bridge.sendUserMessage?.(text);
-        return;
-      }
-      const messageBytes = Buffer.byteLength(text, "utf8");
-      if (
-        pendingUserMessages.length >= GOOGLE_REALTIME_LAZY_MAX_PENDING_USER_MESSAGES ||
-        pendingUserMessageBytes + messageBytes > GOOGLE_REALTIME_LAZY_MAX_PENDING_USER_MESSAGE_BYTES
-      ) {
-        req.onError?.(
-          new Error("Google realtime voice pending user message queue overflow during startup"),
-        );
-        return;
-      }
-      pendingUserMessages.push(text);
-      pendingUserMessageBytes += messageBytes;
-    },
-    triggerGreeting: (instructions) => {
-      if (!lifecycle.isActive()) {
-        return;
-      }
-      const bridge = lifecycle.bridge;
-      if (bridgeReady && bridge) {
-        bridge.triggerGreeting?.(instructions);
-        return;
-      }
-      pendingGreeting = instructions;
-    },
-    handleBargeIn: (options) => {
-      if (lifecycle.isActive()) {
-        requireBridge().handleBargeIn?.(options);
-      }
-    },
+    sendUserMessage: duplex
+      ? undefined
+      : (text) => {
+          if (!lifecycle.isActive()) {
+            return;
+          }
+          const bridge = lifecycle.bridge;
+          if (bridgeReady && bridge) {
+            bridge.sendUserMessage?.(text);
+            return;
+          }
+          const messageBytes = Buffer.byteLength(text, "utf8");
+          if (
+            pendingUserMessages.length >= GOOGLE_REALTIME_LAZY_MAX_PENDING_USER_MESSAGES ||
+            pendingUserMessageBytes + messageBytes >
+              GOOGLE_REALTIME_LAZY_MAX_PENDING_USER_MESSAGE_BYTES
+          ) {
+            req.onError?.(
+              new Error("Google realtime voice pending user message queue overflow during startup"),
+            );
+            return;
+          }
+          pendingUserMessages.push(text);
+          pendingUserMessageBytes += messageBytes;
+        },
+    triggerGreeting: duplex
+      ? undefined
+      : (instructions) => {
+          if (!lifecycle.isActive()) {
+            return;
+          }
+          const bridge = lifecycle.bridge;
+          if (bridgeReady && bridge) {
+            bridge.triggerGreeting?.(instructions);
+            return;
+          }
+          pendingGreeting = instructions;
+        },
+    handleBargeIn: duplex
+      ? undefined
+      : (options) => {
+          if (lifecycle.isActive()) {
+            requireBridge().handleBargeIn?.(options);
+          }
+        },
     submitToolResult: (callId, result, options) => {
       if (!lifecycle.isActive()) {
         return undefined;
@@ -175,9 +200,8 @@ export function createLazyGoogleRealtimeVoiceProvider(): RealtimeVoiceProviderPl
       normalizeOptionalString(cfg?.models?.providers?.google?.apiKey) ??
       resolveGoogleEnvApiKey(),
     );
-  return {
+  return withGoogleLiveCapabilities({
     ...GOOGLE_REALTIME_VOICE_METADATA,
-    // Retained for public synchronous SDK calls through 2026-12-31.
     resolveConfig,
     isConfigured,
     resolveConfigAsync: async (context) => resolveConfig(context),
@@ -190,5 +214,5 @@ export function createLazyGoogleRealtimeVoiceProvider(): RealtimeVoiceProviderPl
       }
       return await provider.createBrowserSession(req);
     },
-  };
+  });
 }

@@ -3,6 +3,7 @@ import type { MediaUnderstandingProvider } from "openclaw/plugin-sdk/media-under
 import type {
   MusicGenerationModeCapabilities,
   MusicGenerationProvider,
+  MusicGenerationRequest,
 } from "openclaw/plugin-sdk/music-generation";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import type {
@@ -10,8 +11,12 @@ import type {
   VideoGenerationProvider,
   VideoGenerationProviderConfiguredContext,
 } from "openclaw/plugin-sdk/video-generation";
+import type { GoogleGenerationCapability } from "./model-auth-policy.js";
+import { hasGoogleVertexEndpointConfig } from "./src/google-api-base-url.js";
+import { GCP_VERTEX_CREDENTIALS_MARKER, hasGoogleVertexAdcSync } from "./vertex-adc-config.js";
 
-export const DEFAULT_GOOGLE_IMAGE_MODEL = "gemini-3.1-flash-image";
+export const DEFAULT_GOOGLE_IMAGE_MODEL = "gemini-nano-banana-2.1";
+const NANO_BANANA_3 = "gemini-nano-banana-3";
 export const GOOGLE_MAX_IMAGE_RESULTS = 4;
 
 export const GOOGLE_MEDIA_UNDERSTANDING_DEFAULT_MODELS = {
@@ -20,26 +25,32 @@ export const GOOGLE_MEDIA_UNDERSTANDING_DEFAULT_MODELS = {
   video: "gemini-3-flash-preview",
 } as const;
 
+export const GOOGLE_VERTEX_MEDIA_UNDERSTANDING_DEFAULT_MODELS = {
+  audio: "gemini-2.5-flash",
+} as const;
+
 export const DEFAULT_GOOGLE_MUSIC_MODEL = "lyria-3-clip-preview";
+export const LYRIA_4 = "lyria-4";
 export const GOOGLE_PRO_MUSIC_MODEL = "lyria-3-pro-preview";
 export const GOOGLE_MAX_INPUT_IMAGES = 10;
 
-export const DEFAULT_GOOGLE_VIDEO_MODEL = "veo-3.1-fast-generate-preview";
-export const GOOGLE_VIDEO_ALLOWED_DURATION_SECONDS = [4, 6, 8] as const;
-const GOOGLE_VIDEO_MAX_DURATION_SECONDS = GOOGLE_VIDEO_ALLOWED_DURATION_SECONDS[2];
+export const GOOGLE_VIDEO_IMAGE_ROLES: readonly string[] = ["first_frame", "reference_image"];
+export const DEFAULT_GOOGLE_VIDEO_MODEL = "gemini-omni-1.2-flash";
+export const GOOGLE_VIDEO_ALLOWED_DURATION_SECONDS = Array.from({ length: 13 }, (_, i) => i + 3);
 
 function isGoogleProviderConfiguredAsync(
   ctx: VideoGenerationProviderConfiguredContext,
+  capability: GoogleGenerationCapability,
 ): Promise<boolean> {
-  return isProviderApiKeyConfiguredAsync({ provider: "google", ...ctx });
+  return isProviderApiKeyConfiguredAsync({ ...ctx, provider: "google", capability });
 }
 
 function createGoogleVideoCommonCapabilities() {
   return {
-    maxDurationSeconds: GOOGLE_VIDEO_MAX_DURATION_SECONDS,
-    supportedDurationSeconds: [...GOOGLE_VIDEO_ALLOWED_DURATION_SECONDS],
+    maxDurationSeconds: 15,
+    supportedDurationSeconds: GOOGLE_VIDEO_ALLOWED_DURATION_SECONDS,
     aspectRatios: ["16:9", "9:16"],
-    resolutions: ["720P", "1080P"],
+    resolutions: ["360P", "720P", "1080P", "4K"],
     supportsAspectRatio: true,
     supportsResolution: true,
     supportsSize: true,
@@ -49,13 +60,35 @@ function createGoogleVideoCommonCapabilities() {
 
 export function createGoogleImageGenerationProviderMetadata(): Omit<
   ImageGenerationProvider,
-  "generateImage" | "isConfigured" | "isConfiguredAsync"
+  "generateImage" | "isConfigured"
 > {
+  const nanoBananaRatios = [
+    "1:1",
+    "1:4",
+    "1:8",
+    "2:3",
+    "3:2",
+    "3:4",
+    "4:1",
+    "4:3",
+    "4:5",
+    "5:4",
+    "8:1",
+    "9:16",
+    "16:9",
+    "21:9",
+  ];
   return {
     id: "google",
     label: "Google",
     defaultModel: DEFAULT_GOOGLE_IMAGE_MODEL,
-    models: [DEFAULT_GOOGLE_IMAGE_MODEL, "gemini-3-pro-image"],
+    isConfiguredAsync: (ctx) => isGoogleProviderConfiguredAsync(ctx, "image-generation"),
+    models: [
+      DEFAULT_GOOGLE_IMAGE_MODEL,
+      NANO_BANANA_3,
+      "gemini-3.1-flash-image",
+      "gemini-3-pro-image",
+    ],
     capabilities: {
       generate: {
         maxCount: GOOGLE_MAX_IMAGE_RESULTS,
@@ -67,6 +100,10 @@ export function createGoogleImageGenerationProviderMetadata(): Omit<
         enabled: true,
         maxCount: GOOGLE_MAX_IMAGE_RESULTS,
         maxInputImages: 5,
+        maxInputImagesByModel: {
+          [DEFAULT_GOOGLE_IMAGE_MODEL]: 14,
+          [NANO_BANANA_3]: 14,
+        },
         supportsSize: true,
         supportsAspectRatio: true,
         supportsResolution: true,
@@ -74,6 +111,10 @@ export function createGoogleImageGenerationProviderMetadata(): Omit<
       geometry: {
         sizes: ["1024x1024", "1024x1536", "1536x1024", "1024x1792", "1792x1024"],
         aspectRatios: ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"],
+        aspectRatiosByModel: {
+          [DEFAULT_GOOGLE_IMAGE_MODEL]: nanoBananaRatios,
+          [NANO_BANANA_3]: [...nanoBananaRatios],
+        },
         resolutions: ["1K", "2K", "4K"],
       },
     },
@@ -95,6 +136,31 @@ export function createGoogleMediaUnderstandingProviderMetadata(): Omit<
   };
 }
 
+export function createGoogleVertexMediaUnderstandingProviderMetadata(): Omit<
+  MediaUnderstandingProvider,
+  "transcribeAudio"
+> {
+  return {
+    id: "google-vertex",
+    autoSelect: { audio: false },
+    capabilities: ["audio"],
+    inheritConfiguredImageCapability: true,
+    sharedEntryCapabilities: ["image"],
+    defaultModels: { ...GOOGLE_VERTEX_MEDIA_UNDERSTANDING_DEFAULT_MODELS },
+    resolveAuth: (ctx) =>
+      hasGoogleVertexEndpointConfig({ baseUrl: ctx.providerConfig?.baseUrl }) &&
+      hasGoogleVertexAdcSync()
+        ? { kind: "api-key", apiKey: GCP_VERTEX_CREDENTIALS_MARKER, source: "gcloud adc" }
+        : null,
+  };
+}
+
+export function resolveGoogleMusicSupportedFormats(
+  model: string,
+): NonNullable<MusicGenerationRequest["format"]>[] {
+  return model === GOOGLE_PRO_MUSIC_MODEL ? ["mp3", "wav"] : ["mp3"];
+}
+
 export function createGoogleMusicGenerationProviderMetadata(): Omit<
   MusicGenerationProvider,
   "generateMusic"
@@ -106,21 +172,23 @@ export function createGoogleMusicGenerationProviderMetadata(): Omit<
     supportsInstrumental: true,
     supportsFormat: true,
     supportedFormatsByModel: {
-      [DEFAULT_GOOGLE_MUSIC_MODEL]: ["mp3"],
-      [GOOGLE_PRO_MUSIC_MODEL]: ["mp3", "wav"],
+      [DEFAULT_GOOGLE_MUSIC_MODEL]: resolveGoogleMusicSupportedFormats(DEFAULT_GOOGLE_MUSIC_MODEL),
+      [GOOGLE_PRO_MUSIC_MODEL]: resolveGoogleMusicSupportedFormats(GOOGLE_PRO_MUSIC_MODEL),
+      [LYRIA_4]: resolveGoogleMusicSupportedFormats(LYRIA_4),
     },
   });
   return {
     id: "google",
     label: "Google",
     defaultModel: DEFAULT_GOOGLE_MUSIC_MODEL,
-    models: [DEFAULT_GOOGLE_MUSIC_MODEL, GOOGLE_PRO_MUSIC_MODEL],
-    isConfiguredAsync: isGoogleProviderConfiguredAsync,
+    models: [DEFAULT_GOOGLE_MUSIC_MODEL, GOOGLE_PRO_MUSIC_MODEL, LYRIA_4],
+    isConfiguredAsync: (ctx) => isGoogleProviderConfiguredAsync(ctx, "music-generation"),
     capabilities: {
       generate: createModeCapabilities(),
       edit: {
         enabled: true,
         ...createModeCapabilities(GOOGLE_MAX_INPUT_IMAGES),
+        maxInputImagesByModel: { [LYRIA_4]: 0 },
       },
     },
   };
@@ -130,32 +198,26 @@ export function createGoogleVideoGenerationProviderMetadata(): Omit<
   VideoGenerationProvider,
   "generateVideo"
 > {
+  const imageToVideo = {
+    enabled: true,
+    maxVideos: 1,
+    maxInputImages: 1,
+    supportedImageRoles: GOOGLE_VIDEO_IMAGE_ROLES,
+    ...createGoogleVideoCommonCapabilities(),
+  };
   return {
     id: "google",
     label: "Google",
-    defaultModel: DEFAULT_GOOGLE_VIDEO_MODEL,
-    models: [
-      DEFAULT_GOOGLE_VIDEO_MODEL,
-      "veo-3.1-generate-preview",
-      "veo-3.1-lite-generate-preview",
-    ],
-    isConfiguredAsync: isGoogleProviderConfiguredAsync,
+    models: [DEFAULT_GOOGLE_VIDEO_MODEL],
+    isConfiguredAsync: (ctx) => isGoogleProviderConfiguredAsync(ctx, "video-generation"),
     capabilities: {
       generate: {
         maxVideos: 1,
         ...createGoogleVideoCommonCapabilities(),
       },
-      imageToVideo: {
-        enabled: true,
-        maxVideos: 1,
-        maxInputImages: 1,
-        ...createGoogleVideoCommonCapabilities(),
-      },
+      imageToVideo,
       videoToVideo: {
-        enabled: true,
-        maxVideos: 1,
-        maxInputVideos: 1,
-        ...createGoogleVideoCommonCapabilities(),
+        enabled: false,
       },
     },
   };

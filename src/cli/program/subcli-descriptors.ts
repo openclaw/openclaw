@@ -3,10 +3,10 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Command } from "commander";
 import { resolveOpenClawPackageRootSync } from "../../infra/openclaw-root.js";
-// Sub-CLI descriptor catalog used for root help placeholders and lazy registration.
 import { isCronMachineOutput } from "../cron-cli/output-mode.js";
 import { isDevicesMachineOutput } from "../devices-output-mode.js";
 import { isGatewayMachineOutput } from "../gateway-cli/output-mode.js";
+import { hasMachineOutputOption } from "../machine-output-argv.js";
 import { isModelsPlainMachineOutput, isModelsStatusJsonOutput } from "../models-output-mode.js";
 import { isNodesMachineOutput } from "../nodes-cli/output-mode.js";
 import { isProxyMachineOutput } from "../proxy-output-mode.js";
@@ -54,7 +54,6 @@ function resolvePrivateQaSourceModuleSpecifier(): string | null {
   return pathToFileURL(sourceModulePath).href;
 }
 
-/** Load the private QA module from a source checkout or throw a user-facing availability error. */
 function loadPrivateQaCliModule(): Promise<Record<string, unknown>> {
   const specifier = resolvePrivateQaSourceModuleSpecifier();
   if (!specifier) {
@@ -88,7 +87,6 @@ const registerTui: SubCliRegistration = async (program) =>
 const registerCron: SubCliRegistration = async (program) =>
   (await import("../cron-cli.js")).registerCronCli(program);
 
-// Implementations are exhaustive over the metadata catalog; parsing never imports this map.
 const registrations = {
   acp: { register: async (program) => (await import("../acp-cli.js")).registerAcpCli(program) },
   gateway: {
@@ -109,6 +107,10 @@ const registrations = {
   },
   promos: {
     register: async (program) => (await import("../promos-cli.js")).registerPromosCli(program),
+  },
+  tools: {
+    register: async (program) => (await import("../tools-cli.js")).registerToolsCli(program),
+    machineOutput: ({ argv }) => hasMachineOutputOption(argv, "--json"),
   },
   telemetry: {
     register: async (program) =>
@@ -133,6 +135,9 @@ const registrations = {
   },
   users: {
     register: async (program) => (await import("../users-cli.js")).registerUsersCli(program),
+  },
+  id: {
+    register: async (program) => (await import("../id-cli.js")).registerIdCli(program),
   },
   node: { register: async (program) => (await import("../node-cli.js")).registerNodeCli(program) },
   connect: {
@@ -163,7 +168,6 @@ const registrations = {
   docs: { register: async (program) => (await import("../docs-cli.js")).registerDocsCli(program) },
   qa: {
     register: async (program) => {
-      // This registrar comes from a source-checkout artifact, not a statically known module.
       const { registerQaLabCli } = await loadPrivateQaCliModule();
       if (typeof registerQaLabCli !== "function") {
         throw new Error("Missing program command registrar: registerQaLabCli");
@@ -182,12 +186,12 @@ const registrations = {
     register: async (program) => (await import("../webhooks-cli.js")).registerWebhooksCli(program),
   },
   qr: { register: async (program) => (await import("../qr-cli.js")).registerQrCli(program) },
+  pair: { register: async (program) => (await import("../pair-cli.js")).registerPairCli(program) },
   clawbot: {
     register: async (program) => (await import("../clawbot-cli.js")).registerClawbotCli(program),
   },
   pairing: {
     register: async (program, argv) => {
-      // Pairing reads channel capabilities while registering, so initialize plugins first.
       await registerPluginCommandsIfNeeded(program, argv);
       (await import("../pairing-cli.js")).registerPairingCli(program);
     },

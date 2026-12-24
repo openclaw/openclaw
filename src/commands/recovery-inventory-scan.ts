@@ -3,7 +3,6 @@ import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { hasErrnoCode } from "../infra/errno.js";
 
-/** Diagnostic work allowance only: never retention policy or deletion authority. */
 export class RecoveryInventoryScan {
   readonly reasons = new Set<string>();
   private entries = 0;
@@ -52,7 +51,7 @@ export class RecoveryInventoryScan {
     }
   }
 
-  metadata(file: string): boolean {
+  metadata(file: string, charged = true): boolean {
     if (!this.available()) {
       return false;
     }
@@ -65,11 +64,11 @@ export class RecoveryInventoryScan {
         this.reasons.add("metadata-alias-or-nonregular");
         return false;
       }
-      if (this.metadataBytes + stat.size > this.limits.metadataBytes) {
+      if (charged && this.metadataBytes + stat.size > this.limits.metadataBytes) {
         this.reasons.add("metadata-byte-limit");
         return false;
       }
-      this.metadataBytes += stat.size;
+      this.metadataBytes += charged ? stat.size : 0;
       return true;
     } catch {
       this.reasons.add("unreadable-metadata");
@@ -79,7 +78,6 @@ export class RecoveryInventoryScan {
 
   logicalBytes(directory: string): number {
     let bytes = 0;
-    // Iterative walk also bounds stack use for unexpectedly deep capture trees.
     const pending = [directory];
     while (pending.length && this.available()) {
       for (const entry of this.directory(pending.pop()!)) {

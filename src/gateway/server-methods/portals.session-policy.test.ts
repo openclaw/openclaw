@@ -1,5 +1,6 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { ensureCanonicalUserProfileForEmail } from "../../state/user-profile-writes.js";
 import { captureEnv, setTestEnvValue } from "../../test-utils/env.js";
@@ -7,7 +8,7 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createCoreGatewayMethodDescriptors } from "../methods/core-method-policy.js";
 import { createGatewayMethodRegistry } from "../methods/registry.js";
 import { createGatewayPortalService } from "../portals/portal-service.js";
-import { handleGatewayRequest } from "../server-methods.js";
+import { startExactAuthorizationRequest } from "../server-methods.authorization.test-support.js";
 import {
   createContext,
   createOperatorClient,
@@ -22,6 +23,7 @@ import {
 } from "../worker-environments/portal-node-carrier.test-support.js";
 import * as support from "../worker-environments/service.test-support.js";
 import { portalHandlers } from "./portals.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 
 describe("session Portal RPC policy admission", () => {
   it.each(["operator.write", "operator.sessions.write"])(
@@ -50,29 +52,22 @@ describe("session Portal RPC policy admission", () => {
         const methodRegistry = createGatewayMethodRegistry(
           createCoreGatewayMethodDescriptors({ [method]: handler }),
         );
-        const respond = vi.fn();
-        await handleGatewayRequest({
-          req: {
-            type: "req",
-            id: "locked-preview",
-            method,
-            params: { sessionKey, environmentId: "attached", port: 3000 },
+        const { request, respond } = startExactAuthorizationRequest(
+          method,
+          { sessionKey, environmentId: "attached", port: 3000 },
+          {
+            client: createOperatorClient({ profileId: writer.id, scopes: [scope] }),
+            context,
+            methodRegistry,
           },
-          client: createOperatorClient({ profileId: writer.id, scopes: [scope] }),
-          context,
-          methodRegistry,
-          respond,
-          isWebchatConnect: () => false,
-        });
-        expect(respond).toHaveBeenCalledWith(
-          false,
-          undefined,
-          expect.objectContaining({
-            code: "FORBIDDEN",
-            message: expect.stringContaining("locked model selection"),
-            details: { code: "SESSION_RESOURCE_TOOL_POLICY" },
-          }),
+          "locked-preview",
         );
+        await request;
+        expectRpcError(respond, {
+          code: "FORBIDDEN",
+          message: expect.stringContaining("locked model selection"),
+          details: { code: "SESSION_RESOURCE_TOOL_POLICY" },
+        });
         expect(handler).not.toHaveBeenCalled();
       }),
   );
@@ -159,20 +154,17 @@ describe("session Portal authority through worker dispatch", () => {
       createCoreGatewayMethodDescriptors({ [method]: portalHandlers[method]! }),
     );
     const invoke = async (profileId: string) => {
-      const respond = vi.fn();
-      await handleGatewayRequest({
-        req: {
-          type: "req",
-          id: profileId,
-          method,
-          params: { sessionKey: identity.sessionKey, environmentId, port: 3000 },
+      const { request, respond } = startExactAuthorizationRequest(
+        method,
+        { sessionKey: identity.sessionKey, environmentId, port: 3000 },
+        {
+          client: createOperatorClient({ profileId, scopes: ["operator.sessions.write"] }),
+          context,
+          methodRegistry,
         },
-        client: createOperatorClient({ profileId, scopes: ["operator.sessions.write"] }),
-        context,
-        methodRegistry,
-        respond,
-        isWebchatConnect: () => false,
-      });
+        profileId,
+      );
+      await request;
       return respond.mock.calls[0];
     };
     try {
@@ -198,35 +190,31 @@ describe("session Portal authority through worker dispatch", () => {
       expect(store.getSessionAttachmentRecord(identity.sessionId)?.lastUsedAtMs).toBe(
         support.testState.nowMs,
       );
-      const discovering = createDeferred();
-      const discover = createDeferred();
+      const discoveringGate = createEnteredGate();
       vi.spyOn(transport.transport, "getCurrentNode").mockImplementationOnce(async () => {
-        discovering.resolve();
-        await discover.promise;
+        await discoveringGate.hold();
         return proof;
       });
       const pending = target.connect().then(
         () => false,
         () => true,
       );
-      await discovering.promise;
-      const persisting = createDeferred();
-      const persist = createDeferred();
+      await discoveringGate.entered;
+      const persistingGate = createEnteredGate();
       const originalPersist = store.reconcileSharedHost.bind(store);
       vi.spyOn(store, "reconcileSharedHost").mockImplementationOnce(async (input) => {
-        persisting.resolve();
-        await persist.promise;
+        await persistingGate.hold();
         return originalPersist(input);
       });
       sharedHost = undefined;
       const reconciliation = environments.reconcileOnce(environmentId);
       try {
-        await persisting.promise;
+        await persistingGate.entered;
         expect(qualification.aborted).toBe(true);
         expect(portals.list()).toEqual([]);
       } finally {
-        discover.resolve();
-        persist.resolve();
+        discoveringGate.release();
+        persistingGate.release();
         await reconciliation;
       }
       expect(await pending).toBe(true);

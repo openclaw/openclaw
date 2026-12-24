@@ -12,7 +12,18 @@ export type RunSkillUsage = Readonly<{
 
 const skillUsageByRun = new Map<string, Map<string, RunSkillUsage>>();
 
-/** Records the skills the foreground run demonstrably invoked or read. */
+function runSkillUsageKey(usage: Pick<RunSkillUsage, "source" | "name" | "activation">): string {
+  return `${usage.source}\u0000${usage.name}\u0000${usage.activation}`;
+}
+
+export function hasRunSkillUsage(
+  params: Pick<RunSkillUsage, "source" | "name" | "activation"> & { runId?: string },
+): boolean {
+  return params.runId
+    ? skillUsageByRun.get(params.runId)?.has(runSkillUsageKey(params)) === true
+    : false;
+}
+
 export function recordRunSkillUsage(params: RunSkillUsage & { runId?: string }): void {
   const runId = params.runId;
   if (!runId) {
@@ -25,12 +36,11 @@ export function recordRunSkillUsage(params: RunSkillUsage & { runId?: string }):
     activation: params.activation,
     ...(params.skillFile ? { skillFile: params.skillFile } : {}),
   };
-  usage.set(`${record.source}\u0000${record.name}\u0000${record.activation}`, record);
+  usage.set(runSkillUsageKey(record), record);
   skillUsageByRun.set(runId, usage);
   pruneMapToMaxSize(skillUsageByRun, MAX_TRACKED_SKILL_USAGE_RUNS);
 }
 
-/** Transfers one completed run's usage receipt to its terminal side effects. */
 export function consumeRunSkillUsage(runId: string | undefined): RunSkillUsage[] {
   if (!runId) {
     return [];

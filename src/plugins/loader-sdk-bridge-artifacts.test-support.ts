@@ -1,4 +1,3 @@
-// Published plugin compatibility uses the same compiled SDK graph as native execution.
 const currentModuleUrl = import.meta.url;
 export const mcpProviderCatalogEntrypoint = {
   currentModuleUrl,

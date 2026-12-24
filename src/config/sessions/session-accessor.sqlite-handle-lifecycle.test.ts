@@ -30,6 +30,7 @@ import {
 } from "./session-accessor.js";
 import { readSessionTranscriptMessageEventPage } from "./session-accessor.sqlite-active-events.js";
 import { replaceSessionEntrySync } from "./session-accessor.sqlite-entry.js";
+import { clearHistoryNavigation } from "./session-accessor.sqlite-history.test-support.js";
 import { applySessionEntryCanonicalReplacements } from "./session-accessor.sqlite-replacement-projection.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import { enforceSqliteSessionHistoryDiskBudget } from "./session-history-eviction.js";
@@ -51,7 +52,6 @@ const archiveMaterializationHook = vi.hoisted(() => ({
   afterMaterialize: undefined as (() => void) | undefined,
 }));
 
-// Close the cached handle after the real archive worker yields back to its caller.
 vi.mock("./session-accessor.sqlite-archive.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./session-accessor.sqlite-archive.js")>();
   return {
@@ -132,7 +132,6 @@ describe("SQLite session handle lifecycle", () => {
 
     expect(() => loadTranscriptEventsSync(scope)).toThrow(SyntaxError);
     expect(database.db.isTransaction).toBe(false);
-    // A leaked iterator can retain a read lock even after the transaction rolls back.
     expect(database.db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get()).toMatchObject({
       busy: 0,
     });
@@ -191,6 +190,8 @@ describe("SQLite session handle lifecycle", () => {
                   effectiveParentId: parentId,
                   activeMessagePosition: index,
                   idempotencyKey: message.idempotencyKey,
+                  recordTimestampMs: expect.any(Number),
+                  displaySeq: index + 1,
                 },
               ]),
             );
@@ -208,13 +209,76 @@ describe("SQLite session handle lifecycle", () => {
           }
         });
       if (route === "native") {
-        // Released opaque guards retain the synchronous reader used by this batching proof.
         await withSessionTranscriptWriteAssertion(scope, () => {}, read);
       } else {
         await read();
       }
     },
   );
+
+  it("stamps replayed mirror anchors after a compaction with a fixed number of reads", async () => {
+    const timestamp = "2026-10-11T00:00:00.000Z";
+    const message = (index: number) => ({
+      type: "message",
+      id: `compacted-${index}`,
+      timestamp,
+      message: {
+        role: index % 2 ? "assistant" : "user",
+        content: `body ${index}`,
+        idempotencyKey: `compacted-${index}`,
+      },
+    });
+    const compaction = {
+      type: "compaction",
+      id: "compact",
+      firstKeptEntryId: "compacted-20",
+      summary: "Earlier context",
+      tokensBefore: 100,
+      timestamp,
+    };
+    const events = [
+      ...Array.from({ length: 30 }, (_, index) => message(index)),
+      compaction,
+      ...Array.from({ length: 30 }, (_, index) => message(index + 30)),
+    ];
+    await replaceTranscriptEvents(
+      scope,
+      events.map((event, index) =>
+        Object.assign(event, { parentId: events[index - 1]?.id ?? null }),
+      ),
+    );
+    await waitForSessionTranscriptProjection({ agentId: "main", ...scope });
+    const database = openDatabase();
+    const replay = (count: number) =>
+      withSessionTranscriptWriteAssertion(
+        scope,
+        () => {},
+        () =>
+          withTranscriptWriteLock(scope, async (transcript) => {
+            const counter = trackSqliteStatementExecutions(
+              requireNativeSqliteDatabase(database.db),
+              ["reads"],
+              (query) => (query.startsWith("select ") ? "reads" : null),
+            );
+            try {
+              const facts = await transcript.readMessageFacts({
+                idempotencyKeys: Array.from(
+                  { length: count },
+                  (_, index) => `compacted-${59 - index}`,
+                ),
+              });
+              const anchors = [...facts.anchorsByIdempotencyKey.values()];
+              expect(anchors).toHaveLength(count);
+              expect(anchors.every((anchor) => anchor.displaySeq !== undefined)).toBe(true);
+              return counter.counts.reads;
+            } finally {
+              counter.restore();
+            }
+          }),
+      );
+    await replay(1);
+    expect(await replay(30)).toBe(await replay(3));
+  });
 
   it.each([false, true])(
     "limits message facts to the active branch (fallback=%s)",
@@ -228,7 +292,7 @@ describe("SQLite session handle lifecycle", () => {
         {
           eventId: "abandoned",
           parentId: "root",
-          message: { role: "assistant", content: "old", idempotencyKey: "abandoned" },
+          message: { role: "assistant", content: "old".repeat(1024), idempotencyKey: "abandoned" },
         },
         {
           eventId: "active",
@@ -246,9 +310,44 @@ describe("SQLite session handle lifecycle", () => {
         const visible = await transcript.readMessageFacts({ ...query, activeBranchOnly: true });
         expect([...visible.existingIdempotencyKeys]).toEqual(["root", "active"]);
         expect([...visible.messagesByIdempotencyKey.keys()]).toEqual(["root", "active"]);
+        const bounded = await transcript.readMessageFacts({
+          idempotencyKeys: ["root", "active"],
+          maxMessageBytes: 1024,
+        });
+        expect([...bounded.messagesByIdempotencyKey.keys()]).toEqual(["root", "active"]);
+        const oversized = await transcript.readMessageFacts({
+          idempotencyKeys: ["abandoned"],
+          maxMessageBytes: 1024,
+        });
+        expect([...oversized.existingIdempotencyKeys]).toEqual(["abandoned"]);
+        expect(oversized.messagesByIdempotencyKey.size).toBe(0);
       });
     },
   );
+
+  it("classifies unrelated rows before budgeting stale-projection mirror matches", async () => {
+    const message = { role: "user", content: "x".repeat(1200), idempotencyKey: "wanted" };
+    await persist([
+      { eventId: "wanted", message },
+      runMessage("other", "assistant", "unrelated", { idempotencyKey: "other" }),
+    ]);
+    const nested = `${"[".repeat(1100)}0${"]".repeat(1100)}`;
+    const event = `{"type":"message","id":"other","message":{"role":"assistant","idempotencyKey":"other","content":${nested}}}`;
+    await withTranscriptWriteLock(scope, async (transcript) => {
+      const database = openDatabase();
+      database.db.exec("DELETE FROM session_transcript_index_state");
+      database.db
+        .prepare(
+          "UPDATE transcript_events SET event_json = ?, event_utf8_bytes = ? WHERE session_id = ? AND seq = 2",
+        )
+        .run(event, Buffer.byteLength(event), scope.sessionId);
+      const facts = await transcript.readMessageFacts({
+        idempotencyKeys: [message.idempotencyKey],
+        maxMessageBytes: 2500,
+      });
+      expect([...facts.messagesByIdempotencyKey]).toEqual([[message.idempotencyKey, message]]);
+    });
+  });
 
   it("reads assistant run candidates alongside older idempotency keys", async () => {
     const messages = [
@@ -264,15 +363,10 @@ describe("SQLite session handle lifecycle", () => {
       }),
     ];
     await persist(messages);
-    runOpenClawAgentWriteTransaction((database) => {
-      database.db
-        .prepare(`UPDATE transcript_events
-          SET navigation_type = NULL, navigation_custom_type = NULL,
-              navigation_display = 0, message_role = NULL, navigation_last_type = NULL,
-              navigation_last_custom_type = NULL, navigation_valid = 1
-          WHERE session_id = ?`)
-        .run(scope.sessionId);
-    }, databaseOptions());
+    runOpenClawAgentWriteTransaction(
+      (database) => clearHistoryNavigation(database, scope.sessionId),
+      databaseOptions(),
+    );
     const facts = await withTranscriptWriteLock(scope, (transcript) =>
       transcript.readMessageFacts({
         idempotencyKeys: ["old-delivery"],
@@ -340,7 +434,6 @@ describe("SQLite session handle lifecycle", () => {
         {
           message: { role: "user", content: "append after close" },
           shouldAppend: async () => {
-            // The callback owns writer admission; evict only its cached host handle.
             evictHandle(planningDatabase);
             return true;
           },
@@ -519,7 +612,6 @@ describe("SQLite session handle lifecycle", () => {
         }),
       ]);
       assert(outcome.kind === "rejected", "Projection wait must reject after cancellation");
-      // Status reads keep the reason; native timer cancellation wraps it.
       if (outcome.error !== abortReason) {
         assert(outcome.error instanceof Error);
         expect(outcome.error.name).toBe("AbortError");

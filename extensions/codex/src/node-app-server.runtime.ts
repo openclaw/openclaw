@@ -1,9 +1,9 @@
-/** Owns one admitted worker-native app-server and its execution environment. */
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { readFileHandleBounded, root } from "openclaw/plugin-sdk/file-access-runtime";
 import type {
   OpenClawPluginNodeHostCommandIo,
   OpenClawPluginNodeWorkspaceLease,
@@ -28,40 +28,64 @@ import { createCodexNodeWorkspaceEnvironment } from "./node-app-server-workspace
 import { createCodexNodeResourceReadiness } from "./node-resource-readiness.js";
 
 const MAX_FRAME_BYTES = 64 * 1024 * 1024;
+const MAX_RUNTIME_FILE_BYTES = 16 * 1024;
 
-async function readPrivateFile(file: string) {
-  const stat = await fs.lstat(file);
-  if (
-    !stat.isFile() ||
-    stat.size > 16 * 1024 ||
-    (process.platform !== "win32" && (stat.mode & 0o077) !== 0)
-  ) {
-    throw new Error("Worker Codex configuration must be a private regular file");
-  }
-  return await fs.readFile(file, "utf8");
-}
-
-export async function readWorkerCodexRuntime(command: string) {
-  const directory = path.join(resolveStateDir(process.env), "codex-runtime");
+export async function readWorkerCodexRuntime(
+  command: string,
+  phase: "prepare" | "run",
+  env: NodeJS.ProcessEnv = process.env,
+) {
+  const directory = path.join(resolveStateDir(env), "codex-runtime");
+  const files = await root(directory, {
+    hardlinks: "reject",
+    symlinks: "reject",
+    maxBytes: MAX_RUNTIME_FILE_BYTES,
+  });
+  const uid = process.getuid?.();
   const stat = await fs.lstat(directory);
   if (
     !stat.isDirectory() ||
-    (await fs.realpath(directory)) !== directory ||
-    (process.platform !== "win32" && (stat.mode & 0o077) !== 0)
+    files.rootReal !== directory ||
+    (uid !== undefined && (stat.uid !== uid || (stat.mode & 0o077) !== 0))
   ) {
     throw new Error("Worker Codex configuration directory is unsafe");
   }
+  const openFile = async (name: string, allowGroup = false) => {
+    const file = await files.open(name);
+    if (
+      uid !== undefined &&
+      (file.stat.uid !== uid || (file.stat.mode & (allowGroup ? 0o407 : 0o477)) !== 0o400)
+    ) {
+      await file.handle.close();
+      throw new Error("Worker Codex configuration must be a private regular file");
+    }
+    return file;
+  };
+  const readPrivateFile = async (name: string) => {
+    await using file = (await openFile(name)).handle;
+    return (await readFileHandleBounded(file, MAX_RUNTIME_FILE_BYTES)).toString("utf8");
+  };
   const [version, config] = await Promise.all([
-    readPrivateFile(path.join(directory, "version")),
-    readPrivateFile(path.join(directory, "config.toml")),
+    readPrivateFile("version"),
+    readPrivateFile("config.toml"),
   ]);
   const helperPath = resolveCodexWorkerAuthHelper(config, directory);
-  const helperScript = await readPrivateFile(helperPath);
+  const opened = await openFile(path.basename(helperPath), phase === "prepare");
+  await using helper = opened.handle;
+  const helperScript = (await readFileHandleBounded(helper, MAX_RUNTIME_FILE_BYTES)).toString(
+    "utf8",
+  );
   if (
     !command.endsWith("." + version) ||
     version !== deriveCodexWorkerConfigurationVersion(config, helperPath, helperScript)
   ) {
     throw new Error("Worker Codex configuration version is invalid; reprovision the worker");
+  }
+  if (phase === "prepare" && uid !== undefined && (opened.stat.mode & 0o7070) !== 0) {
+    await helper.chmod(opened.stat.mode & 0o700);
+    if (((await helper.stat()).mode & 0o077) !== 0) {
+      throw new Error("Worker Codex configuration must be a private regular file");
+    }
   }
   return { directory, config };
 }
@@ -143,12 +167,10 @@ export async function runCodexNodeAppServer(params: {
     if (!frames) {
       throw new Error("Worker app-server requires duplex frames");
     }
-    const runtime = await readWorkerCodexRuntime(params.command);
-    // HOME belongs to the existing workspace retention owner; no separate retained-disk promise.
+    const runtime = await readWorkerCodexRuntime(params.command, "run");
     if (!workspace.homeDir) {
       throw new Error("Worker app-server requires an owned workspace home");
     }
-    // Existing workspace retention collects runtime metadata after its last generation retires.
     const home = path.join(
       workspace.homeDir,
       ".openclaw-worker",
@@ -207,7 +229,6 @@ export async function runCodexNodeAppServer(params: {
           spawned.once("close", (code, exitSignal) => closed.resolve({ code, signal: exitSignal }));
           spawned.once("error", failed.reject);
           spawned.stdin.on("error", failed.reject);
-          // Native stderr may include prompts or credentials. Drain it, never export raw content.
           spawned.stderr.resume();
           outgoing = (async () => {
             const framer = createBoundedLineFramer(
@@ -309,11 +330,9 @@ export async function runCodexNodeAppServer(params: {
           })();
           effects.add(effect);
           void effect.finally(() => effects.delete(effect)).catch(failed.reject);
-          // Delivery controls must not queue behind the resource-dependent request.
           return undefined;
         }
         const operation = writes.then(async () => {
-          // Resume has no environment field in the pinned protocol; turn/start selects the fresh carrier.
           if (["thread/start", "turn/start"].includes(String(request.method))) {
             await ensureEnvironment();
             if (!environment || !isRecord(request.params)) {
@@ -334,7 +353,6 @@ export async function runCodexNodeAppServer(params: {
       });
       const outcome = await Promise.race([closed.promise, failed.promise]);
       await outgoing;
-      // A native exit is distinct from the transport owner's cancellation/close.
       await frames.send(
         Buffer.from(JSON.stringify({ method: "openclaw/process/exited", params: outcome })),
       );

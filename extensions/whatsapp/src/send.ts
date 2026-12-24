@@ -8,6 +8,7 @@ import { formatCliCommand } from "openclaw/plugin-sdk/cli-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { resolveMarkdownTableMode } from "openclaw/plugin-sdk/markdown-table-runtime";
+import type { OutboundMediaAccess } from "openclaw/plugin-sdk/media-runtime";
 import { loadOutboundMediaFromUrl } from "openclaw/plugin-sdk/outbound-media";
 import { requireRuntimeConfig } from "openclaw/plugin-sdk/plugin-config-runtime";
 import { normalizePollInput, type PollInput } from "openclaw/plugin-sdk/poll-runtime";
@@ -39,19 +40,47 @@ import { markdownToWhatsAppChunks, resolveJidToE164, toWhatsappJid } from "./tar
 
 type PreparedWhatsAppOutboundMedia = Awaited<ReturnType<typeof prepareWhatsAppOutboundMedia>>;
 
-function requireOutboundActiveWebListener(params: { cfg: OpenClawConfig; accountId?: string }): {
+const OUTBOUND_LISTENER_WAIT_MS = 10_000;
+const OUTBOUND_LISTENER_POLL_MS = 100;
+
+async function requireOutboundActiveWebListener(params: {
+  cfg: OpenClawConfig;
+  accountId?: string;
+  waitForReconnect?: boolean;
+}): Promise<{
   accountId: string;
   listener: ActiveWebListener;
-} {
+}> {
   const resolvedAccountId = params.accountId?.trim() || resolveDefaultWhatsAppAccountId(params.cfg);
-  const listener = getWhatsAppConnectionController(resolvedAccountId)?.getActiveListener() ?? null;
-  if (!listener) {
-    const cause = new Error(
-      `No active WhatsApp Web listener (account: ${resolvedAccountId}). Start the gateway, then link WhatsApp with: ${formatCliCommand(`openclaw channels login --channel whatsapp --account ${resolvedAccountId}`)}.`,
-    );
-    throw new PlatformMessageNotDispatchedError(cause.message, { cause });
+  const deadline = Date.now() + (params.waitForReconnect === false ? 0 : OUTBOUND_LISTENER_WAIT_MS);
+  for (;;) {
+    const controller = getWhatsAppConnectionController(resolvedAccountId);
+    const listener = controller?.getActiveListener() ?? null;
+    if (listener) {
+      return { accountId: resolvedAccountId, listener };
+    }
+    if (!controller) {
+      const cause = new Error(
+        `No active WhatsApp Web listener (account: ${resolvedAccountId}). Start the gateway, then link WhatsApp with: ${formatCliCommand(`openclaw channels login --channel whatsapp --account ${resolvedAccountId}`)}.`,
+      );
+      throw new PlatformMessageNotDispatchedError(cause.message, {
+        cause,
+        retryable: "when_connected",
+      });
+    }
+    if (Date.now() >= deadline) {
+      const cause = new Error(
+        `No active WhatsApp Web listener (account: ${resolvedAccountId}). The connection is reconnecting and did not become ready within ${OUTBOUND_LISTENER_WAIT_MS / 1000}s.`,
+      );
+      throw new PlatformMessageNotDispatchedError(cause.message, {
+        cause,
+        retryable: "when_connected",
+      });
+    }
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, OUTBOUND_LISTENER_POLL_MS);
+    });
   }
-  return { accountId: resolvedAccountId, listener };
 }
 
 async function resolveSentChatJid(
@@ -63,7 +92,6 @@ async function resolveSentChatJid(
   if (!/(@lid|@hosted\.lid)$/.test(jid)) {
     return jid;
   }
-  // Source replies use the phone identity; an unmapped delivery must keep its actual recipient.
   const phone = await resolveJidToE164(jid, {
     authDir: account.authDir,
     logMissing: false,
@@ -83,10 +111,7 @@ export async function sendMessageWhatsApp(
     mediaUrls?: readonly string[];
     fileName?: string;
     contentType?: string;
-    mediaAccess?: {
-      localRoots?: readonly string[];
-      readFile?: (filePath: string) => Promise<Buffer>;
-    };
+    mediaAccess?: OutboundMediaAccess;
     mediaLocalRoots?: readonly string[];
     mediaReadFile?: (filePath: string) => Promise<Buffer>;
     mediaPayload?: {
@@ -101,7 +126,6 @@ export async function sendMessageWhatsApp(
     accountId?: string;
     quotedMessageKey?: WhatsAppQuotedMessageKey;
     preserveLeadingWhitespace?: boolean;
-    /** Report each accepted internal platform send before the next fallible send. */
     onDeliveryResult?: (result: {
       messageId: string;
       toJid: string;
@@ -123,10 +147,11 @@ export async function sendMessageWhatsApp(
       return { messageId: "", toJid: jid };
     }
     const cfg = requireRuntimeConfig(options.cfg, "WhatsApp send");
-    const { listener: active, accountId: resolvedAccountId } = requireOutboundActiveWebListener({
-      cfg,
-      accountId: options.accountId,
-    });
+    const { listener: active, accountId: resolvedAccountId } =
+      await requireOutboundActiveWebListener({
+        cfg,
+        accountId: options.accountId,
+      });
     const account = resolveWhatsAppAccount({
       cfg,
       accountId: resolvedAccountId,
@@ -167,8 +192,6 @@ export async function sendMessageWhatsApp(
       if (mediaPayload) {
         media = await prepareWhatsAppOutboundMedia(mediaPayload, primaryMediaUrl);
       } else if (primaryMediaUrl) {
-        // Injected readers must carry an explicit local-root boundary. The shared loader enforces
-        // that contract; never restore the former implicit `localRoots: "any"` widening here.
         const loadedMedia = await loadOutboundMediaFromUrl(primaryMediaUrl, {
           maxBytes: resolveWhatsAppMediaMaxBytes(account),
           optimizeImages: options.forceDocument ? false : undefined,
@@ -176,8 +199,6 @@ export async function sendMessageWhatsApp(
           mediaLocalRoots: options.mediaLocalRoots,
           mediaReadFile: options.mediaReadFile,
         });
-        // An explicit upload MIME supersedes the loader's inferred kind; preserving a stale
-        // document guess would incorrectly send native images and videos as documents.
         const mediaWithRequestedType = options.contentType
           ? { ...loadedMedia, contentType: options.contentType, kind: undefined }
           : loadedMedia;
@@ -212,7 +233,6 @@ export async function sendMessageWhatsApp(
         try {
           await active.sendComposingTo(to);
         } catch (err) {
-          // Typing is optional; a failed chatstate update must not block the actual message.
           logger.warn(
             { err: String(err), jid },
             "failed to send composing presence; continuing message delivery",
@@ -234,17 +254,16 @@ export async function sendMessageWhatsApp(
               accountId,
             }
           : undefined;
-      const quotedSendOptions = options.quotedMessageKey
-        ? { ...sendOptions, quotedMessageKey: options.quotedMessageKey }
+      const quotedMessageKey = account.replyToMode === "off" ? undefined : options.quotedMessageKey;
+      const quotedSendOptions = quotedMessageKey
+        ? { ...sendOptions, quotedMessageKey }
         : sendOptions;
       const nextReplyToId = createReplyToFanout({
-        replyToId: options.quotedMessageKey?.id,
+        replyToId: quotedMessageKey?.id,
         replyToIdSource: options.replyToIdSource,
         replyToMode: options.replyToMode,
       });
       const sendPart = async (part: string, buffer?: Buffer, mime?: string) => {
-        // This owner chunks rendered Markdown; keep each native send behind the
-        // durable dispatch fence and record its actual quote before reporting progress.
         await options.onPlatformSendDispatch?.();
         const replyToId = nextReplyToId();
         const partOptions = replyToId ? quotedSendOptions : sendOptions;
@@ -272,8 +291,6 @@ export async function sendMessageWhatsApp(
         };
       };
       const result = await sendPart(text, mediaBuffer, mediaType);
-      // Persist each accepted part before the next fallible send so recovery
-      // cannot replay already-delivered media or text chunks.
       await reportProgress?.(result);
       for (const trailingText of trailingTextChunks) {
         const trailingResult = await sendPart(trailingText);
@@ -300,9 +317,10 @@ export async function sendTypingWhatsApp(
   },
 ): Promise<void> {
   const cfg = requireRuntimeConfig(options.cfg, "WhatsApp typing send");
-  const { listener: active } = requireOutboundActiveWebListener({
+  const { listener: active } = await requireOutboundActiveWebListener({
     cfg,
     accountId: options.accountId,
+    waitForReconnect: false,
   });
   if (!isWhatsAppNewsletterJid(toWhatsappJid(to))) {
     await active.assertSendReady?.(to);
@@ -323,7 +341,7 @@ export async function sendReactionWhatsApp(
   },
 ): Promise<void> {
   const cfg = requireRuntimeConfig(options.cfg, "WhatsApp reaction");
-  const { listener: active } = requireOutboundActiveWebListener({
+  const { listener: active } = await requireOutboundActiveWebListener({
     cfg,
     accountId: options.accountId,
   });
@@ -342,7 +360,7 @@ export async function sendPollWhatsApp(
   options: { verbose: boolean; accountId?: string; cfg: OpenClawConfig },
 ): Promise<{ messageId: string; toJid: string }> {
   const cfg = requireRuntimeConfig(options.cfg, "WhatsApp poll");
-  const { listener: active, accountId } = requireOutboundActiveWebListener({
+  const { listener: active, accountId } = await requireOutboundActiveWebListener({
     cfg,
     accountId: options.accountId,
   });

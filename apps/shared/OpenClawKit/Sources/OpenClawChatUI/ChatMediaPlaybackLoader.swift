@@ -14,17 +14,15 @@ enum ChatMediaPlaybackLoader {
         onPreparing: @MainActor @Sendable () -> Void,
         sleep: Sleep = { try await Task.sleep(for: $0) }) async throws -> OpenClawChatLoadedMedia?
     {
-        var loaded = try await request()
-        guard case .preparing = loaded else { return loaded }
-        onPreparing()
-
-        for delay in self.retryDelays {
+        var delays = self.retryDelays.makeIterator()
+        while true {
             try Task.checkCancellation()
-            try await sleep(delay)
-            loaded = try await request()
+            let loaded = try await request()
+            try Task.checkCancellation()
             guard case .preparing = loaded else { return loaded }
             onPreparing()
+            guard let delay = delays.next() else { return nil }
+            try await sleep(delay)
         }
-        return nil
     }
 }

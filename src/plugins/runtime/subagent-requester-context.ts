@@ -48,7 +48,6 @@ export async function withPluginSubagentRequesterContext<T>(
     try {
       return await run();
     } finally {
-      // Detached hook work must not retain requester authority after the invocation ends.
       scope.active = false;
     }
   });

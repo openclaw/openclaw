@@ -15,6 +15,7 @@ function timerContext(maxDurationSeconds = 5, transcriptTimeoutMs = 1_000) {
     trackCallWork: vi.fn(),
     activeCalls: new Map([["call-1", { id: "call-1", state: "active" }]]),
     maxDurationTimers: new Map(),
+    endCallOperations: new Map(),
     transcriptWaiters: new Map(),
     config: { maxDurationSeconds, transcriptTimeoutMs },
   };

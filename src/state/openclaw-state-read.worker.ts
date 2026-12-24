@@ -7,17 +7,22 @@ import {
   getDatabaseEngineSelection,
   withDatabaseEngineSelection,
 } from "../infra/database-engine/context.js";
+import { withStateDatabaseColdAdmission } from "../infra/gateway-state-owner.js";
 import { bunSqliteNativeCleanupPending } from "../infra/node-sqlite.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import { withSqliteReaderOwner } from "../infra/sqlite-reader-lifecycle.js";
+import { readSourceJournalMode } from "../infra/sqlite-readonly-location.js";
+import { resolvePathJournalPolicy } from "../infra/sqlite-wal-filesystem.js";
 import { runWithSqliteWorkerStateContext } from "../infra/sqlite-worker-state-context.js";
 import { serveOwnedWorkerTasks } from "../infra/worker-task-server.js";
 import { ownedWorkerBytes } from "../infra/worker-transfer-bytes.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { pluginMetadataReadOperations } from "../plugins/plugin-metadata-state.read.worker.js";
 import { openClawStateDatabaseCache } from "./openclaw-state-db-cache.js";
+import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "./openclaw-state-db-contract.js";
 import { openDoctorStateSchemaReadAdmission } from "./openclaw-state-db-doctor-schema.js";
 import {
+  closeIdleOpenClawStateReadConnections,
   closeRetainedOpenClawStateReadConnections,
   openOpenClawStateReadConnection,
   readOpenClawStateReadOnlyLocation,
@@ -34,18 +39,34 @@ import type {
 } from "./openclaw-state-read.types.js";
 import { encodeOpenClawStateWorkerError } from "./openclaw-state-worker-error.js";
 
+declare const WORKER_DEPLOY_BUILD: boolean;
+const packagedReader = typeof WORKER_DEPLOY_BUILD === "boolean" && !WORKER_DEPLOY_BUILD;
+
 const log = createSubsystemLogger("sqlite/transaction");
 
 const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
   message,
   channel,
   control,
+  snapshotChecked = false,
 ): Promise<OpenClawStateReadReply> {
   // SAFETY: Only the typed state-read pool sends requests on this private worker port.
   const input = message as OpenClawStateReadRequest;
   let sourceAdmitted: true | undefined;
   let nativeCleanupFailure: OpenClawStateReadReply["nativeCleanupFailure"];
   try {
+    if (
+      !snapshotChecked &&
+      input.checkSnapshotRequirement &&
+      resolvePathJournalPolicy(input.databasePath) === "rollback" &&
+      readSourceJournalMode(
+        input.databasePath,
+        input.expectedIdentity ? { key: input.expectedIdentity } : undefined,
+      ) === "wal"
+    ) {
+      return { ok: true, type: "source.snapshotRequired" };
+    }
+    const snapshotInspected = snapshotChecked || input.checkSnapshotRequirement === true;
     const leaseReader =
       input.command.type === "gatewayOwnerLease.read"
         ? await import("../infra/gateway-owner-lease.worker.js")
@@ -62,7 +83,10 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
       input.command.type === "localWorkspace.manifest"
         ? await import("../gateway/worker-environments/local-workspace-manifest-scan.js")
         : undefined;
-    // Finish the selected owner's import before fresh admission, not during stream execution.
+    const sessionListReader =
+      input.command.type === "subagents.sessionList"
+        ? await import("../agents/subagents/registry/subagent-registry.store.sqlite.js")
+        : undefined;
     const readStream =
       input.command.type === "subagents.restore" ||
       input.command.type === "meetingTranscripts.export"
@@ -70,34 +94,57 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
             sourceAdmitted = true;
           })
         : undefined;
+    const statusRead: typeof import("../infra/update-run-status-snapshot.js") | undefined =
+      input.command.type !== "updateRuns.status"
+        ? undefined
+        : packagedReader
+          ? require("../infra/update-run-status-snapshot.js")
+          : await import("../infra/update-run-status-snapshot.js");
     const dedicatedRead =
+      statusRead !== undefined ||
       readStream !== undefined ||
       input.command.type === "admit" ||
       input.command.type === "plugins.metadata.read" ||
       input.command.type === "gatewayOwnerLease.read" ||
       input.command.type === "localWorkspace.manifest" ||
       input.command.type === "agentDatabaseRegistry.read" ||
-      input.command.type === "agentDatabaseDeletion.snapshot";
+      input.command.type === "agentDatabaseDeletion.snapshot" ||
+      input.command.type === "subagents.sessionList";
     const prepared = dedicatedRead ? undefined : stateReadRegistry.prepare(input.command.type);
     if (prepared) {
-      return prepared.then(() => read(input, channel, control));
+      return prepared.then(() => read(input, channel, control, snapshotInspected));
     }
     const handlers =
       dedicatedRead || stateReadRegistry.has(input.command)
         ? undefined
         : await import("./openclaw-state-read-handlers.js");
+    const metadataRead =
+      input.command.type === "acpSessions.metadata"
+        ? (
+            await import("../acp/runtime/session-meta-read.worker.js")
+          ).prepareAcpSessionMetadataRead(input.command)
+        : undefined;
+    const preparedRead =
+      statusRead?.readUpdateRunStatusSnapshot ??
+      (handlers
+        ? await handlers.prepareOpenClawStateRead(input, input.command, metadataRead)
+        : undefined);
     const executeRead = async (): Promise<OpenClawStateReadReply> => {
       const quarantineStorePath = resolveQuarantineStorePath(input.context.environment);
       if (input.checkFreshAdmission) {
-        openClawStateDatabaseCache.assertOpenClawStateDatabaseFreshOpenAllowedAtPath(
-          input.databasePath,
-          input.context.environment,
-          (error) => {
-            nativeCleanupFailure = {
-              error: encodeOpenClawStateWorkerError(error, { includeOrdinary: true }),
-            };
-          },
-          true,
+        withStateDatabaseColdAdmission(
+          { databasePath: input.databasePath, busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS },
+          () =>
+            openClawStateDatabaseCache.assertOpenClawStateDatabaseFreshOpenAllowedAtPath(
+              input.databasePath,
+              input.context.environment,
+              (error) => {
+                nativeCleanupFailure = {
+                  error: encodeOpenClawStateWorkerError(error, { includeOrdinary: true }),
+                };
+              },
+              true,
+            ),
         );
       }
       const { command } = input;
@@ -140,7 +187,8 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
       const locationArgs = [
         input.databasePath,
         input.location,
-        command.type === "updateRuns.recoveryAdmission"
+        command.type === "updateRuns.recoveryAdmission" ||
+        command.type === "updateRuns.pluginCohortRecovery"
           ? openDoctorStateSchemaReadAdmission
           : undefined,
         input.expectedIdentity,
@@ -160,8 +208,6 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
           undefined,
           quarantineStorePath,
         );
-        // Release the shared reader before filesystem discovery; forward encoded facts
-        // through the host without expanding the inventory on the Gateway thread.
         return {
           ok: true,
           type: command.type,
@@ -254,14 +300,14 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
         }
         return await control.runNativeSection(readStream);
       }
-      if (!handlers) {
-        throw new Error("State read command handlers are unavailable");
-      }
       if (command.type === "subagents.sessionList") {
+        if (!sessionListReader) {
+          throw new Error("Subagent session list reader is unavailable");
+        }
         const result = readOpenClawStateReadOnlyLocation(
           ({ db }) => {
             sourceAdmitted = true;
-            return handlers.loadSubagentSessionListRunsFromSqlite(undefined, { db });
+            return sessionListReader.loadSubagentSessionListRunsFromSqlite(undefined, { db });
           },
           ...locationArgs,
           undefined,
@@ -284,14 +330,13 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
               },
             };
       }
-      const metadataRead =
-        command.type === "acpSessions.metadata"
-          ? handlers.prepareAcpSessionMetadataRead(command)
-          : undefined;
+      if (!preparedRead) {
+        throw new Error("State read command handlers are unavailable");
+      }
       const result = withOpenClawStateReadOnlyLocation(
         ({ db }): OpenClawStateReadResult => {
           sourceAdmitted = true;
-          return handlers.readOpenClawStateDatabaseCommand(db, input, command, metadataRead);
+          return preparedRead(db);
         },
         ...locationArgs,
         metadataRead?.readContentVersionRow,
@@ -334,13 +379,15 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
   }
 };
 
-serveOwnedWorkerTasks(
+export const startHostedWorker = serveOwnedWorkerTasks(
   async (message, channel, control) => {
     // SAFETY: The typed state-read pool owns this private task input.
     const input = message as OpenClawStateReadRequest;
     const selection = input.context.databaseEngineSelection ?? getDatabaseEngineSelection();
     await using bridge =
-      selection?.postgres && (input.command.type !== "admit" || input.exportPostgresSnapshot)
+      selection?.postgres &&
+      !(packagedReader && input.command.type === "updateRuns.status") &&
+      (input.command.type !== "admit" || input.exportPostgresSnapshot)
         ? (
             await import("../infra/database-engine/bridge-prestart.js")
           ).prepareAdmittedPostgresBridge(input.databasePath, selection, { reuse: true })
@@ -350,6 +397,7 @@ serveOwnedWorkerTasks(
   },
   {
     closeResource: closeRetainedOpenClawStateReadConnections,
+    releaseRetainedResources: closeIdleOpenClawStateReadConnections,
     transferList: (reply) =>
       reply.ok && reply.type === "localWorkspace.manifest" ? [reply.snapshot.buffer] : [],
   },

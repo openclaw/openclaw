@@ -1,4 +1,3 @@
-// OpenClaw TUI backend tests cover rescue status integration with the TUI backend.
 import { beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import * as preparedModelCatalog from "../agents/prepared-model-catalog.js";
 import { channelsAddCommand } from "../commands/channels/add.js";
@@ -39,8 +38,6 @@ vi.mock("../plugins/providers.js", async (importOriginal) => {
   const original = await importOriginal<typeof import("../plugins/providers.js")>();
   return {
     ...original,
-    // The verified-inference helper replaces the registry snapshot with exact synthetic
-    // records, so pass-through safety resolvers cannot consult the host plugin inventory.
     resolveOwningPluginIdsForModelRefs: vi.fn(() => []),
     resolveOwningPluginIdsForProviderRef: vi.fn(() => []),
   };
@@ -48,7 +45,6 @@ vi.mock("../plugins/providers.js", async (importOriginal) => {
 
 vi.mock("../agents/prepared-model-catalog.js", () => ({
   loadProviderScopedThinkingCatalog: vi.fn(async () => []),
-  // These tests exercise the TUI boundary, not filesystem-backed catalog discovery.
   getPreparedModelCatalogSnapshot: vi.fn(() => undefined),
   readPreparedModelCatalog: vi.fn(async () => []),
 }));
@@ -299,6 +295,25 @@ describe("runSystemAgentTui", () => {
     }
   });
 
+  it("returns an explanation without putting the pasted error in backend history", async () => {
+    await withBackend(async (backend) => {
+      const terminal = new Promise<string>((resolve) => {
+        backend.onEvent = ({ payload }) => {
+          if (payload?.state === "final" || payload?.state === "error") {
+            resolve(payload.state);
+          }
+        };
+      });
+      await send(backend, "explain error: Invalid config at /fixture-private/openclaw.json:");
+      await expect(terminal).resolves.toBe("final");
+      const tail = await history(backend, 2);
+      expect(tail.messages.map((entry) => entry.content[0]?.text)).toEqual([
+        "Explain error: [error text omitted]",
+        expect.stringContaining("`openclaw config validate`"),
+      ]);
+    });
+  });
+
   it("reports the verified model without its auth profile and the effective thinking level", async () => {
     const config: OpenClawConfig = {
       ...verifiedConfig,
@@ -352,7 +367,6 @@ describe("runSystemAgentTui", () => {
       process.on("unhandledRejection", onUnhandled);
       try {
         await send(backend, "hello");
-        // Wait for the fire-and-forget response path to emit its final event.
         await new Promise((resolve) => {
           setTimeout(resolve, 50);
         });
@@ -401,16 +415,24 @@ describe("runSystemAgentTui", () => {
   });
 
   it("launches setup handoffs after the chat TUI is disposed", async () => {
-    const cases: Array<[Extract<SystemAgentOperation, { kind: "open-setup" }>, string]> = [
+    const cases: Array<
+      [
+        handoff: Extract<SystemAgentOperation, { kind: "open-setup" }>,
+        expected: string,
+        profile?: string,
+      ]
+    > = [
       [
         { kind: "open-setup", target: "channels", channel: "slack" },
         "channels:slack:false:function",
       ],
       [{ kind: "open-setup", target: "search" }, "search:function"],
       [{ kind: "open-setup", target: "gateway" }, "gateway:guarded"],
+      [{ kind: "open-setup", target: "gateway" }, "gateway:guarded", "work"],
+      [{ kind: "open-setup", target: "gateway" }, "gateway:guarded", "default"],
     ];
 
-    for (const [handoff, expected] of cases) {
+    for (const [handoff, expected, profile] of cases) {
       const events: string[] = [];
       vi.mocked(channelsAddCommand).mockImplementation(async (opts, _runtime, params) => {
         events.push(
@@ -426,6 +448,8 @@ describe("runSystemAgentTui", () => {
       vi.mocked(runHostedGatewaySetup).mockImplementation(
         async (_prompter, beforePersistentEffect) => {
           await beforePersistentEffect(runtime);
+          vi.stubEnv("OPENCLAW_PROFILE", profile);
+          vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
           events.push("gateway:guarded");
           return "applied";
         },
@@ -467,13 +491,20 @@ describe("runSystemAgentTui", () => {
         },
         { ...verified, setupWorkspace: "/tmp/custom-workspace" },
         runtime,
-      );
+      ).finally(() => {
+        if (handoff.target === "gateway") {
+          vi.unstubAllEnvs();
+        }
+      });
 
+      const restartCommand = profile
+        ? `openclaw --profile ${profile} gateway restart`
+        : "openclaw gateway restart";
       expect(events).toEqual([
         "disposed",
         expected,
         ...(handoff.target === "gateway"
-          ? ["log:Done — gateway settings saved. Run `openclaw gateway restart` to apply them."]
+          ? [`log:Done — gateway settings saved. Run \`${restartCommand}\` to apply them.`]
           : []),
       ]);
     }

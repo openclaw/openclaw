@@ -1,30 +1,3 @@
-/**
- * Code Mode replay through the session-store owner, with synthetic committed entries.
- *
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/code-mode-store-replay-measure.ts \
- *   --entries 5000 --keys 200 --value-bytes 4096 --iterations 200
- *
- * Run five interleaved base/candidate pairs for 500/20, 2000/100, 5000/200 and
- * 10000/200 entries/keys, plus 500/4 at --value-bytes 262144. To compare just the
- * owner without another checkout, materialize `git show <base>:src/agents/code-mode-session-store.ts`
- * under .local and pass its path with --store-module. The native loader substitutes
- * both default and frozen source at the original URL, retaining the same dependency
- * closure and avoiding tsx/native-loader differences between comparison arms.
- * Native Node 26 total_allocated_bytes measures allocation without heap tracing.
- * Fixture construction, full-result verification and stringify instrumentation
- * are outside the measured replay loop. Every iteration binds a fresh catalog.
- * --durable uses an isolated SQLite transcript and an admitted actor, including
- * fresh worker-decoded entries per request. Use --entries 22 --keys 22 for 20 sets
- * and two deletes, and --iterations 100 for the repeated-turn cache workload.
- * --append --durable appends one overwrite before each fresh-catalog replay;
- * writes and fixture construction are excluded from replay CPU/allocation/time.
- * Compare five alternating base/candidate pairs with --entries 10/100/500, --keys 4,
- * --value-bytes 1024/16384/65536 and --iterations 50. Each arm measures 50
- * appended-history replays, in addition to --warmup replays. Accept identical
- * results with reduced replay CPU/allocation; GC and memory cover writes too.
- * --matrix runs those nine shapes serially in one process with separate sessions.
- * This is the actual admitted store boundary, not a whole-Gateway load test.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -42,6 +15,7 @@ const { values } = parseArgs({
     "store-module": { type: "string" },
     entries: { type: "string", default: "5000" },
     keys: { type: "string", default: "200" },
+    writes: { type: "string" },
     "value-bytes": { type: "string", default: "4096" },
     iterations: { type: "string", default: "200" },
     warmup: { type: "string", default: "5" },
@@ -53,6 +27,14 @@ const { values } = parseArgs({
 const selectedEntries = Number(values.entries);
 const selectedKeys = Number(values.keys);
 const selectedValueBytes = Number(values["value-bytes"]);
+const selectedWrites = values.writes === undefined ? undefined : Number(values.writes);
+assert(
+  selectedWrites === undefined ||
+    (Number.isSafeInteger(selectedWrites) &&
+      selectedWrites > 0 &&
+      selectedWrites <= selectedEntries),
+  "--writes must be a positive count no larger than --entries",
+);
 const iterations = Number(values.iterations);
 const warmup = Number(values.warmup);
 for (const value of [selectedEntries, selectedKeys, selectedValueBytes, iterations, warmup]) {
@@ -68,6 +50,7 @@ assert(
 );
 assert(!values.append || values.durable, "--append requires --durable");
 assert(!values.matrix || (values.append && values.durable), "--matrix requires --append --durable");
+assert(!values.matrix || selectedWrites === undefined, "--writes cannot be combined with --matrix");
 const ownerUrl = new URL("../../src/agents/code-mode-session-store.ts", import.meta.url);
 const storeModule = values["store-module"] ? path.resolve(values["store-module"]) : ownerUrl;
 const source = readFileSync(storeModule, "utf8");
@@ -101,8 +84,8 @@ async function measure(
   const expected = new Map<string, { value: unknown; networkContent: boolean }>();
   let sets = 0;
   for (let index = 0; index < entries; index++) {
-    const key = `key-${index % keys}`;
-    const deleted = index % 11 === 10;
+    const deleted = selectedWrites === undefined ? index % 11 === 10 : index >= selectedWrites;
+    const key = selectedWrites !== undefined && deleted ? "missing-key" : `key-${index % keys}`;
     const value = { syntheticReplay: true, revision: String(index).padStart(10, "0"), payload };
     const networkContent = index % 3 === 0;
     await manager.appendCustomEntryAsync("openclaw.code-mode-store", {
@@ -223,7 +206,6 @@ async function measure(
   await nextTurn();
   observer.disconnect();
 
-  // Verify the final projection before instrumenting a further appended replay.
   const final = access();
   const finalChecksum = createHash("sha256");
   try {

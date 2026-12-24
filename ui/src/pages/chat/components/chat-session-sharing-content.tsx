@@ -2,14 +2,17 @@ import type { JSX } from "@solidjs/web";
 import {
   createMemo,
   createSignal,
+  Errored,
   isPending,
   latest,
+  lazy,
   Loading,
   mapArray,
   merge,
   onSettled,
   Show,
 } from "solid-js";
+import { foldSearchCase } from "../../../../../src/shared/search-case.js";
 import type { SessionVisibility } from "../../../api/types.ts";
 import { PersonAvatarLink, PersonName } from "../../../components/person-activity-link-solid.tsx";
 import { personActivityLink } from "../../../components/person-activity-link.ts";
@@ -27,19 +30,25 @@ import { StrokeIcon } from "../../../components/solid/stroke-icon.tsx";
 import { SwitchIndicator } from "../../../components/solid/switch.tsx";
 import { registerChatSessionSharingEnglish } from "../../../i18n/locales/en-chat-session-sharing.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
+import { ChatSessionSharingError } from "./chat-session-sharing-error.tsx";
+import { CHAT_SESSION_SHARING_DESCRIPTION_KEYS } from "./chat-session-sharing-modes.tsx";
+import {
+  createChatSessionSharingPresentation,
+  projectChatSessionSharingRoster,
+  chatSessionPermissionLabel,
+} from "./chat-session-sharing-presentation.ts";
 import {
   type ChatSessionSharingProps,
   VISIBILITY_LABEL_KEYS,
-  CHAT_SESSION_SHARING_DESCRIPTION_KEYS,
-  createChatSessionSharingPresentation,
   ChatSessionSharingModeIcon,
-  ChatSessionSharingError,
-  projectChatSessionSharingRoster,
-  chatSessionPermissionLabel,
 } from "./chat-session-sharing-shared.tsx";
 import type { ChatSessionSharingContentProps } from "./chat-session-sharing.solid.tsx";
 
 registerEnglishCatalog(registerChatSessionSharingEnglish);
+
+const ChatSessionPublicQr = lazy(() => import("./chat-session-public-qr.tsx"), {
+  export: "ChatSessionPublicQr",
+});
 
 function SharingModeContent(props: { visibility: SessionVisibility }) {
   return (
@@ -69,7 +78,6 @@ function useDesktopSharing(props: ChatSessionSharingProps, controls: MenuControl
   const presentation = createChatSessionSharingPresentation(() => props);
   const busy = () => presentation.busy() || props.state?.loading === true;
   const completion = presentation.completion;
-  // Preserve the empty-roster status shown after a command failure.
   const commandFailed = createMemo(async () => Boolean(await completion()?.catch(() => true)), {
     loadingValue: false,
   });
@@ -112,11 +120,12 @@ function useDesktopSharing(props: ChatSessionSharingProps, controls: MenuControl
   const creator = () => result()?.owner;
   const people = createMemo(() => projectChatSessionSharingRoster(props));
   const matches = createMemo(() => {
-    const terms = query().trim().toLocaleLowerCase().normalize("NFC").split(/\s+/u);
+    const terms = foldSearchCase(query().trim().toLocaleLowerCase()).normalize("NFC").split(/\s+/u);
     return people().filter(({ identity }) =>
       terms.every((term) =>
-        `${identity.label ?? ""} ${identity.id} ${identity.type}`
-          .toLocaleLowerCase()
+        foldSearchCase(
+          `${identity.label ?? ""} ${identity.id} ${identity.type}`.toLocaleLowerCase(),
+        )
           .normalize("NFC")
           .includes(term),
       ),
@@ -260,7 +269,14 @@ function useDesktopSharing(props: ChatSessionSharingProps, controls: MenuControl
               };
             },
             get trigger() {
-              return row().controlLabel;
+              return (
+                <>
+                  {row().controlLabel}
+                  <span class="picker-select__chevron" aria-hidden="true">
+                    <Icon name="chevronDown" />
+                  </span>
+                </>
+              );
             },
             onBeforeShow(event) {
               if (busy()) {
@@ -268,13 +284,14 @@ function useDesktopSharing(props: ChatSessionSharingProps, controls: MenuControl
               }
             },
             get children() {
-              return row().options.map((level) => ({
+              const options: MenuEntry[] = row().options.map((level) => ({
                 id: `permission:${level}:${person().id}`,
                 label: chatSessionPermissionLabel(level),
                 type: "radio" as const,
                 checked: row().level === level,
                 closeOnSelect: false,
               }));
+              return options;
             },
           };
           return {
@@ -311,16 +328,16 @@ function useDesktopSharing(props: ChatSessionSharingProps, controls: MenuControl
     { lazy: true },
   );
   const showPermissions = () =>
-    visibility() !== "shared" &&
-    visibility() !== "draft" &&
+    ((visibility() !== "shared" && visibility() !== "draft") ||
+      people().some((row) => row.invitedAccess)) &&
     props.membersAvailable !== false &&
+    (!props.state?.error || Boolean(result())) &&
     (!result() ||
       Boolean(props.state?.read) ||
       Boolean(props.state?.error) ||
       (!presentation.busy() && latest(commandFailed)) ||
       people().length > 0);
   const permissionItems = () => (showPermissions() ? rosterItems()() : []);
-  // The observer and its ref share the mounted permissions subtree's lifetime.
   const SharingPermissions = (view: { children: JSX.Element }) => {
     const scroll = useScrollState();
     return (
@@ -416,9 +433,6 @@ function useDesktopSharing(props: ChatSessionSharingProps, controls: MenuControl
                           : "chat.sessionSharing.noPeopleFound",
                       )}
                     </span>
-                    <Show when={people().length > 0 && query().trim()}>
-                      <span>{t("chat.sessionSharing.tryAnotherName")}</span>
-                    </Show>
                   </div>
                 }
               >
@@ -510,11 +524,7 @@ function useDesktopSharing(props: ChatSessionSharingProps, controls: MenuControl
             >
               <div class="chat-pane__sharing-disclosure-body">
                 <p class="chat-pane__sharing-link-description">
-                  {t(
-                    visibility() === "draft"
-                      ? "chat.sessionSharing.publicDraftDescription"
-                      : "chat.sessionSharing.publicLinkDescription",
-                  )}
+                  {t("chat.sessionSharing.publicLinkDescription")}
                 </p>
                 <button
                   ref={controls.ref()}
@@ -542,6 +552,15 @@ function useDesktopSharing(props: ChatSessionSharingProps, controls: MenuControl
                     </div>
                   )}
                 </ChatSessionSharingError>
+                <Show when={result()?.publicShare && props.state?.publicUrl}>
+                  {(url) => (
+                    <Errored fallback={null}>
+                      <Loading>
+                        <ChatSessionPublicQr url={url()} />
+                      </Loading>
+                    </Errored>
+                  )}
+                </Show>
               </div>
             </div>
           </section>

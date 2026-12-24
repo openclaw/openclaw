@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
-import { createTestPluginServiceScheduler } from "openclaw/plugin-sdk/plugin-test-api";
+import {
+  createGatewaySchedulerClock,
+  createTestGatewayScheduler,
+  createTestPluginServiceScheduler,
+} from "openclaw/plugin-sdk/plugin-test-api";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ResearchJobs, type ResearchJob } from "./jobs.js";
 import { createResearchJobsFixture, descriptor, handle, completed } from "./jobs.test-support.js";
@@ -22,6 +26,19 @@ const start = {
 };
 
 describe("durable research tool", () => {
+  it("keeps a large start result within the transcript limit", async () => {
+    const { tool, runtime } = await fixture();
+    vi.mocked(runtime.gateway.request)
+      .mockResolvedValueOnce(descriptor)
+      .mockResolvedValueOnce({
+        ...completed,
+        value: { ...completed.value, report: "River evidence. ".repeat(2_000) },
+      });
+    const result = await tool.execute("call-large", start);
+    expect(result.details).toMatchObject({ state: "completed", jobId: expect.any(String) });
+    expect(result.details).not.toHaveProperty("result");
+    expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThan(24_000);
+  });
   it("persists one managed submission/result and returns it idempotently across restart", async () => {
     const { tool, runtime, api, scheduler, context, sessionWork } = await fixture();
     const request = vi
@@ -586,8 +603,6 @@ describe("research recovery fault injection", () => {
       if (reason === "service-reloaded") {
         await scheduler.stop();
       } else {
-        // The host retires this capability on reset/deletion; the feature must
-        // consume that live decision even when an already-admitted poll returns.
         current.mockImplementation(() => {
           throw new Error("conversation retired");
         });
@@ -778,7 +793,9 @@ describe("research recovery fault injection", () => {
   });
 
   it("replays retained native portable evidence after the deadline without new paid calls", async () => {
-    const { jobs, api, runtime, scheduler, context, readStore } = await fixture();
+    const clock = createGatewaySchedulerClock(1_000);
+    const scheduler = createTestPluginServiceScheduler(createTestGatewayScheduler(clock.clock));
+    const { jobs, api, runtime, context, readStore } = await fixture({ scheduler });
     const quote = "The measured river length is twelve kilometers.";
     const modelResponse = (value: unknown) => ({
       text: JSON.stringify(value),
@@ -842,11 +859,9 @@ describe("research recovery fault injection", () => {
     );
     expect(complete).toHaveBeenCalledTimes(3);
     expect(resumed.result?.route).toEqual(first.result?.route);
-    expect(
-      complete.mock.calls.every(
-        ([request]) => request.execution?.mode === "isolated-agent-runtime",
-      ),
-    ).toBe(true);
+    for (const [request] of complete.mock.calls) {
+      expect(request.execution).toEqual({ mode: "isolated-agent-runtime", timeoutMs: 180_000 });
+    }
   });
 
   it("starts a queued portable budget on admission and returns a report even with no old receipts", async () => {

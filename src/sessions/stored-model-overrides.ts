@@ -13,7 +13,6 @@ import {
 import type { SessionEntry } from "../config/sessions/types.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 
-/** Model override loaded from the current session or its parent session. */
 export type StoredModelOverride = {
   provider?: string;
   model: string;
@@ -24,7 +23,7 @@ export type StoredModelOverride = {
 function resolveStoredOverrideFromEntry(
   params: {
     entry?: SessionEntry;
-    defaultProvider: string;
+    defaultProvider?: string;
     source: StoredModelOverride["source"];
     allowPluginNormalization?: boolean;
   } & ModelManifestNormalizationContext,
@@ -55,11 +54,10 @@ function resolveStoredOverrideFromEntry(
     : null;
 }
 
-/** Resolves only the current session's persisted model override. */
 export function resolveDirectStoredModelOverride(
   params: {
     sessionEntry?: SessionEntry;
-    defaultProvider: string;
+    defaultProvider?: string;
     allowPluginNormalization?: boolean;
   } & ModelManifestNormalizationContext,
 ): StoredModelOverride | null {
@@ -94,7 +92,7 @@ export function resolveStoredModelOverride(params: {
   sessionStore?: Record<string, SessionEntry>;
   sessionKey?: string;
   parentSessionKey?: string;
-  defaultProvider: string;
+  defaultProvider?: string;
   allowPluginNormalization?: boolean;
 }): StoredModelOverride | null {
   warnPluginSdkDeprecation({
@@ -113,13 +111,18 @@ export function resolveStoredModelOverride(params: {
   });
 }
 
-/** Resolve inherited model selection without synchronous session-store access. */
 export async function resolveStoredModelOverrideAsync(
   params: Omit<Parameters<typeof resolveStoredModelOverride>[0], "loadSessionEntry"> & {
     loadSessionEntry?: (
       sessionKey: string,
     ) => SessionEntry | undefined | Promise<SessionEntry | undefined>;
   },
+): Promise<StoredModelOverride | null> {
+  return resolveStoredModelOverrideCoreAsync(params);
+}
+
+export async function resolveStoredModelOverrideCoreAsync(
+  params: Parameters<typeof resolveStoredModelOverrideAsync>[0] & ModelManifestNormalizationContext,
 ): Promise<StoredModelOverride | null> {
   if (params.sessionEntry?.modelOverrideSource === "default") {
     return null;
@@ -137,7 +140,6 @@ export async function resolveStoredModelOverrideAsync(
   return resolveParentStoredModelOverride(params, parentEntry);
 }
 
-/** Resolves the persisted model override visible to the current session. */
 export function resolveStoredModelOverrideCore(
   params: Parameters<typeof resolveStoredModelOverride>[0] & ModelManifestNormalizationContext,
 ): StoredModelOverride | null {
@@ -158,7 +160,7 @@ export function resolveStoredModelOverrideCore(
 
 function resolveParentStoredModelOverride(
   params: {
-    defaultProvider: string;
+    defaultProvider?: string;
     allowPluginNormalization?: boolean;
   } & ModelManifestNormalizationContext,
   parentEntry: SessionEntry | undefined,

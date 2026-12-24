@@ -1,4 +1,3 @@
-/** SQLite-backed ACP session metadata storage keyed through session-store entries. */
 import type { SessionAcpMeta } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
@@ -14,7 +13,6 @@ import { readAcpSessionMetaForEntry } from "./session-meta-readonly.js";
 import { readSessionEntryFromStore, type AcpSessionStoreEntry } from "./session-meta-store.js";
 import { bindAcpSessionMeta } from "./session-meta-write.kernel.js";
 
-/** ACP metadata joined with its legacy session-store row and config context. */
 export { resolveSessionStorePathForAcp } from "./session-meta-store.js";
 
 export type { AcpSessionStoreEntry } from "./session-meta-store.js";

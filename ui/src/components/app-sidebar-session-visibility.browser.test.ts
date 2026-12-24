@@ -173,6 +173,7 @@ it.each([32, 44])(
       createGateway({} as GatewayBrowserClient),
       harness.sessions,
     );
+    sidebar.setSessionSortMode("created");
     const scroller = sizeSidebar(sidebar, 240);
     sidebar
       .querySelector<HTMLElement>(".sidebar-shell")!
@@ -229,7 +230,7 @@ it.each([32, 44])(
     )!;
     const anchorKey = anchor.dataset.sessionKey;
     const anchorOffset = anchor.getBoundingClientRect().top - viewportTop;
-    sidebar.navigationView = "pages";
+    sidebar.navigationView = "automations";
     await settleRoster(sidebar);
     sidebar.navigationView = "sessions";
     await settleRoster(sidebar);
@@ -275,6 +276,7 @@ it("omits offscreen categories while retaining selected rows across scrolling", 
     createGateway({} as GatewayBrowserClient),
     harness.sessions,
   );
+  sidebar.setSessionSortMode("created");
   const scroller = sizeSidebar(sidebar, 240);
   scroller.style.height = "180px";
   sidebar.sessionsGrouping = "category";
@@ -333,6 +335,9 @@ it.each(["chip", "roster"] as const)(
       context,
     } = await mountRoster(agents, roster.result!.sessions);
     const scroller = sizeSidebar(sidebar, 900);
+    if (mode === "roster") {
+      sidebar.sessionOrganizer.saveCollapsedSessionSections(new Set(["agent:main:recent"]));
+    }
     sidebar.sidebarAgentsMode = mode;
     await settleRoster(sidebar);
     const indicators = () => [
@@ -356,6 +361,8 @@ it.each(["chip", "roster"] as const)(
       );
       expectIndicator(original[0]!, false, "running");
     }
+    const rowSelector = ".session-row-host";
+    const originalRows = original.map((element) => element.closest<HTMLElement>(rowSelector)!);
     const keys = original.map((element) =>
       mode === "chip"
         ? element.closest<HTMLElement>("[data-session-key]")!.dataset.sessionKey
@@ -370,10 +377,10 @@ it.each(["chip", "roster"] as const)(
     for (let update = 1; update <= 3; update++) {
       const refreshed = {
         ...result,
-        sessions: roster.result!.sessions.map((row) =>
+        sessions: roster.result!.sessions.map((row, index) =>
           Object.assign({}, row, {
             label: row.label + " " + update,
-            updatedAt: 1000 + update,
+            updatedAt: 1000 + update + index,
             lastMessagePreview: "Progress update " + update,
           }),
         ),
@@ -396,7 +403,18 @@ it.each(["chip", "roster"] as const)(
       );
       expect(current).toHaveLength(mode === "chip" ? 4 : 1);
       current.forEach((element, index) => {
-        expect(element).toBe(original[index]);
+        const failureContext =
+          element === original[index]
+            ? undefined
+            : JSON.stringify({
+                mode,
+                update,
+                key: keys[index],
+                originalConnected: original[index]?.isConnected,
+                rowConnected: originalRows[index]?.isConnected,
+                rowRetained: element?.closest(rowSelector) === originalRows[index],
+              });
+        expect(element, failureContext).toBe(original[index]);
         expect(element.getAnimations()[0]).toBe(animations[index]);
         expect(animations[index]!.currentTime).toBe(500);
       });

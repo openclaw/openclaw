@@ -1,10 +1,3 @@
-// Run on the approved benchmark host with --expose-gc --import ./scripts/tsx.mjs.
-// --committed-writes measures real presence commits followed by catalog reads; otherwise each
-// operation forces a native invalidation. Example: --committed-writes --operations 4000 --warmup 100
-// --devices 64 --mode timing --state-dir <fresh-dir> --output <result.json>. Repeat with allocation.
-// To compare owners in one checkout, pass --publication-source and --reader-source with baseline
-// files adjacent to their originals so relative imports resolve. CPU covers the whole operation;
-// readLatency isolates the post-commit catalog read, and allocation samples the main isolate only.
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync, writeSync } from "node:fs";
@@ -185,7 +178,6 @@ async function run(count: number, latencies?: number[], readLatencies?: number[]
       );
       lastSeenByDevice[deviceIndex] = lastSeenAtMs;
     } else {
-      // Native committed writes use this invalidation; force the miss without disk churn.
       publication.invalidateDevicePairingNodeSnapshot(db.path);
     }
     const readStarted = performance.now();

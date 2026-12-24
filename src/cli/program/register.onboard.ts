@@ -1,4 +1,3 @@
-// Commander registration for onboard setup flags and lazy onboard runtime execution.
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
 import { Option, type Command } from "commander";
 import { formatAuthChoiceChoicesForCli } from "../../commands/auth-choice-options.js";
@@ -53,7 +52,6 @@ function resolveRecommendationAgentOption(command: Command): string | undefined 
   );
 }
 
-// Provider manifests can add auth flags; keep duplicate CLI aliases out of Commander.
 const seenCliFlags = new Set<string>();
 const ONBOARD_AUTH_FLAGS: ReturnType<typeof resolveProviderOnboardAuthFlags> = [];
 for (const flag of resolveProviderOnboardAuthFlags()) {
@@ -88,7 +86,7 @@ export function registerOnboardAuthOptions(command: Command): Command {
     .option("--token-expires-in <duration>", "Optional token expiry duration (e.g. 365d, 12h)")
     .option(
       "--secret-input-mode <mode>",
-      "Credential persistence mode: plaintext|ref (default: plaintext)",
+      "Credential input mode: plaintext (direct entry) or ref (external reference); supported channel credentials entered directly are saved in the secret store (default: plaintext)",
     )
     .option("--cloudflare-ai-gateway-account-id <id>", "Cloudflare Account ID")
     .option("--cloudflare-ai-gateway-gateway-id <id>", "Cloudflare AI Gateway ID");
@@ -113,8 +111,8 @@ export function registerOnboardAuthOptions(command: Command): Command {
       "--custom-compatibility <mode>",
       "Custom provider API compatibility: openai|openai-responses|anthropic (default: openai)",
     )
-    .option("--custom-image-input", "Mark the custom provider model as image-capable")
-    .option("--custom-text-input", "Mark the custom provider model as text-only");
+    .option("--custom-image-input", "Mark the custom or oMLX model as image-capable")
+    .option("--custom-text-input", "Mark the custom or oMLX model as text-only");
 }
 
 export function registerOnboardGatewayOptions(command: Command): Command {
@@ -182,6 +180,15 @@ export async function runOnboardCommand(
     rejectOnboardingOption({ json: opts.json === true }, runtime, message);
     return;
   }
+  const { parseOnboardingGatewayBindDisplay } = await import("../../commands/onboard-options.js");
+  const gatewayBindDisplay = parseOnboardingGatewayBindDisplay(
+    opts.gatewayBindDisplay,
+    { json: Boolean(opts.json) },
+    runtime,
+  );
+  if (gatewayBindDisplay === false) {
+    return;
+  }
   const onboardingOptions: OnboardOptions = {
     workspace: readStringValue(opts.workspace),
     agentName: readStringValue(opts.agentName),
@@ -211,6 +218,7 @@ export async function runOnboardCommand(
       opts.customTextInput === true ? false : opts.customImageInput === true ? true : undefined,
     gatewayPort: parseGatewayPortOption(opts.gatewayPort, "--gateway-port"),
     gatewayBind: opts.gatewayBind as OnboardOptions["gatewayBind"],
+    gatewayBindDisplay,
     gatewayAuth: opts.gatewayAuth as OnboardOptions["gatewayAuth"],
     gatewayToken: readStringValue(opts.gatewayToken),
     gatewayTokenRefEnv: readStringValue(opts.gatewayTokenRefEnv),
@@ -221,7 +229,6 @@ export async function runOnboardCommand(
     tailscale: opts.tailscale as OnboardOptions["tailscale"],
     reset: Boolean(opts.reset),
     resetScope: opts.resetScope as OnboardOptions["resetScope"],
-    // Explicit --skip-daemon wins over either install-daemon flag.
     installDaemon:
       command.getOptionValueSource("skipDaemon") === "cli"
         ? false
@@ -281,7 +288,10 @@ export function registerOnboardCommand(program: Command): void {
   registerOnboardFlowOptions(command);
 
   registerOnboardAuthOptions(command);
-  registerOnboardGatewayOptions(command);
+  registerOnboardGatewayOptions(command).option(
+    "--gateway-bind-display <mode>",
+    "Override only the QuickStart bind display, not saved settings",
+  );
   registerOnboardRemoteOptions(command);
   registerOnboardRuntimeOptions(command, "onboard");
   command.option("--json", "Output JSON summary", false);
@@ -363,11 +373,20 @@ export function registerOnboardCommand(program: Command): void {
           );
           return;
         }
+        if (opts.agentName !== undefined) {
+          const { validateFirstOnboardingAgentName } =
+            await import("../../commands/onboard-agent.js");
+          const agentNameError = validateFirstOnboardingAgentName(opts.agentName);
+          if (agentNameError) {
+            rejectOption(`Invalid --agent-name: ${agentNameError}`);
+            return;
+          }
+        }
         if (opts.nonInteractive && opts.acceptRisk !== true) {
           rejectOption(
             [
               "Non-interactive setup requires explicit risk acknowledgement.",
-              "Read: https://docs.openclaw.ai/security",
+              "Read: https://docs.openclaw.ai/gateway/security",
               `Re-run with: ${formatCliCommand("openclaw onboard --modern --non-interactive --accept-risk ...")}`,
             ].join("\n"),
           );

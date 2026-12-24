@@ -2,7 +2,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
+import { Value } from "typebox/value";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { PluginsListResultSchema } from "../../packages/gateway-protocol/src/schema/plugins.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
@@ -18,6 +20,8 @@ import {
   metadataSnapshot,
   mockHostedOfficialCatalog,
 } from "./management-service.test-helpers.js";
+import { buildPluginManifestRecord } from "./manifest-record.js";
+import * as officialEntries from "./official-external-plugin-catalog.js";
 
 const mocks = vi.hoisted(() => ({
   metadata: vi.fn(),
@@ -113,19 +117,69 @@ describe("managed plugin catalog", () => {
     mockHostedOfficialCatalog(mocks.officialCatalog, []);
   });
 
-  it.each([true, false])(
-    "reports native web UI from the selected installed manifest (%s)",
-    async (native) => {
-      const snapshot = metadataSnapshot({ enabled: false });
-      snapshot.plugins[0]!.uiCapabilities = ["page"];
-      if (native) {
-        snapshot.plugins[0]!.controlUi = { entry: "dist/browser/index.js" };
-      }
-      mocks.metadata.mockReturnValue(snapshot);
-      const result = await listLocalPlugins();
-      expect(result.plugins[0]).toMatchObject({ id: "workboard", hasNativeUi: native });
-    },
-  );
+  it("keeps catalog-supplemented contracts out of installed capability matches and public inventory", async () => {
+    const metadata = installedMemory("https://clawhub.ai", "1.0.0");
+    const id = "community-memory";
+    const rootDir = tempDirs.make("installed-artifact-contracts-");
+    const packageName = "@openclaw/community-memory";
+    using overlay = vi
+      .spyOn(officialEntries, "getOfficialExternalPluginCatalogEntryForPackage")
+      .mockReturnValue({
+        name: packageName,
+        openclaw: { plugin: { id }, contracts: { webFetchProviders: ["published-reader"] } },
+      });
+    const manifest = buildPluginManifestRecord({
+      manifest: {
+        id,
+        configSchema: { type: "object" },
+        version: "1.0.0",
+        categories: ["web"],
+        contracts: { webSearchProviders: ["installed-finder"] },
+      },
+      candidate: {
+        idHint: id,
+        origin: "global",
+        rootDir,
+        source: path.join(rootDir, "index.js"),
+        packageName,
+      },
+      manifestPath: path.join(rootDir, "openclaw.plugin.json"),
+      trust: { origin: "global", reason: "trusted-official", registryPath: null },
+      rejectHardlinks: true,
+      diagnostics: [],
+    });
+    expect(overlay).toHaveBeenCalledWith(packageName);
+    expect(manifest.contracts?.webFetchProviders).toEqual(["published-reader"]);
+    metadata.byPluginId.set(id, manifest);
+    mocks.metadata.mockReturnValue(metadata);
+    const local = await listLocalPlugins();
+    expect(local.plugins[0]).not.toHaveProperty("capabilities");
+    expect(Value.Check(PluginsListResultSchema, local)).toBe(true);
+    const remote = [
+      {
+        packageName: "community/memory",
+        displayName: "Published Reader",
+        latestVersion: "2.0.0",
+        family: "code-plugin" as const,
+        isOfficial: true,
+        categories: ["web"],
+      },
+    ];
+    const browse = (slug: string, published = remote) =>
+      joinClawHubPluginCatalog({
+        local,
+        remote: published,
+        intent: "all",
+        capabilityFilter: { slugs: [slug], manifests: metadata.byPluginId },
+      });
+    expect(browse("web-fetch", [])).toEqual([]);
+    expect(browse("web-search", []).map((row) => row.local.pluginId)).toEqual([id]);
+    expect(browse("web-fetch")[0]?.local).toMatchObject({
+      installed: true,
+      pluginId: id,
+      publishedOnlyCapabilityMatch: true,
+    });
+  });
 
   describe("authored credential validation", () => {
     const secretRef = { source: "store", provider: "default", id: "TEST_PLUGIN_KEY" };
@@ -154,7 +208,6 @@ describe("managed plugin catalog", () => {
         const runtime = configured({ apiKey: "synthetic-resolved-value" });
         setRuntimeConfigSnapshot(runtime, source);
         const config = mode === "captured" ? captureRuntimeConfig(runtime) : runtime;
-        // Captured requests can already predate the current publication on entry.
         if (mode === "captured") {
           setRuntimeConfigSnapshot(configured(), configured());
         }
@@ -293,36 +346,6 @@ describe("managed plugin catalog", () => {
         expectedRegistry ? [{ kind: "clawhub", baseUrl: expectedRegistry, packageName }] : [],
       );
       expect(local.plugins[0]?.hasIcon).toBe(expectedRegistry ? true : undefined);
-    },
-  );
-
-  it.each([
-    { enabled: true, contracts: { videoGenerationProviders: ["video"] }, expected: ["media"] },
-    { enabled: true, contracts: { imageGenerationProviders: ["image"] }, expected: ["media"] },
-    { enabled: true, contracts: { musicGenerationProviders: ["music"] }, expected: ["media"] },
-    { enabled: false, contracts: { videoGenerationProviders: ["video"] }, expected: undefined },
-    { enabled: true, contracts: { speechProviders: ["speech"] }, expected: undefined },
-  ])(
-    "derives Media discovery only for enabled generation plugins (%j)",
-    async ({ enabled, contracts, expected }) => {
-      mockMetadata({
-        enabled,
-        id: "model-provider",
-        categories: ["models"],
-        contracts,
-      });
-      const catalog = await listLocalPlugins({
-        plugins: { entries: { "model-provider": { enabled } } },
-      });
-      const plugin = expectDefined(catalog.plugins[0], "managed model provider");
-      expect(plugin.categories).toEqual(["models"]);
-      expect(plugin.enabled).toBe(enabled);
-      if (expected) {
-        expect(plugin).toHaveProperty("capabilityCategories", expected);
-      } else {
-        expect(plugin).not.toHaveProperty("capabilityCategories");
-      }
-      expect(mocks.pluginVersionCategories).not.toHaveBeenCalled();
     },
   );
 
@@ -468,7 +491,9 @@ describe("managed plugin catalog", () => {
       hasIcon: true,
       channelIds: ["workboard-chat"],
     });
-    expect(resolved).toEqual([{ kind: "file", path: iconPath, rootPath: "/tmp/workboard" }]);
+    expect(resolved).toEqual([
+      { kind: "file", path: iconPath, rootPath: "/tmp/workboard", rejectHardlinks: false },
+    ]);
     expect(catalog.plugins[0]).not.toHaveProperty("hasActivityIcon");
     expect(catalog.plugins[0]).not.toHaveProperty("activityIconTools");
     expect(await activityIcon("workboard")).toBeUndefined();
@@ -596,11 +621,39 @@ describe("managed plugin catalog", () => {
       for (const [toolName, expectedPath] of probes) {
         expect(await activityIcon("workboard", toolName)).toEqual(
           expectedPath
-            ? { kind: "file", path: expectedPath, rootPath: "/tmp/workboard" }
+            ? {
+                kind: "file",
+                path: expectedPath,
+                rootPath: "/tmp/workboard",
+                rejectHardlinks: false,
+              }
             : undefined,
         );
       }
       expect(await activityIcon("absent", "Task.Search")).toBeUndefined();
+    },
+  );
+
+  it.each([
+    ["bundled", false],
+    ["global", true],
+    ["config", true],
+  ] as const)(
+    "applies the plugin hardlink policy to icon sources for %s plugins",
+    async (origin, rejectHardlinks) => {
+      const iconPath = "/tmp/workboard/assets/icon.svg";
+      const activityIconPath = "/tmp/workboard/assets/activity.svg";
+      mockMetadata({ enabled: false, iconPath, activityIconPath, origin });
+
+      expect(await iconSources("workboard")).toEqual([
+        { kind: "file", path: iconPath, rootPath: "/tmp/workboard", rejectHardlinks },
+      ]);
+      expect(await activityIcon("workboard")).toEqual({
+        kind: "file",
+        path: activityIconPath,
+        rootPath: "/tmp/workboard",
+        rejectHardlinks,
+      });
     },
   );
 

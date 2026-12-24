@@ -2,7 +2,10 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { assert, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { requireNodeSqlite } from "../../infra/node-sqlite.js";
 import { CommandProcessCleanupError } from "../../process/exec-result.js";
+import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
+import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import * as allocation from "./allocation.js";
 import { nativeWorktreeFilesystem } from "./filesystem-native.js";
 import { useWorktreeStateRoots } from "./state-fixture.test-support.js";
@@ -26,6 +29,7 @@ async function idle() {
   return record;
 }
 function preparationGate() {
+  assert(params.validate, "Mutable fixture requires idle validation");
   const entered = createDeferred();
   const finish = createDeferred();
   const block = <Args extends unknown[], Result>(run: (...args: Args) => Promise<Result>) =>
@@ -76,10 +80,86 @@ beforeEach(() => {
   };
 });
 
-it.each(["cold", "idle"])("shares %s preparation and reader custody", async (state) => {
-  if (state === "idle") {
-    await idle();
+it("loads, selects, and refreshes a v2026.11.2 template without staging fields", async () => {
+  const id = "76860e96-3126-4e22-b32e-75a23b568937";
+  const legacyPath = path.join(params.worktreeRoot, ".templates", id);
+  await fs.mkdir(legacyPath, { recursive: true });
+  await fs.writeFile(path.join(legacyPath, "source"), "source");
+  const { path: databasePath } = openOpenClawStateDatabase({ env });
+  await closeStateDatabaseForTest();
+  await fs.rename(databasePath, `${databasePath}.template`);
+  await fs.copyFile(`${databasePath}.template`, databasePath, fs.constants.COPYFILE_EXCL);
+  const { DatabaseSync } = requireNodeSqlite();
+  const released = new DatabaseSync(databasePath);
+  try {
+    released.exec(`
+      DROP TABLE worktree_templates;
+      CREATE TABLE worktree_templates (
+        cache_key TEXT NOT NULL PRIMARY KEY,
+        id TEXT NOT NULL UNIQUE,
+        repo_root TEXT NOT NULL,
+        common_dir TEXT NOT NULL,
+        worktree_root TEXT NOT NULL,
+        path TEXT NOT NULL,
+        backend TEXT NOT NULL,
+        source_commit TEXT NOT NULL,
+        content_key TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('preparing', 'ready')),
+        created_at INTEGER NOT NULL,
+        last_used_at INTEGER NOT NULL
+      ) STRICT;
+    `);
+    released
+      .prepare("INSERT INTO worktree_templates VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ready', 10, 10)")
+      .run(
+        params.cacheKey,
+        id,
+        params.repoRoot,
+        params.commonDir,
+        params.worktreeRoot,
+        legacyPath,
+        params.backend,
+        params.sourceCommit,
+        params.contentKey,
+      );
+  } finally {
+    released.close();
   }
+  const original = { id, path: legacyPath, status: "ready", sourceCommit: params.sourceCommit };
+  expect(await templateRegistry.readTemplateAsync(env, params.cacheKey)).toMatchObject(original);
+  const build = vi.fn(params.prepare);
+  const selected = await prepare({ prepare: build });
+  expect(selected).toMatchObject(original);
+  expect(build).not.toHaveBeenCalled();
+  await selected?.release();
+  const refreshed = await prepare({
+    contentKey: "commit-2",
+    sourceCommit: "b".repeat(40),
+    prepare: build,
+    refresh: async (existing, staged) => {
+      expect(await templateRegistry.readTemplateAsync(env, params.cacheKey)).toMatchObject(
+        original,
+      );
+      await fs.cp(existing.path, staged.path, { recursive: true });
+      await fs.writeFile(path.join(staged.path, "source"), "updated");
+      expect(await source(existing)).toBe("source");
+      return true;
+    },
+  });
+  assert(refreshed, "Released templates must support staged refresh");
+  expect(refreshed.id).not.toBe(id);
+  expect(await templateRegistry.readTemplateAsync(env, params.cacheKey)).toMatchObject({
+    id: refreshed.id,
+    status: "ready",
+    sourceCommit: "b".repeat(40),
+  });
+  expect(await source(refreshed)).toBe("updated");
+  expect(await source({ path: legacyPath })).toBe("source");
+  expect(build).not.toHaveBeenCalled();
+  await refreshed.release();
+});
+
+it("shares cold preparation and reader custody", async () => {
   const { entered, finish, prepare: build, validate } = preparationGate();
   const mutate = vi.spyOn(allocation, "withWorktreeMutationLease");
   const first = prepare({ prepare: build, validate });
@@ -91,15 +171,15 @@ it.each(["cold", "idle"])("shares %s preparation and reader custody", async (sta
   const [left, right] = await Promise.all([first, second]);
   expect(left).toMatchObject({ id: right?.id, status: "ready" });
   expect(right).toMatchObject({ status: "ready" });
-  expect(build).toHaveBeenCalledTimes(state === "cold" ? 1 : 0);
-  expect(mutate).toHaveBeenCalledTimes(1);
+  expect(build).toHaveBeenCalledOnce();
+  expect(mutate).toHaveBeenCalledOnce();
   assert(left && right, "Both callers must acquire the prepared template");
   const warm = await allocation.withWorktreeMutationLease(
     { env, ...options, id: `template:${params.cacheKey}` },
     () => prepare({ validate, options: { ...options, waitBudget: { remainingMs: 0 } } }),
   );
   expect(warm).toMatchObject({ id: left.id, path: left.path, status: "ready" });
-  expect(validate).toHaveBeenCalledTimes(state === "idle" ? 1 : 0);
+  expect(validate).not.toHaveBeenCalled();
   await warm?.release();
   await collect();
   expect(await source(left)).toBe("source");
@@ -108,12 +188,6 @@ it.each(["cold", "idle"])("shares %s preparation and reader custody", async (sta
   await collect();
   expect(await list()).toHaveLength(1);
   await right.release();
-  await fs.writeFile(path.join(left.path, "source"), "changed");
-  const rebuilt = await prepare();
-  assert(rebuilt, "Invalid idle templates must be rebuilt");
-  expect(rebuilt.id).not.toBe(left.id);
-  expect(await source(rebuilt)).toBe("source");
-  await rebuilt.release();
   await collect();
   expect(await list()).toEqual([]);
   await expect(fs.access(left.path)).rejects.toMatchObject({ code: "ENOENT" });
@@ -123,12 +197,14 @@ it.each([false, true])("settles refresh before publication (fail=%s)", async (fa
   const original = await idle();
   const { entered, finish, block } = preparationGate();
   const failure = new Error("refresh failed");
+  let attempts = 0;
   const next: Partial<typeof params> = {
     contentKey: "commit-2",
     sourceCommit: "b".repeat(40),
-    refresh: block(async (record: { path: string }) => {
+    refresh: block(async (existing: { path: string }, record: { path: string }) => {
+      await fs.cp(existing.path, record.path, { recursive: true });
       await fs.writeFile(path.join(record.path, "source"), "updated");
-      if (fail) {
+      if (fail && attempts++ === 0) {
         throw failure;
       }
       return true;
@@ -136,9 +212,9 @@ it.each([false, true])("settles refresh before publication (fail=%s)", async (fa
   };
   const refreshing = prepare(next);
   await entered;
-  expect((await list())[0]).toMatchObject({
+  expect(await templateRegistry.readTemplateAsync(env, params.cacheKey)).toMatchObject({
     id: original?.id,
-    status: "preparing",
+    status: "ready",
     contentKey: params.contentKey,
   });
   const concurrent = prepare(next);
@@ -146,19 +222,45 @@ it.each([false, true])("settles refresh before publication (fail=%s)", async (fa
   finish();
   const refreshed = fail ? (await rejected, undefined) : await refreshing;
   const reused = await concurrent;
-  if (fail) {
-    expect(reused?.id).not.toBe(original?.id);
-  } else {
-    expect(reused?.id).toBe(original?.id);
-  }
-  expect(await source(reused!)).toBe(fail ? "source" : "updated");
+  expect(reused?.id).not.toBe(original?.id);
+  expect(await source(original!)).toBe("source");
+  expect(await source(reused!)).toBe("updated");
   await refreshed?.release();
-  expect((await list())[0]).toMatchObject({
+  expect(await templateRegistry.readTemplateAsync(env, params.cacheKey)).toMatchObject({
     status: "ready",
     contentKey: next.contentKey,
     sourceCommit: next.sourceCommit,
   });
   await reused?.release();
+});
+
+it("keeps the last-good generation when replacement is interrupted before a resumed burst", async () => {
+  const original = await idle();
+  const controller = new AbortController();
+  const { entered, finish, prepare: build } = preparationGate();
+  const interrupted = prepare({
+    options: { ...options, signal: controller.signal },
+    backend: "replacement",
+    prepare: build,
+  });
+  await entered;
+  const rejection = expect(interrupted).rejects.toMatchObject({
+    code: "OPENCLAW_STATE_LEASE_ABORTED",
+  });
+  controller.abort();
+  finish();
+  await rejection;
+  expect(await templateRegistry.readTemplateAsync(env, params.cacheKey)).toMatchObject({
+    id: original?.id,
+    status: "ready",
+  });
+  const rebuild = vi.fn(params.prepare);
+  const resumed = await Promise.all(
+    Array.from({ length: 20 }, () => prepare({ prepare: rebuild })),
+  );
+  expect(resumed.map((record) => record?.id)).toEqual(Array(20).fill(original?.id));
+  expect(rebuild).not.toHaveBeenCalled();
+  await Promise.all(resumed.map(async (record) => await record?.release()));
 });
 
 it.each(["owner", "waiter"])("isolates preparation %s cancellation", async (canceled) => {
@@ -212,7 +314,7 @@ it("keeps recovery guidance when the preparation wait budget expires", async () 
 it.each([
   { phase: "build", uncertain: false },
   { phase: "build", uncertain: true },
-  { phase: "validate", uncertain: true },
+  { phase: "refresh", uncertain: true },
   { phase: "retire", uncertain: false },
   { phase: "retire", uncertain: true },
 ])("retains $phase custody ($uncertain)", async ({ phase, uncertain }) => {
@@ -229,9 +331,31 @@ it.each([
   } else {
     const fail = () => Promise.reject(failure);
     const build: typeof params.prepare = (...args) => params.prepare(...args).then(fail);
-    await expect(prepare(phase === "build" ? { prepare: build } : { validate: fail })).rejects.toBe(
-      failure,
-    );
+    await expect(
+      prepare(
+        phase === "build"
+          ? { prepare: build }
+          : {
+              contentKey: "commit-2",
+              refresh: (_existing, record, guard) => build(record, guard).then(() => true),
+            },
+      ),
+    ).rejects.toBe(failure);
+  }
+  if (phase === "refresh") {
+    await collect();
+    expect(await list()).toHaveLength(2);
+    expect(await templateRegistry.readTemplateAsync(env, params.cacheKey)).toMatchObject({
+      id: prepared?.id,
+      status: "ready",
+    });
+    expect(await source(prepared!)).toBe("source");
+    return;
+  }
+  if (phase === "build" && !uncertain) {
+    // A failed build is discarded, row and files together, instead of left preparing.
+    expect(await list()).toEqual([]);
+    return;
   }
   const [record] = await list();
   expect(record?.status).toBe("preparing");
@@ -239,9 +363,6 @@ it.each([
     await collect();
   }
   expect(await list()).toHaveLength(uncertain ? 1 : 0);
-  if (phase === "validate") {
-    expect((await list())[0]).toMatchObject({ id: prepared?.id, status: "preparing" });
-  }
   if (uncertain) {
     expect(await prepare()).toBeUndefined();
     if (phase === "build") {
@@ -327,4 +448,33 @@ it("propagates unknown settlement after registry delivery", async () => {
   await expect(
     templateRegistry.markTemplateReadyAsync(env, prepared!.id, 101, options.commitGuard),
   ).rejects.toMatchObject({ code: "outcome-unknown", cause: failure });
+});
+
+it("keeps the template published when disk admission refuses an in-place advance", async () => {
+  const prepared = await idle();
+  const checkout = vi.fn(async () => {});
+  const full = new Error("worktree volume is full");
+  await expect(
+    prepare({
+      sourceCommit: "b".repeat(40),
+      contentKey: "commit-2",
+      backgroundUsedAt: 101,
+      requireSpace: async () => {
+        throw full;
+      },
+      advance: { inPlace: true, compatible: async () => true, checkout },
+    }),
+  ).rejects.toBe(full);
+  expect(checkout).not.toHaveBeenCalled();
+  expect(await list()).toEqual([
+    expect.objectContaining({
+      id: prepared!.id,
+      cacheKey: "repository-volume",
+      status: "ready",
+      contentKey: "commit-1",
+    }),
+  ]);
+  const reused = await prepare();
+  expect(reused?.id).toBe(prepared!.id);
+  await reused?.release();
 });

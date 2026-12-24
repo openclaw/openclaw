@@ -1,17 +1,26 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { buildReplyUsageState } from "../../auto-reply/reply/reply-usage-state.js";
+import { prepareSessionUsageUpdate } from "../../auto-reply/reply/session-usage.js";
 import * as runtimeConfig from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as runRegistry from "../../infra/agent-run-registry.js";
+import { resolveModelCostConfig } from "../../model-catalog/usage-pricing.js";
+import { estimateAggregateUsageCostAsync } from "../../utils/usage-format.js";
+import { FailoverError } from "../failover-error.js";
+import { LiveSessionModelSwitchError } from "../live-model-switch-error.js";
+import type { NormalizedUsage } from "../usage.js";
 import { makeModel } from "./model.test-harness.js";
 import { registerRunEntryFailureTests } from "./run-entry.failures.test-support.js";
 import { runEmbeddedAgentEntry, setupRunEntryTestState } from "./run-entry.test-harness.js";
 import {
+  fallbackAttemptOptions,
   createDirectHarness,
   makeResult,
   recordTurnAttempt,
   initialAttemptOptions,
   type FallbackRunnerParams,
 } from "./run-entry.test-support.js";
+import type { EmbeddedAgentMeta } from "./types.js";
 
 const state = setupRunEntryTestState();
 
@@ -217,26 +226,77 @@ describe("runEmbeddedAgentEntry", () => {
     expect(channel.reconciled).toEqual([fallbackRoute]);
   });
 
-  it("preflights caller-resolved CLI hosts instead of the model harness", async () => {
-    const resolveContextEngineHost = vi.fn((provider: string) => ({
-      id: `cli:${provider}`,
-      label: `CLI backend "${provider}"`,
-      capabilities: [],
-    }));
+  it("routes CLI candidates once and preflights their backend instead of the model harness", async () => {
+    state.cliBackends.add("fallback-provider");
+    const routes: unknown[] = [];
 
     await runEntry({
       runId: "cli-host-preflight",
-      harness: {
-        ...createDirectHarness(),
-        resolveContextEngineHost,
+      runCandidate: async (provider, model, options) => {
+        routes.push(options.route);
+        return makeResult({
+          provider,
+          model,
+          classification: options.isFallbackRetry ? undefined : "empty",
+        });
       },
     });
 
-    expect(resolveContextEngineHost.mock.calls).toEqual([
-      ["primary-provider", "primary-model", undefined],
-      ["fallback-provider", "fallback-model", undefined],
+    expect(routes).toEqual([{ kind: "embedded" }, { kind: "cli", backend: "fallback-provider" }]);
+    expect(state.selectAgentHarness.mock.calls.map(([call]) => call.provider)).toEqual([
+      "primary-provider",
     ]);
-    expect(state.selectAgentHarness).not.toHaveBeenCalled();
+  });
+
+  it("returns a switch from a worker backup to its starting model to the retry owner", async () => {
+    const actual = await vi.importActual<typeof import("../model-fallback-runner.js")>(
+      "../model-fallback-runner.js",
+    );
+    state.runWithModelFallback.mockImplementationOnce(actual.runWithModelFallback);
+    const change = new LiveSessionModelSwitchError(primaryRoute);
+    const runCandidate = vi
+      .fn()
+      .mockRejectedValueOnce(new FailoverError("primary unavailable", { reason: "rate_limit" }))
+      .mockRejectedValueOnce(change)
+      .mockResolvedValue(makeResult({ provider: "paid", model: "api" }));
+    await expect(
+      runEntry({
+        identity: { ...identity, runId: "switch-back", sessionKey: "agent:main:subagent:worker" },
+        selection: {
+          cfg: {},
+          ...primaryRoute,
+          fallbacksOverride: ["fallback-provider/fallback-model", "paid/api"],
+        },
+        runCandidate,
+      }),
+    ).rejects.toBe(change);
+    expect(runCandidate).toHaveBeenCalledTimes(2);
+  });
+
+  it("restarts a live CLI selection before it can inherit a paid backup", async () => {
+    const actual = await vi.importActual<typeof import("../model-fallback-runner.js")>(
+      "../model-fallback-runner.js",
+    );
+    state.runWithModelFallback.mockImplementationOnce(actual.runWithModelFallback);
+    state.cliBackends.add(fallbackRoute.provider);
+    const change = new LiveSessionModelSwitchError(fallbackRoute);
+    const runCandidate = vi
+      .fn()
+      .mockRejectedValueOnce(change)
+      .mockRejectedValueOnce(new Error("CLI offline"))
+      .mockResolvedValue(makeResult({ provider: "paid", model: "api" }));
+    await expect(
+      runEntry({
+        behavior: channelDelivery,
+        selection: {
+          cfg: {},
+          ...primaryRoute,
+          fallbacksOverride: ["fallback-provider/fallback-model", "paid/api"],
+        },
+        runCandidate,
+      }),
+    ).rejects.toBe(change);
+    expect(runCandidate).toHaveBeenCalledOnce();
   });
 
   it("registers lazy harness plugins before selecting preflight hosts", async () => {
@@ -522,5 +582,283 @@ describe("runEmbeddedAgentEntry", () => {
       requested: { provider: "provider", model: "model" },
       successfulToolNames: ["message"],
     });
+  });
+});
+
+describe("fallback usage accounting", () => {
+  it.each([
+    {
+      name: "started missing report",
+      primaryCli: false,
+      fallbackCli: false,
+      started: true,
+      primary: undefined,
+      expected: undefined,
+    },
+    {
+      name: "explicit preflight",
+      primaryCli: false,
+      fallbackCli: false,
+      started: false,
+      primary: undefined,
+      expected: 12,
+    },
+    {
+      name: "CLI missing aggregate despite context",
+      primaryCli: true,
+      fallbackCli: false,
+      started: true,
+      primary: undefined,
+      expected: undefined,
+    },
+    {
+      name: "CLI then built-in",
+      primaryCli: true,
+      fallbackCli: false,
+      started: true,
+      primary: { input: 90, output: 10, total: 100 },
+      expected: 112,
+    },
+    {
+      name: "built-in then CLI",
+      primaryCli: false,
+      fallbackCli: true,
+      started: true,
+      primary: { input: 90, output: 10, total: 100 },
+      expected: 112,
+    },
+    {
+      name: "unmarked zero is not a measurement",
+      primaryCli: false,
+      fallbackCli: false,
+      started: true,
+      primary: { input: 0, output: 0, total: 0 },
+      expected: undefined,
+    },
+    {
+      name: "empty report is not a measurement",
+      primaryCli: false,
+      fallbackCli: false,
+      started: true,
+      primary: {},
+      expected: undefined,
+    },
+    {
+      name: "measured zero",
+      primaryCli: false,
+      fallbackCli: false,
+      started: true,
+      primary: { input: 0, output: 0, total: 0, usageReport: { state: "available" } },
+      expected: 12,
+    },
+  ] as const)("preserves complete candidate accounting for $name", async (sample) => {
+    if (sample.primaryCli) {
+      state.cliBackends.add(primaryRoute.provider);
+    }
+    if (sample.fallbackCli) {
+      state.cliBackends.add(fallbackRoute.provider);
+    }
+    const entry = await runEntry({
+      harness: createDirectHarness(undefined, "openclaw"),
+      runCandidate: async (provider, model, options) => {
+        const selected = options.isFallbackRetry
+          ? { input: 10, output: 2, total: 12 }
+          : sample.primary;
+        const cli = state.cliBackends.has(provider);
+        const candidate = makeResult({
+          provider,
+          model,
+          classification: options.isFallbackRetry ? undefined : "empty",
+        });
+        candidate.meta.providerStarted = options.isFallbackRetry ? true : sample.started;
+        candidate.meta.agentMeta = {
+          ...candidate.meta.agentMeta!,
+          usage: cli ? { input: 3, output: 1, total: 4 } : selected,
+          ...(cli ? { diagnosticUsage: selected } : {}),
+          lastCallUsage: { input: 3, output: 1, total: 4 },
+        };
+        return candidate;
+      },
+    });
+    const meta = entry.result.meta.agentMeta!;
+    expect(entry.goalTokens).toBe(sample.expected);
+    expect(entry.goalUsageUnavailable).toBe(sample.expected === undefined ? true : undefined);
+    expect(JSON.stringify(entry.result)).not.toMatch(/goalTokens|goalUsageUnavailable/);
+    const primaryTotal =
+      sample.primary && "total" in sample.primary ? (sample.primary.total ?? 0) : 0;
+    expect(meta.usage?.total).toBe(
+      (sample.primaryCli ? 4 : primaryTotal) + (sample.fallbackCli ? 4 : 12),
+    );
+    expect(meta.diagnosticUsage?.total).toBe(
+      (sample.primaryCli && !sample.primary ? 4 : primaryTotal) + 12,
+    );
+    expect(meta.lastCallUsage).toEqual({ input: 3, output: 1, total: 4 });
+  });
+
+  it.each(["openclaw", "codex"])(
+    "keeps earlier eligible work when the %s winner is preflight",
+    async (winner) => {
+      state.cliBackends.add(primaryRoute.provider);
+      const entry = await runEntry({
+        harness: createDirectHarness(undefined, winner),
+        runCandidate: async (provider, model, { isFallbackRetry }) => {
+          const candidate = makeResult({
+            provider,
+            model,
+            classification: isFallbackRetry ? undefined : "empty",
+          });
+          candidate.meta.providerStarted = !isFallbackRetry;
+          candidate.meta.agentMeta!.usage = isFallbackRetry ? undefined : { total: 4 };
+          candidate.meta.agentMeta!.diagnosticUsage = isFallbackRetry ? undefined : { total: 90 };
+          return candidate;
+        },
+      });
+      expect(entry.goalTokens).toBe(90);
+      expect(entry.goalUsageUnavailable).toBeUndefined();
+      expect(entry.result.meta.agentMeta?.usage?.total).toBe(4);
+      expect(entry.result.meta.agentMeta?.diagnosticUsage?.total).toBe(90);
+    },
+  );
+
+  it("does not meter an unsupported primary before a measured-zero CLI winner", async () => {
+    state.cliBackends.add(fallbackRoute.provider);
+    const entry = await runEntry({
+      harness: createDirectHarness(undefined, "codex"),
+      runCandidate: async (provider, model, { isFallbackRetry }) => {
+        const result = makeResult({
+          provider,
+          model,
+          classification: isFallbackRetry ? undefined : "empty",
+        });
+        result.meta.agentMeta!.usage = { total: 90 };
+        result.meta.agentMeta!.diagnosticUsage = isFallbackRetry
+          ? { total: 0, usageReport: { state: "available" } }
+          : undefined;
+        return result;
+      },
+    });
+    expect(entry.goalTokens).toBe(0);
+    expect(entry.goalUsageUnavailable).toBeUndefined();
+    expect(entry.result.meta.agentMeta?.usage?.total).toBe(180);
+  });
+
+  it.each([false, true])(
+    "distinguishes a failed result without a start verdict from concrete metered work (%s)",
+    async (started) => {
+      usePrimaryFallback(undefined, "exhausted");
+      const entry = await runEntry({
+        harness: createDirectHarness(undefined, "openclaw"),
+        runCandidate: async (provider, model, options) => {
+          if (started) {
+            options.observeMeteredPhase?.("model_call_started");
+          }
+          return makeResult({
+            provider,
+            model,
+            meta: {
+              providerStarted: undefined,
+              stopReason: "error",
+              error: { kind: "role_ordering", message: "Invalid history" },
+            },
+          });
+        },
+      });
+      expect(entry.goalUsageUnavailable).toBe(started ? true : undefined);
+      expect(entry.goalTokens).toBeUndefined();
+    },
+  );
+
+  async function accounted(primary: NormalizedUsage | Error, fallback: NormalizedUsage) {
+    const { result } = await runEntry({
+      runCandidate: async (provider, model, options) => {
+        const usage = options.isFallbackRetry ? fallback : primary;
+        if (usage instanceof Error) {
+          throw usage;
+        }
+        const candidate = makeResult({
+          provider,
+          model,
+          classification: options.isFallbackRetry ? undefined : "empty",
+        });
+        candidate.meta.agentMeta = {
+          ...candidate.meta.agentMeta!,
+          usage,
+          lastCallUsage: options.isFallbackRetry
+            ? { input: 20, output: 2 }
+            : { input: 90, output: 2 },
+        };
+        return candidate;
+      },
+    });
+    return result.meta.agentMeta!;
+  }
+  async function costs(meta: Partial<EmbeddedAgentMeta>) {
+    const turnUsd = await estimateAggregateUsageCostAsync({
+      usage: meta.usage,
+      prepareCost: () =>
+        resolveModelCostConfig({
+          config: {},
+          agentDir: "/nonexistent-fallback-accounting",
+          provider: meta.provider,
+          model: meta.model,
+        }),
+    });
+    const reply = buildReplyUsageState({
+      ...meta,
+      config: {},
+      turnUsd,
+      agentId: "main",
+      sessionId: "session-1",
+      winnerProvider: meta.provider,
+      winnerModel: meta.model,
+    });
+    const session = prepareSessionUsageUpdate({
+      ...meta,
+      estimatedCostUsd: turnUsd,
+      providerUsed: meta.provider,
+      modelUsed: meta.model,
+    });
+    return { reply, session };
+  }
+  it.each([
+    [
+      "provider-billed zero",
+      { total: 0, totalOrigin: "provider-billed" as const },
+      { total: 0, totalOrigin: "provider-billed" as const },
+      0,
+    ],
+    ["unknown price before known price", { total: 0 }, { total: 0.7 }, undefined],
+  ] as const)(
+    "retains discarded work and %s across reply and session accounting",
+    async (_name, primary, fallback, expected) => {
+      const meta = await accounted(
+        { input: 100, output: 10, cost: primary },
+        { input: 200, output: 20, cost: fallback },
+      );
+      expect(meta).toMatchObject({
+        usage: { input: 300, output: 30, total: 330 },
+        ...fallbackRoute,
+        lastCallUsage: { input: 20, output: 2 },
+      });
+      const { reply, session } = await costs(
+        expected === undefined ? { ...meta, lastCallUsage: undefined } : meta,
+      );
+      expect(reply.usage).toMatchObject({ input: 300, output: 30 });
+      expect(reply.contextUsedTokens).toBe(expected === undefined ? undefined : 20);
+      expect([reply.turnUsd, session?.estimatedCostUsd]).toEqual([expected, expected]);
+    },
+  );
+  it("does not invent usage for an attempt that throws before returning", async () => {
+    state.runWithModelFallback.mockImplementationOnce(async (params) => {
+      await expect(
+        params.run(params.provider, params.model, initialAttemptOptions(params)),
+      ).rejects.toThrow("before result");
+      const { provider, model } = fallbackRoute;
+      const result = await params.run(provider, model, fallbackAttemptOptions(params, "unknown"));
+      return { outcome: "completed", result, provider, model, attempts: [] };
+    });
+    expect(
+      (await accounted(new Error("before result"), { input: 7, cost: { total: 0.25 } })).usage,
+    ).toEqual({ input: 7, cost: { total: 0.25 } });
   });
 });

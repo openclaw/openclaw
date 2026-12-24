@@ -1,4 +1,3 @@
-/** Configured-service identity, distinct from local executable attestation. */
 import path from "node:path";
 import type { AgentHarnessRuntimeArtifactBinding } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
@@ -30,16 +29,13 @@ export function captureCodexConfiguredConnection(
     throw new Error("Verified remote Codex inference requires a configured socket endpoint");
   }
   const unixSocketPath = resolveCodexAppServerUnixSocketPath(start);
-  // Remote transports do not spawn command/argv. The canonical Unix endpoint
-  // does consume home selection from env, so bind its resolved socket path.
-  // Reuse the connection owner's credential hashing, then hide the whole key:
-  // endpoint URLs can themselves contain credentials or private host names.
   const key = codexAppServerStartOptionsKey({
     transport: start.transport,
     command: "",
     args: [],
     url: unixSocketPath ? `unix://${path.resolve(unixSocketPath)}` : start.url,
     authToken: start.authToken,
+    tlsPeerCertificate: start.tlsPeerCertificate,
     headers: start.headers,
   });
   return {

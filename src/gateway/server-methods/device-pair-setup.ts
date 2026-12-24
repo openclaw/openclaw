@@ -1,4 +1,5 @@
 import {
+  DevicePairErrorDetailCodes,
   ErrorCodes,
   errorShape,
   validateDevicePairSetupCodeParams,
@@ -15,9 +16,10 @@ import { currentUpdateCheckLifecycle } from "../../infra/update-check-lifecycle.
 import { fetchNpmPackageTargetStatus } from "../../infra/update-check-package-target.js";
 import { resolveUpdateInstallKind } from "../../infra/update-check.js";
 import { renderQrPngDataUrl } from "../../media/qr-image.js";
+import { resolveDevicePairingJoinBaseUrl } from "../../pairing/join-url.js";
 import {
-  decodePairingSetupCode,
   encodePairingSetupCode,
+  PAIRING_GATEWAY_LOOPBACK_ERROR,
   resolvePairingSetupFromConfig,
 } from "../../pairing/setup-code.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
@@ -28,34 +30,12 @@ import {
 } from "../../shared/device-bootstrap-profile.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { VERSION } from "../../version.js";
-import { isLoopbackHost } from "../net.js";
 import { respondUnavailableOnThrow } from "./response.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandlers } from "./types.js";
 import { defineValidatedGatewayHandler } from "./validation.js";
 
-// Keep the rendered QR within the result schema's qrDataUrl bound. A pathological
-// publicUrl can produce a setup code whose QR PNG data URL exceeds the limit; in
-// that case we omit the QR (the client can still render one from setupCode)
-// rather than return a response that violates the protocol schema.
 const MAX_QR_DATA_URL_LENGTH = 16_384;
-type PairingSetupPayload = ReturnType<typeof decodePairingSetupCode>;
-
-function resolveDevicePairingJoinBaseUrl(payload: PairingSetupPayload): URL {
-  for (const candidate of payload.urls ?? [payload.url]) {
-    const parsed = new URL(candidate);
-    if (
-      parsed.protocol === "wss:" ||
-      (parsed.protocol === "ws:" && isLoopbackHost(parsed.hostname))
-    ) {
-      parsed.protocol = parsed.protocol === "wss:" ? "https:" : "http:";
-      return parsed;
-    }
-  }
-  throw new Error(
-    "Join URLs require a TLS gateway endpoint, except for loopback. Use the setup code directly for plaintext LAN pairing.",
-  );
-}
 
 async function resolveJoinPackage(): Promise<{ packageSpec: string; versionNote?: string }> {
   const status = currentUpdateCheckLifecycle().installStatus?.status ?? {
@@ -134,13 +114,22 @@ export const devicePairSetupHandlers: GatewayRequestHandlers = {
                       : PAIRING_SETUP_BOOTSTRAP_PROFILE,
               }
             : {}),
-          // Lets Tailscale serve/funnel URLs resolve, mirroring the `openclaw qr` CLI.
           runCommandWithTimeout: async (argv, runOpts) =>
             await runCommandWithTimeout(argv, { timeoutMs: runOpts.timeoutMs }),
         });
         assertJoinCurrent?.();
         if (!resolved.ok) {
-          respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, resolved.error));
+          respond(
+            false,
+            undefined,
+            errorShape(
+              ErrorCodes.INVALID_REQUEST,
+              resolved.error,
+              resolved.error === PAIRING_GATEWAY_LOOPBACK_ERROR
+                ? { details: { code: DevicePairErrorDetailCodes.GATEWAY_LOOPBACK_ONLY } }
+                : undefined,
+            ),
+          );
           return;
         }
         const setupCode = encodePairingSetupCode(resolved.payload);
@@ -176,7 +165,6 @@ export const devicePairSetupHandlers: GatewayRequestHandlers = {
           };
         }
         const includeQr = params.includeQr !== false;
-        // QR rendering is optional output; keep the usable setup code if encoding fails.
         const renderedQr = includeQr
           ? await renderQrPngDataUrl(setupCode).catch(() => undefined)
           : undefined;
@@ -193,7 +181,6 @@ export const devicePairSetupHandlers: GatewayRequestHandlers = {
             ...(qrDataUrl ? { qrDataUrl } : {}),
             gatewayUrl: resolved.payload.url,
             ...(resolved.payload.urls ? { gatewayUrls: resolved.payload.urls } : {}),
-            // Label only — never the raw gateway token/password.
             auth: resolved.authLabel,
             urlSource: requestPublicUrl ? "request.publicUrl" : resolved.urlSource,
             access: resolved.access,
@@ -204,16 +191,12 @@ export const devicePairSetupHandlers: GatewayRequestHandlers = {
       });
     },
   ),
-  // Recovery path for the best-effort device.pair.setup.completed broadcast: a
-  // client that missed the frame must not present a redeemed setup as expired.
   "device.pair.setupStatus": defineValidatedGatewayHandler(
     "device.pair.setupStatus",
     validateDevicePairSetupStatusParams,
     async ({ params, respond }) => {
       await respondUnavailableOnThrow(respond, async () => {
         const completion = await readDevicePairSetupCompletion({ setupId: params.setupId });
-        // Retention bookkeeping stays server-side; the wire shape matches the
-        // corresponding success or delivery-uncertain broadcast.
         let result: DevicePairSetupStatusResult = {};
         if (completion) {
           const payload = {

@@ -20,7 +20,6 @@ export type ControlUiE2eFailureFact =
   | { readonly [key: string]: ControlUiE2eFailureFact };
 const controlUiE2eFailureFacts = new WeakMap<Page, Record<string, ControlUiE2eFailureFact>>();
 
-/** Callers bound and redact facts; keys/string values are fixed labels, never content or IDs. */
 export function recordControlUiE2eFailureFacts(
   page: Page,
   facts: Record<string, ControlUiE2eFailureFact>,
@@ -28,7 +27,6 @@ export function recordControlUiE2eFailureFacts(
   controlUiE2eFailureFacts.set(page, { ...controlUiE2eFailureFacts.get(page), ...facts });
 }
 
-/** Readers return bounded, redacted facts; late reads must not mutate the failure record. */
 export async function rethrowWithControlUiE2eFailureFacts(
   page: Page,
   error: unknown,
@@ -39,9 +37,7 @@ export async function rethrowWithControlUiE2eFailureFacts(
     recordControlUiE2eFailureFacts(page, { [factsReadKey]: false });
     const facts = await withTimeout(read(), 500);
     recordControlUiE2eFailureFacts(page, { ...facts, [factsReadKey]: true });
-  } catch {
-    // A diagnostic failure or deadline must preserve the original assertion failure.
-  }
+  } catch {}
   throw error;
 }
 type ControlUiE2ePageLifecycle = {
@@ -50,7 +46,6 @@ type ControlUiE2ePageLifecycle = {
   firstCloseAt: string | null;
   firstBrowserDisconnectAt: string | null;
 };
-// Retain only fixed host facts after close; missing events mean unobserved since registration.
 const controlUiE2ePageLifecycles = new WeakMap<Page, ControlUiE2ePageLifecycle>();
 
 export type ControlUiE2eDiagnosticEvent = {
@@ -64,7 +59,6 @@ export function installControlUiE2ePageDiagnosticRing(page: Page): ControlUiE2eD
   if (existing) {
     return existing;
   }
-  // A closed page loses its raw ring, but must not acquire new browser listeners.
   if (controlUiE2ePageLifecycles.has(page)) {
     return [];
   }
@@ -111,8 +105,6 @@ export function installControlUiE2ePageDiagnosticRing(page: Page): ControlUiE2eD
       url: request.url(),
     });
   const onFrameNavigated = (frame: Frame) => {
-    // Main-frame navigations order boot/reload sequences in failure reports;
-    // subframes are noise.
     if (frame !== page.mainFrame()) {
       return;
     }
@@ -177,7 +169,6 @@ export async function installControlUiE2eUnhandledRejectionRing(page: Page): Pro
 
 const controlUiRpcDiagnostics = new WeakMap<Page, Array<{ method: string; outcome: string }>>();
 
-/** Observe only method/outcome facts; never retain Gateway payloads or authority. */
 export function installControlUiRpcDiagnostics(page: Page): void {
   const events: Array<{ method: string; outcome: string }> = [];
   controlUiRpcDiagnostics.set(page, events);
@@ -218,9 +209,7 @@ export function installControlUiRpcDiagnostics(page: Page): void {
           pending.set(frame.id, frame.method);
           record(frame.method, "sent");
         }
-      } catch {
-        // Non-JSON frames carry no diagnostic facts.
-      }
+      } catch {}
     });
     socket.on("framereceived", ({ payload }) => {
       try {
@@ -231,9 +220,7 @@ export function installControlUiRpcDiagnostics(page: Page): void {
           pending.delete(id);
           record(method, frame?.ok === true ? "ok" : "error");
         }
-      } catch {
-        // Non-JSON frames carry no diagnostic facts.
-      }
+      } catch {}
     });
     socket.on("close", () => pending.clear());
   });
@@ -305,7 +292,6 @@ function summarizeRecordedModelResponses(
   };
 }
 
-/** Capture failed waits; mock request timeouts call this automatically, readiness waits explicitly. */
 export async function captureControlUiE2eFailureDiagnostics(
   page: Page,
   options: ControlUiE2eFailureDiagnosticsOptions,
@@ -327,12 +313,10 @@ async function captureControlUiE2eFailureDiagnosticsUnsafe(
     modelResponses,
   }: ControlUiE2eFailureDiagnosticsOptions,
 ): Promise<void> {
-  // Renderer reads have no Playwright timeout; failure capture must not hold the original error.
   const deadline = performance.now() + 5_000;
   const captureErrors: string[] = [];
   let browserState: unknown = null;
   let summary: unknown = { available: false };
-  // These cached host flags survive an unavailable renderer; sample before the renderer read.
   const hostBeforeRead = {
     capturedAt: new Date().toISOString(),
     pageClosed: page.isClosed(),
@@ -364,7 +348,6 @@ async function captureControlUiE2eFailureDiagnosticsUnsafe(
   for (const frame of page.frames()) {
     let depth = 0;
     let parent = frame.parentFrame();
-    // Bucket deeper descendants together without retaining frame URLs or content.
     while (parent && depth < 8) {
       depth += 1;
       parent = parent.parentFrame();
@@ -413,7 +396,6 @@ async function captureControlUiE2eFailureDiagnosticsUnsafe(
       pendingMatches: Array.isArray(router?.pendingMatches) ? router.pendingMatches.length : null,
     },
   };
-  // Only this allowlist reaches logs and automatic uploads; raw paths and errors stay private.
   console.error("[control-ui-e2e] failure state", JSON.stringify(publicSummary));
   const configuredDir = process.env.OPENCLAW_UI_E2E_DIAGNOSTIC_DIR?.trim();
   const artifactDir = createControlUiE2eArtifactDir(
@@ -426,7 +408,6 @@ async function captureControlUiE2eFailureDiagnosticsUnsafe(
     `${JSON.stringify(publicSummary, null, 2)}\n`,
     "utf8",
   );
-  // Exclusive capture directories make label-derived filenames unnecessary and unsafe to log.
   const screenshotName = "failure.private.png";
   const screenshotPath = path.join(artifactDir, screenshotName);
   const reportPath = path.join(artifactDir, "failure.private.json");
@@ -434,7 +415,6 @@ async function captureControlUiE2eFailureDiagnosticsUnsafe(
   const remainingMs = deadline - performance.now();
   if (remainingMs > 0) {
     try {
-      // Keep writes here so a renderer reply after the deadline cannot publish a late artifact.
       const screenshot = await withTimeout(
         page.screenshot({ fullPage: true, timeout: remainingMs }),
         remainingMs,

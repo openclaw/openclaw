@@ -13,12 +13,7 @@ struct ChatMessageDetailsPreservationTests {
             id: id,
             role: "toolResult",
             content: [
-                OpenClawChatMessageContent(
-                    type: "text",
-                    text: "Successfully replaced 1 block(s).",
-                    mimeType: nil,
-                    fileName: nil,
-                    content: nil),
+                OpenClawChatMessageContent(type: "text", text: "Successfully replaced 1 block(s)."),
             ],
             timestamp: 1,
             transcriptMessageID: "tool-result",
@@ -35,9 +30,6 @@ struct ChatMessageDetailsPreservationTests {
                 OpenClawChatMessageContent(
                     type: "text",
                     text: "[System] gateway restarted",
-                    mimeType: nil,
-                    fileName: nil,
-                    content: nil,
                     preview: OpenClawChatCanvasPreview(
                         kind: "canvas",
                         surface: "assistant_message",
@@ -55,13 +47,13 @@ struct ChatMessageDetailsPreservationTests {
                 sourceTool: "restart-sentinel"))
     }
 
-    @MainActor @Test func `decode pipeline keeps message details`() throws {
+    @MainActor @Test func `decode pipeline keeps message details`() async throws {
         let payloadData = try JSONEncoder().encode([self.toolResultMessage(), self.systemNoticeMessage()])
         let anyMessages = try JSONDecoder().decode([AnyCodable].self, from: payloadData)
         let activity = try JSONDecoder().decode(
             [OpenClawChatHistoryActivity].self,
             from: Data(#"[{"messageId":"tool-result","items":[]}]"#.utf8))
-        let decoded = OpenClawChatViewModel.decodeMessages(anyMessages, activity: activity)
+        let decoded = await OpenClawChatViewModel.decodeMessages(anyMessages, activity: activity)
 
         #expect(decoded.first?.activity == [])
         #expect(decoded.last?.activity == nil)

@@ -32,7 +32,6 @@ type BrowserRequestParams = {
   body?: unknown;
 };
 
-/** Adds gateway slack to a Browser action timeout so route work can finish cleanly. */
 export function withBrowserActionTimeoutSlack(timeoutMs: number | undefined): number {
   return addTimerTimeoutGraceMs(timeoutMs ?? 20_000, BROWSER_ACTION_TRANSPORT_SLACK_MS) ?? 1;
 }
@@ -60,8 +59,6 @@ export async function runBrowserCliCommand(
     await runCommandWithRuntime(defaultRuntime, run, reportError);
     return;
   }
-  // Older commands retain local human-mode diagnostics. JSON requests select
-  // the runtime policy below so the host can render their failure envelope.
   try {
     await run();
   } catch (error) {
@@ -69,14 +66,12 @@ export async function runBrowserCliCommand(
   }
 }
 
-/** Execute a scoped request with the command family's existing error and output policy. */
 export async function runBrowserCliRequest<T = unknown>(params: {
   parent: BrowserParentOpts;
   method?: BrowserRequestParams["method"];
   path: string;
   query?: BrowserRequestParams["query"];
   body?: unknown;
-  /** Global commands pass null instead of applying the selected profile. */
   profile?: string | null;
   timeoutMs?: number;
   errorPolicy?: "runtime" | "inline";
@@ -178,7 +173,7 @@ export function parseBrowserNonNegativeIntegerOption(raw: string, flag: string):
 export async function callBrowserRequest<T>(
   opts: BrowserParentOpts,
   params: BrowserRequestParams,
-  extra?: { timeoutMs?: number },
+  extra?: { timeoutMs?: number; interruptible?: boolean },
 ): Promise<T> {
   const query = normalizeQuery(params.query);
   const path = normalizeBrowserRequestPath(params.path);
@@ -188,10 +183,12 @@ export async function callBrowserRequest<T>(
       : path === "/errors" || path === "/requests"
         ? query?.clear
         : undefined;
-  // These GET options persist captures or clear records; retain their accepted receipt.
   const hasSideEffect =
     parseBooleanValue(sideEffectOption, { truthy: ["true", "1", "yes"] }) === true;
-  const signal = params.method === "GET" && !hasSideEffect ? getAsyncWorkSignal() : undefined;
+  const signal =
+    params.method === "GET" && !hasSideEffect && extra?.interruptible !== false
+      ? getAsyncWorkSignal()
+      : undefined;
   signal?.throwIfAborted();
   const resolvedTimeout =
     typeof extra?.timeoutMs === "number" && Number.isFinite(extra.timeoutMs)

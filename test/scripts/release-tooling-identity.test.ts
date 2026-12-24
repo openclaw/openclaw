@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
@@ -170,6 +170,100 @@ describe("release tooling identity", () => {
     expect(result.stderr).toContain("Invalid admission descriptor fields");
     expect(result.stderr).not.toContain("unsettled top-level await");
   });
+
+  it.each(["lineage", "authority"])("loads npm publication %s without CLI deadlock", (mode) => {
+    const root = tempDirs.make("npm-publication-cli-");
+    const manifestDir = join(root, "full-release-validation");
+    mkdirSync(manifestDir);
+    const manifestPath = join(manifestDir, "full-release-validation-manifest.json");
+    writeFileSync(
+      manifestPath,
+      JSON.stringify({ runId: RUN_ID, runAttempt: 1, targetSha: SHA, receiptRecovery: {} }),
+    );
+    const result = spawnSync(
+      process.execPath,
+      [
+        join(process.cwd(), "scripts/npm-preflight-tooling-identity.mjs"),
+        `--verify-publication-${mode}`,
+        ...Object.entries({
+          "full-release-manifest": manifestPath,
+          "publisher-full-ref": "invalid",
+          "source-sha": SHA,
+          "workflow-sha": SHA,
+        }).flatMap(([key, value]) => [`--${key}`, value]),
+      ],
+      {
+        cwd: root,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          GH_TOKEN: "",
+          GITHUB_TOKEN: "",
+          WORKFLOW_FULL_REF: "invalid",
+          FULL_RELEASE_VALIDATION_RUN_ID: RUN_ID,
+          FULL_RELEASE_VALIDATION_RUN_ATTEMPT: "1",
+          EXPECTED_RELEASE_SHA: SHA,
+          PREFLIGHT_WORKFLOW_SHA: SHA,
+        },
+      },
+    );
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("trusted workflow full ref does not match its ref");
+    expect(result.stderr).not.toContain("unsettled top-level await");
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "retains GitHub failure diagnostics in the identity CLI",
+    () => {
+      const bin = tempDirs.make("release-tooling-gh-failure-");
+      const requests = join(bin, "requests");
+      writeFileSync(
+        join(bin, "gh"),
+        `#!/bin/sh
+printf '%s\n' "$@" > "$REQUESTS"
+printf 'sensitive-response-body\n'
+printf 'gh: API rate limit exceeded (HTTP 403)\nX-GitHub-Request-Id: RRI451-SYNTHETIC\nX-RateLimit-Reset: 1794910200\n' >&2
+exit 1
+`,
+        { mode: 0o755 },
+      );
+      const result = spawnSync(
+        process.execPath,
+        [
+          join(process.cwd(), "scripts/release-tooling-identity.mjs"),
+          "verify",
+          "--repository",
+          "openclaw/openclaw",
+          "--workflow-ref",
+          "release/2026.10.4",
+          "--workflow-full-ref",
+          "refs/heads/release/2026.10.4",
+          "--workflow-sha",
+          SHA,
+          "--allow-prevalidated-ref",
+        ],
+        { encoding: "utf8", env: { PATH: bin, REQUESTS: requests, GH_TOKEN: "synthetic-token" } },
+      );
+
+      expect(readFileSync(requests, "utf8").trim().split("\n")).toEqual([
+        "api",
+        "repos/openclaw/openclaw/git/ref/heads/release/2026.10.4",
+        "--method",
+        "GET",
+      ]);
+      expect(result.status).toBe(1);
+      expect(result.stdout).toBe("");
+      expect(result.stderr).toContain(
+        "prevalidated release tooling branch is missing or unreadable",
+      );
+      expect(result.stderr).toContain("HTTP 403");
+      expect(result.stderr).toContain("X-GitHub-Request-Id: RRI451-SYNTHETIC");
+      expect(result.stderr).toContain("X-RateLimit-Reset: 1794910200");
+      expect(result.stderr).not.toContain("sensitive-response-body");
+      expect(result.stderr).not.toContain("synthetic-token");
+    },
+  );
 
   it("rejects a deleted tag", () => {
     expect(() =>
@@ -420,14 +514,13 @@ function qualificationFixture({
   fullRunId,
   fullRunAttempt,
   retainedTransport = false,
-  producerRunAttempt = "1",
 }: {
   workflowPath: string;
   fullRunId: string;
   fullRunAttempt: string;
   retainedTransport?: boolean;
-  producerRunAttempt?: string;
 }) {
+  const producerRunAttempt = "1";
   const sourceSha = retainedTransport ? SHA : OTHER_SHA;
   const producerRef = retainedTransport ? `release-ci/${SHA.slice(0, 12)}-100` : "main";
   const fullRef = `refs/heads/${producerRef}`;
@@ -685,28 +778,77 @@ describe("npm qualification", () => {
     expect(() => resolve({}, reader({}, artifactOverrides, runOverrides))).toThrow();
   });
 
-  it.each(["valid", "archive changed", "manifest changed", "deadline exceeded"])(
-    "downloads only the exact qualified archive (%s)",
-    async (outcome) => {
-      const manifestBytes = Buffer.from(`${JSON.stringify(manifest)}\n`);
+  it.each([
+    ["valid", null],
+    ["archive changed", null],
+    ["manifest changed", null],
+    ["deadline exceeded", null],
+    ["valid", "latest"],
+    ["valid", "extended-stable"],
+    ["lock missing", "latest"],
+    ["lock missing", "extended-stable"],
+    ["lock changed", "latest"],
+    ["valid", "beta"],
+    ["lock missing", "beta"],
+    ["lock changed", "beta"],
+  ] as const)(
+    "admits the exact qualified archive: %s (build-only dist-tag: %s)",
+    async (outcome, buildOnlyTag) => {
       const tarballBytes = Buffer.from("prepared package bytes");
       const npmLockBytes = Buffer.from(
-        `${JSON.stringify({ packages: [{ lock: "x".repeat(3 * 1024 * 1024) }] })}\n`,
+        `${JSON.stringify({ packages: [{ lock: "x".repeat(buildOnlyTag ? 1 : 3 * 1024 * 1024) }] })}\n`,
       );
+      const hasLocks = outcome !== "lock missing";
+      const lockHash = digest(npmLockBytes);
+      const bundle = buildOnlyTag
+        ? {
+            ...manifest,
+            version: 4,
+            npmDistTag: buildOnlyTag,
+            releaseTag: "v2026.8.1",
+            validation: {
+              mode: "build-only",
+              skipped: ["source", "sdk", "dependencies", "contents"],
+            },
+            ...(hasLocks && { npmPackageLocksSha256: lockHash }),
+          }
+        : manifest;
+      const manifestBytes = Buffer.from(JSON.stringify(bundle));
       const files = {
         "preflight-manifest.json": manifestBytes,
         [manifest.tarballName]: tarballBytes,
-        "dependency-evidence/dependency-evidence-manifest.json": Buffer.from("{}"),
-        "dependency-evidence/npm-package-locks.json": npmLockBytes,
-        "dependency-evidence/npm-package-locks.md": Buffer.from("# npm package-lock mirrors\n"),
+        ...(hasLocks && {
+          "dependency-evidence/dependency-evidence-manifest.json": Buffer.from(
+            buildOnlyTag
+              ? JSON.stringify({
+                  mode: "locks-only",
+                  releaseTag: "v2026.8.1",
+                  releaseSha: bundle.releaseSha,
+                  npmPackageLocksSha256: lockHash,
+                })
+              : "{}",
+          ),
+          "dependency-evidence/npm-package-locks.json":
+            outcome === "lock changed" ? Buffer.from("{}") : npmLockBytes,
+          "dependency-evidence/npm-package-locks.md": Buffer.from("# npm package-lock mirrors\n"),
+        }),
       };
       const archive = makeStoredZip(
         Object.fromEntries(
           Object.entries(files).map(([name, bytes]) => [name, bytes.toString("utf8")]),
         ),
       );
-      const selected = structuredClone(fullReleaseManifest);
+      const selected = buildOnlyTag
+        ? {
+            ...structuredClone(fullReleaseManifest),
+            rerunGroup: "build-only",
+            sourceAdmission: { publicationSelection: { npmDistTag: buildOnlyTag } },
+          }
+        : structuredClone(fullReleaseManifest);
       const descriptor = selected.publicationArtifacts.npmPreflight;
+      if (buildOnlyTag) {
+        descriptor.schema = "openclaw.sealed-npm-preflight/v1";
+      }
       descriptor.artifact.digest = digest(archive);
       descriptor.manifestSha256 =
         outcome === "manifest changed" ? "f".repeat(64) : digest(manifestBytes);
@@ -729,7 +871,6 @@ describe("npm qualification", () => {
       };
       const root = tempDirs.make("qualified-npm-preflight-");
       const outputDir = join(root, "qualified");
-      // Byte assertions must not consume the fixture's transfer deadline.
       const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
       onTestFinished(() => clock.mockRestore());
       const downloadOptions = {
@@ -754,6 +895,8 @@ describe("npm qualification", () => {
         await downloadFullReleaseNpmPreflight({ ...downloadOptions, outputDir: retriedDir });
         expect(readFileSync(join(retriedDir, manifest.tarballName))).toEqual(tarballBytes);
         expect(requests.filter((url) => url.endsWith("/zip"))).toHaveLength(1);
+      } else if (outcome === "lock missing" || outcome === "lock changed") {
+        await expect(download).rejects.toThrow("Requalify the same candidate");
       } else {
         await expect(download).rejects.toThrow(
           outcome === "archive changed"

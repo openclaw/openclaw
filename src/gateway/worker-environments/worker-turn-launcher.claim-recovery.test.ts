@@ -15,20 +15,11 @@ import { withSessionTurn } from "../../sessions/session-controller.admission.js"
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { createReplyOperation } from "../../sessions/session-controller.js";
 import { waitForReplyRunSuccessorAdmission } from "../../sessions/session-controller.wait.js";
-import { createCommandResult } from "../../test-utils/npm-spec-install-test-helpers.js";
-import { WorkerNodeLostError } from "../../worker/worker-node-loss.js";
-import { projectWorkerSessionTurnClaim } from "./placement-record.js";
-import type { WorkerSessionTurnClaim } from "./placement-store.js";
+import { projectPlacementTurnClaim } from "./placement-record.js";
 import {
-  advancePlacementFixtureToActive,
-  writePlacementEnvironmentFixture,
-} from "./placement-test-fixtures.js";
-import { canRedispatchFailedWorkerPlacement } from "./session-placement-lifecycle.js";
-import type { WorkerTurnTunnelHandle } from "./tunnel-contract.js";
-import { createWorkerPlacementRedispatch } from "./worker-placement-redispatch.js";
-import {
-  completeTurn,
+  appendNativeRunnerReply,
   createLauncher as createProvider,
+  createRemoteExecTunnel,
   installLauncherTest,
   localResult,
   runIdentity,
@@ -36,23 +27,16 @@ import {
 import {
   ENVIRONMENT_ID,
   OWNER_EPOCH,
-  MANIFEST_REF,
   attachedEnvironment,
-  credential,
   root,
   seedActivePlacement,
   SESSION_ID,
   SESSION_KEY,
-  createWorkerTurnTunnel,
-  reconcileUnchangedLocalWorkspace,
-  type WorkerTurnLauncherOptions,
-  database,
   placements,
   sessionTarget,
   turn,
   unusedEnvironments,
   workerTurnRequest,
-  workerTurnEnvironments,
 } from "./worker-turn-launcher.test-support.js";
 import { createWorkerWorkspaceOperationCoordinator } from "./workspace-operation-coordinator.js";
 
@@ -60,9 +44,6 @@ installLauncherTest();
 
 const createOperation = () =>
   createReplyOperation({ sessionId: SESSION_ID, sessionKey: SESSION_KEY, resetTriggered: false });
-const unexpectedLocalExecution = async () => {
-  throw new Error("unexpected local execution");
-};
 const currentClaim = () => placements.get(SESSION_ID)?.turnClaim;
 const pendingResults = () => placements.listPendingWorkspaceResultsAsync();
 const expectSuccessorAdmission = async () =>
@@ -208,7 +189,6 @@ describe("local claim recovery before backend registration", () => {
             return { meta: { durationMs: 1 } };
           }),
         );
-        // Observe rejection immediately so a failing assertion still cleans up the old turn.
         let oldSettled = false;
         const oldOutcome = oldRun.then(
           () => {
@@ -222,8 +202,6 @@ describe("local claim recovery before backend registration", () => {
         await started.promise;
         expect(currentClaim()).not.toBeNull();
         clock.mockReturnValue(Date.now() + 6 * 60_000);
-        // Placement cleanup awaits real database workers before the drain timer starts.
-        // Keep the short drain timer real so it cannot miss a fake-clock advance.
         const recovery = abortAndDrainEmbeddedAgentRun({
           sessionId: SESSION_ID,
           sessionKey: SESSION_KEY,
@@ -316,463 +294,208 @@ describe("local claim recovery before backend registration", () => {
   );
 });
 
-describe("worker pre-launch claim recovery", () => {
-  it.each([
-    "workspace resolution",
-    "workspace queue",
-    "execution-start publication",
-    "workspace mutation",
-    "dispatch boundary",
-    "dispatch",
-    "uncertain dispatch",
-    "pending result",
-  ] as const)("recovers a warm second turn blocked in %s with exact custody", async (stage) => {
-    await seedActivePlacement();
-    const entered = createDeferred();
-    const resume = createDeferred();
-    const successorEntered = createDeferred();
-    const finishSuccessor = createDeferred();
-    const coordinator = createWorkerWorkspaceOperationCoordinator();
-    const pauseAt = async (expected: typeof stage) => {
-      if (blockSecond && stage === expected) {
-        entered.resolve();
-        await resume.promise;
-      }
-    };
-    let blockSecond = false;
-    let queuedBlocker: Promise<void> | undefined;
-    const launch = vi.fn<WorkerTurnTunnelHandle["launchTurn"]>(async (request) => {
-      if (blockSecond && stage === "dispatch boundary") {
-        // The transport accepted dispatch before its synchronous handoff callback.
-        // Cancellation here makes beginExecution refuse, but cannot undo dispatch custody.
-        entered.resolve();
-        await resume.promise;
-      }
-      request.onDispatchReady?.();
-      if (blockSecond) {
-        if (stage === "pending result") {
-          await placements.markWorkspaceResultPending(request.turnClaim);
+describe("remote-exec pre-execution claim recovery", () => {
+  it.each(["workspace resolution", "workspace queue", "workspace mutation"] as const)(
+    "recovers a warm second turn blocked in %s with exact custody",
+    async (stage) => {
+      await seedActivePlacement();
+      const entered = createDeferred();
+      const resume = createDeferred();
+      const successorEntered = createDeferred();
+      const finishSuccessor = createDeferred();
+      const coordinator = createWorkerWorkspaceOperationCoordinator();
+      const pauseAt = async (expected: typeof stage) => {
+        if (blockSecond && stage === expected) {
+          entered.resolve();
+          await resume.promise;
         }
-        entered.resolve();
-        await resume.promise;
-        if (stage === "dispatch") {
-          return createCommandResult({ code: 1, killed: true });
-        }
-        throw new AggregateError(
-          [new Error("cancel receipt unavailable")],
-          "node cancellation unconfirmed",
-        );
-      }
-      const result = await completeTurn(request, "First turn complete", 41);
-      await placements.markWorkspaceResultPending(request.turnClaim);
-      return result;
-    });
-    let environment: ReturnType<typeof attachedEnvironment> = {
-      ...attachedEnvironment(),
-      nodeDeviceId: "worker-node",
-      sshEndpoint: null,
-    };
-    const destroy = vi.fn(async () => {
-      if (environment.leaseId === null) {
-        throw new Error("expected leased worker environment");
-      }
-      environment = {
-        ...environment,
-        state: "destroyed" as const,
-        attachedSessionIds: [],
-        tunnelStatus: "stopped",
       };
-      writePlacementEnvironmentFixture(database, environment);
-      return environment;
-    });
-    const environments = {
-      ...unusedEnvironments(),
-      get: () => environment,
-      acquireTurnCredential: vi.fn(async () => ({
-        ...credential(),
-        environmentId: environment.environmentId,
-        ownerEpoch: environment.ownerEpoch,
-      })),
-      acknowledgeCredentialDelivery: async () => true,
-      startTunnel: async () =>
-        createWorkerTurnTunnel({
-          environmentId: environment.environmentId,
-          ownerEpoch: environment.ownerEpoch,
-          syncWorkspace: vi.fn(),
-          launchTurn: launch,
-          reconcileWorkspace: reconcileUnchangedLocalWorkspace,
-        }),
-      destroy,
-    };
-    const redispatchPlacement = createWorkerPlacementRedispatch({
-      placements,
-      resolveDevicePlacementRequirement: async () => ({
-        requiredNodeCommands: [],
-        consumesWorkerSlot: true,
-      }),
-      dispatch: async (request, _onTransition, assertCurrent) => {
-        assertCurrent?.();
-        const recoveredEnvironmentId = `${ENVIRONMENT_ID}-recovered`;
-        const recoveredOwnerEpoch = OWNER_EPOCH + 1;
-        const recovered = await advancePlacementFixtureToActive(placements, database, request, {
-          environmentId: recoveredEnvironmentId,
-          ownerEpoch: recoveredOwnerEpoch,
-          remoteWorkspaceDir: "/workspace/recovered",
-          workspaceBaseManifestRef: MANIFEST_REF,
-        });
-        const recoveredEnvironment = attachedEnvironment();
-        if (recoveredEnvironment.leaseId === null) {
-          throw new Error("expected leased worker environment");
+      let blockSecond = false;
+      let queuedBlocker: Promise<void> | undefined;
+      const nativeRun = vi.fn(async () => {
+        if (blockSecond) {
+          throw new Error("unexpected native execution for a blocked turn");
         }
-        environment = {
-          ...recoveredEnvironment,
-          environmentId: recoveredEnvironmentId,
-          ownerEpoch: recoveredOwnerEpoch,
-          nodeDeviceId: "worker-node",
-          leaseId: "lease-worker-turn-recovered",
-          sshEndpoint: null,
-        };
-        writePlacementEnvironmentFixture(database, environment);
-        return recovered;
-      },
-    });
-    let workspaceCalls = 0;
-    const provider = createProvider({
-      environments,
-      reconcileActivePlacement: async () => {},
-      redispatchPlacement,
-      resolveWorkspace: async () => {
-        workspaceCalls++;
-        if (workspaceCalls === 3 && blockSecond) {
-          successorEntered.resolve();
-          await finishSuccessor.promise;
-          throw new Error("successor finished");
-        }
-        await pauseAt("workspace resolution");
-        return { kind: "local", path: root };
-      },
-      workspaceOperations: {
-        run(environmentId, task, ...options) {
-          const result = coordinator.run(
-            environmentId,
-            async () => {
-              if (blockSecond && stage === "workspace mutation") {
-                await pauseAt("workspace mutation");
-                // The entered writer still owns the exact claim after cancellation.
-                expect(currentClaim()?.runId).toBe("blocked-second");
-              }
-              return await task();
-            },
-            ...options,
-          );
-          if (blockSecond && stage === "workspace queue") {
-            entered.resolve();
-          }
-          return result;
-        },
-      },
-    });
-    const first = turn("warm-first");
-    const second: ReturnType<typeof turn> & SessionPlacementTurnParams = {
-      ...turn("blocked-second"),
-      onExecutionStarted: () => pauseAt("execution-start publication"),
-    };
-    let blockedOperation: ReplyOperation | undefined;
-    const execute = (input: ReturnType<typeof turn>) =>
-      withSessionTurn(
-        { sessionId: SESSION_ID, sessionKey: SESSION_KEY, storePath: sessionTarget.storePath },
-        async (operation, signal) => {
-          if (input === second) {
-            blockedOperation = operation;
-          }
-          return provider.executeTurn(
-            runIdentity(input.runId),
-            { ...input, replyOperation: operation, abortSignal: signal },
-            unexpectedLocalExecution,
-          );
-        },
-      );
-    let blocked: Promise<unknown> | undefined;
-    let successor: Promise<unknown> | undefined;
-    let recovery: ReturnType<ReplyOperation["watchdog"]["tick"]> | undefined;
-    const clock = vi.spyOn(Date, "now");
-    try {
-      await expect(execute(first)).resolves.toMatchObject({
-        payloads: [{ text: "First turn complete" }],
+        return await appendNativeRunnerReply("First turn complete", 41);
       });
-      await placements.waitForTurnClaimRelease(SESSION_ID, {});
-      expect(placements.get(SESSION_ID)).toMatchObject({ state: "active", turnClaim: null });
-      expect(await pendingResults()).toEqual([]);
-      blockSecond = true;
-      if (stage === "workspace queue") {
-        queuedBlocker = coordinator.run(ENVIRONMENT_ID, () => resume.promise);
-      }
-      blocked = execute(second);
-      const outcome = blocked.catch((error: unknown) => error);
-      await awaitGateBeforeSettlement(
-        entered.promise,
-        outcome,
-        "worker settled before reaching cancellation gate",
-      );
-      const oldClaim = currentClaim();
-      const currentPlacement = placements.get(SESSION_ID);
-      const oldWorkerClaim = currentPlacement && projectWorkerSessionTurnClaim(currentPlacement);
-      expect(oldClaim?.runId).toBe("blocked-second");
-      if (!oldClaim || !oldWorkerClaim) {
-        throw new Error("Expected the blocked turn claim");
-      }
-      const fenced =
-        stage === "workspace queue" || stage === "workspace mutation" || stage === "pending result";
-      const pendingBeforeCancellation = await pendingResults();
-      if (fenced) {
-        expect(pendingBeforeCancellation).toMatchObject([
-          {
-            sessionId: SESSION_ID,
-            environmentId: ENVIRONMENT_ID,
-            ownerEpoch: OWNER_EPOCH,
-            placementGeneration: oldWorkerClaim.placementGeneration,
-            claimId: oldWorkerClaim.claimId,
-            runId: oldWorkerClaim.runId,
-            workspaceAcceptedAtMs: null,
-            recoveryRequestedAtMs: null,
-            stagedResultRef: null,
+      const environment: ReturnType<typeof attachedEnvironment> = {
+        ...attachedEnvironment(),
+        nodeDeviceId: "worker-node",
+        sshEndpoint: null,
+      };
+      const environments = {
+        ...unusedEnvironments(),
+        get: () => environment,
+        startTunnel: async () =>
+          createRemoteExecTunnel({
+            environmentId: environment.environmentId,
+            ownerEpoch: environment.ownerEpoch,
+          }),
+      };
+      let workspaceCalls = 0;
+      const provider = createProvider({
+        environments,
+        reconcileActivePlacement: async () => {},
+        resolveWorkspace: async () => {
+          workspaceCalls++;
+          if (workspaceCalls === 3 && blockSecond) {
+            successorEntered.resolve();
+            await finishSuccessor.promise;
+            throw new Error("successor finished");
+          }
+          await pauseAt("workspace resolution");
+          return { kind: "local", path: root };
+        },
+        workspaceOperations: {
+          run(environmentId, task, ...options) {
+            const result = coordinator.run(
+              environmentId,
+              async () => {
+                if (blockSecond && stage === "workspace mutation") {
+                  await pauseAt("workspace mutation");
+                  expect(currentClaim()?.runId).toBe("blocked-second");
+                }
+                return await task();
+              },
+              ...options,
+            );
+            if (blockSecond && stage === "workspace queue") {
+              entered.resolve();
+            }
+            return result;
           },
-        ]);
-      } else {
-        expect(pendingBeforeCancellation).toEqual([]);
-      }
-      const dispatched =
-        stage === "dispatch boundary" ||
-        stage === "dispatch" ||
-        stage === "uncertain dispatch" ||
-        stage === "pending result";
-      expect(launch).toHaveBeenCalledTimes(dispatched ? 2 : 1);
-      let settled = false;
-      void outcome.then(() => {
-        settled = true;
+        },
       });
-      if (!blockedOperation) {
-        throw new Error("Expected the actual admitted warm turn operation");
-      }
-      const operation = blockedOperation;
-      let ownerSettled = false;
-      void operation.ownerSettlement.then(() => {
-        ownerSettled = true;
-      });
-      // Exercise stalled recovery on the exact operation while retaining raw producer custody.
-      const deadlineAtMs = operation.watchdog.snapshot().semanticDeadlineAtMs;
-      const cancelled = createDeferred();
-      operation.abortSignal.addEventListener("abort", () => cancelled.resolve(), { once: true });
-      clock.mockReturnValue(deadlineAtMs);
-      recovery = operation.watchdog.tick(deadlineAtMs);
-      await awaitGateBeforeSettlement(
-        cancelled.promise,
-        recovery,
-        "stalled recovery finished before accepting cancellation",
-      );
-      expect(operation.abortSignal.aborted).toBe(true);
-      expect(operation.result).toMatchObject({ kind: "failed", code: "run_stalled" });
-      expect(operation.watchdog.snapshot().recovery?.startedAtMs).toBe(deadlineAtMs);
-      if (stage === "workspace mutation" || stage === "execution-start publication" || dispatched) {
-        expect(ownerSettled).toBe(false);
-        expect(settled).toBe(false);
-        expect(currentClaim()).toEqual(oldClaim);
-        resume.resolve();
-      }
-      expect(await outcome).toBeInstanceOf(Error);
-      if (!dispatched) {
-        expect(await outcome).toMatchObject({ name: "AbortError" });
-      }
-      if (stage === "dispatch boundary" || stage === "uncertain dispatch") {
-        const failed = placements.get(SESSION_ID);
-        expect(failed).toMatchObject({
-          state: "failed",
-          turnClaim: null,
-          environmentId: ENVIRONMENT_ID,
-          activeOwnerEpoch: OWNER_EPOCH,
-        });
-        if (failed?.state !== "failed") {
-          throw new Error("expected failed custody fence");
-        }
-        expect(canRedispatchFailedWorkerPlacement(failed, environment)).toBe(true);
-        expect(environments.stopTunnel).toHaveBeenCalledOnce();
-        expect(destroy).toHaveBeenCalledOnce();
-        blockSecond = false;
-        await expect(execute(turn("successor-third"))).resolves.toMatchObject({
+      const first = turn("warm-first");
+      const second = turn("blocked-second");
+      let blockedOperation: ReplyOperation | undefined;
+      const execute = (input: ReturnType<typeof turn>) =>
+        withSessionTurn(
+          { sessionId: SESSION_ID, sessionKey: SESSION_KEY, storePath: sessionTarget.storePath },
+          async (operation, signal) => {
+            if (input === second) {
+              blockedOperation = operation;
+            }
+            return provider.executeTurn(
+              runIdentity(input.runId),
+              { ...input, replyOperation: operation, abortSignal: signal },
+              nativeRun,
+            );
+          },
+        );
+      let blocked: Promise<unknown> | undefined;
+      let successor: Promise<unknown> | undefined;
+      let recovery: ReturnType<ReplyOperation["watchdog"]["tick"]> | undefined;
+      const clock = vi.spyOn(Date, "now");
+      try {
+        await expect(execute(first)).resolves.toMatchObject({
           payloads: [{ text: "First turn complete" }],
         });
         await placements.waitForTurnClaimRelease(SESSION_ID, {});
-        expect(placements.get(SESSION_ID)).toMatchObject({
-          state: "active",
-          environmentId: ENVIRONMENT_ID + "-recovered",
-          activeOwnerEpoch: OWNER_EPOCH + 1,
-          turnClaim: null,
-        });
-        expect(launch).toHaveBeenCalledTimes(3);
-        return;
-      }
-      if (fenced) {
-        expect(currentClaim()).toEqual(oldClaim);
-        const pending = (await pendingResults())[0]!;
-        expect(pending).toMatchObject({
-          claimId: oldWorkerClaim.claimId,
-          runId: oldWorkerClaim.runId,
-          placementGeneration: oldWorkerClaim.placementGeneration,
-          recoveryRequestedAtMs: expect.any(Number),
-          workspaceAcceptedAtMs: null,
-        });
-        expect(environments.destroy).not.toHaveBeenCalled();
-        return;
-      }
-      expect(currentClaim()).toBeNull();
-      successor = execute(turn("successor-third"));
-      void successor.catch(() => undefined);
-      await awaitGateBeforeSettlement(
-        successorEntered.promise,
-        successor,
-        "successor settled before reaching workspace gate",
-      );
-      const replacement = currentClaim();
-      expect(replacement?.runId).toBe("successor-third");
-      resume.resolve();
-      expect(currentClaim()).toEqual(replacement);
-      expect(launch).toHaveBeenCalledTimes(dispatched ? 2 : 1);
-      expect(environments.destroy).not.toHaveBeenCalled();
-    } finally {
-      resume.resolve();
-      finishSuccessor.resolve();
-      await Promise.allSettled([blocked, successor, queuedBlocker, recovery]);
-      clock.mockRestore();
-      first.preparedRunAdmission.close();
-      second.preparedRunAdmission.close();
-    }
-  });
-});
-
-describe("worker turn launcher node-loss continuation", () => {
-  it.each([
-    "reconnect",
-    "partial persistence failed",
-    "node never reconnects",
-    "retained workspace and no reconnect",
-  ] as const)("allows continuation only after a settled reconnect: %s", async (mode) => {
-    await seedActivePlacement();
-    const reconnects = mode === "reconnect";
-    const runId = reconnects ? "node-loss-reconnect" : "node-loss-unavailable";
-    const loss = new WorkerNodeLostError();
-    const reconnect = createDeferred();
-    const waiting = createDeferred();
-    const order: string[] = [];
-    let interruptedClaim: WorkerSessionTurnClaim | undefined;
-    const launchTurn = vi.fn<WorkerTurnTunnelHandle["launchTurn"]>(async (request) => {
-      interruptedClaim = request.turnClaim;
-      request.onDispatchReady?.();
-      if (!reconnects && mode !== "retained workspace and no reconnect") {
-        await placements.markWorkspaceResultPending(request.turnClaim);
-      }
-      throw loss;
-    });
-    const waitForAdmissionNode = vi.fn<
-      NonNullable<WorkerTurnLauncherOptions["waitForAdmissionNode"]>
-    >(async ({ signal, assertCurrent }) => {
-      if (!reconnects) {
-        throw new Error("node admission expired");
-      }
-      expect(signal.aborted).toBe(false);
-      expect(await pendingResults()).toMatchObject([
-        { runId, recoveryRequestedAtMs: expect.any(Number) },
-      ]);
-      waiting.resolve();
-      await reconnect.promise;
-      assertCurrent();
-      order.push("node reconnected");
-    });
-    const reconcileActivePlacement = vi.fn(async () => {
-      if (reconnects) {
-        expect(interruptedClaim).toBeDefined();
-        await placements.acceptWorkspaceResult(interruptedClaim!);
-        await placements.completeWorkspaceResultAndReleaseTurn(interruptedClaim!);
-        order.push("workspace settled");
-      }
-    });
-    const destroy = vi.fn(async () => attachedEnvironment());
-    const nodeEnvironment = {
-      ...attachedEnvironment(),
-      nodeDeviceId: "paired-node",
-      sshEndpoint: null,
-    };
-    const provider = createProvider({
-      waitForAdmissionNode,
-      reconcileActivePlacement,
-      persistAbandonedPartial: async (claim) => {
-        if (mode === "partial persistence failed") {
-          throw new Error("transcript unavailable");
-        }
-        if (reconnects) {
-          expect(claim.missingToolResultText).toBe(loss.message);
-          order.push("transcript saved");
-        }
-      },
-      environments: workerTurnEnvironments(
-        createWorkerTurnTunnel({
-          reconcileWorkspace: reconcileUnchangedLocalWorkspace,
-          launchTurn,
-        }),
-        {
-          get: reconnects ? () => nodeEnvironment : attachedEnvironment,
-          ...(reconnects ? {} : { destroy }),
-          acknowledgeCredentialDelivery: async () => true,
-          stopTunnel: async () => {
-            if (reconnects) {
-              order.push("tunnel stopped");
-            }
-          },
-        },
-      ),
-    });
-    const runLocal = vi.fn();
-    const attempt = provider.executeTurn(workerTurnRequest(runId), turn(runId), runLocal);
-    const outcome = attempt.catch((error: unknown) => error);
-    try {
-      if (!reconnects) {
-        await expect(attempt).rejects.toBe(loss);
-        expect(loss.canContinue).toBe(false);
-        expect(waitForAdmissionNode).toHaveBeenCalledTimes(
-          mode === "partial persistence failed" ? 0 : 1,
-        );
-        expect(await pendingResults()).toHaveLength(1);
-        expect(destroy).not.toHaveBeenCalled();
-        if (mode === "retained workspace and no reconnect") {
-          expect(placements.get(SESSION_ID)).toMatchObject({ state: "active" });
-          expect(await pendingResults()).toMatchObject([
-            { recoveryRequestedAtMs: expect.any(Number) },
-          ]);
-        }
-      } else {
-        await awaitGateBeforeSettlement(
-          waiting.promise,
-          outcome,
-          "node loss settled before reconnect admission",
-        );
-        expect(loss.canContinue).toBe(false);
-        expect(reconcileActivePlacement).not.toHaveBeenCalled();
-        reconnect.resolve();
-        expect(await outcome).toBe(loss);
-        expect(loss.canContinue).toBe(true);
-        expect(order).toEqual([
-          "transcript saved",
-          "tunnel stopped",
-          "node reconnected",
-          "workspace settled",
-        ]);
-        expect(runLocal).not.toHaveBeenCalled();
-        expect(await pendingResults()).toEqual([]);
         expect(placements.get(SESSION_ID)).toMatchObject({ state: "active", turnClaim: null });
+        expect(await pendingResults()).toEqual([]);
+        blockSecond = true;
+        if (stage === "workspace queue") {
+          queuedBlocker = coordinator.run(ENVIRONMENT_ID, () => resume.promise);
+        }
+        blocked = execute(second);
+        const outcome = blocked.catch((error: unknown) => error);
+        await awaitGateBeforeSettlement(
+          entered.promise,
+          outcome,
+          "turn settled before reaching cancellation gate",
+        );
+        const oldClaim = currentClaim();
+        const currentPlacement = placements.get(SESSION_ID);
+        const oldTurnClaim =
+          currentPlacement?.state === "active"
+            ? projectPlacementTurnClaim(currentPlacement)
+            : undefined;
+        expect(oldClaim?.runId).toBe("blocked-second");
+        if (!oldClaim || !oldTurnClaim) {
+          throw new Error("Expected the blocked turn claim");
+        }
+        const fenced = stage !== "workspace resolution";
+        const pendingBeforeCancellation = await pendingResults();
+        if (fenced) {
+          expect(pendingBeforeCancellation).toMatchObject([
+            {
+              sessionId: SESSION_ID,
+              environmentId: ENVIRONMENT_ID,
+              ownerEpoch: OWNER_EPOCH,
+              placementGeneration: oldTurnClaim.placementGeneration,
+              claimId: oldTurnClaim.claimId,
+              runId: oldTurnClaim.runId,
+              workspaceAcceptedAtMs: null,
+              recoveryRequestedAtMs: null,
+              stagedResultRef: null,
+            },
+          ]);
+        } else {
+          expect(pendingBeforeCancellation).toEqual([]);
+        }
+        expect(nativeRun).toHaveBeenCalledOnce();
+        let settled = false;
+        void outcome.then(() => {
+          settled = true;
+        });
+        if (!blockedOperation) {
+          throw new Error("Expected the actual admitted warm turn operation");
+        }
+        const operation = blockedOperation;
+        let ownerSettled = false;
+        void operation.ownerSettlement.then(() => {
+          ownerSettled = true;
+        });
+        const deadlineAtMs = operation.watchdog.snapshot().semanticDeadlineAtMs;
+        const cancelled = createDeferred();
+        operation.abortSignal.addEventListener("abort", () => cancelled.resolve(), { once: true });
+        clock.mockReturnValue(deadlineAtMs);
+        recovery = operation.watchdog.tick(deadlineAtMs);
+        await awaitGateBeforeSettlement(
+          cancelled.promise,
+          recovery,
+          "stalled recovery finished before accepting cancellation",
+        );
+        expect(operation.abortSignal.aborted).toBe(true);
+        expect(operation.result).toMatchObject({ kind: "failed", code: "run_stalled" });
+        expect(operation.watchdog.snapshot().recovery?.startedAtMs).toBe(deadlineAtMs);
+        if (stage === "workspace mutation") {
+          expect(ownerSettled).toBe(false);
+          expect(settled).toBe(false);
+          expect(currentClaim()).toEqual(oldClaim);
+          resume.resolve();
+        }
+        expect(await outcome).toMatchObject({ name: "AbortError" });
+        if (fenced) {
+          expect(currentClaim()).toBeNull();
+          expect(await pendingResults()).toEqual([]);
+          expect(placements.get(SESSION_ID)).toMatchObject({ state: "failed", turnClaim: null });
+          expect(nativeRun).toHaveBeenCalledOnce();
+          return;
+        }
+        expect(currentClaim()).toBeNull();
+        successor = execute(turn("successor-third"));
+        void successor.catch(() => undefined);
+        await awaitGateBeforeSettlement(
+          successorEntered.promise,
+          successor,
+          "successor settled before reaching workspace gate",
+        );
+        const replacement = currentClaim();
+        expect(replacement?.runId).toBe("successor-third");
+        resume.resolve();
+        expect(currentClaim()).toEqual(replacement);
+        expect(nativeRun).toHaveBeenCalledOnce();
+      } finally {
+        resume.resolve();
+        finishSuccessor.resolve();
+        await Promise.allSettled([blocked, successor, queuedBlocker, recovery]);
+        clock.mockRestore();
+        first.preparedRunAdmission.close();
+        second.preparedRunAdmission.close();
       }
-      expect(launchTurn).toHaveBeenCalledOnce();
-    } finally {
-      reconnect.resolve();
-      await outcome;
-    }
-  });
+    },
+    180_000,
+  );
 });

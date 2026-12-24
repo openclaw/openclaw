@@ -1,4 +1,5 @@
 import { expect, it, vi } from "vitest";
+import * as backgroundProcesses from "../../agents/bash-process-observation.js";
 import { saveSubagentRegistryToSqlite } from "../../agents/subagents/registry/subagent-registry-state.fixture.test-support.js";
 import { clearSubagentRunsReadCacheForTest } from "../../agents/subagents/registry/subagent-registry-state.js";
 import type { SubagentRunRecord } from "../../agents/subagents/registry/subagent-registry.types.js";
@@ -141,10 +142,12 @@ it.each(["chat.history", "chat.startup"] as const)(
           expect(initial.resolution).toMatchObject({ ok: true, key: scope.sessionKey });
         }
         clearSubagentRunsReadCacheForTest();
+        using prepareProcesses = vi.spyOn(backgroundProcesses, "prepareBackgroundProcessActivity");
         const parse = vi.spyOn(JSON, "parse");
         try {
           const delta = await request(initial.deltaCursor);
           expect(delta).toMatchObject({ kind: "delta", messages: [] });
+          expect(prepareProcesses).toHaveBeenCalledTimes(1);
           expect(parse.mock.calls.some(([value]) => value.includes("retained-history-task:"))).toBe(
             false,
           );

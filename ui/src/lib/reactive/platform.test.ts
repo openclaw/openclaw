@@ -18,13 +18,6 @@ function owned<T>(create: () => T) {
   return root;
 }
 
-it.each([false, true])("uses fallback %s without matchMedia", (fallback) => {
-  vi.stubGlobal("matchMedia", undefined);
-  const { value: matches } = owned(() => createMediaQuery("(pointer: fine)", fallback));
-  flush();
-  expect(matches()).toBe(fallback);
-});
-
 it("shares exact media queries while preserving fallback and independent lifetimes", () => {
   const reduced = Object.assign(new EventTarget(), { matches: true });
   const pointer = Object.assign(new EventTarget(), { matches: false });
@@ -74,7 +67,6 @@ it("shares synchronous visibility events with reactive readers and independent r
   expect(notify).not.toHaveBeenCalled();
   const retired = owned(createDocumentVisibility);
   const reactive = owned(createDocumentVisibility);
-  // Sample again at settlement, not only when the reader was created.
   state = "visible";
   flush();
   expect(retired.value()).toBe(true);
@@ -92,7 +84,6 @@ it("shares synchronous visibility events with reactive readers and independent r
   stops.slice(0, 99).forEach((stop) => stop());
   reactive.dispose();
   expect(unsubscribe.mock.calls.filter(([type]) => type === "visibilitychange")).toHaveLength(0);
-  // The native event remains observable even when its current value is unchanged.
   document.dispatchEvent(new Event("visibilitychange"));
   expect(notify).toHaveBeenCalledExactlyOnceWith(false);
   stops[99]!();

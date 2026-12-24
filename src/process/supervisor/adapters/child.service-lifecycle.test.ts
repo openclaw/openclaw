@@ -1,3 +1,4 @@
+import { ChildProcess } from "node:child_process";
 import path from "node:path";
 import { setTimeout as realDelay } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
@@ -24,7 +25,7 @@ const groupCommand = 'sleep 60 >/dev/null 2>&1 & child=$!; printf "%s %s\\n" "$$
 const secretInput = (createData: () => Buffer) => ({ fd: 3, createData });
 const startNode = (
   script: string,
-  options: Omit<Parameters<typeof startChildAdapter>[0], "argv" | "anchoredShellCommand"> = {},
+  options: Omit<Parameters<typeof startChildAdapter>[0], "argv" | "anchoredShellCommand">,
 ) =>
   startChildAdapter({
     argv: [process.execPath, "-e", script],
@@ -56,6 +57,121 @@ afterEach(async () => {
 });
 
 describeSpawnTransports("POSIX child lifecycle", (transport) => {
+  it.runIf(transport === "native" && !process.versions.bun).for([false, true])(
+    "settles native argv custody when cancellation precedes readiness (refused=%s)",
+    async (refused, { onTestFinished }) => {
+      const supervisor = createProcessSupervisor();
+      onTestFinished(() => supervisor.shutdown());
+      const onInputSubmitted = vi.fn();
+      const run = await supervisor.spawn({
+        mode: "child",
+        runId: "native-before-ready",
+        argv: refused
+          ? [path.join(tempDirs.make("missing-native-command-"), "missing"), "notice"]
+          : [process.execPath, "-e", "setInterval(() => {}, 1000)", "notice"],
+        exactEnv: true,
+        stdinMode: "pipe-closed",
+        onInputSubmitted,
+        initiateSpawn: (launch) => {
+          const child = launch();
+          if (!(child instanceof ChildProcess)) {
+            throw new Error("Expected a direct native child");
+          }
+          expect(child.pid !== undefined).toBe(!refused);
+          supervisor.cancel("native-before-ready", "manual-cancel");
+          return child;
+        },
+      });
+      expect(await run.wait()).toMatchObject({ reason: "manual-cancel" });
+      expect(onInputSubmitted).toHaveBeenCalledTimes(refused ? 0 : 1);
+    },
+  );
+
+  it.runIf(transport === "native" && !process.versions.bun).for([
+    { relay: false, partial: false },
+    { relay: false, partial: true },
+    { relay: true, partial: false },
+    { relay: true, partial: true },
+  ])(
+    "settles a scheduled pipe write only after possible delivery (relay=$relay, partial=$partial)",
+    async ({ relay, partial }, { signal, onTestFinished }) => {
+      if (relay && process.platform !== "linux") {
+        process.env.OPENCLAW_SERVICE_MARKER = "openclaw";
+      }
+      const marker = path.join(tempDirs.make("cli-input-"), "pid");
+      const onInputSubmitted = vi.fn();
+      const supervisor = createProcessSupervisor();
+      onTestFinished(() => supervisor.shutdown());
+      const starting = supervisor.spawn({
+        mode: "child",
+        argv: [
+          "/bin/sh",
+          "-c",
+          partial ? "dd bs=1 count=1 2>/dev/null" : 'exec 0<&-; echo "$$" > "$1"; exec sleep 60',
+          "fixture",
+          marker,
+        ],
+        exactEnv: relay ? undefined : true,
+        env: { OPENCLAW_CHILD_OOM_SCORE_ADJ: "1" },
+        input: "x".repeat(1024 * 1024),
+        prepareInput: partial
+          ? undefined
+          : async () => {
+              activePids.add(await waitForPidFile(marker, signal));
+            },
+        onInputSubmitted,
+      });
+      if (partial) {
+        expect((await (await starting).wait()).stdout).toBe("x");
+      } else {
+        await expect(starting).rejects.toMatchObject({ code: "EPIPE" });
+      }
+      expect(onInputSubmitted).toHaveBeenCalledTimes(partial ? 1 : 0);
+    },
+  );
+
+  it.runIf(process.platform === "linux" && transport === "native")(
+    "protects the Gateway before a scheduled CLI can fork its first helper without a broker",
+    async () => {
+      const run = await createProcessSupervisor().spawn({
+        mode: "child",
+        argv: ["/bin/sh", "-c", 'echo "$PPID"; /bin/cat /proc/self/oom_score_adj & wait', "notice"],
+        env: { OPENCLAW_CHILD_OOM_SCORE_ADJ: "1" },
+        input: "",
+        onInputSubmitted: vi.fn(),
+      });
+      const { stdout, exitCode } = await run.wait();
+      const [owner, score] = stdout.trim().split("\n");
+      expect(exitCode).toBe(0);
+      expect(score).toBe("1000");
+      expect(owner).not.toBe(String(process.pid));
+    },
+  );
+
+  it.skipIf(process.platform !== "linux").each(["argv", "stdin"])(
+    "keeps %s pending when the CLI is missing with OOM adjustment",
+    async (input) => {
+      const onInputSubmitted = vi.fn();
+      const run = await createProcessSupervisor()
+        .spawn({
+          mode: "child",
+          argv: [path.join(tempDirs.make("missing-cli-"), "missing")],
+          env: { OPENCLAW_CHILD_OOM_SCORE_ADJ: "1" },
+          input: input === "stdin" ? "prompt" : "",
+          resolveArgs: () => (input === "argv" ? ["prompt"] : []),
+          onInputSubmitted,
+        })
+        .then(
+          (child) => child.wait(),
+          (error: unknown) => error,
+        );
+      expect({ run, submitted: onInputSubmitted.mock.calls.length }).toMatchObject({
+        run: { code: "ENOENT" },
+        submitted: 0,
+      });
+    },
+  );
+
   it.each(transport === "native" ? ["direct"] : ["direct", "service-managed"])(
     "preserves caller-selected argv0 through the %s path",
     async (mode) => {
@@ -113,7 +229,6 @@ describeSpawnTransports("POSIX child lifecycle", (transport) => {
       activePids.add(commandPid);
       expect(isAlive(commandPid)).toBe(true);
       await vi.advanceTimersByTimeAsync(500);
-      // Let the deferred construction deadline decide before awaiting startup settlement.
       await vi.advanceTimersToNextTimerAsync();
       const run = await pendingRun;
       await expect(run.wait()).resolves.toMatchObject({
@@ -122,8 +237,7 @@ describeSpawnTransports("POSIX child lifecycle", (transport) => {
       });
       await expect(cleanupScope()).rejects.toThrow("cleanup identity lost");
       await expect(run.waitForExtinction?.()).rejects.toThrow("cleanup identity lost");
-      await expect(supervisor.shutdown()).rejects.toThrow("cleanup identity lost");
-      // Failed cleanup joins must not prevent TERM from reaching the command.
+      await expect(supervisor.shutdown()).resolves.toBeUndefined();
       await waitForPidFile(termPath, signal, realDelay);
       const pid = commandPid;
       await waitFor(() => !isAlive(pid));
@@ -144,7 +258,6 @@ describeSpawnTransports(
       "removes the group before returning %s",
       async (reason) => {
         process.env.OPENCLAW_SERVICE_MARKER = "openclaw";
-        // Hold construction deadlines until the PID banner proves group admission.
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
         const supervisor = createProcessSupervisor();
         let output = "";
@@ -163,7 +276,6 @@ describeSpawnTransports(
             run.cancel();
           } else {
             await vi.advanceTimersByTimeAsync(100);
-            // Deadline decisions wait one timer turn for pending child exit notifications.
             await vi.advanceTimersToNextTimerAsync();
           }
           const exit = await run.wait();
@@ -192,12 +304,10 @@ describeSpawnTransports(
         adapter.kill("SIGTERM");
         rootExit.resolve({ code, signal });
       });
-      // Unblock small native pipes within the TERM budget; larger pipes exit before drain.
       const releaseBlockedRoot = setTimeout(subscribe, 1_000);
       try {
         await expect(rootExit.promise).resolves.toEqual({ code: 23, signal: null });
         clearTimeout(releaseBlockedRoot);
-        // Give cleanup the opportunity to close while forwarding is backpressured.
         await Promise.race([adapter.waitForExtinction!(), realDelay(200)]);
         subscribe();
         await expect(adapter.wait()).resolves.toEqual({ code: 23, signal: null });
@@ -240,7 +350,6 @@ describeSpawnTransports(
             relay.child.once("exit", () => relayExited.resolve());
             return relay;
           });
-        // Select the retained POSIX group contract only for its escape-limit case.
         const groupPlatform =
           ownership === "process-group" ? mockProcessPlatform("darwin") : undefined;
         let adapter: Awaited<ReturnType<typeof startChildAdapter>>;
@@ -260,10 +369,8 @@ describeSpawnTransports(
           const settled = vi.fn();
           void extinction.then(settled, settled);
           adapter.kill("SIGKILL");
-          // Real relay exit follows the closing acknowledgement; its host deadline is now armed.
           await relayExited.promise;
           if (ownership === "linux-subreaper") {
-            // Kernel adoption, unlike PGID membership, retains an escaped child.
             await expect(extinction).resolves.toBeUndefined();
             expect(isAlive(descendantPid)).toBe(false);
             await expect(adapter.wait()).resolves.toEqual({ code: 0, signal: null });

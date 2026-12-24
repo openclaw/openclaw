@@ -47,7 +47,6 @@ describe("pre-auth WebSocket head admission", () => {
     });
     const handleUpgrade = vi.spyOn(fixture.wss, "handleUpgrade");
     const onUpgrade = vi.fn((ws: WebSocket) => ws.on("error", () => {}));
-    // Supply Node's exact head argument: client TCP writes cannot choose its size.
     const head = Buffer.alloc(17 * 1024 + 1);
     expect(handlePreAuthWebSocketUpgrade({ ...fixture, head, onUpgrade })).toBe(false);
     expect(handleUpgrade).not.toHaveBeenCalled();
@@ -86,8 +85,6 @@ describe("pre-auth WebSocket head admission", () => {
       await setImmediate();
       expect(pendingWrite).toBeTypeOf("function");
       const error = Object.assign(new Error("write EPIPE"), { code: "EPIPE" });
-      // Node can deliver the write callback before the raw socket's queued
-      // error event. Destroying the wrapper must not orphan that event.
       process.nextTick(() => pendingWrite?.(error));
       socket.destroy(error);
       if (terminated) {

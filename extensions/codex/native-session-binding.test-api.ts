@@ -20,7 +20,6 @@ import * as sharedClients from "./src/app-server/shared-client.js";
 import { createClientHarness } from "./src/app-server/test-support.js";
 import { retainCodexAppServerBindingSubscription } from "./src/app-server/thread-ownership.js";
 
-/** Real plugin owner for the host's compound deletion and released-adapter comparisons. */
 export function createNativeBindingDeletionFixture(
   runtime: PluginRuntime,
   session: { agentId: string; sessionId: string; sessionKey: string },
@@ -45,7 +44,6 @@ export function createNativeBindingDeletionFixture(
   return { key, store, harness: createCodexAppServerAgentHarness({ runtime, bindingStore }) };
 }
 
-/** Attach the same exact-client custody fixture used by native retirement tests, without a provider. */
 export async function attachNativeBindingDeletionClient(
   store: PluginStateSyncKeyedStore<Record<string, unknown>>,
   key: string,

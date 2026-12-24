@@ -17,8 +17,6 @@ import type { WizardPrompter } from "./prompts.js";
 
 const SKIP_VALUE = "__skip__";
 
-// Official plugin onboarding lists generic official plugins not already
-// configured and installs the selected ones through the trusted install flow.
 type OfficialPluginOnboardingInstallEntry = OnboardingPluginInstallEntry & {
   description?: string;
 };
@@ -36,7 +34,6 @@ function isGenericOfficialPluginEntry(entry: { source?: string; kind?: string })
     !manifest?.channel &&
     (manifest?.providers?.length ?? 0) === 0 &&
     (manifest?.webSearchProviders?.length ?? 0) === 0 &&
-    // Migration owners have their own setup flow; listing them here duplicates install prompts.
     (manifest?.contracts?.migrationProviders?.length ?? 0) === 0
   );
 }
@@ -57,8 +54,6 @@ function formatInstallHint(install: PluginPackageInstall): string {
   return "install source";
 }
 
-// Prompt for optional official plugin installs during onboarding. The skip entry
-// is explicit so users can leave every plugin unselected without ambiguity.
 export async function setupOfficialPluginInstalls(params: {
   config: OpenClawConfig;
   prompter: WizardPrompter;

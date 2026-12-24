@@ -13,6 +13,8 @@ import {
   type Accessor,
 } from "solid-js";
 import { resolveNodeIdFromCandidates } from "../../../../src/shared/node-match.js";
+import { sshNodeId } from "../../../../src/shared/ssh-nodes.js";
+import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { SettingsSelect } from "../../components/solid/settings-select.tsx";
 import {
   SettingsEmpty,
@@ -23,8 +25,8 @@ import {
 } from "../../components/solid/settings-ui.tsx";
 import { registerDevicesEnglish } from "../../i18n/locales/en-devices.ts";
 import { formatUiError } from "../../lib/format-error.ts";
-import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import "../../styles/devices.css";
+import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import type { DevicePolicyRead } from "./devices-policy-reads.ts";
 import { ExecApprovals, resolveExecApprovalsState } from "./view-exec-approvals.tsx";
 import { DeviceInventory } from "./view-inventory-readiness.tsx";
@@ -46,10 +48,10 @@ export function DevicesView(props: DevicesProps) {
   );
   return (
     <SettingsPage wide={true}>
-      {/* Inventory belongs above policy; wait for its first snapshot before painting either. */}
+      {}
       <Show when={props.initialInventoryReady} fallback={<SettingsLoadingSkeleton />}>
         {props.connected && (!props.canManagePairing || !props.canAdmin) ? (
-          <div class="callout info" role="note">
+          <InlineAlert tone="info" role="note">
             {t(
               props.roleAllowsAdmin === true
                 ? "devices.readOnly.browserPairingRequired"
@@ -59,18 +61,22 @@ export function DevicesView(props: DevicesProps) {
                     ? "devices.readOnly.pairingRequired"
                     : "devices.readOnly.adminRequired",
             )}
-          </div>
+          </InlineAlert>
         ) : undefined}
-        {props.devicesError ? (
-          <div class="callout danger" role="alert">
-            {props.devicesError}
-          </div>
-        ) : undefined}
-        {props.lastError ? (
-          <div class="callout danger" role="alert">
-            {props.lastError}
-          </div>
-        ) : undefined}
+        <For
+          each={[
+            props.devicesError,
+            props.devicesLoadError,
+            props.lastError,
+            props.nodesLoadError,
+          ].filter(Boolean)}
+        >
+          {(error) => (
+            <InlineAlert tone="danger" role="alert">
+              {error}
+            </InlineAlert>
+          )}
+        </For>
         <DeviceInventory {...props} />
         <PolicyRead
           read={props.execApprovalsRead}
@@ -150,9 +156,9 @@ function resolveBindingsState(input: DevicesProps) {
   };
 }
 
-/** Bindings autosave like the rest of config; the settings save indicator reports them. */
 function Bindings(props: BindingState) {
   const supportsBinding = () => props.nodes.length > 0;
+  const nodesPending = () => props.loading && props.inventory.length === 0;
   const hasBinding = () =>
     props.defaultBinding !== null || props.agents.some((agent) => agent.binding !== null);
   return (
@@ -165,7 +171,7 @@ function Bindings(props: BindingState) {
       ) : undefined}
       {!props.ready ? (
         props.configLoading ? (
-          <PolicyActionRow description={t("common.loading")} />
+          <SettingsLoadingSkeleton rows={1} />
         ) : (
           <PolicyActionRow description={t("devices.binding.loadConfigHint")}>
             <button class="btn" disabled={!props.connected} onClick={() => props.onLoadConfig()}>
@@ -174,13 +180,18 @@ function Bindings(props: BindingState) {
           </PolicyActionRow>
         )
       ) : !supportsBinding() && !hasBinding() ? (
-        <SettingsEmpty message={t("devices.binding.noNodes")} />
+        nodesPending() ? (
+          <SettingsLoadingSkeleton rows={1} />
+        ) : (
+          <SettingsEmpty message={t("devices.binding.noNodes")} />
+        )
       ) : (
         <>
           <SettingsRow
+            setting="tools.exec.node"
             title={t("devices.binding.defaultBinding")}
             description={
-              supportsBinding() ? (
+              supportsBinding() || nodesPending() ? (
                 t("devices.binding.defaultBindingHint")
               ) : (
                 <>
@@ -202,6 +213,7 @@ function Bindings(props: BindingState) {
 function AgentBinding(props: BindingState & { agent: BindingAgent }) {
   return (
     <SettingsRow
+      setting={`devices.agentBinding.${props.agent.id}`}
       title={agentDisplayName(props.agent)}
       description={props.agent.isDefault ? t("devices.binding.defaultAgent") : undefined}
       control={<BindingSelect {...props} agent={props.agent} />}
@@ -214,19 +226,27 @@ function BindingSelect(props: BindingState & { agent: BindingAgent | null }) {
   const sentinel = () => (isDefault() ? "" : "__default__");
   const selected = () =>
     isDefault() ? (props.defaultBinding ?? "") : (props.agent?.binding ?? "__default__");
+  const inventory = createMemo(() => {
+    const allowed = props.agent?.allowedSsh;
+    return allowed
+      ? props.inventory.filter(
+          (node) => !node.nodeId.startsWith("ssh:") || allowed.has(node.nodeId),
+        )
+      : props.inventory;
+  });
+  const targets = createMemo(() =>
+    props.agent?.allowedSsh ? resolveNodeTargets(inventory(), ["system.run"]) : props.nodes,
+  );
   const options = createMemo(() => {
     const value = selected();
     let resolvedId: string | undefined;
     if (value !== sentinel()) {
       try {
-        // Resolve the complete inventory before capability filtering, just like exec.
-        resolvedId = resolveNodeIdFromCandidates(props.inventory, value);
-      } catch {
-        // Unknown and ambiguous references stay visible without changing configuration.
-      }
+        resolvedId = resolveNodeIdFromCandidates(inventory(), value);
+      } catch {}
     }
-    const result = props.nodes.map((node) => ({
-      ...node,
+    const result = targets().map((node) => ({
+      label: node.label,
       id: node.id === resolvedId ? value : node.id,
       disabled: false,
     }));
@@ -244,7 +264,7 @@ function BindingSelect(props: BindingState & { agent: BindingAgent | null }) {
     <SettingsSelect
       aria-label={t(isDefault() ? "devices.binding.node" : "devices.binding.binding")}
       value={selected()}
-      disabled={props.disabled || (props.nodes.length === 0 && selected() === sentinel())}
+      disabled={props.disabled || (targets().length === 0 && selected() === sentinel())}
       onChange={(event) => {
         const value = event.currentTarget.value.trim();
         if (props.agent === null) {
@@ -259,7 +279,11 @@ function BindingSelect(props: BindingState & { agent: BindingAgent | null }) {
           label: isDefault()
             ? t("devices.binding.anyNode")
             : t("devices.binding.useDefaultValue", {
-                node: props.defaultBinding ?? t("devices.binding.anyNode"),
+                node:
+                  props.defaultBinding?.startsWith("ssh:") &&
+                  !targets().some((node) => node.id === props.defaultBinding)
+                    ? t("devices.binding.unavailable")
+                    : (props.defaultBinding ?? t("devices.binding.anyNode")),
               }),
         },
         ...options().map((node) => ({
@@ -278,6 +302,7 @@ function resolveAgentBindings(config: Record<string, unknown> | null) {
     name: undefined,
     isDefault: true,
     binding: null,
+    allowedSsh: undefined,
   };
   if (!config) {
     return { defaultBinding: null, agents: [fallbackAgent] };
@@ -294,6 +319,13 @@ function resolveAgentBindings(config: Record<string, unknown> | null) {
       name: entry.name,
       isDefault: entry.isDefault,
       binding: normalizeNullableString(execEntry.node),
+      allowedSsh: Array.isArray(execEntry.allowMachines)
+        ? new Set(
+            execEntry.allowMachines
+              .filter((name): name is string => typeof name === "string")
+              .map(sshNodeId),
+          )
+        : undefined,
     };
   });
 

@@ -3,12 +3,13 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { GatewayBrowserClient } from "../../../api/gateway.ts";
 import { createOverlay } from "../../../components/overlay-lifecycle.ts";
+import { PRESENTATION_CHANGED_EVENT } from "../../../lib/presentation.ts";
 import { createControlUiPluginHost } from "../../../plugins/control-ui-host.ts";
+import "../../../components/resizable-divider.ts";
 import {
   ControlUiPluginRuntime,
   type ControlUiPluginOwner,
 } from "../../../plugins/control-ui-runtime.ts";
-import "../../../components/resizable-divider.ts";
 import { sidebarPanelFixtureParams } from "../../../test-helpers/chat-pane-embedded-panels.ts";
 import { createSidebarRegionCallbackMocks } from "../../../test-helpers/sidebar-region-callbacks.ts";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
@@ -66,9 +67,7 @@ async function createRegion(
     definitions ??
     sidebarPanelDefinitions().map((definition) =>
       Object.assign(definition, {
-        available: ["detail", "terminal", "workspace", "companion", "dashboard"].includes(
-          definition.slot,
-        ),
+        available: ["detail", "terminal", "workspace", "dashboard"].includes(definition.slot),
         content: content[definition.slot] ?? null,
       }),
     );
@@ -143,7 +142,7 @@ function fakeAnimationFrames() {
 
 function mobilePanelHost(region: Region) {
   const { pane } = createMountedPanes([]);
-  getPaneTestRuntime(pane).mergedChrome = true;
+  getPaneTestRuntime(pane).viewport = { mergedChrome: true };
   const host = () => pane.render().layout!.region.mobileHost!;
   host().navigate({ area: "panels" });
   Object.assign(region, { mobileHost: host(), presentation: "mobile" });
@@ -179,7 +178,7 @@ describe("chat sidebar region", () => {
 
   it("restores an expanded panel from its active tab unless focus is locked", async () => {
     const region = await createRegion({
-      ...openSlot({ columns: [] }, "workspace"),
+      ...slots("workspace"),
       expanded: true,
       expandedSide: true,
     });
@@ -205,6 +204,7 @@ describe("chat sidebar region", () => {
       update(region, { conversationTab: { label: name, avatar: { id, textAvatar } } });
     await rename("Research assistant", "research-assistant", "🦉");
     expect(label()).toBe("Research assistant");
+    expect(query(region, tab)?.title).toBe("Research assistant");
     const avatar = () =>
       query(region, `${tab} .identity-avatar__text`)?.getAttribute("data-avatar");
     expect(avatar()).toBe("🦉");
@@ -215,7 +215,7 @@ describe("chat sidebar region", () => {
 
     await rename("", "research-assistant", "🦉");
     expect(label()).toBe("Chat");
-    expect(query(region, tab)?.querySelector("openclaw-tooltip")?.content).toBe("Chat");
+    expect(query(region, tab)?.title).toBe("Chat");
 
     await rename("Planning assistant", "planning-assistant", "🦊");
     expect(label()).toBe("Planning assistant");
@@ -250,15 +250,48 @@ describe("chat sidebar region", () => {
     expect(commits).toEqual([false]);
   });
 
+  it("keeps the last visible geometry while parked and measures once on reveal", async () => {
+    fakeAnimationFrames();
+    const region = await createRegion();
+    const owner = new EventTarget();
+    let presented = true;
+    let width = 300;
+    region.visualPresentation = { owner, isPresented: () => presented };
+    const read = vi.spyOn(region.elements!.primary, "getBoundingClientRect");
+    read.mockImplementation(() => new DOMRect(0, 0, width, 200));
+    const commits: boolean[] = [];
+    root(region).addEventListener(SIDEBAR_GEOMETRY_COMMIT_EVENT, (event) => {
+      commits.push((event as CustomEvent<{ widthChanged: boolean }>).detail.widthChanged);
+    });
+    await region.updateComplete;
+    vi.advanceTimersToNextFrame();
+    read.mockClear();
+    commits.length = 0;
+
+    await update(region, { layout: { ...region.layout } });
+    presented = false;
+    owner.dispatchEvent(new Event(PRESENTATION_CHANGED_EVENT));
+    width = 360;
+    await update(region, { panelDefinitions: [...region.panelDefinitions] });
+    vi.advanceTimersToNextFrame();
+    expect(read).not.toHaveBeenCalled();
+    expect(commits).toEqual([]);
+
+    presented = true;
+    owner.dispatchEvent(new Event(PRESENTATION_CHANGED_EVENT));
+    vi.advanceTimersToNextFrame();
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(commits).toEqual([true]);
+    await update(region, { layout: { ...region.layout } });
+    vi.advanceTimersToNextFrame();
+    expect(commits).toEqual([true, false]);
+  });
+
   it.each([false, true])(
     "claims native Close for the focused side tab and preserves its neighbor (mobile=%s)",
     async (mobile) => {
-      const region = await createRegion(slots("workspace", "companion"));
-      await mountPanel(
-        region,
-        "companion",
-        element('<textarea aria-label="Side chat"></textarea>'),
-      );
+      const region = await createRegion(slots("workspace", "terminal"));
+      await mountPanel(region, "terminal", element('<textarea aria-label="Terminal"></textarea>'));
       const mobileHost = mobile ? mobilePanelHost(region) : undefined;
       region.callbacks!.closeSlot = (slot) => {
         region.layout = closeSlot(region.layout, slot);
@@ -411,6 +444,7 @@ describe("chat sidebar region", () => {
         accessories: new Map(),
         widgets: new Map(),
         inlineViews: new Map(),
+        noticeViews: new Map(),
       },
       selections: new Map(),
     };
@@ -431,7 +465,6 @@ describe("chat sidebar region", () => {
     const params = sidebarPanelFixtureParams(state, {
       paneId: "fixture",
       panePresentationId: "fixture-main",
-      connected: false,
       workspace: undefined,
       isPluginPanelPresented: () => true,
     });
@@ -470,11 +503,42 @@ describe("chat sidebar region", () => {
     expect(region.layout.columns[0]?.panels).toEqual(saved.columns[0]?.panels);
   });
 
+  it("delivers the launcher request after Browser is visible", async () => {
+    const layout = slots("browser");
+    const region = await createRegion(openSidebarNewTab(layout));
+    const visible = vi.fn();
+    const panel = Object.assign(div("browser"), {
+      handleToggleRequest: () => visible(!panel.closest("[hidden]")),
+    });
+    region.callbacks!.newTab = {
+      open: vi.fn(),
+      close: vi.fn(),
+      finishCloseAll: vi.fn(),
+      openPanel: () => {
+        region.layout = layout;
+      },
+    };
+    await update(region, {
+      panelDefinitions: region.panelDefinitions.map((definition) => ({
+        ...definition,
+        available: definition.slot === "browser",
+      })),
+    });
+    await mountPanel(region, "browser", panel, true);
+    expect(panel.closest("[hidden]")).not.toBeNull();
+    query(region, ".side-panel-launcher button")!.click();
+    await waitForSolid(() => expect(visible).toHaveBeenCalledWith(true));
+  });
+
   it("keeps Browser available in the plus menu to create another hosted tab", async () => {
     const slot = "browser";
-    const handleToggleRequest = vi.fn();
-    const region = await createRegion(openSlot({ columns: [] }, slot));
-    const panel = Object.assign(element("<div>Panel content</div>"), { handleToggleRequest });
+    const region = await createRegion(slots(slot, "workspace"));
+    const panel = element("<div>Panel content</div>");
+    const handleToggleRequest = vi.fn(() => expect(panel.closest("[hidden]")).toBeNull());
+    Object.assign(panel, { handleToggleRequest });
+    region.callbacks!.openSlot = vi.fn((selected) => {
+      region.layout = openSlot(region.layout, selected);
+    });
     await update(region, {
       panelDefinitions: region.panelDefinitions.map((definition) => ({
         ...definition,
@@ -483,6 +547,7 @@ describe("chat sidebar region", () => {
       })),
     });
     await mountPanel(region, slot, panel, true);
+    expect(panel.closest("[hidden]")).not.toBeNull();
     expect(query(region, ".side-panel-type-menu__trigger")?.getAttribute("aria-expanded")).toBe(
       "false",
     );
@@ -495,7 +560,8 @@ describe("chat sidebar region", () => {
     expect(menuItem?.textContent).toContain("Updated browser");
     menuItem!.click();
 
-    await waitForSolid(() => expect(region.callbacks?.openSlot).toHaveBeenCalledWith(slot));
+    await waitForSolid(() => expect(handleToggleRequest).toHaveBeenCalled());
+    expect(region.callbacks?.openSlot).toHaveBeenCalledWith(slot);
     expect(region.callbacks?.openSlot).toHaveBeenCalledBefore(handleToggleRequest);
     expect(handleToggleRequest).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -507,13 +573,7 @@ describe("chat sidebar region", () => {
 
   it("opens into a type selector instead of restoring a previous tab", async () => {
     const region = await createRegion(setSidebarOpen({ columns: [], expanded: false }, true));
-    const selector = query(region, ".side-panel-empty--selector");
-
-    expect(
-      selector?.querySelector(
-        ".side-panel-empty__title, .side-panel-empty__description, :scope > .side-panel-empty__icon",
-      ),
-    ).toBeNull();
+    expect(query(region, ".side-panel-empty--selector")).not.toBeNull();
     root(region).querySelector<HTMLButtonElement>(".side-panel-empty__type")?.click();
     expect(region.callbacks?.openSlot).toHaveBeenCalledWith("detail");
   });
@@ -535,36 +595,40 @@ describe("chat sidebar region", () => {
   });
 
   it("docks and resizes the same panel across left, right, and bottom layouts", async () => {
-    const region = await createRegion(
-      setSidebarDock(openSlot({ columns: [] }, "detail"), "bottom"),
-    );
+    const region = await createRegion(setSidebarDock(slots("detail"), "bottom"));
     const primary = query(region, ".sidebar-region__primary")!;
     const panel = query(region, '[data-region="side"]:not([hidden])')!;
-    const divider = root(region).querySelector<HTMLElement & { orientation: string }>(
-      "resizable-divider",
-    )!;
+    const getDivider = () =>
+      root(region).querySelector<HTMLElement & { orientation: string }>("resizable-divider")!;
+    const resize = (target: HTMLElement, splitRatio: number) =>
+      target.dispatchEvent(new CustomEvent("resize", { bubbles: true, detail: { splitRatio } }));
+    const divider = getDivider();
     primary.getBoundingClientRect = () => ({ height: 440 }) as DOMRect;
     panel.getBoundingClientRect = () => ({ height: 360 }) as DOMRect;
     root(region).getBoundingClientRect = () => ({ height: 800 }) as DOMRect;
 
     expect(divider.orientation).toBe("horizontal");
-    divider.dispatchEvent(
-      new CustomEvent("resize", { bubbles: true, detail: { splitRatio: 0.5 } }),
+    resize(divider, 0.5);
+    expect(region.callbacks?.resizePanel).toHaveBeenCalledWith(region.layout.columns[0]!.id, 400, {
+      persist: false,
+    });
+    expect(region.callbacks?.resizePanel).toHaveBeenCalledTimes(1);
+    divider.dispatchEvent(new CustomEvent("resize-end", { bubbles: true }));
+    expect(region.callbacks?.resizePanel).toHaveBeenCalledTimes(2);
+    expect(region.callbacks?.resizePanel).toHaveBeenLastCalledWith(
+      region.layout.columns[0]!.id,
+      400,
     );
-    expect(region.callbacks?.resizePanel).toHaveBeenCalledWith(region.layout.columns[0]!.id, 400);
     await update(region, { layout: setSidebarDock(region.layout, "left") });
     primary.getBoundingClientRect = () => ({ width: 800 }) as DOMRect;
     panel.getBoundingClientRect = () => ({ width: 400 }) as DOMRect;
-    const leftDivider = root(region).querySelector<HTMLElement & { orientation: string }>(
-      "resizable-divider",
-    )!;
+    const leftDivider = getDivider();
     expect(leftDivider.orientation).toBe("vertical");
-    leftDivider.dispatchEvent(
-      new CustomEvent("resize", { bubbles: true, detail: { splitRatio: 0.25 } }),
-    );
+    resize(leftDivider, 0.25);
     expect(region.callbacks?.resizePanel).toHaveBeenLastCalledWith(
       region.layout.columns[0]!.id,
       300,
+      { persist: false },
     );
   });
 

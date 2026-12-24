@@ -27,6 +27,7 @@ import type {
   CodexAppServerThreadBinding,
 } from "./session-binding.js";
 import type { CodexThreadConfigurationOptions } from "./thread-configuration-options.js";
+import { clientHistorySource } from "./thread-history.js";
 import {
   CodexThreadBindingConflictError,
   CodexThreadStartRequestError,
@@ -35,6 +36,7 @@ import type { CodexThreadLifecycleTimingTracker } from "./thread-lifecycle-timin
 import type { CodexAppServerThreadLifecycleBinding } from "./thread-lifecycle-types.js";
 import {
   buildDeveloperInstructions,
+  prepareCodexThreadPrompt,
   resolveCodexOpenClawBaseInstructions,
 } from "./thread-prompt.js";
 import {
@@ -48,6 +50,7 @@ import {
   cleanPendingSupervisionArtifacts,
   withPendingSupervisionCleanup,
 } from "./thread-supervision-cleanup.js";
+import { readCodexSupervisionHistory } from "./thread-supervision-history.js";
 import { projectBoundedCodexThreadHistory } from "./transcript-history-projection.js";
 
 type PendingSupervisionMaterializationParams = Omit<
@@ -126,26 +129,35 @@ export async function materializePendingSupervisionBranch(
   pending = await recoverPendingSupervisionArtifacts(params, pending);
   params.throwIfAborted();
 
-  const sourceResponse = await params.lifecycleTiming.measure("supervision-source-read", () =>
-    params.client.request(
-      "thread/read",
-      { threadId: pending.sourceThreadId, includeTurns: true },
-      requestOptions,
-    ),
+  const historyDeadline = performance.now() + params.appServer.requestTimeoutMs;
+  const remainingHistoryMs = () => {
+    params.throwIfAborted();
+    const timeoutMs = Math.ceil(historyDeadline - performance.now());
+    if (timeoutMs <= 0) {
+      throw new Error("Codex supervision history read timed out");
+    }
+    return timeoutMs;
+  };
+  const { thread: sourceThread } = await params.lifecycleTiming.measure(
+    "supervision-source-read",
+    () =>
+      readCodexSupervisionHistory(
+        clientHistorySource(params.client, () => ({
+          ...requestOptions,
+          timeoutMs: remainingHistoryMs(),
+        })),
+        pending.sourceThreadId,
+        { throughTurnId: pending.lastTurnId ?? null },
+      ),
   );
-  params.throwIfAborted();
-  const sourceThread = sourceResponse.thread;
-  if (sourceThread.id !== pending.sourceThreadId) {
-    throw new Error(
-      `Codex supervision source read returned ${sourceThread.id} for ${pending.sourceThreadId}`,
-    );
-  }
+  // The request waiter has a 100 ms floor. A late final page must not authorize a fork.
+  remainingHistoryMs();
   if (
     !pending.lastTurnId &&
     (sourceThread.status?.type === "active" || (sourceThread.turns?.length ?? 0) > 0)
   ) {
     throw new Error(
-      "Codex source changed after Continue; reopen the source session before sending a message",
+      "Codex source changed after Continue. This chat has a fixed, empty history. Continue in the original Codex session or start a new thread.",
     );
   }
   const history = projectBoundedCodexThreadHistory({
@@ -160,8 +172,6 @@ export async function materializePendingSupervisionBranch(
   let cleanupExpected: CodexAppServerPendingSupervisionBranch | undefined = pending;
   const trackPendingSupervisionArtifacts = async (cleanupThreadIds: string[]): Promise<void> => {
     const expected = pending;
-    // Native creation is already a fact, even if tracking never writes or throws
-    // after writing. Keep artifact ownership separate from the durable CAS snapshot.
     pending = withPendingSupervisionCleanup(pending, cleanupThreadIds);
     let updated: boolean;
     try {
@@ -218,8 +228,6 @@ export async function materializePendingSupervisionBranch(
         await attestRestrictedToolSurface(probeThreadId, probeParams.config);
       }
     } finally {
-      // Ephemeral probes have no rollout to archive. Release this physical
-      // subscription before creating any durable branch or cleanup artifact.
       await unsubscribeCodexAppServerLiveThread(
         params.client,
         probeThreadId,
@@ -247,12 +255,16 @@ export async function materializePendingSupervisionBranch(
     const nativeAttempt = { ...params.attempt, modelId: nativeModel };
     const nativeStartOptions = {
       ...params,
+      preserveNativeCollaboration: true,
       model: nativeModel,
       modelProvider: nativeModelProvider,
       nativeModelProvider,
+      preparedRuntimePrompt: prepareCodexThreadPrompt(nativeAttempt, {
+        provider: nativeModelProvider,
+        modelId: nativeModel,
+      }),
     };
     const startParams = await buildThreadStartParams(nativeAttempt, nativeStartOptions);
-    // Rendered from the probed native model, which the pre-startup estimate could not know.
     const openClawBaseInstructions = resolveCodexOpenClawBaseInstructions(
       nativeAttempt,
       nativeStartOptions,
@@ -293,8 +305,6 @@ export async function materializePendingSupervisionBranch(
           }),
         );
       } catch (error) {
-        // The fresh persistent branch has no rollout yet; delete it and
-        // retain its cleanup artifact for recovery if deletion fails.
         const finalCleanupConfirmed = await discardUnattestedCodexPluginThread({
           client: params.client,
           threadId: finalThreadId,
@@ -339,6 +349,7 @@ export async function materializePendingSupervisionBranch(
             ...params.bindingPatch,
             model: nativeModel,
             modelProvider: bindingModelProvider,
+            reasoningEffort: startResponse.reasoningEffort,
             historyCoveredThrough,
           },
         },
@@ -384,8 +395,6 @@ export async function materializePendingSupervisionBranch(
         "committing a supervised Codex branch",
       );
     }
-    // This thread now belongs to the durable binding. Later diagnostics must
-    // never route it through provisional artifact cleanup.
     bindingCommitted = true;
     params.lifecycleTiming.mark("thread-ready");
     params.lifecycleTiming.logSummary({
@@ -402,8 +411,14 @@ export async function materializePendingSupervisionBranch(
       pendingSupervisionBranch: undefined,
       model: nativeModel,
       modelProvider: bindingModelProvider,
+      reasoningEffort: startResponse.reasoningEffort,
       historyCoveredThrough,
+      admittedModelIdentity: {
+        model: startResponse.model,
+        modelProvider: startResponse.modelProvider ?? undefined,
+      },
       preparedOpenClawBaseInstructions: openClawBaseInstructions,
+      preparedInstructionSources: startResponse.instructionSources,
       lifecycle: { action: "forked" },
     };
   } catch (error) {
@@ -417,7 +432,6 @@ export async function materializePendingSupervisionBranch(
     const remaining = await cleanPendingSupervisionArtifacts(params.client, pending);
     const nextPending = withPendingSupervisionCleanup(pending, remaining);
     let cleanupStateError: unknown;
-    // A rejected tracking CAS permits artifact compensation, never a successor write.
     if (cleanupExpected && !isDeepStrictEqual(cleanupExpected, nextPending)) {
       try {
         await params.bindingStore.mutate(params.bindingIdentity, {

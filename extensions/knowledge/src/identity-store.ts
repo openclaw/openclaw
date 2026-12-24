@@ -5,6 +5,7 @@ import {
   executeSqliteQuerySync,
   getNodeSqliteKysely,
   openNodeSqliteDatabase,
+  observeSqliteConnection,
   tableExists,
   tableHasColumn,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
@@ -26,10 +27,7 @@ const unavailable = () =>
     "Knowledge identity checkpoint unavailable; preserve the database and resolve recovery before reading.",
   );
 
-/** Date unstamped stores by their tables; only a zero-byte file is new.
- * Capture its size after SQLite recovers any interrupted initialization,
- * before the migration takes the write lock. */
-const stateSchema = (empty = false): KnowledgeSchema => ({
+export const stateSchema = (empty = false): KnowledgeSchema => ({
   store: "state",
   steps: [
     {
@@ -79,8 +77,6 @@ const stateSchema = (empty = false): KnowledgeSchema => ({
           PRIMARY KEY(scope,request,offset)
         ) STRICT;`),
     },
-    // Writer attribution: the agent that published a revision. Stores are
-    // shared, so the partition no longer implies the author.
     { version: 5, apply: (db) => db.exec("ALTER TABLE history ADD COLUMN agent_id TEXT") },
   ],
   detect: (db) => {
@@ -100,18 +96,21 @@ const stateSchema = (empty = false): KnowledgeSchema => ({
   },
 });
 
-// Additive operational tables and indexes outside the versioned schema, so
-// older plugin versions keep opening the store and ignore what they do not use.
-// Lifecycle guards and keyword withdrawals are durable safeguards; keyword
-// state, the recent_* projection and session activity are derived caches their
-// readers repair. Per-binding FTS tables are created by keyword search, since
-// their names depend on the binding. The activity projection joins exact
-// publication snapshots to history; without history_record_snapshot every
-// published record scans the entire history table again. Per-record
-// latest-writer lookups need (scope,id,sequence); otherwise the planner walks
-// the scope's whole history backwards for each record.
 function installAdditiveTables(db: DatabaseSync): void {
-  db.exec(`CREATE INDEX IF NOT EXISTS history_record_snapshot ON history(scope,id,hash,revision,provenance,sequence);
+  db.exec(`CREATE INDEX IF NOT EXISTS mutations_unsettled ON mutations(scope) WHERE state!='published';
+    CREATE TABLE IF NOT EXISTS claim_publications_v1 (
+      scope TEXT NOT NULL, request TEXT NOT NULL, publication TEXT NOT NULL, ordinal INTEGER NOT NULL, plan TEXT,
+      PRIMARY KEY(scope,request), UNIQUE(scope,publication,ordinal)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS claim_git_originals_v1 (
+      scope TEXT NOT NULL, token TEXT NOT NULL, hash TEXT NOT NULL, part INTEGER NOT NULL, data BLOB NOT NULL,
+      PRIMARY KEY(scope,token,hash,part)
+    ) STRICT;
+    CREATE TRIGGER IF NOT EXISTS release_claim_git_originals_v1 AFTER UPDATE OF state ON git_jobs
+      WHEN NEW.state='committed' BEGIN
+        DELETE FROM claim_git_originals_v1 WHERE scope=NEW.scope AND token=NEW.token;
+      END;
+    CREATE INDEX IF NOT EXISTS history_record_snapshot ON history(scope,id,hash,revision,provenance,sequence);
     CREATE INDEX IF NOT EXISTS history_scope_sequence ON history(scope,sequence);
     CREATE INDEX IF NOT EXISTS history_record_sequence ON history(scope,id,sequence);
     CREATE TABLE IF NOT EXISTS lifecycle_guards_v1 (binding TEXT NOT NULL, id TEXT NOT NULL, lifecycle TEXT NOT NULL, metadata TEXT NOT NULL, PRIMARY KEY(binding,id)) STRICT;
@@ -132,25 +131,109 @@ function installAdditiveTables(db: DatabaseSync): void {
       record_id TEXT NOT NULL, revision INTEGER NOT NULL,
       UNIQUE(scope,agent_id,session_id,call_id,operation,action,record_id,revision)
     ) STRICT;
-    CREATE INDEX IF NOT EXISTS session_activity_session ON session_activity(scope,agent_id,session_key,session_id,sequence);`);
+    CREATE INDEX IF NOT EXISTS session_activity_session ON session_activity(scope,agent_id,session_key,session_id,sequence);
+    CREATE TABLE IF NOT EXISTS scribe_checkpoints_v1 (
+      scope TEXT NOT NULL, agent_id TEXT NOT NULL, scribe TEXT NOT NULL, key TEXT NOT NULL,
+      state TEXT NOT NULL, updated_at INTEGER NOT NULL, expires_at INTEGER,
+      PRIMARY KEY(scope,agent_id,scribe,key)
+    ) STRICT;`);
 }
 
-/** Physical databases (device:inode) this thread has admitted. */
 const admitted = new Set<string>();
 
-/** Short-lived connections: no native handles survive a query or plugin reload.
- * Schema, index and table checks run once per physical database per thread,
- * not per connection. */
 export class SqliteIdentityStore implements IdentityStore {
-  constructor(private readonly filename: string) {}
+  private readonly keepOpenMs: number;
+  private retained?: {
+    db: DatabaseSync;
+    dev: number;
+    ino: number;
+    timer?: ReturnType<typeof setTimeout>;
+  };
+  private activeDepth = 0;
+  constructor(
+    private readonly filename: string,
+    options?: { keepOpenMs?: number },
+  ) {
+    this.keepOpenMs = Math.max(0, options?.keepOpenMs ?? 0);
+  }
+  close(): void {
+    const retained = this.retained;
+    this.retained = undefined;
+    if (!retained) {
+      return;
+    }
+    if (retained.timer) {
+      clearTimeout(retained.timer);
+      retained.timer = undefined;
+    }
+    if (retained.db.isOpen) {
+      retained.db.close();
+    }
+  }
+  private scheduleIdleClose(): void {
+    const retained = this.retained;
+    if (!retained || this.keepOpenMs <= 0 || this.activeDepth > 0) {
+      return;
+    }
+    if (retained.timer) {
+      clearTimeout(retained.timer);
+    }
+    retained.timer = setTimeout(() => {
+      if (this.retained === retained && this.activeDepth === 0) {
+        this.close();
+      }
+    }, this.keepOpenMs);
+    retained.timer.unref?.();
+  }
   withDatabase<T>(run: (db: DatabaseSync) => T): T {
-    let created = false;
     try {
-      // Operational state is outside the editable vault. Reject link aliases;
-      // the parent must already exist and be selected by operator configuration.
       if (realpathSync(path.dirname(this.filename)) !== path.dirname(this.filename)) {
+        this.close();
         throw unavailable();
       }
+    } catch {
+      this.close();
+      throw unavailable();
+    }
+    const existing = this.retained;
+    if (existing) {
+      let currentStat: ReturnType<typeof lstatSync> | undefined;
+      try {
+        currentStat = lstatSync(this.filename);
+      } catch {
+        currentStat = undefined;
+      }
+      if (
+        currentStat &&
+        currentStat.isFile() &&
+        !currentStat.isSymbolicLink() &&
+        currentStat.nlink === 1 &&
+        currentStat.dev === existing.dev &&
+        currentStat.ino === existing.ino &&
+        existing.db.isOpen &&
+        admitted.has(`${currentStat.dev}:${currentStat.ino}`) &&
+        isKnowledgeSchemaCurrent(existing.db, stateSchema())
+      ) {
+        if (existing.timer) {
+          clearTimeout(existing.timer);
+          existing.timer = undefined;
+        }
+        this.activeDepth += 1;
+        try {
+          return run(existing.db);
+        } finally {
+          this.activeDepth -= 1;
+          if (!existing.db.isOpen || existing.db.isTransaction) {
+            this.close();
+          } else {
+            this.scheduleIdleClose();
+          }
+        }
+      }
+      this.close();
+    }
+    let created = false;
+    try {
       const fd = openSync(
         this.filename,
         constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW,
@@ -168,28 +251,40 @@ export class SqliteIdentityStore implements IdentityStore {
     if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1) {
       throw unavailable();
     }
-    const db = openNodeSqliteDatabase(this.filename, { timeout: BUSY_TIMEOUT_MS });
+    const db = observeSqliteConnection(
+      openNodeSqliteDatabase(this.filename, { timeout: BUSY_TIMEOUT_MS }),
+    );
+    let verifiedIdentity: { dev: number; ino: number } | undefined;
+    this.activeDepth += 1;
     try {
       const current = isKnowledgeSchemaCurrent(db, stateSchema());
       const after = lstatSync(this.filename);
       if (before.dev !== after.dev || before.ino !== after.ino || after.nlink !== 1) {
         throw unavailable();
       }
-      // A replaced or restored file usually has a new inode and is admitted
-      // again. Filesystems recycle freed inodes, so an admitted inode must
-      // also still carry the current stamp; a stale or new file is re-admitted.
       const physical = `${after.dev}:${after.ino}`;
       if (created || !admitted.has(physical) || !current) {
         this.admit(db, created, after.size === 0);
         admitted.add(physical);
       }
+      verifiedIdentity = { dev: after.dev, ino: after.ino };
       return run(db);
     } finally {
-      db.close();
+      this.activeDepth -= 1;
+      if (
+        verifiedIdentity &&
+        this.keepOpenMs > 0 &&
+        !this.retained &&
+        db.isOpen &&
+        !db.isTransaction
+      ) {
+        this.retained = { db, dev: verifiedIdentity.dev, ino: verifiedIdentity.ino };
+        this.scheduleIdleClose();
+      } else if (db.isOpen) {
+        db.close();
+      }
     }
   }
-  // Bring one physical database to the current schema, indexes and tables.
-  // Each statement commits on its own, so admission never rolls back with run().
   private admit(db: DatabaseSync, created: boolean, empty: boolean) {
     try {
       ensureKnowledgeSchema(db, stateSchema(empty));
@@ -222,7 +317,6 @@ export class SqliteIdentityStore implements IdentityStore {
   }
 }
 
-/** Record an identity checkpoint unless one already exists; true when this call wrote it. */
 export function registerIdentity(db: DatabaseSync, key: string, manifest: string): boolean {
   const result = executeSqliteQuerySync(
     db,

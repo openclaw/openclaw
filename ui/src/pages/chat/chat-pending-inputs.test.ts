@@ -9,7 +9,7 @@ import type {
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { createChatSubmissions } from "../../app/chat-submissions.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
-import * as outboxPayloadStore from "../../lib/chat/outbox-payload-store.runtime.ts";
+import * as payloadRead from "../../lib/chat/outbox-payload-read.runtime.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import {
   captureChatOutboxAdmission,
@@ -21,6 +21,7 @@ import { loadChatHistory } from "./chat-history.ts";
 import { expectRequestCounts, makeChatHost, requestCalls } from "./chat-host.test-support.ts";
 import { admitQueuedMessageForSession } from "./chat-outbox-admission.test-support.ts";
 import { createTestPageState } from "./chat-page-state.test-support.ts";
+import { buildPendingInputItems } from "./chat-pending-input-presentation.ts";
 import {
   input,
   makeChatPageHost,
@@ -28,20 +29,18 @@ import {
   sessionId,
   sessionKey,
 } from "./chat-pending-inputs.test-support.ts";
-import {
-  applyChatPendingInputs,
-  buildPendingInputItems,
-  getChatPendingInputs,
-} from "./chat-pending-inputs.ts";
+import { applyChatPendingInputs, getChatPendingInputs } from "./chat-pending-inputs.ts";
 import { readChatQueueForScope } from "./chat-queue.ts";
 import { retireDeliveredQueuedUserTurn } from "./chat-send-support.ts";
 import { handlePageGatewayEvent } from "./chat-state-events.test-support.ts";
 import { buildChatItems } from "./chat-thread-build.ts";
+import { nativeMessage, untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import { resetChatThreadState } from "./chat-thread.ts";
 import { loadChatComposerState } from "./composer-draft-storage.ts";
 import { admitChatSubmission, reduceChatSessionProjection } from "./history-merge.ts";
 import { installOutboxBrowserStorage } from "./outbox-browser.test-support.ts";
 import { prepareOutboxPayload } from "./outbox-payloads.ts";
+import { adoptStartedChatRun } from "./run-lifecycle.ts";
 import {
   applyChatCacheSnapshot,
   cacheChatSessionSnapshot,
@@ -129,6 +128,28 @@ afterEach(() => {
 });
 
 describe("server-owned pending input display", () => {
+  it("releases only the optimistic run parked behind an automation", () => {
+    const host = createTestPageState(makeChatHost(pendingScope));
+    adoptStartedChatRun(host, "human", 100);
+    const queued = { ...input, state: "queued", queued: true } as const;
+    applyChatPendingInputs(host, {
+      waitingFor: "automation",
+      items: [{ ...queued, runId: "other" }],
+      total: 1,
+      queuedCount: 1,
+    });
+    expect(host.chatRunId).toBe("human");
+    applyChatPendingInputs(host, {
+      waitingFor: "automation",
+      items: [{ ...queued, runId: "human" }],
+      total: 1,
+      queuedCount: 1,
+    });
+    expect(host.chatRunId).toBeNull();
+    expect(getChatPendingInputs(host)?.queuedInputs).toMatchObject([
+      { runId: "human", waitingFor: "automation" },
+    ]);
+  });
   it("publishes custody changes through the run projection while retaining the pending view", () => {
     const rendered: (readonly string[])[] = [];
     const { host, dispose } = createRoot((stop) => {
@@ -157,13 +178,48 @@ describe("server-owned pending input display", () => {
 
   it("keeps legacy interrupted custody out of the conversation", () => {
     expect(buildPendingInputItems([{ ...input, state: "interrupted" }])).toEqual([]);
-    const items = buildPendingInputItems(
-      [{ ...input, state: "queued", runId: undefined }],
-      [],
-      true,
-    );
+    const items = buildPendingInputItems([{ ...input, state: "queued", runId: undefined }], {
+      workerSetupPending: true,
+    });
     expect(items.some((item) => item.kind === "message")).toBe(true);
     expect(noticeText(items)).toEqual([]);
+  });
+
+  it("shows one recovery notice for input that never reached history", () => {
+    const failed = { ...input, endCause: "failed" as const };
+    const failure = (runId: string) => ({
+      role: "custom",
+      content: "Request failed.",
+      timestamp: 110,
+      openclawRunError: { runId, summary: "Request failed." },
+      __openclaw: { id: `${runId}:failure`, seq: 1, runId },
+    });
+    const options = { pendingInputs: [failed], canResend: true };
+    const items = threadItems({
+      ...options,
+      messages: [failure(input.runId!), failure("another-run")],
+    });
+    expect(items.filter((item) => item.kind === "notice").map((item) => item.text)).toEqual([
+      "This message could not be started. Send it again.",
+      "Request failed.",
+    ]);
+    expect(
+      items.some((item) => item.kind === "notice" && item.retiredPendingInput?.id === input.id),
+    ).toBe(true);
+    const admitted = threadItems({
+      ...options,
+      messages: [
+        userMessage("Committed input", {
+          id: input.id,
+          seq: 1,
+          idempotencyKey: `${input.runId}:user`,
+        }),
+        failure(input.runId!),
+      ],
+    });
+    expect(admitted.filter((item) => item.kind === "notice")).toEqual([
+      expect.objectContaining({ runError: expect.objectContaining({ runId: input.runId }) }),
+    ]);
   });
 
   it("keeps cached local submissions available after pane remount", async () => {
@@ -308,6 +364,51 @@ describe("server-owned pending input display", () => {
     expectReceiptQuery(host, ["source-50"]);
   });
 
+  it.each([true, false])(
+    "refreshes the off-page wait reason (visible queue entry: %s)",
+    (visible) => {
+      const host = createTestPageState(makeChatHost(pendingScope));
+      const older = {
+        ...input,
+        id: "older",
+        runId: "older",
+        queued: true,
+        state: "queued",
+      } as const;
+      const newer = {
+        ...input,
+        id: "newer",
+        runId: "newer",
+        queued: true,
+        state: "queued",
+      } as const;
+      applyChatPendingInputs(host, {
+        items: [older],
+        total: 1,
+        queuedCount: 1,
+        waitingFor: "automation",
+      });
+      applyChatPendingInputs(
+        host,
+        {
+          items: [visible ? newer : { ...newer, state: "cancelled", queued: undefined }],
+          total: 2,
+          queuedCount: visible ? 2 : 1,
+          nextBefore: 2,
+        },
+        {
+          receipts: [{ runId: "older", state: "pending", queued: true }],
+          queriedRunIds: ["older"],
+        },
+      );
+      const retained = getChatPendingInputs(host)?.queuedInputs.find(
+        (item) => item.runId === "older",
+      );
+      expect(retained?.queued).toBe(true);
+      expect(retained?.waitingFor).toBeUndefined();
+    },
+  );
+
   it("keeps an off-page live queue in a full receipt request", async () => {
     const host = makeChatHost({
       ...pendingScope,
@@ -365,16 +466,14 @@ describe("server-owned pending input display", () => {
       const acceptedPage =
         custody === "consumed"
           ? emptyPage
-          : pendingPage(custody, {
-              role: "user",
-              content: "Keep my accepted input",
-              timestamp: 90,
-              __openclaw: {
+          : pendingPage(
+              custody,
+              nativeMessage("user", "Keep my accepted input", 90, {
                 id: `pending:${input.id}`,
                 senderName: "Authoritative Author",
                 media: [{ url: "media://inbound/initial.png", contentType: "image/png" }],
-              },
-            });
+              }),
+            );
       const receipts =
         custody === "consumed"
           ? [
@@ -466,7 +565,6 @@ describe("server-owned pending input display", () => {
       expect(host.chatToolMessages).toEqual([tool]);
       const displayed = getChatPendingInputs(host)?.page;
       expect(displayed).toEqual(acceptedPage);
-      // Empty later snapshots and a fresh pane must not turn retained image bytes back into input.
       reduceChatSessionProjection(
         host,
         { type: "snapshotLoaded", messages: history },
@@ -478,17 +576,14 @@ describe("server-owned pending input display", () => {
         false,
       );
       expect(remounted.chatMessages).toEqual([]);
-      // Retirement does not hide distinct or uncorrelated server-owned inputs.
       const otherInputs = ["other-accepted-source", undefined].map((runId) => ({
         id: `other-${runId ?? "uncorrelated"}`,
         acceptedAt: input.acceptedAt,
         state: input.state,
         runId,
-        message: {
-          role: "user",
-          content: "Keep my accepted input",
-          __openclaw: { media: [{ url: "media://inbound/another.png" }] },
-        },
+        message: untimedMessage("user", "Keep my accepted input", {
+          media: [{ url: "media://inbound/another.png" }],
+        }),
       }));
       applyChatPendingInputs(host, {
         ...acceptedPage,
@@ -519,32 +614,35 @@ describe("server-owned pending input display", () => {
     },
   );
 
-  it.each(["send", "agent.run.started", "agent.input.steering", "agent.input.settled"])(
-    "refreshes accepted inputs on %s while a retained pane is running",
-    async (reason) => {
-      const host = makeChatPageHost({
-        ...pendingScope,
-        chatRunId: "active-run",
-        chatStream: "Live output",
-        requestHandlers: {
-          "chat.history": historyPage([], page, { sessionInfo: activeSession }),
-        },
-      });
-      applyChatPendingInputs(host, { items: [], total: 0 });
-      handlePageGatewayEvent(
-        host,
-        {
-          type: "event",
-          event: "sessions.changed",
-          payload: { sessionKey, agentId: "main", reason, hasActiveRun: true },
-        },
-        () => false,
-      );
-      await vi.waitFor(() => expect(getChatPendingInputs(host)?.page).toEqual(page));
-      expect(host).toMatchObject({ chatRunId: "active-run", chatStream: "Live output" });
-      expect(requestCalls(host.request, "chat.history")).toHaveLength(1);
-    },
-  );
+  it.each([
+    "send",
+    "agent.run.started",
+    "agent.input.queued",
+    "agent.input.steering",
+    "agent.input.settled",
+  ])("refreshes accepted inputs on %s while a retained pane is running", async (reason) => {
+    const host = makeChatPageHost({
+      ...pendingScope,
+      chatRunId: "active-run",
+      chatStream: "Live output",
+      requestHandlers: {
+        "chat.history": historyPage([], page, { sessionInfo: activeSession }),
+      },
+    });
+    applyChatPendingInputs(host, { items: [], total: 0 });
+    handlePageGatewayEvent(
+      host,
+      {
+        type: "event",
+        event: "sessions.changed",
+        payload: { sessionKey, agentId: "main", reason, hasActiveRun: true },
+      },
+      () => false,
+    );
+    await vi.waitFor(() => expect(getChatPendingInputs(host)?.page).toEqual(page));
+    expect(host).toMatchObject({ chatRunId: "active-run", chatStream: "Live output" });
+    expect(requestCalls(host.request, "chat.history")).toHaveLength(1);
+  });
 
   it.each(["active-run", null])(
     "supersedes a stale custody read when a user input promotes with local run %s",
@@ -695,7 +793,7 @@ describe("server-owned pending input display", () => {
         : undefined;
       if (reference && payloadOwner) {
         sessionStorage.setItem("openclaw.control.outboxTab.v1", reference.tabId);
-        const stored = await outboxPayloadStore.readOutboxPayload(payloadOwner, reference);
+        const stored = await payloadRead.readOutboxPayload(payloadOwner, reference);
         if (stored.status !== "ready") {
           throw new Error(`Expected stored custody bytes: ${stored.reason}`);
         }
@@ -715,7 +813,7 @@ describe("server-owned pending input display", () => {
       expect(getChatPendingInputs(host)?.page).toEqual(acceptedPage);
       if (reference && payloadOwner) {
         await vi.waitFor(async () => {
-          expect(await outboxPayloadStore.readOutboxPayload(payloadOwner, reference)).toEqual({
+          expect(await payloadRead.readOutboxPayload(payloadOwner, reference)).toEqual({
             status: "failed",
             reason: "missing",
           });

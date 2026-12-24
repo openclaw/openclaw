@@ -83,7 +83,6 @@ it.each([1440, 1366, 768, 390])(
     const { panel, main, content, hero, sidebar } = geometry();
     await expect.poll(() => main.contains(panel)).toBe(true);
     const columns = getComputedStyle(content).gridTemplateColumns.split(/\s+/u);
-    // One column lays the main column's sections out directly in the content grid.
     const column = columns.length === 2 ? main : content;
     await expect
       .poll(() =>

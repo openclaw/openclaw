@@ -9,8 +9,11 @@ import { parse } from "yaml";
 import { createCommandTest, type CommandFixture } from "../helpers/command-fixture.js";
 import { readCiCheckoutStep, renderGitTestClock } from "./ci-checkout.test-support.js";
 import { runCiGitStep, type FetchResult } from "./ci-git-owner.test-support.js";
+import {
+  gitPathShimShellPrelude,
+  resolveGitOutsideFixtures,
+} from "./git-path-shim.test-support.js";
 
-// Each case owns its checkout and process trees; bound subprocess pressure on CI.
 beforeAll(() => {
   vi.setConfig({ maxConcurrency: 2 });
   return () => vi.resetConfig();
@@ -79,7 +82,6 @@ const authCleanupArgs = [
 function ancestryGitEnv(): NodeJS.ProcessEnv {
   return {
     ...process.env,
-    // Detached Git maintenance can keep writing after the fixture starts cleanup.
     GIT_CONFIG_PARAMETERS:
       `${process.env.GIT_CONFIG_PARAMETERS ?? ""} 'maintenance.auto=false' 'gc.auto=0'`.trim(),
   };
@@ -196,12 +198,13 @@ function writeGitProxy(
   body: string,
 ): { binDir: string; realGit: string } {
   const binDir = join(fixture.root, name);
-  const realGit = spawnSync("which", ["git"], { encoding: "utf8" }).stdout.trim();
+  const realGit = resolveGitOutsideFixtures();
   mkdirSync(binDir);
   writeFileSync(
     join(binDir, "git"),
     `#!/usr/bin/env bash
 set -euo pipefail
+${gitPathShimShellPrelude()}
 ${body}
 `,
   );
@@ -318,9 +321,6 @@ releasePolicyIt(
   ({ command }) => {
     const fixture = createAncestryFixture(command, 8, 1000);
     const marker = join(fixture.root, "count-observed");
-    // Git can replace shallow cuts when it reaches merged history, making fewer
-    // commits visible even though the frontier changed. Replay that observed
-    // count transition while keeping fetches and the final ancestry proof real.
     const proxy = writeGitProxy(
       fixture,
       "non-monotonic-count-git",
@@ -344,6 +344,28 @@ exec "$REAL_GIT" "$@"`,
   },
 );
 
+releasePolicyIt(
+  "recovers stalled shallow hydration without changing the pinned ancestry proof",
+  ({ command }) => {
+    const fixture = createAncestryFixture(command, 8, 220);
+    const proxy = writeGitProxy(
+      fixture,
+      "recoverable-no-progress-git",
+      `if [[ " $* " == *" fetch "* && " $* " == *" --deepen=128 "* ]]; then
+  exit 0
+fi
+exec "$REAL_GIT" "$@"`,
+    );
+    const checkout = cloneAncestrySource(fixture, "checkout");
+    expectPolicySuccess(
+      runReleaseAncestry(checkout, "merge-base", proxyEnvironment(proxy)),
+      "merge-base",
+    );
+    expect(fixtureGit(checkout, ["rev-parse", "--is-shallow-repository"])).toBe("false");
+    expect(fixtureGit(checkout, ["rev-parse", remoteMain])).toBe(fixture.target);
+  },
+);
+
 releasePolicyIt.for([false, true])(
   "rejects unprovable release history (stalled=%s)",
   (stalled, { command }) => {
@@ -352,7 +374,7 @@ releasePolicyIt.for([false, true])(
       ? writeGitProxy(
           fixture,
           "no-progress-git",
-          `if [[ " $* " == *" fetch "* && " $* " == *" --deepen=128 "* ]]; then
+          `if [[ " $* " == *" fetch "* && ( " $* " == *" --deepen=128 "* || " $* " == *" --unshallow "* ) ]]; then
   exit 0
 fi
 exec "$REAL_GIT" "$@"`,
@@ -418,7 +440,6 @@ releasePolicyIt.for([
   },
 );
 
-// Ask Bash to decode the source independently of the generator and fixture codec.
 it("keeps exactly one byte-identical generated CI owner", () => {
   const workflow = readFileSync(".github/workflows/ci.yml", "utf8");
   const source = readFileSync(".github/actions/git-owner/owner.py", "utf8");
@@ -455,7 +476,6 @@ it("launches the Windows checkout owner below the native command-line limit", ({
   );
   expect(source).not.toBe(checkout);
   const result = spawnSync("bash", ["--noprofile", "--norc", "-e"], {
-    // Git for Windows prepends its tools; restore the Python probe boundary inside Bash.
     input:
       (process.platform === "win32"
         ? 'export PATH="$(cygpath -u "$OWNER_PROBE_BIN"):$PATH"\n'
@@ -475,7 +495,6 @@ it("launches the Windows checkout owner below the native command-line limit", ({
   expect(args.join(" ").length).toBeLessThan(1_024);
   const materialized = readFileSync(join(runnerTemp, "ci-git-owner.py"), "utf8");
   expect(materialized).toBe(owner);
-  // Fixed padding keeps the oversized-source regression meaningful if the owner shrinks.
   expect(materialized.length + (materialized.match(/"/gu)?.length ?? 0) + 2).toBeGreaterThan(
     32_767,
   );
@@ -624,7 +643,6 @@ it.for([
       join(fixtureOwnerPath, "owner.py"),
       readFileSync(join(actionPath, "../git-owner/owner.py")),
     );
-    // Intercept the public policy boundary without a batch layer altering native Git arguments.
     writeFileSync(
       join(fixtureActionPath, "policy.py"),
       `import json, os, runpy
@@ -699,7 +717,6 @@ runpy.run_path(os.environ["BASE_REAL_POLICY_PATH"], run_name="__main__")
     }
     expect(localProbe().status).toBe(0);
     expect(fixtureGit(checkout, ["diff", "--name-only", baseSha, "HEAD"])).toBe("fixture.txt");
-    // Normal downstream reads must still hydrate historical blobs after local-only probes.
     expect(fixtureGit(checkout, ["show", `${baseSha}:fixture.txt`])).toBe(
       shallow ? "fixture 0" : "remote update",
     );
@@ -1004,7 +1021,6 @@ posixIt.for([
   async ({ label: _label, code, ...options }, { signal }) => {
     const report = await sanity(signal, options);
     if (code === "launcher") {
-      // Bash versions differ for a found executable whose interpreter is missing.
       expect([126, 127], report.output).toContain(report.code);
     } else {
       expect(report.code, report.output).toBe(code);
@@ -1148,7 +1164,6 @@ posixIt(
   },
 );
 
-// The shared owner fences ordinary calls; push has its own typed recovery boundary.
 posixIt.for(["cleanup-failure", "cancel"] as const)(
   "generated publisher push %s is terminal before any continuation",
   { timeout: 55_000 },

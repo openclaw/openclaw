@@ -59,7 +59,6 @@ test("visibly settles a message-tool-only Telegram turn after a provider failure
     if (isModelRequest) {
       providerBodies.push(body);
     }
-    // Allow one retry of the current user turn, then advertise an outage beyond recovery.
     const retryHint =
       !isModelRequest || providerBodies.length > 1 ? "; Retry-After: 120 seconds" : "";
     writeJson(res, 500, { error: { message: `${RAW_ERROR_DETAIL}${retryHint}` } });

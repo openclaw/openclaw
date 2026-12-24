@@ -68,11 +68,6 @@ export function validateReleaseValidationCampaignArtifact(
   },
 ): ReleaseValidationCampaignArtifact;
 
-/**
- * Structural subset of the Actions-provided Octokit client this publisher uses.
- * Declared locally so the script keeps a real contract without depending on
- * Octokit's generated types from a plain-Node script surface.
- */
 export type ReleaseValidationCampaignGitHubClient = {
   paginate(
     method: CampaignIssuesApi["listForRepo"],

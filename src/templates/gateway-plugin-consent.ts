@@ -12,7 +12,6 @@ export class TemplateGatewayConsentError extends Error {
   }
 }
 
-/** Bind the browser's reviewed plugin facts to the immutable Add/Update plan. */
 export function bindTemplatePluginInstallConsent(
   reviews: readonly TemplatePluginReview[],
   acknowledgements: readonly TemplatePluginAcknowledgement[] | undefined,
@@ -25,7 +24,7 @@ export function bindTemplatePluginInstallConsent(
       ? required.map((review) => {
           if (review.riskWarning) {
             throw new TemplateGatewayConsentError(
-              `Plugin ${review.ref} needs approval before this Template can be installed.`,
+              `Plugin ${review.source === "bundled" ? review.path : review.ref} needs approval before this Template can be installed.`,
             );
           }
           return {

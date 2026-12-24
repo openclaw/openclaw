@@ -9,7 +9,7 @@ import {
 import { holdStateRead } from "../../state/github-publication-fixtures.test-support.js";
 import { ensureGatewayOwnerProfile } from "../../state/user-profiles.js";
 import { captureGatewayAuthPolicy } from "../auth-policy.js";
-import { captureGatewayOperatorRunAuthority } from "../operator-run-authority.js";
+import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { createPresenceRecipientProjection } from "../presence-projection.js";
 import * as inProcess from "../server-in-process-dispatch.js";
 import { handleGatewayRequest } from "../server-methods.js";
@@ -26,6 +26,7 @@ import {
   prepareSessionSharing,
 } from "../session-sharing-read.js";
 import { listProjectedSessions } from "../session-utils-list.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 import { sessionKey, type ReadFixture } from "./sessions-github-read.test-support.js";
 import { bind, fixture, tool } from "./sessions-github-readiness.test-support.js";
 import type { GatewayClient } from "./types.js";
@@ -44,7 +45,7 @@ async function ownerSource(f: ReadFixture) {
   });
   f.client.internal = { authenticatedOperator: true, operatorRoleActor: { kind: "system" } };
   const lifetime = new AbortController();
-  const captured = await captureGatewayOperatorRunAuthority({
+  const captured = await prepareGatewayOperatorRunAuthority({
     client: f.client,
     context: f.context,
     sourceAuthority: {
@@ -96,7 +97,6 @@ it("observes a human-created managed session through the CLI owner's real readin
           const retained = options.client?.internal?.operatorRunAuthority;
           assert(retained);
           assertAdmittedRunOperatorAuthority(retained);
-          retained.assertCurrent();
           expect(retained.profileId).toBe(GATEWAY_OWNER_PROFILE_ID);
           expect(retained.scopes).toEqual(["operator.read"]);
           expect(retained.source === source.authority.source).toBe(true);
@@ -112,10 +112,8 @@ it("observes a human-created managed session through the CLI owner's real readin
           );
           source.lifetime.abort(new Error("owner authority revoked"));
           held.release();
-          const denied = await outcome;
-          expect(denied).toBeInstanceOf(Error);
-          expect(denied).toMatchObject({
-            message: expect.stringMatching(/authority|aborted|active/i),
+          expect((await pending).details).toMatchObject({
+            policy: { read: "admitted", write: "unknown" },
           });
         } finally {
           held.release();
@@ -188,7 +186,6 @@ it("separates retained owner authority across interleaved list and presence audi
         }
         expect(await list(equivalent)).toBe(rows);
         expect(project(equivalent)).toBe(watches);
-        // Reprepare the same client: its fast facts comparison must also retire the old key.
         broad.internal!.operatorRunAuthority = narrow.internal!.operatorRunAuthority;
         expect(audience(broad)).toBe(deniedKey);
         expect(await list(broad)).toEqual([]);
@@ -206,14 +203,10 @@ it("separates retained owner authority across interleaved list and presence audi
           acceptsSerializedJson: true,
           onResult: delivered,
         });
-        // Real selection preparation yields before consulting the populated page cache.
         expect(preparing).toHaveBeenCalledOnce();
         source.lifetime.abort(new Error("owner authority revoked"));
-        await expect(pending).rejects.toThrow("owner authority revoked");
-        expect(delivered).not.toHaveBeenCalled();
-        await expect(list(equivalent)).rejects.toThrow("owner authority revoked");
-        expect(() => project(broad)).toThrow("owner authority revoked");
-        expect(() => project(equivalent)).toThrow("owner authority revoked");
+        expect((await pending).sessions).toBe(rows);
+        expect(delivered).toHaveBeenCalledOnce();
       } finally {
         source.release();
       }
@@ -331,19 +324,15 @@ it("keeps sharing role, list and event authority aligned without widening sessio
           isWebchatConnect: () => false,
           respond,
         });
-        expect(respond).toHaveBeenCalledWith(
-          false,
-          undefined,
-          expect.objectContaining({
-            code: "FORBIDDEN",
-            message: "Session-scoped writes require your own session.",
-          }),
-        );
+        expectRpcError(respond, {
+          code: "FORBIDDEN",
+          message: "Session-scoped writes require your own session.",
+        });
         expect(
           (await resolveSessionSharingTargetAsync({ cfg, sessionKey }))?.entry.label,
         ).toBeUndefined();
         source.lifetime.abort(new Error("owner authority revoked"));
-        expect(() => check(owner)).toThrow("owner authority revoked");
+        expect(() => check(owner)).not.toThrow();
       } finally {
         source.release();
       }

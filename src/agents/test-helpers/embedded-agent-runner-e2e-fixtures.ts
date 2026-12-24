@@ -31,7 +31,6 @@ export async function cleanupEmbeddedAgentRunnerTestWorkspace(
   if (!workspace) {
     return;
   }
-  // Join SQLite owners before removing their files without eagerly loading the runtime.
   const { closeOpenClawAgentDatabasesAsync } =
     await import("../../state/openclaw-agent-db-lifecycle.js");
   await closeOpenClawAgentDatabasesAsync(workspace.tempRoot);
@@ -40,6 +39,16 @@ export async function cleanupEmbeddedAgentRunnerTestWorkspace(
 
 function mockModel(id: string, name: string) {
   return { ...catalogModel(id, name), contextWindow: 16_000, maxTokens: 2048 };
+}
+
+export function reasoningRetryCapabilities(retryLevel: "minimal" | "low" = "minimal") {
+  return {
+    reasoning: true,
+    compat: {
+      thinkingLevels: ["off", retryLevel, "high"],
+      supportedReasoningEfforts: ["none", retryLevel, "high"],
+    },
+  };
 }
 
 export function createEmbeddedAgentRunnerOpenAiConfig(modelIds: string[]): OpenClawConfig {
@@ -95,7 +104,6 @@ export function makeEmbeddedRunnerAttempt(
     messagesSnapshot: [],
     assistantTexts: [],
     lastAssistant: undefined,
-    // Explicit undefined overrides still represent an attempt that produced no response.
     currentAttemptAssistant: overrides.lastAssistant,
     replayMetadata:
       overrides.replayMetadata ??
