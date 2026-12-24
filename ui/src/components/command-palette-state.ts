@@ -74,6 +74,7 @@ type SessionSearchStatus =
   | "finding"
   | "related"
   | "model"
+  | "platform"
   | "storage"
   | "busy"
   | "documents"
@@ -817,6 +818,7 @@ export class CommandPaletteState {
           const reason = asNullableRecord(asNullableRecord(error)?.details)?.relatedChats;
           this.sessionSearchStatus =
             reason === "model" ||
+            reason === "platform" ||
             reason === "storage" ||
             reason === "busy" ||
             reason === "documents"

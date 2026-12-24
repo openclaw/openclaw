@@ -142,7 +142,7 @@ async function embed(text: string) {
   }
 }
 let count = 0;
-process.on("message", async (texts: string[]) => {
+async function encode(texts: string[]) {
   const vectors: Float32Array[] = [];
   for (const text of texts) {
     vectors.push(await embed(text));
@@ -151,4 +151,7 @@ process.on("message", async (texts: string[]) => {
     }
   }
   process.send?.({ model, vectors });
+}
+process.on("message", (texts: string[]) => {
+  void encode(texts).catch(() => process.exit(1));
 });

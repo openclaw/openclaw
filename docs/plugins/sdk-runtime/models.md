@@ -13,6 +13,9 @@ Call a model, resolve model-selection policy, and resolve provider auth without 
 ## Local embeddings
 
 With [Local embeddings](/concepts/experimental-features#local-embeddings) enabled in Labs, the host can rank text across languages locally.
+
+Turning this on downloads [hs-embed-1 and its tokenizer](https://huggingface.co/hindsight-ai/hs-embed-1/tree/241c31fa81801ed1fedc5370a008b89d8ccba025) (187 MB) and the [ONNX runtime](https://registry.npmjs.org/onnxruntime-node/1.31.1) and supporting files (116 MB, checked 2026-12-24). Use an Apple silicon Mac or a supported Linux or Windows computer with an x64 or Arm64 processor. Allow access to `huggingface.co` and `registry.npmjs.org` for the download. OpenClaw checks the files before using them. Chat search and plugin comparisons run locally.
+
 Pass only documents the caller can read. Check access again before showing a result.
 
 ```ts
@@ -31,7 +34,7 @@ disabled, busy, unavailable or cancelled through `signal`. Cancelling a call
 can leave a shared download running. A retired plugin can no longer use the
 capability. Its calls can reject, so discard the handle on shutdown.
 
-OpenClaw keeps document digests and vectors in memory only. Deleting or resetting a chat removes its vector.
+OpenClaw keeps document digests and vectors in memory only. Chat search compares the title and up to three exchanges from the beginning, middle and end. Deleting or resetting a chat removes its vectors.
 Turning off Local embeddings or restarting OpenClaw clears the cache.
 Only documents supplied in the current call can appear in the results.
 

@@ -31,10 +31,6 @@ function eligible(row: SelectionRow) {
   return !row.entry.incognito && !isIncognitoSessionKey(row.key);
 }
 
-function identity(row: SelectionRow) {
-  return JSON.stringify([row.entry.sessionId, row.entry.lifecycleRevision]);
-}
-
 async function documents(rows: SelectionRow[], signal: AbortSignal, failed?: Set<string>) {
   const { readSearchTexts } = await import("./sessions-search-projected.js");
   const stores = new Map(
@@ -50,7 +46,7 @@ async function documents(rows: SelectionRow[], signal: AbortSignal, failed?: Set
   return parts;
 }
 
-type Indexed = { session: string; digest: string; vectors: Float32Array[] };
+type Indexed = { digest: string; vectors: Float32Array[] };
 
 export function createRelatedIndex(
   rows: ReadonlyMap<string, Row>,
@@ -75,7 +71,7 @@ export function createRelatedIndex(
     failure = undefined;
   }
   function schedule(delay = 200) {
-    if (!timer && !active && enabled()) {
+    if (!timer && !active && failure !== "platform" && enabled()) {
       timer = setTimeout(() => {
         timer = undefined;
         void drain();
@@ -107,7 +103,7 @@ export function createRelatedIndex(
     for (const row of group) {
       signal.throwIfAborted();
       const id = rowId(row);
-      const current = () => !changed.has(row.key) && rows.get(id)?.generation === row.generation;
+      const current = () => !changed.has(row.key) && rows.has(id);
       if (!current() || failed.has(row.key)) {
         continue;
       }
@@ -117,9 +113,7 @@ export function createRelatedIndex(
         continue;
       }
       const digest = hash("sha256", JSON.stringify(parts));
-      const session = identity(row);
-      const previous = cache.get(id);
-      if (previous?.session === session && previous.digest === digest) {
+      if (cache.get(id)?.digest === digest) {
         continue;
       }
       cache.delete(id);
@@ -135,7 +129,7 @@ export function createRelatedIndex(
         throw new RelatedSearchError(failure ?? "unavailable");
       }
       if (current()) {
-        cache.set(id, { session, digest, vectors: batch.vectors });
+        cache.set(id, { digest, vectors: batch.vectors });
       }
     }
   }
@@ -246,6 +240,11 @@ export function createRelatedIndex(
   return {
     remove(id: string) {
       cache.delete(id);
+      const row = rows.get(id);
+      if (row && enabled()) {
+        changed.add(row.key);
+        schedule();
+      }
     },
     dispose() {
       stopConfig();
@@ -258,14 +257,17 @@ export function createRelatedIndex(
       if (!enabled() || !localEmbeddingsEnabled()) {
         return { rows: [], indexing: false };
       }
-      if (failure && !cache.size) {
-        throw new RelatedSearchError(failure);
-      }
+      const miss = () => {
+        if (failure && (full || candidates.some((row) => changed.has(row.key)))) {
+          throw new RelatedSearchError(failure);
+        }
+        return { rows: [], indexing: indexing() };
+      };
       if (!cache.size) {
         if (full) {
           schedule(0);
         }
-        return { rows: [], indexing: indexing() };
+        return miss();
       }
       let reason: EmbeddingFailure = "unavailable";
       const batch = await encodeLocalTexts([query], {
@@ -282,7 +284,7 @@ export function createRelatedIndex(
       let hit: SelectionRow | undefined;
       for (const row of candidates) {
         const entry = eligible(row) && cache.get(rowId(row));
-        if (!entry || entry.session !== identity(row)) {
+        if (!entry) {
           continue;
         }
         for (const vector of entry.vectors) {
@@ -302,7 +304,7 @@ export function createRelatedIndex(
         changed.add(hit.key);
         schedule();
       }
-      return { rows: [], indexing: indexing() };
+      return miss();
     },
   };
 }

@@ -36,6 +36,8 @@ const enCommandPalette = {
     findingRelated: "Finding related chats…",
     relatedModelFailed:
       "OpenClaw couldn’t prepare the search model. Check access to huggingface.co and registry.npmjs.org on the computer running OpenClaw. Try again in 30 seconds or search for a word from the chat.",
+    relatedUnsupported:
+      "The computer running OpenClaw doesn’t support Related chats. Search for a word from the chat.",
     relatedStorageFailed:
       "OpenClaw couldn’t save the search model. Check free space and write access on the computer running OpenClaw, or search for a word from the chat.",
     relatedBusy: "Related search is busy. Try a word from the chat or search again shortly.",

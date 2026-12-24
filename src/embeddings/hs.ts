@@ -196,7 +196,7 @@ async function prepareRuntime(dir: string, signal: AbortSignal) {
 
 export async function prepareModel(cache: string, signal: AbortSignal) {
   if (!fingerprints[platform]) {
-    throw new Error("Unsupported ONNX platform");
+    return null;
   }
   const dir = join(cache, revision, process.platform + "-" + process.arch);
   await mkdir(dir, { recursive: true, mode: 0o700 });

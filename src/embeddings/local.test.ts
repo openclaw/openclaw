@@ -52,29 +52,35 @@ test("concurrent loaders recover an interrupted download and only publish verifi
   }
 });
 
-test("reports model storage failures to both active and queued searches", async () => {
-  setRuntimeConfigSnapshot({ agents: { defaults: { experimental: { localEmbeddings: true } } } });
-  const prepare = vi
-    .spyOn(hs, "prepareModel")
-    .mockRejectedValue(Object.assign(new Error(), { code: "ENOSPC" }));
-  const reasons: string[] = [];
-  const search = () =>
-    localEmbeddings.search({
-      query: "taps",
-      documents: [{ text: "faucet" }],
-      limit: 1,
-      onUnavailable: (reason) => reasons.push(reason),
-    });
-  try {
-    await Promise.all([search(), search()]);
-    expect(prepare).toHaveBeenCalledTimes(1);
-    expect(reasons).toEqual(["storage", "storage"]);
-  } finally {
-    prepare.mockRestore();
-    setRuntimeConfigSnapshot({});
-    clearRuntimeConfigSnapshot();
-  }
-});
+test.each(["storage", "platform"])(
+  "reports %s failures to active and queued searches",
+  async (reason) => {
+    setRuntimeConfigSnapshot({ agents: { defaults: { experimental: { localEmbeddings: true } } } });
+    const prepare = vi.spyOn(hs, "prepareModel");
+    if (reason === "platform") {
+      prepare.mockResolvedValue(null);
+    } else {
+      prepare.mockRejectedValue(Object.assign(new Error(), { code: "ENOSPC" }));
+    }
+    const reasons: string[] = [];
+    const search = () =>
+      localEmbeddings.search({
+        query: "taps",
+        documents: [{ text: "faucet" }],
+        limit: 1,
+        onUnavailable: (failure) => reasons.push(failure),
+      });
+    try {
+      await Promise.all([search(), search()]);
+      expect(prepare).toHaveBeenCalledTimes(1);
+      expect(reasons).toEqual([reason, reason]);
+    } finally {
+      prepare.mockRestore();
+      setRuntimeConfigSnapshot({});
+      clearRuntimeConfigSnapshot();
+    }
+  },
+);
 
 test("shares hs across callers, reuses plugin vectors after idle exit and clears them on switch-off", async () => {
   const batches: string[][] = [];

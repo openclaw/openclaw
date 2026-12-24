@@ -280,6 +280,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     childRows.replace(row);
     creators.update(previous, row);
     if (previous && previous.generation !== row.generation) {
+      relatedIndex?.remove(rowId);
       transcriptUpdates.remove(rowId);
     }
     rows.set(rowId, row);

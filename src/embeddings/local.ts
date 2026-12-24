@@ -29,7 +29,13 @@ export type LocalEmbeddings = {
   embed: (text: string, options?: { signal?: AbortSignal }) => Promise<Vector | null>;
 };
 type Batch = { model: string; vectors: Float32Array[] };
-export type EmbeddingFailure = "busy" | "model" | "storage" | "documents" | "unavailable";
+export type EmbeddingFailure =
+  | "busy"
+  | "model"
+  | "platform"
+  | "storage"
+  | "documents"
+  | "unavailable";
 type Admission = {
   background?: boolean;
   signal?: AbortSignal;
@@ -62,7 +68,7 @@ function createHost() {
   function failed(epoch: AbortSignal, reason: EmbeddingFailure = "unavailable") {
     if (!epoch.aborted) {
       stop();
-      cooldown = { until: performance.now() + 30_000, reason };
+      cooldown = { until: reason === "platform" ? Infinity : performance.now() + 30_000, reason };
     }
     return null;
   }
@@ -75,13 +81,19 @@ function createHost() {
     if (!worker?.connected) {
       const cache = path.join(resolveStateDir(), "cache", "local-embeddings");
       const { prepareModel } = await import("./hs.js");
-      const dir = await prepareModel(cache, epoch).catch((error: unknown) => {
+      let dir: string | null;
+      try {
+        dir = await prepareModel(cache, epoch);
+      } catch (error) {
         const storage = ["ENOSPC", "EDQUOT", "EACCES", "EPERM", "EROFS"].some((code) =>
           hasErrnoCode(error, code),
         );
         return failed(epoch, storage ? "storage" : "model");
-      });
-      if (!dir || signal.aborted || !localEmbeddingsEnabled()) {
+      }
+      if (!dir) {
+        return failed(epoch, "platform");
+      }
+      if (signal.aborted || !localEmbeddingsEnabled()) {
         return null;
       }
       const entry = resolveRuntimeProcessEntrypointUrl("localEmbeddings");

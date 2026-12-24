@@ -198,6 +198,8 @@ function PaletteSearch(props: {
         return t("palette.searchFailed");
       case "model":
         return t("palette.relatedModelFailed");
+      case "platform":
+        return t("palette.relatedUnsupported");
       case "storage":
         return t("palette.relatedStorageFailed");
       case "busy":

@@ -19,7 +19,7 @@ const enLabs = {
     localEmbeddings: {
       title: "Local embeddings",
       description:
-        "Suggest one related chat when word search finds nothing. Turning this on downloads about 302 MB to the computer running OpenClaw. Chats stay on that computer. Plugins can compare text locally too.",
+        "Suggest one related chat when word search finds nothing. Requires an Apple silicon Mac or Windows or Linux on x64 or Arm64. Turning this on downloads about 302 MB. Chats and plugin comparisons stay on the computer running OpenClaw.",
     },
     usageRankedToolIndex: {
       title: "Usage-ranked tool index",

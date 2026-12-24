@@ -55,6 +55,7 @@ import {
   sessionReadHandlers,
   disposeSessionReadContexts,
 } from "./sessions-read-cache.test-support.js";
+import * as projected from "./sessions-search-projected.js";
 import type { GatewayClient, GatewayRequestContext, RespondFn } from "./types.js";
 
 afterEach(() => vi.restoreAllMocks());
@@ -735,6 +736,47 @@ test("only ranks accessible chats while the local embeddings lab is enabled", as
     );
     expect(await matches(request.query)).toEqual([]);
     expect(lookup).not.toHaveBeenCalled();
+  });
+});
+
+test("a failed chat store only prevents a complete miss in searches that include it", async () => {
+  await withSearchState(async () => {
+    const owner = ensureProfileForEmail("search-reader@example.test").id;
+    const context = requestContext({
+      agents: {
+        entries: { main: {}, work: {} },
+        defaults: { experimental: { localEmbeddings: true } },
+      },
+    });
+    setRuntimeConfigSnapshot(context.getRuntimeConfig());
+    const client = identifiedClient(owner);
+    const key = await seed("main", "faucet", owner, "Leaking faucet");
+    const unavailable = await seed("work", "flowers", owner, "Garden");
+    const read = projected.readSearchTexts;
+    vi.spyOn(projected, "readSearchTexts").mockImplementation(async (...args) => {
+      const result = await read(...args);
+      for (const row of args[1]) {
+        if (row.key === unavailable) {
+          args[4]?.add(row.key);
+          result.delete(row);
+        }
+      }
+      return result;
+    });
+    vi.spyOn(embeddings, "encodeLocalTexts").mockImplementation(async (texts) => ({
+      model: "hs",
+      vectors: texts.map((text) => Float32Array.of(text === "plants" ? 0 : 1)),
+    }));
+    const find = (query: string, agentId?: string) =>
+      search(context, client, { query, scope: { agentId, relatedChats: true } });
+    await expect
+      .poll(() => find("plants"))
+      .toMatchObject({
+        ok: false,
+        error: { details: { relatedChats: "documents" } },
+      });
+    expect((await find("plants", "main")).payload?.sessions).toEqual([]);
+    expect((await find("dripping tap")).payload?.sessions).toMatchObject([{ key }]);
   });
 });
 
