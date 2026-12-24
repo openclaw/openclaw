@@ -45,6 +45,7 @@ type CliLiveSessionRecord = {
   owner: PreparedCliRunContext["preparedBackend"];
   cleanup?: () => Promise<void>;
   cleanupPromise?: Promise<void>;
+  idleEviction?: boolean;
   slowRetirement?: boolean;
   checkingExit?: boolean;
   capture?: {
@@ -137,12 +138,23 @@ function makeRoomForWaiters(eligible: typeof waiters): void {
     if (!isIdleCandidate(record)) {
       continue;
     }
-    try {
-      record.handle.close("idle");
+    if (evictIdleSession(record)) {
       return;
-    } catch (error) {
-      logCleanupFailure(error);
     }
+  }
+}
+
+function evictIdleSession(record: CliLiveSessionRecord): boolean {
+  record.idleEviction = true;
+  try {
+    record.handle.close("idle");
+    return true;
+  } catch (error) {
+    if (!record.cleanupPromise) {
+      record.idleEviction = false;
+    }
+    logCleanupFailure(error);
+    return false;
   }
 }
 
@@ -577,11 +589,13 @@ export async function ensureCliLiveSessionMemory(
     return;
   }
   const candidates = new Set(liveSessions.values());
-  const pending = new Set<Promise<void>>();
   const nextIdle = () => Array.from(candidates).find(isIdleCandidate);
   for (;;) {
     const record = nextIdle();
-    if (!record && !pending.size) {
+    const pending = Array.from(retiringSessions.values()).flatMap((other) =>
+      other.idleEviction && other.cleanupPromise ? [other.cleanupPromise] : [],
+    );
+    if (!record && !pending.length) {
       break;
     }
     if (availableCliMemoryBytes() >= minFreeBytes) {
@@ -598,16 +612,11 @@ export async function ensureCliLiveSessionMemory(
             cliBackendLog.warn(
               `cli live session memory pressure: closing idle session activeSessions=${liveSessions.size}`,
             );
-            const retirement = closeRecord(record, "idle")
-              .catch((error: unknown) => {
-                if (!record.cleanupPromise) {
-                  logCleanupFailure(error);
-                }
-              })
-              .finally(() => {
-                pending.delete(retirement);
-              });
-            pending.add(retirement);
+            evictIdleSession(record);
+            if (!record.cleanupPromise) {
+              return Promise.resolve();
+            }
+            pending.push(record.cleanupPromise);
           }
           const progress = createDeferredCore();
           recheck = setInterval(() => {
@@ -616,7 +625,7 @@ export async function ensureCliLiveSessionMemory(
             }
           }, IDLE_RETIREMENT_GRACE_MS);
           recheck.unref();
-          return Promise.race([...pending, progress.promise]);
+          return Promise.race([...pending, progress.promise]).catch(() => undefined);
         },
         onWait,
       );

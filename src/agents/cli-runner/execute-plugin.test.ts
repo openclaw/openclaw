@@ -1055,6 +1055,71 @@ describe("plugin-owned CLI execution host boundary", () => {
     expect(started).not.toHaveBeenCalled();
   });
 
+  it.each(["recovery", "low", "stop"] as const)(
+    "joins a second capacity eviction while the first waiter needs memory: %s",
+    async (outcome) => {
+      vi.useFakeTimers();
+      const { context: owner } = await createExecution();
+      const [first, second] = await fillLiveSessions(owner);
+      assert(first && second);
+      const a = createDeferred();
+      const b = createDeferred();
+      vi.spyOn(first.handle, "isIdle").mockReturnValue(true);
+      vi.spyOn(second.handle, "isIdle").mockReturnValue(true);
+      vi.spyOn(first.handle, "waitForExit").mockReturnValue(a.promise);
+      vi.spyOn(second.handle, "waitForExit").mockReturnValue(b.promise);
+      const controller = new AbortController();
+      const starts: string[] = [];
+      const failures: unknown[] = [];
+      const submit = async (name: string, signal?: AbortSignal) => {
+        const { context } = await createExecution({ abortSignal: signal });
+        context.params.trigger = "user";
+        context.params.sessionId = name;
+        await runTurn(context, () => starts.push(name), { liveSession: true }).catch(
+          (error: unknown) => failures.push(error),
+        );
+      };
+      const one = submit("first", controller.signal);
+      await vi.advanceTimersByTimeAsync(1);
+      const two = submit("second");
+      try {
+        await vi.advanceTimersByTimeAsync(1);
+        expect(first.close).toHaveBeenCalledExactlyOnceWith("idle");
+        expect(second.close).toHaveBeenCalledExactlyOnceWith("idle");
+        hostMemory.freeBytes.mockReturnValue(LOW_MEMORY);
+        a.resolve();
+        await vi.advanceTimersByTimeAsync(500);
+        expect(failures).toEqual([]);
+        expect(starts).toEqual([]);
+        if (outcome === "stop") {
+          controller.abort();
+          await one;
+        }
+        if (outcome !== "low") {
+          hostMemory.freeBytes.mockReturnValue(8 * 1024 ** 3);
+        }
+        b.resolve();
+        await Promise.all([one, two]);
+        if (outcome === "low") {
+          const low = expect.objectContaining({ code: "cli_live_session_host_memory" });
+          expect(failures).toEqual([low, low]);
+          expect(starts).toEqual([]);
+        } else if (outcome === "stop") {
+          expect(failures).toEqual([expect.objectContaining({ name: "AbortError" })]);
+          expect(starts).toEqual(["second"]);
+        } else {
+          expect(failures).toEqual([]);
+          expect(starts.toSorted()).toEqual(["first", "second"]);
+        }
+      } finally {
+        hostMemory.freeBytes.mockReturnValue(8 * 1024 ** 3);
+        a.resolve();
+        b.resolve();
+        await Promise.all([one, two]);
+      }
+    },
+  );
+
   it("rechecks host memory after a slot opens and releases a failed reservation", async () => {
     const { context: owner } = await createExecution();
     const busy = await fillLiveSessions(owner);
