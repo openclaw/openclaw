@@ -220,9 +220,11 @@ async function settleRunFromTrial(trial: Trial | null, prefix = resolvePrefix())
     wakeUpdateRunWatcher(trial.runId);
     return;
   }
-  const finishedAgoMs = Date.now() - (run?.finishedAtMs ?? 0);
-  if (run?.verification.noticeDelivered === undefined && finishedAgoMs < 24 * 60 * 60_000) {
-    wakeUpdateRunWatcher(run?.runId);
+  if (run && run.verification.noticeDelivered === undefined) {
+    const { lastRun } = await getUpdateRunStatusAsync();
+    if (lastRun?.runId === run.runId) {
+      wakeUpdateRunWatcher(run.runId);
+    }
   }
   if (trial && ["pending", "trial", "restoring"].includes(trial.phase)) {
     return;

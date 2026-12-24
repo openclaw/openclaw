@@ -264,11 +264,13 @@ describe("Gateway update run watcher", () => {
         status: "succeeded",
         origin: { sessionKey: "agent:alpha:main" },
         steps: [{ step: "notice:ack", status: "completed" }],
+        finishedAtMs: Date.now(),
         ...overrides,
       });
     beforeEach(() => setRuntimeConfigSnapshot({ agents: { entries: { main: {}, alpha: {} } } }));
     afterEach(() => clearRuntimeConfigSnapshot());
     const startDuringStartup = (warn = vi.fn()) => {
+      const broadcast = vi.fn();
       const prepared = createDeferredCore();
       const waiting = createDeferredCore();
       const wait = vi.fn<AgentDatabasePreparation["waitForAgentPreparation"]>(
@@ -285,9 +287,9 @@ describe("Gateway update run watcher", () => {
       };
       watcher = withAgentDatabasePreparationContext(
         () => owner,
-        () => startUpdateRunWatcher({ lifecycle, broadcast: vi.fn(), log: { warn } }),
+        () => startUpdateRunWatcher({ lifecycle, broadcast, log: { warn } }),
       );
-      return { prepared, waiting, wait, warn };
+      return { prepared, waiting, wait, warn, broadcast };
     };
 
     it("waits when a readiness check outside the startup context wakes it", async () => {
@@ -324,6 +326,77 @@ describe("Gateway update run watcher", () => {
       await sent.promise;
       expect(ledger.notice).toHaveBeenCalledExactlyOnceWith(later);
     });
+
+    it("keeps a finished notice that is already sending ahead of a later activating notice", async () => {
+      const { prepared } = startDuringStartup();
+      prepared.resolve();
+      const started = createDeferredCore();
+      const accepted = createDeferredCore();
+      const events: string[] = [];
+      ledger.notice.mockImplementationOnce(async () => {
+        events.push("finished-started");
+        started.resolve();
+        await accepted.promise;
+        events.push("finished-sent");
+      });
+      const activatingSent = createDeferredCore();
+      ledger.notice.mockImplementationOnce(async () => {
+        events.push("activating-sent");
+        activatingSent.resolve();
+      });
+      ledger.run = finishedRun();
+      wakeUpdateRunWatcher(ledger.run.runId);
+      await started.promise;
+      const later = beginRun();
+      later.phase = "activating";
+      later.origin = { sessionKey: "agent:alpha:main" };
+      const laterScanDone = nextPollSchedule();
+      wakeUpdateRunWatcher(later.runId);
+      await laterScanDone;
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+      expect(events).toEqual(["finished-started"]);
+      accepted.resolve();
+      await activatingSent.promise;
+      expect(events).toEqual(["finished-started", "finished-sent", "activating-sent"]);
+    });
+
+    it.each([
+      { hoursAgo: 23, sent: true },
+      { hoursAgo: 25, sent: false },
+    ])(
+      "sends a finished notice $hoursAgo h after the update: $sent",
+      async ({ hoursAgo, sent }) => {
+        const { prepared, broadcast } = startDuringStartup();
+        prepared.resolve();
+        const finished = finishedRun({ finishedAtMs: Date.now() - hoursAgo * 60 * 60_000 });
+        ledger.run = finished;
+        const activatingSent = createDeferredCore();
+        ledger.notice.mockImplementation(async (run) => {
+          if (run.phase === "activating") {
+            activatingSent.resolve();
+          }
+        });
+        wakeUpdateRunWatcher(finished.runId);
+        await vi.waitFor(() =>
+          expect(broadcast).toHaveBeenCalledWith(
+            "update.run.changed",
+            expect.objectContaining({ runId: finished.runId }),
+          ),
+        );
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
+        const later = beginRun();
+        later.phase = "activating";
+        wakeUpdateRunWatcher(later.runId);
+        await activatingSent.promise;
+        expect(ledger.notice.mock.calls.map(([run]) => run.runId)).toEqual(
+          sent ? [finished.runId, later.runId] : [later.runId],
+        );
+      },
+    );
 
     it("stops with the Gateway and leaves the notice for the next start", async () => {
       const { waiting, warn } = startDuringStartup();

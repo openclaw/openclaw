@@ -24,6 +24,7 @@ import { resolveSessionStoreIdentity } from "./session-store-key.js";
 
 const UPDATE_RUN_POLL_MS = 2_000;
 const TERMINAL_SENTINEL_WAIT_MS = 30 * 60_000;
+const FINISHED_NOTICE_MAX_AGE_MS = 24 * 60 * 60_000;
 let wakeCurrentWatcher: ((runId?: string, advisoryWork?: () => Promise<void>) => void) | undefined;
 
 export function wakeUpdateRunWatcher(runId?: string, advisoryWork?: () => Promise<void>): boolean {
@@ -163,32 +164,34 @@ export function startUpdateRunWatcher(params: {
         const acknowledged = run.steps.some(
           (step) => step.step === "notice:ack" && step.status === "completed",
         );
-        if (run.phase === "activating" || (terminal && acknowledged)) {
+        const recent = Date.now() - (run.finishedAtMs ?? 0) < FINISHED_NOTICE_MAX_AGE_MS;
+        if (run.phase === "activating" || (terminal && acknowledged && recent)) {
           const { sessionKey } = run.origin;
-          const notice = work.track(() =>
-            notices
-              .then(async () => {
-                if (terminal && sessionKey && run.verification.noticeDelivered === undefined) {
-                  const cfg = getRuntimeConfig();
-                  const { agentId } = resolveSessionStoreIdentity({ cfg, sessionKey });
-                  await inStartupContext(() =>
-                    waitForAgentDatabasePreparation(agentId, { signal: work.signal }),
-                  );
-                }
+          void work.track(async () => {
+            try {
+              if (terminal && sessionKey && run.verification.noticeDelivered === undefined) {
+                const { agentId } = resolveSessionStoreIdentity({
+                  cfg: getRuntimeConfig(),
+                  sessionKey,
+                });
+                await inStartupContext(() =>
+                  waitForAgentDatabasePreparation(agentId, { signal: work.signal }),
+                );
+              }
+              const notice = notices.then(async () => {
                 const { notifyUpdateRunPhase } = await import("./update-run-notice.runtime.js");
                 if (!work.isClosing) {
                   await notifyUpdateRunPhase(run);
                 }
-              })
-              .catch((error: unknown) => {
-                if (!work.isClosing) {
-                  params.log.warn(`update run notice failed: ${formatErrorMessage(error)}`);
-                }
-              }),
-          );
-          if (!terminal) {
-            notices = notice;
-          }
+              });
+              notices = notice.catch(() => {});
+              await notice;
+            } catch (error) {
+              if (!work.isClosing) {
+                params.log.warn(`update run notice failed: ${formatErrorMessage(error)}`);
+              }
+            }
+          });
         }
       }
       if (terminal && !awaitingSentinel) {

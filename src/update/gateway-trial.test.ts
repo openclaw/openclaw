@@ -1029,13 +1029,13 @@ it.each([true, false])(
 );
 
 it.each([
-  { noticeDelivered: undefined, hoursLater: 23, retried: true },
-  { noticeDelivered: undefined, hoursLater: 25, retried: false },
-  { noticeDelivered: true, hoursLater: 1, retried: false },
-  { noticeDelivered: false, hoursLater: 1, retried: false },
+  { noticeDelivered: undefined, newerRun: false, retried: true },
+  { noticeDelivered: undefined, newerRun: true, retried: false },
+  { noticeDelivered: true, newerRun: false, retried: false },
+  { noticeDelivered: false, newerRun: false, retried: false },
 ])(
-  "retries an unsent outcome on a later start only for one day (delivered=$noticeDelivered, $hoursLater h)",
-  async ({ noticeDelivered, hoursLater, retried }) => {
+  "retries only the newest unsent outcome on a later start (delivered=$noticeDelivered, newer=$newerRun)",
+  async ({ noticeDelivered, newerRun, retried }) => {
     await useState("openclaw-trial-");
     openOpenClawStateDatabase({ env: process.env });
     const run = await writes.createUpdateRunAsync({ trigger: "chat" });
@@ -1048,9 +1048,15 @@ it.each([
       await writes.recordUpdateRunVerificationAsync(run.runId, { noticeDelivered });
     }
     expect(await readTrial()).toMatchObject({ reported: true });
+    if (newerRun) {
+      vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
+      const newer = await writes.createUpdateRunAsync({ trigger: "chat" });
+      await writes.finishUpdateRunAsync(newer.runId, {
+        status: "skipped",
+        reason: "already-current",
+      });
+    }
     const wake = vi.spyOn(watcherModule, "wakeUpdateRunWatcher").mockReturnValue(true);
-    const later = Date.now() + hoursLater * 60 * 60_000;
-    vi.spyOn(Date, "now").mockReturnValue(later);
     await announceReady(null);
     expect(wake.mock.calls).toEqual(retried ? [[run.runId]] : []);
   },
