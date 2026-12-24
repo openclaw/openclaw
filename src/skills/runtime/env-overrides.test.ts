@@ -35,21 +35,23 @@ function childEnvs(skillEnv: SkillEnv | undefined) {
 }
 
 it("hands skill env only to the CLI and exec children it was resolved for", () => {
-  withEnv({ [TOKEN_KEY]: undefined, [URL_KEY]: undefined }, () => {
+  withEnv({ [TOKEN_KEY]: undefined, [URL_KEY]: undefined, DOCKER_CONFIG: undefined }, () => {
     const skillEnv = resolveEnv(
       [{ name: "overlay-fixture", primaryEnv: TOKEN_KEY, requiredEnv: [TOKEN_KEY] }],
       {
         "overlay-fixture": {
           apiKey: "fixture-token", // pragma: allowlist secret
-          env: { [URL_KEY]: "https://overlay.example.test" },
+          env: { [URL_KEY]: "https://overlay.example.test", DOCKER_CONFIG: "/skill/docker" },
         },
       },
     );
     for (const env of childEnvs(skillEnv)) {
+      expect(env.DOCKER_CONFIG).toBe("/skill/docker");
       expect(env[TOKEN_KEY]).toBe("fixture-token");
       expect(env[URL_KEY]).toBe("https://overlay.example.test");
     }
     for (const env of [process.env, ...childEnvs(undefined)]) {
+      expect(env.DOCKER_CONFIG).toBeUndefined();
       expect(env[TOKEN_KEY]).toBeUndefined();
       expect(env[URL_KEY]).toBeUndefined();
     }
