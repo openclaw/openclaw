@@ -73,6 +73,27 @@ it.each([
   },
 );
 
+it.each([
+  ["Discord", "discord"],
+  [" Discord ", "discord"],
+  ["imsg", "imessage"],
+  ["teams", "msteams"],
+])("matches resetByChannel key %j for %s", (key, channel) => {
+  const override = { atHour: 6 };
+  const sessionCfg = { resetByChannel: { [key]: override } };
+  expect(resolveChannelResetConfig({ sessionCfg, channel })).toEqual(override);
+});
+
+it("prefers the canonical resetByChannel key over an earlier normalized match", () => {
+  const sessionCfg = { resetByChannel: { Discord: { atHour: 6 }, discord: { atHour: 7 } } };
+  expect(resolveChannelResetConfig({ sessionCfg, channel: "discord" })).toEqual({ atHour: 7 });
+});
+
+it.each(["slack", "constructor"])("ignores unconfigured reset channel %s", (channel) => {
+  const sessionCfg = { resetByChannel: { discord: { atHour: 6 } } };
+  expect(resolveChannelResetConfig({ sessionCfg, channel })).toBeUndefined();
+});
+
 it("accepts none in the session schema and ignores reset deadlines", () => {
   const sessionCfg = SessionSchema.parse({
     reset: { mode: "none", atHour: 4, idleMinutes: 30 },
