@@ -111,15 +111,6 @@ describe("applyCliProfileEnv", () => {
       }),
     ],
     ["case-distinct profile", inheritedEnv("Main"), "main", inheritedEnv("main")],
-    [
-      "malformed inherited profile",
-      { OPENCLAW_PROFILE: "my profile" },
-      "work",
-      inheritedEnv("work", {
-        OPENCLAW_STATE_DIR: workStateDir,
-        OPENCLAW_CONFIG_PATH: path.join(workStateDir, "openclaw.json"),
-      }),
-    ],
   ])("switches %s without leaking another profile's paths", (_name, env, profile, expected) => {
     selectProfile(env, profile);
     expect(env).toEqual(expected);

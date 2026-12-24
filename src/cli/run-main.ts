@@ -56,7 +56,12 @@ import {
 } from "./json-output-mode.js";
 import { requestExitAfterOneShotOutput } from "./one-shot-exit.js";
 import { tryOutputPrecomputedCommandHelp } from "./precomputed-help.js";
-import { applyCliProfileEnv, parseCliProfileArgs } from "./profile.js";
+import {
+  applyCliProfileEnv,
+  dropInvalidCliProfileEnv,
+  parseCliProfileArgs,
+  resolveGatewayProfileEnvError,
+} from "./profile.js";
 import { getCoreCliCommandDescriptors } from "./program/core-command-descriptors.js";
 import { getSubCliEntriesCore } from "./program/subcli-descriptors.js";
 import {
@@ -688,11 +693,8 @@ async function runCliWithPreparedOutputMode(
   },
 ) {
   const startupTrace = createGatewayDispatchStartupTrace(originalArgv, "cli.main");
-  const earlyProfile = parseCliProfileArgs(originalArgv);
-  if (earlyProfile.ok && earlyProfile.profile) {
-    applyCliProfileEnv({ profile: earlyProfile.profile });
-  }
   const originalInvocation = resolveCliArgvInvocation(originalArgv);
+  const parsedContainer = parseCliContainerArgs(originalArgv);
   let consoleCaptureInstalled = false;
   const installConsoleCapture = async () => {
     if (consoleCaptureInstalled) {
@@ -708,7 +710,27 @@ async function runCliWithPreparedOutputMode(
       await configureGatewayStartupTraceConsoleFormatting(options.additionalStartupTrace);
     }
   };
-  const parsedContainer = parseCliContainerArgs(originalArgv);
+  const profileEnvError =
+    isGatewayRunInvocationArgv(originalArgv) &&
+    !originalInvocation.hasHelpOrVersion &&
+    parsedContainer.ok &&
+    !parsedContainer.container &&
+    !normalizeOptionalString(process.env.OPENCLAW_CONTAINER)
+      ? resolveGatewayProfileEnvError()
+      : null;
+  if (profileEnvError) {
+    dropInvalidCliProfileEnv();
+    await installConsoleCapture();
+    await configureStartupTraces();
+    reportLauncherUsageError(2);
+    console.error(`[openclaw] ${profileEnvError}`);
+    process.exitCode = 2;
+    return;
+  }
+  const earlyProfile = parseCliProfileArgs(originalArgv);
+  if (earlyProfile.ok && earlyProfile.profile) {
+    applyCliProfileEnv({ profile: earlyProfile.profile });
+  }
   if (!parsedContainer.ok) {
     await installConsoleCapture();
     await configureStartupTraces();

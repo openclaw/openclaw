@@ -236,3 +236,22 @@ it.each([[["--profile", "bad name", "status"]], [["status", "--container"]]])(
     expect(process.env.OPENCLAW_PROFILE).toBeUndefined();
   },
 );
+
+it("replaces an invalid OPENCLAW_PROFILE with an explicit --profile", async () => {
+  boundary.mode = "none";
+  boundary.trace = false;
+  vi.stubEnv("OPENCLAW_PROFILE", "my profile");
+  vi.stubEnv("OPENCLAW_STATE_DIR", undefined);
+  vi.stubEnv("OPENCLAW_CONFIG_PATH", undefined);
+  process.argv = [
+    process.execPath,
+    "/fixture/openclaw/dist/entry.js",
+    "--profile",
+    "work",
+    "--version",
+  ];
+
+  await import("./entry.js");
+
+  expect(process.env.OPENCLAW_PROFILE).toBe("work");
+});

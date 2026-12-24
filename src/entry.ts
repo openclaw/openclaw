@@ -17,6 +17,7 @@ import { shouldPreserveGatewayProcessArgv } from "./cli/gateway-run-argv.js";
 import { tryOutputPrecomputedCommandHelp } from "./cli/precomputed-help.js";
 import {
   applyCliProfileEnv,
+  dropInvalidCliProfileEnv,
   parseCliProfileArgs,
   resolveCliProfileEnvError,
 } from "./cli/profile.js";
@@ -61,9 +62,7 @@ const ENTRY_WRAPPER_PAIRS = [
 ] as const;
 
 async function writeCapturedCliArgumentError(message: string): Promise<void> {
-  if (resolveCliProfileEnvError()) {
-    delete process.env.OPENCLAW_PROFILE;
-  }
+  dropInvalidCliProfileEnv();
   const { loadCliDotEnv } = await import("./cli/dotenv.js");
   loadCliDotEnv();
   await configureGatewayStartupTraceConsoleFormatting(gatewayEntryStartupTrace);
@@ -153,6 +152,7 @@ async function runEntryMain(): Promise<void> {
   process.argv = normalizeWindowsArgv(process.argv);
   const earlyProfile = parseCliProfileArgs(process.argv);
   if (earlyProfile.ok && earlyProfile.profile) {
+    dropInvalidCliProfileEnv();
     applyCliProfileEnv({ profile: earlyProfile.profile });
   }
   const startupEnv = { ...fsSafeEnvInput(process.env) };
@@ -394,7 +394,7 @@ export async function runMainOrRootHelp(
       }
       const profileEnvError = resolveCliProfileEnvError();
       if (profileEnvError) {
-        delete process.env.OPENCLAW_PROFILE;
+        dropInvalidCliProfileEnv();
       }
       if (await tryHandleRootHelpFastPath(argv)) {
         await flushEntryStartupTraceForEarlyReturn(argv);

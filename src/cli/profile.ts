@@ -15,7 +15,6 @@ import { getCommandPathWithRootOptions, getPrimaryCommand } from "./argv.js";
 import { parseCliContainerArgs } from "./container-target.js";
 import {
   isValidProfileName,
-  normalizeProfileName,
   resolveProfileGatewayPort,
   resolveProfileStateDir,
 } from "./profile-utils.js";
@@ -116,17 +115,29 @@ function selectPairCodeProfile(
   return { ok: true, profile: codeProfile, argv };
 }
 
-export function resolveCliProfileEnvError(env: NodeJS.ProcessEnv = process.env): string | null {
+function readInvalidProfileEnv(env: NodeJS.ProcessEnv): string | null {
   const profile = normalizeOptionalString(env.OPENCLAW_PROFILE);
-  if (
-    !profile ||
-    isValidProfileName(profile) ||
-    normalizeOptionalString(env.OPENCLAW_STATE_DIR) ||
-    normalizeOptionalString(env.OPENCLAW_WORKSPACE_DIR)
-  ) {
-    return null;
+  return profile && !isValidProfileName(profile) ? profile : null;
+}
+
+export function dropInvalidCliProfileEnv(env: NodeJS.ProcessEnv = process.env): void {
+  if (readInvalidProfileEnv(env)) {
+    delete env.OPENCLAW_PROFILE;
   }
-  return `Invalid OPENCLAW_PROFILE ${JSON.stringify(profile)} (use letters, numbers, "_", "-" only). Correct or unset it.`;
+}
+
+export function resolveCliProfileEnvError(env: NodeJS.ProcessEnv = process.env): string | null {
+  return normalizeOptionalString(env.OPENCLAW_STATE_DIR) ||
+    normalizeOptionalString(env.OPENCLAW_WORKSPACE_DIR)
+    ? null
+    : resolveGatewayProfileEnvError(env);
+}
+
+export function resolveGatewayProfileEnvError(env: NodeJS.ProcessEnv = process.env): string | null {
+  const profile = readInvalidProfileEnv(env);
+  return profile
+    ? `Invalid OPENCLAW_PROFILE ${JSON.stringify(profile)} (use up to 64 letters, numbers, "_" or "-", starting with a letter or number). Correct or unset it.`
+    : null;
 }
 
 export function applyCliProfileEnv(params: {
@@ -141,7 +152,7 @@ export function applyCliProfileEnv(params: {
     return;
   }
 
-  const inheritedProfile = normalizeProfileName(env.OPENCLAW_PROFILE) ?? "default";
+  const inheritedProfile = normalizeOptionalString(env.OPENCLAW_PROFILE) ?? "default";
   const existingStateDir = normalizeOptionalString(env.OPENCLAW_STATE_DIR);
   const existingConfigPath = normalizeOptionalString(env.OPENCLAW_CONFIG_PATH);
   const inheritedProfileStateDir = resolveProfileStateDir(inheritedProfile, env, homedir);

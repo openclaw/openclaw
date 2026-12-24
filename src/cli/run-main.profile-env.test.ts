@@ -24,6 +24,11 @@ const startup = vi.hoisted(() => ({
   schemas: { incompatible: [], indeterminate: [] },
   prepareDoctorDatabasePreflight: vi.fn<typeof prepareDoctorDatabasePreflight>(),
   runDoctorHealthFlow: vi.fn(),
+  reportLauncherUsageError: vi.fn(),
+}));
+
+vi.mock("../update/launcher-usage-error.js", () => ({
+  reportLauncherUsageError: startup.reportLauncherUsageError,
 }));
 
 vi.mock("../commands/doctor-database-preflight.js", () => ({
@@ -92,6 +97,7 @@ describe("runCli environment and passive startup", () => {
     "OPENCLAW_UPDATE_IN_PROGRESS",
     "OPENCLAW_PROFILE",
     "OPENCLAW_STATE_DIR",
+    "OPENCLAW_WORKSPACE_DIR",
     "OPENCLAW_CONFIG_PATH",
     "OPENCLAW_CONTAINER",
     "OPENCLAW_CLI_CONTAINER_BYPASS",
@@ -118,6 +124,35 @@ describe("runCli environment and passive startup", () => {
   afterEach(() => {
     envSnapshot.restore();
   });
+
+  it.each([
+    [["gateway", "run"], undefined],
+    [["gateway", "run"], "/custom"],
+    [["--profile", "work", "gateway"], undefined],
+    [["--profile", "work", "gateway"], "/custom"],
+  ])(
+    "ends a launcher Gateway start once for an invalid OPENCLAW_PROFILE: %j (state dir: %s)",
+    async (args, stateDir) => {
+      setTestEnvValue("OPENCLAW_PROFILE", "my profile");
+      deleteTestEnvValue("OPENCLAW_WORKSPACE_DIR");
+      if (stateDir) {
+        setTestEnvValue("OPENCLAW_STATE_DIR", stateDir);
+      }
+      const originalExitCode = process.exitCode;
+      const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        await runCli(["node", "openclaw", ...args]);
+        expect(process.exitCode).toBe(2);
+      } finally {
+        process.exitCode = originalExitCode;
+      }
+      expect(startup.reportLauncherUsageError.mock.calls).toEqual([[2]]);
+      expect(stderr).toHaveBeenCalledWith(
+        expect.stringContaining('Invalid OPENCLAW_PROFILE "my profile"'),
+      );
+      expect(startup.route).not.toHaveBeenCalled();
+    },
+  );
 
   it("defers capture before update, Doctor, and proxy dispatch with debug capture enabled", async () => {
     const stateDir = tempDirs.make("cli-deferred-capture-");
