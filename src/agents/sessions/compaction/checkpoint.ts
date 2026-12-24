@@ -41,15 +41,19 @@ import {
 } from "../../../../packages/agent-core/src/harness/session/tool-pairing-facts.js";
 import {
   collectToolPairingMessageFact,
+  extractToolCallsFromAssistant,
   isStoppedRunToolResultText,
   isSyntheticMissingToolResult,
 } from "../../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
+import { isAnthropicApi } from "../../embedded-agent-helpers/anthropic-api.js";
 import { extractObservedOverflowTokenCount } from "../../embedded-agent-helpers/context-overflow-observation.js";
 import { isContextOverflowErrorFromTables } from "../../failover/context-overflow-tables.js";
 import { isRateLimitErrorMessage } from "../../failover/message-patterns.js";
+import { sanitizeToolCallInputs } from "../../session-transcript-repair.js";
+import { isThinkingLikeBlock } from "../../thinking-block.js";
 import {
   hasNonzeroUsage,
   hasRecordedUsageCost,
@@ -563,6 +567,40 @@ type NativeToolReplay = (
   assistant: Extract<AgentMessage, { role: "assistant" }>,
 ) => boolean;
 
+function omitMalformedToolCalls(history: HistoryEntry[], model: Model): HistoryEntry[] {
+  const sanitized = history.map((entry) => {
+    const [message] = sanitizeToolCallInputs([entry.message]);
+    if (message === entry.message) {
+      return entry;
+    }
+    if (
+      message?.role === "assistant" &&
+      isAnthropicApi(model.api) &&
+      message.content.some(isThinkingLikeBlock)
+    ) {
+      return undefined;
+    }
+    return message && { id: entry.id, message };
+  });
+  if (sanitized.every((entry, index) => entry === history[index])) {
+    return history;
+  }
+  const facts = history.map(({ message }) => collectToolPairingMessageFact(message));
+  for (const { startIndex, occurrences } of classifyToolPairingFacts(facts)) {
+    if (sanitized[startIndex] === history[startIndex]) {
+      continue;
+    }
+    const message = sanitized[startIndex]?.message;
+    const kept = message?.role === "assistant" ? extractToolCallsFromAssistant(message) : [];
+    for (const { id, name, result } of occurrences) {
+      if (result && !kept.some((call) => call.id === id && call.name === name?.trim())) {
+        sanitized[result.index] = undefined;
+      }
+    }
+  }
+  return sanitized.filter((entry) => entry !== undefined);
+}
+
 function isPlaceholderResult(message: AgentMessage): boolean {
   if (message.role !== "toolResult" || !isSyntheticMissingToolResult(message)) {
     return false;
@@ -702,7 +740,7 @@ export function createColdCheckpointRequest(params: {
   promptTokens: number;
   onResponse?: (response: AssistantMessage) => void;
 }): CheckpointRequest {
-  const history = Array.from(iterateSessionContextEntries(params.pathEntries)).flatMap(
+  const projected = Array.from(iterateSessionContextEntries(params.pathEntries)).flatMap(
     (selected) => {
       const message = projectSessionContextMessage(selected);
       return message && message.role !== "compactionSummary"
@@ -710,6 +748,7 @@ export function createColdCheckpointRequest(params: {
         : [];
     },
   );
+  const history = omitMalformedToolCalls(projected, params.model);
   let retryHistoryLimit = Number.POSITIVE_INFINITY;
   return async (instruction, signal, onProgress) => {
     const request: AgentMessage = {

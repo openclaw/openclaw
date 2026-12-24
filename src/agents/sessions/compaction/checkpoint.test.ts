@@ -881,6 +881,53 @@ describe("checkpoint compaction", () => {
     timestamp,
   });
 
+  it.each([
+    ["overlong", "x".repeat(201), 100_000],
+    ["command", "git status --short", 100_000],
+    ["path", "./build.sh", 100_000],
+    ["leading space", " exec", 100_000, "exec"],
+    ["over budget", "x".repeat(16_000), 3_000],
+  ] as const)(
+    "sanitizes cold tool names before fitting history (%s)",
+    async (_, name, promptTokens, expectedName?: string) => {
+      const first = { role: "user", content: "Check status.", timestamp: 1 } as const;
+      const last = { role: "user", content: "Continue.", timestamp: 4 } as const;
+      const history = [first, toolCall(name, 2), toolOutput(name, "BAD_RESULT", 3), last];
+      const stored = structuredClone(history);
+      const sent = await sendCold(history, { api: "anthropic-messages", promptTokens });
+      expect(sent.slice(0, -1)).toEqual(
+        expectedName ? [first, toolCall(expectedName, 2), stored[2], last] : [first, last],
+      );
+      expect(history).toEqual(stored);
+    },
+  );
+
+  it.each(["bad name", "exec"])(
+    "replays a signed cold turn with %s only if intact",
+    async (name) => {
+      const first = { role: "user", content: "Check status.", timestamp: 1 } as const;
+      const history = [
+        first,
+        makeAgentAssistantMessage({
+          api: "anthropic-messages",
+          provider: "anthropic",
+          stopReason: "toolUse",
+          content: [
+            { type: "thinking", thinking: "Plan", thinkingSignature: "sig" },
+            ...toolCall(name, 2).content,
+            { type: "toolCall", id: "call_2", name: "read", arguments: {} },
+          ],
+        }),
+        toolOutput(name, "STATUS", 3),
+        { ...toolOutput("read", "FILE", 4), toolCallId: "call_2" },
+      ];
+      const stored = structuredClone(history);
+      const sent = await sendCold(history, { api: "anthropic-messages" });
+      expect(sent.slice(0, -1)).toEqual(name === "exec" ? stored : [first]);
+      expect(history).toEqual(stored);
+    },
+  );
+
   function coldPayload(messages: AgentMessage[]) {
     const model: Model<"openai-completions"> = {
       api: "openai-completions",
