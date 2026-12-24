@@ -148,8 +148,8 @@ suite.define(() => {
       });
       await expect.poll(() => f.status.getAttribute("data-state")).toBe("failed");
       expect(await f.button.isEnabled()).toBe(true);
-      expect(await f.status.textContent()).toContain(
-        "OpenClaw couldn’t confirm a progress update.",
+      expect(await f.status.locator("span").textContent()).toBe(
+        "OpenClaw couldn’t confirm a progress update. If this keeps happening, choose another model for this chat.",
       );
       expect(await f.status.isVisible()).toBe(true);
       expect(

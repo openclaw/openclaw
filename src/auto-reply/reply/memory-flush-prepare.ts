@@ -73,6 +73,7 @@ export async function prepareMemoryFlushAttempt(params: {
     model: selection.model,
     auth: followupRun.run,
   }).run;
+  maintenanceRun.modelSelectionLocked = followupRun.run.modelSelectionLocked;
   if (params.recoveryContextTokenBudget !== undefined) {
     maintenanceRun.sessionUserProfileId = undefined;
   }

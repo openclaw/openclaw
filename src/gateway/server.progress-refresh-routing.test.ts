@@ -5,20 +5,24 @@ import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
 import { resolveAgentDir } from "../agents/agent-scope.js";
 import { updateAuthProfileStoreWithLock } from "../agents/auth-profiles/store-runtime.js";
+import { resolveEmbeddedRunModelSetup } from "../agents/embedded-agent-runner/run/model-setup.js";
 import * as embeddedAgent from "../agents/embedded-agent.js";
 import { FailoverError } from "../agents/failover-error.js";
 import { prepareOperatorModelPolicy } from "../agents/operator-model-policy.js";
 import { getPreparedModelRuntimeSnapshot } from "../agents/prepared-model-runtime.js";
 import { suspendSession } from "../agents/session-suspension.js";
+import { createMemoryFlushPlan } from "../auto-reply/reply/agent-runner-memory.test-support.js";
 import { withFullRuntimeReplyConfig } from "../auto-reply/reply/get-reply-fast-path.js";
 import { getReplyFromConfig } from "../auto-reply/reply/get-reply.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { loadSessionEntry, patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { waitForGatewayActiveWork } from "../infra/gateway-active-work.js";
 import {
+  getGlobalHookRunner,
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
 } from "../plugins/hook-runner-global.js";
+import type { PluginHookAgentContext } from "../plugins/hook-types.js";
 import { getCurrentSessionControllerOwner } from "../sessions/session-controller.context.js";
 import { getExistingSessionControllerMailbox } from "../sessions/session-controller.mailbox.js";
 import { markOriginalSourceReplyDelivered } from "../sessions/session-controller.original-reply.js";
@@ -56,6 +60,7 @@ const scope = () => ({ agentId: "main", sessionKey, sessionId, storePath });
 const routes: string[] = [];
 let failureReason: "model_not_found" | "rate_limit" | undefined;
 let rejectRefresh: boolean;
+let requestCheckpoint: boolean;
 let hold: Promise<void> | undefined;
 const card = () => progressCardStore.get(sessionKey, "main");
 beforeEach(async () => {
@@ -81,6 +86,7 @@ beforeEach(async () => {
   );
   routes.length = 0;
   rejectRefresh = false;
+  requestCheckpoint = false;
   hold = undefined;
   await progressCardStore.put(sessionKey, { markdown: "Waiting" }, "main");
   runEmbeddedAgent.mockImplementation(async (run) => {
@@ -92,6 +98,37 @@ beforeEach(async () => {
     }
     const isRefresh = inputProvenance?.sourceTool === "progress_card_refresh";
     routes.push(`${provider}/${model}`);
+    if (run.trigger === "memory") {
+      const resolved = new Error("stop after hook resolution");
+      await expect(
+        resolveEmbeddedRunModelSetup({
+          assertCurrent: () => run.abortSignal?.throwIfAborted(),
+          runParams: run,
+          provider,
+          modelId: model,
+          agentDir: run.agentDir ?? run.workspaceDir,
+          workspaceDir: run.workspaceDir,
+          globalLane: "main",
+          hookRunner: getGlobalHookRunner(),
+          hookContext: { trigger: run.trigger, runId: run.runId },
+          onHooksResolved: () => {
+            throw resolved;
+          },
+        }),
+      ).rejects.toBe(resolved);
+      routes.push("hooks resolved");
+      return goalAgentResult(run.sessionId, "NO_REPLY");
+    }
+    if (requestCheckpoint) {
+      await run.beforeRecoveryCompaction?.({
+        sessionId: run.sessionId,
+        provider,
+        model,
+        authProfileId,
+        authProfileIdSource: "user",
+        contextTokenBudget: 100_000,
+      });
+    }
     if (!isRefresh) {
       await hold;
     }
@@ -313,7 +350,8 @@ describe("progress card model selection", () => {
       expect(runEmbeddedAgent.mock.calls.at(-1)?.[0].authProfileId).toBe("openai:personal");
     },
   );
-  it.each(["model only", "backup answered", "failing with fallbacks", "locked"])(
+  const chatCases = ["chat", "locked chat"];
+  it.each(["model only", "backup answered", "failing with fallbacks", "locked", ...chatCases])(
     "Refresh model hook: %s",
     async (mode) => {
       const account = "openai:work";
@@ -323,14 +361,20 @@ describe("progress card model selection", () => {
       const answered = mode === "backup answered";
       testState.agentConfig = { model: { primary: origin + "@" + account, fallbacks: [backup] } };
       await prepareGatewayReplyRuntimeForTest({ force: true });
-      if (mode === "locked") {
+      const chat = chatCases.includes(mode);
+      const locked = mode === "locked" || mode === "locked chat";
+      if (locked) {
         await patchSessionEntryCore(scope(), () => ({ modelSelectionLocked: true }));
       }
       rejectRefresh = mode === "failing with fallbacks";
-      const handler = vi.fn(() => ({
-        modelOverride: "gpt-4.1-mini",
-        ...(rejectRefresh || answered ? { fallbacksOverride: [backup] } : {}),
-      }));
+      const handler = vi.fn((_event: unknown, ctx: PluginHookAgentContext) =>
+        ctx.trigger === "memory"
+          ? { providerOverride: "anthropic", modelOverride: "claude-sonnet-4-6" }
+          : {
+              modelOverride: "gpt-4.1-mini",
+              ...(rejectRefresh || answered ? { fallbacksOverride: [backup] } : {}),
+            },
+      );
       const config = getRuntimeConfig();
       const registry = getPreparedModelRuntimeSnapshot({
         config,
@@ -362,11 +406,31 @@ describe("progress card model selection", () => {
         });
         handler.mockClear();
       }
-      await refresh();
-      expect(routes).toEqual([mode === "locked" ? origin : expected]);
-      expect((await card())?.markdown).toBe(rejectRefresh ? "Waiting" : "Checked");
-      expect(handler).toHaveBeenCalledTimes(answered || mode === "locked" ? 0 : 1);
-      expect(runEmbeddedAgent.mock.calls.at(-1)?.[0].authProfileId).toBe(account);
+      requestCheckpoint = chat || answered || mode === "model only";
+      const route = locked ? origin : expected;
+      if (requestCheckpoint) {
+        const memoryIndex = registry.memoryCapabilities.length;
+        registry.memoryCapabilities.push({
+          pluginId: "memory-core",
+          capability: { flushPlanResolver: createMemoryFlushPlan },
+        });
+        onTestFinished(() => {
+          registry.memoryCapabilities.splice(memoryIndex, 1);
+        });
+      }
+      const call = runEmbeddedAgent.mock.calls.length;
+      if (chat) {
+        await send();
+        await drain();
+      } else {
+        await refresh();
+        expect((await card())?.markdown).toBe(rejectRefresh ? "Waiting" : "Checked");
+      }
+      expect(runEmbeddedAgent.mock.calls[call]?.[0].authProfileId).toBe(account);
+      expect(routes).toEqual(
+        requestCheckpoint ? [route, mode === "chat" ? primary : route, "hooks resolved"] : [route],
+      );
+      expect(handler).toHaveBeenCalledTimes(locked || answered ? 0 : chat ? 2 : 1);
     },
   );
   it("never tries a backup when Refresh fails on the primary", async () => {
