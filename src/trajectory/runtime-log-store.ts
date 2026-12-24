@@ -3,6 +3,7 @@ import path from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { withSessionHistoryWorkerDatabase } from "../config/sessions/session-transcript-worker-runtime.js";
 import { requireDirectorySync, syncDirectory } from "../infra/directory-durability.js";
+import { hasErrnoCode } from "../infra/errno.js";
 import {
   prepareSqliteDatabaseScopedWriteRevisionForPath,
   sqliteSessionIdWriteScope,
@@ -25,6 +26,7 @@ import {
 } from "./runtime-archive.sqlite.js";
 import {
   appendLogBatch,
+  compactedTrajectoryLogBytes,
   encodeLogRecord,
   publishTrajectoryLog,
   readLogRecord,
@@ -617,7 +619,7 @@ export function reclaimExpiredTrajectoryLog(
   return trajectoryLogQueue.enqueue(file, async () => {
     const header = await visitTrajectoryLog(file, "expired-header");
     if (!header) {
-      return 0;
+      return undefined;
     }
     const execution = await captureOpenClawAgentDatabaseExecutionAsync(options);
     try {
@@ -627,15 +629,24 @@ export function reclaimExpiredTrajectoryLog(
       });
       const log = await readTrajectoryLog(file);
       if (!log) {
-        return 0;
+        return undefined;
       }
       const identity = trajectoryWindowOwner(
         execution.fileIdentity,
         toAgentExecutionConstraints(execution.capturedIdentity).expectedIdentity,
       );
       const before = await stat(file);
-      await compactLog(file, log, session.assertCurrent, identity);
-      return before.size - (await stat(file)).size;
+      try {
+        await compactLog(file, log, session.assertCurrent, identity);
+      } catch (error) {
+        session.assertCurrent();
+        const diskFull = error instanceof Error && error.message.startsWith("ENOSPC:");
+        if (!hasErrnoCode(error, "ENOSPC") && !diskFull) {
+          throw error;
+        }
+        return { saved: 0, deferred: Math.max(0, before.size - compactedTrajectoryLogBytes(log)) };
+      }
+      return { saved: before.size - (await stat(file)).size, deferred: 0 };
     } finally {
       await execution.release();
     }

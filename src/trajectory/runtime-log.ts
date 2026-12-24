@@ -488,6 +488,14 @@ function* encodeLog({ records, ...header }: TrajectoryLog, first = 0) {
   }
 }
 
+export function compactedTrajectoryLogBytes(log: TrajectoryLog) {
+  let bytes = 0;
+  for (const block of encodeLog(log)) {
+    bytes += block.byteLength;
+  }
+  return bytes;
+}
+
 export function publishTrajectoryLog(
   file: string,
   log: TrajectoryLog,
