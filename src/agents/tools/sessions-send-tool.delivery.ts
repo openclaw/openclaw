@@ -39,7 +39,7 @@ import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
 import { listAgentIds } from "../agent-scope.js";
 import { resolveNestedAgentLaneForSession } from "../lanes.js";
-import { isAgentRunRestartAbortReason } from "../run-termination.js";
+import { readAgentRunAbortCause } from "../run-termination.js";
 import { resolveSenderRestrictedSpawnError } from "../spawn-requester-policy.js";
 import { jsonResult } from "./common.js";
 import {
@@ -306,7 +306,7 @@ export async function trySessionsSendActiveRunDelivery(
                 childReport ||
                 !accepted ||
                 !(error instanceof MessageInjectionWithdrawnError) ||
-                !isAgentRunRestartAbortReason(closeReason)
+                readAgentRunAbortCause(closeReason) !== "restart"
               ) {
                 return;
               }

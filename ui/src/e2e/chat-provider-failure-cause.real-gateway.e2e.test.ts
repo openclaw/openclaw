@@ -254,7 +254,7 @@ suite.define(() => {
           0,
         );
         expect(await page.locator("[data-run-failure]").count()).toBe(1);
-        expect(await page.locator(".chat-error--reply").count()).toBe(0);
+        expect(await page.locator(".agent-chat__composer-notices .chat-error").count()).toBe(0);
         await openPrivateChatDocument(page, entryUrl);
         const stored = page.locator("[data-run-failure] .chat-run-failure").first();
         await stored.waitFor({ timeout: 30_000 });
@@ -500,7 +500,7 @@ suite.define(() => {
           expect(await description.isVisible()).toBe(true);
           expect(originalDescription).toMatch(descriptionPattern);
           expect(await row.getByRole("button", { name: "Continue", exact: true }).count()).toBe(0);
-          const offer = row.getByRole("button", { name: /^Try at / });
+          const offer = row.getByRole("button", { name: /^Try again at / });
           await row.getByRole("button", { name: "Cancel", exact: true }).waitFor();
           expect(await offer.count()).toBe(0);
           expect(await row.getByRole("button", { name: "Try again", exact: true }).count()).toBe(0);
