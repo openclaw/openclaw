@@ -200,6 +200,7 @@ export type SessionForkRequest = {
   liveTarget?: ForkModelTarget;
   livePromptCacheKey?: string;
   pin?: SessionForkPin;
+  sharedAudience?: true;
   ownOutputLimit: boolean;
   onContextLimit?: (recentContextWindow?: number) => void;
   recentHistory?: true;

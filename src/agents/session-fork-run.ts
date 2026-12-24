@@ -58,6 +58,7 @@ import {
   normalizeInputProvenance,
   SESSION_FORK_SOURCE_TOOL,
 } from "../sessions/input-provenance.js";
+import { waitForSessionParticipantRecording } from "../sessions/session-participant-recording.js";
 import { deliveryContextFromSession } from "../utils/delivery-context.read.js";
 import {
   assertOperatorModelAllowed,
@@ -67,6 +68,7 @@ import {
 } from "./admitted-run-context.js";
 import { resolveAgentDir, resolveNativeModelPrimary } from "./agent-scope-config.js";
 import { resolveAgentWorkspaceDir } from "./agent-scope.js";
+import { AUTOMATIONS_GUIDANCE, preparePrivateChatAudience } from "./automations-prompt.js";
 import { resolveBundledCliBackendAuthPolicy } from "./cli-runner/cli-backend-auth-policy.js";
 import { resolveContextTokensForModel } from "./context.js";
 import { DEFAULT_CONTEXT_TOKENS } from "./defaults.js";
@@ -940,6 +942,7 @@ async function runSessionForkInner(
   });
   let registered = false;
   try {
+    await waitForSessionParticipantRecording(source);
     const entry = await readSessionEntryReadOnlyInWorker({
       agentId,
       sessionKey,
@@ -970,6 +973,20 @@ async function runSessionForkInner(
     if (cacheRead && (live || !pin || params.tools.length > 0)) {
       throw new Error("A cache read needs a settled session with its pinned prompt and no tools.");
     }
+    const askerId = params.operatorAuthority?.profileId;
+    const sharedAudience =
+      !cacheRead &&
+      (pin ? pin.prefix.includes(AUTOMATIONS_GUIDANCE) : live !== undefined) &&
+      (
+        await preparePrivateChatAudience({
+          chatType: "direct",
+          config,
+          readParticipants: async () => [
+            ...(entry?.participants ?? []),
+            ...(askerId ? [{ identity: { type: "profile" as const, id: askerId } }] : []),
+          ],
+        })
+      )?.shared;
     await markRunningToolCalls(sessionManager, trailingToolBatch);
     registerAgentRunContext(runId, {
       agentId,
@@ -1062,8 +1079,9 @@ async function runSessionForkInner(
               },
             }
           : {}),
-        ...live,
-        ...(pin ? { pin } : {}),
+        ...(sharedAudience
+          ? { sharedAudience: true as const }
+          : { ...live, ...(pin ? { pin } : {}) }),
         ownOutputLimit: params.maxTokens !== undefined,
         ...(params.cachePrewarm ? { cachePrewarm: true as const } : {}),
         ...(cacheRead && params.sourceTarget ? { sourceTarget: params.sourceTarget } : {}),

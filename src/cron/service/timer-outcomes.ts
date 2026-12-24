@@ -2,6 +2,10 @@ import { isDeepStrictEqual } from "node:util";
 import { resolveCronTriggerMinIntervalMs } from "../../config/cron-limits.js";
 import type { CronActiveJobMarker } from "../active-jobs.js";
 import { resolveAdmittedCronCompletionStatus } from "../completion-status.js";
+import {
+  cronDeliveryUsesDefaultDestination,
+  resolveCronDeliveryMode,
+} from "../delivery-defaults.js";
 import { STARTUP_INTERRUPTED_ERROR } from "../execution-error-constants.js";
 import { recordNoticeRefusal } from "../notice-refusal.js";
 import { resolvePacedNextRunAtMs } from "../pacing.js";
@@ -248,8 +252,9 @@ export function applyJobResult(
   const preserveOneShotSchedule = oneShotOccurrenceAtMs !== undefined;
   const ownsSchedule = opts.scheduleOwnership !== "stale";
   const isOneShotSchedule = job.schedule.kind === "at" || job.schedule.kind === "on-exit";
-  const stopsAfterRun =
-    result.status === "ok" && result.nextCheck?.delayMs === Infinity && Boolean(result.result);
+  const stopRequested = result.nextCheck?.delayMs === Infinity;
+  const nextCheck = stopRequested ? undefined : result.nextCheck;
+  const stopsAfterRun = stopRequested && result.status === "ok" && Boolean(result.result);
   const oneShotNextCheck =
     ownsSchedule &&
     !stopsAfterRun &&
@@ -259,7 +264,7 @@ export function applyJobResult(
     isJobEnabled(job) &&
     isCronOneShotContinuationJob(job) &&
     result.status === "ok"
-      ? result.nextCheck
+      ? nextCheck
       : undefined;
   const restartRetryAtMs =
     opts.scheduleMode !== "preserve" &&
@@ -377,13 +382,14 @@ export function applyJobResult(
       (job.schedule.kind !== "at" || preserveOneShotSchedule) &&
       isJobEnabled(job)
     ) {
+      const resultsStayHere = cronDeliveryUsesDefaultDestination(job, resolveCronDeliveryMode(job));
       job.enabled = false;
       job.state.nextRunAtMs = undefined;
       opts.deferredNotifications.push({
         kind: "auto-disabled",
         skipRepairAfterPost: true,
         job: cronNotificationJob(job),
-        text: `Automation "${job.name || job.id}" is finished and now off. ${result.result?.summary ?? ""}\nTo start it again, ask here or turn it back on in Automations.`,
+        text: `Automation "${job.name || job.id}" is finished and now off. ${resultsStayHere ? result.result?.summary : "Its last run in Automations says why."}\nTo start it again, ask here or turn it back on in Automations.`,
       });
     } else if (
       permanentFailure &&
@@ -635,11 +641,11 @@ export function applyJobResult(
       result.status === "ok" &&
       !result.onceDisarmBlocked &&
       job.pacing !== undefined &&
-      result.nextCheck !== undefined
+      nextCheck !== undefined
     ) {
       const pacedNextRunAtMs = resolvePacedNextRunAtMs({
         nowMs: result.endedAt,
-        delayMs: result.nextCheck.delayMs,
+        delayMs: nextCheck.delayMs,
         pacing: job.pacing,
       });
       const nextRunAtMs = scheduleNextRun(

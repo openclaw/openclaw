@@ -8,6 +8,7 @@ import * as contextReader from "../config/sessions/session-transcript-read-worke
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
+import { recordSessionParticipantBestEffort } from "../sessions/session-participant-recording.js";
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
 import {
   createOpenClawTestState,
@@ -15,6 +16,7 @@ import {
 } from "../test-utils/openclaw-test-state.js";
 import { readRunExecutionGrant } from "./admitted-run-context.js";
 import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
+import { AUTOMATIONS_GUIDANCE } from "./automations-prompt.js";
 import { modelConfig } from "./context-config.test-support.js";
 import { listSessionForkTools } from "./embedded-agent-runner/session-fork-request.js";
 import * as embeddedAgent from "./embedded-agent.js";
@@ -487,9 +489,11 @@ describe("settled fork cache identity and fastMode propagation", () => {
     permissionMode?: "full" | "read-only";
     boundaryCount: number;
     routePeerId?: string;
+    prefix?: string;
+    participantId?: string;
     turnInput?: Pick<
       Parameters<typeof runSessionFork>[0],
-      "images" | "onBlockReply" | "blockReplyChunking" | "blockReplyBreak"
+      "images" | "onBlockReply" | "blockReplyChunking" | "blockReplyBreak" | "operatorAuthority"
     >;
     execution?: { tools: string[]; unresolvedToolNames: string[] };
   }) {
@@ -506,12 +510,18 @@ describe("settled fork cache identity and fastMode propagation", () => {
           permissionMode: params.permissionMode,
         });
       }
+      if (params.participantId) {
+        recordSessionParticipantBestEffort({
+          ...scope,
+          identity: { type: "profile", id: params.participantId },
+        });
+      }
       const manager = SessionManager.open(scope);
       await manager.appendCustomEntryAsync("openclaw.system-prompt", {
         routeKey: JSON.stringify(["openai", "gpt-5.6"]),
         historyId: null,
         boundaryCount: params.boundaryCount,
-        prefix: "Pinned system prompt",
+        prefix: params.prefix ?? "Pinned system prompt",
         unresolvedToolNames: params.execution?.unresolvedToolNames,
         tools: [
           { name: "history_tool", description: "Recorded tool", parameters: { type: "object" } },
@@ -622,6 +632,24 @@ describe("settled fork cache identity and fastMode propagation", () => {
     expect(listed[1]?.execute).toBe(ordinary.execute);
     expect(pin.tools).toContainEqual(expect.objectContaining({ name: "history_tool" }));
     expect(capturedCall?.toolExecutionAllow).toEqual(["read"]);
+  });
+
+  it.each([
+    { asker: "ana", reused: true },
+    { asker: "ben", reused: false },
+  ])("reuses ana's automations list for a side question by $asker: $reused", async (test) => {
+    const { capturedCall } = await runSettledPrewarmFixture({
+      label: `side-question-${test.asker}`,
+      boundaryCount: 0,
+      prefix: `## Automations\n${AUTOMATIONS_GUIDANCE}`,
+      participantId: "ana",
+      execution: { tools: [], unresolvedToolNames: [] },
+      turnInput: {
+        operatorAuthority: createTestOperatorAuthority({ profileId: test.asker, scopes: [] }),
+      },
+    });
+    expect(capturedCall?.sessionForkRequest?.pin !== undefined).toBe(test.reused);
+    expect(capturedCall?.sessionForkRequest?.sharedAudience).toBe(test.reused ? undefined : true);
   });
 
   it("forwards fastModeDefault and the pinned prompt on settled prewarms", async () => {

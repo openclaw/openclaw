@@ -214,7 +214,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     baseUrl: attempt.model.baseUrl,
     personalProfile: attempt.sessionUserProfileId,
     harness: attempt.agentHarnessRuntimeOverride ?? attempt.agentHarnessId ?? "openclaw",
-    surface: `${toolSurface}${offersProjectMove ? ":project-move" : ""}${ownerWorkerTools ? ":worker-owner" : ""}${chatAudience?.shared ? ":shared" : ""}`,
+    surface: `${toolSurface}${offersProjectMove ? ":project-move" : ""}${ownerWorkerTools ? ":worker-owner" : ""}${chatAudience?.shared || attempt.sessionForkRequest?.sharedAudience ? ":shared" : ""}`,
   });
   const rankingEnabled =
     usesSystemPromptSeries &&

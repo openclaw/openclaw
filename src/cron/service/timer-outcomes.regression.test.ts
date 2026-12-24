@@ -412,6 +412,32 @@ it("turns a finished automation off after its run and tells its owner", () => {
   ]);
 });
 
+it.each([
+  { delivery: { mode: "none" } },
+  { delivery: { mode: "announce", channel: "telegram", to: "ops" } },
+] as const)(
+  "keeps a result meant for elsewhere out of the turn-off message: $delivery",
+  (extra) => {
+    const { job, apply, deferredNotifications } = outcomeFixture(startedAt, extra);
+    const result = { outcome: "done", summary: "Private figures." } as const;
+    apply({ status: "ok", result, nextCheck: { delayMs: Infinity } });
+    expect(job.enabled).toBe(false);
+    expect(deferredNotifications).toMatchObject([
+      { text: expect.stringContaining("Its last run in Automations says why.") },
+    ]);
+    expect(JSON.stringify(deferredNotifications)).not.toContain("Private figures.");
+  },
+);
+
+it.each([{ min: "1m" }, { min: "1m", max: "1h" }])(
+  "keeps the normal schedule when a stop has no recorded result: %o",
+  (pacing) => {
+    const { job, apply } = outcomeFixture(startedAt, { pacing });
+    apply({ status: "ok", nextCheck: { delayMs: Infinity } });
+    expect(job).toMatchObject({ enabled: true, state: { nextRunAtMs: startedAt + 60_000 } });
+  },
+);
+
 it("keeps an automation on when the user changed it while its old task was finishing", () => {
   const { state, job, deferredNotifications } = outcomeFixture(startedAt);
   const finished: Parameters<typeof applyOutcomeToAuthoritativeJob>[2] = {
