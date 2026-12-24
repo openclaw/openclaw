@@ -32,6 +32,8 @@ it.each([
   [earlier, target, "current", "shared", target + " (managed)"],
   [newer, newer, "current", "home", newer + " (managed)"],
   [earlier, newer, "current", "dotenv", newer + " (managed)"],
+  [earlier, newer, "current", "dotenv-relative", newer + " (managed)"],
+  [earlier, newer, "current", "dotenv-no-cwd", "unknown"],
   [earlier, earlier, "current", "relative", target + " (package)"],
   [earlier, newer, "current.previous", "relative", newer + " (managed)"],
   [earlier, newer, "current.saved", "home", target + " (package)"],
@@ -58,16 +60,18 @@ it.each([
       environment.OPENCLAW_STATE_DIR = "service-state";
     }
     const shared = context === "shared" || context === "different-schema" || context === "updating";
+    const dotenv = context.startsWith("dotenv");
     const state = path.join(
       home,
-      shared ? "profile" : relative || context === "dotenv" ? "service-state" : ".openclaw",
+      shared ? "profile" : relative || dotenv ? "service-state" : ".openclaw",
     );
     if (shared) {
       environment.OPENCLAW_STATE_DIR = state;
     }
-    if (context === "dotenv") {
+    if (dotenv) {
       await fs.mkdir(path.join(home, ".openclaw"), { recursive: true });
-      await fs.writeFile(path.join(home, ".openclaw", ".env"), `OPENCLAW_STATE_DIR=${state}\n`);
+      const redirect = context === "dotenv" ? state : "service-state";
+      await fs.writeFile(path.join(home, ".openclaw", ".env"), `OPENCLAW_STATE_DIR=${redirect}\n`);
     }
     const runtime = path.join(state, "node-runtime");
     const link = path.join(runtime, selector);
@@ -89,7 +93,9 @@ it.each([
         "run",
       ],
       environment,
-      workingDirectory: context === "home" || context === "relative" ? home : undefined,
+      workingDirectory: ["home", "relative", "dotenv-relative"].includes(context)
+        ? home
+        : undefined,
     };
     vi.spyOn(services, "resolveGatewayService").mockImplementation((kind) =>
       createMockGatewayService({
@@ -106,7 +112,7 @@ it.each([
       downgradeRisk: installed === newer,
       notes: expect.arrayContaining([note]),
     });
-    if (installed === newer || context === "shared" || context === "dotenv") {
+    if (installed === newer || context === "shared" || dotenv) {
       const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => undefined);
       await invokeUpdateCli(opts);
       expect(log).toHaveBeenCalledWith(note);

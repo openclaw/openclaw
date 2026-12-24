@@ -9,6 +9,7 @@ import { ignoreMissingPath } from "../infra/errno.js";
 import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { tryReadJson } from "../infra/json-files.js";
 import { compareOpenClawReleaseVersions as compare } from "../infra/npm-registry-spec.js";
+import { sameUpdateStateDirectory } from "../infra/update-database-path.js";
 import { resolveNpmGlobalPrefixLayoutFromPrefix } from "../infra/update-npm-prefix.js";
 import { listUpdateRunsAsync } from "../infra/update-run-reader.js";
 import { ignoreNonCleanupCommandError } from "../process/exec-result.js";
@@ -39,7 +40,8 @@ export async function previewNodeRuntime(
   version: string,
   stateSchema: number | undefined,
 ) {
-  const unknown = "Next node start: unknown (could not verify the node service or its runtime).";
+  const unknown =
+    "Next node start: unknown. Check the node service command, working directory and profile, then retry the preview.";
   const installed = `Next node start: ${version} (package).`;
   try {
     const { readNodeServiceRuntime } = await import("./service-runtime.js");
@@ -49,7 +51,7 @@ export async function previewNodeRuntime(
     }
     const { directory, selected } = service;
     if (await activationHeld(path.join(directory, "activation.lock"))) {
-      return "Next node start: unknown (another node update is in progress).";
+      return "Next node start: unknown. Wait for the current node update to finish, then retry the preview.";
     }
     if (!selected) {
       return installed;
@@ -60,8 +62,7 @@ export async function previewNodeRuntime(
       return managed;
     }
     if (
-      (await fs.realpath(directory)) !==
-      (await find(path.join(resolveStateDir(env), "node-runtime")))
+      !(await sameUpdateStateDirectory(directory, path.join(resolveStateDir(env), "node-runtime")))
     ) {
       return `${managed} To update this node, use its profile and state directory.`;
     }

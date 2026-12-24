@@ -28,13 +28,9 @@ import type { UpdateChannel } from "../../infra/update-channels.js";
 import { resolveUpdateSqlitePath } from "../../infra/update-database-path.js";
 import type { DevUpdateTarget } from "../../infra/update-dev-target.js";
 import type { UpdateFailureFact } from "../../infra/update-failure-facts.js";
-import {
-  canResolveRegistryVersionForPackageTarget,
-  isMainPackageTarget,
-} from "../../infra/update-global.js";
+import { canResolveRegistryVersionForPackageTarget } from "../../infra/update-global.js";
 import { getUpdateRun, recordUpdateRunPhase } from "../../infra/update-run-ledger.js";
 import { prepareGitCandidateNodeRuntime } from "../../infra/update-runner-git-node-preflight.js";
-import { previewNodeRuntime } from "../../node-host/installed-version-selection.js";
 import { defaultRuntime } from "../../runtime.js";
 import type { UpdateRecoveryStep } from "../../shared/update-outcome.js";
 import { UPDATE_GLOBAL_PERMISSION_REASON } from "../../shared/update-outcome.js";
@@ -45,12 +41,8 @@ import {
 } from "../../state/openclaw-schema-versions.js";
 import { isArtifactPreservingStateRead } from "../../state/openclaw-state-db-readonly.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
-import {
-  gitPinDowngradeRisk,
-  isNodeOnlyUpdateInstallation,
-  readGitPinInstallation,
-  readNodeOnlyPendingTrial,
-} from "../../update/installation-identity.js";
+import { previewPackageConversion } from "../../update/cli.js";
+import { gitPinDowngradeRisk, readGitPinInstallation } from "../../update/installation-identity.js";
 import { checkGatewayReleasePin } from "../../update/preflight.js";
 import { assertNoLiveSlotSibling } from "../../update/serving-release.js";
 import { hasReleaseUpdateOwner, resolvePrefix } from "../../update/store.js";
@@ -71,7 +63,6 @@ import {
   UpdatePreMutationError,
   type UpdateCommandOptions,
 } from "./shared.js";
-import { findSystemServicePackageUnit } from "./update-command-admit-service-account.js";
 import { createUpdateConfigFailure } from "./update-command-config-failure.js";
 import type { RefuseUpdate } from "./update-command-result.js";
 import type { prepareUpdateCommand } from "./update-command-run.js";
@@ -193,39 +184,19 @@ export async function previewUpdateCommand(params: {
     const mode = target.mode;
 
     const currentRelease = target.previewFrontend && target.packageAlreadyCurrent;
-    // The first update of a package install also prepares a managed release (tryRunReleaseUpdateCommand).
-    // Root may instead replace the package of a system unit (tryRunSystemServicePackageUpdate).
-    const canConvert =
+    const releaseConversion =
       !params.malformedConfig &&
-      !owned &&
-      (prepared.installKind === "package" || target.updateInstallKind === "package") &&
-      !target.packageAlreadyCurrent &&
-      !isMainPackageTarget(target.explicitTag) &&
-      !(await findSystemServicePackageUnit(env, target.root));
-    const packageUpdate =
-      prepared.installKind === "package" && target.updateInstallKind === "package";
-    const exactTarget =
-      packageUpdate &&
-      !params.malformedConfig &&
-      !target.previewFrontend &&
-      target.explicitTag === target.targetVersion
-        ? target.targetVersion
-        : null;
-    const nodeOnly = owned
-      ? exactTarget && (await readNodeOnlyPendingTrial(target.root, env))
-      : (canConvert || exactTarget) && (await isNodeOnlyUpdateInstallation(env));
-    if (nodeOnly && exactTarget && !preflight.preflightFailures.length) {
-      preflight.preflightNotes.push(
-        await previewNodeRuntime(
-          target.root,
-          env,
-          exactTarget,
-          target.packageTargetSchemaVersions?.state,
-        ),
-      );
-    }
-    const releaseConversion = canConvert && !nodeOnly;
-    const firstRelease = releaseConversion && packageUpdate;
+      (await previewPackageConversion(
+        env,
+        owned,
+        prepared.installKind === "package",
+        target,
+        preflight.preflightFailures.length ? undefined : preflight.preflightNotes,
+      ));
+    const firstRelease =
+      releaseConversion &&
+      prepared.installKind === "package" &&
+      target.updateInstallKind === "package";
     const verdict = preflight.service?.serviceUpdateVerdict;
     if (
       releaseConversion &&

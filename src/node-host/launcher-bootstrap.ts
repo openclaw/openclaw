@@ -11,6 +11,7 @@ export { watchNodeHostParentStdin } from "./launcher-client.js";
 export function resolveNodeHostLauncherStateDir(
   argv: string[],
   inheritedEnv: NodeJS.ProcessEnv,
+  requireAbsoluteBase = false,
 ): string | null {
   const parsed = parseCliProfileArgs(argv);
   if (!parsed.ok) {
@@ -20,10 +21,22 @@ export function resolveNodeHostLauncherStateDir(
   if (parsed.profile) {
     applyCliProfileEnv({ profile: parsed.profile, env });
   }
+  const stateDir = () => {
+    const base =
+      env.OPENCLAW_STATE_DIR?.trim() ||
+      env.OPENCLAW_HOME?.trim() ||
+      env.HOME?.trim() ||
+      env.USERPROFILE?.trim();
+    return requireAbsoluteBase && !path.isAbsolute(base ?? "") ? null : resolveStateDir(env);
+  };
+  const initial = stateDir();
+  if (!initial) {
+    return null;
+  }
   loadGlobalRuntimeDotEnvFilesCore({
     env,
-    stateEnvPath: path.join(resolveStateDir(env), ".env"),
+    stateEnvPath: path.join(initial, ".env"),
     onWarning: (message) => process.stderr.write(`openclaw: ${message}\n`),
   });
-  return resolveStateDir(env);
+  return stateDir();
 }

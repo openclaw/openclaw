@@ -20,11 +20,10 @@ import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import { readPackageVersion } from "../infra/package-json.js";
 import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
-import { sameFsObject } from "../infra/path-case.js";
 import { realpathOrResolve } from "../infra/path-existence.js";
 import { readInstalledPackageTarget } from "../infra/update-check-package-target.js";
 import { resolveUpdateInstallKind } from "../infra/update-check.js";
-import { resolveUpdateSqlitePath } from "../infra/update-database-path.js";
+import { sameUpdateStateDirectory } from "../infra/update-database-path.js";
 import { readBuiltGatewayBuildId, readServingBuildVersion } from "../infra/update-git-runtime.js";
 import { detectGlobalInstallManagerForRoot } from "../infra/update-global.js";
 import { resolveUpdateInstallRoot } from "../infra/update-install-root.js";
@@ -118,22 +117,19 @@ export async function updateInstallationMismatch(
   return `This state directory uses the OpenClaw installation at ${installedRoot}, not the invoking installation. Nothing changed. To update that installation, run: ${formatCliCommand("openclaw update", env).replace("openclaw", () => command)}`;
 }
 
-export async function isNodeOnlyUpdateInstallation(
-  env: NodeJS.ProcessEnv = process.env,
-): Promise<boolean> {
+const readGatewayOwner = (env: NodeJS.ProcessEnv) =>
+  readActiveGatewayLockIdentity({ env, requireInspection: true, timeoutMs: 10_000 });
+
+export async function isNodeOnlyUpdateInstallation(env: NodeJS.ProcessEnv = process.env) {
   const ig = ignoreNonCleanupCommandError;
-  if ((await resolveGatewayService().hasInstalledDefinition?.({ env }).catch(ig)) !== false) {
-    return false;
-  }
-  const savedNode = await loadNodeHostConfig(env)
-    .then((c) => Boolean(c?.gateway))
-    .catch(ig);
+  const installed = (service: ReturnType<typeof resolveNodeService>) =>
+    service.hasInstalledDefinition?.({ env }).catch(ig);
   return (
-    ((await resolveNodeService().hasInstalledDefinition?.({ env }).catch(ig)) === true ||
-      (savedNode === true && !(await mayConfigureLocalGateway(env)))) &&
-    (await readActiveGatewayLockIdentity({ env, requireInspection: true, timeoutMs: 10_000 })
-      .then((owner) => !owner)
-      .catch(ig)) === true
+    (await installed(resolveGatewayService())) === false &&
+    ((await installed(resolveNodeService())) === true ||
+      (Boolean((await loadNodeHostConfig(env).catch(ig))?.gateway) &&
+        !(await mayConfigureLocalGateway(env)))) &&
+    (await readGatewayOwner(env).catch(ig)) === undefined
   );
 }
 
@@ -217,23 +213,6 @@ export async function retireNodeOnlyPendingTrial(
   }
 }
 
-async function sameUpdateStateDirectory(left: string, right: string): Promise<boolean> {
-  const a = resolveUpdateSqlitePath(left);
-  const b = resolveUpdateSqlitePath(right);
-  if (a === b) {
-    return true;
-  }
-  const stat = (dir: string) => fs.stat(dir, { bigint: true }).catch(ignoreMissingPath);
-  const [first, second] = await Promise.all([stat(a), stat(b)]);
-  return Boolean(
-    first?.isDirectory() &&
-    second?.isDirectory() &&
-    first.ino !== 0n &&
-    (process.platform !== "win32" || first.dev !== 0n) &&
-    sameFsObject(first, second),
-  );
-}
-
 export async function checkUpdateInstallationSlot(
   root: string,
   env: NodeJS.ProcessEnv = process.env,
@@ -297,11 +276,7 @@ async function inspectInstallationOwner(root: string, env: NodeJS.ProcessEnv, fo
     }
   }
   if (!target || forPin) {
-    owner = await readActiveGatewayLockIdentity({
-      env,
-      requireInspection: true,
-      timeoutMs: 10_000,
-    });
+    owner = await readGatewayOwner(env);
     if (owner) {
       const argv =
         owner.pid === process.pid

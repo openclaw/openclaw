@@ -44,16 +44,14 @@ export async function readNodeServiceRuntime(
   }
   const stateDir = withUserPathBaseDirectory(cwd && (await fs.realpath(cwd)), () => {
     const serviceEnv = mergeGatewayServiceEnv(resolveServiceManagerEnv(env), command);
-    const stateBase = serviceEnv.OPENCLAW_STATE_DIR ?? serviceEnv.OPENCLAW_HOME ?? serviceEnv.HOME;
     if (
       serviceEnv.OPENCLAW_WRAPPER?.trim() ||
       serviceEnv.NODE_OPTIONS?.trim() ||
-      (!cwd && !path.isAbsolute(stateBase?.trim() ?? "")) ||
       !parseInvocation(argv.slice(2), serviceEnv)
     ) {
       return null;
     }
-    return resolveNodeHostLauncherStateDir(argv, mergeProcessEnv([serviceEnv]));
+    return resolveNodeHostLauncherStateDir(argv, mergeProcessEnv([serviceEnv]), !cwd);
   });
   if (!stateDir) {
     return undefined;
