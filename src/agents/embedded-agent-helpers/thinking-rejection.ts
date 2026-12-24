@@ -31,24 +31,23 @@ function explicitlyRejectsEffort(text: string) {
   // "Invalid effort for summaries" rejects effort. "Summary is invalid
   // for this effort" rejects the summary instead.
   return (
-    /\b(?:unsupported|invalid|unrecognized)(?:\s+(?:value for|field|parameter))?[\s:'"`]*$/i.test(
+    /\b(?:unsupported|invalid|unrecognized)(?:\s+(?:value(?: for)?|field|parameter))?[\s:'"`]*$/i.test(
       text.slice(0, effort),
     ) ||
     /\b(?:not allowed|not supported|unsupported|invalid|unrecognized)\b/i.test(text.slice(effort))
   );
 }
 
-function withoutSummaryConstraints(message: string) {
+function effortSubject(message: string) {
   if (!SUMMARY.test(message)) {
     return message;
   }
-  // A summary can mention an effort without rejecting it. Check both
-  // sides of the summary subject for a requirement on reasoning itself.
+  // A summary can describe the current effort in a separate sentence.
+  // Only a clause rejecting effort or requiring reasoning owns the retry.
   return message
     .split(/(?<=[.!?,;])\s+/)
-    .flatMap((part) =>
-      SUMMARY.test(part) ? part.split(SUMMARY).filter(explicitlyRejectsEffort) : part,
-    )
+    .flatMap((part) => part.split(SUMMARY))
+    .filter(explicitlyRejectsEffort)
     .join(" ");
 }
 
@@ -86,25 +85,27 @@ export function readThinkingRejection(params: Partial<ApiRejection>) {
   // Only a parent field or a missing field lets the message name the control.
   const param = error?.param;
   const parent = !param || /^(?:reasoning|think(?:ing)?)$/i.test(param);
-  const raw = parent ? withoutSummaryConstraints(message) : message;
-  const requiresReasoning = isReasoningConstraintErrorMessage(raw);
-  if (EFFORT_CONTROL.test(parent ? raw : param)) {
+  // Scope the rejected control without rewriting an offer that mentions
+  // summaries, such as "Supported values are: 'low' (summaries optional)".
+  const subject = parent ? effortSubject(message) : message;
+  const requiresReasoning = isReasoningConstraintErrorMessage(subject);
+  if (EFFORT_CONTROL.test(parent ? subject : param)) {
     // Responses names the control with a dot. Use the same rejection rule
     // without giving it Completions-specific configuration advice.
     if (
       isUnsupportedReasoningEffortParameterError(
-        raw.replace(/\breasoning\.effort\b/gi, "reasoning_effort"),
+        message.replace(/\breasoning\.effort\b/gi, "reasoning_effort"),
         error?.code,
       )
     ) {
-      return { raw, requiresReasoning: false, unsupportedParameter: true };
+      return { raw: message, requiresReasoning: false, unsupportedParameter: true };
     }
-    return { raw, requiresReasoning };
+    return { raw: message, requiresReasoning };
   }
   const canEnable =
     parent ||
     /^(?:reasoning\.enabled|thinking\.type|(?:chat_template_kwargs\.)?enable_thinking)$/i.test(
       param,
     );
-  return requiresReasoning && canEnable ? { raw, requiresReasoning } : undefined;
+  return requiresReasoning && canEnable ? { raw: message, requiresReasoning } : undefined;
 }

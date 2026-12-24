@@ -175,6 +175,8 @@ describe("pickFallbackThinkingLevel", () => {
     const proxy = { message: "Proxy failed", attempts: [{ status: outer, details: nested }] };
     for (const failure of [
       { message: JSON.stringify({ error: proxy }) },
+      { message: "400 " + JSON.stringify({ attempts: proxy.attempts }) },
+      { message: "API error (400): " + JSON.stringify({ error: { attempts: proxy.attempts } }) },
       captureApiRejection(proxy.message, JSON.stringify(proxy)),
     ]) {
       expect(pickFallbackThinkingLevel({ ...failure, attempted: new Set(["high"]) })).toBe(
@@ -442,6 +444,17 @@ describe("pickFallbackThinkingLevel", () => {
     expect(pickFallbackThinkingLevel({ message, attempted: new Set(["high"]) })).toBeUndefined();
   });
 
+  it.each([
+    "The reasoning effort is high. Reasoning summaries are unsupported.",
+    "Reasoning effort is enabled. The summary is not supported.",
+    "The reasoning effort is high. Unsupported summary. Supported values are: 'low'.",
+  ])(
+    "never records an effort rejection from a description of the current value (%s)",
+    (message) => {
+      expect(resolveThinkingRetry({ message, attempted: new Set(["high"]) })).toBeUndefined();
+    },
+  );
+
   it("keeps the supported offer for a template's explicit effort", () => {
     const error = {
       param: "chat_template_kwargs.reasoning_effort",
@@ -480,12 +493,18 @@ describe("pickFallbackThinkingLevel", () => {
     ).toBe("low");
   });
 
-  it("retains an effort offer when the message also describes optional summaries", () => {
+  it.each([
+    "Unsupported reasoning.effort. Supported values are: low. Reasoning summaries are optional.",
+    "Unsupported reasoning_effort. Supported values are: 'low' (summaries are optional).",
+    "Unsupported reasoning_effort. Supported values are: low (summaries are optional).",
+    "Unsupported value: 'reasoning.effort'. Supported values are: low when summaries are enabled.",
+    "Invalid reasoning.effort. Supported values are: 'low' with reasoning summaries enabled.",
+  ])("retains the offer when its description mentions summaries (%s)", (message) => {
     expect(
       pickFallbackThinkingLevel({
-        message:
-          "Unsupported reasoning.effort. Supported values are: low. Reasoning summaries are optional.",
+        message,
         attempted: new Set(["high"]),
+        canRetry: (level) => level === "low",
       }),
     ).toBe("low");
   });

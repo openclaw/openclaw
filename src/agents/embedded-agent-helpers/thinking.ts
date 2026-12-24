@@ -45,9 +45,11 @@ export function resolveThinkingRetry(params: ThinkingRetryInput) {
     return { level: undefined };
   }
   const { raw, requiresReasoning } = rejection;
-  // A provider's quoted effort can contain a period, as in "provider.low".
+  // Stop at explanatory notes, preserving periods inside provider values.
   const fragment =
-    raw.match(/supported values(?: are)?:\s*([^\r\n]+)/i)?.[1]?.split(/\.(?=\s|$)/, 1)[0] ?? "";
+    raw
+      .match(/supported values(?: are)?:\s*([^\r\n]+)/i)?.[1]
+      ?.split(/\.(?=\s|$)|\s+(?:\(|with\s|when\s)/i, 1)[0] ?? "";
   const quoted = Array.from(fragment.matchAll(/['"]([^'"]+)['"]/g), ([, value]) => value);
   const supported = normalizeStringEntries(
     quoted.length > 0

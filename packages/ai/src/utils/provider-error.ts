@@ -9,6 +9,7 @@ import {
   redactDiagnosticText,
 } from "./credential-redaction.js";
 import {
+  apiErrorInfo,
   captureApiRejection,
   rejectionStatus,
   replayedProviderFailure,
@@ -222,6 +223,17 @@ function buildProjection(snapshot: unknown, signal?: AbortSignal) {
   if (isRedactedDiagnosticJson(diagnostic)) {
     // Without the original details a wrapper alone cannot confirm rejection.
     failure.rejection = { message: "" };
+  } else if (
+    isRedactedDiagnosticJson(originalMessage) &&
+    nestedError &&
+    diagnostic === nestedError &&
+    !nestedError.message &&
+    Array.isArray(nestedError.attempts)
+  ) {
+    // The SDK's JSON display exceeded the text limit. The matching
+    // redacted object still identifies its final attempt.
+    const info = apiErrorInfo(nestedError, undefined, "rejection");
+    failure.rejection = { ...info, message: info.message ?? "" };
   } else if (!failure.rejection && rawMetadata) {
     failure.rejection = { message: providerMessage, code: errorCode, type: errorType };
   }

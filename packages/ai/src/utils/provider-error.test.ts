@@ -239,6 +239,25 @@ describe("projectProviderError", () => {
       expect(readProviderFailure(JSON.parse(serialized), projection.errorMessage)).toBeUndefined();
     },
   );
+  it.each([0, 600, 5000, 17000])(
+    "keeps the final attempt when the SDK displays the whole proxy body (%i extra bytes)",
+    (length) => {
+      const error = {
+        trace: "x".repeat(length),
+        attempts: [
+          { status: 400, details: "Unsupported reasoning_effort. Supported values are: high." },
+          { status: 503, details: "Invalid reasoning_effort" },
+        ],
+      };
+      const source = new APIError(400, error, undefined, new Headers());
+      const projected = projectProviderError(source);
+      expect(captureApiRejection(projected.errorMessage, projected).rejection).toEqual({
+        upstreamStatus: 503,
+        message: "Invalid reasoning_effort",
+      });
+      expect(captureApiRejection("400 Unrelated error", projected).rejection).toBeUndefined();
+    },
+  );
   it.each([{ code: 503 }, { type: "overloaded_error" }])(
     "keeps the final proxy label when its message exceeds the preview (%j)",
     (label) => {

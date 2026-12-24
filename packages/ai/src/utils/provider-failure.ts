@@ -102,8 +102,12 @@ export function parseApiErrorInfo(raw?: string, purpose: ErrorDetailPurpose = "d
     return null;
   }
 
-  const httpPrefix = extractLeadingHttpStatus(trimmed);
-  const payload = parseApiErrorPayload(stripRetryTiming(httpPrefix?.rest ?? trimmed));
+  const httpPrefix =
+    purpose === "rejection" ? extractErrorHttpStatus(trimmed) : extractLeadingHttpStatus(trimmed);
+  const body = stripRetryTiming(httpPrefix?.rest ?? trimmed);
+  // An SDK can print the inner object without the usual error envelope.
+  // Never interpret a trace or superseded attempt in JSON as plain prose.
+  const payload = purpose === "rejection" ? readDiagnostic(body) : parseApiErrorPayload(body);
   return payload ? apiErrorInfo(payload, httpPrefix?.code, purpose) : null;
 }
 
@@ -333,12 +337,15 @@ export function captureApiRejection(
   // when available since a bounded preview may contain only its labels.
   const attached = asOptionalRecord(sdk?.error) ?? sdk;
   const sources = Array.isArray(attached?.attempts) ? [sdk, detached] : [detached, sdk];
-  for (const body of sources) {
+  // With no wrapper message the SDK prints the whole proxy response.
+  // Select its last attempt before the transport clips the display text.
+  const rendered = readDiagnostic(actual);
+  for (const body of [rendered, ...sources]) {
     if (!body) {
       continue;
     }
     const outer = asOptionalRecord(body.error) ?? body;
-    const proxy = outer.attempts !== undefined;
+    const proxy = outer.attempts !== undefined || body.attempts !== undefined;
     const info = apiErrorInfo(body, undefined, "rejection");
     const wrapped = proxy && readStringField(outer, "message");
     // Responses adds the provider code to error and response.failed events.
@@ -346,6 +353,7 @@ export function captureApiRejection(
     const detail = info.message && text(info.message);
     const tagged = detail && info.code && `${info.code}: ${detail}`;
     const matched =
+      body === rendered ||
       (detail && detail === actual) ||
       (tagged && (tagged === actual || `Error Code ${tagged}` === actual)) ||
       (wrapped && text(wrapped) === actual);

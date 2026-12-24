@@ -55,7 +55,7 @@ beforeEach(async () => {
 });
 
 type CheckpointFailure = {
-  message: string;
+  message?: string;
   trace?: string;
   param?: string;
   code?: string | number;
@@ -569,6 +569,20 @@ it.each([
         attempts: [{ status: 503, details: { error: { message: "x".repeat(600) } } }],
       },
       outcome: "recovered",
+    },
+  ],
+  [
+    "SDK displays the full proxy body after a transient failure",
+    {
+      second: { attempts: [{ status: 503, details: "Invalid reasoning_effort" }] },
+      outcome: "recovered",
+    },
+  ],
+  [
+    "SDK displays the full proxy body after a validation failure",
+    {
+      second: { attempts: [{ status: 400, details: "Invalid reasoning_effort" }] },
+      outcome: "blocked",
     },
   ],
   [
