@@ -181,6 +181,43 @@ it.each([true, false])("scopes the Working row to one run (Talk active: %s)", as
   await expect.poll(() => fixture!.querySelectorAll(".chat-group.assistant").length).toBe(1);
 });
 
+it.each(["consult-run", "other-run"])(
+  "matches a Gateway-only Working indicator to its admitted consult (%s)",
+  async (runId) => {
+    await page.viewport(1440, 900);
+    fixture = createComposerContainer();
+    fixture.style.cssText = "display:block;height:900px;width:100%";
+    document.body.append(fixture);
+    const paneId = `talk-gateway-${runId}`;
+    const props = createChatProps({
+      transcript: createChatTranscript(() => paneId, { canFollowEnd: () => true }),
+      paneId,
+      sessionKey: paneId,
+      realtimeTalkActive: true,
+      realtimeTalkConsultRunId: "consult-run",
+      runId: null,
+      selectedSession: {
+        key: paneId,
+        kind: "direct",
+        updatedAt: 1,
+        hasActiveRun: true,
+        activeRunIds: [runId],
+      },
+      runActive: true,
+      stream: null,
+      streamStartedAt: Date.now(),
+      messages: [{ role: "assistant", content: "Prior answer.", __openclaw: { id: "prior" } }],
+      readRealtimeTalkConversation: () => [
+        { id: "live", role: "user", text: "Fetch the news.", isStreaming: true },
+      ],
+    });
+    renderChatPropsInto(fixture, props);
+    await expect.poll(() => fixture!.querySelector(".chat-working-indicator")).not.toBeNull();
+    const groups = () => fixture!.querySelectorAll(".chat-group.assistant").length;
+    await expect.poll(groups).toBe(runId === "consult-run" ? 2 : 1);
+  },
+);
+
 it.each(["direct", "idle gap", "readback only", "during consult", "standalone"])(
   "scopes the Working row while a prior caption awaits history (%s)",
   async (scenario) => {
