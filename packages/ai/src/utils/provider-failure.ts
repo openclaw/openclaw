@@ -376,29 +376,24 @@ export function captureApiRejection(
         result.status = bodyStatus;
       }
     }
-    // Keep the selected attempt's 400 or 422. A matching wrapper may
-    // veto recovery, but its validation status cannot replace that fact.
-    if (!selectedProxy || isNonValidationStatus(info.upstreamStatus)) {
-      statuses.push(info.upstreamStatus);
-    }
-    // A matching wrapper alone cannot identify an attempt. Keep its status
-    // above, but never take labels from another message or rejected field.
     const prior = proxy && !selectedProxy ? undefined : result.rejection;
-    if (
-      selectedProxy &&
-      (!proxy ||
-        !prior?.message ||
-        prior.message !== info.message ||
-        (prior.param && info.param && prior.param !== info.param))
-    ) {
-      continue;
+    const sameAttempt =
+      !selectedProxy ||
+      (proxy &&
+        prior?.message &&
+        prior.message === info.message &&
+        (!prior.param || !info.param || prior.param === info.param));
+    // A matching response can veto a retry even when its copy of the last
+    // attempt differs. Only the same attempt can contribute nested failures.
+    const upstream = sameAttempt
+      ? info.upstreamStatus
+      : selectFailureStatus([rejectionStatus(body), rejectionStatus(outer)]);
+    if (!selectedProxy || isNonValidationStatus(upstream)) {
+      statuses.push(upstream);
     }
     if (
-      !proxy &&
-      !info.param &&
-      !info.code &&
-      !info.type &&
-      !isNonValidationStatus(info.upstreamStatus)
+      !sameAttempt ||
+      (!proxy && !info.param && !info.code && !info.type && !isNonValidationStatus(upstream))
     ) {
       continue;
     }

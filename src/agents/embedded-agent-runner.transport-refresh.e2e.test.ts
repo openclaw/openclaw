@@ -335,6 +335,7 @@ it.each([
   "proxy-offer",
   "proxy-summary",
   "proxy-transient",
+  "proxy-unrelated-status",
   "proxy-note",
   "structured",
 ] as const)("only resends a changed request after an effort rejection (%s)", async (scenario) => {
@@ -371,6 +372,9 @@ it.each([
     "proxy-offer": "Proxy rejected request.",
     "proxy-summary": lowOffer,
     "proxy-transient": lowOffer,
+    "proxy-unrelated-status": JSON.stringify({
+      attempts: [{ status: 422, details: { error: proxyOffer } }],
+    }),
     "proxy-note": lowOffer,
     structured: valueOffer,
   }[scenario];
@@ -383,6 +387,11 @@ it.each([
       : {}),
     ...(scenario === "proxy-summary"
       ? { attempts: [{ details: { error: rejectedSummary } }] }
+      : {}),
+    ...(scenario === "proxy-unrelated-status"
+      ? {
+          attempts: [{ status: 503, details: { error: { ...proxyOffer, param: "service_tier" } } }],
+        }
       : {}),
     ...(note ? { metadata: { raw: "Routing note" } } : {}),
     ...(scenario === "proxy-transient" || note

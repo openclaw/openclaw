@@ -314,6 +314,33 @@ describe("projectProviderError", () => {
     },
   );
 
+  it.each([
+    [{}, 400, 503],
+    [{ param: "service_tier" }, 400, 422],
+    [{ message: "Different offer" }, 400, 422],
+    [{ param: "service_tier" }, 429, 429],
+  ] as const)(
+    "separates response and final attempt status (%j, %i)",
+    (extra, responseStatus, expected) => {
+      const detail = { message: "Invalid value", param: "reasoning.effort" };
+      const message = JSON.stringify({ attempts: [{ status: 422, details: detail }] });
+      const error = {
+        message,
+        response: { status: responseStatus },
+        attempts: [{ status: 503, details: { error: { ...detail, ...extra } } }],
+      };
+      const source = new APIError(400, error, undefined, new Headers());
+      const projected = projectProviderError(source);
+      for (const record of [
+        captureApiRejection(source.message, source),
+        captureApiRejection(source.message, JSON.stringify({ error })),
+        captureApiRejection(projected.errorMessage, projected),
+      ]) {
+        expect(record.rejection).toEqual({ ...detail, upstreamStatus: expected });
+      }
+    },
+  );
+
   it.each([0, 600, 5000, 17000])(
     "keeps the final attempt when the SDK displays the whole proxy body (%i extra bytes)",
     (length) => {
