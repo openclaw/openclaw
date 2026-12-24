@@ -28,6 +28,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveMcpLoopbackScopedTools } from "../../gateway/mcp-http.runtime.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
+import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 import { isSubagentSessionKey } from "../../routing/session-key.js";
@@ -2221,6 +2222,44 @@ describe("CLI attempt execution", () => {
     });
     expect(retryArg.images).toBeUndefined();
   });
+
+  it.each([
+    { provider: "openai", account: "backup", source: "user", expected: "anthropic:backup" },
+    { provider: "openai", account: "removed", source: "user", expected: "anthropic:removed" },
+    { provider: "openai", account: undefined, source: "user", expected: undefined },
+    { provider: "anthropic", account: "backup", source: "user", expected: "anthropic:work" },
+    { provider: "anthropic", account: "backup", source: "auto", expected: "anthropic:backup" },
+    { provider: "alternate", account: "backup", source: "user", expected: "anthropic:work" },
+  ] as const)(
+    "selects the backup account with a $source pin on $provider (account=$account)",
+    async ({ provider, account, source, expected }) => {
+      const pin = provider === "openai" ? "openai:work" : "anthropic:work";
+      saveTestAuthProfiles(agentDir, {
+        "openai:work": createApiKeyCredential("openai", "synthetic-primary"),
+        "anthropic:work": createApiKeyCredential("anthropic", "synthetic-work"),
+        "anthropic:default": createApiKeyCredential("anthropic", "synthetic-default"),
+        "anthropic:backup": createApiKeyCredential("anthropic", "synthetic-backup"),
+      });
+      const run = await runOpenClawEmbeddedAttemptForTest({
+        providerOverride: "anthropic",
+        modelOverride: "claude",
+        originalProvider: provider,
+        authProfileProvider: provider,
+        metadataSnapshot: createPluginMetadataSnapshotFixture({
+          plugins: [{ id: "anthropic", providerAuthAliases: { alternate: "anthropic" } }],
+        }),
+        isFallbackRetry: true,
+        configuredAuthProfileId: account ? `anthropic:${account}` : undefined,
+        sessionEntry: { authProfileOverride: pin, authProfileOverrideSource: source },
+      });
+
+      expect(run).toMatchObject({
+        authProfileId: expected,
+        authProfileIdSource: expected ? "user" : undefined,
+        execSession: { authProfileOverride: pin, authProfileOverrideSource: source },
+      });
+    },
+  );
 
   it.each([
     { reportedId: "openai:configured", source: "user" },
