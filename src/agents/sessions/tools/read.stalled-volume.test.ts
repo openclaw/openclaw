@@ -77,3 +77,24 @@ it("drops a cancelled @ path lookup that is still waiting for its volume", async
     await Promise.allSettled([read, ...held]);
   }
 });
+
+it.skipIf(process.platform === "win32")(
+  "leaves room for the main drive when many operations wait on another one",
+  async () => {
+    const root = tempDirs.make("read-other-volume-");
+    const other = process.platform === "darwin" ? "/Volumes/stalled/file" : "/proc/stalled/file";
+    const stalled = Promise.withResolvers<void>();
+    const held = Array.from({ length: 20 }, () => runVolumeIo(other, () => stalled.promise));
+    try {
+      expect(
+        await Promise.race([
+          runVolumeIo(root, async () => "answered"),
+          delay(500, "blocked by the other drive"),
+        ]),
+      ).toBe("answered");
+    } finally {
+      stalled.resolve();
+      await Promise.allSettled(held);
+    }
+  },
+);
