@@ -43,6 +43,7 @@ export type ResolvedBrowserConfig = {
   color: string;
   executablePath?: string;
   headless: boolean;
+  showOpenedTabs?: boolean;
   noSandbox: boolean;
   attachOnly: boolean;
   defaultProfile: string;

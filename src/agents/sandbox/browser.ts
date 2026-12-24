@@ -531,6 +531,7 @@ async function ensureSandboxBrowserContainer(
         color: DEFAULT_OPENCLAW_BROWSER_COLOR,
         executablePath: undefined,
         headless,
+        showOpenedTabs: noVncEnabled,
         noSandbox: false,
         attachOnly: true,
         defaultProfile: DEFAULT_OPENCLAW_BROWSER_PROFILE_NAME,
