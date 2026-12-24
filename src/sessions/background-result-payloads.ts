@@ -55,7 +55,22 @@ export type BackgroundPayloadsCommitParams = {
 export async function commitBackgroundPayloadsToSession(
   params: BackgroundPayloadsCommitParams,
 ): Promise<BackgroundPayloadsCommit> {
-  const payloads = params.payloads.map(toTranscriptPayload);
+  const { webchatReply } = params;
+  let replies = params.payloads;
+  if (webchatReply?.prepareFinal) {
+    const prepared: ReplyPayload[] = [];
+    for (const payload of params.payloads) {
+      const reply = await webchatReply.prepareFinal(payload);
+      if (reply) {
+        prepared.push(reply);
+      }
+    }
+    if (prepared.length === 0) {
+      return { ok: true, skipped: true, diagnostics: "reply suppressed before delivery" };
+    }
+    replies = prepared;
+  }
+  const payloads = replies.map(toTranscriptPayload);
   const mirror = projectOutboundPayloadPlanForMirror(createStructuredOutboundPayloadPlan(payloads));
   const text = resolveMirroredTranscriptText(mirror);
   if (!text) {
@@ -63,12 +78,6 @@ export async function commitBackgroundPayloadsToSession(
       ? { ok: true, skipped: true, diagnostics: "native-only payload not added to conversation" }
       : { ok: false, reason: "background result has no visible payload" };
   }
-  const { webchatReply } = params;
-  const displayPayloads = webchatReply?.prepareSpeech
-    ? await Promise.all(params.payloads.map(webchatReply.prepareSpeech))
-    : webchatReply
-      ? params.payloads
-      : payloads;
   let preparedContent: Record<string, unknown>[] | undefined;
   let appended = false;
   try {
@@ -84,7 +93,7 @@ export async function commitBackgroundPayloadsToSession(
           sessionKey: params.sessionKey,
           config: params.config,
           webchatReply,
-          payloads: displayPayloads,
+          payloads: webchatReply ? replies : payloads,
           signal: params.signal,
           assertCurrent: params.assertCurrent,
         });

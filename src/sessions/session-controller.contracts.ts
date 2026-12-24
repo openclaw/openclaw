@@ -499,6 +499,7 @@ export type WebchatReplyDelivery = {
   sessionLoadOptions?: { agentId?: string };
   storePath?: string;
   prepareSpeech?: (payload: ReplyPayload) => Promise<ReplyPayload>;
+  prepareFinal?: (payload: ReplyPayload) => Promise<ReplyPayload | null>;
 };
 
 export type SessionControllerInput = {
