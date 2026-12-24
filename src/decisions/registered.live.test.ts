@@ -189,7 +189,14 @@ describe.skipIf(routes.length === 0)("registered Decision live flow", () => {
                   text: "Inspect the image.",
                 },
                 questions: {
-                  red: { type: "boolean", instructions: "Is this image predominantly red?" },
+                  red: {
+                    type: "boolean",
+                    instructions: "Does red cover more than half of the image?",
+                    criteria: {
+                      true: "More than 50% of the image area is red.",
+                      false: "50% or less of the image area is red.",
+                    },
+                  },
                   color: {
                     type: "choice",
                     instructions: "Choose the dominant color.",
