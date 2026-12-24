@@ -270,6 +270,7 @@ function throwIfResetFailed(failures: string[]): void {
 }
 
 type OnboardingGatewayProbeParams = {
+  expectedAppliedConfigHash?: string | null;
   url: string;
   config?: OpenClawConfig;
   originScopedDeviceAuth?: boolean;
@@ -302,6 +303,7 @@ function runOnboardingGatewayProbe(
     ...(params.preauthHandshakeTimeoutMs
       ? { preauthHandshakeTimeoutMs: params.preauthHandshakeTimeoutMs }
       : {}),
+    expectedAppliedConfigHash: params.expectedAppliedConfigHash,
     detailLevel,
     ...(params.signal ? { signal: params.signal } : {}),
   });

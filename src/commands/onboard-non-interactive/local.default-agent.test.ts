@@ -120,7 +120,9 @@ describe("non-interactive local setup default-agent ownership", () => {
     );
     mocks.commitConfig
       .mockReset()
-      .mockImplementation(async ({ nextConfig }: { nextConfig: OpenClawConfig }) => nextConfig);
+      .mockImplementation(async ({ nextConfig }: { nextConfig: OpenClawConfig }) => ({
+        nextConfig,
+      }));
     mocks.ensureOnboardingAgent.mockImplementation(
       async ({ config }: { config: OpenClawConfig }) => ({
         config,

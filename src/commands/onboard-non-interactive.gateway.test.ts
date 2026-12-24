@@ -135,7 +135,7 @@ describe("onboard (non-interactive): gateway and remote auth", () => {
             ok: false,
             error: {
               type: "cli_error",
-              message: expect.stringContaining("Gateway did not become reachable"),
+              message: expect.stringContaining("Gateway readiness was not confirmed"),
             },
             phase: "gateway-health",
             classification: "not-listening",
@@ -447,7 +447,7 @@ describe("onboard (non-interactive): gateway and remote auth", () => {
       );
 
       expect(log.mock.calls.flat().join("\n")).toMatch(
-        /Setup complete; gateway was not installed or started because daemon installation was explicitly skipped\.[\s\S]*Gateway did not become reachable[\s\S]*Classification: not-listening[\s\S]*only waits for an already-running gateway unless you pass `--install-daemon` to `openclaw onboard`[\s\S]*retry your command with `--install-daemon` or `--skip-health`\.[^\n]*`--skip-daemon`, and `--no-install-daemon`\./,
+        /Setup complete; gateway was not installed or started because daemon installation was explicitly skipped\.[\s\S]*Gateway readiness was not confirmed[\s\S]*Classification: not-listening[\s\S]*only waits for an already-running gateway unless you pass `--install-daemon` to `openclaw onboard`[\s\S]*retry your command with `--install-daemon` or `--skip-health`\.[^\n]*`--skip-daemon`, and `--no-install-daemon`\./,
       );
       expect(gatewayReachableState.mock).toHaveBeenCalledOnce();
       expect(waitForGatewayReachableMock).not.toHaveBeenCalled();

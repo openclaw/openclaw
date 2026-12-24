@@ -385,7 +385,7 @@ openclaw onboard --non-interactive --accept-risk --skip-health \
 
 ### Local gateway health
 
-Onboarding waits for a reachable local Gateway before it succeeds. Use one of these:
+Onboarding succeeds only after the local Gateway confirms it is serving the configuration saved by setup. A healthy listener still serving the previous configuration does not count as ready; a hot reload can satisfy the check without restarting. Use one of these:
 
 - `--install-daemon` to install and start the service. On Windows this uses a Scheduled Task, or a Startup-folder item if task creation is denied.
 - A Gateway that is already running, for example `openclaw gateway run`.
