@@ -9,6 +9,7 @@ import { withSessionPlacementComputer } from "../../agents/session-placement-com
 import { withSessionSkillResources } from "../../agents/session-placement-skill-resources.js";
 import { withSessionManagerWrite } from "../../agents/sessions/session-manager-write-admission.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
+import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { withSessionTranscriptHydrationCaller } from "../../config/sessions/session-transcript-hydration-caller.js";
 import { withSessionTranscriptWriteAssertion } from "../../config/sessions/transcript-write-context.js";
 import {
@@ -390,26 +391,6 @@ export async function reconcileWorkspaceAfterTurn(params: {
   return workspaceConflict;
 }
 
-function appendWorkspaceConflict(
-  result: EmbeddedAgentRunResult,
-  workspaceConflict: WorkspaceConflictReport,
-): EmbeddedAgentRunResult {
-  const payloads = result.payloads ? [...result.payloads] : [];
-  const textIndex = payloads.findLastIndex((payload) => typeof payload.text === "string");
-  if (textIndex === -1) {
-    payloads.push({ text: workspaceConflict.summary });
-  } else {
-    const payload = payloads[textIndex]!;
-    payloads[textIndex] = {
-      ...payload,
-      text: payload.text
-        ? `${payload.text}\n\n${workspaceConflict.summary}`
-        : workspaceConflict.summary,
-    };
-  }
-  return { ...result, payloads };
-}
-
 export async function executeRemoteExecTurn(params: {
   environments: Pick<WorkerEnvironmentService, "get" | "startTunnel"> &
     Partial<Pick<WorkerEnvironmentService, "prepareComputer">>;
@@ -697,5 +678,6 @@ export async function executeRemoteExecTurn(params: {
       },
     }),
   ).catch(() => undefined);
-  return appendWorkspaceConflict(result, workspaceConflict);
+  const notice = setReplyPayloadMetadata({ text: workspaceConflict.summary }, { hostNotice: true });
+  return { ...result, payloads: [...(result.payloads ?? []), notice] };
 }

@@ -12,6 +12,11 @@ import {
   makeAgentAssistantMessage,
   makeAgentUserMessage,
 } from "../../agents/test-helpers/agent-message-fixtures.js";
+import {
+  getReplyPayloadMetadata,
+  isHostNoticePayload,
+  setReplyPayloadMetadata,
+} from "../../auto-reply/reply-payload.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
 import { withOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context.js";
@@ -159,6 +164,10 @@ describe("worker turn launcher remote handoff", () => {
     const parent = await SessionManager.openAsync(parentTarget);
     await parent.appendMessageAsync(makeAgentUserMessage({ content: "Delegate this task" }));
     const parentEntries = parent.getPersistedEntries();
+    const reply = setReplyPayloadMetadata(
+      { text: "Worker reply", mediaUrls: ["output/summary.pdf"] },
+      { assistantMessageIndex: 0 },
+    );
     const runLocal = vi.fn(async () => {
       expect(startTunnel).toHaveBeenCalledOnce();
       expect(placements.get(SESSION_ID)?.turnClaim).toMatchObject({
@@ -179,7 +188,7 @@ describe("worker turn launcher remote handoff", () => {
           }),
         );
       });
-      return { payloads: [{ text: "Worker reply" }], meta: { durationMs: 1 } };
+      return { payloads: [reply], meta: { durationMs: 1 } };
     });
     const preparationStartedAtMs = Date.now();
     const clock = vi.spyOn(Date, "now").mockReturnValue(preparationStartedAtMs);
@@ -227,9 +236,12 @@ describe("worker turn launcher remote handoff", () => {
     const conflictSummary =
       "Cloud result applied with 1 conflict(s); kept local versions: src/local.ts. Cloud versions staged at refs/openclaw/worker-results/";
     expect(result.payloads).toEqual([
-      { text: expect.stringMatching(/^Worker reply\n\nCloud result applied with 1 conflict/u) },
+      { text: "Worker reply", mediaUrls: ["output/summary.pdf"] },
+      { text: expect.stringContaining(conflictSummary) },
     ]);
-    expect(result.payloads?.[0]?.text).toContain(conflictSummary);
+    const [deliveredReply, notice] = result.payloads ?? [];
+    expect(getReplyPayloadMetadata(deliveredReply!)).toEqual({ assistantMessageIndex: 0 });
+    expect(isHostNoticePayload(notice!)).toBe(true);
     await waitForSessionRunEnd(SESSION_ID, null);
     expect((await SessionManager.openAsync(parentTarget)).getPersistedEntries()).toEqual(
       parentEntries,
