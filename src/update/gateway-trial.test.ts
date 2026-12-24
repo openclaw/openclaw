@@ -1028,40 +1028,6 @@ it.each([true, false])(
   },
 );
 
-it.each([
-  { noticeDelivered: undefined, newerRun: false, retried: true },
-  { noticeDelivered: undefined, newerRun: true, retried: false },
-  { noticeDelivered: true, newerRun: false, retried: false },
-  { noticeDelivered: false, newerRun: false, retried: false },
-])(
-  "retries only the newest unsent outcome on a later start (delivered=$noticeDelivered, newer=$newerRun)",
-  async ({ noticeDelivered, newerRun, retried }) => {
-    await useState("openclaw-trial-");
-    openOpenClawStateDatabase({ env: process.env });
-    const run = await writes.createUpdateRunAsync({ trigger: "chat" });
-    await writeTrial({
-      ...trialFor(run.runId, "committed"),
-      outcome: { status: "succeeded", at: Date.now() },
-    });
-    await announceReady(null);
-    if (noticeDelivered !== undefined) {
-      await writes.recordUpdateRunVerificationAsync(run.runId, { noticeDelivered });
-    }
-    expect(await readTrial()).toMatchObject({ reported: true });
-    if (newerRun) {
-      await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(run.createdAtMs));
-      const newer = await writes.createUpdateRunAsync({ trigger: "chat" });
-      await writes.finishUpdateRunAsync(newer.runId, {
-        status: "skipped",
-        reason: "already-current",
-      });
-    }
-    const wake = vi.spyOn(watcherModule, "wakeUpdateRunWatcher").mockReturnValue(true);
-    await announceReady(null);
-    expect(wake.mock.calls).toEqual(retried ? [[run.runId]] : []);
-  },
-);
-
 it.each(["dead", "reused-pid", "same-pid", "own-live", "live"] as const)(
   "settles interrupted preparation at Gateway start without taking a live lock (%s)",
   async (ownerState) => {

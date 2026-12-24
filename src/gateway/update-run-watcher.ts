@@ -24,7 +24,6 @@ import { resolveSessionStoreIdentity } from "./session-store-key.js";
 
 const UPDATE_RUN_POLL_MS = 2_000;
 const TERMINAL_SENTINEL_WAIT_MS = 30 * 60_000;
-const FINISHED_NOTICE_MAX_AGE_MS = 24 * 60 * 60_000;
 let wakeCurrentWatcher: ((runId?: string, advisoryWork?: () => Promise<void>) => void) | undefined;
 
 export function wakeUpdateRunWatcher(runId?: string, advisoryWork?: () => Promise<void>): boolean {
@@ -47,6 +46,7 @@ export function startUpdateRunWatcher(params: {
     | { runId: string; revision?: number; phase?: UpdateRunPhase; sentinelDeadline?: number }
     | undefined;
   let notices = Promise.resolve();
+  const latestNotices = new Map<string | undefined, string>();
   let reconciled: UpdateRunRecord[] = [];
   let polling = false;
   let pollAgain = false;
@@ -164,19 +164,20 @@ export function startUpdateRunWatcher(params: {
         const acknowledged = run.steps.some(
           (step) => step.step === "notice:ack" && step.status === "completed",
         );
-        const recent = Date.now() - (run.finishedAtMs ?? 0) < FINISHED_NOTICE_MAX_AGE_MS;
-        if (run.phase === "activating" || (terminal && acknowledged && recent)) {
+        if (run.phase === "activating" || (terminal && acknowledged)) {
           const { sessionKey } = run.origin;
+          latestNotices.set(sessionKey, run.runId);
           void work.track(async () => {
             try {
-              if (terminal && sessionKey && run.verification.noticeDelivered === undefined) {
-                const { agentId } = resolveSessionStoreIdentity({
-                  cfg: getRuntimeConfig(),
-                  sessionKey,
-                });
+              if (terminal && sessionKey) {
+                const cfg = getRuntimeConfig();
+                const { agentId } = resolveSessionStoreIdentity({ cfg, sessionKey });
                 await inStartupContext(() =>
                   waitForAgentDatabasePreparation(agentId, { signal: work.signal }),
                 );
+                if (latestNotices.get(sessionKey) !== run.runId) {
+                  return;
+                }
               }
               const notice = notices.then(async () => {
                 const { notifyUpdateRunPhase } = await import("./update-run-notice.runtime.js");

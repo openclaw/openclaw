@@ -264,7 +264,6 @@ describe("Gateway update run watcher", () => {
         status: "succeeded",
         origin: { sessionKey: "agent:alpha:main" },
         steps: [{ step: "notice:ack", status: "completed" }],
-        finishedAtMs: Date.now(),
         ...overrides,
       });
     beforeEach(() => setRuntimeConfigSnapshot({ agents: { entries: { main: {}, alpha: {} } } }));
@@ -312,20 +311,49 @@ describe("Gateway update run watcher", () => {
       expect(ledger.notice).toHaveBeenCalledExactlyOnceWith(ledger.run);
     });
 
-    it("does not hold up the activating notice of a later update", async () => {
-      const { waiting } = startDuringStartup();
-      ledger.run = finishedRun();
-      wakeUpdateRunWatcher(ledger.run.runId);
-      await waiting.promise;
-      const sent = createDeferredCore();
-      ledger.notice.mockImplementationOnce(async () => sent.resolve());
-      const later = beginRun();
-      later.phase = "activating";
-      later.origin = { sessionKey: "agent:alpha:main" };
-      wakeUpdateRunWatcher(later.runId);
-      await sent.promise;
-      expect(ledger.notice).toHaveBeenCalledExactlyOnceWith(later);
-    });
+    it.each([
+      { laterChat: "agent:alpha:main", sent: ["later:activating", "later:finished"] },
+      {
+        laterChat: "agent:main:main",
+        sent: ["later:activating", "waiting:finished", "later:finished"],
+      },
+    ])(
+      "lets a later update in $laterChat go first and sends $sent",
+      async ({ laterChat, sent }) => {
+        const { prepared, waiting } = startDuringStartup();
+        const waitingRun = finishedRun();
+        ledger.run = waitingRun;
+        wakeUpdateRunWatcher(waitingRun.runId);
+        await waiting.promise;
+        const events: string[] = [];
+        const activatingSent = createDeferredCore();
+        const finishedSent = createDeferredCore();
+        ledger.notice.mockImplementation(async (run) => {
+          const later = run.runId !== waitingRun.runId;
+          events.push(`${later ? "later" : "waiting"}:${run.phase}`);
+          if (later) {
+            (run.phase === "activating" ? activatingSent : finishedSent).resolve();
+          }
+        });
+        const later = beginRun();
+        later.phase = "activating";
+        later.origin = { sessionKey: laterChat };
+        wakeUpdateRunWatcher(later.runId);
+        await activatingSent.promise;
+        prepared.resolve();
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
+        ledger.run = finishedRun({
+          runId: later.runId,
+          origin: later.origin,
+          updatedAtMs: later.updatedAtMs + 1,
+        });
+        wakeUpdateRunWatcher(later.runId);
+        await finishedSent.promise;
+        expect(events).toEqual(sent);
+      },
+    );
 
     it("keeps a finished notice that is already sending ahead of a later activating notice", async () => {
       const { prepared } = startDuringStartup();
@@ -362,43 +390,7 @@ describe("Gateway update run watcher", () => {
       expect(events).toEqual(["finished-started", "finished-sent", "activating-sent"]);
     });
 
-    it.each([
-      { hoursAgo: 23, sent: true },
-      { hoursAgo: 25, sent: false },
-    ])(
-      "sends a finished notice $hoursAgo h after the update: $sent",
-      async ({ hoursAgo, sent }) => {
-        const { prepared, broadcast } = startDuringStartup();
-        prepared.resolve();
-        const finished = finishedRun({ finishedAtMs: Date.now() - hoursAgo * 60 * 60_000 });
-        ledger.run = finished;
-        const activatingSent = createDeferredCore();
-        ledger.notice.mockImplementation(async (run) => {
-          if (run.phase === "activating") {
-            activatingSent.resolve();
-          }
-        });
-        wakeUpdateRunWatcher(finished.runId);
-        await vi.waitFor(() =>
-          expect(broadcast).toHaveBeenCalledWith(
-            "update.run.changed",
-            expect.objectContaining({ runId: finished.runId }),
-          ),
-        );
-        await new Promise<void>((resolve) => {
-          setImmediate(resolve);
-        });
-        const later = beginRun();
-        later.phase = "activating";
-        wakeUpdateRunWatcher(later.runId);
-        await activatingSent.promise;
-        expect(ledger.notice.mock.calls.map(([run]) => run.runId)).toEqual(
-          sent ? [finished.runId, later.runId] : [later.runId],
-        );
-      },
-    );
-
-    it("stops with the Gateway and leaves the notice for the next start", async () => {
+    it("stops waiting when the Gateway stops", async () => {
       const { waiting, warn } = startDuringStartup();
       ledger.run = finishedRun();
       wakeUpdateRunWatcher(ledger.run.runId);
@@ -429,7 +421,6 @@ describe("Gateway update run watcher", () => {
       phase: "finished",
       status: "succeeded",
       updatedAtMs: 3,
-      finishedAtMs: Date.now(),
       steps: [{ step: "notice:ack", status: "completed" }],
     };
     await clock.advanceBy(2_000);
@@ -477,7 +468,6 @@ describe("Gateway update run watcher", () => {
         phase: "finished",
         status: "succeeded",
         updatedAtMs: 4,
-        finishedAtMs: Date.now(),
       };
       await clock.advanceBy(2_000);
       await finishedNotice.promise;
@@ -520,7 +510,6 @@ describe("Gateway update run watcher", () => {
         phase: "finished",
         status: "succeeded",
         updatedAtMs: 2,
-        finishedAtMs: Date.now(),
       };
       const idle = nextLedgerRead("status");
       await clock.advanceBy(2_000);
@@ -577,7 +566,7 @@ describe("Gateway update run watcher", () => {
         status: "failed",
         reason: "abandoned",
         updatedAtMs: 2,
-        finishedAtMs: Date.now(),
+        finishedAtMs: 2,
       };
       ledger.run = terminal;
       await clock.advanceBy(2_000);
@@ -588,7 +577,7 @@ describe("Gateway update run watcher", () => {
         status: "succeeded",
         reason: null,
         updatedAtMs: 3,
-        finishedAtMs: Date.now(),
+        finishedAtMs: 3,
       };
       ledger.run = settled;
       verification.resolve([settled]);
@@ -743,7 +732,6 @@ describe("Gateway update run watcher", () => {
       phase: "finished",
       status: "failed",
       updatedAtMs: 2,
-      finishedAtMs: Date.now(),
     };
     await clock.advanceBy(2_000);
     await delivered.promise;
