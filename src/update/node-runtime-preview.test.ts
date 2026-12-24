@@ -30,6 +30,8 @@ it.each([
   [earlier, newer, "current", "updating", "unknown"],
   [earlier, newer, "current", "relative", newer + " (managed)"],
   [earlier, target, "current", "shared", target + " (managed)"],
+  [earlier, target, "current", "shared", target + " (managed)", "v" + target],
+  [earlier, target, "current", "shared", null, "latest"],
   [newer, newer, "current", "home", newer + " (managed)"],
   [earlier, newer, "current", "dotenv", newer + " (managed)"],
   [earlier, newer, "current", "dotenv-relative", newer + " (managed)"],
@@ -40,10 +42,14 @@ it.each([
   [earlier, null, "current", "relative", target + " (package)"],
   [earlier, newer, "current", "unverified", "unknown"],
 ] as const)(
-  "previews package %s with release %s at %s under %s service state",
-  async (installed, selected, selector, context, expected) => {
+  "previews package %s with release %s at %s under %s service state (%#)",
+  async (installed, selected, selector, context, expected, tag = target) => {
     allowPackageRuntime();
-    vi.mocked(resolveTargetVersion).mockResolvedValue({ version: target });
+    if (tag === "latest") {
+      vi.mocked(resolveTargetVersion).mockResolvedValue({ version: target });
+    } else {
+      vi.mocked(resolveTargetVersion).mockRestore();
+    }
     vi.mocked(fetchNpmPackageTargetStatus).mockResolvedValue({
       ...targetMetadata,
       version: target,
@@ -103,19 +109,23 @@ it.each([
         readCommand: async () => (kind === "node" ? command : null),
       }),
     );
-    const opts = { tag: target, dryRun: true };
+    const opts = { tag, dryRun: true };
     await invokeUpdateCli({ ...opts, json: true });
-    const note = expect.stringContaining("Next node start: " + expected);
+    const note = expect.stringContaining("Next node start: " + (expected ?? ""));
     expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0]).toMatchObject({
       currentVersion: installed,
       targetVersion: target,
       downgradeRisk: installed === newer,
-      notes: expect.arrayContaining([note]),
+      notes: expected ? expect.arrayContaining([note]) : expect.not.arrayContaining([note]),
     });
     if (installed === newer || context === "shared" || dotenv) {
       const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => undefined);
       await invokeUpdateCli(opts);
-      expect(log).toHaveBeenCalledWith(note);
+      if (expected) {
+        expect(log).toHaveBeenCalledWith(note);
+      } else {
+        expect(log).not.toHaveBeenCalledWith(note);
+      }
     }
     if (before) {
       expect(await fs.realpath(link)).toBe(await fs.realpath(release));

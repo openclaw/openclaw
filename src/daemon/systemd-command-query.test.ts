@@ -24,6 +24,7 @@ import {
 } from "./service.test-helpers.js";
 import { createSystemdCommandQuery as createQuery } from "./systemd-command-query.js";
 import { readSystemdServiceExecStart } from "./systemd-service-files.js";
+import { SYSTEMD_FILESYSTEM_MAPPINGS } from "./systemd-state-identity.js";
 import { buildSystemdUnit } from "./systemd-unit.js";
 import {
   systemdManagerVersionProbe,
@@ -130,6 +131,76 @@ it("does not infer ownership from expanded specifiers or normalized working dire
   expect(hasGatewayServiceLauncherOverride(command)).toBe(false);
   expect(hasGatewayServiceEnvironmentOverride(command, ["UNIT_NAME"])).toBe(false);
 });
+
+it.each(["inherited", "overridden", "unavailable", "unset"])(
+  "inspects a user service with %s manager state",
+  async (scenario) => {
+    const unit = path.join(queryEnv.HOME, ".config/systemd/user", unitName);
+    const file = path.join(queryEnv.HOME, "node.env");
+    if (scenario === "overridden") {
+      await fs.writeFile(file, "OPENCLAW_STATE_DIR=/from-file\n");
+    }
+    const property = (type: string, data: unknown) => JSON.stringify({ type, data });
+    busctl.mockImplementation(async (_env, args: string[]) => {
+      if (args.includes("LoadUnit")) {
+        return success(property("o", ["/unit"]));
+      }
+      if (args.includes("org.freedesktop.systemd1.Unit")) {
+        return success(buildSystemdUnitPropertyOutput({ fragmentPath: unit }));
+      }
+      if (args.includes("PAMName")) {
+        return success(
+          [
+            property("s", ""),
+            ...Object.values(SYSTEMD_FILESYSTEM_MAPPINGS).map((type) =>
+              property(type, type === "s" ? "" : []),
+            ),
+            property("b", false),
+            property("s", "no"),
+            property("as", []),
+          ].join("\n"),
+        );
+      }
+      if (args.includes("org.freedesktop.systemd1.Manager")) {
+        return scenario === "unavailable"
+          ? failure("Unavailable")
+          : success(
+              property("as", [
+                "HOME=/other",
+                "OPENCLAW_STATE_DIR=/from-manager",
+                "OPENCLAW_PROFILE=work",
+                "UNRELATED=ignored",
+              ]),
+            );
+      }
+      return success(
+        buildSystemdManagerPropertyOutput({
+          programArguments: ["/usr/bin/node", "/opt/openclaw.mjs", "node", "run"],
+          environment: ["HOME=/from-unit"],
+          environmentFiles: scenario === "overridden" ? [[file, false]] : [],
+          unsetEnvironment:
+            scenario === "unset"
+              ? ["OPENCLAW_PROFILE", "HOME", "OPENCLAW_STATE_DIR"]
+              : ["OPENCLAW_PROFILE=work"],
+        }),
+      );
+    });
+    const command = await readSystemdServiceExecStart(queryEnv, {
+      requireEffective: true,
+      inspectStateIdentity: true,
+      systemdReadTarget: { scope: "user", unitName, unitPath: unit },
+    });
+    if (scenario === "unavailable" || scenario === "unset") {
+      expect(command?.stateIdentityUnverified).toBe(true);
+    } else {
+      expect(command?.stateIdentityUnverified).toBeUndefined();
+      expect(command?.environment).toEqual({
+        HOME: "/from-unit",
+        OPENCLAW_STATE_DIR: scenario === "overridden" ? "/from-file" : "/from-manager",
+      });
+    }
+  },
+);
 
 describe("systemd command query legacy compatibility", () => {
   it.each(

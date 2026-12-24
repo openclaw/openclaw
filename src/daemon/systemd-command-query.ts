@@ -69,13 +69,13 @@ export async function createSystemdCommandQuery(
         ? await openSystemdUserManager(transport.address, deadlineAt).catch(privateInspectionFailed)
         : undefined;
     const managerUid = scope === "system" ? 0 : inspection?.managerUid;
+    const inspectStateIdentity =
+      opts?.inspectStateIdentity && (scope === "system" || opts.requireEffective);
     const cliQuery = createSystemdBusctlQuery({
       env,
       scope,
       deadline: deadlineAt,
-      calls:
-        (managerUid !== undefined ? 6 : 3) +
-        (scope === "system" && opts?.inspectStateIdentity ? 2 : 0),
+      calls: (managerUid !== undefined ? 6 : 3) + (inspectStateIdentity ? 2 : 0),
       boundCalls: managerUid !== undefined,
       noAutoStart: Boolean(opts?.requireLoaded),
       unitName,
@@ -120,6 +120,7 @@ export async function createSystemdCommandQuery(
         : undefined);
     const destination = binding?.destination ?? manager;
     return {
+      inspectStateIdentity,
       query: (args: string[], signatures: string[]) => budget.run(() => query(args, signatures)),
       binding: binding
         ? { ...binding, verify: () => budget.run(() => binding.verify()) }

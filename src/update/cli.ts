@@ -10,6 +10,7 @@ import { isTerminalInteractive } from "../cli/terminal-interactivity.js";
 import {
   assertGlobalUpdateOwner,
   requestUpdateDowngradeConfirmation,
+  resolvePinnedPackageVersion,
   type UpdateCommandOptions,
 } from "../cli/update-cli/shared.js";
 import { findSystemServicePackageUnit } from "../cli/update-cli/update-command-admit-service-account.js";
@@ -292,8 +293,9 @@ export async function previewPackageConversion(
     !target.packageAlreadyCurrent &&
     !isMainPackageTarget(explicitTag) &&
     !(await findSystemServicePackageUnit(env, root));
-  const pinned = explicitTag === targetVersion ? targetVersion : null;
-  const exact = fromPackage && toPackage && !target.previewFrontend && pinned;
+  const pinned = resolvePinnedPackageVersion(explicitTag);
+  const exact =
+    fromPackage && toPackage && !target.previewFrontend && pinned === targetVersion && pinned;
   const nodeOnly = owned
     ? exact && (await readNodeOnlyPendingTrial(root, env))
     : (convert || exact) && (await isNodeOnlyUpdateInstallation(env));
