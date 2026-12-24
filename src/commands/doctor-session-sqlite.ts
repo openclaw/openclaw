@@ -51,6 +51,7 @@ import {
   readSqliteEntryCount,
   resolveTargetSqlitePath,
 } from "../infra/session-sqlite-migration-readers.js";
+import { getUpdateDoctorConfigCapture } from "../infra/update-doctor-result.js";
 import { prepareActiveSqliteTranscriptSettlement } from "./doctor-session-sqlite-active.js";
 import {
   archiveImportedLegacySessionStores,
@@ -89,14 +90,12 @@ import {
 } from "./doctor-session-sqlite-retained.js";
 import { settleDuplicateSessionSqliteArchives } from "./doctor-session-sqlite-retirement.js";
 import {
-  assertDoctorSessionSqliteTargetsNotAliased,
   createMigrationTargetInput,
   filterLegacySessionStoreTargets,
   prepareDoctorSessionSqliteTargets,
   resolveDoctorSessionSqliteConfig,
   resolveDoctorSessionSqliteMaintenancePaths,
   resolveDoctorSessionSqliteMaintenanceRoots,
-  resolveDoctorSessionSqliteTargets,
 } from "./doctor-session-sqlite-targets.js";
 import {
   createDoctorSessionSqliteTargetReport,
@@ -119,6 +118,8 @@ export type {
   DoctorSessionSqliteOptions,
   DoctorSessionSqliteReport,
 } from "./doctor-session-sqlite-types.js";
+
+export { reconcileDoctorSessionSqlitePublication } from "./doctor-session-sqlite-publication.js";
 
 type SessionStoreTarget = ResolvedSessionStoreTarget & { sqlitePath?: string };
 
@@ -657,22 +658,6 @@ export async function settleRetainedDoctorSessionSources(
   }
 }
 
-/** Called only under the public maintenance lock, before its strict alias recheck. */
-export async function reconcileDoctorSessionSqlitePublication(
-  options: DoctorSessionSqliteOptions,
-  sourcePath: string,
-): Promise<void> {
-  const env = options.env ?? process.env;
-  const cfg = resolveDoctorSessionSqliteConfig(options);
-  const resolved = resolveDoctorSessionSqliteTargets({ ...options, cfg, env });
-  assertDoctorSessionSqliteTargetsNotAliased({ ...options, ...resolved, env });
-  await reconcileSessionSqliteMigrationPublications({
-    env,
-    sourcePath,
-    trustedTargets: resolved.targets.map(createMigrationTargetInput),
-  });
-}
-
 async function inspectOrMigrateTarget(params: {
   configuredAgentIds: ReadonlySet<string>;
   verifyMissingIndex: ReturnType<typeof createMissingSessionIndexVerifier>;
@@ -706,6 +691,8 @@ async function inspectOrMigrateTarget(params: {
       report.issues,
       { validationBeforeArchive },
     );
+  const retainForRollback =
+    params.mode === "import" && getUpdateDoctorConfigCapture()?.retainSessionSources;
   const retained = await prepareRetainedSessionImport(params, report);
   if (!retained) {
     return report;
@@ -785,7 +772,7 @@ async function inspectOrMigrateTarget(params: {
       report,
       excludedPaths: retainedSourcePaths ?? new Set(),
     });
-    if (activeRecords.length > 0) {
+    if (activeRecords.length > 0 && !retainForRollback) {
       const target = createMigrationTargetInput(params.target);
       const activeRun = params.activeRun ?? createSessionSqliteMigrationRun(params.env, [target]);
       const activeCoverage = gatherLegacyArchiveCoverage(params.cfg, params.env, [params.target]);
@@ -934,6 +921,7 @@ async function inspectOrMigrateTarget(params: {
       });
     }
   }
+  report.sqliteEntries = readSqliteEntryCount(params.target);
   if (params.mode === "import") {
     const indexIdentity = params.expectedIndexIdentity;
     const indexless = !indexIdentity && !fs.existsSync(params.target.storePath);
@@ -974,13 +962,12 @@ async function inspectOrMigrateTarget(params: {
       }
     }
     if (
-      deferredPluginIds.length > 0 &&
+      (retainForRollback || deferredPluginIds.length > 0) &&
       verifiedImport &&
       report.issues.every(isRetainedSourceIssue)
     ) {
       if (!retainedImport) {
         if (!verifiedSources) {
-          report.sqliteEntries = readSqliteEntryCount(params.target);
           return report;
         }
         recordDeferredPluginSessionImport({
@@ -1000,7 +987,12 @@ async function inspectOrMigrateTarget(params: {
           });
         }
       }
-      appendRetainedPluginSessionSourceIssue(report, deferredPluginIds);
+      if (deferredPluginIds.length > 0) {
+        appendRetainedPluginSessionSourceIssue(report, deferredPluginIds);
+      }
+    }
+    if (retainForRollback) {
+      return report;
     }
     // Retain importer outcomes, not entry or transcript payloads, until every owner finishes.
     params.archiveTargets?.push({
@@ -1019,9 +1011,7 @@ async function inspectOrMigrateTarget(params: {
         )
         .map(({ entry, ...record }) => Object.assign(record, { sessionId: entry.sessionId })),
     });
-  }
-  report.sqliteEntries = readSqliteEntryCount(params.target);
-  if (params.mode !== "import") {
+  } else {
     appendActiveSqliteTranscriptFileIssues(params.target, report, retainedSourcePaths);
   }
   updateManifest();

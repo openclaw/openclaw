@@ -1,12 +1,15 @@
 import fs from "node:fs";
 import { expect, it, vi } from "vitest";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.sqlite-entry.js";
+import { deleteSessionEntryLifecycle } from "../config/sessions/session-accessor.sqlite-lifecycle.js";
 import { resolveSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
 import { assertSessionStoreMigrationComplete } from "../config/sessions/startup-migration.js";
+import { recordDeferredPluginMigrations } from "../infra/deferred-plugin-migrations.js";
 import * as emptySourceRecovery from "../infra/deferred-plugin-session-empty.js";
 import type { DeferredPluginSessionImport } from "../infra/deferred-plugin-session-sources.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { readSessionSqliteMigrationManifest } from "../infra/session-sqlite-migration-manifest.js";
+import { captureUpdateDoctorConfigWrites } from "../infra/update-doctor-result.js";
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
 import * as transcriptArchives from "./doctor-session-sqlite-archive.js";
 import { withRetainedSource, expectIssue } from "./doctor-session-sqlite.fixtures.test-support.js";
@@ -28,6 +31,51 @@ function receipt(env: NodeJS.ProcessEnv) {
 
 const withReceipt = (run: Parameters<typeof withRetainedSource>[0]) =>
   withRetainedSource(run, "default", "brave");
+
+it.each([false, true])(
+  "retains supervised import inputs without replay (pending plugin: %s)",
+  (pending) =>
+    withReceipt(
+      async ({ state, originals, scope, run, readEvents, readEntry, assertReady, storePath }) => {
+        const resolvePlugin = () =>
+          recordDeferredPluginMigrations({
+            env: state.env,
+            pending: [],
+            resolvedPluginIds: ["brave"],
+          });
+        if (!pending) {
+          await resolvePlugin();
+        }
+        await captureUpdateDoctorConfigWrites(state.configPath, async (capture) => {
+          capture.retainSessionSources = true;
+          await run();
+        });
+        assertReady();
+        for (const [file, bytes] of originals) {
+          expectFiles(bytes, file);
+        }
+        const events = readEvents("legacy-kept");
+        expect(events).toHaveLength(2);
+        const key = "agent:main:deleted";
+        await deleteSessionEntryLifecycle({
+          ...scope,
+          target: { canonicalKey: key, storeKeys: [key] },
+          archiveTranscript: false,
+          deleteTranscriptWithoutArchive: true,
+        });
+        if (pending) {
+          await run();
+          expect(fs.existsSync(storePath)).toBe(true);
+          await resolvePlugin();
+        }
+        await run();
+        expectMissing(storePath);
+        expect(readEvents("legacy-kept")).toEqual(events);
+        expect(readEntry(key)).toBeUndefined();
+        expect(readEvents("legacy-deleted")).toEqual([]);
+      },
+    ),
+);
 
 it.each(["current", "legacy"] as const)(
   "keeps a %s receipt valid after repeated device-number changes",

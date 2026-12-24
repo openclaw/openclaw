@@ -285,6 +285,9 @@ export async function updateMigrateCommand(
   try {
     preflight.verifiedSnapshots = verifiedSnapshots;
     await captureUpdateDoctorConfigWrites(receipt.configPath, async (capture) => {
+      // Rollback restores both databases (including import receipts), not archived files.
+      // Leave verified inputs for the next ordinary Doctor to settle after acceptance.
+      capture.retainSessionSources = true;
       try {
         await runDoctorHealthFlow(
           defaultRuntime,

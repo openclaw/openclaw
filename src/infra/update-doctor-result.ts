@@ -179,6 +179,7 @@ export function normalizeUpdatePostInstallDoctorWarnings(warnings: readonly stri
 }
 
 export type DoctorConfigCapture = {
+  retainSessionSources?: true;
   path: string;
   hash: string;
   inputHash?: string;
