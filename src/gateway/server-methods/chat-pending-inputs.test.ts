@@ -43,6 +43,7 @@ import { setAvatar } from "../../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { createSyntheticPluginRuntimeClient } from "../server-plugin-runtime-client.js";
 import { createSessionGoalFixture } from "../session-goal.test-support.js";
 import { sharingPolicyClient } from "../session-sharing.test-utils.js";
 import { createRpcSourceForTest } from "../test-helpers.rpc-source.js";
@@ -235,7 +236,7 @@ describe("pending input read boundary", () => {
       expect(warmLegacy.pendingInputs).toBeUndefined();
     }));
 
-  it.each(["durable", "incognito"])(
+  it.each(["durable", "incognito", "plugin"])(
     "reports %s queued work outside the displayed history page",
     (backend) =>
       withOpenClawTestState({ scenario: "minimal" }, async () => {
@@ -259,7 +260,9 @@ describe("pending input read boundary", () => {
             context,
             { sessionKey: scope.sessionKey, limit: 1 },
             "chat.history",
-            queueObservationClient(true),
+            backend === "plugin"
+              ? createSyntheticPluginRuntimeClient()
+              : queueObservationClient(true),
           );
         const displayed = {
           total: 2,
