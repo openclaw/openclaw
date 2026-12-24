@@ -8,6 +8,7 @@ import {
   resolvePrivateSqliteSnapshotStagingRoot,
 } from "../infra/sqlite-private-directory.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { trajectoryLogPath } from "../trajectory/runtime-log.js";
 import { createLocalSqliteSnapshotProvider } from "./local-repository.js";
 import { createGenericSnapshot, withDatabase } from "./local-repository.test-support.js";
 import { SNAPSHOT_SQLITE_FILENAME } from "./snapshot-provider.js";
@@ -86,5 +87,55 @@ describe.runIf(process.platform === "win32")("local SQLite snapshot repository o
       manifest: snapshot.manifest,
     });
     await expect(fs.readdir(validationRootPath)).resolves.toEqual([]);
+  });
+
+  it("stages a trajectory log from a repository path beyond MAX_PATH", async () => {
+    const { privateRootPath } = await fixture();
+    const sourcePath = path.join(privateRootPath, "source.sqlite");
+    const sessionId = "windows-long-trajectory";
+    const event = { type: "session.ended", sessionId, payload: "x".repeat(120) };
+    withDatabase(sourcePath, (source) => {
+      source.exec(
+        "CREATE TABLE session_windows (session_id TEXT PRIMARY KEY, session_key TEXT NOT NULL);",
+      );
+      source
+        .prepare("INSERT INTO session_windows (session_id, session_key) VALUES (?, ?)")
+        .run(sessionId, `agent:main:${sessionId}`);
+      source.exec(
+        `CREATE TABLE trajectory_runtime_events (session_id TEXT NOT NULL, seq INTEGER NOT NULL, run_id TEXT, event_json TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (session_id, seq));`,
+      );
+      source
+        .prepare(
+          "INSERT INTO trajectory_runtime_events (session_id, seq, run_id, event_json, created_at) VALUES (?, ?, ?, ?, ?)",
+        )
+        .run(sessionId, 0, "run-1", JSON.stringify(event), 1);
+    });
+    const logPath = trajectoryLogPath(sourcePath, sessionId);
+    await fs.mkdir(path.dirname(logPath), { recursive: true });
+    await fs.writeFile(
+      logPath,
+      `${JSON.stringify({ sessionId })}\n${JSON.stringify({ seq: 0, runId: "run-1", at: 1, observed: 1, bytes: 1 })}\t${JSON.stringify(event)}\n`,
+    );
+
+    const repositoryPath = path.join(privateRootPath, ...Array(8).fill("long-snapshot-repository"));
+    // `mkdtemp` appends six random characters before the OS sees the path.
+    expect(path.join(repositoryPath, ".trajectory-backup-").length + 6).toBeGreaterThanOrEqual(
+      MAX_PATH,
+    );
+    const provider = createLocalSqliteSnapshotProvider({ repositoryPath });
+    const snapshot = await createGenericSnapshot(provider, sourcePath, "windows-long-trajectory");
+    await expect(provider.verify(snapshot.ref)).resolves.toMatchObject({ ok: true });
+
+    const restoredPath = path.join(privateRootPath, "restored.sqlite");
+    await provider.restoreFresh(snapshot.ref, restoredPath);
+    const restored = withDatabase(restoredPath, (database) =>
+      database
+        .prepare("SELECT event_json FROM trajectory_runtime_events WHERE session_id = ?")
+        .get(sessionId),
+    );
+    expect(JSON.parse(String((restored as { event_json?: string }).event_json))).toMatchObject({
+      type: "session.ended",
+      sessionId,
+    });
   });
 });
