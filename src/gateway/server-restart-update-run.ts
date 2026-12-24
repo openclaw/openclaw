@@ -1,3 +1,4 @@
+import { getRuntimeConfig } from "../config/io.js";
 import {
   captureDeliveryQueueStateContext,
   resolveDeliveryQueueStateEnv,
@@ -19,7 +20,9 @@ import {
 } from "../infra/update-run-write.async.js";
 import type { UpdateStepResult } from "../infra/update-step-result.js";
 import { getActivePluginRegistry } from "../plugins/runtime.js";
+import { waitForAgentDatabasePreparation } from "../state/agent-database-preparation-context.js";
 import { resolveRuntimeServiceBuildId, resolveRuntimeServiceVersion } from "../version.js";
+import { resolveSessionStoreIdentity } from "./session-store-key.js";
 import { hasUpdateChatOrigin } from "./update-run-notice-target.js";
 
 export async function finalizeRestartUpdateRun(
@@ -98,6 +101,12 @@ export async function finalizeRestartUpdateRun(
       { ...options, onlyIfRunning: true },
     );
     if (updateRun.phase === "verifying" && updateRun.status === "running") {
+      const sessionKey = updateRun.origin.sessionKey;
+      if (sessionKey) {
+        const { agentId } = resolveSessionStoreIdentity({ cfg: getRuntimeConfig(), sessionKey });
+        await waitForAgentDatabasePreparation(agentId, { ...options, signal: continuation.signal });
+        continuation.assertCurrent?.();
+      }
       const { createUpdateRunNotifier } = await import("./update-run-notice.runtime.js");
       const notify = await createUpdateRunNotifier(
         updateRun,

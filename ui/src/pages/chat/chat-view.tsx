@@ -1,12 +1,11 @@
 import { dynamic } from "@solidjs/web";
 import type { Component } from "solid-js";
-import { createMemo, createUniqueId, lazy, merge, Show, useContext } from "solid-js";
+import { createMemo, createSignal, createUniqueId, lazy, merge, Show, useContext } from "solid-js";
 import type { ControlUiSurfaceProps } from "../../../../src/plugin-sdk/control-ui.js";
 import type { ApplicationContext } from "../../app/context-types.ts";
 import { isBrowserPanelAvailable } from "../../app/panel-availability.ts";
 import { createSkillFileHovercard } from "../../components/skill-file-hovercard.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
-import { PanelLoadingSkeleton } from "../../components/solid/panel-loading-skeleton.tsx";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
 import { composerInputFocusElement, focusComposerInput } from "../../lib/composer-input.ts";
 import {
@@ -28,13 +27,21 @@ import { forwardChatWheelToTranscript } from "./chat-scroll-input.ts";
 import { listSubagents } from "./chat-subagent-wait.ts";
 import { createChatViewFrame, type ChatProps } from "./chat-view-frame.ts";
 import {
+  ChatUsageLimitDialog,
+  chatGptUsageLimitKind,
   renderChatComposerNotices as ChatComposerNoticesView,
+  renderChatConversationNotices as ChatConversationNotices,
   renderChatTopbarNotices as ChatTopbarNotices,
 } from "./chat-view-notices.tsx";
-import { ChatTranscript, type ChatTranscriptInput } from "./chat-view-transcript.tsx";
+import {
+  ChatTranscript,
+  ChatTranscriptCompanion,
+  type ChatTranscriptInput,
+} from "./chat-view-transcript.tsx";
 import type { ChatActivityPillsProps } from "./components/chat-activity-pills-types.ts";
 import { publicationOutsidePills } from "./components/chat-activity-pills-visibility.ts";
 import { ChatCommentController } from "./components/chat-comment-controller.tsx";
+import { ChatComposerGuidance } from "./components/chat-composer-disabled-banner.tsx";
 import { ChatComposerPluginContributions } from "./components/chat-composer-plugin-contributions.tsx";
 import {
   ComposerQuestionDock,
@@ -47,7 +54,6 @@ import { ChatComposer } from "./components/chat-composer.tsx";
 import { ChatConversationHistoryError } from "./components/chat-conversation-history-error.tsx";
 import { ChatConversationMobile } from "./components/chat-conversation-presentation.ts";
 import { isImageLightboxEvent, openInlineChatImage } from "./components/chat-image-lightbox.ts";
-import { ChatImportBoundary } from "./components/chat-import-boundary.tsx";
 import { ChatLazyBoundary } from "./components/chat-lazy-boundary.tsx";
 import { hasChatPullRequests } from "./components/chat-pull-requests.ts";
 import { ChatSelectionAnnotations } from "./components/chat-selection-annotations.tsx";
@@ -64,24 +70,15 @@ registerEnglishCatalog(registerChatSessionEnglish);
 export type { ChatProps } from "./chat-view-frame.ts";
 
 const BrowserSignIn = lazy(() => import("./components/chat-browser-sign-in.tsx"));
-const ExecApprovalCard = lazy(() => import("../../components/exec-approval-card-solid.tsx"), {
-  export: "ExecApprovalCard",
+const loadFooterNotices = () => import("./chat-footer-session-notices.tsx");
+const ChatFooterSessionNotices = lazy(loadFooterNotices, {
+  export: "ChatFooterSessionNotices",
 });
-const ChatPullRequestsContent = lazy(() => import("./components/chat-pull-requests-content.tsx"), {
-  export: "ChatPullRequestsContent",
+const ChatComposerApproval = lazy(loadFooterNotices, {
+  export: "ChatComposerApproval",
 });
-const ChatPublicationConfirmations = lazy(
-  () => import("./components/chat-publication-confirmations.tsx"),
-  { export: "ChatPublicationConfirmations" },
-);
-const ChatSessionSuggestions = lazy(
-  () => import("./components/chat-session-suggestions.solid.tsx"),
-  {
-    export: "ChatSessionSuggestions",
-  },
-);
 
-type ChatViewInput = ChatTranscriptInput & {
+export type ChatViewInput = ChatTranscriptInput & {
   questions: ComposerQuestions;
   showComposerSessionCards: boolean;
   presented: boolean;
@@ -97,23 +94,32 @@ function ChatFooterContent(
     toolbar?: boolean;
   },
 ) {
-  const pendingInputs = () => input.frame.pendingInputs;
   const parentPresented = useContext(ContentPresentation);
   const sessionArtifactKey = () =>
     scopedSessionArtifactKey(input.props.sessionKey, input.props.currentAgentId ?? undefined);
   const gateway = input.application && projectGateway(input.application.gateway);
-  const pullRequestRows = () => ({
-    pullRequests: input.activities?.pullRequests ? [] : (input.props.pullRequests ?? []),
-    branch: input.activities?.publication ? undefined : input.props.pullRequestsBranch,
-    branchDismissed: input.props.pullRequestsBranchDismissed,
-    publication: publicationOutsidePills(input.activities, input.props.githubPublication),
+  const approval = () =>
+    !input.mobileComposition &&
+    Boolean(input.props.inlineApproval && input.props.onApprovalDecision);
+  const pullRequestRows = createMemo(() => {
+    if (!input.showComposerSessionCards) {
+      return undefined;
+    }
+    const rows = {
+      pullRequests: input.activities?.pullRequests ? [] : (input.props.pullRequests ?? []),
+      branch: input.activities?.publication ? undefined : input.props.pullRequestsBranch,
+      branchDismissed: input.props.pullRequestsBranchDismissed,
+      publication: publicationOutsidePills(input.activities, input.props.githubPublication),
+    };
+    return hasChatPullRequests(rows) ? rows : undefined;
   });
-  const pendingPublications = () => [
+  const pendingPublications = createMemo(() => [
     ...(input.props.githubPublication?.result?.status === "needs_confirmation"
       ? [input.props.githubPublication]
       : []),
     ...(input.props.githubPublicationTasks ?? []),
-  ];
+  ]);
+
   return (
     <>
       <Show
@@ -128,86 +134,20 @@ function ChatFooterContent(
           <BrowserSignIn chat={input.props} sessionKey={sessionArtifactKey()} />
         </ChatLazyBoundary>
       </Show>
-      <Show when={pendingInputs()?.error}>
-        <div class="chat-pending-inputs" role="status">
-          <span>{pendingInputs()?.error}</span>
-        </div>
-      </Show>
       <Show
         when={
-          !input.mobileComposition && input.props.inlineApproval && input.props.onApprovalDecision
+          approval() ||
+          pullRequestRows() ||
+          pendingPublications().length ||
+          input.props.sessionSuggestions?.length
         }
       >
-        <div class="chat-inline-approval">
-          <ChatLazyBoundary>
-            <ExecApprovalCard
-              props={{
-                approval: input.props.inlineApproval!,
-                sourceSession: input.frame.approvalSourceSession,
-                nodeDisplayName: input.props.approvalNodeNames?.get(
-                  input.props.inlineApproval!.request.nodeId ?? "",
-                ),
-                pendingCount: input.props.approvalPendingCount,
-                onOpenPending: input.props.onOpenPendingApprovals,
-                busy: input.props.approvalBusy === true,
-                connected: input.props.connected,
-                canGrant: input.props.approvalCanGrant,
-                error: input.props.approvalErrors?.get(input.props.inlineApproval!.id) ?? null,
-                variant: "inline",
-                onDecision: input.props.onApprovalDecision!,
-              }}
-            />
-          </ChatLazyBoundary>
-        </div>
-      </Show>
-      <Show when={input.showComposerSessionCards && hasChatPullRequests(pullRequestRows())}>
-        <ChatImportBoundary
-          identity={[
-            sessionArtifactKey(),
-            input.props.pullRequestsSessionId,
-            input.props.pullRequestsGateway,
-          ]}
-          connected={() => input.presented && parentPresented()}
-          inline
-          fallback={() => (
-            <div class="chat-prs">
-              <PanelLoadingSkeleton variant="file-list" label={t("common.loading")} compact />
-            </div>
-          )}
-        >
-          <ChatPullRequestsContent
-            {...pullRequestRows()}
-            gateway={input.props.pullRequestsGateway}
-            sessionId={input.props.pullRequestsSessionId}
-            sessionKey={sessionArtifactKey()}
-            presented={input.props.presented ?? true}
-            status={input.props.pullRequestsStatus ?? "ready"}
-            onDismiss={(pullRequest) => input.props.onDismissPullRequest?.(pullRequest)}
-            onDismissBranch={input.props.onDismissPullRequestsBranch}
-            onOpenSessionDiff={input.props.onOpenSessionDiff}
-          />
-        </ChatImportBoundary>
-      </Show>
-      <Show when={pendingPublications().length > 0}>
         <ChatLazyBoundary>
-          <ChatPublicationConfirmations
+          <ChatFooterSessionNotices
+            {...input}
+            approval={approval()}
+            rows={pullRequestRows()}
             publications={pendingPublications()}
-            presented={input.presented}
-          />
-        </ChatLazyBoundary>
-      </Show>
-      <Show when={input.props.sessionSuggestions?.length}>
-        <ChatLazyBoundary>
-          <ChatSessionSuggestions
-            suggestions={input.props.sessionSuggestions ?? []}
-            role={input.props.sessionSuggestionRole}
-            onClose={input.props.onCloseSessionSuggestion}
-            liveResolutions={input.props.sessionSuggestionLiveResolutions}
-            messages={input.props.messages}
-            busyIds={input.props.sessionSuggestionBusyIds ?? new Set()}
-            archived={input.props.sessionSuggestionsArchived === true}
-            canResolve={input.props.canResolveSessionSuggestions === true}
-            onResolve={input.props.onResolveSessionSuggestion}
           />
         </ChatLazyBoundary>
       </Show>
@@ -297,29 +237,12 @@ function ChatComposerView(input: ChatViewInput) {
         >
           <div class="agent-chat__mobile-approval">
             <ChatLazyBoundary>
-              <ExecApprovalCard
-                props={{
-                  approval: input.props.inlineApproval!,
-                  sourceSession: input.frame.approvalSourceSession,
-                  nodeDisplayName: input.props.approvalNodeNames?.get(
-                    input.props.inlineApproval!.request.nodeId ?? "",
-                  ),
-                  pendingCount: input.props.approvalPendingCount,
-                  onOpenPending: input.props.onOpenPendingApprovals,
-                  busy: input.props.approvalBusy ?? false,
-                  connected: input.props.connected,
-                  canGrant: input.props.approvalCanGrant,
-                  error: input.props.approvalErrors?.get(input.props.inlineApproval!.id) ?? null,
-                  variant: "inline",
-                  presentation: "mobile",
-                  onDecision: input.props.onApprovalDecision!,
-                }}
-              />
+              <ChatComposerApproval {...input} mobile />
             </ChatLazyBoundary>
           </div>
         </Show>
       }
-      notices={<ChatComposerNoticesView {...input.props} presented={input.presented} />}
+      notices={<ChatComposerNoticesView {...input.props} />}
       onToggleRealtimeTalk={
         input.props.suggestionComposer ? undefined : input.props.onToggleRealtimeTalk
       }
@@ -338,9 +261,10 @@ function ChatComposerCompanion(input: ChatViewInput) {
     <div class="chat-footer__context">
       <ChatFooterContent {...input} toolbar={false} />
       <div class="agent-chat__composer-notices">
-        <ChatComposerNoticesView {...input.props} presented={input.presented} />
+        <ChatComposerNoticesView {...input.props} />
       </div>
       <ComposerQuestionDock panel={questionPanel()} />
+      <ChatComposerGuidance banner={input.props.disabledBanner} />
       <ComposerQueue
         composer={composer()}
         showAbortableUi={
@@ -391,18 +315,17 @@ function ChatSurface(input: {
   companion?: Component<ChatViewInput>;
   replacementRef?: (element: HTMLElement) => void | (() => void);
 }) {
+  const render = (view: Component<ChatViewInput>) => (
+    <ChatSurfaceContent view={view} viewProps={input.viewProps} />
+  );
   return (
     <PluginSurface
       surface={input.binding["prop:surface"]}
       props={input.binding["prop:props"]}
       presented={input.viewProps.presented}
       replacementRef={input.replacementRef}
-      renderDefault={() => <ChatSurfaceContent view={input.view} viewProps={input.viewProps} />}
-      renderCompanion={() => (
-        <Show when={input.companion} keyed>
-          {(View) => <ChatSurfaceContent view={View} viewProps={input.viewProps} />}
-        </Show>
-      )}
+      renderDefault={() => render(input.view)}
+      renderCompanion={() => input.companion && render(input.companion)}
     />
   );
 }
@@ -481,6 +404,13 @@ function ChatContent(input: {
   });
   const presentation = createMemo(() => projectPresentation(input.props.presented ?? true));
   const presented = () => presentation().read();
+  const usageKind = () => chatGptUsageLimitKind(input.props.runError);
+  const usageRunId = () => input.props.runError?.runId;
+  const usageKey = () =>
+    usageKind() && JSON.stringify([input.props.sessionKey, usageKind(), usageRunId()]);
+  const [closedUsage, setClosedUsage] = createSignal<string>();
+  const usageDetails = (runId: string | undefined) =>
+    usageKey() && runId === usageRunId() ? () => setClosedUsage(undefined) : undefined;
   const frame = createMemo(() => {
     return createChatViewFrame(
       input.sessionChat ?? input.props,
@@ -497,6 +427,7 @@ function ChatContent(input: {
       },
       input.questions.source()!.asyncQuestions,
       () => input.props,
+      usageDetails,
     );
   });
   const viewProps = () => ({
@@ -662,6 +593,17 @@ function ChatContent(input: {
           presented={presented()}
         />
       </Show>
+      <Show when={usageKey()} keyed>
+        {(key) => (
+          <ChatLazyBoundary>
+            <ChatUsageLimitDialog
+              kind={usageKind()!}
+              open={presented() && closedUsage() !== key}
+              onClose={() => setClosedUsage(key)}
+            />
+          </ChatLazyBoundary>
+        )}
+      </Show>
       <div class="chat-workbench">
         <div class="chat-workbench__main">
           <div class="chat-split-container">
@@ -709,6 +651,10 @@ function ChatContent(input: {
                         {t("chat.actions.skipToComposer")}
                       </a>
                     </Show>
+                    <ChatConversationNotices
+                      {...input.props}
+                      pendingInputError={frame().pendingInputs?.error}
+                    />
                     <Show when={frame().historyFailed && !frame().transcriptEmpty}>
                       {historyFailure(true)}
                     </Show>
@@ -729,6 +675,7 @@ function ChatContent(input: {
                         }}
                         viewProps={viewProps()}
                         view={ChatTranscript}
+                        companion={ChatTranscriptCompanion}
                       />
                     </Show>
                     {}
