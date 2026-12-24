@@ -15,6 +15,7 @@ import { UPDATE_NETWORK_TIMEOUT_MS } from "./update-network-budget.js";
 type NpmPackageTargetStatus = {
   version: string | null;
   nodeEngine: string | null;
+  nodeLauncherTransport?: string;
   schemaVersions?: OpenClawSchemaVersions;
   unpackedSize?: number;
   error?: string;
@@ -65,14 +66,18 @@ function parseNpmPackageTargetMetadata(
     throw new Error(`npm view returned invalid JSON: ${String(err)}`, { cause: err });
   }
   const entry = Array.isArray(parsed) && parsed.length === 1 ? parsed[0] : parsed;
-  if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+  return readPackageTargetMetadata(entry, packageName);
+}
+
+function readPackageTargetMetadata(rec: unknown, packageName: string): NpmPackageTargetStatus {
+  if (!isRecord(rec)) {
     return { version: null, nodeEngine: null };
   }
-  const rec = entry as Record<string, unknown>;
-  const engines = rec.engines && typeof rec.engines === "object" ? rec.engines : null;
+  const nodeLauncherTransport =
+    rec["openclaw.nodeLauncherTransport"] ?? asNullableRecord(rec.openclaw)?.nodeLauncherTransport;
   const nodeEngine =
     toOptionalTrimmedString(rec["engines.node"]) ??
-    (engines ? toOptionalTrimmedString((engines as Record<string, unknown>).node) : null);
+    toOptionalTrimmedString(asNullableRecord(rec.engines)?.node);
   const schemaVersions = parsePackageOpenClawSchemaVersions({
     name: packageName,
     version: rec.version,
@@ -86,6 +91,9 @@ function parseNpmPackageTargetMetadata(
   return {
     version: toOptionalTrimmedString(rec.version),
     nodeEngine,
+    ...(packageName === PUBLIC_NPM_PACKAGE_NAME && typeof nodeLauncherTransport === "string"
+      ? { nodeLauncherTransport }
+      : {}),
     ...(schemaVersions ? { schemaVersions } : {}),
     ...(unpackedSize ? { unpackedSize } : {}),
   };
@@ -181,23 +189,8 @@ export async function fetchNpmPackageTargetStatus(params: {
   const timeoutMs = params.timeoutMs ?? UPDATE_NETWORK_TIMEOUT_MS;
   try {
     if (!params.command && !params.runCommand) {
-      const json = await fetchRegistryPackageDocument<{
-        version?: unknown;
-        engines?: { node?: unknown };
-        openclaw?: { schemaVersions?: unknown };
-        dist?: { unpackedSize?: unknown };
-      }>(params);
-      const schemaVersions = parsePackageOpenClawSchemaVersions({
-        ...json,
-        name: params.packageName ?? PUBLIC_NPM_PACKAGE_NAME,
-      });
-      const unpackedSize = readUnpackedSize(json.dist?.unpackedSize);
-      return {
-        version: toOptionalTrimmedString(json.version),
-        nodeEngine: toOptionalTrimmedString(json.engines?.node),
-        ...(schemaVersions ? { schemaVersions } : {}),
-        ...(unpackedSize ? { unpackedSize } : {}),
-      };
+      const json = await fetchRegistryPackageDocument(params);
+      return readPackageTargetMetadata(json, params.packageName ?? PUBLIC_NPM_PACKAGE_NAME);
     }
     const runCommand = params.runCommand ?? runCommandWithTimeout;
     const spec = params.spec?.trim() || `openclaw@${params.target.trim() || "latest"}`;
@@ -209,6 +202,7 @@ export async function fetchNpmPackageTargetStatus(params: {
         "version",
         "engines.node",
         "openclaw.schemaVersions",
+        "openclaw.nodeLauncherTransport",
         "dist.unpackedSize",
         "--json",
         "--global",

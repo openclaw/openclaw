@@ -134,18 +134,34 @@ it.each([
   },
 );
 
-it("reads the target's unpacked size from both metadata readers", async () => {
+it("reads unpacked size and launcher transport from both metadata readers", async () => {
+  const nodeLauncherTransport = "byte-pipe-v1";
   mockHttp.intercept({
     url: "https://registry.npmjs.org/openclaw/2026.11.9",
-    reply: { json: { name: "openclaw", version: "2026.11.9", dist: { unpackedSize: 275525970 } } },
+    reply: {
+      json: {
+        name: "openclaw",
+        version: "2026.11.9",
+        openclaw: { nodeLauncherTransport },
+        dist: { unpackedSize: 275525970 },
+      },
+    },
   });
   const registry = await fetchNpmPackageTargetStatus({ target: "2026.11.9" });
   const npm = await fetchNpmPackageTargetStatus({
     target: "2026.11.9",
-    runCommand: async () => commandResult({ version: "2026.11.9", "dist.unpackedSize": 275525970 }),
+    runCommand: async (argv) =>
+      commandResult({
+        version: "2026.11.9",
+        "dist.unpackedSize": 275525970,
+        ...(argv.includes("openclaw.nodeLauncherTransport")
+          ? { "openclaw.nodeLauncherTransport": nodeLauncherTransport }
+          : {}),
+      }),
   });
-  expect(registry.unpackedSize).toBe(275525970);
-  expect(npm.unpackedSize).toBe(275525970);
+  for (const result of [registry, npm]) {
+    expect(result).toMatchObject({ unpackedSize: 275525970, nodeLauncherTransport });
+  }
 });
 
 it("normalizes npm 12 singleton-array metadata", async () => {

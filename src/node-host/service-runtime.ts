@@ -3,10 +3,9 @@ import path from "node:path";
 import { parseInvocation, selectManagedNodeRuntime } from "../../node-host-launcher.mjs";
 import { resolveNodeService } from "../daemon/node-service.js";
 import { isNodeRuntime } from "../daemon/runtime-binary.js";
-import { mergeGatewayServiceEnv } from "../daemon/service-env-merge.js";
+import { mergeServiceProcessEnv } from "../daemon/service-env-merge.js";
 import { resolveServiceManagerEnv } from "../daemon/service-process-env.js";
 import { hasGatewayServiceLauncherOverride } from "../daemon/service-types.js";
-import { mergeProcessEnv } from "../infra/process-env.js";
 import {
   compareOpenClawReleaseVersions,
   resolveNodeHostLauncherStateDir,
@@ -20,6 +19,7 @@ export async function readNodeServiceRuntime(
   let executable: string | undefined;
   const command = await resolveNodeService().readCommand(env, {
     requireEffective: true,
+    requireLoaded: process.platform === "win32",
     inspectStateIdentity: true,
     onEffectiveExecutable: (value) => {
       executable = value;
@@ -46,7 +46,7 @@ export async function readNodeServiceRuntime(
   ) {
     return undefined;
   }
-  const serviceEnv = mergeGatewayServiceEnv(resolveServiceManagerEnv(env), command);
+  const serviceEnv = mergeServiceProcessEnv(resolveServiceManagerEnv(env), command.environment);
   if (
     serviceEnv.OPENCLAW_WRAPPER?.trim() ||
     serviceEnv.NODE_OPTIONS?.trim() ||
@@ -54,7 +54,7 @@ export async function readNodeServiceRuntime(
   ) {
     return undefined;
   }
-  const stateDir = resolveNodeHostLauncherStateDir(argv, mergeProcessEnv([serviceEnv]), {
+  const stateDir = resolveNodeHostLauncherStateDir(argv, serviceEnv, {
     workingDirectory: cwd && (await fs.realpath(cwd)),
   });
   if (!stateDir) {

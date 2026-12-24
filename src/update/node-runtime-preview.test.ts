@@ -9,6 +9,9 @@ import {
   targetMetadata,
 } from "../cli/update-cli/update-command-fresh.test-support.js";
 import { resolveLaunchAgentProgramArguments } from "../daemon/launchd-plist.js";
+import * as taskFiles from "../daemon/schtasks-inspection-deadline.js";
+import { readScheduledTaskCommand } from "../daemon/schtasks-layout.js";
+import * as tasks from "../daemon/schtasks-state-probe.js";
 import * as services from "../daemon/service.js";
 import { createMockGatewayService } from "../daemon/service.test-helpers.js";
 import { fetchNpmPackageTargetStatus } from "../infra/update-check-package-target.js";
@@ -16,8 +19,10 @@ import {
   nodeUpdateMetadata,
   writeNodeUpdateCandidate,
 } from "../node-host/auto-update.test-support.js";
+import { readNodeServiceRuntime } from "../node-host/service-runtime.js";
 import { defaultRuntime } from "../runtime.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
+import { withMockedWindowsPlatform } from "../test-utils/vitest-spies.js";
 
 const { fixture } = installFreshUpdateFixture();
 const target = "2026.12.10";
@@ -35,6 +40,7 @@ it.each([
   [earlier, target, "current", "shared", target + " (managed)", "v" + target],
   [earlier, target, "current", "shared", null, "latest"],
   [newer, newer, "current", "home", newer + " (managed)"],
+  [newer, newer, "current", "legacy", "unknown. The target package", "2026.9.2"],
   [earlier, target, "current", "relative-home", target + " (managed)"],
   [earlier, target, "current", "dotenv-home", target + " (managed)"],
   [earlier, null, "current", "wrapper", "unknown"],
@@ -56,13 +62,15 @@ it.each([
     } else {
       vi.mocked(resolveTargetVersion).mockRestore();
     }
+    const resolved = context === "legacy" ? tag : target;
     vi.mocked(fetchNpmPackageTargetStatus).mockResolvedValue({
       ...targetMetadata,
-      version: target,
+      version: resolved,
+      nodeLauncherTransport: context === "legacy" ? undefined : "byte-pipe-v1",
       schemaVersions:
         context === "missing-schema"
           ? undefined
-          : context === "different-schema"
+          : context === "different-schema" || context === "legacy"
             ? targetMetadata.schemaVersions
             : nodeUpdateMetadata.packageOpenClaw.schemaVersions,
     });
@@ -145,7 +153,7 @@ it.each([
     const note = expect.stringContaining("Next node start: " + (expected ?? ""));
     expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0]).toMatchObject({
       currentVersion: installed,
-      targetVersion: target,
+      targetVersion: resolved,
       downgradeRisk: installed === newer,
       notes: expected ? expect.arrayContaining([note]) : expect.not.arrayContaining([note]),
     });
@@ -170,3 +178,34 @@ it.each([
     await expect(fs.stat(fixture.databasePath)).rejects.toMatchObject({ code: "ENOENT" });
   },
 );
+
+it("resolves the Scheduled Task home before applying its argv profile", async () => {
+  await writeNodeUpdateCandidate(fixture.root, earlier);
+  const home = path.dirname(fixture.root);
+  const registered = "C:/Services/Node/registered.cmd";
+  vi.spyOn(tasks, "probeScheduledTaskState").mockImplementation((taskPath) => ({
+    status: "found",
+    state: 3,
+    taskPath,
+    actions: [{ type: 0, path: registered, arguments: "", workingDirectory: "" }],
+  }));
+  const entry = path.join(fixture.root, "openclaw.mjs");
+  const node = resolveTestNodeExecPath();
+  vi.spyOn(taskFiles, "readTaskFile").mockImplementation(async (file) =>
+    [
+      "@echo off",
+      `set "openclaw_home=${file === registered ? "service-home" : "stale-home"}"`,
+      `cd /d "${home}"`,
+      `"${node}" "${entry}" --profile work node run`,
+    ].join("\r\n"),
+  );
+  vi.spyOn(services, "resolveGatewayService").mockReturnValue(
+    createMockGatewayService({ readCommand: readScheduledTaskCommand }),
+  );
+  const service = await withMockedWindowsPlatform(() =>
+    readNodeServiceRuntime(fixture.root, { ...process.env, OPENCLAW_PROFILE: "work" }, target),
+  );
+  expect(service?.directory).toBe(
+    path.join(await fs.realpath(home), "service-home", ".openclaw-work", "node-runtime"),
+  );
+});

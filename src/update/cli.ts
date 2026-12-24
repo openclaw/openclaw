@@ -285,7 +285,7 @@ export async function previewPackageConversion(
   target: NonNullable<Awaited<ReturnType<typeof resolveUpdateCommandTarget>>>,
   notes?: string[],
 ) {
-  const { root, explicitTag, targetVersion, packageTargetSchemaVersions: schemas } = target;
+  const { root, explicitTag, targetVersion } = target;
   const toPackage = target.updateInstallKind === "package";
   const convert =
     !owned &&
@@ -300,7 +300,7 @@ export async function previewPackageConversion(
     ? exact && (await readNodeOnlyPendingTrial(root, env))
     : (convert || exact) && (await isNodeOnlyUpdateInstallation(env));
   if (nodeOnly && exact && notes) {
-    notes.push(await previewNodeRuntime(root, env, exact, schemas?.state));
+    notes.push(await previewNodeRuntime(env, exact, target));
   }
   return convert && !nodeOnly;
 }

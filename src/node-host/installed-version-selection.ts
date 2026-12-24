@@ -35,17 +35,24 @@ function planSelection(selected: Manifest, version: string, stateSchema: number 
 }
 
 export async function previewNodeRuntime(
-  root: string,
   env: NodeJS.ProcessEnv,
   version: string,
-  stateSchema: number | undefined,
+  target: {
+    root: string;
+    nodeLauncherTransport?: string;
+    packageTargetSchemaVersions?: { state: number };
+  },
 ) {
+  if (target.nodeLauncherTransport !== "byte-pipe-v1") {
+    return "Next node start: unknown. The target package does not confirm support for this node launcher. Check the node version after restarting it.";
+  }
+  const stateSchema = target.packageTargetSchemaVersions?.state;
   const unknown =
     "Next node start: unknown. Check the node service command, working directory and profile, then retry the preview.";
   const installed = `Next node start: ${version} (package).`;
   try {
     const { readNodeServiceRuntime } = await import("./service-runtime.js");
-    const service = await readNodeServiceRuntime(root, env, version);
+    const service = await readNodeServiceRuntime(target.root, env, version);
     if (!service) {
       return unknown;
     }
