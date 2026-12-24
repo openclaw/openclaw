@@ -28,7 +28,7 @@ import { createTestRuntime } from "./test-runtime-config-helpers.js";
 let testState: OpenClawTestState | undefined;
 
 beforeEach(async () => {
-  testState = await createOpenClawTestState({ layout: "state-only", prefix: "doctor-alias-" });
+  testState = await createOpenClawTestState({ prefix: "doctor-alias-" });
 });
 
 afterEach(async () => {
@@ -93,26 +93,46 @@ async function repointAlias(params: { seedAttestedFile?: boolean; name?: string 
   return { alias, original, replacement };
 }
 
-it.each<[string, string?, string?, string?]>([
-  ["openclaw"],
-  ["openclaw --profile work", "work"],
-  ["openclaw --profile default", "work", undefined, "default"],
-  ["openclaw --profile dev", "dev"],
-  ["openclaw --container demo", undefined, "demo"],
-])("keeps both repair commands scoped to %s", async (cli, profile, container, override) => {
+it.each([
+  { cli: "openclaw" },
+  { cli: "openclaw --profile work", profile: "work", state: "~/.openclaw-work/" },
+  { cli: "openclaw --profile work", profile: "work", symlink: true },
+  { cli: "openclaw --profile default", profile: "work", override: "default" },
+  { cli: "openclaw --profile dev", profile: "dev" },
+  { cli: "openclaw --container demo", container: "demo" },
+  { profile: "work", state: "~/custom-state" },
+  { profile: "work", config: "~/custom.json" },
+])("repair hint for %o", async ({ cli, profile, container, override, state, config, symlink }) => {
   const env = { OPENCLAW_PROFILE: profile };
   if (override) {
     applyCliProfileEnv({ profile: override, env });
   }
+  let stateDir = state;
+  if (symlink) {
+    const realHome = testState!.path("real-home");
+    stateDir = path.join(realHome, `.openclaw-${profile}`);
+    fs.mkdirSync(stateDir, { recursive: true });
+    link(realHome, testState!.path("home-link"));
+    vi.stubEnv("OPENCLAW_HOME", testState!.path("home-link"));
+  }
   vi.stubEnv("OPENCLAW_PROFILE", env.OPENCLAW_PROFILE);
   vi.stubEnv("OPENCLAW_CONTAINER_HINT", container);
+  vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+  vi.stubEnv("OPENCLAW_CONFIG_PATH", config);
   const note = vi.spyOn(notes, "note").mockImplementation(() => {});
   const cfg = buildAliasCfg((await repointAlias()).alias);
   const [finding] = await collectRepointedWorkspaceAliasFindings(cfg);
-  const commands = `\`${cli} doctor --fix\` and confirm the move, or use \`${cli} doctor --fix --force\``;
-  expect(finding?.fixHint).toContain(commands);
-  await expect(runWorkspaceRepair(cfg, buildPrompter())).rejects.toThrow(commands);
-  expect(note).toHaveBeenCalledWith(expect.stringContaining(commands), "Workspace");
+  const hint = finding!.fixHint;
+  if (cli) {
+    expect(hint).toContain(
+      `\`${cli} doctor --fix\` and confirm the move, or use \`${cli} doctor --fix --force\``,
+    );
+  } else {
+    expect(hint).toContain("same selection and environment");
+    expect(hint).not.toContain("--profile");
+  }
+  await expect(runWorkspaceRepair(cfg, buildPrompter())).rejects.toThrow(hint);
+  expect(note).toHaveBeenCalledWith(expect.stringContaining(hint), "Workspace");
 });
 
 it.each(["configuration", "target"])("rechecks %s after confirmation", async (change) => {

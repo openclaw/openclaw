@@ -1,4 +1,6 @@
+import fs from "node:fs";
 import os from "node:os";
+import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { note } from "../../packages/terminal-core/src/note.js";
 import {
@@ -10,9 +12,11 @@ import {
 import { listWorkspaceStateDirs } from "../agents/workspace-state-dirs.js";
 import { formatRecoveryCommand } from "../cli/command-format.js";
 import { readConfigFileSnapshot } from "../config/io.js";
-import { resolveStateDir } from "../config/paths.js";
+import { resolveConfigPathCandidate, resolveStateDir } from "../config/paths.js";
+import { resolveStateDirFromHome } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { resolveRequiredHomeDir } from "../infra/home-dir.js";
 import {
   getActiveOpenClawStateDatabaseReadSnapshotAsync,
   isArtifactPreservingStateRead,
@@ -61,7 +65,35 @@ const REBIND_MESSAGES: Record<
     "Another workspace path still refers to the original location. Update the links for the moved workspace, then rerun doctor; no records were transferred.",
 };
 
+function comparablePath(candidate: string): string {
+  const missing: string[] = [];
+  let cursor = path.resolve(candidate);
+  let canonical = cursor;
+  for (;;) {
+    try {
+      canonical = path.join(fs.realpathSync.native(cursor), ...missing);
+      break;
+    } catch {
+      const parent = path.dirname(cursor);
+      if (parent === cursor) {
+        break;
+      }
+      missing.unshift(path.basename(cursor));
+      cursor = parent;
+    }
+  }
+  return process.platform === "win32" ? canonical.toLowerCase() : canonical;
+}
+
 function formatWorkspaceAliasRepairHint(): string {
+  const standardStateDir = resolveStateDirFromHome(process.env, resolveRequiredHomeDir);
+  const standardConfigPath = path.join(standardStateDir, "openclaw.json");
+  if (
+    comparablePath(resolveStateDir()) !== comparablePath(standardStateDir) ||
+    comparablePath(resolveConfigPathCandidate()) !== comparablePath(standardConfigPath)
+  ) {
+    return "If the same workspace moved, rerun with the same selection and environment using `doctor --fix` and confirm the move, or use `doctor --fix --force`. Otherwise restore the original link or configure the intended workspace directly.";
+  }
   const fix = formatRecoveryCommand("openclaw doctor --fix");
   const force = formatRecoveryCommand("openclaw doctor --fix --force");
   return `If the same workspace moved, run \`${fix}\` and confirm the move, or use \`${force}\`. Otherwise restore the original link or configure the intended workspace directly.`;
