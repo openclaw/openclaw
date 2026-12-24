@@ -70,7 +70,7 @@ import {
   needsRequesterSettleFindings,
   captureRequesterRunOwner,
   isRequesterSettleDeliveryClosed,
-  isStaleRequesterWake,
+  isRequesterStopped,
   resolveRequesterSettlePolicy,
   waitForRequesterDescendants,
   type RequesterSettleWakeParams,
@@ -346,14 +346,15 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
     if (!hasUsableSessionEntry(requesterEntry)) {
       return false;
     }
-    if (params.isRecovering && settledBatch.some(params.isRecovering)) {
-      const stale = settledBatch.filter((member) => isStaleRequesterWake(member, requesterEntry));
-      if (stale.length > 0) {
-        if (params.isSourceCurrent() && isBatchCurrent()) {
-          await completeBatch(stale, selectedState);
-        }
-        return false;
+    if (
+      params.isRecovering &&
+      settledBatch.some(params.isRecovering) &&
+      isRequesterStopped(requester)
+    ) {
+      if (params.isSourceCurrent() && isBatchCurrent()) {
+        await completeBatch(settledBatch, selectedState);
       }
+      return false;
     }
 
     const completionRows = currentCompletionRows(settledBatch);
