@@ -24,7 +24,7 @@ export async function findRewrittenSentMedia(owner: object & SentMediaDigests): 
   const rewritten: string[] = [];
   for (const [filePath, sent] of owner[sentMediaDigestsKey] ?? []) {
     const current = await sha256File(filePath).catch((error: unknown) =>
-      extractErrorCode((error as Error).cause) === "ENOENT" ? sent : undefined,
+      error instanceof Error && extractErrorCode(error.cause) === "ENOENT" ? sent : undefined,
     );
     if (current !== sent) {
       rewritten.push(path.basename(filePath));
