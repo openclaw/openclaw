@@ -293,6 +293,7 @@ function applySteeringConfig(config: OpenClawConfig, model: ScriptedModel): Open
     tools: { ...config.tools, profile: "full", toolSearch: { enabled: false } },
     agents: {
       ...config.agents,
+      entries: { ...config.agents?.entries, coding: { tools: { codeMode: true } } },
       defaults: {
         ...config.agents?.defaults,
         ...scripted.agents?.defaults,
@@ -352,8 +353,8 @@ function createSteeringApi(params: {
   const heldTurns: Array<ReturnType<typeof heldReply>> = [];
   const sentMessages = new Set<string>();
 
-  const session = () => {
-    const sessionKey = `agent:${agentId}:dashboard:${randomUUID()}`;
+  const session = (agent = agentId) => {
+    const sessionKey = `agent:${agent}:dashboard:${randomUUID()}`;
     const sent: string[] = [];
     const ownRequests = () =>
       model.requests.filter((request) =>

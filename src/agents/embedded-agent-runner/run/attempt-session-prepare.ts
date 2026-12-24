@@ -12,7 +12,10 @@ import {
   shouldPreserveUserFacingSessionStateForInputProvenance,
 } from "../../../sessions/input-provenance.js";
 import { trackSteeredRecording } from "../../../sessions/reply-operation-steered-input.js";
-import { backgroundSessionRunIds } from "../../../sessions/session-controller.background.js";
+import {
+  backgroundSessionRunIds,
+  getBackgroundSessionOwner,
+} from "../../../sessions/session-controller.background.js";
 import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-input.types.js";
 import { createPreparedEmbeddedAgentSettingsManager } from "../../agent-project-settings.js";
 import { isAgentToolRepeatGuardEnabled } from "../../agent-scope.js";
@@ -251,13 +254,13 @@ export async function prepareEmbeddedAttemptSessionBoundary(
   const { activeSession, attempt, isRawModelRun, recordPrepWait, sessionManager } = input;
   const preserveExactPrompt = isRawModelRun || attempt.operation === "settled-tool-finalization";
   const foreignStartedAt = Date.now();
+  const omittedRuns = preserveExactPrompt ? [] : backgroundSessionRunIds(attempt.replyOperation);
+  const moved = attempt.replyOperation && getBackgroundSessionOwner(attempt.replyOperation);
+  attempt.promptHistoryBranch =
+    moved?.backendRunId ?? (omittedRuns.length ? JSON.stringify(omittedRuns) : undefined);
   const reconcileForeign = preserveExactPrompt
     ? undefined
-    : await prepareForeignPendingUserTurns(
-        sessionManager,
-        input.abortSignal,
-        backgroundSessionRunIds(attempt.replyOperation),
-      );
+    : await prepareForeignPendingUserTurns(sessionManager, input.abortSignal, omittedRuns);
   if (!preserveExactPrompt) {
     recordPrepWait?.("stream-setup.foreign-pending-user-turns", foreignStartedAt);
   }

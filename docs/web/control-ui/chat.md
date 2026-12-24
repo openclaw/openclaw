@@ -542,7 +542,7 @@ YouTube cards work regardless of `gateway.controlUi.allowExternalEmbedUrls`. Wit
 - **Stop** or `/stop` ends your current reply and its [sub-agents](/tools/subagents#stopping). Check `/subagents list` if any remain.
 - Your draft stays. **Queue paused** covers this pane’s unsent messages (**Resume** or **Clear paused**). Accepted messages can run next.
 - You can stop only your work, from any device. Plain `stop` sends a message.
-- **Run in background** frees the composer. Results return here. To cancel a moved request, use **Stop** beside it. The composer’s **Stop** and `/stop` leave it running.
+- **Run in background** frees the composer. Results return here. Native Codex sessions can’t move requests. To cancel a moved request, use its own **Stop**. Online, the composer’s **Stop** and `/stop` leave it running.
 
 ### Follow-ups while the agent is working
 

@@ -125,6 +125,7 @@ export type EmbeddedRunAttemptInternalParams<
   > & {
     preparedThinking?: ReturnType<typeof prepareEmbeddedThinking>;
     preserveActiveTurn?: true;
+    promptHistoryBranch?: string;
     onBackgroundTranscript?: (manager: SessionManager) => void;
     toolUsageRankingSeed?: InternalSessionEntry["toolUsageRankingSeed"];
     toolUsageRecorder?: RunToolUsageRecorder;

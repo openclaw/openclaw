@@ -10,7 +10,7 @@ import {
   isNestedToolActivityResultOmitted,
 } from "../../../sessions/nested-tool-activity.js";
 import { notifyToolActivity } from "../../../shared/tool-activity-heartbeat.js";
-import { raceWithAbortSignal } from "../../agent-tools.abort.js";
+import { currentToolTurnHandoff, raceWithAbortSignal } from "../../agent-tools.abort.js";
 import { recordStructuredReplayTrustForToolCall } from "../../agent-tools.before-tool-call.js";
 import { isCodeModeControlTool } from "../../code-mode-control-tools.js";
 import type { subscribeEmbeddedAgentSession } from "../../embedded-agent-subscribe.js";
@@ -115,7 +115,7 @@ export function createSubscribedToolSearchExecutor(params: {
   const { attempt, subscription } = params;
   const { scopeId: activityScope } = params.nestedToolActivityState;
   let nestedStartOrder = 0;
-  return async (toolParams) => {
+  const execute: ToolSearchCatalogToolExecutor = async (toolParams) => {
     const runSignal = params.runSignal;
     const signal = AbortSignal.any([toolParams.signal ?? runSignal, runSignal]);
     let rawReadCompleted = false;
@@ -295,5 +295,18 @@ export function createSubscribedToolSearchExecutor(params: {
       signal,
       yieldRunSignal,
     );
+  };
+  return async (call) => {
+    const owner = currentToolTurnHandoff();
+    if (!owner) {
+      return execute(call);
+    }
+    const pending = (params.nestedToolActivityState.pending ??= new Map());
+    pending.set(call.toolCallId, owner);
+    try {
+      return await execute(call);
+    } finally {
+      pending.delete(call.toolCallId);
+    }
   };
 }

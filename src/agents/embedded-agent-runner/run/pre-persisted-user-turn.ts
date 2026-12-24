@@ -605,6 +605,13 @@ function readUserIdempotencyKey(message: AgentMessage): string | undefined {
     : undefined;
 }
 
+const pendingInputsByTranscript = new WeakMap<object, ForeignPendingUserTurns>();
+
+function filterSession(session: ForeignPendingUserTurnSession, inputs: ForeignPendingUserTurns) {
+  session.agent.state.messages = inputs.omitInput(session.agent.state.messages);
+  return inputs;
+}
+
 export async function prepareForeignPendingUserTurns(
   sessionManager: { getSessionTarget: () => SessionManagerPersistenceTarget | undefined },
   signal?: AbortSignal,
@@ -618,7 +625,8 @@ export async function prepareForeignPendingUserTurns(
 > {
   const target = sessionManager.getSessionTarget();
   if (!target) {
-    return undefined;
+    const inputs = pendingInputsByTranscript.get(sessionManager);
+    return inputs ? async (session) => filterSession(session, inputs) : undefined;
   }
   const assertOwned = captureOwnedTranscriptWriteAssertion(target);
   const assertPrepared = () => {
@@ -673,10 +681,13 @@ export async function prepareForeignPendingUserTurns(
         const key = readUserIdempotencyKey(message);
         return !key || !keys.has(key) || adopted.has(key);
       });
-    activeSession.agent.state.messages = omitInput(activeSession.agent.state.messages);
-    return {
+    const inputs: ForeignPendingUserTurns = {
       ownsEntry: (entryId, key) => entries.has(entryId) || (key !== undefined && keys.has(key)),
       omitInput,
     };
+    if (backgroundRunIds.length) {
+      pendingInputsByTranscript.set(sessionManager, inputs);
+    }
+    return filterSession(activeSession, inputs);
   };
 }

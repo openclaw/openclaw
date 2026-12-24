@@ -1,8 +1,8 @@
 import { restartResumeSkipReason } from "../../../config/sessions/session-run-lifecycle-projection.js";
 import { admitSessionShellCall } from "../../../config/sessions/session-shell-call.js";
 import type { DeferredShellOutcome } from "../../../config/sessions/transcript-shell-receipt.js";
-import { emitAgentEvent } from "../../../infra/agent-events.js";
 import { getAgentRunContext } from "../../../infra/agent-run-registry.js";
+import { emitAgentRunStatusEvent } from "../../../infra/agent-run-status-events.js";
 import { resolveAgentIdFromSessionKey } from "../../../routing/session-key.js";
 import {
   getBackgroundSessionOperation,
@@ -172,12 +172,7 @@ export function createShellCallAdmission(
         return;
       }
       onAdmitted(id, receipt.setBackground);
-      emitAgentEvent({
-        runId,
-        sessionKey: target.sessionKey,
-        stream: "run_status",
-        data: { phase: "running_tool" },
-      });
+      emitAgentRunStatusEvent({ runId, sessionKey: target.sessionKey, phase: "running_tool" });
     };
     running(callId);
     return {

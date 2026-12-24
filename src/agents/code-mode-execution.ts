@@ -1,5 +1,6 @@
 import { setImmediate as yieldToScheduler } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { emitAgentRunStatusEvent } from "../infra/agent-run-status-events.js";
 import { codeModeGcAttribution, logCodeModeFailure } from "../logging/code-mode-diagnostic.js";
 import type { AgentRunApprovalWait } from "./agent-run-approval-wait.js";
 import { readToolTurnHandoff, runWithToolTurnHandoffContext } from "./agent-tools.abort.js";
@@ -632,6 +633,13 @@ export async function runWait(params: {
   let releaseActiveRunSlot: (() => void) | undefined;
   try {
     releaseActiveRunSlot = reserveActiveRunSlot(state.runId);
+    if (state.pending.length && params.ctx.runId) {
+      emitAgentRunStatusEvent({
+        runId: params.ctx.runId,
+        sessionKey: params.ctx.sessionKey,
+        phase: "running_tool",
+      });
+    }
     if (state.owner.completionRequired) {
       return await settleCodeModeResult({
         ...context,

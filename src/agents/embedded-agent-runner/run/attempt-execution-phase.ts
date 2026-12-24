@@ -18,7 +18,10 @@ import { agentSessionSetContextReplacementHook } from "../../sessions/agent-sess
 import { hasPendingSessionManagerWrite } from "../../sessions/session-manager-write-admission.js";
 import { getGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
 import { log } from "../logger.js";
-import { declarePromptHistoryRewrite } from "../prompt-cache-observability.js";
+import {
+  declarePromptHistoryRewrite,
+  detachPromptCacheObservation,
+} from "../prompt-cache-observability.js";
 import type { EmbeddedAgentQueueHandle } from "../runs.js";
 import { flushPendingToolResultsAfterIdle } from "../wait-for-idle-before-flush.js";
 import { abortable as abortableWithSignal } from "./abortable.js";
@@ -174,7 +177,13 @@ export async function runEmbeddedAttemptExecutionPhase(
     background: {
       available: () => {
         const manager = sessionRuntime.sessionManager;
-        const pending = manager.getPendingIds?.() ?? [];
+        let pending = manager.getPendingIds?.() ?? [];
+        const nested = toolBase.nestedToolActivityState.pending;
+        if (nested?.size) {
+          const owners = new Set(Array.from(nested.values(), (owner) => owner.toolCallId));
+          pending = pending.filter((id) => !owners.has(id));
+          pending.push(...nested.keys());
+        }
         return (
           Boolean(attempt.onBackgroundTranscript) &&
           !attempt.sessionManager &&
@@ -187,11 +196,15 @@ export async function runEmbeddedAttemptExecutionPhase(
         );
       },
       backgroundShellWriter: () =>
-        sessionRuntime.sessionManager.hasPendingToolResults?.() ? toolBase.shellWriter : undefined,
+        sessionRuntime.sessionManager.hasPendingToolResults?.() ||
+        toolBase.nestedToolActivityState.pending?.size
+          ? toolBase.shellWriter
+          : undefined,
       detach: () => {
         if (!sessionRuntime.detachBackgroundTranscript()) {
           return false;
         }
+        detachPromptCacheObservation(attempt);
         delete toolBase.nestedToolActivityState.accepted?.target;
         return true;
       },

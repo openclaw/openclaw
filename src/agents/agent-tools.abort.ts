@@ -33,12 +33,16 @@ export function runWithToolTurnHandoffContext<T>(row: ToolTurnHandoffRow, run: (
   return toolTurnHandoffContext.run(row, run);
 }
 
+export function currentToolTurnHandoff(): Readonly<ToolTurnHandoffRow> | undefined {
+  return toolTurnHandoffContext.getStore();
+}
+
 export function createToolTurnHandoff(
   toolCallId: string | undefined,
   receipt: ToolTurnHandoffReceipt,
 ): ToolTurnHandoff {
   const reason = { code: "sessions_yield", turnHandoff: true } as const;
-  const row = toolTurnHandoffContext.getStore();
+  const row = currentToolTurnHandoff();
   acceptedHandoffs.set(reason, {
     toolCallId: row?.toolCallId ?? toolCallId,
     row,

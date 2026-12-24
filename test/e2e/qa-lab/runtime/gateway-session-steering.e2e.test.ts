@@ -1,7 +1,9 @@
 import { randomBytes } from "node:crypto";
+import { createServer, type ServerResponse } from "node:http";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { checkpointText } from "../../../../src/agents/sessions/compaction/checkpoint.test-support.js";
 import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../../src/shared/assistant-error-format.js";
+import { closeHttpServer, listenLoopback } from "../../../helpers/gateway-integration-fixtures.js";
 import { writeOpenAiResponsesText } from "../../../helpers/openai-responses-sse.js";
 import { createDeferred } from "../../../helpers/promise.js";
 import {
@@ -109,6 +111,44 @@ describe("session input lifecycle", () => {
   }
 
   it(
+    "moves a running Code Mode command and returns its result after a second reply",
+    { timeout: TEST_TIMEOUT_MS },
+    async () => {
+      const session = gateway.session("coding");
+      const started = createDeferred<ServerResponse>();
+      const server = createServer((_request, response) => started.resolve(response));
+      const url = await listenLoopback(server);
+      try {
+        const command = `node -e "fetch('${url}').then(r => r.text()).then(console.log)"`;
+        gateway.model.script(
+          async (_request, response) =>
+            writeToolCall(response, "exec", {
+              code: `return await exec(${JSON.stringify({ command })});`,
+              awaitResults: true,
+            }),
+          reply("Notes ready."),
+          reply("All 37 checks passed."),
+        );
+        const original = await session.send("Run checkout tests.");
+        const commandOutput = await started.promise;
+        await moveToBackground(session, original.runId);
+        const second = await session.send("Are the release notes ready?");
+        expect(await session.wait(second.runId)).toMatchObject({ status: "ok" });
+        commandOutput.end("37 passed");
+        expect(await session.wait(original.runId)).toMatchObject({ status: "ok" });
+        const request = await session.request(2);
+        expect(request.input.some((item) => item.output?.includes("37 passed"))).toBe(true);
+        expect(roleTexts(await session.history(), "assistant").filter(Boolean)).toEqual([
+          "Notes ready.",
+          "All 37 checks passed.",
+        ]);
+      } finally {
+        await closeHttpServer(server);
+      }
+    },
+  );
+
+  it(
     "saves the reminder warning and context usage with a moved answer",
     { timeout: TEST_TIMEOUT_MS },
     async () => {
@@ -131,19 +171,24 @@ describe("session input lifecycle", () => {
   );
 
   it(
-    "retries an empty background answer without reading a later turn or delivering twice",
+    "retries an empty background answer without reading other active turns or delivering twice",
     { timeout: TEST_TIMEOUT_MS },
     async () => {
       const session = gateway.session();
+      const prior = gateway.held("The order is packed.");
       const result = "The pickup code is CEDAR-42.";
       const first = gateway.held("");
       const hours = "The shop closes at six.";
       gateway.model.script(
+        prior.turn,
         first.turn,
         reply(hours),
         reply(result),
         reply("Use the pickup code at the counter."),
       );
+      const packing = await session.send("Pack my order.");
+      await prior.entered;
+      await moveToBackground(session, packing.runId);
       const original = await session.send("Find my pickup code.");
       await first.entered;
       await moveToBackground(session, original.runId);
@@ -152,12 +197,15 @@ describe("session input lifecycle", () => {
       expect(await session.finalReply(hours)).toBe(other.runId);
       first.release();
       expect(await session.wait(original.runId)).toMatchObject({ status: "ok" });
-      expect(deliveries(session, "When does the shop close?")).toEqual([0, 1, 0]);
+      expect(deliveries(session, "Pack my order.")).toEqual([1, 0, 0, 0]);
+      expect(deliveries(session, "When does the shop close?")).toEqual([0, 0, 1, 0]);
       expect(roleTexts(await session.history(), "assistant")).toEqual([hours, result]);
 
+      prior.release();
+      expect(await session.wait(packing.runId)).toMatchObject({ status: "ok" });
       const followup = await session.send("How do I use the code?");
       expect(await session.wait(followup.runId)).toMatchObject({ status: "ok" });
-      expect(JSON.stringify((await session.request(3)).input).match(/CEDAR-42/g)).toHaveLength(1);
+      expect(JSON.stringify((await session.request(4)).input).match(/CEDAR-42/g)).toHaveLength(1);
     },
   );
 

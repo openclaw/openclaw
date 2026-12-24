@@ -154,6 +154,9 @@ export function installEmbeddedAttemptStreamGuards(
       sessionId: attempt.sessionId,
       sessionKey: attempt.sessionKey,
       promptCacheKey: attempt.promptCacheKey,
+      get promptHistoryBranch() {
+        return attempt.promptHistoryBranch;
+      },
       cacheRetention: effectivePromptCacheRetention,
       streamStrategy,
       transport: effectiveAgentTransport,
