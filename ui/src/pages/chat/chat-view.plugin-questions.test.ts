@@ -275,24 +275,29 @@ it.each(["native", "delegated"] as const)(
       runError: { summary: SESSION_REFRESH_GUIDANCE },
       onRefresh,
     });
-    render(initial);
+    render({ ...initial, runError: null });
     await waitForSolid(() => {
       expect(provider.querySelector(".chat-conversation-loading")).not.toBeNull();
-      expect(provider.querySelector(".chat-error--reply .app-toast__message")?.textContent).toBe(
-        SESSION_REFRESH_GUIDANCE,
-      );
+    });
+    render(initial);
+    await waitForSolid(() => {
+      expect(
+        provider.querySelector(".chat-run-failure-row .chat-run-failure__description")?.textContent,
+      ).toBe(SESSION_REFRESH_GUIDANCE);
     });
     const textarea = provider.querySelector<HTMLTextAreaElement>("textarea")!;
     textarea.setSelectionRange(2, 5);
-    provider.querySelector<HTMLButtonElement>(".chat-error__refresh")!.click();
+    const refresh = () => provider.querySelector<HTMLButtonElement>(".chat-run-failure-row button");
+    await waitForSolid(() => expect(refresh()?.textContent).toBe("Refresh"));
+    refresh()!.click();
     expect(onRefresh).toHaveBeenCalledOnce();
 
-    const notice = provider.querySelector(".chat-error--reply");
+    const notice = provider.querySelector(".chat-run-failure-row");
     render({ ...initial, mobileComposer: false });
     await waitForSolid(() => {
       expect(provider.querySelector(".chat-conversation-loading")).toBeNull();
-      expect(provider.querySelector(".chat-error--reply")).toBe(notice);
-      expect(notice?.querySelector(".app-toast__message")?.textContent).toBe(
+      expect(provider.querySelector(".chat-run-failure-row")).toBe(notice);
+      expect(notice?.querySelector(".chat-run-failure__description")?.textContent).toBe(
         SESSION_REFRESH_GUIDANCE,
       );
     });
