@@ -166,9 +166,11 @@ Deeper docs: [Blocked plugin path ownership](/tools/plugin#blocked-plugin-path-o
 
 Choose the repair by how the directory is used. For a private directory, run `chmod go-w <path>`. For a shared temp directory that others must keep writing to, run `chmod +t <path>`. If you cannot change the directory, ask its owner to run the matching command.
 
-Only if you have no saved OpenClaw settings or data (you have not run onboarding), you can instead set `OPENCLAW_STATE_DIR` to a private directory whose parent directories all pass this check. A directory in `/tmp` does not survive cleanup, so do not keep state there. The Gateway service must use the same value.
+Only if you have no saved OpenClaw settings or data (you have not run onboarding), you can instead set `OPENCLAW_STATE_DIR` to a private directory whose parent directories all pass this check. This works for CLI commands and a Gateway you run in the foreground with `openclaw gateway run`. A directory in `/tmp` does not survive cleanup, so do not keep state there.
 
-If you have run onboarding or already have state, keep your state path unchanged and have the permissions fixed. Changing `OPENCLAW_STATE_DIR` does not move existing config or databases, so OpenClaw would look for them in the new directory.
+A managed Gateway service cannot be installed from a custom state directory, even when the CLI and the service use the same path. To install the service, keep the [standard account and profile paths](/cli/gateway/restart-and-supervision#install-identity) and have the permissions fixed.
+
+If you have run onboarding or already have state, keep your state path unchanged and have the permissions fixed. Changing `OPENCLAW_STATE_DIR` does not move existing files, so OpenClaw would look for the default config and the databases in the new directory. A config file set with `OPENCLAW_CONFIG_PATH` stays where it is.
 
 The error names one directory at a time, so it can name another parent after you fix the first.
 
