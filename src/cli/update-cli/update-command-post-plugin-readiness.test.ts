@@ -1,4 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { formatDoctorLintFailure } from "../../commands/doctor-lint-output.js";
+import { StateDatabaseOfflineMaintenanceError } from "../../infra/gateway-state-owner-errors.js";
 import {
   CommandProcessCleanupError,
   recordCommandProcessFailure,
@@ -102,4 +104,49 @@ it("keeps budget-deferred inspection receipts advisory when no check ran", async
       expect.objectContaining({ guidance: [repair] }),
     ]),
   });
+});
+
+it("defers readiness only while a live process holds the state", async () => {
+  const lint = (error: Error) =>
+    inspect({
+      code: 2,
+      cleanup: "normal",
+      stdout: JSON.stringify(formatDoctorLintFailure(error)),
+    });
+  const unreadable = (cause: Error) =>
+    new Error(`Cannot read shared state for discovery. ${cause.message}`, { cause });
+  const held = new StateDatabaseOfflineMaintenanceError(
+    "/synthetic/openclaw.sqlite",
+    "OpenClaw state is undergoing offline maintenance.",
+    4242,
+    true,
+  );
+  const unverifiable = new StateDatabaseOfflineMaintenanceError(
+    "/synthetic/openclaw.sqlite",
+    "OpenClaw state ownership could not be verified.",
+    4242,
+    false,
+  );
+  const corrupt = new Error("file is not a database");
+
+  const deferred = await lint(unreadable(held));
+  expect(deferred).toMatchObject({
+    status: "warning",
+    reason: "post-plugin-update-readiness-execution-failed",
+    doctorLint: { advisory: { kind: "recoverable-maintenance" } },
+    warnings: [{ message: expect.stringContaining(held.message), guidance: [repair] }],
+  });
+  expect(deferred.failureFacts).toBeUndefined();
+
+  for (const failure of [
+    unreadable(corrupt),
+    unreadable(unverifiable),
+    new AggregateError([held, corrupt]),
+  ]) {
+    expect(await lint(failure)).toMatchObject({
+      status: "error",
+      reason: "post-plugin-update-readiness-failed",
+      failureFacts: [{ check: "core/doctor/lint-inspection", code: "doctor-failed" }],
+    });
+  }
 });

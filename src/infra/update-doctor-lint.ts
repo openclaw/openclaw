@@ -9,6 +9,7 @@ import {
 import { normalizeUpdateFailureFacts } from "./update-failure-facts.js";
 
 export const UPDATE_DOCTOR_DISPOSAL_WARNING_PREFIX = "[warning] Doctor disposal";
+export const DOCTOR_LINT_STATE_BUSY_CODE = "state-maintenance-active";
 
 const UpdateDoctorLintReportSchema = z.object({
   ok: z.boolean(),

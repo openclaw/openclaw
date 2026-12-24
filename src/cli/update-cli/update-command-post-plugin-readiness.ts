@@ -2,7 +2,10 @@ import { resolveOpenClawCliInvocation } from "../../../cli-invocation.mjs";
 import { UPDATE_POST_CORE_CONVERGENCE_ENV } from "../../commands/doctor/shared/update-phase.js";
 import { resolveStateDir } from "../../config/paths.js";
 import type { UpdateDoctorLintFinding } from "../../infra/update-doctor-lint-schema.js";
-import { parseUpdateDoctorLintReport } from "../../infra/update-doctor-lint.js";
+import {
+  DOCTOR_LINT_STATE_BUSY_CODE,
+  parseUpdateDoctorLintReport,
+} from "../../infra/update-doctor-lint.js";
 import type { UpdateStepResult } from "../../infra/update-step-result.js";
 import { redactSupportString } from "../../logging/diagnostic-support-redaction.js";
 import { isConfiguredPluginPathDiagnosticCode } from "../../plugins/discovery-availability.js";
@@ -167,19 +170,22 @@ export async function applyPostPluginUpdateReadiness(params: {
         (finding) => finding.severity === "info" || finding.severity === "warning",
       )
     : [];
-  const readinessFindings = report.findings.filter(
+  const blockingFindings = report.findings.filter(
     (finding) => !inspectionAdvisories.includes(finding),
+  );
+  const readinessFindings = blockingFindings.filter(
+    (finding) => finding.errorCode !== DOCTOR_LINT_STATE_BUSY_CODE,
   );
   const advisoryOnly =
     execution.code === 1 &&
     completed &&
     (report.advisoryOnly || inspectionAdvisories.length > 0) &&
-    readinessFindings.length === 0 &&
+    blockingFindings.length === 0 &&
     report.checksRun > 0;
   const passed =
     ((execution.code === 0 && completed && report.ok) || advisoryOnly) &&
     report.checksRun > 0 &&
-    readinessFindings.length === 0;
+    blockingFindings.length === 0;
   if (advisoryOnly) {
     doctorLint.advisory = {
       kind: "recoverable-maintenance",
@@ -212,9 +218,10 @@ export async function applyPostPluginUpdateReadiness(params: {
   if (readinessFindings.length === 0) {
     return createPostPluginReadinessExecutionWarning(
       pluginUpdate,
-      report.checksRun === 0
-        ? "Updated Doctor did not run a declared readiness check."
-        : "Updated Doctor readiness checks failed without a finding.",
+      blockingFindings.map((finding) => finding.message).join("; ") ||
+        (report.checksRun === 0
+          ? "Updated Doctor did not run a declared readiness check."
+          : "Updated Doctor readiness checks failed without a finding."),
     );
   }
   return {

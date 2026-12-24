@@ -7,7 +7,11 @@ import {
   type HealthFinding,
   type HealthFindingSeverity,
 } from "../flows/health-checks.js";
-import { formatUpdateDoctorLintFinding } from "../infra/update-doctor-lint.js";
+import { isStateDatabaseAdmissionRefusal } from "../infra/gateway-state-owner-errors.js";
+import {
+  DOCTOR_LINT_STATE_BUSY_CODE,
+  formatUpdateDoctorLintFinding,
+} from "../infra/update-doctor-lint.js";
 import type { RuntimeEnv } from "../runtime.js";
 import type { DoctorLintCliOptions } from "./doctor-lint-options.js";
 import { isUpdateDoctorLintPass } from "./doctor/shared/update-phase.js";
@@ -47,6 +51,13 @@ export function writeJsonResult(result: Parameters<typeof formatJsonResult>[0]):
   }
 }
 
+function isStateHeldByLiveProcess(error: unknown): boolean {
+  return (
+    (isStateDatabaseAdmissionRefusal(error) && error.localHolder === true) ||
+    (error instanceof Error && isStateHeldByLiveProcess(error.cause))
+  );
+}
+
 export function formatDoctorLintFailure(error: unknown) {
   const failure = formatCliJsonFailure(error);
   return {
@@ -61,6 +72,7 @@ export function formatDoctorLintFailure(error: unknown) {
           checkId: "core/doctor/lint-inspection",
           severity: "error",
           source: "doctor",
+          ...(isStateHeldByLiveProcess(error) ? { errorCode: DOCTOR_LINT_STATE_BUSY_CODE } : {}),
           message: failure.error.message,
           fixHint: `Resolve this inspection error, then rerun \`${formatRecoveryCommand("openclaw doctor --lint")}\`.`,
         },
@@ -131,6 +143,7 @@ export function createStateSnapshotFailureFinding(error: Error): HealthFinding {
     checkId: "core/doctor/lint-state-inspection",
     severity: "error",
     source: "doctor",
+    ...(isStateHeldByLiveProcess(error) ? { errorCode: DOCTOR_LINT_STATE_BUSY_CODE } : {}),
     target: "plugin-state",
     requirement: "read-only-plugin-state-inspection",
     message:
