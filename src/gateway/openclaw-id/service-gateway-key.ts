@@ -10,7 +10,7 @@ export function createServiceGatewayKey(params: {
   getAuthority: () => Promise<OpenClawIdAuthority>;
 }) {
   let failure: unknown;
-  const load = async (): Promise<GatewayKey> => {
+  const load = async (promote = true): Promise<GatewayKey> => {
     const [{ GatewayKeyRefusedError, loadGatewaySigner }, owner] = await Promise.all([
       import("./gateway-key.js"),
       params.getAuthority(),
@@ -19,6 +19,7 @@ export function createServiceGatewayKey(params: {
       const key = await loadGatewaySigner(
         params.getStateDir(),
         owner.current()?.binding?.body.k_gw,
+        promote,
       );
       failure = undefined;
       return key;
@@ -46,9 +47,15 @@ export function createServiceGatewayKey(params: {
   };
 
   return {
-    load,
+    load: () => load(),
     tryLoad,
-    /** Why the last load failed, if it did. Reads no files. */
+    /** Checks that a linked claw's bound key can be used, active or staged. Changes no files. */
+    async verify(): Promise<void> {
+      if ((await params.getAuthority()).current()?.binding) {
+        await load(false);
+      }
+    },
+    /** Why the last load or check failed, if it did. Reads no files. */
     failure: () => failure,
     async refusal(): Promise<BoundKeyRefusal | undefined> {
       if (!(await params.getAuthority()).current()?.binding) {

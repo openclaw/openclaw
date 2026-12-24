@@ -138,7 +138,7 @@ export async function stageUpgrade(params: {
   scheduler: () => ResetScheduler | undefined;
   effects: () => Promise<OpenClawIdEffects> | undefined;
   warn: (message: string) => void;
-  loadKey: () => Promise<void>;
+  verifyKey: () => Promise<void>;
   setHold: (reason: string | undefined) => void;
   switchNow: () => Promise<boolean>;
   discard: () => Promise<void>;
@@ -198,7 +198,7 @@ export async function stageUpgrade(params: {
         guard();
       });
     },
-    checkKey: params.loadKey,
+    verifyKey: params.verifyKey,
     async cancel(attemptId, guard) {
       const cancelled = await owner.transitionPreparation("cancel", attemptId, () => {
         params.lifetime.throwIfAborted();

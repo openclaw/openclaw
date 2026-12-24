@@ -1662,6 +1662,28 @@ it.for([undefined, "w".repeat(32)])(
   },
 );
 
+it.for([undefined, "w".repeat(32)])(
+  "starts an upgrade with the bound key staged, without moving it (active key: %s)",
+  async (active, { state: _state }) => {
+    const { owner, rpc, stateDir, begin } = await start();
+    try {
+      const file = gatewayKeyPath(stateDir);
+      const staged = keyfile.stagedKeyPath(file);
+      const bound = await fs.readFile(file);
+      await fs.rename(file, staged);
+      if (active) {
+        await fs.writeFile(file, active, { mode: 0o600 });
+      }
+      expect((await rpc(begin))[0]).toBe(true);
+      expect((await readStoredClaw())?.upgrade?.state).toBe("preparing");
+      expect(await fs.readFile(staged)).toEqual(bound);
+      expect(await fs.readFile(file, "utf8").catch(() => undefined)).toBe(active);
+    } finally {
+      await owner.stop();
+    }
+  },
+);
+
 it("refuses HTTP Discovery before creating an upgrade kit or closing v1 sessions", async ({
   state: _state,
 }) => {

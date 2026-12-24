@@ -1444,9 +1444,9 @@ export function createOpenClawIdService(params: {
           scheduler: () => params.resetScheduler?.(),
           warn: params.log.warn,
           effects: getEffects,
-          async loadKey() {
+          async verifyKey() {
             try {
-              await gatewayKey.load();
+              await gatewayKey.verify();
             } catch (error) {
               params.log.warn(
                 `openclaw-id: can't upgrade without the Gateway key: ${String(error)}`,
