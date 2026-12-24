@@ -100,6 +100,7 @@ export function renderPluginDetailShell(props: {
   readme?: JSX.Element;
   sidebar?: JSX.Element;
   recommendations?: JSX.Element;
+  recoveryLayout?: boolean;
   footer?: JSX.Element;
   panel: JSX.Element;
   notices?: JSX.Element;
@@ -107,7 +108,6 @@ export function renderPluginDetailShell(props: {
   let heading!: HTMLHeadingElement;
   onSettled(() => props.registerHeading?.(heading));
   const titleId = () => `${props.id}-title`;
-  const installed = () => props.id === "plugin-installed-detail";
   const readme = () =>
     props.readme ? (
       <section class="plugin-catalog-detail__readme-section">
@@ -123,7 +123,7 @@ export function renderPluginDetailShell(props: {
         "plugin-catalog-detail plugin-catalog-detail--rail",
         {
           // Installed metadata can arrive after the example buttons are already visible.
-          "plugin-catalog-detail--no-sidebar": !props.sidebar && !installed(),
+          "plugin-catalog-detail--no-sidebar": !props.sidebar && !props.recoveryLayout,
         },
       ]}
       aria-labelledby={titleId()}
@@ -137,7 +137,7 @@ export function renderPluginDetailShell(props: {
         ) : undefined}
         <div
           class="plugin-catalog-detail__heading"
-          style={installed() ? { "align-self": "start" } : undefined}
+          style={props.recoveryLayout ? { "align-self": "start" } : undefined}
         >
           <div class="plugin-catalog-detail__name">
             <div class="plugin-catalog-detail__title-row">
@@ -156,22 +156,22 @@ export function renderPluginDetailShell(props: {
       </div>
       <div class="plugin-catalog-detail__content">
         <div class="plugin-catalog-detail__main">
-          {installed() ? props.recommendations : undefined}
+          {props.recoveryLayout ? props.recommendations : undefined}
           {props.notices ? (
             <div class="plugin-catalog-detail__notices">{props.notices}</div>
           ) : undefined}
           {props.summary ? (
             <p class="plugin-catalog-detail__summary">{props.summary}</p>
           ) : undefined}
-          {installed() ? undefined : props.recommendations}
+          {props.recoveryLayout ? undefined : props.recommendations}
           <section class="plugin-catalog-detail__panel">{props.panel}</section>
-          {installed() ? undefined : readme()}
+          {props.recoveryLayout ? undefined : readme()}
         </div>
         {props.sidebar ? (
           <aside
             class="plugin-catalog-detail__sidebar"
             style={
-              installed()
+              props.recoveryLayout
                 ? { "min-height": "clamp(13rem, 22vw, 18rem)", "align-content": "start" }
                 : undefined
             }
@@ -179,7 +179,7 @@ export function renderPluginDetailShell(props: {
             {props.sidebar}
           </aside>
         ) : undefined}
-        {installed() ? (
+        {props.recoveryLayout ? (
           <div
             style={{ display: "grid", "grid-column": "1", gap: "var(--space-7)", "min-width": "0" }}
           >

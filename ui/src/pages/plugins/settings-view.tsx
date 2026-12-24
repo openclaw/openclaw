@@ -351,6 +351,21 @@ function PluginOverview(props: DetailProps): JSX.Element {
   const plugin = createMemo(() => presentedInstalledPlugin(inventoryPlugin(), props.release));
   // Keep the initial content first: neither late examples nor a longer summary
   // should push existing controls down during release recovery.
+  const recoveryLayout = () => {
+    const owner = inventoryPlugin();
+    if (owner.origin === "bundled" || owner.clawhubFamily === "code-plugin") {
+      return false;
+    }
+    // Older gateways can omit the family, including for mirror installations.
+    return (
+      owner.clawhubFamily === "bundle-plugin" ||
+      Boolean(
+        owner.clawhubRelease ||
+        owner.clawhubPackage ||
+        props.inspection?.source?.kind === "clawhub",
+      )
+    );
+  };
   const initialExamples = () => inventoryPlugin().recommendedPrompts?.length ?? 0;
   // With no installed version there is no metadata column until the first inspection.
   const earlySummary = () => !inventoryPlugin().version && inventoryPlugin().description;
@@ -489,6 +504,8 @@ function PluginOverview(props: DetailProps): JSX.Element {
       <PluginDetailShell
         registerHeading={props.registerRemovalHeading}
         id={"plugin-installed-detail"}
+        recoveryLayout={recoveryLayout()}
+        summary={recoveryLayout() ? undefined : summary()}
         name={plugin().name}
         backHref={props.backHref}
         backLabel={props.backLabel}
@@ -512,22 +529,28 @@ function PluginOverview(props: DetailProps): JSX.Element {
         }
         identity={renderPluginPublisher(catalog(), props.inspection?.overview?.publisherName)}
         recommendations={
-          <>
-            <Show when={initialExamples()}>
-              {/* Size from inventory, never from a later replacement list. */}
-              <div
-                style={{
-                  "block-size": `${2 + 6 * Math.min(3, initialExamples())}rem`,
-                  "overflow-y": "auto",
-                }}
-              >
-                {renderExamples()}
-              </div>
-            </Show>
-            <Show when={earlySummary()}>
-              <div style={{ "block-size": "4.5rem", "overflow-y": "auto" }}>{renderSummary()}</div>
-            </Show>
-          </>
+          recoveryLayout() ? (
+            <>
+              <Show when={initialExamples()}>
+                {/* Size from inventory, never from a later replacement list. */}
+                <div
+                  style={{
+                    "block-size": `${2 + 6 * Math.min(3, initialExamples())}rem`,
+                    "overflow-y": "auto",
+                  }}
+                >
+                  {renderExamples()}
+                </div>
+              </Show>
+              <Show when={earlySummary()}>
+                <div style={{ "block-size": "4.5rem", "overflow-y": "auto" }}>
+                  {renderSummary()}
+                </div>
+              </Show>
+            </>
+          ) : (
+            renderExamples()
+          )
         }
         footer={
           <>

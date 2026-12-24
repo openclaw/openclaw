@@ -433,3 +433,40 @@ it.each([false, true])(
     expect(container.querySelector(".plugin-editor .settings-loading-skeleton")).toBeNull();
   },
 );
+
+it.each(["native", "local"] as const)(
+  "keeps %s introduction and README in the main Settings column",
+  (kind) => {
+    const plugin = createPlugin({
+      origin: "global",
+      version: "1.0.0",
+      description: "Installed introduction",
+      ...(kind === "native"
+        ? { clawhubFamily: "code-plugin" as const, clawhubPackage: "workboard" }
+        : {}),
+    });
+    const catalog = createDiscoveryDetail(plugin);
+    const { container } = mount({
+      result: createResult(plugin),
+      catalog: { ...catalog, detail: { ...catalog.detail, readme: "# Installed guide" } },
+      inspection: createInspectResult({
+        plugin,
+        source:
+          kind === "native" ? { kind: "clawhub", packageName: "workboard" } : { kind: "path" },
+      }),
+    });
+    const main = container.querySelector(".plugin-catalog-detail__main");
+    expect(main?.querySelector(".plugin-catalog-detail__summary")?.textContent).toBe(
+      "Installed introduction",
+    );
+    expect(
+      main?.querySelector(".plugin-catalog-detail__summary + .plugin-catalog-detail__panel"),
+    ).not.toBeNull();
+    expect(main?.querySelector(".plugin-catalog-detail__readme-section")?.textContent).toContain(
+      "Installed guide",
+    );
+    expect(
+      container.querySelector<HTMLElement>(".plugin-catalog-detail__sidebar")?.style.minHeight,
+    ).toBe("");
+  },
+);

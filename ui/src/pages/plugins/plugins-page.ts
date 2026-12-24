@@ -269,7 +269,9 @@ export function createPluginsPage(options: {
         surface === "settings" &&
         (refreshInspection ||
           !details.inspection.receipt() ||
-          (owner && !state.result?.plugins.includes(owner)))
+          (owner &&
+            !state.result?.plugins.includes(owner) &&
+            (!state.detail?.inspection || state.detail.catalogLoading || state.detail.release)))
       ) {
         void showDetails(selected);
       }
