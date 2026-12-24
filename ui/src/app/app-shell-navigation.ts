@@ -42,6 +42,7 @@ import { resolveOnboardingMode } from "./onboarding-mode.ts";
 
 export interface ShellNavigationHost {
   readonly context: ApplicationContext | undefined;
+  readonly shellElement?: HTMLElement;
   activeSessionKey: string;
   routeState: ShellRouteState;
   lastWorkspaceLocation: ({ routeId: RouteId } & Required<ApplicationNavigationOptions>) | null;
@@ -118,6 +119,9 @@ export class ShellNavigationOwner {
     const context = this.host.context;
     if (!context || !isRouteId(routeId)) {
       return;
+    }
+    if (this.host.shellElement?.hasAttribute("data-assistant-sheet")) {
+      context.assistantDock.close();
     }
     if (
       intent !== "sidebar-section" ||

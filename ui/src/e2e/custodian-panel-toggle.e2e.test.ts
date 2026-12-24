@@ -363,13 +363,18 @@ suite.define(() => {
       await sheet.getByRole("link", { name: /^Open .+ chat$/ }).waitFor();
       await close.tap();
       expect(await draft.inputValue()).toBe("Keep the original schedule");
-      await page.evaluate(
-        (name) => window.dispatchEvent(new CustomEvent(name, { detail: { open: true } })),
-        CUSTODIAN_PANEL_TOGGLE_EVENT,
-      );
-      await sheet.getByText("Channel repaired.").waitFor();
-      await page.keyboard.press("Meta+Shift+O");
-      await page.locator(".new-session-page__message").waitFor();
+      const message = page.locator(".new-session-page__message:focus");
+      for (let visit = 0; visit < 2; visit += 1) {
+        await page.evaluate(
+          (name) => window.dispatchEvent(new CustomEvent(name, { detail: { open: true } })),
+          CUSTODIAN_PANEL_TOGGLE_EVENT,
+        );
+        await sheet.getByText("Channel repaired.").waitFor();
+        await page.keyboard.press("Meta+Shift+O");
+        await message.waitFor();
+      }
+      await page.keyboard.type("hello there");
+      expect(await message.inputValue()).toBe("hello there");
     });
   });
 
