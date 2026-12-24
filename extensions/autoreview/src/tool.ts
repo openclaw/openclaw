@@ -321,17 +321,17 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
           activeSignal: AbortSignal,
           plan?: PreparedPass,
         ) => {
-          const signal = AbortSignal.any([activeSignal, helperSettled.signal]);
+          const requestSignal = AbortSignal.any([activeSignal, helperSettled.signal]);
           const reading = nativeGuest
             ? sandbox.run({
                 argv: [helper, "guest", "request", directory, String(pass)],
-                signal,
+                signal: requestSignal,
                 maxOutputBytes: 4_000_000,
               })
             : python(
                 waitForRequest,
                 [`${directory}/handoff/${pass}.request.json`],
-                signal,
+                requestSignal,
                 undefined,
                 4_000_000,
               );

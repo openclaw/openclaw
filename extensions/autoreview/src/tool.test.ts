@@ -159,10 +159,10 @@ it("uses the selected native guest for capture, reads and response delivery", as
   guestKind = "native";
   await execute({ mode: "commit", commit: "HEAD", sourceContextFiles: ["policy.md"] });
   expect(guestCommands.map((argv) => argv.slice(0, 3))).toEqual(
-    ["run", "request", "respond"].map((command) => [
+    ["run", "request", "respond"].map((subcommand) => [
       "/protected/autoreview/scripts/autoreview",
       "guest",
-      command,
+      subcommand,
     ]),
   );
   const directory = guestCommands[0]![3]!;
