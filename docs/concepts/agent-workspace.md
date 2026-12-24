@@ -41,7 +41,7 @@ Override in `~/.openclaw/openclaw.json`:
 }
 ```
 
-To set it for one agent, use `agents.entries.*.workspace`. When you add a second agent, set `agents.entries.main.workspace` to keep `main` in its current folder. See [Agent roster migration](/gateway/doctor/config-migrations#agent-roster-migration).
+To set it for one agent, use `agents.entries.*.workspace`. Onboarding saves `agents.entries.main.workspace`, so `main` keeps its folder even when you change the default. When you add a second agent, set `agents.entries.main.workspace` to keep `main` in its current folder. See [Agent roster migration](/gateway/doctor/config-migrations#agent-roster-migration).
 
 `openclaw onboard`, `openclaw configure`, and `openclaw setup` create the workspace and any missing bootstrap files. They do not overwrite existing files.
 
@@ -68,7 +68,7 @@ An agent uses only one workspace. If you still have another folder, such as
 To switch back to an older folder:
 
 1. Stop the Gateway.
-2. Set the workspace path in your config.
+2. Set the workspace path in your config. For an agent with its own workspace (onboarding saves `agents.entries.main.workspace`), set `agents.entries.<agentId>.workspace`; changing `agents.defaults.workspace` alone does not move it.
 3. Run [`openclaw doctor --fix`](/cli/doctor).
 4. Start the Gateway.
 
@@ -230,7 +230,7 @@ Suggested `.gitignore` starter:
     Clone the repo to the desired path (default `~/.openclaw/workspace`).
   </Step>
   <Step title="Update config">
-    In `~/.openclaw/openclaw.json`, set `agents.entries.<agentId>.workspace` to the cloned path. With only one agent, you can set `agents.defaults.workspace` instead.
+    In `~/.openclaw/openclaw.json`, set `agents.entries.<agentId>.workspace` to the cloned path. That is exact: the agent uses the folder you set, whether or not it also has a shared default. `agents.defaults.workspace` is a shared root, not an exact folder for one agent: only a sole agent without its own `agents.entries.<agentId>.workspace` (or the agent marked `default: true` in a legacy roster) uses the root directly, while every other agent without its own workspace — including the designated system agent in an explicit roster — resolves to `<root>/<agentId>`, so in a multi-agent setup setting the root to one agent's folder still leaves the others in the wrong place; move each agent with its own `agents.entries.<agentId>.workspace`. See [Default location](#default-location) and [Workspace and bootstrap](/gateway/config-agents/workspace-and-bootstrap).
   </Step>
   <Step title="Verify the workspace">
     Before you start the Gateway, run `openclaw agents list` and check the path. You do not need to run onboarding again.

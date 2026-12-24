@@ -1521,6 +1521,81 @@ describe("config cli", () => {
         includes: [`Updated gateway.port. Restart the gateway to apply. ${serviceHint(19002)}`],
         excludes: ["OPENCLAW_GATEWAY_PORT currently selects"],
       },
+      {
+        name: "default workspace change with an explicit agent workspace",
+        config: {
+          agents: {
+            defaults: { workspace: "/work/old-workspace" },
+            entries: { main: { workspace: "/work/main-workspace" } },
+          },
+        },
+        args: ["set", "agents.defaults.workspace", '"/work/new-workspace"', "--strict-json"],
+        profile: "default",
+        includes: [
+          "Updated agents.defaults.workspace",
+          "so the new shared root does not move every agent",
+          "main keeps /work/main-workspace (agents.entries.main.workspace)",
+          "openclaw --profile default config set agents.entries.main.workspace <path>",
+          "No current agent inherits the new shared root.",
+        ],
+        excludes: ["follow agents.defaults.workspace:"],
+      },
+      {
+        name: "default workspace change with a mixed roster",
+        config: {
+          agents: {
+            defaults: { workspace: "/work/old-workspace" },
+            entries: { main: { workspace: "/work/main-workspace" }, beta: {} },
+          },
+        },
+        args: ["set", "agents.defaults.workspace", '"${WORKSPACE_ROOT}"', "--strict-json"],
+        includes: [
+          "main keeps /work/main-workspace (agents.entries.main.workspace)",
+          "Agents without their own workspace follow agents.defaults.workspace: beta. Each process resolves these paths in its own environment.",
+        ],
+        excludes: ["No current agent inherits the new shared root.", "beta ->"],
+      },
+      {
+        name: "combined edit that moves an explicit workspace agent and adds a new agent",
+        config: {
+          agents: {
+            defaults: { workspace: "/work/old-main" },
+            entries: { main: { workspace: "/work/old-main" } },
+          },
+        },
+        args: [
+          "set",
+          "agents",
+          '{"defaults":{"workspace":"/work/new-main"},"entries":{"main":{"workspace":"/work/new-main"},"beta":{"workspace":"/work/old-main/beta"}}}',
+          "--strict-json",
+          "--replace",
+        ],
+        includes: ["Updated agents"],
+        excludes: ["main keeps", "beta keeps", "does not move every agent"],
+      },
+      {
+        name: "unsetting the shared default workspace",
+        config: {
+          agents: {
+            defaults: { workspace: "/work/shared" },
+            entries: { main: { workspace: "/work/main" }, beta: {} },
+          },
+        },
+        args: ["unset", "agents.defaults.workspace"],
+        includes: [
+          "Removing agents.defaults.workspace does not move agents that set agents.entries.<id>.workspace",
+          "main keeps /work/main (agents.entries.main.workspace)",
+          "Agents without their own workspace fall back to the built-in workspace layout: beta. Each process resolves these paths in its own environment.",
+        ],
+        excludes: ["follow agents.defaults.workspace:", "beta ->"],
+      },
+      {
+        name: "default workspace change without explicit agent workspaces",
+        config: { agents: { defaults: { workspace: "~/old-workspace" } } },
+        args: ["set", "agents.defaults.workspace", '"~/new-workspace"', "--strict-json"],
+        includes: ["Updated agents.defaults.workspace"],
+        excludes: ["does not move every agent", "No current agent inherits"],
+      },
     ])(
       "prints the apply hint for $name",
       async ({
@@ -1533,10 +1608,12 @@ describe("config cli", () => {
         container,
         envPort,
       }) => {
-        setSnapshot(config, runtimeDefaults ? withRuntimeDefaults(config) : config);
+        const typedConfig = config as OpenClawConfig;
+        setSnapshot(typedConfig, runtimeDefaults ? withRuntimeDefaults(typedConfig) : typedConfig);
         vi.stubEnv("OPENCLAW_PROFILE", profile ?? "");
         vi.stubEnv("OPENCLAW_CONTAINER_HINT", container ?? "");
         vi.stubEnv("OPENCLAW_GATEWAY_PORT", envPort ?? "");
+        vi.stubEnv("WORKSPACE_ROOT", "/work/new-workspace");
         try {
           await runConfigCommand(["config", ...args]);
         } finally {

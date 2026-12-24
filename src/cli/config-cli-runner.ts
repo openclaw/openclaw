@@ -1,6 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
+import { listAgentIds } from "../agents/agent-roster.js";
+import { readAgentConfigEntry, resolveAgentWorkspaceDir } from "../agents/agent-scope-config.js";
 import { resolveManagedUnsetPathsForWrite } from "../config/config-path-mutation.js";
 import { assertConfigWriteAllowedInCurrentMode } from "../config/config-write-guard.js";
 import { replaceConfigFile } from "../config/config.js";
@@ -500,6 +502,7 @@ export async function runConfigOperations(params: {
   }
 
   let committedHint: string | undefined;
+  let noticeNextConfig: OpenClawConfig;
   if (params.commit) {
     assertConfigWriteAllowedInCurrentMode({ configPath: snapshot.path });
     assertCurrentExpectation?.();
@@ -520,6 +523,7 @@ export async function runConfigOperations(params: {
       )
       .map(({ setPath }) => setPath);
     const committed = await params.commit(change, replaceObjectPaths);
+    noticeNextConfig = change.next;
     committedHint = committed.hint;
     for (const warning of committed.warnings) {
       runtime.error(warning);
@@ -530,7 +534,7 @@ export async function runConfigOperations(params: {
       );
     }
   } else {
-    await replaceConfigFile({
+    const written = await replaceConfigFile({
       sourceConfig: authoredNextConfig,
       snapshot,
       ...(snapshot.hash !== undefined ? { baseHash: snapshot.hash } : {}),
@@ -553,6 +557,7 @@ export async function runConfigOperations(params: {
           : {}),
       },
     });
+    noticeNextConfig = written.persistedSourceConfig ?? nextConfig;
   }
   if (removedGatewayAuthPaths.length > 0) {
     runtime.log(
@@ -622,6 +627,83 @@ export async function runConfigOperations(params: {
   } else {
     runtime.log(info(terminalText`Applied ${operations.length} config update(s). ${hint}`));
   }
+  const noticeRouted = Boolean(params.commit);
+  formatWorkspaceOverrideNotice(
+    noticeRouted ? authoredPreviousConfig : currentConfig,
+    noticeNextConfig,
+    noticeRouted,
+  ).forEach((line) => runtime.log(info(terminalText`${line}`)));
+}
+
+function formatWorkspaceOverrideNotice(
+  before: OpenClawConfig,
+  after: OpenClawConfig,
+  routed: boolean,
+): string[] {
+  const sharedWorkspace = (cfg: OpenClawConfig) => cfg.agents?.defaults?.workspace?.trim() ?? "";
+  if (sharedWorkspace(before) === sharedWorkspace(after)) {
+    return [];
+  }
+  const priorRoster = new Set(listAgentIds(before));
+  const kept: Array<{ id: string; workspace: string }> = [];
+  const followers: string[] = [];
+  for (const id of listAgentIds(after)) {
+    const workspace = readAgentConfigEntry(after, id)?.workspace?.trim();
+    if (workspace) {
+      // Routed writes are applied by the Gateway with its own cwd/env, so the CLI cannot
+      // claim an effective path or a move outcome: compare saved settings literally instead.
+      // A nonempty saved literal such as `${VAR:- }` can still resolve to empty in the
+      // Gateway environment, so routed wording only reports the saved setting.
+      // An override the writer just inserted (before empty, e.g. a roster-collapse pin) is
+      // not an operator move; only a changed pre-existing override suppresses the notice.
+      const beforeWorkspace = readAgentConfigEntry(before, id)?.workspace?.trim() ?? "";
+      const moved = routed
+        ? beforeWorkspace !== "" && workspace !== beforeWorkspace
+        : resolveAgentWorkspaceDir(before, id) !== resolveAgentWorkspaceDir(after, id);
+      if (!moved && priorRoster.has(id)) {
+        kept.push({ id, workspace });
+      }
+      continue;
+    }
+    followers.push(id);
+  }
+  if (kept.length === 0) {
+    return [];
+  }
+  const details = kept
+    .map(
+      ({ id, workspace }) =>
+        `${routed ? `${id} sets its own workspace` : `${id} keeps ${workspace}`} (agents.entries.${id}.workspace); move it with \`${formatRecoveryCommand(`openclaw config set agents.entries.${id}.workspace <path>`)}\``,
+    )
+    .join("; ");
+  const hasSharedRoot = sharedWorkspace(after) !== "";
+  const lines = [
+    hasSharedRoot
+      ? routed
+        ? `Some agents have a saved agents.entries.<id>.workspace setting; the Gateway decides whether the new shared root moves them: ${details}.`
+        : `agents.entries.<id>.workspace overrides agents.defaults.workspace, so the new shared root does not move every agent: ${details}.`
+      : routed
+        ? `Removing agents.defaults.workspace leaves saved agents.entries.<id>.workspace settings in place: ${details}.`
+        : `Removing agents.defaults.workspace does not move agents that set agents.entries.<id>.workspace: ${details}.`,
+  ];
+  if (followers.length > 0) {
+    const followerDetails = followers.join(", ");
+    const resolution = routed
+      ? " The running Gateway resolves their workspace paths."
+      : " Each process resolves these paths in its own environment.";
+    lines.push(
+      hasSharedRoot
+        ? `Agents without their own workspace follow agents.defaults.workspace: ${followerDetails}.${resolution}`
+        : `Agents without their own workspace fall back to the built-in workspace layout: ${followerDetails}.${resolution}`,
+    );
+  } else if (hasSharedRoot) {
+    lines.push(
+      routed
+        ? "Every current agent has a saved agents.entries.<id>.workspace setting; the Gateway resolves their effective workspaces."
+        : "No current agent inherits the new shared root.",
+    );
+  }
+  return lines;
 }
 
 export function handleConfigMutationError(params: {

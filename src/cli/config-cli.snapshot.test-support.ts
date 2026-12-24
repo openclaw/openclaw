@@ -1,3 +1,4 @@
+import { resolveConfigEnvVars } from "../config/env-substitution.js";
 import type {
   ConfigSnapshotMetadataReadOptions,
   ConfigWriteOptions,
@@ -25,11 +26,15 @@ export async function replaceConfigCliSnapshot(
     sourceConfig: OpenClawConfig;
     writeOptions?: Parameters<ConfigCliWriter>[1] & { assertConfigPathForWrite?: () => void };
   },
-): Promise<Pick<ConfigReplaceResult, "nextConfig">> {
+): Promise<Pick<ConfigReplaceResult, "nextConfig" | "persistedSourceConfig">> {
   params.writeOptions?.assertConfigPathForWrite?.();
   const nextConfig = params.sourceConfig;
   await write(nextConfig, params.writeOptions);
-  return { nextConfig };
+  // SAFETY: like the real writer, the fixture persists the env-resolved form of a validated config; missing vars stay authored.
+  const persistedSourceConfig = resolveConfigEnvVars(nextConfig, process.env, {
+    onMissing: () => {},
+  }) as OpenClawConfig;
+  return { nextConfig, persistedSourceConfig };
 }
 
 export async function readConfigCliSnapshotWithMetadata(

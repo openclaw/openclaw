@@ -34,7 +34,7 @@ read_when:
 
     Older installs can also have `auth-profiles.json`, `auth.json`, `credentials/oauth.json`, or `agents/<agentId>/sessions/`. Run `openclaw doctor --fix` to import them.
 
-    The **workspace** holds AGENTS.md, memory files, and the agent's own skills. Set it with `agents.defaults.workspace` (default: `~/.openclaw/workspace`).
+    The **workspace** holds AGENTS.md, memory files, and the agent's own skills. Set it with `agents.defaults.workspace` (default: `~/.openclaw/workspace`). An agent's own `agents.entries.<agentId>.workspace` overrides the default, and onboarding saves one for the first agent (`main`), so changing only the default does not move that agent.
 
   </Accordion>
 
@@ -48,6 +48,8 @@ read_when:
       agents: { defaults: { workspace: "~/.openclaw/workspace" } },
     }
     ```
+
+    If an agent has its own `agents.entries.<agentId>.workspace` (onboarding saves one for `main`), it wins over the default. Move that agent with `openclaw config set agents.entries.<agentId>.workspace <path>`.
 
     If the bot "forgets" after a restart, check that the Gateway uses the same workspace each time. In remote mode, that is the workspace on the **Gateway host**.
 
@@ -96,6 +98,8 @@ read_when:
       },
     }
     ```
+
+    `agents.entries.<agentId>.workspace` is exact: that agent uses the folder you set (onboarding saves one for `main`), and changing the shared default does not move it. Agents without their own workspace land in `<workspace>/<agentId>` under this folder — except a sole agent, or the agent marked `default: true` in a legacy roster, which uses the root directly. When you want an exact folder, set `agents.entries.<agentId>.workspace` for each agent; see [Default location](/concepts/agent-workspace#default-location) for the inheritance rules.
 
   </Accordion>
 

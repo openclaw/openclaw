@@ -600,8 +600,78 @@ describe("config mutations against a running Gateway", () => {
     expect(skip.code, skip.stderr).toBe(0);
     expect(JSON.parse(skip.stdout)).toMatchObject({ ok: true, configStatus: "updated" });
     expect((await gatewayConfig()).agents.defaults.skipBootstrap).toBe(true);
+
+    const pinned = path.join(env.HOME!, "pinned-main");
+    const pin = await run(env, ["config", "set", "agents.entries.main.workspace", pinned]);
+    expect(pin.code, pin.stderr).toBe(0);
+    const follower = await run(env, [
+      "config",
+      "set",
+      "agents.entries.beta",
+      "{}",
+      "--strict-json",
+    ]);
+    expect(follower.code, follower.stderr).toBe(0);
+    const shared = await run(env, ["config", "set", "agents.defaults.workspace", "./newws"]);
+    expect(shared.code, shared.stderr).toBe(0);
+    expect(shared.stdout).toContain("main sets its own workspace (agents.entries.main.workspace)");
+    expect(shared.stdout).not.toContain("main keeps");
+    expect(shared.stdout).not.toContain(pinned);
+    expect(shared.stdout).toContain(
+      "Agents without their own workspace follow agents.defaults.workspace: beta. The running Gateway resolves their workspace paths.",
+    );
+    expect(shared.stdout).not.toContain("beta ->");
+    const removed = await run(env, ["config", "unset", "agents.defaults.workspace"]);
+    expect(removed.code, removed.stderr).toBe(0);
+    expect(removed.stdout).toContain(
+      "Agents without their own workspace fall back to the built-in workspace layout: beta. The running Gateway resolves their workspace paths.",
+    );
+    expect(removed.stdout).not.toContain("beta ->");
+
+    const rootA = path.join(env.HOME!, "shared-a");
+    const rootB = path.join(env.HOME!, "shared-b");
+    const unpin = await run(env, ["config", "unset", "agents.entries.main.workspace"]);
+    expect(unpin.code, unpin.stderr).toBe(0);
+    const follow = await run(env, ["config", "set", "agents.defaults.workspace", rootA]);
+    expect(follow.code, follow.stderr).toBe(0);
+    const collapse = await run(
+      env,
+      ["config", "patch", "--stdin"],
+      JSON.stringify({ agents: { defaults: { workspace: rootB }, entries: { beta: null } } }),
+    );
+    expect(collapse.code, collapse.stderr).toBe(0);
+    expect(collapse.stdout).toContain(
+      "main sets its own workspace (agents.entries.main.workspace)",
+    );
+    expect(collapse.stdout).toContain(
+      "Every current agent has a saved agents.entries.<id>.workspace setting; the Gateway resolves their effective workspaces.",
+    );
+    expect((await gatewayConfig()).agents.entries.main.workspace).toBe(path.join(rootA, "main"));
+
+    const envLiteral = await run(env, [
+      "config",
+      "set",
+      "agents.entries.main.workspace",
+      JSON.stringify("${OPENCLAW_NOTICE_UNSET:- }"),
+      "--strict-json",
+    ]);
+    expect(envLiteral.code, envLiteral.stderr).toBe(0);
+    const envShared = await run(env, [
+      "config",
+      "set",
+      "agents.defaults.workspace",
+      path.join(env.HOME!, "shared-c"),
+    ]);
+    expect(envShared.code, envShared.stderr).toBe(0);
+    expect(envShared.stdout).toContain(
+      "Some agents have a saved agents.entries.<id>.workspace setting; the Gateway decides whether the new shared root moves them:",
+    );
+    expect(envShared.stdout).toContain(
+      "Every current agent has a saved agents.entries.<id>.workspace setting; the Gateway resolves their effective workspaces.",
+    );
+    expect(envShared.stdout).not.toContain("No current agent inherits");
     expectGatewayKeptRunning();
-  });
+  }, 300_000);
 
   it("refuses database settings, which stay offline-only", async () => {
     const before = await fs.readFile(env.OPENCLAW_CONFIG_PATH!, "utf8");
