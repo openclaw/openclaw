@@ -176,30 +176,44 @@ export async function prepareWorkspaceSkillCommandSpecs(
   );
 }
 
+function emitsSkillCommand(
+  entry: SkillEntry,
+  skillOverrides: SkillSnapshot["skillOverrides"],
+): boolean {
+  return isSkillUserInvocable(entry) && isSkillEntrySelected(entry, undefined, skillOverrides);
+}
+
+// Bound in-flight canonicalizations so a preparation with many selected
+// skills cannot queue every realpath walk onto the shared libuv pool at
+// once and stall unrelated Gateway filesystem work behind the batch.
+const CANONICALIZE_PATH_CONCURRENCY = 8;
+
 async function canonicalizeSkillFilePaths(
   eligible: SkillEntry[],
   skillOverrides: SkillSnapshot["skillOverrides"],
   assertCurrent?: () => void,
 ): Promise<ReadonlyMap<string, string>> {
-  // Mirror the assembly predicate so lookups only run for skills that emit a
-  // command; the deduped set bounds the work to the emitted specs.
   const filePaths = [
     ...new Set(
       eligible
-        .filter(
-          (entry) =>
-            isSkillUserInvocable(entry) && isSkillEntrySelected(entry, undefined, skillOverrides),
-        )
+        .filter((entry) => emitsSkillCommand(entry, skillOverrides))
         .map((entry) => entry.skill.filePath),
     ),
   ];
-  const canonical = await Promise.all(
-    filePaths.map(async (filePath) => {
-      assertCurrent?.();
-      return [filePath, await canonicalizePathAsync(filePath)] as const;
-    }),
-  );
-  return new Map(canonical);
+  const canonical = new Map<string, string>();
+  for (let offset = 0; offset < filePaths.length; offset += CANONICALIZE_PATH_CONCURRENCY) {
+    const batch = filePaths.slice(offset, offset + CANONICALIZE_PATH_CONCURRENCY);
+    const resolved = await Promise.all(
+      batch.map(async (filePath) => {
+        assertCurrent?.();
+        return [filePath, await canonicalizePathAsync(filePath)] as const;
+      }),
+    );
+    for (const [filePath, canonicalPath] of resolved) {
+      canonical.set(filePath, canonicalPath);
+    }
+  }
+  return canonical;
 }
 
 function assembleWorkspaceSkillCommandSpecs(
@@ -242,10 +256,7 @@ function assembleWorkspaceSkillCommandSpecs(
     return unique;
   };
   for (const entry of eligible) {
-    if (
-      !isSkillUserInvocable(entry) ||
-      !isSkillEntrySelected(entry, undefined, opts?.skillOverrides)
-    ) {
+    if (!emitsSkillCommand(entry, opts?.skillOverrides)) {
       continue;
     }
     const rawName = entry.skill.name;

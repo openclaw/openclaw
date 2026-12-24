@@ -13,7 +13,11 @@ const skillsLoggerMock = vi.hoisted(() => ({
   trace: vi.fn(),
 }));
 
-const pathCalls = vi.hoisted(() => ({ sync: [] as string[], async: [] as string[] }));
+const pathCalls = vi.hoisted(() => ({
+  sync: [] as string[],
+  async: [] as string[],
+  concurrency: { active: 0, peak: 0, delayMs: 0 },
+}));
 
 vi.mock("../../agents/utils/paths.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../agents/utils/paths.js")>();
@@ -25,7 +29,19 @@ vi.mock("../../agents/utils/paths.js", async (importOriginal) => {
     },
     canonicalizePathAsync: async (filePath: string) => {
       pathCalls.async.push(filePath);
-      return await actual.canonicalizePathAsync(filePath);
+      pathCalls.concurrency.active++;
+      pathCalls.concurrency.peak = Math.max(
+        pathCalls.concurrency.peak,
+        pathCalls.concurrency.active,
+      );
+      try {
+        if (pathCalls.concurrency.delayMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, pathCalls.concurrency.delayMs));
+        }
+        return await actual.canonicalizePathAsync(filePath);
+      } finally {
+        pathCalls.concurrency.active--;
+      }
     },
   };
 });
@@ -58,6 +74,9 @@ beforeEach(async () => {
   bundleCommandState.plugins = [];
   pathCalls.sync.length = 0;
   pathCalls.async.length = 0;
+  pathCalls.concurrency.active = 0;
+  pathCalls.concurrency.peak = 0;
+  pathCalls.concurrency.delayMs = 0;
   vi.clearAllMocks();
   ({ buildWorkspaceSkillCommandSpecs, prepareWorkspaceSkillCommandSpecs } =
     await import("./command-specs.js"));
@@ -199,6 +218,28 @@ describe("prepareWorkspaceSkillCommandSpecs", () => {
     expect(specs.map((spec) => spec.skillName)).toContain("local");
     expect(specs.map((spec) => spec.skillName)).not.toContain("hidden");
     expect(pathCalls.async).not.toContain(hiddenSkillFile);
+  });
+
+  it("bounds concurrent skill-file canonicalizations during preparation", async () => {
+    const workspaceDir = tempDirs.make("openclaw-command-specs-prepare-many-");
+    for (let index = 0; index < 12; index++) {
+      const skillDir = path.join(workspaceDir, "skills", `skill-${index}`);
+      await fs.mkdir(skillDir, { recursive: true });
+      await fs.writeFile(
+        path.join(skillDir, "SKILL.md"),
+        `---\nname: skill-${index}\ndescription: Skill ${index}\n---\nDo skill ${index}.\n`,
+      );
+    }
+    pathCalls.concurrency.delayMs = 15;
+
+    const specs = await prepareWorkspaceSkillCommandSpecs(workspaceDir, { eligibility: {} });
+
+    for (let index = 0; index < 12; index++) {
+      expect(specs.map((spec) => spec.skillName)).toContain(`skill-${index}`);
+    }
+    expect(pathCalls.async.length).toBeGreaterThanOrEqual(12);
+    expect(pathCalls.concurrency.peak).toBeLessThanOrEqual(8);
+    expect(pathCalls.concurrency.peak).toBeGreaterThan(1);
   });
 
   it("keeps the sync canonical spelling for a case-variant path", async () => {
