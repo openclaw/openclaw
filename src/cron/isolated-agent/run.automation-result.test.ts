@@ -46,43 +46,20 @@ describe("isolated automation result settlement", () => {
   });
 
   it.each([
-    { label: "reply", payload: { text: "Report sent." }, text: "Report sent.", structured: false },
-    {
-      label: "failure",
-      payload: { text: "Failed.", isError: true },
-      text: "Failed.",
-      structured: false,
-    },
-    {
-      label: "structured result",
-      payload: { text: "Done." },
-      text: "Queue checked.",
-      structured: true,
-    },
-    { label: "no reply", payload: undefined, text: undefined, structured: false },
-  ])(
-    "records a workspace conflict notice after the $label",
-    async ({ payload, text, structured }) => {
-      h.mockRunCronFallbackPassthrough();
-      const notice = "Cloud result applied with 1 conflict(s).";
-      h.runEmbeddedAgentMock.mockImplementationOnce(async ({ runId }) => {
-        if (structured) {
-          createAutomationResultRecorder(
-            runId,
-            "test-job",
-          )({ outcome: "progress", summary: text! });
-        }
-        return {
-          payloads: [{ text: notice, isStatusNotice: true }, ...(payload ? [payload] : [])],
-          meta: { agentMeta: {} },
-        };
-      });
-      const result = await runCronIsolatedAgentTurn(makeIsolatedAgentParamsFixture());
-      const recorded = text ? `${text}\n\n${notice}` : notice;
-      expect(result.summary).toBe(recorded);
-      expect(result.result?.summary).toBe(structured ? recorded : undefined);
-    },
-  );
+    { label: "reply", payloads: [{ text: "Report sent." }], summary: "Report sent." },
+    { label: "failure", payloads: [{ text: "Failed.", isError: true }], summary: "Failed." },
+    { label: "no reply", payloads: [], summary: undefined },
+  ])("keeps a workspace conflict notice apart from the $label", async ({ payloads, summary }) => {
+    h.mockRunCronFallbackPassthrough();
+    const conflictNotice = "Cloud result applied with 1 conflict(s).";
+    h.runEmbeddedAgentMock.mockResolvedValueOnce({
+      payloads: [{ text: conflictNotice, isStatusNotice: true }, ...payloads],
+      meta: { agentMeta: {} },
+    });
+    const result = await runCronIsolatedAgentTurn(makeIsolatedAgentParamsFixture());
+    expect(result.summary).toBe(summary);
+    expect(result.conflictNotice).toBe(conflictNotice);
+  });
 
   it.each([
     { outcome: "no_change", failed: false, quiet: true, status: "ok" },

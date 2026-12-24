@@ -32,7 +32,7 @@ import type {
 } from "../types.js";
 import { resolveCronChannelOutputPolicy } from "./channel-output-policy.js";
 import type { DispatchCronDeliveryState } from "./delivery-dispatch-types.js";
-import { resolveCronPayloadOutcome } from "./helpers.js";
+import { pickSummaryFromOutput, resolveCronPayloadOutcome } from "./helpers.js";
 import { buildCronDeliveryTrace, loadCronDeliveryRuntime } from "./run-delivery-trace.js";
 import type { PreparedCronRunContext } from "./run-prepare.js";
 import {
@@ -94,17 +94,22 @@ export async function finalizeCronRun(params: {
   const payloads = (finalRunResult.payloads ?? []).filter(
     (payload) => !shouldSuppressReasoningPayload(payload),
   );
-  const notice = payloads.find((payload) => payload.isStatusNotice && !payload.isError)?.text;
-  const withNotice = (text: string | undefined) =>
-    !notice || text?.includes(notice) ? text : [text, notice].filter(Boolean).join("\n\n");
+  const conflictNotice = payloads.find(
+    (payload) => payload.isStatusNotice && !payload.isError,
+  )?.text;
   const finishRun: typeof prepared.withRunSession = (outcome) =>
-    prepared.withRunSession({
-      ...outcome,
-      summary: withNotice(outcome.summary),
-      ...(outcome.result?.summary
-        ? { result: { ...outcome.result, summary: withNotice(outcome.result.summary) } }
-        : {}),
-    });
+    prepared.withRunSession(
+      conflictNotice
+        ? {
+            ...outcome,
+            conflictNotice,
+            summary:
+              outcome.summary === pickSummaryFromOutput(conflictNotice)
+                ? undefined
+                : outcome.summary,
+          }
+        : outcome,
+    );
   const cleanupRunSession = async (reason: string) => {
     await cleanupCronRunSessionAfterRun({
       job: prepared.input.job,

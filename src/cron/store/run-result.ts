@@ -1,3 +1,4 @@
+import { truncateUtf16Safe } from "../../utils.js";
 import { tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { cronRunLogEntryFromEvent } from "../run-event-codec.js";
 import {
@@ -62,11 +63,17 @@ export function cronRunResultHistory(
   defaultAgentId?: string,
 ): CronRunHistoryWrite {
   const quiet = result.status === "ok" && result.triggerEval?.fired === false;
-  const entry = cronRunLogEntryFromEvent(
-    cronRunResultEvent(job, result),
-    result.endedAt,
-    result.errorReason,
-  );
+  const event = cronRunResultEvent(job, result);
+  const notice = result.conflictNotice;
+  if (notice) {
+    event.summary = [event.summary, notice].filter(Boolean).join("\n\n");
+    if (event.result?.summary) {
+      const suffix = `\n\n${truncateUtf16Safe(notice, 1000)}`;
+      const text = truncateUtf16Safe(event.result.summary, 2000 - suffix.length);
+      event.result = { ...event.result, summary: text + suffix };
+    }
+  }
+  const entry = cronRunLogEntryFromEvent(event, result.endedAt, result.errorReason);
   return {
     storeKey,
     jobId: result.jobId,
