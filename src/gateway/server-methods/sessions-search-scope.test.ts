@@ -770,7 +770,7 @@ test("a failed chat store only prevents a complete miss in searches that include
     const owner = ensureProfileForEmail("search-reader@example.test").id;
     const context = requestContext({
       agents: {
-        entries: { main: {}, work: {} },
+        entries: { main: {}, work: {}, empty: {} },
         defaults: { experimental: { localEmbeddings: true } },
       },
     });
@@ -789,7 +789,7 @@ test("a failed chat store only prevents a complete miss in searches that include
       }
       return result;
     });
-    vi.spyOn(embeddings, "encodeLocalTexts").mockImplementation(async (texts) => ({
+    const encode = vi.spyOn(embeddings, "encodeLocalTexts").mockImplementation(async (texts) => ({
       model: "hs",
       vectors: texts.map((text) => Float32Array.of(text === "plants" ? 0 : 1)),
     }));
@@ -812,6 +812,9 @@ test("a failed chat store only prevents a complete miss in searches that include
       ok: false,
       error: { details: { relatedChats: "documents" } },
     });
+    encode.mockClear().mockResolvedValueOnce(null);
+    expect((await find("plants", "empty")).payload).toEqual({ results: [], sessions: [] });
+    expect(encode).not.toHaveBeenCalled();
   });
 });
 

@@ -262,7 +262,7 @@ export function createRelatedIndex(
         Boolean(
           active || full || candidates.some(({ key }) => changed.has(key) && !unreadable.has(key)),
         );
-      if (!enabled() || !localEmbeddingsEnabled()) {
+      if (!enabled() || !localEmbeddingsEnabled() || !candidates.some(eligible)) {
         return { rows: [], indexing: false };
       }
       const miss = () => {
