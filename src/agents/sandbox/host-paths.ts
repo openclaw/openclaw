@@ -123,8 +123,12 @@ export async function sameSandboxHostPath(left: string, right: string): Promise<
   return false;
 }
 
-export async function isSandboxHostPathInside(root: string, value: string): Promise<boolean> {
-  if (isPathInside(root, value)) {
+export async function isSandboxHostPathInside(
+  root: string,
+  value: string,
+  mountRoot?: string,
+): Promise<boolean> {
+  if ((!mountRoot || isPathInside(mountRoot, root)) && isPathInside(root, value)) {
     return true;
   }
   const expected = await readSandboxHostPathIdentity(root, true);
@@ -136,7 +140,7 @@ export async function isSandboxHostPathInside(root: string, value: string): Prom
     if (observed?.dev === expected.dev && observed.ino === expected.ino) {
       return true;
     }
-    if (path.dirname(current) === current) {
+    if (current === mountRoot || path.dirname(current) === current) {
       return false;
     }
   }

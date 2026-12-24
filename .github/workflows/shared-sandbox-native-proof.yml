@@ -1,4 +1,4 @@
-name: Shared sandbox dependency generation
+name: Shared sandbox installed upgrade proof
 
 on:
   push:
@@ -10,65 +10,208 @@ permissions:
   contents: read
 
 env:
+  STABLE_VERSION: "2026.12.20"
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
 jobs:
-  generate:
-    name: Generate and validate published dependency adoption
+  package:
+    name: Build installed candidate
     runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Select the exact product commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          product_commit="$(git rev-parse HEAD^2)"
+          test -z "$(git diff --name-only "$product_commit" HEAD -- . ':(exclude).github/workflows/shared-sandbox-native-proof.yml' ':(exclude)scripts/ci/shared-sandbox-native-proof.mjs' ':(exclude)scripts/ci/shared-sandbox-native-upgrade.py')"
+          cp scripts/ci/shared-sandbox-native-proof.mjs "$RUNNER_TEMP/verify-published-dependency.mjs"
+          git switch --detach "$product_commit"
+          test "$(git rev-parse HEAD)" = "$product_commit"
+          test -z "$(git status --porcelain)"
+      - uses: ./.github/actions/setup-node-env
+        with:
+          cache-mode: "off"
+          install-bun: "false"
+      - name: Verify published dependency and pack OpenClaw
+        shell: bash
+        run: |
+          set -euo pipefail
+          node "$RUNNER_TEMP/verify-published-dependency.mjs" "$GITHUB_WORKSPACE"
+          pnpm runtime:scripts:check
+          node scripts/package-openclaw-for-docker.mjs --source-dir "$GITHUB_WORKSPACE" \
+            --allow-unreleased-changelog --runtime-only --output-dir "$RUNNER_TEMP/package" \
+            --output-name openclaw-candidate.tgz
+          sha256sum "$RUNNER_TEMP/package/openclaw-candidate.tgz"
+          node -e 'const assert=require("node:assert/strict");const cp=require("node:child_process");assert.equal(JSON.parse(cp.execFileSync("tar",["-xOf",process.argv[1],"package/dist/build-info.json"],{encoding:"utf8"})).commit,process.argv[2]);' "$RUNNER_TEMP/package/openclaw-candidate.tgz" "$(git rev-parse HEAD)"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: openclaw-candidate-${{ github.sha }}
+          path: ${{ runner.temp }}/package/openclaw-candidate.tgz
+          if-no-files-found: error
+          retention-days: 1
+
+  installed:
+    name: Installed upgrade on ${{ matrix.platform }}
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: Windows NTFS
+            os: windows-2022
+          - platform: macOS APFS
+            os: macos-15
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 3
           persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: "24.24.0"
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: openclaw-candidate-${{ github.sha }}
+          path: ${{ runner.temp }}/product
+      - name: Start Windows Docker
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Start-Service docker
+          docker --host npipe:////./pipe/docker_engine info --format '{{.ID}}'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "DOCKER_HOST=npipe:////./pipe/docker_engine" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Start isolated Docker on macOS
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for package in colima docker qemu lima-additional-guestagents; do
+            if ! brew list --versions "$package" >/dev/null 2>&1; then brew install "$package"; fi
+          done
+          mkdir -p "$HOME/.colima/qualification"
+          cat > "$HOME/.colima/qualification/colima.yaml" <<'CONFIG'
+          cpu: 2
+          disk: 15
+          memory: 2
+          arch: x86_64
+          runtime: docker
+          vmType: qemu
+          mounts: null
+          autoActivate: false
+          CONFIG
+          colima start --profile qualification --activate=false
+          export DOCKER_HOST="unix://$HOME/.colima/qualification/docker.sock"
+          unset DOCKER_CONTEXT
+          docker info --format '{{.ID}}'
+          echo "DOCKER_HOST=$DOCKER_HOST" >> "$GITHUB_ENV"
+      - name: Install stable and candidate
+        shell: pwsh
+        run: |
+          $product = Join-Path $env:RUNNER_TEMP "product"
+          $stable = Join-Path $product "stable-prefix"
+          $candidate = Join-Path $product "candidate-prefix"
+          $candidateArchive = Join-Path $product "openclaw-candidate.tgz"
+          $candidateIdentity = "file:$candidateArchive"
+          New-Item -ItemType Directory -Force $stable, $candidate | Out-Null
+          @{ private = $true; allowScripts = @{ openclaw = $true } } | ConvertTo-Json -Depth 3 | Set-Content -Encoding utf8NoBOM (Join-Path $stable "package.json")
+          @{ private = $true; allowScripts = @{ $candidateIdentity = $true } } | ConvertTo-Json -Depth 3 | Set-Content -Encoding utf8NoBOM (Join-Path $candidate "package.json")
+          npm install --prefix $stable --no-save --no-package-lock --no-audit --no-fund "openclaw@$env:STABLE_VERSION"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm install --prefix $candidate --no-save --no-package-lock --no-audit --no-fund (Join-Path $product "openclaw-candidate.tgz")
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($prefix in @($stable, $candidate)) {
+            $installedRoot = Join-Path $prefix "node_modules/openclaw"
+            foreach ($marker in @(".openclaw-lifecycle-pending", "dist/openclaw-install-guard")) {
+              if (Test-Path -LiteralPath (Join-Path $installedRoot $marker)) { throw "Package lifecycle is pending" }
+            }
+          }
+          node scripts/ci/shared-sandbox-native-proof.mjs (Join-Path $candidate "node_modules/openclaw")
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $productCommit = git rev-parse HEAD^2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node -e 'const assert=require("node:assert/strict");assert.equal(require(process.argv[1]).commit,process.argv[2]);assert.equal(require(process.argv[3]).version,process.argv[4]);' (Join-Path $candidate "node_modules/openclaw/dist/build-info.json") $productCommit (Join-Path $stable "node_modules/openclaw/package.json") $env:STABLE_VERSION
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Prove installed upgrade and restart
+        shell: pwsh
+        run: |
+          $python = if ($IsWindows) { "python" } else { "python3" }
+          & $python scripts/ci/shared-sandbox-native-upgrade.py (Join-Path $env:RUNNER_TEMP "product")
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload synthetic proof results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: native-proof-${{ matrix.os }}-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/product/proof/facts.json
+            ${{ runner.temp }}/product/proof/*gateway.log
+          if-no-files-found: ignore
+          retention-days: 1
+      - name: Stop macOS proof engine
+        if: always() && runner.os == 'macOS'
+        shell: bash
+        run: |
+          if command -v colima >/dev/null; then colima stop --profile qualification --force || true; fi
+
+  focused:
+    name: Run focused source and dependency proofs
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 4
+          persist-credentials: false
       - uses: ./.github/actions/setup-node-env
         with:
           cache-mode: "off"
           install-bun: "false"
-          install-deps: "false"
-      - name: Generate the lockfile and runtime scripts
+      - name: Prove the pre-fix failures
         shell: bash
         run: |
           set -euo pipefail
           product_commit="$(git rev-parse HEAD^2)"
           test -z "$(git diff --name-only "$product_commit" HEAD -- . ':(exclude).github/workflows/shared-sandbox-native-proof.yml' ':(exclude)scripts/ci/shared-sandbox-native-proof.mjs' ':(exclude)scripts/ci/shared-sandbox-native-upgrade.py')"
-          mkdir -p "$RUNNER_TEMP/adoption"
-          git rev-parse HEAD > "$RUNNER_TEMP/adoption/proof-commit.txt"
-          echo "$product_commit" > "$RUNNER_TEMP/adoption/product-commit.txt"
-          pnpm install --lockfile-only --no-frozen-lockfile --ignore-scripts
-          pnpm install --frozen-lockfile
-          node scripts/ci/shared-sandbox-native-proof.mjs "$GITHUB_WORKSPACE"
-          pnpm runtime:scripts:gen
-          git diff --binary > "$RUNNER_TEMP/adoption/generated.patch"
-          git diff --name-only > "$RUNNER_TEMP/adoption/generated-files.txt"
-          git diff --check
-          cat "$RUNNER_TEMP/adoption/generated-files.txt"
-          rg -qx 'pnpm-lock.yaml' "$RUNNER_TEMP/adoption/generated-files.txt"
-          (cd "$RUNNER_TEMP/adoption" && sha256sum generated.patch > generated.sha256)
-      - name: Prove the completed-workspace work-count regression
-        shell: bash
-        run: |
-          set -euo pipefail
-          sources=(src/agents/sandbox/shared-workspace-files.ts src/agents/sandbox/workspace-layout.ts)
+          work_sources=(src/agents/sandbox/shared-workspace-files.ts src/agents/sandbox/workspace-layout.ts)
           baseline=b49dc67f2629d23c81c0f83ead9dca3653e2124c
           git cat-file -e "$baseline^{commit}" || git fetch --no-tags --depth=1 origin "$baseline"
-          git restore --source="$baseline" --worktree -- "${sources[@]}"
+          git restore --source="$baseline" --worktree -- "${work_sources[@]}"
           set +e
-          NO_COLOR=1 FORCE_COLOR=0 node scripts/run-vitest.mjs src/agents/sandbox/workspace-layout.repair.test.ts --maxWorkers=1 -t 'prepares shared roots in bounded passes and skips completed work' > "$RUNNER_TEMP/adoption/work-count-before.log" 2>&1
+          NO_COLOR=1 FORCE_COLOR=0 node scripts/run-vitest.mjs src/agents/sandbox/workspace-layout.repair.test.ts --maxWorkers=1 -t 'prepares shared roots in bounded passes and skips completed work' > "$RUNNER_TEMP/work-count-before.log" 2>&1
           status=$?
           set -e
-          git restore --source=HEAD --worktree -- "${sources[@]}"
-          cat "$RUNNER_TEMP/adoption/work-count-before.log"
+          git restore --source=HEAD --worktree -- "${work_sources[@]}"
+          cat "$RUNNER_TEMP/work-count-before.log"
           test "$status" = 1
-          rg -F 'expected true to be false' "$RUNNER_TEMP/adoption/work-count-before.log"
+          grep -F 'expected true to be false' "$RUNNER_TEMP/work-count-before.log"
+          mount_sources=(src/agents/sandbox/host-paths.ts src/agents/sandbox/shared-workspace-migration.ts)
+          git restore --source=a6a69a3fe27ff34d088a9aca7f3d4498ae26818b --worktree -- "${mount_sources[@]}"
+          set +e
+          NO_COLOR=1 FORCE_COLOR=0 node scripts/run-vitest.mjs src/agents/sandbox/shared-workspace-migration.test.ts --maxWorkers=1 -t 'compares a legacy bind with the visible nested Gateway mount' > "$RUNNER_TEMP/mounts-before.log" 2>&1
+          status=$?
+          set -e
+          git restore --source=HEAD --worktree -- "${mount_sources[@]}"
+          cat "$RUNNER_TEMP/mounts-before.log"
+          test "$status" = 1
+          grep -F 'expected false to be true' "$RUNNER_TEMP/mounts-before.log"
       - name: Check the focused source and dependency contracts
         shell: bash
         run: |
           set -euo pipefail
           product_commit="$(git rev-parse HEAD^2)"
-          mapfile -t source_files < <(git diff --name-only "$product_commit^" "$product_commit" -- '*.ts' '*.mts')
-          mapfile -t format_files < <(git diff --name-only "$product_commit^" "$product_commit" -- '*.ts' '*.mts' '*.md')
+          base=6ce8cff2a2d28fbd8b7e9c8ace993101d5c63499
+          git cat-file -e "$base^{commit}" || git fetch --no-tags --depth=1 origin "$base"
+          mapfile -t source_files < <(git diff --name-only "$base" "$product_commit" -- '*.ts' '*.mts')
+          mapfile -t format_files < <(git diff --name-only "$base" "$product_commit" -- '*.ts' '*.mts' '*.md')
           OPENCLAW_FORMAT_TOOL=oxfmt node scripts/run-format.mts --check "${format_files[@]}"
           node scripts/run-oxlint.mjs --tsconfig tsconfig.core.json "${source_files[@]}"
           node scripts/run-tsgo.mjs -p tsconfig.core.json --incremental
@@ -80,11 +223,3 @@ jobs:
           pnpm docs:budget
           pnpm runtime:scripts:check
           git diff --check
-      - name: Upload generated dependency adoption
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: published-dependency-adoption-${{ github.sha }}
-          path: ${{ runner.temp }}/adoption
-          if-no-files-found: ignore
-          retention-days: 1
