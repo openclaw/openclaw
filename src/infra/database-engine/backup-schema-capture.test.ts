@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
+import { createServer } from "node:net";
 import path from "node:path";
 import { getEnvironmentData } from "node:worker_threads";
 import { Client } from "pg";
@@ -36,6 +37,7 @@ import {
   openOpenClawStateDatabase,
 } from "../../state/openclaw-state-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { reserveTestPortListener } from "../../test-utils/port-claims.js";
 import * as durability from "../directory-durability.js";
 import { openNodeSqliteDatabase } from "../node-sqlite.js";
 import { createSqliteReadOnlyWorkerScope } from "../sqlite-readonly-worker-context.js";
@@ -1033,6 +1035,38 @@ it.skipIf(!connection)("leaves the capture in place when retirement sync is unsu
     }
   }),
 );
+
+it("settles interrupted PostgreSQL cleanup before login completes", async () => {
+  const controller = new AbortController();
+  const interrupted = new Error("Doctor interrupted during login");
+  const port = await reserveTestPortListener({
+    offsets: [0],
+    createListener: () =>
+      createServer((socket) => {
+        socket.once("data", () => controller.abort(interrupted));
+      }),
+  });
+  try {
+    let failure: unknown;
+    const pending = withPostgresConnection(
+      {
+        connection: `postgresql://127.0.0.1:${port.claim.port}/postgres`,
+        schemaPrefix: "openclaw",
+      },
+      async () => {
+        throw new Error("Unexpected PostgreSQL login");
+      },
+      { signal: controller.signal },
+    ).catch((error: unknown) => {
+      failure = error;
+    });
+    await expect.poll(() => failure, { timeout: 3000 }).toBe(interrupted);
+    await pending;
+  } finally {
+    await port.releaseListener();
+    await port.claim.release();
+  }
+});
 
 it.skipIf(!connection)(
   "applies cleanup timeouts in-session for PostgreSQL session poolers",
