@@ -50,6 +50,7 @@ import { createTokenBindingPublisher } from "./service-token-bindings.js";
 import { createTunnelPrincipalPublisher } from "./service-tunnel-principals.js";
 import { createServiceUnlink } from "./service-unlink.js";
 import type { DeviceTokenRef } from "./token-binding-operations.js";
+import { KeyFileRefusedError } from "./tunnel-child/keyfile.js";
 import {
   isOpenClawIdTunnelPrincipalAdmitted,
   notifyOpenClawIdTunnelPrincipalsChanged,
@@ -108,7 +109,9 @@ function authorityFailureStatus(error: unknown) {
   const reason =
     error instanceof OpenClawIdStartError
       ? error.message
-      : "OpenClaw ID couldn't start on the Gateway. Check the Gateway log for the cause, fix it, then restart the Gateway.";
+      : error instanceof KeyFileRefusedError
+        ? error.guidance
+        : "OpenClaw ID couldn't start on the Gateway. Check the Gateway log for the cause, fix it, then restart the Gateway.";
   return { state: "failed" as const, reason };
 }
 
@@ -1574,7 +1577,7 @@ export function createOpenClawIdService(params: {
       request: ClawNameRequest & { guard?: () => void },
     ): Promise<LinkPreparation | AuthorityRefusal> {
       await selectProtocol();
-      if (v2 || paused()) {
+      if (v2 || paused() || offeredOpenClawIdProtocol(params.getConfig()) === "v2") {
         return refusal("not_available", "Use OpenClaw ID v2 setup");
       }
       const checked = await checkClawName(channel, request);
@@ -1603,7 +1606,7 @@ export function createOpenClawIdService(params: {
       guard?: () => void,
     ): Promise<(AuthorityAccepted & { publication?: PublishOutcome }) | AuthorityRefusal> {
       await selectProtocol();
-      if (v2 || paused()) {
+      if (v2 || paused() || offeredOpenClawIdProtocol(params.getConfig()) === "v2") {
         return refusal("not_available", "Use OpenClaw ID v2 setup");
       }
       const kSrv = runningServerKey();

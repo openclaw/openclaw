@@ -231,16 +231,21 @@ it("keeps local account sign-in when remote access services are missing", async 
   }
 });
 
-it("keeps account sign-in and hides local paths when the endpoint key is damaged", async ({
-  state,
-}) => {
+it.for([
+  { contents: "damaged", mode: 0o600, reason: "is damaged" },
+  { contents: "k".repeat(32), mode: 0o640, reason: "Other users on the Gateway computer" },
+])("keeps account sign-in and hides local paths when the key $reason", async (key, { state }) => {
   const file = tunnelKeyPath(state.stateDir);
   await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
-  await fs.writeFile(file, "damaged", { mode: 0o600 });
+  await fs.writeFile(file, key.contents, { mode: key.mode });
+  await fs.chmod(file, key.mode);
   const owner = service(state.stateDir, config);
   try {
     const status = await requestStatus(owner, config);
-    expect(status).toMatchObject({ status: { state: "failed" }, accountSignIn: "popup" });
+    expect(status).toMatchObject({
+      status: { state: "failed", reason: expect.stringContaining(key.reason) },
+      accountSignIn: "popup",
+    });
     expect(JSON.stringify(status)).not.toContain(state.stateDir);
     expect(await owner.localSetup()).toBeNull();
     await owner.recordVerifiedAccount({

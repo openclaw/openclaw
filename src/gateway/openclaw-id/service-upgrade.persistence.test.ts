@@ -1545,6 +1545,9 @@ it("explains leftover v1 unlink records without offering v1 or clearing them", a
         protocol: { active: null, offered: "v2" },
         setupProblem: "An earlier v1 unlink hasn't finished, so remote access can't be set up yet.",
       });
+      const refused = { ok: false, code: "not_available" };
+      expect(await service.prepareLink("local_operator", {})).toMatchObject(refused);
+      expect(await service.commitLink("local_operator", {} as never)).toMatchObject(refused);
       expect(await readStoredClaw()).toMatchObject(leftover);
     } finally {
       await service.stop();
