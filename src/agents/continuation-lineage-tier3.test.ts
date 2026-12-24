@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ContinuationEffectBlockedError } from "../state/continuation-effect-blocked-error.js";
 import {
   buildContinuationActionContributors,
   claimContinuationEffectOperation,
@@ -11,7 +12,6 @@ import {
   recordContinuationEffectTimeoutBarrier,
 } from "../state/continuation-effect-ledger.js";
 import { runWithContinuationTurnContext } from "../state/continuation-turn-context-store.js";
-import { ContinuationEffectBlockedError } from "../state/continuation-turn-context.js";
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db-lifecycle.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db-cache.js";

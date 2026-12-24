@@ -53,7 +53,7 @@ import { PluginBlobStoreError } from "../plugin-state/plugin-blob-store.types.js
 import { PluginStateStoreError } from "../plugin-state/plugin-state-store.types.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { SkillUploadRequestError } from "../skills/lifecycle/upload-store-error.js";
-import { ContinuationEffectBlockedError } from "./continuation-turn-context.js";
+import { ContinuationEffectBlockedError } from "./continuation-effect-blocked-error.js";
 import { OpenClawAgentDatabaseMediaMigrationRequiredError } from "./openclaw-agent-db-migration-required.js";
 import { DATABASE_QUARANTINE_READ_CLEANUP_ERROR_NAME } from "./openclaw-quarantine-error.js";
 import {

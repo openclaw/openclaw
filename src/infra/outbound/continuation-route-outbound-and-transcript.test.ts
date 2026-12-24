@@ -9,12 +9,12 @@ import { captureSessionStoreReadCandidate } from "../../config/sessions/session-
 import { withOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context.js";
 import type { PluginRegistry } from "../../plugins/registry-types.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
+import { ContinuationEffectBlockedError } from "../../state/continuation-effect-blocked-error.js";
 import {
   claimContinuationEffectOperation,
   computeEffectPayloadDigest,
 } from "../../state/continuation-effect-ledger.js";
 import { runWithContinuationTurnContext } from "../../state/continuation-turn-context-store.js";
-import { ContinuationEffectBlockedError } from "../../state/continuation-turn-context.js";
 import { closeOpenClawAgentDatabasesForTest } from "../../state/openclaw-agent-db-lifecycle.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseForTest } from "../../state/openclaw-state-db-cache.js";

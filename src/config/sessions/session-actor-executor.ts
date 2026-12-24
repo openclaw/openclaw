@@ -49,7 +49,7 @@ type PhaseState = {
   uncertain: Extract<SessionActorOutcome<unknown>, { kind: "unknown" }>["error"] | undefined;
 };
 
-/** Says which turn every transcript write in an actor append belongs to. */
+/** @internal Directly tested. Says which turn every transcript write in an actor append belongs to. */
 export function bindActorAppendTurn(append: SessionActorAppend): void {
   for (const write of [append.header, append.initialization, append.input]) {
     if (write) {

@@ -20,11 +20,6 @@ import { agentEngineInput } from "./openclaw-agent-db-engine.js";
 import { openOpenClawAgentDatabase } from "./openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "./openclaw-agent-db.paths.js";
 
-export {
-  ContinuationEffectBlockedError,
-  type ContinuationEffectBlockedReason,
-} from "./continuation-effect-blocked-error.js";
-
 export type ContinuationRouteHint = {
   agentId?: string;
   sessionKey?: string;

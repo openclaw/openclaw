@@ -3,6 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as historyWorker from "../config/sessions/session-transcript-worker-runtime.js";
+import { ContinuationEffectBlockedError } from "../state/continuation-effect-blocked-error.js";
 import { claimContinuationEffectOperation } from "../state/continuation-effect-ledger.js";
 import {
   acquireAgentDeliveryLease,
@@ -12,10 +13,7 @@ import {
   runAgentContinuationCustodyBoot,
   sealContinuationTurnInventory,
 } from "../state/continuation-settlement-boot.js";
-import {
-  claimActiveContinuationEffect,
-  ContinuationEffectBlockedError,
-} from "../state/continuation-turn-context.js";
+import { claimActiveContinuationEffect } from "../state/continuation-turn-context.js";
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db-lifecycle.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db-cache.js";
