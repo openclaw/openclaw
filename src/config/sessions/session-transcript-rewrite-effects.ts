@@ -39,18 +39,28 @@ export function transcriptRewritePreservesAdmission(
   const after: unknown = JSON.parse(afterJson);
   const beforeMessage = isRecord(before) ? asOptionalRecord(before.message) : undefined;
   const beforeMetadata = asOptionalRecord(beforeMessage?.["__openclaw"]);
+  const message =
+    isRecord(after) && after.type === "message" ? asOptionalRecord(after.message) : undefined;
+  const afterMetadata = asOptionalRecord(message?.["__openclaw"]);
+  // Talk can finish speaking after the next user turn has been admitted.
+  // Its first display-only transcript leaves the model-visible answer unchanged.
+  if (
+    beforeMessage?.role === "assistant" &&
+    beforeMetadata?.spokenResponse === undefined &&
+    typeof afterMetadata?.spokenResponse === "string"
+  ) {
+    delete afterMetadata.spokenResponse;
+    return isDeepStrictEqual(before, after);
+  }
   if (isOpenClawDeliveryMirrorAssistantMessage(beforeMessage)) {
-    const message =
-      isRecord(after) && after.type === "message" ? asOptionalRecord(after.message) : undefined;
-    const metadata = asOptionalRecord(message?.["__openclaw"]);
     if (
       !message ||
-      metadata?.importedFrom !== "claude-cli" ||
-      !stripFirstNativeIdentity(beforeMetadata, metadata)
+      afterMetadata?.importedFrom !== "claude-cli" ||
+      !stripFirstNativeIdentity(beforeMetadata, afterMetadata)
     ) {
       return false;
     }
-    if (beforeMetadata === undefined && Object.keys(metadata).length === 0) {
+    if (beforeMetadata === undefined && Object.keys(afterMetadata).length === 0) {
       delete message["__openclaw"];
     }
     return isDeepStrictEqual(before, after);

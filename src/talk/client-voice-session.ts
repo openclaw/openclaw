@@ -1,4 +1,5 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   appendTranscriptMessage,
   publishTranscriptUpdate,
@@ -8,11 +9,13 @@ import type { SessionTranscriptReadScope } from "../config/sessions/session-acce
 import { acquireSessionActorStorage } from "../config/sessions/session-actor-storage-acquisition.js";
 import { runWithSessionActorStorage } from "../config/sessions/session-actor-storage-binding.js";
 import { withSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import { rewritePreparedTranscriptMessageAtAnchor } from "../config/sessions/session-message-rewrite.js";
 import {
   composeSessionSourceAssertion,
   type SessionSourceAssertion,
 } from "../config/sessions/session-source-authority.js";
 import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target-paths.js";
+import { readActiveTranscriptEntryAnchorAsync } from "../config/sessions/session-transcript-anchor-read.js";
 import { prepareSessionTranscriptHydration } from "../config/sessions/session-transcript-hydration.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -25,6 +28,7 @@ import { createSqliteLifecycleAggregateError } from "../infra/sqlite-lifecycle-e
 import type { DatabasePathIdentity } from "../infra/sqlite-worker-identity.js";
 import { captureGatewayRootWorkReleaseObserver } from "../process/gateway-work-admission.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
+import { readSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { runOpenClawAgentWriteAdmission } from "../state/openclaw-agent-write-admission.js";
 import {
@@ -285,6 +289,52 @@ export function resolveClientVoiceRunBinding(runId?: string): ClientVoiceRunBind
   return runId ? voiceSessionByRunId.get(runId)?.binding : undefined;
 }
 
+async function attachSpokenResponse(
+  scope: SessionTranscriptReadScope & { sessionKey: string },
+  params: {
+    messageId: string;
+    runId: string;
+    text: string;
+    lifecycleRevision?: string;
+    assertCurrent: SessionSourceAssertion;
+  },
+): Promise<boolean> {
+  const anchor = await readActiveTranscriptEntryAnchorAsync({
+    ...scope,
+    entryId: params.messageId,
+  });
+  params.assertCurrent();
+  if (!anchor) {
+    return false;
+  }
+  // An acknowledgement can be lost between the transcript write and the voice receipt.
+  let alreadySaved = false;
+  const updated = await rewritePreparedTranscriptMessageAtAnchor(
+    anchor,
+    (value) => {
+      const message = asOptionalRecord(value);
+      if (message?.role !== "assistant" || readSessionTranscriptRunId(message) !== params.runId) {
+        return undefined;
+      }
+      const metadata = asOptionalRecord(message["__openclaw"]);
+      if (metadata?.spokenResponse !== undefined) {
+        alreadySaved = metadata.spokenResponse === params.text;
+        return undefined;
+      }
+      return { ...message, __openclaw: { ...metadata, spokenResponse: params.text } };
+    },
+    {
+      active: "sequence",
+      expectedEntry: { lifecycleRevision: params.lifecycleRevision ?? null },
+      assertCurrent: params.assertCurrent,
+    },
+  );
+  if (updated) {
+    await publishTranscriptUpdate(scope, { messageId: params.messageId });
+  }
+  return Boolean(updated) || alreadySaved;
+}
+
 function appendVoiceTranscript(
   params: {
     agentId: string;
@@ -396,7 +446,16 @@ function appendVoiceTranscript(
                 } catch (error) {
                   console.warn(`[talk] consult reply lookup failed: ${String(error)}`);
                 }
-                if (reply) {
+                if (
+                  reply &&
+                  (await attachSpokenResponse(transcriptTarget, {
+                    messageId: reply.id,
+                    runId: consultRunId,
+                    text: normalized.text,
+                    lifecycleRevision: entry.lifecycleRevision,
+                    assertCurrent: assertFresh,
+                  }))
+                ) {
                   assertFresh();
                   await confirm(reply.id);
                   duplicateOf = reply.id;

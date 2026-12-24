@@ -12,8 +12,12 @@ import {
   appendTranscriptMessage,
   loadTranscriptEventsSync as loadEvents,
 } from "../config/sessions/session-accessor.js";
+import { readSessionTranscriptModelContext } from "../config/sessions/session-accessor.sqlite-model-context.js";
 import { runWithSessionTranscriptReadFence } from "../config/sessions/session-transcript-read-fence.js";
+import { readSessionTranscriptReplayGroupsCore } from "../config/sessions/session-transcript-replay.kernel.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { projectChatDisplayMessage } from "../gateway/chat-display-projection.core.js";
+import { readSessionMessageByIdAsync } from "../gateway/session-transcript-readers.js";
 import { findTalkConsultReply } from "../gateway/talk/client-transcript.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { captureEnv, setTestEnvValue } from "../test-utils/env.js";
@@ -147,6 +151,7 @@ describe("spoken copy of a consult reply", () => {
     consultReply: ConsultReply | null = reply,
     findConsultReply: typeof findTalkConsultReply = findTalkConsultReply,
     retryLookup?: typeof findTalkConsultReply,
+    followUp?: string,
   ) {
     const { appendConsultReply, scope, sessionKey, storePath } = await prepareConsultTurn(
       label,
@@ -165,6 +170,13 @@ describe("spoken copy of a consult reply", () => {
       runId,
     });
     const replyId = consultReply ? appendConsultReply(consultReply, runId) : undefined;
+    const nextTurn = followUp
+      ? SessionManager.open(scope, path.dirname(storePath)).appendMessageWithTranscriptAnchor({
+          role: "user",
+          content: followUp,
+          timestamp: 6,
+        }).anchor
+      : undefined;
     const transcript =
       line.consultDelivery && replyId
         ? { ...line, consultDelivery: { messageId: replyId, ...line.consultDelivery } }
@@ -191,7 +203,7 @@ describe("spoken copy of a consult reply", () => {
       : undefined;
     release();
     await closeClientVoiceSession({ ...target, config });
-    return { replyId, result, replay, messages: readMessageTexts(scope) };
+    return { scope, nextTurn, replyId, result, replay, messages: readMessageTexts(scope) };
   }
 
   it.each([false, true])(
@@ -253,7 +265,7 @@ describe("spoken copy of a consult reply", () => {
   ] as const)(
     "keeps the consult reply once for %s store and reports the spoken copy as a duplicate",
     async (label, consultDelivery, agentStore) => {
-      const { replyId, result, messages } = await speakAfterConsultReply(
+      const { scope, replyId, result, messages } = await speakAfterConsultReply(
         `voice-consult-${label.replaceAll(" ", "-")}`,
         { role: "assistant", text: spoken, consultDelivery },
         agentStore,
@@ -261,6 +273,24 @@ describe("spoken copy of a consult reply", () => {
 
       expect(result).toEqual({ duplicateOf: replyId });
       expect(messages).toEqual(["earlier question", QUESTION, reply]);
+      const { message } = await readSessionMessageByIdAsync(scope, replyId!, {
+        currentOnly: true,
+        maxBytes: 256 * 1024,
+      });
+      expect(projectChatDisplayMessage(message)).toMatchObject({
+        content: [{ type: "text", text: reply }],
+        __openclaw: { id: replyId, runId, spokenResponse: spoken },
+      });
+      const context = readSessionTranscriptModelContext(scope, undefined, {
+        maxBytes: 8192,
+        maxEvents: 16,
+      });
+      const answer = context.events.at(-1);
+      expect(answer).toMatchObject({
+        type: "message",
+        message: { content: [{ type: "text", text: reply }] },
+      });
+      expect(answer).not.toHaveProperty("message.__openclaw.spokenResponse");
     },
   );
 
@@ -352,6 +382,33 @@ describe("spoken copy of a consult reply", () => {
 
     expect(result).toBeUndefined();
     expect(messages).toEqual(["earlier question", QUESTION, spoken]);
+  });
+
+  it("preserves the next user turn when a previous spoken response arrives late", async () => {
+    const { scope, nextTurn, result, replyId } = await speakAfterConsultReply(
+      "voice-consult-overlap",
+      { role: "assistant", text: spoken, consultDelivery: { runId } },
+      true,
+      reply,
+      findTalkConsultReply,
+      undefined,
+      "What about tomorrow?",
+    );
+    expect(result).toEqual({ duplicateOf: replyId });
+    if (!nextTurn) {
+      throw new Error("missing follow-up anchor");
+    }
+    runWithSessionTranscriptReadFence(
+      { ...nextTurn, logicalTurnId: "follow-up", role: "user" },
+      () => {
+        const groups = readSessionTranscriptReplayGroupsCore(scope, {
+          entryIds: [nextTurn.entryId],
+        });
+        expect(groups).toMatchObject([
+          { entryId: nextTurn.entryId, message: { role: "user", content: "What about tomorrow?" } },
+        ]);
+      },
+    );
   });
 
   it("replays a duplicate receipt without looking up the consult again", async () => {
