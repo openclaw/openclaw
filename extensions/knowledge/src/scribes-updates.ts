@@ -1,6 +1,6 @@
 import type { Page } from "./page-context.js";
 import { button, el } from "./page-dom.js";
-import { changedLines, openConfirmDialog } from "./scribe-dialog.js";
+import { compareLines, openConfirmDialog } from "./scribe-dialog.js";
 import { needsUpdate, updateScribe } from "./scribes-actions.js";
 import type { ScribeJob, ScribeSnapshot } from "./scribes-state.js";
 
@@ -76,7 +76,10 @@ export function replacementButton(
 
 export function messageDiff(before: string, after: string) {
   const diff = el("pre", undefined, "scribe-prompt-text scribe-update-message");
-  for (const line of changedLines(before, after)) {
+  for (const line of compareLines(before.split("\n"), after.split("\n"))) {
+    if (line.kind === "same") {
+      continue;
+    }
     const removed = line.kind === "removed";
     diff.append(
       el(

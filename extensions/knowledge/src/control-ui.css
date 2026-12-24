@@ -2696,22 +2696,42 @@ details[open] > summary > .knowledge-disclosure-label > .knowledge-icon {
 .knowledge-menu-item[aria-checked="false"] > svg {
   visibility: hidden;
 }
-.knowledge-version-changes {
-  display: grid;
+.knowledge-version-diff {
+  gap: 2px;
+}
+.knowledge-version-legend {
+  display: flex;
   gap: 8px;
-}
-.knowledge-page .knowledge-version-changes > h4 {
   font-size: 12px;
-  font-weight: 500;
-  color: var(--muted);
 }
-.knowledge-version-changes > pre {
+.knowledge-page .knowledge-version-diff :is(div, del, ins, summary):not(.knowledge-markdown) {
+  position: relative;
+  padding: 4px 8px 4px 28px;
+  text-decoration: none;
+}
+.knowledge-version-diff summary {
+  color: var(--muted);
+  font-size: 12px;
+}
+.knowledge-page .knowledge-version-diff :is(p, li) {
   margin: 0;
-  font: inherit;
-  font-size: 14px;
-  line-height: 1.65;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+  color: inherit;
+}
+.knowledge-version-diff ins {
+  display: block;
+  background: color-mix(in srgb, var(--ok) 14%, transparent);
+}
+.knowledge-version-diff del {
+  display: block;
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+}
+.knowledge-version-diff :is(del, ins)::before {
+  position: absolute;
+  left: 10px;
+  content: "+";
+}
+.knowledge-version-diff del::before {
+  content: "−";
 }
 .knowledge-store-inventory {
   display: grid;

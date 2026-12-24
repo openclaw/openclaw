@@ -898,9 +898,9 @@ it.each([
 ])("offers earlier versions of a %s (%s) with %i saved", async (kind, lifecycle, count) => {
   const saved = { id: "fictional_garden", path: "fictional-garden.md", provenance: "agent" };
   const current =
-    "<!-- Dec\n-->\n## State\nTwelve beds.\n## No\n## Yes\n- Ada\n## Allergies\n- None\n## Likes\n- Peanuts\n## Guests\n- Confirmed\n  - Bob\n";
+    "<!-- Dec\n-->\n## State\nTwelve beds.\n## No\n## Yes\n- Ada\n## Allergies\n- None\n## Likes\n- Peanuts\n## Guests\n- Confirmed\n  - Bob\n## Tools\nRake\nBroom\n[Shed](old.md)\n";
   const older =
-    "<!-- Nov\n-->\n## State\nEight beds.\n## No\n- Ada\n## Yes\n## Allergies\n- Peanuts\n## Guests\n- Declined\n  - Bob\n";
+    "<!-- Nov\n-->\n## State\nEight beds.\n## No\n- Ada\n## Yes\n## Allergies\n- Peanuts\n## Guests\n- Declined\n  - Bob\n## Tools\nRake\nBroom\n[Shed](new.md)\n";
   const failing = ["history"];
   const { calls, request, host, update } = mount(
     [],
@@ -996,10 +996,37 @@ it.each([
       HTMLDialogElement.prototype.close = () => {};
       restore.click();
       expect(
-        [...document.querySelectorAll("dialog section")].map((node) => node.textContent),
+        [...document.querySelectorAll("div.knowledge-version-diff > *")].map((node) => {
+          const sign = { DEL: "-", INS: "+", DETAILS: ">" }[node.tagName] ?? " ";
+          return sign + node.textContent!.replaceAll("\n", "|").replace(/\|$/, "");
+        }),
       ).toEqual([
-        "Will be removedFictional garden\n<!-- Dec\nTwelve beds.\n## Yes\n- Ada\n- None\n## Likes\n- Peanuts\n## Guests\n- Confirmed\n  - Bob",
-        "Will come backOld garden\n<!-- Nov\nEight beds.\n## No\n- Ada\n## Allergies\n- Peanuts\n## Guests\n- Declined\n  - Bob",
+        "-Fictional garden",
+        "-<!-- Dec",
+        "+Old garden",
+        "+<!-- Nov",
+        " -->",
+        " State",
+        "-Twelve beds.",
+        "+Eight beds.",
+        " No",
+        "+|Ada|",
+        " Yes",
+        "-|Ada|",
+        " Allergies",
+        "-|None|",
+        "-Likes",
+        "-|Peanuts|",
+        "+|Peanuts|",
+        " Guests",
+        "-|Confirmed|",
+        "-|Bob|",
+        "+|Declined|",
+        "+|Bob|",
+        " Tools",
+        ">2 unchanged linesRake|Broom",
+        "-[Shed](old.md)",
+        "+[Shed](new.md)",
       ]);
       update({ record: "" });
       expect($("dialog")).toBeNull();

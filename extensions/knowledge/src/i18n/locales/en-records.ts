@@ -218,6 +218,7 @@ export default {
       title: "Restore the {date} version?",
       removed: "Will be removed",
       returned: "Will come back",
+      unchanged: "{count} unchanged lines",
       failed: "Couldn’t restore this version. Close this and try again.",
       tooLong: "Couldn’t restore this version. It’s longer than a page can be now.",
     },
