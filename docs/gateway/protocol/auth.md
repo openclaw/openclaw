@@ -54,7 +54,8 @@ Owner page: [Gateway authentication](/gateway/authentication) — auth modes, to
   scopes enforced by RPC dispatch.
 - When `hello-ok.auth.deviceToken` exactly matches the token already stored for
   the same gateway, device, client, and role, preserve that record's stored scopes
-  instead of replacing them with a narrower live scope set. A newly issued or
+  instead of replacing them with a narrower live scope set. If you connected with the Gateway
+  token or password, also add the scopes in this response. A newly issued or
   rotated token uses `hello-ok.auth.scopes`; its approved grant matches that
   connection when it is issued.
 - Reconnecting with that stored device token should also reuse the stored
