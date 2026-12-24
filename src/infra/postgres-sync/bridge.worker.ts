@@ -8,6 +8,7 @@ import {
 } from "../../snapshot/postgres-generation.js";
 import { listDatabaseEngineStores } from "../database-engine/registry.js";
 import { materializeErrorStack } from "../error-graph-internal.js";
+import { splitPostgresApplicationName } from "../postgres-application-name.js";
 import type { PostgresPoolEndpoint } from "./pool-state.js";
 import type { PostgresPoolSetup, PostgresPoolWorkerData } from "./pool.js";
 import type {
@@ -47,11 +48,15 @@ function attachHost(host: MessagePort) {
 const STATEMENT_LIMIT = 256;
 const CACHED_PLAN_RESULT_CHANGED = "0A000";
 const TRANSPORT_TIMEOUT_MS = 10_000;
+const APPLICATION_NAME_BYTES = 63;
 
-function applicationName(namespace: string) {
-  const family = /^[a-z_][a-z0-9_]{0,26}_([a-z-]+)_[0-9a-f]{16}$/u.exec(namespace)?.[1];
+function applicationName(namespace: string, label: string) {
+  const match = /^([a-z_][a-z0-9_]{0,26})_([a-z-]+)_[0-9a-f]{16}$/u.exec(namespace);
+  const prefix = label || match?.[1] || "openclaw";
+  const family = match?.[2];
   const store = listDatabaseEngineStores().find(({ id, postgres }) => postgres && id === family);
-  return `openclaw:${store?.id ?? "other"}:${process.pid}`;
+  const suffix = `:${store?.id ?? "other"}:${process.pid}`;
+  return prefix.slice(0, APPLICATION_NAME_BYTES - suffix.length) + suffix;
 }
 
 function createStatementCache(client: pg.Client) {
@@ -132,6 +137,10 @@ function createStatementCache(client: pg.Client) {
 
 function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
   const { port, signal, url, connectTimeoutMs, lockTimeoutMs, statementTimeoutMs } = data;
+  const { connectionString, label } = splitPostgresApplicationName(url);
+  const startupName = label
+    .replace(/[^ -~]/gu, encodeURIComponent)
+    .slice(0, APPLICATION_NAME_BYTES);
   let schema = data.schema;
   let generatedName: string | null = null;
   const control = new Int32Array(signal);
@@ -163,8 +172,8 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
           : ""),
       values: [
         `"${namespace.replaceAll('"', '""')}"`,
-        initial ? "" : generatedName,
-        applicationName(namespace),
+        initial ? startupName : generatedName,
+        applicationName(namespace, startupName),
         ...(initial ? [`${lockTimeoutMs}ms`, `${statementTimeoutMs}ms`] : []),
       ],
       query_timeout: TRANSPORT_TIMEOUT_MS,
@@ -187,7 +196,8 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
     }
     connectionError = undefined;
     client = new pg.Client({
-      connectionString: url,
+      connectionString,
+      application_name: startupName,
       connectionTimeoutMillis: connectTimeoutMs,
       keepAlive: true,
       keepAliveInitialDelayMillis: TRANSPORT_TIMEOUT_MS,
