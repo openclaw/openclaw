@@ -13,6 +13,10 @@ import {
   withEngineStoreAdmission,
 } from "../../infra/database-engine/admission-scope.js";
 import {
+  getDatabaseEngineSelection,
+  withDatabaseEngineSelection,
+} from "../../infra/database-engine/context.js";
+import {
   mixedAgentConnection,
   useMixedAgentPair,
 } from "../../infra/database-engine/mixed-agent.conformance.test-support.js";
@@ -53,6 +57,7 @@ import { replaceSqliteTranscriptEventsInTransaction } from "./session-accessor.s
 import { listSessionPendingInputs } from "./session-pending-input-history.js";
 import { createUserPendingInput } from "./session-pending-input.test-support.js";
 import { reconcileSessionTranscriptIndexInTransaction } from "./session-transcript-index.js";
+import { createSessionTranscriptHistoryPool } from "./session-transcript-read-pools.js";
 import { withHistoryDatabase } from "./session-transcript-worker-scopes.js";
 import { createTranscriptEventInserter } from "./transcript-payload.js";
 
@@ -247,6 +252,56 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL chat.history page reads", () 
     expect(page?.pagination).toMatchObject({ totalMessages: 252, rawPageMessages: 252 });
     expect(begins()).toEqual(["BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"]);
     expect(rollbacks()).toHaveLength(1);
+  });
+
+  it("keeps an empty PostgreSQL batch when a cold transcript reader cannot connect", async () => {
+    const agentId = "history-connect";
+    const database = openOpenClawAgentDatabase({ agentId });
+    const sessionId = randomUUID();
+    const sessionKey = `agent:${agentId}:${sessionId}`;
+    const scope = { agentId, sessionId, sessionKey, storePath: database.path };
+    const entry = { sessionId, updatedAt: 1 };
+    replaceSessionEntrySync(scope, entry);
+    const selection = getDatabaseEngineSelection();
+    if (!selection?.postgres) {
+      throw new Error("Expected a PostgreSQL test database");
+    }
+    const missing = new URL(selection.postgres.connection);
+    missing.pathname = "/" + selection.postgres.schemaPrefix + "_missing";
+    const pool = createSessionTranscriptHistoryPool(1);
+    try {
+      const reply = await withDatabaseEngineSelection(
+        { ...selection, postgres: { ...selection.postgres, connection: missing.href } },
+        () =>
+          pool.run(
+            {
+              kind: "history-page",
+              database: { agentId, path: database.path },
+              request: { kind: "rpc", params: historyParams(scope, entry) },
+              target: {
+                transcript: { ...scope, sessionFile: sessionKey },
+                entryValidationKey: sessionKey,
+              },
+              timed: true,
+              postgresTrace: {
+                traceparent: formatDiagnosticTraceparent(createDiagnosticTraceContext())!,
+                comment: false,
+              },
+            },
+            {},
+          ),
+      );
+      expect(reply).toMatchObject({
+        ok: false,
+        error: {
+          kind: "read-error",
+          message: expect.stringContaining("PostgreSQL connection failed"),
+        },
+      });
+      expect(reply.readAt?.postgres).toEqual({ statements: [], dropped: 0 });
+    } finally {
+      await pool.close();
+    }
   });
 
   it("traces saved and pending chat.history reads and both chat.message.get paths", async () => {

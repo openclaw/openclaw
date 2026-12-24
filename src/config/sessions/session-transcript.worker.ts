@@ -72,7 +72,7 @@ export const startHostedWorker = serveOwnedWorkerTasks(
             readAt: {
               startedAt: readStartedAt,
               endedAt: readSharedClockMs(),
-              ...(postgres?.batch.statements.length ? { postgres: postgres.batch } : {}),
+              ...(postgres?.used ? { postgres: postgres.batch } : {}),
             },
           };
     const heap = process.versions.bun ? undefined : getHeapStatistics();
