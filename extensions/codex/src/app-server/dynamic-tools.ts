@@ -42,7 +42,6 @@ import {
   type AcceptedSessionSpawn,
   type AgentHarnessToolExecutionSnapshot,
 } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
-import { exceedsDirectMcpSchemaBudget } from "openclaw/plugin-sdk/codex-mcp-projection";
 import { emitTrustedDiagnosticEvent } from "openclaw/plugin-sdk/diagnostic-runtime";
 import type { RemoteWorkspaceFileReader } from "openclaw/plugin-sdk/file-access-runtime";
 import { getRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
@@ -148,7 +147,7 @@ export type CodexDynamicToolBridge = {
   };
 };
 
-export function createCodexDynamicToolBridge(params: {
+type CodexDynamicToolBridgeParams = {
   tools: AnyAgentTool[];
   registeredTools?: readonly CodexToolDescriptor[];
   registeredSpecs?: readonly CodexDynamicToolSpec[];
@@ -161,9 +160,9 @@ export function createCodexDynamicToolBridge(params: {
   loading?: CodexDynamicToolPlacement;
   functionToolsOnly?: boolean;
   directToolNames?: Iterable<string>;
-}): CodexDynamicToolBridge {
-  const toolResultHookContext = toToolResultHookContext(params.hookContext);
-  const { presentSkillResult, resultBound } = createCodexToolResultPresentation(params.hookContext);
+};
+
+export function projectCodexBridgeTools(params: CodexDynamicToolBridgeParams) {
   const availableProjection = projectCodexExecutableDynamicToolSurface(
     params.tools,
     params.hookContext,
@@ -225,6 +224,32 @@ export function createCodexDynamicToolBridge(params: {
     registeredToolCount: registeredSpecTools.length,
     hookContext: params.hookContext,
   });
+  return {
+    availableTools,
+    inheritedSpecs,
+    pluginLocalMediaTrustByToolName,
+    quarantinedTools,
+    registeredSpecTools,
+    registeredToolNames,
+    toolMap,
+  };
+}
+
+export function createCodexDynamicToolBridge(
+  params: CodexDynamicToolBridgeParams,
+  projection = projectCodexBridgeTools(params),
+): CodexDynamicToolBridge {
+  const {
+    availableTools,
+    inheritedSpecs,
+    pluginLocalMediaTrustByToolName,
+    quarantinedTools,
+    registeredSpecTools,
+    registeredToolNames,
+    toolMap,
+  } = projection;
+  const toolResultHookContext = toToolResultHookContext(params.hookContext);
+  const { presentSkillResult, resultBound } = createCodexToolResultPresentation(params.hookContext);
   const telemetry: CodexDynamicToolBridge["telemetry"] = {
     didSendViaMessagingTool: false,
     didDeliverSourceReplyViaMessageTool: false,
@@ -253,22 +278,7 @@ export function createCodexDynamicToolBridge(params: {
   };
   const executionBoundaries = createAgentHarnessToolExecutionBoundaryRegistry();
   const directToolNames = params.directToolNames;
-  const mode = params.loading ?? "searchable";
-  const loading =
-    typeof mode === "object" &&
-    !exceedsDirectMcpSchemaBudget(
-      registeredSpecTools
-        .filter(
-          ({ name, tool }) => mode.deferredNames.has(name) && tool.catalogMode !== "direct-only",
-        )
-        .map(({ name, description, inputSchema }) => ({
-          name,
-          description,
-          parameters: inputSchema,
-        })),
-    )
-      ? "direct"
-      : mode;
+  const loading = params.loading ?? "searchable";
   const specs =
     inheritedSpecs ??
     createCodexDynamicToolSpecs({

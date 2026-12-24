@@ -31,6 +31,7 @@ import { resolveGatewayOnlySkillDirs } from "./dynamic-tool-content.js";
 import { resolveCodexDynamicToolsLoadingForRuntime } from "./dynamic-tool-profile.js";
 import {
   createCodexDynamicToolBridge,
+  projectCodexBridgeTools,
   projectCodexExecutableDynamicTools,
 } from "./dynamic-tools.js";
 import { filterCodexDynamicTools } from "./filter-dynamic-tools.js";
@@ -557,21 +558,54 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
         ? { turnSourceThreadId: params.currentThreadTs }
         : {}),
     };
+    const bridgeParams = {
+      assertCurrentAsync: runtime.nativeExecutionPolicy.assertCurrent,
+      tools: toolsWithScopedMcp,
+      registeredTools: registeredWithScopedMcp,
+      registeredSpecs: nativeSpecs,
+      requireExactRegisteredDefinitions:
+        nativeSpecs !== undefined && !hasCodexNativeToolCatalog(mutable.startupBinding),
+      signal: runAbortController.signal,
+      computerContextEpoch,
+      functionToolsOnly: isCodexResponsesOAuth(connection.startupPreparedAuth),
+      directToolNames: resolveCodexDynamicToolDirectNames(
+        params,
+        registeredWithScopedMcp,
+        isHostScopedAgentToolActive("openclaw"),
+      ),
+      hookContext,
+    };
+    const projection = projectCodexBridgeTools(bridgeParams);
+    const mode = resolveCodexDynamicToolsLoadingForRuntime(pluginConfig, effectiveRuntimeModelId, {
+      connectionClass: connection.appServer.connectionClass,
+      nativeToolSurfaceEnabled,
+      searchableMcpTools: scopedAdvertised,
+    });
     const savedDeferred =
       mutable.startupBinding?.restrictedThreadConfigFingerprint &&
       mutable.startupBinding.model === effectiveRuntimeModelId
         ? mutable.startupBinding.dynamicToolsContainDeferred
         : undefined;
     const deferMcp =
-      !nativeToolSurfaceEnabled &&
+      typeof mode === "object" &&
+      mode.deferredNames.size > 0 &&
       savedDeferred !== false &&
       nativeSpecs === undefined &&
       !connection.usesSupervisionConnection &&
       !mutable.startupBinding?.preserveNativeModel &&
       params.provider === "openai" &&
       codexPreparedInferenceAuthKind(connection.startupPreparedAuth) === "apiKey" &&
-      pluginConfig.codexDynamicToolsLoading !== "direct" &&
-      exceedsDirectMcpSchemaBudget(scopedAdvertised) &&
+      exceedsDirectMcpSchemaBudget(
+        projection.registeredSpecTools
+          .filter(
+            ({ name, tool }) => mode.deferredNames.has(name) && tool.catalogMode !== "direct-only",
+          )
+          .map(({ name, description, inputSchema }) => ({
+            name,
+            description,
+            parameters: inputSchema,
+          })),
+      ) &&
       ((await supportsCodexCodeModeDiscovery({
         appServer: connection.appServer,
         agentDir,
@@ -673,31 +707,13 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
         }
       }
     }
-    const toolBridge = createCodexDynamicToolBridge({
-      assertCurrentAsync: runtime.nativeExecutionPolicy.assertCurrent,
-      tools: toolsWithScopedMcp,
-      registeredTools: registeredWithScopedMcp,
-      registeredSpecs: nativeSpecs,
-      requireExactRegisteredDefinitions:
-        nativeSpecs !== undefined && !hasCodexNativeToolCatalog(mutable.startupBinding),
-      signal: runAbortController.signal,
-      computerContextEpoch,
-      functionToolsOnly: isCodexResponsesOAuth(connection.startupPreparedAuth),
-      loading:
-        directToolEndpoint || isCodexResponsesOAuth(connection.startupPreparedAuth)
-          ? "direct"
-          : resolveCodexDynamicToolsLoadingForRuntime(pluginConfig, effectiveRuntimeModelId, {
-              connectionClass: connection.appServer.connectionClass,
-              nativeToolSurfaceEnabled,
-              searchableMcpTools: deferMcp ? scopedAdvertised : undefined,
-            }),
-      directToolNames: resolveCodexDynamicToolDirectNames(
-        params,
-        registeredWithScopedMcp,
-        isHostScopedAgentToolActive("openclaw"),
-      ),
-      hookContext,
-    });
+    const loading =
+      directToolEndpoint ||
+      bridgeParams.functionToolsOnly ||
+      (typeof mode === "object" && !deferMcp)
+        ? "direct"
+        : mode;
+    const toolBridge = createCodexDynamicToolBridge({ ...bridgeParams, loading }, projection);
     const captureCronCreatorToolAllowlist = async () => {
       await captureFinalCodexCronCreatorToolAllowlist(
         cronCreatorToolAllowlist,

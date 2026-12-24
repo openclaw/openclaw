@@ -112,7 +112,7 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
         });
       }
       if (large) {
-        mcpMocks.staticToolDescription = "Warehouse record. ".repeat(500);
+        mcpMocks.staticToolDescription = "Warehouse record. ".repeat(cli ? 450 : 500);
       }
       params.provider = "openai";
       params.resolvedApiKey = "synthetic-key";
