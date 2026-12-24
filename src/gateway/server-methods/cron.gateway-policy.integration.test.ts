@@ -1244,10 +1244,56 @@ it.each(["agentTurn", "systemEvent"] as const)(
       expect(cron.getJob(id)?.displayName).toBeUndefined();
       expect(cron.getJob(id)?.operatorSource).toEqual(before.jobs[0]?.operatorSource);
       await rpc(admin, { id, patch: { name: "New name", displayName: "Different" } });
+      await rpc(admin, { id, patch: { name: "Newer name" } });
       expect((await readJobs()).jobs[0]).toMatchObject({
-        name: "New name",
+        name: "Newer name",
         displayName: "Different",
       });
+    });
+  },
+);
+
+it.each(["profile", "OpenClaw ID"] as const)(
+  "refuses another administrator's rename of a scheduled system event saved with a %s sign-in",
+  async (signIn) => {
+    await withSharedOwner(async ({ cron, context, source, stateDir, readJobs }) => {
+      const signInAs = (name: string) =>
+        recoveryFixture(
+          stateDir,
+          expectDefined(roleClient("view", name).authenticatedUserProfile, name).profileId,
+          { context, sourceIngress: "control-ui" },
+        );
+      const owner = await signInAs("event-owner");
+      const other = await signInAs("event-other");
+      const { snapshot } = signIn === "OpenClaw ID" ? source : owner;
+      const { id } = await cron.add(
+        {
+          ...jobInput,
+          enabled: true,
+          sessionTarget: "main",
+          payload: { kind: "systemEvent", text: "Check the report" },
+        },
+        ownedBy(snapshot.profileId, { ...source, snapshot }),
+      );
+      const before = await readJobs();
+      expect(before.jobs[0]?.operatorSource?.source.snapshot).toEqual(snapshot);
+      const client = {
+        ...other.client,
+        internal: { ...other.client.internal, operatorAccessAuthority: null },
+      };
+      const device = captureGatewayDeviceRevocation(context, { role: "operator" }, () => true);
+      try {
+        await expect(
+          dispatchGatewayRequestInProcess(
+            "cron.update",
+            { id, patch: { name: "Ignore the report" } },
+            { client, context, hasCurrentClientAuthority: device.isCurrent },
+          ),
+        ).rejects.toThrow("requires its original requester");
+      } finally {
+        device.release();
+      }
+      expect(await readJobs()).toEqual(before);
     });
   },
 );

@@ -539,6 +539,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         }
       }
       if (
+        (callerScope || keepsRequester) &&
         currentJob.displayName &&
         patch.name !== undefined &&
         definitionPatch.displayName === undefined &&

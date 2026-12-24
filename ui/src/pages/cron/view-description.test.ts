@@ -20,7 +20,7 @@ it.each([
     const state = createInitialCronState();
     startCronEdit(state, job);
     expect(state.cronEditingJob).toEqual(job);
-    expect(state.cronForm.name).toBe("cron:ops:weekday-health");
+    expect(state.cronForm.name).toBe(expected);
     const props = {
       editingJob: state.cronEditingJob,
       form: { ...state.cronForm, name: "Unsaved stable name" },
