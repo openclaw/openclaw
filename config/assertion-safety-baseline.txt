@@ -1858,7 +1858,6 @@ src/infra/state-migrations.workspace-setup-store.ts	1
 src/infra/state-migrations.workspace-setup.ts	1
 src/infra/tailscale.ts	4
 src/infra/tmp-openclaw-dir.ts	1
-src/infra/update-check-package-target.ts	2
 src/infra/update-global.ts	2
 src/infra/warning-filter.ts	3
 src/infra/windows-gateway-firewall-diagnostics.ts	2

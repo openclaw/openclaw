@@ -12,7 +12,9 @@ vi.mock("./systemd-exec.js", async (original) => ({
   bindSystemdManagerOwner: vi.fn(),
 }));
 
+import { previewNodeRuntime } from "../node-host/installed-version-selection.js";
 import { execFileUtf8 } from "./exec-file.js";
+import * as nodes from "./node-service.js";
 import { assertDaemonRuntimePinDefinition } from "./runtime-pin-state.js";
 import {
   hasGatewayServiceEnvironmentOverride,
@@ -21,6 +23,7 @@ import {
 import {
   buildSystemdManagerPropertyOutput,
   buildSystemdUnitPropertyOutput,
+  createMockGatewayService,
 } from "./service.test-helpers.js";
 import { createSystemdCommandQuery as createQuery } from "./systemd-command-query.js";
 import { readSystemdServiceExecStart } from "./systemd-service-files.js";
@@ -130,6 +133,34 @@ it("does not infer ownership from expanded specifiers or normalized working dire
   });
   expect(hasGatewayServiceLauncherOverride(command)).toBe(false);
   expect(hasGatewayServiceEnvironmentOverride(command, ["UNIT_NAME"])).toBe(false);
+});
+
+it("previews an installed but unloaded node without loading its unit", async () => {
+  const unit = "openclaw-node.service";
+  busctl.mockImplementation(async (_env, args: string[]) =>
+    args.includes("GetUnitFileState")
+      ? success(JSON.stringify({ type: "s", data: ["enabled"] }))
+      : failure("Call failed: Unit openclaw-node.service not loaded."),
+  );
+  vi.spyOn(nodes, "resolveNodeService").mockReturnValue(
+    createMockGatewayService({
+      readCommand: (env, options) =>
+        readSystemdServiceExecStart(env, {
+          ...options,
+          systemdReadTarget: {
+            scope: "user",
+            unitName: unit,
+            unitPath: path.join(queryEnv.HOME, unit),
+          },
+        }),
+    }),
+  );
+  const note = await previewNodeRuntime(queryEnv, "2026.12.19", {
+    root: queryEnv.HOME,
+    nodeLauncherTransport: "byte-pipe-v1",
+  });
+  expect(note).toContain("Next node start: unknown");
+  expect(busctl.mock.calls.map(([, args]) => args.at(-3))).toEqual(["GetUnit", "GetUnitFileState"]);
 });
 
 it.each(["inherited", "overridden", "unavailable", "unset"])(

@@ -336,14 +336,29 @@ export async function readLaunchAgentProgramArguments(
   env: GatewayServiceEnv,
   options?: GatewayServiceReadOptions,
 ): Promise<GatewayServiceCommandConfig | null> {
+  const timeoutMs =
+    options?.timeoutMs && options.timeoutMs > 0 ? Math.min(options.timeoutMs, 5_000) : 5_000;
+  if (options?.requireLoaded && options.inspectStateIdentity) {
+    const until = performance.now() + timeoutMs;
+    const { launchAgent, command } = await readLoadedLaunchAgentState(env, { timeoutMs });
+    const remaining = Math.ceil(until - performance.now());
+    const executable = command?.programArguments[0];
+    if (!launchAgent || !executable || remaining <= 0) {
+      return null;
+    }
+    const saved = await readCorrespondingLaunchAgentCommand(env, launchAgent, remaining);
+    if (!saved) {
+      return null;
+    }
+    options.onEffectiveExecutable?.(executable);
+    return { ...saved, environment: { ...command.environment, ...saved.environment } };
+  }
   const label = resolveLaunchAgentLabel(env);
   const command = await readLaunchAgentProgramArgumentsFromFile(resolveLaunchAgentPlistPath(env), {
     ...resolveLaunchAgentEnvironmentReadOptions(env, label),
     ...options,
   });
   if (!command && options?.requireEffective && !options.allowMissingDefinition) {
-    const timeoutMs =
-      options.timeoutMs && options.timeoutMs > 0 ? Math.min(options.timeoutMs, 5_000) : 5_000;
     const [probe, system] = await Promise.all([
       probeLaunchAgentState(`${resolveLaunchAgentGuiDomain()}/${label}`, timeoutMs).catch(
         ignoreNonCleanupCommandError,

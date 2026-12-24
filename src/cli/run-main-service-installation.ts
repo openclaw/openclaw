@@ -106,17 +106,22 @@ export async function readOwnGatewayServiceCommand(
 
 export async function inspectCliGatewayServiceInstallation(
   env: NodeJS.ProcessEnv,
+  options?: { requireLoaded: boolean },
 ): Promise<GatewayServiceInstallation | undefined> {
-  return await withWorkspaceNeutralProcessExecution(() => readCliGatewayServiceInstallation(env));
+  return await withWorkspaceNeutralProcessExecution(() =>
+    readCliGatewayServiceInstallation(env, options?.requireLoaded),
+  );
 }
 
 async function readCliGatewayServiceInstallation(
   env: NodeJS.ProcessEnv,
+  requireLoaded?: boolean,
 ): Promise<GatewayServiceInstallation | undefined> {
   try {
     const ownCommand = await readOwnGatewayServiceCommand(env);
     const command =
-      ownCommand ?? (await readGatewayServiceCommand(env, { inspectStateIdentity: true }));
+      ownCommand ??
+      (await readGatewayServiceCommand(env, { inspectStateIdentity: true, requireLoaded }));
     const layout = await summarizeGatewayServiceLayout(command);
     const root = layout?.packageRootReal
       ? await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url })

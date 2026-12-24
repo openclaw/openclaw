@@ -179,6 +179,36 @@ function createSystemOwnershipError(status: "loaded" | "unverifiable" = "loaded"
   });
 }
 
+it.each(["matching", "edited", "unloaded"])(
+  "verifies the %s LaunchAgent before forecasting its state",
+  async (scenario) => {
+    const argv = ["/usr/bin/node", "/opt/openclaw.mjs", "node", "run"];
+    setRemovalLaunchAgent(ENV, "ai.openclaw.gateway", argv, { HOME: "/Users/test" });
+    state.printOutput += "\ninherited environment = {\n\tOPENCLAW_STATE_DIR => /loaded/state\n}";
+    if (scenario === "edited") {
+      setGatewayPlist(argv, { HOME: "/Users/test", OPENCLAW_STATE_DIR: "/edited/state" });
+    }
+    if (scenario === "unloaded") {
+      state.serviceLoaded = false;
+    }
+    const onEffectiveExecutable = vi.fn();
+    const command = await readLaunchAgentProgramArguments(ENV, {
+      requireEffective: true,
+      requireLoaded: true,
+      inspectStateIdentity: true,
+      onEffectiveExecutable,
+    });
+    if (scenario === "matching") {
+      expect(command?.environment?.OPENCLAW_STATE_DIR).toBe("/loaded/state");
+      expect(onEffectiveExecutable).toHaveBeenCalledExactlyOnceWith(argv[0]);
+    } else {
+      expect(command).toBeNull();
+      expect(onEffectiveExecutable).not.toHaveBeenCalled();
+    }
+    expectCommands("print");
+  },
+);
+
 describe("launchd bootstrap repair", () => {
   it.each([
     ["loaded", "system-launchdaemon-conflict"],

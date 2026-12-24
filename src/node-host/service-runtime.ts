@@ -19,7 +19,7 @@ export async function readNodeServiceRuntime(
   let executable: string | undefined;
   const command = await resolveNodeService().readCommand(env, {
     requireEffective: true,
-    requireLoaded: process.platform === "win32",
+    requireLoaded: true,
     inspectStateIdentity: true,
     onEffectiveExecutable: (value) => {
       executable = value;
