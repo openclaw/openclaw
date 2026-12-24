@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import { verifyEd25519SignatureBytes } from "../../infra/ed25519-signature.js";
 import { readResponseWithLimit } from "../../infra/http-response-body.js";
 import { fetchWithSsrFGuard } from "../../infra/net/fetch-guard.js";
@@ -5,11 +6,36 @@ import { fetchWithSsrFGuard } from "../../infra/net/fetch-guard.js";
 const feed = "https://raw.githubusercontent.com/openclaw/openclaw/main/appcast.xml";
 const sparkleKey = "AGCY8w5vHirVfGGDGc8Szc5iuOqupZSh9pMj/Qs67XI=";
 
+declare const Bun: { mmap(path: string, options: { shared: false }): Uint8Array };
+
+async function* boundedArchive(reader: ReadableStreamDefaultReader<Uint8Array>, size: number) {
+  let remaining = size;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) {
+        if (remaining !== 0) {
+          throw new Error("Truncated Mac release");
+        }
+        return;
+      }
+      remaining -= value.byteLength;
+      if (remaining < 0) {
+        throw new Error("Oversized Mac release");
+      }
+      yield value;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 export async function downloadMacGatewayRelease(
   version: string,
+  destination: string,
   signal: AbortSignal,
   assertCurrent: () => void,
-): Promise<Buffer> {
+): Promise<void> {
   const url = `https://github.com/openclaw/openclaw/releases/download/v${version}/OpenClaw-${version}.zip`;
   const guard = {
     signal,
@@ -58,33 +84,28 @@ export async function downloadMacGatewayRelease(
     if (archive.response.status !== 200 || !reader) {
       throw new Error("Mac release unavailable");
     }
-    const payload = Buffer.alloc(size);
-    let offset = 0;
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) {
-        break;
-      }
-      if (value.length > size - offset) {
-        await reader.cancel();
-        throw new Error("Oversized Mac release");
-      }
-      payload.set(value, offset);
-      offset += value.length;
-    }
     guard.beforeRequest();
-    if (
-      offset !== size ||
-      !verifyEd25519SignatureBytes({
-        publicKey: sparkleKey,
-        payload,
-        signatureBase64Url: signature,
-      })
-    ) {
-      throw new Error("Invalid Mac release signature or length");
-    }
-    return payload;
+    await fs.writeFile(destination, boundedArchive(reader, size), {
+      signal,
+      mode: 0o600,
+      flag: "wx",
+    });
   } finally {
     await archive.release();
+  }
+  guard.beforeRequest();
+  const bytes =
+    process.versions.bun && typeof Bun.mmap === "function"
+      ? Bun.mmap(destination, { shared: false })
+      : await fs.readFile(destination, { signal });
+  if (
+    bytes.byteLength !== size ||
+    !verifyEd25519SignatureBytes({
+      publicKey: sparkleKey,
+      payload: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength),
+      signatureBase64Url: signature,
+    })
+  ) {
+    throw new Error("Invalid Mac release signature or length");
   }
 }

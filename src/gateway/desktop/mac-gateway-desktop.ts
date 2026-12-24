@@ -111,19 +111,22 @@ async function install(options: Guard, home: string, allowInstall: boolean) {
     const stage = await fs.mkdtemp(path.join(parent, ".install-"));
     try {
       const archive = path.join(stage, "release.zip");
-      const extracted = path.join(stage, "unpacked");
-      const copy = path.join(extracted, "OpenClaw.app/Contents/Helpers", appName);
-      const payload = await downloadMacGatewayRelease(VERSION, signal, () =>
-        options.assertCurrent(),
+      const member = "OpenClaw.app/Contents/Helpers/" + appName;
+      const bundled = path.join("/Applications", member);
+      const local = await verify(bundled, signal).then(
+        () => true,
+        () => false,
       );
       check(options);
-      await fs.writeFile(archive, payload, { signal, mode: 0o600, flag: "wx" });
-      check(options);
-      await run("/usr/bin/ditto", ["-x", "-k", archive, extracted], {
-        signal,
-        timeout: 120000,
-        env: { PATH: "/usr/bin:/bin" },
-      });
+      const copy = path.join(stage, local ? appName : member);
+      const opts = { signal, timeout: 120000, env: { PATH: "/usr/bin:/bin" } };
+      if (local) {
+        await run("/usr/bin/ditto", [bundled, copy], opts);
+      } else {
+        await downloadMacGatewayRelease(VERSION, archive, signal, () => options.assertCurrent());
+        check(options);
+        await run("/usr/bin/tar", ["-xf", archive, "-C", stage, member], opts);
+      }
       await verify(copy, signal);
       check(options);
       await fs.rename(copy, app);
@@ -217,7 +220,7 @@ function start(app: string, home: string, request: string, options: Options) {
 type ProvisionOptions = Guard & { setupConfirmed: boolean };
 
 export async function provisionMacGatewayDesktop(options: ProvisionOptions): Promise<void> {
-  if (options.setupConfirmed !== true) {
+  if (!options.setupConfirmed) {
     throw new Error("Gateway desktop setup not confirmed");
   }
   await prepare(options, true);
@@ -245,7 +248,9 @@ async function prepare(options: Guard, allowInstall: boolean, onStep?: Options["
 }
 
 export async function acquireMacGatewayDesktop(options: Options): Promise<DesktopComputerLease> {
-  const { app, user } = await prepare(options, options.interactive === true, options.onStep);
+  const { app, user } = await prepare(options, options.interactive, (step, guidance) =>
+    options.onStep(step, guidance),
+  );
   const prompted = new Set<string>();
   let request = "check";
   const deadline = Date.now() + 180000;
