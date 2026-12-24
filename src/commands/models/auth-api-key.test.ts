@@ -433,7 +433,8 @@ it.each<[string, OpenClawConfig]>([
 });
 
 it("says when another account can be used instead of one agent's new key", async () => {
-  severalAgents();
+  const listed = { "sample:a": profileConfig, "sample:b": profileConfig };
+  severalAgents({ auth: { profiles: listed } });
   await seedKey("sample:a", "shared-a");
   await seedKey("sample:b", "shared-b");
   const saveOwn = () => save("writer-key", undefined, { keepSharedKey: true });

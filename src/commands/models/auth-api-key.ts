@@ -27,6 +27,7 @@ import {
   resolveProviderEntryApiKeyProfileReference,
 } from "../../agents/model-auth-provider-config.js";
 import { formatRecoveryCommand } from "../../cli/command-format.js";
+import { quoteCliArg } from "../../cli/quote-cli-arg.js";
 import {
   captureBillingRoutesBeforeAuthStoreWrite,
   reportCommittedBillingRouteChanges,
@@ -52,6 +53,31 @@ import { allowProviderModelsInConfig } from "./auth-model-policy.js";
 import { loadValidConfigSnapshotOrThrow, updateConfig } from "./shared.js";
 
 export class ProviderKeySetInConfigError extends Error {}
+
+async function describeAccountsBeforeKey(
+  cfg: OpenClawConfig,
+  agent: { agentId: string; agentDir: string },
+  provider: string,
+  profileId: string,
+): Promise<string | undefined> {
+  const { profileIds, hasExplicitOrder } = resolveAuthProfileOrderWithMetadata({
+    cfg,
+    store: await ensureAuthProfileStoreAsync(agent.agentDir, {
+      externalCli: externalCliDiscoveryForProviderAuth({ cfg, provider }),
+    }),
+    provider,
+    readinessMode: "read-only",
+  });
+  const others = profileIds.filter((id) => id !== profileId);
+  if (hasExplicitOrder ? profileIds[0] === profileId : others.length === 0) {
+    return undefined;
+  }
+  const order = [profileId, ...others].map(quoteCliArg).join(" ");
+  const command = formatRecoveryCommand(
+    `openclaw models auth order set --provider ${provider} --agent ${agent.agentId} ${order}`,
+  );
+  return `${agent.agentId} can still use ${others.join(", ") || "another account"} instead of this key. To use this key first and keep the others as a fallback, stop the Gateway, run \`${command}\` and start the Gateway again.`;
+}
 
 export async function saveModelProviderApiKey(params: {
   config?: OpenClawConfig;
@@ -161,7 +187,7 @@ export async function saveModelProviderApiKey(params: {
         })
       : params.agentDir;
   const overridesSharedKey = agentOnly && ownerDir === undefined;
-  const agentDir = overridesSharedKey ? params.agentDir : ownerDir;
+  const agentDir = agentOnly ? params.agentDir : ownerDir;
   const localCandidates = connectionId
     ? (await listCandidateAuthProfileStores({ cfg: config })).filter(
         (candidate) =>
@@ -233,6 +259,7 @@ export async function saveModelProviderApiKey(params: {
     captureGatewayRootWorkAdmissionContinuationScope()?.run,
   );
   let configChanged = false;
+  let savedConfig = config;
   let modelAccess: string | undefined;
   await updateConfig(
     (current) =>
@@ -271,6 +298,7 @@ export async function saveModelProviderApiKey(params: {
         next = structuredClone(next);
         modelAccess = allowProviderModelsInConfig(next, params.agentId, provider);
         configChanged = !isDeepStrictEqual(current, next);
+        savedConfig = next;
         return next;
       }),
     undefined,
@@ -288,27 +316,13 @@ export async function saveModelProviderApiKey(params: {
     configChanged && !(application.claimed && (await application.result) === "applied")
       ? `API key saved, but the Gateway has not confirmed applying the provider settings. Run \`${formatRecoveryCommand("openclaw gateway restart")}\` to apply them.`
       : undefined;
-  let orderWarning: string | undefined;
-  if (agentOnly) {
-    const { profileIds, hasExplicitOrder } = resolveAuthProfileOrderWithMetadata({
-      cfg: config,
-      store: await ensureAuthProfileStoreAsync(params.agentDir, {
-        externalCli: externalCliDiscoveryForProviderAuth({ cfg: config, provider }),
-      }),
-      provider,
-      readinessMode: "read-only",
-    });
-    const others = profileIds.filter((id) => id !== profileId);
-    if (others.length > 0 && !(hasExplicitOrder && profileIds[0] === profileId)) {
-      const command = `openclaw models auth order set --provider ${provider} --agent ${params.agentId} ${[profileId, ...others].join(" ")}`;
-      orderWarning = `${params.agentId} can still use ${others.join(", ")} instead of this key. To use this key first, stop the Gateway, run \`${formatRecoveryCommand(command)}\` and start the Gateway again.`;
-    }
-  }
   const warning = [
     overridesSharedKey
       ? `Saved for ${params.agentId} only. Other agents keep the shared key.`
       : undefined,
-    orderWarning,
+    agentOnly
+      ? await describeAccountsBeforeKey(savedConfig, params, provider, profileId)
+      : undefined,
     applyWarning,
   ]
     .filter(Boolean)
