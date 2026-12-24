@@ -144,6 +144,7 @@ export function streamSteeredRelayReplies(
 export async function settleSteeredRelayConsult(runId: string, targetRunId: string): Promise<void> {
   const source = resolveClientVoiceRunBinding(runId);
   const target = resolveClientVoiceRunBinding(targetRunId);
+  const targetSession = target && relaySessions.get(target.voiceSessionId);
   const binding = source ?? target;
   const session = binding && relaySessions.get(binding.voiceSessionId);
   if (
@@ -151,7 +152,7 @@ export async function settleSteeredRelayConsult(runId: string, targetRunId: stri
     !streamedRuns.get(session)?.has(targetRunId) ||
     (source &&
       target &&
-      (session !== relaySessions.get(target.voiceSessionId) ||
+      (session !== targetSession ||
         source.agentId !== target.agentId ||
         source.sessionKey !== target.sessionKey))
   ) {
