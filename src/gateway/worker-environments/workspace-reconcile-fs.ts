@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { FsSafeError, type Root } from "../../infra/fs-safe.js";
+import { FsSafeError, root as openFsSafeRoot, type Root } from "../../infra/fs-safe.js";
 import { lstatIfExists } from "../../infra/path-existence.js";
 import { WorkerTaskError } from "../../infra/worker-task-pool.js";
 import type { createStagedInputPathMatcher } from "../../media/staged-inputs.js";
@@ -107,6 +107,34 @@ export async function absoluteEntryMatches(
     return false;
   }
   return await fileEntryMatches(absolute, entry);
+}
+
+export async function removeCutOffWorkspaceFiles(params: {
+  root: string;
+  stagingRoot: string;
+  baseNodes: ReadonlyMap<string, WorkspaceNode>;
+  appliedEntries: readonly WorkerWorkspaceManifestEntry[];
+  assertCurrent?: () => void;
+}): Promise<void> {
+  const workspaceRoot = await openFsSafeRoot(params.root, {
+    assertBeforeMutation: params.assertCurrent,
+  });
+  for (const entry of params.appliedEntries) {
+    const absolute = localPath(params.root, entry.path);
+    const stats = await lstatIfExists(absolute);
+    if (entry.type !== "file" || !stats?.isFile() || stats.size >= entry.size) {
+      continue;
+    }
+    const base = params.baseNodes.get(entry.path);
+    if (base?.type === "file" && (await absoluteEntryMatches(absolute, base))) {
+      continue;
+    }
+    const written = await fs.readFile(absolute);
+    const complete = await fs.readFile(localPath(params.stagingRoot, entry.path));
+    if (complete.subarray(0, written.length).equals(written)) {
+      await workspaceRoot.remove(entry.path);
+    }
+  }
 }
 
 export async function readWorkspaceTreeFile(params: {

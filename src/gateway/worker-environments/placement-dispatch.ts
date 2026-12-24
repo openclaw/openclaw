@@ -25,6 +25,7 @@ import {
   createWorkerPlacementDispatchStartup,
   type WorkerDevicePlacementRequirementResolver,
 } from "./placement-dispatch-startup.js";
+import { findUnfinishedSave } from "./placement-keep-unsaved.js";
 import { createWorkerPlacementMoveAbandonment } from "./placement-move-abandon.js";
 import {
   createWorkerPlacementMoveService,
@@ -636,7 +637,8 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
         if (
           (initial?.state === "active" || initial?.state === "draining") &&
           blocked?.claimId === pending.claimId &&
-          holdsUnsavedDeviceWorkspace(environments.get(initial.environmentId), initial, blocked)
+          holdsUnsavedDeviceWorkspace(environments.get(initial.environmentId), initial, blocked) &&
+          (initial.state === "active" || !(await findUnfinishedSave(options, initial)))
         ) {
           const claim = projectPlacementTurnClaim(initial);
           if (!claim) {

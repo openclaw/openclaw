@@ -1,3 +1,6 @@
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import {
@@ -13,7 +16,8 @@ import * as support from "./service.test-support.js";
 import { WorkerTunnelOwnerDisconnectedError } from "./tunnel-contract.js";
 import type { WorkerTunnelManager } from "./tunnel.js";
 import { workspaceJournal } from "./workspace-manifest-fixtures.test-support.js";
-import { gitInit } from "./workspace-recovery.test-support.js";
+import type { WorkerWorkspaceReconciliationJournal as SavedJournal } from "./workspace-manifest.js";
+import { applyWorkspace, gitInit, manifestFor } from "./workspace-recovery.test-support.js";
 
 const DAY_MS = 24 * 60 * 60 * 1_000;
 
@@ -147,6 +151,82 @@ it.each([{ offline: false }, { offline: true }])(
     stop.mockResolvedValue(undefined);
     await service.reconcileEnvironment(environmentId);
     expect(service.get(environmentId)?.state).toBe("destroyed");
+  },
+);
+
+it.each(["before Stop", "during Stop"])(
+  "refuses Stop while an unfinished Gateway save cannot be undone, then stops (%s)",
+  async (phase) => {
+    const device = await pairedDevice();
+    const { harness, placements, active, environmentId } = device;
+    const { root } = support.testState;
+    const staged = path.join(root, ".git", "staged");
+    await fs.mkdir(staged);
+    await fs.writeFile(path.join(root, "a.txt"), "old a");
+    await fs.writeFile(path.join(root, "b.txt"), "old b");
+    await fs.writeFile(path.join(staged, "a.txt"), "new a");
+    await fs.writeFile(path.join(staged, "b.txt"), "new b");
+    const files = async () => [
+      await fs.readFile(path.join(root, "a.txt"), "utf8"),
+      await fs.readFile(path.join(root, "b.txt"), "utf8"),
+    ];
+    const entriesOnly = (manifest: Awaited<ReturnType<typeof manifestFor>>) => ({
+      version: manifest.version,
+      baseCommit: manifest.baseCommit,
+      entries: manifest.entries.filter(({ path: name }) => /^[ab]\.txt$/u.test(name)),
+    });
+    const base = entriesOnly(await manifestFor(root));
+    const current = entriesOnly(await manifestFor(staged));
+    const interruptSave = async (begin: (journal: SavedJournal) => Promise<unknown>) => {
+      const interrupted = new Error("save interrupted");
+      await expect(
+        applyWorkspace({
+          root,
+          stagingRoot: staged,
+          base,
+          current,
+          begin: async (journal) => {
+            await begin({ ...journal, baseManifestRef: active.workspaceBaseManifestRef });
+            throw interrupted;
+          },
+        }),
+      ).rejects.toBe(interrupted);
+      await fs.writeFile(path.join(root, "a.txt"), "new a");
+      await fs.writeFile(path.join(root, "b.txt"), "cut off");
+    };
+    if (phase === "before Stop") {
+      await interruptSave((journal) =>
+        placements.beginWorkspaceReconciliation(journalOwner(active), journal),
+      );
+    } else {
+      const tunnel = harness.tunnelHandle(active.activeOwnerEpoch);
+      vi.mocked(tunnel.reconcileWorkspace).mockImplementationOnce(async ({ source }) => {
+        assert(source.kind === "local");
+        await interruptSave(async (journal) => source.journal.begin?.(journal));
+        throw new Error("Cloud reconciliation failed and rollback needs recovery");
+      });
+      vi.mocked(harness.environments.startTunnel).mockResolvedValue(tunnel);
+    }
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await expect(harness.service.reclaim(REQUEST)).rejects.toThrow(
+        "couldn’t undo an unfinished save on the Gateway",
+      );
+    }
+    expect(placements.get(REQUEST.sessionId)).toMatchObject({
+      state: phase === "before Stop" ? "active" : "draining",
+      turnClaim: null,
+    });
+    expect(await placements.listWorkspaceReconciliationOwners()).toHaveLength(1);
+    expect(harness.environments.destroy).not.toHaveBeenCalled();
+    expect(device.service.get(environmentId)?.state).toBe("attached");
+
+    await fs.rm(path.join(root, "b.txt"));
+    await expect(harness.service.reclaim(REQUEST)).resolves.toMatchObject({ state: "reclaimed" });
+
+    expect(await files()).toEqual(["old a", "old b"]);
+    expect(await placements.listWorkspaceReconciliationOwners()).toEqual([]);
+    expectFilesKept(device);
   },
 );
 

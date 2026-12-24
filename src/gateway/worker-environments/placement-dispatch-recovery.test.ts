@@ -114,6 +114,39 @@ describe("worker placement restart recovery", () => {
     expect(harness.environments.destroy).not.toHaveBeenCalled();
   });
 
+  it("saves the device files on the next try when a restarted Stop fails its final check", async () => {
+    const workspacePath = path.join(support.testState.root, "interrupted-stop");
+    await fs.mkdir(workspacePath);
+    await gitInit(workspacePath);
+    const placements = createPlacementStore();
+    const original = await createHarness(support.testState.stateDb, placements);
+    const active = await original.placements.seedActive(2, "remote-exec");
+    assert(active.state === "active");
+    await placements.startDrain(placementTransition(active));
+    const restarted = await createHarness(support.testState.stateDb, placements, {
+      workspacePath,
+      leaseFailureCount: 1,
+    });
+    restarted.markEnvironmentOwnerEpoch(active.activeOwnerEpoch);
+    restarted.markEnvironmentNodeDeviceId("paired-device");
+    await restarted.service.reconcileActive(active.environmentId);
+
+    await restarted.service.reconcileActive(active.environmentId);
+
+    expect(restarted.log).toContain("workspace:lease");
+    expectPlacement(placements, "draining", {
+      turnClaim: { claimId: expect.stringMatching(/^reclaim-/) },
+    });
+    expect(await placements.listPendingWorkspaceResultsAsync()).toHaveLength(1);
+    expect(restarted.environments.keepUnsavedWorkspace).not.toHaveBeenCalled();
+
+    await restarted.service.reconcileActive(active.environmentId);
+
+    expectPlacement(placements, "reclaimed", { turnClaim: null });
+    expect(await placements.listPendingWorkspaceResultsAsync()).toEqual([]);
+    expect(restarted.environments.keepUnsavedWorkspace).not.toHaveBeenCalled();
+  });
+
   it.each([
     { executionMode: "remote-exec", replaceInterrupted: false },
     { executionMode: "remote-exec", replaceInterrupted: true },

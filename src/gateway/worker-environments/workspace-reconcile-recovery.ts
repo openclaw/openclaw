@@ -415,11 +415,6 @@ async function createWorkspaceRecoveryPatch(params: WorkspaceRecoveryContext): P
     for (const entryPath of [...paths].toSorted()) {
       const actual = actualNodes.get(entryPath);
       if (!actual) {
-        const baseEntry = baseByPath.get(entryPath);
-        const appliedEntry = appliedByPath.get(entryPath);
-        if (baseEntry && appliedEntry) {
-          throw workspaceRecoveryConflict(entryPath);
-        }
         continue;
       }
       const baseEntry = baseByPath.get(entryPath);

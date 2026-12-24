@@ -2,7 +2,11 @@ import { randomUUID } from "node:crypto";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { WorkerDispatchPlacement } from "./placement-dispatch-failure.js";
 import { settleRepositoryDiskGatewayMove } from "./placement-dispatch-pending-move.js";
-import { keepUnsavedDeviceWorkspace } from "./placement-keep-unsaved.js";
+import {
+  explainUnfinishedSave,
+  keepUnsavedDeviceWorkspace,
+  undoUnfinishedSave,
+} from "./placement-keep-unsaved.js";
 import type { WorkerPlacementMoveIntent } from "./placement-move-intent.types.js";
 import type {
   WorkerPlacementReclaimBarriers,
@@ -23,11 +27,12 @@ import {
   sessionWorkspaceRoot,
 } from "./session-workspace.js";
 import { WorkerTunnelOwnerDisconnectedError } from "./tunnel-contract.js";
+import { isPairedDeviceEnvironment } from "./unsaved-workspace-retention.js";
 import { boundedWorkerError } from "./worker-error.js";
 import { AcceptedWorkspacePublicationIndeterminateError } from "./workspace-accepted-publication.js";
 import {
   verifyReconciledWorkspaceFinal,
-  WorkerWorkspaceFinalFenceError,
+  isRetryableWorkspaceFenceError,
 } from "./workspace-finalize.js";
 import { recoverWorkerWorkspaceReconciliation } from "./workspace-reconcile.js";
 import {
@@ -94,6 +99,12 @@ export function createWorkerPlacementReclaim(options: WorkerPlacementReclaimOpti
         }
         if (current.state === "draining") {
           return current;
+        }
+        if (isPairedDeviceEnvironment(environment)) {
+          await undoUnfinishedSave(options, current, () => {
+            assertCurrent?.();
+            beforeDrain?.assertCurrent?.();
+          });
         }
         let draining: WorkerDispatchPlacement;
         try {
@@ -462,12 +473,9 @@ export function createWorkerPlacementReclaim(options: WorkerPlacementReclaimOpti
                   );
                 }
               }
-              const retriesAutomatically =
-                failure instanceof WorkerWorkspaceFinalFenceError &&
-                failure.reclaimDisposition === "retry";
               if (
                 !moveIntent &&
-                !retriesAutomatically &&
+                !isRetryableWorkspaceFenceError(failure) &&
                 !options.isShuttingDown?.() &&
                 !wasAccepted()
               ) {
@@ -489,11 +497,13 @@ export function createWorkerPlacementReclaim(options: WorkerPlacementReclaimOpti
                   reportPlacementTransition(onTransition, kept);
                   return kept;
                 }
+                if (isPairedDeviceEnvironment(environments.get(current.environmentId))) {
+                  error = await explainUnfinishedSave(options, current, error);
+                }
               }
-              await cancelUnstagedFailedReclaim(
-                error instanceof WorkerWorkspaceFinalFenceError &&
-                  error.reclaimDisposition === "retry",
-              ).catch(() => undefined);
+              await cancelUnstagedFailedReclaim(isRetryableWorkspaceFenceError(failure)).catch(
+                () => undefined,
+              );
               const pendingReclaimResult = await findPendingWorkerWorkspaceResult(
                 placements,
                 reclaimClaim,

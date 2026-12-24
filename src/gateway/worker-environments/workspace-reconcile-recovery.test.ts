@@ -323,10 +323,8 @@ describe("worker workspace reconciliation recovery", () => {
     await recoverWorkerWorkspaceReconciliation({ root: local, journal: journal! });
 
     await fs.rm(path.join(local, "file.txt"));
-    await expect(
-      recoverWorkerWorkspaceReconciliation({ root: local, journal: journal! }),
-    ).rejects.toThrow("workspace changed while cloud recovery was pending");
-    await expect(fs.access(path.join(local, "file.txt"))).rejects.toThrow();
+    await recoverWorkerWorkspaceReconciliation({ root: local, journal: journal! });
+    await expect(fs.readFile(path.join(local, "file.txt"), "utf8")).resolves.toBe("base");
   });
 
   it.each([
@@ -366,6 +364,35 @@ describe("worker workspace reconciliation recovery", () => {
     await recoverWorkerWorkspaceReconciliation({ root: local, journal });
     await expectWorkspaceFiles(local, baseFiles);
     await expect(fs.access(path.join(local, "added.pdf"))).rejects.toThrow();
+  });
+
+  it("undoes a failed apply that left a cut-off file behind", async () => {
+    await gitInit(local);
+    const baseFiles = { "a.txt": Buffer.from("old a"), "b.txt": Buffer.from("old b") };
+    await writeWorkspaceFiles(local, baseFiles);
+    const base = await manifestFor(local);
+    await writeWorkspaceFiles(staged, {
+      "a.txt": Buffer.from("new a"),
+      "b.txt": Buffer.from("new b, much longer"),
+    });
+    const abort = vi.fn();
+
+    await expect(
+      applyWorkspace({
+        root: local,
+        stagingRoot: staged,
+        base,
+        current: await manifestFor(staged),
+        abort,
+        publishAcceptedManifest: async () => {
+          await fs.truncate(path.join(local, "b.txt"), 6);
+          throw new Error("disk full");
+        },
+      }),
+    ).rejects.toThrow("disk full");
+
+    expect(abort).toHaveBeenCalledOnce();
+    await expectWorkspaceFiles(local, baseFiles);
   });
 
   it("ignores derived paths in a journal created before the exclusion", async () => {

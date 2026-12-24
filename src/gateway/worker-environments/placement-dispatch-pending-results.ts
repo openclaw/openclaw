@@ -25,7 +25,10 @@ import {
 } from "./session-workspace.js";
 import { WorkerTunnelOwnerDisconnectedError } from "./tunnel-contract.js";
 import { boundedWorkerError } from "./worker-error.js";
-import { verifyReconciledWorkspaceFinal } from "./workspace-finalize.js";
+import {
+  isRetryableWorkspaceFenceError,
+  verifyReconciledWorkspaceFinal,
+} from "./workspace-finalize.js";
 import { recoverWorkerWorkspaceReconciliation } from "./workspace-reconcile.js";
 import {
   adoptReclaimedWorkspaceHistory,
@@ -689,6 +692,7 @@ export async function recoverPendingWorkspaceResults(
                 pendingPlacement.state === "draining" &&
                 !projection.moves.has(pending.sessionId) &&
                 !(error instanceof WorkerTunnelOwnerDisconnectedError) &&
+                !isRetryableWorkspaceFenceError(error) &&
                 !deps.isShuttingDown?.() &&
                 (await keepUnsavedDeviceWorkspace(deps, {
                   placement: pendingPlacement,
