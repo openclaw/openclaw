@@ -687,18 +687,18 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
             policy?.methodEnabled !== undefined)))
         ? undefined
         : capturedSharedGeneration;
+    let secretChanged = false;
     if (sharedGeneration !== undefined) {
       if (!context.sharedGatewaySessionGenerationState) {
         throw new GatewayOperatorAccessUnavailableError();
       }
       if (context.sharedGatewaySessionGenerationState.requiredGeneration !== sharedGeneration) {
-        if (
+        secretChanged =
           !principal &&
-          (prepared.ingressAuth.mode === "token" || prepared.ingressAuth.mode === "password")
-        ) {
-          throw new GatewaySecretChangedRefusal();
+          (prepared.ingressAuth.mode === "token" || prepared.ingressAuth.mode === "password");
+        if (!secretChanged) {
+          refuse();
         }
-        refuse();
       }
     }
     if (
@@ -719,7 +719,16 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
         refuse();
       }
     }
-    if (device && live) {
+    if (device && secretChanged) {
+      if (
+        !paired ||
+        paired.deviceId !== device.deviceId ||
+        !listApprovedPairedDeviceRoles(paired).includes("operator") ||
+        paired.tokens?.operator?.revokedAtMs
+      ) {
+        refuse();
+      }
+    } else if (device && live) {
       if (
         !isPairedDeviceTokenIdentityCurrent(paired ?? null, "operator", device, []) &&
         (!paired ||
@@ -820,6 +829,9 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
       if (access) {
         grant = access.gatewayAccessGrant;
       }
+    }
+    if (secretChanged) {
+      throw new GatewaySecretChangedRefusal();
     }
     const role = structuredClone(
       profile

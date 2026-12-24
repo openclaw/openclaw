@@ -2732,6 +2732,9 @@ it("turns a chat-made automation back on only for its owner after the Gateway se
         const removedDevice = await createInChat(
           await signIn(ownerId, { device: pairedOperator() }),
         );
+        const removedDeviceAndSecret = await createInChat(
+          await signIn(ownerId, { device: pairedOperator(), sharedGeneration: "old-generation" }),
+        );
         const saved = await createInChat(
           await signIn(ownerId, {
             sharedGeneration: "old-generation",
@@ -2795,11 +2798,16 @@ it("turns a chat-made automation back on only for its owner after the Gateway se
         });
 
         expectDefined(await admit(removedDevice.id), "paired device admission").release();
+        await expect(admit(removedDeviceAndSecret.id)).rejects.toThrow(
+          "OpenClaw's sign-in token or password changed",
+        );
         persistDevices(state.stateDir, [], "paired");
-        await expect(admit(removedDevice.id)).rejects.toThrow("operator authority");
-        await cron.update(removedDevice.id, { enabled: false });
-        await enable(ownerId, "new-generation", removedDevice.id);
-        await expect(admit(removedDevice.id)).rejects.toThrow("operator authority");
+        for (const { id } of [removedDevice, removedDeviceAndSecret]) {
+          await expect(admit(id)).rejects.toThrow("operator authority");
+          await cron.update(id, { enabled: false });
+          await enable(ownerId, "new-generation", id);
+          await expect(admit(id)).rejects.toThrow("operator authority");
+        }
       } finally {
         cron.stop();
         await scheduler.stop();
