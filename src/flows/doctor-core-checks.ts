@@ -1,4 +1,3 @@
-import { statSync } from "node:fs";
 import { formatRecoveryCommand } from "../cli/command-format.js";
 import {
   maybeRepairOwnedChromeExtensionNativeHosts,
@@ -26,10 +25,8 @@ import {
   collectCodexRuntimeCompatibilityWarnings,
   collectDisabledCodexPluginRouteIssues,
 } from "../commands/doctor/shared/codex-route-warnings.js";
-import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import { isDefaultInstallIdentity } from "../config/paths.js";
 import { hasAmbiguousGatewayAuthModeConfig } from "../gateway/auth-mode-policy.js";
-import { isAbortError } from "../infra/abort-signal.js";
 import type { SkillStatusEntry } from "../skills/discovery/status.js";
 import { acpAgentModelCheck } from "./doctor-acp-agent-model-check.js";
 import { finalConfigValidationCheck } from "./doctor-config-validation-check.js";
@@ -57,35 +54,24 @@ const GATEWAY_HEALTH_CHECK_ID = "core/doctor/gateway-health";
 const TELEGRAM_GENERAL_TOPIC_CONVERSATIONS_CHECK_ID =
   "core/doctor/telegram-general-topic-conversations";
 
+async function findRestorableConfigBackup(configPath?: string): Promise<string | undefined> {
+  const { createConfigIO } = await import("../config/io.factory.js");
+  const { findDoctorConfigRecoveryBackupPath } =
+    await import("../commands/doctor-config-preflight-legacy-config.js");
+  const snapshot = await createConfigIO({ configPath, observe: false }).readConfigFileSnapshot();
+  return findDoctorConfigRecoveryBackupPath(snapshot);
+}
+
 const gatewayConfigCheck: CoreHealthCheck = {
   id: "core/doctor/gateway-config",
   description: "openclaw.jsonc gateway block is set and unambiguous.",
   async detect(ctx) {
     const findings: HealthFinding[] = [];
     if (!ctx.cfg.gateway?.mode) {
-      let backupPath: string | undefined;
-      if (ctx.mode !== "lint") {
-        try {
-          const { createConfigIO } = await import("../config/io.factory.js");
-          const { findDoctorConfigRecoveryBackupPath } =
-            await import("../commands/doctor-config-preflight-legacy-config.js");
-          // Reading applies the config's env block, so keep it out of the live environment.
-          const env = cloneEnvWithPlatformSemantics(ctx.env ?? process.env);
-          const io = createConfigIO({ configPath: ctx.configPath, env, observe: false });
-          const snapshot = await io.readConfigFileSnapshot();
-          const readable = [".bak", ".last-good"].every(
-            (suffix) =>
-              statSync(`${snapshot.path}${suffix}`, { throwIfNoEntry: false })?.isFile() ?? true,
-          );
-          backupPath = readable
-            ? await findDoctorConfigRecoveryBackupPath(snapshot, env)
-            : undefined;
-        } catch (error) {
-          if (isAbortError(error)) {
-            throw error;
-          }
-        }
-      }
+      const backupPath =
+        ctx.mode === "lint"
+          ? undefined
+          : await findRestorableConfigBackup(ctx.configPath).catch(() => undefined);
       findings.push({
         checkId: "core/doctor/gateway-config",
         category: "fix-now",

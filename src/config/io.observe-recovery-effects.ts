@@ -103,14 +103,18 @@ export function createConfigBackupReadEffect(
     ignoreMissingPath(error);
     return null;
   };
+  const stat = createConfigRecoveryStatEffect(deps, backupPath);
   return {
     sync: () => {
       try {
-        return deps.fs.readFileSync(backupPath, "utf-8");
+        return stat.sync()?.isFile() === false ? null : deps.fs.readFileSync(backupPath, "utf-8");
       } catch (error) {
         return unavailable(error);
       }
     },
-    async: () => deps.fs.promises.readFile(backupPath, "utf-8").catch(unavailable),
+    async: async (...args) =>
+      (await stat.async(...args))?.isFile() === false
+        ? null
+        : deps.fs.promises.readFile(backupPath, "utf-8").catch(unavailable),
   };
 }

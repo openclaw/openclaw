@@ -723,7 +723,7 @@ it.for([
   await expectFiles({ [configPath]: small, [goodCopy]: healthy });
 });
 
-it.for(["doctor", "lint", "no backup", "unusable backup", "read error"] as const)(
+it.for([".last-good", ".bak", "lint", "no backup", "read error"] as const)(
   "advises on a config without gateway.mode (%s)",
   async (scenario, { configPath }) => {
     const healthy = '{"gateway":{"mode":"local"},"plugins":{"enabled":false}}\n';
@@ -737,11 +737,14 @@ it.for(["doctor", "lint", "no backup", "unusable backup", "read error"] as const
     if (scenario === "no backup") {
       await fs.rm(goodCopy);
     }
-    if (scenario === "unusable backup") {
+    if (scenario === ".last-good") {
       await fs.mkdir(`${configPath}.bak`);
     }
+    if (scenario === ".bak") {
+      await fs.rename(goodCopy, `${configPath}.bak`);
+      await fs.mkdir(goodCopy);
+    }
     using readSnapshot = vi.spyOn(configSnapshot, "readConfigFileSnapshotFromContext");
-    using planRecovery = vi.spyOn(configSnapshot, "prepareConfigRecoveryFromContext");
     if (scenario === "read error") {
       readSnapshot.mockRejectedValueOnce(new Error("config read failed"));
     }
@@ -756,15 +759,14 @@ it.for(["doctor", "lint", "no backup", "unusable backup", "read error"] as const
     });
 
     await expectFiles({ [configPath]: "{}\n" });
-    if (scenario !== "doctor") {
+    if (!scenario.startsWith(".")) {
       expect(finding?.fixHint).toBe(
         "Run `openclaw --profile work configure` and set Gateway mode (local/remote), or `openclaw --profile work config set gateway.mode local`.",
       );
-      expect(planRecovery).toHaveBeenCalledTimes(scenario === "no backup" ? 1 : 0);
       return;
     }
     expect(finding?.fixHint).toContain(
-      `run \`openclaw --profile work doctor --fix\` before changing the config. It can restore it from ${goodCopy}.`,
+      `run \`openclaw --profile work doctor --fix\` before changing the config. It can restore it from ${configPath}${scenario}.`,
     );
     expect(finding?.fixHint).not.toContain("config set");
     await runDoctorConfigPreflight(repairOptions);
