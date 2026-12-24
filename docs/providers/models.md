@@ -38,6 +38,7 @@ Pick a provider, authenticate, then set the default model as `provider/model`.
 - [MiniMax](/providers/minimax)
 - [Mistral](/providers/mistral)
 - [Moonshot AI (Kimi + Kimi Coding)](/providers/moonshot)
+- [Nodecode](/providers/nodecode)
 - [NovitaAI](/providers/novita)
 - [omp pass](/providers/stencil)
 - [OpenAI (API + Codex)](/providers/openai)
