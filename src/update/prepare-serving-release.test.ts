@@ -88,6 +88,7 @@ async function selectedRelease(failBuild = false) {
 }
 
 afterEach(async () => {
+  vi.unstubAllGlobals();
   await closeOpenClawStateDatabaseAsync();
   closeOpenClawStateDatabaseForTest();
 });
@@ -250,6 +251,33 @@ it.each([
       expect(registered).not.toContain(releaseRoot);
       await expect(fs.stat(releaseRoot)).rejects.toMatchObject({ code: "ENOENT" });
     }
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "finds npm beside the launcher's Node target when neither directory is on PATH",
+  async () => {
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+    vi.stubEnv("OPENCLAW_LAUNCHER_IPC", "1");
+    vi.stubEnv("PATH", path.join(root, "tmp"));
+    const link = path.join(root, "launcher-node");
+    await fs.symlink(await executable("node24", ""), link);
+    await executable("npm", `console.log(JSON.stringify({ version: "${servingVersion}" }));`);
+    vi.stubGlobal("process", Object.create(process, { argv0: { value: link } }));
+    const runningRoot = path.join(root, "package");
+    await fs.mkdir(runningRoot);
+    await writeFixtureFiles(runningRoot, {
+      "package.json": JSON.stringify({ name: "openclaw", version: servingVersion }),
+    });
+    openOpenClawStateDatabase({ env: process.env });
+    const { runId } = await createUpdateRunAsync({ trigger: "api" });
+    const result = await prepareUpdate({
+      runId,
+      runningRoot,
+      runningVersion: servingVersion,
+      channel: "stable",
+    });
+    expect(result).toEqual({ status: "current", version: servingVersion, pluginsChanged: false });
   },
 );
 

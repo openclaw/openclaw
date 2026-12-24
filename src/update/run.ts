@@ -18,6 +18,7 @@ import { gitCommandArgv } from "../infra/git-exec.js";
 import { resolveNodeNpm } from "../infra/node-npm.js";
 import { resolveNpmCommand } from "../infra/npm-command.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
+import { realpathOrResolve } from "../infra/path-existence.js";
 import type { UpdateChannel } from "../infra/update-channels.js";
 import { resolveUpdateInstallKind } from "../infra/update-check.js";
 import {
@@ -126,9 +127,10 @@ export async function prepareUpdate(params: {
   const deadline = Date.now() + timeoutMs;
   const remainingMs = () => Math.max(1, deadline - Date.now());
   const probeOptions = () => ({ timeoutMs: Math.min(10_000, remainingMs()) });
-  const { channel, sha } = params;
-  const { env = process.env, tag, requestedChannel } = params;
-  const node = params.node ?? resolveGatewayLauncherExecutable() ?? process.execPath;
+  const { channel, sha, env = process.env, tag, requestedChannel } = params;
+  // Look for npm beside the current target. execPath can name a retired symlink target.
+  const argv0 = resolveGatewayLauncherExecutable();
+  const node = params.node ?? (argv0 ? await realpathOrResolve(argv0) : process.execPath);
   const prefix = resolvePrefix(env);
   const recordStep = (step: UpdateRunStep) =>
     recordUpdateRunStepAsync(params.runId, step, { env }).then((r) => r && params.onProgress?.(r));
