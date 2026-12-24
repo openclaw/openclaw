@@ -9,12 +9,13 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
-import { withEnvAsync } from "openclaw/plugin-sdk/test-env";
+import { useSessionStoreTempDirs } from "openclaw/plugin-sdk/sqlite-runtime-testing";
+import { stopChildProcess, withEnvAsync } from "openclaw/plugin-sdk/test-env";
 import { awaitGateBeforeSettlement, withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
 import { WebSocketServer } from "openclaw/plugin-sdk/websocket-runtime";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
 import { fetchJson, withCdpSocket } from "../src/browser/cdp.helpers.js";
 import {
@@ -58,7 +59,6 @@ declare const chrome: {
 const runE2E =
   process.env.OPENCLAW_BROWSER_EXTENSION_E2E === "1" &&
   (process.platform === "linux" || process.platform === "darwin");
-const cleanups: Array<() => Promise<void>> = [];
 const STORE_ORIGIN = "chrome-extension://kcdjddhmeafeomebliikmbpblkmkfoig/";
 const nativeHostFixture = useNativeHostLaunchFixture();
 type Tab = { tabId?: string; targetId?: string; url?: string; webExtensionTabId?: number };
@@ -86,11 +86,20 @@ function required<T>(value: T | null | undefined, message: string): T {
   return value;
 }
 
-afterEach(async () => {
-  for (const cleanup of cleanups.splice(0).toReversed()) {
-    await cleanup().catch(() => undefined);
-  }
-});
+function createBrowserFixture() {
+  const resources = new AsyncDisposableStack();
+  const dirs = useSessionStoreTempDirs(
+    (removeRoots) =>
+      onTestFinished(async () => {
+        // The service and Chromium can still write through the profile. Retain
+        // the fixture if either fails to stop before SQLite teardown.
+        await resources.disposeAsync();
+        await removeRoots();
+      }),
+    "openclaw-extension-e2e-",
+  );
+  return { root: dirs.make(), resources };
+}
 
 async function waitForExtensionId(context: BrowserContext, extensionPath: string): Promise<string> {
   const browser = required(context.browser(), "Chromium browser connection unavailable");
@@ -179,16 +188,13 @@ describe.runIf(runE2E)("Chrome native bootstrap Chromium E2E", () => {
   it("pre-registers before the first native call, auto-pairs, and revokes a paused tab", async ({
     signal,
   }) => {
+    const { root, resources } = createBrowserFixture();
     const diagnostic = createBootstrapDiagnostic();
-    cleanups.push(async () => {
+    resources.defer(async () => {
       diagnostic.dispose();
       diagnostic.flush();
     });
-    const root = await fs.realpath(
-      await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-extension-e2e-")),
-    );
     const existingSessionProfile = "e2e-existing-session";
-    cleanups.push(async () => await fs.rm(root, { recursive: true, force: true }));
     const homeDir = path.join(root, "home");
     const stateDir = path.join(root, "custom-state");
     const configPath = path.join(root, "custom-config", "openclaw.json");
@@ -322,7 +328,7 @@ describe.runIf(runE2E)("Chrome native bootstrap Chromium E2E", () => {
         await new Promise<void>((resolve) => {
           gatewayServer.listen(gatewayPort, "127.0.0.1", resolve);
         });
-        cleanups.push(
+        resources.defer(
           async () =>
             await new Promise<void>((resolve) => {
               rpc.close();
@@ -335,7 +341,7 @@ describe.runIf(runE2E)("Chrome native bootstrap Chromium E2E", () => {
               });
             }),
         );
-        cleanups.push(stopBrowserControlService);
+        resources.defer(stopBrowserControlService);
         const browserEnv: NodeJS.ProcessEnv = {
           PATH: process.env.PATH,
           TMPDIR: process.env.TMPDIR,
@@ -353,7 +359,7 @@ describe.runIf(runE2E)("Chrome native bootstrap Chromium E2E", () => {
             args: ["--enable-unsafe-extension-debugging"],
           });
         let context = await launchChromium();
-        cleanups.push(async () => await context.close());
+        resources.defer(() => context.close());
         const installed = stableChromeExtensionDir(deps);
         const predictedId = generateChromeExtensionIdForPath(installed, process.platform);
         const expectedOrigins = [
@@ -499,7 +505,11 @@ describe.runIf(runE2E)("Chrome native bootstrap Chromium E2E", () => {
           summary: `running ${chromeExtensionManifest.version}; bundled ${chromeExtensionManifest.version} (match)`,
         });
         const uploadPage = await context.newPage();
-        cleanups.push(async () => await uploadPage.close());
+        resources.defer(async () => {
+          if (!uploadPage.isClosed()) {
+            await uploadPage.close();
+          }
+        });
         await uploadPage.goto(proofUrl);
         await uploadPage.evaluate(() => {
           const input = document.createElement("input");
@@ -532,7 +542,7 @@ describe.runIf(runE2E)("Chrome native bootstrap Chromium E2E", () => {
               DEFAULT_UPLOAD_DIR,
               `extension-upload-${Date.now()}-${size}.bin`,
             );
-            cleanups.push(async () => await fs.rm(file, { force: true }));
+            resources.defer(() => fs.rm(file, { force: true }));
             await fs.writeFile(file, Buffer.alloc(size, 7));
             const before = uploadPathHandoffs;
             const response = await dispatch("/hooks/file-chooser", {
@@ -880,10 +890,7 @@ describe.runIf(runE2E)("Chrome native bootstrap Chromium E2E", () => {
       ) => Promise<BrowserDispatchResponse>;
     }) => Promise<void>,
   ) {
-    const root = await fs.realpath(
-      await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-extension-relay-probe-")),
-    );
-    cleanups.push(async () => await fs.rm(root, { recursive: true, force: true }));
+    const { root, resources } = createBrowserFixture();
     const stateDir = path.join(root, "state");
     const token = relayTestKey(11);
     await fs.mkdir(path.join(stateDir, "credentials"), { recursive: true, mode: 0o700 });
@@ -898,11 +905,11 @@ describe.runIf(runE2E)("Chrome native bootstrap Chromium E2E", () => {
       browser: { profiles: { e2e: { driver: "extension" as const, cdpPort: relayPort } } },
     };
     setRuntimeConfigSnapshot(config, config);
-    cleanups.push(async () => clearRuntimeConfigSnapshot());
+    resources.defer(clearRuntimeConfigSnapshot);
     await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, async () => {
       if (topology === "borrowed") {
         const daemon = await runExtensionRelayDaemon({ port: relayPort });
-        cleanups.push(async () => {
+        resources.defer(async () => {
           daemon.stop();
           await daemon.done;
         });
@@ -911,7 +918,7 @@ describe.runIf(runE2E)("Chrome native bootstrap Chromium E2E", () => {
         await startBrowserControlServiceFromConfig(),
         "Browser control did not start",
       );
-      cleanups.push(stopBrowserControlService);
+      resources.defer(stopBrowserControlService);
       expect(state.extensionRelays?.get("e2e")?.ownership).toBe(topology);
       state.resolved.ssrfPolicy = { dangerouslyAllowPrivateNetwork: true };
       const cdpPort = await getFreePort();
@@ -931,9 +938,7 @@ describe.runIf(runE2E)("Chrome native bootstrap Chromium E2E", () => {
         ],
         { stdio: "ignore" },
       );
-      cleanups.push(async () => {
-        child.kill("SIGKILL");
-      });
+      resources.defer(() => stopChildProcess(child, 5_000, { force: true }));
       let browser: Browser | undefined;
       await vi.waitFor(
         async () => {

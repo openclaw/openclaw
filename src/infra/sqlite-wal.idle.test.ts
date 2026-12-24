@@ -591,6 +591,43 @@ describe("idle WAL checkpoint ticks", () => {
     },
   );
 
+  it.runIf(process.platform === "linux")(
+    "excludes sidecar inspection from checkpoint backoff and reclamation time",
+    () => {
+      const setElapsed = checkpointClock(sqliteSchedulerClock());
+      const { maintenance, writer, sibling, databasePath } = fixture({ checkpointIntervalMs: 0 });
+      const peer = maintain(sibling, { databasePath, checkpointIntervalMs: 0 });
+      const dirs: { readdirSync(pathname: fs.PathLike): string[] } = fs;
+      const read = dirs.readdirSync.bind(dirs);
+      let probes = 0;
+      const scan = vi.spyOn(dirs, "readdirSync").mockImplementation((pathname) => {
+        if (pathname === "/proc/self/fd") {
+          setElapsed(++probes * 3_000);
+        }
+        return read(pathname);
+      });
+      try {
+        const first = maintenance.maintainPeriodic?.({ ...tick, scheduled: true });
+        expect(first?.checkpoint?.health.state).toBe("complete");
+        expect(first?.deferred).toBeUndefined();
+        writer.exec("INSERT INTO events VALUES ('after-probe')");
+        const second = peer.maintainPeriodic?.({ ...tick, scheduled: true });
+        expect(second?.checkpoint?.health.state).toBe("complete");
+        expect(second?.deferred).toBeUndefined();
+        const result = maintenance.reclaimFreePages({
+          checkpointMode: "PASSIVE",
+          maxPages: 8,
+          yieldAfterCheckpointMs: 400,
+        });
+        expect(result.freePagesBefore).toBe(0);
+        expect(result.checkpointMs).toBe(0);
+        expect(probes).toBe(3);
+      } finally {
+        scan.mockRestore();
+      }
+    },
+  );
+
   it("arms slow-checkpoint backoff and returns deferred for scheduled worker maintainPeriodic calls", async () => {
     const clock = sqliteSchedulerClock();
     const setElapsed = checkpointClock(clock);
@@ -698,12 +735,21 @@ describe("idle WAL checkpoint ticks", () => {
     slowPassive = false;
     setElapsed(0);
     await clock.advanceBy(10_400);
+    if (process.platform === "linux") {
+      const dirs: { readdirSync(pathname: fs.PathLike): string[] } = fs;
+      const read = dirs.readdirSync.bind(dirs);
+      vi.spyOn(dirs, "readdirSync").mockImplementationOnce((dir) => {
+        setElapsed(3_000);
+        return read(dir);
+      });
+    }
     const recycled = maintenance.maintainPeriodic?.({ ...tick, scheduled: true });
     expect(recycled?.deferred).toBeUndefined();
     expect(modes).toEqual(["PASSIVE", "PASSIVE", "TRUNCATE"]);
 
     modes.length = 0;
     slowPassive = true;
+    setElapsed(0);
     simulatedWalBytes = EMERGENCY_SQLITE_WAL_BYTES;
     writer.exec("INSERT INTO events VALUES ('emergency-wal')");
     const emergencyResult = maintenance.maintainPeriodic?.({ ...tick, scheduled: true });

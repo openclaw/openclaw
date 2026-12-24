@@ -8,7 +8,7 @@ import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
 import { resolveExecutablePath } from "../infra/executable-path.js";
 import { pathLooksMutableForShellPayload } from "../infra/system-run-mutable-file-policy.js";
 import type { ProcessSupervisor } from "../process/supervisor/types.js";
-import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
+import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { wrapToolWithAbortSignal } from "./agent-tools.abort.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
@@ -62,9 +62,9 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     spawn.mockReset().mockImplementation(async (input) => runtimeManagedRun(input));
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     resetProcessRegistryForTests();
-    closeOpenClawStateDatabaseForTest();
+    await closeStateDatabaseForTest();
     vi.unstubAllEnvs();
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });

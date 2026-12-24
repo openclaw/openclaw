@@ -160,8 +160,13 @@ if (role === "worker") {
   const current = new DatabaseSync(databasePath);
   current.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;");
   current.prepare("INSERT INTO events VALUES (?)").run("current");
+  // Retain the native handle until the parent disconnects. Otherwise GC can
+  // checkpoint the replacement and remove its WAL before the byte comparison.
+  const disconnected = once(process, "disconnect");
   process.stdout.write("current-ready\n");
+  await disconnected;
+  current.close();
 }
-if (role !== "agent" && role !== "shared") {
+if (role === "worker" || role === "stale") {
   setInterval(() => {}, 1_000);
 }

@@ -112,31 +112,41 @@ export function detectSqliteWalSplitBrainSync(
   // descriptors even when both pathnames have their previously observed inodes.
   const paths = walSidecars(databasePath);
   const descriptors = readSyncUnlessMissing(() => fs.readdirSync(PROC_SELF_FD_PATH));
+  // An unrelated unreadable descriptor must not hide a later mismatch. Report
+  // the first failure only when no descriptor provided conclusive evidence.
+  let failure: { error: unknown } | undefined;
   for (const name of descriptors ?? []) {
-    const fd = path.join(PROC_SELF_FD_PATH, name);
-    const readLink = () => readSyncUnlessMissing(() => fs.readlinkSync(fd));
-    const link = readLink();
-    const sidecar = sidecarForLink(paths, link);
-    if (!sidecar) {
-      continue;
-    }
-    const descriptor = identity(fd);
-    if (!descriptor || readLink() !== link) {
-      continue;
-    }
-    let target: BigIntStats | undefined;
     try {
-      target = identity(sidecar);
+      const fd = path.join(PROC_SELF_FD_PATH, name);
+      const readLink = () => readSyncUnlessMissing(() => fs.readlinkSync(fd));
+      const link = readLink();
+      const sidecar = sidecarForLink(paths, link);
+      if (!sidecar) {
+        continue;
+      }
+      const descriptor = identity(fd);
+      if (!descriptor || readLink() !== link) {
+        continue;
+      }
+      let target: BigIntStats | undefined;
+      try {
+        target = identity(sidecar);
+      } catch (error) {
+        target = unavailableTarget(descriptor, error);
+      }
+      if (
+        isSqliteWalSidecarSplitBrain(descriptor, target) &&
+        sameFile(descriptor, identity(fd)) &&
+        readLink() === link
+      ) {
+        return mismatchEvent(databasePath, sidecar, descriptor, target);
+      }
     } catch (error) {
-      target = unavailableTarget(descriptor, error);
+      failure ??= { error };
     }
-    if (
-      isSqliteWalSidecarSplitBrain(descriptor, target) &&
-      sameFile(descriptor, identity(fd)) &&
-      readLink() === link
-    ) {
-      return mismatchEvent(databasePath, sidecar, descriptor, target);
-    }
+  }
+  if (failure) {
+    throw failure.error;
   }
   return undefined;
 }
@@ -146,43 +156,51 @@ export async function detectSqliteWalSplitBrain(
 ): Promise<SqliteWalSplitBrainEvent | undefined> {
   const descriptors = await readUnlessMissing(() => fs.promises.readdir(PROC_SELF_FD_PATH));
   const sidecarPaths = walSidecars(databasePath);
+  let failure: { error: unknown } | undefined;
   for (const descriptorName of descriptors ?? []) {
-    const descriptorPath = path.join(PROC_SELF_FD_PATH, descriptorName);
-    const linkedPath = await readUnlessMissing(() => fs.promises.readlink(descriptorPath));
-    if (linkedPath === undefined) {
-      continue;
+    try {
+      const descriptorPath = path.join(PROC_SELF_FD_PATH, descriptorName);
+      const linkedPath = await readUnlessMissing(() => fs.promises.readlink(descriptorPath));
+      if (linkedPath === undefined) {
+        continue;
+      }
+      const sidecarPath = sidecarForLink(sidecarPaths, linkedPath);
+      if (!sidecarPath) {
+        continue;
+      }
+      const descriptor = await readUnlessMissing(
+        () => promisify(fs.fstat)(Number(descriptorName), { bigint: true }),
+        true,
+      );
+      if (
+        descriptor === undefined ||
+        (await readUnlessMissing(() => fs.promises.readlink(descriptorPath))) !== linkedPath
+      ) {
+        continue;
+      }
+      const target = await fs.promises
+        .stat(sidecarPath, { bigint: true })
+        .catch((error: unknown) => unavailableTarget(descriptor, error));
+      if (!isSqliteWalSidecarSplitBrain(descriptor, target)) {
+        continue;
+      }
+      const current = await readUnlessMissing(
+        () => promisify(fs.fstat)(Number(descriptorName), { bigint: true }),
+        true,
+      );
+      if (
+        !sameFile(descriptor, current) ||
+        (await readUnlessMissing(() => fs.promises.readlink(descriptorPath))) !== linkedPath
+      ) {
+        continue;
+      }
+      return mismatchEvent(databasePath, sidecarPath, descriptor, target);
+    } catch (error) {
+      failure ??= { error };
     }
-    const sidecarPath = sidecarForLink(sidecarPaths, linkedPath);
-    if (!sidecarPath) {
-      continue;
-    }
-    const descriptor = await readUnlessMissing(
-      () => promisify(fs.fstat)(Number(descriptorName), { bigint: true }),
-      true,
-    );
-    if (
-      descriptor === undefined ||
-      (await readUnlessMissing(() => fs.promises.readlink(descriptorPath))) !== linkedPath
-    ) {
-      continue;
-    }
-    const target = await fs.promises
-      .stat(sidecarPath, { bigint: true })
-      .catch((error: unknown) => unavailableTarget(descriptor, error));
-    if (!isSqliteWalSidecarSplitBrain(descriptor, target)) {
-      continue;
-    }
-    const current = await readUnlessMissing(
-      () => promisify(fs.fstat)(Number(descriptorName), { bigint: true }),
-      true,
-    );
-    if (
-      !sameFile(descriptor, current) ||
-      (await readUnlessMissing(() => fs.promises.readlink(descriptorPath))) !== linkedPath
-    ) {
-      continue;
-    }
-    return mismatchEvent(databasePath, sidecarPath, descriptor, target);
+  }
+  if (failure) {
+    throw failure.error;
   }
   return undefined;
 }

@@ -481,14 +481,10 @@ function configureSqliteWalMaintenanceInternal(
     const shared = getSqliteDatabaseAdmission(db, checkpointStateKey, { retainedOnly: true });
     return shared ? new BigInt64Array(shared) : undefined;
   };
-  const runCheckpoint = (
+  const runInspectedCheckpoint = (
     mode: SqliteWalCheckpointMode,
     checkpointOptions?: { quiet?: boolean },
-    inspected = false,
   ) => {
-    if (!inspected) {
-      sidecars.check();
-    }
     const completed = checkpointOwner.checkpoint(mode, checkpointOptions);
     // Never wait for another worker after SQLite has finished. A peer completion
     // can end a yield without marking a write revision clean for idle ticks.
@@ -497,6 +493,11 @@ function configureSqliteWalMaintenanceInternal(
       Atomics.add(state, CHECKPOINT_COUNT, 1n);
     }
     return completed;
+  };
+
+  const runCheckpoint = (mode: SqliteWalCheckpointMode) => {
+    sidecars.check();
+    return runInspectedCheckpoint(mode);
   };
 
   const runMaintenance = (operation: () => boolean): boolean => {
@@ -518,7 +519,12 @@ function configureSqliteWalMaintenanceInternal(
     let failure: { error: unknown } | undefined;
     runMaintenance(() => {
       try {
-        result = reclaimSqliteWalFreePages(db, runCheckpoint, reclaimOptions);
+        result = reclaimSqliteWalFreePages(
+          db,
+          runInspectedCheckpoint,
+          reclaimOptions,
+          sidecars.check,
+        );
         return result.checkpointCompleted;
       } catch (error) {
         failure = { error };
@@ -615,21 +621,16 @@ function configureSqliteWalMaintenanceInternal(
       }
       yielded = undefined;
     }
-    let leaseChecked = inspected === "lease";
-    const runTickCheckpoint = (mode: SqliteWalCheckpointMode) => {
-      // Only the first checkpoint may reuse the synchronous admission probe.
-      const checked = inspected === true || leaseChecked;
-      leaseChecked = false;
-      return runCheckpoint(mode, { quiet }, checked);
-    };
     let deferred = false;
     let truncateDeferred = false;
     const completed = runMaintenance(() => {
       let checkpointed: boolean;
       let startedAt: number | undefined;
-      const admitMaintenance = (stage: "transaction" | "commit") => {
+      // Only charge SQLite work to backoff. A slow admission or descriptor scan
+      // says nothing about the cost of the checkpoint or its next TRUNCATE.
+      const excludeWait = (wait: () => void) => {
         const waitingAt = startedAt === undefined ? undefined : readProcessTimeMs();
-        admit?.(stage);
+        wait();
         if (isScheduled) {
           const grantedAt = readProcessTimeMs();
           startedAt =
@@ -638,20 +639,38 @@ function configureSqliteWalMaintenanceInternal(
               : startedAt + (grantedAt - waitingAt);
         }
       };
+      const admitMaintenance = (stage: "transaction" | "commit") =>
+        excludeWait(() => admit?.(stage));
+      let leaseChecked = inspected === "lease";
+      const beforeCheckpoint = () => {
+        // Only the first checkpoint may reuse the synchronous admission probe.
+        if (inspected !== true && !leaseChecked) {
+          excludeWait(sidecars.check);
+        }
+        leaseChecked = false;
+      };
+      const runTickCheckpoint = (mode: SqliteWalCheckpointMode) =>
+        runInspectedCheckpoint(mode, { quiet });
       if (checkpointOnly) {
         admitMaintenance("transaction");
+        beforeCheckpoint();
         checkpointed = runTickCheckpoint("PASSIVE");
       } else {
-        const reclaimed = reclaimSqliteWalFreePages(db, runTickCheckpoint, {
-          checkpointMode: request.checkpointMode,
-          maxPages: request.maxPages,
-          yieldAfterCheckpointMs:
-            scheduledPassive && !isEmergency && request.continuation === true
-              ? SLOW_SQLITE_WAL_CHECKPOINT_MS
-              : undefined,
-          beforeMutation: () => admitMaintenance("transaction"),
-          onCommit: () => admitMaintenance("commit"),
-        });
+        const reclaimed = reclaimSqliteWalFreePages(
+          db,
+          runTickCheckpoint,
+          {
+            checkpointMode: request.checkpointMode,
+            maxPages: request.maxPages,
+            yieldAfterCheckpointMs:
+              scheduledPassive && !isEmergency && request.continuation === true
+                ? SLOW_SQLITE_WAL_CHECKPOINT_MS
+                : undefined,
+            beforeMutation: () => admitMaintenance("transaction"),
+            onCommit: () => admitMaintenance("commit"),
+          },
+          beforeCheckpoint,
+        );
         checkpointed = reclaimed.checkpointCompleted;
         if (
           checkpointed &&
@@ -683,7 +702,10 @@ function configureSqliteWalMaintenanceInternal(
           truncateDeferred = true;
         } else {
           admitMaintenance("transaction");
-          runWithSqliteBusyTimeout(db, 0, () => runTickCheckpoint("TRUNCATE"));
+          runWithSqliteBusyTimeout(db, 0, () => {
+            beforeCheckpoint();
+            return runTickCheckpoint("TRUNCATE");
+          });
         }
       }
       if (startedAt !== undefined) {

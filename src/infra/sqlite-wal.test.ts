@@ -598,6 +598,41 @@ describe("sqlite WAL maintenance", () => {
   );
 
   it.runIf(process.platform === "linux").each(["scheduled", "synchronous"])(
+    "finds a later mismatch after a denied %s descriptor lookup",
+    async (mode) => {
+      const databasePath = resources.file();
+      const sidecarPath = `${databasePath}-shm`;
+      const fd = fs.openSync(sidecarPath, "wx");
+      try {
+        const descriptors = ["0", String(fd)];
+        const denied = Object.assign(new Error("unreadable descriptor"), { code: "EACCES" });
+        const scan = async () => {
+          if (mode === "scheduled") {
+            vi.spyOn(directoryFs, "readdir").mockResolvedValueOnce(descriptors);
+            vi.spyOn(fs.promises, "readlink").mockRejectedValueOnce(denied);
+            return detectSqliteWalSplitBrain(databasePath);
+          }
+          const syncFs: { readdirSync(pathname: fs.PathLike): string[] } = fs;
+          vi.spyOn(syncFs, "readdirSync").mockReturnValueOnce(descriptors);
+          vi.spyOn(fs, "readlinkSync").mockImplementationOnce(() => {
+            throw denied;
+          });
+          return detectSqliteWalSplitBrainSync(databasePath);
+        };
+        await expect(scan()).rejects.toBe(denied);
+        fs.unlinkSync(sidecarPath);
+        await expect(scan()).resolves.toMatchObject({
+          databasePath,
+          sidecarPath,
+          descriptorInode: fs.fstatSync(fd, { bigint: true }).ino.toString(),
+        });
+      } finally {
+        fs.closeSync(fd);
+      }
+    },
+  );
+
+  it.runIf(process.platform === "linux").each(["scheduled", "synchronous"])(
     "retains evidence of an unlink when the %s target lookup is denied",
     async (mode) => {
       const databasePath = resources.file();
@@ -980,7 +1015,9 @@ describe("sqlite WAL maintenance", () => {
         if (fs.existsSync(staleCloseMarker)) {
           throw new Error(`Stale connection reached ${fs.readFileSync(staleCloseMarker, "utf8")}`);
         }
-        expect(snapshot().every((file, index) => file.equals(before[index]))).toBe(true);
+        for (const [index, file] of snapshot().entries()) {
+          expect(file.equals(expectDefined(before[index], "original SQLite file"))).toBe(true);
+        }
         const fatalEvents = stale
           .stderr()
           .split("\n")
