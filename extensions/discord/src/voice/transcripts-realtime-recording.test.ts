@@ -34,6 +34,22 @@ defineDiscordVoiceTests((harness) => {
   } = harness;
   const fixture = createDiscordRecordingFixture(harness);
 
+  it("records the assistant final separately from batch-transcribed participant speech", async () => {
+    const f = await fixture("bidi");
+    await startTranscripts(f.manager, f.sink);
+    await f.audio(OWNER, 1);
+    const provider = lastRealtimeBridgeParams();
+    provider.onTranscript?.("assistant", "Part", false);
+    provider.onTranscript?.("assistant", " ", true);
+    provider.onTranscript?.("assistant", "The answer.", true);
+    await stopTranscripts();
+    provider.onTranscript?.("assistant", "After stop.", true);
+    expect(f.sink.mock.calls.map(([u]) => u.text)).toEqual([expect.any(String), "The answer."]);
+    expect(f.sink).toHaveBeenLastCalledWith(
+      expect.objectContaining({ speaker: { id: "assistant", label: "Assistant" }, final: true }),
+    );
+  });
+
   it.each(["resolve", "reject", "synchronous"] as const)(
     "retains final recording through provider close (%s) before completing leave",
     async (completion) => {

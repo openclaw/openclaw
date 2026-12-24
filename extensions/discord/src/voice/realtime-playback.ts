@@ -497,25 +497,26 @@ export class DiscordRealtimePlayback<TState> {
     );
   }
 
-  suppressDuplicateControlSpeech(text: string): void {
+  suppressDuplicateControlSpeech(text: string): boolean {
     const recent = this.lastControlSpeech;
     if (!recent) {
-      return;
+      return false;
     }
     if (Date.now() - recent.sentAt > DISCORD_REALTIME_CONTROL_SPEECH_DEDUPE_MS) {
       this.lastControlSpeech = undefined;
-      return;
+      return false;
     }
     if (normalizeControlSpeechText(text) !== recent.normalizedText) {
-      return;
+      return false;
     }
     recent.assistantTranscriptCount += 1;
     if (recent.assistantTranscriptCount <= 1) {
-      return;
+      return false;
     }
     this.params.harness.handleBargeIn({ audioPlaybackActive: true, force: true }, () =>
       this.clearOutputAudio("duplicate-active-run-control"),
     );
+    return true;
   }
 
   resetProviderContinuity(reason: string): void {

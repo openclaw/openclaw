@@ -30,6 +30,7 @@ import {
 } from "./realtime-recording.js";
 import { resolveDiscordRealtimeSpeakerConfig } from "./realtime-speaker-config.js";
 import { DiscordRealtimeTurns } from "./realtime-turns.js";
+import { publishRecordingUtterance } from "./recording-utterance.js";
 import type {
   DiscordVoiceMode,
   VoiceRealtimeAgentTurnParams,
@@ -63,6 +64,7 @@ export class DiscordRealtimeSpeakerSession {
   private readonly playback: DiscordRealtimePlayback<AgentProxyConsultState>;
   private readonly turns: DiscordRealtimeTurns;
   private readonly consults: DiscordRealtimeConsults;
+  private replyCapture: VoiceSessionEntry["transcripts"];
   private readonly recording: DiscordRealtimeRecording;
   private lifecycle: {
     status: "inactive" | "starting" | "active" | "closing" | "stopped";
@@ -278,7 +280,18 @@ export class DiscordRealtimeSpeakerSession {
         }
         this.markProviderGenerationObserved();
         if (isFinal && role === "assistant") {
-          this.playback.suppressDuplicateControlSpeech(text);
+          const suppressed = this.playback.suppressDuplicateControlSpeech(text);
+          const capture = this.replyCapture;
+          if (!suppressed && this.outputEnabled && text.trim() && capture?.isCurrent()) {
+            void this.trackOperation(async () => {
+              await publishRecordingUtterance(
+                capture,
+                this.params.entry,
+                { id: "assistant", label: "Assistant" },
+                { text: text.trim(), startedAt: Date.now() },
+              );
+            }).catch(() => logger.warn("discord voice: assistant transcript publication failed"));
+          }
         }
         if (role !== "user") {
           return;
@@ -413,6 +426,7 @@ export class DiscordRealtimeSpeakerSession {
       throw new Error("Discord realtime speaker input is closed");
     }
     const turn = this.turns.beginSpeakerTurn(context, userId);
+    this.replyCapture = undefined;
     if (recordingInput) {
       this.recording.attach(recordingInput, { id: userId, label: context.speakerLabel });
     }
@@ -421,6 +435,7 @@ export class DiscordRealtimeSpeakerSession {
       sendInputAudio: (audio, receipt) => {
         if (!closed) {
           recordingInput?.submit(receipt);
+          this.replyCapture = recordingInput?.eligible ? receipt?.capture : undefined;
           this.lastActivityAt = Date.now();
           turn.sendInputAudio(audio);
         }
@@ -640,6 +655,7 @@ export class DiscordRealtimeSpeakerSession {
       this.lifecycle.status = "starting";
     }
     this.providerContinuityEpoch += 1;
+    this.replyCapture = undefined;
     this.recording.close();
     this.consults.resetProviderContinuity();
     this.turns.resetProviderContinuity();
