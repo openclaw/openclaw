@@ -322,6 +322,23 @@ describe("runRemoteGatewayInferenceOnboarding", () => {
     );
   });
 
+  it("waits until the saved settings are active on the Gateway", async () => {
+    let verifyAttempts = 0;
+    const call = vi.fn(async (options: CallGatewayCliOptions) =>
+      options.method === "openclaw.setup.verify" && ++verifyAttempts === 1
+        ? { ok: false, status: "unavailable", error: "saved but not active yet" }
+        : setupReply(options),
+    );
+    await runWithGatewayMocks({
+      callGateway: asGatewayCall(call),
+      runGuidedOnboarding: async (_options, runtime, deps) => {
+        const result = await deps?.activate?.({ kind: "claude-cli", surface: "cli", runtime });
+        expect(result).toMatchObject({ ok: true, modelRef: "claude-cli/opus" });
+      },
+    });
+    expect(verifyAttempts).toBe(2);
+  });
+
   it.each(["accept", "decline", "cancel"] as const)(
     "relays saved replacement confirmation through the Gateway wizard: %s",
     async (choice) => {

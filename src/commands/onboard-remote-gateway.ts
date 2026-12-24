@@ -235,7 +235,12 @@ export async function runRemoteGatewayInferenceOnboarding(
             }
           },
         });
-        if (!restartBootId || verification.ok || verification.status !== "unavailable") {
+        // Saved settings take a moment to become active, also without a restart.
+        if (
+          verification.ok ||
+          verification.status !== "unavailable" ||
+          (!restartBootId && performance.now() >= restartDeadline)
+        ) {
           const requestedModelRef = params.modelRef || undefined;
           const requestedModelTarget = params.modelTarget || undefined;
           if (activation.modelTarget !== requestedModelTarget) {
