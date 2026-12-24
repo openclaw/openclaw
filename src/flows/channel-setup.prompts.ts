@@ -60,9 +60,15 @@ export async function maybeConfigureCommandOwner(params: {
             .map(({ id, label }) => ({ value: id, label })),
         });
   const channel = channels.find(({ id }) => id === channelId)!;
+  const allowFrom = getChannelSetupPlugin(channel.id)?.config.resolveAllowFrom?.({
+    cfg,
+    accountId: channel.accountId,
+  });
+  const onlySender = allowFrom?.length === 1 ? String(allowFrom[0]) : "*";
   const id = (
     await prompter.text({
       message: t("wizard.channels.commandOwnerUserId", { label: channel.label }),
+      ...(onlySender === "*" ? {} : { initialValue: onlySender }),
       validate: (value) =>
         !value.trim() || /[\s*]/.test(value.trim())
           ? t("wizard.channels.commandOwnerInvalidId")

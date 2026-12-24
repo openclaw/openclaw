@@ -18,15 +18,14 @@ const t = createSetupTranslator();
 
 const channel = "telegram" as const;
 
+export const TELEGRAM_BOTFATHER_URL = "https://t.me/BotFather?startapp";
+
 export function getTelegramTokenHelpLines(): string[] {
   return [
-    t("wizard.telegram.tokenHelpOpenBotFather"),
+    t("wizard.telegram.tokenHelpOpenBotFather", { url: TELEGRAM_BOTFATHER_URL }),
+    t("wizard.telegram.tokenHelpCreate"),
     t("wizard.telegram.tokenHelpNewBot"),
-    t("wizard.telegram.tokenHelpCopyToken"),
-    t("wizard.telegram.tokenHelpWebApp", { url: "https://t.me/BotFather?startapp" }),
-    t("wizard.telegram.tokenEnvTip"),
     t("wizard.channels.docs", { link: formatDocsLink("/channels/telegram") }),
-    t("wizard.telegram.website", { url: "https://openclaw.ai" }),
   ];
 }
 

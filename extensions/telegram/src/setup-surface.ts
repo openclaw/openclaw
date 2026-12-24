@@ -16,12 +16,14 @@ import { formatDocsLink } from "openclaw/plugin-sdk/setup-tools";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { inspectTelegramAccount } from "./account-inspect.js";
 import { listTelegramAccountIds, mergeTelegramAccountConfig } from "./accounts.js";
+import { linkTelegramOwner, showTelegramLink } from "./owner-link.js";
 import type { TelegramProbe } from "./probe.js";
 import {
   applyTelegramAllowFrom,
   getTelegramTokenHelpLines,
   getTelegramUserIdHelpLines,
   parseTelegramAllowFromId,
+  TELEGRAM_BOTFATHER_URL,
 } from "./setup-core.js";
 import {
   buildTelegramDmAccessWarningLines,
@@ -87,10 +89,17 @@ export const telegramSetupWizard: ChannelSetupWizard = {
           inspectTelegramAccount({ cfg, accountId: resolvedAccountId }).configured,
       ),
   }),
-  prepare: async ({ cfg, accountId, credentialValues }) => ({
-    cfg: ensureTelegramDefaultGroupMentionGate(cfg, accountId),
-    credentialValues,
-  }),
+  prepare: async ({ cfg, accountId, credentialValues, prompter }) => {
+    const { configured, token } = inspectTelegramAccount({ cfg, accountId });
+    if (!configured) {
+      await showTelegramLink(prompter, TELEGRAM_BOTFATHER_URL);
+    }
+    const previousToken = token || (configured ? await resolveSavedToken(cfg, accountId) : "");
+    return {
+      cfg: ensureTelegramDefaultGroupMentionGate(cfg, accountId),
+      credentialValues: { ...credentialValues, previousToken },
+    };
+  },
   credentials: [
     defineTokenCredential({
       inputKey: "token",
@@ -169,6 +178,23 @@ export const telegramSetupWizard: ChannelSetupWizard = {
       }
       token = replacement.resolvedValue;
       next = patchBotToken({ cfg, accountId, patch: { botToken: replacement.value } });
+    }
+    if (
+      token &&
+      bot?.username &&
+      token !== credentialValues.previousToken &&
+      !account.allowFrom?.length &&
+      (account.dmPolicy ?? "pairing") === "pairing"
+    ) {
+      const ownerId = await linkTelegramOwner({
+        token,
+        botUsername: bot.username,
+        connection,
+        prompter,
+      });
+      if (ownerId) {
+        next = applyTelegramAllowFrom(next, accountId, [ownerId]);
+      }
     }
     if (shouldShowTelegramDmAccessWarning(account)) {
       await prompter.note(
