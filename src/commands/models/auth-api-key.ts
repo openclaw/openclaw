@@ -9,7 +9,6 @@ import {
   ensureAuthProfileStoreWithoutExternalProfilesAsync,
   externalCliDiscoveryForProviderAuth,
   isProfileInCooldown,
-  resolveAuthProfileOrder,
   resolvePersistedAuthProfileOwnerAgentDirAsync,
 } from "../../agents/auth-profiles.js";
 import {
@@ -169,7 +168,11 @@ export async function saveModelProviderApiKey(params: {
     (candidate) => candidate.agentId !== normalizeAgentId(params.agentId),
   );
   const store = await ensureAuthProfileStoreWithoutExternalProfilesAsync(params.agentDir);
-  const profileOrder = resolveAuthProfileOrder({ cfg: config, store, provider });
+  const { profileIds: profileOrder, hasExplicitOrder } = resolveAuthProfileOrderWithMetadata({
+    cfg: config,
+    store,
+    provider,
+  });
   const replaceableId = profileOrder.find((id) => {
     const credential = store.profiles[id];
     return credential?.type === "api_key" && !credential.keyRef;
@@ -177,6 +180,7 @@ export async function saveModelProviderApiKey(params: {
   const keepsAgentAccounts =
     entryBinding === undefined &&
     replaceableId === profileOrder[0] &&
+    (replaceableId !== undefined || !hasExplicitOrder) &&
     (await Promise.all(otherAgentStores.map(loadCandidateAuthProfileStoreAsync))).some((other) =>
       Object.values(other?.profiles ?? {}).some(
         (credential) => normalizeProviderId(credential.provider) === provider,
@@ -208,7 +212,9 @@ export async function saveModelProviderApiKey(params: {
           agentDir: params.agentDir,
           profileId,
         })
-      : params.agentDir;
+      : entryId
+        ? undefined
+        : params.agentDir;
   const overridesSharedKey = agentOnly && ownerDir === undefined;
   const agentDir = agentOnly ? params.agentDir : ownerDir;
   const localCandidates = !connectionId
@@ -296,12 +302,18 @@ export async function saveModelProviderApiKey(params: {
             "The provider connection changed during the key update. Reopen the connection and save the key again",
           );
         }
-        let next = applyAuthProfileConfig(current, {
-          ...current.auth?.profiles?.[profileId],
-          profileId,
-          provider,
-          mode: "api_key",
-        });
+        const listsProvider = Object.values(current.auth?.profiles ?? {}).some(
+          (profile) => normalizeProviderId(profile.provider) === provider,
+        );
+        let next =
+          keepsAgentAccounts && !listsProvider
+            ? current
+            : applyAuthProfileConfig(current, {
+                ...current.auth?.profiles?.[profileId],
+                profileId,
+                provider,
+                mode: "api_key",
+              });
         if (connectionId && id && next.models?.providers?.[id]) {
           next = {
             ...next,

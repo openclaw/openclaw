@@ -468,21 +468,36 @@ it("saves nothing for one agent when config binds the provider to a shared key",
 });
 
 it.each([
-  ["no key in the provider entry", undefined, "sample:shared"],
+  ["no key in the provider entry", undefined, "sample:manual"],
   ["no key in the provider entry and an own key under another name", undefined, "sample:own"],
-  ["the provider entry naming the shared key", "sample:shared", "sample:shared"],
-])("replaces the shared key and keeps an agent's own with %s", async (_, apiKey, ownId) => {
+  ["the provider entry naming the shared key", "sample:manual", "sample:manual"],
+  ["no shared key yet", undefined, "sample:manual"],
+])("saves the shared key and keeps an agent's own with %s", async (name, apiKey, ownId) => {
   const config = boundConfig(apiKey);
   severalAgents(config);
-  await seedKey("sample:shared", "shared-key");
+  if (name !== "no shared key yet") {
+    await seedKey("sample:manual", "shared-key");
+  }
   await seedKey(ownId, "reader-key", "reader");
   const target = { agentId: "main", agentDir: agentDir("main"), keepSharedKey: true };
   expect(await save("shared-key-2", undefined, target)).toMatchObject({
-    profileId: "sample:shared",
+    profileId: "sample:manual",
   });
-  expect(savedProfile("sample:shared", null)).toMatchObject({ key: "shared-key-2" });
+  expect(savedProfile("sample:manual", null)).toMatchObject({ key: "shared-key-2" });
   expect(profiles("reader")).toEqual({ [ownId]: keyCredential("reader-key") });
-  expect((await readConfig()).models).toEqual(config.models);
+  const cfg = await readConfig();
+  expect(cfg.models).toEqual(config.models);
+  const firstProfile = (id: string) =>
+    resolveAuthProfileOrder({
+      cfg,
+      store: ensureAuthProfileStoreWithoutExternalProfiles(agentDir(id)),
+      provider: "sample",
+    })[0];
+  expect([firstProfile("main"), firstProfile("writer"), firstProfile("reader")]).toEqual([
+    "sample:manual",
+    "sample:manual",
+    ownId,
+  ]);
 });
 
 it.each(["main", "main with its own directory", "sole agent", "explicit profile"])(
