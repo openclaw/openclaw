@@ -58,6 +58,31 @@ function rejectDirectoryAccess() {
   return directoryAccess.attempted;
 }
 
+it("reads shared ancestors once while protecting private workspace exclusions", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  const rootDir = path.join(state.root, "sandboxes");
+  const workspaceDir = path.join(rootDir, "shared-a4d26868");
+  const privateDir = path.join(rootDir, "private");
+  const foreignRoot = path.join(state.root, "foreign");
+  const foreignPaths = ["first", "second", "third"].map((name) => path.join(foreignRoot, name));
+  await Promise.all([privateDir, ...foreignPaths].map((dir) => fs.mkdir(dir, { recursive: true })));
+  const params = {
+    rootDir,
+    workspaceDir,
+    canonicalProtectedPaths: [privateDir, ...foreignPaths],
+    privateRoots: new Set([privateDir]),
+    assertCurrent: owner.assertCurrent,
+  };
+  using stats = vi.spyOn(fs, "stat");
+  const protect = await prepareSharedWorkspaceFilesProtection(params);
+  expect(protect).toBeDefined();
+  expect(
+    stats.mock.calls.filter(([value]) => path.resolve(String(value)) === path.resolve(foreignRoot)),
+  ).toHaveLength(1);
+  await protect!();
+  expect(await prepareSharedWorkspaceFilesProtection(params)).toBeUndefined();
+});
+
 it.each([false, true])(
   "keeps existing files pending until an operator chooses the separate workspace, private root %s",
   async (privateRoot) => {

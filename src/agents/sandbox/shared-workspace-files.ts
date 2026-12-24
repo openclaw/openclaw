@@ -20,6 +20,7 @@ import {
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
 import {
+  createSandboxHostPathIdentityReader,
   getSandboxHostIdentityKey,
   getSandboxHostPathPolicyKey,
   isSandboxHostPathInside,
@@ -127,10 +128,11 @@ export async function prepareSharedWorkspaceFilesProtection(params: {
   }
   const protectedPaths: string[] = [];
   const rootAliases: string[] = [];
+  const readIdentity = createSandboxHostPathIdentityReader();
   for (const value of params.canonicalProtectedPaths) {
-    if (await sameSandboxHostPath(value, rootDir)) {
+    if (await sameSandboxHostPath(value, rootDir, readIdentity)) {
       rootAliases.push(value);
-    } else if (await isSandboxHostPathInside(rootDir, value)) {
+    } else if (await isSandboxHostPathInside(rootDir, value, undefined, readIdentity)) {
       protectedPaths.push(value);
     }
   }

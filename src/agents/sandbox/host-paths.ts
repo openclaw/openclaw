@@ -109,14 +109,31 @@ export function getSandboxHostIdentityKey(identity: { dev: bigint; ino: bigint }
   return `${identity.dev}:${identity.ino}`;
 }
 
-export async function sameSandboxHostPath(left: string, right: string): Promise<boolean> {
+function readComparableIdentity(value: string) {
+  return readSandboxHostPathIdentity(value, true);
+}
+
+export function createSandboxHostPathIdentityReader() {
+  const identities = new Map<string, ReturnType<typeof readComparableIdentity>>();
+  return (value: string) => {
+    let identity = identities.get(value);
+    if (!identity) {
+      identity = readComparableIdentity(value);
+      identities.set(value, identity);
+    }
+    return identity;
+  };
+}
+
+export async function sameSandboxHostPath(
+  left: string,
+  right: string,
+  readIdentity = readComparableIdentity,
+): Promise<boolean> {
   if (normalizeSandboxHostPath(left) === normalizeSandboxHostPath(right)) {
     return true;
   }
-  const [first, second] = await Promise.all([
-    readSandboxHostPathIdentity(left, true),
-    readSandboxHostPathIdentity(right, true),
-  ]);
+  const [first, second] = await Promise.all([readIdentity(left), readIdentity(right)]);
   if (first && second) {
     return first.dev === second.dev && first.ino === second.ino;
   }
@@ -127,16 +144,17 @@ export async function isSandboxHostPathInside(
   root: string,
   value: string,
   mountRoot?: string,
+  readIdentity = readComparableIdentity,
 ): Promise<boolean> {
   if ((!mountRoot || isPathInside(mountRoot, root)) && isPathInside(root, value)) {
     return true;
   }
-  const expected = await readSandboxHostPathIdentity(root, true);
+  const expected = await readIdentity(root);
   if (!expected?.isDirectory() || !path.isAbsolute(value)) {
     return false;
   }
   for (let current = value; ; current = path.dirname(current)) {
-    const observed = await readSandboxHostPathIdentity(current, true);
+    const observed = await readIdentity(current);
     if (observed?.dev === expected.dev && observed.ino === expected.ino) {
       return true;
     }

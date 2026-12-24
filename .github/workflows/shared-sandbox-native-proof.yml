@@ -210,6 +210,26 @@ jobs:
           grep -F 'to have a length of' "$RUNNER_TEMP/podman-store-before.log"
           grep -F 'but got 1' "$RUNNER_TEMP/podman-store-before.log"
           node scripts/run-vitest.mjs src/agents/sandbox/shared-workspace-migration.test.ts --maxWorkers=1 -t 'uses one .* inventory without inspecting cutover generations|reuses immutable .* layouts while checking each fresh workspace admission|retains recovered Podman work if the native store changes'
+      - name: Prove bounded filesystem work and refreshed physical identities
+        shell: bash
+        run: |
+          set -euo pipefail
+          baseline=f0037fe8b6b336af5024bcc11a431fcc9f1a4bca
+          sources=(src/agents/sandbox/host-paths.ts src/agents/sandbox/shared-workspace-files.ts src/agents/sandbox/shared-workspace-migration.ts)
+          tests=(src/agents/sandbox/shared-workspace-files.test.ts src/agents/sandbox/shared-workspace-migration.test.ts)
+          cases='reads shared ancestors once|checks each physical .* bind identity once|reuses immutable .* layouts while checking each fresh workspace admission'
+          git cat-file -e "$baseline^{commit}" || git fetch --no-tags --depth=1 origin "$baseline"
+          git restore --source="$baseline" --worktree -- "${sources[@]}"
+          set +e
+          NO_COLOR=1 FORCE_COLOR=0 node scripts/run-vitest.mjs "${tests[@]}" --maxWorkers=1 -t "$cases" > "$RUNNER_TEMP/physical-identities-before.log" 2>&1
+          status=$?
+          set -e
+          git restore --source=HEAD --worktree -- "${sources[@]}"
+          cat "$RUNNER_TEMP/physical-identities-before.log"
+          test "$status" = 1
+          grep -F '5 failed' "$RUNNER_TEMP/physical-identities-before.log"
+          grep -F 'to have a length of' "$RUNNER_TEMP/physical-identities-before.log"
+          node scripts/run-vitest.mjs "${tests[@]}" --maxWorkers=1 -t "$cases|refreshes physical identities after retiring a runtime"
       - name: Prove recovery history before and after the fix
         shell: bash
         run: |
@@ -246,7 +266,7 @@ jobs:
           cat "$RUNNER_TEMP/work-count-before.log"
           test "$status" = 1
           grep -F 'expected true to be false' "$RUNNER_TEMP/work-count-before.log"
-          mount_sources=(src/agents/sandbox/host-paths.ts src/agents/sandbox/shared-workspace-migration.ts)
+          mount_sources=(src/agents/sandbox/host-paths.ts src/agents/sandbox/shared-workspace-files.ts src/agents/sandbox/shared-workspace-migration.ts)
           git cat-file -e "a6a69a3fe27ff34d088a9aca7f3d4498ae26818b^{commit}" || git fetch --no-tags --depth=1 origin a6a69a3fe27ff34d088a9aca7f3d4498ae26818b
           git restore --source=a6a69a3fe27ff34d088a9aca7f3d4498ae26818b --worktree -- "${mount_sources[@]}"
           set +e
