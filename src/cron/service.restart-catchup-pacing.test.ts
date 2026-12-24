@@ -127,25 +127,24 @@ describe("CronService restart catch-up with dynamic cadence", () => {
     expect(keepsLearning({ ...learning, sessionTarget: "main" })).toBe(false);
     expect(keepsLearning({ ...learning, sessionTarget: "session:agent:main:review" })).toBe(false);
   });
+  const productiveRun = () =>
+    vi.fn<CronServiceDeps["runIsolatedAgentJob"]>().mockImplementationOnce(async () => {
+      const summary = "Scribe status: on — 8 learned, 0 skipped, 0 incomplete, 12 remaining";
+      Object.assign(learningProgress.getStore()!, {
+        report: summary,
+        advanced: true,
+        remaining: 12,
+        incomplete: 0,
+      });
+      return { status: "ok", summary };
+    });
   it("does not retry an operator-stopped continuation", async () => {
     const { storePath } = await makeStorePath();
-    const run = vi
-      .fn<CronServiceDeps["runIsolatedAgentJob"]>()
-      .mockImplementationOnce(async () => {
-        const summary = "Scribe status: on — 8 learned, 0 skipped, 0 incomplete, 12 remaining";
-        Object.assign(learningProgress.getStore()!, {
-          report: summary,
-          advanced: true,
-          remaining: 12,
-          incomplete: 0,
-        });
-        return { status: "ok", summary };
-      })
-      .mockResolvedValue({
-        status: "error",
-        error: "stopped",
-        errorClassification: { kind: "aborted" },
-      });
+    const run = productiveRun().mockResolvedValue({
+      status: "error",
+      error: "stopped",
+      errorClassification: { kind: "aborted" },
+    });
     const cron = restartService(storePath, { runIsolatedAgentJob: run });
     try {
       await cron.start();
@@ -156,6 +155,33 @@ describe("CronService restart catch-up with dynamic cadence", () => {
       await cron.run(job.id, "due");
       expect(run).toHaveBeenCalledTimes(2);
       expect((await cron.readJob(job.id))?.state.nextRunAtMs).toBe(FIRST_RUN_AT + 24 * 60 * MINUTE);
+    } finally {
+      cron.stop();
+    }
+  });
+  it("retires a pending continuation on a target-only edit", async () => {
+    const { storePath } = await makeStorePath();
+    const run = productiveRun();
+    const runSessionEvent = vi
+      .fn<NonNullable<CronServiceDeps["runSessionEvent"]>>()
+      .mockResolvedValue({ status: "ok" });
+    const cron = restartService(storePath, {
+      runIsolatedAgentJob: run,
+      runSessionEvent,
+      defaultAgentId: "main",
+    });
+    try {
+      await cron.start();
+      const job = await cron.add(learning);
+      vi.setSystemTime(FIRST_RUN_AT);
+      await cron.run(job.id, "due");
+      expect((await cron.readJob(job.id))?.state.nextRunAtMs).toBe(FIRST_RUN_AT + 2000);
+      await cron.update(job.id, { sessionTarget: "session:agent:main:review" });
+      const edited = await cron.readJob(job.id);
+      vi.setSystemTime(FIRST_RUN_AT + 2000);
+      await cron.run(job.id, "due");
+      expect(runSessionEvent).not.toHaveBeenCalled();
+      expect(edited?.state.nextRunAtMs).toBe(FIRST_RUN_AT + 24 * 60 * MINUTE);
     } finally {
       cron.stop();
     }

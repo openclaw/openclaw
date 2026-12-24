@@ -12,18 +12,25 @@ export function settleLearningReport(result: CronJobExecutionResult, progress: L
   ) {
     return;
   }
-  const status = scribeStatusLine(result.summary ?? "");
-  if (status && status === progress.report) {
-    if (!progress.incomplete && progress.remaining === 0) {
-      return;
-    }
-    if (progress.advanced) {
-      result.nextCheck = { delayMs: progress.remaining ? MIN_REFIRE_GAP_MS : 30000 };
-      return;
-    }
+  const error = learningReportError(result.summary, progress);
+  if (error) {
+    result.status = "error";
+    result.error = error;
+  } else if (progress.remaining !== 0 || progress.incomplete) {
+    result.nextCheck = { delayMs: progress.remaining ? MIN_REFIRE_GAP_MS : 30000 };
   }
-  result.status = "error";
-  result.error = progress.incomplete
+}
+
+export function learningReportError(summary: string | undefined, progress: LearningProgress) {
+  const status = scribeStatusLine(summary ?? "");
+  if (
+    status &&
+    status === progress.report &&
+    (progress.advanced || (!progress.incomplete && progress.remaining === 0))
+  ) {
+    return undefined;
+  }
+  return progress.incomplete
     ? "Chat history is incomplete. Check Recent runs."
     : "Learning could not verify progress. Check Recent runs.";
 }
