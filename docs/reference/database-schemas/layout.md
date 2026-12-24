@@ -42,7 +42,13 @@ If OpenClaw reports that this file is damaged, follow these steps. Use the same 
 
 Here, stopping the Gateway also stops its container, and `--container` works only with a running one. Use one-off containers with the same mounts instead.
 
-With Docker Compose, run the commands in the folder of your deployment, with the same `-f` files. The commands take the state directory from `OPENCLAW_STATE_DIR` in the container, so they reach the volume or bind mount that your Gateway uses. If that variable is not set, or Doctor printed a path in another folder, put the folder from Doctor's message in place of `${OPENCLAW_STATE_DIR:?}/control`. Go to the next step only after a command succeeds.
+With Docker Compose, run the commands in the folder of your deployment. If you start the Gateway with options such as `-p`, `-f`, or `--env-file`, or with `COMPOSE_` variables, use the same ones in every `docker compose` command below. Otherwise Compose can select another deployment and its data. Before you change anything, check that this lists the container of the damaged Gateway:
+
+```bash
+docker compose ps --all openclaw-gateway
+```
+
+The commands take the state directory from `OPENCLAW_STATE_DIR` in the container, so they reach the volume or bind mount that your Gateway uses. If that variable is not set, or Doctor printed a path in another folder, put the folder from Doctor's message in place of `${OPENCLAW_STATE_DIR:?}/control`. Go to the next step only after a command succeeds.
 
 1. Stop the Gateway and move the damaged files to a new `damaged-<time>` folder next to them:
 
@@ -50,7 +56,10 @@ With Docker Compose, run the commands in the folder of your deployment, with the
    docker compose stop openclaw-gateway &&
      docker compose run --rm --no-deps --entrypoint sh openclaw-gateway -c '
        cd "${OPENCLAW_STATE_DIR:?}/control" &&
-       old="damaged-$(date +%s)" && mkdir "$old" && mv services.sqlite* "$old"/'
+       old="damaged-$(date +%s)" && mkdir "$old" &&
+       for file in services.sqlite services.sqlite-wal services.sqlite-shm services.sqlite-journal; do
+         if [ -e "$file" ]; then mv "$file" "$old"/ || exit 1; fi
+       done'
    ```
 
 2. Copy in a [verified backup](/cli/backup#restore-a-full-archive) of the file. Replace `/path/to/backup` with its folder on the host. The command does not overwrite an existing file:
