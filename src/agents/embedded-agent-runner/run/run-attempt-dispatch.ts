@@ -103,8 +103,8 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     runtime.providerRuntimeHandle,
   );
 
-  const { resumeAfterEngineCompaction, afterRepetition } = sessionPromptState.activePrompt;
-  delete sessionPromptState.activePrompt.resumeAfterEngineCompaction;
+  const { preserveActiveTurn, afterRepetition } = sessionPromptState.activePrompt;
+  delete sessionPromptState.activePrompt.preserveActiveTurn;
   delete sessionPromptState.activePrompt.afterRepetition;
 
   if (!input.startupStagesEmitted) {
@@ -157,7 +157,10 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
   }
   const preparedThinking =
     runtime.thinking.kind === "resolved"
-      ? prepareEmbeddedThinking(runtime.thinking.level, effectiveModel)
+      ? prepareEmbeddedThinking(
+          runtime.thinking.level,
+          runtime.projectThinkingLevel ?? effectiveModel,
+        )
       : undefined;
   const runtimePlan = buildAgentRuntimePlan({
     provider,
@@ -448,7 +451,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
         }
       : undefined;
   const attemptBase = {
-    ...(resumeAfterEngineCompaction && { resumeAfterEngineCompaction }),
+    ...(preserveActiveTurn && { preserveActiveTurn }),
     modelCallSequence: (runInput.modelCallSequence ??= { value: 0 }),
     projectMemoryBudget: runInput.projectMemoryBudget,
     bindWatchdogAttempt: attemptControls.bindWatchdogAttempt,
