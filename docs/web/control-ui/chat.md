@@ -74,7 +74,7 @@ Type `/` to open the command menu. `/help` lists **Available commands**.
 Select **+** beside the composer to attach images, videos, and other files.
 
 - **Camera** takes a photo, directly on Android or with a preview on desktop.
-- A paste longer than 1,000 characters into a draft that already has text becomes a card. Its text is added to your message when you send. **Show in text field** puts it back in the draft; **X** discards it.
+- Pastes over 1,000 characters replace mid-draft selections in place. Otherwise, if draft text remains, the paste becomes a card. **Send** appends its text. **Show in text field** expands it. **X** discards it.
 - Drag a session from the sidebar into the composer to reference it as a [session link](#session-links-in-messages). This does not grant access: the agent can read it only if its session tools already allow it.
 
 #### Compress to fit
