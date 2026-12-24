@@ -353,9 +353,22 @@ it("rebuilds a persisted v2026.11.5 CJK scope hash on normal search", async () =
   await closeManager(reopened);
 });
 
-it.each(["enable", "force", "change paths", "interrupt", "media folder", "append audio", "skip"])(
-  "reuses text only for additive media indexing: %s",
-  async (mode) => {
+const mediaUpgradeCases = [
+  { mode: "enable" },
+  { mode: "force" },
+  { mode: "change paths" },
+  { mode: "interrupt" },
+  { mode: "media folder", pattern: "**/*.{png,wav}" },
+  { mode: "append audio", pattern: "**/*.wav" },
+  { mode: "skip", pattern: "**/*.{png,wav}" },
+  { mode: "image only", pattern: "**/*.{png,jpg,wav,mp3}" },
+  { mode: "mixed Markdown", pattern: "**/*.{png,wav,md}", rebuild: true },
+  { mode: "unknown suffix", pattern: "**/*.{png,wav,unknown}", rebuild: true },
+];
+
+it.each(mediaUpgradeCases)(
+  "reuses text only for additive media indexing: $mode",
+  async ({ mode, pattern, rebuild }) => {
     const media = path.join(fixture.paths.workspace, "media");
     await fs.mkdir(media);
     await fs.writeFile(path.join(media, "diagram.png"), "png");
@@ -369,7 +382,8 @@ it.each(["enable", "force", "change paths", "interrupt", "media folder", "append
       mediaMimeTypes: () => ["image/png", "audio/wav", "audio/x-wav"],
       create: async () => ({ provider: null }),
     });
-    const folder = mode === "media folder" || mode === "append audio" || skipped;
+    const folder = pattern !== undefined;
+    const imageOnly = mode === "image only";
     if (folder) {
       await fixture.seedSessionTranscript({
         sessionId: "media-upgrade",
@@ -385,7 +399,6 @@ it.each(["enable", "force", "change paths", "interrupt", "media folder", "append
     }
     const reports = { path: path.join(fixture.paths.workspace, "reports"), pattern: "*.md" };
     const existing = mode === "append audio" ? [{ path: media, pattern: "**/*.png" }] : [];
-    const pattern = mode === "append audio" ? "**/*.wav" : "**/*.{png,wav}";
     const config = (enabled: boolean) =>
       fixture.createConfig({
         provider: "gemini",
@@ -398,7 +411,11 @@ it.each(["enable", "force", "change paths", "interrupt", "media folder", "append
           : !enabled && mode === "change paths"
             ? []
             : [media],
-        multimodal: { enabled, allowPartial: skipped },
+        multimodal: {
+          enabled,
+          allowPartial: skipped,
+          modalities: imageOnly ? ["image"] : undefined,
+        },
       });
     const dbPath = await publishIndex(config(skipped));
     supportsMedia = true;
@@ -471,15 +488,20 @@ it.each(["enable", "force", "change paths", "interrupt", "media folder", "append
             .prepare("SELECT path, source, updated_at FROM memory_index_chunks ORDER BY path")
             .all(),
         );
+        expect(rows.filter((row) => row.source === "memory").map((row) => row.path)).toEqual([
+          "media/diagram.png",
+          ...(imageOnly ? [] : ["media/meeting.wav"]),
+          note,
+        ]);
+        if (rebuild) {
+          expect(rows.find((row) => row.path === note)?.updated_at).toBeGreaterThan(17);
+          expect(rows.find((row) => row.source === "sessions")?.updated_at).toBeGreaterThan(23);
+          return;
+        }
         expect(
           rows.filter((row) => row.source === "sessions").map((row) => row.updated_at),
         ).toEqual([23]);
         expect(rows.find((row) => row.path === note)?.updated_at).toBe(17);
-        expect(rows.filter((row) => row.source === "memory").map((row) => row.path)).toEqual([
-          "media/diagram.png",
-          "media/meeting.wav",
-          note,
-        ]);
         expect(provider.embedBatchCalls).toBe(textCalls);
         return;
       }

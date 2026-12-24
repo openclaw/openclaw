@@ -532,6 +532,29 @@ describe("llama.cpp provider plugin", () => {
     expect(text.runtime?.inlineMedia).toBeUndefined();
   });
 
+  it("requires a direct worker before preparing media and again at dispatch", async () => {
+    const options = { ...fixture.options, mediaModalities: ["image" as const] };
+    const endpoint = fixture.providerConfig.baseUrl + "/embeddings";
+    vi.stubEnv("http_proxy", "http://proxy.example.test:8080");
+    vi.stubEnv("no_proxy", "");
+    try {
+      await expect(createEmbedding(options)).rejects.toThrow("NO_PROXY");
+      expect(mocks.ensureModel).not.toHaveBeenCalled();
+      vi.stubEnv("no_proxy", "127.0.0.1");
+      mocks.sha256.mockResolvedValueOnce(DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_SHA256);
+      await createEmbedding(options);
+      const media = mocks.genericCreate.mock.lastCall?.[0].openAICompatibleMedia;
+      expect(() => media.assertDirectLoopback(endpoint)).not.toThrow();
+      expect(() => media.assertDirectLoopback("http://127.0.0.1:8081/embeddings")).toThrow(
+        "direct loopback",
+      );
+      vi.stubEnv("no_proxy", "");
+      expect(() => media.assertDirectLoopback(endpoint)).toThrow("NO_PROXY");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("refuses media on external servers before fetching a projector", async () => {
     fixture.providerConfig.baseUrl = "https://example.com:8080/v1";
     await expect(

@@ -193,6 +193,7 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
     if (matches(extraPaths)) {
       return true;
     }
+    const allMedia: typeof multimodal = { ...multimodal, modalities: ["image", "audio"] };
     const isMediaOnly = (entry: (typeof extraPaths)[number]) => {
       if (typeof entry === "string" || !entry.pattern) {
         return false;
@@ -203,7 +204,7 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
       const suffixes = match?.[1] ?? match?.[2];
       return suffixes
         ?.split(",")
-        .every((ext) => classifyMemoryMultimodalPath(`file.${ext}`, multimodal));
+        .every((ext) => classifyMemoryMultimodalPath(`file.${ext}`, allMedia));
     };
     const previous = extraPaths.filter((entry) => !isMediaOnly(entry));
     const removed = extraPaths.length - previous.length;

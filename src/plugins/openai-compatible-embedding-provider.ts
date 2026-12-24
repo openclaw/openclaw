@@ -11,6 +11,7 @@ import {
   debugEmbeddingsLog,
   embeddingResponseLogMeta,
 } from "../../packages/memory-host-sdk/src/host/embeddings-debug.js";
+import { fetchWithSsrFGuard } from "../../packages/memory-host-sdk/src/host/openclaw-runtime-network.js";
 import { withRemoteHttpResponse } from "../../packages/memory-host-sdk/src/host/remote-http.js";
 import {
   createProviderHttpError,
@@ -356,6 +357,7 @@ const fetchWithCallerDeadline: typeof fetchWithRuntimeDispatcher = (url, init) =
 
 async function postEmbeddingRequest(params: {
   client: OpenAICompatibleEmbeddingClient;
+  assertDirectLoopback?: (url: string) => void;
   input: Array<string | Record<string, unknown>>;
   callOptions?: EmbeddingProviderCallOptions;
 }): Promise<number[][]> {
@@ -394,8 +396,14 @@ async function postEmbeddingRequest(params: {
       url: client.endpointUrl,
       headers: client.headers,
     });
+    // The local service lease may have waited for a worker. Recheck the actual destination
+    // after that wait and never forward a local media body across a redirect.
+    params.assertDirectLoopback?.(target.url);
     return await withRemoteHttpResponse({
       url: target.url,
+      fetchWithSsrFGuardImpl: params.assertDirectLoopback
+        ? (request) => fetchWithSsrFGuard({ ...request, maxRedirects: 0 })
+        : undefined,
       init: {
         method: "POST",
         headers: target.headers,
@@ -517,6 +525,7 @@ async function createOpenAICompatibleEmbeddingClient(
 export type OpenAICompatibleEmbeddingProviderCreateOptions = EmbeddingProviderCreateOptions & {
   openAICompatibleMedia?: {
     model: string;
+    assertDirectLoopback: (url: string) => void;
     serialize: (input: Exclude<EmbeddingInput, string>) => Record<string, unknown>;
   };
 };
@@ -543,11 +552,10 @@ export const openAICompatibleEmbeddingProviderAdapter: OpenAICompatibleEmbedding
           ? media.serialize(item)
           : embeddingInputToText(item),
       );
+      const route = input.some((item) => typeof item !== "string") ? media : undefined;
       return await postEmbeddingRequest({
-        client:
-          media && input.some((item) => typeof item !== "string")
-            ? { ...client, model: media.model }
-            : client,
+        client: route ? { ...client, model: route.model } : client,
+        assertDirectLoopback: route?.assertDirectLoopback,
         input,
         callOptions,
       });

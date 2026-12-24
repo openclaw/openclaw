@@ -11,7 +11,6 @@ import {
 } from "openclaw/plugin-sdk/embedding-providers";
 import { sanitizeAndNormalizeEmbedding } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
-import { isLoopbackHost } from "openclaw/plugin-sdk/request-url";
 import {
   DEFAULT_LLAMA_CPP_EMBEDDING_CONTEXT_SIZE,
   DEFAULT_LLAMA_CPP_EMBEDDING_MODEL,
@@ -40,12 +39,24 @@ import {
   reconcileManagedLlamaServer as reconcileLocalService,
   resolveLlamaCppPresetPath,
 } from "./managed-server.js";
-import { resolveLlamaCppMediaModels } from "./media-config.js";
+import { isManagedLlamaCppMediaProvider, resolveLlamaCppMediaModels } from "./media-config.js";
 import { formatLlamaServerRuntimeError } from "./runtime-error.js";
 
 const LOCAL_EMBEDDING_RUNTIME_FACTS = Symbol.for("openclaw.localEmbeddingRuntimeFacts");
 
-function embeddingMedia(modalities: readonly EmbeddingMediaModality[]) {
+function embeddingMedia(
+  modalities: readonly EmbeddingMediaModality[],
+  provider: ModelProviderConfig,
+) {
+  const origin = new URL(provider.baseUrl).origin;
+  const assertDirectLoopback = (url: string) => {
+    if (!isManagedLlamaCppMediaProvider(provider) || new URL(url).origin !== origin) {
+      throw new Error(
+        "Local media embeddings require a direct loopback llama.cpp server. Remove any explicit provider proxy and add the server address to NO_PROXY when using an environment proxy.",
+      );
+    }
+  };
+  assertDirectLoopback(provider.baseUrl);
   const mimeTypes = embeddingMediaMimeTypes(modalities);
   const serialize = (input: Exclude<EmbeddingInput, string>) => ({
     content: input.parts?.map((part) => {
@@ -61,7 +72,7 @@ function embeddingMedia(modalities: readonly EmbeddingMediaModality[]) {
         : { type: "image_url", image_url: { url: `data:${part.mimeType};base64,${part.data}` } };
     }),
   });
-  return { model: LLAMA_CPP_EMBEDDING_MEDIA_ID, mimeTypes, serialize };
+  return { model: LLAMA_CPP_EMBEDDING_MEDIA_ID, mimeTypes, serialize, assertDirectLoopback };
 }
 
 function resolveProviderPort(provider: ModelProviderConfig): number {
@@ -86,14 +97,9 @@ async function prepareEmbeddingServer(
     );
   }
   const media = options.mediaModalities?.length
-    ? embeddingMedia(options.mediaModalities)
+    ? embeddingMedia(options.mediaModalities, provider)
     : undefined;
-  if (
-    media &&
-    (!preset ||
-      canonicalSource !== DEFAULT_LLAMA_CPP_EMBEDDING_MODEL ||
-      !isLoopbackHost(new URL(provider.baseUrl ?? "").hostname))
-  ) {
+  if (media && (!preset || canonicalSource !== DEFAULT_LLAMA_CPP_EMBEDDING_MODEL)) {
     throw new Error("Local media embeddings require the managed loopback EmbeddingGemma 2 preset.");
   }
   let executable: Awaited<ReturnType<typeof resolveManagedLlamaServerExecutable>> | undefined;

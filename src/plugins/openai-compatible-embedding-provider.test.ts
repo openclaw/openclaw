@@ -518,18 +518,30 @@ it("maps configured memory input_type labels onto query and document requests", 
 });
 
 it("uses the supplied media route only for batches containing inline data", async () => {
+  const assertDirectLoopback = vi.fn<(url: string) => void>();
   const { provider, requests } = await embeddingFixture(
     { respond: (request) => textEmbeddings(request) },
     {
-      openAICompatibleMedia: { model: "media", serialize: (input) => ({ content: input.parts }) },
+      openAICompatibleMedia: {
+        model: "media",
+        assertDirectLoopback,
+        serialize: (input) => ({ content: input.parts }),
+      },
     },
   );
   const image = {
     text: "image",
     parts: [{ type: "inline-data" as const, mimeType: "image/png", data: "AA==" }],
   };
+  assertDirectLoopback.mockImplementationOnce(() => {
+    throw new Error("local route changed");
+  });
+  await expect(provider.embed(image)).rejects.toThrow("local route changed");
+  expect(requests).toHaveLength(0);
   await provider.embedBatch(["label", image]);
   await provider.embed("question");
+  expect(assertDirectLoopback).toHaveBeenCalledTimes(2);
+  expect(assertDirectLoopback).toHaveBeenCalledWith(expect.stringMatching(/\/embeddings$/u));
   expect(requests.map(({ body }) => body)).toEqual([
     { model: "media", input: ["label", { content: image.parts }] },
     { model: "text-embedding-bge-m3", input: ["question"] },
