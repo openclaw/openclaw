@@ -249,7 +249,10 @@ export async function admitScheduledOccurrence(
       run.agentId,
       requester,
     );
-    noteActiveCronJobOperator(job.id, admission?.authority);
+    noteActiveCronJobOperator(
+      job.id,
+      admission?.principal.kind === "profile" ? admission.principal.profileId : undefined,
+    );
     return admission;
   };
   return {

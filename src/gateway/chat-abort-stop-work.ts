@@ -14,13 +14,14 @@ import {
 } from "../config/sessions/transcript-store-identity.js";
 import {
   requestActiveCronJobCancellation,
-  requestActiveCronJobCancellationsStartedBy,
+  requestActiveCronJobCancellationsFor,
 } from "../cron/active-jobs.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import {
   matchesOperatorStartedWork,
   type SessionWriteStartFacts,
 } from "../infra/exec-request-context.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import type { GatewayAccessGrantTerminationResult } from "../plugins/gateway-access-policy.types.js";
 import { runWithRetainedGatewayRootWork } from "../process/gateway-work-admission.js";
 import { chatRef, type ChatRef } from "../sessions/chat-ref.js";
@@ -57,6 +58,8 @@ import {
   type RunningWorkerProcess,
 } from "./worker-environments/stop-requester-processes.js";
 
+const log = createSubsystemLogger("gateway/chat-abort");
+
 export type OperatorStopResult = GatewayAccessGrantTerminationResult & {
   runningProcesses?: RunningWorkerProcess[];
 };
@@ -76,7 +79,6 @@ type OperatorStopParams = AccessLossSelector & {
   session?: ChatRef & { sessionId: string };
   stopReason: AccessLossStopReason;
   lostWriteAccess?: (initiator: AdmittedRunOperatorAuthority) => boolean;
-  automationLosesAccess?: (authority: AdmittedRunOperatorAuthority) => boolean;
   lostWorkerWriteAccess?: (facts: SessionWriteStartFacts) => boolean;
 };
 
@@ -101,6 +103,19 @@ export function stopWorkStartedBy(
   return stopOperatorWork(...args);
 }
 
+export async function stopAutomationsFor(profileId: string): Promise<void> {
+  const runIds = requestActiveCronJobCancellationsFor(profileId, AUTOMATION_ROLE_LOWERED_TEXT);
+  const commands = captureExecRequestCancellation(
+    {},
+    ({ runId }) => runId !== undefined && runIds.has(runId),
+    { includeIndependentServices: true },
+  );
+  commands.cancel();
+  await commands.settle().catch((error: unknown) => {
+    log.warn(`Automation commands stopped after a role change: ${formatErrorMessage(error)}`);
+  });
+}
+
 async function stopOperatorWork(
   context: GatewayRequestContext,
   params: OperatorStopParams,
@@ -117,8 +132,6 @@ async function stopOperatorWork(
         )
       : matchesOperatorStartedWork(params, initiator)) &&
     (!params.lostWriteAccess || Boolean(initiator && params.lostWriteAccess(initiator))) &&
-    (initiator?.originStartGrant !== "operator.cron" ||
-      params.automationLosesAccess?.(initiator) !== false) &&
     (selectedSession === undefined || matchesSessionTranscriptAddress(identity, selectedSession));
   const matchesGateway = captureGatewayScopeMatcher(context.resolveGatewayContext);
   const registered = listRpcSourceEntries();
@@ -141,18 +154,9 @@ async function stopOperatorWork(
     .filter((entry) =>
       startedBy(getRpcSourceIdentity(entry), entry.adapter.initiatingPersonalOperator),
     );
-  const { automationLosesAccess } = params;
-  const automationRunIds =
-    automationLosesAccess &&
-    requestActiveCronJobCancellationsStartedBy(
-      (authority) => startedBy({}, authority) && automationLosesAccess(authority),
-      AUTOMATION_ROLE_LOWERED_TEXT,
-    );
   const commands = captureExecRequestCancellation(
     selectedSession ?? {},
-    (identity) =>
-      startedBy(identity, identity.initiatingPersonalOperator) ||
-      Boolean(identity.runId && automationRunIds?.has(identity.runId)),
+    (identity) => startedBy(identity, identity.initiatingPersonalOperator),
     { includeIndependentServices: true },
   );
   context.sessionActivitySummaries?.stopMatching(startedBy);

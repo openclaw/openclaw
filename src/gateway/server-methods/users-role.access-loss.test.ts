@@ -1,5 +1,4 @@
 import { expect, it } from "vitest";
-import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import type { GatewayOperatorRoleDefinition } from "../../config/types.gateway.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { roleChangeLosesAccess } from "../operator-role-policy.js";
@@ -29,11 +28,6 @@ const cfg: OpenClawConfig = {
         reader: role({ others: "view" }, ["operator.read"]),
         viewerSend: role({ others: "view", maxInvitedAccess: "send" }),
         viewerRead: role({ others: "view", maxInvitedAccess: "read" }),
-        sandboxedReader: { ...role({ others: "view" }, ["operator.read"]), sandbox: "required" },
-        limitedReader: {
-          ...role({ others: "view" }, ["operator.read"]),
-          modelPolicy: { allow: ["small"] },
-        },
       },
     },
   },
@@ -67,31 +61,6 @@ it.each([
   ["viewer", "viewerSend", true],
 ])("%s -> %s loses access: %s", (previousRole, newRole, expected) => {
   expect(loses(previousRole, newRole)).toBe(expected);
-});
-
-it("compares a running automation's own access instead of the person's old role", () => {
-  const losesStarted = (scopes: string[], policy: GatewayOperatorRoleDefinition, newRole: string) =>
-    roleChangeLosesAccess(
-      cfg,
-      { profileId: "carol-profile", previousRole: "writer", role: newRole },
-      undefined,
-      undefined,
-      createTestOperatorAuthority({
-        profileId: "carol-profile",
-        scopes,
-        readCurrentRoleFacts: () => ({ assignedRole: "writer", policy }),
-      }),
-    );
-  const viewer = role({ others: "view" });
-  expect(losesStarted(["operator.read"], viewer, "reader")).toBe(false);
-  expect(losesStarted(["operator.write"], viewer, "reader")).toBe(true);
-  expect(losesStarted(["operator.read"], role({ others: "write" }), "reader")).toBe(true);
-  expect(losesStarted(["operator.read"], { ...viewer, agents: "*" }, "reader")).toBe(true);
-  expect(losesStarted(["operator.read"], viewer, "sandboxedReader")).toBe(true);
-  expect(losesStarted(["operator.read"], viewer, "limitedReader")).toBe(true);
-  expect(
-    losesStarted(["operator.read"], { ...viewer, sandbox: "required" }, "sandboxedReader"),
-  ).toBe(false);
 });
 
 it("compares the effective role, including a GitHub-login assignment", () => {

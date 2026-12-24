@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
 import { ErrorCodes, errorShape } from "../../packages/gateway-protocol/src/schema/error-codes.js";
 import type { ErrorShape, HelloOk } from "../../packages/gateway-protocol/src/schema/frames.js";
 import type { SessionsDispatchParams } from "../../packages/gateway-protocol/src/schema/session-placement.js";
@@ -90,19 +89,11 @@ function sessionsNarrowed(before: RoleSessions, after: RoleSessions): boolean {
   return before.maxInvitedAccess !== after.maxInvitedAccess;
 }
 
-const uncomparedLimits = (role: Omit<GatewayOperatorRoleDefinition, "scopes">) => ({
-  ...role,
-  scopes: undefined,
-  agents: undefined,
-  sessions: { ...role.sessions, others: undefined, maxInvitedAccess: undefined },
-});
-
 export function roleChangeLosesAccess(
   cfg: OpenClawConfig,
   change: UserProfileRoleChange,
   identity: { githubLogin?: string | null; openclawIdAccountIds?: readonly string[] } | undefined,
   membership?: { before: boolean; after: boolean },
-  started?: AdmittedRunOperatorAuthority,
 ): boolean {
   const subject = operatorRoleSubject({ ...identity, profileId: change.profileId });
   const definition = (role: string | null, openclawIdMember: boolean) =>
@@ -113,12 +104,7 @@ export function roleChangeLosesAccess(
       identity?.githubLogin ?? null,
       { ...subject, openclawIdMember },
     ) ?? unrestrictedOperatorRole;
-  const before = started
-    ? {
-        ...(started.readCurrentRoleFacts?.().policy ?? unrestrictedOperatorRole),
-        scopes: started.scopes,
-      }
-    : definition(change.previousRole, membership?.before ?? subject.openclawIdMember);
+  const before = definition(change.previousRole, membership?.before ?? subject.openclawIdMember);
   const after = definition(change.role, membership?.after ?? subject.openclawIdMember);
   return (
     !roleScopesAllow({
@@ -128,8 +114,7 @@ export function roleChangeLosesAccess(
     }) ||
     (after.agents !== "*" &&
       (before.agents === "*" || before.agents.some((agent) => !after.agents.includes(agent)))) ||
-    sessionsNarrowed(before.sessions, after.sessions) ||
-    (started !== undefined && !isDeepStrictEqual(uncomparedLimits(before), uncomparedLimits(after)))
+    sessionsNarrowed(before.sessions, after.sessions)
   );
 }
 

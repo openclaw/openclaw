@@ -10,7 +10,7 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import {
   requestActiveCronJobCancellation,
-  requestActiveCronJobCancellationsStartedBy,
+  requestActiveCronJobCancellationsFor,
 } from "../../cron/active-jobs.js";
 import {
   initializeGlobalHookRunner,
@@ -574,7 +574,10 @@ describe("native scheduled command execution", () => {
           } else if (change === "cancel") {
             requestActiveCronJobCancellation(id, "Requester stopped command");
           } else if (change === "lowered role") {
-            requestActiveCronJobCancellationsStartedBy(() => true, "Requester stopped command");
+            requestActiveCronJobCancellationsFor(
+              fixture.ownerProfileId,
+              "Requester stopped command",
+            );
           } else if (change === "reset") {
             await fixture.resetParent();
           } else {

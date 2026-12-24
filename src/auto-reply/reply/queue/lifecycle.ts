@@ -222,7 +222,7 @@ export async function prepareFollowupRunOperatorAuthority(
     const release = state.releaseAuthority;
     run.operatorAuthority = restored.authority;
     if (automation) {
-      noteActiveCronJobOperator(automation.job.id, restored.authority);
+      noteActiveCronJobOperator(automation.job.id, restored.authority.profileId);
     }
     state.releaseAuthority = restored.release;
     release?.();

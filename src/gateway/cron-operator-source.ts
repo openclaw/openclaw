@@ -136,7 +136,7 @@ export async function restoreCronOperatorSource(params: {
     });
     assertCurrent();
     admitted = true;
-    noteActiveCronJobOperator(params.job.id, operator.authority);
+    noteActiveCronJobOperator(params.job.id, operator.authority.profileId);
     return operator;
   } catch (error) {
     operator?.release();

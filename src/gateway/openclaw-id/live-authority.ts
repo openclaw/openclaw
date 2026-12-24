@@ -35,7 +35,6 @@ import {
   stageV2GatewaySigner,
   type V2GatewaySigner,
 } from "./live-authority-key.js";
-import type { OnMemberAccessReduced } from "./member-profiles.js";
 import { createMembershipApprovals } from "./membership-approval.js";
 import type { LeaseSigner, RegistrationOwner } from "./registration-lease.js";
 import { createResetRelay, type CeremonyRelay } from "./reset-relay.js";
@@ -79,7 +78,7 @@ export async function createLiveAuthority(
   inputs: LiveAuthorityInputs,
   stateDir: string,
   active: () => boolean,
-  onReduced: OnMemberAccessReduced,
+  onReduced: (id: string) => Promise<void>,
   scheduler: () => ResetScheduler | undefined,
   readStartup?: () => Promise<StoredClaw | undefined>,
 ) {

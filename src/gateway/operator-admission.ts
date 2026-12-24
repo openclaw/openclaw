@@ -938,7 +938,6 @@ export async function admitScheduledRequesterGrant(
   | {
       grant: TurnGrant;
       gatewayAccessGrant: AdmittedRunOperatorAuthority["gatewayAccessGrant"];
-      authority?: AdmittedRunOperatorAuthority;
       principal: { kind: "profile"; profileId: string } | { kind: "channel-owner" };
       ceiling?: ScheduledRequesterCeiling;
     }
@@ -1007,7 +1006,6 @@ export async function admitScheduledRequesterGrant(
     const access = {
       grant,
       gatewayAccessGrant,
-      authority: admitted.authority,
       principal: { kind: "profile" as const, profileId },
     };
     const policy = admitted.authority.readCurrentRoleFacts?.().policy;

@@ -1,9 +1,7 @@
 import type { AuthorityState } from "../../../packages/openclaw-id-protocol/src/index.js";
-import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { runtimeConfigPublication } from "../../config/runtime-config-publication.js";
 import { getRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { linkCanonicalOpenClawIdUserProfile } from "../../state/user-profile-openclaw-id.js";
-import type { UserProfileRoleChange } from "../../state/user-profile-writes.js";
 import { isOperatorRoleEnforcedFor, operatorRoleSubject } from "../operator-role-enforcement.js";
 import {
   invalidateOperatorRolePolicy,
@@ -46,13 +44,8 @@ export type OpenClawIdMemberProfiles = {
   ) => ReturnType<typeof linkCanonicalOpenClawIdUserProfile>;
 };
 
-export type OnMemberAccessReduced = (
-  profileId: string,
-  automationLosesAccess?: (authority: AdmittedRunOperatorAuthority) => boolean,
-) => Promise<void>;
-
 export function createCanonicalMemberProfiles(
-  onAccessReduced?: OnMemberAccessReduced,
+  onAccessReduced?: (profileId: string) => Promise<void>,
 ): OpenClawIdMemberProfiles {
   return {
     async inviteProfiles() {
@@ -123,20 +116,18 @@ export function createCanonicalMemberProfiles(
           await migrateLegacyMemberSessionSources(input, config, assertCurrent);
           await migrateSharedOpenClawIdMemberSources(input, assertCurrent);
         }
-        let lostAccess: Parameters<OnMemberAccessReduced> | undefined;
+        let lostAccess: string | undefined;
         let changedProfile: string | undefined;
         const isMember = (members: AuthorityState["members"]) =>
           target.openclawIdAccountIds?.some((id) => Object.hasOwn(members, id)) ?? false;
-        const transition = {
-          before: isMember(membership.before),
-          after: isMember(membership.after),
-        };
-        const loses = (change: UserProfileRoleChange, started?: AdmittedRunOperatorAuthority) =>
-          roleChangeLosesAccess(config, change, target, transition, started);
         return {
           assignment: { accountId, profileId: profile.id, role, onlyIfUnassigned },
           assertCurrent,
           onRoleCommitted: (change) => {
+            const transition = {
+              before: isMember(membership.before),
+              after: isMember(membership.after),
+            };
             const enforced = (openclawIdMember: boolean) =>
               isOperatorRoleEnforcedFor(config, { profileId: change.profileId, openclawIdMember });
             if (
@@ -145,21 +136,21 @@ export function createCanonicalMemberProfiles(
             ) {
               changedProfile = change.profileId;
             }
-            if (loses(change)) {
-              lostAccess = [change.profileId, (started) => loses(change, started)];
+            if (roleChangeLosesAccess(config, change, target, transition)) {
+              lostAccess = change.profileId;
             }
           },
           async settle(recoveredCommit) {
             if (recoveredCommit) {
               changedProfile = profile.id;
-              const change = { profileId: profile.id, previousRole: target.role, role };
-              lostAccess = [profile.id, (started) => loses(change, started)];
+              lostAccess = profile.id;
             }
             if (changedProfile) {
               invalidateOperatorRolePolicy(changedProfile, { roleOnly: true });
             }
             if (lostAccess) {
-              await onAccessReduced?.(...lostAccess);
+              const { stopAutomationsFor } = await import("../chat-abort-stop-work.js");
+              await Promise.all([stopAutomationsFor(lostAccess), onAccessReduced?.(lostAccess)]);
             }
           },
         };

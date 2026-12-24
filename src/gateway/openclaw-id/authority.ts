@@ -63,11 +63,7 @@ import { recordLiveActivity, expireLivePeers, nextLiveExpiry } from "./live-acti
 import { createLiveMembership } from "./live-membership.js";
 import { createBrowserRequestHandler, retainBrowserRequests } from "./member-browser-requests.js";
 import type { PreparedMemberRole } from "./member-profile-role-contract.js";
-import {
-  createCanonicalMemberProfiles,
-  type OnMemberAccessReduced,
-  type OpenClawIdMemberProfiles,
-} from "./member-profiles.js";
+import { createCanonicalMemberProfiles, type OpenClawIdMemberProfiles } from "./member-profiles.js";
 import { retainMemberRecoveryUses } from "./member-recovery-uses.js";
 import {
   assertMemberRoleDefined,
@@ -132,7 +128,7 @@ export function createOpenClawIdAuthority(
     write: writeStoredClaw,
   },
   memberRolesEnabled: () => boolean = () => true,
-  onMemberAccessReduced?: OnMemberAccessReduced,
+  onMemberAccessReduced?: (profileId: string) => Promise<void>,
   resetScheduler?: () => ResetScheduler | undefined,
   readStartup?: () => Promise<StoredClaw | undefined>,
 ) {

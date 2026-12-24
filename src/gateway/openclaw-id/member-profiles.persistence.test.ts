@@ -947,8 +947,7 @@ it("settles a first-membership reduction after durable store publication is lost
     authority = createOpenClawIdAuthority(
       store,
       () => true,
-      async (id, automationLosesAccess) => {
-        expect(automationLosesAccess).toBeTypeOf("function");
+      async (id) => {
         expect(reconciledPostimage).toBe(true);
         expect(nativeCommits).toBe(1);
         expect(roleCommits).toEqual([{ profileId: id, previousRole: "viewer", role: "viewer" }]);

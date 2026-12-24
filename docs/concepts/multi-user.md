@@ -177,17 +177,16 @@ Lowering a person's role with `users.setRole` or in **Settings → Team → Role
 - Replies to their messages, in every session.
 - Worker sessions and chats that run as them, including ones an agent messaged or an event woke.
 - Their child agents and background commands.
-- Their running automations, if the run has access they lost, even if it has not used it, or if the new role has other limits, such as models and projects. The run history says why it stopped. A repeating automation stays scheduled, and each later run uses the new role.
+- Their running automations, including ones that do not use the access they lost. The run history says why. A repeating automation stays scheduled, and each later run uses the new role. Start a stopped one-time automation again yourself.
 
 These keep running:
 
 - Other people's work.
-- An automation that was saved without the access the person lost, if the new role has the same other limits, such as models and projects.
 - An automation with no person recorded behind it, such as some older ones.
 - Everything, when the new role only changes other limits, such as requiring a sandbox or allowing different models. That applies from the next message or run.
 - Everything, when you change the configuration or a role definition instead. That applies from the next message or run.
 
-Messages that are still waiting are checked against the new role when they start.
+Messages and automations that are still waiting are checked against the new role when they start.
 
 <a id="temporary-mentions-inbox" />
 

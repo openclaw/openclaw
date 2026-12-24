@@ -74,12 +74,8 @@ export function createOpenClawIdRemovalEffects(params: {
   return {
     stopPredecessorWork: (openclawIdLineage) =>
       stopWorkStartedBy(params.context(), { openclawIdLineage, stopReason: "access-removed" }),
-    async cancelProfileWork(profileId, automationLosesAccess) {
-      await stopWorkStartedBy(params.context(), {
-        profileId,
-        stopReason: "access-reduced",
-        automationLosesAccess,
-      });
+    async cancelProfileWork(profileId) {
+      await stopWorkStartedBy(params.context(), { profileId, stopReason: "access-reduced" });
     },
     async removeNodePairings(peerKeys) {
       await clearRemovedNodes(await removeNodePairings(peerKeys));

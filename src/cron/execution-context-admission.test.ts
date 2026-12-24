@@ -262,6 +262,7 @@ describe("admitScheduledOccurrence", () => {
       ] as const) {
         setUserProfileRole(profile.id, assigned);
         setRuntimeConfigSnapshot(roles);
+        const marker = markCronJobActive(stored.id);
         const occurrence = await admitScheduledOccurrence({
           cfg: roles,
           job: stored,
@@ -274,6 +275,7 @@ describe("admitScheduledOccurrence", () => {
             await expect(admitted).rejects.toThrow('agent "main"');
           } else {
             await expect(admitted).resolves.toBeUndefined();
+            expect(marker?.operatorProfileId).toBe(profile.id);
           }
           expect((await occurrence.mint({ ...RUN, cfg: roles })).result).toMatchObject(expected);
         } finally {
@@ -349,7 +351,7 @@ describe("admitScheduledOccurrence", () => {
           const minted = await occurrence.mint({ ...RUN, cfg, toolsAllow });
           expect(minted.result).toMatchObject(expected);
           if (toolsAllow[0] === "sessions_history") {
-            expect(marker?.operatorAuthority?.profileId).toBe(profile.id);
+            expect(marker?.operatorProfileId).toBe(profile.id);
           }
         } finally {
           occurrence.release();

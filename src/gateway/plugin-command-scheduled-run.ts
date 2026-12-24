@@ -274,7 +274,7 @@ export async function runPluginCommandScheduledTurn(params: {
       });
       assertParent();
       const operatorAuthority = restored.authority;
-      noteActiveCronJobOperator(job.id, operatorAuthority);
+      noteActiveCronJobOperator(job.id, operatorAuthority.profileId);
       const assertCurrent = composeSessionSourceAssertion([assertParent], (assertSources) => {
         assertSources();
         modelLease?.assertCurrent();
