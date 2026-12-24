@@ -746,6 +746,10 @@ function startFailureAlertCycle(job: CronJob, incident: FailureAlertSignal, now:
   };
 }
 
+function matchesFailureIncident(job: CronJob, incident: FailureAlertSignal): boolean {
+  return job.state.failureAlertIncident?.signature?.split("~")[0] === incident.signature;
+}
+
 function requestFailureNotification(
   state: CronJobPolicyContext,
   job: CronJob,
@@ -757,15 +761,11 @@ function requestFailureNotification(
   const lastAlert = job.state.lastFailureAlertAtMs;
   const sinceLastAlert =
     typeof lastAlert === "number" && lastAlert <= now ? now - lastAlert : Infinity;
-  const sameFailure =
-    job.state.failureAlertIncident?.signature?.split("~")[0] === incident.signature;
+  const sameFailure = matchesFailureIncident(job, incident);
   const quietMs = sameFailure
     ? Math.max(SAME_FAILURE_REMINDER_MS, alertConfig.cooldownMs)
     : Math.max(0, alertConfig.cooldownMs);
   if (sinceLastAlert < quietMs) {
-    if (sameFailure && job.state.lastRunStatus === "error" && previousAlertStatus === "unknown") {
-      job.state.lastFailureNotificationDeliveryStatus = "unknown";
-    }
     if (!sameFailure || previousAlertStatus !== "not-delivered") {
       return false;
     }
@@ -1049,9 +1049,6 @@ function maybeEmitFailureAlert(
     }
     return;
   }
-  if (!terminal && params.consecutiveCount < alertConfig.after) {
-    return;
-  }
   if (params.job.delivery?.bestEffort === true && !params.job.failureAlert) {
     return;
   }
@@ -1071,6 +1068,16 @@ function maybeEmitFailureAlert(
   const incident = repair
     ? { signature: REPAIR_SIGNATURE, scope: failureRecoveryScope(params.failureNotificationDetail) }
     : failureIncident({ ...params, route: alertConfig });
+  if (
+    params.status === "error" &&
+    params.previousAlertStatus === "unknown" &&
+    matchesFailureIncident(params.job, incident)
+  ) {
+    params.job.state.lastFailureNotificationDeliveryStatus = "unknown";
+  }
+  if (!terminal && params.consecutiveCount < alertConfig.after) {
+    return;
+  }
   if (terminal || (repairPending && !repair)) {
     startFailureAlertCycle(params.job, incident, state.deps.nowMs());
   } else {
