@@ -160,7 +160,6 @@ export type ChatProps = Omit<
     onApprovalDecision?: (
       approvalId: string,
       decision: ExecApprovalDecision,
-      note?: string,
     ) => void | Promise<void>;
     workspaceConflict?: WorkspaceResultConflict;
     onDismissWorkspaceConflict?: () => void;

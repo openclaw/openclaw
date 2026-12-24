@@ -672,7 +672,7 @@ async function runCronIsolatedAgentTurnInTrace(
                   prepared.context.preflightDiagnostics,
                   createCronRunDiagnosticsFromError(
                     isCronLaneTimeout ? "cron-setup" : "agent-run",
-                    isCronLaneTimeout ? error : err,
+                    isCronLaneTimeout || (failover && !recoveryClassification) ? error : err,
                   ),
                 ),
               });

@@ -263,7 +263,6 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
       const startedAt = Date.now();
       let execCommandOverride: string | undefined;
       let gatewayApproval: GatewayApprovalResult | undefined;
-      const approvalDetails: Pick<ExecToolDetails, "approvalNote"> = {};
       let approvalReview: ExecToolApprovalReview | undefined;
       const yieldWindow = launchesBackground
         ? params.background === true
@@ -443,21 +442,6 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
         result: Parameters<typeof attachExecApprovalReview>[0],
         session?: ExecProcessHandle["session"],
       ) => {
-        const { approvalNote } = approvalDetails;
-        if (approvalNote) {
-          result.details.approvalNote = approvalNote;
-          if (approvalNote.decision === "deny") {
-            result.content.push({
-              type: "text",
-              text: `User feedback on the denied command: ${approvalNote.text}`,
-            });
-          } else {
-            result.content.unshift({
-              type: "text",
-              text: `User note sent with approval: ${approvalNote.text}\n\nCommand result:\n`,
-            });
-          }
-        }
         const marked = markShellCallResult(
           attachExecApprovalReview(result, approvalReview),
           receipt,
@@ -534,8 +518,6 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           command: params.command,
           runId: defaults?.runId,
           toolCallId,
-          approvalDetails:
-            defaults?.approvalFollowupMode === undefined ? approvalDetails : undefined,
           onApprovalReview: (review: ExecToolApprovalReview) => (approvalReview = review),
           env,
           requestedEnv,
