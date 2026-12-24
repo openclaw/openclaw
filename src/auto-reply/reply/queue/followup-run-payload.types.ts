@@ -107,6 +107,7 @@ export type FollowupRunPayload = ReplyCallbackCustodyBinding & {
   planFollowup?: PlanFollowup;
   strandedReplyRetry?: boolean;
   stalledTurnRecovery?: boolean;
+  compactionReplayAttempted?: boolean;
   protectFromQueueOverflow?: boolean;
   enqueuedAt: number;
   images?: Array<{ type: "image"; data: string; mimeType: string }>;
