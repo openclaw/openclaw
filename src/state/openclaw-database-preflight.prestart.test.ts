@@ -108,6 +108,6 @@ it("checks the agent database in the same process as shared state on Gateway res
   await fixture.ready({}, "gateway-startup", { onAgentInspection });
   expect(fork).toHaveBeenCalledOnce();
   expect(onAgentInspection).toHaveBeenCalledWith(
-    expect.objectContaining({ schemaInspectionCount: 1 }),
+    expect.objectContaining({ schemaProcessCount: 1, schemaInspectionCount: 1 }),
   );
 });

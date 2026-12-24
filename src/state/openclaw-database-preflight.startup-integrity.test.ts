@@ -1,3 +1,4 @@
+import { fork } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -54,6 +55,11 @@ import {
   closeOpenClawStateDatabase,
   closeOpenClawStateDatabaseAsync,
 } from "./openclaw-state-db.js";
+
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  return { ...actual, fork: vi.fn(actual.fork) };
+});
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => {
@@ -140,12 +146,18 @@ it("cold-loads a compatible storage seal without validation SQL or snapshots", a
   const before = fs.readFileSync(agentPath);
   const validate = vi.spyOn(integrity, "assertSqliteIntegrity");
   rejectSnapshot(agentPath, "No space for a full agent database snapshot");
+  vi.mocked(fork).mockClear();
   const onAgentInspection = vi.fn();
   await expect(
     fixture.ready(undefined, "gateway-startup", { onAgentInspection }),
   ).resolves.toBeUndefined();
+  expect(fork).toHaveBeenCalledOnce();
   expect(onAgentInspection).toHaveBeenLastCalledWith(
-    expect.objectContaining({ schemaSnapshotCount: 0, schemaProcessCount: 0 }),
+    expect.objectContaining({
+      schemaSnapshotCount: 0,
+      schemaProcessCount: 0,
+      schemaInspectionCount: 0,
+    }),
   );
   expect(validate).not.toHaveBeenCalled();
   expect(fs.readFileSync(agentPath)).toEqual(before);

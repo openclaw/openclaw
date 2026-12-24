@@ -46,6 +46,7 @@ type ReaderProcess = {
   child: ReturnType<typeof fork>;
   closed: Promise<void>;
   retired: boolean;
+  countedForAgent?: boolean;
   closeBudgetMs: number;
   failure?: Error;
   runtimeFailure?: Error;
@@ -73,7 +74,14 @@ export function createAgentSchemaInspectionWorker() {
   let reader: ReaderProcess | undefined;
   let disposed = false;
   let busy = false;
-  let processCount = 0;
+  let agentProcessCount = 0;
+  // A state reader can transfer to the scheduler without ever doing agent work.
+  const countAgentProcess = (active: ReaderProcess) => {
+    if (!active.countedForAgent) {
+      active.countedForAgent = true;
+      agentProcessCount += 1;
+    }
+  };
   let inspectionCount = 0;
   let snapshotCount = 0;
   let sequence = 0;
@@ -86,7 +94,6 @@ export function createAgentSchemaInspectionWorker() {
       serialization: "advanced",
       stdio: ["ignore", "ignore", "pipe", "ipc"],
     });
-    processCount += 1;
     const runtimeFailure = observeChildRuntime(child);
     const closed = createDeferredCore();
     const started: ReaderProcess = {
@@ -282,6 +289,9 @@ export function createAgentSchemaInspectionWorker() {
           input.pathname,
         );
         const active = (reader ??= startReader(timeoutMs));
+        if (kind === "agent") {
+          countAgentProcess(active);
+        }
         active.closeBudgetMs = timeoutMs;
         releasePrestart?.();
         releasePrestart = undefined;
@@ -438,6 +448,7 @@ export function createAgentSchemaInspectionWorker() {
       }
       // An unused reader has no work to settle. Inspection installs its full budget below.
       const active = (reader = startReader(0));
+      countAgentProcess(active);
       const onAbort = () => {
         active.retired = true;
         active.child.kill("SIGKILL");
@@ -448,7 +459,7 @@ export function createAgentSchemaInspectionWorker() {
       void active.closed.then(release);
     },
     get processCount() {
-      return processCount;
+      return agentProcessCount;
     },
     get inspectionCount() {
       return inspectionCount;
