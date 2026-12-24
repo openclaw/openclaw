@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { resolveStateDir } from "../config/paths.js";
+import { resolveDaemonRuntimePinStorePath } from "../daemon/runtime-pin-paths.js";
 import {
   completeUnshippedDaemonRuntimePinMigrationAsync,
   daemonRuntimePinMigrationSourcesMatch,
@@ -24,6 +26,7 @@ import {
   getNodeSqliteKysely,
 } from "./kysely-sync.js";
 import { isPostgresSqlConnection } from "./sql-connection.js";
+import { isSqliteCorruptionError } from "./sqlite-error-diagnostics.js";
 import { getAdmittedSqliteSchemaFacts } from "./sqlite-schema-facts.js";
 import { runSqliteImmediateTransactionSync } from "./sqlite-transaction.js";
 import { withLegacyMigrationStateLock } from "./state-migrations.lock.js";
@@ -162,7 +165,18 @@ export async function migrateDaemonRuntimePins(env: NodeJS.ProcessEnv): Promise<
       return { changes: [], warnings: [] };
     }
   } catch (error) {
-    return { changes: [], warnings: [`Failed migrating daemon runtime pins: ${String(error)}`] };
+    const failure = `Failed migrating daemon runtime pins: ${String(error)}`;
+    if (!isSqliteCorruptionError(error)) {
+      return { changes: [], warnings: [failure] };
+    }
+    const warning = [
+      `${failure}. The service database at ${resolveDaemonRuntimePinStorePath(env)} is damaged.`,
+      "`--session-sqlite recover` does not repair it. Stop the Gateway and other processes using this profile.",
+      "Prefer restoring a verified backup. Only rebuild if no service is registered and losing runtime pins and intentional launchd stop state is acceptable.",
+      "Before either action, move the database and any -wal, -shm and -journal files together to a safe location.",
+      `After restoring the backup or setting the files aside for a rebuild, run \`${formatRecoveryCommand("openclaw doctor --fix", env)}\`.`,
+    ].join(" ");
+    return { changes: [], warnings: [warning] };
   }
   return await withLegacyMigrationStateLock({
     env,

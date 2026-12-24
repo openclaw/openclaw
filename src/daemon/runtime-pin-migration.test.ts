@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { inspectServiceRuntimeIntent } from "../cli/daemon-cli/status.runtime-intent.js";
@@ -10,6 +11,7 @@ import {
 } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { resolveDaemonRuntimePinStorePath } from "./runtime-pin-paths.js";
 import {
   readDaemonRuntimePin,
   readDaemonRuntimePinMigrationPending,
@@ -22,6 +24,40 @@ const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(va
 afterEach(() => vi.restoreAllMocks());
 
 describe("runtime pin migration before service resume", () => {
+  it.each(["non-SQLite", "truncated"])(
+    "refuses a %s service database with offline recovery guidance and leaves it intact",
+    async (damage) => {
+      await withOpenClawTestState({ label: "runtime-pin-corruption" }, async (state) => {
+        withDaemonRuntimePinStore(state.env, true, () => undefined);
+        const file = resolveDaemonRuntimePinStorePath(state.env);
+        if (damage === "truncated") {
+          await fs.truncate(file, 100);
+        } else {
+          await fs.writeFile(file, "not a service database");
+        }
+        const before = await fs.readFile(file);
+        const result = await createConfigMachineStateStep({
+          config: {},
+          configPath: state.configPath,
+          configIncludedPaths: [],
+          stateDir: state.stateDir,
+          env: { ...state.env, OPENCLAW_PROFILE: "test-service" },
+        }).run();
+        expect(result.changes).toEqual([]);
+        expect(result.warnings).toHaveLength(1);
+        const [warning] = result.warnings;
+        expect(warning).toContain(file);
+        expect(warning).toContain("verified backup");
+        expect(warning).toContain("--session-sqlite recover");
+        expect(warning).toContain("openclaw --profile test-service doctor --fix");
+        expect(warning).toContain("no service is registered");
+        expect(warning).toContain("-wal");
+        expect(warning).toContain("launchd");
+        expect(await fs.readFile(file)).toEqual(before);
+      });
+    },
+  );
+
   it.each([
     { entry: "resume", malformed: false },
     { entry: "resume", malformed: true },
