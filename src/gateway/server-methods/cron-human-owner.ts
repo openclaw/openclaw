@@ -11,7 +11,10 @@ import {
   CronJobConfigRevisionConflictError,
   resolveCronJobConfigRevision,
 } from "../../cron/config-revision.js";
-import { resolveCronOwnerAccountReplacementRefusal } from "../../cron/human-owner.js";
+import {
+  resolveCronOwnerAccountReplacementRefusal,
+  resolveCronOwnerTransferRecoveryError,
+} from "../../cron/human-owner.js";
 import { cronJobNameEntersPrompt } from "../../cron/service/jobs-tool-policy.js";
 import { resolveCronSessionTargetSessionKey } from "../../cron/session-target.js";
 import { cronUpdateRequiresStreamExecAuthority } from "../../cron/stream-exec-authority.js";
@@ -125,6 +128,16 @@ export function captureHumanCronAccess(client: GatewayClient | null | undefined)
     ),
     canUseOwnAccount: (job: CronStoredJob) =>
       canReplaceAccount && resolveCronOwnerAccountReplacementRefusal(job) === undefined,
+    canAuthorizeOwnerExecution: (job: CronStoredJob) =>
+      Boolean(
+        directWriter &&
+        owner &&
+        job.ownerProfileId === owner.profileId &&
+        (owner.profileId !== GATEWAY_OWNER_PROFILE_ID || admin) &&
+        job.ownerTransferPending &&
+        !job.openClawIdSuspension &&
+        resolveCronOwnerTransferRecoveryError(job),
+      ),
     canManageAny,
     owns,
     transferRecipient,
@@ -145,13 +158,27 @@ export function cronViewerAccess(
   const current =
     job && job.id === view.id && job.ownerProfileId === view.ownerProfileId ? job : undefined;
   const canManage = Boolean(current && human.canManage(current));
+  const eligible = Boolean(current && human.supportsOwnAccount && human.canUseOwnAccount(current));
+  const currentRevision =
+    current &&
+    (eligible ||
+      (human.supportsOwnAccount && current.ownerTransferPending) ||
+      view.pendingOwnerProfileId) &&
+    resolveCronJobConfigRevision(current) === view.configRevision;
   const ownAccount = human.supportsOwnAccount
     ? {
-        canUseOwnAccount: Boolean(
-          current &&
-          human.canUseOwnAccount(current) &&
-          resolveCronJobConfigRevision(current) === view.configRevision,
-        ),
+        canUseOwnAccount: Boolean(eligible && currentRevision),
+        ...(current &&
+        currentRevision &&
+        current.ownerTransferPending &&
+        !current.openClawIdSuspension &&
+        resolveCronOwnerTransferRecoveryError(current)
+          ? {
+              pendingOwnerAuthorization: {
+                canAuthorize: human.canAuthorizeOwnerExecution(current),
+              },
+            }
+          : {}),
       }
     : {};
   const pending = view.pendingOwnerProfileId;
@@ -160,11 +187,7 @@ export function cronViewerAccess(
     return { canManage, ...ownAccount };
   }
   const offer =
-    current &&
-    current.pendingOwnerProfileId === pending &&
-    resolveCronJobConfigRevision(current) === view.configRevision
-      ? current
-      : undefined;
+    current && current.pendingOwnerProfileId === pending && currentRevision ? current : undefined;
   const blocked = offer?.openClawIdSuspension;
   return {
     canManage,

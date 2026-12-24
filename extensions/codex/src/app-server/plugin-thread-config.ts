@@ -75,6 +75,7 @@ type BuildCodexPluginThreadConfigParams = {
   pluginConfig?: unknown;
   policy?: ResolvedCodexPluginsPolicy;
   hostedAppsEnabled?: boolean;
+  allowPluginActivation?: boolean;
   request: CodexPluginRuntimeRequest;
   configCwd?: string;
   threadId?: string;
@@ -85,7 +86,7 @@ type BuildCodexPluginThreadConfigParams = {
   nowMs?: number;
 };
 
-const CODEX_PLUGIN_THREAD_CONFIG_INPUT_FINGERPRINT_VERSION = 16;
+const CODEX_PLUGIN_THREAD_CONFIG_INPUT_FINGERPRINT_VERSION = 17;
 const CODEX_PLUGIN_THREAD_CONFIG_FINGERPRINT_VERSION = 2;
 
 export function shouldBuildCodexPluginThreadConfig(pluginConfig?: unknown): boolean {
@@ -126,6 +127,13 @@ export function buildCodexPluginThreadConfigTimeoutFallback(params: {
     enabled: true,
     inputFingerprint,
     configPatch: buildDisabledAppsConfigPatch(),
+    policyContext: buildPluginAppPolicyContext(
+      {},
+      {},
+      params.policy.pluginPolicies.some((plugin) => plugin.enabled)
+        ? { plugins: [], incomplete: true }
+        : undefined,
+    ),
     diagnostics: [{ code: "plugin_config_timeout", message: params.message }],
   });
 }
@@ -185,7 +193,9 @@ export async function buildCodexPluginThreadConfig(
     inventory = await readInventory();
   };
   const activationRequired = inventory.records.some((record) => record.activationRequired);
-  const appInventoryMissing = shouldRefreshMissingAppInventory(params, policy, inventory);
+  const appInventoryMissing =
+    params.hostedAppsEnabled !== false &&
+    shouldRefreshMissingAppInventory(params, policy, inventory);
   const appInventoryRefreshDeferredForActivation = activationRequired && appInventoryMissing;
   if (!activationRequired && appInventoryMissing) {
     await refreshInventory({
@@ -197,7 +207,7 @@ export async function buildCodexPluginThreadConfig(
   const activationResults = new Map<string, CodexPluginActivationResult>();
   let postInstallRefreshRequired = false;
   for (const record of inventory.records) {
-    if (!record.activationRequired) {
+    if (!record.activationRequired || params.allowPluginActivation === false) {
       continue;
     }
     const activation = await ensureCodexPluginActivation({
@@ -221,13 +231,18 @@ export async function buildCodexPluginThreadConfig(
     appInventoryRefreshDeferredForActivation &&
     !postInstallRefreshRequired &&
     shouldRefreshMissingAppInventory(params, policy, inventory);
-  if (postInstallRefreshRequired || deferredMissingRefreshRequired) {
+  if (postInstallRefreshRequired && params.hostedAppsEnabled === false) {
+    inventory = await readInventory(true);
+  } else if (postInstallRefreshRequired || deferredMissingRefreshRequired) {
     await refreshInventory({
       forceRefetch: true,
       reason: postInstallRefreshRequired ? "post_install" : "deferred_missing",
     });
   }
-  if (shouldForceRefreshCodexNotReadyPluginApps(params, policy, inventory)) {
+  if (
+    params.hostedAppsEnabled !== false &&
+    shouldForceRefreshCodexNotReadyPluginApps(params, policy, inventory)
+  ) {
     await refreshInventory({
       forceRefetch: true,
       reuseRecentForcedRefresh: true,
@@ -253,6 +268,7 @@ export async function buildCodexPluginThreadConfig(
   const { apps } = buildDisabledAppsConfigPatch();
   const policyApps: Record<string, CodexAppPolicyContextEntry> = {};
   const pluginAppIds: Record<string, string[]> = {};
+  const nativeMcpPlugins: NonNullable<PluginAppPolicyContext["nativeMcp"]>["plugins"] = [];
   const pluginOwnedAppIds = collectCodexReservedPluginAppIds({
     policy: inventory.policy,
     inventory,
@@ -305,7 +321,19 @@ export async function buildCodexPluginThreadConfig(
       });
       continue;
     }
-    if (record.appOwnership !== "proven") {
+    if (Array.isArray(record.detail?.mcpServers)) {
+      nativeMcpPlugins.push({
+        pluginId: record.summary.id,
+        configKey: record.policy.configKey,
+        marketplaceName: record.policy.marketplaceName,
+        pluginName: record.policy.pluginName,
+        allowDestructiveActions: record.policy.allowDestructiveActions,
+        allowOpenWorld: true,
+        destructiveApprovalMode: record.policy.destructiveApprovalMode,
+        mcpServerNames: [...record.detail.mcpServers].toSorted(),
+      });
+    }
+    if (params.hostedAppsEnabled === false || record.appOwnership !== "proven") {
       continue;
     }
     pluginAppIds[record.policy.configKey] = [...record.ownedAppIds].toSorted();
@@ -326,8 +354,7 @@ export async function buildCodexPluginThreadConfig(
       }
       provisionalAppIds.add(app.id);
       const readOnlyPolicy =
-        params.hostedAppsEnabled !== false &&
-        (record.policy.readOnly || policyApps[app.id]?.readOnlyTools !== undefined)
+        record.policy.readOnly || policyApps[app.id]?.readOnlyTools !== undefined
           ? {
               readOnlyTools: buildCodexAppReadOnlyTools(
                 admissionConfig.config,
@@ -381,27 +408,23 @@ export async function buildCodexPluginThreadConfig(
     };
   }
 
+  const enabledNativePlugins = policy.pluginPolicies.filter((plugin) => plugin.enabled);
+  const nativeMcp: PluginAppPolicyContext["nativeMcp"] = enabledNativePlugins.length
+    ? {
+        plugins: nativeMcpPlugins,
+        ...(enabledNativePlugins.some(
+          (plugin) => !nativeMcpPlugins.some((entry) => entry.configKey === plugin.configKey),
+        )
+          ? { incomplete: true }
+          : {}),
+      }
+    : undefined;
   if (params.hostedAppsEnabled === false) {
-    const nativePluginApps = Object.fromEntries(
-      Object.entries(policyApps).filter(
-        ([, app]) => app.source !== "account" && app.mcpServerNames.length > 0,
-      ),
-    );
     return finishPluginThreadConfig({
       enabled: true,
       inputFingerprint,
       configPatch: buildDisabledAppsConfigPatch(),
-      policyContext: buildPluginAppPolicyContext(
-        nativePluginApps,
-        Object.fromEntries(
-          Object.entries(pluginAppIds)
-            .map(
-              ([key, ids]) =>
-                [key, ids.filter((id) => Object.hasOwn(nativePluginApps, id))] as const,
-            )
-            .filter(([, ids]) => ids.length > 0),
-        ),
-      ),
+      policyContext: buildPluginAppPolicyContext({}, {}, nativeMcp),
       diagnostics,
     });
   }
@@ -409,7 +432,7 @@ export async function buildCodexPluginThreadConfig(
     Object.keys(policyApps).length === 0
       ? buildDisabledAppsConfigPatch()
       : disableUnlistedCodexApps({ apps }, (await getAdmissionConfig()).config);
-  const policyContext = buildPluginAppPolicyContext(policyApps, pluginAppIds);
+  const policyContext = buildPluginAppPolicyContext(policyApps, pluginAppIds, nativeMcp);
   return finishPluginThreadConfig({
     enabled: true,
     configPatch,
@@ -637,6 +660,7 @@ export async function refreshCodexPluginAppApprovalPolicy(params: {
           ids.filter((id) => Object.hasOwn(apps, id)),
         ]),
       ),
+      params.policyContext.nativeMcp,
     ),
     configPatch,
     diagnostics,
@@ -646,11 +670,13 @@ export async function refreshCodexPluginAppApprovalPolicy(params: {
 export function buildPluginAppPolicyContext(
   apps: Record<string, CodexAppPolicyContextEntry>,
   pluginAppIds: Record<string, string[]>,
+  nativeMcp?: PluginAppPolicyContext["nativeMcp"],
 ): PluginAppPolicyContext {
   return {
-    fingerprint: fingerprintCodexPolicy({ version: 2, apps, pluginAppIds }),
+    fingerprint: fingerprintCodexPolicy({ version: 2, apps, pluginAppIds, nativeMcp }),
     apps,
     pluginAppIds,
+    ...(nativeMcp ? { nativeMcp } : {}),
   };
 }
 

@@ -134,7 +134,7 @@ export function EnabledSwitch(
   const canToggle = () =>
     props.canManage &&
     !props.transferConflict &&
-    (props.job.enabled || canExecuteCronJob(props.gateway, props.job));
+    (props.job.enabled || canExecuteCronJob(props.gateway, props.job, "resume"));
   const stateLabel = () =>
     props.job.state?.autoDisabled
       ? t("cron.detail.autoDisabled")

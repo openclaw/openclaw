@@ -147,16 +147,11 @@ broader limits.
 - **`toolsAllow`:** a finite list must match the creator's available tools. If an
   app tool name cannot be carried, the create or edit is rejected and names the
   entry. Remove the entry only if the job works without that tool.
-- **Edits:** executable or requester changes retire saved app access unless freshly
-  authorized. Restore it from a fresh Codex turn in the recorded session and
-  account under the current requester. Otherwise, pause the original before
-  recreating the automation from the intended account.
-- **Jobs without recorded app access:** they run without Codex apps. Recreate or
-  reauthorize the job from a new authenticated owner turn.
-- **Managed settings:** if Codex requirements, a managed file, or MDM requires
-  apps to stay enabled, a job without recorded app access stops before its turn
-  starts. Reauthorize the automation from a new authenticated owner turn, or ask
-  your administrator to allow apps to be disabled for that run.
+- **Edits:** execution or requester changes retire saved app access unless freshly
+  authorized. Reauthorize as the current requester from a Codex turn in the recorded
+  session and account, or pause and recreate under the intended account.
+- **Jobs without recorded app access:** hosted apps stay disabled. If managed settings
+  require apps, the run stops. Reauthorize or ask your administrator to allow disabling apps.
 
 See [Automations](/automation/cron-jobs#codex-apps-in-scheduled-automations).
 
@@ -239,8 +234,11 @@ marketplace and skips it unless exactly one match exists. Plugins from
 `workspace-directory` must already be installed. Missing plugins stay in your
 settings and log an error; other plugins continue.
 
-If inventory or authentication fails, ordinary turns continue with native apps
-disabled, and scheduled runs stop.
+Inventory or authentication failures disable hosted apps. Scheduled runs with saved
+app access stop. Native MCP approval follows the active call's plugin identity, so
+same-named configured servers keep their own policy. Unverified plugin requests are
+declined. Responses OAuth checks active plugins without activation and keeps hosted
+apps disabled.
 
 ## Connected account apps
 

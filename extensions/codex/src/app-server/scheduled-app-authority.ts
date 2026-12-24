@@ -477,7 +477,11 @@ export function intersectCodexPluginThreadConfigWithScheduledAuthority(
       .map(([key, ids]) => [key, ids.filter((id) => Object.hasOwn(apps, id))] as const)
       .filter(([, ids]) => ids.length > 0),
   );
-  const policyContext = buildPluginAppPolicyContext(apps, pluginAppIds);
+  const policyContext = buildPluginAppPolicyContext(
+    apps,
+    pluginAppIds,
+    config.policyContext.nativeMcp,
+  );
   const configPatch = disableUnlistedCodexApps(
     buildCodexPluginAppsConfigPatchFromPolicyContext(policyContext),
     currentPolicy.config,

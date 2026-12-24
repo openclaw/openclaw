@@ -97,7 +97,9 @@ export function DetailView(
         <NoticeBanner notice={props.notice} />
         <Show
           when={
-            selectedJob()?.reauthorizationRequired && !selectedJob()?.transferBlockedBySuspension
+            selectedJob()?.reauthorizationRequired &&
+            !selectedJob()?.transferBlockedBySuspension &&
+            !selectedJob()?.pendingOwnerAuthorization
           }
         >
           <InlineAlert tone="warning">{t("cron.attention.reauthorizationNotice")}</InlineAlert>
@@ -230,6 +232,24 @@ function DetailHeader(
             </div>
           )}
         </Show>
+        <Show when={props.selectedJob?.pendingOwnerAuthorization}>
+          <div class="cron-detail-description" data-test-id="cron-owner-authorization-pending">
+            {t("cron.form.pendingOwnerAuthorization")}
+            <Show when={props.onAuthorizeOwnerExecution}>
+              <button
+                type="button"
+                class="btn btn--sm"
+                data-test-id="cron-authorize-owner-execution"
+                disabled={props.busy || !props.connected}
+                onClick={() =>
+                  props.selectedJob && props.onAuthorizeOwnerExecution?.(props.selectedJob)
+                }
+              >
+                {t("cron.form.authorizeOwnerExecution")}
+              </button>
+            </Show>
+          </div>
+        </Show>
         {description() ? (
           <div class="cron-detail-description" data-test-id="cron-detail-description">
             {description()}
@@ -253,7 +273,7 @@ function DetailHeader(
               <>
                 <Show
                   when={
-                    canExecuteCronJob(props.gateway, job) &&
+                    canExecuteCronJob(props.gateway, job, "run") &&
                     (job.enabled || job.payloadSource?.kind !== "scriptCopy")
                   }
                 >

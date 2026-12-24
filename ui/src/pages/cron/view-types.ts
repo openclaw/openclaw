@@ -19,6 +19,7 @@ type OptionalViewProp =
   | "transferConflict"
   | "sharedOwnerVerificationUnavailable"
   | "onAcceptTransfer"
+  | "onAuthorizeOwnerExecution"
   | "onSaveUsingOwnAccount";
 
 export type CronProps = Omit<CronViewProps, OptionalViewProp | "gateway"> &

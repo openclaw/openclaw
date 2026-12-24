@@ -7,7 +7,7 @@ import {
   formatMissingOperatorReadScopeMessage,
   isMissingOperatorReadScopeError,
 } from "../gateway-errors.ts";
-import { retireSharedTransferAccess } from "./human-owner.ts";
+import { retireCronViewerActions } from "./human-owner.ts";
 import { readCronStatus } from "./state.ts";
 import type { CronState } from "./types.ts";
 
@@ -45,6 +45,8 @@ export function retainCronTransferDraft(
     !state.cronFormEdited ||
     (!selected.pendingOwnerProfileId &&
       !current?.pendingOwnerProfileId &&
+      !selected.pendingOwnerAuthorization &&
+      !current?.pendingOwnerAuthorization &&
       state.cronTransferConflict === undefined)
   ) {
     return false;
@@ -57,11 +59,15 @@ export function retainCronTransferDraft(
     state.cronTransferConflict = {
       status: missing ? "missing" : "unavailable",
       job: {
-        ...retireSharedTransferAccess(previous),
+        ...retireCronViewerActions(previous),
         configRevision: undefined,
         canManage: undefined,
         ...(missing
-          ? { pendingOwnerProfileId: undefined, reauthorizationRequired: undefined }
+          ? {
+              pendingOwnerProfileId: undefined,
+              pendingOwnerAuthorization: undefined,
+              reauthorizationRequired: undefined,
+            }
           : {}),
       },
     };
@@ -114,7 +120,7 @@ export async function loadCronStatus(
           if (ownsSelectedJob()) {
             if (fresh?.id !== selectedJob.id) {
               retainCronTransferDraft(state, null);
-              state.cronEditingJob = retireSharedTransferAccess(selectedJob);
+              state.cronEditingJob = retireCronViewerActions(selectedJob);
               return;
             }
             selectedJob.state = fresh.state;
@@ -125,7 +131,7 @@ export async function loadCronStatus(
               opts?.onDefinitionChanged?.(fresh);
               if (ownsSelectedJob()) {
                 retainCronTransferDraft(state, fresh);
-                state.cronEditingJob = retireSharedTransferAccess(selectedJob);
+                state.cronEditingJob = retireCronViewerActions(selectedJob);
               }
               return;
             }
@@ -135,6 +141,9 @@ export async function loadCronStatus(
             state.cronTransferConflict = undefined;
             if (
               fresh.canManage !== selectedJob.canManage ||
+              fresh.canUseOwnAccount !== selectedJob.canUseOwnAccount ||
+              fresh.pendingOwnerAuthorization?.canAuthorize !==
+                selectedJob.pendingOwnerAuthorization?.canAuthorize ||
               fresh.canAcceptTransfer !== selectedJob.canAcceptTransfer ||
               fresh.reauthorizationRequired !== selectedJob.reauthorizationRequired ||
               fresh.transferBlockedBySuspension !== selectedJob.transferBlockedBySuspension ||
@@ -143,6 +152,8 @@ export async function loadCronStatus(
               state.cronEditingJob = {
                 ...selectedJob,
                 canManage: fresh.canManage,
+                canUseOwnAccount: fresh.canUseOwnAccount,
+                pendingOwnerAuthorization: fresh.pendingOwnerAuthorization,
                 canAcceptTransfer: fresh.canAcceptTransfer,
                 reauthorizationRequired: fresh.reauthorizationRequired,
                 transferBlockedBySuspension: fresh.transferBlockedBySuspension,
@@ -154,7 +165,7 @@ export async function loadCronStatus(
         (error: unknown) => {
           if (ownsSelectedJob()) {
             retainCronTransferDraft(state, null, error);
-            state.cronEditingJob = retireSharedTransferAccess(selectedJob);
+            state.cronEditingJob = retireCronViewerActions(selectedJob);
             if (
               state.cronTransferConflict?.status !== "missing" &&
               request.reportErrors &&

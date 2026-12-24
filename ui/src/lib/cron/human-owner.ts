@@ -40,10 +40,23 @@ export async function isSharedCronOwnerConnection(client: GatewayBrowserClient) 
   );
 }
 
-export function retireSharedTransferAccess(job: CronJob): CronJob {
-  return job.pendingOwnerProfileId === GATEWAY_OWNER_PROFILE_ID && job.canAcceptTransfer !== false
-    ? { ...job, canAcceptTransfer: false }
-    : job;
+export function retireCronViewerActions(job: CronJob): CronJob {
+  const sharedOffer = job.pendingOwnerProfileId === GATEWAY_OWNER_PROFILE_ID;
+  if (
+    job.canUseOwnAccount === undefined &&
+    job.pendingOwnerAuthorization?.canAuthorize !== true &&
+    (!sharedOffer || job.canAcceptTransfer === false)
+  ) {
+    return job;
+  }
+  return {
+    ...job,
+    canUseOwnAccount: undefined,
+    ...(job.pendingOwnerAuthorization
+      ? { pendingOwnerAuthorization: { canAuthorize: false } }
+      : {}),
+    ...(sharedOffer ? { canAcceptTransfer: false } : {}),
+  };
 }
 
 export function canAcceptCronTransfer(
@@ -75,11 +88,19 @@ export function canAcceptCronTransfer(
 
 export function canExecuteCronJob(
   gateway: ApplicationContext["gateway"] | null | undefined,
-  job: Pick<CronJob, "streamExecutionHost"> & {
+  job: Pick<CronJob, "streamExecutionHost" | "pendingOwnerAuthorization"> & {
     schedule?: CronJob["schedule"];
     payload?: Pick<CronJob["payload"], "kind">;
   },
+  action?: "run" | "resume",
 ): boolean {
+  if (
+    action &&
+    job.pendingOwnerAuthorization &&
+    (action === "run" || !job.pendingOwnerAuthorization.canAuthorize)
+  ) {
+    return false;
+  }
   return (
     Boolean(gateway && readGatewayOperatorAccess(gateway.snapshot).canAdmin) ||
     Boolean(

@@ -204,13 +204,16 @@ const enCron = {
         "Transfer to {name} pending. This automation needs reauthorization before the transfer can be accepted or canceled.",
       transferOffered: "Transfer to {name} pending. The current owner’s schedule stays in effect.",
       acceptTransfer: "Accept and use my account",
-      saveUsingOwnAccount: "Save and run using my account",
+      saveUsingOwnAccount: "Save using my account",
+      pendingOwnerAuthorization: "The owner must authorize future runs using their account.",
+      authorizeOwnerExecution: "Authorize future runs",
       saveUsingOwnAccountHelp:
         "Future runs use your account and permissions. Connected apps may need reauthorization. This does not run the automation now.",
       saveUsingOwnAccountReauthorize:
         "Saved using your account. If the recorded session and account are still authorized for you, ask Codex there to save the tool permissions again. Otherwise, pause this automation, then recreate it from a fresh authenticated Codex turn using your account. Keep the original paused when you enable the replacement.",
       cancelTransfer: "Cancel transfer",
       transferDraft: "Save or discard your edits before accepting or canceling the transfer.",
+      authorizeOwnerDraft: "Save or discard your edits before authorizing future runs.",
       transferDraftChanged:
         "The automation changed. Your edits are still here. Copy what you want to keep, then choose Cancel to discard your edits and review the latest settings.",
       transferDraftMissing:

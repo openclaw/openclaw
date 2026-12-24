@@ -95,6 +95,13 @@ const pluginAppPolicyContextSchema = z
     fingerprint: z.string(),
     apps: z.record(z.string(), z.union([accountAppPolicyEntrySchema, pluginAppPolicyEntrySchema])),
     pluginAppIds: z.record(z.string(), z.array(z.string())).default({}),
+    nativeMcp: z
+      .object({
+        plugins: z.array(pluginAppPolicyEntrySchema.extend({ pluginId: z.string().min(1) })),
+        incomplete: z.literal(true).optional(),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 export type PluginAppPolicyContext = z.infer<typeof pluginAppPolicyContextSchema>;

@@ -27,8 +27,16 @@ import { isCodexAppServerStartupError } from "./attempt-timeouts.js";
 import { CodexAppServerClient, isCodexAppServerRequestTimeoutError } from "./client.js";
 import { threadStartResult as createThreadStartResult } from "./codex-app-server.test-fixtures.js";
 import { type CodexPluginConfig, resolveCodexAppServerRuntimeOptions } from "./config.js";
+import { ownCodexInferenceClient } from "./inference-routing.js";
 import { setManagedCodexPluginRoot } from "./managed-binary.js";
-import { codexPluginConfig, curatedPlugin } from "./plugin-inventory.test-helpers.js";
+import {
+  appSummary,
+  codexPluginConfig,
+  curatedPlugin,
+  pluginDetail,
+  pluginInstalled,
+  pluginSummary,
+} from "./plugin-inventory.test-helpers.js";
 import { defaultCodexPluginMetadataCache } from "./plugin-metadata-cache.js";
 import { sandboxExecServerRegistry } from "./sandbox-exec-server-registry.js";
 import { releaseCodexSandboxExecServerEnvironment } from "./sandbox-exec-server.js";
@@ -846,6 +854,110 @@ describe("startCodexAttemptThread", () => {
     const result = await run;
     result.turnRoute.release();
     result.releaseSharedClientLease();
+  });
+
+  it("keeps native plugin consent without activating plugins on the Responses OAuth route", async () => {
+    const harness = createCodexLifecycleHarness({
+      respond: (method, params) => {
+        if (method === "account/read") {
+          return { account: { type: "apiKey" }, requiresOpenaiAuth: true };
+        }
+        if (method === "plugin/installed") {
+          return pluginInstalled([
+            pluginSummary("calendar", { installed: true, enabled: true }),
+            pluginSummary("notes", { installed: true, enabled: false }),
+          ]);
+        }
+        if (method === "plugin/read") {
+          if (
+            typeof params === "object" &&
+            params &&
+            "pluginName" in params &&
+            params.pluginName === "notes"
+          ) {
+            return pluginDetail("notes", []);
+          }
+          return pluginDetail("calendar", [appSummary("calendar-app")], {
+            mcpServers: ["calendar-mcp"],
+          });
+        }
+        if (method === "thread/start") {
+          return threadStartResult();
+        }
+        return readEmptyNativeConfig(method);
+      },
+    });
+    const paths = createAttemptPaths(tempRoots);
+    const { run } = startThreadWithHarness(5_000, new AbortController().signal, {
+      paths,
+      harness,
+      skipStartSpy: true,
+      attemptClientFactory: () => async () => {
+        await harness.client.initialize();
+        ownCodexInferenceClient(
+          harness.client,
+          {},
+          {
+            resolve: async () => ({ token: "fixture", assertCurrent: () => {} }),
+          },
+        );
+        return harness.client;
+      },
+      pluginConfig: {
+        appServer: { command: "codex", mode: "yolo" },
+        ...codexPluginConfig({
+          plugins: {
+            calendar: curatedPlugin("calendar", { allow_destructive_actions: false }),
+            notes: curatedPlugin("notes"),
+          },
+        }),
+      },
+      startupPreparedAuth: {
+        kind: "profile",
+        profileId: "openai:fixture",
+        store: { version: 1, profiles: {} },
+        snapshot: {
+          inferenceAuth: "host-oauth",
+          loginParams: { type: "apiKey", apiKey: "fixture" },
+          secretFreeCacheKey: "fixture",
+        },
+      },
+      buildAttemptParams: () => ({
+        ...createAttemptParams(paths),
+        disableTools: false,
+        trigger: "cron",
+      }),
+    });
+    const result = await run;
+    try {
+      const methods = readHarnessRequestMethods(harness);
+      expect(methods).toContain("plugin/installed");
+      expect(methods).not.toContain("plugin/install");
+      expect(methods).not.toContain("app/installed");
+      expect(methods).not.toContain("app/read");
+      expect(result.pluginAppServer.approvalPolicy).toMatchObject({
+        granular: { mcp_elicitations: true },
+      });
+      expect(result.thread.pluginAppPolicyContext).toMatchObject({
+        apps: {},
+        nativeMcp: {
+          incomplete: true,
+          plugins: [
+            {
+              configKey: "calendar",
+              mcpServerNames: ["calendar-mcp"],
+              allowDestructiveActions: false,
+            },
+          ],
+        },
+      });
+      const start = await waitForRequest(harness, "thread/start");
+      expect(start.params).toMatchObject({ config: { "features.apps": false } });
+    } finally {
+      result.turnRoute.release();
+      result.releaseSharedClientLease();
+      harness.client.close();
+    }
   });
 
   it("clears the shared app-server when a startup RPC times out", async () => {

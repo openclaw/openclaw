@@ -59,14 +59,20 @@ describe("Codex plugin thread config deadline", () => {
     const resumed = await provider.build({ threadId: "apps-disabled-thread" });
     expect(resumed.fingerprint).toBe(initial.fingerprint);
     expect(initial.configPatch).toMatchObject({ "features.apps": false });
-    expect(initial.policyContext.apps["calendar-app"]).toEqual({
-      configKey: "calendar",
-      marketplaceName: "openai-curated",
-      pluginName: "calendar",
-      allowDestructiveActions: false,
-      allowOpenWorld: true,
-      destructiveApprovalMode: "deny",
-      mcpServerNames: ["calendar-mcp"],
+    expect(initial.policyContext.apps).toEqual({});
+    expect(initial.policyContext.nativeMcp).toEqual({
+      plugins: [
+        {
+          pluginId: "calendar",
+          configKey: "calendar",
+          marketplaceName: "openai-curated",
+          pluginName: "calendar",
+          allowDestructiveActions: false,
+          allowOpenWorld: true,
+          destructiveApprovalMode: "deny",
+          mcpServerNames: ["calendar-mcp"],
+        },
+      ],
     });
     expect(request.mock.calls.map(([method]) => method)).not.toContain("mcpServerStatus/list");
   });

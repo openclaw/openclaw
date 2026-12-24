@@ -88,7 +88,10 @@ export function cronJobNeedsCreatorReauthorization(params: {
   job: CronCreatorReauthorizationJob;
 }): boolean {
   const { job } = params;
-  if (job.openClawIdSuspension || job.runtimeAuthorityRecoveryRequired) {
+  if (
+    job.openClawIdSuspension ||
+    (job.runtimeAuthorityRecoveryRequired && cronJobUsesToolRuntime(job))
+  ) {
     return true;
   }
   if (job.payload?.toolsAllow === undefined || !cronJobRunAdmitsScheduledAccount(job)) {

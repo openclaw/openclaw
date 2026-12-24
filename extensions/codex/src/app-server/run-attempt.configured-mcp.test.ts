@@ -19,6 +19,8 @@ import {
   pluginSummary,
 } from "./plugin-inventory.test-helpers.js";
 import { flattenCodexDynamicToolFunctions, type CodexDynamicToolSpec } from "./protocol.js";
+import { itemNotification } from "./protocol.test-helpers.js";
+import { CodexAppServerLocalRequestCancellationError } from "./rpc-error.js";
 import {
   assistantMessage,
   createParams,
@@ -69,75 +71,96 @@ function expectMcpDisposed() {
 }
 
 describe("runCodexAppServerAttempt configured MCP ownership", () => {
-  it("keeps native plugin MCP denials while scheduled hosted apps are disabled", async () => {
-    const params = createMcpParams(["*"]);
-    params.trigger = "cron";
-    params.scheduledToolPolicy = { version: 1, mode: "trusted" };
-    const harness = createStartedThreadHarness(async (method) => {
-      if (method === "plugin/installed") {
-        return pluginInstalled([pluginSummary("calendar", { installed: true, enabled: true })]);
-      }
-      if (method === "plugin/read") {
-        return pluginDetail("calendar", [appSummary("calendar-app")], {
-          mcpServers: ["calendar-mcp"],
-        });
-      }
-      if (method === "app/installed" || method === "app/read") {
-        return codexAppInventoryResponse(method, [appInfo("calendar-app", true)]);
-      }
-      return undefined;
-    });
-    const run = runCodexAppServerAttempt(params, {
-      pluginConfig: {
-        appServer: { approvalPolicy: "never", sandbox: "danger-full-access" },
-        codexPlugins: {
-          enabled: true,
-          plugins: { calendar: curatedPlugin("calendar", { allow_destructive_actions: false }) },
-        },
-      },
-    });
-    await harness.waitForMethod("turn/start");
-    try {
-      expect(
-        harness.requests.find((request) => request.method === "thread/start")?.params,
-      ).toMatchObject({ config: { "features.apps": false } });
-      const refusal = await harness.handleServerRequest({
-        id: "calendar-approval",
-        method: "mcpServer/elicitation/request",
-        params: {
-          threadId: "thread-1",
-          turnId: "turn-1",
-          serverName: "calendar-mcp",
-          mode: "form",
-          message: "Approve this action?",
-          _meta: { codex_approval_kind: "mcp_tool_call" },
-          requestedSchema: {
-            type: "object",
-            properties: { approve: { type: "boolean", title: "Approve this action" } },
-            required: ["approve"],
+  it.each(["connected", "disconnected", "native-only", "timeout"] as const)(
+    "keeps native plugin MCP denials with %s inventory while scheduled hosted apps are disabled",
+    async (inventory) => {
+      const params = createMcpParams(["*"]);
+      params.trigger = "cron";
+      params.scheduledToolPolicy = { version: 1, mode: "trusted" };
+      const harness = createStartedThreadHarness(async (method) => {
+        if (method === "plugin/installed") {
+          if (inventory === "timeout") {
+            throw new CodexAppServerLocalRequestCancellationError(method, "timed out", true);
+          }
+          return pluginInstalled([pluginSummary("calendar", { installed: true, enabled: true })]);
+        }
+        if (method === "plugin/read") {
+          return pluginDetail(
+            "calendar",
+            inventory === "native-only" ? [] : [appSummary("calendar-app")],
+            {
+              mcpServers: ["calendar-mcp"],
+            },
+          );
+        }
+        if (method === "app/installed" || method === "app/read") {
+          return codexAppInventoryResponse(method, [
+            appInfo("calendar-app", inventory === "connected"),
+          ]);
+        }
+        return undefined;
+      });
+      const run = runCodexAppServerAttempt(params, {
+        pluginConfig: {
+          appServer: { approvalPolicy: "never", sandbox: "danger-full-access" },
+          codexPlugins: {
+            enabled: true,
+            plugins: { calendar: curatedPlugin("calendar", { allow_destructive_actions: false }) },
           },
         },
       });
-      expect(refusal).toMatchObject({ action: "decline" });
-      const configured = await harness.handleServerRequest({
-        id: "configured-mcp-call",
-        method: "item/tool/call",
-        params: {
-          threadId: "thread-1",
-          turnId: "turn-1",
-          callId: "configured-mcp-call",
-          namespace: null,
-          tool: "fake__show",
+      await harness.waitForMethod("turn/start");
+      try {
+        expect(
+          harness.requests.find((request) => request.method === "thread/start")?.params,
+        ).toMatchObject({ config: { "features.apps": false } });
+        const item = {
+          id: "calendar-call",
+          type: "mcpToolCall",
+          server: "calendar-mcp",
+          tool: "edit",
           arguments: {},
-        },
-      });
-      expect(configured).toMatchObject({ success: true });
-      expect(mcpMocks.staticToolExecutes[0]).toHaveBeenCalledOnce();
-    } finally {
-      await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
-      await expect(run).resolves.toBeDefined();
-    }
-  });
+          pluginId: "calendar",
+        };
+        await harness.notify(itemNotification("item/started", { ...item, status: "inProgress" }));
+        const refusal = await harness.handleServerRequest({
+          id: "calendar-approval",
+          method: "mcpServer/elicitation/request",
+          params: {
+            threadId: "thread-1",
+            turnId: "turn-1",
+            serverName: "calendar-mcp",
+            mode: "form",
+            message: "Approve this action?",
+            _meta: { codex_approval_kind: "mcp_tool_call" },
+            requestedSchema: {
+              type: "object",
+              properties: {},
+            },
+          },
+        });
+        expect(refusal).toMatchObject({ action: "decline" });
+        await harness.notify(itemNotification("item/completed", { ...item, status: "completed" }));
+        const configured = await harness.handleServerRequest({
+          id: "configured-mcp-call",
+          method: "item/tool/call",
+          params: {
+            threadId: "thread-1",
+            turnId: "turn-1",
+            callId: "configured-mcp-call",
+            namespace: null,
+            tool: "fake__show",
+            arguments: {},
+          },
+        });
+        expect(configured).toMatchObject({ success: true });
+        expect(mcpMocks.staticToolExecutes[0]).toHaveBeenCalledOnce();
+      } finally {
+        await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+        await expect(run).resolves.toBeDefined();
+      }
+    },
+  );
 
   it("uses scheduled MCP without interactive setup for an exact-only grant", async () => {
     const params = createMcpParams();

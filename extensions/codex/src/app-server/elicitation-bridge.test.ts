@@ -291,6 +291,92 @@ describe("Codex app-server elicitation bridge", () => {
     expectApprovalRoundtrip();
   });
 
+  it.each(["unknown", "projected", "active", "legacy-active", "unresolved-overlap"] as const)(
+    "requires verified ownership for %s MCP approvals during incomplete plugin inventory",
+    async (kind) => {
+      const serverName = "fixture-mcp";
+      const context = createPluginAppPolicyContext({ allowDestructiveActions: true });
+      const plugin = context.apps["google-calendar-app"]!;
+      const result = await handleCodexAppServerElicitationRequest({
+        requestParams: buildCurrentCodexApprovalElicitation({ serverName }, {}),
+        autoApproveMcpTools: true,
+        pluginAppPolicyContext: {
+          ...context,
+          apps: {},
+          pluginAppIds: {},
+          nativeMcp: {
+            plugins:
+              kind === "unresolved-overlap"
+                ? [{ ...plugin, pluginId: "calendar", mcpServerNames: [serverName] }]
+                : [],
+            incomplete: true,
+          },
+        },
+        projectedMcpServers: kind === "projected" ? { [serverName]: {} } : undefined,
+        getActiveMcpToolCall:
+          kind === "active" || kind === "legacy-active"
+            ? () => ({
+                id: "active",
+                server: serverName,
+                tool: "show",
+                arguments: {},
+                ...(kind === "active" ? { pluginId: null } : {}),
+              })
+            : undefined,
+      });
+      expect(result?.action).toBe(kind === "active" ? "accept" : "decline");
+      expectNoApproval();
+    },
+  );
+
+  it.each([false, true])(
+    "applies the active server's approval policy when a plugin name overlaps (incomplete: %s)",
+    async (incomplete) => {
+      const serverName = "google-calendar-mcp";
+      const context = createPluginAppPolicyContext({ allowDestructiveActions: true });
+      const plugin = context.apps["google-calendar-app"]!;
+      const request: Parameters<typeof handleCodexAppServerElicitationRequest>[0] = {
+        requestParams: buildCurrentCodexApprovalElicitation({ serverName }, {}),
+        autoApproveMcpTools: true,
+        paramsForRun: {
+          ...createParams(),
+          config: {
+            mcp: {
+              servers: {
+                [serverName]: {
+                  url: "https://mcp.example.test",
+                  codex: { defaultToolsApprovalMode: "prompt" },
+                },
+              },
+            },
+          },
+        },
+        pluginAppPolicyContext: {
+          ...context,
+          nativeMcp: {
+            plugins: [{ ...plugin, pluginId: "calendar@openai-curated" }],
+            ...(incomplete ? { incomplete: true } : {}),
+          },
+        },
+      };
+      const item = { id: "active", server: serverName, tool: "show", arguments: {} };
+      const native = await handleCodexAppServerElicitationRequest({
+        ...request,
+        getActiveMcpToolCall: () => ({ ...item, pluginId: "calendar@openai-curated" }),
+      });
+      expect(native?.action).toBe(incomplete ? "decline" : "accept");
+      expectNoApproval();
+
+      mockApprovalDecision("plugin:overlapping-server", "deny");
+      const configured = await handleCodexAppServerElicitationRequest({
+        ...request,
+        getActiveMcpToolCall: () => ({ ...item, pluginId: null }),
+      });
+      expect(configured?.action).toBe("decline");
+      expectApprovalRoundtrip();
+    },
+  );
+
   it.each<{
     fullPermission: boolean;
     mode?: "auto" | "prompt" | "approve";

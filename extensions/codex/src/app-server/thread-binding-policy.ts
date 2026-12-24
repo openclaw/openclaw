@@ -172,6 +172,9 @@ export function shouldRecheckRecoverablePluginBinding(params: {
     (configKey) =>
       !recoverablePluginConfigKeySet.has(configKey) &&
       ((policyContext.pluginAppIds[configKey]?.length ?? 0) > 0 ||
+        policyContext.nativeMcp?.plugins.some(
+          (plugin) => plugin.configKey === configKey && plugin.mcpServerNames.length > 0,
+        ) ||
         Object.values(policyContext.apps).some(
           (app) => app.source !== "account" && app.configKey === configKey,
         )),

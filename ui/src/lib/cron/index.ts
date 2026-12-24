@@ -33,7 +33,7 @@ import {
   normalizeCronFormState,
   validateCronForm,
 } from "./form.ts";
-import { canExecuteCronJob, retireSharedTransferAccess } from "./human-owner.ts";
+import { canExecuteCronJob, retireCronViewerActions } from "./human-owner.ts";
 import { patchCronJobDefinition } from "./job-definition.ts";
 import { loadCronJobsPage } from "./jobs-full.ts";
 import { retireCronJobsRequest } from "./jobs.ts";
@@ -216,28 +216,39 @@ function buildFailureAlert(
 
 type CronSaveResult = { saved: false } | { saved: true; jobId: string };
 
-export async function acceptCronHandoff(state: CronState, job: CronJob, receiver: string) {
+export async function acceptCronHandoff(
+  state: CronState,
+  job: CronJob,
+  receiver: string,
+  authorizeOwnerExecution = false,
+) {
   if (
     state.cronEditingJob !== job ||
     state.cronTransferConflict !== undefined ||
-    !job.pendingOwnerProfileId ||
-    (job.pendingOwnerProfileId !== receiver && job.ownerProfileId !== receiver)
+    (authorizeOwnerExecution
+      ? job.pendingOwnerAuthorization?.canAuthorize !== true || job.ownerProfileId !== receiver
+      : !job.pendingOwnerProfileId ||
+        (job.pendingOwnerProfileId !== receiver && job.ownerProfileId !== receiver))
   ) {
     return;
   }
   if (state.cronFormEdited) {
-    state.cronNotice = t("cron.form.transferDraft");
+    state.cronNotice = t(
+      authorizeOwnerExecution ? "cron.form.authorizeOwnerDraft" : "cron.form.transferDraft",
+    );
     return;
   }
   const form = state.cronForm;
   await withCronBusy(state, job, async (client, _feedback, isCurrent) => {
-    const saved = await patchCronJobDefinition(client, job, { ownerProfileId: receiver });
+    const saved = authorizeOwnerExecution
+      ? await patchCronJobDefinition(client, job, {}, { authorizeOwnerExecution: true })
+      : await patchCronJobDefinition(client, job, { ownerProfileId: receiver });
     if (!isCurrent()) {
       return;
     }
     if (state.cronEditingJob === job && saved.id === job.id) {
       if (state.cronForm === form && !state.cronFormEdited) {
-        startCronEdit(state, retireSharedTransferAccess(saved));
+        startCronEdit(state, retireCronViewerActions(saved));
       } else if (state.cronFormEdited) {
         if (
           saved.ownerProfileId !== job.ownerProfileId ||
@@ -248,6 +259,7 @@ export async function acceptCronHandoff(state: CronState, job: CronJob, receiver
           state.cronEditingJob = {
             ...job,
             pendingOwnerProfileId: saved.pendingOwnerProfileId,
+            pendingOwnerAuthorization: undefined,
             canAcceptTransfer: false,
           };
         }
@@ -544,9 +556,9 @@ async function updateCronJobDefinition(
       client,
       job,
       patch,
-      executionAccount,
+      executionAccount ? { executionAccount } : undefined,
     );
-    const updatedJob = retireSharedTransferAccess(saved);
+    const updatedJob = retireCronViewerActions(saved);
     if (!isCurrent()) {
       return false;
     }

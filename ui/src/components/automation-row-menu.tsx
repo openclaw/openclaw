@@ -58,7 +58,7 @@ export function AutomationRowMenu(props: {
         "toggle",
         t(enabled ? "cron.actions.disable" : "cron.actions.enable"),
         enabled ? "pause" : "play",
-        { disabled: locked || (!enabled && !observed.runnable) },
+        { disabled: locked || (!enabled && !observed.resumable) },
       ),
       item("edit", t("cron.detail.edit"), "pencil", { disabled: locked }),
       item("clone", t("cron.actions.clone"), "copy", {
@@ -102,7 +102,7 @@ export function AutomationRowMenu(props: {
           props.navigate(search + "&clone");
           break;
         case "toggle":
-          if (!job.enabled && !observed.runnable) {
+          if (!job.enabled && !observed.resumable) {
             return;
           }
           await patchCronJobDefinition(client, job, { enabled: !job.enabled });

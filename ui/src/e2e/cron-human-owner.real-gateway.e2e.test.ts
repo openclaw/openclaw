@@ -603,6 +603,7 @@ suite.define(() => {
     await prompt.waitFor();
     await prompt.fill(handoffPrompt + " Report only changes.");
     const saveUsingOwnAccount = admin.locator('[data-test-id="cron-save-own-account"]');
+    expect(await saveUsingOwnAccount.textContent()).toContain("Save using my account");
     await saveUsingOwnAccount.click();
     await expect
       .poll(async () => (await rpc<CronJob>(admin, "cron.get", { id: created.id })).ownerProfileId)
@@ -683,6 +684,14 @@ suite.define(() => {
     expect(await admin.locator("#cron-owner-profile-id").isDisabled()).toBe(false);
     const ownerPicker = alice.locator("openclaw-select-picker:has(#cron-owner-profile-id)");
     expect(await ownerPicker.textContent()).toContain("Alice Owner");
+    const authorize = alice.locator('[data-test-id="cron-authorize-owner-execution"]');
+    await authorize.waitFor();
+    expect(await admin.locator('[data-test-id="cron-authorize-owner-execution"]').count()).toBe(0);
+    const adminResume = admin.locator('[data-test-id="cron-toggle-enabled"] input');
+    expect(await adminResume.isDisabled()).toBe(true);
+    await expect(
+      rpc(admin, "cron.update", { id: job.id, patch: { enabled: true } }),
+    ).rejects.toThrow();
     if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
       const artifacts = createControlUiE2eArtifactDir("automation-owner-after");
       const surface = alice.locator(".cron-page");
@@ -694,6 +703,33 @@ suite.define(() => {
       );
       await writeFile(path.join(artifacts, "owner-editor.png"), frame.png);
     }
+    await alice.locator("#cron-name").fill("Unsaved owner draft");
+    await authorize.click();
+    const draftNotice = alice.getByText(
+      "Save or discard your edits before authorizing future runs.",
+      {
+        exact: true,
+      },
+    );
+    await draftNotice.waitFor();
+    expect(await rpc<CronJob>(alice, "cron.get", { id: job.id })).toMatchObject({
+      name: job.name,
+      enabled: false,
+      pendingOwnerAuthorization: { canAuthorize: true },
+    });
+    await alice.locator('[data-test-id="cron-cancel"]').click();
+    await alice.locator('[data-test-id="cron-edit"]').click();
+    await alice.locator("#cron-name").waitFor();
+    expect(await alice.locator("#cron-name").inputValue()).toBe(job.name);
+    await authorize.click();
+    await expect
+      .poll(async () => {
+        const current = await rpc<CronJob>(alice, "cron.get", { id: job.id });
+        return { enabled: current.enabled, pending: current.pendingOwnerAuthorization };
+      })
+      .toEqual({ enabled: false, pending: undefined });
+    await expect.poll(() => authorize.count()).toBe(0);
+    await expect.poll(() => adminResume.isDisabled()).toBe(false);
     await alice.locator("#cron-name").fill("Hourly ping edited by Alice");
     await alice.locator('[data-test-id="cron-submit"]').click();
     await expect

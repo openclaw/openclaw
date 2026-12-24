@@ -198,7 +198,7 @@ Declare what your client supports in `connect.params.caps`. Unknown entries are 
 | `ultrafast`                          | You accept the value `"ultrafast"`. Without it, that setting is shown as Fast (`true`).                                                                                             |
 | `chat-only-assistant-text`           | You render assistant text from `chat` events, so matching `agent` events are left out. See [event families](/gateway/protocol/rpc-bootstrap-and-events#common-event-families).      |
 | `chat-queue-status`                  | You show pending inputs, so successful queue notices are left out. `pendingInputs.items[].stuck` marks an input behind a stuck turn.                                                |
-| `cron-account-eligibility`           | Adds viewer-specific `canUseOwnAccount` to `cron.get` and noncompact `cron.list` jobs. It indicates whether an administrator can save future runs under their own account.          |
+| `cron-account-eligibility`           | Adds viewer-specific `canUseOwnAccount` and, when required, `pendingOwnerAuthorization: { canAuthorize }` to `cron.get` and noncompact `cron.list` jobs.                            |
 | `chat-history-compact-delta-v1`      | Leaves repeated session snapshots out of history updates.                                                                                                                           |
 | `chat-cursor-commands-on-demand`     | You fetch cursor commands with `chat.metadata`.                                                                                                                                     |
 | `chat-history-silent-reply`          | `sessionInfo.silentReplyRunId` marks a run that ended with a silent reply. Do not infer silence from `done`.                                                                        |
@@ -207,6 +207,8 @@ Declare what your client supports in `connect.params.caps`. Unknown entries are 
 | `session-editor-attachment-warnings` | `sessions.fork` and `sessions.rewind` can return `editorAttachmentsIncomplete: true`. Tell the user that some attachments were not restored.                                        |
 | `model-run-output`                   | For `agent` with `modelRun: true`. If `hello-ok.features.events` also lists it, each `model-run-output` event (`{ requestId }`) means the run is alive, so restart your idle timer. |
 | `model-catalog-snapshot`             | Sends the model list after hello. See below.                                                                                                                                        |
+
+The assigned automation owner can submit `cron.update` with `authorizeOwnerExecution: true`, the current `expectedConfigRevision`, and an empty `patch` to authorize future runs while keeping a job paused.
 
 Tools that need a client capability, such as `screen`, stay in the tool list on every turn. A call fails when the current client lacks the capability or has disconnected.
 

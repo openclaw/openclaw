@@ -48,6 +48,7 @@ export type CodexActiveMcpToolCall = {
   server: string;
   tool: string;
   arguments: JsonValue;
+  pluginId?: string | null;
 };
 
 function isMcpToolCallItemNotification(method: string, params: JsonObject): boolean {
@@ -124,43 +125,49 @@ export class CodexNativeToolLifecycleProjector {
     });
   }
 
-  getActiveMcpToolCall(serverName: string): CodexActiveMcpToolCall | undefined {
+  getActiveMcpToolCall(
+    serverName: string,
+    scope?: "approval-origin",
+  ): CodexActiveMcpToolCall | undefined {
     if (
       this.finalized ||
       this.turnCompleted ||
       this.pendingMcpNotifications > 0 ||
-      this.options.runAbortSignal?.aborted
+      this.options.runAbortSignal?.aborted ||
+      !serverName.trim()
     ) {
       return undefined;
     }
-    let candidate: CodexThreadItem | undefined;
+    let candidate: CodexActiveMcpToolCall | undefined;
     for (const { mcpToolCall } of this.activeItems.values()) {
       if (mcpToolCall?.server !== serverName) {
         continue;
       }
-      if (candidate) {
+      if (
+        mcpToolCall.status !== "inProgress" ||
+        typeof mcpToolCall.tool !== "string" ||
+        !mcpToolCall.tool.trim() ||
+        mcpToolCall.arguments === undefined ||
+        (scope !== "approval-origin" &&
+          (candidate || mcpToolCall.appContext != null || mcpToolCall.pluginId != null)) ||
+        (mcpToolCall.pluginId != null &&
+          (typeof mcpToolCall.pluginId !== "string" || !mcpToolCall.pluginId.trim())) ||
+        (candidate && candidate.pluginId !== mcpToolCall.pluginId)
+      ) {
         return undefined;
       }
-      candidate = mcpToolCall;
+      candidate ??= {
+        id: mcpToolCall.id,
+        server: serverName,
+        tool: mcpToolCall.tool,
+        arguments: mcpToolCall.arguments,
+        ...(scope === "approval-origin" &&
+        (mcpToolCall.pluginId === null || typeof mcpToolCall.pluginId === "string")
+          ? { pluginId: mcpToolCall.pluginId }
+          : {}),
+      };
     }
-    if (
-      !candidate ||
-      candidate.status !== "inProgress" ||
-      !serverName.trim() ||
-      typeof candidate.tool !== "string" ||
-      !candidate.tool.trim() ||
-      candidate.arguments === undefined ||
-      candidate.appContext != null ||
-      candidate.pluginId != null
-    ) {
-      return undefined;
-    }
-    return {
-      id: candidate.id,
-      server: serverName,
-      tool: candidate.tool,
-      arguments: candidate.arguments,
-    };
+    return candidate;
   }
 
   recordMcpToolCallReceipt(notification: CodexPreparedServerNotification): void {

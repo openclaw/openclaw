@@ -80,11 +80,11 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
     return true;
   }
 
-  getActiveMcpToolCall(serverName: string) {
+  getActiveMcpToolCall(serverName: string, scope?: "approval-origin") {
     if (this.projectionClosed || this.aborted) {
       return undefined;
     }
-    return this.nativeToolLifecycleProjector.getActiveMcpToolCall(serverName);
+    return this.nativeToolLifecycleProjector.getActiveMcpToolCall(serverName, scope);
   }
 
   recordMcpToolCallReceipt(notification: CodexPreparedServerNotification): void {

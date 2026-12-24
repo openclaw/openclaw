@@ -41,6 +41,7 @@ import {
   readCodexPluginConfig,
   readCodexRequirementsToml,
   resolveCodexAppServerHomeScope,
+  resolveCodexPluginsPolicy,
   resolveOpenClawExecPolicyForCodexAppServer,
   resolveCodexModelBackedReviewerPolicyContext,
   shouldAutoApproveCodexAppServerApprovals,
@@ -73,7 +74,10 @@ import {
   resolveCodexNativeModelInputTools,
 } from "./native-model-input-tools.js";
 import { createCodexNativePreToolUseFailureBuffer } from "./native-pre-tool-use-failures.js";
-import { refreshCodexPluginAppApprovalPolicy } from "./plugin-thread-config.js";
+import {
+  buildPluginAppPolicyContext,
+  refreshCodexPluginAppApprovalPolicy,
+} from "./plugin-thread-config.js";
 import {
   assertCodexThreadForkResponse,
   assertCodexTurnStartResponse,
@@ -386,6 +390,16 @@ export async function runCodexAppServerSideQuestion(
     }
     let childThreadId: string | undefined;
     let pluginAppPolicyContext = binding.pluginAppPolicyContext;
+    if (
+      !pluginAppPolicyContext?.nativeMcp &&
+      resolveCodexPluginsPolicy(pluginConfig).pluginPolicies.some((plugin) => plugin.enabled)
+    ) {
+      pluginAppPolicyContext = buildPluginAppPolicyContext(
+        pluginAppPolicyContext?.apps ?? {},
+        pluginAppPolicyContext?.pluginAppIds ?? {},
+        { plugins: [], incomplete: true },
+      );
+    }
     let childClient: CodexAppServerClient | undefined;
     let policyWriteUncertain = false;
     let turnId: string | undefined;
@@ -524,7 +538,8 @@ export async function runCodexAppServerSideQuestion(
         }),
       });
       const approvalPolicy =
-        Object.keys(binding.pluginAppPolicyContext?.apps ?? {}).length > 0 ||
+        Object.keys(pluginAppPolicyContext?.apps ?? {}).length > 0 ||
+        pluginAppPolicyContext?.nativeMcp !== undefined ||
         hasCodexMcpToolApprovalOverrides(
           params.cfg?.mcp?.servers,
           Object.keys(projectedMcpServers),
@@ -566,8 +581,8 @@ export async function runCodexAppServerSideQuestion(
             turnId,
             autoApproveMcpTools,
             projectedMcpServers,
-            getActiveMcpToolCall: (serverName) =>
-              nativeToolLifecycleProjector?.getActiveMcpToolCall(serverName),
+            getActiveMcpToolCall: (serverName, scope) =>
+              nativeToolLifecycleProjector?.getActiveMcpToolCall(serverName, scope),
             pluginAppPolicyContext,
             signal,
           });
@@ -746,9 +761,9 @@ export async function runCodexAppServerSideQuestion(
               assertCurrentBinding();
               const executionCwd = sandboxEnvironment?.cwd ?? cwd;
               let pluginAppsConfigPatch: JsonObject | undefined;
-              if (!denyToolCalls && binding.pluginAppPolicyContext) {
+              if (!denyToolCalls && pluginAppPolicyContext) {
                 const refreshed = await refreshCodexPluginAppApprovalPolicy({
-                  policyContext: binding.pluginAppPolicyContext,
+                  policyContext: pluginAppPolicyContext,
                   configCwd: executionCwd,
                   request: (method, requestParams) => {
                     assertCurrentBinding();

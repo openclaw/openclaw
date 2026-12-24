@@ -93,7 +93,10 @@ export async function routeCodexAppServerElicitationRequest(params: {
   computerUseMcpServerName?: string;
   autoApproveMcpTools?: boolean;
   projectedMcpServers?: NonNullable<CodexBundleMcpThreadConfig["configPatch"]>["mcp_servers"];
-  getActiveMcpToolCall?: (serverName: string) => CodexActiveMcpToolCall | undefined;
+  getActiveMcpToolCall?: (
+    serverName: string,
+    scope?: "approval-origin",
+  ) => CodexActiveMcpToolCall | undefined;
   signal?: AbortSignal;
 }): Promise<CodexApprovalElicitationResult> {
   const requestParams = isJsonObject(params.requestParams) ? params.requestParams : undefined;
@@ -118,6 +121,7 @@ export async function routeCodexAppServerElicitationRequest(params: {
   const pluginResolution = resolvePluginElicitation({
     requestParams,
     pluginAppPolicyContext: params.pluginAppPolicyContext,
+    activePluginId: (name) => params.getActiveMcpToolCall?.(name, "approval-origin")?.pluginId,
   });
   if (pluginResolution.kind !== "not_plugin") {
     if (params.paramsForRun.trigger === "cron" && params.paramsForRun.scheduledRuntimeAuthority) {
@@ -244,6 +248,7 @@ function handled(response: CodexElicitationResponse): CodexApprovalElicitationRe
 function resolvePluginElicitation(params: {
   requestParams: JsonObject;
   pluginAppPolicyContext?: PluginAppPolicyContext;
+  activePluginId: (name: string) => string | null | undefined;
 }): PluginElicitationResolution {
   const requestParams = params.requestParams;
   const meta = isJsonObject(requestParams["_meta"]) ? requestParams["_meta"] : {};
@@ -252,6 +257,24 @@ function resolvePluginElicitation(params: {
   const pluginEntries = entries.filter(isPluginAppPolicyContextEntry);
   const readIdentity = (keys: string[]) =>
     readFirstString(meta, keys) ?? readFirstString(requestParams, keys);
+
+  const serverName = readNonBlankString(requestParams.serverName);
+  if (serverName && serverName !== CODEX_APPS_SERVER_NAME && context?.nativeMcp) {
+    const pluginId = params.activePluginId(serverName);
+    if (pluginId === null) {
+      return { kind: "not_plugin" };
+    }
+    if (context.nativeMcp.incomplete) {
+      return { kind: "decline", reason: "unverified_native_plugin_policy" };
+    }
+    if (pluginId !== undefined) {
+      const matches = context.nativeMcp.plugins.filter((entry) => entry.pluginId === pluginId);
+      return matches.length > 0 ? uniquePluginMatch(matches, "plugin_id") : { kind: "not_plugin" };
+    }
+    if (context.nativeMcp.plugins.some((entry) => entry.mcpServerNames.includes(serverName))) {
+      return { kind: "decline", reason: "unverified_native_plugin_policy" };
+    }
+  }
 
   const appId = readIdentity(PLUGIN_APP_ID_META_KEYS);
   const connectorId = readFirstString(meta, PLUGIN_CONNECTOR_ID_META_KEYS);
@@ -278,7 +301,6 @@ function resolvePluginElicitation(params: {
     return uniquePluginMatch(matches, appId ? "app_id" : "connector_id");
   }
 
-  const serverName = readNonBlankString(requestParams.serverName);
   if (serverName && context) {
     const matches = entries.filter((entry) => entry.mcpServerNames.includes(serverName));
     if (matches.length > 0) {

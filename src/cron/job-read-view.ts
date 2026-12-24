@@ -63,6 +63,7 @@ export function cronJobDefinitionFromReadView(
     canManage?: boolean;
     canUseOwnAccount?: boolean;
     canAcceptTransfer?: boolean;
+    pendingOwnerAuthorization?: { canAuthorize: boolean };
     transferBlockedBySuspension?: true;
   },
 ) {
@@ -71,6 +72,7 @@ export function cronJobDefinitionFromReadView(
     canManage: _canManage,
     canUseOwnAccount: _canUseOwnAccount,
     canAcceptTransfer: _canAcceptTransfer,
+    pendingOwnerAuthorization: _pendingOwnerAuthorization,
     transferBlockedBySuspension: _transferBlockedBySuspension,
     configRevision: _configRevision,
     reauthorizationRequired: _reauthorizationRequired,

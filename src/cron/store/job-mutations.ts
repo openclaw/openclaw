@@ -13,6 +13,7 @@ import {
   assertCronOwnerAccountReplacementSupported,
   clearCronOwnerAccountPins,
   replaceCronOwnerAccountAuthority,
+  resolveCronOwnerTransferRecoveryError,
   retireTransferredCronAuthority,
 } from "../human-owner.js";
 import {
@@ -682,6 +683,12 @@ export function planCronJobMutation(
           nextJob.enabled = false;
           delete nextJob.state.nextRunAtMs;
         }
+      }
+    }
+    if (nextJob.enabled && nextJob.ownerTransferPending) {
+      const refusal = resolveCronOwnerTransferRecoveryError(nextJob);
+      if (refusal) {
+        throw new TypeError(refusal);
       }
     }
     if (

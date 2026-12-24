@@ -605,6 +605,51 @@ describe("runCodexAppServerSideQuestion", () => {
     expect(correlate?.(item.server)).toBeUndefined();
   });
 
+  it("declines unverified native plugin approvals on a binding saved before native policy", async () => {
+    const { client, turnStarted } = pendingSide();
+    const run = runSide(
+      {},
+      {
+        pluginConfig: {
+          appServer: { mode: "yolo" },
+          codexPlugins: {
+            enabled: true,
+            plugins: {
+              calendar: {
+                marketplaceName: "openai-curated",
+                pluginName: "calendar",
+                allow_destructive_actions: false,
+              },
+            },
+          },
+        },
+      },
+    );
+    await waitForTurn(turnStarted.promise, run);
+    try {
+      expect(requestedParams(client, "thread/fork")).toMatchObject({
+        approvalPolicy: { granular: { mcp_elicitations: true } },
+      });
+      await expect(
+        client.handleRequest({
+          id: "native-plugin-approval",
+          method: "mcpServer/elicitation/request",
+          params: {
+            ...codexTestTurnIds("side-thread"),
+            serverName: "calendar-mcp",
+            mode: "form",
+            message: "Approve this action?",
+            _meta: { codex_approval_kind: "mcp_tool_call" },
+            requestedSchema: { type: "object", properties: {} },
+          },
+        }),
+      ).resolves.toMatchObject({ action: "decline" });
+    } finally {
+      completeSide(client);
+      await expect(run).resolves.toEqual({ text: "Side answer." });
+    }
+  });
+
   it("routes a remote-exec side question through the injected sandbox environment", async () => {
     const client = createPendingClient();
     scriptRequests(client, {

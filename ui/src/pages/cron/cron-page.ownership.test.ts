@@ -45,6 +45,117 @@ it.each([true, false, undefined])(
   },
 );
 
+it("refreshes account eligibility after a toggle and a same-revision viewer change", async () => {
+  const initial = scheduledJob("eligibility", {
+    ownerProfileId: "alice",
+    canUseOwnAccount: true,
+    enabled: true,
+    configRevision: "initial",
+  });
+  let current = initial;
+  let eligible = true;
+  const request = cronRpc({
+    "cron.list": () => cronListResponse([current]),
+    "cron.get": () => ({ ...current, canUseOwnAccount: eligible }),
+    "cron.update": () => {
+      current = {
+        ...initial,
+        canUseOwnAccount: undefined,
+        enabled: false,
+        configRevision: "paused",
+      };
+      return current;
+    },
+  });
+  const { gateway, page } = await mountOwner(request, "alice", 1, ["operator.admin"]);
+  page.selectJob(initial);
+  await page.settle();
+  page.querySelector<HTMLButtonElement>('[data-test-id="cron-edit"]')!.click();
+  await page.settle();
+  const accountButton = () => page.querySelector('[data-test-id="cron-save-own-account"]');
+  expect(accountButton()?.textContent).toContain("Save using my account");
+  page.querySelector<HTMLInputElement>('[data-test-id="cron-toggle-enabled"] input')!.click();
+  await waitForCronPage(() => {
+    expect(page.cron.cronEditingJob?.configRevision).toBe("paused");
+    expect(accountButton()).not.toBeNull();
+  });
+  eligible = false;
+  gateway.emitSnapshot({ hello: operatorHello(["operator.admin"]) });
+  await waitForCronPage(() => expect(accountButton()).toBeNull());
+  eligible = true;
+  emitEvent(gateway);
+  await waitForCronPage(() => expect(accountButton()).not.toBeNull());
+  gateway.emitSnapshot({ selfUser: { id: "bob", identity: { type: "profile", id: "bob" } } });
+  await waitForCronPage(() => expect(page.cron.cronEditingJob).toBeNull());
+  expect(accountButton()).toBeNull();
+});
+
+it("lets only the assigned viewer authorize future runs and keeps the automation paused", async () => {
+  const initial = scheduledJob("recipient", {
+    ownerProfileId: "alice",
+    enabled: false,
+    configRevision: "assigned",
+    pendingOwnerAuthorization: { canAuthorize: false },
+  });
+  let current = initial;
+  let canAuthorize = false;
+  const read = () => ({
+    ...current,
+    pendingOwnerAuthorization: current.pendingOwnerAuthorization ? { canAuthorize } : undefined,
+  });
+  const request = cronRpc({
+    "cron.list": () => cronListResponse([read()]),
+    "cron.get": read,
+    "cron.update": () =>
+      (current = {
+        ...current,
+        configRevision: "authorized",
+        pendingOwnerAuthorization: undefined,
+      }),
+  });
+  const { gateway, page } = await mountOwner(request, "bob", 1, ["operator.admin"]);
+  page.selectJob(initial);
+  await page.settle();
+  const button = () =>
+    page.querySelector<HTMLButtonElement>('[data-test-id="cron-authorize-owner-execution"]');
+  expect(page.textContent).toContain("The owner must authorize future runs");
+  expect(button()).toBeNull();
+  expect(page.querySelector('[data-test-id="cron-run-now"]')).toBeNull();
+  expect(
+    page.querySelector<HTMLInputElement>('[data-test-id="cron-toggle-enabled"] input')?.disabled,
+  ).toBe(true);
+  canAuthorize = true;
+  gateway.emitSnapshot({ selfUser: { id: "alice", identity: { type: "profile", id: "alice" } } });
+  await waitForCronPage(() =>
+    expect(page.cron.cronJobs[0]?.pendingOwnerAuthorization?.canAuthorize).toBe(true),
+  );
+  page.selectJob(page.cron.cronJobs[0]!);
+  await waitForCronPage(() => expect(button()).not.toBeNull());
+  expect(page.querySelector('[data-test-id="cron-run-now"]')).toBeNull();
+  expect(
+    page.querySelector<HTMLInputElement>('[data-test-id="cron-toggle-enabled"] input')?.disabled,
+  ).toBe(false);
+  button()!.click();
+  await waitForCronPage(() => {
+    expect(page.cron.cronEditingJob?.configRevision).toBe("authorized");
+    expect(button()).toBeNull();
+  });
+  expect(page.cron.cronEditingJob?.enabled).toBe(false);
+  expect(
+    request.mock.calls.filter(([method]) => method === "cron.update" || method === "cron.run"),
+  ).toEqual([
+    [
+      "cron.update",
+      {
+        id: initial.id,
+        expectedConfigRevision: "assigned",
+        patch: {},
+        authorizeOwnerExecution: true,
+      },
+    ],
+  ]);
+});
+
 it("lets a human owner edit their job but not another person's job", async () => {
   const own = { ...scheduledJob("own"), ownerProfileId: "alice" };
   const other = { ...scheduledJob("other"), ownerProfileId: "bob" };

@@ -76,7 +76,7 @@ function LiveAutomation(props: { jobId: string; name: string }) {
         "toggle",
         t(active ? "chat.sessionAutomation.pause" : "chat.sessionAutomation.resume"),
         active ? "pause" : "play",
-        { disabled: locked || (!active && !state().runnable) || state().saving !== undefined },
+        { disabled: locked || (!active && !state().resumable) || state().saving !== undefined },
       ),
       ...(saved.enabled || saved.payloadSource?.kind !== "scriptCopy"
         ? [

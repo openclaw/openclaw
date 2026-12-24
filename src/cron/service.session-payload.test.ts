@@ -186,14 +186,16 @@ describe("ordinary session agent turns", () => {
       expect(
         (await loadCronStore(storePath)).jobs.find((entry) => entry.id === job.id),
       ).toMatchObject({ ownerTransferPending: true });
-      await cron.update(
-        job.id,
-        { enabled: true },
-        { operatorSource: source, operatorSourceCaptured: true },
-      );
+      await expect(
+        cron.update(
+          job.id,
+          { enabled: true },
+          { operatorSource: source, operatorSourceCaptured: true },
+        ),
+      ).rejects.toThrow("fresh execution authority");
       await cron.run(job.id, "force");
       expect(run).not.toHaveBeenCalled();
-      expect(cron.getJob(job.id)).toMatchObject({ ownerTransferPending: true });
+      expect(cron.getJob(job.id)).toMatchObject({ ownerTransferPending: true, enabled: false });
       const current = cron.getJob(job.id)!;
       await cron.update(
         job.id,

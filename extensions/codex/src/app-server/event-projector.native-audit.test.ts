@@ -427,6 +427,33 @@ describe("CodexAppServerEventProjector native tool finalization", () => {
     expect(projector.getActiveMcpToolCall(mcpItem.server)).toBeUndefined();
   });
 
+  it("preserves explicit non-plugin provenance from a current Codex MCP item", async () => {
+    const { projector, events } = await createProjection();
+    await events.started({ ...mcpItem, pluginId: null });
+    expect(projector.getActiveMcpToolCall(mcpItem.server)).toEqual(activeCall);
+    expect(projector.getActiveMcpToolCall(mcpItem.server, "approval-origin")).toEqual({
+      ...activeCall,
+      pluginId: null,
+    });
+    await events.completed({ ...mcpItem, status: "completed", pluginId: null });
+    const pluginItem = {
+      ...mcpItem,
+      id: "plugin-item",
+      pluginId: "calendar@openai-curated",
+      appContext: { resourceUri: "ui://calendar/editor" },
+    };
+    await events.started(pluginItem);
+    await events.started({ ...pluginItem, id: "parallel-plugin-item", tool: "other-read" });
+    expect(projector.getActiveMcpToolCall(mcpItem.server)).toBeUndefined();
+    expect(projector.getActiveMcpToolCall(mcpItem.server, "approval-origin")).toEqual({
+      ...activeCall,
+      id: "plugin-item",
+      pluginId: "calendar@openai-curated",
+    });
+    await events.started({ ...mcpItem, id: "unrelated-item", pluginId: null });
+    expect(projector.getActiveMcpToolCall(mcpItem.server, "approval-origin")).toBeUndefined();
+  });
+
   it.each(["receipt", "projection"] as const)(
     "preserves active MCP correlation after a nonterminal completion at %s",
     async (phase) => {

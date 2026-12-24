@@ -1292,6 +1292,9 @@ it.each([true, false])("transfers an automation without changing enabled=%s", as
         });
         expectDenied(await update(alice, { description: "former owner" }), "Automation not found");
         expect((await update(bob, { description: "new owner" }))[0]).toBe(true);
+        if (!enabled) {
+          expect(cron.getJob(job.id)).toMatchObject({ enabled: false, ownerTransferPending: true });
+        }
         expectDenied(
           await invoke("cron.remove", { id: job.id }, undefined, undefined, alice),
           "Automation not found",
@@ -2964,7 +2967,7 @@ it("checks paused Shared destinations at read and commit without requiring the s
   });
 });
 
-it("requires the verified Shared owner to finish a paused assignment", async () => {
+it("requires the verified Shared owner to authorize a paused assignment", async () => {
   await withSharedOwner(async ({ cron, admin, tokenAdmin, rpc, readJobs }) => {
     const alice = profileWriter("pending-alice");
     const job = await cron.add(jobInput, {
@@ -2973,23 +2976,42 @@ it("requires the verified Shared owner to finish a paused assignment", async () 
     await cron.update(job.id, { ownerProfileId: "gateway-owner" });
     const before = await readJobs();
     expect(before.jobs[0]).toMatchObject({ ownerTransferPending: true, enabled: false });
+    const expectedConfigRevision = resolveCronJobConfigRevision(before.jobs[0]!);
+    const authorize = {
+      id: job.id,
+      expectedConfigRevision,
+      patch: {},
+      authorizeOwnerExecution: true,
+    };
+    await expect(rpc(admin, { id: job.id }, "cron.get")).resolves.toMatchObject({
+      pendingOwnerAuthorization: { canAuthorize: true },
+    });
+    await expect(rpc(tokenAdmin, { id: job.id }, "cron.get")).resolves.toMatchObject({
+      pendingOwnerAuthorization: { canAuthorize: false },
+    });
+    await expect(rpc(tokenAdmin, authorize)).rejects.toThrow(/assigned owner/i);
     await expect(rpc(tokenAdmin, { id: job.id, patch: { enabled: true } })).rejects.toThrow(
       "new owner’s signed-in account",
     );
     expect(await readJobs()).toEqual(before);
-    await rpc(admin, { id: job.id, patch: { enabled: true } });
+    await rpc(admin, authorize);
     const saved = expectDefined((await readJobs()).jobs[0], "accepted Shared job");
     expect(saved).toMatchObject({
-      enabled: true,
+      enabled: false,
       useTransferredOwnerAccount: true,
       operatorSource: { source: { snapshot: { openclawIdPrincipal: { kind: "owner" } } } },
     });
     expect(saved.ownerTransferPending).toBeUndefined();
+    await expect(rpc(admin, { id: job.id }, "cron.get")).resolves.not.toHaveProperty(
+      "pendingOwnerAuthorization",
+    );
+    await rpc(admin, { id: job.id, patch: { enabled: true } });
+    expect((await readJobs()).jobs[0]?.enabled).toBe(true);
   });
 });
 
-it.each(["enable", "instructions"] as const)(
-  "lets the assigned recipient replace a foreign parent source when changing %s",
+it.each(["enable", "instructions", "authorize historical enabled job"] as const)(
+  "lets the assigned recipient replace a foreign parent source with %s",
   async (mode) => {
     await withSharedOwner(async ({ cron, context, stateDir, source, rpc, readJobs }) => {
       const writer = profileWriter("pending-recipient");
@@ -3005,6 +3027,7 @@ it.each(["enable", "instructions"] as const)(
       };
       const job: CronStoredJob = {
         ...createCronJob({ ...jobInput, ownerProfileId: profileId }),
+        enabled: mode === "authorize historical enabled job",
         ownerTransferPending: true,
       };
       job.operatorSource = {
@@ -3021,14 +3044,23 @@ it.each(["enable", "instructions"] as const)(
       await cron.status();
       await rpc(client, {
         id: job.id,
+        ...(mode === "authorize historical enabled job"
+          ? {
+              authorizeOwnerExecution: true,
+              expectedConfigRevision: resolveCronJobConfigRevision(job),
+            }
+          : {}),
         patch:
           mode === "enable"
             ? { enabled: true }
-            : { payload: { kind: "agentTurn", message: "Recipient's instructions" } },
+            : mode === "instructions"
+              ? { payload: { kind: "agentTurn", message: "Recipient's instructions" } }
+              : {},
       });
       const saved = expectDefined((await readJobs()).jobs[0], "accepted recipient job");
       expect(saved).toMatchObject({
         ownerProfileId: profileId,
+        enabled: mode === "enable",
         useTransferredOwnerAccount: true,
         operatorSource: { source: { kind: "gateway", snapshot: { profileId } } },
       });
@@ -3040,47 +3072,112 @@ it.each(["enable", "instructions"] as const)(
   },
 );
 
-it("directs paused system event assignments to an available personal profile", async () => {
-  await withSharedOwner(async ({ admin, tokenAdmin, cron, call, rpc, readJobs }) => {
-    const alice = profileWriter("alice");
-    const job = await cron.add(
-      {
-        ...jobInput,
-        sessionTarget: "main",
-        payload: { kind: "systemEvent", text: "Fixture" },
-        delivery: undefined,
-      },
-      {
-        createdActor: profileActor(
-          expectDefined(alice.authenticatedUserProfile, "owner").profileId,
-        ),
-      },
-    );
-    const request = { id: job.id, expectedConfigRevision: resolveCronJobConfigRevision(job) };
-    const full = { name: job.name, enabled: false, payload: job.payload };
-    const before = await readJobs();
-    expectDenied(
-      await call(alice, "cron.update", { id: job.id, patch: { ownerProfileId: "gateway-owner" } }),
-      "available personal profile",
-    );
-    for (const client of [alice, tokenAdmin, admin]) {
-      for (const fields of [full, {}]) {
-        const params = { ...request, patch: { ...fields, ownerProfileId: "gateway-owner" } };
-        const reply = await call(client, "cron.update", params);
-        expectDenied(reply, "available personal profile");
-        expect(reply[2]?.code).toBe("INVALID_REQUEST");
+it("assigns paused system events to a personal profile and requires its execution authorization", async () => {
+  await withSharedOwner(
+    async ({ admin, tokenAdmin, context, stateDir, cron, call, rpc, readJobs }) => {
+      const alice = profileWriter("alice");
+      const job = await cron.add(
+        {
+          ...jobInput,
+          sessionTarget: "main",
+          payload: { kind: "systemEvent", text: "Fixture" },
+          delivery: undefined,
+        },
+        {
+          createdActor: profileActor(
+            expectDefined(alice.authenticatedUserProfile, "owner").profileId,
+          ),
+        },
+      );
+      const request = { id: job.id, expectedConfigRevision: resolveCronJobConfigRevision(job) };
+      const full = { name: job.name, enabled: false, payload: job.payload };
+      const before = await readJobs();
+      expectDenied(
+        await call(alice, "cron.update", {
+          id: job.id,
+          patch: { ownerProfileId: "gateway-owner" },
+        }),
+        "available personal profile",
+      );
+      for (const client of [alice, tokenAdmin, admin]) {
+        for (const fields of [full, {}]) {
+          const params = { ...request, patch: { ...fields, ownerProfileId: "gateway-owner" } };
+          const reply = await call(client, "cron.update", params);
+          expectDenied(reply, "available personal profile");
+          expect(reply[2]?.code).toBe("INVALID_REQUEST");
+        }
       }
-    }
-    expect(await readJobs()).toEqual(before);
-    const alex = profileWriter("alex");
-    const ownerProfileId = expectDefined(alex.authenticatedUserProfile, "recipient").profileId;
-    await rpc(admin, { ...request, patch: { ...full, ownerProfileId } });
-    expect((await readJobs()).jobs[0]).toMatchObject({
-      ownerProfileId,
-      enabled: false,
-      payload: job.payload,
-    });
-  });
+      expect(await readJobs()).toEqual(before);
+      const alex = profileWriter("alex");
+      const ownerProfileId = expectDefined(alex.authenticatedUserProfile, "recipient").profileId;
+      await rpc(admin, { ...request, patch: { ...full, ownerProfileId } });
+      const assigned = expectDefined((await readJobs()).jobs[0], "assigned reminder");
+      expect(assigned).toMatchObject({
+        ownerProfileId,
+        enabled: false,
+        payload: job.payload,
+        ownerTransferPending: true,
+      });
+      expect(assigned.runtimeAuthorityRecoveryRequired).toBeUndefined();
+      const { client: recipient } = await recoveryFixture(stateDir, ownerProfileId, {
+        context,
+        config: context.getRuntimeConfig(),
+      });
+      recipient.internal = {
+        ...recipient.internal,
+        authenticatedControlUi: true,
+        operatorAccessAuthority: null,
+      };
+      recipient.connect = {
+        ...recipient.connect,
+        caps: [...(recipient.connect.caps ?? []), GATEWAY_CLIENT_CAPS.CRON_ACCOUNT_ELIGIBILITY],
+      };
+      const get = (client: GatewayClient) => rpc(client, { id: job.id }, "cron.get");
+      await expect(get(admin)).resolves.toMatchObject({
+        pendingOwnerAuthorization: { canAuthorize: false },
+      });
+      const read = await get(recipient);
+      expect(read).toMatchObject({
+        id: job.id,
+        enabled: false,
+        pendingOwnerAuthorization: { canAuthorize: true },
+        reauthorizationRequired: false,
+      });
+      await expect(rpc(admin, { id: job.id, patch: { enabled: true } })).rejects.toThrow(
+        "fresh execution authority",
+      );
+      const authorize = {
+        id: job.id,
+        expectedConfigRevision: resolveCronJobConfigRevision(assigned),
+        patch: {},
+        authorizeOwnerExecution: true,
+      };
+      await expect(rpc(admin, authorize)).rejects.toThrow(/assigned owner/i);
+      await expect(
+        rpc(recipient, { ...authorize, expectedConfigRevision: undefined }),
+      ).rejects.toThrow(/review/i);
+      await expect(
+        rpc(recipient, { ...authorize, expectedConfigRevision: "stale" }),
+      ).rejects.toThrow(/no longer matches/i);
+      await expect(rpc(recipient, { ...authorize, patch: { enabled: true } })).rejects.toThrow(
+        /separately/i,
+      );
+      expect((await readJobs()).jobs[0]).toEqual(assigned);
+      await rpc(recipient, authorize);
+      const accepted = expectDefined((await readJobs()).jobs[0], "authorized reminder");
+      expect(accepted).toMatchObject({
+        enabled: false,
+        ownerProfileId,
+        useTransferredOwnerAccount: true,
+        operatorSource: { source: { snapshot: { profileId: ownerProfileId } } },
+      });
+      expect(accepted.ownerTransferPending).toBeUndefined();
+      expect(accepted.runtimeAuthorityRecoveryRequired).toBeUndefined();
+      await expect(get(recipient)).resolves.not.toHaveProperty("pendingOwnerAuthorization");
+      await rpc(admin, { id: job.id, patch: { enabled: true } });
+      expect((await readJobs()).jobs[0]?.enabled).toBe(true);
+    },
+  );
 });
 
 it("directs a Shared owner offer to the linked profile before creating a pending handoff", async () => {
@@ -3312,11 +3409,13 @@ it("projects a pending Shared offer for the current browser after each cached re
         canManage: true,
         canAcceptTransfer: true,
         canUseOwnAccount: true,
+        pendingOwnerAuthorization: { canAuthorize: true },
         transferBlockedBySuspension: true,
       });
       expect(definition).not.toHaveProperty("transferBlockedBySuspension");
       expect(definition).not.toHaveProperty("canAcceptTransfer");
       expect(definition).not.toHaveProperty("canUseOwnAccount");
+      expect(definition).not.toHaveProperty("pendingOwnerAuthorization");
       expect(resolveCronJobConfigRevision(current)).toBe(configRevision);
       expect(current).not.toHaveProperty("canAcceptTransfer");
       expect(await readJobs()).toEqual(before);

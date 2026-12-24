@@ -17,7 +17,7 @@ import {
   canManageCronJob,
   canAcceptCronTransfer,
   isSharedCronOwnerConnection,
-  retireSharedTransferAccess,
+  retireCronViewerActions,
   canExecuteCronJob,
 } from "../../lib/cron/human-owner.ts";
 import {
@@ -216,7 +216,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
         invalidateCronMutation(cron);
         sharedOwner = undefined;
         const retireViewer = (job: CronJob) => ({
-          ...retireSharedTransferAccess(job),
+          ...retireCronViewerActions(job),
           canManage: undefined,
         });
         cron.cronJobs = cron.cronJobs.map(retireViewer);
@@ -541,7 +541,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     if (
       !selected ||
       !canManageJob(selected) ||
-      (enabled && !canExecuteCronJob(context().gateway, selected))
+      (enabled && !canExecuteCronJob(context().gateway, selected, "resume"))
     ) {
       return;
     }
@@ -554,13 +554,17 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     void presentation.mutate(view, pending);
   }
 
-  function runCronAdminTask<T>(job: CronJob, task: (cronState: CronState) => Promise<T>): void {
+  function runCronAdminTask<T>(
+    job: CronJob,
+    task: (cronState: CronState) => Promise<T>,
+    action?: "run",
+  ): void {
     const current = cron.cronJobs.find((entry) => entry.id === job.id) ?? cron.cronEditingJob;
     if (
       !current ||
       current.id !== job.id ||
       !canManageJob(current) ||
-      !canExecuteCronJob(context().gateway, current)
+      !canExecuteCronJob(context().gateway, current, action)
     ) {
       return;
     }
@@ -838,11 +842,38 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
           .catch((err: unknown) => presentation.reportError(view, err));
       };
     },
+    get onAuthorizeOwnerExecution() {
+      const selected = cron.cronEditingJob;
+      const canAuthorize = (job: CronJob | null) => {
+        const identity = context().gateway.snapshot.selfUser?.identity;
+        return Boolean(
+          job?.configRevision &&
+          job.pendingOwnerAuthorization?.canAuthorize &&
+          identity?.type === "profile" &&
+          identity.id === job.ownerProfileId &&
+          cron.cronTransferConflict === undefined,
+        );
+      };
+      if (!canAuthorize(selected)) {
+        return undefined;
+      }
+      return (job: CronJob) => {
+        if (job !== cron.cronEditingJob || !job.ownerProfileId || !canAuthorize(job)) {
+          return;
+        }
+        const receiver = job.ownerProfileId;
+        const view = presentation.capture();
+        void presentation
+          .runTask((c) => acceptCronHandoff(c, job, receiver, true))
+          .catch((err: unknown) => presentation.reportError(view, err));
+      };
+    },
     onOpenCreate: openCreate,
     onClosePanel: closePanel,
     onClone: cloneJob,
     onToggle: (job: CronJob, enabled: boolean) => toggle(job, enabled),
-    onRun: (job: CronJob) => runCronAdminTask(job, (cronState) => runCronJob(cronState, job.id)),
+    onRun: (job: CronJob) =>
+      runCronAdminTask(job, (cronState) => runCronJob(cronState, job.id), "run"),
     onApplyReviewOffer: (job: CronJob, offer: CronReviewOffer) =>
       runCronAdminTask(job, (cronState) => applyCronReviewOffer(cronState, job, offer)),
     onRemove: (job: CronJob) => {

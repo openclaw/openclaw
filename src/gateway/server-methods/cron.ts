@@ -138,7 +138,8 @@ export const cronHandlers: GatewayRequestHandlers = {
     ({ respond, client, context }, { human, job }) => {
       const view = cronJobReadView(job);
       if (isDirectGatewayUserClient(client)) {
-        const current = job.pendingOwnerProfileId ? context.cron.getJob(job.id) : job;
+        const current =
+          job.pendingOwnerProfileId || job.ownerTransferPending ? context.cron.getJob(job.id) : job;
         Object.assign(view, cronViewerAccess(human, view, current));
       }
       respond(true, view, undefined);
@@ -191,6 +192,21 @@ export const cronHandlers: GatewayRequestHandlers = {
     const human = captureHumanCronAccess(client);
     const callerScope = readCronCallerScope(client);
     const useOwnAccount = candidate.executionAccount === "self";
+    const authorizeOwnerExecution = candidate.authorizeOwnerExecution === true;
+    if (
+      authorizeOwnerExecution &&
+      (callerScope ||
+        useOwnAccount ||
+        !candidate.expectedConfigRevision ||
+        Object.keys(normalizedPatch).length)
+    ) {
+      respondInvalidCronParams(
+        respond,
+        "cron.update",
+        "Authorize future runs from the owner’s signed-in account after reviewing the current settings. Save any edits separately.",
+      );
+      return;
+    }
     if (useOwnAccount) {
       if (callerScope || !human.canReplaceAccount || !human.profileId) {
         respondInvalidCronParams(
@@ -300,6 +316,9 @@ export const cronHandlers: GatewayRequestHandlers = {
       client?.internal?.operatorRunAuthority?.recoverySnapshot?.profileId ??
       client?.authenticatedUserProfile?.profileId;
     const definitionPatch: CronJobPatch = accountOnly ? {} : { ...patch };
+    if (authorizeOwnerExecution && currentJob.enabled) {
+      definitionPatch.enabled = false;
+    }
     let expectedRevision =
       candidate.expectedConfigRevision ??
       (personalEdit || accountOnly ? resolveCronJobConfigRevision(currentJob) : undefined);
@@ -415,8 +434,14 @@ export const cronHandlers: GatewayRequestHandlers = {
       | Pick<CronUpdateOptions, "scheduledToolPolicy" | "toolsAllowExecTarget">
       | undefined;
     let deliveryPreview: CronDeliveryPreview | undefined;
+    let acceptingPendingOwner = false;
     const validateUpdate = async (jobToUpdate: CronStoredJob) => {
       assertHumanCronJobAccess(human, jobToUpdate, acceptingOwner);
+      if (authorizeOwnerExecution && !human.canAuthorizeOwnerExecution(jobToUpdate)) {
+        throw new TypeError(
+          "Only the automation’s assigned owner can authorize its pending execution.",
+        );
+      }
       if (
         !useOwnAccount &&
         changingOwner &&
@@ -466,7 +491,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         jobToUpdate,
         nextJob,
         context.cron.getDefaultAgentId(),
-        takingOwnership,
+        takingOwnership || authorizeOwnerExecution || acceptingPendingOwner,
       );
       if (
         !callerScope &&
@@ -580,12 +605,13 @@ export const cronHandlers: GatewayRequestHandlers = {
         nextJob,
         context.cron.getDefaultAgentId(),
       );
-      const acceptingPendingOwner =
+      acceptingPendingOwner =
         currentJob.ownerTransferPending === true &&
         !changingOwner &&
         !transferredCreator &&
         editorProfileId === currentJob.ownerProfileId &&
-        (patch.enabled === true ||
+        (authorizeOwnerExecution ||
+          patch.enabled === true ||
           executionChanged ||
           accountOnly ||
           runtimeAuthority !== undefined);
@@ -610,6 +636,13 @@ export const cronHandlers: GatewayRequestHandlers = {
       }
       if (acceptingPendingOwner) {
         keepExecutionSource = false;
+      } else if (
+        currentJob.ownerTransferPending &&
+        !changingOwner &&
+        !useOwnAccount &&
+        editorProfileId === currentJob.ownerProfileId
+      ) {
+        keepExecutionSource = true;
       }
       operatorSourceExecutionRevision = resolveCronOperatorExecutionRevision(nextJob);
       if (

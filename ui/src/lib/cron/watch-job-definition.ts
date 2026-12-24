@@ -45,6 +45,7 @@ export type CronJobObservation = {
   loading: boolean;
   writable: boolean;
   runnable?: boolean;
+  resumable?: boolean;
   saving?: boolean;
   running?: boolean;
   error?: string;
@@ -82,7 +83,10 @@ export function watchCronJobDefinition(
   function update(next: CronJobObservation) {
     state = {
       ...next,
-      runnable: Boolean(next.writable && next.job && canExecuteCronJob(gateway, next.job)),
+      runnable: Boolean(next.writable && next.job && canExecuteCronJob(gateway, next.job, "run")),
+      resumable: Boolean(
+        next.writable && next.job && canExecuteCronJob(gateway, next.job, "resume"),
+      ),
     };
     publish(state);
   }
@@ -121,6 +125,7 @@ export function watchCronJobDefinition(
       awaitingWriteReconciliation = false;
       if (
         jobs &&
+        !job.pendingOwnerAuthorization &&
         (job.canManage === undefined ||
           job.canManage === canManageCronJob(gateway, { ownerProfileId: job.ownerProfileId }))
       ) {
@@ -179,7 +184,7 @@ export function watchCronJobDefinition(
         client !== clientForRead() ||
         !state.writable ||
         !writable(job) ||
-        (enabled && !state.runnable)
+        (enabled && !state.resumable)
       ) {
         return false;
       }

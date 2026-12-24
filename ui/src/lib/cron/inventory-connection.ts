@@ -34,7 +34,14 @@ export type Entry<Row> = {
 };
 export type CardJob = Pick<
   CronJob,
-  "id" | "name" | "enabled" | "ownerProfileId" | "configRevision" | "displayName" | "updatedAtMs"
+  | "id"
+  | "name"
+  | "enabled"
+  | "ownerProfileId"
+  | "configRevision"
+  | "displayName"
+  | "updatedAtMs"
+  | "pendingOwnerAuthorization"
 > & {
   schedule?: CronJob["schedule"];
   payload?: Pick<CronJob["payload"], "kind">;

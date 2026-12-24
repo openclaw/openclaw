@@ -96,7 +96,7 @@ export function resolveCronOwnerTransferRecoveryError(
           job.operatorSource?.source.snapshot.profileId !== job.ownerProfileId))) &&
     (job.payload.kind === "agentTurn" || job.payload.kind === "systemEvent")
   ) {
-    return "This automation needs fresh execution authority. Reauthorize it from an authenticated owner turn before running it.";
+    return "This automation needs fresh execution authority. Its owner must authorize future runs from their signed-in account.";
   }
   return undefined;
 }
@@ -128,8 +128,10 @@ export function retireTransferredCronAuthority(job: CronStoredJob): void {
   delete job.useTransferredOwnerAccount;
   delete job.operatorSource;
   delete job.inferenceBinding;
+  if (job.runtimeAuthority) {
+    job.runtimeAuthorityRecoveryRequired = true;
+  }
   delete job.runtimeAuthority;
-  job.runtimeAuthorityRecoveryRequired = true;
   delete job.toolsAllowProvenance;
 }
 
@@ -162,14 +164,8 @@ export function assertCronOwnerAccountReplacementSupported(job: CronStoredJob): 
 
 export function replaceCronOwnerAccountAuthority(job: CronStoredJob): void {
   assertCronOwnerAccountReplacementSupported(job);
-  const needsAppAuthorization = Boolean(
-    job.runtimeAuthority || job.runtimeAuthorityRecoveryRequired,
-  );
   clearCronOwnerAccountPins(job, job.ownerProfileId);
   retireTransferredCronAuthority(job);
-  if (!needsAppAuthorization) {
-    delete job.runtimeAuthorityRecoveryRequired;
-  }
   delete job.pendingOwnerProfileId;
   delete job.ownerTransferPending;
   job.scheduledToolPolicy = createTrustedCronScheduledToolPolicy();
