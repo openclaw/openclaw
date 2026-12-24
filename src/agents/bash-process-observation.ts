@@ -7,6 +7,7 @@ import {
   type SessionProcessSummary,
 } from "../../packages/gateway-protocol/src/schema/session-processes.js";
 import { formatDurationCompact } from "../infra/format-time/format-duration.ts";
+import { parseCronRunScopeSuffix } from "../sessions/session-key-utils.js";
 import {
   cancelBackgroundExecSession,
   isBackgroundExecCancellable,
@@ -97,7 +98,21 @@ export function prepareBackgroundProcessActivity() {
   });
 }
 
-export function readBackgroundProcesses(scope: ProcessObservationScope): {
+export function listAutomationRunScopeKeys(automationKey: string): string[] {
+  const keys = new Set<string>();
+  for (const { scopeKey } of [...listRunningSessions(), ...listFinishedSessions()]) {
+    const { baseSessionKey, runId } = parseCronRunScopeSuffix(scopeKey);
+    if (scopeKey && runId && baseSessionKey === automationKey) {
+      keys.add(scopeKey);
+    }
+  }
+  return [...keys];
+}
+
+export function readBackgroundProcesses(
+  scope: ProcessObservationScope,
+  canStop: (scopeKey: string) => boolean = () => true,
+): {
   processes: SessionProcessSummary[];
   truncated: boolean;
 } {
@@ -122,7 +137,10 @@ export function readBackgroundProcesses(scope: ProcessObservationScope): {
       ...(session.endedAt !== undefined ? { endedAt: session.endedAt } : {}),
       tail: output,
       truncated: session.truncated || session.totalOutputChars > output.length,
-      canStop: isBackgroundExecCancellable(session) && !session.cancellationRequested,
+      canStop:
+        isBackgroundExecCancellable(session) &&
+        !session.cancellationRequested &&
+        canStop(session.scopeKey!),
       ...(session.exitCode !== undefined ? { exitCode: session.exitCode } : {}),
       ...(session.exitSignal !== undefined ? { exitSignal: session.exitSignal } : {}),
       ...(session.exitReason !== undefined ? { exitReason: session.exitReason } : {}),

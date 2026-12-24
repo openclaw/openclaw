@@ -121,13 +121,30 @@ it("coalesces background process changes without invalidating session rows and s
     deleteSession(process.id);
     await vi.advanceTimersByTimeAsync(5_000);
     expect(params.broadcast).toHaveBeenCalledTimes(3);
+    const automation = createProcessSessionFixture({ id: "automation", backgrounded: true });
+    automation.scopeKey = "agent:main:cron:nightly:run:first";
+    automation.agentId = "main";
+    addSession(automation);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(
+      vi
+        .mocked(params.broadcast)
+        .mock.calls.slice(3)
+        .map((call) => call[2]),
+    ).toEqual(
+      [automation.scopeKey, "agent:main:cron:nightly"].map((sessionKey) => ({
+        sessionKeys: [sessionKey],
+        agentId: "main",
+        dropIfSlow: true,
+      })),
+    );
     const later = createProcessSessionFixture({ id: "later-build", backgrounded: true });
     later.scopeKey = process.scopeKey;
     later.agentId = "main";
     addSession(later);
     unsubs.lifecycleUnsub();
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(params.broadcast).toHaveBeenCalledTimes(3);
+    expect(params.broadcast).toHaveBeenCalledTimes(5);
   } finally {
     vi.useRealTimers();
     await unsubs.agentUnsub();
