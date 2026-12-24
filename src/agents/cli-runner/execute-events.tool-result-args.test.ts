@@ -107,6 +107,7 @@ function displayParser(handlers: ReturnType<typeof createCliEventHandlers>) {
 
 function recallFixture(runId: string) {
   const context = buildContext(runId);
+  context.turnTaint = { observed: false };
   const taint = vi.fn();
   context.params.onToolResultTaint = taint;
   const tracking = createCliToolTracking(context);
@@ -129,7 +130,7 @@ function recallFixture(runId: string) {
   };
   const { start, emitResult, data } = eventFixture(context, tracking);
   const sources = () => data("tool", "result").map((event) => event.resultContentSource);
-  return { start, emitResult, sources, tracking, taint, capture, finish };
+  return { context, start, emitResult, sources, tracking, taint, capture, finish };
 }
 
 describe("cli tool result events", () => {
@@ -150,6 +151,7 @@ describe("cli tool result events", () => {
       }
       expect(cli.sources()).toEqual([undefined, undefined]);
       expect(cli.taint).toHaveBeenCalledTimes(classified ? 1 : 0);
+      expect(cli.context.turnTaint).toEqual({ observed: classified });
     }
   });
 

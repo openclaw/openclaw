@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
 import type { ChannelPlugin } from "../channels/plugins/types.public.js";
@@ -9,6 +9,7 @@ import type { SessionEntry } from "../config/sessions.js";
 import type { SessionTranscriptRuntimeTarget } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { markMcpLoopbackToolCallStarted } from "../gateway/mcp-http.loopback-runtime.js";
+import type { CliBackendPlugin } from "../plugins/cli-backend.types.js";
 import type { RunExit } from "../process/supervisor/types.js";
 import { readAssistantDisplayContent } from "../shared/assistant-display-content.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
@@ -533,6 +534,67 @@ export function registerCliReplyCompletionTests({
     expect(transcriptTexts).toEqual([progress, answer]);
     expect(result.payloads?.map((payload) => payload.text)).toContain(answer);
   });
+
+  it.each(["mcp__openclaw__web_fetch", "WebSearch"])(
+    "marks saved replies after %s until the next turn",
+    async (toolName) => {
+      const { buildAnthropicCliBackend } = await loadBundledPluginFacade<{
+        buildAnthropicCliBackend: () => CliBackendPlugin;
+      }>({ pluginId: "anthropic", artifactBasename: "api.js" });
+      const sessionKey = "agent:main:cli-web-reply";
+      const { dir, sessionTarget } = createSessionFixture({ sessionKey });
+      const frame = (uuid: string, type: "assistant" | "user", block: Record<string, unknown>) =>
+        `${JSON.stringify({ type, uuid, session_id: "claude-session", message: { id: uuid, role: type, content: [block] } })}\n`;
+      const turn = async (runId: string, ...frames: string[]) => {
+        const context = createContext({
+          sessionKey,
+          runId,
+          ...sessionParams(sessionTarget, dir),
+          persistAssistantTranscript: true,
+        });
+        context.backendResolved.config.output = "jsonl";
+        context.backendResolved.projectNativeToolAuthority =
+          buildAnthropicCliBackend().projectNativeToolAuthority;
+        context.resultContentSourceByToolName = new Map([["web_fetch", "network"]]);
+        supervisorSpawnMock.mockImplementationOnce(async (input) => {
+          for (const line of frames) {
+            input.onStdout?.(line);
+          }
+          return makeManagedRun();
+        });
+        await run(context);
+      };
+      const result = (text: string) =>
+        `${JSON.stringify({ type: "result", session_id: "claude-session", result: text })}\n`;
+      await turn(
+        "web",
+        frame("before", "assistant", { type: "text", text: "Opening the page." }),
+        frame("call", "assistant", { type: "tool_use", id: "web-1", name: toolName, input: {} }),
+        frame("page", "user", { type: "tool_result", tool_use_id: "web-1", content: "Page text" }),
+        frame("after", "assistant", { type: "text", text: "The page says hello." }),
+        result("The page says hello."),
+      );
+      await turn(
+        "ordinary",
+        frame("next", "assistant", { type: "text", text: "Teal it is." }),
+        result("Teal it is."),
+      );
+
+      const replies = (await readTranscriptMessages(sessionTarget)).filter(
+        (message) => isRecord(message) && message.role === "assistant",
+      );
+      expect(
+        replies.map((message) => [
+          extractStoredAssistantText(message),
+          asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.turnTainted,
+        ]),
+      ).toEqual([
+        ["Opening the page.", undefined],
+        ["The page says hello.", true],
+        ["Teal it is.", undefined],
+      ]);
+    },
+  );
 
   it.each([false, true])(
     "requires a real child result even when continuation custody is %s",

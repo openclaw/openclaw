@@ -329,8 +329,16 @@ export function createCliEventHandlers(params: {
       const strippedName = stripOpenClawMcpToolPrefix(event.name);
       const resultContentSource = tracked
         ? (context.resultContentSourceByToolName?.get(strippedName) ??
-          loopbackOutcome?.resultContentSource)
+          loopbackOutcome?.resultContentSource ??
+          (context.backendResolved
+            .projectNativeToolAuthority?.([event.name])
+            .some((capability) => capability === "web_search" || capability === "web_fetch")
+            ? "network"
+            : undefined))
         : undefined;
+      if (resultContentSource && context.turnTaint) {
+        context.turnTaint.observed = true;
+      }
       const startedArgs = startedCall?.args;
       const planUpdate =
         tracked &&

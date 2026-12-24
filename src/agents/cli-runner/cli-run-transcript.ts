@@ -97,6 +97,7 @@ export function collectCliNativeReplies(
   runParams: RunCliAgentParams,
   modelId: string,
   formatReport?: (text: string) => string | undefined,
+  turnTaint?: PreparedCliRunContext["turnTaint"],
 ) {
   const replies = new Map<string, CliNativeReply>();
   return {
@@ -105,7 +106,11 @@ export function collectCliNativeReplies(
       onNativeReply: (reply: CliNativeReply) => {
         const report = formatReport?.(reply.text);
         const earlier = reply.line !== undefined && replies.get(reply.externalId);
-        const retained = earlier ? { ...reply, line: earlier.line ?? 0 } : reply;
+        const retained = {
+          ...reply,
+          tainted: turnTaint?.observed,
+          ...(earlier && { line: earlier.line ?? 0 }),
+        };
         replies.set(reply.externalId, report ? { ...retained, text: report } : retained);
       },
       onNativeReplyRejected: (externalId: string) => replies.delete(externalId),
@@ -278,6 +283,7 @@ export async function persistCliAssistantTranscript(params: {
   phase?: "commentary";
   timestamp?: number;
   nativeReplies?: Iterable<CliNativeReply | CliPreToolText>;
+  tainted?: boolean;
   /** The switch view this run's reseed was served; the final reply records it. */
   contextHandoff?: ContextHandoffRecord;
 }): Promise<{
@@ -333,11 +339,12 @@ export async function persistCliAssistantTranscript(params: {
         text: reply.text,
         modelId: params.modelId,
         ...("offset" in reply
-          ? { narrationOffset: reply.offset }
+          ? { narrationOffset: reply.offset, tainted: params.tainted }
           : {
               nativeIdentity: { cliSessionId: reply.cliSessionId, externalId: reply.externalId },
               interim: true as const,
               phase: reply.phase,
+              tainted: reply.tainted,
             }),
         stopReason: params.stopReason,
         timestamp: reply.timestamp,
@@ -419,11 +426,12 @@ export async function persistCliAssistantTranscript(params: {
           : null;
       },
       message: {
-        ...(nativeMetadata || params.contextHandoff
+        ...(nativeMetadata || params.contextHandoff || params.tainted
           ? {
               __openclaw: {
                 ...nativeMetadata,
                 ...(params.contextHandoff && { contextHandoff: params.contextHandoff }),
+                ...(params.tainted && { turnTainted: true }),
               },
             }
           : {}),

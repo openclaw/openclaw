@@ -39,6 +39,7 @@ export type CliNativeReply = {
   cliSessionId: string;
   externalId: string;
   timestamp: number;
+  tainted?: boolean;
 };
 
 export type CliPreToolText = Pick<CliNativeReply, "messageId" | "text" | "timestamp"> & {
