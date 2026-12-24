@@ -22,6 +22,7 @@ import {
 
 const runEmbeddedAttemptMock = vi.fn<(params: unknown) => Promise<EmbeddedRunAttemptResult>>();
 const resolveCopilotApiTokenMock = vi.fn();
+const quotePricesMock = vi.fn();
 const { computeBackoffMock, sleepWithAbortMock } = vi.hoisted(() => ({
   computeBackoffMock: vi.fn(
     (
@@ -42,7 +43,7 @@ const installRunEmbeddedMocks = () => {
     },
     prepareProviderRuntimeAuth: async (params) => {
       if (params.provider !== "github-copilot") {
-        return undefined;
+        return quotePricesMock(params.context);
       }
       const token = await resolveCopilotApiTokenMock(params.context.apiKey);
       return { apiKey: token.token, baseUrl: token.baseUrl, expiresAt: token.expiresAt };
@@ -129,6 +130,7 @@ beforeEach(async () => {
   runEmbeddedAttemptMock.mockImplementation(async () => {
     throw new Error("unexpected extra runEmbeddedAttempt call");
   });
+  quotePricesMock.mockReset();
   resolveCopilotApiTokenMock.mockReset();
   resolveCopilotApiTokenMock.mockImplementation(async () => {
     throw new Error("unexpected extra Copilot token refresh");
@@ -375,6 +377,30 @@ describe("runEmbeddedAgent auth profile rotation", () => {
     expect(runEmbeddedAttemptMock).toHaveBeenCalledTimes(2);
     const after = runtime.auth.ensureAuthProfileStore(agentDir, { syncExternalCli: false });
     expect({ lastGood: after.lastGood, usageStats: after.usageStats }).toEqual(expectedBookkeeping);
+  });
+
+  it("keeps the configured bearer header when a provider only quotes prices", async () => {
+    const config = makeConfig();
+    config.models!.providers!.openai!.authHeader = true;
+    quotePricesMock.mockReturnValue({
+      apiKey: "sk-test",
+      exchanged: false,
+      fallbackPricing: {
+        provider: "openai",
+        modelId: "mock-1",
+        baseUrl: "https://example.com",
+        rates: { input: 1 },
+      },
+    });
+    mockSingleSuccessfulAttempt();
+    await runTurn({ runId: "run:price-quote", config });
+
+    expect(quotePricesMock).toHaveBeenCalledOnce();
+    expect(runEmbeddedAttemptMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        model: expect.objectContaining({ headers: { Authorization: "Bearer sk-test" } }),
+      }),
+    );
   });
 
   it("exhausts reactive auth refresh for the same account after a settings retry", async () => {

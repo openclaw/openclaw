@@ -575,6 +575,41 @@ it("keeps both detached snapshots isolated from transcript and terminal mutation
   expect(agentEvents.readAgentAssistantSource(kept)).toBe(sourceReceipt);
 });
 
+it.each([
+  { status: "partial", cost: 0.1 },
+  { status: "unavailable", cost: 0 },
+] as const)("keeps a streamed $status cost when the final usage is empty", async (streamed) => {
+  const harness = createSubscribedSessionHarness({ runId: `run-streamed-${streamed.status}` });
+  const streamedUsage = makeUsage({ input: 7, output: 5, cost: streamed.cost });
+  streamedUsage.cost.status = streamed.status;
+  const completed = await runUsageCalls(harness, [{ usage: makeUsage(), streamedUsage }]);
+  expect(completed[0]?.usage).toMatchObject({
+    input: 7,
+    output: 5,
+    cost: { total: streamed.cost, status: streamed.status },
+  });
+  expect(harness.subscription.getUsageTotals()?.costStatus).toBe(streamed.status);
+  harness.subscription.unsubscribe();
+});
+
+it("keeps a streamed billed total when the final estimate has missing prices", async () => {
+  const harness = createSubscribedSessionHarness({
+    runId: "run-billed-stream",
+    lifecycleGeneration: agentEvents.getAgentEventLifecycleGeneration(),
+  });
+  const usage = makeUsage({ input: 100, output: 20 });
+  usage.cost.status = "unavailable";
+  const completed = await runUsageCalls(harness, [
+    { usage, streamedUsage: makeUsage({ input: 100, output: 20, cost: 0.125, billed: true }) },
+  ]);
+  const totals = harness.subscription.getUsageTotals();
+  expect(totals?.cost).toEqual({ total: 0.125, totalOrigin: "provider-billed" });
+  expect(totals).not.toHaveProperty("costStatus");
+  expect(completed[0]?.usage.cost).toMatchObject({ total: 0.125, totalOrigin: "provider-billed" });
+  expect(completed[0]?.usage.cost).not.toHaveProperty("status");
+  harness.subscription.unsubscribe();
+});
+
 it("retains billed cost-only usage after a prior model call", async () => {
   const costTotal = 0.125;
   const priorCost = 0.25;

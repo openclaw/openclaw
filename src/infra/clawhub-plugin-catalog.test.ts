@@ -159,6 +159,40 @@ it.each([
   );
 });
 
+it("keeps Official category authentication independent of the curated reader", async () => {
+  await withEnvAsync(
+    {
+      CLAWHUB_TOKEN: "ambient-test-token",
+      OPENCLAW_CLAWHUB_URL: undefined,
+      CLAWHUB_URL: undefined,
+    },
+    async () => {
+      const requests: Array<{ curated: boolean; authenticated: boolean }> = [];
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : input);
+        requests.push({
+          curated: url.searchParams.get("curated") === "true",
+          authenticated: new Headers(init?.headers).has("authorization"),
+        });
+        return jsonResponse({ items: [] });
+      });
+      const official = { intent: "official", category: "web" } as const;
+      await fetchClawHubPluginCatalog({ category: "web" });
+      await fetchClawHubPluginCatalog(official);
+      await fetchClawHubPluginCatalog({ ...official, cursor: "next-page" });
+      await fetchClawHubPluginCatalog({ ...official, cursor: "pkgplugins:{opaque}" });
+      await fetchClawHubPluginCatalog({ ...official, skipAuth: true });
+      expect(requests).toEqual([
+        { curated: true, authenticated: false },
+        { curated: true, authenticated: true },
+        { curated: true, authenticated: true },
+        { curated: false, authenticated: true },
+        { curated: true, authenticated: false },
+      ]);
+    },
+  );
+});
+
 it("reads ranked plugins and categories from the overview", async () => {
   const ranking = { featured: true, trending: true, featuredRank: 1, trendingRank: 0 };
   const category = { ...remoteCategory, previewCursor: "opaque-english-preview" };
@@ -462,6 +496,32 @@ it("stops scanning when an empty page repeats its input cursor", async () => {
   expect(result).toEqual({ items: [] });
   expect(fetch.fetch).toHaveBeenCalledOnce();
 });
+
+it.each([
+  { category: "web", cursor: undefined, curated: true },
+  { category: "web", cursor: "next-page", curated: true },
+  { category: "web", cursor: "pkgplugins:{opaque}", curated: false },
+  { category: "other", cursor: undefined, curated: false },
+  { category: "tools", cursor: undefined, curated: false },
+])(
+  "keeps Official $category browse on its original route for cursor $cursor",
+  async ({ category, cursor, curated }) => {
+    const nextCursor = curated ? "more" : "pkgplugins:{following}";
+    const { result, url } = await catalog(
+      { intent: "official", category, cursor },
+      { items: [{ ...remotePlugin, isOfficial: true }], nextCursor },
+    );
+    expect(url.pathname).toBe("/api/v1/plugins");
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      category,
+      ...(curated ? { curated: "true" } : {}),
+      isOfficial: "true",
+      sort: "downloads",
+      ...(cursor ? { cursor } : {}),
+    });
+    expect(result.nextCursor).toBe(nextCursor);
+  },
+);
 
 it("uses plugin search with a publisher icon fallback and no invented pagination", async () => {
   const { result, url } = await catalog(
