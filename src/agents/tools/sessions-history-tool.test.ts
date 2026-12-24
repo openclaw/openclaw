@@ -1207,9 +1207,13 @@ function plannedHistory(batch: boolean, archived: boolean, offset = 0) {
   return { key, work, observe, messages, tool };
 }
 
-it.each([0, 2, "stall", "reset"])("resumes outstanding Scribe parts (%s)", async (scenario) => {
+it.each(
+  [true, false].flatMap((batch) =>
+    [0, 2, "stall", "reset"].map((scenario) => ({ batch, scenario })),
+  ),
+)("resumes outstanding Scribe parts ($batch, $scenario)", async ({ batch, scenario }) => {
   const offset = typeof scenario === "number" ? scenario : 0;
-  const { key, work, observe, tool } = plannedHistory(true, offset > 0, offset);
+  const { key, work, observe, tool } = plannedHistory(batch, offset > 0, offset);
   if (offset) {
     const page = {
       sessionKey: key,
@@ -1222,11 +1226,16 @@ it.each([0, 2, "stall", "reset"])("resumes outstanding Scribe parts (%s)", async
     observe("sessions_history", page);
   }
   let partCursor: string | undefined;
-  for (const reply of ["Scribe status: on", "", "Scribe status: needs attention"]) {
+  for (const reply of [
+    offset ? "Scribe status: needs-attention" : "Scribe status: needs attention",
+    offset ? "   " : "",
+    "Scribe status: on",
+  ]) {
     const details = await readHistory(tool, { ...recovery, offset, sessionKey: key, partCursor });
     observe("sessions_history", details);
     partCursor = historyPart(details)?.nextCursor;
     expect(partCursor).toBeDefined();
+    expect(work.checkReply("Scribe status: failed — Stop")).toBeUndefined();
     expect(work.checkReply("Scribe status: failed — timeout")).toBeUndefined();
     observe("sessions_history", {});
     const hint = work.checkReply(reply);
@@ -1252,6 +1261,9 @@ it.each([0, 2, "stall", "reset"])("resumes outstanding Scribe parts (%s)", async
       const retry = work.check();
       expect(retry).toContain("maxChars: 64000");
       expect(retry).not.toContain("partCursor");
+      if (!batch) {
+        expect(work.checkReply("Scribe status: needs attention")).toBeUndefined();
+      }
       return;
     }
   }
@@ -1263,10 +1275,13 @@ it.each([0, 2, "stall", "reset"])("resumes outstanding Scribe parts (%s)", async
   expect(work.failure).toBeUndefined();
 });
 
-it.each(["ordinary", "batch", "changed", "empty", "replaced"])(
-  "requires contiguous parts and releases rejected recovery (%s)",
-  async (mode) => {
-    const batch = mode !== "ordinary";
+it.each(
+  [true, false].flatMap((batch) =>
+    ["complete", "changed", "empty", "replaced"].map((mode) => ({ batch, mode })),
+  ),
+)(
+  "requires contiguous parts and releases rejected recovery ($batch, $mode)",
+  async ({ batch, mode }) => {
     const { key, work, messages, tool } = plannedHistory(batch, true);
     const pages = [];
     let partCursor: string | undefined;
@@ -1283,8 +1298,10 @@ it.each(["ordinary", "batch", "changed", "empty", "replaced"])(
       }
       expect(() => work.publicationWindow(key, 1000)).toThrow("No complete read");
     }
-    if (mode !== "ordinary" && mode !== "batch") {
-      expect(work.inventory()?.batchLimit).toBe(0);
+    if (mode !== "complete") {
+      if (batch) {
+        expect(work.inventory()?.batchLimit).toBe(0);
+      }
       if (mode === "empty") {
         messages.length = 0;
       } else if (mode === "changed") {
@@ -1301,7 +1318,11 @@ it.each(["ordinary", "batch", "changed", "empty", "replaced"])(
       work.observe("sessions_history", { details: rejected }, true);
       work.observe("sessions_history", last, false);
       expect(() => work.publicationWindow(key, 1000)).toThrow("No complete read");
-      expect(work.inventory()).toMatchObject({ outstanding: [], batchLimit: 1 });
+      if (batch) {
+        expect(work.inventory()).toMatchObject({ outstanding: [], batchLimit: 1 });
+      } else {
+        expect(work.checkReply("Scribe status: needs attention")).toBeUndefined();
+      }
       expect(work.check() ?? "").not.toContain("partCursor");
       return;
     }

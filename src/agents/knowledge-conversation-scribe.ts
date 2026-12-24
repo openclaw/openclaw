@@ -405,7 +405,12 @@ export class ConversationScribeWork {
 
   recoveryExhausted(key: string, offset: number) {
     const window = this.windows.get(key);
-    if (this.batch && window && outstanding(window) && offset === (window.nextOffset ?? 0)) {
+    if (
+      window &&
+      outstanding(window) &&
+      (this.batch || window.nextPartCursor) &&
+      offset === (window.nextOffset ?? 0)
+    ) {
       window.exhausted = true;
       window.state = "incomplete";
     }
@@ -655,7 +660,9 @@ export class ConversationScribeWork {
     if (!hint && inventory?.unavailable && !allowIncomplete) {
       hint = `Count ${inventory.unavailable} listed chats with missing or invalid metadata as incomplete. Keep their checkpoints unchanged and end with Scribe status: needs attention.`;
     }
-    const retry = this.batch && incomplete.find(([, window]) => !window.exhausted);
+    const retry = incomplete.find(
+      ([, window]) => !window.exhausted && (this.batch || window.nextPartCursor),
+    );
     if (!hint && retry) {
       const [key, { nextOffset, nextPartCursor }] = retry;
       const part = nextPartCursor ? `, partCursor: ${JSON.stringify(nextPartCursor)}` : "";

@@ -83,8 +83,10 @@ owner's time zone).
    and existing claims unchanged for the owner to review.
    If `sessions_history` returns the error `No session found` for a listed key,
    count that conversation as skipped, leave its checkpoint unchanged, and
-   continue with the next listed conversation without retrying. This is not a
-   failed step. Other errors still fail the step.
+   continue with the next listed conversation without retrying.
+   If a `partCursor` request returns `Conversation part unavailable or changed`,
+   follow the incomplete-window instructions below and continue with the next
+   pending source. Other errors still fail the step.
    Read with `conversationOnly: true` and `offset: 0`, then follow each returned
    `nextOffset` until `hasMore: false` or the saved checkpoint is reached. Never
    compute an offset from the number of visible messages or use an anchored read
