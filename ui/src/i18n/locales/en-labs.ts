@@ -19,7 +19,7 @@ const enLabs = {
     localEmbeddings: {
       title: "Find chats by meaning",
       description:
-        "Suggest one related chat when word search finds nothing. Runs locally after a 302 MB download. Requires Apple silicon or 64-bit Windows or Linux.",
+        "Suggest one related chat when word search finds nothing. Plugins can also match text by meaning. Runs locally after a 302 MB download. Requires Apple silicon or 64-bit Windows or Linux.",
     },
     usageRankedToolIndex: {
       title: "Usage-ranked tool index",

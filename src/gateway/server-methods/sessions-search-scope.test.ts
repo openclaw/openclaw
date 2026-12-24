@@ -688,12 +688,27 @@ test("only ranks accessible chats while the local embeddings lab is enabled", as
       autoLabel: "Leaking faucet",
     });
     await seed("main", "private", "other", "Faucet repair", { visibility: "draft" });
-    const encode = vi.spyOn(embeddings, "encodeLocalTexts").mockImplementation(async (texts) => ({
-      model: "hs",
-      vectors: texts.map((text) =>
-        Float32Array.of(text === "too weak" ? 0.565 : text === "dripping tap" ? 0.5661 : 1),
-      ),
-    }));
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const encode = vi.spyOn(embeddings, "encodeLocalTexts").mockImplementation(async (texts) => {
+      if (texts[0]?.includes("Replace a washer")) {
+        started.resolve();
+        await finish.promise;
+        return { model: "hs", vectors: [Float32Array.of(0, 1)] };
+      }
+      return {
+        model: "hs",
+        vectors: texts.map((text) => {
+          if (text === "tap washer") {
+            return Float32Array.of(0.6, 0.8);
+          }
+          return Float32Array.of(
+            text === "too weak" ? 0.565 : text === "dripping tap" ? 0.5661 : 1,
+            0,
+          );
+        }),
+      };
+    });
     const request = {
       query: "dripping tap",
       scope: { ...paletteScope, relatedChats: true as const },
@@ -719,6 +734,17 @@ test("only ranks accessible chats while the local embeddings lab is enabled", as
       return result.payload?.sessions?.map((row) => row.key);
     };
     await expect.poll(() => matches(request.query)).toEqual([key]);
+    const last = await seed("main", "last", owner, "Replace a washer");
+    sessionChanges.emit({ agentId: "main", sessionKey: last });
+    await started.promise;
+    const read = projected.readSearchTexts;
+    vi.spyOn(projected, "readSearchTexts").mockImplementationOnce((...args) => {
+      finish.resolve();
+      return read(...args);
+    });
+    const partial = await search(enabled, client, { ...request, query: "tap washer" });
+    expect(partial.payload).toMatchObject({ sessions: [{ key }], indexing: true });
+    expect(await matches("tap washer")).toEqual([last]);
     expect(
       encode.mock.calls.some(([texts]) =>
         texts.includes("Leaking faucet\nHow do I fix a slow leak?"),

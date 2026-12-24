@@ -12,7 +12,7 @@ Call a model, resolve model-selection policy, and resolve provider auth without 
 
 ## Local embeddings
 
-With [Find chats by meaning](/concepts/experimental-features#find-chats-by-meaning) enabled in Labs, the host can rank text across languages locally.
+Plugins can use the experimental `api.runtime.embeddings` API while [Find chats by meaning](/concepts/experimental-features#find-chats-by-meaning) is on in Labs, and the API may change or disappear.
 
 Turning this on downloads [hs-embed-1 and its tokenizer](https://huggingface.co/hindsight-ai/hs-embed-1/tree/241c31fa81801ed1fedc5370a008b89d8ccba025) (187 MB) and the [ONNX runtime](https://registry.npmjs.org/onnxruntime-node/1.31.1) and supporting files (116 MB, checked 2026-12-24). Use an Apple silicon Mac or a supported Linux or Windows computer with an x64 or Arm64 processor. Allow access to `huggingface.co` and `registry.npmjs.org` for the download. OpenClaw checks the files before using them. Chat search and plugin comparisons run locally.
 

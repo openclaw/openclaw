@@ -304,9 +304,10 @@ export function createRelatedIndex(
         }
       }
       if (hit) {
+        const pending = indexing();
         const parts = (await documents([hit], signal)).get(hit);
         if (parts && cache.get(rowId(hit))?.digest === hash("sha256", JSON.stringify(parts))) {
-          return { rows: [hit], indexing: indexing() };
+          return { rows: [hit], indexing: pending || indexing() };
         }
         cache.delete(rowId(hit));
         changed.add(hit.key);
