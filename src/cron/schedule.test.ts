@@ -19,9 +19,13 @@ describe("cron schedule", () => {
   });
 
   it.each([
+    ["0 9 * 2 ?", "UTC", "2030-02-01T09:00Z", "2029-02-28T09:00Z"],
+    ["0 9 1,31 APR ?", "UTC", "2030-04-01T09:00Z", "2029-04-01T09:00Z"],
+    ["0 9 31 APR,DEC ?", "UTC", "2029-12-31T09:00Z", "2028-12-31T09:00Z"],
+    ["0 0 9 * 2 ? 2028", "Asia/Tokyo", undefined, "2028-02-29T00:00Z"],
     ["0 0 29 2 ?", "UTC", "2032-02-29T00:00Z", "2028-02-29T00:00Z"],
     ["59 59 23 29 FEB ? 2024,2029", "America/New_York", undefined, "2024-03-01T04:59:59Z"],
-  ] as const)("finds the last leap day for %s in %s", (expr, tz, next, previous) => {
+  ] as const)("finds valid slots across short months for %s in %s", (expr, tz, next, previous) => {
     expectOccurrences({ kind: "cron", expr, tz }, "2029-06-01T00:00Z", next, previous);
   });
 

@@ -284,19 +284,31 @@ function previousCronRun(cron: Cron, before: Date, timezone: string): Date | und
     return cron.previousRuns(1, before)[0];
   } catch (err) {
     const expr = cron.getPattern();
-    if (
-      !(err instanceof TypeError) ||
-      !expr ||
-      !/^(?:\S+\s+){2,3}29\s+(?:0?2|FEB)\s+\*(?:\s+\S+)?$/i.test(expr)
-    ) {
+    if (!(err instanceof TypeError) || !expr) {
       throw err;
     }
-    const local = new CronDate(before, timezone);
-    const years = new CronPattern(expr).year;
-    const lastFebruary = local.month < 2 ? local.year - 1 : local.year;
-    for (let year = lastFebruary; year > 0; year--) {
-      if (years[year] && new Date(Date.UTC(year, 2, 0)).getUTCDate() === 29) {
-        return cron.previousRuns(1, `${year}-03-01T00:00:00`)[0];
+    const pattern = new CronPattern(expr);
+    if (pattern.month.every(Boolean)) {
+      throw err;
+    }
+    const cursor = new CronDate(before, timezone);
+    cursor.hour = pattern.hour.lastIndexOf(1);
+    cursor.minute = pattern.minute.lastIndexOf(1);
+    cursor.second = pattern.second.lastIndexOf(1);
+    cursor.ms = 0;
+    const firstYear = pattern.starYear ? Math.max(1, cursor.year - 400) : 1;
+    const currentMonth = cursor.year * 12 + cursor.month;
+    for (let index = currentMonth - 1; index >= firstYear * 12; index--) {
+      cursor.year = Math.floor(index / 12);
+      cursor.month = index % 12;
+      if (!pattern.year[cursor.year] || !pattern.month[cursor.month]) {
+        continue;
+      }
+      const lastDay = new Date(Date.UTC(cursor.year, cursor.month + 1, 0)).getUTCDate();
+      for (cursor.day = lastDay; cursor.day > 0; cursor.day--) {
+        if (cursor.match(pattern, cron.options)) {
+          return cursor.getDate();
+        }
       }
     }
     return undefined;

@@ -92,6 +92,7 @@ export function normalizeStreamScheduleBounds(schedule: CronSchedule): CronSched
   };
 }
 
+export const DEFAULT_MAX_TRANSIENT_RETRIES = 3;
 export const DEFAULT_ERROR_BACKOFF_SCHEDULE_MS = [
   30_000,
   60_000,
@@ -312,7 +313,9 @@ export function isLegacyCronSlot(job: CronJob): boolean {
     state.startupCatchupAtMs === slot ||
     state.pacedNextRunAtMs === slot ||
     state.forcePreservedNextRunAtMs === slot ||
-    (resolveJobLastRunStatus(job) === "error" && state.lastErrorReason === "rate_limit") ||
+    (resolveJobLastRunStatus(job) === "error" &&
+      state.lastErrorReason === "rate_limit" &&
+      (state.consecutiveErrors ?? 0) <= DEFAULT_MAX_TRANSIENT_RETRIES) ||
     hasPendingCronTriggerInterval(job, slot - 1) ||
     slot <= (resolveJobErrorBackoffUntilMs(job, DEFAULT_ERROR_BACKOFF_SCHEDULE_MS) ?? 0)
   ) {

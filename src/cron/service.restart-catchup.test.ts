@@ -387,22 +387,30 @@ describe("CronService restart catch-up", () => {
     },
   );
 
-  it("preserves an explicit retry even when it coincides with a legacy daily slot", async () => {
-    vi.setSystemTime(time("2026-12-24T23:58Z"));
-    const retryAt = time("2026-12-25T00:00Z");
-    await using h = await restartFixture({
-      schedule: { kind: "cron", expr: "0 9 1 * ?", tz: "Asia/Tokyo" },
-      sessionTarget: "isolated",
-      payload: { kind: "agentTurn", message: "retry" },
-      state: {
-        lastRunAtMs: time("2026-12-24T23:57Z"),
-        lastRunStatus: "error",
-        lastErrorReason: "rate_limit",
-        nextRunAtMs: retryAt,
-      },
-    });
-    expect(h.cron.getJob("restart-job")?.state.nextRunAtMs).toBe(retryAt);
-  });
+  it.each([
+    [3, "2026-12-24T23:58Z", "2026-12-25T00:00Z"],
+    [4, "2026-12-24T23:58Z", "2027-01-01T00:00Z"],
+    [4, "2026-12-25T00:00Z", "2027-01-01T00:00Z"],
+  ] as const)(
+    "distinguishes a rate-limit retry from a legacy slot after %i errors at %s",
+    async (consecutiveErrors, restart, expected) => {
+      vi.setSystemTime(time(restart));
+      await using h = await restartFixture({
+        schedule: { kind: "cron", expr: "0 9 1 * ?", tz: "Asia/Tokyo" },
+        sessionTarget: "isolated",
+        payload: { kind: "agentTurn", message: "retry" },
+        state: {
+          lastRunAtMs: time("2026-12-24T03:00Z"),
+          lastRunStatus: "error",
+          lastErrorReason: "rate_limit",
+          consecutiveErrors,
+          nextRunAtMs: time("2026-12-25T00:00Z"),
+        },
+      });
+      expect(h.cron.getJob("restart-job")?.state.nextRunAtMs).toBe(time(expected));
+      expect(h.deps.runIsolatedAgentJob).not.toHaveBeenCalled();
+    },
+  );
 
   it("does not defer an isolated cron job whose persisted due slot finished as skipped", async () => {
     vi.setSystemTime(time("2025-12-13T11:00:00Z"));
