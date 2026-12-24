@@ -1,7 +1,10 @@
 /* @vitest-environment jsdom */
+import { createRoot, createSignal } from "solid-js";
 import { expect, it } from "vitest";
 import { mountSolid } from "../../../test-helpers/solid-render.tsx";
+import { flush } from "../../../test-helpers/solid-settle.ts";
 import type { RealtimeTalkConversationEntry } from "../talk/conversation-state.ts";
+import { projectRealtimeTalkConversation } from "./chat-realtime-controls.ts";
 import { RealtimeTalkConversation } from "./chat-realtime-controls.tsx";
 
 it("keeps voice rows keyed through streaming updates and reordered speaker turns", () => {
@@ -63,4 +66,36 @@ it("trims caption text like the saved message it becomes", () => {
   expect(view.container.querySelector(".agent-chat__voice-turn-text")?.textContent).toBe(
     "No problem.",
   );
+});
+
+it("keeps a retained answer subscribed after its transcript projection is replaced", () => {
+  const [entries, publish] = createSignal<RealtimeTalkConversationEntry[]>([]);
+  const props = {
+    assistantName: "Scout",
+    messages: [{ role: "assistant", content: "The linked article.", __openclaw: { id: "answer" } }],
+    readRealtimeTalkConversation: entries,
+  };
+  const { read, dispose } = createRoot((disposeProjection) => {
+    const projection = projectRealtimeTalkConversation(props);
+    return { read: projection.liveSpeech, dispose: disposeProjection };
+  });
+  expect(read("answer")).toBeUndefined();
+  dispose();
+  publish([
+    {
+      id: "voice",
+      transcriptId: "voice:call:1",
+      role: "assistant",
+      text: "Here's the story.",
+      isStreaming: true,
+      findConsultReply: () => ({ id: "answer", hasSpeech: false }),
+    },
+  ]);
+  flush();
+  expect(read("answer")?.text).toBe("Here's the story.");
+  props.messages = [
+    ...props.messages,
+    { role: "assistant", content: "Here's the story.", __openclaw: { id: "voice:call:1" } },
+  ];
+  expect(read("answer")).toBeUndefined();
 });
