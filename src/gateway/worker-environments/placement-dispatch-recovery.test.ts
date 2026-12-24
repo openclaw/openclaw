@@ -132,7 +132,7 @@ describe("worker placement restart recovery", () => {
     expect(harness.environments.startTunnel).not.toHaveBeenCalled();
   });
 
-  it.each(["interrupted drain", "stale interrupted drain"] as const)(
+  it.each(["interrupted drain", "stale interrupted drain", "stop recorded as failed"] as const)(
     "saves an interrupted worker's files before releasing its claim: %s",
     async (mode) => {
       const workspacePath = path.join(support.testState.root, "gateway-workspace");
@@ -147,7 +147,19 @@ describe("worker placement restart recovery", () => {
       const original = await createHarness(support.testState.stateDb, placements);
       const active = await original.placements.seedActive(2, "remote-exec");
       assert(active.state === "active");
-      await placements.startDrain(placementTransition(active));
+      const draining = await placements.startDrain(placementTransition(active));
+      if (mode === "stop recorded as failed") {
+        const reconciling = await placements.startReconcile({
+          ...placementTransition(active),
+          expectedGeneration: draining.generation,
+        });
+        await placements.fail({
+          sessionId: reconciling.sessionId,
+          expectedGeneration: reconciling.generation,
+          recoveryError:
+            "agent run aborted for restart; environment destroy: Worker environment service is stopping",
+        });
+      }
       expect(await placements.listPendingWorkspaceResultsAsync()).toEqual([]);
 
       const restarted = await createHarness(support.testState.stateDb, placements, {
@@ -188,7 +200,11 @@ describe("worker placement restart recovery", () => {
         new WorkerTunnelOwnerDisconnectedError(),
       );
 
-      await restarted.service.reconcileActive(active.environmentId);
+      if (mode === "stop recorded as failed") {
+        await restarted.service.reconcile("startup");
+      } else {
+        await restarted.service.reconcileActive(active.environmentId);
+      }
       const pending = await placements.listPendingWorkspaceResultsAsync();
       expect(pending).toHaveLength(1);
       expect(pending[0]).toMatchObject({
@@ -196,8 +212,10 @@ describe("worker placement restart recovery", () => {
         ownerEpoch: active.activeOwnerEpoch,
         recoveryRequestedAtMs: 1_000,
       });
-      expect(restarted.environments.startTunnel).not.toHaveBeenCalled();
-      await restarted.service.reconcileActive(active.environmentId);
+      if (mode !== "stop recorded as failed") {
+        expect(restarted.environments.startTunnel).not.toHaveBeenCalled();
+        await restarted.service.reconcileActive(active.environmentId);
+      }
       expect(await placements.listPendingWorkspaceResultsAsync()).toEqual(pending);
 
       expectPlacement(placements, "draining", {

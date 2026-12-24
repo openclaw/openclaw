@@ -107,6 +107,29 @@ export function createPlacementRecoveryActions(
     return true;
   };
 
+  const resumeInterruptedStop = async (
+    placement: Extract<WorkerDispatchPlacement, { state: "failed" }>,
+  ): Promise<void> => {
+    if (
+      placement.turnClaim ||
+      !placement.environmentId ||
+      !isExactAttachedEnvironment(environments.get(placement.environmentId), placement) ||
+      (await getSessionRepositoryWorkspaceStore().find(placement))?.diskAuthority
+    ) {
+      return;
+    }
+    const draining = await placements.transition({
+      sessionId: placement.sessionId,
+      from: "failed",
+      to: "draining",
+      expectedGeneration: placement.generation,
+      patch: { recoveryError: null },
+    });
+    if (draining.state === "draining") {
+      await retainDrainingWorkspace(draining);
+    }
+  };
+
   const reconcileActivePlacement = async (
     placement: WorkerActiveDispatchPlacement,
     mode: "restart" | "runtime",
@@ -417,8 +440,13 @@ export function createPlacementRecoveryActions(
             });
             return;
           }
-          if (placement.state === "draining" && !facts.pendingResults.has(sessionId)) {
+          if (facts.pendingResults.has(sessionId)) {
+            return;
+          }
+          if (placement.state === "draining") {
             await retainDrainingWorkspace(placement);
+          } else if (placement.state === "failed") {
+            await resumeInterruptedStop(placement);
           }
         });
         const environmentId = abandonedEnvironmentId;
