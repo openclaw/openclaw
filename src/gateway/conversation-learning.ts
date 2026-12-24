@@ -1,5 +1,5 @@
+import { keepsLearning } from "../agents/knowledge-scribe-scope.js";
 import { tryResolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
-import { keepsLearning } from "../cron/conversation-learning.js";
 import type { CronService } from "../cron/service.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { getCommandLaneSnapshot } from "../process/command-queue.js";
@@ -8,11 +8,7 @@ import { isIncognitoSessionKey } from "../routing/session-key.js";
 import { isCronSessionKey, isSubagentSessionKey } from "../sessions/session-key-utils.js";
 import { onInternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
 
-export function watchConversationLearning(
-  cron: CronService,
-  scheduler: GatewayScheduler,
-  defaultAgentId?: string,
-) {
+export function watchConversationLearning(cron: CronService, scheduler: GatewayScheduler) {
   const scope = scheduler.scope();
   const wake = (id: string, delayMs = 15_000) => {
     if (scope.signal.aborted) {
@@ -43,21 +39,25 @@ export function watchConversationLearning(
           wake(id);
           return;
         }
-        await runWithGatewayIndependentRootWorkAdmission(async () => {
-          await cron.enqueueRun(id, "if-enabled", {
-            commitGuard: () => {
-              const current = cron.getJob(id);
-              if (
-                scope.signal.aborted ||
-                !current?.enabled ||
-                current.updatedAtMs !== job.updatedAtMs ||
-                !keepsLearning(current)
-              ) {
-                throw new Error("Conversation learning job is not eligible for this wakeup");
-              }
-            },
-          });
-        }, "cron:conversation-activity");
+        await runWithGatewayIndependentRootWorkAdmission(
+          async () => {
+            await cron.enqueueRun(id, "if-enabled", {
+              commitGuard: () => {
+                const current = cron.getJob(id);
+                if (
+                  scope.signal.aborted ||
+                  !current?.enabled ||
+                  current.updatedAtMs !== job.updatedAtMs ||
+                  !keepsLearning(current)
+                ) {
+                  throw new Error("Conversation learning job is not eligible for this wakeup");
+                }
+              },
+            });
+          },
+          "cron:conversation-activity",
+          scope.signal,
+        );
       },
     });
   };
@@ -80,7 +80,7 @@ export function watchConversationLearning(
         job.enabled &&
         keepsLearning(job) &&
         job.sessionKey !== key &&
-        tryResolveCronJobEffectiveAgentId(job, defaultAgentId) === agent
+        tryResolveCronJobEffectiveAgentId(job, cron.getDefaultAgentId()) === agent
       ) {
         wake(job.id);
       }

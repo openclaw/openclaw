@@ -1,3 +1,4 @@
+import { keepsLearning } from "../../agents/knowledge-scribe-scope.js";
 import {
   AGENT_RUN_RESTART_ABORT_ERROR_CODE,
   resolveAgentRunAbortLifecycleFields,
@@ -12,6 +13,7 @@ import {
   isCronActiveJobMarkerCurrent,
 } from "../active-jobs.js";
 import { resolveAdmittedCronCompletionStatus } from "../completion-status.js";
+import { settleLearningReport } from "../conversation-learning.js";
 import type { CronCompletionDeliveryFence } from "../delivery-attempt-fence.js";
 import { resolveCronDeliveryPlan } from "../delivery-plan.js";
 import { createCronRunDiagnosticsFromError } from "../run-diagnostics.js";
@@ -634,6 +636,9 @@ export async function executeJobCoreWithTimeout(
     } finally {
       clearTimeout(timeout);
     }
+  }
+  if (keepsLearning(job)) {
+    settleLearningReport(result);
   }
   return authorCronRunCompletion(job, result);
 }

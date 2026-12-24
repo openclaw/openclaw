@@ -14,7 +14,10 @@ import { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-en
 import { createDeferredEmbeddedRunLifecycleManager } from "../../agents/embedded-agent-runner/run/deferred-lifecycle-owner.js";
 import type { FastModeAutoProgressState } from "../../agents/fast-mode.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "../../agents/harness/hook-helpers.js";
-import { scheduledKnowledgeScribeBindings } from "../../agents/knowledge-scribe-scope.js";
+import {
+  keepsLearning,
+  scheduledKnowledgeScribeBindings,
+} from "../../agents/knowledge-scribe-scope.js";
 import {
   getGeneratedMediaTaskIdsForSessionKey,
   hasNewGeneratedMediaTaskForSessionKey,
@@ -37,7 +40,6 @@ import {
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { deliveryContextFromSession } from "../../utils/delivery-context.read.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
-import { keepsLearning } from "../conversation-learning.js";
 import { resolveCronJobToolPolicyContext } from "../execution-context-admission.js";
 import { resolveScheduledRunMemoryReceipt } from "../execution-context-registry.js";
 import { prepareCronRunAdmission } from "../run-admission.js";

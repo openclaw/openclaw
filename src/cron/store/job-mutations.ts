@@ -452,6 +452,7 @@ export function planCronJobMutation(
         nextJob,
         now,
         schedulingInputsRequested:
+          mutation.patch.payload !== undefined ||
           mutation.patch.schedule !== undefined ||
           options.streamSandbox !== undefined ||
           mutation.patch.enabled !== undefined ||

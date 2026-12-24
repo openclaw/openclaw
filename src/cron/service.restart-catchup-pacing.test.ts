@@ -1,5 +1,4 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { paceConversationLearning } from "./conversation-learning.js";
 import {
   cronTestDeps,
   cronTestInput,
@@ -115,39 +114,74 @@ describe("CronService restart catch-up with dynamic cadence", () => {
       cron.stop();
     }
   });
-  it("continues a backlog, goes idle at zero and pauses on a provider limit", () => {
-    const job = cronTestJob({ ...learning, id: "learn", enabled: true });
-    const complete = (waiting: number) =>
-      paceConversationLearning(
-        job,
-        {
-          status: "ok",
-          endedAt: FIRST_RUN_AT,
-          summary: `Scribe status: on — 8 learned, 0 skipped, 0 incomplete, ${waiting} remaining`,
-        },
-        0,
-      );
-    complete(0);
-    expect(job.state.nextRunAtMs).toBeUndefined();
-    paceConversationLearning(
-      job,
-      {
+  it("clears an earlier retry when a forced run catches up", async () => {
+    const { storePath } = await makeStorePath();
+    const run = vi
+      .fn<CronServiceDeps["runIsolatedAgentJob"]>()
+      .mockResolvedValueOnce({ status: "ok", summary: "Scribe status: failed — incomplete" })
+      .mockResolvedValue({
         status: "ok",
-        endedAt: FIRST_RUN_AT,
-        summary: "Scribe status: needs attention — 0 learned, 1 skipped, 1 incomplete, 0 remaining",
-      },
-      0,
-    );
-    expect(job.state.consecutiveErrors).toBe(1);
-    complete(12);
-    expect(job.state.nextRunAtMs).toBe(FIRST_RUN_AT + 2000);
-    paceConversationLearning(
-      job,
-      { status: "error", endedAt: FIRST_RUN_AT, rateLimitResetAt: FIRST_RUN_AT + MINUTE },
-      0,
-    );
-    expect(job.enabled).toBe(false);
-    expect(job.state.lastError).toContain("provider limit");
+        summary: "Scribe status: on — 1 learned, 0 skipped, 0 incomplete, 0 remaining",
+      });
+    const cron = restartService(storePath, { runIsolatedAgentJob: run });
+    try {
+      await cron.start();
+      const job = await cron.add(learning);
+      vi.setSystemTime(FIRST_RUN_AT);
+      await cron.run(job.id, "due");
+      await cron.run(job.id, "force");
+      expect((await cron.readJob(job.id))?.state.nextRunAtMs).toBe(FIRST_RUN_AT + 24 * 60 * MINUTE);
+    } finally {
+      cron.stop();
+    }
+  });
+  it("does not replay a failure after possible writes", async () => {
+    const { storePath } = await makeStorePath();
+    const cron = restartService(storePath, {
+      runIsolatedAgentJob: async () => ({
+        status: "error",
+        error: "HTTP 503",
+        hadPotentialSideEffects: true,
+      }),
+    });
+    try {
+      await cron.start();
+      const job = await cron.add(learning);
+      vi.setSystemTime(FIRST_RUN_AT);
+      await cron.run(job.id, "due");
+      expect((await cron.readJob(job.id))?.state.nextRunAtMs).toBe(FIRST_RUN_AT + 24 * 60 * MINUTE);
+    } finally {
+      cron.stop();
+    }
+  });
+  it.each([
+    {
+      status: "ok",
+      summary: "Scribe status: needs attention — 0 learned, 1 skipped, 1 incomplete, 0 remaining",
+    },
+    { status: "error", error: "HTTP 503" },
+  ] as const)("alerts on pause after unsuccessful $status batches", async (outcome) => {
+    const { storePath } = await makeStorePath();
+    const send = vi.fn().mockResolvedValue(undefined);
+    const cron = restartService(storePath, {
+      sendCronFailureAlert: send,
+      runIsolatedAgentJob: async () => ({ ...outcome }),
+    });
+    try {
+      await cron.start();
+      const job = await cron.add({
+        ...learning,
+        failureAlert: { after: 3, channel: "telegram", to: "123", cooldownMs: 0 },
+      });
+      for (let i = 0; i < 3; i++) {
+        vi.setSystemTime((await cron.readJob(job.id))!.state.nextRunAtMs!);
+        await cron.run(job.id, "due");
+      }
+      expect((await cron.readJob(job.id))?.enabled).toBe(false);
+      expect(send).toHaveBeenCalledOnce();
+    } finally {
+      cron.stop();
+    }
   });
   it("does not reuse a consumed paced deadline after reported writes", async () => {
     const { storePath } = await makeStorePath();

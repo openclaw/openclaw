@@ -943,7 +943,7 @@ export function buildGatewayCronService(params: {
     }
     registerSessionAutomationSource(automationSource);
     if (cronEnabled) {
-      stopLearning = watchConversationLearning(cron, params.scheduler, defaultAgentId);
+      stopLearning = watchConversationLearning(cron, params.scheduler);
     }
     params.broadcast(
       "sessions.changed",

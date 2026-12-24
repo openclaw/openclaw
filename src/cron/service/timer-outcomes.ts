@@ -1,7 +1,7 @@
+import { keepsLearning } from "../../agents/knowledge-scribe-scope.js";
 import { resolveCronTriggerMinIntervalMs } from "../../config/cron-limits.js";
 import type { CronActiveJobMarker } from "../active-jobs.js";
 import { resolveAdmittedCronCompletionStatus } from "../completion-status.js";
-import { keepsLearning, paceConversationLearning } from "../conversation-learning.js";
 import { STARTUP_INTERRUPTED_ERROR } from "../execution-error-constants.js";
 import { recordNoticeRefusal } from "../notice-refusal.js";
 import { resolvePacedNextRunAtMs } from "../pacing.js";
@@ -196,7 +196,11 @@ export function applyJobResult(
     result.status === "error" &&
     !result.interruptedByRestart &&
     result.errorClassification?.kind !== "aborted";
-  const stoppedLearning = result.errorClassification?.kind === "aborted" && keepsLearning(job);
+  const learning =
+    keepsLearning(job) &&
+    !opts.replaySchedule &&
+    !result.parentUnavailable &&
+    !result.admissionDeferred;
   const previousConsecutiveErrors = normalizeConsecutiveErrors(job.state.consecutiveErrors);
   const computeNaturalNext = (
     restartInterval: boolean,
@@ -289,13 +293,10 @@ export function applyJobResult(
     if (
       ownsSchedule &&
       result.status === "error" &&
-      !stoppedLearning &&
+      !learning &&
       previousScheduleState.pacedNextRunAtMs !== undefined
     ) {
       job.state.pacedNextRunAtMs = job.state.nextRunAtMs;
-    }
-    if (ownsSchedule && !opts.replaySchedule && !result.parentUnavailable) {
-      paceConversationLearning(job, result, previousConsecutiveErrors);
     }
     if (!result.parentUnavailable) {
       finalizeCronFailureNotifications(state, {
@@ -398,6 +399,29 @@ export function applyJobResult(
       } else {
         scheduleNextRun(computeNaturalNext(true));
       }
+    } else if (
+      learning &&
+      runFailed &&
+      (job.state.lastErrorReason === "rate_limit" ||
+        result.rateLimitResetAt !== undefined ||
+        previousConsecutiveErrors >= 2)
+    ) {
+      job.enabled = false;
+      job.state.nextRunAtMs = undefined;
+      job.state.lastError =
+        job.state.lastErrorReason === "rate_limit" || result.rateLimitResetAt !== undefined
+          ? "Paused: provider limit reached. Resume when capacity is available."
+          : "Paused after three unsuccessful batches. " + (result.error ?? "Check Recent runs.");
+    } else if (
+      learning &&
+      isJobEnabled(job) &&
+      result.nextCheck &&
+      (result.status === "ok" ||
+        (runFailed && !result.hadPotentialSideEffects && !permanentFailure))
+    ) {
+      job.state.pacedNextRunAtMs = scheduleNextRun(
+        result.endedAt + result.nextCheck.delayMs * (runFailed ? previousConsecutiveErrors + 1 : 1),
+      );
     } else if (oneShotNextCheck) {
       job.state.pacedNextRunAtMs = scheduleNextRun(
         result.endedAt + Math.max(MIN_REFIRE_GAP_MS, oneShotNextCheck.delayMs),
@@ -506,7 +530,7 @@ export function applyJobResult(
       let normalNextComputed = false;
       const computeNormalNext = () => {
         if (!normalNextComputed) {
-          const paced = stoppedLearning ? undefined : previousScheduleState.pacedNextRunAtMs;
+          const paced = learning ? undefined : previousScheduleState.pacedNextRunAtMs;
           normalNext =
             paced !== undefined &&
             paced >= retryFloorMs &&

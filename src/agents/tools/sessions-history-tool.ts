@@ -719,7 +719,7 @@ export function createSessionsHistoryTool(opts?: {
               return fetchPage(size, position);
             }
             const main = getCommandLaneSnapshot();
-            const cron = getCommandLaneSnapshot(CommandLane.Cron);
+            const cron = getCommandLaneSnapshot(CommandLane.CronNested);
             reads.concurrency =
               main.activeCount || main.queuedCount || cron.queuedCount || cron.activeCount > 1
                 ? 1
