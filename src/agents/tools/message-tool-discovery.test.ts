@@ -296,9 +296,10 @@ describe("message tool discovery without a current channel", () => {
     });
 
     expect(discovered).toEqual(actions);
-    for (const field of ["target", "targets", "media", "attachments", "presentation", "delivery"]) {
+    for (const field of ["target", "media", "attachments", "presentation", "delivery"]) {
       expect(properties).toHaveProperty(field);
     }
+    expect(Object.hasOwn(properties, "targets")).toBe(actions.includes("broadcast"));
     expect(properties.deliveryTag).toEqual(deliveryTag);
     expect(Object.hasOwn(properties, "messageId")).toBe(!compact);
     for (const field of ["pollId", "eventName", "deleteDays", "activityState"]) {
@@ -307,7 +308,9 @@ describe("message tool discovery without a current channel", () => {
     const payload = {
       action: compact ? "broadcast" : "send",
       target: "telegram:chat:one",
-      targets: ["telegram:chat:one", "telegram:chat:two"],
+      ...(actions.includes("broadcast")
+        ? { targets: ["telegram:chat:one", "telegram:chat:two"] }
+        : {}),
       message: "Hello",
       attachments: [{ type: "file", media: "https://example.com/report.txt" }],
       presentation: { blocks: [{ type: "text", text: "Report" }] },

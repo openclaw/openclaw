@@ -22,23 +22,22 @@ import {
 import {
   isModelPickerOptionSelected,
   modelProviderId,
-  modelPickerOptionKey,
-  modelRowKey,
-  FAVORITES_GROUP,
   type ChatModelPickerOption as ModelPickerOption,
   type ChatModelPickerOptionProps,
 } from "./chat-model-picker-options.ts";
 import {
   ChatModelPickerOption,
   ChatModelPickerTargets,
+  FAVORITES_GROUP,
   ModelList,
   modelOptionSearchRows,
+  modelPickerOptionKey,
+  modelRowKey,
   prepareChatModelPickerPanel,
 } from "./chat-model-picker-options.tsx";
-import { createChatModelSearchView } from "./chat-model-picker-search-view.ts";
+import { createChatModelSearchView, modelProviderTab } from "./chat-model-picker-search-view.ts";
 import {
   chatModelSearchState,
-  modelProviderTab,
   ChatModelSearchContext,
   type ChatModelSearchCatalog,
 } from "./chat-model-picker-search.ts";

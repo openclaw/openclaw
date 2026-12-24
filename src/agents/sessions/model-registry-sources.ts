@@ -9,9 +9,16 @@ import { planEffectiveModelCatalogRows } from "../../model-catalog/index.js";
 import type { PluginMetadataSnapshotOwnerMaps } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { buildEffectiveManifestProviderConfig } from "../../plugins/provider-catalog.js";
 import { mergeProfileDefaultOrigin } from "../../plugins/provider-manifest-defaults.js";
-import { modelTransportRoutesMatch } from "../model-compat-catalog.js";
+import {
+  modelTransportRoutesMatch,
+  modelTransportRoutesPhysicallyMatch,
+} from "../model-compat-catalog.js";
 import { MODELS_JSON_STATE } from "../models-config-state.js";
-import { mergeProviderModels, type ProviderModelCatalog } from "../models-config.merge.js";
+import {
+  mergeProviderModels,
+  type ProviderModelCatalog,
+  withoutRouteAudio,
+} from "../models-config.merge.js";
 import { loadPersistedPluginModelCatalogs } from "../plugin-model-catalog-execution.js";
 import { readLegacyPluginModelCatalogWarning } from "../plugin-model-catalog-read.js";
 import type { PersistedPluginModelCatalog } from "../plugin-model-catalog-read.types.js";
@@ -224,7 +231,8 @@ export function readGeneratedPluginModelCatalogProviders<
       api?: string;
       baseUrl?: string;
       cost?: unknown;
-      inference?: { chat?: boolean };
+      input?: readonly string[];
+      inference?: { chat?: boolean; audioInput?: boolean };
       compat?: ModelCompatConfig;
     }[];
   },
@@ -258,27 +266,65 @@ export function readGeneratedPluginModelCatalogProviders<
           return model;
         }
         const { api: _api, baseUrl: _baseUrl, headers: _headers, ...metadata } = catalogModel;
+        const discoveredRoute = {
+          api: model.api ?? provider.api,
+          baseUrl: model.baseUrl ?? provider.baseUrl,
+        };
+        const sameRoute = modelTransportRoutesMatch(
+          row,
+          discoveredRoute,
+          params.pluginMetadataSnapshot?.owners,
+        );
+        const samePhysicalRoute = modelTransportRoutesPhysicallyMatch(row, discoveredRoute);
         // Keep the saved endpoint's sizing facts when refreshing its description by ID.
         // A different host can serve a smaller or larger model under the same name.
         if (
           (metadata.parameterCount !== undefined || metadata.family !== undefined) &&
-          !modelTransportRoutesMatch(
-            row,
-            {
-              api: model.api ?? provider.api,
-              baseUrl: model.baseUrl ?? provider.baseUrl,
-            },
-            params.pluginMetadataSnapshot?.owners,
-          )
+          !sameRoute
         ) {
           delete metadata.parameterCount;
           delete metadata.family;
         }
         const { inference: discoveredInference, ...discovered } = model;
-        const inference = discoveredInference?.chat === false ? discoveredInference : row.inference;
+        const inheritedInference =
+          samePhysicalRoute && !discovered.input?.includes("audio")
+            ? row.inference
+            : withoutRouteAudio({ inference: row.inference }).inference;
+        const audioDenied = discoveredInference?.audioInput === false;
+        const inference =
+          discoveredInference?.chat === false
+            ? discoveredInference
+            : audioDenied
+              ? {
+                  ...inheritedInference,
+                  chat: inheritedInference?.chat ?? true,
+                  audioInput: false,
+                }
+              : inheritedInference;
+        const routeApi = model.api ?? provider.api;
+        let input = metadata.input;
+        if (input) {
+          const shouldStripAudio =
+            audioDenied ||
+            discoveredInference?.chat === false ||
+            (!samePhysicalRoute && !discovered.input?.includes("audio"));
+          if (shouldStripAudio && input.includes("audio")) {
+            const filtered = input.filter((modality) => modality !== "audio");
+            input = filtered.length > 0 ? filtered : ["text"];
+          } else if (
+            !audioDenied &&
+            discoveredInference?.chat !== false &&
+            routeApi !== "anthropic-messages" &&
+            discovered.input?.includes("audio") &&
+            !input.includes("audio")
+          ) {
+            input = [...input, "audio"];
+          }
+        }
         return {
           ...discovered,
           ...metadata,
+          ...(input ? { input } : {}),
           ...(model.compat?.supportedReasoningEfforts !== undefined
             ? {
                 compat: mergeProfileDefaultOrigin(

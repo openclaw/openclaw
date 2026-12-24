@@ -114,6 +114,7 @@ export async function resolveSandboxedSessionCreation(
   return runtime.resolveSandboxedSessionCreation(...args);
 }
 
+export { sessionWorkTargetFromEntry } from "../config/sessions/session-work-start.js";
 export {
   assertRealtimeVoiceAgentConsultModelSelectionUnlocked,
   assertRealtimeVoiceAgentConsultModelSelectionUnlockedAsync,

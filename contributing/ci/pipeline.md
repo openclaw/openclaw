@@ -738,8 +738,9 @@ covers creation times from three hours before the window through the current tim
 GitHub caps each filtered query at 1,000 results, so the resolver bisects ranges
 whose reported total exceeds that limit. Each smaller range is paged until a short
 page, and its distinct run count must cover the total reported on its first page.
-Ten full pages or fewer distinct runs than reported fail the pass before any
-status publication or matrix output, retaining the anchor for a complete retry.
+If the count falls short, the resolver warns and rereads only that range once
+from page one. If the new count still falls short or either read reaches ten
+full pages, the pass fails before publishing statuses or a review matrix.
 Inclusive range endpoints are separated by one second, and run IDs are deduplicated
 across pages and slices. A range shorter than ten minutes that still exceeds
 1,000 runs fails before status publication or matrix output, so the covered window

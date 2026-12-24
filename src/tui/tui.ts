@@ -1441,6 +1441,7 @@ async function runTuiUnlocked(
     updateAutocompleteProvider,
     setActivityStatus,
     invalidateRunOwnership: invalidateSessionRunOwnership,
+    isLocalRunId: localRunIds.has,
     clearLocalRunIds: localRunIds.clear,
     rememberSessionKey: (sessionKey) =>
       sessionRestore.pending ? undefined : sessionMemory.remember(sessionKey),
@@ -1545,7 +1546,7 @@ async function runTuiUnlocked(
     isLocalBtwRunId: localBtwRunIds.has,
     forgetLocalBtwRunId: localBtwRunIds.forget,
     clearLocalBtwRunIds: localBtwRunIds.clear,
-    pauseMessageQueue: () => busyQueue.pause(),
+    pauseMessageQueue: (scope) => busyQueue.pause(scope),
   });
   let localCliInstance:
     | ReturnType<typeof import("./tui-local-cli.js").createTuiLocalCliRunner>

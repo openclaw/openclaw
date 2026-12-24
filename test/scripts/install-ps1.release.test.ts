@@ -66,6 +66,8 @@ const root = __dirname;
 const [kind, ...args] = process.argv.slice(2);
 const command = kind + " " + args.join(" ");
 fs.appendFileSync(path.join(root, "commands.jsonl"), JSON.stringify({ kind, args }) + "\n");
+// The CLI warns on stderr when Node is below the security patch level.
+if (kind === "openclaw") console.error("openclaw: SECURITY WARNING: fixture");
 const outputs = {
   "git --version": "git version 2.50.0.windows.1",
   "npm --version": "11.15.0",
@@ -1705,6 +1707,7 @@ try {
                 expect(result.stderr, label).toContain("npm CLI warning");
                 expect(output, label).toContain("Previous git wrapper retired");
               }
+              expect(output, label).toContain("installed successfully (2026.9.19)");
               expect(output, label).toContain("Upgrade complete.");
               expect(output, label).not.toContain("CAUGHT_CANONICAL_INSTALL_FAILURE");
               expect(cliCalls, label).toEqual([
@@ -1896,6 +1899,7 @@ function Invoke-NpmCommand { return $env:USERPROFILE }
 function Install-OpenClaw { $global:Advanced++; return $true }
 function Ensure-OpenClawOnPath { return $true }
 function Refresh-GatewayServiceIfLoaded { }
+function Write-ExecutionPolicyHint { }
 function Invoke-OpenClawCommand { return 'fixture-version' }
 $NoOnboard = $true
 $env:USERPROFILE = [System.IO.Path]::GetTempPath()

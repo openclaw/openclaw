@@ -32,11 +32,7 @@ import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import { ChatAttachmentReadLifecycle } from "./components/chat-attachment-reads.ts";
 import { getChatSessionProjection, publishChatSessionProjection } from "./history-merge.ts";
 import { handleChatDraftChange } from "./input-history.ts";
-import {
-  dismissChatRunError,
-  reconcileChatRunFromSessionRow,
-  reconcileChatRunLifecycle,
-} from "./run-lifecycle.ts";
+import { reconcileChatRunFromSessionRow, reconcileChatRunLifecycle } from "./run-lifecycle.ts";
 import {
   applyChatCacheSnapshot,
   cacheChatSessionSnapshot,
@@ -1119,13 +1115,24 @@ describe("chat history run errors", () => {
     expect(state.chatRunError).toMatchObject({ runId: "run", summary: sessionInfo.lastRunError });
     await loadChatHistory(state);
     expect(state.chatRunError?.summary).toContain(sessionInfo.lastRunError);
-    dismissChatRunError(state);
     await loadChatHistory(state);
-    expect(state.chatRunError).toBeNull();
+    expect(state.chatRunError).toMatchObject({ runId: "run", summary: sessionInfo.lastRunError });
     expect(getChatSessionProjection(state).runs.run).toMatchObject({
       status: "timeout",
       errorMessage: sessionInfo.lastRunError,
     });
+  });
+
+  it("does not restore a previous error as a completed run's missing receipt", async () => {
+    const state = host({
+      messages: [notice("Previous failure")],
+      sessionInfo: row({ status: "done", lastRunId: "new-run", lastRunError: "Previous failure" }),
+    });
+    await loadChatHistory(state);
+    const completed = getChatSessionProjection(state).runs["new-run"];
+    expect(completed?.status).toBe("completed");
+    expect(completed?.errorMessage).toBeUndefined();
+    expect(state.chatRunError).toBeUndefined();
   });
 
   it("preserves a same-run late diagnostic received during successful history", async () => {

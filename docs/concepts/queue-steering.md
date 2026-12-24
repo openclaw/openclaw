@@ -43,7 +43,10 @@ Skipped tools show as **Skipped** in the Control UI, with the result
 update arrives, such as a subagent report, so it does not always mean that a
 person sent a message.
 
-In the built-in runtime, each steered message gets its own answer, in order.
+In the built-in runtime, steered messages waiting at the same step can share a
+reply. Others may queue separately. Use `/followup <message>` to request a
+separate turn.
+
 Steering does not stop a running tool. Use `/stop` or `/queue interrupt` for that.
 
 ### When a run cannot be steered
@@ -64,15 +67,16 @@ The fallback is quiet. OpenClaw confirms queueing only when you send `/followup`
 ### Runtime differences
 
 - **Codex** receives all messages from the debounce window as one `turn/steer` request and applies it at its next model step. See [Codex queue steering](/plugins/codex-harness/queue-and-feedback#queue-steering).
-- **The local Claude CLI backend** accepts text and images. Claude decides whether a steer joins the current answer or starts another answer in the same run.
+- **The local Claude CLI backend** accepts text and images. Claude decides whether a steer joins the current answer or starts another answer in the same run. A message from a person ends the wait for an OpenClaw command, background process, or subagent, from every client including the Control UI. The command continues in the background and the agent can collect its output. A command waiting for approval keeps waiting for that decision. Claude's own tools, such as its web search, finish first.
 - **CLI backends from plugins** accept steering when the plugin supports it. See [CLI backend plugins](/plugins/cli-backend-plugins).
 
 ### In the Control UI
 
 Waiting messages are labeled **Queued** and appear above the composer, including
 after a reconnect. **Queue** waits until the turn ends. **Steer** gives one message
-priority. If the current reply cannot take it, it starts the next turn under its
-sender's permissions. **Stop** ends the current turn.
+priority and shows **Steering…** until the message enters the conversation. If the
+current reply cannot take it, it starts the next turn under its sender's
+permissions. **Stop** ends the current turn.
 
 A message that appears in the chat, or a send that was acknowledged, has not
 necessarily been read by the model yet.
@@ -123,7 +127,8 @@ history.
 
 - A Gateway owner with `operator.admin` can steer an active automation, loop, or visible subagent turn in a session they can access.
 - When a subagent completion or a background command resumes your conversation, you can steer that turn from the channel it answers on. Other people and other channels wait for the next turn.
-- If a scheduled job runs silently in your chat, your channel message waits for its own reply. Owners can still steer a job that announces its result.
+- In web chat, a message sent during a scheduled job waits for its own turn, even if the job normally announces results. This keeps your answer separate when the job has nothing to report.
+- In messaging channels, your message waits for its own reply during a silent job. Owners can still steer a job that announces its result.
 - Messages wait for a follow-up turn during private or silent wakes, recovery turns with no original requester, and turns that run with a narrower tool list than the conversation.
 - Messages from `sessions_send` carry no authority. See [Session tools](/concepts/session-tool#sending-cross-session-messages).
 
