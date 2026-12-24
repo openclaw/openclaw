@@ -602,6 +602,7 @@ export function createChatPageState(
             const source = findPane(layout, paneId)?.pane;
             const foreground =
               props.presented &&
+              window.location.href === routeHref &&
               (requestedForeground ??
                 (layout.activePaneId === newPaneId ||
                   (layout.activePaneId === paneId &&
@@ -616,6 +617,15 @@ export function createChatPageState(
             if (foreground) {
               persistLayout(setActivePane(layout, newPaneId));
               updateRoute(trimmed, true);
+            } else if (layout.activePaneId === newPaneId) {
+              const routeKey = paneData()?.sessionKey ?? "";
+              const routed =
+                panesOf(layout).find(
+                  (candidate) =>
+                    candidate.id !== newPaneId &&
+                    areUiSessionKeysEquivalent(candidate.sessionKey, routeKey),
+                ) ?? source;
+              persistLayout(routed ? setActivePane(layout, routed.id) : layout);
             } else {
               persistLayout(layout);
             }

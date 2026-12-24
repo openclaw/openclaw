@@ -487,4 +487,40 @@ suite.define(() => {
       );
     });
   });
+  it("keeps the fork in the split when a reopened draft finishes in the background", async () => {
+    await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
+      const gateway = await installMockGateway(page);
+      await page.goto(`${suite.server.baseUrl}chat`);
+      const parentPath = new URL(page.url()).pathname;
+      const side = await openSideDraft(page);
+      await chatInputs(page).first().click();
+      await page.setViewportSize({ width: 900, height: 900 });
+      await page.keyboard.press("ControlOrMeta+Shift+S");
+      await expect.poll(() => side.isVisible()).toBe(true);
+      await gateway.deferNext("sessions.create");
+      await side.fill("What changed?");
+      await side.press("Enter");
+      const create = await gateway.waitForRequest("sessions.create");
+      const forkKey = String((create.params as { key?: unknown }).key);
+      await evaluateControlUiContext(page, (context) => context.navigate("appearance"));
+      await expect.poll(() => page.url()).toContain("/settings/");
+      await gateway.resolveDeferred("sessions.create");
+      await page.waitForTimeout(500);
+      await evaluateControlUiContext(
+        page,
+        (context, pathname) => context.navigate("chat", { pathname }),
+        parentPath,
+      );
+      await expect.poll(() => new URL(page.url()).pathname).toBe(parentPath);
+      await page.waitForTimeout(500);
+      const saved = await page.evaluate(
+        (key) => JSON.parse(localStorage.getItem(key) ?? "{}").chatSplitLayout,
+        controlUiBundledSettingsStorageKey(suite.server.baseUrl),
+      );
+      const keys = saved.columns.flatMap((column: { panes: { sessionKey: string }[] }) =>
+        column.panes.map((pane) => pane.sessionKey),
+      );
+      expect(keys).toEqual(["agent:main:main", forkKey]);
+    });
+  });
 });
