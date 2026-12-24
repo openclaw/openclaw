@@ -144,7 +144,7 @@ export function formatTtsSpeechDirectives(
     const pairs = Object.entries({ ...(provider ? { provider } : {}), ...values });
     return `[[tts:${pairs.map(([key, value]) => `${key}=${value}`).join(" ")}]]`;
   });
-  return `${settings.join("")}[[tts:text]]${text}[[/tts:text]]${facts?.visibleText ?? ""}`;
+  return `${settings.join("")}[[tts:text]]${text}[[/tts:text]]`;
 }
 
 type TtsDirectiveTextStreamCleaner = {

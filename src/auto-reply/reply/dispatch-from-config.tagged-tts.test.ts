@@ -15,6 +15,7 @@ import { maybeApplyTtsToPayloadCore } from "../../tts/tts-payload.js";
 import * as ttsProviderResolution from "../../tts/tts-provider-resolution.js";
 import * as ttsSynthesis from "../../tts/tts-synthesis.js";
 import { setReplyPayloadMetadata, type ReplyPayload } from "../reply-payload.js";
+import { resolveTerminalReplyDelivery } from "./agent-runner-core.js";
 import { createBlockReplyPipeline } from "./block-reply-pipeline.js";
 import {
   describe0BeforeEach0,
@@ -390,3 +391,57 @@ it.each([
     expect(result.noVisibleReplyFallbackDelivered).toBe(true);
   },
 );
+
+describe.each(["off", "tagged"] as const)("earlier block with parsed speech, tts %s", (auto) => {
+  it.each([
+    { name: "shown speech", shown: "Report ready.", followUpFails: false },
+    { name: "shown speech", shown: "Report ready.", followUpFails: true },
+    { name: "speech only", shown: undefined, followUpFails: true },
+  ])("delivers $name (follow-up fails: $followUpFails)", async ({ shown, followUpFails }) => {
+    dispatcher = createReplyDispatcher({
+      deliver: async (payload) => {
+        if (followUpFails && payload.text === "See you tomorrow.") {
+          throw notSent;
+        }
+        delivered.push(payload);
+      },
+    });
+    const result = await dispatchReplyFromConfig({
+      ctx: buildTestCtx({ Provider: "telegram", Surface: "telegram", ChatType: "direct" }),
+      cfg: { tts: { auto, provider: "openai" } },
+      dispatcher,
+      replyResolver: async (_ctx, opts) => {
+        const pipeline = createBlockReplyPipeline({
+          onBlockReply: (payload) => opts?.onBlockReply?.(payload),
+          timeoutMs: 5000,
+          coalescing: { minChars: 1, maxChars: 200, idleMs: 0, joiner: "\n" },
+        });
+        pipeline.enqueue(
+          setReplyPayloadMetadata(
+            { text: shown },
+            {
+              assistantMessageIndex: 0,
+              precedingInputAnswer: true,
+              tts: { tagged: true, text: "Report ready.", visibleText: shown },
+            },
+          ),
+        );
+        await pipeline.flush({ force: true });
+        await expect(resolveTerminalReplyDelivery({ blockReplyPipeline: pipeline })).resolves.toBe(
+          "missing",
+        );
+        return setReplyPayloadMetadata({ text: "See you tomorrow." }, { assistantMessageIndex: 1 });
+      },
+    });
+    dispatcher.markComplete();
+    await dispatcher.waitForIdle();
+
+    expect(delivered.map(({ mediaUrl, text }) => mediaUrl ?? text)).toEqual([
+      ...(shown ? [shown] : []),
+      ...(followUpFails ? [] : ["See you tomorrow."]),
+      ...(auto === "tagged" ? [audioPath] : []),
+      ...(followUpFails ? [createMissingReplyNotice().text] : []),
+    ]);
+    expect(result.noVisibleReplyFallbackDelivered === true).toBe(followUpFails);
+  });
+});

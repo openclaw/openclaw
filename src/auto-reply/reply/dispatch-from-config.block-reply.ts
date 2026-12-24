@@ -1,7 +1,7 @@
 import { hasOutboundReplyContent } from "openclaw/plugin-sdk/reply-payload";
 import { createStructuredOutboundPayloadPlan } from "../../infra/outbound/payloads.js";
 import { buildCaptionedFinalTextFallback } from "../../tts/captioned-final.js";
-import { appendTtsBlockSource } from "../../tts/directive-facts.js";
+import { appendTtsBlockSource, formatTtsSpeechDirectives } from "../../tts/directive-facts.js";
 import type { BlockReplyContext } from "../get-reply-options.types.js";
 import {
   copyReplyPayloadMetadata,
@@ -79,25 +79,38 @@ export function createDispatchBlockReplyHandler(state: PrepareDispatchExecutionR
         !independentDurableBlock &&
         payload.isReasoning !== true &&
         payload.isCommentary !== true;
-      if (payload.text && contributesToFinalReply) {
-        if (state.progressState.accumulatedBlockText.length > 0) {
-          state.progressState.accumulatedBlockText += "\n";
+      const metadata = getReplyPayloadMetadata(payload);
+      const speech = cleanBlockTtsDirectiveText && formatTtsSpeechDirectives(metadata?.tts);
+      if ((payload.text || speech) && contributesToFinalReply) {
+        if (payload.text) {
+          if (state.progressState.accumulatedBlockText.length > 0) {
+            state.progressState.accumulatedBlockText += "\n";
+          }
+          state.progressState.accumulatedBlockText += payload.text;
         }
-        state.progressState.accumulatedBlockText += payload.text;
         const start = state.progressState.accumulatedBlockTtsText.length;
         state.progressState.accumulatedBlockTtsText = appendTtsBlockSource(
           state.progressState.accumulatedBlockTtsText,
-          payload.text,
+          (speech ?? "") + (payload.text ?? ""),
           cleanBlockTtsDirectiveText,
         );
         state.progressState.blockTtsRanges.push({
-          assistantMessageIndex: getReplyPayloadMetadata(payload)?.assistantMessageIndex,
+          assistantMessageIndex: metadata?.assistantMessageIndex,
+          precedingInputAnswer: metadata?.precedingInputAnswer === true,
           start,
           end: state.progressState.accumulatedBlockTtsText.length,
         });
       }
       let source: BlockReplySource | undefined;
       let cleanedPayload = payload;
+      if (metadata?.tts && contributesToFinalReply) {
+        cleanedPayload = setReplyPayloadMetadata(
+          copyReplyPayloadMetadata(payload, { ...payload }),
+          {
+            tts: undefined,
+          },
+        );
+      }
       if (payload.text && cleanBlockTtsDirectiveText && contributesToFinalReply) {
         if (!deferFinalTtsText) {
           source = pendingBlockSource ?? createBlockReplySource();
@@ -106,8 +119,8 @@ export function createDispatchBlockReplyHandler(state: PrepareDispatchExecutionR
         const buffered = cleanBlockTtsDirectiveText.hasBufferedDirectiveText();
         source?.setComplete(!buffered);
         pendingBlockSource = buffered ? source : undefined;
-        cleanedPayload = copyReplyPayloadMetadata(payload, {
-          ...payload,
+        cleanedPayload = copyReplyPayloadMetadata(cleanedPayload, {
+          ...cleanedPayload,
           text: text.trim() ? text : undefined,
         });
         setReplyPayloadMetadata(cleanedPayload, { ttsDirectivesParsed: true });

@@ -5,6 +5,7 @@ import {
   addReplyPayloadMediaFailures,
   copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
+  hasReplyPayloadSpeechContent,
   isRenderablePayload,
   isReplyPayloadTerminalContent,
   setReplyPayloadMetadata,
@@ -176,6 +177,7 @@ export function createBlockReplyDeliveryHandler(params: {
     if (
       skip &&
       !hasOutboundReplyContent({ ...payload, text: undefined }) &&
+      !hasReplyPayloadSpeechContent(payload) &&
       !payload.audioAsVoice
     ) {
       return undefined;
@@ -226,7 +228,12 @@ export function createBlockReplyDeliveryHandler(params: {
     }
     const blockHasNonTextContent = hasOutboundReplyContent({ ...blockPayload, text: undefined });
 
-    if (!blockPayload.text && !blockHasNonTextContent && !blockPayload.audioAsVoice) {
+    if (
+      !blockPayload.text &&
+      !blockHasNonTextContent &&
+      !hasReplyPayloadSpeechContent(blockPayload) &&
+      !blockPayload.audioAsVoice
+    ) {
       return undefined;
     }
 

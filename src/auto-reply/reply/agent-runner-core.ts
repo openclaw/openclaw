@@ -232,6 +232,9 @@ export async function resolveTerminalReplyDelivery(params: {
     ) {
       continue;
     }
+    if (getReplyPayloadMetadata(delivery.payload)?.precedingInputAnswer) {
+      continue;
+    }
     if (delivery.terminalDeliveryConfirmed) {
       return "delivered";
     }

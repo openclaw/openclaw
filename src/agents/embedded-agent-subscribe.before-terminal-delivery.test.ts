@@ -16,6 +16,15 @@ import { textAssistant, textToolResult } from "./test-helpers/sparse-transcript.
 
 const visibleTexts = (replies: { text?: unknown }[]) =>
   replies.map(({ text }) => text).filter(Boolean);
+const deliveryFacts = (payload: { text?: string }) => {
+  const metadata = getReplyPayloadMetadata(payload);
+  return [
+    payload.text,
+    metadata?.tts?.text,
+    metadata?.tts?.directives?.[0]?.values.voice,
+    metadata?.precedingInputAnswer,
+  ];
+};
 type Options = Parameters<typeof createSubscribedSessionHarness>[0];
 const subscriptions: ReturnType<typeof createSubscribedSessionHarness>["subscription"][] = [];
 afterEach(() => {
@@ -392,7 +401,6 @@ it.each([
   { name: "shown speech block", text: "A1 [[tts]]Spoken A1[[/tts]]", shown: "Spoken A1" },
 ])("keeps steered pre-tool $name", async ({ text, shown }) => {
   const h = setup({ deferred: true });
-  const speech = `[[tts:voice=nova]][[tts:text]]Spoken A1[[/tts:text]]${shown ?? ""}`;
   const progress = answer("[[tts:voice=nova]]" + text, "toolUse");
   progress.content.push(readCall());
   const final = answer("A3");
@@ -406,7 +414,10 @@ it.each([
   h.message(final);
   h.turn(final);
   await h.finish([progress, final]);
-  expect(h.replies().map((payload) => payload.text)).toEqual([speech, "A3"]);
+  expect(h.replies().map(deliveryFacts)).toEqual([
+    [shown, "Spoken A1", "nova", true],
+    ["A3", undefined, undefined, undefined],
+  ]);
   expect(
     payloads(h.subscription).map((payload) => [
       payload.text || undefined,
@@ -438,9 +449,9 @@ it("keeps the voice of steered pre-tool speech split across replies, without old
   h.message(final);
   h.turn(final);
   await h.finish([older, closing, final]);
-  expect(visibleTexts(h.replies())).toEqual([
-    "[[tts:voice=nova]][[tts:text]]Spoken A2[[/tts:text]]",
-    "A3",
+  expect(h.replies().map(deliveryFacts)).toEqual([
+    [undefined, "Spoken A2", "nova", true],
+    ["A3", undefined, undefined, undefined],
   ]);
 });
 

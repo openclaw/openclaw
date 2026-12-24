@@ -84,6 +84,7 @@ export async function prepareDispatchExecution(state: ChooseDispatchRouteReadySt
     accumulatedBlockTtsText: "",
     blockTtsRanges: [] as Array<{
       assistantMessageIndex: number | undefined;
+      precedingInputAnswer: boolean;
       start: number;
       end: number;
     }>,

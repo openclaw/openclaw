@@ -8,6 +8,7 @@ import { runAbortableTimeout } from "../../node-host/with-timeout.js";
 import {
   copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
+  hasReplyPayloadSpeechContent,
   isReplyPayloadStatusNotice,
   isReplyPayloadTerminalContent,
   readReplyPayloadSourceOccurrence,
@@ -289,6 +290,7 @@ export function createBlockReplyPipeline(params: {
     contentKey: string;
     mediaUrls: readonly string[];
     terminal: boolean;
+    precedingInputAnswer: boolean;
     messageStart?: number;
     terminalDeliveryConfirmed?: true;
   };
@@ -346,6 +348,7 @@ export function createBlockReplyPipeline(params: {
       contentKey,
       mediaUrls: reply.mediaUrls,
       terminal: isTerminalContent && hasOutboundReplyContent(payload, { trimText: true }),
+      precedingInputAnswer: metadata?.precedingInputAnswer === true,
       messageStart: metadata?.assistantMessageStartIndex,
     };
     const index = metadata?.assistantMessageIndex;
@@ -494,7 +497,7 @@ export function createBlockReplyPipeline(params: {
       { ...payload, text: undefined, mediaUrl: undefined, mediaUrls: undefined },
       { trimText: true },
     );
-    if (coalescer && !hasNonTextContent) {
+    if (coalescer && !hasNonTextContent && !hasReplyPayloadSpeechContent(payload)) {
       enqueueCoalescedPayload(payload);
       return;
     }
@@ -553,7 +556,7 @@ export function createBlockReplyPipeline(params: {
     didStream: () => didStream,
     didStreamTerminalReply: (minimumAssistantMessageIndex = 0) =>
       hasAttempt(
-        (attempt) => attempt.terminalDeliveryConfirmed === true,
+        (attempt) => attempt.terminalDeliveryConfirmed === true && !attempt.precedingInputAnswer,
         minimumAssistantMessageIndex,
       ),
     isAborted: () => aborted,
@@ -622,7 +625,10 @@ export function createBlockReplyPipeline(params: {
     hasRetryBlockedDelivery: () => hasAttempt(hasBlockReplyDeliveryCustody),
     hasRetryBlockedTerminalDelivery: (minimumAssistantMessageIndex = 0) =>
       hasAttempt(
-        (attempt) => attempt.terminal && hasBlockReplyDeliveryCustody(attempt),
+        (attempt) =>
+          attempt.terminal &&
+          !attempt.precedingInputAnswer &&
+          hasBlockReplyDeliveryCustody(attempt),
         minimumAssistantMessageIndex,
       ),
     getRetryBlockedMediaUrls: () =>

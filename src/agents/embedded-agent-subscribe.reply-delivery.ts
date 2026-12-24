@@ -3,6 +3,7 @@ import {
   appendReplyMediaFailures,
   copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
+  hasReplyPayloadSpeechContent,
   markReplyPayloadForSourceSuppressionDelivery,
   setReplyPayloadMetadata,
   shouldKeepPayloadDuringSilentTurn,
@@ -15,7 +16,6 @@ import {
 } from "../infra/agent-events.js";
 import { plainToolCallPreviewTextFilter } from "../shared/text/assistant-visible-text.js";
 import { createTextProjection, trimTextFilter } from "../shared/text/text-projection.js";
-import { formatTtsSpeechDirectives } from "../tts/directive-facts.js";
 import { normalizeTextForComparison } from "./embedded-agent-helpers/messaging-dedupe.js";
 import type { BlockReplyPayload } from "./embedded-agent-payloads.js";
 import { withAssistantReplySource } from "./embedded-agent-reply-source.js";
@@ -547,25 +547,27 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
     for (const payload of replies) {
       const metadata = getReplyPayloadMetadata(payload);
       const index = metadata?.assistantMessageIndex;
+      if (!payload.isReasoning && index !== undefined && segmentOf(index)) {
+        setReplyPayloadMetadata(payload, { precedingInputAnswer: true });
+      }
       if (!payload.isReasoning && isSuperseded(index)) {
         const narration = narrationOf(index);
-        const speech =
-          narration && !spokenSegments.has(narration)
-            ? formatTtsSpeechDirectives(narration.lastAssistant.openclawDelivery?.tts)
-            : undefined;
+        const facts = narration?.lastAssistant.openclawDelivery?.tts;
+        const tts =
+          narration && !spokenSegments.has(narration) && facts?.text?.trim() ? facts : undefined;
         if (narration) {
           spokenSegments.add(narration);
         }
         payload.text = narration
-          ? appendReplyMediaFailures(speech, metadata?.assistantMediaFailures ?? [])
+          ? appendReplyMediaFailures(tts?.visibleText, metadata?.assistantMediaFailures ?? [])
           : undefined;
-        setReplyPayloadMetadata(payload, { blockSourceText: undefined });
+        setReplyPayloadMetadata(payload, { blockSourceText: undefined, tts });
       }
     }
     state.deferBlockReplyDelivery = false;
     flushAssistantStream();
     for (const payload of replies) {
-      if (!hasAssistantVisibleReply(payload)) {
+      if (!hasAssistantVisibleReply(payload) && !hasReplyPayloadSpeechContent(payload)) {
         continue;
       }
       const deferredToolMedia = deferredToolMediaReplies.get(payload);

@@ -347,6 +347,22 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
       pendingSpeech.push({ text, assistantMessageIndex, answerSent: delivery === "delivered" });
     }
   }
+  if (!explicitSilence && !deferFinalTtsText) {
+    for (const range of state.progressState.blockTtsRanges) {
+      const index = range.precedingInputAnswer ? range.assistantMessageIndex : undefined;
+      if (index === undefined || sentMessageIndexes.has(index)) {
+        continue;
+      }
+      const text = readBlockSpeech((candidate) => candidate === index);
+      if (extractTtsDirectiveFacts(text).facts) {
+        sentMessageIndexes.add(index);
+        pendingSpeech.push({ text, assistantMessageIndex: index, answerSent: false });
+        deferredTtsTextPending &&= readBlockSpeech(
+          (candidate) => !sentMessageIndexes.has(candidate),
+        );
+      }
+    }
+  }
   pendingSpeech.push({ text: deferredTtsTextPending, answerSent: false });
   for (const { text: pendingText, answerSent, assistantMessageIndex } of pendingSpeech) {
     if (suppressDelivery || channelTransformSuppressed || !pendingText.trim()) {
@@ -402,7 +418,9 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
             trustedLocalMedia: true,
           };
           await sendTtsFinal(
-            answerSent || turnLedger.resolveTerminalDelivery() === "delivered"
+            answerSent ||
+              turnLedger.resolveTerminalDelivery() === "delivered" ||
+              (assistantMessageIndex !== undefined && turnLedger.hasObservedDelivery())
               ? markReplyPayloadAsTtsSupplement(audio, spokenText, {
                   visibleTextAlreadyDelivered: true,
                 })
