@@ -480,7 +480,7 @@ export function createCodexAttemptLifecycleController(
         ) {
           resumedWait.answered = true;
         }
-        if (item?.type === "contextCompaction") {
+        if (item?.type === "contextCompaction" && !resumedWait.answered) {
           settleResumedWait(false);
         } else if (
           item &&

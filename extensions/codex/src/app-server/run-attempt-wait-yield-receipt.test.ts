@@ -603,18 +603,27 @@ it.each([
 });
 
 it.each([
-  "ordinary",
-  "declined",
-  "accepted",
-  "yield first",
-  "interrupted",
-  "compacted",
-  "unfinished",
-  "commentary",
-  "stopped",
+  ["ordinary", "none"],
+  ["declined", "none"],
+  ["accepted", "none"],
+  ["yield first", "none"],
+  ["interrupted", "none"],
+  ["compacted", "before"],
+  ["unfinished", "none"],
+  ["commentary", "none"],
+  ["stopped", "none"],
+  ["ordinary", "started"],
+  ["ordinary", "completed"],
+  ["ordinary", "both"],
+  ["failed", "both"],
+  ["interrupted", "both"],
+  ["stopped", "both"],
+  ["accepted", "both"],
+  ["new wait", "both"],
+  ["commentary", "both"],
 ] as const)(
-  "requires a natural foreground finish for an answered wait without usage: %s",
-  async (mode) => {
+  "requires a natural foreground finish for an answered wait without usage: %s / compaction %s",
+  async (mode, rewrite) => {
     await using h = createTerminalReleaseHarness({ resumed: true, yieldDetected: true });
     const f = receiptFixture(h);
     const yieldResult = terminalYieldResult(true);
@@ -629,9 +638,14 @@ it.each([
           : yieldResult,
       );
     }
-    const item = (type: string, id: string, text?: string) =>
+    const item = (
+      type: string,
+      id: string,
+      text?: string,
+      method: "item/completed" | "item/started" = "item/completed",
+    ) =>
       h.notify({
-        method: "item/completed",
+        method,
         params: {
           ...scope,
           item: {
@@ -641,11 +655,26 @@ it.each([
           },
         },
       });
-    if (mode === "compacted") {
+    if (rewrite === "before") {
       await item("contextCompaction", "rewrite");
     }
     await item("agentMessage", "reply", "The reading is complete.");
     expect(f.consume).not.toHaveBeenCalled();
+    for (const stage of ["started", "completed"] as const) {
+      if (rewrite === "both" || stage === rewrite) {
+        await item(
+          "contextCompaction",
+          "rewrite",
+          undefined,
+          stage === "started" ? "item/started" : "item/completed",
+        );
+        expect(f.consume).not.toHaveBeenCalled();
+      }
+    }
+    if (mode === "new wait") {
+      f.receipts.record("second", ["second-worker"], "other");
+      f.observe("next-wait", "w2", "other", "second-worker");
+    }
     if (mode === "unfinished") {
       return;
     }
@@ -658,7 +687,7 @@ it.each([
         threadId: scope.threadId,
         turn: {
           id: scope.turnId,
-          status: mode === "interrupted" ? "interrupted" : "completed",
+          status: mode === "interrupted" || mode === "failed" ? mode : "completed",
           items: [],
         },
       },
