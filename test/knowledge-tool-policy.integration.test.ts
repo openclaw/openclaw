@@ -488,6 +488,34 @@ it("continues the selected import after a failed read and model reply, then retr
   expect((await f.ui("grep", { query: "Juniper", kind: "claim" })).hits).toHaveLength(1);
 });
 
+it.each([
+  ["changed case and punctuation", "Load tests need production data, not synthetic rows.", true],
+  ["changed words", "Load tests need staging data.", false],
+  ["joined lines", "The sync moved to Tuesdays. Lesson: load tests need production data", false],
+  ["a dropped sign", "Load tests stop at 5 °C.", false],
+])("saves only the note’s own wording for a quotation with %s", async (_, quotation, matches) => {
+  const lesson = "load tests need production data, not synthetic rows";
+  const { f, runSelected, checkpoints, key, file } = await openImport(
+    `- The sync moved to Tuesdays.\n- Lesson: ${lesson}; staging missed a slow query.\n- Load tests stop at -5 °C.\n`,
+  );
+  const complete = vi
+    .spyOn(await import("../src/agents/isolated-completion.js"), "runIsolatedCompletion")
+    .mockResolvedValue({
+      text: JSON.stringify({ items: [{ kind: "fact", excerpt: quotation }] }),
+      provider: "test",
+      model: "scribe",
+      owner: { kind: "harness", id: "openclaw" },
+    });
+  onTestFinished(() => complete.mockRestore());
+
+  expect((await runSelected()).text).toContain(matches ? "done" : "needs attention");
+  expect(await checkpoints.lookup(key)).toBe(matches ? file.sha256 : undefined);
+  const { hits } = await f.ui("grep", { query: "tests", kind: "claim" });
+  expect(hits.map((hit: { record: { title: string } }) => hit.record.title)).toEqual(
+    matches ? [lesson] : [],
+  );
+});
+
 it.each(["separate passages", "later chunk fails", "shared passage"])(
   "keeps verified facts and retries a rejected excerpt (%s)",
   async (scenario) => {
