@@ -5,7 +5,6 @@ import {
   collectSourceCheckoutPluginBuildEntries,
   parseDockerSelectedPluginBuildIdFilter,
 } from "./bundled-plugin-build-entries.mjs";
-import { writeRuntimeModuleWrapper } from "./bundled-plugin-sdk-alias.mjs";
 import { collectTrackedBundledPluginSourceCandidates } from "./bundled-plugin-source-utils.mts";
 import { isRecord } from "./record-shared.mjs";
 
@@ -295,11 +294,7 @@ export function resolveStaticExtensionAssetSource(
   );
 }
 
-function copyStaticExtensionAssetFiles(
-  params: StaticExtensionAssetParams,
-  runtimeRoot?: string,
-  finalRuntimeRoot = runtimeRoot,
-) {
+function copyStaticExtensionAssetFiles(params: StaticExtensionAssetParams, runtimeRoot?: string) {
   const rootDir = params.rootDir ?? process.cwd();
   const fsImpl = params.fs ?? fs;
   if (runtimeRoot !== undefined && !fsImpl.existsSync(path.join(runtimeRoot, "extensions"))) {
@@ -336,28 +331,8 @@ function copyStaticExtensionAssetFiles(
       continue;
     }
     const srcPath = resolveStaticExtensionAssetSource(rootDir, asset, fsImpl);
-    // Compilation owns executable entries, even when also declared as static assets.
-    // Never replace them with source imports.
-    const compiledPath = compiledSources.get(path.resolve(srcPath));
-    if (
-      runtimeRoot !== undefined &&
-      compiledPath !== undefined &&
-      fsImpl.existsSync(compiledPath)
-    ) {
-      // Emitted bytes import sibling chunks relative to dist/extensions/<id>/, which the
-      // overlay does not mirror. Import the compiled output from a real wrapper file:
-      // SecretRef entrypoint validation rejects symlinks.
-      const overlayPath = normalizedDest.slice("dist/".length);
-      const destPath = path.join(runtimeRoot, overlayPath);
-      const finalDestPath = path.join(finalRuntimeRoot ?? runtimeRoot, overlayPath);
-      fsImpl.mkdirSync(path.dirname(destPath), { recursive: true });
-      // Writing through an earlier link would overwrite the compiled output.
-      fsImpl.rmSync(destPath, { force: true });
-      writeRuntimeModuleWrapper(compiledPath, destPath, finalDestPath);
-      continue;
-    }
     const copySourcePath =
-      compiledPath ??
+      compiledSources.get(path.resolve(srcPath)) ??
       (runtimeRoot !== undefined && !fsImpl.existsSync(srcPath)
         ? path.join(rootDir, dest)
         : srcPath);
@@ -388,9 +363,10 @@ export function copyStaticExtensionAssets(params: StaticExtensionAssetParams = {
 }
 
 export function copyStaticExtensionAssetsToRuntimeOverlay(
-  params: StaticExtensionAssetParams & { runtimeRoot?: string; finalRuntimeRoot?: string } = {},
+  params: StaticExtensionAssetParams & { runtimeRoot?: string } = {},
 ) {
-  const runtimeRoot =
-    params.runtimeRoot ?? path.join(params.rootDir ?? process.cwd(), "dist-runtime");
-  copyStaticExtensionAssetFiles(params, runtimeRoot, params.finalRuntimeRoot ?? runtimeRoot);
+  copyStaticExtensionAssetFiles(
+    params,
+    params.runtimeRoot ?? path.join(params.rootDir ?? process.cwd(), "dist-runtime"),
+  );
 }
