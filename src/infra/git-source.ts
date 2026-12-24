@@ -117,7 +117,8 @@ export async function acquireGitSource(params: {
     return await failure({
       action: "checkout",
       stdout: "",
-      stderr: "HEAD does not match the requested commit",
+      stderr:
+        "HEAD does not match the requested commit. Verify the repository URL and pinned commit before retrying.",
     });
   }
   return params.recordCommit === false ? { ok: true } : { ok: true, commit };
