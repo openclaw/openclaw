@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { operatorRecoverySnapshotFixture } from "../../gateway/server/client-fixtures.test-support.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { executeOpenClawStateWorker } from "../../state/openclaw-state-worker-store.js";
@@ -14,6 +15,8 @@ import { readCronRunHistoryCandidates, readCronRunHistoryRecords } from "../stor
 import type { CronRunReceiptHandle } from "../store/run-receipt.types.js";
 import { createCronScheduledRunId } from "../store/run-request-id.js";
 import type { CronJob } from "../types.js";
+import { resolveCronOperatorExecutionRevision } from "./jobs-tool-policy.js";
+import { applyJobPatch } from "./jobs.js";
 import { start, stop } from "./ops-lifecycle.js";
 import { update, updateWithPrecondition } from "./ops-mutations.js";
 import { run } from "./ops-run.js";
@@ -486,13 +489,33 @@ describe("worker-owned startup recovery", () => {
     try {
       await start(state);
       const schedule = { kind: "every", everyMs: 86_400_000 } as const;
-      await updateWithPrecondition(state, entry.id, { enabled: true, schedule }, (current) => {
-        expect(current.ownerProfileId).toBe("recipient");
+      const patch = { enabled: true, schedule };
+      const precondition = (current: CronJob) => {
+        expect(current).toMatchObject({ ownerProfileId: "recipient", ownerTransferPending: true });
+      };
+      await expect(updateWithPrecondition(state, entry.id, patch, precondition)).rejects.toThrow(
+        "fresh execution authority",
+      );
+      const requested = (await loadCronStore(storePath)).jobs[0]!;
+      applyJobPatch(requested, patch);
+      await updateWithPrecondition(state, entry.id, patch, precondition, {
+        operatorSource: {
+          version: 1,
+          kind: "gateway",
+          agentId: "main",
+          sourceRunId: "recipient",
+          snapshot: operatorRecoverySnapshotFixture("recipient", "fixture", {
+            scopes: ["operator.admin"],
+          }),
+        },
+        operatorSourceCaptured: true,
+        operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision(requested),
       });
       expect((await loadCronStore(storePath)).jobs[0]).toMatchObject({
         ownerProfileId: "recipient",
         enabled: true,
         schedule,
+        operatorSource: { source: { snapshot: { profileId: "recipient" } } },
       });
     } finally {
       stop(state);

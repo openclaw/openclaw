@@ -134,6 +134,7 @@ describe("cron protocol validators", () => {
       ...nested.properties,
       canAcceptTransfer: CronJobSchema.properties.canAcceptTransfer,
       transferBlockedBySuspension: CronJobSchema.properties.transferBlockedBySuspension,
+      pendingOwnerAuthorization: CronJobSchema.properties.pendingOwnerAuthorization,
     });
     expect(CronJobSchema.required).toEqual(nested.required);
     const offer = { ...jobWithState(), pendingOwnerProfileId: "gateway-owner" };
@@ -142,10 +143,13 @@ describe("cron protocol validators", () => {
     expect(Value.Check(CronJobSchema, { ...offer, transferBlockedBySuspension: false })).toBe(
       false,
     );
+    expect(Value.Check(CronJobSchema, { ...offer, pendingOwnerAuthorization: {} })).toBe(false);
     for (const field of [
       { canAcceptTransfer: true },
       { canAcceptTransfer: false },
       { transferBlockedBySuspension: true },
+      { pendingOwnerAuthorization: { canAuthorize: true } },
+      { pendingOwnerAuthorization: { canAuthorize: false } },
     ]) {
       const job = { ...offer, ...field };
       expect(Value.Check(CronJobSchema, job)).toBe(true);

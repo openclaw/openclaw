@@ -1186,7 +1186,7 @@ describe("Codex app-server elicitation bridge", () => {
       name: "declines plugin-scoped elicitations when policy context is missing",
       request: {
         requestParams: buildPluginApprovalElicitation(),
-        getActiveMcpToolCall: (server) => ({
+        getActiveMcpToolCall: (server: string) => ({
           id: "active",
           server,
           tool: "create",
