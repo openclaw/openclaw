@@ -269,6 +269,10 @@ export async function recoverInstalledClawHubRelease(
       };
     }
   } catch {
+    // A removed pin can still have a public publisher, but cannot prove release artwork.
+    if (lookup.pinned && artwork && !signal.aborted) {
+      await readPackage().catch(() => undefined);
+    }
     return undefined;
   }
   if (!artwork || (!match && !filesOnly) || signal.aborted) {

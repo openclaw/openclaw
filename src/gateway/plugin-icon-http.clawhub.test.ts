@@ -480,3 +480,35 @@ it("serves only publisher art when public history omits an installed candidate",
     publisherUrl,
   ]);
 });
+
+it.each([packageName, "@other/calendar"])(
+  "checks publisher identity for %s when the pinned release returns 404",
+  async (name) => {
+    mocks.resolveIconSource.mockResolvedValue([
+      {
+        ...source,
+        legacyRelease: {
+          baseUrl: source.baseUrl,
+          packageName,
+          version: "1.0.0",
+          integrity: "a".repeat(64),
+          pinned: true,
+        },
+      },
+    ]);
+    mocks.fetchMetadata.mockImplementation(async (input) =>
+      (input instanceof Request ? input.url : String(input)) === metadataUrl
+        ? Response.json({
+            package: { name, latestVersion: "2.0.0", icon: packageUrl },
+            owner: { image: publisherUrl },
+          })
+        : new Response("Removed", { status: 404 }),
+    );
+    const result = await request();
+    expect(result.status).toBe(name === packageName ? 200 : 404);
+    expect(mocks.readRemoteMediaBuffer.mock.calls.map(([params]) => params.url)).toEqual(
+      name === packageName ? [publisherUrl] : [],
+    );
+    expectPublicVersionAndPublisher();
+  },
+);
