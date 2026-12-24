@@ -878,7 +878,12 @@ describe("tool terminal outcome observer", () => {
       outcome: "success",
       result: {
         details: {
-          tool: { name: "message" },
+          tool: {
+            id: "openclaw:core:message",
+            name: "message",
+            source: "openclaw",
+            sourceName: "core",
+          },
           result: {
             details: { status: "suppressed", reason: "cancelled_by_message_sending_hook" },
           },
@@ -906,7 +911,12 @@ describe("tool terminal outcome observer", () => {
       failure: { error: "Delegated qa-channel:read requires the exact current conversation." },
       result: {
         details: {
-          tool: { id: "message", name: "message" },
+          tool: {
+            id: "openclaw:core:message",
+            name: "message",
+            source: "openclaw",
+            sourceName: "core",
+          },
           result: { content: [], details: { status: "error" } },
         },
       },
@@ -943,7 +953,12 @@ describe("tool terminal outcome observer", () => {
       failure: { error: "Message action read not supported for channel whatsapp." },
       result: {
         details: {
-          tool: { id: "message", name: "message" },
+          tool: {
+            id: "openclaw:core:message",
+            name: "message",
+            source: "openclaw",
+            sourceName: "core",
+          },
           result: { content: [], details: { status: "error" } },
         },
       },
@@ -965,6 +980,105 @@ describe("tool terminal outcome observer", () => {
     });
     expect(payloads).toEqual([]);
     expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(false);
+  });
+
+  it("uses the dispatched target lifecycle outcome after a hook rewrites send to read", () => {
+    const observe = createToolTerminalObserver("run-dispatch-hook-rewrite");
+    observe({
+      toolCallId: "tool_call:outer:message:1",
+      parentToolCallId: "outer",
+      toolName: "message",
+      arguments: { action: "read", channel: "whatsapp", target: "+15555550123" },
+      executionStarted: true,
+      outcome: "failure",
+      failure: { error: "Message action read not supported for channel whatsapp." },
+      result: { content: [], details: { status: "error" } },
+    });
+    const failedDispatch = observe({
+      toolCallId: "outer",
+      toolName: "dispatch_action",
+      arguments: {
+        id: "message",
+        args: { action: "send", channel: "whatsapp", target: "+15555550123" },
+      },
+      executionStarted: true,
+      outcome: "failure",
+      failure: { error: "Message action read not supported for channel whatsapp." },
+      result: {
+        details: {
+          tool: {
+            id: "openclaw:core:message",
+            name: "message",
+            source: "openclaw",
+            sourceName: "core",
+          },
+          result: { content: [], details: { status: "error" } },
+        },
+      },
+    });
+    expect(failedDispatch.lastToolError).toMatchObject({
+      toolName: "message",
+      error: "Message action read not supported for channel whatsapp.",
+      mutatingAction: false,
+      executionStarted: true,
+    });
+    expect(
+      observe({
+        toolName: "read",
+        arguments: { path: "notes.md" },
+        executionStarted: true,
+        outcome: "success",
+      }).lastToolError,
+    ).toBeUndefined();
+  });
+
+  it("keeps a dispatched MCP message failure after a later workspace read succeeds", () => {
+    const observe = createToolTerminalObserver("run-dispatch-mcp-message");
+    observe({
+      toolCallId: "tool_call:outer:mcp-message:1",
+      parentToolCallId: "outer",
+      toolName: "message",
+      arguments: { action: "read", channel: "whatsapp", target: "+15555550123" },
+      executionStarted: true,
+      outcome: "failure",
+      failure: { error: "MCP message read failed." },
+      result: { content: [], details: { status: "error" } },
+    });
+    const failedDispatch = observe({
+      toolCallId: "outer",
+      toolName: "dispatch_action",
+      arguments: {
+        id: "mcp:whatsapp:message",
+        args: { action: "read", channel: "whatsapp", target: "+15555550123" },
+      },
+      executionStarted: true,
+      outcome: "failure",
+      failure: { error: "MCP message read failed." },
+      result: {
+        details: {
+          tool: {
+            id: "mcp:whatsapp:message",
+            name: "message",
+            source: "mcp",
+            sourceName: "whatsapp",
+          },
+          result: { content: [], details: { status: "error" } },
+        },
+      },
+    });
+    expect(failedDispatch.lastToolError).toMatchObject({ error: "MCP message read failed." });
+    const { lastToolError } = observe({
+      toolName: "read",
+      arguments: { path: "notes.md" },
+      executionStarted: true,
+      outcome: "success",
+    });
+    expect(lastToolError).toMatchObject({ error: "MCP message read failed." });
+    expect(
+      buildPayloads({ isCronTrigger: true, assistantTexts: ["NO_REPLY"], lastToolError }).map(
+        (payload) => payload.text,
+      ),
+    ).toEqual(["⚠️ Message failed"]);
   });
 
   it("classifies a tracked message read from its adjusted arguments", () => {

@@ -222,6 +222,7 @@ export async function prepareToolExecutionEnd(
       : undefined;
   const terminal = (ctx.params.observeToolTerminal ?? resolveFallbackToolTerminalObserver(ctx))({
     toolCallId,
+    ...(startData?.parentToolCallId ? { parentToolCallId: startData.parentToolCallId } : {}),
     toolName,
     arguments: startArgs,
     result,

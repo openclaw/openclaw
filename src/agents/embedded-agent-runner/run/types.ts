@@ -170,6 +170,7 @@ export type EmbeddedRunAttemptParams = HarnessAttemptBase & {
   runtimePlan?: AgentRuntimePlan;
   observeToolTerminal?: (observation: {
     toolCallId?: string;
+    parentToolCallId?: string;
     toolName: string;
     arguments?: unknown;
     result?: unknown;
