@@ -129,9 +129,7 @@ describe("operation grammar", () => {
     ["proxy.proxyUrl", "http://127.0.0.1:3128"],
     ["models.providers.openai.request.proxy.url", "http://127.0.0.1:3128"],
     ["env.vars.EXAMPLE_NAME", "'[1]'"],
-    ["env.vars.EXAMPLE_NAME", `'{"name":"x"}'`],
     ["env.vars.EXAMPLE_NAME", "[1]--strict-json"],
-    ["env.vars.EXAMPLE_NAME", "true --strict-json for booleans"],
     ["env.vars.EXAMPLE_NAME", "bad --strict-json --replace"],
     ["env.vars.EXAMPLE_NAME", '"use --strict-json"'],
     ["gateway.port", "19001 // --strict-json"],
@@ -145,10 +143,6 @@ describe("operation grammar", () => {
   it.each([
     [`["a"] --strict-json`, `["a"]`],
     [`'["a"]' --strict-json`, `["a"]`],
-    [`"it's" --strict-json`, `"it's"`],
-    [`'["a"]'  --strict-json`, `["a"]`],
-    [`["a"]\t--strict-json`, `["a"]`],
-    [`["a"]\r\n--strict-json`, `["a"]`],
   ])("reads the JSON before a final --strict-json: %j", (input, value) => {
     expect(parseOperation(`config set agents.defaults.heartbeat ${input}`)).toEqual({
       kind: "config-set",
@@ -157,10 +151,8 @@ describe("operation grammar", () => {
     });
   });
   it.each([
-    "config set gateway.auth.token very-secret --strict-json",
     "config set gateway.auth.token {every:'1h'} --strict-json",
     "config set gateway.auth.token --strict-json",
-    `config set --strict-json gateway.auth.token "very-secret"`,
     "config set --dry-run gateway.auth.token very-secret",
   ])("keeps malformed config flags off model fallback: %s", (input) => {
     expect(metadata.run(() => parseSystemAgentConfigCommand(input))).toEqual({

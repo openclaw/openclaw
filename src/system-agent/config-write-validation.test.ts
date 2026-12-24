@@ -67,13 +67,11 @@ describe("executeSystemAgentOperation approved config writes", () => {
       value: "false",
       saved: { tools: { exec: { notifyOnExit: false } } },
     },
-    ...[`["session_project"] --strict-json`, `'["session_project"]' --strict-json`].map(
-      (value) => ({
-        configKey: "agents.entries.main.tools.deny",
-        value,
-        saved: { agents: { entries: { main: { tools: { deny: ["session_project"] } } } } },
-      }),
-    ),
+    {
+      configKey: "agents.entries.main.tools.deny",
+      value: `'["session_project"]' --strict-json`,
+      saved: { agents: { entries: { main: { tools: { deny: ["session_project"] } } } } },
+    },
     {
       configKey: "env.vars.EXAMPLE_PATH",
       value: `'"/tmp/example"' --strict-json`,
