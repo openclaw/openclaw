@@ -26,9 +26,9 @@ import { prepareDecisionProviderReload } from "./provider-reload.js";
 import type { DecisionBatchResultV2, DecisionBatchV2 } from "./types-v2.js";
 import type { DecisionBatch } from "./types.js";
 
-function logUsage(scenario: string, model: string, usage: DecisionBatchResultV2["usage"]) {
+function logResult(scenario: string, { model, answers, usage }: DecisionBatchResultV2) {
   const { inputTokens, outputTokens } = usage ?? {};
-  console.log(JSON.stringify({ scenario, model, inputTokens, outputTokens }));
+  console.log(JSON.stringify({ scenario, model, answers, inputTokens, outputTokens }));
 }
 
 const routes = [
@@ -163,6 +163,7 @@ describe.skipIf(routes.length === 0)("registered Decision live flow", () => {
               if (outcome.status !== "ok") {
                 throw new Error("Decision unavailable: " + outcome.reason);
               }
+              logResult(scenario.route, outcome.result);
               const { answers, usage, model } = outcome.result;
               expect(model).toBe(modelId);
               expect(outcome.provenance.providerId).toBe(plugin);
@@ -177,7 +178,6 @@ describe.skipIf(routes.length === 0)("registered Decision live flow", () => {
               expect(urgency.probabilities).toHaveLength(3);
               expect(usage?.inputTokens).toBeGreaterThan(0);
               expect(usage?.outputTokens).toBe(0);
-              logUsage(scenario.route, model, usage);
             }
             const png = Buffer.from(renderSolidColorPngBase64({ r: 255, g: 0, b: 0 }), "base64");
             for (const format of ["png", "jpeg", "webp"] as const) {
@@ -210,6 +210,7 @@ describe.skipIf(routes.length === 0)("registered Decision live flow", () => {
               if (outcome.status !== "ok") {
                 throw new Error("Image Decision unavailable: " + outcome.reason);
               }
+              logResult(image.mimeType, outcome.result);
               const { answers, usage, model } = outcome.result;
               expect(outcome.provenance.providerId).toBe(plugin);
               expect(model).toBe(modelId);
@@ -223,7 +224,6 @@ describe.skipIf(routes.length === 0)("registered Decision live flow", () => {
               expect(intensity.score).toBeGreaterThan(1);
               expect(usage?.inputTokens).toBeGreaterThan(0);
               expect(usage?.outputTokens).toBe(0);
-              logUsage(image.mimeType, model, usage);
             }
             if (modelId === "gemini-decision-2") {
               for (const [type, mime, fixture, instructions, expected, other] of [
@@ -271,13 +271,13 @@ describe.skipIf(routes.length === 0)("registered Decision live flow", () => {
                 if (outcome.status !== "ok") {
                   throw new Error(`${mime} Decision unavailable: ${outcome.reason}`);
                 }
+                logResult(mime, outcome.result);
                 const { answers, usage, model } = outcome.result;
                 expect(model).toBe(modelId);
                 expect(answers.match).toMatchObject({ type: "choice", choice: expected });
                 expect(outcome.provenance.providerId).toBe(plugin);
                 expect(usage?.inputTokens).toBeGreaterThan(0);
                 expect(usage?.outputTokens).toBe(0);
-                logUsage(mime, model, usage);
               }
             }
           } finally {
