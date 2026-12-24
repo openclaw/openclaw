@@ -3399,9 +3399,6 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
     devDependencies:
-      '@opentelemetry/api':
-        specifier: 1.9.1
-        version: 1.9.1
       '@solidjs/compiler':
         specifier: 2.0.4
         version: 2.0.4
