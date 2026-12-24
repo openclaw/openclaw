@@ -32,16 +32,26 @@ export function trajectoryWindowOwner(
   return observed;
 }
 
-let windows = new WeakMap<
-  AgentDatabaseExecutionFileIdentity,
-  Map<string, TrajectoryRuntimeWindowFacts>
+type SessionWindow = { sessionKey?: string; facts: TrajectoryRuntimeWindowFacts };
+const windows = new Map<
+  string,
+  { identity: AgentDatabaseExecutionFileIdentity; sessions: Map<string, SessionWindow> }
 >();
+
+function retainedWindows(identity: AgentDatabaseExecutionFileIdentity) {
+  const retained = windows.get(identity.nativeLocation);
+  return retained?.identity === identity ? retained.sessions : undefined;
+}
 
 sessionChanges.subscribeFacts((change) => {
   if (!sessionChangeScopeAffectsStoredRows(change)) {
     return;
   }
-  if ("sessionKey" in change && !change.factsInvalidated) {
+  if (!("sessionKey" in change)) {
+    windows.clear();
+    return;
+  }
+  if (!change.factsInvalidated) {
     if (!change.facts || change.scope === "transcript") {
       return;
     }
@@ -55,16 +65,22 @@ sessionChanges.subscribeFacts((change) => {
       return;
     }
   }
-  windows = new WeakMap();
+  for (const { sessions } of windows.values()) {
+    for (const [sessionId, { sessionKey }] of sessions) {
+      if (sessionKey === undefined || sessionKey === change.sessionKey) {
+        sessions.delete(sessionId);
+      }
+    }
+  }
 });
 
 export function takeTrajectoryRuntimeWindowFacts(
   identity: AgentDatabaseExecutionFileIdentity,
   sessionId: string,
 ): TrajectoryRuntimeWindowFacts | undefined {
-  const retained = windows.get(identity);
-  const facts = retained?.get(sessionId);
-  retained?.delete(sessionId);
+  const sessions = retainedWindows(identity);
+  const facts = sessions?.get(sessionId)?.facts;
+  sessions?.delete(sessionId);
   return facts;
 }
 
@@ -72,15 +88,16 @@ export function publishTrajectoryRuntimeWindowFacts(
   identity: AgentDatabaseExecutionFileIdentity,
   sessionId: string,
   facts: TrajectoryRuntimeWindowFacts,
+  sessionKey?: string,
 ): void {
-  let retained = windows.get(identity);
-  if (!retained) {
-    retained = new Map();
-    windows.set(identity, retained);
+  let sessions = retainedWindows(identity);
+  if (!sessions) {
+    sessions = new Map();
+    windows.set(identity.nativeLocation, { identity, sessions });
   }
-  retained.set(sessionId, facts);
-  if (retained.size > MAX_RETAINED_WINDOWS) {
-    retained.delete(retained.keys().next().value!);
+  sessions.set(sessionId, { sessionKey, facts });
+  if (sessions.size > MAX_RETAINED_WINDOWS) {
+    sessions.delete(sessions.keys().next().value!);
   }
 }
 
@@ -88,11 +105,11 @@ export function clearTrajectoryRuntimeExpiry(
   identity: AgentDatabaseExecutionFileIdentity,
   sessionId: string,
 ) {
-  delete windows.get(identity)?.get(sessionId)?.expired;
+  delete retainedWindows(identity)?.get(sessionId)?.facts.expired;
 }
 
 export function invalidateTrajectoryRuntimeWindowFacts(
   identity: AgentDatabaseExecutionFileIdentity,
 ): void {
-  windows.delete(identity);
+  retainedWindows(identity)?.clear();
 }
