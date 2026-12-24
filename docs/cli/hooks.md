@@ -201,7 +201,6 @@ set up rotation.
 ## Notes
 
 With `--json`, `enable` and `disable` print `name`, `hookKey`, and `enabled` after saving the setting.
-`install` and `update` reject `--json` before changing any hook packs.
 
 With `--json`, failures use the [CLI JSON failure envelope](/cli#json-failures).
 

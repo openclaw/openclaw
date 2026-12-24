@@ -454,13 +454,9 @@ describe("hooks CLI metadata config keys", () => {
   it.for([
     ["--json", "enable", "missing-hook"],
     ["disable", "missing-hook", "--json"],
-    ["--json", "install", "./hook-pack"],
-    ["--json", "update", "--all"],
   ])("routes JSON failures to the root renderer for %j", async (args) => {
     await expect(runHooks(...args)).rejects.toMatchObject({
-      machineOutput: expect.stringContaining(
-        args.includes("missing-hook") ? "missing-hook" : "--json",
-      ),
+      machineOutput: expect.stringContaining("missing-hook"),
     });
     expect(mocks.replaceConfigFile).not.toHaveBeenCalled();
     expect(capture.runtimeLogs).toEqual([]);

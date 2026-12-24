@@ -431,18 +431,15 @@ export function registerHooksCli(program: Command): void {
   const hasJsonOutput = (opts: { json?: boolean } | undefined): boolean =>
     Boolean(opts?.json || hooks.opts<{ json?: boolean }>().json);
   hooks.hook("preAction", (_thisCommand, actionCommand) => {
-    const { agent: parentAgent, json } = hooks.opts<HooksReportOptions>();
+    const parentAgent = hooks.opts<{ agent?: string }>().agent;
     if (parentAgent !== undefined && !parentAgent.trim()) {
       throw hooksCliFailure("--agent must not be blank");
     }
     if (
-      (parentAgent || json) &&
+      parentAgent &&
       actionCommand !== hooks &&
       !new Set(["list", "info", "check", "enable", "disable"]).has(actionCommand.name())
     ) {
-      if (!parentAgent) {
-        throw hooksCliFailure(`openclaw hooks ${actionCommand.name()} does not support --json.`);
-      }
       throw hooksCliFailure(
         `openclaw hooks ${actionCommand.name()} does not support --agent; the option only selects an owner for read-only hook reports.`,
       );
