@@ -65,6 +65,7 @@ type CheckpointFailure = {
   }[];
   type?: string;
   status?: number;
+  response?: { status: number };
   streamCode?: string;
 };
 type RetryCase = {

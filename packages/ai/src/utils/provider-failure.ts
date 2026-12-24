@@ -376,7 +376,7 @@ export function captureApiRejection(
     const type = prior?.type ?? info.type ?? (proxy ? undefined : result.errorType);
     const upstreamStatus = selectFailureStatus([prior?.upstreamStatus, info.upstreamStatus]);
     result.rejection = {
-      message: info.message ?? "",
+      message: prior?.message ?? info.message ?? "",
       ...(upstreamStatus === undefined ? {} : { upstreamStatus }),
       ...(param ? { param } : {}),
       ...(code ? { code } : {}),
