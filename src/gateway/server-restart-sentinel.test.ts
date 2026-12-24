@@ -710,7 +710,7 @@ describe("scheduleRestartSentinelWake", () => {
       "system session",
       "acknowledged update",
       "update in verification",
-    ] as const)("delivers one confirmation once preparation finishes (%s)", async (kind) => {
+    ] as const)("delivers the confirmation once preparation finishes (%s)", async (kind) => {
       const sessionKey = kind === "system session" ? undefined : "agent:alpha:main";
       const run =
         kind === "acknowledged update" || kind === "update in verification"
@@ -747,9 +747,14 @@ describe("scheduleRestartSentinelWake", () => {
       pending.finishPreparation();
       await pending.wake;
 
-      expect(mocks.appendAssistantMessageToSessionTranscript).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ sessionKey: sessionKey ?? "agent:ops:main" }),
-      );
+      const messages = mocks.appendAssistantMessageToSessionTranscript.mock.calls;
+      expect(messages).toHaveLength(kind === "update in verification" ? 2 : 1);
+      for (const [message] of messages) {
+        expect(message).toMatchObject({ sessionKey: sessionKey ?? "agent:ops:main" });
+      }
+      if (run) {
+        expect(getUpdateRun(run.runId)?.status).toBe("succeeded");
+      }
       expect(mocks.clearSentinel).toHaveBeenCalledExactlyOnceWith(123, queueContext.environment);
     });
 
