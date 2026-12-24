@@ -28,6 +28,7 @@ import {
 } from "./subagent-registry-read-cache.js";
 import type { SubagentRunReadRecord } from "./subagent-registry-read.types.js";
 import type { SubagentRunMaintenanceRecord, SubagentRunRecord } from "./subagent-registry.types.js";
+import { isSameSubagentRunOwner } from "./subagent-run-generation.js";
 import { isSubagentRunPayloadEvicted } from "./subagent-run-payload-facts.js";
 import { collectSubagentSessionReadKeys } from "./subagent-session-read-scope.js";
 
@@ -201,11 +202,6 @@ export async function prepareSubagentRunReadSnapshot<S extends SubagentRunReadSe
       }
     }
   }
-  for (const runId of evicted.keys()) {
-    if (isSubagentRunPayloadEvicted(preparedPayloads.get(runId)!)) {
-      throw new Error("Retained subagent payload is unavailable");
-    }
-  }
   const missingAtPreparation = new Set(
     selected.runIds.filter((runId) => !preparedPayloads.has(runId) && !inMemoryRuns.has(runId)),
   );
@@ -213,8 +209,15 @@ export async function prepareSubagentRunReadSnapshot<S extends SubagentRunReadSe
     consume(consume) {
       assertCurrent();
       const currentFull = context ? acceptedFullSnapshot(fullCache, context) : undefined;
+      // Before the full cache fills, keyed publications own the same veto as
+      // resident rows. Even a metadata copy can invalidate a prepared payload.
+      const changes =
+        context && !privateSnapshot && !currentFull
+          ? selectSubagentCacheStateForRead(fullCache.state, context).changes
+          : undefined;
       for (const [runId, entry] of residentPayloads) {
-        const current = inMemoryRuns.get(runId) ?? currentFull?.get(runId);
+        const current =
+          inMemoryRuns.get(runId) ?? currentFull?.get(runId) ?? changes?.get(runId)?.entry;
         if (current && isSubagentRunPayloadEvicted(current) && current !== entry) {
           return { ready: false };
         }
@@ -249,17 +252,21 @@ export async function prepareSubagentRunReadSnapshot<S extends SubagentRunReadSe
         });
       if (
         needsHydration ||
-        current.runIds.some((runId) => {
-          const entry = full.get(runId);
-          return entry ? isSubagentRunPayloadEvicted(entry) : !missingAtPreparation.has(runId);
-        })
+        current.runIds.some((runId) => !full.has(runId) && !missingAtPreparation.has(runId))
       ) {
         return { ready: false };
       }
+      // Cleanup can remove a selected row while its payload is being read. Only
+      // an unchanged placeholder still in the live selection is a hard failure.
       const finalScope = selectionScope(current);
       for (const [runId, entry] of full) {
         if (!finalScope.matches(entry)) {
           full.delete(runId);
+        } else if (isSubagentRunPayloadEvicted(entry)) {
+          if (!isSameSubagentRunOwner(entry, evicted.get(runId))) {
+            return { ready: false };
+          }
+          throw new Error("Retained subagent payload is unavailable");
         }
       }
       return {

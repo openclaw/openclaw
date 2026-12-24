@@ -15,6 +15,7 @@ import {
   restoreSubagentRunsFromDisk,
 } from "./subagent-registry-persistence.js";
 import { getLatestSubagentRunByChildSessionKeyFromRuns } from "./subagent-registry-queries.js";
+import * as reads from "./subagent-registry-read-cache.js";
 import type { SubagentRunReadScope } from "./subagent-registry-read-snapshot.js";
 import {
   loadSubagentRegistryFromSqlite,
@@ -27,6 +28,7 @@ import {
   withSubagentRunReadSnapshot,
 } from "./subagent-registry-state.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
+import { copySubagentRunRuntimeOwner } from "./subagent-run-generation.js";
 
 const childSessionKey = "agent:main:subagent:prepared";
 function run(runId = "retained", createdAt = 100): SubagentRunRecord {
@@ -100,6 +102,96 @@ aroundEach((runTest) =>
 );
 
 describe("prepared subagent publication ownership", () => {
+  it("returns the remaining child result when cleanup removes a run during hydration", async () => {
+    const older = run("older");
+    const latest = run("latest", 200);
+    latest.execution = { status: "terminal", endedAt: 300 };
+    latest.cleanupCompletedAt = 301;
+    persistRegistryFixture(runMap(older, latest));
+    await restoreSubagentRunsFromDisk({ runs: subagentRuns });
+    const read = reads.readFullSubagentRuns;
+    const hydrate = vi
+      .spyOn(reads, "readFullSubagentRuns")
+      .mockImplementationOnce(async (...args) => {
+        await mutateSubagentRuns(
+          [latest.runId],
+          () => ({ value: undefined, postimages: new Map([[latest.runId, null]]) }),
+          { deleteOnly: true },
+        );
+        return read(...args);
+      });
+
+    expect((await readLatest())?.runId).toBe(older.runId);
+    expect(hydrate).toHaveBeenCalledOnce();
+    expect(hydrate.mock.calls[0]?.[1]).toEqual({ kind: "ids", runIds: [latest.runId] });
+  });
+
+  it("refuses an unavailable payload while its retained owner is still selected", async () => {
+    const latest = run("latest", 200);
+    latest.execution = { status: "terminal", endedAt: 300 };
+    latest.cleanupCompletedAt = 301;
+    persistRegistryFixture(runMap(latest));
+    await restoreSubagentRunsFromDisk({ runs: subagentRuns });
+    const hydrate = vi.spyOn(reads, "readFullSubagentRuns").mockResolvedValue(new Map());
+    await expect(readLatest()).rejects.toThrow("Retained subagent payload is unavailable");
+    expect(hydrate).toHaveBeenCalledOnce();
+  });
+
+  it.each(["same owner", "new generation", "moved child"] as const)(
+    "reselects a keyed replacement during hydration (%s)",
+    async (change) => {
+      const original = run();
+      original.execution = { status: "terminal", endedAt: 300 };
+      original.cleanupCompletedAt = 301;
+      persistRegistryFixture(runMap(original), [original.runId]);
+      const replacement = {
+        ...original,
+        task: "Replacement payload",
+        ...(change === "new generation" ? { generation: 42 } : {}),
+        ...(change === "moved child" ? { childSessionKey: "agent:main:subagent:other" } : {}),
+      };
+      if (change === "same owner") {
+        copySubagentRunRuntimeOwner(original, replacement);
+      }
+      const hydrate = vi.spyOn(reads, "readFullSubagentRuns").mockImplementationOnce(async () => {
+        persistRegistryFixture(runMap(replacement), [replacement.runId]);
+        return runMap(original);
+      });
+      const selected = await readLatest();
+      if (change === "moved child") {
+        expect(selected).toBeNull();
+      } else {
+        expect(selected?.task).toBe(replacement.task);
+        expect(selected?.generation).toBe(replacement.generation);
+      }
+      // A moved child leaves an empty retry scope, short-circuited before worker I/O.
+      expect(hydrate.mock.calls.map(([, scope]) => scope)).toEqual([
+        { kind: "ids", runIds: [original.runId] },
+        { kind: "ids", runIds: change === "moved child" ? [] : [original.runId] },
+      ]);
+    },
+  );
+
+  it("does not refuse a missing retained payload after deselection", async () => {
+    const retained = run();
+    retained.execution = { status: "terminal", endedAt: 300 };
+    retained.cleanupCompletedAt = 301;
+    persistRegistryFixture(runMap(retained));
+    let selected = true;
+    const hydrate = vi.spyOn(reads, "readFullSubagentRuns").mockImplementationOnce(async () => {
+      selected = false;
+      return new Map();
+    });
+    const result = await withSubagentRunReadSnapshot(
+      subagentRuns,
+      () => ({ runIds: selected ? [retained.runId] : [], sessionKeys: [] }),
+      (_, runs) => [...runs.keys()],
+      { runIds: new Set([retained.runId]) },
+    );
+    expect(result).toEqual([]);
+    expect(hydrate).toHaveBeenCalledOnce();
+  });
+
   it.each(["run", "session"] as const)(
     "reuses the selected %s projection from 5,000 retained records",
     async (kind) => {
