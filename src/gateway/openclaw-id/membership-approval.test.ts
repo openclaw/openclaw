@@ -104,7 +104,8 @@ it("requires a fresh signature for the same waiting device after membership chan
   trust = await advance(trust, f.binding, trust.subjects);
   await expect(approvals.consume(f.actor, method, params, stale)).rejects.toThrow();
   const fresh = await f.sign(approvals, method, params);
-  (await approvals.consume(f.actor, method, params, fresh)).assertCurrent();
+  const guard = await approvals.consume(f.actor, method, params, fresh);
+  guard();
 });
 
 it("requires both enrolled signatures for the exact current action, consumes once and rechecks at write admission", async () => {
