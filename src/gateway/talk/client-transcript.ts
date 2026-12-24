@@ -1,4 +1,4 @@
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { projectAssistantTranscriptText } from "../../config/sessions/transcript-assistant-delivery-read.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -26,10 +26,7 @@ export async function findTalkConsultReply(
     if (readSessionTranscriptRunId(message) !== runId) {
       continue;
     }
-    const reply = projectAssistantTranscriptText(
-      message,
-      asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.id,
-    );
+    const reply = projectAssistantTranscriptText(message, readSessionMessageIdentity(message)?.id);
     if (reply?.id) {
       return { id: reply.id, text: reply.text };
     }

@@ -859,6 +859,18 @@ export class GatewayBrowserClient {
   }
 
   addEventListener(listener: GatewayEventListener): () => void {
+    return this.#subscribeFrames(listener);
+  }
+
+  subscribeEvent(eventName: string, listener: (payload: unknown) => void): () => void {
+    return this.#subscribeFrames((event) => {
+      if (event.event === eventName) {
+        listener(event.payload);
+      }
+    });
+  }
+
+  #subscribeFrames(listener: GatewayEventListener): () => void {
     return this.#client.addEventListener((event) => this.#chatEvents.dispatch(event, listener));
   }
 

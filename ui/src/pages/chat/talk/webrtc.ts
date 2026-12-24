@@ -88,11 +88,9 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
       this.session.provider === "openai" &&
       this.session.model?.toLowerCase().startsWith("gpt-live-")
     ) {
-      this.stopDelegationDeliveryEvents = this.ctx.client.addEventListener((event) => {
-        if (event.event === "talk.event") {
-          this.recordDelegationDelivery(event.payload);
-        }
-      });
+      this.stopDelegationDeliveryEvents = this.ctx.client.subscribeEvent("talk.event", (payload) =>
+        this.recordDelegationDelivery(payload),
+      );
     }
     const peer = new RTCPeerConnection();
     this.peer = peer;

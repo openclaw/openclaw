@@ -88,9 +88,15 @@ function createCall(
       listener(event);
     }
   };
+  const subscribeEvent = (eventName: string, listener: (payload: unknown) => void) =>
+    addEventListener((event) => {
+      if (event.event === eventName) {
+        listener(event.payload);
+      }
+    });
   const onStatus = vi.fn();
   const session = new RealtimeTalkSession(
-    { request, addEventListener } as unknown as GatewayBrowserClient,
+    { request, addEventListener, subscribeEvent } as unknown as GatewayBrowserClient,
     "agent:main:main",
     {
       onStatus,
