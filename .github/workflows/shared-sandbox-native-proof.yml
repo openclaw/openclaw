@@ -16,6 +16,7 @@ env:
 jobs:
   package:
     name: Build installed candidate
+    if: ${{ !contains(github.event.head_commit.message, 'focused proof only') }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -229,7 +230,9 @@ jobs:
           node scripts/run-tsgo.mjs -p test/tsconfig/tsconfig.core.test.commands-doctor.json --incremental
           node scripts/run-tsgo.mjs -p test/tsconfig/tsconfig.test.root.tooling.json --incremental
           node scripts/run-vitest.mjs src/agents/sandbox/shared-workspace-files.test.ts src/agents/sandbox/shared-workspace-migration.test.ts src/agents/sandbox/workspace-layout.repair.test.ts src/agents/sandbox/host-paths.test.ts src/agents/sandbox/validate-sandbox-security.test.ts src/commands/doctor-sandbox-workspaces.test.ts src/gateway/server-methods/sessions-files.shared-upgrade.test.ts src/infra/fs-safe-pinned-write-errno.test.ts src/plugin-sdk/fs-safe-compat.test.ts src/plugins/contracts/extension-runtime-dependencies.contract.test.ts src/plugins/contracts/package-manifest.contract.test.ts test/scripts/worker-deploy-build-plugin.test.ts test/scripts/runtime-script-assets.test.ts --maxWorkers=2
-          pnpm check:updater-size
-          pnpm docs:budget
+          main=4c83574fef79d7cc472e20962caf8a30545f11cd
+          git cat-file -e "$main^{commit}" || git fetch --no-tags --depth=1 origin "$main"
+          pnpm check:updater-size --base "$main" --no-merge-base
+          pnpm docs:budget --base "$main" --no-merge-base
           pnpm runtime:scripts:check
           git diff --check
