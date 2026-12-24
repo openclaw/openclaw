@@ -1,4 +1,5 @@
 import { parseStrictPositiveInteger } from "@openclaw/normalization-core/number-coercion";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Command } from "commander";
 import { formatDocsLink } from "../../../packages/terminal-core/src/links.js";
 import { colorize, isRich, theme } from "../../../packages/terminal-core/src/theme.js";
@@ -74,6 +75,20 @@ async function callGatewayReadOnlyCliUnlessAborted(
     }
   }
   return signal?.aborted ? undefined : { result };
+}
+
+async function readPartialCostUsageSummary(error: unknown): Promise<unknown> {
+  const { isGatewayClientRequestError } = await import("../../gateway/call.js");
+  const summary =
+    isGatewayClientRequestError(error) && isRecord(error.details)
+      ? error.details.partialSummary
+      : undefined;
+  return isRecord(summary) &&
+    isRecord(summary.totals) &&
+    Array.isArray(summary.daily) &&
+    isRecord(summary.partial)
+    ? summary
+    : undefined;
 }
 
 function parseGatewayCallParams(value = "{}"): unknown {
@@ -357,6 +372,12 @@ export function registerGatewayCli(program: Command) {
             days,
             ...(agentId ? { agentId } : {}),
             ...(opts.allAgents ? { agentScope: "all" } : {}),
+          }).catch(async (error: unknown) => {
+            const result = await readPartialCostUsageSummary(error);
+            if (!result) {
+              throw error;
+            }
+            return { result };
           });
           if (!reply) {
             return;

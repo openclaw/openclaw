@@ -341,6 +341,10 @@ function costUsageCacheLookup(params: CostUsageSummaryParams) {
   };
 }
 
+export function isCostUsageSummaryComplete(summary: CostUsageSummary): boolean {
+  return !summary.cacheStatus || summary.cacheStatus.status === "fresh";
+}
+
 export function readRetainedCostUsageSummary(
   params: CostUsageSummaryParams,
 ): CostUsageSummary | undefined {
@@ -363,7 +367,7 @@ export async function loadCostUsageSummaryCached(
             agentId: expectDefined(agentId, "non-aggregate usage agent id"),
             requestRefresh: true,
           }),
-    isComplete: (result) => !result.cacheStatus || result.cacheStatus.status === "fresh",
+    isComplete: isCostUsageSummaryComplete,
   });
 }
 

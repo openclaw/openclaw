@@ -1,6 +1,7 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { CostUsageSummary } from "../../infra/session-cost-usage.types.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { operatorSessionCap } from "../operator-role-policy.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
@@ -14,7 +15,11 @@ import {
   type DateInterpretation,
   type DateRange,
 } from "./usage-date-range.js";
-import { loadCostUsageSummaryCached, readRetainedCostUsageSummary } from "./usage-result-cache.js";
+import {
+  isCostUsageSummaryComplete,
+  loadCostUsageSummaryCached,
+  readRetainedCostUsageSummary,
+} from "./usage-result-cache.js";
 import { withUsageRequestBudget } from "./usage-session-loading.js";
 import { resolveSessionUsageTarget } from "./usage-session-selection.js";
 
@@ -130,21 +135,22 @@ export const usageCostHandler = withUsageRequestBudget(
       agentId: effectiveAgentId,
       agentScope,
     };
-    const summary = await budget.read(
+    const summary: CostUsageSummary | undefined = await budget.read(
       () => loadCostUsageSummaryCached(summaryParams),
       () => {
         const retained = readRetainedCostUsageSummary(summaryParams);
-        if (!retained?.cacheStatus || retained.cacheStatus.status === "fresh") {
-          return retained;
-        }
-        return {
-          ...retained,
-          partial: { reason: "time-budget" as const, message: RETAINED_COST_HINT },
-        };
+        return retained && !isCostUsageSummaryComplete(retained)
+          ? { ...retained, partial: { reason: "time-budget", message: RETAINED_COST_HINT } }
+          : retained;
       },
     );
-    if (!summary) {
-      respondError(respond, ErrorCodes.UNAVAILABLE, budget.hint);
+    if (!summary || summary.partial) {
+      respondError(
+        respond,
+        ErrorCodes.UNAVAILABLE,
+        budget.hint,
+        summary && { details: { partialSummary: summary } },
+      );
       return;
     }
     respond(true, summary, undefined);

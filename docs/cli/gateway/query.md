@@ -78,8 +78,9 @@ The command warns when totals may be incomplete. Run it again later for updated
 totals. Scripts can check `cacheStatus` in the JSON output.
 
 The Gateway spends at most 15 seconds on the request. `--timeout` only sets how
-long the CLI waits, 10 seconds by default, so pass a value above `15000` to
-receive the reply sent at that deadline:
+long the CLI waits, 10 seconds by default, and that time includes connecting. Pass
+a value well above 15 seconds, such as `--timeout 60000`, to receive the reply sent
+at that deadline:
 
 | Reply at the deadline                 | Exit code | JSON fields                                                                                     |
 | ------------------------------------- | --------- | ----------------------------------------------------------------------------------------------- |
@@ -88,7 +89,10 @@ receive the reply sent at that deadline:
 | No retained totals for the same query | `1`       | An `UNAVAILABLE` error instead of totals.                                                       |
 
 With exit code `2`, the totals are still printed. Run the command again later for
-complete ones.
+complete ones. Other clients of the `usage.cost` method, including
+`openclaw gateway call usage.cost`, get an `UNAVAILABLE` error in this case, with
+the totals in `error.details.partialSummary`. `gateway call` prints them only with
+`--json`.
 
 Exit code `0` does not mean the totals are complete: a reply sent before the
 deadline can also be incomplete. A script that needs complete totals should

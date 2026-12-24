@@ -347,15 +347,25 @@ it.each(["main", "all"])(
     try {
       await started.promise;
       await vi.advanceTimersByTimeAsync(15_000);
-      expectUsage(await pending, {
-        totals: { totalTokens: 10, totalCost: 1 },
-        cacheStatus,
-        partial: {
-          reason: "time-budget",
-          message:
-            "Usage cost request exceeded its 15-second budget; these are retained totals and may be incomplete. Retry later.",
+      expect(await pending).toEqual([
+        false,
+        undefined,
+        {
+          code: "UNAVAILABLE",
+          message: expect.stringContaining("15-second budget"),
+          details: {
+            partialSummary: expect.objectContaining({
+              totals: expect.objectContaining({ totalTokens: 10, totalCost: 1 }),
+              cacheStatus,
+              partial: {
+                reason: "time-budget",
+                message:
+                  "Usage cost request exceeded its 15-second budget; these are retained totals and may be incomplete. Retry later.",
+              },
+            }),
+          },
         },
-      });
+      ]);
     } finally {
       release.resolve();
       await pending;
@@ -396,10 +406,19 @@ it.each(["unavailable", "newer"] as const)(
       }
       await vi.advanceTimersByTimeAsync(15_000);
       if (outcome === "newer") {
-        expectUsage(await pending, {
-          totals: { totalTokens: 20, totalCost: 2 },
-          partial: { reason: "time-budget" },
-        });
+        expect(await pending).toMatchObject([
+          false,
+          undefined,
+          {
+            code: "UNAVAILABLE",
+            details: {
+              partialSummary: {
+                totals: { totalTokens: 20, totalCost: 2 },
+                partial: { reason: "time-budget" },
+              },
+            },
+          },
+        ]);
       } else {
         expect(await pending).toEqual([
           false,

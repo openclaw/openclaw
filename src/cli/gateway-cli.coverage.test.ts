@@ -55,6 +55,8 @@ vi.mock(
     formatGatewayClientRequestErrorJson: (error: unknown) =>
       formatGatewayClientRequestErrorJson(error),
     formatGatewayTransportErrorJson: (error: unknown) => formatGatewayTransportErrorJson(error),
+    isGatewayClientRequestError: (error: unknown) =>
+      error instanceof Error && error.name === "GatewayClientRequestError",
     isGatewayCredentialsRequiredError: () => false,
     randomIdempotencyKey: () => "rk_test",
   }),
@@ -236,7 +238,13 @@ describe("gateway-cli coverage", () => {
       totals: createEmptyCostUsageTotals(),
       partial: { reason: "time-budget", message: "Usage request ran out of time." },
     };
-    callGateway.mockResolvedValue(summary);
+    callGateway.mockRejectedValue(
+      Object.assign(new Error("Usage request exceeded its 15-second budget."), {
+        name: "GatewayClientRequestError",
+        gatewayCode: "UNAVAILABLE",
+        details: { partialSummary: summary },
+      }),
+    );
 
     await expect(runGatewayCommand(["usage-cost", "--days", "7"])).rejects.toMatchObject({
       code: 2,
@@ -249,6 +257,25 @@ describe("gateway-cli coverage", () => {
       code: 2,
     });
     expect(defaultRuntime.writeJson).toHaveBeenCalledExactlyOnceWith(summary);
+  });
+
+  it.each([
+    "totals",
+    { totals: createEmptyCostUsageTotals(), daily: [] },
+    { partial: { reason: "time-budget", message: "Usage request ran out of time." } },
+  ])("fails usage-cost when the deadline error has unusable totals: %j", async (partialSummary) => {
+    callGateway.mockRejectedValue(
+      Object.assign(new Error("Usage request exceeded its 15-second budget."), {
+        name: "GatewayClientRequestError",
+        gatewayCode: "UNAVAILABLE",
+        details: { partialSummary },
+      }),
+    );
+
+    await expectGatewayExit(["usage-cost", "--days", "7"]);
+
+    expect(runtimeLogs).toHaveLength(0);
+    expect(runtimeErrors.join("\n")).toContain("Usage request exceeded its 15-second budget.");
   });
 
   it("preserves the first unavailable partial usage-cost result", async () => {
