@@ -52,6 +52,11 @@ it.each<{
     cause: "none",
   },
   {
+    label: "launcher restart refusal",
+    result: { status: "failed", reason: "launcher-node-unavailable" },
+    cause: "refused",
+  },
+  {
     label: "Node refusal",
     result: { status: "failed", reason: "preflight-node-runtime-incompatible" },
     cause: "node-unsupported",

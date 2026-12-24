@@ -387,14 +387,13 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
   };
   try {
     let restartConnection: RestartConnection | null | undefined;
-    record = request
-      ? await followRun(request.runId, request.connection, logProgress, deadline)
+    const result = request
+      ? { record: await followRun(request.runId, request.connection, logProgress, deadline) }
       : await updateWithoutGateway(opts, deadline, installStatus, logProgress, async () => {
-          if (opts.restart) {
-            restartConnection = (await prepareRestart()) ?? null;
-          }
+          restartConnection = opts.restart ? ((await prepareRestart()) ?? null) : undefined;
           await saveChannel();
         });
+    record = result.record;
     if (prepareLocally && opts.restart && record && isPendingActivation(record)) {
       channelWritten ||= Boolean(pin && channelChanged);
       expiredBeforeRestart = remainingUpdateBudget(deadline) === 0;
@@ -435,6 +434,11 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     }
     if (channelWritten && (record?.status === "failed" || record?.status === "rolled-back")) {
       await writeUpdateChannel(opts.storedChannel);
+    }
+    if ("pluginRefusal" in result && result.pluginRefusal) {
+      const nextAction = "Plugin maintenance completed. Restart the Gateway with working Node.js.";
+      const origin = { ...result.record.origin, cause: "refused" as const, nextAction };
+      record = { ...result.record, status: "failed", reason: result.pluginRefusal, origin };
     }
     if (
       request &&
@@ -775,18 +779,15 @@ async function updateWithoutGateway(
     }),
   );
   if (outcome.status === "failed" || (opts.firstDevSwitch && outcome.status === "pending")) {
-    return outcome.record;
+    return { record: outcome.record };
   }
   if ((opts.tag || pin) && opts.restart && outcome.status === "current" && outcome.pluginsChanged) {
     const reason = await requestLocalGatewayRestart(deadline, "plugins");
     if (reason === LAUNCHER_NODE_UNAVAILABLE) {
-      const { record } = outcome;
-      const nextAction = "Plugin maintenance completed. Restart the Gateway with working Node.js.";
-      const origin = { ...record.origin, cause: "refused" as const, nextAction };
-      return { ...record, status: "failed" as const, reason, origin };
+      return { record: outcome.record, pluginRefusal: reason };
     }
   }
-  return await getUpdateRunAsync(runId);
+  return { record: await getUpdateRunAsync(runId) };
 }
 
 function isPendingActivation(record: UpdateRunRecord | undefined) {

@@ -563,7 +563,22 @@ it.each([true, false])("reports a refused plugin restart (json=%s)", async (json
   const finish = vi.spyOn(runWriter, "finishUpdateRunAsync");
   const output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
   const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
-  await runReleaseUpdateCli({ json, restart: true, runningRoot: root, tag: VERSION });
+  install.kind = "package";
+  await fs.rm(path.join(root, ".git"), { recursive: true });
+  const configPath = path.join(home.home, "openclaw.json");
+  vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
+  await fs.writeFile(configPath, JSON.stringify({ update: { channel: "stable" } }));
+  const actual = await vi.importActual<typeof ConfigMutate>("../config/mutate.js");
+  mutateConfig.mockImplementation(actual.mutateConfigFileWithRetry);
+  await runReleaseUpdateCli({
+    json,
+    restart: true,
+    runningRoot: root,
+    tag: VERSION,
+    channel: "beta",
+    storedChannel: "stable",
+  });
+  expect(JSON.parse(await fs.readFile(configPath, "utf8")).update.channel).toBe("beta");
   const recovery = expect.stringMatching(
     /Plugin maintenance completed.*restart the Gateway.*working Node\.js/i,
   );
