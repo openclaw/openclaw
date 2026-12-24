@@ -795,9 +795,13 @@ async function launchOpenClawChromeLocked(
       launchHttpReachable ||=
         finalDiagnostic !== null &&
         (finalDiagnostic.ok ||
-          !["ssrf_blocked", "http_unreachable", "http_status_failed", "invalid_json"].includes(
-            finalDiagnostic.code,
-          ));
+          ![
+            "ssrf_blocked",
+            "dns_resolution_failed",
+            "http_unreachable",
+            "http_status_failed",
+            "invalid_json",
+          ].includes(finalDiagnostic.code));
       if (launchHttpReachable) {
         const cdpDeadline = performance.now() + resolved.localCdpReadyTimeoutMs;
         while (!finalDiagnostic?.ok && !hasExited() && performance.now() < cdpDeadline) {
