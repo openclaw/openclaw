@@ -5,6 +5,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import { transformMessages } from "../../packages/ai/src/transcript-transform.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { prepareSystemAgentRunAdmission } from "../agents/admitted-run-context.js";
+import { loadCliSessionPromptContext } from "../agents/cli-runner/session-history.js";
 import { sanitizeSessionHistory } from "../agents/embedded-agent-runner/replay-history.js";
 import { normalizeMessagesForLlmBoundary } from "../agents/embedded-agent-runner/run/attempt-llm-boundary.js";
 import { createEnteredGate } from "../agents/entered-gate.test-support.js";
@@ -52,7 +54,7 @@ import {
 import { commitBackgroundResultToSession } from "./background-session-result.js";
 import { withSessionTurn } from "./session-controller.admission.js";
 import { getSessionMutationCount, runSessionMutation } from "./session-controller.lifecycle.js";
-import { onSessionTranscriptUpdate } from "./transcript-events.js";
+import { attachSessionTranscriptRunId, onSessionTranscriptUpdate } from "./transcript-events.js";
 
 registerAgentSessionLoopTestLifecycle();
 
@@ -298,6 +300,105 @@ it("places a GitHub publication receipt that lands during a tool call after the 
   expect(requests[1]).toMatchObject([{ role: "user" }, lookupCall, lookupResult, receipt]);
   const replay = (await SessionManager.openAsync(target.scope)).buildSessionContext().messages;
   expect(JSON.stringify(replay.slice(0, requests[1]!.length))).toBe(JSON.stringify(requests[1]));
+});
+
+it("hands results from a CLI turn to the next one, with or without a built-in turn between", async ({
+  onTestFinished,
+}) => {
+  const target = await createTarget();
+  setRuntimeConfigSnapshot(target.config);
+  const manager = await SessionManager.openAsync(target.scope);
+  const entryId =
+    (await manager.appendMessageAsync({ role: "user", content: "Go", timestamp: 1 })) ?? null;
+  const admission = prepareSystemAgentRunAdmission({}, "cli-next", "main", "result-test");
+  onTestFinished(() => admission.close());
+  const admittedRunContext = await admission.admit("embedded");
+  const load = (params: Partial<Parameters<typeof loadCliSessionPromptContext>[0]>) =>
+    loadCliSessionPromptContext({
+      ...target.scope,
+      sessionTarget: target.scope,
+      admittedRunContext,
+      runId: "cli-next",
+      provider: "claude-cli",
+      ...params,
+    });
+  const transcriptCursor = { localSessionId: target.sessionId, entryId, runId: "cli-busy" };
+  const resume = (cursor = transcriptCursor) =>
+    load({
+      nativeSessionId: "native",
+      cliSessionBinding: { sessionId: "native", transcriptCursor: cursor },
+    });
+
+  await withSessionTurn(target, async () => {
+    await target.commit({ text: "Same result", idempotencyKey: "first" });
+    await target.commit({ text: "Same result", idempotencyKey: "second" });
+    await reportGitHubPublicationTranscript(
+      () => import("../gateway/session-utils.js"),
+      {
+        markReportedAsync: async () => {},
+        readReportLifecycleAsync: async () => target.generation.lifecycleRevision,
+      },
+      {
+        agentId: "main",
+        sessionKey: target.sessionKey,
+        sessionId: target.sessionId,
+        runId: transcriptCursor.runId,
+        result: {
+          requestId: "publication-during-cli",
+          status: "failed",
+          code: "github_rejected",
+          message: "Publication failed.",
+          nextAction: "Try again.",
+        },
+      },
+    );
+  });
+  const reopened = await SessionManager.openAsync(target.scope);
+  await reopened.appendMessageAsync(
+    attachSessionTranscriptRunId(
+      createAssistant({ ...testModel, provider: "claude-cli" }, "Done"),
+      transcriptCursor.runId,
+    ),
+  );
+
+  const count = (value: unknown) =>
+    ["Same result", "Publication failed"].map(
+      (text) => JSON.stringify(value ?? "").split(text).length - 1,
+    );
+  const replay = async () =>
+    (
+      await load({
+        allowRawTranscriptReseed: true,
+        rawTranscriptReseedReason: "missing-transcript",
+      })
+    ).reseedMessages;
+  const expectHandedOver = async () => {
+    const next = await resume();
+    expect(count(next.resumeContext)).toEqual([2, 1]);
+    expect(count((await resume(next.transcriptCursor)).resumeContext)).toEqual([0, 0]);
+    const durable = await replay();
+    expect(count(durable)).toEqual([2, 1]);
+    return next.transcriptCursor!;
+  };
+  const afterHandover = await expectHandedOver();
+
+  streamMocks.streamSimple.mockImplementation((model) =>
+    createAssistantResultStream(createAssistant(model, "Built in")),
+  );
+  const { session } = await createTestSession({
+    sessionManager: await SessionManager.openAsync(target.scope),
+  });
+  await withSessionTurn(target, () => session.prompt("Check in"));
+  expect(await loadTranscriptEvents(target.scope)).toContainEqual(
+    expect.objectContaining({ customType: "openclaw.background-result-placement" }),
+  );
+  await expectHandedOver();
+
+  await withSessionTurn(target, () => target.commit({ text: "Late", idempotencyKey: "late" }));
+  expect(JSON.stringify(await replay())).toContain("Late");
+  const next = await resume(afterHandover);
+  expect(count(next.resumeContext)).toEqual([0, 0]);
+  expect(next.resumeContext).toContain("Late");
 });
 
 it.each(["tool", "stream"])(
