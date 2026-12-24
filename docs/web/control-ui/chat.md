@@ -72,7 +72,7 @@ Select **+** beside the composer for attachments and session capabilities. Chat 
 
 - **Media** selects images and videos together where the browser supports it. iPhone and iPad Safari use one **Add attachment…** row with Safari's native source menu. Image-only composers reject video.
 - **Camera** on Android Chrome, Edge, Firefox, and Samsung Internet opens the device capture input directly. Desktop browsers show a preview, capture, and retake flow.
-- A paste longer than 1,000 characters into a draft that already has text becomes a pasted-text card. When you send, its exact text is appended to your message (no file upload). **Show in text field** returns it to the draft; **X** discards it.
+- Pastes over 1,000 characters replace mid-draft selections in place. Otherwise, if draft text remains, the paste becomes a pasted-text card. When you send, its exact text is appended to your message (no file upload). **Show in text field** returns it to the draft; **X** discards it.
 - Drag a session from the sidebar into the composer to reference it as a [session link](#session-links-in-messages). This does not grant access: the agent can read it only if its session tools already allow it.
 
 #### Compress to fit
