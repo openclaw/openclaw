@@ -565,7 +565,7 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
     (value.instructionSources === void 0 ||
       !("instructionSources" in value) ||
       (Array.isArray(value.instructionSources) &&
-        value.instructionSources.every((unique_61, index) => check_52(unique_61)))) &&
+        value.instructionSources.every((unique_62, index) => check_38(unique_62)))) &&
     (value.itemsBackwardsCursor === void 0 ||
       !("itemsBackwardsCursor" in value) ||
       typeof value.itemsBackwardsCursor == "string" ||
@@ -578,7 +578,7 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
     typeof value.modelProvider == "string" &&
     (value.multiAgentMode === void 0 ||
       !("multiAgentMode" in value) ||
-      check_76(value.multiAgentMode)) &&
+      check_78(value.multiAgentMode)) &&
     (value.reasoningEffort === void 0 ||
       !("reasoningEffort" in value) ||
       check_14(value.reasoningEffort) ||
@@ -586,13 +586,13 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
     (value.runtimeWorkspaceRoots === void 0 ||
       !("runtimeWorkspaceRoots" in value) ||
       (Array.isArray(value.runtimeWorkspaceRoots) &&
-        value.runtimeWorkspaceRoots.every((unique_63, index) => check_27(unique_63)))) &&
-    check_77(value.sandbox) &&
+        value.runtimeWorkspaceRoots.every((unique_64, index) => check_27(unique_64)))) &&
+    check_79(value.sandbox) &&
     (value.serviceTier === void 0 ||
       !("serviceTier" in value) ||
       typeof value.serviceTier == "string" ||
       value.serviceTier === null) &&
-    check_79(value.thread) &&
+    check_81(value.thread) &&
     (value.turnsBackwardsCursor === void 0 ||
       !("turnsBackwardsCursor" in value) ||
       typeof value.turnsBackwardsCursor == "string" ||
@@ -700,7 +700,7 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
     typeof value.id == "string" &&
     Array.isArray(value.items) &&
     value.items.every((unique_10, index) => check_30(unique_10)) &&
-    (value.itemsView === void 0 || !("itemsView" in value) || check_74(value.itemsView)) &&
+    (value.itemsView === void 0 || !("itemsView" in value) || check_76(value.itemsView)) &&
     (value.rootTurnId === void 0 ||
       !("rootTurnId" in value) ||
       typeof value.rootTurnId == "string" ||
@@ -709,7 +709,7 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
       !("startedAt" in value) ||
       (Number.isInteger(value.startedAt) && (typeof value.startedAt != "string" || !0)) ||
       (value.startedAt === null && (typeof value.startedAt != "string" || !0))) &&
-    check_75(value.status),
+    check_77(value.status),
   check_30 = (value) =>
     typeof value == "object" &&
     value !== null &&
@@ -759,26 +759,30 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
           !("delivery" in value) ||
           check_36(value.delivery) ||
           value.delivery === null) &&
+        (value.fileEnvironment === void 0 ||
+          !("fileEnvironment" in value) ||
+          check_37(value.fileEnvironment) ||
+          value.fileEnvironment === null) &&
         typeof value.id == "string" &&
         (value.memoryCitation === void 0 ||
           !("memoryCitation" in value) ||
-          check_37(value.memoryCitation) ||
+          check_39(value.memoryCitation) ||
           value.memoryCitation === null) &&
         (value.moderation === void 0 ||
           !("moderation" in value) ||
-          check_39(value.moderation) ||
+          check_41(value.moderation) ||
           value.moderation === null) &&
         (value.phase === void 0 ||
           !("phase" in value) ||
-          check_47(value.phase) ||
+          check_49(value.phase) ||
           value.phase === null) &&
         (value.questions === void 0 ||
           !("questions" in value) ||
           (Array.isArray(value.questions) &&
-            value.questions.every((unique_30, index) => check_48(unique_30))) ||
+            value.questions.every((unique_31, index) => check_50(unique_31))) ||
           (value.questions === null &&
             (!Array.isArray(value.questions) ||
-              value.questions.every((unique_35, index) => check_48(unique_35))))) &&
+              value.questions.every((unique_36, index) => check_50(unique_36))))) &&
         typeof value.text == "string" &&
         typeof value.type == "string" &&
         value.type === "agentMessage",
@@ -790,12 +794,17 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
         "output" in value &&
         "type" in value &&
         typeof value.id == "string" &&
+        (value.isSteer === void 0 || !("isSteer" in value) || typeof value.isSteer == "boolean") &&
+        (value.kind === void 0 ||
+          !("kind" in value) ||
+          check_51(value.kind) ||
+          value.kind === null) &&
         typeof value.name == "string" &&
         (value.namespace === void 0 ||
           !("namespace" in value) ||
           typeof value.namespace == "string" ||
           value.namespace === null) &&
-        check_49(value.output) &&
+        check_52(value.output) &&
         typeof value.type == "string" &&
         value.type === "functionCallOutput",
       typeof value == "object" &&
@@ -816,12 +825,12 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
         (value.content === void 0 ||
           !("content" in value) ||
           (Array.isArray(value.content) &&
-            value.content.every((unique_38, index) => typeof unique_38 == "string"))) &&
+            value.content.every((unique_39, index) => typeof unique_39 == "string"))) &&
         typeof value.id == "string" &&
         (value.summary === void 0 ||
           !("summary" in value) ||
           (Array.isArray(value.summary) &&
-            value.summary.every((unique_39, index) => typeof unique_39 == "string"))) &&
+            value.summary.every((unique_40, index) => typeof unique_40 == "string"))) &&
         typeof value.type == "string" &&
         value.type === "reasoning",
       typeof value == "object" &&
@@ -839,8 +848,8 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
           value.aggregatedOutput === null) &&
         typeof value.command == "string" &&
         Array.isArray(value.commandActions) &&
-        value.commandActions.every((unique_40, index) => check_51(unique_40)) &&
-        check_52(value.cwd) &&
+        value.commandActions.every((unique_41, index) => check_54(unique_41)) &&
+        check_38(value.cwd) &&
         (value.durationMs === void 0 ||
           !("durationMs" in value) ||
           (Number.isInteger(value.durationMs) && (typeof value.durationMs != "string" || !0)) ||
@@ -862,8 +871,8 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
           !("scriptPath" in value) ||
           typeof value.scriptPath == "string" ||
           value.scriptPath === null) &&
-        (value.source === void 0 || !("source" in value) || check_53(value.source)) &&
-        check_54(value.status) &&
+        (value.source === void 0 || !("source" in value) || check_55(value.source)) &&
+        check_56(value.status) &&
         typeof value.type == "string" &&
         value.type === "commandExecution",
       typeof value == "object" &&
@@ -874,9 +883,9 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
         "status" in value &&
         "type" in value &&
         Array.isArray(value.changes) &&
-        value.changes.every((unique_42, index) => check_55(unique_42)) &&
+        value.changes.every((unique_43, index) => check_57(unique_43)) &&
         typeof value.id == "string" &&
-        check_57(value.status) &&
+        check_59(value.status) &&
         typeof value.type == "string" &&
         value.type === "fileChange",
       typeof value == "object" &&
@@ -890,7 +899,7 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
         "type" in value &&
         (value.appContext === void 0 ||
           !("appContext" in value) ||
-          check_58(value.appContext) ||
+          check_60(value.appContext) ||
           value.appContext === null) &&
         !0 &&
         (value.durationMs === void 0 ||
@@ -903,7 +912,7 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
           value.environmentId === null) &&
         (value.error === void 0 ||
           !("error" in value) ||
-          check_59(value.error) ||
+          check_61(value.error) ||
           value.error === null) &&
         typeof value.id == "string" &&
         (value.mcpAppResourceUri === void 0 ||
@@ -912,7 +921,7 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
           value.mcpAppResourceUri === null) &&
         (value.mcpAppUi === void 0 ||
           !("mcpAppUi" in value) ||
-          check_60(value.mcpAppUi) ||
+          check_62(value.mcpAppUi) ||
           value.mcpAppUi === null) &&
         (value.pluginId === void 0 ||
           !("pluginId" in value) ||
@@ -924,10 +933,10 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
           value.readOnlyHint === null) &&
         (value.result === void 0 ||
           !("result" in value) ||
-          check_62(value.result) ||
+          check_64(value.result) ||
           value.result === null) &&
         typeof value.server == "string" &&
-        check_63(value.status) &&
+        check_65(value.status) &&
         typeof value.tool == "string" &&
         typeof value.type == "string" &&
         value.type === "mcpToolCall",
@@ -942,10 +951,10 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
         (value.contentItems === void 0 ||
           !("contentItems" in value) ||
           (Array.isArray(value.contentItems) &&
-            value.contentItems.every((unique_45, index) => check_64(unique_45))) ||
+            value.contentItems.every((unique_46, index) => check_66(unique_46))) ||
           (value.contentItems === null &&
             (!Array.isArray(value.contentItems) ||
-              value.contentItems.every((unique_47, index) => check_64(unique_47))))) &&
+              value.contentItems.every((unique_48, index) => check_66(unique_48))))) &&
         (value.durationMs === void 0 ||
           !("durationMs" in value) ||
           (Number.isInteger(value.durationMs) && (typeof value.durationMs != "string" || !0)) ||
@@ -955,7 +964,7 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
           !("namespace" in value) ||
           typeof value.namespace == "string" ||
           value.namespace === null) &&
-        check_65(value.status) &&
+        check_67(value.status) &&
         (value.success === void 0 ||
           !("success" in value) ||
           typeof value.success == "boolean" ||
@@ -977,10 +986,10 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
         value.agentsStates !== null &&
         !Array.isArray(value.agentsStates) &&
         Object.getOwnPropertyNames(value.agentsStates).every(
-          (unique_48, unique_49) => External[3].test(unique_48) || !1,
+          (unique_49, unique_50) => External[3].test(unique_49) || !1,
         ) &&
         Object.entries(value.agentsStates).every(
-          ([unique_50, unique_51], _) => !External[4].test(unique_50) || check_66(unique_51),
+          ([unique_51, unique_52], _) => !External[4].test(unique_51) || check_68(unique_52),
         ) &&
         typeof value.id == "string" &&
         (value.model === void 0 ||
@@ -996,10 +1005,10 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
           check_14(value.reasoningEffort) ||
           value.reasoningEffort === null) &&
         Array.isArray(value.receiverThreadIds) &&
-        value.receiverThreadIds.every((unique_52, index) => typeof unique_52 == "string") &&
+        value.receiverThreadIds.every((unique_53, index) => typeof unique_53 == "string") &&
         typeof value.senderThreadId == "string" &&
-        check_68(value.status) &&
-        check_69(value.tool) &&
+        check_70(value.status) &&
+        check_71(value.tool) &&
         typeof value.type == "string" &&
         value.type === "collabAgentToolCall",
       typeof value == "object" &&
@@ -1013,7 +1022,7 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
         typeof value.agentPath == "string" &&
         typeof value.agentThreadId == "string" &&
         typeof value.id == "string" &&
-        check_70(value.kind) &&
+        check_72(value.kind) &&
         (value.model === void 0 ||
           !("model" in value) ||
           typeof value.model == "string" ||
@@ -1032,15 +1041,15 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
         "type" in value &&
         (value.action === void 0 ||
           !("action" in value) ||
-          check_71(value.action) ||
+          check_73(value.action) ||
           value.action === null) &&
         typeof value.id == "string" &&
         typeof value.query == "string" &&
         (value.results === void 0 ||
           !("results" in value) ||
-          (Array.isArray(value.results) && value.results.every((unique_56, index) => !0)) ||
+          (Array.isArray(value.results) && value.results.every((unique_57, index) => !0)) ||
           (value.results === null &&
-            (!Array.isArray(value.results) || value.results.every((unique_57, index) => !0)))) &&
+            (!Array.isArray(value.results) || value.results.every((unique_58, index) => !0)))) &&
         typeof value.type == "string" &&
         value.type === "webSearch",
       typeof value == "object" &&
@@ -1050,7 +1059,7 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
         "path" in value &&
         "type" in value &&
         typeof value.id == "string" &&
-        check_52(value.path) &&
+        check_38(value.path) &&
         typeof value.type == "string" &&
         value.type === "imageView",
       typeof value == "object" &&
@@ -1074,7 +1083,7 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
         "type" in value &&
         (value.failure === void 0 ||
           !("failure" in value) ||
-          check_72(value.failure) ||
+          check_74(value.failure) ||
           value.failure === null) &&
         (value.generationId === void 0 ||
           !("generationId" in value) ||
@@ -1090,7 +1099,7 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
         (value.inputImages === void 0 ||
           !("inputImages" in value) ||
           (Array.isArray(value.inputImages) &&
-            value.inputImages.every((unique_59, index) => check_73(unique_59)))) &&
+            value.inputImages.every((unique_60, index) => check_75(unique_60)))) &&
         (value.revisedPrompt === void 0 ||
           !("revisedPrompt" in value) ||
           typeof value.revisedPrompt == "string" ||
@@ -1274,13 +1283,24 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
     typeof value == "object" &&
     value !== null &&
     !Array.isArray(value) &&
+    "environmentId" in value &&
+    "workspaceRoots" in value &&
+    (value.cwd === void 0 || !("cwd" in value) || check_38(value.cwd) || value.cwd === null) &&
+    typeof value.environmentId == "string" &&
+    Array.isArray(value.workspaceRoots) &&
+    value.workspaceRoots.every((unique_16, index) => check_38(unique_16)),
+  check_38 = (value) => typeof value == "string",
+  check_39 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
     "entries" in value &&
     "threadIds" in value &&
     Array.isArray(value.entries) &&
-    value.entries.every((unique_16, index) => check_38(unique_16)) &&
+    value.entries.every((unique_17, index) => check_40(unique_17)) &&
     Array.isArray(value.threadIds) &&
-    value.threadIds.every((unique_17, index) => typeof unique_17 == "string"),
-  check_38 = (value) =>
+    value.threadIds.every((unique_18, index) => typeof unique_18 == "string"),
+  check_40 = (value) =>
     typeof value == "object" &&
     value !== null &&
     !Array.isArray(value) &&
@@ -1297,24 +1317,24 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
       value.lineStart >= 0) &&
     typeof value.note == "string" &&
     typeof value.path == "string",
-  check_39 = (value) =>
+  check_41 = (value) =>
     typeof value == "object" &&
     value !== null &&
     !Array.isArray(value) &&
     "moderated" in value &&
     (value.display === void 0 ||
       !("display" in value) ||
-      check_40(value.display) ||
+      check_42(value.display) ||
       value.display === null) &&
     typeof value.moderated == "boolean" &&
     (value.promptWellbeingResults === void 0 ||
       !("promptWellbeingResults" in value) ||
       (Array.isArray(value.promptWellbeingResults) &&
-        value.promptWellbeingResults.every((unique_22, index) => check_46(unique_22))) ||
+        value.promptWellbeingResults.every((unique_23, index) => check_48(unique_23))) ||
       (value.promptWellbeingResults === null &&
         (!Array.isArray(value.promptWellbeingResults) ||
-          value.promptWellbeingResults.every((unique_28, index) => check_46(unique_28))))),
-  check_40 = (value) =>
+          value.promptWellbeingResults.every((unique_29, index) => check_48(unique_29))))),
+  check_42 = (value) =>
     [
       typeof value == "object" &&
         value !== null &&
@@ -1324,11 +1344,11 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
         "version" in value &&
         (value.annotation === void 0 ||
           !("annotation" in value) ||
-          check_41(value.annotation) ||
+          check_43(value.annotation) ||
           value.annotation === null) &&
         typeof value.mode == "string" &&
         value.mode === "show" &&
-        check_43(value.trustedContacts) &&
+        check_45(value.trustedContacts) &&
         Number.isInteger(value.version) &&
         (typeof value.version != "string" || !0) &&
         (!(Number.isFinite(value.version) || typeof value.version == "bigint") ||
@@ -1342,7 +1362,7 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
         "version" in value &&
         typeof value.mode == "string" &&
         value.mode === "hide" &&
-        check_44(value.replacement) &&
+        check_46(value.replacement) &&
         Number.isInteger(value.version) &&
         (typeof value.version != "string" || !0) &&
         (!(Number.isFinite(value.version) || typeof value.version == "bigint") ||
@@ -1356,7 +1376,7 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
         "version" in value &&
         typeof value.mode == "string" &&
         value.mode === "block" &&
-        check_45(value.reason) &&
+        check_47(value.reason) &&
         Number.isInteger(value.version) &&
         (typeof value.version != "string" || !0) &&
         (!(Number.isFinite(value.version) || typeof value.version == "bigint") ||
@@ -1381,8 +1401,8 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
           value.cyberTrustedAccess === null) &&
         (value.mode === void 0 || !("mode" in value) || !1) &&
         (value.version === void 0 || !("version" in value) || !1),
-    ].reduce((result, unique_18, _) => (unique_18 === !0 ? result + 1 : result), 0) === 1,
-  check_41 = (value) =>
+    ].reduce((result, unique_19, _) => (unique_19 === !0 ? result + 1 : result), 0) === 1,
+  check_43 = (value) =>
     [
       typeof value == "object" &&
         value !== null &&
@@ -1391,11 +1411,11 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
         "subject" in value &&
         typeof value.kind == "string" &&
         value.kind === "wellbeingHelpline" &&
-        check_42(value.subject),
-    ].reduce((result, unique_19, _) => (unique_19 === !0 ? result + 1 : result), 0) === 1,
-  check_42 = (value) => typeof value == "string" && (value === "answer" || value === "prompt"),
-  check_43 = (value) => typeof value == "string" && (value === "check" || value === "skip"),
-  check_44 = (value) =>
+        check_44(value.subject),
+    ].reduce((result, unique_20, _) => (unique_20 === !0 ? result + 1 : result), 0) === 1,
+  check_44 = (value) => typeof value == "string" && (value === "answer" || value === "prompt"),
+  check_45 = (value) => typeof value == "string" && (value === "check" || value === "skip"),
+  check_46 = (value) =>
     [
       typeof value == "object" &&
         value !== null &&
@@ -1403,8 +1423,8 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
         "kind" in value &&
         typeof value.kind == "string" &&
         value.kind === "wellbeingPromptHelpline",
-    ].reduce((result, unique_20, _) => (unique_20 === !0 ? result + 1 : result), 0) === 1,
-  check_45 = (value) =>
+    ].reduce((result, unique_21, _) => (unique_21 === !0 ? result + 1 : result), 0) === 1,
+  check_47 = (value) =>
     [
       typeof value == "object" &&
         value !== null &&
@@ -1424,8 +1444,8 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
           !("trustedAccess" in value) ||
           typeof value.trustedAccess == "boolean" ||
           value.trustedAccess === null),
-    ].reduce((result, unique_21, _) => (unique_21 === !0 ? result + 1 : result), 0) === 1,
-  check_46 = (value) =>
+    ].reduce((result, unique_22, _) => (unique_22 === !0 ? result + 1 : result), 0) === 1,
+  check_48 = (value) =>
     typeof value == "object" &&
     value !== null &&
     !Array.isArray(value) &&
@@ -1434,44 +1454,47 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
     "scores" in value &&
     typeof value.inputItemId == "string" &&
     Array.isArray(value.labels) &&
-    value.labels.every((unique_23, index) => typeof unique_23 == "string") &&
+    value.labels.every((unique_24, index) => typeof unique_24 == "string") &&
     typeof value.scores == "object" &&
     value.scores !== null &&
     !Array.isArray(value.scores) &&
     Object.getOwnPropertyNames(value.scores).every(
-      (unique_24, unique_25) => External[0].test(unique_24) || !1,
+      (unique_25, unique_26) => External[0].test(unique_25) || !1,
     ) &&
     Object.entries(value.scores).every(
-      ([unique_26, unique_27], _) =>
-        !External[1].test(unique_26) ||
-        (Number.isFinite(unique_27) && (typeof unique_27 != "string" || !0)),
+      ([unique_27, unique_28], _) =>
+        !External[1].test(unique_27) ||
+        (Number.isFinite(unique_28) && (typeof unique_28 != "string" || !0)),
     ),
-  check_47 = (value) =>
+  check_49 = (value) =>
     [
       typeof value == "string" && value === "commentary",
       typeof value == "string" && value === "partial_answer",
       typeof value == "string" && value === "final_answer",
-    ].reduce((result, unique_29, _) => (unique_29 === !0 ? result + 1 : result), 0) === 1,
-  check_48 = (value) =>
+    ].reduce((result, unique_30, _) => (unique_30 === !0 ? result + 1 : result), 0) === 1,
+  check_50 = (value) =>
     typeof value == "object" &&
     value !== null &&
     !Array.isArray(value) &&
     "title" in value &&
     Object.getOwnPropertyNames(value).every(
-      (unique_31, unique_32) => External[2].test(unique_31) || !1,
+      (unique_32, unique_33) => External[2].test(unique_32) || !1,
     ) &&
     (value.options === void 0 ||
       !("options" in value) ||
       (Array.isArray(value.options) &&
-        value.options.every((unique_33, index) => typeof unique_33 == "string")) ||
+        value.options.every((unique_34, index) => typeof unique_34 == "string")) ||
       (value.options === null &&
         (!Array.isArray(value.options) ||
-          value.options.every((unique_34, index) => typeof unique_34 == "string")))) &&
+          value.options.every((unique_35, index) => typeof unique_35 == "string")))) &&
     typeof value.title == "string",
-  check_49 = (value) =>
-    (Array.isArray(value) && value.every((unique_36, index) => check_50(unique_36))) ||
+  check_51 = (value) =>
+    typeof value == "string" &&
+    (value === "toolResult" || value === "delegation" || value === "automation"),
+  check_52 = (value) =>
+    (Array.isArray(value) && value.every((unique_37, index) => check_53(unique_37))) ||
     typeof value == "string",
-  check_50 = (value) =>
+  check_53 = (value) =>
     [
       typeof value == "object" &&
         value !== null &&
@@ -1525,8 +1548,8 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
         typeof value.encrypted_content == "string" &&
         typeof value.type == "string" &&
         value.type === "encrypted_content",
-    ].reduce((result, unique_37, _) => (unique_37 === !0 ? result + 1 : result), 0) === 1,
-  check_51 = (value) =>
+    ].reduce((result, unique_38, _) => (unique_38 === !0 ? result + 1 : result), 0) === 1,
+  check_54 = (value) =>
     [
       typeof value == "object" &&
         value !== null &&
@@ -1537,7 +1560,7 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
         "type" in value &&
         typeof value.command == "string" &&
         typeof value.name == "string" &&
-        check_52(value.path) &&
+        check_38(value.path) &&
         typeof value.type == "string" &&
         value.type === "read",
       typeof value == "object" &&
@@ -1576,18 +1599,17 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
         typeof value.command == "string" &&
         typeof value.type == "string" &&
         value.type === "unknown",
-    ].reduce((result, unique_41, _) => (unique_41 === !0 ? result + 1 : result), 0) === 1,
-  check_52 = (value) => typeof value == "string",
-  check_53 = (value) =>
+    ].reduce((result, unique_42, _) => (unique_42 === !0 ? result + 1 : result), 0) === 1,
+  check_55 = (value) =>
     typeof value == "string" &&
     (value === "agent" ||
       value === "userShell" ||
       value === "unifiedExecStartup" ||
       value === "unifiedExecInteraction"),
-  check_54 = (value) =>
+  check_56 = (value) =>
     typeof value == "string" &&
     (value === "inProgress" || value === "completed" || value === "failed" || value === "declined"),
-  check_55 = (value) =>
+  check_57 = (value) =>
     typeof value == "object" &&
     value !== null &&
     !Array.isArray(value) &&
@@ -1595,9 +1617,9 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
     "kind" in value &&
     "path" in value &&
     typeof value.diff == "string" &&
-    check_56(value.kind) &&
+    check_58(value.kind) &&
     typeof value.path == "string",
-  check_56 = (value) =>
+  check_58 = (value) =>
     [
       typeof value == "object" &&
         value !== null &&
@@ -1621,11 +1643,11 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
           value.move_path === null) &&
         typeof value.type == "string" &&
         value.type === "update",
-    ].reduce((result, unique_43, _) => (unique_43 === !0 ? result + 1 : result), 0) === 1,
-  check_57 = (value) =>
+    ].reduce((result, unique_44, _) => (unique_44 === !0 ? result + 1 : result), 0) === 1,
+  check_59 = (value) =>
     typeof value == "string" &&
     (value === "inProgress" || value === "completed" || value === "failed" || value === "declined"),
-  check_58 = (value) =>
+  check_60 = (value) =>
     typeof value == "object" &&
     value !== null &&
     !Array.isArray(value) &&
@@ -1647,34 +1669,34 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
       !("resourceUri" in value) ||
       typeof value.resourceUri == "string" ||
       value.resourceUri === null),
-  check_59 = (value) =>
+  check_61 = (value) =>
     typeof value == "object" &&
     value !== null &&
     !Array.isArray(value) &&
     "message" in value &&
     typeof value.message == "string",
-  check_60 = (value) =>
+  check_62 = (value) =>
     typeof value == "object" &&
     value !== null &&
     !Array.isArray(value) &&
     "preferredModelDisplayMode" in value &&
     "resourceUri" in value &&
-    check_61(value.preferredModelDisplayMode) &&
+    check_63(value.preferredModelDisplayMode) &&
     typeof value.resourceUri == "string",
-  check_61 = (value) => typeof value == "string" && (value === "inline" || value === "fullscreen"),
-  check_62 = (value) =>
+  check_63 = (value) => typeof value == "string" && (value === "inline" || value === "fullscreen"),
+  check_64 = (value) =>
     typeof value == "object" &&
     value !== null &&
     !Array.isArray(value) &&
     "content" in value &&
     (value._meta === void 0 || !("_meta" in value) || !0) &&
     Array.isArray(value.content) &&
-    value.content.every((unique_44, index) => !0) &&
+    value.content.every((unique_45, index) => !0) &&
     (value.structuredContent === void 0 || !("structuredContent" in value) || !0),
-  check_63 = (value) =>
+  check_65 = (value) =>
     typeof value == "string" &&
     (value === "inProgress" || value === "completed" || value === "failed"),
-  check_64 = (value) =>
+  check_66 = (value) =>
     [
       typeof value == "object" &&
         value !== null &&
@@ -1700,11 +1722,11 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
         typeof value.audioUrl == "string" &&
         typeof value.type == "string" &&
         value.type === "inputAudio",
-    ].reduce((result, unique_46, _) => (unique_46 === !0 ? result + 1 : result), 0) === 1,
-  check_65 = (value) =>
+    ].reduce((result, unique_47, _) => (unique_47 === !0 ? result + 1 : result), 0) === 1,
+  check_67 = (value) =>
     typeof value == "string" &&
     (value === "inProgress" || value === "completed" || value === "failed"),
-  check_66 = (value) =>
+  check_68 = (value) =>
     typeof value == "object" &&
     value !== null &&
     !Array.isArray(value) &&
@@ -1713,8 +1735,8 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
       !("message" in value) ||
       typeof value.message == "string" ||
       value.message === null) &&
-    check_67(value.status),
-  check_67 = (value) =>
+    check_69(value.status),
+  check_69 = (value) =>
     typeof value == "string" &&
     (value === "pendingInit" ||
       value === "running" ||
@@ -1723,13 +1745,13 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
       value === "errored" ||
       value === "shutdown" ||
       value === "notFound"),
-  check_68 = (value) =>
+  check_70 = (value) =>
     typeof value == "string" &&
     (value === "inProgress" ||
       value === "completed" ||
       value === "failed" ||
       value === "interrupted"),
-  check_69 = (value) =>
+  check_71 = (value) =>
     typeof value == "string" &&
     (value === "spawnAgent" ||
       value === "sendInput" ||
@@ -1740,13 +1762,13 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
       value === "followupTask" ||
       value === "interruptAgent" ||
       value === "listAgents"),
-  check_70 = (value) =>
+  check_72 = (value) =>
     typeof value == "string" &&
     (value === "started" ||
       value === "interacted" ||
       value === "interrupted" ||
       value === "completed"),
-  check_71 = (value) =>
+  check_73 = (value) =>
     [
       typeof value == "object" &&
         value !== null &&
@@ -1755,10 +1777,10 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
         (value.queries === void 0 ||
           !("queries" in value) ||
           (Array.isArray(value.queries) &&
-            value.queries.every((unique_54, index) => typeof unique_54 == "string")) ||
+            value.queries.every((unique_55, index) => typeof unique_55 == "string")) ||
           (value.queries === null &&
             (!Array.isArray(value.queries) ||
-              value.queries.every((unique_55, index) => typeof unique_55 == "string")))) &&
+              value.queries.every((unique_56, index) => typeof unique_56 == "string")))) &&
         (value.query === void 0 ||
           !("query" in value) ||
           typeof value.query == "string" ||
@@ -1795,8 +1817,8 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
         "type" in value &&
         typeof value.type == "string" &&
         value.type === "other",
-    ].reduce((result, unique_53, _) => (unique_53 === !0 ? result + 1 : result), 0) === 1,
-  check_72 = (value) =>
+    ].reduce((result, unique_54, _) => (unique_54 === !0 ? result + 1 : result), 0) === 1,
+  check_74 = (value) =>
     [
       typeof value == "object" &&
         value !== null &&
@@ -1810,28 +1832,28 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
           (value.resetsAt === null && (typeof value.resetsAt != "string" || !0))) &&
         typeof value.type == "string" &&
         value.type === "usageLimitExceeded",
-    ].reduce((result, unique_58, _) => (unique_58 === !0 ? result + 1 : result), 0) === 1,
-  check_73 = (value) =>
+    ].reduce((result, unique_59, _) => (unique_59 === !0 ? result + 1 : result), 0) === 1,
+  check_75 = (value) =>
     typeof value == "object" &&
     value !== null &&
     !Array.isArray(value) &&
     "path" in value &&
     "sha256" in value &&
-    check_52(value.path) &&
+    check_38(value.path) &&
     typeof value.sha256 == "string",
-  check_74 = (value) =>
+  check_76 = (value) =>
     [
       typeof value == "string" && value === "notLoaded",
       typeof value == "string" && value === "summary",
       typeof value == "string" && value === "full",
-    ].reduce((result, unique_60, _) => (unique_60 === !0 ? result + 1 : result), 0) === 1,
-  check_75 = (value) =>
+    ].reduce((result, unique_61, _) => (unique_61 === !0 ? result + 1 : result), 0) === 1,
+  check_77 = (value) =>
     typeof value == "string" &&
     (value === "completed" ||
       value === "interrupted" ||
       value === "failed" ||
       value === "inProgress"),
-  check_76 = (value) =>
+  check_78 = (value) =>
     [
       typeof value == "object" &&
         value !== null &&
@@ -1840,8 +1862,8 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
         Object.getOwnPropertyNames(value).length === 1 &&
         typeof value.custom == "string",
       typeof value == "string" && (value === "explicitRequestOnly" || value === "proactive"),
-    ].reduce((result, unique_62, _) => (unique_62 === !0 ? result + 1 : result), 0) === 1,
-  check_77 = (value) =>
+    ].reduce((result, unique_63, _) => (unique_63 === !0 ? result + 1 : result), 0) === 1,
+  check_79 = (value) =>
     [
       typeof value == "object" &&
         value !== null &&
@@ -1864,7 +1886,7 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
         "type" in value &&
         (value.networkAccess === void 0 ||
           !("networkAccess" in value) ||
-          check_78(value.networkAccess)) &&
+          check_80(value.networkAccess)) &&
         typeof value.type == "string" &&
         value.type === "externalSandbox",
       typeof value == "object" &&
@@ -1885,10 +1907,10 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
         (value.writableRoots === void 0 ||
           !("writableRoots" in value) ||
           (Array.isArray(value.writableRoots) &&
-            value.writableRoots.every((unique_65, index) => check_27(unique_65)))),
-    ].reduce((result, unique_64, _) => (unique_64 === !0 ? result + 1 : result), 0) === 1,
-  check_78 = (value) => typeof value == "string" && (value === "restricted" || value === "enabled"),
-  check_79 = (value) =>
+            value.writableRoots.every((unique_66, index) => check_27(unique_66)))),
+    ].reduce((result, unique_65, _) => (unique_65 === !0 ? result + 1 : result), 0) === 1,
+  check_80 = (value) => typeof value == "string" && (value === "restricted" || value === "enabled"),
+  check_81 = (value) =>
     typeof value == "object" &&
     value !== null &&
     !Array.isArray(value) &&
@@ -1936,14 +1958,14 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
     (value.environments === void 0 ||
       !("environments" in value) ||
       (Array.isArray(value.environments) &&
-        value.environments.every((unique_66, index) => check_80(unique_66))) ||
+        value.environments.every((unique_67, index) => check_82(unique_67))) ||
       (value.environments === null &&
         (!Array.isArray(value.environments) ||
-          value.environments.every((unique_68, index) => check_80(unique_68))))) &&
+          value.environments.every((unique_69, index) => check_82(unique_69))))) &&
     typeof value.ephemeral == "boolean" &&
     (value.extra === void 0 ||
       !("extra" in value) ||
-      check_81(value.extra) ||
+      check_83(value.extra) ||
       value.extra === null) &&
     (value.forkedFromId === void 0 ||
       !("forkedFromId" in value) ||
@@ -1951,9 +1973,9 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
       value.forkedFromId === null) &&
     (value.gitInfo === void 0 ||
       !("gitInfo" in value) ||
-      check_82(value.gitInfo) ||
+      check_84(value.gitInfo) ||
       value.gitInfo === null) &&
-    (value.historyMode === void 0 || !("historyMode" in value) || check_83(value.historyMode)) &&
+    (value.historyMode === void 0 || !("historyMode" in value) || check_85(value.historyMode)) &&
     typeof value.id == "string" &&
     (value.model === void 0 ||
       !("model" in value) ||
@@ -1988,7 +2010,7 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
       (value.recencyAt === null && (typeof value.recencyAt != "string" || !0))) &&
     (value.section === void 0 ||
       !("section" in value) ||
-      check_84(value.section) ||
+      check_86(value.section) ||
       value.section === null) &&
     (value.sectionEnteredAt === void 0 ||
       !("sectionEnteredAt" in value) ||
@@ -1996,29 +2018,29 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
         (typeof value.sectionEnteredAt != "string" || !0)) ||
       (value.sectionEnteredAt === null && (typeof value.sectionEnteredAt != "string" || !0))) &&
     typeof value.sessionId == "string" &&
-    check_86(value.source) &&
-    check_90(value.status) &&
+    check_88(value.source) &&
+    check_92(value.status) &&
     (value.threadSource === void 0 ||
       !("threadSource" in value) ||
-      check_92(value.threadSource) ||
+      check_94(value.threadSource) ||
       value.threadSource === null) &&
     Array.isArray(value.turns) &&
-    value.turns.every((unique_73, index) => check_29(unique_73)) &&
+    value.turns.every((unique_74, index) => check_29(unique_74)) &&
     Number.isInteger(value.updatedAt) &&
     (typeof value.updatedAt != "string" || !0),
-  check_80 = (value) =>
+  check_82 = (value) =>
     typeof value == "object" &&
     value !== null &&
     !Array.isArray(value) &&
     "cwd" in value &&
     "environmentId" in value &&
     "runtimeWorkspaceRoots" in value &&
-    check_52(value.cwd) &&
+    check_38(value.cwd) &&
     typeof value.environmentId == "string" &&
     Array.isArray(value.runtimeWorkspaceRoots) &&
-    value.runtimeWorkspaceRoots.every((unique_67, index) => check_52(unique_67)),
-  check_81 = (value) => typeof value == "object" && value !== null && !Array.isArray(value),
-  check_82 = (value) =>
+    value.runtimeWorkspaceRoots.every((unique_68, index) => check_38(unique_68)),
+  check_83 = (value) => typeof value == "object" && value !== null && !Array.isArray(value),
+  check_84 = (value) =>
     typeof value == "object" &&
     value !== null &&
     !Array.isArray(value) &&
@@ -2034,8 +2056,8 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
       !("sha" in value) ||
       typeof value.sha == "string" ||
       value.sha === null),
-  check_83 = (value) => typeof value == "string" && (value === "legacy" || value === "paginated"),
-  check_84 = (value) =>
+  check_85 = (value) => typeof value == "string" && (value === "legacy" || value === "paginated"),
+  check_86 = (value) =>
     typeof value == "object" &&
     value !== null &&
     !Array.isArray(value) &&
@@ -2043,11 +2065,11 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
     "name" in value &&
     (value.appearance === void 0 ||
       !("appearance" in value) ||
-      check_85(value.appearance) ||
+      check_87(value.appearance) ||
       value.appearance === null) &&
     typeof value.id == "string" &&
     typeof value.name == "string",
-  check_85 = (value) =>
+  check_87 = (value) =>
     typeof value == "object" &&
     value !== null &&
     !Array.isArray(value) &&
@@ -2059,7 +2081,7 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
       !("icon" in value) ||
       typeof value.icon == "string" ||
       value.icon === null),
-  check_86 = (value) =>
+  check_88 = (value) =>
     [
       typeof value == "object" &&
         value !== null &&
@@ -2072,15 +2094,15 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
         !Array.isArray(value) &&
         "subAgent" in value &&
         Object.getOwnPropertyNames(value).length === 1 &&
-        check_87(value.subAgent),
+        check_89(value.subAgent),
       typeof value == "string" &&
         (value === "cli" ||
           value === "vscode" ||
           value === "exec" ||
           value === "appServer" ||
           value === "unknown"),
-    ].reduce((result, unique_69, _) => (unique_69 === !0 ? result + 1 : result), 0) === 1,
-  check_87 = (value) =>
+    ].reduce((result, unique_70, _) => (unique_70 === !0 ? result + 1 : result), 0) === 1,
+  check_89 = (value) =>
     [
       typeof value == "object" &&
         value !== null &&
@@ -2098,7 +2120,7 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
           value.thread_spawn.agent_nickname === null) &&
         (value.thread_spawn.agent_path === void 0 ||
           !("agent_path" in value.thread_spawn) ||
-          check_88(value.thread_spawn.agent_path) ||
+          check_90(value.thread_spawn.agent_path) ||
           value.thread_spawn.agent_path === null) &&
         (value.thread_spawn.agent_role === void 0 ||
           !("agent_role" in value.thread_spawn) ||
@@ -2106,7 +2128,7 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
           value.thread_spawn.agent_role === null) &&
         Number.isInteger(value.thread_spawn.depth) &&
         (typeof value.thread_spawn.depth != "string" || !0) &&
-        check_89(value.thread_spawn.parent_thread_id),
+        check_91(value.thread_spawn.parent_thread_id),
       typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
@@ -2115,10 +2137,10 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
         typeof value.other == "string",
       typeof value == "string" &&
         (value === "review" || value === "compact" || value === "memory_consolidation"),
-    ].reduce((result, unique_70, _) => (unique_70 === !0 ? result + 1 : result), 0) === 1,
-  check_88 = (value) => typeof value == "string",
-  check_89 = (value) => typeof value == "string",
-  check_90 = (value) =>
+    ].reduce((result, unique_71, _) => (unique_71 === !0 ? result + 1 : result), 0) === 1,
+  check_90 = (value) => typeof value == "string",
+  check_91 = (value) => typeof value == "string",
+  check_92 = (value) =>
     [
       typeof value == "object" &&
         value !== null &&
@@ -2144,14 +2166,14 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
         "activeFlags" in value &&
         "type" in value &&
         Array.isArray(value.activeFlags) &&
-        value.activeFlags.every((unique_72, index) => check_91(unique_72)) &&
+        value.activeFlags.every((unique_73, index) => check_93(unique_73)) &&
         typeof value.type == "string" &&
         value.type === "active",
-    ].reduce((result, unique_71, _) => (unique_71 === !0 ? result + 1 : result), 0) === 1,
-  check_91 = (value) =>
-    typeof value == "string" && (value === "waitingOnApproval" || value === "waitingOnUserInput"),
-  check_92 = (value) => typeof value == "string",
+    ].reduce((result, unique_72, _) => (unique_72 === !0 ? result + 1 : result), 0) === 1,
   check_93 = (value) =>
+    typeof value == "string" && (value === "waitingOnApproval" || value === "waitingOnUserInput"),
+  check_94 = (value) => typeof value == "string",
+  check_95 = (value) =>
     typeof value == "object" &&
     value !== null &&
     !Array.isArray(value) &&
@@ -2172,11 +2194,11 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
     (value.disabledPluginIds === void 0 ||
       !("disabledPluginIds" in value) ||
       (Array.isArray(value.disabledPluginIds) &&
-        value.disabledPluginIds.every((unique_74, index) => typeof unique_74 == "string"))) &&
+        value.disabledPluginIds.every((unique_75, index) => typeof unique_75 == "string"))) &&
     (value.instructionSources === void 0 ||
       !("instructionSources" in value) ||
       (Array.isArray(value.instructionSources) &&
-        value.instructionSources.every((unique_75, index) => check_52(unique_75)))) &&
+        value.instructionSources.every((unique_76, index) => check_38(unique_76)))) &&
     (value.isolatedDynamicTools === void 0 ||
       !("isolatedDynamicTools" in value) ||
       typeof value.isolatedDynamicTools == "boolean") &&
@@ -2184,7 +2206,7 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
     typeof value.modelProvider == "string" &&
     (value.multiAgentMode === void 0 ||
       !("multiAgentMode" in value) ||
-      check_76(value.multiAgentMode)) &&
+      check_78(value.multiAgentMode)) &&
     (value.reasoningEffort === void 0 ||
       !("reasoningEffort" in value) ||
       check_14(value.reasoningEffort) ||
@@ -2192,14 +2214,14 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
     (value.runtimeWorkspaceRoots === void 0 ||
       !("runtimeWorkspaceRoots" in value) ||
       (Array.isArray(value.runtimeWorkspaceRoots) &&
-        value.runtimeWorkspaceRoots.every((unique_76, index) => check_27(unique_76)))) &&
-    check_77(value.sandbox) &&
+        value.runtimeWorkspaceRoots.every((unique_77, index) => check_27(unique_77)))) &&
+    check_79(value.sandbox) &&
     (value.serviceTier === void 0 ||
       !("serviceTier" in value) ||
       typeof value.serviceTier == "string" ||
       value.serviceTier === null) &&
-    check_79(value.thread),
-  check_94 = (value) =>
+    check_81(value.thread),
+  check_96 = (value) =>
     typeof value == "object" &&
     value !== null &&
     !Array.isArray(value) &&
@@ -2207,7 +2229,7 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
     "turn" in value &&
     typeof value.threadId == "string" &&
     check_29(value.turn),
-  check_95 = (value) =>
+  check_97 = (value) =>
     typeof value == "object" &&
     value !== null &&
     !Array.isArray(value) &&
@@ -2217,9 +2239,9 @@ var External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
   isCodexErrorNotification = (value) => check_2(value),
   isCodexModelListResponse = (value) => check_8(value),
   isCodexThreadResumeResponse = (value) => check_20(value),
-  isCodexThreadStartResponse = (value) => check_93(value),
-  isCodexTurnCompletedNotification = (value) => check_94(value),
-  isCodexTurnStartResponse = (value) => check_95(value);
+  isCodexThreadStartResponse = (value) => check_95(value),
+  isCodexTurnCompletedNotification = (value) => check_96(value),
+  isCodexTurnStartResponse = (value) => check_97(value);
 export {
   isCodexDynamicToolCallParams,
   isCodexErrorNotification,
