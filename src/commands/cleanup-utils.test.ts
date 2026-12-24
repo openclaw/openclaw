@@ -848,9 +848,7 @@ describe("cleanup path removals", () => {
 
     const removed = await fixture.remove({}, { preserveInstallation: "service" });
 
-    expect(fixture.runtime.error.mock.calls.map(([message]) => String(message)).join("\n")).toBe(
-      "",
-    );
+    expect(fixture.runtime.error).not.toHaveBeenCalled();
     expect(removed).toBe(true);
     await expect(fs.access(launcher)).resolves.toBeUndefined();
     await expect(fs.access(node)).resolves.toBeUndefined();
