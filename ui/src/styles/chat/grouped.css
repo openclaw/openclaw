@@ -2210,9 +2210,10 @@ button.chat-reply-attribution__target:disabled {
 .chat-spoken-response {
   position: relative;
   box-sizing: border-box;
-  width: fit-content;
+  width: 100%;
   max-width: 100%;
-  padding: 10px 14px;
+  padding: 9px 13px;
+  border: 1px dashed var(--danger);
   border-radius: 16px;
   background: color-mix(in srgb, var(--accent) 7%, transparent);
   font-size: var(--chat-text-size);
