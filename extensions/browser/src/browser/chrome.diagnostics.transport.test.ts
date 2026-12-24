@@ -8,7 +8,11 @@ import { WebSocketServer } from "openclaw/plugin-sdk/websocket-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { listenOnLoopback } from "../../../test-support/hanging-loopback-server.js";
 import * as cdpHelpers from "./cdp.helpers.js";
-import { diagnoseChromeCdp, renderCdpResolverCause } from "./chrome.diagnostics.js";
+import {
+  diagnoseChromeCdp,
+  renderCdpPolicyTarget,
+  renderCdpResolverCause,
+} from "./chrome.diagnostics.js";
 import * as chrome from "./chrome.js";
 import { BrowserCdpEndpointBlockedError } from "./errors.js";
 import { createBrowserRouteContext } from "./server-context.js";
@@ -366,9 +370,50 @@ describe("Chrome CDP diagnostic transport", () => {
         policyReason: "blocklist",
         discoveryPhase: true,
       });
+      expect(blocked.ok).toBe(false);
+      if (!blocked.ok) {
+        expect(blocked.redirectDestination).toBe("blocked-destination.example");
+      }
     } finally {
       await fixture.close();
     }
+  });
+
+  it("marks a private-range redirect denial without a destination hostname", async () => {
+    const fixture = await startCdpFixture({
+      denyWith: "redirect-to",
+      redirectTo: "http://localhost:19225/json/version",
+    });
+    try {
+      const blocked = await diagnoseChromeCdp(fixture.url, 4_000, 1_000, {});
+      expect(blocked).toMatchObject({
+        ok: false,
+        code: "ssrf_blocked",
+        policyReason: "private",
+        discoveryPhase: true,
+      });
+      expect(blocked.ok).toBe(false);
+      if (!blocked.ok) {
+        // The private-range guard message names no hostname.
+        expect(blocked.redirectDestination).toBeUndefined();
+      }
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it("extracts the destination from an allowlist denial message", () => {
+    const error = new Error(
+      "browser endpoint blocked by policy: Domain policy: Blocked hostname (not in allowlist): " +
+        "blocked-destination.example. Permitted hostname patterns: allowed.example.",
+    );
+    expect(renderCdpPolicyTarget(error)).toBe("blocked-destination.example");
+    expect(
+      renderCdpPolicyTarget(
+        new Error("Blocked hostname or private/internal/special-use IP address"),
+      ),
+    ).toBeUndefined();
+    expect(renderCdpPolicyTarget(new Error("blocked: host:8080. review"))).toBeUndefined();
   });
 
   it("cancels discovery through the default-profile context", async () => {

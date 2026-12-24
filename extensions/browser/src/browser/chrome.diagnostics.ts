@@ -344,7 +344,7 @@ export function renderCdpPolicyTarget(error: unknown): string | undefined {
       continue;
     }
     const blocklistMatch = candidate.message.match(
-      /(?:configured blocklist|not in allowlist): ([^\s.]+(?:\.[^\s.]+)*)/,
+      /(?:configured blocklist|not in allowlist)\)?: ((?:[A-Za-z0-9-]+\.)+[A-Za-z0-9-]+)/,
     );
     if (blocklistMatch?.[1]) {
       return blocklistMatch[1];
@@ -465,7 +465,11 @@ export async function diagnoseChromeCdp(
     return {
       ...failure(classified.code, classified.message, undefined, err),
       ...(discoveryClassification.kind === "policy-blocked"
-        ? { policyReason: discoveryClassification.reason, discoveryPhase: true as const }
+        ? {
+            policyReason: discoveryClassification.reason,
+            discoveryPhase: true as const,
+            redirectDestination: renderCdpPolicyTarget(err),
+          }
         : {}),
       ...(discoveryClassification.kind === "dns"
         ? { dnsTerminal: discoveryClassification.terminal, discoveryPhase: true as const }
