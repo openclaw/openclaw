@@ -83,8 +83,11 @@ async function planFetchRepair(
   config: OpenClawConfig,
   env: NodeJS.ProcessEnv,
   writer: string | null | undefined,
-  fresh = false,
-  managedPreflight = false,
+  {
+    fresh = false,
+    managedPreflight = false,
+    retainedWithoutConfig = false,
+  }: { fresh?: boolean; managedPreflight?: boolean; retainedWithoutConfig?: boolean } = {},
 ): Promise<Decision> {
   const fetch = config.tools?.web?.fetch;
   const saved = normalizeLowercaseStringOrEmpty(fetch?.provider);
@@ -109,7 +112,7 @@ async function planFetchRepair(
     (state === VERSION || (!state && touched === VERSION));
   const oldWriter = state !== VERSION && isLegacy(state);
   const historical = oldWriter || isLegacy(touched);
-  if (!collision && !historical && !saved) {
+  if (!collision && !historical && !saved && !retainedWithoutConfig) {
     return fresh ? "complete" : undefined;
   }
   if (disabled) {
@@ -210,8 +213,12 @@ export async function webFetchRepairRefusal(
   env: NodeJS.ProcessEnv,
   writer?: string | null,
   onNotice?: (message: string) => void,
+  retainedWithoutConfig = false,
 ) {
-  const plan = await planFetchRepair(config, env, writer, false, Boolean(onNotice));
+  const plan = await planFetchRepair(config, env, writer, {
+    managedPreflight: Boolean(onNotice),
+    retainedWithoutConfig,
+  });
   if (!plan || plan === "complete") {
     return undefined;
   }
@@ -228,7 +235,7 @@ export async function preserveLegacyWebFetchProvider(
   writer?: string | null,
   fresh = false,
 ): Promise<{ config: OpenClawConfig; changes: string[]; warnings?: string[] }> {
-  const plan = await planFetchRepair(config, env, writer, fresh);
+  const plan = await planFetchRepair(config, env, writer, { fresh });
   if (!plan) {
     return { config, changes: [] };
   }

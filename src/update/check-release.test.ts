@@ -213,6 +213,57 @@ it("holds a search-scoped fetch credential when there is no prior search-only de
   expect(await fs.readFile(configPath, "utf8")).toBe(raw);
 });
 
+it.each([
+  ["database", true, false],
+  ["database", false, true],
+  ["session file", true, false],
+  ["session file", false, true],
+  ["empty", true, true],
+] as const)(
+  "checks retained %s when the root is missing (keyed: %s, admitted: %s)",
+  async (kind, keyed, admitted) => {
+    await fs.unlink(configPath);
+    const database = path.join(root, "state", "openclaw.sqlite");
+    if (kind === "database") {
+      const { openOpenClawStateDatabase } = await import("../state/openclaw-state-db.js");
+      const { closeOpenClawStateDatabaseAsync } =
+        await import("../state/openclaw-state-db-cache.js");
+      openOpenClawStateDatabase({ env: process.env })
+        .db.prepare("UPDATE schema_meta SET app_version=? WHERE meta_key='primary'")
+        .run("2026.12.19");
+      await closeOpenClawStateDatabaseAsync();
+    } else if (kind === "session file") {
+      const dir = path.join(root, "agents", "main", "sessions");
+      await fs.mkdir(dir, { recursive: true });
+      await fs.writeFile(path.join(dir, "sessions.json"), "{}");
+    }
+    vi.stubEnv("READER_API_KEY", keyed ? "synthetic" : undefined);
+    const providers = vi
+      .spyOn(fetchProviders, "resolvePluginWebFetchProvidersAsync")
+      .mockResolvedValue([
+        createWebFetchTestProvider({
+          id: "reader",
+          pluginId: "reader",
+          credentialPath: "plugins.entries.reader.config.apiKey",
+        }),
+      ]);
+    onTestFinished(() => providers.mockRestore());
+    const result = await checkRelease();
+    expect(result.ok).toBe(admitted);
+    if (!admitted) {
+      expect(result.reason).toMatch(/config set tools.web.fetch.provider reader.*config unset/is);
+    } else {
+      expect(result.warnings?.some((w) => w.code === "web-fetch-provider-unverified")).toBe(
+        kind !== "empty",
+      );
+    }
+    await expect(fs.stat(configPath)).rejects.toMatchObject({ code: "ENOENT" });
+    if (kind !== "database") {
+      await expect(fs.stat(database)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+  },
+);
+
 it.each([undefined, "missing-reader"])(
   "refuses an unproved equal writer build with saved provider %s",
   async (saved) => {

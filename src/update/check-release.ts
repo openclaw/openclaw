@@ -122,7 +122,10 @@ export async function checkRelease(): Promise<CheckReleaseResult> {
       }
       config = projected;
     }
-    const { metadataRows, stateAppVersion } = await preflightStateUpgrade(env, config);
+    const { metadataRows, stateAppVersion, targets, legacySources } = await preflightStateUpgrade(
+      env,
+      config,
+    );
     return await withPluginCache(createPluginCache(), async () => {
       const activateDiscovery = await prepareBundledDiscoveryMode(env, async () =>
         metadataRows.find((row) => row.state_key === "plugins.bundledDiscovery"),
@@ -132,11 +135,13 @@ export async function checkRelease(): Promise<CheckReleaseResult> {
         metadataRows.find((row) => row.state_key === "plugins.installedIndex"),
       );
       return withArtifactPreservingStateReads(async () => {
-        const edit =
-          raw &&
-          (await webFetchRepairRefusal(config, env, stateAppVersion ?? null, (message) =>
-            warnings.push({ code: "web-fetch-provider-unverified", message }),
-          ));
+        const edit = await webFetchRepairRefusal(
+          config,
+          env,
+          stateAppVersion ?? null,
+          (message) => warnings.push({ code: "web-fetch-provider-unverified", message }),
+          !raw && (targets.length > 0 || legacySources === true),
+        );
         if (edit) {
           return refuse(edit);
         }

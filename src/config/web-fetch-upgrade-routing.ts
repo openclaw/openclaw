@@ -4,7 +4,7 @@ export function isVerifiedFreshFetchSource(
   snapshot: ConfigFileSnapshot,
   state?: { targets?: readonly unknown[]; legacySources?: boolean },
 ) {
-  return snapshot.valid && state?.targets?.length === 0 && !state.legacySources;
+  return snapshot.valid && state?.targets?.length === 0 && state.legacySources === false;
 }
 
 export function completeWebFetchProviderMigration(config: OpenClawConfig): OpenClawConfig {

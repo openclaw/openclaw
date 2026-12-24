@@ -563,11 +563,12 @@ it.each([
       source === "session-index" ? "{}" : '{"type":"session","id":"synthetic"}\n',
     );
   }
-  const { targets } = await discoverDatabases(
+  const { targets, legacySources } = await discoverDatabases(
     root,
     { agents: { entries: { main: {}, pending: {} } } },
     { OPENCLAW_STATE_DIR: root },
   );
+  expect(legacySources).toBe(true);
   expect(targets).toEqual(
     expect.arrayContaining([
       expect.objectContaining({
