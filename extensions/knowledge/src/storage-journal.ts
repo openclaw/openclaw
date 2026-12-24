@@ -5,6 +5,7 @@ import {
   runSqliteImmediateTransactionSync,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { Check } from "typebox/value";
+import { parseDocument } from "yaml";
 import type { VaultAccess } from "./access.js";
 import type { AttachInput } from "./attachment-contract.js";
 import { attachChunks } from "./attachments.js";
@@ -395,8 +396,17 @@ export class StorageJournal extends StorageBase {
       if (!row) {
         return { raw: null, content: null };
       }
-      const page = textWindow(String(row.raw), input.offset, input.maxChars);
-      return { raw: page.text, content: page.content };
+      const raw = String(row.raw),
+        page = textWindow(raw, input.offset, input.maxChars),
+        frontmatter = input.offset
+          ? null
+          : /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(raw),
+        title = frontmatter && parseDocument(frontmatter[1]!).get("title");
+      return {
+        raw: page.text,
+        content: page.content,
+        ...(typeof title === "string" ? { title } : {}),
+      };
     });
     access.assertCurrent();
     return result;
