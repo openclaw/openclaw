@@ -9398,7 +9398,6 @@ class ChatController internal constructor(
             setOf("succeedsParent", "parentSessionKey", "emitCommandHooks", "sidebarRoot")
           }
 
-          // Without placement support the chat still inherits settings, but stays nested.
           isOlderGateway && "sidebarRoot" in params && message.contains("sidebarRoot") -> {
             setOf("sidebarRoot")
           }

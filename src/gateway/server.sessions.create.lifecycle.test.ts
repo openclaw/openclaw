@@ -754,8 +754,7 @@ test.each([
           parentSessionKey: parentKey,
           emitCommandHooks: true,
           succeedsParent: false,
-          sidebarRoot: true,
-          ...(worktree ? { worktree: true, worktreeSource: "empty" } : {}),
+          ...(worktree ? { worktree: true, worktreeSource: "empty" } : { sidebarRoot: true }),
         },
         adminClient(),
       );

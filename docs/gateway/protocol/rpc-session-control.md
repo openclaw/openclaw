@@ -181,7 +181,7 @@ If the call returns `UNAVAILABLE`, you are not subscribed; retry.
 | `fork: true` with `parentSessionKey`       | Copies the selected history into an independent child.                                                                                                                                                    |
 | `surface`                                  | `"side-chat"` for a fork used as background history, or `"plugin-dock"` for a plugin dock. Saved as `createdSurface`; grants no access.                                                                   |
 | `emitCommandHooks: true`, `succeedsParent` | With `parentSessionKey`: `succeedsParent: true` ends the parent with `session_end`; `false` keeps it and emits only `session_start`. Omitted keeps the legacy rollover. A fork cannot succeed its parent. |
-| `sidebarRoot: true` | Places a new session at the sidebar top level. A `parentSessionKey` still supplies inherited settings and hooks. Ignored when adopting an existing session. |
+| `sidebarRoot: true`                        | Places a new session at the sidebar top level; `parentSessionKey` still supplies inherited settings and hooks. Refused for a hidden subagent run; ignored when adopting an existing session.              |
 | `idempotencyKey`                           | Replays the same creation for five minutes. See below.                                                                                                                                                    |
 
 - If the session is created but its first message is refused, the result has `runStarted: false` and `runError`. Keep the prompt and send it to the returned key.

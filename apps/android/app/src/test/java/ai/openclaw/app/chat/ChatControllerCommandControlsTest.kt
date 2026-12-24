@@ -12,6 +12,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
@@ -314,76 +315,46 @@ class ChatControllerCommandControlsTest {
     }
 
   @Test
-  fun startNewChatRetriesWithoutParentLifecycleAgainstOlderGateway() =
+  fun startNewChatRetriesWithoutFieldsOlderGatewayLacks() =
     runTest {
-      var createCalls = 0
-      val (controller, requests) =
-        chatControllerTestSetup {
-          respond("sessions.create") { paramsJson ->
-            createCalls += 1
-            if (createCalls == 1) {
-              throw GatewayRequestRejected(
-                ErrorShape(
-                  code = "INVALID_REQUEST",
-                  message =
-                    "invalid sessions.create params: at root: unexpected property 'succeedsParent'; at root: unexpected property 'sidebarRoot'",
-                ),
-              )
+      for ((unsupported, dropped) in listOf(
+        listOf("succeedsParent", "sidebarRoot") to
+          setOf("succeedsParent", "parentSessionKey", "emitCommandHooks", "sidebarRoot"),
+        listOf("sidebarRoot") to setOf("sidebarRoot"),
+      )) {
+        var createCalls = 0
+        val (controller, requests) =
+          chatControllerTestSetup {
+            respond("sessions.create") {
+              createCalls += 1
+              if (createCalls == 1) {
+                val details = unsupported.joinToString("; ") { "at root: unexpected property '$it'" }
+                throw GatewayRequestRejected(
+                  ErrorShape(code = "INVALID_REQUEST", message = "invalid sessions.create params: $details"),
+                )
+              }
+              """{"ok":true,"key":"agent:main:dashboard:fresh"}"""
             }
-            """{"ok":true,"key":"agent:main:dashboard:fresh"}"""
+            respond("chat.history", """{"sessionId":"fresh-session","messages":[]}""")
+            respond("health", "{}")
+            respond("sessions.list", """{"sessions":[]}""")
           }
-          respond("chat.history", """{"sessionId":"fresh-session","messages":[]}""")
-          respond("health", "{}")
-          respond("sessions.list", """{"sessions":[]}""")
-        }
-      controller.handleGatewayEvent("health", null)
-      controller.load("main")
-      advanceUntilIdle()
+        controller.handleGatewayEvent("health", null)
+        controller.load("main")
+        advanceUntilIdle()
 
-      assertTrue(controller.startNewChatAwait())
+        assertTrue(controller.startNewChatAwait())
 
-      val creates = requests.filter { it.first == "sessions.create" }
-      assertEquals(2, creates.size)
-      assertTrue(creates[0].second.orEmpty().contains("\"succeedsParent\":false"))
-      assertEquals(false, creates[1].second.orEmpty().contains("\"succeedsParent\""))
-      assertEquals(false, creates[1].second.orEmpty().contains("\"parentSessionKey\""))
-      assertEquals(false, creates[1].second.orEmpty().contains("\"emitCommandHooks\""))
-      assertFalse(creates[1].second.orEmpty().contains("sidebarRoot"))
-      assertTrue(creates[1].second.orEmpty().contains("\"agentId\":\"main\""))
-      assertFalse(creates.any { it.second.orEmpty().contains("\"label\"") })
-      assertEquals("agent:main:dashboard:fresh", controller.sessionKey.value)
-    }
-
-  @Test
-  fun startNewChatKeepsParentWhenGatewayOnlyLacksPlacement() =
-    runTest {
-      val (controller, requests) =
-        chatControllerTestSetup {
-          respond("sessions.create") { paramsJson ->
-            if (paramsJson.orEmpty().contains("sidebarRoot")) {
-              throw GatewayRequestRejected(
-                ErrorShape(
-                  code = "INVALID_REQUEST",
-                  message = "invalid sessions.create params: at root: unexpected property 'sidebarRoot'",
-                ),
-              )
-            }
-            """{"ok":true,"key":"agent:main:dashboard:fresh"}"""
-          }
-          respond("chat.history", """{"sessionId":"fresh-session","messages":[]}""")
-          respond("health", "{}")
-          respond("sessions.list", """{"sessions":[]}""")
-        }
-      controller.handleGatewayEvent("health", null)
-      controller.load("main")
-      advanceUntilIdle()
-
-      assertTrue(controller.startNewChatAwait())
-
-      val retry = requests.last { it.first == "sessions.create" }.second.orEmpty()
-      assertTrue(retry.contains("\"parentSessionKey\":\"main\""))
-      assertTrue(retry.contains("\"succeedsParent\":false"))
-      assertEquals("agent:main:dashboard:fresh", controller.sessionKey.value)
+        val creates =
+          requests
+            .filter { it.first == "sessions.create" }
+            .map { Json.parseToJsonElement(it.second.orEmpty()).jsonObject }
+        assertEquals(2, creates.size)
+        assertTrue(creates[0].keys.containsAll(dropped + "agentId"))
+        assertFalse("label" in creates[0])
+        assertEquals(creates[0].filterKeys { it !in dropped }, creates[1].toMap())
+        assertEquals("agent:main:dashboard:fresh", controller.sessionKey.value)
+      }
     }
 
   @Test
