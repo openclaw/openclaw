@@ -122,6 +122,20 @@ it.each([
   { plugins: { deny: [provider] } },
   { tools: { profile: "coding" } },
   { tools: { deny: ["computer"] } },
+  {
+    agents: { defaults: { model: "fixture/vision" } },
+    tools: { byProvider: { fixture: { deny: ["computer"] } } },
+  },
+  {
+    agents: {
+      entries: {
+        main: {
+          model: "fixture/vision",
+          tools: { byProvider: { "fixture/vision": { profile: "minimal" } } },
+        },
+      },
+    },
+  },
 ] satisfies OpenClawConfig[])("does not override policy: %j", async (config) => {
   await fixture(config, async ({ attempt, read, check }) => {
     await attempt(["allow"]);

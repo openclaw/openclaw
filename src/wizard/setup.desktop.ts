@@ -165,12 +165,27 @@ export async function setupGatewayDesktop(params: {
   const { isToolAllowedByPolicies } = await import("../agents/tool-policy-match.js");
   const { mergeAlsoAllowPolicy, resolveToolProfilePolicy } =
     await import("../agents/tool-policy.js");
-  const policy = resolveEffectiveToolPolicy({ config: current, agentId: params.agentId });
+  const { resolveSessionAgentId } = await import("../agents/agent-scope.js");
+  const { resolveDefaultModelForAgent } = await import("../agents/model-selection-config.js");
+  const agentId = resolveSessionAgentId({ config: current, agentId: params.agentId });
+  const model = resolveDefaultModelForAgent({ cfg: current, agentId });
+  const policy = resolveEffectiveToolPolicy({
+    config: current,
+    agentId,
+    modelProvider: model?.provider,
+    modelId: model?.model,
+  });
   if (
     !isToolAllowedByPolicies("computer", [
       policy.globalPolicy,
+      policy.globalProviderPolicy,
       policy.agentPolicy,
+      policy.agentProviderPolicy,
       mergeAlsoAllowPolicy(resolveToolProfilePolicy(policy.profile), policy.profileAlsoAllow),
+      mergeAlsoAllowPolicy(
+        resolveToolProfilePolicy(policy.providerProfile),
+        policy.providerProfileAlsoAllow,
+      ),
     ])
   ) {
     await prompter.note(
