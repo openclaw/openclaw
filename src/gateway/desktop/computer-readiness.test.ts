@@ -241,6 +241,11 @@ it.runIf(process.platform === "linux").each([
     const requests = f.requests();
     const entries = requests.filter((r) => r.params.action === "set_value");
     expect(entries).toHaveLength(writes);
+    if (fault === "between-writes") {
+      const read = requests.findLast((r) => r.params.action === "get_window_state");
+      expect(read?.signal?.aborted).toBe(false);
+      expect(() => read?.assertCurrent()).toThrow();
+    }
     for (const request of entries) {
       expect(request.params).toMatchObject({
         windowRef: "test",

@@ -95,7 +95,7 @@ export async function checkGatewayComputerReadiness(options: {
       const raw = await racePromiseWithAbortSignal(
         options.computer.invoke({
           ...request,
-          signal,
+          signal: x11 && params.action === "get_window_state" ? cancelled : signal,
           idempotencyKey: randomUUID(),
           params: { ...params, executionId },
         }),
