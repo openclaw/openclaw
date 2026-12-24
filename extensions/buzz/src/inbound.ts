@@ -305,6 +305,36 @@ export async function handleBuzzInbound(params: {
     },
   });
   if (result.dispatched) {
+    const dispatchResult = result.dispatchResult as
+      | {
+          queuedFinal?: boolean;
+          commandReply?: boolean;
+          observedReplyDelivery?: boolean;
+          noVisibleReplyFallbackDelivered?: boolean;
+          deliberateSilentTerminalReply?: boolean;
+          deferredToActiveRun?: string;
+          settledReceipt?: { anyVisibleDelivered?: boolean };
+          sessionMetadataChanges?: unknown[];
+          counts?: { final?: number; block?: number; tool?: number };
+        }
+      | undefined;
+    const hasEffect = Boolean(
+      dispatchResult?.queuedFinal ||
+      dispatchResult?.commandReply ||
+      dispatchResult?.observedReplyDelivery ||
+      dispatchResult?.noVisibleReplyFallbackDelivered ||
+      dispatchResult?.deliberateSilentTerminalReply ||
+      dispatchResult?.deferredToActiveRun ||
+      dispatchResult?.settledReceipt?.anyVisibleDelivered ||
+      (dispatchResult?.sessionMetadataChanges?.length ?? 0) > 0 ||
+      (dispatchResult?.counts &&
+        ((dispatchResult.counts.final ?? 0) > 0 ||
+          (dispatchResult.counts.block ?? 0) > 0 ||
+          (dispatchResult.counts.tool ?? 0) > 0)),
+    );
+    if (signal.aborted && !hasEffect) {
+      signal.throwIfAborted();
+    }
     const remaining = historyMap
       .get(historyKey)
       ?.filter((entry) => !consumedIds.has(entry.messageId));

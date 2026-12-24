@@ -464,8 +464,16 @@ export async function createBuzzRoomMembershipTracker(params: {
           );
         }
       };
+      let subscription: ReturnType<typeof openBuzzRelaySubscription> | undefined;
       const onAbort = () => finish(params.signal.reason);
       const timeout = setTimeout(() => {
+        if (signal.aborted) {
+          finish();
+          if (subscription && !subscription.closed) {
+            subscription.close("Buzz room archived");
+          }
+          return;
+        }
         const error = new Error(`Timed out loading Buzz room membership changes for ${channelId}`);
         finish(error);
         reportSystemEventError(error);
@@ -491,7 +499,7 @@ export async function createBuzzRoomMembershipTracker(params: {
         },
       ];
       try {
-        const subscription = openBuzzRelaySubscription(
+        subscription = openBuzzRelaySubscription(
           params.relay,
           filters,
           {
@@ -535,7 +543,7 @@ export async function createBuzzRoomMembershipTracker(params: {
           filters.map((filter) => Object.assign({}, filter, { "#h": [channelId] })),
         );
         room.close = () => {
-          if (settled && !subscription.closed) {
+          if (settled && subscription && !subscription.closed) {
             subscription.close("Buzz room archived");
           }
         };
@@ -935,7 +943,6 @@ export async function createBuzzRoomMembershipTracker(params: {
           reportDirectoryError(error);
         }
       }
-      // Live edits need a retry only when throttled. A grant may precede the restore metadata.
       if (params.signal.aborted || rooms.get(channelId) !== room || (room && !limit)) {
         return;
       }

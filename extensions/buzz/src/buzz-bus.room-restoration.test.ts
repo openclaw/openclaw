@@ -986,7 +986,7 @@ it.each(["live downgrade", "shutdown during reconciliation", "archive before EOS
   },
 );
 
-it.each(["closed", "missing EOSE", "archived without EOSE"] as const)(
+it.each(["closed", "missing EOSE"] as const)(
   "fails the account when restored room history is %s",
   async (failure) => {
     const bus = await startBus();
@@ -1003,15 +1003,6 @@ it.each(["closed", "missing EOSE", "archived without EOSE"] as const)(
       await vi.waitFor(() => expect(fatal).toHaveLength(1), { timeout: 11000 });
       expect(fatal[0]?.message).toContain("closed");
     } else {
-      if (failure === "archived without EOSE") {
-        publishArchive(skipped.roomId);
-        await bus.refreshDirectory();
-        expect(bus.directory.activeRoomIds()).toEqual([fixture.roomId]);
-        await restoreDirectoryRoom(bus, skipped.roomId);
-        await bus.sendText({ channelId: fixture.roomId, text: "healthy during restore" });
-        await bus.refreshDirectory();
-        expect(roomSubscriptionIds(skipped.roomId)).toHaveLength(1);
-      }
       expect(fatal).toEqual([]);
       await vi.advanceTimersByTimeAsync(10_000);
       expect(fatal).toHaveLength(1);
@@ -1025,6 +1016,26 @@ it.each(["closed", "missing EOSE", "archived without EOSE"] as const)(
   },
   15000,
 );
+
+it("retires an archived restoration without EOSE at timeout without failing healthy rooms", async () => {
+  const bus = await startBus();
+  await bus.sendText({ channelId: fixture.roomId, text: "restoration startup barrier" });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const history = fixture.pauseNextRoomHistory();
+  publishBotRole(skipped.roomId, "bot", skipped.createdAt + 1);
+  notifyBotMembership(skipped.roomId, 44100, skipped.createdAt + 1);
+  await history.started;
+  const [retiredSubId] = roomSubscriptionIds(skipped.roomId);
+  publishArchive(skipped.roomId);
+  await bus.refreshDirectory();
+  expect(bus.directory.activeRoomIds()).toEqual([fixture.roomId]);
+  expect(fatal).toEqual([]);
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(fatal).toEqual([]);
+  await bus.sendText({ channelId: fixture.roomId, text: "healthy room survives retired timeout" });
+  expect(fixture.hasSubscription(retiredSubId!)).toBe(false);
+  expect(fixture.authenticatedSessions()).toBe(1);
+}, 15000);
 
 it("fails startup when the bot is only a member in every active configured room", async () => {
   const initial = fixture.events.find((event) => event.kind === 39002)!;

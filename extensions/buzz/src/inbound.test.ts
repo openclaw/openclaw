@@ -266,7 +266,12 @@ it("commits a normally returning archived turn without dropping its replay claim
       archived,
     );
     await expect(plan.replyPipeline.typing.start()).rejects.toBe(archived);
-    return result;
+    return result.dispatched
+      ? {
+          ...result,
+          dispatchResult: { ...result.dispatchResult, commandReply: true as const },
+        }
+      : result;
   });
   await expect(
     receive(trigger("question", "/new"), { signal: room.signal }),
@@ -555,3 +560,52 @@ it.each([false, true])(
     expect(bodyForAgent.length).toBeLessThanOrEqual(4_000);
   },
 );
+
+it("rethrows room archive cancellation when dispatch returned without reply or side effects", async () => {
+  const abort = new AbortController();
+  const archivedError = new Error("Buzz room archived");
+  vi.mocked(runtime.channel.inbound.dispatch).mockImplementationOnce(async () => {
+    abort.abort(archivedError);
+    return {
+      admission: { kind: "dispatch" },
+      dispatched: true,
+      ctxPayload: {} as never,
+      routeSessionKey: "agent:main:buzz:group:buzz:room",
+      dispatchResult: {
+        queuedFinal: false,
+        counts: { tool: 0, block: 0, final: 0 },
+      },
+    };
+  });
+  await expect(
+    receive(
+      { id: "event-cancelled-question", mentionedPubkeys: [BOT_PUBLIC_KEY] },
+      { signal: abort.signal },
+    ),
+  ).rejects.toBe(archivedError);
+});
+
+it("settles normally when room archive happens after a command or reply already took effect", async () => {
+  const abort = new AbortController();
+  const archivedError = new Error("Buzz room archived");
+  vi.mocked(runtime.channel.inbound.dispatch).mockImplementationOnce(async () => {
+    abort.abort(archivedError);
+    return {
+      admission: { kind: "dispatch" },
+      dispatched: true,
+      ctxPayload: {} as never,
+      routeSessionKey: "agent:main:buzz:group:buzz:room",
+      dispatchResult: {
+        queuedFinal: false,
+        commandReply: true,
+        counts: { tool: 0, block: 0, final: 0 },
+      },
+    };
+  });
+  await expect(
+    receive(
+      { id: "event-applied-command", text: "/new", mentionedPubkeys: [BOT_PUBLIC_KEY] },
+      { signal: abort.signal },
+    ),
+  ).resolves.toBeUndefined();
+});
