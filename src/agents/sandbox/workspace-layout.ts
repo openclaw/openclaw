@@ -175,18 +175,26 @@ async function settleSandboxWorkspaceReplacement(
     if (!prepared.has(root)) {
       continue;
     }
-    const ready = await markRetainedSharedWorkspaceReplaced(
-      root,
-      params.guard,
-      params.assertCurrent ?? (() => {}),
-      params.config,
-    );
-    if (ready) {
-      const recovery = await sharedWorkspaceFilesRecoveryWarning({
-        rootDir: root,
-        workspaceDir: resolveSandboxWorkspaceDir(root, "shared"),
-      });
-      await captureSharedWorkspaceProgress().complete(root, recovery);
+    const progress = captureSharedWorkspaceProgress();
+    const finish = await progress.begin(root, "Checking existing sandboxes", {
+      preserveWarning: true,
+    });
+    try {
+      const ready = await markRetainedSharedWorkspaceReplaced(
+        root,
+        params.guard,
+        params.assertCurrent ?? (() => {}),
+        params.config,
+      );
+      if (ready) {
+        const recovery = await sharedWorkspaceFilesRecoveryWarning({
+          rootDir: root,
+          workspaceDir: resolveSandboxWorkspaceDir(root, "shared"),
+        });
+        await progress.complete(root, recovery);
+      }
+    } finally {
+      await finish();
     }
   }
 }
