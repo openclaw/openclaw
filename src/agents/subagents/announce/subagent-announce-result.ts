@@ -83,6 +83,7 @@ export async function readSubagentRunAnnounceResultUsing(
     text: capturedResult,
     ...(capturedResult && (!terminalReply || joinedResult) ? { turnTainted: true as const } : {}),
   };
+  const holdsCapturedResult = !terminalReply && Boolean(capturedResult);
   const isNonVisibleDisposition =
     terminalReply?.disposition === "silent" || terminalReply?.disposition === "empty";
   const continuationCustodyRequired =
@@ -123,7 +124,7 @@ export async function readSubagentRunAnnounceResultUsing(
     };
   }
   return {
-    ...(isNonVisibleDisposition || joinedResult || !answer
+    ...(isNonVisibleDisposition || joinedResult || holdsCapturedResult || !answer
       ? captured
       : { text: answer.text, turnTainted: answer.turnTainted }),
     isCurrent,
