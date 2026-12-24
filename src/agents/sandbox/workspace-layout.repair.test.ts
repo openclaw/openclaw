@@ -479,50 +479,50 @@ it.each(["first Files access", "resumed repair", "private access during discover
     const params = { config, assertCurrent: owner.assertCurrent };
     if (entrypoint !== "first Files access") {
       await migrateSharedWorkspaceFiles({ ...params, rootDir, workspaceDir });
-      const target = { key: "docker:test", globalArgs: [] };
-      const runtime = await registerRuntime({
-        kind: "container",
-        entry: {
-          containerName: "old-shared",
-          sessionKey: "shared",
-          backendId: "docker",
-          backendTarget: target,
-          workspaceDir: rootDir,
-          createdAtMs: 1,
-          lastUsedAtMs: 1,
-          image: "test",
-        },
+    }
+    const target = { key: "docker:test", globalArgs: [] };
+    const runtime = await registerRuntime({
+      kind: "container",
+      entry: {
+        containerName: "old-shared",
+        sessionKey: "shared",
+        backendId: "docker",
+        backendTarget: target,
+        workspaceDir: rootDir,
+        createdAtMs: 1,
+        lastUsedAtMs: 1,
+        image: "test",
+      },
+    });
+    if (entrypoint === "resumed repair") {
+      mocks.retire.mockImplementationOnce(() => removeRegistryEntry("old-shared"));
+    } else if (entrypoint === "private access during discovery") {
+      const id = "c".repeat(64);
+      await writeSharedWorkspaceMigration(runtime, {
+        ...createSharedWorkspaceMigration({
+          runtime,
+          engine: DOCKER_SANDBOX_ENGINE,
+          target,
+          id,
+          rootDir,
+        }),
+        phase: "retained",
+        retainedName: `openclaw-recovery-${id.slice(0, 40)}`,
+        retainedAtMs: 1,
       });
-      if (entrypoint === "resumed repair") {
-        mocks.retire.mockImplementationOnce(() => removeRegistryEntry("old-shared"));
-      } else {
-        const id = "c".repeat(64);
-        await writeSharedWorkspaceMigration(runtime, {
-          ...createSharedWorkspaceMigration({
-            runtime,
-            engine: DOCKER_SANDBOX_ENGINE,
-            target,
-            id,
-            rootDir,
-          }),
-          phase: "retained",
-          retainedName: `openclaw-recovery-${id.slice(0, 40)}`,
-          retainedAtMs: 1,
-        });
-        const actual = await vi.importActual<typeof import("./shared-workspace-retirement.js")>(
-          "./shared-workspace-retirement.js",
+      const actual = await vi.importActual<typeof import("./shared-workspace-retirement.js")>(
+        "./shared-workspace-retirement.js",
+      );
+      mocks.markReady.mockImplementation(async (root, guard, assertCurrent, currentConfig) => {
+        const ready = await actual.markRetainedSharedWorkspaceReplaced(
+          root,
+          guard,
+          assertCurrent,
+          currentConfig,
         );
-        mocks.markReady.mockImplementation(async (root, guard, assertCurrent, currentConfig) => {
-          const ready = await actual.markRetainedSharedWorkspaceReplaced(
-            root,
-            guard,
-            assertCurrent,
-            currentConfig,
-          );
-          await runSharedSandboxWorkspaceRepair(params);
-          return ready;
-        });
-      }
+        await runSharedSandboxWorkspaceRepair(params);
+        return ready;
+      });
     } else {
       mocks.markReady.mockResolvedValue(true);
     }
@@ -539,6 +539,7 @@ it.each(["first Files access", "resumed repair", "private access during discover
         );
         if (entrypoint === "first Files access") {
           await prepareSharedSandboxWorkspaceFileAccess(params, await selectSandbox(config));
+          expect(mocks.retire).toHaveBeenCalled();
         } else {
           await ensureSandboxWorkspaceLayout(
             { ...params, workspaceDir: path.join(state.root, "agent-workspace") },
