@@ -10,8 +10,15 @@ import { resolveJsoncOcPath } from "./jsonc/resolve.js";
 import type { JsonlAst } from "./jsonl/ast.js";
 import { appendJsonlOcPath as appendJsonlLine, setJsonlOcPath } from "./jsonl/edit.js";
 import { resolveJsonlOcPath } from "./jsonl/resolve.js";
-import type { OcPath } from "./oc-path.js";
-import { formatOcPath, isPattern, OcPathError, splitOcPathSlots } from "./oc-path.js";
+import {
+  formatOcPath,
+  isKeyedInsertion,
+  isPattern,
+  OcPathError,
+  splitOcPathSlots,
+  type InsertionMarker,
+  type OcPath,
+} from "./oc-path.js";
 import { parseMdItemKeyValue } from "./parse.js";
 import { resolveMdOcPath } from "./resolve.js";
 import { guardSentinel } from "./sentinel.js";
@@ -63,8 +70,10 @@ type SetOcPathOptions = {
 
 interface InsertionInfo {
   readonly parentPath: OcPath;
-  readonly marker: "+" | { kind: "keyed"; key: string } | { kind: "indexed"; index: number };
+  readonly marker: InsertionMarker;
 }
+
+const MD_FRONTMATTER_INSERTION_KEY = /^[a-zA-Z_][a-zA-Z0-9_-]*$/;
 
 function detectInsertion(path: OcPath, kind: OcAst["kind"]): InsertionInfo | null {
   const slot = path.field !== undefined ? "field" : path.item !== undefined ? "item" : "section";
@@ -105,51 +114,50 @@ export function resolveOcPath(ast: OcAst, path: OcPath): OcMatch | null {
   }
   const insertion = detectInsertion(path, ast.kind);
   if (insertion !== null) {
+    const { marker, parentPath } = insertion;
     if (ast.kind === "md") {
-      const p = insertion.parentPath;
-      if (p.section === undefined) {
-        return { kind: "insertion-point", container: "md-file", line: 1 };
+      if (parentPath.section === undefined) {
+        return marker === "+" ? { kind: "insertion-point", container: "md-file", line: 1 } : null;
       }
-      if (p.section === "[frontmatter]" && p.item === undefined && p.field === undefined) {
-        return { kind: "insertion-point", container: "md-frontmatter", line: 1 };
+      if (parentPath.item !== undefined || parentPath.field !== undefined) {
+        return null;
       }
-      if (p.item === undefined && p.field === undefined) {
-        const m = resolveMdOcPath(ast, p);
-        if (m === null || m.kind !== "block") {
-          return null;
-        }
-        return { kind: "insertion-point", container: "md-section", line: m.node.line };
+      if (parentPath.section === "[frontmatter]") {
+        return isKeyedInsertion(marker) && MD_FRONTMATTER_INSERTION_KEY.test(marker.key)
+          ? { kind: "insertion-point", container: "md-frontmatter", line: 1 }
+          : null;
       }
-      return null;
+      const match = marker === "+" ? resolveMdOcPath(ast, parentPath) : null;
+      return match?.kind === "block"
+        ? { kind: "insertion-point", container: "md-section", line: match.node.line }
+        : null;
     }
     if (ast.kind === "jsonc") {
-      return resolveJsoncInsertion(ast, insertion);
+      const target = resolveJsoncInsertion(ast, insertion);
+      return target?.container === (isKeyedInsertion(marker) ? "jsonc-object" : "jsonc-array")
+        ? target
+        : null;
     }
     if (ast.kind === "jsonl") {
-      if (insertion.parentPath.section !== undefined || insertion.marker !== "+") {
+      if (parentPath.section !== undefined || marker !== "+") {
         return null;
       }
       const lastLine = ast.lines.at(-1)?.line ?? 0;
       return { kind: "insertion-point", container: "jsonl-file", line: lastLine + 1 };
     }
-    const m = resolveYamlOcPath(ast, insertion.parentPath);
-    if (m === null) {
-      return null;
+
+    const match = resolveYamlOcPath(ast, parentPath);
+    const keyed = isKeyedInsertion(marker);
+    const kind = keyed ? "map" : "seq";
+    const container = keyed ? "yaml-map" : "yaml-seq";
+    if (match?.kind === "root") {
+      return (keyed ? isMap(ast.doc.contents) : isSeq(ast.doc.contents))
+        ? { kind: "insertion-point", container, line: 1 }
+        : null;
     }
-    if (m.kind === "root") {
-      const root = ast.doc.contents;
-      if (isMap(root)) {
-        return { kind: "insertion-point", container: "yaml-map", line: 1 };
-      }
-      if (isSeq(root)) {
-        return { kind: "insertion-point", container: "yaml-seq", line: 1 };
-      }
-      return null;
-    }
-    if (m.kind === "pair" || m.kind === "scalar") {
-      return null;
-    }
-    return { kind: "insertion-point", container: `yaml-${m.kind}`, line: yamlLine(ast, m.node) };
+    return match?.kind === kind
+      ? { kind: "insertion-point", container, line: yamlLine(ast, match.node) }
+      : null;
   }
 
   if (ast.kind === "md") {
@@ -393,11 +401,11 @@ function setMdInsertion(ast: MdAst, info: InsertionInfo, value: string): OcAst {
   }
 
   if (p.section === "[frontmatter]" && p.item === undefined && p.field === undefined) {
-    if (typeof info.marker !== "object" || info.marker.kind !== "keyed") {
+    if (!isKeyedInsertion(info.marker)) {
       throw new OcPathEditError("not-writable", "md frontmatter insertion requires +key");
     }
     const key = info.marker.key;
-    if (!/^[a-zA-Z_][a-zA-Z0-9_-]*$/.test(key)) {
+    if (!MD_FRONTMATTER_INSERTION_KEY.test(key)) {
       throw new OcPathEditError(
         "not-writable",
         "md frontmatter keys must start with an ASCII letter or underscore and contain only ASCII letters, digits, underscores, or hyphens",
@@ -479,14 +487,14 @@ function setJsoncInsertion(ast: JsoncAst, info: InsertionInfo, value: string): O
 
   const parsed = parseJsonInput(value, "jsonc insertion");
   if (containerMatch.container === "jsonc-array") {
-    if (typeof info.marker === "object" && info.marker.kind === "keyed") {
+    if (isKeyedInsertion(info.marker)) {
       throw new OcPathEditError("type-mismatch", "cannot insert by key into array");
     }
     const index = info.marker === "+" ? -1 : info.marker.index;
     return insertJsoncOcPath(ast, info.parentPath, index, parsed);
   }
 
-  if (typeof info.marker !== "object" || info.marker.kind !== "keyed") {
+  if (!isKeyedInsertion(info.marker)) {
     throw new OcPathEditError("type-mismatch", "jsonc object insertion requires +key");
   }
   return insertJsoncOcPath(ast, info.parentPath, info.marker.key, parsed);

@@ -26,6 +26,17 @@ function printable(s: string): string {
   return out;
 }
 
+export type InsertionMarker =
+  | "+"
+  | { kind: "keyed"; key: string }
+  | { kind: "indexed"; index: number };
+
+export function isKeyedInsertion(
+  marker: InsertionMarker,
+): marker is Extract<InsertionMarker, { kind: "keyed" }> {
+  return marker !== "+" && marker.kind === "keyed";
+}
+
 export interface OcPath {
   readonly file: string;
   readonly section?: string;
