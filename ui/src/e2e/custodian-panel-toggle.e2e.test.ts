@@ -335,12 +335,20 @@ suite.define(() => {
       await installMockGateway(page, {
         ...custodianScenario,
         sessions,
+        historyMessages: Array.from({ length: 30 }, (_, index) => ({
+          role: index % 2 ? "assistant" : "user",
+          content: `Schedule update ${index + 1}`,
+        })),
         featureMethods: [...(custodianScenario.featureMethods ?? []), "sessions.create"],
       });
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, WORK_SESSION_KEY));
       const draft = page.locator("main .agent-chat__composer-combobox textarea:visible");
       await expect.poll(() => draft.count()).toBe(1);
       await draft.fill("Keep the original schedule");
+      const latest = page.getByRole("button", { name: "Scroll to latest" });
+      await page.locator("main .chat-thread:visible").hover();
+      await page.mouse.wheel(0, -600);
+      await latest.waitFor();
       await evaluateControlUiContext(
         page,
         (context, sessionKey) =>
@@ -350,6 +358,7 @@ suite.define(() => {
       const sheet = page.locator(".assistant-panel");
       await sheet.getByRole("button", { name: "Card", exact: true }).waitFor();
       expect((await sheet.boundingBox())?.width).toBe(viewport.width);
+      expect(await latest.count()).toBe(0);
       await sheet.getByRole("button", { name: "Ask OpenClaw", exact: true }).click();
       await sheet.getByText("Channel repaired.").waitFor();
       await page.setViewportSize({ width: 820, height: 1180 });

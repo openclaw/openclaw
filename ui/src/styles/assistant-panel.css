@@ -76,7 +76,10 @@ openclaw-assistant-panel {
 
 [data-assistant-sheet]
   > :has(~ openclaw-assistant-panel):not(.nav-drawer, .shell-nav-backdrop, .sr-only) {
-  visibility: hidden;
+  &,
+  & * {
+    visibility: hidden;
+  }
 }
 
 .assistant-panel-tab {
