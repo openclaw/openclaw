@@ -183,6 +183,9 @@ export function moveSessionOperationToBackground(
   if (claim) {
     claim.mailbox.claim = undefined;
   }
+  if (entry.mailbox?.dispatch) {
+    entry.mailbox.dispatchEnabled = true;
+  }
   wakeSessionForeground(entry);
   notifyGatewayWorkMetricsChanged(entry.aliases);
   return true;

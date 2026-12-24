@@ -111,7 +111,7 @@ describe("session input lifecycle", () => {
   }
 
   it(
-    "moves a running Code Mode command and returns its result after a second reply",
+    "moves a running Code Mode command and answers a queued followup before it finishes",
     { timeout: TEST_TIMEOUT_MS },
     async () => {
       const session = gateway.session("coding");
@@ -131,13 +131,14 @@ describe("session input lifecycle", () => {
         );
         const original = await session.send("Run checkout tests.");
         const commandOutput = await started.promise;
+        const second = await session.send("/followup Are the release notes ready?");
+        await session.chat(second.runId);
         await moveToBackground(session, original.runId);
-        const second = await session.send("Are the release notes ready?");
         expect(await session.wait(second.runId)).toMatchObject({ status: "ok" });
         commandOutput.end("37 passed");
         expect(await session.wait(original.runId)).toMatchObject({ status: "ok" });
-        const request = await session.request(2);
-        expect(request.input.some((item) => item.output?.includes("37 passed"))).toBe(true);
+        const request = session.requests().at(-1);
+        expect(request?.input.some((item) => item.output?.includes("37 passed"))).toBe(true);
         expect(roleTexts(await session.history(), "assistant").filter(Boolean)).toEqual([
           "Notes ready.",
           "All 37 checks passed.",
