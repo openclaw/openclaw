@@ -154,10 +154,6 @@ function installedPackageArtSource(
   ) {
     return undefined;
   }
-  const spec = parseClawHubPluginSpec(installRecord.resolvedSpec ?? installRecord.spec ?? "");
-  if (spec && spec.name !== installRecord.clawhubPackage) {
-    return undefined;
-  }
   return {
     kind: "clawhub",
     baseUrl: resolveClawHubBaseUrl(installRecord.clawhubUrl),
@@ -662,16 +658,14 @@ function resolveLegacyInstalledClawHubRelease(params: {
   ) {
     return undefined;
   }
-  const spec = parseClawHubPluginSpec(installRecord.resolvedSpec ?? installRecord.spec ?? "");
-  if (spec && spec.name !== packageName) {
-    return undefined;
-  }
-  const pin = spec?.version && isExactRegistryVersion(spec.version) ? spec.version : undefined;
+  // The requested spec may be an install alias. The receipt stores the canonical
+  // package used for the download, so use the spec only for its selector.
+  const selector = parseClawHubPluginSpec(
+    installRecord.resolvedSpec ?? installRecord.spec ?? "",
+  )?.version;
+  const pin = selector && isExactRegistryVersion(selector) ? selector : undefined;
   const version = installRecord.version ?? pin;
-  if (
-    (version && !isExactRegistryVersion(version)) ||
-    (installRecord.version && !matchesInstalledClawHubRelease(params))
-  ) {
+  if (installRecord.version && !matchesInstalledClawHubRelease(params)) {
     return undefined;
   }
   if (installRecord.clawhubBundleManifestVersion !== undefined && pin && pin !== version) {
@@ -681,6 +675,9 @@ function resolveLegacyInstalledClawHubRelease(params: {
     baseUrl: resolveClawHubBaseUrl(installRecord.clawhubUrl),
     packageName,
     version: pin ?? version,
+    ...(selector && !pin && installRecord.clawhubBundleManifestVersion === undefined
+      ? { selector }
+      : {}),
     integrity: installRecord.integrity,
     artifactKind: installRecord.artifactKind,
     installedAt: installRecord.installedAt,

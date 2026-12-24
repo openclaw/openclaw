@@ -217,3 +217,15 @@ it("keeps publisher-only fallback for a legacy receipt without a digest", async 
     { kind: "clawhub", baseUrl, packageName, publisherOnly: true },
   ]);
 });
+
+it("uses the canonical package for publisher art after an aliased install", async () => {
+  const alias = {
+    ...receipt,
+    spec: "clawhub:@example/maps",
+    clawhubPackage: "maps",
+    clawhubReleasePresentation: undefined,
+  };
+  expect(await sources(alias, { file: false })).toEqual([
+    { kind: "clawhub", baseUrl, packageName: "maps", publisherOnly: true },
+  ]);
+});

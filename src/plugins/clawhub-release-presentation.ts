@@ -3,7 +3,6 @@ import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { ClawHubReleasePresentationSchema } from "../config/zod-schema.installs.js";
 import { fetchClawHubJson, resolveClawHubImageUrl } from "../infra/clawhub-client.js";
 import { normalizeClawHubSha256Integrity } from "../infra/clawhub-integrity.js";
-import { isExactRegistryVersion } from "../infra/npm-registry-spec.js";
 import { normalizeCatalogIconUrl } from "../shared/catalog-icon-url.js";
 import type { InstalledPluginIndexRecord } from "./installed-plugin-index-types.js";
 import type { PluginManifestRecord } from "./manifest-registry.types.js";
@@ -66,7 +65,7 @@ export function isInstalledClawHubBundle({
   return (
     record.origin !== "bundled" &&
     installRecord?.source === "clawhub" &&
-    (record.format ?? manifest?.format) === "bundle"
+    (manifest?.format ?? record.format) === "bundle"
   );
 }
 
@@ -111,10 +110,23 @@ export type ClawHubReleaseLookup = {
   integrity: string;
   artifactKind?: PluginInstallRecord["artifactKind"];
   pinned: boolean;
+  selector?: string;
   installedAt?: string;
 };
 
 const MAX_RELEASE_LOOKUPS = 16;
+
+// Bundle versions are trimmed registry labels, not necessarily SemVer. Never let
+// a dot segment change the endpoint when a label is placed in the request path.
+function isBundleReleaseVersion(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value === value.trim() &&
+    value !== "." &&
+    value !== ".."
+  );
+}
 
 export async function recoverInstalledClawHubRelease(
   lookup: ClawHubReleaseLookup,
@@ -148,15 +160,30 @@ export async function recoverInstalledClawHubRelease(
     }
     return pkg;
   };
+  let pin = lookup.pinned ? lookup.version : undefined;
   try {
-    if (lookup.pinned) {
-      if (!lookup.version || !isExactRegistryVersion(lookup.version)) {
+    // As at install time, a named tag takes precedence over a literal label.
+    // A tag can move, so recover the original archive instead of following it.
+    if (lookup.selector) {
+      registryPackage = await readPackage();
+      if (!registryPackage) {
         return undefined;
       }
-      versions.add(lookup.version);
+      if (
+        !Object.hasOwn(asRecord(registryPackage.tags), lookup.selector) &&
+        lookup.selector !== "latest"
+      ) {
+        pin = lookup.selector;
+      }
+    }
+    if (lookup.pinned || pin) {
+      if (!isBundleReleaseVersion(pin)) {
+        return undefined;
+      }
+      versions.add(pin);
     } else {
       // Publisher identity does not depend on a complete release history.
-      if (artwork) {
+      if (artwork && !registryPackage) {
         registryPackage = await readPackage();
         if (!registryPackage) {
           return undefined;
@@ -191,11 +218,7 @@ export async function recoverInstalledClawHubRelease(
         }
         for (const item of page.items) {
           const row = asRecord(item);
-          if (
-            typeof row.version !== "string" ||
-            !isExactRegistryVersion(row.version) ||
-            listed.has(row.version)
-          ) {
+          if (!isBundleReleaseVersion(row.version) || listed.has(row.version)) {
             return undefined;
           }
           listed.add(row.version);
@@ -253,7 +276,7 @@ export async function recoverInstalledClawHubRelease(
       if (
         lookup.artifactKind !== "npm-pack" &&
         digest == null &&
-        version === lookup.version &&
+        version === (pin ?? lookup.version) &&
         Array.isArray(release.files) &&
         release.files.length
       ) {
@@ -261,7 +284,7 @@ export async function recoverInstalledClawHubRelease(
       }
       const candidate = typeof digest === "string" ? normalizeClawHubSha256Integrity(digest) : null;
       // A files-only ZIP can still deliver the same bytes as another publication.
-      if (!candidate && !lookup.pinned) {
+      if (!candidate && !pin) {
         return undefined;
       }
       if (candidate !== integrity) {
@@ -277,7 +300,7 @@ export async function recoverInstalledClawHubRelease(
       };
     }
   } catch {
-    if (!lookup.pinned) {
+    if (!pin) {
       return undefined;
     }
   }

@@ -327,9 +327,13 @@ export const listManagedPlugins = withManagedPluginCache(
         plugin.clawhubPackage = discoveryClawHubPackage;
       }
       if (installRecord?.source === "clawhub" && record.origin !== "bundled") {
-        plugin.clawhubFamily = presentation.clawhubBundle
-          ? "bundle-plugin"
-          : installRecord.clawhubFamily;
+        const installedFormat = manifest?.format ?? record.format;
+        plugin.clawhubFamily =
+          installedFormat === "openclaw"
+            ? "code-plugin"
+            : installedFormat === "bundle"
+              ? "bundle-plugin"
+              : installRecord.clawhubFamily;
       }
       if (
         params.runtimeVersion &&

@@ -141,8 +141,40 @@ describe("managed plugin inspection", () => {
     },
   );
 
+  it("uses the loaded native format instead of a legacy listing family", async () => {
+    const id = "maps";
+    const metadata = metadataSnapshot({
+      id,
+      enabled: true,
+      origin: "global",
+      categories: ["tools"],
+      installRecord: {
+        source: "clawhub",
+        clawhubFamily: "bundle-plugin",
+        clawhubPackage: "maps",
+        clawhubUrl: "https://clawhub.ai",
+        version: "1.2.3",
+      },
+    });
+    Object.assign(metadata.plugins[0]!, { format: "openclaw", version: "1.2.3" });
+    mocks.metadata.mockReturnValue(metadata);
+    mocks.remoteDetail.mockRejectedValue(new Error("offline"));
+    const list = await listManagedPlugins({
+      config: {},
+      env: {},
+      cachedCatalogOnly: true,
+      officialCatalog: { entries: [] },
+    });
+    expect(list.plugins[0]).toMatchObject({ id, clawhubFamily: "code-plugin" });
+    expect(list.plugins[0]?.clawhubRelease).toBeUndefined();
+  });
+
   it.each([
     "same",
+    "calendar-pin",
+    "calendar-row",
+    "alias",
+    "moving-tag",
     "pinned",
     "unpinned",
     "npm-pack",
@@ -155,9 +187,21 @@ describe("managed plugin inspection", () => {
     async (scenario) => {
       const stateDir = dirs.make("openclaw-legacy-release-");
       const id = "maps";
-      const packageName = "@partner/maps";
-      const version = scenario === "no-version" || scenario === "no-hint" ? undefined : "1.2.3";
-      const published = scenario === "same" ? "1.2.3" : "1.2.5";
+      const packageName = scenario === "alias" ? "maps" : "@partner/maps";
+      const version =
+        scenario === "no-version" || scenario === "no-hint"
+          ? undefined
+          : scenario === "calendar-pin"
+            ? "2026.12"
+            : "1.2.3";
+      const published =
+        scenario === "same" ? "1.2.3" : scenario === "calendar-pin" ? "2026.12" : "1.2.5";
+      const selector =
+        scenario === "moving-tag"
+          ? "@latest"
+          : ["pinned", "no-version", "calendar-pin"].includes(scenario)
+            ? `@${published}`
+            : "";
       const localPrompts = scenario === "local-prompts" ? ["Local fallback."] : undefined;
       const digest = "a".repeat(64);
       const baseUrl = "https://registry.example.test";
@@ -169,7 +213,7 @@ describe("managed plugin inspection", () => {
         ...(version ? { version } : {}),
         artifactKind: scenario === "npm-pack" ? ("npm-pack" as const) : ("legacy-zip" as const),
         integrity: `sha256-${Buffer.from(digest, "hex").toString("base64")}`,
-        spec: `clawhub:${packageName}${scenario === "pinned" || scenario === "no-version" ? `@${published}` : ""}`,
+        spec: `clawhub:@partner/maps${selector}`,
         installPath: "/tmp/maps",
       };
       await writePersistedInstalledPluginIndex(
@@ -236,7 +280,9 @@ describe("managed plugin inspection", () => {
         items:
           scenario === "historical"
             ? [{ version: "2.0.0" }, { version: published }, { version: "1.2.3" }]
-            : [{ version: published }],
+            : scenario === "calendar-row"
+              ? [{ version: "2026.12" }, { version: published }]
+              : [{ version: published }],
         nextCursor: null,
       };
       const request = vi
@@ -246,7 +292,13 @@ describe("managed plugin inspection", () => {
             ? history
             : path?.includes("/versions/")
               ? response(path.split("/").at(-1) ?? "")
-              : { package: { name: packageName, stats: { versions: history.items.length } } },
+              : {
+                  package: {
+                    name: packageName,
+                    tags: { latest: "2.0.0" },
+                    stats: { versions: history.items.length },
+                  },
+                },
         );
       const inspect = () => inspectManagedPlugin({ config: {}, env: {}, pluginId: id });
       const cold = await inspect();
@@ -323,7 +375,7 @@ describe("managed plugin inspection", () => {
       expect(request).toHaveBeenCalledWith(
         expect.objectContaining({
           baseUrl,
-          path: `/api/v1/packages/%40partner%2Fmaps/versions/${published}`,
+          path: `/api/v1/packages/${encodeURIComponent(packageName)}/versions/${published}`,
           skipAuth: true,
         }),
       );
