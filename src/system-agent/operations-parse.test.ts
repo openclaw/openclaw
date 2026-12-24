@@ -133,6 +133,8 @@ describe("operation grammar", () => {
     ["env.vars.EXAMPLE_NAME", "[1]--strict-json"],
     ["env.vars.EXAMPLE_NAME", "true --strict-json for booleans"],
     ["env.vars.EXAMPLE_NAME", "bad --strict-json --replace"],
+    ["env.vars.EXAMPLE_NAME", '"use --strict-json"'],
+    ["gateway.port", "19001 // --strict-json"],
   ])("preserves config write path %s and value %s", (path, value) => {
     expect(parseOperation(`config set ${path} ${value}`)).toEqual({
       kind: "config-set",
@@ -159,11 +161,12 @@ describe("operation grammar", () => {
     "config set gateway.auth.token {every:'1h'} --strict-json",
     "config set gateway.auth.token --strict-json",
     `config set --strict-json gateway.auth.token "very-secret"`,
+    "config set --dry-run gateway.auth.token very-secret",
   ])("keeps malformed config flags off model fallback: %s", (input) => {
     expect(metadata.run(() => parseSystemAgentConfigCommand(input))).toEqual({
       kind: "none",
       message:
-        "Invalid config command. Put the path first and --strict-json last, after valid JSON. For plain text, omit the flag.",
+        "Invalid config command. Put the path first and --strict-json last, after valid JSON. For plain text, omit the flag, or use double quotes if the text ends in it. This tool cannot preview a change: use the terminal CLI for --dry-run.",
     });
   });
   it.each(["env", "store"])("parses a %s SecretRef", (source) => {

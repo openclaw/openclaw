@@ -157,6 +157,9 @@ function parseConfigSetCommandValue(value: string): string | undefined {
   }
   const json = raw.startsWith("'") && raw.endsWith("'") ? raw.slice(1, -1) : raw;
   try {
+    if (parseConfigSetValue(value, false) !== value) {
+      return value;
+    }
     parseConfigSetValue(json, true);
     return json;
   } catch {
