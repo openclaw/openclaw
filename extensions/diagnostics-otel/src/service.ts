@@ -115,26 +115,28 @@ function resolveResourceDetectors(): resources.ResourceDetector[] {
   });
 }
 
-const CONTROL_UI_RESOURCE_KEYS = [
+const CONTROL_UI_RESOURCE_KEYS = new Set([
   ATTR_SERVICE_INSTANCE_ID,
   ATTR_SERVICE_VERSION,
   ATTR_SERVICE_NAMESPACE,
   ATTR_DEPLOYMENT_ENVIRONMENT_NAME,
   "host.name",
   "process.pid",
-];
+]);
 
 function controlUiResource(traceResource: resources.Resource, serviceName: string) {
-  const attributes: resources.DetectedResourceAttributes = {
+  const attributes: Record<string, string | number> = {
     [ATTR_SERVICE_NAME]: `${serviceName}-control-ui`,
   };
-  const ready = traceResource.waitForAsyncAttributes?.();
-  for (const key of CONTROL_UI_RESOURCE_KEYS) {
-    attributes[key] = ready
-      ? ready.then(() => traceResource.attributes[key])
-      : traceResource.attributes[key];
+  for (const [key, value] of traceResource.getRawAttributes()) {
+    if (
+      CONTROL_UI_RESOURCE_KEYS.has(key) &&
+      (typeof value === "string" || typeof value === "number")
+    ) {
+      attributes[key] ??= value;
+    }
   }
-  return resources.detectResources({ detectors: [{ detect: () => ({ attributes }) }] });
+  return resources.resourceFromAttributes(attributes);
 }
 
 function createStartupRollbackError(startupError: unknown, cleanupError: unknown) {

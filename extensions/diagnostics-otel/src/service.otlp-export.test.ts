@@ -57,6 +57,42 @@ function releasePreloadedOtelGlobals() {
   process.env[PRELOAD_ENV] = "0";
 }
 
+function relayClick(relay: ReturnType<typeof createControlUiTelemetryRelay>) {
+  const span = {
+    name: "ui.click",
+    traceId: TRACE_ID,
+    spanId: SPAN_ID,
+    startTimeUnixNano: "1000000",
+    endTimeUnixNano: "2000000",
+  };
+  relay.relay({ traces: { resourceSpans: [{ scopeSpans: [{ spans: [span] }] }] } });
+}
+
+test("flushes Control UI spans while the excluded machine ID is pending", async () => {
+  releasePreloadedOtelGlobals();
+  const machineId = Promise.withResolvers<string>();
+  const host = vi.spyOn(hostDetector, "detect").mockReturnValue({
+    attributes: { "host.id": machineId.promise, "host.name": "gateway.example.test" },
+  });
+  onTestFinished(() => host.mockRestore());
+  const receiver = await startOtlpReceiver();
+  onTestFinished(() => receiver.close());
+  const relay = createControlUiTelemetryRelay();
+  const service = createDiagnosticsOtelService(relay);
+  const ctx = createOtelContext(receiver.endpoint, { traces: true });
+  ctx.config.diagnostics!.otel!.controlUi = true;
+  try {
+    await service.start(ctx);
+    relayClick(relay);
+    await service.stop?.(ctx);
+    expect(host).toHaveBeenCalledOnce();
+    expect(receiver.requests.map((request) => request.url)).toEqual(["/v1/traces"]);
+    expect(ctx.logger.warn).not.toHaveBeenCalled();
+  } finally {
+    machineId.resolve("synthetic-machine");
+  }
+});
+
 test.each(["runtime", "operator", "detectors"] as const)(
   "shares Gateway identity with Control UI spans (%s)",
   async (source) => {
@@ -88,14 +124,7 @@ test.each(["runtime", "operator", "detectors"] as const)(
     await service.start(ctx);
     try {
       await emitRealSdkSignals();
-      const span = {
-        name: "ui.click",
-        traceId: TRACE_ID,
-        spanId: SPAN_ID,
-        startTimeUnixNano: "1000000",
-        endTimeUnixNano: "2000000",
-      };
-      relay.relay({ traces: { resourceSpans: [{ scopeSpans: [{ spans: [span] }] }] } });
+      relayClick(relay);
     } finally {
       await service.stop?.(ctx);
     }
