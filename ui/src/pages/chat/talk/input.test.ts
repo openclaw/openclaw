@@ -1,13 +1,10 @@
-// @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
 import { formatUiError } from "../../../lib/format-error.ts";
 import { openRealtimeTalkCamera, RealtimeTalkInputOwner } from "./capture.ts";
-import {
-  discoverRealtimeTalkCameras,
-  discoverRealtimeTalkInputs,
-  observeRealtimeTalkDevices,
-} from "./input.ts";
+// @vitest-environment node
+import { discoverRealtimeTalkInputs, discoverRealtimeTalkCameras } from "./device-discovery.ts";
+import { observeRealtimeTalkDevices } from "./input.ts";
 
 function mediaDevice(kind: MediaDeviceKind, deviceId: string, label: string): MediaDeviceInfo {
   return { kind, deviceId, label, groupId: "", toJSON: () => ({}) } as MediaDeviceInfo;

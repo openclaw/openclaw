@@ -3,12 +3,12 @@ import { roleScopesAllow } from "../../../../src/shared/operator-scope-compat.js
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { pendingReconnectReply } from "../../app/connection-bootstrap.ts";
 import { hasOperatorReadAccess } from "../../app/operator-access.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { readyVoiceByAgent } from "../../lib/model-auth-request-state.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import { parseAgentSessionKey } from "../../lib/sessions/session-key.ts";
 import {
-  discoverRealtimeTalkInputs,
   observeRealtimeTalkDevices,
   type RealtimeTalkDeviceIssue,
   type RealtimeTalkInputDevice,
@@ -182,9 +182,13 @@ export class ComposerMicrophoneOwner extends EventTarget {
     this.issue = null;
     const request = ++this.discoveryRequest;
     this.notify();
-    const result = await discoverRealtimeTalkInputs(
-      () => requestPermission && this.open && request === this.discoveryRequest,
-    ).catch(() => ({ devices: [], issue: "failed" as const }));
+    const result = await retryControlUiImport(() => import("./talk/device-discovery.ts"))
+      .then(({ discoverRealtimeTalkInputs }) =>
+        discoverRealtimeTalkInputs(
+          () => requestPermission && this.open && request === this.discoveryRequest,
+        ),
+      )
+      .catch(() => ({ devices: [], issue: "failed" as const }));
     if (request !== this.discoveryRequest) {
       return;
     }

@@ -1,11 +1,10 @@
 import type { ApplicationContext } from "../../app/context.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import {
-  discoverRealtimeTalkCameras,
   discoverRealtimeTalkInputs,
-  observeRealtimeTalkDevices,
-  realtimeTalkDeviceIssueMessage,
-} from "../chat/talk/input.ts";
+  discoverRealtimeTalkCameras,
+} from "../chat/talk/device-discovery.ts";
+import { observeRealtimeTalkDevices, realtimeTalkDeviceIssueMessage } from "../chat/talk/input.ts";
 import { switchActiveRealtimeTalkCameras } from "../chat/talk/session.ts";
 import { createMediaDeviceState } from "./view-state.ts";
 
