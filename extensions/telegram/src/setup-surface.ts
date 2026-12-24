@@ -200,7 +200,7 @@ export const telegramSetupWizard: ChannelSetupWizard = {
     }
     if (shouldShowTelegramDmAccessWarning(mergeTelegramAccountConfig(next, accountId))) {
       await prompter.note(
-        buildTelegramDmAccessWarningLines(accountId).join("\n"),
+        buildTelegramDmAccessWarningLines(next, accountId).join("\n"),
         "Telegram DM access warning",
       );
     }

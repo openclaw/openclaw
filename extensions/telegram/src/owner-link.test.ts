@@ -102,6 +102,7 @@ async function runSetup(params: {
       },
     },
     options: { secretInputMode: "plaintext" as const },
+    accountOverrides: { telegram: "default" },
   });
   return { telegram: cfg.channels?.telegram, questions, offsets, prompter };
 }

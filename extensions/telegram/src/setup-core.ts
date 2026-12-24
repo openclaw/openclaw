@@ -1,5 +1,5 @@
 import { defineChannelSetupContract } from "openclaw/plugin-sdk/channel-setup";
-import { patchScopedAccountConfig } from "openclaw/plugin-sdk/setup";
+import { DEFAULT_ACCOUNT_ID, patchScopedAccountConfig } from "openclaw/plugin-sdk/setup";
 import {
   createEnvPatchedAccountSetupAdapter,
   patchChannelConfigForAccount,
@@ -76,28 +76,44 @@ export async function promptTelegramAllowFromForAccount(params: {
   return applyTelegramAllowFrom(params.cfg, accountId, unique);
 }
 
+function usesTelegramAccounts(cfg: OpenClawConfig) {
+  return cfg.channels?.telegram?.accounts !== undefined;
+}
+
+export function telegramAccountConfigPath(cfg: OpenClawConfig, accountId: string) {
+  return accountId === DEFAULT_ACCOUNT_ID && !usesTelegramAccounts(cfg)
+    ? "channels.telegram"
+    : `channels.telegram.accounts.${accountId}`;
+}
+
+export function patchTelegramAccountAccess(
+  cfg: OpenClawConfig,
+  accountId: string,
+  patch: Record<string, unknown>,
+) {
+  return usesTelegramAccounts(cfg)
+    ? patchScopedAccountConfig({
+        cfg,
+        channelKey: channel,
+        accountId,
+        patch,
+        scopeDefaultToAccounts: true,
+      })
+    : patchChannelConfigForAccount({
+        cfg,
+        channel,
+        accountId,
+        patch,
+        setupSurface: telegramSetupAdapter,
+      });
+}
+
 export function applyTelegramAllowFrom(
   cfg: OpenClawConfig,
   accountId: string,
   allowFrom: string[],
 ) {
-  const patch = { dmPolicy: "allowlist", allowFrom };
-  if (cfg.channels?.telegram?.accounts !== undefined) {
-    return patchScopedAccountConfig({
-      cfg,
-      channelKey: channel,
-      accountId,
-      patch,
-      scopeDefaultToAccounts: true,
-    });
-  }
-  return patchChannelConfigForAccount({
-    cfg,
-    channel,
-    accountId,
-    patch,
-    setupSurface: telegramSetupAdapter,
-  });
+  return patchTelegramAccountAccess(cfg, accountId, { dmPolicy: "allowlist", allowFrom });
 }
 
 export const telegramSetupAdapter: ChannelSetupAdapter = {
