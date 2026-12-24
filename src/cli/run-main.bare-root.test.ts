@@ -26,6 +26,8 @@ import path from "node:path";
 import process from "node:process";
 import { describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { noteUtf16DotEnvPath } from "../infra/dotenv-global-paths.js";
+import { createWarnLogCapture } from "../logging/test-helpers/warn-log-capture.js";
 import { withSecureTestNodeExecPath } from "../secrets/test-node-command.test-support.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { registerBareRootArgumentTests, withCliTty } from "./run-main.bare-root.test-support.js";
@@ -180,6 +182,26 @@ describe("runCli exit behavior", () => {
     expect(setupWizardCommandMock).toHaveBeenCalledWith({});
     expect(tryRouteCliMock).not.toHaveBeenCalled();
     expect(buildProgramMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["setup", setupWizardCommandMock, []],
+    ["a session link", runTuiCliActionMock, ["https://gateway.example/dashboard/main/example"]],
+  ])("reports UTF-16 text in a .env file before %s opens", async (_name, openMock, args) => {
+    const logs = createWarnLogCapture("openclaw-cli-bare-root-dotenv");
+    let warning: string | undefined;
+    openMock.mockImplementationOnce(async () => {
+      warning = await logs.findText("/state/.env seems to contain UTF-16 text");
+    });
+    readConfigFileSnapshotMock.mockResolvedValue({ exists: false, valid: true, sourceConfig: {} });
+    try {
+      noteUtf16DotEnvPath("/state/.env");
+      await withInteractiveTty(() => runCli(cliArgs(...args)));
+    } finally {
+      logs.cleanup();
+    }
+    expect(openMock).toHaveBeenCalledOnce();
+    expect(warning).toBeDefined();
   });
 
   registerBareRootArgumentTests({

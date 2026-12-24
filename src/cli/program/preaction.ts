@@ -2,6 +2,7 @@ import type { Command } from "commander";
 import type { StartupConfigPreflightOptions } from "../../commands/startup-config-preflight.js";
 import { setVerbose } from "../../globals.js";
 import type { LogLevel } from "../../logging/levels.js";
+import { loggingState } from "../../logging/state.js";
 import { defaultRuntime } from "../../runtime.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { isHelpOrVersionInvocation, resolveCliArgvInvocation } from "../argv-invocation.js";
@@ -14,6 +15,7 @@ import {
 import { inheritOptionFromParent } from "../command-options.js";
 import { resolveCliCommandPathPolicy } from "../command-path-policy.js";
 import { resolveCliStartupPolicy } from "../command-startup-policy.js";
+import { warnAboutUtf16DotEnvFiles } from "../dotenv-utf16-warning.js";
 import { throwExpectedCliError } from "../expected-cli-error.js";
 import { shouldPreserveGatewayProcessArgv } from "../gateway-run-argv.js";
 import { applyResolvedCommandOutputMode } from "../json-output-mode.js";
@@ -111,6 +113,7 @@ export function registerPreActionHooks(program: Command, programVersion: string)
     }
     if (cliLogLevel) {
       process.env.OPENCLAW_LOG_LEVEL = cliLogLevel;
+      loggingState.cachedSettings = null;
     }
     if (!verbose) {
       process.env.NODE_NO_WARNINGS ??= "1";
@@ -128,6 +131,7 @@ export function registerPreActionHooks(program: Command, programVersion: string)
         secondary !== "schema" &&
         secondary !== "validate")
     ) {
+      await warnAboutUtf16DotEnvFiles();
       return;
     }
     const refreshService =

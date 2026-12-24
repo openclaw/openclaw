@@ -4,13 +4,12 @@ import path from "node:path";
 import { readRegularFile, readRegularFileSync } from "@openclaw/fs-safe/advanced";
 import { parse as parseDotEnv } from "dotenv";
 import { resolveConfigDir } from "./config-dir.js";
-import { resolveGatewayDotEnvPath } from "./dotenv-global-paths.js";
+import { noteUtf16DotEnvPath, resolveGatewayDotEnvPath } from "./dotenv-global-paths.js";
 import { clearFsSafeEnvFallback, normalizeFsSafeNativeEnv } from "./fs-safe-env.js";
 import { resolveRequiredHomeDir } from "./home-dir.js";
 import { normalizeEnvVarKey } from "./host-env-security.js";
 
 const MAX_DOTENV_FILE_BYTES = 1024 * 1024;
-const reportedUtf16Files = new Set<string>();
 
 type DotEnvWarning = (message: string, meta?: Record<string, unknown>) => void;
 
@@ -187,11 +186,8 @@ function applyGlobalDotEnvFiles(
   );
   const appliedKeysByFile = loadParsedDotEnvFiles(parsed, env, overrideKeys, onWarning);
   for (const { filePath, hasUtf16Text } of parsed) {
-    if (onWarning && hasUtf16Text && !reportedUtf16Files.has(filePath)) {
-      reportedUtf16Files.add(filePath);
-      onWarning(
-        `${filePath} contains UTF-16 text, which OpenClaw cannot read. Windows PowerShell 5.1 writes it with > and >>. Copy the entries to a new UTF-8 file, and type garbled ones again.`,
-      );
+    if (hasUtf16Text) {
+      noteUtf16DotEnvPath(filePath);
     }
   }
   return {

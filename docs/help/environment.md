@@ -26,7 +26,7 @@ Set-Content -Encoding UTF8 $HOME\.openclaw\.env 'OPENAI_API_KEY=...'    # create
 Add-Content -Encoding UTF8 $HOME\.openclaw\.env 'ANTHROPIC_API_KEY=...' # adds a key
 ```
 
-If the file already has UTF-16 text, OpenClaw prints a warning. Copy the entries to a new UTF-8 file, and type garbled ones again.
+If the file seems to contain UTF-16 text, OpenClaw prints a warning. Copy the entries to a new UTF-8 file, and type garbled ones again.
 
 ## Supported operator-facing variables
 

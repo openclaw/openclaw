@@ -1,8 +1,11 @@
+import { loggingState } from "./logging/state.js";
+
 let globalVerbose = false;
 let globalYes = false;
 
 export function setVerbose(v: boolean) {
   globalVerbose = v;
+  loggingState.cachedConsoleSettings = null;
 }
 
 export function isVerbose() {

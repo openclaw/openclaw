@@ -19,7 +19,6 @@ import {
 } from "../infra/gateway-service-installation-context.js";
 import type { ProxyHandle } from "../infra/net/proxy/proxy-lifecycle.js";
 import { holdPackageReleaseLeaseForModule } from "../infra/package-release-lease.js";
-import { tryParseLogLevel } from "../logging/levels.js";
 import type { PluginCliLoadSession } from "../plugins/cli-registry-loader.js";
 import { getPluginCache } from "../plugins/plugin-cache.js";
 import { reportLauncherUsageError } from "../update/launcher-usage-error.js";
@@ -29,7 +28,6 @@ import {
   resolveCliArgvInvocation,
 } from "./argv-invocation.js";
 import {
-  getFlagValue,
   hasFlag,
   normalizeRootLogLevelArgv,
   normalizeRootNoColorArgv,
@@ -42,6 +40,7 @@ import {
 import { resolveCliStartupPolicy as resolveCliStartupPolicyForArgv } from "./command-startup-policy.js";
 import { maybeRunCliInContainer, parseCliContainerArgs } from "./container-target.js";
 import { tryRunGatewayServiceUpdateCapabilityProbe } from "./daemon-cli/update-capability.js";
+import { warnAboutUtf16DotEnvFiles } from "./dotenv-utf16-warning.js";
 import { withCliFailureContext } from "./failure-context.js";
 import { shouldStartLocalOnboarding } from "./fresh-install-config.js";
 import { tryRunWindowsGatewayTaskSupervisor } from "./gateway-cli/task-supervisor.js";
@@ -416,15 +415,6 @@ function findBuiltInCommandDescriptor(primary: string) {
   return [...getCoreCliCommandDescriptors(), ...getSubCliEntriesCore()].find(
     (entry) => entry.name === primary,
   );
-}
-
-function applyRootLogLevel({ argv, primary }: ReturnType<typeof resolveCliArgvInvocation>): void {
-  const mayOwnOption = primary !== null && !findBuiltInCommandDescriptor(primary);
-  const rootArgv = mayOwnOption ? argv.slice(0, argv.indexOf(primary, 2)) : argv;
-  const logLevel = tryParseLogLevel(getFlagValue(rootArgv, "--log-level") ?? undefined);
-  if (logLevel) {
-    process.env.OPENCLAW_LOG_LEVEL = logLevel;
-  }
 }
 
 function resolvesMachineOutput(
@@ -812,10 +802,6 @@ async function runCliWithPreparedOutputMode(
     await initializeSqliteRuntime();
   }
 
-  if (!isHelpOrVersionInvocation) {
-    applyRootLogLevel(normalizedInvocation);
-  }
-
   if (
     !isHelpOrVersionInvocation &&
     !isDatabaseInvocation &&
@@ -1085,6 +1071,7 @@ async function runCliWithPreparedOutputMode(
       if (!requireInteractiveTty(formatTuiRequiresTty())) {
         return;
       }
+      await warnAboutUtf16DotEnvFiles();
       const { runTuiCliAction } = await import("./tui-cli.js");
       await runTuiCliAction(bareSessionInvocation.target, bareSessionInvocation.options);
       return;
@@ -1112,6 +1099,7 @@ async function runCliWithPreparedOutputMode(
       if (!requireInteractiveTty(launchPolicy.ttyMessage)) {
         return;
       }
+      await warnAboutUtf16DotEnvFiles();
       if (launchPolicy.startProxy) {
         const config = await withConsoleLogsRoutedToStderr(readBestEffortCliConfig);
         await replaceStartedProxy(config?.proxy ?? undefined);

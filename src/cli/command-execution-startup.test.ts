@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { Command } from "commander";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import "../test-utils/prepare-compiled-subprocesses.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -48,6 +49,7 @@ describe("command-execution-startup", () => {
   });
 
   beforeEach(() => vi.clearAllMocks());
+  afterEach(() => vi.unstubAllEnvs());
 
   it("preserves console exports for a co-sharded subsystem logger", async () => {
     const { createSubsystemLogger } = await import("../logging/subsystem.js");
@@ -95,6 +97,88 @@ describe("command-execution-startup", () => {
       overrides ? [[{ scope: "all", routeLogsToStderr: false }]] : [],
     );
   });
+
+  it.each([
+    ["loadGlobalRuntimeDotEnvFiles", "warn"],
+    ["loadGlobalRuntimeDotEnvFilesAsync", "warn"],
+    ["loadGlobalRuntimeDotEnvFiles", "error"],
+  ] as const)("reports UTF-16 text seen by %s once at log level %s", async (loader, level) => {
+    const [dotenv, { createWarnLogCapture }] = await Promise.all([
+      import("../infra/dotenv-global.js"),
+      import("../logging/test-helpers/warn-log-capture.js"),
+    ]);
+    const root = tempDirs.make("openclaw-cli-utf16-dotenv-");
+    const stateEnvPath = path.join(root, ".env");
+    const env: NodeJS.ProcessEnv = { HOME: root };
+    const load = () => dotenv[loader]({ env, stateEnvPath });
+    const bootstrap = () =>
+      mod.ensureCliExecutionBootstrap({
+        runtime: cliRuntime,
+        commandPath: ["status"],
+        startupPolicy: startupPolicy(),
+      });
+    const warns = async (run: () => unknown) => {
+      const logs = createWarnLogCapture("openclaw-cli-utf16-dotenv");
+      try {
+        await run();
+        return (await logs.findText(`${stateEnvPath} seems to contain UTF-16 text`)) !== undefined;
+      } finally {
+        logs.cleanup();
+      }
+    };
+    fs.writeFileSync(stateEnvPath, "API_KEY=secret\r\n");
+    await load();
+    expect(await warns(bootstrap)).toBe(false);
+
+    fs.appendFileSync(stateEnvPath, "OTHER_KEY=value\r\n", "utf16le");
+    expect(await warns(load)).toBe(false);
+    vi.stubEnv("OPENCLAW_LOG_LEVEL", level);
+    ensureConfigReadyMock.mockRejectedValueOnce(new Error("invalid config"));
+    expect(await warns(() => expect(bootstrap()).rejects.toThrow("invalid config"))).toBe(
+      level === "warn",
+    );
+    expect(await warns(bootstrap)).toBe(false);
+    expect(env.API_KEY).toBe("secret");
+  });
+
+  it.each([
+    ["warn", true],
+    ["error", false],
+  ])(
+    "applies --log-level %s to UTF-16 text reported before the config wizard",
+    async (level, reported) => {
+      const [
+        { noteUtf16DotEnvPath },
+        { registerPreActionHooks },
+        { getFileLogLevel },
+        { createWarnLogCapture },
+      ] = await Promise.all([
+        import("../infra/dotenv-global-paths.js"),
+        import("./program/preaction.js"),
+        import("../logging/logger.js"),
+        import("../logging/test-helpers/warn-log-capture.js"),
+      ]);
+      vi.stubEnv("OPENCLAW_LOG_LEVEL", undefined);
+      const logs = createWarnLogCapture("openclaw-cli-config-wizard-dotenv");
+      let warning: string | undefined;
+      const program = new Command().name("openclaw").option("--log-level <level>");
+      program.command("config").action(async () => {
+        warning = await logs.findText("/state/.env seems to contain UTF-16 text");
+      });
+      registerPreActionHooks(program, "1.2.3");
+      const originalArgv = process.argv;
+      process.argv = ["node", "openclaw", "--log-level", level, "config"];
+      try {
+        expect(getFileLogLevel()).toBe("warn");
+        noteUtf16DotEnvPath("/state/.env");
+        await program.parseAsync(process.argv);
+      } finally {
+        process.argv = originalArgv;
+        logs.cleanup();
+      }
+      expect(warning !== undefined).toBe(reported);
+    },
+  );
 
   it("prepares fresh snapshots asynchronously without runtime activation ownership", async () => {
     const root = tempDirs.make("openclaw-cli-snapshot-preparation-");

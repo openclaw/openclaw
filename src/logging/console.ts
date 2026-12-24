@@ -63,16 +63,12 @@ function resolveConsoleSettings(): ConsoleSettings {
 }
 
 export function getConsoleSettings(): ConsoleLoggerSettings {
-  const verbose = isVerbose();
-  const cached = loggingState.cachedConsoleSettings as {
-    settings: ConsoleSettings;
-    verbose: boolean;
-  } | null;
-  if (cached?.verbose === verbose) {
-    return cached.settings;
+  const cached = loggingState.cachedConsoleSettings as ConsoleSettings | null;
+  if (cached) {
+    return cached;
   }
   const settings = resolveConsoleSettings();
-  loggingState.cachedConsoleSettings = { settings, verbose };
+  loggingState.cachedConsoleSettings = settings;
   return settings;
 }
 
