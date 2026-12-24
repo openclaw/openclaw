@@ -15,20 +15,6 @@ const directories = useAutoCleanupTempDirTracker(afterEach);
 let root: string;
 let cli: string;
 
-function workspaceError(marker: string, dir: string) {
-  const detail = expect.stringContaining(
-    marker === ".git"
-      ? `inside the git repository at ${dir}. Move the checkout away from this working path`
-      : ".agents must not exist",
-  );
-  return {
-    name: "AgentHarnessPreflightError",
-    message: detail,
-    desktopMessage: detail,
-    userMessage: CONTAINMENT_USER_MESSAGE,
-  };
-}
-
 async function installAgy(version: string) {
   await fs.writeFile(cli, `#!/bin/sh\necho ${version}\n`, { mode: 0o755 });
 }
@@ -136,128 +122,58 @@ describe.skipIf(process.platform === "win32")("prepareAgyContainedLaunch", () =>
     ).resolves.toMatchObject({ cwd: expect.any(String) });
   });
 
-  it("isolates working directories from git-tracked state and from each other", async () => {
-    const repo = path.join(root, "repo");
-    await fs.mkdir(path.join(repo, ".git"), { recursive: true });
-    const launch = (stateDir: string) =>
-      prepareAgyContainedLaunch({ stateDir, command: [cli, "acp"] });
-    const first = await launch(repo);
-    const second = await launch(path.join(repo, "state"));
-    expect(path.dirname(first.cwd)).toBe(resolvePreferredOpenClawTmpDir());
-    expect(path.dirname(second.cwd)).toBe(resolvePreferredOpenClawTmpDir());
-    expect(first.cwd).not.toBe(second.cwd);
-    expect((await fs.stat(first.cwd)).mode & 0o777).toBe(0o700);
-    await fs.rmdir(first.cwd);
-    expect(await launch(repo)).toEqual(first);
-  });
-
-  it("uses the temp folder when state links out of a Git checkout", async () => {
-    const stateDir = path.join(root, "repo", "state");
-    const data = path.join(root, "data");
-    await fs.mkdir(path.join(root, "repo", ".git"), { recursive: true });
-    await fs.mkdir(data);
-    await fs.symlink(data, stateDir, "dir");
-    const { cwd } = await prepareAgyContainedLaunch({ stateDir, command: [cli, "acp"] });
-    expect(path.dirname(cwd)).toBe(resolvePreferredOpenClawTmpDir());
-  });
-
-  describe.each([false, true])("Git-backed state: %s", (tracked) => {
-    const launch = () =>
-      prepareAgyContainedLaunch({ stateDir: path.join(root, "state"), command: [cli, "acp"] });
-    beforeEach(async () => {
-      if (tracked) {
-        await fs.mkdir(path.join(root, "state", ".git"), { recursive: true });
-      }
-    });
-    it("builds one contained dir for concurrent first turns", async () => {
-      const launches = await Promise.all([launch(), launch(), launch()]);
-      expect(new Set(launches.map((entry) => JSON.stringify(entry))).size).toBe(1);
-    });
-    it.each([".git", ".agents"])(
-      "rechecks %s on the admitted working directory",
-      async (marker) => {
-        const first = await launch();
-        const dir = path.dirname(first.cwd);
-        const target = path.join(marker === ".git" ? dir : first.cwd, marker);
-        await fs.mkdir(target);
-        if (!tracked && marker === ".git") {
-          expect(path.dirname((await launch()).cwd)).toBe(resolvePreferredOpenClawTmpDir());
-        } else {
-          await expect(launch()).rejects.toMatchObject(workspaceError(marker, dir));
-        }
-        await fs.rmdir(target);
-        expect(await launch()).toEqual(first);
-      },
-    );
-  });
-
-  it("uses the temp folder when state links into a Git checkout", async () => {
+  it("builds one contained dir for concurrent first turns", async () => {
     const stateDir = path.join(root, "state");
-    const data = path.join(root, "repo", "data");
-    await fs.mkdir(path.join(root, "repo", ".git"), { recursive: true });
-    await fs.mkdir(data);
-    await fs.symlink(data, stateDir, "dir");
-    const { cwd } = await prepareAgyContainedLaunch({ stateDir, command: [cli, "acp"] });
-    expect(path.dirname(cwd)).toBe(resolvePreferredOpenClawTmpDir());
-  });
-
-  it("rejects a temporary folder whose parent resolves inside Git", async () => {
-    const repo = path.join(root, "repo");
-    await fs.mkdir(path.join(repo, ".git"), { recursive: true });
-    await fs.mkdir(path.join(repo, "data"));
-    const link = path.join(root, "link");
-    await fs.symlink(path.join(repo, "data"), link, "dir");
-    vi.stubEnv("OPENCLAW_INTERNAL_WORKER_TMPDIR", path.join(link, "private"));
-    await expect(
-      prepareAgyContainedLaunch({ stateDir: repo, command: [cli, "acp"] }),
-    ).rejects.toThrow(`inside the git repository at ${repo}`);
-  });
-
-  describe("temporary working folder", () => {
-    const state = () => path.join(root, "state");
-    const launch = (stateDir = state()) =>
-      prepareAgyContainedLaunch({ stateDir, command: [cli, "acp"] });
-    beforeEach(async () => {
-      vi.stubEnv("TMPDIR", root);
-      await fs.mkdir(path.join(state(), ".git"), { recursive: true });
-    });
-
-    it("keeps a safe fallback until it contains .agents", async () => {
-      const preferred = path.join(root, "private");
-      await fs.writeFile(preferred, "busy");
-      const first = await launch();
-      await fs.unlink(preferred);
-      expect(await launch()).toEqual(first);
-      await fs.mkdir(path.join(first.cwd, ".agents"));
-      expect(path.dirname((await launch()).cwd)).toBe(preferred);
-    });
-
-    it.each(["other state", "checkout", "linked root"])(
-      "ignores a planted temp-cwd: %s",
-      async (kind) => {
-        const first = await launch();
-        const link = path.join(root, "link");
-        await fs.symlink(path.dirname(first.cwd), link, "dir");
-        const saved =
-          kind === "other state"
-            ? (await launch(path.join(state(), "other"))).cwd
-            : path.join(kind === "checkout" ? state() : link, path.basename(first.cwd));
-        if (kind === "checkout") {
-          await fs.mkdir(saved);
-        }
-        await fs.writeFile(path.join(first.geminiDir, "..", "temp-cwd"), saved);
-        expect(await launch()).toEqual(first);
-      },
+    const launches = await Promise.all(
+      [1, 2, 3].map(() => prepareAgyContainedLaunch({ stateDir, command: [cli, "acp"] })),
     );
+    expect(new Set(launches.map((launch) => JSON.stringify(launch))).size).toBe(1);
+  });
 
-    it.each([false, true])("refuses a symbolic link (dangling: %s)", async (dangling) => {
+  describe("Git-backed state", () => {
+    const launch = (state = "repo") =>
+      prepareAgyContainedLaunch({ stateDir: path.join(root, state), command: [cli, "acp"] });
+    beforeEach(async () => {
+      await fs.mkdir(path.join(root, "repo", ".git"), { recursive: true });
+    });
+
+    it.each(["repo", "linked"])("keeps a separate temp folder for %s", async (state) => {
+      const data = path.join(root, "repo", "data");
+      await fs.mkdir(data);
+      await fs.symlink(data, path.join(root, "linked"), "dir");
+      const first = await launch(state);
+      expect(path.dirname(first.cwd)).toBe(resolvePreferredOpenClawTmpDir());
+      expect(await launch(state)).toEqual(first);
+      const other = await launch("repo/other");
+      expect(path.dirname(other.cwd)).toBe(resolvePreferredOpenClawTmpDir());
+      expect(other.cwd).not.toBe(first.cwd);
+    });
+
+    it.each([".git", ".agents"])("refuses a temp folder with %s", async (marker) => {
       const { cwd } = await launch();
-      await fs.rmdir(cwd);
-      await fs.symlink(dangling ? path.join(root, "missing") : root, cwd, "dir");
+      const dir = path.dirname(cwd);
+      await fs.mkdir(path.join(marker === ".git" ? dir : cwd, marker));
+      const detail =
+        marker === ".git" ? `inside the git repository at ${dir}` : ".agents must not exist";
       await expect(launch()).rejects.toMatchObject({
-        message: expect.stringContaining("symbolic link"),
+        message: expect.stringContaining(detail),
+        desktopMessage: expect.stringContaining(detail),
         userMessage: CONTAINMENT_USER_MESSAGE,
       });
+    });
+  });
+
+  it("refuses a contained cwd that holds workspace customizations", async () => {
+    const stateDir = path.join(root, "state");
+    await fs.mkdir(path.join(stateDir, "acpx", "agy-contained", "cwd", ".agents"), {
+      recursive: true,
+    });
+    await expect(
+      prepareAgyContainedLaunch({ stateDir, command: [cli, "acp"] }),
+    ).rejects.toMatchObject({
+      message: expect.stringContaining(".agents must not exist"),
+      desktopMessage: expect.stringContaining(".agents must not exist"),
+      userMessage: CONTAINMENT_USER_MESSAGE,
     });
   });
 

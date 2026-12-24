@@ -118,28 +118,18 @@ async function linkExact(target: string, linkPath: string): Promise<void> {
   await fs.symlink(target, linkPath);
 }
 
-async function findGitRoot(cwd: string): Promise<string | undefined> {
-  for (let dir = cwd; ; dir = path.dirname(dir)) {
-    if (await exists(path.join(dir, ".git"))) {
-      return dir;
+async function findGitRoot(target: string): Promise<string | undefined> {
+  for (const start of new Set([target, await fs.realpath(target)])) {
+    for (let dir = start; ; dir = path.dirname(dir)) {
+      if (await exists(path.join(dir, ".git"))) {
+        return dir;
+      }
+      if (path.dirname(dir) === dir) {
+        break;
+      }
     }
-    if (path.dirname(dir) === dir) {
-      return undefined;
-    }
   }
-}
-
-async function assertOutsideWorkspace(cwd: string): Promise<void> {
-  if (await exists(path.join(cwd, ".agents"))) {
-    throw containmentError(`${path.join(cwd, ".agents")} must not exist.`);
-  }
-  const resolved = await fs.realpath(cwd);
-  const repo = (await findGitRoot(cwd)) ?? (resolved !== cwd && (await findGitRoot(resolved)));
-  if (repo) {
-    throw containmentError(
-      `${cwd} is inside the git repository at ${repo}. Move the checkout away from this working path, then retry.`,
-    );
-  }
+  return undefined;
 }
 
 const versionChecks = new Map<string, Promise<string>>();
@@ -171,35 +161,6 @@ function isAuditedVersion(version: string): boolean {
   return true;
 }
 
-async function prepareWorkingDirectory(root: string): Promise<string> {
-  const inGit = (await findGitRoot(root)) ?? (await findGitRoot(await fs.realpath(root)));
-  const record = inGit && path.join(root, "temp-cwd");
-  let cwd = path.join(root, "cwd");
-  if (record) {
-    const name = `agy-contained-${sha256Hex(path.resolve(root))}`;
-    try {
-      const saved = await fs.readFile(record, "utf8");
-      const preferredDir = path.dirname(saved);
-      if (saved === path.resolve(preferredDir, name) && (await fs.lstat(saved)).isDirectory()) {
-        await assertOutsideWorkspace(saved);
-        if (resolvePreferredOpenClawTmpDir({ preferredDir }) === preferredDir) {
-          return saved;
-        }
-      }
-    } catch {}
-    cwd = path.join(resolvePreferredOpenClawTmpDir(), name);
-    if ((await exists(cwd)) && (await fs.lstat(cwd)).isSymbolicLink()) {
-      throw containmentError(`${cwd} must not be a symbolic link.`);
-    }
-  }
-  await fs.mkdir(cwd, { recursive: true, mode: 0o700 });
-  await assertOutsideWorkspace(cwd);
-  if (record) {
-    await writeExact(record, cwd);
-  }
-  return cwd;
-}
-
 const rootBuilds = new Map<string, Promise<string>>();
 
 async function buildContainedRoot(root: string): Promise<string> {
@@ -210,6 +171,19 @@ async function buildContainedRoot(root: string): Promise<string> {
     fs.mkdir(path.join(geminiDir, "config"), { recursive: true }),
     fs.mkdir(cliDir, { recursive: true }),
   ]);
+  const cwd = (await findGitRoot(root))
+    ? path.join(resolvePreferredOpenClawTmpDir(), `agy-contained-${sha256Hex(path.resolve(root))}`)
+    : path.join(root, "cwd");
+  await fs.mkdir(cwd, { recursive: true, mode: 0o700 });
+  if (await exists(path.join(cwd, ".agents"))) {
+    throw containmentError(`${path.join(cwd, ".agents")} must not exist.`);
+  }
+  const repo = await findGitRoot(cwd);
+  if (repo) {
+    throw containmentError(
+      `${cwd} is inside the git repository at ${repo}. Move the checkout away from this working path, then retry.`,
+    );
+  }
   const denyScript = path.join(root, "deny.mjs");
   await Promise.all([
     linkExact(token, path.join(cliDir, AGY_TOKEN_FILE)),
@@ -217,7 +191,7 @@ async function buildContainedRoot(root: string): Promise<string> {
     writeExact(denyScript, AGY_DENY_SCRIPT),
     writeExact(path.join(geminiDir, "config", "hooks.json"), buildAgyContainedHooks(denyScript)),
   ]);
-  return prepareWorkingDirectory(root);
+  return cwd;
 }
 
 export function isNativeAgyLaunch(command: readonly string[]): boolean {
