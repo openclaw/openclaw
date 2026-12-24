@@ -1,4 +1,5 @@
 /* @vitest-environment jsdom */
+import { GatewayProtocolRequestTimeoutError } from "@openclaw/gateway-client/browser";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -11,6 +12,7 @@ import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.t
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
 import { flush } from "../../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
+import { handleChatGatewayEvent } from "./chat-gateway.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
 import { admitQueuedMessageForSession } from "./chat-outbox-admission.test-support.ts";
@@ -105,6 +107,61 @@ function expectPage(
 }
 
 describe("server-owned pending input pagination", () => {
+  it("settles a consumed outbox input behind a live answer without a pending page", async () => {
+    vi.useFakeTimers();
+    try {
+      const retry = createDeferred<unknown>();
+      const history = vi
+        .fn()
+        .mockRejectedValueOnce(
+          new GatewayProtocolRequestTimeoutError({
+            method: "chat.history",
+            timeoutMs: 30_000,
+            requestSent: true,
+          }),
+        )
+        .mockReturnValue(retry.promise);
+      const host = makeHost(history, { chatRunId: "run" });
+      const admit = (id: string) =>
+        expect(
+          admitQueuedMessageForSession(
+            host,
+            captureChatOutboxAdmission(host, sessionKey),
+            retainedSource(id),
+          ),
+        ).toBe(true);
+      const stored = () => listStoredChatOutboxes(host)[0]?.queue.map((item) => item.id);
+      admit("first");
+      const loading = loadChatHistory(host, { deferBranches: true });
+      await vi.advanceTimersByTimeAsync(60_000);
+      await loading;
+      expect(history).toHaveBeenCalledTimes(2);
+      expect(history.mock.calls[1]![0]).toMatchObject({ inputRunIds: ["first"] });
+      handleChatGatewayEvent(host, {
+        sessionKey,
+        runId: "run",
+        state: "final",
+        seq: 1,
+        message: { role: "assistant", content: "Live" },
+      });
+      admit("later");
+      expect(stored()).toEqual(["first", "later"]);
+      expect(getChatPendingInputs(host)).toBeUndefined();
+      retry.resolve({
+        sessionInfo: { key: sessionKey, sessionId, lastRunId: "run", status: "done" },
+        messages: [],
+        inputReceipts: [{ runId: "first", state: "consumed", consumedByEventId: "saved" }],
+      });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(stored()).toEqual(["later"]);
+      expect(host.chatQueue.map((item) => item.id)).toEqual(["later"]);
+      expect(host.chatMessages.at(-1)).toMatchObject({ content: "Live" });
+      expect(host.request.mock.calls.some(([method]) => method === "chat.send")).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each(["empty-queue", "complete-page", "partial-page-receipts"] as const)(
     "retires consumed server queue chips outside the transcript window using %s",
     async (source) => {

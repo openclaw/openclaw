@@ -175,11 +175,14 @@ export function reconcilePendingInputPage(
 }
 
 export function settleChatInputReceipts(state: ChatState, receipts?: ChatInputReceipts): void {
-  const view = getChatPendingInputs(state);
-  if (!view || !receipts?.length) {
+  if (!receipts?.length) {
     return;
   }
   reconcilePendingInputPage(state, undefined, receipts);
+  const view = getChatPendingInputs(state);
+  if (!view) {
+    return;
+  }
   const queued = view.queuedInputs;
   const retained = queued.filter(
     (input) => !receipts.some((receipt) => receipt.runId === input.runId),

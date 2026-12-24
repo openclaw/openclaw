@@ -15,6 +15,7 @@ import { GatewayBrowserClient, GatewayRequestError } from "../../api/gateway.ts"
 import { formatMissingOperatorReadScopeMessage } from "../../lib/permission-error.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { gatewaySuccessFrame } from "../../test-helpers/gateway-frames.test-support.ts";
+import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { handleChatGatewayEvent } from "./chat-gateway.ts";
 import { loadOlderChatHistoryPage, requestSharedHistory } from "./chat-history-request.ts";
 import { isRetryableChatReadError } from "./chat-history-retry.ts";
@@ -98,6 +99,11 @@ async function connectHistoryClient() {
   vi.spyOn(socket, "send").mockImplementation((data) => {
     send(data);
     const frame = JSON.parse(data);
+    if (frame.method === "chat.pendingInputs.own") {
+      socket.emitMessage(
+        gatewaySuccessFrame(frame.id, { sessionId: "s", pendingInputs: { items: [], total: 0 } }),
+      );
+    }
     if (frame.method === "health") {
       socket.emitMessage({ type: "res", id: frame.id, ok: true, payload: {} });
     }
@@ -1463,6 +1469,230 @@ describe("shared chat history transient recovery", () => {
       expect(reads().some(({ method }) => method === "chat.send")).toBe(false);
     },
   );
+
+  it.each([
+    "held",
+    "exhausted",
+    "settled",
+    "no run",
+    "denied",
+    "late denial",
+    "startup",
+    "unadvertised",
+    "hidden",
+  ] as const)("keeps authorized inputs until history denies access (%s)", async (kind) => {
+    const { client, socket, reads, reply } = await connectHistoryClient();
+    const own = "chat.pendingInputs.own";
+    const startup = kind === "startup";
+    const method = startup ? "chat.startup" : "chat.history";
+    const state = makeChatHost({
+      client,
+      connected: true,
+      hello: gatewayHelloForMethods(kind === "unadvertised" ? [method] : [method, own], [
+        "operator.read",
+      ]),
+      sessionKey: "main",
+      currentSessionId: "s",
+      chatRunId: kind === "no run" ? null : "run",
+    });
+    const { first, later } = queuedPair();
+    applyChatPendingInputs(state, { items: [first], total: 1, queuedCount: 1 });
+    const view = getChatPendingInputs(state);
+    const history = () => reads().filter((frame) => frame.method === method);
+    const ownReads = () => reads().filter((frame) => frame.method === own);
+    const loading = loadChatHistory(state, { deferBranches: true, startup });
+    const deny = () =>
+      socket.emitMessage({
+        type: "res",
+        id: history().at(-1)!.id,
+        ok: false,
+        error: missingScopeErrorShape({
+          missingScope: "operator.read",
+          requiredScopes: ["operator.read"],
+        }),
+      });
+    if (kind === "denied" || startup || kind === "unadvertised") {
+      deny();
+    } else {
+      await vi.advanceTimersByTimeAsync(31_000);
+      reply(history()[0].id, []);
+      if (kind === "settled") {
+        handleChatGatewayEvent(state, {
+          sessionKey: "main",
+          runId: "run",
+          state: "final",
+          seq: 1,
+          message: { role: "assistant", content: "Live" },
+        });
+      }
+      await vi.advanceTimersByTimeAsync(29_000);
+      await vi.dynamicImportSettled();
+      await loading;
+      expect(getChatPendingInputs(state)).toBe(view);
+      expect(view?.queuedInputs.map((input) => input.runId)).toEqual(["first"]);
+      expect(ownReads()).toHaveLength(0);
+      expect(getChatHistoryLoadState(state).phase).toBe(kind === "settled" ? "idle" : "failed");
+      if (kind === "hidden") {
+        retireChatHistoryRead(state);
+        deny();
+      } else if (kind === "late denial") {
+        deny();
+      } else if (kind === "held") {
+        socket.emitMessage(
+          gatewaySuccessFrame(history()[1].id, {
+            sessionInfo: { key: "main", sessionId: "s", status: "done", lastRunId: "run" },
+            messages: [
+              {
+                role: "assistant",
+                content: "Saved",
+                stopReason: "stop",
+                __openclaw: { id: "saved", seq: 1, runId: "run" },
+              },
+            ],
+            pendingInputs: { items: [first, later], total: 2, queuedCount: 2 },
+          }),
+        );
+      } else {
+        socket.emitMessage({ type: "event", event: "tick", payload: {} });
+        await vi.advanceTimersByTimeAsync(31_000);
+      }
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.dynamicImportSettled();
+    await loading;
+    if (kind === "unadvertised") {
+      expect(ownReads()).toHaveLength(0);
+      expect(getChatPendingInputs(state)).toBeUndefined();
+    } else if (kind === "denied" || kind === "late denial" || startup) {
+      expect(ownReads()).toHaveLength(1);
+      expect(getChatPendingInputs(state)).toMatchObject({ ownOnly: true, queuedCount: 0 });
+      expect(getChatHistoryLoadState(state)).toMatchObject({ phase: "failed", retryable: false });
+    } else {
+      expect(ownReads()).toHaveLength(0);
+      expect(getChatPendingInputs(state)).toBe(view);
+      expect(view?.queuedInputs.map((input) => input.runId)).toEqual(
+        kind === "held" ? ["first", "later"] : ["first"],
+      );
+      if (kind === "held") {
+        expect(state.chatMessages.at(-1)).toMatchObject({ content: "Saved" });
+      }
+    }
+  });
+
+  it.each([
+    "before",
+    "after",
+    "unchanged",
+    "empty",
+    "pending",
+    "foreign",
+    "owner",
+    "session",
+    "other run",
+  ] as const)("settles only confirmed receipts behind a live answer (%s)", async (kind) => {
+    const { client, socket, reads, reply } = await connectHistoryClient();
+    const state = makeChatHost({
+      client,
+      connected: true,
+      sessionKey: "main",
+      currentSessionId: "s",
+      chatRunId: "run",
+      chatMessagesBySession: new Map(),
+    });
+    const { first, later } = queuedPair();
+    applyChatPendingInputs(state, { items: [first], total: 1, queuedCount: 1 });
+    const history = () => reads().filter((frame) => frame.method === "chat.history");
+    const loading = loadChatHistory(state, { deferBranches: true });
+    await vi.advanceTimersByTimeAsync(31_000);
+    const [initial, retry] = history();
+    expect(retry.params.inputRunIds).toEqual(["first"]);
+    reply(initial.id, []);
+    const newer = { items: [first, later], total: 22, queuedCount: 2 };
+    if (kind !== "unchanged") {
+      const paging = loadChatPendingInputs(state, 21);
+      await vi.dynamicImportSettled();
+      const page = history().at(-1)!;
+      expect(page.params.pendingBefore).toBe(21);
+      socket.emitMessage(gatewaySuccessFrame(page.id, { sessionId: "s", pendingInputs: newer }));
+      await paging;
+    }
+    const final = () =>
+      handleChatGatewayEvent(state, {
+        sessionKey: "main",
+        runId: "run",
+        state: "final",
+        seq: 1,
+        message: { role: "assistant", content: "Live" },
+      });
+    if (kind === "before") {
+      final();
+    }
+    await vi.advanceTimersByTimeAsync(29_125);
+    await loading;
+    expect(getChatHistoryLoadState(state).phase).toBe(kind === "before" ? "idle" : "failed");
+    if (kind !== "before") {
+      final();
+      await vi.advanceTimersByTimeAsync(15_000);
+    }
+    if (kind === "owner" || kind === "session") {
+      if (kind === "session") {
+        state.currentSessionId = "new";
+      }
+      clearChatPendingInputs(state);
+      applyChatPendingInputs(state, newer);
+    }
+    const view = getChatPendingInputs(state);
+    const page = view?.page;
+    const before = view?.before;
+    const inputReceipts =
+      kind === "empty"
+        ? []
+        : kind === "pending"
+          ? [{ runId: "first", state: "pending", queued: true }]
+          : [
+              {
+                runId: kind === "foreign" ? "later" : "first",
+                state: "consumed",
+                consumedByEventId: "saved",
+              },
+            ];
+    socket.emitMessage(
+      gatewaySuccessFrame(retry.id, {
+        sessionInfo: {
+          key: "main",
+          sessionId: "s",
+          status: "done",
+          lastRunId: kind === "other run" ? "other" : "run",
+          activeLeafEntryId: "stale",
+        },
+        messages: [{ role: "assistant", content: "Saved" }],
+        pendingInputs: { items: [], total: 0, queuedCount: 0 },
+        inputReceipts,
+        deltaCursor: "old",
+        stateRevision: { pendingInputs: "old" },
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.dynamicImportSettled();
+    expect(state.chatMessages.at(-1)).toMatchObject({ content: "Live" });
+    expect(state.chatDisplayedLeafEntryId).not.toBe("stale");
+    expect(getChatHistoryLoadState(state).phase).toBe(
+      kind === "session" || kind === "other run" ? "failed" : "idle",
+    );
+    expect(getChatPendingInputs(state)).toBe(view);
+    expect(reads().some(({ method }) => method === "chat.send")).toBe(false);
+    expect(view?.page).toBe(page);
+    expect(view?.before).toBe(before);
+    const expected =
+      kind === "unchanged"
+        ? []
+        : kind === "before" || kind === "after"
+          ? ["later"]
+          : ["first", "later"];
+    expect(view?.queuedInputs.map((item) => item.runId)).toEqual(expected);
+    expect(view?.queuedCount).toBe(expected.length);
+    expect(readChatHistoryState(state, "old")).toBeUndefined();
+  });
 
   it("does not replay a retained response to a pane that joined after dispatch", async () => {
     const { client, socket, reads, reply } = await connectHistoryClient();

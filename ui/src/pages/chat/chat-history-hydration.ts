@@ -140,7 +140,18 @@ function confirmsCompletedTurn(
 
 function captureInputs(state: ChatHistoryHost) {
   const view = getChatPendingInputs(state);
-  return [view, view?.queuedInputs, view?.page] as const;
+  const queued = view?.queuedInputs;
+  const page = view?.page;
+  const owned = () => view === getChatPendingInputs(state);
+  return {
+    current: () => owned() && view?.queuedInputs === queued && view?.page === page,
+    consumed: (result: ChatHistoryResult | ChatHistoryDeltaResult, ids: string[]) =>
+      owned()
+        ? result.inputReceipts?.filter(
+            (input) => input.state === "consumed" && ids.includes(input.runId),
+          )
+        : undefined,
+  };
 }
 
 export type RecoveredChatHistory = {
@@ -459,21 +470,12 @@ export async function hydrateChatHistory(
     const previousMessages = state.chatMessages;
     const previousPagination = state.chatHistoryPagination;
     const previousSessionId = state.currentSessionId ?? null;
-    const [view, queued, page] = inputSnapshot;
-    const inputsChanged =
-      view === getChatPendingInputs(state)
-        ? view?.queuedInputs !== queued || view?.page !== page
-        : undefined;
-    const staleInputs = previousSessionId === nextSessionId && inputsChanged !== false;
+    const staleInputs = previousSessionId === nextSessionId && !inputSnapshot.current();
     if (staleInputs) {
       response = {
         ...response,
         pendingInputs: undefined,
-        inputReceipts: inputsChanged
-          ? response.inputReceipts?.filter(
-              (input) => input.state === "consumed" && inputRunIds.includes(input.runId),
-            )
-          : undefined,
+        inputReceipts: inputSnapshot.consumed(response, inputRunIds),
         stateRevision: response.stateRevision && {
           ...response.stateRevision,
           pendingInputs: undefined,
@@ -790,7 +792,11 @@ export async function hydrateChatHistory(
       resetChatHistoryProjection(state, requestAgentId);
       state.chatVerboseLevel = null;
     }
-    if (mayRestoreOwnCancelledInputs(state)) {
+    const timedOut =
+      method === "chat.history" &&
+      err instanceof GatewayProtocolRequestTimeoutError &&
+      err.method === method;
+    if (!timedOut && mayRestoreOwnCancelledInputs(state)) {
       const failed = { ...ownership, version: requests.historyVersion };
       const ownsFailure = () => acceptsHistoryResult(state, failed);
       await loadOwnCancelledInputs(state, ownsFailure);
@@ -802,8 +808,7 @@ export async function hydrateChatHistory(
     if (outcome) {
       switchTiming?.finish(outcome);
     }
-    const timedOutTurn =
-      err instanceof GatewayProtocolRequestTimeoutError && err.method === method ? turn : undefined;
+    const timedOutTurn = timedOut ? turn : undefined;
     if (
       timedOutTurn &&
       (!isCurrent() ||
@@ -843,25 +848,32 @@ export async function hydrateChatHistory(
             const page = isHistoryCursor(result) && result.kind === "reset" ? undefined : result;
             if (
               page
-                ? suppressed ||
-                  (beforeReset && isHistoryCursor(page)) ||
+                ? (beforeReset && isHistoryCursor(page)) ||
                   !confirmsCompletedTurn(page, timedOutTurn.sessionId, timedOutTurn.runId)
                 : !beforeCursorRead || beforeReset
             ) {
               return;
             }
-            if (timedOutTurn.isCurrent() || ((!page || requiredReset) && settled())) {
-              recover({
-                response: { ...result, observation: result.observation },
-                inputRunIds,
-                inputSnapshot,
-                turn,
-                beforeReset,
-                beforeCursorRead,
-              });
-            } else if (page && settled()) {
-              setChatHistoryLoad(state, { phase: "idle" });
+            if (!timedOutTurn.isCurrent()) {
+              if (!settled()) {
+                return;
+              }
+              if (page && !requiredReset) {
+                settleChatInputReceipts(state, inputSnapshot.consumed(page, inputRunIds));
+                if (!suppressed) {
+                  setChatHistoryLoad(state, { phase: "idle" });
+                }
+                return;
+              }
             }
+            recover({
+              response: { ...result, observation: result.observation },
+              inputRunIds,
+              inputSnapshot,
+              turn,
+              beforeReset,
+              beforeCursorRead,
+            });
           },
           (error: unknown) =>
             isChatHistoryDenied(error) && ownsResult() ? fail(error) : undefined,
