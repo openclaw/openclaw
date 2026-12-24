@@ -692,7 +692,8 @@ export const zh_CN = {
       botToken: "Telegram bot token",
       linkCheckFailed:
         "Telegram 无法检查你的消息：{reason}\n如果提示需要等待，请稍后再试。如果有其他程序正在使用此机器人，请先停止该程序。你也可以跳过，稍后使用配对码。",
-      linkConfirm: "刚才是 {account}。只允许此账号向 @{bot} 发送消息吗？",
+      linkConfirm:
+        "刚才是 {account}。这是你自己的账号吗？只有它可以向 @{bot} 发送消息，并且它可以从 Telegram 打开并控制 OpenClaw。",
       linkNoReply: "未收到 Telegram 的有效回复。",
       linkNotSeen:
         "OpenClaw 尚未收到你的“开始”消息。请打开链接并再次点按“开始”，或跳过并稍后使用配对码。",

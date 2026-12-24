@@ -179,20 +179,23 @@ export const telegramSetupWizard: ChannelSetupWizard = {
       token = replacement.resolvedValue;
       next = patchBotToken({ cfg, accountId, patch: { botToken: replacement.value } });
     }
-    const otherTokens = await Promise.all(
-      listTelegramAccountIds(next)
-        .filter((id) => id !== accountId)
-        .map((id) => resolveSavedToken(next, id)),
-    );
+    const usedByAnotherAccount = async () => {
+      for (const id of listTelegramAccountIds(next)) {
+        if (id !== accountId && (await resolveSavedToken(next, id)) === token) {
+          return true;
+        }
+      }
+      return false;
+    };
     if (
       token &&
       bot?.username &&
       credentialValues.newAccount &&
-      !otherTokens.includes(token) &&
       !account.allowFrom?.length &&
       !Object.keys(account.direct ?? {}).length &&
       (account.dmPolicy ?? "pairing") === "pairing" &&
-      !(await readChannelAllowFromStore(channel, process.env, accountId)).length
+      !(await readChannelAllowFromStore(channel, process.env, accountId)).length &&
+      !(await usedByAnotherAccount())
     ) {
       const ownerId = await linkTelegramOwner({
         token,

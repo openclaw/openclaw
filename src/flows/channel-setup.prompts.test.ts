@@ -112,6 +112,7 @@ it.each([
     allowFrom: ["accessGroup:operators"],
     expected: undefined,
   },
+  { name: "does not fill in a prefixed ID", allowFrom: ["tg:42"], expected: undefined },
 ])("$name for the operator ID", async ({ allowFrom, expected }) => {
   vi.mocked(getChannelSetupPlugin).mockReturnValueOnce({
     config: { resolveAllowFrom: () => allowFrom },

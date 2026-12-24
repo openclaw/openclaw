@@ -718,7 +718,8 @@ export const en = {
       botToken: "Telegram bot token",
       linkCheckFailed:
         "Telegram couldn't check for your message: {reason}\nIf it asks you to wait, wait before trying again. If another program is using this bot, stop it first. You can also skip and use a pairing code later.",
-      linkConfirm: "That was {account}. Allow only this account to message @{bot}?",
+      linkConfirm:
+        "That was {account}. Is this your own account? Only it will be able to message @{bot}, and it can open and control OpenClaw from Telegram.",
       linkNoReply: "No valid reply from Telegram.",
       linkNotSeen:
         "OpenClaw hasn't received your Start message. Open the link and tap Start again, or skip and use a pairing code later.",

@@ -125,7 +125,9 @@ describe("connecting your own Telegram account during setup", () => {
       ],
     });
     expect(telegram).toMatchObject({ dmPolicy: "allowlist", allowFrom: ["42"] });
-    expect(questions).toContain("That was Sam (42). Allow only this account to message @my_bot?");
+    expect(questions).toContain(
+      "That was Sam (42). Is this your own account? Only it will be able to message @my_bot, and it can open and control OpenClaw from Telegram.",
+    );
     expect(offsets).toEqual([undefined]);
     expect(prompter.note).not.toHaveBeenCalledWith(expect.anything(), "Telegram DM access warning");
   });

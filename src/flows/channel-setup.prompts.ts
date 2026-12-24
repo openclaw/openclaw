@@ -1,5 +1,4 @@
 import { formatDocsLink } from "../../packages/terminal-core/src/links.js";
-import { parseAccessGroupAllowFromEntry } from "../channels/allow-from.js";
 import { resolveChannelDefaultAccountId } from "../channels/plugins/helpers.js";
 import { getChannelSetupPlugin } from "../channels/plugins/setup-registry.js";
 import type {
@@ -66,8 +65,7 @@ export async function maybeConfigureCommandOwner(params: {
     accountId: channel.accountId,
   });
   const onlyEntry = allowFrom?.length === 1 ? String(allowFrom[0]) : "*";
-  const onlySender =
-    onlyEntry === "*" || parseAccessGroupAllowFromEntry(onlyEntry) !== null ? undefined : onlyEntry;
+  const onlySender = /[\s*:]/.test(onlyEntry) ? undefined : onlyEntry;
   const id = (
     await prompter.text({
       message: t("wizard.channels.commandOwnerUserId", { label: channel.label }),
