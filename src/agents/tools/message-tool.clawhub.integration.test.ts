@@ -367,6 +367,40 @@ it("offers official matches only, and community ones when nothing official match
   expect(none.recommendations).toEqual([]);
   expect(none.reply?.text).toContain("No ClawHub plugin or skill match");
 });
+it.each([
+  ["maker", true],
+  ["maker", false],
+  ["other", true],
+] as const)(
+  "uses exact skill detail from %s (official: %s) only after matching the publisher",
+  async (handle, isOfficial) => {
+    const lookup = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        Response.json({
+          skill: { slug: "calendar", displayName: "Calendar", isOfficial },
+          owner: { handle },
+        }),
+      )
+      .mockImplementation(async () => new Response("unavailable", { status: 503 }));
+    const { reply, recommendations } = await search(
+      { skill: "@maker/calendar" },
+      undefined,
+      "/workspace",
+    );
+    expect(lookup).toHaveBeenCalledOnce();
+    expect(registry.officialSkills).not.toHaveBeenCalled();
+    if (handle !== "maker") {
+      expect(recommendations).toEqual([]);
+      return;
+    }
+    expect(recommendations).toMatchObject([
+      { kind: "skill", id: "@maker/calendar", official: isOfficial },
+    ]);
+    expect(reply?.text?.includes("community")).toBe(!isOfficial);
+  },
+);
+
 it("uses the publisher-qualified package listing for a named official skill and leaves a readable fallback", async () => {
   const requested: URL[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {

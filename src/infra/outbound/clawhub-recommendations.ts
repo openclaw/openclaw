@@ -209,9 +209,12 @@ export async function resolveClawHubRecommendations(
           return unavailable;
         }
         const installRef = `@${owner}/${slug}`;
-        const listing = await fetchClawHubSkillListing(identity).catch(
-          (error: unknown) => detailFailed("Skills")(error) ?? null,
-        );
+        const listing =
+          typeof detail.skill.isOfficial === "boolean"
+            ? { official: detail.skill.isOfficial }
+            : await fetchClawHubSkillListing(identity).catch(
+                (error: unknown) => detailFailed("Skills")(error) ?? null,
+              );
         let official = listing && listing !== "missing" ? listing.official : undefined;
         if (official == null) {
           const matches = await fetchClawHubSkillCatalog({
