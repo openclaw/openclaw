@@ -191,14 +191,8 @@ async function loadPackageIcon(params: {
   }
 }
 
-async function loadCatalogIcon(params: {
-  iconUrl: string;
-  maxBytes?: number;
-  requireHttps?: boolean;
-  signal?: AbortSignal;
-  beforeRequest?: () => void;
-}): Promise<HttpImageRepresentation | null> {
-  const parsed = URL.parse(params.iconUrl);
+function catalogImageUrl(iconUrl: string) {
+  const parsed = URL.parse(iconUrl);
   if (
     !parsed ||
     parsed.protocol !== "https:" ||
@@ -207,12 +201,27 @@ async function loadCatalogIcon(params: {
     !parsed.hostname ||
     parsed.hash
   ) {
+    return undefined;
+  }
+
+  return parsed.href;
+}
+
+async function loadCatalogIcon(params: {
+  iconUrl: string;
+  maxBytes?: number;
+  requireHttps?: boolean;
+  signal?: AbortSignal;
+  beforeRequest?: () => void;
+}): Promise<HttpImageRepresentation | null> {
+  const url = catalogImageUrl(params.iconUrl);
+  if (!url) {
     return null;
   }
 
   try {
     const loaded = await readRemoteMediaBuffer({
-      url: parsed.href,
+      url,
       maxBytes: params.maxBytes ?? PLUGIN_ICON_MAX_BYTES,
       maxRedirects: PLUGIN_ICON_MAX_REDIRECTS,
       requireHttps: params.requireHttps,
@@ -279,6 +288,35 @@ export function clearPluginIconCacheForTest(): void {
   pluginIconCache = new LruCache(PLUGIN_ICON_CACHE_MAX_ENTRIES);
 }
 
+function packageArtwork(
+  source: ManagedPluginClawHubIconSource,
+  value: unknown,
+  verifiedVersion: string | undefined,
+  publisherOnly: boolean | undefined,
+) {
+  if (!isRecord(value) || !isRecord(value.package)) {
+    throw new Error("Malformed ClawHub plugin icon response: expected a package object.");
+  }
+  if (value.package.name !== source.packageName) {
+    throw new Error("ClawHub plugin icon response changed the requested package identity.");
+  }
+  const owner = value.owner;
+  if (owner != null && !isRecord(owner)) {
+    throw new Error("Malformed ClawHub plugin icon response: expected an owner object.");
+  }
+  // Prepared legacy releases need the same current-version check as cold reads.
+  const packageIcon =
+    publisherOnly ||
+    (verifiedVersion !== undefined && value.package.latestVersion !== verifiedVersion)
+      ? undefined
+      : readClawHubStringField(value.package, "icon", "plugin icon");
+  const image = owner ? readClawHubStringField(owner, "image", "plugin owner") : undefined;
+  return [packageIcon, image].flatMap((url) => {
+    const valid = url && catalogImageUrl(resolveClawHubImageUrl(url, source.baseUrl) ?? url);
+    return valid ? [valid] : [];
+  });
+}
+
 async function loadPluginIcon(
   sources: Awaited<ReturnType<typeof resolveManagedPluginIconSources>>,
 ): Promise<HttpImageRepresentation | null> {
@@ -289,33 +327,37 @@ async function loadPluginIcon(
   const loadArtwork = async (
     candidates: (string | undefined)[],
     requireHttps: boolean | undefined,
-    pendingPackage = false,
+    pendingPackage?: Promise<string[]>,
   ) => {
-    const urls = [...new Set(candidates)].filter((url): url is string =>
-      Boolean(url && !attempted.has(url)),
+    const urls = [...new Set(candidates.map((url) => url && catalogImageUrl(url)))].filter(
+      (url): url is string => Boolean(url && !attempted.has(url)),
     );
     for (const [index, iconUrl] of urls.entries()) {
-      const remaining = deadline - performance.now();
-      if (remaining <= 0) {
+      const started = performance.now();
+      if (started >= deadline) {
         return null;
       }
-      // An unresolved package may supply both its own image and a publisher avatar.
-      const fallbacks = urls.length - index - 1 + (pendingPackage ? 2 : 0);
-      const budget = Math.min(
-        PLUGIN_ICON_REQUEST_TIMEOUT_MS,
-        remaining,
-        Math.max(1_000, remaining - fallbacks * 2_250),
-      );
       const controller = new AbortController();
       attempted.add(iconUrl);
-      const icon = await raceWithTimeout(
-        loadCatalogIcon({ iconUrl, requireHttps, signal: controller.signal }),
-        budget,
-        () => {
-          controller.abort();
-          return null;
-        },
+      const loading = loadCatalogIcon({ iconUrl, requireHttps, signal: controller.signal });
+      // Start the release image immediately. A slow or invalid package must not
+      // delay success or take time away from the only eligible image.
+      const extra = pendingPackage
+        ? await Promise.race([pendingPackage, loading.then(() => [])])
+        : [];
+      const fallbacks = new Set([
+        ...urls.slice(index + 1),
+        ...extra.filter((url) => !attempted.has(url)),
+      ]);
+      const stopAt = Math.min(
+        started + PLUGIN_ICON_REQUEST_TIMEOUT_MS,
+        deadline,
+        Math.max(started + 1_000, deadline - fallbacks.size * 2_250),
       );
+      const icon = await raceWithTimeout(loading, Math.max(0, stopAt - performance.now()), () => {
+        controller.abort();
+        return null;
+      });
       if (icon) {
         return icon;
       }
@@ -356,7 +398,7 @@ async function loadPluginIcon(
       if (source.kind === "clawhub-release" && source.iconUrl) {
         const next = sources[index + 1];
         const icon = await withFallback(
-          loadArtwork([source.iconUrl], true, next?.kind === "clawhub"),
+          loadArtwork([source.iconUrl], true),
           next?.kind === "clawhub" ? next : undefined,
         );
         if (icon) {
@@ -380,10 +422,19 @@ async function loadPluginIcon(
             prepareInstalledClawHubRelease(source.legacyRelease),
             source.legacyRelease.pinned ? source : undefined,
           );
+          const lookup = artwork.packageLookup;
+          const fallback =
+            lookup &&
+            pending
+              .get(source)
+              ?.then((value) =>
+                packageArtwork(source, value, lookup.verifiedVersion, !lookup.verifiedVersion),
+              )
+              .catch(() => []);
           const icon = await loadArtwork(
             [release?.iconUrl, artwork.packageIcon, artwork.publisherIcon],
             true,
-            Boolean(artwork.packageLookup),
+            fallback,
           );
           if (icon) {
             return icon;
@@ -395,26 +446,7 @@ async function loadPluginIcon(
           publisherOnly = !verifiedVersion;
         }
         const value = await (pending.get(source) ?? readPackage(source));
-        if (!isRecord(value) || !isRecord(value.package)) {
-          throw new Error("Malformed ClawHub plugin icon response: expected a package object.");
-        }
-        if (value.package.name !== source.packageName) {
-          throw new Error("ClawHub plugin icon response changed the requested package identity.");
-        }
-        const owner = value.owner;
-        if (owner != null && !isRecord(owner)) {
-          throw new Error("Malformed ClawHub plugin icon response: expected an owner object.");
-        }
-        // Prepared legacy releases need the same current-version check as cold reads.
-        const packageIcon =
-          publisherOnly ||
-          (verifiedVersion !== undefined && value.package.latestVersion !== verifiedVersion)
-            ? undefined
-            : readClawHubStringField(value.package, "icon", "plugin icon");
-        const image = owner ? readClawHubStringField(owner, "image", "plugin owner") : undefined;
-        const urls = [packageIcon, image].flatMap((url) =>
-          url ? [resolveClawHubImageUrl(url, source.baseUrl) ?? url] : [],
-        );
+        const urls = packageArtwork(source, value, verifiedVersion, publisherOnly);
         const icon = await loadArtwork(
           urls,
           Boolean(source.legacyRelease || verifiedVersion) || undefined,

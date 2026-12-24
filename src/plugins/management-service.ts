@@ -303,9 +303,19 @@ export const listManagedPlugins = withManagedPluginCache(
         await prepareInstalledClawHubRelease(presentation.legacyRelease);
         presentation = resolveInstalledPluginPresentation(presentationInput);
       }
+      // Runtime inspection compares files on disk with the loaded plugin. A
+      // registry release is not an installed version when both files omit it.
+      const { version: displayVersion, ...display } = presentation.plugin;
+      const catalogVersion =
+        params.runtimeVersion &&
+        (manifest?.format ?? record.format) === "bundle" &&
+        record.origin !== "bundled"
+          ? (manifest?.version ?? record.packageVersion)
+          : displayVersion;
       const plugin: ManagedPluginCatalogEntry = {
         id: record.pluginId,
-        ...presentation.plugin,
+        ...display,
+        ...(catalogVersion ? { version: catalogVersion } : {}),
         installed: true,
         enabled,
         state: error
@@ -334,12 +344,6 @@ export const listManagedPlugins = withManagedPluginCache(
             : installedFormat === "bundle"
               ? "bundle-plugin"
               : installRecord.clawhubFamily;
-      }
-      if (params.runtimeVersion && manifest?.format === "bundle" && record.origin !== "bundled") {
-        const installedVersion = manifest.version ?? record.packageVersion;
-        if (installedVersion) {
-          plugin.version = installedVersion;
-        }
       }
       if (kind) {
         plugin.kind = kind;

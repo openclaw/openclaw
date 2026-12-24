@@ -408,12 +408,15 @@ describe("managed plugin inspection", () => {
     },
   );
 
-  it.each(["1.2.3", undefined])(
-    "returns the installed version only for runtime callers (bundle manifest: %s)",
-    async (manifestVersion) => {
+  it.each([
+    ["1.2.3", "1.2.3"],
+    [undefined, "1.2.3"],
+    [undefined, undefined],
+  ])(
+    "returns the installed version only for runtime callers (bundle manifest: %s, package: %s)",
+    async (manifestVersion, packageVersion) => {
       const id = "maps";
       const version = manifestVersion ? "1.2.4" : "1.2.5";
-      const packageVersion = "1.2.3";
       const metadata = metadataSnapshot({
         id,
         enabled: false,
@@ -444,11 +447,14 @@ describe("managed plugin inspection", () => {
           officialCatalog: { entries: [] },
         });
       expect((await list(false)).plugins[0]).toMatchObject({ id, version, name: "Published Maps" });
-      expect((await list(true)).plugins[0]).toMatchObject({
-        id,
-        version: manifestVersion ?? packageVersion,
-        name: "Published Maps",
-      });
+      const runtime = (await list(true)).plugins[0];
+      expect(runtime).toMatchObject({ id, name: "Published Maps" });
+      const installedVersion = manifestVersion ?? packageVersion;
+      if (installedVersion) {
+        expect(runtime).toMatchObject({ version: installedVersion });
+      } else {
+        expect(runtime).not.toHaveProperty("version");
+      }
       expect(
         (await inspectManagedPlugin({ config: {}, env: {}, pluginId: id })).plugin,
       ).toMatchObject({ id, version, name: "Published Maps" });

@@ -653,6 +653,48 @@ it("tries a shared legacy release and package icon once before the publisher ava
   ]);
 });
 
+it("gives the sole eligible image time to load when the package repeats the release URL", async () => {
+  const integrity = "a".repeat(64);
+  mocks.resolveIconSource.mockResolvedValue([
+    {
+      ...source,
+      legacyRelease: {
+        baseUrl: source.baseUrl,
+        packageName,
+        version: "1.0.0",
+        integrity,
+        pinned: true,
+      },
+    },
+  ]);
+  mocks.fetchMetadata.mockImplementation(async (input) => {
+    if ((input instanceof Request ? input.url : String(input)) === metadataUrl) {
+      return Response.json({
+        package: { name: packageName, latestVersion: "1.0.0", icon: packageUrl },
+      });
+    }
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 4_000);
+    });
+    return Response.json({
+      package: { name: packageName, family: "bundle-plugin" },
+      version: { version: "1.0.0", sha256hash: integrity, icon: packageUrl },
+    });
+  });
+  mocks.readRemoteMediaBuffer.mockImplementation(async ({ requestInit }) => {
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 2_000);
+    });
+    requestInit.signal.throwIfAborted();
+    return imageResult;
+  });
+  expect((await request()).status).toBe(200);
+  expectPublicVersionAndPublisher();
+  expect(mocks.readRemoteMediaBuffer.mock.calls.map(([params]) => params.url)).toEqual([
+    packageUrl,
+  ]);
+}, 12_000);
+
 it("reserves time for distinct package and publisher art after a slow exact lookup", async () => {
   const releaseUrl = "https://cdn.example.test/distinct.png";
   const integrity = "a".repeat(64);
