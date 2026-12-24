@@ -205,7 +205,7 @@ it.each([
       GIT_NO_REPLACE_OBJECTS: "1",
       GIT_TERMINAL_PROMPT: "0",
     };
-    expect(git.mock.calls.map(([, args]) => args[0])).toEqual(
+    expect(git.mock.calls.map(([, args]) => args[args[0] === "-c" ? 2 : 0])).toEqual(
       expect.arrayContaining(["init", "checkout", "config"]),
     );
     for (const options of [...git.mock.calls, ...origin.mock.calls].map((call) => call[2])) {
@@ -415,6 +415,7 @@ it("installs a pre-indexed pack directly without running git index-pack on fresh
   await git("commit", "--quiet", "-m", "base");
   const baseCommit = await git("rev-parse", "HEAD");
   const runCommandSpy = vi.spyOn(execution, "runCommandWithTimeout");
+  const gitSpy = vi.spyOn(worktreeGit, "requireGit");
   await prepareLocalWorkspaceCheckout({
     source,
     destination,
@@ -426,6 +427,10 @@ it("installs a pre-indexed pack directly without running git index-pack on fresh
   });
   const indexPackCalls = runCommandSpy.mock.calls.filter(([argv]) => argv.includes("index-pack"));
   expect(indexPackCalls).toEqual([]);
+  const checkouts = gitSpy.mock.calls.filter(([, args]) => args.includes("checkout"));
+  expect(checkouts).toHaveLength(1);
+  expect(checkouts[0]![1]).toContain("checkout.workers=0");
+  expect(checkouts[0]![2]).toMatchObject({ killProcessTree: true });
   expect(await worktreeGit.requireGit(destination, ["rev-parse", "HEAD"])).toBe(baseCommit);
   expect(await fs.readFile(path.join(destination, "file.txt"), "utf8")).toBe("hello direct pack\n");
   await worktreeGit.requireGit(destination, ["fsck", "--full"]);

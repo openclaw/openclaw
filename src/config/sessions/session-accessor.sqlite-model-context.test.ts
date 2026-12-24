@@ -31,6 +31,7 @@ import {
 } from "./session-accessor.sqlite-scope.js";
 import { touchTranscriptMutationInTransaction } from "./session-accessor.sqlite-transcript-state.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
+import { expectForkTurn, forkTurnCases } from "./session-fork-turn.test-support.js";
 
 async function seedScope(state: { statePath(name: string): string }, sessionId: string) {
   const scope = {
@@ -536,3 +537,9 @@ it("validates linear active suffix appends without scanning the full transcript 
       /Session transcript changed/u,
     );
   }));
+
+it.each(forkTurnCases)("reads the turn of a fork with $name", async (testCase) => {
+  await withOpenClawTestState({ label: "fork-turn" }, async () => {
+    await expectForkTurn(testCase, (run) => run());
+  });
+});

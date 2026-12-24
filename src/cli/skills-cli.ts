@@ -259,6 +259,9 @@ export async function registerSkillsCli(program: Command, argv: readonly string[
         command: Command,
       ) => {
         try {
+          if (opts.as !== undefined && !opts.as.trim()) {
+            throw new Error("--as must not be blank");
+          }
           const target = await resolveClawHubTargetWorkspace(command, opts);
           if (!target) {
             return;
@@ -347,6 +350,7 @@ export async function registerSkillsCli(program: Command, argv: readonly string[
     .description("Update ClawHub-installed skills in the active or shared managed directory")
     .argument("[skill-ref]", "Single ClawHub skill ref (@owner/slug)")
     .option("--all", "Update all tracked ClawHub skills", false)
+    .option("--json", "Output as JSON", false)
     .option("--force", "Replace installed skills even when they have local changes", false)
     .option(
       "--force-install",
@@ -365,6 +369,7 @@ export async function registerSkillsCli(program: Command, argv: readonly string[
         slug: string | undefined,
         opts: {
           all?: boolean;
+          json?: boolean;
           force?: boolean;
           forceInstall?: boolean;
           acknowledgeInstallPolicyWarning?: boolean;
@@ -373,40 +378,71 @@ export async function registerSkillsCli(program: Command, argv: readonly string[
         },
         command: Command,
       ) => {
+        const json = hasJsonOutput(opts);
+        const reportError = json
+          ? (message: string) => defaultRuntime.writeJson(formatCliJsonFailure(message))
+          : defaultRuntime.error;
         try {
           if (!slug && !opts.all) {
-            defaultRuntime.error("Provide a skill slug or use --all.");
+            reportError("Provide a skill slug or use --all.");
             defaultRuntime.exit(1);
             return;
           }
           if (slug && opts.all) {
-            defaultRuntime.error("Use either a skill slug or --all.");
+            reportError("Use either a skill slug or --all.");
             defaultRuntime.exit(1);
             return;
           }
-          const target = await resolveClawHubTargetWorkspace(command, opts);
+          const target = await resolveClawHubTargetWorkspace(command, opts, reportError);
           if (!target) {
             return;
           }
           const tracked = await readTrackedClawHubSkillSlugs(target.workspaceDir);
           if (opts.all && tracked.length === 0) {
-            defaultRuntime.log("No tracked ClawHub skills to update.");
+            if (json) {
+              defaultRuntime.writeJson({ ok: true, results: [] });
+            } else {
+              defaultRuntime.log("No tracked ClawHub skills to update.");
+            }
             return;
           }
+          const signal = getAsyncWorkSignal();
           const results = await updateSkillsFromClawHub({
             workspaceDir: target.workspaceDir,
             slug,
             ...(opts.force ? { force: true } : {}),
             ...(opts.forceInstall ? { forceInstall: true } : {}),
             ...resolveInstallPolicyWarningAcknowledgementCliOptions({
+              allowPrompt: !json,
               acknowledgeInstallPolicyWarning: opts.acknowledgeInstallPolicyWarning,
             }),
             logger: skillInstallLogger,
             config: target.config,
-            signal: getAsyncWorkSignal(),
+            signal,
           });
           if (results.some((result) => result.ok)) {
             await refreshLocalGatewaySkills(target);
+          }
+          if (json) {
+            const interrupted = signal?.aborted === true;
+            const jsonResults = results.map((result) =>
+              !result.ok && result.code === "force_required"
+                ? {
+                    ...result,
+                    hint: "Re-run with --force to update anyway; forcing replaces the installed skill directory and discards local changes.",
+                  }
+                : result,
+            );
+            const ok = !interrupted && jsonResults.every((result) => result.ok);
+            defaultRuntime.writeJson({
+              ok,
+              ...(interrupted ? { interrupted: true } : {}),
+              results: jsonResults,
+            });
+            if (!ok && !interrupted) {
+              exitCliAfterOutput(defaultRuntime, 1);
+            }
+            return;
           }
           let failed = false;
           for (const result of results) {
@@ -434,7 +470,7 @@ export async function registerSkillsCli(program: Command, argv: readonly string[
           if (err instanceof ExitError) {
             throw err;
           }
-          defaultRuntime.error(formatErrorMessage(err));
+          reportError(formatErrorMessage(err));
           defaultRuntime.exit(1);
         }
       },

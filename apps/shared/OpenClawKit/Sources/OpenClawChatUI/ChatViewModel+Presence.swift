@@ -26,7 +26,7 @@ final class ChatSessionPresence {
     /// People matching the composer's "@" query, and who has been picked for this message.
     var mentionCandidates: [OpenClawChatMentionCandidate] = []
     @ObservationIgnored var mentionTask: Task<Void, Never>?
-    @ObservationIgnored var mentionPicks: [ChatMentionPick] = []
+    var mentionPicks: [ChatMentionPick] = []
     /// Who has access to the chat, as the owner's `session.members.listEvidence` reports it.
     var members: ChatSessionMembers?
     @ObservationIgnored var membersTask: Task<Void, Never>?

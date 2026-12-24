@@ -122,7 +122,7 @@ Use `api.logger` for logs, `createStreamFn`/`wrapStreamFn` or your own fetch wra
 
 - Every session tool stays listed, but the fork runs only the client tools it was given. Other calls return a result such as `exec is not available in this background run.`
 - A tool-free fork whose request carries a provider-hosted tool fails before sending, except on OpenAI Responses, Chat Completions, and Anthropic Messages.
-- The model is locked: no fallbacks and no transient retries. The one exception is described under [forked turns](#forked-turns-with-plugin-tools).
+- The model is locked: no fallbacks and no transient retries. Exception: [forked turns](#forked-turns-with-plugin-tools).
 - It stops on your signal or timeout, a Gateway restart, or a reset, replacement, or deletion of the source session. It never writes the source transcript, appears in the Control UI, or delivers a reply.
 
 Require conversation access through reviewed `contracts.conversationAccess: ["read"]` or `plugins.entries.<id>.hooks.allowConversationAccess` (default only for bundled plugins). Require caller `sessions.get` access. Check tool policy as the anchored requester, taking owner status from the caller.
@@ -131,7 +131,7 @@ A session on a CLI backend's subscription login (for example `claude-cli`) forks
 
 ### Tool-free forks
 
-`api.runtime.subagent.forkSession({ sessionKey, message, signal?, timeoutMs? })` asks a question against a session's conversation and returns `{ text, usage? }` (`inputTokens`, `outputTokens`, `cacheReadTokens`, `cacheWriteTokens`, `totalTokens`, `costUsd`). The timeout defaults to 30 seconds. On the Codex harness it needs the native hook relay, or it fails closed. Forks share the `agents.defaults.subagents.maxConcurrent` cap with `subagent.complete`.
+`api.runtime.subagent.forkSession({ sessionKey, message, signal?, timeoutMs? })` asks a question against a session's conversation and returns `{ text, usage? }` (`inputTokens`, `outputTokens`, `cacheReadTokens`, `cacheWriteTokens`, `totalTokens`, `costUsd`). Default timeout: 30 seconds. On the Codex harness, native tools, hooks, and MCP are off, and this Gateway must have run a parent turn. Sandboxed or node sessions and conflicting managed requirements are refused. Forks share the `agents.defaults.subagents.maxConcurrent` cap with `subagent.complete`.
 
 ### Forked turns with plugin tools
 

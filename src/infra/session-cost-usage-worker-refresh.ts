@@ -50,11 +50,19 @@ const USAGE_FIELD_PROJECTION_BYTES = 256 * 1024;
 const USAGE_LEGACY_RECORD_BYTES = 64 * 1024 * 1024;
 export const USAGE_REPLAY_BYTES = 16 * 1024 * 1024;
 
+export class UsageReplayBudgetDeferredError extends Error {
+  constructor() {
+    super("Usage background replay budget reached");
+    this.name = "UsageReplayBudgetDeferredError";
+  }
+}
+
 type ConsumeUsageEvent = (
   seq: number,
   event: unknown,
   usage?: ParsedTranscriptEntry | null,
   anchorHash?: string,
+  size?: number,
 ) => void;
 
 export function createUsageCostTranscriptReader(params: {
@@ -124,6 +132,7 @@ export function createUsageCostTranscriptReader(params: {
     afterSeq: number,
     throughSeq: number,
     consume: ConsumeUsageEvent,
+    maxReplayBytes?: number,
   ): Promise<number> => {
     if (throughSeq <= afterSeq) {
       return afterSeq;
@@ -131,13 +140,14 @@ export function createUsageCostTranscriptReader(params: {
     const database = target(marker.agentId, marker.storePath);
     const startedAt = performance.now();
     let bytes = 0;
+    let deferred = false;
     const append = (seq: number, json: string, size: number) => {
       const rawAnchor = seq === throughSeq && size > USAGE_REPLAY_BYTES;
       if (size > USAGE_FIELD_PROJECTION_BYTES && (seq !== throughSeq || rawAnchor)) {
         const { event, usage } = readLargeUsageCostTranscriptRecord(json);
-        consume(seq, event, usage, rawAnchor ? sha256Base64Url(json) : undefined);
+        consume(seq, event, usage, rawAnchor ? sha256Base64Url(json) : undefined, size);
       } else {
-        consume(seq, JSON.parse(json));
+        consume(seq, JSON.parse(json), undefined, undefined, size);
       }
       bytes += size;
     };
@@ -158,11 +168,12 @@ export function createUsageCostTranscriptReader(params: {
                   record.row.seq > afterSeq &&
                   record.row.seq <= throughSeq
                 ) {
-                  append(
-                    record.row.seq,
-                    record.row.event_json,
-                    Buffer.byteLength(record.row.event_json),
-                  );
+                  const size = Buffer.byteLength(record.row.event_json);
+                  if (maxReplayBytes !== undefined && bytes + size > maxReplayBytes) {
+                    deferred = true;
+                    break;
+                  }
+                  append(record.row.seq, record.row.event_json, size);
                   last = record.row.seq;
                 }
               }
@@ -205,6 +216,10 @@ export function createUsageCostTranscriptReader(params: {
               throw new UsageMemoryLimitError();
             }
             const size = row.event_utf8_bytes ?? row.text_bytes ?? 0;
+            if (maxReplayBytes !== undefined && bytes + size > maxReplayBytes) {
+              deferred = true;
+              break;
+            }
             const large = size > USAGE_REPLAY_BYTES;
             if (!large && lastSeq > afterSeq && bytes + size > 8 * 1024 * 1024) {
               break;
@@ -222,6 +237,9 @@ export function createUsageCostTranscriptReader(params: {
       return result.found ? result.value : afterSeq;
     });
     await yieldRead(bytes, startedAt);
+    if (deferred) {
+      throw new UsageReplayBudgetDeferredError();
+    }
     return resultSeq;
   };
   return { readRows, yieldRead, settleReadPacing };
@@ -476,7 +494,9 @@ type RollupScanInput = {
     afterSeq: number,
     throughSeq: number,
     consume: ConsumeUsageEvent,
+    maxReplayBytes?: number,
   ) => Promise<number>;
+  maxReplayBytes?: number;
   checkProgress?: () => void;
 };
 
@@ -567,27 +587,37 @@ async function scanSqliteUsageRollup(params: RollupScanInput): Promise<UsageCost
     previousCheckpoint &&
     generation !== undefined &&
     previousCheckpoint.generation === generation &&
-    previousCheckpoint.maxSeq < maxSeq &&
-    previousCheckpoint.eventCount < eventCount,
+    (params.file.rewriteUpdatedAtMs === undefined ||
+      previousCheckpoint.rewriteUpdatedAtMs === params.file.rewriteUpdatedAtMs) &&
+    previousCheckpoint.maxSeq < maxSeq,
   );
   const afterSeq = appendCandidate ? (previousCheckpoint?.maxSeq ?? 0) : eventCount > 0 ? -1 : 0;
   return withTranscriptSelectionScratch(async (database) => {
     const selection = createSqliteUsageSelection(database, params.checkProgress);
     let anchorHash = sha256Base64Url("");
+    let scannedEvents = 0;
+    let scannedRawBytes = 0;
     const readRange = async (startSeq: number, endSeq: number) => {
       let after = startSeq;
       while (after < endSeq) {
         params.checkProgress?.();
+        const remainingReplayBytes =
+          params.maxReplayBytes !== undefined
+            ? Math.max(0, params.maxReplayBytes - scannedRawBytes)
+            : undefined;
         const lastSeq = await params.readRows(
           scope,
           after,
           endSeq,
-          (seq, event, usage, rawAnchor) => {
+          (seq, event, usage, rawAnchor, size) => {
             selection.append(seq, event, usage);
+            scannedEvents += 1;
+            scannedRawBytes += size ?? 0;
             if (seq === maxSeq) {
               anchorHash = rawAnchor ?? sqliteCheckpointAnchorHash(event);
             }
           },
+          remainingReplayBytes,
         );
         params.checkProgress?.();
         if (lastSeq <= after) {
@@ -600,9 +630,26 @@ async function scanSqliteUsageRollup(params: RollupScanInput): Promise<UsageCost
     const continuation = appendCandidate
       ? selection.continuation(previousCheckpoint?.visibleLeafId)
       : undefined;
-    if (!continuation && afterSeq > 0) {
+    if (!continuation && appendCandidate && afterSeq >= 0) {
       await readRange(-1, afterSeq);
     }
+    const finalEventCount =
+      continuation !== undefined && previousCheckpoint
+        ? previousCheckpoint.eventCount + scannedEvents
+        : scannedEvents > 0
+          ? scannedEvents
+          : eventCount;
+    const finalSize =
+      continuation !== undefined && previousCheckpoint
+        ? scannedRawBytes > 0
+          ? previousCheckpoint.size +
+            scannedRawBytes +
+            scannedEvents -
+            (previousCheckpoint.eventCount === 0 ? 1 : 0)
+          : params.file.size
+        : scannedRawBytes > 0
+          ? scannedRawBytes + scannedEvents - 1
+          : params.file.size;
     const { entries, timing, visibleLeafId } = continuation
       ? { ...continuation, timing: undefined }
       : selection.select("rollup");
@@ -623,8 +670,8 @@ async function scanSqliteUsageRollup(params: RollupScanInput): Promise<UsageCost
     return scan.finish({
       kind: "sqlite",
       maxSeq,
-      eventCount,
-      size: params.file.size,
+      eventCount: finalEventCount,
+      size: finalSize,
       mtimeMs: params.file.mtimeMs,
       anchorHash,
       ...(generation !== undefined ? { generation } : {}),

@@ -136,7 +136,12 @@ vi.mock("../gateway/config-reload-plan.js", () => ({
         changedPath === "plugins" ||
         changedPath.startsWith("plugins."),
     );
-    const restartReasons = changedPaths.filter((changedPath) => !hotReasons.includes(changedPath));
+    const noopPaths = changedPaths.filter((changedPath) =>
+      changedPath.startsWith("gateway.reload."),
+    );
+    const restartReasons = changedPaths.filter(
+      (changedPath) => !hotReasons.includes(changedPath) && !noopPaths.includes(changedPath),
+    );
     return {
       changedPaths,
       restartGateway: restartReasons.length > 0,
@@ -149,7 +154,7 @@ vi.mock("../gateway/config-reload-plan.js", () => ({
       restartChannels: new Set(),
       disposeMcpRuntimes: false,
       reconcileTailscaleSandbox: false,
-      noopPaths: [],
+      noopPaths,
     };
   },
 }));
@@ -1336,6 +1341,12 @@ describe("config cli", () => {
   });
 
   describe("config apply hints - issue #80722", () => {
+    const serviceHint = (port: number, cli = "openclaw") =>
+      `For an OpenClaw-installed service, preserve its credentials and run \`${cli} gateway install --force --port ${port}\` instead with the service's environment.`;
+
+    const overrideHint = (active: number, port: number) =>
+      ` OPENCLAW_GATEWAY_PORT currently selects port ${active}; set it to ${port} for the CLI and Gateway, inside any target container.`;
+
     it.each([
       {
         name: "hot path with reload disabled",
@@ -1374,13 +1385,163 @@ describe("config cli", () => {
         ],
         runtimeDefaults: true,
         includes: ["Updated 2 config paths. Restart the gateway to apply."],
+        excludes: ["Change will apply without restarting the gateway.", "gateway install --force"],
+      },
+      {
+        name: "setting gateway.port",
+        config: { gateway: { port: 18789 } },
+        args: ["set", "gateway.port", "19001"],
+        includes: [`Updated gateway.port. Restart the gateway to apply. ${serviceHint(19001)}`],
         excludes: ["Change will apply without restarting the gateway."],
+      },
+      {
+        name: "unsetting gateway.port",
+        config: { gateway: { port: 19001 } },
+        args: ["unset", "gateway.port"],
+        includes: [`Removed gateway.port. Restart the gateway to apply. ${serviceHint(18789)}`],
+        excludes: ["Change will apply without restarting the gateway."],
+      },
+      {
+        name: "batch including gateway.port",
+        config: { gateway: { port: 18789 } },
+        args: [
+          "set",
+          "--batch-json",
+          '[{"path":"gateway.port","value":19001},{"path":"gateway.auth.mode","value":"token"}]',
+        ],
+        includes: [`Updated 2 config paths. Restart the gateway to apply. ${serviceHint(19001)}`],
+        excludes: ["Change will apply without restarting the gateway."],
+      },
+      {
+        name: "batch creating the gateway block",
+        config: {},
+        args: [
+          "set",
+          "--batch-json",
+          '[{"path":"gateway","value":{"port":19002}},{"path":"gateway.mode","value":"local"}]',
+        ],
+        includes: [`Updated 2 config paths. Restart the gateway to apply. ${serviceHint(19002)}`],
+        excludes: ["Change will apply without restarting the gateway."],
+      },
+      {
+        name: "batch creating the gateway block with a setting that needs no restart",
+        config: {},
+        args: [
+          "set",
+          "--batch-json",
+          '[{"path":"gateway","value":{"port":19002}},{"path":"gateway.reload.mode","value":"hybrid"}]',
+        ],
+        includes: [`Updated 2 config paths. Restart the gateway to apply. ${serviceHint(19002)}`],
+        excludes: ["No gateway restart needed."],
+      },
+      {
+        name: "saving the default gateway.port",
+        config: { gateway: { mode: "local" as const } },
+        args: ["set", "gateway.port", "18789"],
+        includes: [`Updated gateway.port. Restart the gateway to apply. ${serviceHint(18789)}`],
+        excludes: ["Change will apply without restarting the gateway."],
+      },
+      {
+        name: "unsetting a gateway.port that matches the default",
+        config: { gateway: { port: 18789 } },
+        args: ["unset", "gateway.port"],
+        includes: [`Removed gateway.port. Restart the gateway to apply. ${serviceHint(18789)}`],
+        excludes: ["Change will apply without restarting the gateway."],
+      },
+      {
+        name: "replacing the gateway block without changing its port",
+        config: { gateway: { mode: "local" as const, port: 19002 } },
+        args: [
+          "set",
+          "gateway",
+          '{"mode":"local","port":19002,"bind":"loopback"}',
+          "--strict-json",
+          "--replace",
+        ],
+        includes: ["Updated gateway. Restart the gateway to apply."],
+        excludes: ["Change will apply without restarting the gateway.", "gateway install --force"],
+      },
+      {
+        name: "setting gateway.port with the work profile",
+        config: { gateway: { port: 18789 } },
+        args: ["set", "gateway.port", "19001"],
+        profile: "work",
+        includes: [
+          `Updated gateway.port. Restart the gateway to apply. ${serviceHint(19001, "openclaw --profile work")}`,
+        ],
+        excludes: ["Change will apply without restarting the gateway."],
+      },
+      {
+        name: "unsetting gateway.port with the work profile",
+        config: { gateway: { port: 19001 } },
+        args: ["unset", "gateway.port"],
+        profile: "work",
+        includes: [
+          `Removed gateway.port. Restart the gateway to apply. ${serviceHint(41984, "openclaw --profile work")}`,
+        ],
+        excludes: ["Change will apply without restarting the gateway."],
+      },
+      {
+        name: "setting gateway.port while the dev profile overrides it",
+        config: { gateway: { port: 19001 } },
+        args: ["set", "gateway.port", "19002"],
+        profile: "dev",
+        envPort: "19001",
+        includes: [
+          `Updated gateway.port. Restart the gateway to apply. ${serviceHint(19002, "openclaw --profile dev")}${overrideHint(19001, 19002)}`,
+        ],
+        excludes: ["Change will apply without restarting the gateway."],
+      },
+      {
+        name: "setting gateway.port while the environment overrides it",
+        config: { gateway: { port: 18789 } },
+        args: ["set", "gateway.port", "19002"],
+        envPort: "19005",
+        includes: [
+          `Updated gateway.port. Restart the gateway to apply. ${serviceHint(19002)}${overrideHint(19005, 19002)}`,
+        ],
+        excludes: ["Change will apply without restarting the gateway."],
+      },
+      {
+        name: "setting gateway.port while a container's environment overrides it",
+        config: { gateway: { port: 18789 } },
+        args: ["set", "gateway.port", "19002"],
+        container: "demo",
+        envPort: "18789",
+        includes: [
+          `Updated gateway.port. Restart the gateway to apply. ${serviceHint(19002, "openclaw --container demo")}${overrideHint(18789, 19002)}`,
+        ],
+        excludes: ["Change will apply without restarting the gateway."],
+      },
+      {
+        name: "setting gateway.port to the port the environment already uses",
+        config: { gateway: { port: 18789 } },
+        args: ["set", "gateway.port", "19002"],
+        envPort: "19002",
+        includes: [`Updated gateway.port. Restart the gateway to apply. ${serviceHint(19002)}`],
+        excludes: ["OPENCLAW_GATEWAY_PORT currently selects"],
       },
     ])(
       "prints the apply hint for $name",
-      async ({ config, args, runtimeDefaults, includes, excludes }) => {
+      async ({
+        config,
+        args,
+        runtimeDefaults,
+        includes,
+        excludes,
+        profile,
+        container,
+        envPort,
+      }) => {
         setSnapshot(config, runtimeDefaults ? withRuntimeDefaults(config) : config);
-        await runConfigCommand(["config", ...args]);
+        vi.stubEnv("OPENCLAW_PROFILE", profile ?? "");
+        vi.stubEnv("OPENCLAW_CONTAINER_HINT", container ?? "");
+        vi.stubEnv("OPENCLAW_GATEWAY_PORT", envPort ?? "");
+        try {
+          await runConfigCommand(["config", ...args]);
+        } finally {
+          vi.unstubAllEnvs();
+        }
         expect(mockWriteConfigFile).toHaveBeenCalledTimes(1);
         includes.forEach(expectLogIncludes);
         excludes.forEach(expectLogExcludes);

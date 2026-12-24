@@ -325,15 +325,25 @@ async function loadHooksReport<T>(
 ): Promise<T | undefined> {
   const signal = getAsyncWorkSignal();
   const config = await captureRuntimeConfigAsyncReader({ skipPluginValidation: true })();
-  const target = resolveHooksReportTarget(config, agentId);
-  const { callGateway } = await import("../gateway/call.js");
+  const { callGateway, isImplicitLocalGatewayTarget } = await import("../gateway/call.js");
+  const requested = agentId?.trim();
+  const local = await isImplicitLocalGatewayTarget({ config });
+  const explicit = local || !requested ? undefined : normalizeAgentIdSelectorStrict(requested);
+  let target: HooksReportTarget | undefined;
+  let rpcAgentId: string;
+  if (explicit?.ok) {
+    rpcAgentId = explicit.value;
+  } else {
+    target = resolveHooksReportTarget(config, agentId);
+    rpcAgentId = target.agentId;
+  }
   let report: HookStatusReport;
   try {
     report = await callGateway<HookStatusReport>({
       config,
       method: "hooks.status",
       signal,
-      params: { agentId: target.agentId },
+      params: { agentId: rpcAgentId },
       timeoutMs: GATEWAY_HOOKS_STATUS_TIMEOUT_MS,
       clientName: GATEWAY_CLIENT_NAMES.CLI,
       mode: GATEWAY_CLIENT_MODES.CLI,
@@ -343,6 +353,7 @@ async function loadHooksReport<T>(
       return undefined;
     }
     if (
+      !target ||
       !(await canFallbackToImplicitLocalGateway({
         config,
         error,

@@ -173,7 +173,7 @@ it("opens the welcome only after the foreground Gateway is ready", async () => {
     expect.objectContaining({ sessionKey }),
   );
   expect(h.runtime.log).toHaveBeenCalledWith(
-    expect.stringContaining("/chat/ada/dashboard/already-saved"),
+    expect.stringContaining("path=%2Fchat%2Fada%2Fdashboard%2Falready-saved"),
   );
 });
 
