@@ -8,6 +8,7 @@ import {
   toolResult,
   userContext,
 } from "./bedrock.test-support.js";
+import stableSessionHistory from "./fixtures/stable-v2026.12.20-gpt-session-history.json" with { type: "json" };
 import { streamSimpleBedrock } from "./stream.runtime.js";
 
 const opaqueReasoning = Uint8Array.from([0xde, 0xad, 0xbe, 0xef]);
@@ -61,13 +62,17 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function runToolBoundary(secondTurnTools: Context["tools"]) {
+async function runToolBoundary(
+  secondTurnTools: Context["tools"],
+  savedTurns: Array<AssistantMessage> = [],
+) {
   vi.stubEnv("AWS_BEDROCK_SKIP_AUTH", "1");
   vi.stubEnv("AWS_BEDROCK_FORCE_HTTP1", "1");
   const requests: Array<Record<string, unknown>> = [];
   let turn = 0;
   let first!: AssistantMessage;
   let second!: AssistantMessage;
+  const replayHistory = savedTurns.length > 0;
   await withServer(
     (request, response) => {
       const chunks: Buffer[] = [];
@@ -76,7 +81,7 @@ async function runToolBoundary(secondTurnTools: Context["tools"]) {
         requests.push(
           JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>,
         );
-        const frames = turn++ === 0 ? firstTurnFrames : secondTurnFrames;
+        const frames = turn++ === 0 && !replayHistory ? firstTurnFrames : secondTurnFrames;
         response.writeHead(200, { "content-type": "application/vnd.amazon.eventstream" });
         for (const [type, payload] of frames) {
           response.write(bedrockEvent(type, payload));
@@ -88,15 +93,18 @@ async function runToolBoundary(secondTurnTools: Context["tools"]) {
       const model = bedrockModel({ id: "us.openai.gpt-6.2-sol", name: "GPT-6.2 Sol", baseUrl });
       const abort = new AbortController();
       try {
-        first = (
-          await collectStream(
-            streamSimpleBedrock(
-              model,
-              { ...userContext("Reason, then call shell"), tools: [shellTool] },
-              { signal: abort.signal },
-            ),
-          )
-        ).result;
+        if (!replayHistory) {
+          first = (
+            await collectStream(
+              streamSimpleBedrock(
+                model,
+                { ...userContext("Reason, then call shell"), tools: [shellTool] },
+                { signal: abort.signal },
+              ),
+            )
+          ).result;
+          savedTurns = [first];
+        }
         second = (
           await collectStream(
             streamSimpleBedrock(
@@ -104,7 +112,7 @@ async function runToolBoundary(secondTurnTools: Context["tools"]) {
               {
                 messages: [
                   { role: "user", content: "Reason, then call shell", timestamp: 0 },
-                  first,
+                  ...savedTurns,
                   toolResult("call_1", [{ type: "text", text: "K-45" }], "shell", false, 1),
                   { role: "user", content: "Report N and the command output", timestamp: 2 },
                 ],
@@ -172,4 +180,45 @@ describe("Bedrock GPT redacted reasoning replay over the real SDK wire", () => {
       ),
     ).toBe(true);
   });
+
+  it("replays a latest-stable saved session history after upgrade", async () => {
+    expect(stableSessionHistory.source.version).toBe("v2026.12.20");
+    const savedTurn = structuredClone(stableSessionHistory.savedTurn) as AssistantMessage;
+    expect(savedTurn.content[0]).toMatchObject({
+      type: "thinking",
+      redacted: true,
+      thinkingSignature: opaqueReasoningBase64,
+    });
+
+    const { requests, second } = await runToolBoundary([shellTool], [savedTurn]);
+
+    expect(second.stopReason).toBe("stop");
+    expect(second.content).toEqual([{ type: "text", text: "3645, K-45" }]);
+    const content = replayedRedactedContent(requests[0]!);
+    expect(content.some((block) => "toolUse" in block)).toBe(true);
+  });
+
+  it.each(["", "!!!not-base64!!!"])(
+    "keeps a latest-stable saved turn usable when its opaque bytes are %j",
+    async (thinkingSignature) => {
+      const savedTurn = structuredClone(stableSessionHistory.savedTurn) as AssistantMessage;
+      const thinking = savedTurn.content[0] as { thinkingSignature?: string };
+      thinking.thinkingSignature = thinkingSignature;
+
+      const { requests, second } = await runToolBoundary([shellTool], [savedTurn]);
+
+      expect(second.stopReason).toBe("stop");
+      expect(second.content).toEqual([{ type: "text", text: "3645, K-45" }]);
+      const messages = requests[0]!.messages as Array<{
+        role: string;
+        content?: Array<Record<string, unknown>>;
+      }>;
+      const assistant = messages.find((message) => message.role === "assistant");
+      expect(assistant?.content?.some((block) => "reasoningContent" in block)).toBe(false);
+      expect(assistant?.content).toEqual([
+        { text: "Part 1 done, calling shell" },
+        { toolUse: { toolUseId: "call_1", name: "shell", input: { cmd: "echo K-45" } } },
+      ]);
+    },
+  );
 });
