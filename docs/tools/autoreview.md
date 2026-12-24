@@ -39,7 +39,9 @@ The sandbox must:
 A skill named `autoreview` inside the repository does not count. If the tool is unavailable,
 check these points. Do not give the agent host shell access instead.
 
-The plugin verifies the native skill's build receipt in the sandbox before it starts a review.
+For a native install, follow the [skill export instructions](https://github.com/openclaw/autoreview#install-the-matching-development-skill)
+with an executable built for the sandbox guest. The installed skill directs a sandboxed
+agent to call its session's `autoreview` tool. The plugin verifies the native skill's build receipt in the sandbox before it starts a review.
 If verification fails, reinstall the skill for that sandbox. The Gateway still selects and runs the reviewer.
 
 ## Inputs and results

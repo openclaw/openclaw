@@ -65,14 +65,14 @@ const PYTHON = "/usr/bin/python3";
 const MAX_RESULT_BYTES = 2_000_000;
 const MAX_REPORT_BYTES = 8 * 1024 * 1024;
 // The runtime supplies a protected, read-only skill mount in the guest.
-// Verify native skill bytes there. Only the released Python entrypoint
-// selects the legacy transport. A wrong-architecture binary fails here.
+// A receipt opts into native protocol verification. Without one, the
+// existing isolated Python wrapper owns path validation and script loading.
 const selectGuest = `set -eu
 if [ -e "$1/skill.json" ] || [ -L "$1/skill.json" ]; then
   [ ! -L "$1/skill.json" ] && [ ! -L "$1/scripts" ] && [ ! -L "$2" ] && [ -x "$2" ] || exit 1
   [ "$("$2" guest verify "$1")" = "autoreview-exec-v1" ] || exit 1
   printf native
-elif [ -f "$2" ] && [ "$(/bin/dd if="$2" bs=23 count=1 2>/dev/null)" = '#!/usr/bin/env python3' ]; then
+elif [ -f "$2" ]; then
   printf python
 else
   exit 1
