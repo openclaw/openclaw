@@ -386,6 +386,7 @@ export async function warnIfCronSchedulerDisabled(opts: GatewayRpcOpts): Promise
     );
     return true;
   } catch {
+    getAsyncWorkSignal()?.throwIfAborted();
     return false;
   }
 }
