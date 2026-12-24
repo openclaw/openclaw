@@ -1807,11 +1807,42 @@ describe("talk realtime gateway relay", () => {
     },
   );
 
+  it("delivers the original final after a response-create rejection", async () => {
+    const fixture = await createForcedRunRelay({ supportsToolResultContinuation: true });
+    const request = fixture.request;
+    request?.onTranscript?.("user", "What is the number?", true);
+    fixture.emit("assistant", { completedText: "Earlier reply", assistantMessageIndex: 0 });
+    providerEvent(request, "response.created", { responseId: "earlier-response" });
+    request?.onResponseDone?.({ status: "completed", responseId: "earlier-response" });
+    fixture.emit("assistant", { completedText: "forty-two", assistantMessageIndex: 1 });
+    const final = fixture.submit({ result: "Original task complete" });
+    request?.onResponseDone?.({ status: "failed" });
+    await vi.advanceTimersByTimeAsync(0);
+    const afterRejection = fixture.sentTexts();
+    providerEvent(request, "response.created", { responseId: "final-response" });
+    request?.onResponseDone?.({ status: "completed", responseId: "final-response" });
+    await final;
+    expect(afterRejection).toEqual([
+      expect.stringContaining("Earlier reply"),
+      expect.stringContaining("forty-two"),
+      expect.stringContaining("Original task complete"),
+    ]);
+    expect(fixture.bridge.close).not.toHaveBeenCalled();
+    expect(fixture.eventsOf("error")).toHaveLength(1);
+  });
+
   it("keeps completed CLI reply boundaries across cumulative snapshots", async () => {
     const fixture = await createForcedRunRelay();
     fixture.request?.onTranscript?.("user", "What is the number?", true);
     fixture.emit("assistant", { itemId: "cli-source", text: "forty-two", delta: "forty-two" });
     fixture.emit("assistant", { completedText: "forty-two", assistantMessageIndex: 0 });
+    await fixture.responseDone();
+    fixture.emit("item", {
+      kind: "preamble",
+      phase: "end",
+      itemId: "cli-commentary",
+      progressText: "Continuing the original task",
+    });
     await fixture.responseDone();
     fixture.emit("assistant", {
       itemId: "cli-source",
@@ -1822,6 +1853,7 @@ describe("talk realtime gateway relay", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(fixture.sentTexts()).toEqual([
       expect.stringContaining("forty-two"),
+      expect.stringContaining("Continuing the original task"),
       expect.not.stringContaining("forty-two"),
     ]);
     expect(fixture.sendUserMessage).toHaveBeenLastCalledWith(
@@ -1830,7 +1862,7 @@ describe("talk realtime gateway relay", () => {
     const final = fixture.submit({ result: "Original task complete" });
     await fixture.responseDone();
     await final;
-    expect(fixture.sendUserMessage).toHaveBeenCalledTimes(3);
+    expect(fixture.sendUserMessage).toHaveBeenCalledTimes(4);
     expect(fixture.sendUserMessage).toHaveBeenLastCalledWith(
       expect.stringContaining("Original task complete"),
     );
@@ -1984,37 +2016,44 @@ describe("talk realtime gateway relay", () => {
     },
   );
 
-  it("keeps queued speech when a late native continuation changes delivery", async () => {
-    const fixture = await createForcedConsultFixture([], { supportsToolResultContinuation: true });
-    providerEvent(fixture.bridgeRequest, "response.created", { responseId: "earlier-response" });
-    const first = fixture.submit({ result: "forty-two" }, { willContinue: true });
-    consultCall(fixture.bridgeRequest, "native-item", "native-call", "Can you check this?");
-    const accepted = createDeferred();
-    fixture.submitToolResult.mockReturnValueOnce(accepted.promise);
-    const second = fixture.submit({ result: "Second reply" }, { willContinue: true });
-    const final = fixture.submit({ result: "Original task complete" });
-    const beforeRelease = fixture.submitToolResult.mock.calls.slice();
-    fixture.bridgeRequest?.onResponseDone?.({
-      status: "completed",
-      responseId: "earlier-response",
-    });
-    await first;
-    await vi.advanceTimersByTimeAsync(0);
-    accepted.resolve();
-    await Promise.all([first, second, final]);
-    expect(beforeRelease).toEqual([["native-call", WORKING_RESULT, { willContinue: true }]]);
-    expect(fixture.sendUserMessage).toHaveBeenCalledExactlyOnceWith(
-      expect.stringContaining("forty-two"),
-    );
-    expect(fixture.sendUserMessage.mock.invocationCallOrder[0]).toBeLessThan(
-      fixture.submitToolResult.mock.invocationCallOrder[1] ?? 0,
-    );
-    expect(fixture.submitToolResult.mock.calls.map(([, result]) => result)).toEqual([
-      WORKING_RESULT,
-      { result: "Second reply" },
-      { result: "Original task complete" },
-    ]);
-  });
+  it.each([false, true])(
+    "keeps queued speech before late native results (another reply=%s)",
+    async (anotherReply) => {
+      const fixture = await createForcedConsultFixture([], {
+        supportsToolResultContinuation: true,
+      });
+      providerEvent(fixture.bridgeRequest, "response.created", { responseId: "earlier-response" });
+      const first = fixture.submit({ result: "forty-two" }, { willContinue: true });
+      consultCall(fixture.bridgeRequest, "native-item", "native-call", "Can you check this?");
+      const accepted = createDeferred();
+      fixture.submitToolResult.mockReturnValueOnce(accepted.promise);
+      const second = anotherReply
+        ? fixture.submit({ result: "Second reply" }, { willContinue: true })
+        : undefined;
+      const final = fixture.submit({ result: "Original task complete" });
+      const beforeRelease = fixture.submitToolResult.mock.calls.slice();
+      fixture.bridgeRequest?.onResponseDone?.({
+        status: "completed",
+        responseId: "earlier-response",
+      });
+      await first;
+      await vi.advanceTimersByTimeAsync(0);
+      accepted.resolve();
+      await Promise.all([first, second, final]);
+      expect(beforeRelease).toEqual([["native-call", WORKING_RESULT, { willContinue: true }]]);
+      expect(fixture.sendUserMessage).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining("forty-two"),
+      );
+      expect(fixture.sendUserMessage.mock.invocationCallOrder[0]).toBeLessThan(
+        fixture.submitToolResult.mock.invocationCallOrder[1] ?? 0,
+      );
+      expect(fixture.submitToolResult.mock.calls.map(([, result]) => result)).toEqual([
+        WORKING_RESULT,
+        ...(anotherReply ? [{ result: "Second reply" }] : []),
+        { result: "Original task complete" },
+      ]);
+    },
+  );
 
   it("delivers a waiting middle answer when a blocking native call arrives late", async () => {
     const fixture = await createForcedConsultFixture([]);
