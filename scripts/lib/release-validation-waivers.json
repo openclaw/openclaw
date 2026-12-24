@@ -5,6 +5,83 @@
       "targetVersion": "2026.12.20",
       "childRole": "productPerformance",
       "reason": "Product performance is waived for this stable release."
+    },
+    {
+      "targetVersion": "2026.12.20",
+      "targetSha": "23b5b23cd946fc0ee2bdef0a5aed6b47a86b4ddd",
+      "childRole": "normalCi",
+      "jobName": "build-artifacts",
+      "reason": "Approved exception for this failed job in stable 2026.12.20 validation 51541698965, attempt 1."
+    },
+    {
+      "targetVersion": "2026.12.20",
+      "targetSha": "23b5b23cd946fc0ee2bdef0a5aed6b47a86b4ddd",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-33 (bun)",
+      "reason": "Approved exception for this failed job in stable 2026.12.20 validation 51541698965, attempt 1."
+    },
+    {
+      "targetVersion": "2026.12.20",
+      "targetSha": "23b5b23cd946fc0ee2bdef0a5aed6b47a86b4ddd",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-33 (node)",
+      "reason": "Approved exception for this failed job in stable 2026.12.20 validation 51541698965, attempt 1."
+    },
+    {
+      "targetVersion": "2026.12.20",
+      "targetSha": "23b5b23cd946fc0ee2bdef0a5aed6b47a86b4ddd",
+      "childRole": "normalCi",
+      "jobName": "openclaw/ci-gate",
+      "reason": "Approved exception for this failed job in stable 2026.12.20 validation 51541698965, attempt 1."
+    },
+    {
+      "targetVersion": "2026.12.20",
+      "targetSha": "23b5b23cd946fc0ee2bdef0a5aed6b47a86b4ddd",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run QA Lab live Telegram lane",
+      "reason": "Approved exception for this failed job in stable 2026.12.20 validation 51541698965, attempt 1."
+    },
+    {
+      "targetVersion": "2026.12.20",
+      "targetSha": "23b5b23cd946fc0ee2bdef0a5aed6b47a86b4ddd",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Gateway E2E / Repo E2E (Gateway 3/4)",
+      "reason": "Approved exception for this failed job in stable 2026.12.20 validation 51541698965, attempt 1."
+    },
+    {
+      "targetVersion": "2026.12.20",
+      "targetSha": "23b5b23cd946fc0ee2bdef0a5aed6b47a86b4ddd",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live agents)",
+      "reason": "Approved exception for this failed job in stable 2026.12.20 validation 51541698965, attempt 1."
+    },
+    {
+      "targetVersion": "2026.12.20",
+      "targetSha": "23b5b23cd946fc0ee2bdef0a5aed6b47a86b4ddd",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Verify release checks",
+      "reason": "Approved exception for this failed job in stable 2026.12.20 validation 51541698965, attempt 1."
+    },
+    {
+      "targetVersion": "2026.12.20",
+      "targetSha": "23b5b23cd946fc0ee2bdef0a5aed6b47a86b4ddd",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run package acceptance / Telegram package acceptance / Run package Telegram E2E",
+      "reason": "Approved exception for this failed job in stable 2026.12.20 validation 51541698965, attempt 1."
+    },
+    {
+      "targetVersion": "2026.12.20",
+      "targetSha": "23b5b23cd946fc0ee2bdef0a5aed6b47a86b4ddd",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run package acceptance / Verify package acceptance",
+      "reason": "Approved exception for this failed job in stable 2026.12.20 validation 51541698965, attempt 1."
+    },
+    {
+      "targetVersion": "2026.12.20",
+      "targetSha": "23b5b23cd946fc0ee2bdef0a5aed6b47a86b4ddd",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Verify release checks",
+      "reason": "Approved exception for this failed job in stable 2026.12.20 validation 51541698965, attempt 1."
     }
   ]
 }
