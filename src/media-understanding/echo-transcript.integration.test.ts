@@ -1,6 +1,10 @@
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { MsgContext } from "../auto-reply/templating.js";
+import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
+import { loadTranscriptEvents, replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { installDeliveryQueueTmpDirHooks } from "../infra/outbound/delivery-queue.test-helpers.js";
 import { createEmptyPluginRegistry } from "../plugins/registry.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
@@ -40,9 +44,9 @@ describe("Telegram transcript echo durable ownership", () => {
     vi.unstubAllEnvs();
   });
 
-  function echo(overrides: Partial<MsgContext> = {}) {
+  function echo(overrides: Partial<MsgContext> = {}, cfg: OpenClawConfig = {}) {
     return sendTranscriptEcho({
-      cfg: {},
+      cfg,
       ctx: {
         Provider: "telegram",
         AccountId: "account-fixture",
@@ -81,6 +85,54 @@ describe("Telegram transcript echo durable ownership", () => {
     await echo({ OriginatingTo: "telegram:-100123" });
     await echo({ OriginatingTo: "telegram:-100123:direct-topic:7" });
     expect(sendText).toHaveBeenCalledOnce();
+  });
+
+  it("records the echo once, under the agent that received the voice note", async () => {
+    const storePath = path.join(fixtures.tmpDir(), "agents", "{agentId}", "sessions.json");
+    const sessionKey = "agent:beta:telegram:account-fixture:direct:123";
+    const cfg: OpenClawConfig = {
+      session: { store: storePath, dmScope: "per-account-channel-peer" },
+      agents: { ownership: "explicit", entries: { alpha: {}, beta: {} } },
+      bindings: [
+        { agentId: "alpha", match: { channel: "telegram", accountId: "account-fixture" } },
+        {
+          agentId: "beta",
+          match: {
+            channel: "telegram",
+            accountId: "account-fixture",
+            peer: { kind: "direct", id: "123" },
+          },
+        },
+      ],
+    };
+    const ctx = { OriginatingTo: "telegram:123", MessageThreadId: undefined };
+    const agentStore = resolveSessionStorePathCore(storePath, { agentId: "beta" });
+    await replaceSessionEntry(
+      { agentId: "beta", sessionKey, storePath: agentStore },
+      {
+        sessionId: "beta-session",
+        updatedAt: 1,
+        chatType: "direct",
+        deliveryContext: {
+          channel: "telegram",
+          to: "telegram:123",
+          accountId: "account-fixture",
+        },
+      },
+    );
+
+    await echo({ ...ctx, SessionKey: sessionKey }, cfg);
+    await echo({ ...ctx, SessionKey: sessionKey }, cfg);
+
+    const events = await loadTranscriptEvents({
+      agentId: "beta",
+      sessionId: "beta-session",
+      sessionKey,
+      storePath: agentStore,
+    });
+    expect(
+      events.filter((event) => JSON.stringify(event).includes("identical synthetic transcript")),
+    ).toHaveLength(1);
   });
 
   it("preserves separate source messages, accounts, and chats with identical transcripts", async () => {
