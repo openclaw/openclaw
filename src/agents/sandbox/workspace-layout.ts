@@ -16,7 +16,7 @@ import { runWorkspaceFilesystemOperation } from "../workspace-filesystem.js";
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
 import { ensureSandboxWorkspace } from "../workspace.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
-import { resolveSandboxHostPathViaExistingAncestor, sameSandboxHostPath } from "./host-paths.js";
+import { resolveSandboxHostPathViaExistingAncestor } from "./host-paths.js";
 import type { prepareLocalSandboxWorkspace } from "./local-workspace.js";
 import { acquireSandboxRuntimeUse } from "./registry-lifecycle.js";
 import {
@@ -83,7 +83,7 @@ type WorkspacePreparation = Parameters<typeof migrateSharedWorkspaceFiles>[0] & 
 async function protectSandboxWorkspaceRoots(
   params: Omit<
     Parameters<typeof prepareSharedWorkspaceFilesProtection>[0],
-    "rootDir" | "workspaceDir" | "canonicalProtectedPaths" | "protectRoot"
+    "rootDir" | "workspaceDir" | "canonicalProtectedPaths" | "privateRoots"
   > & {
     configurations: SandboxConfig[];
     config?: OpenClawConfig;
@@ -121,17 +121,13 @@ async function protectSandboxWorkspaceRoots(
     }),
   );
   let protectedCount = 0;
-  for (const [rootDir, repair] of roots) {
+  for (const repair of roots.values()) {
     try {
       const protect = await prepareSharedWorkspaceFilesProtection({
         ...params,
         ...repair,
         canonicalProtectedPaths,
-        protectRoot: (
-          await Promise.all(
-            [...privateRoots].map((privateRoot) => sameSandboxHostPath(rootDir, privateRoot)),
-          )
-        ).some(Boolean),
+        privateRoots,
       });
       if (!protect) {
         continue;

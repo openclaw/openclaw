@@ -108,7 +108,7 @@ export async function prepareSharedWorkspaceFilesProtection(params: {
   rootDir: string;
   workspaceDir: string;
   canonicalProtectedPaths: string[];
-  protectRoot?: boolean;
+  privateRoots?: ReadonlySet<string>;
   waitForLock?: boolean;
   guard?: WorkspaceStateGuard;
   assertCurrent?: () => void;
@@ -116,23 +116,26 @@ export async function prepareSharedWorkspaceFilesProtection(params: {
   params.assertCurrent?.();
   const rootDir = resolveSandboxHostPathViaExistingAncestor(params.rootDir);
   const workspaceDir = resolveSandboxHostPathViaExistingAncestor(params.workspaceDir);
-  const protectedPaths: string[] = [];
-  for (const value of params.canonicalProtectedPaths) {
-    if (
-      (await sameSandboxHostPath(value, rootDir))
-        ? params.protectRoot
-        : await isSandboxHostPathInside(rootDir, value)
-    ) {
-      protectedPaths.push(value);
-    }
-  }
-  if (protectedPaths.length === 0) {
-    return undefined;
-  }
   const target = migrationTarget(rootDir, workspaceDir);
   const prior = await readSharedWorkspaceFilesMigration(target);
   params.assertCurrent?.();
   if (prior && prior.phase !== "pending") {
+    return undefined;
+  }
+  const protectedPaths: string[] = [];
+  const rootAliases: string[] = [];
+  for (const value of params.canonicalProtectedPaths) {
+    if (await sameSandboxHostPath(value, rootDir)) {
+      rootAliases.push(value);
+    } else if (await isSandboxHostPathInside(rootDir, value)) {
+      protectedPaths.push(value);
+    }
+  }
+  if (rootAliases.some((value) => params.privateRoots?.has(value))) {
+    protectedPaths.push(...rootAliases);
+  }
+  params.assertCurrent?.();
+  if (protectedPaths.length === 0) {
     return undefined;
   }
   if (protectedPaths.every((value) => prior?.protectedPaths?.includes(value))) {

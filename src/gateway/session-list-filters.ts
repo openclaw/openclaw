@@ -205,6 +205,7 @@ function matchesSessionListSearch(fields: Array<string | undefined>, search: str
   );
 }
 
+const keyOnlyAgentSearch = new WeakMap<SessionEntry, string>();
 const staticSearchFields = new WeakMap<
   object,
   { key: string; literal: string; titles: string; titleLiteralEnd: number; titleWordsEnd: number }
@@ -408,7 +409,8 @@ export function filterSessionEntries(
   let modelMatches: Map<string, boolean> | undefined;
   let runtimeMatches: Map<string, boolean> | undefined;
   let sourceMatches: Map<object, boolean> | undefined;
-  let searchModels = search.startsWith("agent:") ? false : undefined;
+  const keySearch = search.startsWith("agent:");
+  let searchModels = keySearch ? false : undefined;
   const matchesModelRefs = (
     key: string,
     read: () => Array<Parameters<typeof addSessionListSearchModelFields>[1]>,
@@ -465,7 +467,7 @@ export function filterSessionEntries(
         }
         if (!titlesOnly && fields.literal.length === fields.titleLiteralEnd) {
           const category = normalizeSessionSearchLiteral(entry.category);
-          const rawFields = [storeKey, entry.sessionId, resolveGatewaySessionKind(storeKey, entry)];
+          const rawFields = [entry.sessionId, resolveGatewaySessionKind(storeKey, entry)];
           addSessionListSearchModelFields(rawFields, {
             provider: entry.modelProvider,
             model: entry.model,
@@ -482,6 +484,15 @@ export function filterSessionEntries(
             LITERAL_SEPARATOR +
             rawFields.map(normalizeSessionSearchLiteral).join(LITERAL_SEPARATOR);
           fields.titles += TITLE_SEPARATOR + normalizeSessionSearchTitleFromLiteral(category);
+          const foldedKey = normalizeSessionSearchLiteral(storeKey);
+          if (
+            foldedKey === storeKey &&
+            !fields.literal.includes("agent:") &&
+            !fields.titles.includes("agent")
+          ) {
+            keyOnlyAgentSearch.set(entry, storeKey);
+          }
+          fields.literal += LITERAL_SEPARATOR + foldedKey;
         }
         if (titlesOnly) {
           const literalIndex = fields.literal.indexOf(search);
@@ -606,7 +617,7 @@ export function filterSessionEntries(
     opts.sortBy === "activity" &&
     !params.personalPins?.size;
   const searchBeforeDisclosure =
-    params.entryFilter !== undefined &&
+    (params.entryFilter !== undefined || keySearch) &&
     !opts.involvingProfileId &&
     !facetsOnly &&
     !searchRunState &&
@@ -615,6 +626,11 @@ export function filterSessionEntries(
     !params.personalPins?.size
       ? matchesSearch
       : undefined;
+  const canRejectByKey =
+    keySearch &&
+    searchBeforeDisclosure &&
+    !titlesOnly &&
+    !matchesSessionListSearch(Array.from(params.identityNames?.values() ?? []), search);
   for (const pair of candidateEntries) {
     const key = pair[0];
     const entry = pair[1];
@@ -663,6 +679,9 @@ export function filterSessionEntries(
       continue;
     }
     if (opts.group !== undefined && (entry.category ?? "") !== opts.group) {
+      continue;
+    }
+    if (canRejectByKey && keyOnlyAgentSearch.get(entry) === key && !key.includes(search)) {
       continue;
     }
     const target = expectDefined(params.getTarget(key), "selection row owner");

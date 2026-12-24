@@ -9,6 +9,7 @@ import {
   isGatewayDaemonRuntime,
 } from "../../commands/daemon-runtime.js";
 import { resolveGatewayInstallToken } from "../../commands/gateway-install-token.js";
+import { warnIfSystemdUserLingerDisabled } from "../../commands/systemd-linger.js";
 import { resolveFutureConfigActionBlock } from "../../config/future-version-guard.js";
 import { readConfigFileSnapshotForWrite } from "../../config/io.js";
 import { replaceConfigFile } from "../../config/mutate.js";
@@ -37,7 +38,7 @@ import {
   ServiceInspectionError,
   ServiceStartRefusalError,
 } from "../../daemon/service-inspection-error.js";
-import { resolveServiceEntrypoint } from "../../daemon/service-layout.js";
+import { resolveServiceEntrypoint, resolveServiceInvocation } from "../../daemon/service-layout.js";
 import { omitProcessLocalServiceEnv } from "../../daemon/service-managed-env.js";
 import { reconcileGatewayServiceDefinition } from "../../daemon/service-reconciliation.js";
 import type {
@@ -59,6 +60,8 @@ import {
 } from "../../daemon/service.js";
 import { isNonFatalSystemdInstallProbeError } from "../../daemon/systemd-exec.js";
 import { renderSystemdUnavailableHints } from "../../daemon/systemd-hints.js";
+import { isNodeSystemdEnvironment } from "../../daemon/systemd-service-files.js";
+import { findInstalledSystemdGatewayScope } from "../../daemon/systemd.js";
 import { installGatewayTerminalCli } from "../../daemon/terminal-cli.js";
 import { resolveGatewayAuth } from "../../gateway/auth.js";
 import {
@@ -148,6 +151,30 @@ export function mergeInstallInvocationEnv(params: {
     ...preservedServiceEnv,
     ...currentEnv,
   };
+}
+
+async function warnIfGatewayStopsAtLogout(
+  warn: (message: string) => void,
+  existing?: GatewayServiceCommandConfig | null,
+): Promise<void> {
+  if (
+    process.platform !== "linux" ||
+    isUpdateOwnedGatewayServiceCommand() ||
+    isTruthyEnvValue(process.env.OPENCLAW_UPDATE_IN_PROGRESS)
+  ) {
+    return;
+  }
+  if (
+    existing &&
+    (isNodeSystemdEnvironment(existing.environment ?? {}) ||
+      resolveServiceInvocation(existing.programArguments)?.kind === "node")
+  ) {
+    return;
+  }
+  const installed = await findInstalledSystemdGatewayScope(process.env).catch(() => null);
+  if (installed?.scope === "user") {
+    await warnIfSystemdUserLingerDisabled("Gateway", warn);
+  }
 }
 
 export async function runDaemonInstall(opts: DaemonInstallOptions) {
@@ -634,6 +661,7 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
   }
 
   if (loaded && !opts.force && !autoRefreshMessage) {
+    await warnIfGatewayStopsAtLogout(warn, existingServiceCommand);
     emitMessage({
       ok: true,
       result: "already-installed",
@@ -727,6 +755,7 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
         command: { programArguments, workingDirectory, environment },
         warn,
       });
+      await warnIfGatewayStopsAtLogout(warn);
       if (!json) {
         defaultRuntime.log(successMessage);
       }

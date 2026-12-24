@@ -14,6 +14,9 @@ who contributed, with links to the source changes.
 ### December 2026
 
 <CardGroup cols={2}>
+  <Card title="v2026.12.20" href="/releases/2026.12.20">
+    More reliable chat recovery, Telegram attachments, updates, and memory search.
+  </Card>
   <Card title="v2026.12.19" href="/releases/2026.12.19">
     More reliable setup and updates, fixes for missing replies, and more model choices for chat.
   </Card>

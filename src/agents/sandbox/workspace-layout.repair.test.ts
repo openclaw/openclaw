@@ -184,6 +184,20 @@ it("prepares shared roots in bounded passes and skips completed work", async () 
   expect(mocks.markReady.mock.calls.map(([root]) => root)).toEqual(
     roots.map((root) => root.replaceAll("\\", "/")),
   );
+  const canonicalPrivateDir = await fs.realpath(privateDir);
+  const stat = vi.spyOn(fs, "stat");
+  try {
+    await protectSandboxWorkspaceBeforePrune({
+      config,
+      entry: { sessionKey: "agent:private:workspace:" + "b".repeat(32), workspaceDir: privateDir },
+      assertCurrent: owner.assertCurrent,
+    });
+    expect(
+      stat.mock.calls.some(([value]) => path.resolve(String(value)) === canonicalPrivateDir),
+    ).toBe(false);
+  } finally {
+    stat.mockRestore();
+  }
   expect(await fs.readFile(path.join(privateDir, "secret"), "utf8")).toBe("private");
 });
 

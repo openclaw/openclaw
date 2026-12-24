@@ -125,10 +125,13 @@ it.for(["accepted", "conflict", "failure"] as const)(
         });
       } else {
         const result = await withinTest(first, signal);
-        expect(result.payloads?.[0]?.text).toMatch(
+        expect(result.payloads).toEqual(
           outcome === "conflict"
-            ? new RegExp(`^Worker reply\\n\\n.*${conflictPath}`, "su")
-            : /^Worker reply$/u,
+            ? [
+                { text: expect.stringContaining(conflictPath), isStatusNotice: true },
+                { text: "Worker reply" },
+              ]
+            : [{ text: "Worker reply" }],
         );
       }
       if (followup) {
