@@ -415,21 +415,26 @@ describe("session hovercard", () => {
     hasActiveRun: boolean;
     updateOffset: number;
     status: SidebarRecentSession["status"];
-  }[])("pauses unfinished progress with run state %j", ({ hasActiveRun, updateOffset, status }) => {
-    const startedAt = Date.now();
-    const container = renderCard({
-      row: row({ startedAt, status, hasActiveRun }),
-      progressCard: { ...progressCard(), updatedAt: startedAt + updateOffset },
-    });
+  }[])(
+    "uses session activity for unfinished progress with run state %j",
+    ({ hasActiveRun, updateOffset, status }) => {
+      const startedAt = Date.now();
+      const container = renderCard({
+        row: row({ startedAt, status, hasActiveRun }),
+        progressCard: { ...progressCard(), updatedAt: startedAt + updateOffset },
+      });
 
-    const plan = container.querySelector(".session-hovercard__plan-row");
-    expect(plan?.getAttribute("aria-label")).toBe("Verify, paused");
-    expect(plan?.querySelector(".session-run-spinner")).toBeNull();
-    expect(plan?.querySelector("polyline")).not.toBeNull();
-  });
+      const plan = container.querySelector(".session-hovercard__plan-row");
+      expect(plan?.getAttribute("aria-label")).toBe(
+        hasActiveRun ? "Verify, in progress" : "Verify, paused",
+      );
+      expect(plan?.querySelector(".session-run-spinner") !== null).toBe(hasActiveRun);
+      expect(plan?.querySelector("polyline") !== null).toBe(!hasActiveRun);
+    },
+  );
 
   it("keeps delegated activity in the plan without a separate runtime status line", () => {
-    const card = { ...progressCard(), updatedAt: 101 };
+    const card = { ...progressCard(), updatedAt: 99 };
     const session = row({
       startedAt: 100,
       endedAt: 110,
@@ -443,6 +448,17 @@ describe("session hovercard", () => {
       container.querySelector(".session-hovercard__plan-row")?.getAttribute("aria-label"),
     ).toBe("Verify, in progress");
     expect(container.querySelector(".session-run-spinner")).not.toBeNull();
+    renderCard(
+      {
+        row: { ...session, status: "running", startedAt: 120, hasActiveRun: true },
+        progressCard: card,
+        connected: true,
+      },
+      container,
+    );
+    expect(
+      container.querySelector(".session-hovercard__plan-row")?.getAttribute("aria-label"),
+    ).toBe("Verify, in progress");
     renderCard({ row: session, progressCard: card, connected: false }, container);
     expect(container.querySelector(".session-progress-card__runtime")).toBeNull();
     expect(container.querySelector(".session-run-spinner")).toBeNull();
