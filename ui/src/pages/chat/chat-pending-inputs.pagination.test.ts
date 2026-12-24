@@ -37,7 +37,7 @@ import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
 } from "./components/chat-transcript.test-support.ts";
-import { cacheChatSessionSnapshot } from "./session-message-cache.ts";
+import { cacheChatSessionSnapshot, setChatHistoryCursor } from "./session-message-cache.ts";
 
 beforeEach(() => {
   installTranscriptDomMocks();
@@ -223,6 +223,8 @@ describe("server-owned pending input pagination", () => {
   it.each([
     { delivery: "page", order: "pagination-first" },
     { delivery: "delta", order: "refresh-first" },
+    { delivery: "page", order: "navigation-during-refresh" },
+    { delivery: "delta", order: "navigation-during-refresh" },
   ])(
     "preserves pending-input navigation through a $delivery refresh ($order)",
     async ({ delivery, order }) => {
@@ -240,7 +242,11 @@ describe("server-owned pending input pagination", () => {
         ...latestPage,
         items: [queuedInput("newer-input", input.acceptedAt, undefined, "newer-run")],
       };
-      const olderPage: ChatPendingInputsPage = { items: [input], total: 21 };
+      const during = order === "navigation-during-refresh";
+      const olderPage: ChatPendingInputsPage = {
+        items: during ? [input, queuedInput("older-queued", 2)] : [input],
+        total: 21,
+      };
       const refreshedOlderPage: ChatPendingInputsPage = {
         items: [{ ...input, state: "cancelled" }],
         total: 21,
@@ -302,12 +308,29 @@ describe("server-owned pending input pagination", () => {
         expect(getChatPendingInputs(host)?.before).toBe(21);
       }
 
-      handlePageGatewayEvent(host, {
-        type: "event",
-        event: "sessions.changed",
-        payload: { sessionKey, agentId: "main", reason: "send", hasActiveRun: true },
-      });
+      if (!during) {
+        handlePageGatewayEvent(host, {
+          type: "event",
+          event: "sessions.changed",
+          payload: { sessionKey, agentId: "main", reason: "send", hasActiveRun: true },
+        });
+      } else if (delivery === "delta") {
+        setChatHistoryCursor(host, "previous");
+      }
       const refreshing = loadChatHistory(host, { deferBranches: true });
+      if (during) {
+        expect(host.request.mock.calls.map(([, params]) => params)).toContainEqual(
+          expect.objectContaining({
+            ...(delivery === "delta" ? { cursor: "previous" } : {}),
+            inputRunIds: ["consumed-source", "latest-run"],
+          }),
+        );
+        navigation.resolve({ sessionId, pendingInputs: olderPage });
+        await paging;
+        expect(readChatInputRunIds(host)).toContain("latest-run");
+        await vi.dynamicImportSettled();
+        expect(host.request.mock.calls.some(([method]) => method === "chat.send")).toBe(false);
+      }
       refresh.resolve({
         ...(delivery === "delta"
           ? { kind: "delta", deltaCursor: "next", messages: [] }
@@ -329,7 +352,7 @@ describe("server-owned pending input pagination", () => {
       await vi.waitFor(() => {
         expect(getChatPendingInputs(host)?.before).toBe(21);
         expect(getChatPendingInputs(host)?.page).toEqual(
-          order === "refresh-first" ? olderPage : refreshedOlderPage,
+          order === "pagination-first" ? refreshedOlderPage : olderPage,
         );
       });
       expect(host.chatMessages).toEqual([canonical]);
@@ -337,13 +360,14 @@ describe("server-owned pending input pagination", () => {
       expect(listStoredChatOutboxes(host)).toEqual([]);
       expect(host).toMatchObject({ chatRunId: "active-run", chatStream: "Live output" });
       expect(host.request.mock.calls.some(([method]) => method === "chat.send")).toBe(false);
-      expect(await queueText(host)).toEqual(["newer-input"]);
-      expect(readChatInputRunIds(host)).toContain("newer-run");
+      expect(await queueText(host)).toEqual(during ? ["older-queued"] : ["newer-input"]);
+      expect(readChatInputRunIds(host)).toContain(during ? "older-queued" : "newer-run");
       expect(readChatInputRunIds(host)).not.toContain("latest-run");
 
       await loadChatPendingInputs(host);
       expect(getChatPendingInputs(host)?.before).toBeUndefined();
       expect(getChatPendingInputs(host)?.page).toEqual(refreshedLatestPage);
+      expect(host.request.mock.calls.some(([method]) => method === "chat.send")).toBe(false);
     },
   );
 

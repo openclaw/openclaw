@@ -67,6 +67,7 @@ import {
   loadOwnCancelledInputs,
   mayRestoreOwnCancelledInputs,
   readChatInputRunIds,
+  settleChatInputReceipts,
 } from "./chat-pending-inputs.ts";
 import { isContextCompactionMessage } from "./chat-progress.ts";
 import { observeReconnectHistoryIdentity } from "./chat-reconnect-reply.ts";
@@ -140,7 +141,7 @@ function confirmsCompletedTurn(
 export type RecoveredChatHistory = {
   response: ObservedChatHistoryResponse;
   inputRunIds: string[];
-  inputsCurrent?: () => boolean;
+  inputChange?: () => boolean | undefined;
   turn?: ReturnType<typeof captureChatHistoryRun>;
   beforeReset?: ReturnType<typeof getChatSessionProjection>;
   beforeCursorRead?: ReturnType<typeof getChatSessionProjection>;
@@ -173,7 +174,7 @@ export async function hydrateChatHistory(
   const switchTiming = claimControlUiSessionSwitch() ?? claimControlUiAppOpen();
   const recoveryScope = client.recoveryScope;
   let inputRunIds = requestedRunIds;
-  let inputsCurrent = recovered?.inputsCurrent;
+  let inputChange = recovered?.inputChange;
   const isCurrent = () =>
     !read.signal.aborted &&
     (!recoveryScope ||
@@ -199,13 +200,14 @@ export async function hydrateChatHistory(
     endedHere() &&
     readRuns()[turn.runId]?.status === "completed" &&
     hasCompletedReply(state.chatMessages, turn.runId);
-  const cursorRead = readChatHistoryCursor(state) !== undefined;
-  const captureRun = () =>
-    captureChatHistoryRun(state, isCurrent) ??
-    (cursorRead && turn && isCurrent() && settled() ? turn : undefined);
   const originalLeaf = state.chatDisplayedLeafEntryId;
   const originalCursor = state.chatHistoryCursor;
-  let recovery: { promise: ChatHistoryRecovery; run: NonNullable<typeof turn> } | undefined;
+  const ownsTurn = () =>
+    turn &&
+    state.chatDisplayedLeafEntryId === originalLeaf &&
+    state.chatHistoryCursor === originalCursor &&
+    (turn.isCurrent() || (isCurrent() && endedHere()));
+  let recovery: ChatHistoryRecovery | undefined;
   let rejection: RejectedCursor | undefined;
   let beforeReset = recovered?.beforeReset;
   let beforeCursorRead = recovered?.beforeCursorRead;
@@ -266,16 +268,12 @@ export async function hydrateChatHistory(
           const view = getChatPendingInputs(state);
           const queued = view?.queuedInputs;
           const page = view?.page;
-          inputsCurrent = () =>
-            view === getChatPendingInputs(state) &&
-            view?.queuedInputs === queued &&
-            view?.page === page;
-          const run = captureRun();
-          recovery =
-            pending && run && run.runId === turn?.runId && run.sessionId === turn.sessionId
-              ? { promise: pending, run }
+          inputChange = () =>
+            view === getChatPendingInputs(state)
+              ? view?.queuedInputs !== queued || view?.page !== page
               : undefined;
-          return run;
+          recovery = pending && ownsTurn() ? pending : undefined;
+          return pending ? recovery && turn : captureChatHistoryRun(state, isCurrent);
         },
         onRetry: () => {
           if (isCurrent()) {
@@ -355,7 +353,7 @@ export async function hydrateChatHistory(
     let response = await (recovered
       ? Promise.resolve({
           ...recovered.response,
-          observation: { ...recovered.response.observation, run: captureRun() },
+          observation: { ...recovered.response.observation, run: currentTurn },
         })
       : request(cursor, compactOpening));
     const openingMs = performance.now() - openingStartedAt;
@@ -461,12 +459,18 @@ export async function hydrateChatHistory(
     const previousMessages = state.chatMessages;
     const previousPagination = state.chatHistoryPagination;
     const previousSessionId = state.currentSessionId ?? null;
-    const staleInputs = previousSessionId === nextSessionId && inputsCurrent?.() === false;
+    const inputsChanged = inputChange?.();
+    const staleInputs =
+      previousSessionId === nextSessionId && inputChange && inputsChanged !== false;
     if (staleInputs) {
       response = {
         ...response,
         pendingInputs: undefined,
-        inputReceipts: undefined,
+        inputReceipts: inputsChanged
+          ? response.inputReceipts?.filter(
+              (input) => input.state === "consumed" && inputRunIds.includes(input.runId),
+            )
+          : undefined,
         stateRevision: response.stateRevision && {
           ...response.stateRevision,
           pendingInputs: undefined,
@@ -541,6 +545,7 @@ export async function hydrateChatHistory(
     };
     const applyInputs = () => {
       if (staleInputs) {
+        settleChatInputReceipts(state, response.inputReceipts);
         return;
       }
       applyChatPendingInputs(state, response.pendingInputs, {
@@ -825,14 +830,8 @@ export async function hydrateChatHistory(
     setChatHistoryLoad(state, waiting);
     if (timedOutTurn && recovery) {
       recovering = true;
-      const { run, promise } = recovery;
-      const ownsResult = () =>
-        requests.historyLoad === waiting &&
-        isCurrent() &&
-        state.chatDisplayedLeafEntryId === originalLeaf &&
-        state.chatHistoryCursor === originalCursor;
-      const active = () => timedOutTurn.isCurrent() && run.isCurrent();
-      void promise
+      const ownsResult = () => requests.historyLoad === waiting && ownsTurn();
+      void recovery
         .then(
           (result) => {
             if (!ownsResult() || !result.observation) {
@@ -848,11 +847,11 @@ export async function hydrateChatHistory(
             ) {
               return;
             }
-            if (active() || ((!page || requiredReset) && settled())) {
+            if (timedOutTurn.isCurrent() || ((!page || requiredReset) && settled())) {
               recover({
                 response: { ...result, observation: result.observation },
                 inputRunIds,
-                inputsCurrent,
+                inputChange,
                 turn,
                 beforeReset,
                 beforeCursorRead,
@@ -862,9 +861,7 @@ export async function hydrateChatHistory(
             }
           },
           (error: unknown) =>
-            isChatHistoryDenied(error) && ownsResult() && (active() || endedHere())
-              ? fail(error)
-              : undefined,
+            isChatHistoryDenied(error) && ownsResult() ? fail(error) : undefined,
         )
         .finally(release);
     }

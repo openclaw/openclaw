@@ -174,6 +174,23 @@ export function reconcilePendingInputPage(
   return displayPage;
 }
 
+export function settleChatInputReceipts(state: ChatState, receipts?: ChatInputReceipts): void {
+  const view = getChatPendingInputs(state);
+  if (!view || !receipts?.length) {
+    return;
+  }
+  reconcilePendingInputPage(state, undefined, receipts);
+  const queued = view.queuedInputs;
+  const retained = queued.filter(
+    (input) => !receipts.some((receipt) => receipt.runId === input.runId),
+  );
+  if (retained.length !== queued.length) {
+    view.queuedCount = Math.max(0, view.queuedCount - queued.length) + retained.length;
+    view.queuedInputs = retained;
+  }
+  chatRunPresentation(state).publish();
+}
+
 function ownsPendingInputRequest(
   state: ChatState,
   view: ChatPendingInputView,
