@@ -784,20 +784,36 @@ enum ChatUserMessageDisclosurePolicy {
     static func collapsedPreview(_ text: String) -> String? {
         guard let original = self.prefix(text) else { return nil }
         if self.hasDisclosure(original) { return self.prefix(text, finishWord: true) }
-        return self
-            .prefix(
-                text,
-                lines: self.collapsedLineLimit + 1,
-                characters: self.collapsedCharacterLimit * 2,
-                finishWord: true) ?? text
+        let candidate = self.prefix(
+            text,
+            lines: self.collapsedLineLimit + 1,
+            characters: self.collapsedCharacterLimit * 2,
+            finishWord: true) ?? text
+        guard self.hasDisclosure(candidate),
+              let start = candidate.range(of: "<details", options: .caseInsensitive)?.lowerBound
+        else { return candidate }
+        let lead = candidate[..<start].trimmingCharacters(in: .whitespacesAndNewlines)
+        return lead.utf16.count >= original.utf16.count ? lead : self.prefix(text, finishWord: true)
     }
 
     static func hasDisclosure(_ excerpt: String) -> Bool {
         guard excerpt.localizedCaseInsensitiveContains("<details") else { return false }
+        func listHasDisclosure(_ list: ChatMarkdownList) -> Bool {
+            list.items.contains { item in
+                item.content.contains { content in
+                    switch content {
+                    case let .markdown(markdown): self.hasDisclosure(markdown)
+                    case let .list(nested): listHasDisclosure(nested)
+                    case .code: false
+                    }
+                }
+            }
+        }
         func containsDisclosure(_ blocks: [ChatMarkdownBlock]) -> Bool {
             blocks.contains { block in
                 switch block {
                 case .disclosure: true
+                case let .list(list): listHasDisclosure(list)
                 case let .quote(nested): containsDisclosure(nested)
                 default: false
                 }

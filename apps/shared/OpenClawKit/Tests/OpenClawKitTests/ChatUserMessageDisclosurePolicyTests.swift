@@ -212,6 +212,28 @@ struct ChatUserMessageDisclosurePolicyTests {
         #expect(ChatUserMessageDisclosurePolicy.collapsedPreview(text) == original)
     }
 
+    @Test func `list items share the interactive preview renderer`() {
+        let item = "- <details>\n  <summary>Route</summary>\n  Trail map\n  </details>"
+        #expect(ChatUserMessageDisclosurePolicy.hasDisclosure(item))
+    }
+
+    @Test func `lookahead cannot introduce an interactive disclosure`() throws {
+        let prose = String(repeating: "forecast ", count: 100)
+        let text = prose + "\n\n<details open>\n<summary>Route</summary>\nTrail map\n</details>"
+        let shown = try #require(ChatUserMessageDisclosurePolicy.collapsedPreview(text))
+        #expect(!shown.contains("Route"))
+        #expect(shown.utf16.count > 700)
+    }
+
+    @Test func `shortening a destination preserves earlier accessible links`() throws {
+        let guide = "[Guide](https://example.org/guide) See "
+        let text = guide + "[Trail map](https://example.org/" + String(repeating: "a", count: 2000) + ")"
+        let prefix = try #require(ChatUserMessageDisclosurePolicy.prefix(text))
+        let shown = try #require(ChatUserMessageDisclosurePolicy.collapsedPreview(text))
+        #expect(ChatUserMessageDisclosurePolicy
+            .accessiblePreview(prefix, shown: shown, source: text) == guide + "Trail map")
+    }
+
     @Test func `literal details use normal clipping and real disclosures preserve crossing labels`() throws {
         let prose = "Use `<details>` for a summary. " + String(repeating: "forecast ", count: 200)
         let shown = try #require(ChatUserMessageDisclosurePolicy.collapsedPreview(prose))

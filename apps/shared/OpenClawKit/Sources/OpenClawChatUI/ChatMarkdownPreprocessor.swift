@@ -167,7 +167,7 @@ enum ChatMarkdownPreprocessor {
             {
                 result += candidate[cursor..<range.lowerBound]
                 let raw = candidate[range]
-                if labelOnly {
+                if labelOnly, range.upperBound > boundary {
                     result += self.markdownEscapedLiteral(visibleLabel(link))
                 } else if let destination = link.destination, raw.hasSuffix("]") || range.upperBound > boundary {
                     let label = visibleLabel(link)
