@@ -32,7 +32,7 @@ import {
   resolveNewSessionShortcut,
 } from "../lib/keyboard-shortcut-contract.ts";
 import { listen } from "../lib/reactive/listener.ts";
-import { chatPanelWidth } from "../lib/right-dock-width.ts";
+import { chatPanelAvailableWidth, chatPanelWidth } from "../lib/right-dock-width.ts";
 import { isTerminalAvailable } from "../lib/terminal-availability.ts";
 import {
   CHAT_HISTORY_RECOVERY_CHANGED_EVENT,
@@ -321,9 +321,10 @@ export class ShellChromeOwner {
 
   private nextAutoCollapse(state: NavigationAutoCollapse, preferenceCollapsed: boolean) {
     const panelWidth = chatPanelWidth();
+    const contentWidth = this.centerColumnWidth(panelWidth);
     return nextNavigationAutoCollapse(
       state,
-      this.centerColumnWidth(panelWidth),
+      contentWidth === null ? null : chatPanelAvailableWidth(contentWidth),
       preferenceCollapsed,
       panelWidth > 0 ? CHAT_BESIDE_PANEL_MIN_WIDTH : undefined,
     );
@@ -347,7 +348,7 @@ export class ShellChromeOwner {
     const railWidth = host.shellElement?.classList.contains("shell--navigation-rail")
       ? NAVIGATION_RAIL_WIDTH
       : 0;
-    return this.contentWidth - panelWidth - railWidth - context.navigation.snapshot.navWidth;
+    return this.contentWidth - railWidth - context.navigation.snapshot.navWidth;
   }
 
   readonly handleNativeToggleSearch = (event: Event): void => {

@@ -81,7 +81,6 @@ export function SidebarRegionView(props: SidebarRegionViewProps) {
   let outlet!: HTMLDivElement;
   onSettled(() => {
     const stop = observeResize([region, primary], () => {
-      // A panel docked below the chat takes no horizontal space.
       const width = primary.offsetWidth;
       reserveChatPanel(primary, width > 0 ? Math.max(0, region.clientWidth - width) : 0);
     });

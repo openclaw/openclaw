@@ -62,6 +62,12 @@ const composerWidth = (page: Page) =>
     .first()
     .evaluate((shell) => shell.getBoundingClientRect().width);
 
+const chatColumnWidth = (page: Page) =>
+  page
+    .locator(".content .sidebar-region__primary")
+    .first()
+    .evaluate((column) => column.getBoundingClientRect().width);
+
 suite.define(() => {
   it("collapses the sidebar while the center column is too narrow and reopens it once there is room", async () => {
     await suite.withPage(
@@ -193,7 +199,7 @@ suite.define(() => {
           await toggle.click();
           await page.locator(".sidebar-region--side-visible").waitFor();
           await expectSidebar(page, "collapsed");
-          await expect.poll(() => composerWidth(page)).toBeGreaterThanOrEqual(400);
+          await expect.poll(() => chatColumnWidth(page)).toBeGreaterThanOrEqual(400);
 
           await toggle.click();
           await expectSidebar(page, "open");

@@ -4,7 +4,6 @@ const CENTER_COLUMN_GUTTERS = 40;
 const CENTER_COLUMN_MIN_WIDTH = COMPOSER_FULL_TOOLBAR_MIN_WIDTH + CENTER_COLUMN_GUTTERS;
 const REOPEN_MARGIN = 32;
 
-// Beside a chat panel, allow a compact toolbar while keeping the conversation readable.
 export const CHAT_BESIDE_PANEL_MIN_WIDTH = 400;
 
 export type NavigationAutoCollapse = {
