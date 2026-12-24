@@ -139,7 +139,7 @@ function Region(props: RegionProps, host: RegionElement) {
       }
       const workspace = sidebarPanelType(props.panelDefinitions, "workspace").view?.workspaceState;
       const preview = workspace?.previews.find((entry) => entry.id === workspace.activePreviewId);
-      if (preview?.content.kind === "mcp-app") {
+      if (preview?.catalogVisible || preview?.content.kind === "mcp-app") {
         return;
       }
     } else if (!props.layout.open || (props.layout.expanded && !props.layout.expandedSide)) {
