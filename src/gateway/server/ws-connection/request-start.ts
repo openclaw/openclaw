@@ -6,11 +6,15 @@ import type {
   RequestFrame,
   SessionsPatchParams,
 } from "../../../../packages/gateway-protocol/src/index.js";
+import { resolveSessionStorePathCore } from "../../../config/sessions/paths.js";
+import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "../../../config/sessions/session-sqlite-target-paths.js";
+import { isPerAgentSessionStoreConfig } from "../../../config/sessions/session-store-config.js";
 import { isConfiguredSessionStoreAgentId } from "../../../config/sessions/targets-configured-agents.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import { onGatewayWorkMetricsChanged } from "../../../infra/gateway-work-metrics-events.js";
 import { runWithMainThreadTask } from "../../../infra/main-thread-stall.js";
+import { getSqliteDatabaseAdmissionSourceForPath } from "../../../infra/sqlite-database-admission.js";
 import { runOutsideGatewayRootWorkAdmission } from "../../../process/gateway-work-admission.js";
 import { parseAgentSessionKey } from "../../../routing/session-key.js";
 import {
@@ -32,6 +36,7 @@ import {
   selectRequestedSessionAgentId,
 } from "../../session-request-agent.js";
 import { resolveSessionStoreKey } from "../../session-store-key.js";
+import { resolveSessionSubscriptionKey } from "../../session-subscription-keys.js";
 
 type StartBudget = {
   count: number;
@@ -262,7 +267,7 @@ type BrowserRequestStart = {
 type BrowserReceipt = {
   started?: boolean;
   config?: OpenClawConfig;
-  keys?: string[];
+  targets?: BrowserQueueTarget[];
   scopedStop?: boolean;
   executingExact?: boolean;
   waitsOnlyForObservers?: (parked: Set<BrowserReceipt>) => boolean;
@@ -308,12 +313,31 @@ function singleSessionQueueTargetKey(
   return field && normalizeOptionalString(params[field]);
 }
 
-function canonicalQueueKey(
+type BrowserQueueTarget = {
+  key: string;
+  observerKey: string;
+  globalStore?: string;
+};
+
+function queueTargetsOverlap(a: BrowserQueueTarget, b: BrowserQueueTarget) {
+  return a.key === b.key && (!a.globalStore || !b.globalStore || a.globalStore === b.globalStore);
+}
+
+function sameBrowserTarget(a: BrowserQueueTarget, b: BrowserQueueTarget) {
+  return (
+    a.key === b.key &&
+    a.observerKey === b.observerKey &&
+    (a.key !== "global" || (a.globalStore !== undefined && a.globalStore === b.globalStore))
+  );
+}
+
+function browserQueueTarget(
   cfg: OpenClawConfig,
   key: string | undefined,
   agentId: string | undefined,
   chatSend = false,
-): string | undefined {
+  sourceStore?: string,
+): BrowserQueueTarget | undefined {
   if (!key) {
     return undefined;
   }
@@ -326,7 +350,26 @@ function canonicalQueueKey(
     sessionKey: chatSend ? resolveChatSendSessionKey(cfg, key, selected.agentId) : key,
     storeAgentId: selected.agentId,
   });
-  return canonicalKey === "global" && cfg.session?.scope !== "global" ? undefined : canonicalKey;
+  if (canonicalKey === "global" && cfg.session?.scope !== "global") {
+    return undefined;
+  }
+  const target: BrowserQueueTarget = {
+    key: canonicalKey,
+    observerKey: resolveSessionSubscriptionKey(canonicalKey, selected.agentId),
+  };
+  if (canonicalKey === "global") {
+    const configured = resolveSessionStorePathCore(cfg.session?.store, selected);
+    const store = resolveUnsuffixedSqliteTargetFromSessionStorePath(sourceStore ?? configured);
+    if (store.agentId || store.shared) {
+      const fixed =
+        !isPerAgentSessionStoreConfig(cfg.session?.store) &&
+        (!sourceStore || sourceStore === configured);
+      target.globalStore =
+        getSqliteDatabaseAdmissionSourceForPath(store.path)?.canonicalPath ??
+        (store.agentId || fixed ? store.path : undefined);
+    }
+  }
+  return target;
 }
 
 function browserQueueReceipt(
@@ -347,21 +390,21 @@ function browserQueueReceipt(
   try {
     const cfg = getConfig();
     const agentId = normalizeOptionalString(params?.agentId);
-    const requestedKey =
+    const requestedTarget =
       sessionAbort && params?.runId !== undefined && !agentId && !parseAgentSessionKey(rawKey)
         ? undefined
-        : canonicalQueueKey(
+        : browserQueueTarget(
             cfg,
             sessionAbort ? resolveScopedAbortKey({ cfg, key: rawKey, agentId }) : rawKey,
             agentId,
             method === "chat.send",
           );
     if (!exactRun) {
-      return requestedKey ? { config: cfg, keys: [requestedKey] } : {};
+      return requestedTarget ? { config: cfg, targets: [requestedTarget] } : {};
     }
-    const receipt: BrowserReceipt = { config: cfg, scopedStop: requestedKey !== undefined };
+    const receipt: BrowserReceipt = { config: cfg, scopedStop: requestedTarget !== undefined };
     receipt.refreshExact = () => {
-      receipt.keys = undefined;
+      receipt.targets = undefined;
       receipt.executingExact = false;
       let enqueued = false;
       try {
@@ -370,16 +413,29 @@ function browserQueueReceipt(
           return false;
         }
         enqueued = isEnqueuedRpcSource(source);
-        if (source.input.target && !(sessionAbort && rawKey && !requestedKey)) {
+        if (source.input.target && !(sessionAbort && rawKey && !requestedTarget)) {
           const identity = getRpcSourceIdentity(source);
-          const runKey = canonicalQueueKey(cfg, identity.sessionKey, identity.agentId);
-          if (runKey) {
-            receipt.executingExact =
-              (!rawKey || requestedKey === runKey) && isRpcSourceExecuting(source);
-            receipt.keys =
-              sessionAbort && requestedKey && requestedKey !== runKey
-                ? [requestedKey, runKey]
-                : [runKey];
+          const runTarget = browserQueueTarget(
+            cfg,
+            identity.sessionKey,
+            identity.agentId,
+            false,
+            identity.storePath,
+          );
+          if (runTarget) {
+            if (!rawKey && agentId) {
+              const explicit = browserQueueTarget(cfg, identity.sessionKey, agentId);
+              if (!explicit || !sameBrowserTarget(explicit, runTarget)) {
+                return enqueued;
+              }
+            }
+            const matches =
+              requestedTarget !== undefined && sameBrowserTarget(requestedTarget, runTarget);
+            receipt.executingExact = (!rawKey || matches) && isRpcSourceExecuting(source);
+            receipt.targets =
+              sessionAbort && requestedTarget && !matches
+                ? [requestedTarget, runTarget]
+                : [runTarget];
           }
         }
       } catch {
@@ -435,7 +491,7 @@ export function createBrowserStopOrder() {
         : {};
     receipt.effect = effect;
     receipt.independentRead = policy.independentRead;
-    const scopedWrite = !stop && !effect && receipt.keys !== undefined;
+    const scopedWrite = !stop && !effect && receipt.targets !== undefined;
     const ordinaryStop = stop && !policy.interrupt;
     const before = orderedFamily || ordinaryStop || scopedWrite ? pendingStarts : mutations;
     const removesQueuedInput =
@@ -452,16 +508,22 @@ export function createBrowserStopOrder() {
       }
       if (
         !ordinaryStop &&
-        (receipt.keys || receipt.scopedStop) &&
+        (receipt.targets || receipt.scopedStop) &&
         earlier.effect === "start-only"
       ) {
         return false;
       }
       return (
-        !earlier.keys ||
-        !receipt.keys ||
+        !earlier.targets ||
+        !receipt.targets ||
         earlier.config !== receipt.config ||
-        earlier.keys.some((key) => receipt.keys?.includes(key))
+        earlier.targets.some((a) =>
+          receipt.targets?.some((b) =>
+            earlier.effect === "messages"
+              ? a.observerKey === b.observerKey
+              : queueTargetsOverlap(a, b),
+          ),
+        )
       );
     };
     const dependencies =
@@ -510,13 +572,13 @@ export function createBrowserStopOrder() {
         return overlaps(earlier);
       });
     let queued = false;
-    if (scopedWrite || (effect === "messages" && receipt.keys)) {
+    if (scopedWrite || (effect === "messages" && receipt.targets)) {
       receipt.waitsOnlyForObservers = (parked) =>
         queued && (policy.preparation || waiting()) && !waiting(parked);
     }
     return {
       policy,
-      scoped: !stop && receipt.keys !== undefined,
+      scoped: !stop && receipt.targets !== undefined,
       effect,
       dependsOnExact,
       onQueued: receipt.waitsOnlyForObservers
@@ -527,12 +589,13 @@ export function createBrowserStopOrder() {
       waiting: dependencies.length
         ? () => {
             receipt.refreshExact?.();
+            const target = receipt.targets?.length === 1 ? receipt.targets[0] : undefined;
             if (
               preparations < MAX_CONCURRENT_PREPARATIONS ||
               !stop ||
               !policy.interrupt ||
               removesQueuedInput ||
-              receipt.keys?.length !== 1 ||
+              !target ||
               (receipt.refreshExact ? !receipt.executingExact : params?.runId !== undefined)
             ) {
               return waiting();
@@ -544,7 +607,10 @@ export function createBrowserStopOrder() {
               }
               if (
                 earlier.config === receipt.config &&
-                earlier.keys?.[0] === receipt.keys[0] &&
+                earlier.targets?.[0] &&
+                (earlier.effect === "messages"
+                  ? earlier.targets[0].observerKey === target.observerKey
+                  : sameBrowserTarget(earlier.targets[0], target)) &&
                 earlier.waitsOnlyForObservers?.(parked)
               ) {
                 parked.add(earlier);

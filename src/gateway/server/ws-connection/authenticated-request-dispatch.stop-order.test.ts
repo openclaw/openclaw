@@ -1,6 +1,7 @@
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
 import { createEnteredGate } from "../../../agents/entered-gate.test-support.js";
+import { resolveDefaultSessionStorePath } from "../../../config/sessions/paths.js";
 import { bindGatewayContextResolver } from "../../../plugins/runtime/gateway-context-binding.js";
 import {
   registerRpcSource,
@@ -859,6 +860,114 @@ async function saturatePreparations(requests: Promise<void>[]) {
     await owner.awaitResponseFrame(id);
   }
 }
+
+const globalConfig = {
+  agents: { entries: { main: {}, work: {} } },
+  session: { scope: "global" },
+};
+const bareGlobal = { key: "global", agentId: "work" };
+const qualifiedObserver = { key: "agent:work:global" };
+const workMain = { key: "agent:work:main" };
+
+it.each([
+  [qualifiedObserver, bareGlobal],
+  [bareGlobal, qualifiedObserver],
+])("orders global message observer %j before its alias %j and send", async (first, second) => {
+  const dispatch = browser("viewer", {
+    buildRequestContext: () => ({ getRuntimeConfig: () => globalConfig }),
+  });
+  const held = createEnteredGate();
+  const starts: string[] = [];
+  handle.mockImplementation(async ({ req, respond }) => {
+    if (req.id.startsWith("hold-")) {
+      respond(true);
+      await held.hold();
+    } else {
+      starts.push(req.id);
+    }
+  });
+  const requests: Promise<void>[] = [];
+  try {
+    await saturatePreparations(requests);
+    requests.push(
+      dispatch("join", "sessions.messages.subscribe", {
+        ...first,
+        subscriptionId: "panel",
+        includeApprovals: true,
+      }),
+      dispatch("send", "chat.send", { ...send, sessionKey: second.key, agentId: "work" }),
+      dispatch("leave", "sessions.messages.unsubscribe", { ...second, subscriptionId: "panel" }),
+      dispatch("other", "sessions.messages.subscribe", { key: "global", agentId: "main" }),
+    );
+    await dispatch("marker", "health");
+    expect([...starts]).toEqual(["other", "marker"]);
+  } finally {
+    held.release();
+    await Promise.all(requests);
+  }
+  expect(starts.slice(2)).toEqual(["join", "send", "leave"]);
+});
+
+it.each([
+  ["different agents", undefined, { key: "global", agentId: "main" }, bareGlobal, false],
+  ["qualified aliases", undefined, { key }, workMain, false],
+  ["opposite owner", undefined, bareGlobal, { key }, false],
+  ["per-agent template", "agents/{agentId}/sessions/sessions.json", { key }, workMain, false],
+  ["same agent alias", undefined, bareGlobal, workMain, true],
+  ["shared database", "shared.sqlite", { key }, workMain, true],
+  ["custom layout", "{agentId}/../sessions.json", { key }, workMain, true],
+  ["scoped run", undefined, { key }, { ...bareGlobal, runId: "work-run" }, false],
+  ["qualified run", undefined, { key }, { ...workMain, runId: "work-run" }, false],
+  ["inferred run", undefined, { key }, { runId: "work-run" }, false],
+  ["explicit run owner", undefined, { key }, { agentId: "work", runId: "work-run" }, false],
+  ["mismatched explicit owner", undefined, { key }, { agentId: "main", runId: "work-run" }, true],
+  ["captured physical owner", undefined, { key }, { runId: "main-store-run" }, true],
+  ["same run owner", undefined, bareGlobal, { ...workMain, runId: "work-run" }, true],
+  ["unknown run", undefined, { key }, { ...bareGlobal, runId: "missing" }, true],
+] as const)("orders global Stop by queue: %s", async (_, store, removing, stopping, waits) => {
+  const config = { ...globalConfig, session: { ...globalConfig.session, store } };
+  const dispatch = browser("viewer", {
+    buildRequestContext: () => ({ getRuntimeConfig: () => config }),
+  });
+  if ("runId" in stopping && stopping.runId !== "missing") {
+    registerRpcSource(
+      stopping.runId,
+      createRpcSourceForTest(
+        {},
+        {
+          runId: stopping.runId,
+          sessionKey: "global",
+          agentId: "work",
+          storeScope: resolveDefaultSessionStorePath(
+            stopping.runId === "main-store-run" ? "main" : "work",
+          ),
+        },
+      ),
+    );
+  }
+  const apply = createEnteredGate();
+  const starts: string[] = [];
+  handle.mockImplementation(async ({ req, onSessionQueueClearApplied }) => {
+    starts.push(req.id);
+    if (req.id === "clear") {
+      await apply.hold();
+      onSessionQueueClearApplied?.();
+    }
+  });
+  const clearing = dispatch("clear", "sessions.abort", { ...removing, clearQueued: true });
+  await apply.waitForEntry(clearing, "clear did not start");
+  const stop = dispatch("stop", "sessions.abort", stopping);
+  try {
+    await dispatch("marker", "health");
+    expect([...starts]).toEqual(waits ? ["clear", "marker"] : ["clear", "stop", "marker"]);
+  } finally {
+    apply.release();
+    await Promise.all([clearing, stop]);
+  }
+  if (waits) {
+    expect(starts.at(-1)).toBe("stop");
+  }
+});
 
 it.each([
   ["chat.abort", { sessionKey: "main", agentId: "main", runId: "running" }, true],
