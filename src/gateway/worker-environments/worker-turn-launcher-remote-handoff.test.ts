@@ -235,15 +235,10 @@ describe("worker turn launcher remote handoff", () => {
     const conflictSummary =
       "Cloud result applied with 1 conflict(s); kept local versions: src/local.ts. Cloud versions staged at refs/openclaw/worker-results/";
     expect(result.payloads).toEqual([
+      { text: expect.stringContaining(conflictSummary), isStatusNotice: true },
       { text: "Worker reply", mediaUrls: ["output/summary.pdf"] },
-      { text: expect.stringContaining(conflictSummary) },
     ]);
-    const [deliveredReply, notice] = result.payloads ?? [];
-    expect(getReplyPayloadMetadata(deliveredReply!)).toEqual({ assistantMessageIndex: 0 });
-    expect(getReplyPayloadMetadata(notice!)).toEqual({
-      hostNotice: true,
-      workspaceConflictNotice: true,
-    });
+    expect(getReplyPayloadMetadata(result.payloads!.at(-1)!)).toEqual({ assistantMessageIndex: 0 });
     await waitForSessionRunEnd(SESSION_ID, null);
     expect((await SessionManager.openAsync(parentTarget)).getPersistedEntries()).toEqual(
       parentEntries,

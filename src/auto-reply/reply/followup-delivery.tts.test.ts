@@ -185,7 +185,6 @@ it.each<ReplyPayload>([
   { text: speech, isReasoning: true },
   { text: speech, isCommentary: true },
   { text: speech, isStatusNotice: true },
-  setReplyPayloadMetadata({ text: speech }, { workspaceConflictNotice: true }),
 ])("does not synthesize existing media or excluded content: %j", async (payload) => {
   await send(createTurn(), payload);
   expect(synthesize).not.toHaveBeenCalled();

@@ -39,33 +39,16 @@ describe("cron delivery outcomes", () => {
     });
   });
 
-  it("reports the reply or failure ahead of a trailing workspace conflict notice", () => {
-    const notice = setReplyPayloadMetadata(
-      { text: "Workspace conflict" },
-      { hostNotice: true, workspaceConflictNotice: true },
+  it("does not count a status notice as the message a failed send left undelivered", () => {
+    const failedSend = setReplyPayloadMetadata(
+      { text: "Message failed", isError: true },
+      { toolErrorWarning: { toolName: "message" } },
     );
-    const reply = { text: "Scheduled result" };
-    const completed = resolveCronPayloadOutcome({ payloads: [reply, notice] });
-    expect(completed.summary).toBe("Scheduled result");
-    expect(completed.outputText).toBe("Scheduled result");
-    expect(completed.deliveryPayloads).toEqual([reply, notice]);
-
-    const failed = resolveCronPayloadOutcome({
-      payloads: [{ text: "Scheduled job failed", isError: true }, notice],
+    const outcome = resolveCronPayloadOutcome({
+      payloads: [{ text: "Workspace conflict", isStatusNotice: true }, failedSend],
     });
-    expect(failed.hasFatalErrorPayload).toBe(true);
-    expect(failed.outputText).toBe("Scheduled job failed");
-
-    const warning = setReplyPayloadMetadata(
-      { text: "Step failed", isError: true },
-      { nonTerminalToolErrorWarning: true },
-    );
-    const recovered = resolveCronPayloadOutcome({
-      payloads: [warning, notice],
-      finalAssistantVisibleText: "Scheduled result",
-    });
-    expect(recovered.deliveryPayloads).toEqual([warning, notice]);
-    expect(resolveCronPayloadOutcome({ payloads: [notice] }).deliveryPayloads).toEqual([notice]);
+    expect(outcome.hasFatalErrorPayload).toBe(true);
+    expect(outcome.outputText).toBe("Message failed");
   });
 
   it("keeps media visible even when its text is a silent acknowledgement", () => {

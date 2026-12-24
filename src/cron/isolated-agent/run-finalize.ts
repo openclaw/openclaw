@@ -94,6 +94,17 @@ export async function finalizeCronRun(params: {
   const payloads = (finalRunResult.payloads ?? []).filter(
     (payload) => !shouldSuppressReasoningPayload(payload),
   );
+  const notice = payloads.find((payload) => payload.isStatusNotice && !payload.isError)?.text;
+  const withNotice = (text: string | undefined) =>
+    !notice || text?.includes(notice) ? text : [text, notice].filter(Boolean).join("\n\n");
+  const finishRun: typeof prepared.withRunSession = (outcome) =>
+    prepared.withRunSession({
+      ...outcome,
+      summary: withNotice(outcome.summary),
+      ...(outcome.result?.summary
+        ? { result: { ...outcome.result, summary: withNotice(outcome.result.summary) } }
+        : {}),
+    });
   const cleanupRunSession = async (reason: string) => {
     await cleanupCronRunSessionAfterRun({
       job: prepared.input.job,
@@ -219,7 +230,7 @@ export async function finalizeCronRun(params: {
   };
 
   if (params.isAborted()) {
-    return prepared.withRunSession({
+    return finishRun({
       status: "error",
       error: params.abortReason(),
       replyDisposition,
@@ -252,7 +263,7 @@ export async function finalizeCronRun(params: {
         ? (recoveryError ?? recoveryClassification)
         : "cron isolated agent run aborted");
     await cleanupRunSession("cron-delete-after-run-aborted");
-    return prepared.withRunSession({
+    return finishRun({
       status: "error",
       error,
       failureNotificationDetail: resolveCronRecoveryFailureDetail(recoveryClassification),
@@ -323,7 +334,7 @@ export async function finalizeCronRun(params: {
       : disposition && !useRunFailure
         ? { summary: result?.summary, outputText: result?.outputText }
         : { summary, outputText };
-    return prepared.withRunSession({
+    return finishRun({
       status: failure || hasFatalErrorPayload ? "error" : "ok",
       ...(useRunFailure &&
       !hasTerminalToolFailure &&

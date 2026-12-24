@@ -9,7 +9,6 @@ import { withSessionPlacementComputer } from "../../agents/session-placement-com
 import { withSessionSkillResources } from "../../agents/session-placement-skill-resources.js";
 import { withSessionManagerWrite } from "../../agents/sessions/session-manager-write-admission.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
-import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { withSessionTranscriptHydrationCaller } from "../../config/sessions/session-transcript-hydration-caller.js";
 import { withSessionTranscriptWriteAssertion } from "../../config/sessions/transcript-write-context.js";
 import {
@@ -678,9 +677,6 @@ export async function executeRemoteExecTurn(params: {
       },
     }),
   ).catch(() => undefined);
-  const notice = setReplyPayloadMetadata(
-    { text: workspaceConflict.summary },
-    { hostNotice: true, workspaceConflictNotice: true },
-  );
-  return { ...result, payloads: [...(result.payloads ?? []), notice] };
+  const notice = { text: workspaceConflict.summary, isStatusNotice: true };
+  return { ...result, payloads: [notice, ...(result.payloads ?? [])] };
 }
