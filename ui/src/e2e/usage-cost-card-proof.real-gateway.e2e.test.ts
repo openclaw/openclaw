@@ -1,4 +1,5 @@
-import { writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
 import type { OpenClawTestInstance } from "../../../test/helpers/openclaw-test-instance.ts";
@@ -113,6 +114,19 @@ async function waitForControlUiAssetsReady(baseUrl: string): Promise<void> {
     .toBe(true);
 }
 
+async function verifyServedControlUiBundle(baseUrl: string): Promise<string> {
+  const indexHtml = await (await fetch(baseUrl)).text();
+  const assetPath = /assets\/(index-[^"']+\.js)/.exec(indexHtml)?.[1];
+  if (assetPath === undefined) {
+    throw new Error("served Control UI index.html does not reference an index asset");
+  }
+  const servedAsset = await (await fetch(new URL(`assets/${assetPath}`, baseUrl))).text();
+  const builtAsset = await readFile(path.join("dist", "control-ui", "assets", assetPath), "utf8");
+  const digest = (value: string) => createHash("sha256").update(value).digest("hex");
+  expect(digest(servedAsset)).toBe(digest(builtAsset));
+  return assetPath;
+}
+
 function tryParseFrame(message: string | Buffer): Record<string, unknown> | null {
   try {
     const value: unknown = JSON.parse(String(message));
@@ -216,6 +230,8 @@ suite.define(() => {
       let released = false;
       let releasedAtMs: number | null = null;
       let releaseHeld: (() => void) | null = null;
+      let lastHistoryLeafEntryId: string | null = null;
+      let authoritativeHistorySeen = false;
       const note = (line: string) => {
         log.push(`[+${elapsed()}ms] ${line}`);
         console.log(`[ws-proof] ${line}`);
@@ -223,6 +239,15 @@ suite.define(() => {
 
       try {
         await waitForControlUiAssetsReady(suite.server.baseUrl);
+        const servedAssetPath = await verifyServedControlUiBundle(suite.server.baseUrl);
+        note(
+          `served Control UI bundle verified against the fresh build (assets/${servedAssetPath})`,
+        );
+        trace.push({
+          atMs: elapsed(),
+          phase: "served-asset-verified",
+          assetPath: `assets/${servedAssetPath}`,
+        });
         await suite.withPage(
           { locale: "en-US", timezoneId: "UTC", viewport, serviceWorkers: "block" },
           async ({ page }) => {
@@ -335,7 +360,26 @@ suite.define(() => {
                     if (meta.method === "chat.history") {
                       const payload = asRecord(frame.payload);
                       const list = Array.isArray(payload.messages) ? payload.messages : [];
-                      note(`chat.history res count=${list.length}`);
+                      const sessionInfo = asRecord(payload.sessionInfo);
+                      const rawLeaf = sessionInfo.activeLeafEntryId;
+                      const hasActiveLeaf = typeof rawLeaf === "string" && rawLeaf.length > 0;
+                      const leafAdvanced = hasActiveLeaf && rawLeaf !== lastHistoryLeafEntryId;
+                      if (hasActiveLeaf) {
+                        lastHistoryLeafEntryId = rawLeaf;
+                      }
+                      if (leafAdvanced && commandSent) {
+                        authoritativeHistorySeen = true;
+                      }
+                      trace.push({
+                        atMs: elapsed(),
+                        phase: "history-response",
+                        count: list.length,
+                        hasActiveLeaf,
+                        leafAdvanced,
+                      });
+                      note(
+                        `chat.history res count=${list.length} hasActiveLeaf=${hasActiveLeaf} leafAdvanced=${leafAdvanced}`,
+                      );
                       setTimeout(() => {
                         void chatControls(page)
                           .pane.textContent()
@@ -428,6 +472,11 @@ suite.define(() => {
             });
 
             await expect
+              .poll(() => authoritativeHistorySeen, { timeout: 20_000, interval: 250 })
+              .toBe(true);
+            note("authoritative history response advanced the leaf on the same branch");
+
+            await expect
               .poll(async () => (await paneText()).includes(SAME_THREAD_MESSAGE), {
                 timeout: 20_000,
                 interval: 250,
@@ -439,6 +488,11 @@ suite.define(() => {
             expect(afterReloadText.indexOf("Usage cost")).toBeLessThan(
               afterReloadText.indexOf(SAME_THREAD_MESSAGE),
             );
+            trace.push({
+              atMs: elapsed(),
+              phase: "card-above-first-message-after-authoritative-history",
+              cardAboveMessage: true,
+            });
             cardSnapshots.push({
               atMs: elapsed(),
               phase: "after-send-history-reload",
