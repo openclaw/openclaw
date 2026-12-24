@@ -370,7 +370,11 @@ export function captureApiRejection(
         result.status = bodyStatus;
       }
     }
-    statuses.push(info.upstreamStatus);
+    // Keep the selected attempt's 400 or 422. A matching wrapper may
+    // veto recovery, but its validation status cannot replace that fact.
+    if (!selectedProxy || isNonValidationStatus(info.upstreamStatus)) {
+      statuses.push(info.upstreamStatus);
+    }
     if (
       selectedProxy ||
       (!proxy &&

@@ -245,7 +245,7 @@ describe("projectProviderError", () => {
       const attempts = [
         { status: 503, details: "Earlier failure" },
         {
-          status: 400,
+          status: 422,
           details: { error: { message: "Invalid value", param: "reasoning.effort" } },
         },
       ];
@@ -268,13 +268,13 @@ describe("projectProviderError", () => {
         expect(failure.rejection).toEqual({
           message: "Invalid value",
           param: "reasoning.effort",
-          upstreamStatus: status,
+          upstreamStatus: status === 503 ? 503 : 422,
         });
       }
       const unrelated = { ...error, message: "Another failure" };
       expect(
         captureApiRejection(source.message, { errorBody: unrelated }).rejection?.upstreamStatus,
-      ).toBe(400);
+      ).toBe(422);
     },
   );
 
