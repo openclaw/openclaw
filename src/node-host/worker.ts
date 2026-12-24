@@ -31,6 +31,7 @@ export async function runNodeHostWorker(
   const client = new NodeHostWorkerBridgeClient(
     writeMessage,
     openRegisteredNodeHostComputerDesktop,
+    () => void stop(1),
   );
   const prepared = await prepareNodeHostRuntime({
     nativeDesktopComputer: (parentInvokeId, signal) =>
@@ -48,7 +49,7 @@ export async function runNodeHostWorker(
     stopping = true;
     try {
       client.close();
-      const cleanup = await Promise.allSettled([runtime.close(), client.waitForDesktopCleanup()]);
+      const cleanup = await Promise.allSettled([client.waitForDesktopCleanup(), runtime.close()]);
       for (const result of cleanup) {
         if (result.status === "rejected") {
           throw result.reason;

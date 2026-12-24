@@ -8,6 +8,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { MCP_ELICITATION_TIMEOUT_MS } from "../agents/mcp-client-elicitation.js";
 import { GatewayClientRequestError } from "../gateway/client.js";
 import type { GatewayClientRequestOptions } from "../gateway/client.js";
+import { throwSettledAggregate } from "../infra/error-graph-internal.js";
 import type { ComputerDesktopSession } from "../plugins/computer-desktop.js";
 import {
   parseComputerActParamsJSON,
@@ -71,12 +72,15 @@ export class NodeHostWorkerBridgeClient implements NodeHostClient {
   }
 
   private retireDesktopConsumers(): void {
+    if (!this.desktopConsumers.size) {
+      return;
+    }
     const retired = [...this.desktopConsumers.values()];
     this.desktopConsumers.clear();
-    this.desktopCleanup = Promise.all([
+    this.desktopCleanup = Promise.allSettled([
       this.desktopCleanup,
       ...retired.map((consumer) => this.closeDesktopConsumer(consumer, "route-retired")),
-    ]).then(() => undefined);
+    ]).then((results) => throwSettledAggregate(results, "native desktop consumer cleanup failed"));
     void this.desktopCleanup.catch(() => {
       this.writeMessage({
         type: "protocol-error",
@@ -95,6 +99,9 @@ export class NodeHostWorkerBridgeClient implements NodeHostClient {
           (opened) => opened.close(reason),
           () => undefined,
         ) ?? Promise.resolve();
+      // CUA can retain a rejected close for the lifetime of this process. Only
+      // the Mac supervisor may replace it, after the failed worker has exited.
+      void consumer.close.catch(() => this.onDesktopCleanupFailure?.());
     }
     return consumer.close;
   }
@@ -193,6 +200,7 @@ export class NodeHostWorkerBridgeClient implements NodeHostClient {
   constructor(
     private readonly writeMessage: (message: unknown) => void,
     private readonly openDesktopConsumer?: (signal: AbortSignal) => Promise<ComputerDesktopSession>,
+    private readonly onDesktopCleanupFailure?: () => void,
   ) {}
 
   async request<T = Record<string, unknown>>(

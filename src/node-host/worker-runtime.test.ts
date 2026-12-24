@@ -53,7 +53,7 @@ vi.mock("./mcp.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./mcp.js")>()),
   startNodeHostMcpManager: async () => ({ descriptors: [], close: async () => {} }),
 }));
-// mock-isolation: private bridge tests provide no native desktop provider or live plugin loader.
+// mock-isolation: private bridge tests supply the desktop provider without a live plugin loader.
 vi.mock("./plugin-node-host.js", () => ({
   hasRegisteredNodeHostComputerDesktop: vi.fn(() => false),
   openRegisteredNodeHostComputerDesktop: vi.fn(async () => {
@@ -330,6 +330,67 @@ it.each([
       undefined,
       { desktopSharingEnabled },
     );
+  },
+);
+
+it.each(["viewer close", "route replacement"])(
+  "retires the worker when provider cleanup fails during %s",
+  async (scenario) => {
+    const closing = createDeferredCore();
+    const open = vi.mocked(pluginNodeHost.openRegisteredNodeHostComputerDesktop);
+    open.mockResolvedValueOnce({
+      snapshot: async () => ({
+        format: "jpeg",
+        base64: "eA==",
+        width: 100,
+        height: 50,
+        referenceWidth: 100,
+      }),
+      act: async () => ({ ok: true }),
+      close: () => closing.promise,
+    });
+    const worker = startWorkerFixture();
+    try {
+      await worker.ready();
+      const invoke = async (generation: number, close = false) => {
+        const parentInvokeId = `viewer-${generation}`;
+        if (!close) {
+          worker.connect(generation);
+          await fixture.prepare.mock.calls[0]![0].nativeDesktopComputer(
+            parentInvokeId,
+            new AbortController().signal,
+          );
+        }
+        const response = createDeferredCore<unknown>();
+        const id = close ? "close" : parentInvokeId;
+        worker.messageEvents.on("message", (message) => {
+          if (message.type === "invoke-result" && message.result.id === id) {
+            response.resolve(message.result);
+          }
+        });
+        worker.send({
+          type: "desktop-consumer",
+          generation,
+          parentInvokeId,
+          request: {
+            id,
+            nodeId: "mac",
+            command: close ? "computer.act" : "screen.snapshot",
+            paramsJSON: close ? JSON.stringify({ action: "__close_execution" }) : undefined,
+          },
+        });
+        return response.promise;
+      };
+      expect(await invoke(1)).toMatchObject({ ok: true });
+      const pending = scenario === "viewer close" ? invoke(1, true) : invoke(2);
+      closing.reject(new Error("private provider failure"));
+      expect(await pending).toMatchObject({ ok: false, error: { code: "UNAVAILABLE" } });
+      expect(open).toHaveBeenCalledOnce();
+      expect(fixture.runtime.close).toHaveBeenCalledOnce();
+    } finally {
+      closing.resolve();
+      await expect(worker.stop()).rejects.toThrow("native desktop consumer cleanup failed");
+    }
   },
 );
 
