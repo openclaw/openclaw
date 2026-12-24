@@ -241,8 +241,8 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
   }
 
   it.each([
-    "bash -c 'RANDOM=2; sh main.mjs'",
-    "bash -c 'x=ok; sh main.mjs'",
+    "bash -c 'RANDOM=2; PATH=bin; sh main.mjs'",
+    "bash -c 'x=ok; PATH=bin; sh main.mjs'",
     "bash -c 'PATH=bin; sh main.mjs'",
   ])("rejects the unbound lookup before approval for %s", async (command) => {
     fs.writeFileSync(path.join(root, "main.mjs"), "");
@@ -254,6 +254,8 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
   });
 
   it.each([
+    "bash -c 'RANDOM=2; sh main.mjs'",
+    "bash -c 'x=ok; sh main.mjs'",
     "zsh -b ./main.mjs",
     "/bin/bash -lc 'node --trace-warnings ./main.mjs -r'",
     "echo start && node --trace-uncaught ./main.mjs",
