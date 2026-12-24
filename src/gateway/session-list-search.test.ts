@@ -116,6 +116,29 @@ test("rejects metadata misses before checking access once model fields cannot ma
   expect(disclosed).toEqual(["agent:main:first", visible, hidden]);
 });
 
+test("key searches skip unrelated targets but keep title matches and check access in order", () => {
+  const key = "agent:main:review";
+  const other = "agent:main:notes";
+  const hidden = `${key}-private`;
+  const { params } = searchFixture(
+    [
+      ["agent:main:unrelated", { sessionId: "other", updatedAt: now }],
+      [other, { sessionId: "notes", updatedAt: now, label: "Agent — Main Review" }],
+      [hidden, { sessionId: "hidden", updatedAt: now }],
+      [key, { sessionId: "review", updatedAt: now }],
+    ],
+    { opts: { search: other } },
+  );
+  expect(searchKeys(params)).toEqual([other]);
+  using targets = vi.spyOn(params, "getTarget");
+  params.opts.search = key;
+  params.entryFilter = (candidate) => candidate !== hidden;
+  expect(searchKeys(params)).toEqual([other, key]);
+  expect(targets).toHaveBeenCalledTimes(3);
+  params.identityNames = new Map([["main", key]]);
+  expect(searchKeys(params)).toEqual(["agent:main:unrelated", other, key]);
+});
+
 test("a tool page scans through one lookahead match and leaves full roster reads exhaustive", () => {
   const rows: [string, SessionEntry][] = Array.from({ length: 32 }, (_, index) => [
     `agent:main:inventory-${index}`,

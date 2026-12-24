@@ -504,6 +504,10 @@ suite.define(() => {
           expect(await row.getByRole("button", { name: "Continue", exact: true }).count()).toBe(0);
           const offer = row.getByRole("button", { name: /^Try again at / });
           await row.getByRole("button", { name: "Cancel", exact: true }).waitFor();
+          const shot = process.env.OPENCLAW_E2E_SHOT;
+          if (shot) {
+            await page.screenshot({ path: `${shot}-rate-limit.png`, animations: "disabled" });
+          }
           expect(await offer.count()).toBe(0);
           expect(await row.getByRole("button", { name: "Try again", exact: true }).count()).toBe(0);
           await openPrivateChatDocument(page, entryUrl);

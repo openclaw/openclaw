@@ -1,3 +1,4 @@
+import { readChannelAllowFromStore } from "openclaw/plugin-sdk/conversation-runtime";
 import { resolveConfiguredSecretInputString } from "openclaw/plugin-sdk/secret-input-runtime";
 import {
   createAllowFromSection,
@@ -16,12 +17,14 @@ import { formatDocsLink } from "openclaw/plugin-sdk/setup-tools";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { inspectTelegramAccount } from "./account-inspect.js";
 import { listTelegramAccountIds, mergeTelegramAccountConfig } from "./accounts.js";
+import { linkTelegramOwner, showTelegramLink } from "./owner-link.js";
 import type { TelegramProbe } from "./probe.js";
 import {
   applyTelegramAllowFrom,
   getTelegramTokenHelpLines,
   getTelegramUserIdHelpLines,
   parseTelegramAllowFromId,
+  TELEGRAM_BOTFATHER_URL,
 } from "./setup-core.js";
 import {
   buildTelegramDmAccessWarningLines,
@@ -87,10 +90,25 @@ export const telegramSetupWizard: ChannelSetupWizard = {
           inspectTelegramAccount({ cfg, accountId: resolvedAccountId }).configured,
       ),
   }),
-  prepare: async ({ cfg, accountId, credentialValues }) => ({
-    cfg: ensureTelegramDefaultGroupMentionGate(cfg, accountId),
-    credentialValues,
-  }),
+  prepare: async ({ cfg, accountId, credentialValues, prompter }) => {
+    const { configured, config } = inspectTelegramAccount({ cfg, accountId });
+    const newAccount =
+      !configured &&
+      [
+        config.allowFrom,
+        config.direct,
+        config.groupAllowFrom,
+        config.groupPolicy,
+        config.groups,
+      ].every((setting) => setting === undefined);
+    if (!configured) {
+      await showTelegramLink(prompter, TELEGRAM_BOTFATHER_URL);
+    }
+    return {
+      cfg: ensureTelegramDefaultGroupMentionGate(cfg, accountId),
+      credentialValues: { ...credentialValues, ...(newAccount ? { newAccount: "true" } : {}) },
+    };
+  },
   credentials: [
     defineTokenCredential({
       inputKey: "token",
@@ -170,9 +188,36 @@ export const telegramSetupWizard: ChannelSetupWizard = {
       token = replacement.resolvedValue;
       next = patchBotToken({ cfg, accountId, patch: { botToken: replacement.value } });
     }
-    if (shouldShowTelegramDmAccessWarning(account)) {
+    const usedByAnotherAccount = async () => {
+      for (const id of listTelegramAccountIds(next)) {
+        if (id !== accountId && (await resolveSavedToken(next, id)) === token) {
+          return true;
+        }
+      }
+      return false;
+    };
+    if (
+      token &&
+      bot?.username &&
+      credentialValues.newAccount &&
+      !account.allowFrom?.length &&
+      (account.dmPolicy ?? "pairing") === "pairing" &&
+      !(await readChannelAllowFromStore(channel, process.env, accountId)).length &&
+      !(await usedByAnotherAccount())
+    ) {
+      const ownerId = await linkTelegramOwner({
+        token,
+        botUsername: bot.username,
+        connection,
+        prompter,
+      });
+      if (ownerId) {
+        next = applyTelegramAllowFrom(next, accountId, [ownerId]);
+      }
+    }
+    if (shouldShowTelegramDmAccessWarning(mergeTelegramAccountConfig(next, accountId))) {
       await prompter.note(
-        buildTelegramDmAccessWarningLines(accountId).join("\n"),
+        buildTelegramDmAccessWarningLines(next, accountId).join("\n"),
         "Telegram DM access warning",
       );
     }

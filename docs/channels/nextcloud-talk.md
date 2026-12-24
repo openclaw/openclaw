@@ -27,16 +27,16 @@ Inbound attachments need an OpenClaw host that provides `runtime.channel.media.d
 
 ## Quick setup (beginner)
 
-1. Publish the Gateway webhook route `/nextcloud-talk-webhook` through your HTTPS reverse proxy, forwarding to the Gateway port (default `18789`). Nextcloud must be able to reach it. On your Nextcloud server, create a bot using that public URL:
+1. Proxy `/nextcloud-talk-webhook` over HTTPS to the Gateway (default port `18789`). On Nextcloud, register the public URL:
 
    ```bash
    ./occ talk:bot:install "OpenClaw" "<shared-secret>" "<webhook-url>" --feature webhook --feature response --feature reaction
    ```
 
-   Keep `--feature response`: without it, outbound replies fail with 401. Repair an existing bot with `./occ talk:bot:state --feature webhook --feature response --feature reaction <botId> 1`.
+   Replies require `--feature response`. Fix 401s with `./occ talk:bot:state --feature webhook --feature response --feature reaction <botId> 1`.
 
-2. Enable the bot in the target room settings.
-3. Configure OpenClaw (`nc-talk` and `nc` work as channel aliases):
+2. Enable the bot in each target room's settings.
+3. Configure OpenClaw (aliases: `nc-talk`, `nc`):
 
    ```bash
    openclaw channels add --channel nextcloud-talk \
@@ -44,28 +44,21 @@ Inbound attachments need an OpenClaw host that provides `runtime.channel.media.d
      --secret "<shared-secret>"
    ```
 
-   `--url` and `--token` are aliases for `--base-url` and `--secret`. Use `--secret-file /path/to/nextcloud-talk-secret` for a file-backed secret, or set `NEXTCLOUD_TALK_BOT_SECRET` (default account only).
+   `--url` and `--token` alias `--base-url` and `--secret`. Use `--secret-file <path>` or `NEXTCLOUD_TALK_BOT_SECRET` (default account only).
 
-4. Check `openclaw channels status --probe`; start the Gateway if it is offline. If you changed the service environment, restart the Gateway.
+4. **DMs and files:** Store a dedicated Nextcloud user's app password in a file only the Gateway can read. Add these [config](/gateway/configuration) fields under `channels.nextcloud-talk` (Windows: `C:/path/to/file`):
 
-Minimal config:
+   ```json5 validate=false
+   { apiUser: "123456", apiPasswordFile: "/path/to/file" }
+   ```
 
-```json5
-{
-  channels: {
-    "nextcloud-talk": {
-      enabled: true,
-      baseUrl: "https://cloud.example.com",
-      botSecret: "shared-secret",
-      dmPolicy: "pairing",
-    },
-  },
-}
-```
+   Enable the bot in a one-to-one chat with that user. Without access, OpenClaw applies room rules and drops DMs by default.
+
+5. Start the Gateway (restart after environment changes). Check `openclaw channels status --probe`. `works` doesn't verify DMs. Send one and [approve the pairing code](#access-control-dms).
 
 ## Notes
 
-- Set `apiUser` + `apiPassword` so OpenClaw can tell DMs from rooms. Without them, every conversation is treated as a room. Attachments also need this API account.
+- Room text needs no API user. Adding one to private rooms avoids failed lookups and possible throttling but grants read access.
 - With `webhookPublicUrl` also set, `openclaw channels status` checks the bot and warns when the `response` feature is missing.
 - For a Nextcloud host on a trusted private network, set `channels.nextcloud-talk.network.dangerouslyAllowPrivateNetwork: true`.
 - Webhook requests are signed with the bot secret; invalid signatures are rejected and rate limited. A `200` response means the message was stored, not that the sender is allowed.
