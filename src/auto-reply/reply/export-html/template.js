@@ -80,25 +80,35 @@
   const { roots: tree, nodeMap: treeNodeMap } = buildTree();
 
   const callByResult = new Map();
-  const stack = tree.map((node) => [node, null]);
+  const stack = tree.map((node) => [node, new Map()]);
   while (stack.length) {
-    const [node, inherited] = stack.pop();
+    const [node, pending] = stack.pop();
     const msg = node.entry.type === "message" ? node.entry.message : null;
-    let calls = inherited;
     if (msg?.role === "assistant") {
-      calls = new Map();
       for (const block of renderableContentBlocks(msg.content)) {
         if (block.type === "toolCall" && block.id) {
-          calls.set(block.id, block);
+          const queue = pending.get(block.id) ?? [];
+          queue.push(block);
+          pending.set(block.id, queue);
         }
       }
     } else if (msg?.role === "user") {
-      calls = null;
-    } else if (msg?.role === "toolResult" && calls?.has(msg.toolCallId)) {
-      callByResult.set(msg, calls.get(msg.toolCallId));
+      pending.clear();
+    } else if (msg?.role === "toolResult") {
+      const queue = pending.get(msg.toolCallId);
+      if (queue) {
+        callByResult.set(msg, queue.shift());
+        if (!queue.length) {
+          pending.delete(msg.toolCallId);
+        }
+      }
     }
     for (const child of node.children) {
-      stack.push([child, calls]);
+      const branch =
+        child === node.children[0]
+          ? pending
+          : new Map(Array.from(pending, ([id, queue]) => [id, queue.slice()]));
+      stack.push([child, branch]);
     }
   }
 
@@ -1303,7 +1313,7 @@
     const results = new Map();
     for (const entry of path) {
       const call = callByResult.get(entry.message);
-      if (call && !results.has(call)) {
+      if (call) {
         results.set(call, entry.message);
       }
     }

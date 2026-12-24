@@ -50,23 +50,27 @@ it("keeps typed autolink labels literal and renders explicit link labels as Mark
   ]);
 });
 
-function read(path: string) {
+function read(path: string, id = "call") {
   return {
     role: "assistant",
-    content: [{ type: "toolCall", id: "call", name: "read", arguments: { path } }],
+    content: [{ type: "toolCall", id, name: "read", arguments: { path } }],
   };
 }
 
-function result(content: string, isError = false) {
-  return { role: "toolResult", toolCallId: "call", content, isError };
+function result(content: string, isError = false, toolCallId = "call") {
+  return { role: "toolResult", toolCallId, content, isError };
 }
 
-it("keeps outputs and tree labels with their own calls when IDs repeat", async () => {
+it.each(["across turns", "in one message"])("matches repeated IDs %s in order", async (scope) => {
+  const first = read("budget.txt");
+  const second = read("missing.txt");
+  const success = result("Budget: 200");
+  const calls =
+    scope === "across turns"
+      ? [first, success, { role: "user", content: "Read the next file" }, second]
+      : [{ role: "assistant", content: [...first.content, ...second.content] }, success];
   const { document } = await render([
-    read("budget.txt"),
-    result("Budget: 200"),
-    { role: "user", content: "Read the next file" },
-    read("missing.txt"),
+    ...calls,
     result("File not found", true),
     read("pending.txt"),
   ]);
@@ -77,13 +81,37 @@ it("keeps outputs and tree labels with their own calls when IDs repeat", async (
   expect(textOf(document, ".tree-role-tool")).toBe("[read: budget.txt]\n[read: missing.txt]");
 });
 
+it("preserves an outer call when a nested call finishes first", async () => {
+  const { document } = await render([
+    read("outer.txt"),
+    read("inner.txt", "nested"),
+    result("Inner data", false, "nested"),
+    result("Outer error", true),
+  ]);
+
+  expect(textOf(document, ".tool-execution.error .tool-output")).toBe("Outer error");
+  expect(textOf(document, ".tool-execution.success .tool-output")).toBe("Inner data");
+  expect(textOf(document, ".tree-role-tool")).toBe("[read: inner.txt]\n[read: outer.txt]");
+});
+
 it("uses the selected branch's result for a shared call", async () => {
-  const { document } = await render([read("a.txt"), result("first"), result("second")], { 2: "0" });
+  const { document } = await render(
+    [
+      read("unfinished.txt"),
+      { role: "user", content: "Start a new turn" },
+      read("a.txt"),
+      result("first"),
+      result("second"),
+    ],
+    { 4: "2" },
+  );
+  expect(textOf(document, ".tool-execution.pending .tool-path")).toBe("unfinished.txt");
   expect(textOf(document, ".tool-output")).toBe("second");
   html
-    .requireElement(document.querySelector<HTMLElement>('.tree-node[data-id="1"]'), "first branch")
+    .requireElement(document.querySelector<HTMLElement>('.tree-node[data-id="3"]'), "first branch")
     .click();
   expect(textOf(document, ".tool-output")).toBe("first");
+  expect(textOf(document, ".tool-execution.pending .tool-path")).toBe("unfinished.txt");
 });
 
 it.each([
