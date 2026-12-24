@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { accessSync, constants } from "node:fs";
+import path from "node:path";
 import { isSupported as isSystemdSupported } from "@openclaw/proc-safe/systemd";
 import { resolveOpenClawCliInvocation } from "../../cli-invocation.mjs";
 import { scheduleDetachedLaunchdRestartHandoff } from "../daemon/launchd-restart-handoff.js";
@@ -107,6 +108,18 @@ export function resolveGatewayUpdateRefusal(): { reason: string; message: string
       message:
         "This Gateway cannot restart because OPENCLAW_NO_RESPAWN is enabled. Stop the Gateway, run openclaw update, then start it again. To allow updates from the Gateway, relaunch it without OPENCLAW_NO_RESPAWN.",
     };
+  }
+  if (decision.mode === "supervised" && decision.supervisor === "launcher") {
+    const runtime = path.isAbsolute(process.argv0) ? process.argv0 : process.execPath;
+    try {
+      accessSync(runtime, constants.X_OK);
+    } catch {
+      return {
+        reason: "restart-unavailable",
+        message:
+          "The Gateway launcher can no longer run its Node.js executable. Please restart the Gateway with your current Node.js installation, then retry the update.",
+      };
+    }
   }
   return undefined;
 }
