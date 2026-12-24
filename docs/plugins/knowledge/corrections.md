@@ -42,7 +42,8 @@ is lost, supply a fresh lowercase UUID up front and reuse it with the same input
   Set `assertion_origin` if the basis changes, for example when a document
   confirms an earlier inference. Include `due_at` for a deadline.
   Compact citations keep subject links. With full citations, include `entities`
-  to retain them.
+  to retain them. Both forms keep `valid_from`, `valid_until` and `expires_at`
+  unless you supply new values or list the fields in `clear`.
 
 - For a claim date change, send
   `{kind: "claim", occurred_at: "2025-02-03"}`. Knowledge keeps the other fields and
@@ -51,7 +52,9 @@ is lost, supply a fresh lowercase UUID up front and reuse it with the same input
 - To replace a claim with the current user's words, send
   `{kind: "claim", userExcerpt: "..."}` with one verbatim passage of up to
   500 characters. It must appear in the current user message. The new claim
-  keeps the original kind, subject links, validity dates and expiry. Use a full
+  keeps the original kind, subject links, validity dates and expiry. If the
+  original cited a page, the page and its occurrence date stay with the
+  original. The verified quote supplies the new evidence. Use a full
   replacement to change those dates, correct a belief or supply other fields
   such as a deadline, owner or dependencies.
 - For any other change, supply the complete claim or relationship replacement

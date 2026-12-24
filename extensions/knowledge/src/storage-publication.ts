@@ -176,9 +176,10 @@ export class StoragePublication extends StorageJournal {
     }
     const redirects = mergeRedirects(data.records);
     const priorClaim = corrected && effectiveRecord(corrected, redirects);
+    const claimChange = "kind" in draft && draft.kind === "claim" ? draft : undefined;
     const resolved =
-      priorClaim && "kind" in draft && draft.kind === "claim"
-        ? claimCorrectionWrite(priorClaim, draft, path.join(this.config.root, scope))
+      priorClaim && claimChange
+        ? claimCorrectionWrite(priorClaim, claimChange, path.join(this.config.root, scope))
         : draft;
     // SAFETY: Full writes pass their schema. Compact corrections expand only after fencing a claim of the same kind.
     const input = resolved as SavePage & ClaimInput & RelationshipInput;
@@ -363,13 +364,8 @@ export class StoragePublication extends StorageJournal {
     }
     if (kind === "claim") {
       applyClaimOccurrence(metadata, input, path.join(this.config.root, scope), priorClaim);
-      const replacement = correction?.replacement;
-      if (priorClaim && replacement?.kind === "claim") {
-        checkClaimReplacement(
-          priorClaim.metadata,
-          metadata,
-          "clear" in replacement ? replacement.clear : undefined,
-        );
+      if (priorClaim && claimChange) {
+        checkClaimReplacement(priorClaim.metadata, metadata, claimChange);
       }
     }
     let yaml: string;

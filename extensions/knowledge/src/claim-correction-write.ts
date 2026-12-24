@@ -5,7 +5,11 @@ import { claimTitle } from "./remember.js";
 import { expandEvidence } from "./source-descriptors.js";
 import { readSourceDescriptor } from "./source-records.js";
 
-export function checkClaimReplacement(before: Envelope, after: Envelope, clear: string[] = []) {
+export function checkClaimReplacement(
+  before: Envelope,
+  after: Envelope,
+  change: ClaimCorrectionWrite,
+) {
   const missing = new Set<string>();
   for (const [key, value] of Object.entries(before)) {
     if (
@@ -20,6 +24,11 @@ export function checkClaimReplacement(before: Envelope, after: Envelope, clear: 
   if (recordOccurrence(before) && !recordOccurrence(after)) {
     missing.add("occurred_at");
   }
+  if ("userExcerpt" in change && before.source_page) {
+    missing.delete("source_page");
+    missing.delete("occurred_at");
+  }
+  const clear = "clear" in change ? (change.clear ?? []) : [];
   const invalid = clear.filter((key) => !missing.delete(key));
   if (missing.size || invalid.length) {
     throw new Error(
@@ -41,6 +50,12 @@ export function claimCorrectionWrite(
   root: string,
 ) {
   const m = record.metadata;
+  const clear = "clear" in change ? change.clear : undefined;
+  const validity = {
+    valid_from: clear?.includes("valid_from") ? undefined : m.valid_from,
+    valid_until: clear?.includes("valid_until") ? undefined : m.valid_until,
+    expires_at: clear?.includes("expires_at") ? undefined : m.expires_at,
+  };
   if ("userExcerpt" in change) {
     const { userExcerpt, ...fences } = change;
     return {
@@ -50,9 +65,7 @@ export function claimCorrectionWrite(
       claim_kind: m.claim_kind!,
       entities: m.entities,
       subject_hint: m.subject_hint,
-      valid_from: m.valid_from,
-      valid_until: m.valid_until,
-      expires_at: m.expires_at,
+      ...validity,
       assertion_origin: "source" as const,
       attribution: "User",
       source: { text: userExcerpt, attribution: "User" },
@@ -80,6 +93,7 @@ export function claimCorrectionWrite(
       throw new Error("The citations lack a common attribution. Supply the claim’s attribution.");
     }
     return {
+      ...validity,
       ...change,
       title: change.title ?? claimTitle(change.body),
       claim_kind: change.claim_kind ?? m.claim_kind!,

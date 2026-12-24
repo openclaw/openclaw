@@ -751,12 +751,11 @@ it("search, lookup, timeline, records, ontology, verify and passages default to 
 });
 
 it("binds a correction reference to the selected active record and its search scope", async () => {
-  const s = await seeded();
-  await s.saveClaim({ title: "Bluebird", body: "Alex chose the bluebird plan." });
+  const s = await seeded({ body: "Alex chose the bluebird option." });
   const query = { query: "bluebird", kind: "claim" };
   const [hit] = (await s.tool("knowledge_grep", query)).hits;
   expect(hit.correctionRef).toEqual(expect.any(String));
-  const excerpt = "Alex chose the greenbird plan.";
+  const excerpt = "Alex chose option C.";
   s.context.resolveUserMessageExcerpt = (text: string) => (text === excerpt ? text : undefined);
   const input = {
     requestId: randomUUID(),
@@ -798,15 +797,17 @@ it("binds a correction reference to the selected active record and its search sc
   const [current] = (await s.tool("knowledge_grep", query)).hits;
   expect(current).toMatchObject({ id: receipt.id, via: { id: hit.id } });
   expect(current.correctionRef).toEqual(
-    (await s.tool("knowledge_grep", { query: "greenbird", kind: "claim" })).hits[0].correctionRef,
+    (await s.tool("knowledge_grep", { query: "option", kind: "claim" })).hits[0].correctionRef,
   );
   expect(current.correctionRef).not.toBe(hit.correctionRef);
 });
 
 it("corrects a deadline from retained source lines and replays the generated receipt", async () => {
   const s = await seeded();
+  const validUntil = "2099-01-01T00:00:00Z";
   const claim = await s.saveClaim({
     title: "Delivery",
+    valid_until: validUntil,
     claim_kind: "commitment",
     assertion_origin: "agent_inference",
     body: "Delivery by May 15.",
@@ -852,6 +853,7 @@ it("corrects a deadline from retained source lines and replays the generated rec
     title: body,
     metadata: {
       supersedes: claim.id,
+      valid_until: validUntil,
       claim_kind: "commitment",
       due_at: "2027-05-22",
       owner: s.person.id,
