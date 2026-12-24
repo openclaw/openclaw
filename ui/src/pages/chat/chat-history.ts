@@ -89,19 +89,21 @@ export async function loadChatHistory(
     opts.startup === true ||
     ((previous.phase === "pending-presentation" || previous.phase === "pending-connection") &&
       previous.startup);
+  const waitForConnection = () => {
+    setChatHistoryLoad(state, { phase: "pending-connection", sessionKey, requestAgentId, startup });
+    state.chatLoading = true;
+  };
   const creationPending =
     state.chatSubmissions?.creation?.sessionKey === sessionKey ||
     state.hasPendingInitialTurn?.(sessionKey);
   const requests = chatHistoryRequests(state);
   if (!state.client || !state.connected) {
-    setChatHistoryLoad(state, { phase: "pending-connection", sessionKey, requestAgentId, startup });
-    state.chatLoading = true;
+    waitForConnection();
     return undefined;
   }
   const method = startup ? "chat.startup" : "chat.history";
-  const client = state.client;
-  const sessions = state.sessions;
-  const connectionEpoch = state.connectionEpoch;
+  const { client, sessions, connectionEpoch } = state;
+  const connection = { sessions, client, connectionEpoch, sessionKey, requestAgentId };
   const ownsConnection = captureChatConnectionOwner(state);
   const connectionIsCurrent = () => ownsConnection() && state.sessions === sessions;
   const targetIsCurrent = () => matchesChatHistoryTarget(state, sessionKey, requestAgentId);
@@ -204,23 +206,13 @@ export async function loadChatHistory(
         }
         setChatHistoryLoad(state, {
           phase: "committed",
-          sessions,
-          client,
-          connectionEpoch,
-          sessionKey,
-          requestAgentId,
+          ...connection,
           sessionInfo: result.sessionInfo,
           deltaCursor: result.deltaCursor,
           sessionId: historySessionId(result) ?? (creationPending ? undefined : null),
         });
       } else if (targetIsCurrent() && !connectionIsCurrent()) {
-        setChatHistoryLoad(state, {
-          phase: "pending-connection",
-          sessionKey,
-          requestAgentId,
-          startup,
-        });
-        state.chatLoading = true;
+        waitForConnection();
       } else {
         setChatHistoryLoad(state, { phase: "idle" });
         state.chatLoading = false;
@@ -230,15 +222,11 @@ export async function loadChatHistory(
   });
   const load: Extract<ReturnType<typeof getChatHistoryLoadState>, { phase: "in-flight" }> = {
     phase: "in-flight",
-    sessions,
-    client,
-    connectionEpoch,
+    ...connection,
+    startup,
     key: requestKey,
     request: promise,
     promise,
-    sessionKey,
-    requestAgentId,
-    startup,
   };
   load.promise = promise.then((result) => load.refresh?.promise ?? result);
   setChatHistoryLoad(state, load);

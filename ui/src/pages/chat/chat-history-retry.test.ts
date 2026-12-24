@@ -1264,6 +1264,222 @@ describe("shared chat history transient recovery", () => {
     },
   );
 
+  async function activeHistory() {
+    const { client, socket, reads, reply } = await connectHistoryClient();
+    const state = makeChatHost({
+      client,
+      connected: true,
+      sessionKey: "main",
+      currentSessionId: "s",
+      chatRunId: "run",
+      chatMessagesBySession: new Map(),
+      chatHistoryPagination: { hasMore: false, completeSnapshot: true },
+    });
+    const history = () => reads().filter((frame) => frame.method === "chat.history");
+    const finish = () =>
+      handleChatGatewayEvent(state, {
+        sessionKey: "main",
+        runId: "run",
+        state: "final",
+        seq: 1,
+        message: { role: "assistant", content: "Live" },
+      });
+    return { state, history, finish, socket, reply, reads };
+  }
+
+  it.each([
+    "foreground",
+    "late",
+    "live before",
+    "live after",
+    "live consumed",
+    "partial",
+    "after dispatch",
+    "changed owner",
+    "empty",
+    "consumed",
+  ] as const)("merges queue additions only from a read issued after paging (%s)", async (kind) => {
+    const { state, history, finish, socket, reply, reads } = await activeHistory();
+    const { first, later } = queuedPair();
+    const added = {
+      ...later,
+      id: "added",
+      runId: "added",
+      acceptedAt: 3,
+      message: { role: "user", content: "added" },
+    };
+    applyChatPendingInputs(state, { items: [first], total: 21, queuedCount: 1, nextBefore: 21 });
+    const loading = loadChatHistory(state, { deferBranches: true });
+    await vi.advanceTimersByTimeAsync(kind === "after dispatch" ? 30_750 : 30_200);
+    reply(history()[0].id, []);
+    const paging = loadChatPendingInputs(state, 21);
+    await vi.dynamicImportSettled();
+    const page = history().at(-1)!;
+    expect(page.params).toMatchObject({ pendingBefore: 21, inputRunIds: ["first"] });
+    const paired = ["foreground", "late", "live before", "live after"].includes(kind);
+    const selected = paired
+      ? { items: [first], total: 21, queuedCount: 1 }
+      : { items: [later], total: 21, queuedCount: 2 };
+    const pending = { runId: "first", state: "pending", queued: true };
+    socket.emitMessage(
+      gatewaySuccessFrame(page.id, {
+        sessionId: "s",
+        pendingInputs: selected,
+        inputReceipts: [pending],
+      }),
+    );
+    await paging;
+    if (kind === "changed owner") {
+      clearChatPendingInputs(state);
+      applyChatPendingInputs(state, { items: [first, later], total: 2, queuedCount: 2 });
+    }
+    const view = getChatPendingInputs(state)!;
+    const shown = view.page;
+    const before = view.before;
+    expect(view.queuedInputs.map((item) => item.runId)).toEqual(
+      paired ? ["first"] : ["first", "later"],
+    );
+    await vi.advanceTimersByTimeAsync(550);
+    const wire = history().filter((frame) => frame.params.limit !== 20);
+    expect(wire).toHaveLength(2);
+    expect(wire[1].params.inputRunIds).toEqual(["first"]);
+    if (kind === "live before") {
+      finish();
+    }
+    if (kind !== "foreground") {
+      await vi.advanceTimersByTimeAsync(29_500);
+      await loading;
+      if (kind === "live after" || kind === "live consumed") {
+        finish();
+        await vi.advanceTimersByTimeAsync(15_000);
+      }
+    }
+    const consumed = kind === "consumed" || kind === "live consumed";
+    socket.emitMessage(
+      gatewaySuccessFrame(wire[1].id, {
+        sessionInfo: { key: "main", sessionId: "s", status: "done", lastRunId: "run" },
+        messages: [
+          {
+            role: "assistant",
+            content: "Saved",
+            stopReason: "stop",
+            __openclaw: { id: "saved", seq: 1, runId: "run" },
+          },
+        ],
+        pendingInputs: paired
+          ? { items: [first, added], total: 22, queuedCount: 2, nextBefore: 21 }
+          : kind === "empty"
+            ? { items: [], total: 0, queuedCount: 0 }
+            : { items: [added], total: 22, queuedCount: consumed ? 2 : 3, nextBefore: 22 },
+        inputReceipts: consumed
+          ? [{ runId: "first", state: "consumed", consumedByEventId: "saved" }]
+          : kind === "empty"
+            ? []
+            : [pending],
+        deltaCursor: "next",
+        stateRevision: { pendingInputs: "retry" },
+      }),
+    );
+    await loading;
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.dynamicImportSettled();
+    expect(state.chatMessages.at(-1)).toMatchObject({
+      content: kind.startsWith("live") ? "Live" : "Saved",
+    });
+    expect(getChatPendingInputs(state)).toBe(view);
+    expect(view.before).toBe(before);
+    expect(view.page).toBe(shown);
+    const expected = paired
+      ? ["first", "added"]
+      : kind === "after dispatch" || kind === "changed owner" || kind === "empty"
+        ? ["first", "later"]
+        : consumed
+          ? ["later", "added"]
+          : ["first", "later", "added"];
+    expect(view.queuedInputs.map((item) => item.runId)).toEqual(expected);
+    expect(view.queuedCount).toBe(expected.length);
+    expect(readChatHistoryState(state, "next")?.stateRevision.pendingInputs).toBeUndefined();
+    expect(history()).toHaveLength(3);
+    expect(reads().some(({ method }) => method === "chat.send")).toBe(false);
+  });
+
+  it.each([
+    "before",
+    "after",
+    "paged",
+    "ordinary",
+    "other session",
+    "other run",
+    "changed leaf",
+  ] as const)("honors an explicit full window reset behind a live final (%s)", async (kind) => {
+    const { state, history, finish, socket, reply, reads } = await activeHistory();
+    const earlier = (content: string) => ({
+      role: "user",
+      content,
+      __openclaw: { id: "prior", seq: 1 },
+    });
+    state.chatMessages = [earlier("Old")];
+    const loading = loadChatHistory(state, { deferBranches: true });
+    await vi.advanceTimersByTimeAsync(31_000);
+    const [initial, retry] = history();
+    expect(retry.params.cursor).toBeUndefined();
+    reply(initial.id, []);
+    if (kind === "before") {
+      finish();
+    }
+    await vi.advanceTimersByTimeAsync(29_125);
+    await loading;
+    expect(getChatHistoryLoadState(state).phase).toBe(kind === "before" ? "idle" : "failed");
+    if (kind !== "before") {
+      finish();
+      await vi.advanceTimersByTimeAsync(15_000);
+    }
+    if (kind === "changed leaf") {
+      state.chatDisplayedLeafEntryId = "other";
+    }
+    expect(state.chatMessages).toContainEqual(expect.objectContaining({ content: "Old" }));
+    socket.emitMessage(
+      gatewaySuccessFrame(retry.id, {
+        sessionInfo: {
+          key: "main",
+          sessionId: kind === "other session" ? "other" : "s",
+          status: "done",
+          lastRunId: kind === "other run" ? "other" : "run",
+        },
+        messages: [
+          earlier("Edited"),
+          {
+            role: "assistant",
+            content: "Saved",
+            stopReason: "stop",
+            __openclaw: { id: "saved", seq: 2, runId: "run" },
+          },
+        ],
+        windowReset: kind !== "ordinary",
+        deltaCursor: "replacement",
+        ...(kind === "paged"
+          ? { hasMore: true, olderCursor: "earlier", nextOffset: 2, totalMessages: 5 }
+          : { completeSnapshot: true, hasMore: false }),
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.dynamicImportSettled();
+    const reset = kind === "before" || kind === "after" || kind === "paged";
+    expect(state.chatMessages).toEqual([
+      expect.objectContaining({ content: reset ? "Edited" : "Old" }),
+      expect.objectContaining({ content: reset ? "Saved" : "Live" }),
+    ]);
+    expect(state.chatHistoryCursor?.cursor).toBe(reset ? "replacement" : undefined);
+    expect(getChatHistoryLoadState(state).phase).toBe(
+      reset ? "committed" : kind === "ordinary" ? "idle" : "failed",
+    );
+    expect(history()).toHaveLength(2);
+    expect(reads().some(({ method }) => method === "chat.send")).toBe(false);
+    if (kind === "paged") {
+      expect(state.chatHistoryPagination).toMatchObject({ hasMore: true, olderCursor: "earlier" });
+    }
+  });
+
   it.each([
     "complete",
     "zero",

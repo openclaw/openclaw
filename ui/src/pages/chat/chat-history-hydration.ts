@@ -67,7 +67,6 @@ import {
   loadOwnCancelledInputs,
   mayRestoreOwnCancelledInputs,
   readChatInputRunIds,
-  settleChatInputReceipts,
 } from "./chat-pending-inputs.ts";
 import { isContextCompactionMessage } from "./chat-progress.ts";
 import { observeReconnectHistoryIdentity } from "./chat-reconnect-reply.ts";
@@ -140,11 +139,29 @@ function confirmsCompletedTurn(
 
 function captureInputs(state: ChatHistoryHost) {
   const view = getChatPendingInputs(state);
-  const queued = view?.queuedInputs;
-  const page = view?.page;
   const owned = () => view === getChatPendingInputs(state);
+  const snapshot = () => {
+    const queued = view?.queuedInputs;
+    const page = view?.page;
+    return () => owned() && view?.queuedInputs === queued && view?.page === page;
+  };
+  let issued: ReturnType<typeof snapshot> | undefined;
   return {
-    current: () => owned() && view?.queuedInputs === queued && view?.page === page,
+    current: snapshot(),
+    issue: () => {
+      issued = snapshot();
+    },
+    merge: (
+      result: ChatHistoryResult | ChatHistoryDeltaResult,
+      receipts: ChatHistoryResult["inputReceipts"],
+    ) => {
+      const page = issued?.() && !view?.ownOnly ? result.pendingInputs : undefined;
+      const items = page?.items.filter((input) => input.queued);
+      applyChatPendingInputs(state, page && items?.length ? { ...page, items } : undefined, {
+        receipts,
+        merge: true,
+      });
+    },
     consumed: (result: ChatHistoryResult | ChatHistoryDeltaResult, ids: string[]) =>
       owned()
         ? result.inputReceipts?.filter(
@@ -182,6 +199,7 @@ export async function hydrateChatHistory(
   recovered?: RecoveredChatHistory,
 ): Promise<ObservedChatHistoryResult | undefined> {
   const requests = chatHistoryRequests(state);
+  const startup = method === "chat.startup";
   const retry = requests.historyLoad.phase === "failed" ? requests.historyLoad : undefined;
   requests.historyRead?.abort();
   const read = new AbortController();
@@ -199,8 +217,7 @@ export async function hydrateChatHistory(
   const readRuns = () => readRunProjections(state, sessionKey, requestAgentId);
   const previousRunProjections = readRuns();
   const previousRunId = state.chatRunId;
-  const currentTurn =
-    method === "chat.history" ? captureChatHistoryRun(state, isCurrent) : undefined;
+  const currentTurn = !startup ? captureChatHistoryRun(state, isCurrent) : undefined;
   const turn =
     currentTurn?.runId === recovered?.turn?.runId &&
     currentTurn?.sessionId === recovered?.turn?.sessionId
@@ -243,7 +260,7 @@ export async function hydrateChatHistory(
   const matchesOpeningReceipt = (compactOpening: boolean) => {
     const receipt = requests.initialHistory;
     return (
-      method === "chat.startup" &&
+      startup &&
       receipt?.isCurrent() &&
       receipt.paramsKey ===
         JSON.stringify(
@@ -281,6 +298,7 @@ export async function hydrateChatHistory(
         isCurrent,
         signal: read.signal,
         captureRun: (pending) => {
+          inputSnapshot.issue();
           recovery = pending && ownsTurn() ? pending : undefined;
           return pending ? recovery && turn : captureChatHistoryRun(state, isCurrent);
         },
@@ -325,7 +343,7 @@ export async function hydrateChatHistory(
               phase: "failed",
               sessionKey,
               requestAgentId,
-              startup: method === "chat.startup",
+              startup,
               message: requests.subscriptionError,
               retryable: requests.historyLoad.phase === "failed" && requests.historyLoad.retryable,
             });
@@ -340,7 +358,7 @@ export async function hydrateChatHistory(
     if (!isCurrent()) {
       return undefined;
     }
-    if (method === "chat.startup" && !inputRunIds.length && requests.initialHistory?.isCurrent()) {
+    if (startup && !inputRunIds.length && requests.initialHistory?.isCurrent()) {
       inputRunIds = readChatInputRunIds(state);
     }
     let cursor = readChatHistoryCursor(state);
@@ -550,7 +568,7 @@ export async function hydrateChatHistory(
     };
     const applyInputs = () => {
       if (staleInputs) {
-        settleChatInputReceipts(state, response.inputReceipts);
+        inputSnapshot.merge(runResponse, response.inputReceipts);
         return;
       }
       applyChatPendingInputs(state, response.pendingInputs, {
@@ -656,7 +674,7 @@ export async function hydrateChatHistory(
         messages: authoritativeMessages,
         options: {
           shouldIncludeMessage:
-            beforeReset && resetHistoryVisibility && !nextPagination.hasMore
+            beforeReset && resetHistoryVisibility && (res.windowReset || !nextPagination.hasMore)
               ? resetHistoryVisibility(state, beforeReset, res, authoritativeMessages)
               : isVisibleChatHistoryMessage,
         },
@@ -793,9 +811,7 @@ export async function hydrateChatHistory(
       state.chatVerboseLevel = null;
     }
     const timedOut =
-      method === "chat.history" &&
-      err instanceof GatewayProtocolRequestTimeoutError &&
-      err.method === method;
+      !startup && err instanceof GatewayProtocolRequestTimeoutError && err.method === method;
     if (!timedOut && mayRestoreOwnCancelledInputs(state)) {
       const failed = { ...ownership, version: requests.historyVersion };
       const ownsFailure = () => acceptsHistoryResult(state, failed);
@@ -823,7 +839,7 @@ export async function hydrateChatHistory(
       phase: "failed",
       sessionKey,
       requestAgentId,
-      startup: method === "chat.startup",
+      startup,
       message: missingReadScope
         ? formatMissingOperatorReadScopeMessage("session history")
         : formatChatHistoryLoadError(err),
@@ -858,8 +874,10 @@ export async function hydrateChatHistory(
               if (!settled()) {
                 return;
               }
-              if (page && !requiredReset) {
-                settleChatInputReceipts(state, inputSnapshot.consumed(page, inputRunIds));
+              if (page && !isHistoryCursor(page) && page.windowReset) {
+                beforeReset ??= getChatSessionProjection(state);
+              } else if (page && !requiredReset) {
+                inputSnapshot.merge(page, inputSnapshot.consumed(page, inputRunIds));
                 if (!suppressed) {
                   setChatHistoryLoad(state, { phase: "idle" });
                 }

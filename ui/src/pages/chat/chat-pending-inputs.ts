@@ -42,11 +42,12 @@ export function reconcileQueuedInputs(
   page: ChatPendingInputsPage,
   receipts?: ChatInputReceipts,
   queriedRunIds: readonly string[] = [],
+  merge = false,
 ): ChatPendingInputView["queuedInputs"] {
-  if (page.queuedCount === 0) {
+  if (!merge && page.queuedCount === 0) {
     return [];
   }
-  const completePage = page.nextBefore === undefined && page.items.length === page.total;
+  const completePage = !merge && page.nextBefore === undefined && page.items.length === page.total;
   const observed = new Map(receipts?.map((receipt) => [receipt.runId, receipt]));
   const queried = new Set(receipts === undefined ? [] : queriedRunIds);
   const current = new Map((completePage ? [] : queued).map((input) => [input.id, input]));
@@ -68,7 +69,9 @@ export function reconcileQueuedInputs(
       continue;
     }
     retained.push(
-      input.waitingFor === page.waitingFor ? input : { ...input, waitingFor: page.waitingFor },
+      (merge && !page.items.length) || input.waitingFor === page.waitingFor
+        ? input
+        : { ...input, waitingFor: page.waitingFor },
     );
   }
   const localRunId = state.chatRunId;
@@ -174,26 +177,6 @@ export function reconcilePendingInputPage(
   return displayPage;
 }
 
-export function settleChatInputReceipts(state: ChatState, receipts?: ChatInputReceipts): void {
-  if (!receipts?.length) {
-    return;
-  }
-  reconcilePendingInputPage(state, undefined, receipts);
-  const view = getChatPendingInputs(state);
-  if (!view) {
-    return;
-  }
-  const queued = view.queuedInputs;
-  const retained = queued.filter(
-    (input) => !receipts.some((receipt) => receipt.runId === input.runId),
-  );
-  if (retained.length !== queued.length) {
-    view.queuedCount = Math.max(0, view.queuedCount - queued.length) + retained.length;
-    view.queuedInputs = retained;
-  }
-  chatRunPresentation(state).publish();
-}
-
 function ownsPendingInputRequest(
   state: ChatState,
   view: ChatPendingInputView,
@@ -211,11 +194,19 @@ function ownsPendingInputRequest(
 export function applyChatPendingInputs(
   state: ChatState,
   page: ChatPendingInputsPage | undefined,
-  options: { receipts?: ChatInputReceipts; queriedRunIds?: readonly string[] } = {},
+  options: {
+    receipts?: ChatInputReceipts;
+    queriedRunIds?: readonly string[];
+    merge?: boolean;
+  } = {},
 ): void {
-  const displayPage = reconcilePendingInputPage(state, page, options.receipts);
+  const { receipts, merge } = options;
+  if (merge && !page && !receipts?.length) {
+    return;
+  }
+  const displayPage = reconcilePendingInputPage(state, page, receipts);
   let view = getChatPendingInputs(state);
-  if (view?.ownOnly) {
+  if (view?.ownOnly && !merge) {
     view.ownOnly = undefined;
     view.request = undefined;
     view.before = undefined;
@@ -224,9 +215,13 @@ export function applyChatPendingInputs(
     state,
     view?.queuedInputs ?? [],
     displayPage,
-    options.receipts,
+    receipts,
     options.queriedRunIds,
+    merge,
   );
+  if (merge && !page && queuedInputs.length === (view?.queuedInputs.length ?? 0)) {
+    return;
+  }
   if (!view) {
     view = {
       sessionKey: state.sessionKey,
@@ -242,6 +237,13 @@ export function applyChatPendingInputs(
       },
     };
     state.chatPendingInputs = view;
+  } else if (merge) {
+    view.queuedCount = Math.max(
+      queuedInputs.length,
+      page?.queuedCount ?? view.queuedCount - view.queuedInputs.length + queuedInputs.length,
+    );
+    view.queueBefore = page?.nextBefore ?? view.queueBefore;
+    view.queuedInputs = queuedInputs;
   } else {
     view.queuedInputs = queuedInputs;
     view.queuedCount = displayPage.queuedCount ?? 0;
@@ -252,8 +254,7 @@ export function applyChatPendingInputs(
     if (view.before === undefined) {
       view.page = displayPage;
       view.error = undefined;
-    }
-    if (view.before !== undefined && !view.request) {
+    } else if (!view.request) {
       void requestPendingInputPage(state, view.before, "refresh");
     }
   }

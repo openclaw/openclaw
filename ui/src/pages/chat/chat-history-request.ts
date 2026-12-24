@@ -152,8 +152,11 @@ export function requestSharedHistory(
   const requests = owners.get(owner) ?? new Map<string, SharedChatHistoryRequest>();
   owners.set(owner, requests);
   let shared = requests.get(requestKey);
-  const existingOwner =
-    shared && [...shared.subscribers].some((entry) => entry.owner === consumerOwner);
+  const release = () => {
+    if (requests.get(requestKey) === shared) {
+      requests.delete(requestKey);
+    }
+  };
   const consumer: SharedChatHistoryConsumer = {
     owner: consumerOwner,
     ...consumerObservation,
@@ -164,7 +167,7 @@ export function requestSharedHistory(
     !shared ||
     shared.deadline.signal.aborted ||
     shared.controller.signal.aborted ||
-    existingOwner
+    [...shared.subscribers].some((entry) => entry.owner === consumerOwner)
   ) {
     let prepared =
       !fresh &&
@@ -232,18 +235,14 @@ export function requestSharedHistory(
           entry.onRetry?.();
         }
       },
-    }).finally(() => {
-      if (requests?.get(requestKey)?.promise === promise) {
-        requests.delete(requestKey);
-      }
-    });
+    }).finally(release);
     shared = { controller, deadline, subscribers, promise };
     requests.set(requestKey, shared);
   }
   const pending = shared;
   const result = subscribeToSharedRequest(pending, consumer, consumer.signal, () => {
-    if (pending.subscribers.size === 0 && requests.get(requestKey) === pending) {
-      requests.delete(requestKey);
+    if (pending.subscribers.size === 0) {
+      release();
     }
   }).then((response) =>
     response.observation
