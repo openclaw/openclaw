@@ -669,6 +669,12 @@ async function maintainLogs(
     currentBudgetScans.set(database, budgetScan);
   }
   const runs = await scanTrajectoryLogs(database, encoding);
+  const compactLog = async (file: string, log: TrajectoryLog, check: () => void) => {
+    await publishTrajectoryLog(file, log, check);
+    if (owner?.fileIdentity) {
+      clearTrajectoryRuntimeExpiry(owner.fileIdentity, log.sessionId);
+    }
+  };
   const acknowledged = source.acknowledgedThrough;
   let registeredThrough = source.registeredThrough;
   let more = false;
@@ -718,10 +724,7 @@ async function maintainLogs(
             run.cursor = undefined;
           }
         }
-        await publishTrajectoryLog(file, log, session.assertCurrent);
-        if (owner?.fileIdentity) {
-          clearTrajectoryRuntimeExpiry(owner.fileIdentity, id);
-        }
+        await compactLog(file, log, session.assertCurrent);
       });
     }
     if (cursor > registeredThrough) {
@@ -834,7 +837,10 @@ async function maintainLogs(
             }
           }
           refresh ||= matched.size !== selected.size;
-          if (!matched.size && !reclaim) {
+          if (!matched.size) {
+            if (reclaim) {
+              await compactLog(file, log, session.assertCurrent);
+            }
             return;
           }
           log.records = log.records.filter((row) => !matched.has(row.runId));

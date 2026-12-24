@@ -689,6 +689,7 @@ it.each([false, true])("appends on roll and hides expired events (guard %s)", as
     expect(sync?.records.map(logs.readLogRecord)).toEqual(expected);
     if (!guard) {
       expect(fs.readFileSync(file, "utf8")).toContain("former");
+      const invalidate = vi.fn();
       await maintainTrajectoryLogs(
         { agentId, path: storePath },
         async () => {
@@ -697,8 +698,9 @@ it.each([false, true])("appends on roll and hides expired events (guard %s)", as
         () => {},
         Date.parse("2026-07-04T00:00:00Z"),
         {},
-        { sessionId: "other", invalidate: () => {} },
+        { sessionId: "other", invalidate },
       );
+      expect(invalidate).not.toHaveBeenCalled();
       expect(fs.readFileSync(file, "utf8")).not.toContain("former");
     } else if (process.platform !== "win32") {
       using clone = vi.spyOn(fs.promises, "copyFile");
