@@ -89,6 +89,7 @@ Rules:
 
 - Only URL-backed embeds render: use `ref="..."` or `url="..."`. Inline HTML does not.
 - Embeds render only in assistant messages.
+- Links inside an embedded canvas do not open a new tab. Put them in the message text.
 - `[view ...]` is not valid.
 
 For a YouTube video, supply its URL directly:

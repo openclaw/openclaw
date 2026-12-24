@@ -43,7 +43,9 @@ Cron, hook, heartbeat, ACP, and sub-agent sessions are otherwise disposable and 
 
 ### Disk budget
 
-`maxDiskBytes` counts the agent's SQLite file, its `-wal` file, and the files in its sessions directory. When usage exceeds the budget, `enforce` mode works through these steps until it reaches `highWaterBytes`:
+`maxDiskBytes` counts the SQLite databases, their `-wal` files, trace files and the files in the sessions directory. Agents that share a custom session store share this budget.
+
+When usage exceeds the budget, `enforce` mode first reclaims expired trace data. If the store still exceeds the budget after accounting for that data, OpenClaw takes the following steps until usage reaches `highWaterBytes`.
 
 1. Reclaim free database space.
 2. Delete the oldest reset and deletion archives.
