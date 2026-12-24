@@ -1,7 +1,10 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { beforeEach, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
-import { createAgentRunRestartAbortError } from "../agents/run-termination.js";
+import {
+  createAgentRunDirectAbortError,
+  createAgentRunRestartAbortError,
+} from "../agents/run-termination.js";
 import type { dispatchInboundMessage } from "../auto-reply/dispatch.js";
 import { getRequesterProfile } from "../auto-reply/requester-profile.js";
 import { getRuntimeConfig } from "../config/config.js";
@@ -18,6 +21,7 @@ import {
   captureSessionQueuedInputsForRestart,
   readSessionQueuedInputPage,
 } from "../config/sessions/session-pending-input-history.js";
+import * as pendingInputStore from "../config/sessions/session-pending-input-store.js";
 import { addSessionMember } from "../config/sessions/session-sharing-store.js";
 import { loadSessionTranscriptEvents } from "../config/sessions/session-transcript-events.js";
 import {
@@ -26,13 +30,16 @@ import {
 } from "../infra/agent-events.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
-import { getRpcSource } from "../sessions/session-controller.rpc-sources.js";
-import * as turnMedia from "../sessions/user-turn-transcript-media.js";
 import {
   GatewayDrainingError,
   markGatewayRestartDraining,
   resetGatewayWorkAdmission,
 } from "../process/gateway-work-admission.js";
+import {
+  getRpcSource,
+  requestRpcSourceCancellation,
+} from "../sessions/session-controller.rpc-sources.js";
+import * as turnMedia from "../sessions/user-turn-transcript-media.js";
 import { createAgentDatabaseStartupObservation } from "../state/agent-database-startup-observation.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { setDisplayName, setUserProfileRole } from "../state/user-profile-writes.worker.js";
@@ -50,8 +57,8 @@ import {
   persistDevices,
 } from "./operator-run-recovery.test-support.js";
 import { continueSessionQueuedInputs } from "./queued-chat-inputs.js";
-import { handleChatAbortRequest } from "./server-methods/chat-abort-handler.js";
 import * as inProcess from "./server-in-process-dispatch.js";
+import { handleChatAbortRequest } from "./server-methods/chat-abort-handler.js";
 import * as admissionCleanup from "./server-methods/chat-send-admission-cleanup.js";
 import * as attachments from "./server-methods/chat-send-attachments.js";
 import * as dashboardAuthority from "./server-methods/chat-send-dashboard-authority.js";
@@ -480,6 +487,88 @@ it.each([
     resetGatewayWorkAdmission();
   }
 });
+
+it.each([
+  ["saved", "admission"],
+  ["refused", "admission"],
+  ["refused", "attachments"],
+] as const)(
+  "settles an accepted Stop before recovery moves past its message (%s during %s)",
+  async (write, stage) => {
+    const created = await createFixture();
+    await using fixture = created.fixture;
+    expectStarted(await fixture.send());
+    const later = { ...fixture.params, message: "LATER_INPUT", idempotencyKey: "later-input" };
+    expectStarted(await fixture.send(undefined, {}, later));
+    const retained = await retireOriginalInputs(fixture);
+    const stoppedRunId = fixture.params.idempotencyKey;
+    let stopped: Promise<PromiseSettledResult<void>[]> | undefined;
+    const refused = new Error("Refused recovered Stop write");
+    const drained = new GatewayDrainingError();
+    using store = vi.spyOn(pendingInputStore, "preparePendingInputStore");
+    const stop = () => {
+      if (write === "refused") {
+        store.mockRejectedValueOnce(refused);
+      }
+      const source = expectDefined(getRpcSource(stoppedRunId), "recovering input");
+      requestRpcSourceCancellation(source, createAgentRunDirectAbortError("user-stop"));
+      stopped = Promise.allSettled([source.adapter.queuedInputCancellation]);
+    };
+    const admit = admissionCleanup.prepareAdmittedChatSendDispatch;
+    using setup = vi.spyOn(admissionCleanup, "prepareAdmittedChatSendDispatch");
+    const prepareAttachments = attachments.prepareChatSendAttachments;
+    using prepare = vi.spyOn(attachments, "prepareChatSendAttachments");
+    if (stage === "admission") {
+      setup.mockImplementationOnce(async (args) => {
+        stop();
+        await expect(admit(args)).rejects.toThrow();
+        markGatewayRestartDraining();
+        throw drained;
+      });
+    } else {
+      prepare.mockImplementationOnce((args) => {
+        stop();
+        return prepareAttachments(args);
+      });
+    }
+    const states = async () =>
+      Object.fromEntries(
+        (await listSessionPendingInputs(fixture.scope)).items.map(({ runId, state, endCause }) => [
+          runId,
+          endCause ? `${state}: ${endCause}` : state,
+        ]),
+      );
+    try {
+      const deferred = expectDefined(
+        await continueSessionQueuedInputs(fixture.context, retained.target, retained),
+        "deferred queue",
+      );
+      expect(deferred.error === refused).toBe(write === "refused");
+      expect(await stopped).toMatchObject([
+        write === "saved" ? { status: "fulfilled" } : { status: "rejected", reason: refused },
+      ]);
+      expect(await states()).toEqual({
+        [stoppedRunId]: write === "saved" ? "cancelled: user-stop" : "queued",
+        [later.idempotencyKey]: "queued",
+      });
+      expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
+      if (write === "saved") {
+        resetGatewayWorkAdmission();
+        const dispatched: string[] = [];
+        dispatchInboundMessageMock.mockImplementation(async (input) => {
+          dispatched.push(input.ctx.RawBody ?? input.ctx.Body ?? "");
+          await input.replyOptions?.userTurnTranscriptRecorder?.persistApproved();
+          return {};
+        });
+        await deferred.resume();
+        await fixture.finishDispatch();
+        expect(dispatched).toEqual([expect.stringContaining(later.message)]);
+      }
+    } finally {
+      resetGatewayWorkAdmission();
+    }
+  },
+);
 
 it.each([
   new GatewayOperatorAccessUnavailableError(),

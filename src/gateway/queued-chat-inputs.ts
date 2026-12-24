@@ -538,6 +538,7 @@ export async function continueSessionQueuedInputs(
               },
             ),
         );
+        await cancellation;
       } finally {
         const release = admitted.release;
         if (execution) {
@@ -554,6 +555,10 @@ export async function continueSessionQueuedInputs(
         awaitingAdmission && !recoveringScriptWake && !owedKind,
       );
       if (endCause === undefined) {
+        if (cancellation) {
+          await cancellation;
+          return undefined;
+        }
         context.logGateway.warn(
           `Queued input ${row.run_id} is waiting for restart authority: ${String(error)}`,
         );
