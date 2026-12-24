@@ -30,6 +30,7 @@ import type { CustodianSessionStore } from "../pages/custodian/custodian-session
 import { subscribePluginHelp } from "../pages/custodian/plugin-help-state.ts";
 import { ASSISTANT_SHEET_MAX_WIDTH, createDockLayout } from "./dock-layout.ts";
 import { assistantPanelLayout } from "./dock-panel-layout.ts";
+import { activeElement } from "./focus-navigation.ts";
 import { CUSTODIAN_PANEL_TOGGLE_EVENT, HOME_PANEL_TOGGLE_EVENT } from "./panel-toggle-contract.ts";
 import "../styles/rail-header.css";
 import "../styles/assistant-panel.css";
@@ -86,6 +87,8 @@ export function createAssistantPanel(
   );
   const sheet = document.documentElement.hasAttribute("data-ipad-browser");
   const homeAsPage = () => !sheet && props.pageRouteId === "chat" && narrowDock.matches;
+  let surface: HTMLElement;
+  let returnFocus: HTMLElement | null = null;
   let targetScope = "";
   let refreshing = false;
   let homeDefaults: {
@@ -430,6 +433,7 @@ export function createAssistantPanel(
     if (activation && (typeof destination === "string" || destination.activation !== activation)) {
       return;
     }
+    returnFocus = null;
     setOpen(false);
   }
 
@@ -567,6 +571,10 @@ export function createAssistantPanel(
       homeStarted = true;
     }
     persistTarget();
+    const entering = sheet && open && !dockLayout.open;
+    if (entering) {
+      returnFocus = activeElement(element);
+    }
     dockLayout.setOpen(open);
     claimInput(open ? "dock" : "page");
     if (!open && typeof destination !== "string") {
@@ -574,6 +582,12 @@ export function createAssistantPanel(
     }
     publishDockState();
     refresh();
+    if (entering) {
+      scheduleAfterRender(() => surface.focus({ preventScroll: true }));
+    } else if (!open) {
+      returnFocus?.focus({ preventScroll: true });
+      returnFocus = null;
+    }
   }
 
   function toggle(): void {
@@ -626,6 +640,9 @@ export function createAssistantPanel(
     dockLayout,
     availableFor,
     claimInput,
+    surfaceRef(node: HTMLElement) {
+      surface = node;
+    },
     openSession,
     closeSession,
     openDestination,

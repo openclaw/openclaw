@@ -62,6 +62,8 @@ export function AssistantPanelView(props: {
   };
   return (
     <section
+      ref={state().surfaceRef}
+      tabindex={dock() === "sheet" ? -1 : undefined}
       class={[
         "assistant-panel",
         `assistant-panel--${dock()}`,

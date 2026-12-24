@@ -359,6 +359,7 @@ suite.define(() => {
       await sheet.getByRole("button", { name: "Card", exact: true }).waitFor();
       expect((await sheet.boundingBox())?.width).toBe(viewport.width);
       expect(await latest.count()).toBe(0);
+      expect(await sheet.evaluate((node) => node.contains(document.activeElement))).toBe(true);
       await sheet.getByRole("button", { name: "Ask OpenClaw", exact: true }).click();
       await sheet.getByText("Channel repaired.").waitFor();
       await page.setViewportSize({ width: 820, height: 1180 });
@@ -366,7 +367,9 @@ suite.define(() => {
       expect(await sheet.getByText("Channel repaired.").isVisible()).toBe(true);
       expect(await draft.count()).toBe(0);
       const close = sheet.getByRole("button", { name: "Close assistant sidebar" });
-      await close.tap();
+      await close.press("Enter");
+      await draft.waitFor();
+      expect(await draft.evaluate((node) => node === document.activeElement)).toBe(true);
       await navigationDrawerToggle(page).tap();
       await page.getByRole("button", { name: "Talk to your Home agent" }).tap();
       await sheet.getByRole("link", { name: /^Open .+ chat$/ }).waitFor();
