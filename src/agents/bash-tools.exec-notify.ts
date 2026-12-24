@@ -84,9 +84,17 @@ export function prepareExecExitNotification(
     // A routed completion still continues the requester's own command.
     retainRequesterOwner: true,
   }).then(
-    (target) => {
+    async (target) => {
       if (oneShot && sessionsYieldAvailable) {
         session.exitWakeAfterYield = true;
+      } else if (sessionsYieldAvailable && session.sessionKey) {
+        const childSessionKey = session.sessionKey;
+        const { getLatestLiveSubagentRunByChildSessionKey } =
+          await import("./subagents/registry/subagent-registry-read.js");
+        session.parentAwaitsReply = () => {
+          const run = getLatestLiveSubagentRunByChildSessionKey(childSessionKey, undefined, owner);
+          return run?.execution.status === "running" && run.expectsCompletionMessage === true;
+        };
       }
       session.notifySessionTarget = target;
     },

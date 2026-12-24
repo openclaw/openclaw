@@ -81,6 +81,7 @@ export interface ProcessSession {
   wakeOwners?: readonly import("../infra/exec-request-context.js").ExecRequestOwner[];
   /** One-shot run (hidden subagent, cron run): the exit continues it only after sessions_yield. */
   exitWakeAfterYield?: true;
+  parentAwaitsReply?: () => boolean;
   /** sessions_yield awaits this command, so its exit resumes the yielded origin run. */
   resumesYieldedRun?: boolean;
   yieldWaiterRunId?: string;
