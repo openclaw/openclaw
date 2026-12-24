@@ -31,7 +31,33 @@ function stripCompletedLongOrTildeFences(text: string): string {
   return output + text.slice(cursor);
 }
 
-function splitTableRow(line: string): string[] | undefined {
+const INLINE_CODE = /(`+)(?!`)([\s\S]*?[^`])\1(?!`)/;
+const INLINE_CODE_OR_NUL = new RegExp("\\0|(?<!`)" + INLINE_CODE.source, "g");
+const CODE_SPAN_OR_RUN = new RegExp(INLINE_CODE.source + "|`+", "y");
+
+type TableRow = { raw: string[]; cells: string[] };
+
+function crossesTableCells(line: string, start: number, span: RegExpExecArray): boolean {
+  const [match, , literal] = span;
+  if (!literal?.includes("|")) {
+    return false;
+  }
+  const content = literal.trim();
+  const enclosesCell = content.length > 1 && content.startsWith("|") && content.endsWith("|");
+  const crossesLink = literal.includes("](") && stripLinksInBlock(literal, {}) !== literal;
+  if (!enclosesCell && !crossesLink) {
+    return false;
+  }
+  if (crossesLink && (content.startsWith("|") || content.endsWith("|"))) {
+    return true;
+  }
+  return (
+    line.slice(start, span.index).trim().length > 0 ||
+    !/^\s*(?:\||$)/.test(line.slice(span.index + match.length))
+  );
+}
+
+function splitTableRow(line: string): TableRow | undefined {
   if (
     !line.includes("|") ||
     /^(?: {4}| {0,3}\t)/.test(line) ||
@@ -39,30 +65,39 @@ function splitTableRow(line: string): string[] | undefined {
   ) {
     return undefined;
   }
-  const cells: string[] = [];
+  const raw: string[] = [];
   let start = 0;
   for (let index = 0; index < line.length; index += 1) {
     if (line[index] === "\\") {
       index += 1;
+    } else if (line[index] === "`") {
+      CODE_SPAN_OR_RUN.lastIndex = index;
+      const span = CODE_SPAN_OR_RUN.exec(line);
+      if (span) {
+        const run = span[1] && crossesTableCells(line, start, span) ? span[1] : span[0];
+        index += run.length - 1;
+      }
     } else if (line[index] === "|") {
-      cells.push(line.slice(start, index).trim());
+      raw.push(line.slice(start, index));
       start = index + 1;
     }
   }
-  if (cells.length === 0) {
+  if (raw.length === 0) {
     return undefined;
   }
-  cells.push(line.slice(start).trim());
+  raw.push(line.slice(start));
+  const cells = raw.map((cell) => cell.trim());
   if (cells[0] === "") {
     cells.shift();
   }
   if (cells.at(-1) === "") {
     cells.pop();
   }
-  return cells.length > 0 ? cells : undefined;
+  return cells.length > 0 ? { raw, cells } : undefined;
 }
 
-function visitTableRows(lines: string[], visit: (index: number, cells: string[]) => void): void {
+function collectTableRows(lines: string[]): Map<number, TableRow> {
+  const result = new Map<number, TableRow>();
   const rows = lines.map(splitTableRow);
   for (let index = 0; index < lines.length - 1; index += 1) {
     const header = rows[index];
@@ -70,39 +105,38 @@ function visitTableRows(lines: string[], visit: (index: number, cells: string[])
     if (
       !header ||
       !delimiter ||
-      header.length !== delimiter.length ||
-      !delimiter.every((cell) => /^:?-+:?$/.test(cell))
+      header.cells.length !== delimiter.cells.length ||
+      !delimiter.cells.every((cell) => /^:?-+:?$/.test(cell))
     ) {
       continue;
     }
-    visit(index, header);
-    visit(++index, []);
+    result.set(index, header);
+    result.set(++index, { raw: delimiter.raw, cells: [] });
     for (let row = rows[index + 1]; row; row = rows[index + 1]) {
-      visit(++index, row);
+      result.set(++index, row);
     }
   }
+  return result;
 }
 
-function stripTables(text: string): string {
-  if (!text.includes("|")) {
-    return text;
-  }
-  const lines = text.split("\n");
-  visitTableRows(lines, (index, cells) => {
-    lines[index] = cells.join(" ").replace(/\\\|/g, "|");
+const QUOTE_PREFIX = /^(?: {0,3}> ?)+/;
+
+function expandTabs(text: string, startColumn = 0): string {
+  let extra = startColumn;
+  return text.replace(/\t/g, (_, index: number) => {
+    const width = 4 - ((index + extra) % 4);
+    extra += width - 1;
+    return " ".repeat(width);
   });
-  return lines.join("\n");
 }
-
-const INLINE_CODE = /(`+)(?!`)([\s\S]*?[^`])\1(?!`)/;
-const INLINE_CODE_OR_NUL = new RegExp("\\0|(?<!`)" + INLINE_CODE.source, "g");
 
 export function flattenMarkdownToPlainText(text: string): string {
   const code: string[] = [];
   const withoutFences = stripCompletedLongOrTildeFences(text)
     .replace(/```[\s\S]*?```/g, " ")
     .replace(/```/g, " ");
-  const withoutCode = stripInlineLinks(withoutFences, {
+  const withoutCode = stripLinks(withoutFences, {
+    flatten: true,
     transformText: (part) =>
       part.replace(
         INLINE_CODE_OR_NUL,
@@ -115,8 +149,8 @@ export function flattenMarkdownToPlainText(text: string): string {
         },
       ),
   });
-  let flattened = stripTables(withoutCode)
-    .replace(/^[\t ]{0,3}(?:>[\t ]*)+/gm, "")
+  let flattened = withoutCode
+    .replace(/^ {0,3}>[>\t ]*/gm, (prefix) => expandTabs(prefix).replace(QUOTE_PREFIX, ""))
     .replace(/^[\t ]{0,3}(?:#{1,6}|[-+*]|\d+[.)])\s+/gm, "");
   for (const marker of ["*", "_", "~"] as const) {
     flattened = stripEmphasis(flattened, marker);
@@ -265,35 +299,52 @@ type LinkOptions = { images?: "label" | "omit"; transformText?: (text: string) =
 const LIST_ITEM = /^(?:[-+*]|(\d{1,9})[.)])(?:[ \t]+|$)/;
 const HEADING = /^#{1,6}(?:[ \t]|$)/;
 const BLOCK_DIVIDER = /^(?:=+|-+|([-*_])(?:[ \t]*\1){2,})[ \t]*$/;
-const TABLE_CELL = /(?:\\.|[^\\|`]|`+[^\s`[\]]+`+|`+)+/g;
 
 export function stripInlineLinks(text: string, options: LinkOptions = {}): string {
+  return stripLinks(text, options);
+}
+
+function flattenCells(cells: string[]): string {
+  return cells.join(" ").replace(/\\\|/g, "|");
+}
+
+function stripLinks(text: string, options: LinkOptions & { flatten?: boolean }): string {
   if (!text.includes("`") || !/[\r\n]/.test(text)) {
-    return stripLinksInBlock(text, options);
+    const stripped = stripLinksInBlock(text, options);
+    if (!options.flatten || !stripped.includes("|") || !/[\r\n]/.test(stripped)) {
+      return stripped;
+    }
+    const lines = stripped.split(/\r\n?|\n/);
+    for (const [index, row] of collectTableRows(lines)) {
+      lines[index] = flattenCells(row.cells);
+    }
+    return lines.join("\n");
   }
 
   const lines = text.split(/(?<=\n)|(?<=\r)(?!\n)/);
-  const tableRows = new Set<number>();
-  if (text.includes("|")) {
-    visitTableRows(lines, (index) => tableRows.add(index));
-  }
+  const tableRows = text.includes("|") ? collectTableRows(lines) : undefined;
   let output = "";
   let block = "";
   let quoteDepth = 0;
   let listIndent = 0;
   for (const [index, line] of lines.entries()) {
-    const quote = /^(?: {0,3}>[ \t]?)+/.exec(line)?.[0] ?? "";
-    const depth = quote.replace(/[ \t]/g, "").length;
-    const content = line.slice(quote.length).trimEnd();
+    const expanded = line.replace(/^[> \t]+/, (prefix) => expandTabs(prefix));
+    const quote = QUOTE_PREFIX.exec(expanded)?.[0] ?? "";
+    const markers = quote.match(/ {0,3}> ?/g);
+    const depth = markers?.length ?? 0;
+    const content = expanded.slice(quote.length).trimEnd();
     const body = content.trimStart();
-    const indent = content.slice(0, content.length - body.length).replace(/\t/g, "    ").length;
+    const indent = content.length - body.length;
     const canInterrupt = !block || indent < listIndent + 4;
     const item = canInterrupt ? LIST_ITEM.exec(body) : null;
     const startsItem =
       item && (indent < listIndent || (item[0].length < body.length && Number(item[1] ?? 1) === 1));
-    const table = tableRows.has(index);
+    const nestedItem = startsItem && indent >= 4 && listIndent > 0 && indent >= listIndent;
+    const table = tableRows?.get(index);
     const separate =
-      table || !body || (canInterrupt && (HEADING.test(body) || BLOCK_DIVIDER.test(body)));
+      table !== undefined ||
+      !body ||
+      (canInterrupt && (HEADING.test(body) || BLOCK_DIVIDER.test(body)));
     const startsQuote = depth > quoteDepth || (canInterrupt && body.startsWith(">"));
     if (block && (separate || startsQuote || startsItem)) {
       output += stripLinksInBlock(block, options);
@@ -301,14 +352,20 @@ export function stripInlineLinks(text: string, options: LinkOptions = {}): strin
     }
     if (!block) {
       quoteDepth = depth;
-      listIndent = item && !separate ? indent + item[0].length : 0;
+      listIndent = 0;
+      if (item && !separate) {
+        const quoteWidth = markers?.at(-1)?.length ?? 0;
+        listIndent = indent + expandTabs(item[0], quoteWidth + indent).length;
+      }
     }
-    if (separate) {
-      output += table
-        ? line.replace(TABLE_CELL, (part) => stripLinksInBlock(part, options))
-        : stripLinksInBlock(line, options);
+    if (table) {
+      const cells = options.flatten ? table.cells : table.raw;
+      const parts = cells.map((part) => stripLinksInBlock(part, options));
+      output += options.flatten ? flattenCells(parts) + "\n" : parts.join("|");
+    } else if (separate) {
+      output += stripLinksInBlock(line, options);
     } else {
-      block += line;
+      block += options.flatten && nestedItem ? expanded.slice(quote.length + indent) : line;
     }
   }
   return output + (block ? stripLinksInBlock(block, options) : "");
@@ -318,15 +375,14 @@ function stripLinksInBlock(text: string, options: LinkOptions): string {
   const skips = new Map<number, number>();
   const parenClosers = matchParens(text);
   const brackets: number[] = [];
-  const codeSpanOrRun = new RegExp(INLINE_CODE.source + "|`+", "y");
   for (let index = 0; index < text.length; index += 1) {
     const char = text.charAt(index);
     if (char === "\\") {
       index += 1;
     } else if (char === "`") {
-      codeSpanOrRun.lastIndex = index;
-      if (codeSpanOrRun.test(text)) {
-        index = codeSpanOrRun.lastIndex - 1;
+      CODE_SPAN_OR_RUN.lastIndex = index;
+      if (CODE_SPAN_OR_RUN.test(text)) {
+        index = CODE_SPAN_OR_RUN.lastIndex - 1;
       }
     } else if (char === "[") {
       brackets.push(index);

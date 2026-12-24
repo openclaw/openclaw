@@ -46,11 +46,31 @@ describe("flattenMarkdownToPlainText", () => {
       "First `` docs Last ``",
     ],
     [
+      "a nested item indented to a tab stop",
+      "- First ``\n   \t- [docs](guide.md) ``",
+      "First `` docs ``",
+    ],
+    [
+      "an indented continuation beyond the tab stop",
+      "- First ``\n   \t  - [docs](guide.md) ``",
+      "First - [docs](guide.md)",
+    ],
+    [
       "a heading ending before a link",
       "## First ``\n[docs](guide.md)\nLast ``",
       "First `` docs Last ``",
     ],
     ["a new quote between runs", "First ``\n> [docs](guide.md)\nLast ``", "First `` docs Last ``"],
+    [
+      "indented code and ordinary headings inside quotes",
+      ">     # keep this comment\n> >     - keep this bullet\n> > \t+ literal\n> # Title",
+      "# keep this comment - keep this bullet + literal Title",
+    ],
+    [
+      "a tab after a list marker inside nested quotes",
+      ">> -\tone `abc\n>> \t     - [docs](x)`",
+      "one abc - [docs](x)",
+    ],
     [
       "a list in a quote",
       "> - First ``\r\n> - [docs](guide.md)\r\n> - Last ``",
@@ -162,8 +182,13 @@ describe("flattenMarkdownToPlainText", () => {
     ],
     [
       "tables without outer pipes and literal pipes inside cells",
-      "Command | Meaning\n--- | ---\n`a|b` | a\\|b\n\nDone",
-      "Command Meaning a|b a|b Done",
+      "Command | Meaning\n--- | ---\n`a|b` | a\\|b\n`a | b` | example\n\nDone",
+      "Command Meaning a|b a|b a | b example Done",
+    ],
+    [
+      "literal pipes inside wider code runs beside real links",
+      "| Command | Meaning |\n| --- | --- |\n| ``a `x` | b`` | [docs](guide.md) |\n| `a | [x](u)` | [y](v) |",
+      "Command Meaning a `x` | b docs a | [x](u) y",
     ],
     [
       "non-table pipes and mismatched delimiters",
