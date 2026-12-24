@@ -375,16 +375,22 @@ it("leaves a complete cached summary unmarked when the cost deadline expires", a
   const started = createDeferred<AbortSignal | undefined>();
   const release = createDeferred();
   const respond = vi.fn();
+  const publishRespond = vi.fn();
   const params = { startDate: "2026-03-01", endDate: "2026-03-02" };
   const config = {};
-  const fresh = { ...costSummary(3, 0.3) };
+  const incomplete = {
+    ...costSummary(3, 0.3),
+    cacheStatus: { status: "partial" as const, cachedFiles: 1, pendingFiles: 2, staleFiles: 0 },
+  };
+  const fresh = { ...costSummary(7, 1) };
   loadCost
-    .mockResolvedValueOnce(fresh)
+    .mockResolvedValueOnce(incomplete)
     .mockImplementationOnce(async () => {
       started.resolve(getAsyncWorkSignal());
       await release.promise;
-      return costSummary(7, 1);
-    });
+      return costSummary(9, 1.3);
+    })
+    .mockResolvedValueOnce(fresh);
   const primed = scope.track(() => invokeUsage("usage.cost", params, config, { respond }));
   await primed;
   respond.mockClear();
@@ -394,10 +400,12 @@ it("leaves a complete cached summary unmarked when the cost deadline expires", a
   try {
     const signal = await started.promise;
     expect(signal).toBeDefined();
+    await scope.track(() => invokeUsage("usage.cost", params, config, { respond: publishRespond }));
+    expectUsage(usageReply(publishRespond), { totals: { totalTokens: 7, totalCost: 1 } });
     await vi.advanceTimersByTimeAsync(15_000);
     await pending;
     expect(signal!.aborted).toBe(true);
-    expectUsage(usageReply(respond), { totals: { totalTokens: 3, totalCost: 0.3 } });
+    expectUsage(usageReply(respond), { totals: { totalTokens: 7, totalCost: 1 } });
     expect(usageReply(respond)[1]?.partial).toBeUndefined();
   } finally {
     release.resolve();

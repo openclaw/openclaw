@@ -32,7 +32,11 @@ import {
 } from "../../state/user-profile-events.js";
 import { listGatewayAgentsBasic } from "../agent-list.js";
 import { readGatewayAccessRevision } from "../gateway-access-revision.js";
-import { loadUsageResultCached, type UsageCacheEntry } from "./usage-cache.js";
+import {
+  isUsageCacheEntryMatch,
+  loadUsageResultCached,
+  type UsageCacheEntry,
+} from "./usage-cache.js";
 import type { UsageOverviewUsage } from "./usage-overview-report.js";
 import type { UsageOverviewSqlSummary } from "./usage-overview-sql.js";
 import {
@@ -341,9 +345,7 @@ export function readCachedCostUsageSummary(
 ): CostUsageSummary | undefined {
   const { cacheKey, revision } = resolveCostUsageSummaryCacheTarget(params);
   const entry = costUsageCache.get(cacheKey);
-  return entry?.configRef === params.config && entry.revision === revision
-    ? entry.value
-    : undefined;
+  return isUsageCacheEntryMatch(entry, params.config, revision) ? entry.value : undefined;
 }
 
 export async function loadCostUsageSummaryCached(
