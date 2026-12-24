@@ -133,8 +133,26 @@ function makeRoomForWaiters(eligible: typeof waiters): void {
       return;
     }
   }
-  const idle = Array.from(liveSessions.values()).find(({ handle }) => handle.isIdle());
-  idle?.handle.close("idle");
+  for (const record of liveSessions.values()) {
+    if (!isIdleCandidate(record)) {
+      continue;
+    }
+    try {
+      record.handle.close("idle");
+      return;
+    } catch (error) {
+      logCleanupFailure(error);
+    }
+  }
+}
+
+function isIdleCandidate(record: CliLiveSessionRecord): boolean {
+  try {
+    return !record.cleanupPromise && record.handle.isIdle();
+  } catch (error) {
+    logCleanupFailure(error);
+    return false;
+  }
 }
 
 function logCleanupFailure(error: unknown): void {
@@ -560,8 +578,7 @@ export async function ensureCliLiveSessionMemory(
   }
   const candidates = new Set(liveSessions.values());
   const pending = new Set<Promise<void>>();
-  const nextIdle = () =>
-    Array.from(candidates).find((record) => !record.cleanupPromise && record.handle.isIdle());
+  const nextIdle = () => Array.from(candidates).find(isIdleCandidate);
   for (;;) {
     const record = nextIdle();
     if (!record && !pending.size) {
@@ -584,7 +601,7 @@ export async function ensureCliLiveSessionMemory(
             const retirement = closeRecord(record, "idle")
               .catch((error: unknown) => {
                 if (!record.cleanupPromise) {
-                  throw error;
+                  logCleanupFailure(error);
                 }
               })
               .finally(() => {

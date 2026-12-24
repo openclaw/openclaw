@@ -729,6 +729,54 @@ describe("plugin-owned CLI execution host boundary", () => {
     },
   );
 
+  it.each(["probe", "close"])(
+    "preserves a finished reply if a queued idle %s throws",
+    async (failure) => {
+      vi.useFakeTimers();
+      const { context: owner } = await createExecution();
+      const [first, second] = await fillLiveSessions(owner);
+      assert(first && second);
+      const { context } = await createExecution();
+      const started = vi.fn();
+      const waiting = runTurn(context, started, { liveSession: true });
+      const confirmed = createDeferred();
+      vi.spyOn(second.handle, "waitForExit").mockReturnValue(confirmed.promise);
+      const broken = vi.fn((): never => {
+        throw new Error("plugin eviction failed");
+      });
+      try {
+        await vi.advanceTimersByTimeAsync(0);
+        expect(started).not.toHaveBeenCalled();
+        const reply = await runTurn(
+          owner,
+          () => {
+            if (failure === "probe") {
+              vi.spyOn(first.handle, "isIdle").mockImplementationOnce(broken);
+            } else {
+              vi.spyOn(first.handle, "isIdle").mockReturnValueOnce(true);
+              first.close.mockImplementationOnce(broken);
+            }
+            vi.spyOn(second.handle, "isIdle").mockReturnValue(true);
+            return "completed once";
+          },
+          { liveSession: true, useResume: true },
+        );
+        expect(reply).toBe("completed once");
+        expect(broken).toHaveBeenCalledOnce();
+        expect(first.capability.current()).toBe(first.handle);
+        expect(second.close).toHaveBeenCalledExactlyOnceWith("idle");
+        expect(started).not.toHaveBeenCalled();
+      } finally {
+        confirmed.resolve();
+        if (!second.close.mock.calls.length) {
+          second.handle.close("idle");
+        }
+        await waiting;
+      }
+      expect(started).toHaveBeenCalledOnce();
+    },
+  );
+
   it("reclaims another idle slot when an ordinary plugin stalls on its exit recheck", async () => {
     vi.useFakeTimers();
     const { context: owner } = await createExecution();
