@@ -431,7 +431,7 @@ async function turn(sessionKey) {
   assert.equal(started.status, "started");
   assert.equal(typeof started.runId, "string");
   const settled = await rpc("agent.wait", { runId: started.runId, timeoutMs: 300_000 });
-  assert.equal(settled.status, "ok", JSON.stringify(settled));
+  assert.equal(settled.status, "ok", `${sessionKey}: ${JSON.stringify(settled)}`);
   return marker;
 }
 async function verifyTurn(sessionKey, marker) {
@@ -445,6 +445,13 @@ async function verifyTurn(sessionKey, marker) {
           .map((part) => part.text)
           .join("");
   assert.equal(answerText.trim(), marker, "Missing final assistant response");
+}
+async function admitFixtureSession(sessionKey) {
+  if (sessionKey.startsWith("agent:main:")) {
+    await verifyTurn(sessionKey, await turn(sessionKey));
+  } else {
+    assert.equal((await rpc("projects.moveSessionOptions", { sessionKey })).available, true);
+  }
 }
 const commands = () =>
   existsSync(path.join(proof, "commands.jsonl"))
@@ -558,8 +565,14 @@ async function reset(saved) {
   }
   try {
     await start(fixtureArm, `refresh-${randomUUID()}`);
+    const refreshStartedAtMs = Date.now();
     for (const sessionKey of activeKeys) {
-      await verifyTurn(sessionKey, await turn(sessionKey));
+      await admitFixtureSession(sessionKey);
+    }
+    const rows = await list();
+    for (const active of saved.filter((row) => row.running)) {
+      const refreshed = rows.find((row) => row.containerName === active.name);
+      assert(refreshed?.lastUsedAtMs >= refreshStartedAtMs, "Active runtime was not refreshed");
     }
   } finally {
     await stop();
@@ -723,14 +736,7 @@ try {
         ? { message: "", worktree: true, worktreeSource: "empty" }
         : { worktree: false }),
     });
-    if (i < managed) {
-      await verifyTurn(key(i), await turn(key(i)));
-    } else {
-      assert.equal(
-        (await rpc("projects.moveSessionOptions", { sessionKey: key(i) })).available,
-        true,
-      );
-    }
+    await admitFixtureSession(key(i));
     if (i % 10 === 0) {
       console.log(JSON.stringify({ fixture: i + 1, count }));
     }
