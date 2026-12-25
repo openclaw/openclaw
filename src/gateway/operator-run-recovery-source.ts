@@ -7,12 +7,14 @@ import {
 import { isMemoryScribeSelection } from "../agents/knowledge-scribe-scope.js";
 import { captureOperatorModelPolicySnapshot } from "../agents/operator-model-policy.js";
 import type { PreparedOperatorModelPolicy } from "../agents/operator-model-policy.types.js";
+import { readToolAllowlistIntersection } from "../agents/tool-policy-shared.js";
 import { createRestartResumeMarker } from "../config/sessions/session-restart-resume-scope.js";
 import { restartResumeSkipReason } from "../config/sessions/session-run-lifecycle-projection.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { loadPairedDevicePairingStoreRecordReadOnly } from "../infra/device-pairing-store-readonly.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
+import type { FollowupRun } from "../sessions/session-controller.contracts.js";
 import { intersectOperatorScopes } from "../shared/operator-scope-compat.js";
 import type { prepareUserProfileIdentity } from "../state/user-profile-list.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js";
@@ -36,6 +38,9 @@ export function captureChatRunRecoveryStart(params: {
   permissionCeiling?: QueuedOperatorRecoverySource["permissionCeiling"];
   originatingChannel: string | undefined;
   memoryImport?: unknown;
+  wake?: Pick<FollowupRun, "toolsAllow" | "disableTools"> & {
+    run: Pick<FollowupRun["run"], "permissionMode" | "toolOverrides">;
+  };
 }) {
   if (params.originatingChannel !== INTERNAL_MESSAGE_CHANNEL) {
     return undefined;
@@ -52,6 +57,8 @@ export function captureChatRunRecoveryStart(params: {
     return undefined;
   }
   const admittedSource = captureOrdinaryOperatorRecoverySource(params.authority);
+  const wake = params.wake;
+  const tools = wake?.disableTools ? [] : wake?.toolsAllow;
   return admittedSource?.kind === "gateway"
     ? {
         resumeAfterRestart: createRestartResumeMarker({
@@ -60,6 +67,15 @@ export function captureChatRunRecoveryStart(params: {
             ? { ...admittedSource, permissionCeiling: params.permissionCeiling }
             : admittedSource,
           ...(memoryImport && { memoryImport }),
+          ...(wake && {
+            wakePolicy: {
+              settings: {
+                permissionMode: wake.run.permissionMode,
+                toolOverrides: wake.run.toolOverrides,
+              },
+              toolGrants: tools ? (readToolAllowlistIntersection(tools) ?? [tools]) : [],
+            },
+          }),
         }),
       }
     : undefined;

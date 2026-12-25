@@ -381,6 +381,23 @@ async function providerFixture(signal: AbortSignal, childTimer = false) {
             }
             return;
           }
+          if (
+            name === "stream" &&
+            input.includes("START_WAKE_COMMAND") &&
+            !current.includes("WAKE_FINISHED")
+          ) {
+            if (!issued.has(`wake:${cycle}`)) {
+              issued.add(`wake:${cycle}`);
+              tool("exec", {
+                command: "sleep 2 && echo WAKE_'FINISHED'",
+                background: true,
+                pty: true,
+              });
+            } else {
+              text("Waiting for the command.");
+            }
+            return;
+          }
           if (name === "compact" && current.includes(WARMUP)) {
             text(`WARMED_${cycle}_compact`, true);
             return;
@@ -1358,8 +1375,10 @@ it
           "agent:other:task-update-docs-s5e6f7a8b",
           "agent:other:dashboard:restart-2",
           "agent:other:task:restart-3",
+          "agent:other:dashboard:command",
+          "agent:other:task-command-s1a2b3c4d",
         ];
-        const cycles = crash ? [0, 1, 2, 3] : [0, 1];
+        const cycles = crash ? [...crashKeys.keys()] : [0, 1];
         const sessionKeyFor = (cycle: number) => (crash ? crashKeys[cycle]! : key(cycle, "stream"));
         for (const cycle of cycles) {
           client = await connectAs(cycle === 0 ? deniedUser : healthyUser);
@@ -1368,6 +1387,7 @@ it
             deniedProfileId = self.profile.id;
           }
           const sessionKey = sessionKeyFor(cycle);
+          const commandWake = crash && cycle >= 4;
           const queuedFollowup = crash && cycle === 0 ? "ADOPTED_TASK_FOLLOWUP" : undefined;
           const predecessor = queuedFollowup
             ? await client.call<{ runId: string }>("chat.send", {
@@ -1388,7 +1408,11 @@ it
                 })
               : await client.call<{ runId: string }>("chat.send", {
                   sessionKey,
-                  message: queuedFollowup ?? marker(cycle, "stream"),
+                  message:
+                    queuedFollowup ??
+                    (commandWake
+                      ? `${marker(cycle, "stream")} START_WAKE_COMMAND`
+                      : marker(cycle, "stream")),
                   idempotencyKey: randomUUID(),
                   ...(queuedFollowup ? { queueMode: "followup" } : {}),
                 });
@@ -1417,6 +1441,12 @@ it
             );
           } else {
             await provider.wait(`ready:${cycle}:stream`);
+          }
+          if (commandWake) {
+            const wake = readRestartSession(instance.state.agentDir("other"), sessionKey);
+            const wakeId = wake?.lifecycleRunId;
+            assert(typeof wakeId === "string" && wakeId !== accepted.runId);
+            runIds.set(cycle, wakeId);
           }
           await client.close();
           client = undefined;

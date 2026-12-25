@@ -2,7 +2,40 @@ import type { ReplyOperation } from "../sessions/session-controller.contracts.js
 import { getSessionControllerEntryForOperation } from "../sessions/session-controller.identity.js";
 import { readReplyOperationPermissionCeiling } from "../sessions/session-controller.message-injection.js";
 import type { QueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
-import { captureOrdinaryOperatorRecoverySource } from "./operator-run-recovery-source.js";
+import {
+  captureChatRunRecoveryStart,
+  captureOrdinaryOperatorRecoverySource,
+} from "./operator-run-recovery-source.js";
+
+export function captureExecWakeStart(operation: ReplyOperation, runId: string, sessionKey: string) {
+  const claim = getSessionControllerEntryForOperation(operation).mailbox?.claim;
+  if (claim?.operation !== operation || claim.released || claim.releaseRequested) {
+    return undefined;
+  }
+  const source = claim.sources.length === 1 ? claim.sources[0] : undefined;
+  if (!source) {
+    return undefined;
+  }
+  const run = source.run;
+  if (
+    !run.internalEventExecution ||
+    run.internalEventExecution.scheduledOrigin ||
+    run.inputProvenance?.kind !== "internal_system" ||
+    run.inputProvenance.sourceTool !== "exec"
+  ) {
+    return undefined;
+  }
+  return captureChatRunRecoveryStart({
+    runId,
+    sessionKey,
+    entry: undefined,
+    authority: source.operatorAuthority,
+    originatingChannel: source.originatingChannel,
+    permissionCeiling:
+      source.controllerInput?.sourceAdapter?.permissionCeiling ?? run.permissionCeiling,
+    wake: source,
+  })?.resumeAfterRestart;
+}
 
 export function captureSessionRestartOperatorSource(
   operation: ReplyOperation | undefined,

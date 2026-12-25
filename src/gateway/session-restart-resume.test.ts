@@ -185,6 +185,16 @@ it.for(["prepared", "managed", "crash", "slow-crash", "failed"] as const)(
                     ? { kind: "memory", sources: ["memory-md", "dreams"] }
                     : undefined,
                 operatorSource: source,
+                wakePolicy:
+                  mode === "prepared"
+                    ? {
+                        settings: {
+                          permissionMode: "read-only",
+                          toolOverrides: { webSearch: false },
+                        },
+                        toolGrants: [{ mode: "exact", allow: [] }],
+                      }
+                    : undefined,
               },
             }),
       });
@@ -329,6 +339,10 @@ it.for(["prepared", "managed", "crash", "slow-crash", "failed"] as const)(
               expect(recovered).toBe(false);
               if (mode === "prepared") {
                 expect(startupFinished).toBe(false);
+                expect(resume.mock.calls[0]?.[1].expectedTarget).toMatchObject({
+                  settings: { permissionMode: "read-only", toolOverrides: { webSearch: false } },
+                  toolsAllow: { mode: "exact", allow: [] },
+                });
               } else {
                 expect(resume.mock.calls[0]?.[0]).toBe("Only import decisions.");
                 expect(resume.mock.calls[0]?.[1].memoryImport).toEqual({
