@@ -126,7 +126,6 @@ beforeEach(() => {
           onPrepared?.();
           return chunks;
         },
-        resolveTextChunkLimit: () => 5000,
       },
     },
   } as unknown as PluginRuntime;

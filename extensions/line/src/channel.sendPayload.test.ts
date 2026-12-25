@@ -133,8 +133,21 @@ afterAll(() => {
   vi.resetModules();
 });
 
+it("uses the selected account limit when planning text before delivery", () => {
+  const planLimit = expectDefined(
+    lineOutboundAdapter.resolveEffectiveTextChunkLimit,
+    "LINE planner",
+  );
+  const cfg = lineConfig({
+    defaultAccount: "work",
+    textChunkLimit: 7200,
+    accounts: { work: { textChunkLimit: 30 } },
+  });
+  expect(planLimit({ cfg, fallbackLimit: 5000 })).toBe(30);
+  expect(planLimit({ cfg, accountId: "other", fallbackLimit: 7200 })).toBe(5000);
+});
+
 it("orders oversized tables and puts quick replies on the final card", async () => {
-  mocks.resolveTextChunkLimit.mockReturnValue(5000);
   mocks.chunkMarkdownText.mockImplementation(chunkMarkdownTextForLine);
   const markdown = `First\n\n| Small | Value |\n|---|---|\n| Kept | card |\n\nBetween\n\n| Name | Value |\n|---|---|\n| Large | ${"x".repeat(30_000)} |\n\nAfter\n\n\`\`\`js\nconsole.log("still a card")\n\`\`\``;
   await send({ text: markdown, line: { quickReplies: ["Continue"] } });

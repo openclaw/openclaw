@@ -114,7 +114,8 @@ When the bot joins an allowed group or multi-person room, it posts one introduct
 
 ## Message behavior
 
-- Text is chunked at 5000 characters. Markdown is stripped; code blocks and tables become Flex cards when possible.
+- Text messages split at 5,000 characters by default. Set `channels.line.textChunkLimit` to a positive integer to change the split point. An account’s `channels.line.accounts.<accountId>.textChunkLimit` overrides the channel setting. Values above 5,000 still split at 5,000.
+- Markdown is stripped; code blocks and tables become Flex cards when possible.
 - The loading animation shows only in one-to-one chats.
 - `channels.line.historyLimit` sets how many group messages are included as context (per account: `channels.line.accounts.<accountId>.historyLimit`). Fallback: `messages.groupChat.historyLimit`, then 50. Max 200. `0` disables the extra context.
 - `channels.line.mediaMaxMb` (default 10) caps media. Inbound media is saved under `~/.openclaw/media/inbound/`.

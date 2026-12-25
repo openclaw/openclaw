@@ -34,6 +34,7 @@ import {
   createFlexMessage,
   createLocationMessage,
 } from "./template-messages.js";
+import { resolveLineTextLimit } from "./text-limit.js";
 import type { LineChannelData, LineQuickReplyItem } from "./types.js";
 
 type LineAutoReplyDeliveryResult =
@@ -92,10 +93,10 @@ export async function deliverLineAutoReply(params: {
   accountId?: string;
   cfg: OpenClawConfig;
   mediaAccess?: OutboundMediaLoadOptions["mediaAccess"];
-  textLimit: number;
   onReplyError?: (err: unknown) => void;
 }): Promise<LineAutoReplyDeliveryResult> {
-  const { payload, lineData, replyToken, accountId, to, textLimit } = params;
+  const { payload, lineData, replyToken, accountId, to } = params;
+  const textLimit = resolveLineTextLimit(params);
   let replyTokenUsed = params.replyTokenUsed;
   let visibleReplySent = false;
 

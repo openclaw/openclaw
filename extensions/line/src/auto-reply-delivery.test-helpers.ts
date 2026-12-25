@@ -32,7 +32,6 @@ export const baseDeliveryParams = {
   replyToken: "token",
   replyTokenUsed: false,
   accountId: "acc",
-  textLimit: 5000,
 };
 
 export const createFlexMessage: LineAutoReplyDeps["createFlexMessage"] = (altText, contents) => ({

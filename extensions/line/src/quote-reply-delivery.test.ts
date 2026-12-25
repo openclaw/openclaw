@@ -106,7 +106,6 @@ it("quotes a media caption but never its image", async () => {
 
 it("quotes text after a leading non-quotable card", async () => {
   const { send, mocks } = pushReply("ordered");
-  mocks.resolveTextChunkLimit.mockReturnValue(5000);
   mocks.chunkMarkdownText.mockImplementation((text: string) => chunkMarkdownText(text, 5000));
   await send({ text: "```js\nfirst()\n```\n\nAfter the card" });
   expect(mocks.pushFlexMessage).toHaveBeenCalledOnce();

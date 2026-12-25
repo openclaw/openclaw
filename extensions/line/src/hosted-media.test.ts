@@ -99,7 +99,7 @@ it.each([
           };
         },
       },
-      channel: { text: { chunkMarkdownText, resolveTextChunkLimit: () => 5000 } },
+      channel: { text: { chunkMarkdownText } },
     }),
   );
   mockPinnedHostnameResolution();
@@ -137,7 +137,6 @@ it.each([
     lineData: {},
     replyToken: "fixture-reply",
     replyTokenUsed: false,
-    textLimit: 5000,
     mediaAccess,
   });
   expect(requests.map(({ operation }) => operation)).toEqual([

@@ -30,6 +30,7 @@ import {
 } from "./rich-messages.js";
 import { getLineRuntime } from "./runtime.js";
 import { explainLineRefusal } from "./send-retry.js";
+import { LINE_TEXT_LIMIT, resolveLineTextLimit } from "./text-limit.js";
 import type { LineChannelData, LineSendResult, ResolvedLineAccount } from "./types.js";
 
 const loadLineOutboundRuntime = createLazyRuntimeModule(() => import("./outbound.runtime.js"));
@@ -41,7 +42,8 @@ function quotedOption(quoteToken: string | undefined): { quoteToken?: string } {
 export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>["outbound"]> = {
   deliveryMode: "direct",
   chunker: (text, limit) => getLineRuntime().channel.text.chunkMarkdownText(text, limit),
-  textChunkLimit: 5000,
+  textChunkLimit: LINE_TEXT_LIMIT,
+  resolveEffectiveTextChunkLimit: resolveLineTextLimit,
   sanitizeText: ({ text }) => sanitizeAssistantVisibleText(text),
   presentationCapabilities: LINE_PRESENTATION_CAPABILITIES,
   renderPresentation: ({ payload, presentation, sourcePresentation, ctx }) =>
@@ -166,14 +168,7 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
 
     const processed = payload.text ? outboundRuntime.processLineMessage(payload.text) : [];
 
-    const chunkLimit = runtime.channel.text.resolveTextChunkLimit(
-      cfg,
-      "line",
-      accountId ?? undefined,
-      {
-        fallbackLimit: 5000,
-      },
-    );
+    const chunkLimit = resolveLineTextLimit({ cfg, accountId });
 
     const tablePushText = new Map<messagingApi.TextMessage, string>();
     const orderedMessages = processed.flatMap<messagingApi.FlexMessage | messagingApi.TextMessage>(

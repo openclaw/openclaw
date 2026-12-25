@@ -68,9 +68,6 @@ export function createRuntime() {
     chunkMarkdownText: vi.fn<PluginRuntime["channel"]["text"]["chunkMarkdownText"]>((value) => [
       value,
     ]),
-    resolveTextChunkLimit: vi.fn<PluginRuntime["channel"]["text"]["resolveTextChunkLimit"]>(
-      () => 123,
-    ),
   };
   return {
     runtime: { channel: { text } } as unknown as PluginRuntime,

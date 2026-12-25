@@ -39,6 +39,7 @@ const LineCommonConfigSchemaBase = z.object({
   responsePrefix: z.string().optional(),
   replyToMode: LineReplyToModeSchema.optional(),
   streaming: ChannelDeliveryStreamingConfigSchema.optional(),
+  textChunkLimit: z.number().int().positive().optional(),
   mediaMaxMb: z.number().optional(),
   webhookPath: z.string().optional(),
   threadBindings: ThreadBindingsSchema.optional(),
@@ -68,6 +69,10 @@ export const LineConfigSchema = buildMultiAccountChannelSchema(LineAccountConfig
 
 export const LineChannelConfigSchema = buildChannelConfigSchema(LineConfigSchema, {
   uiHints: {
+    textChunkLimit: {
+      label: "LINE Text Chunk Limit",
+      help: "Maximum characters per text message. Defaults to 5000. Larger values still split at 5000.",
+    },
     joinIntro: {
       label: "LINE Group Join Introduction",
       help: "Post one brief introduction when the bot joins an allowed LINE group or multi-person room (default: true). Account settings override the channel-wide setting.",

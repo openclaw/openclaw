@@ -48,7 +48,10 @@ vi.mock("openclaw/plugin-sdk/plugin-config-runtime", () => ({
 }));
 
 // mock-isolation: Pin the loopback account without loading operator accounts.
-vi.mock("./accounts.js", () => ({ resolveLineAccount: vi.fn(() => ({ accountId: "default" })) }));
+vi.mock("./accounts.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./accounts.js")>()),
+  resolveLineAccount: vi.fn(() => ({ accountId: "default" })),
+}));
 
 // mock-isolation: Use the synthetic token without reading stored credentials.
 vi.mock("./channel-access-token.js", () => ({
@@ -154,7 +157,7 @@ beforeEach(() => {
   };
   vi.stubGlobal("fetch", Object.assign(loopbackFetch, { mock: {} }));
   setLineRuntime({
-    channel: { text: { chunkMarkdownText, resolveTextChunkLimit: () => 5000 } },
+    channel: { text: { chunkMarkdownText } },
   } as unknown as PluginRuntime);
 });
 
@@ -170,6 +173,45 @@ afterAll(() => {
   vi.doUnmock("openclaw/plugin-sdk/runtime-env");
   vi.doUnmock("openclaw/plugin-sdk/ssrf-runtime");
   vi.resetModules();
+});
+
+it.each([
+  { name: "unset", channel: undefined, account: undefined, sizes: [5000, 1] },
+  { name: "inherited", channel: 10, account: undefined, sizes: [10, 1] },
+  { name: "account override", channel: 2, account: 7, sizes: [7, 1] },
+  { name: "channel cap", channel: 6000, account: undefined, sizes: [5000, 1] },
+  { name: "account cap", channel: 3, account: 9000, sizes: [5000, 1] },
+] as const)("applies the $name text limit to push and inbound reply bodies", async (testCase) => {
+  const cfg = {
+    channels: {
+      line: {
+        textChunkLimit: testCase.channel,
+        accounts: { work: { textChunkLimit: testCase.account } },
+      },
+    },
+  };
+  const text = "x".repeat(testCase.sizes[0] + 1);
+  await lineOutboundAdapter.sendPayload!({
+    cfg,
+    accountId: "work",
+    to: "line:user:Ulimit",
+    text,
+    payload: { text },
+  });
+  await deliverLineAutoReply({
+    ...baseDeliveryParams,
+    cfg,
+    accountId: "work",
+    payload: { text },
+    lineData: {},
+  });
+  for (const operation of ["push", "reply"]) {
+    const parts = requests
+      .filter(({ path }) => path === `/v2/bot/message/${operation}`)
+      .flatMap(({ body }) => body.messages.map((message) => message.text));
+    expect(parts.map((part) => part?.length)).toEqual(testCase.sizes);
+    expect(parts.join("")).toBe(text);
+  }
 });
 
 it.each([
