@@ -260,7 +260,7 @@ function readHanPairs(input: string): string[] {
 
 function splitWords(input: string): string[] {
   const words: string[] = [];
-  for (const raw of input.split(WORD_SEPARATORS)) {
+  for (const raw of input.normalize("NFC").split(WORD_SEPARATORS)) {
     if (!raw) {
       continue;
     }

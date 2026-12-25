@@ -156,6 +156,17 @@ it("indexes non-Latin text rather than discarding it", () => {
   expect(scoreLexical(index, tokenizeQuery("価格")).map((hit) => hit.value)).toEqual(["jp"]);
 });
 
+it("matches equivalent Unicode spellings in queries and descriptions without dropping accents", async () => {
+  const search = catalogRuntime([
+    { name: "cv", description: "Review a résumé" },
+    { name: "job", description: "Resume a paused task" },
+    { name: "coffee", description: "Find a cafe\u0301" },
+  ]);
+
+  expect(await names(search, "re\u0301sume\u0301")).toEqual(["cv"]);
+  expect(await names(search, "café")).toEqual(["coffee"]);
+});
+
 it.each([
   ["a word inside a phrase", "导航", ["maps"]],
   ["the start of a phrase", "百度网盘", ["storage"]],
