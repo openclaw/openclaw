@@ -143,6 +143,7 @@ describe("command-execution-startup", () => {
       expect(await warns(() => expect(bootstrap()).rejects.toThrow("invalid config"))).toBe(
         level === "warn",
       );
+      await load();
       expect(await warns(bootstrap)).toBe(false);
     });
     expect(env.API_KEY).toBe("secret");
