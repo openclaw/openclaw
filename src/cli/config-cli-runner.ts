@@ -586,12 +586,9 @@ export async function runConfigOperations(params: {
   let hint = committedHint ?? "No gateway restart needed.";
   if (!committedHint && paths.length > 0) {
     const plan = buildGatewayReloadPlan(paths, { candidateConfig: nextConfig });
+    const reloadOff = resolveGatewayReloadSettings(nextConfig).mode === "off";
     const portChanged = nextConfig.gateway?.port !== currentConfig.gateway?.port;
-    if (
-      portChanged ||
-      plan.restartGateway ||
-      (plan.hotReasons.length > 0 && resolveGatewayReloadSettings(nextConfig).mode === "off")
-    ) {
+    if (portChanged || plan.restartGateway || (plan.hotReasons.length > 0 && reloadOff)) {
       hint = "Restart the gateway to apply.";
       if (portChanged) {
         const port = resolveGatewayPort(nextConfig, {
@@ -606,6 +603,8 @@ export async function runConfigOperations(params: {
       }
     } else if (plan.hotReasons.length > 0) {
       hint = "Change will apply without restarting the gateway.";
+    } else if (reloadOff && paths.some((path) => path !== "gateway.reload.mode")) {
+      hint = "Automatic reload is off. Restart the gateway if it uses the changed settings.";
     }
   }
   if (params.successMode === "set" && operations.length === 1) {
