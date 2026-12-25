@@ -119,10 +119,12 @@ it.skipIf(process.platform === "win32").each([
 );
 
 it.skipIf(process.platform === "win32").each([
-  ["21", "21.0.13+2-LTS", true],
-  ["21.0.12+101.0.LTS", "21.0.12.1+1-LTS", true],
-  ["21.0.12+101.0.LTS", "21.0.13+2-LTS", false],
-] as const)("selects Gradle Java %s from runner %s", (requested, installed, accepted) => {
+  ["21", "21.0.13+2-LTS", "X64", true],
+  ["21.0.12+101.0.LTS", "21.0.12.1+1-LTS", "X64", true],
+  ["21.0.12+101.0.LTS", "21.0.13+2-LTS", "X64", false],
+  ["21", "21.0.13+2-LTS", "ARM64", true],
+] as const)("selects Java %s from %s on %s", (requested, installed, arch, accepted) => {
+  const imageArch = arch === "ARM64" ? "arm64" : "X64";
   const root = tempDirs.make("android-java-");
   const bin = path.join(root, "bin");
   mkdirSync(bin);
@@ -162,10 +164,12 @@ it.skipIf(process.platform === "win32").each([
       GITHUB_PATH: path.join(root, "path"),
       GRADLE_JAVA_VERSION: requested,
       GRADLE_OPTS: "-Dexisting=true",
-      JAVA_HOME_17_X64: java17,
-      JAVA_HOME_21_X64: java21,
-      RUNNER_ARCH: "X64",
-      RUNNER_OS: process.platform === "darwin" ? "macOS" : "Linux",
+      JAVA_HOME_17_ARM64: undefined,
+      JAVA_HOME_21_ARM64: undefined,
+      [`JAVA_HOME_17_${imageArch}`]: java17,
+      [`JAVA_HOME_21_${imageArch}`]: java21,
+      RUNNER_ARCH: arch,
+      RUNNER_OS: arch === "ARM64" || process.platform === "darwin" ? "macOS" : "Linux",
       RUNNER_TEMP: root,
     },
   });
@@ -175,12 +179,14 @@ it.skipIf(process.platform === "win32").each([
     expect(readFileSync(output, "utf8")).toContain(`path=${java21}\n`);
     const exported = readFileSync(environment, "utf8");
     expect(exported).toContain(`JAVA_HOME=${java17}\n`);
+    expect(exported).toContain(`JAVA_HOME_17_${arch}=${java17}\n`);
+    expect(exported).toContain(`JAVA_HOME_21_${arch}=${java21}\n`);
     expect(exported).toContain("GRADLE_OPTS=-Dexisting=true ");
     for (const prefix of ["-Dorg.gradle.", "-Dorg.gradle.project.org.gradle."]) {
       expect(exported).toContain(`${prefix}java.installations.auto-download=false`);
       expect(exported).toContain(`${prefix}java.installations.auto-detect=false`);
       expect(exported).toContain(
-        `${prefix}java.installations.fromEnv=JAVA_HOME_17_X64,JAVA_HOME_21_X64`,
+        `${prefix}java.installations.fromEnv=JAVA_HOME_17_${arch},JAVA_HOME_21_${arch}`,
       );
     }
   } else {

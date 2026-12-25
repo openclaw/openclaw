@@ -34,7 +34,7 @@ read_temurin_version() {
 
 prepare_java() {
   local major="$1" expected="$2" use_image_major="$3"
-  local image_variable="JAVA_HOME_${major}_${RUNNER_ARCH}"
+  local image_variable="JAVA_HOME_${major}_${RUNNER_ARCH/ARM64/arm64}"
   local image_home="${!image_variable:-}" digest archive url work
   if [[ -n "$image_home" ]] && read_temurin_version "$image_home" &&
     [[ "$java_version" == "$major".* ]] &&
