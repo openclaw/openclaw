@@ -6,6 +6,7 @@ import { captureThrown } from "../../test/helpers/capture-thrown.js";
 import { withTestTimeout } from "../../test/helpers/promise.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import {
+  registerNodeSqliteDisposeGuard,
   registerNodeSqliteKyselyQueryErrorHandler,
   sampleMainThreadSqliteCachedStatements,
 } from "./kysely-sync-cache-state.js";
@@ -562,7 +563,10 @@ describe("kysely sync helpers", () => {
     }
     const checkRows = cachedRows();
     checkRows(itemRows("Ada"), 2, 3);
+    const guard = vi.fn();
+    registerNodeSqliteDisposeGuard(database, guard);
     database.deserialize(replacementBytes);
+    expect(guard.mock.calls).toEqual([["native"]]);
     checkRows([{ id: 2, name: "Grace" }], 3);
   });
 

@@ -114,7 +114,7 @@ The last three have a `--no-` form. `edit --clear-active-hours` and `edit --clea
 | `main`         | The agent's main session.                                             |
 | `session:<id>` | One fixed session.                                                    |
 
-`--light-context` runs an isolated agent job without the workspace bootstrap files.
+`--light-context` runs an isolated agent job without the workspace bootstrap files. On `add` or `create`, pass a message with `--message` or as a positional argument; `--light-context` is rejected with `--system-event`, `--command`, `--command-argv`, or `--script` before reading script input.
 
 ### Binding older jobs to their conversation
 

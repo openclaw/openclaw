@@ -4,6 +4,8 @@ import type { BoardReadOperations } from "../../boards/sqlite-board-operations.j
 import type { PreparedSessionHistoryReadTarget } from "../../gateway/session-history-read.types.js";
 import type { SessionPreviewItem, SessionTitleFields } from "../../gateway/session-utils.types.js";
 import type { SessionMemoryTranscript } from "../../hooks/bundled/session-memory/capture.types.js";
+import type { PostgresStatementBatch } from "../../infra/diagnostic-process-types.js";
+import type { PostgresTrace } from "../../infra/diagnostic-trace-propagation.js";
 import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
 import type { SkillCommandSpec } from "../../skills/types.js";
 import type { AgentCreationClaimWitness } from "../../state/agent-creation-claim.js";
@@ -147,6 +149,7 @@ import type {
   SessionTranscriptHydrationReaders,
   SessionTranscriptHydrationWorkerValues,
 } from "./session-transcript-hydration.types.js";
+import type { TranscriptIndexScanPage } from "./session-transcript-index-maintenance.js";
 import type {
   SessionColdMetadataWorkerInput,
   SessionColdMetadataWorkerResult,
@@ -171,6 +174,7 @@ import type {
   SessionArchivedEvictionCandidatesWorkerInput,
   SessionTranscriptMatchWorkerInput,
   SessionTranscriptSearchWorkerInput,
+  SessionProjectionScanWorkerInput,
   SessionProjectionStatusWorkerInput,
   SessionTranscriptAnchorsWorkerInput,
   SessionModelContextWorkerInput,
@@ -209,6 +213,7 @@ export type SessionTranscriptHistoryWorkerInput = {
   admission?: UserTurnTranscriptAdmissionReceipt;
   /** Set only while the request is traced; the reply then carries `readAt`. */
   timed?: true;
+  postgresTrace?: PostgresTrace;
 };
 
 export type SessionPreviewWorkerInput = {
@@ -393,6 +398,7 @@ export type SessionHistoryWorkerInput =
   | SessionTranscriptAnchorsWorkerInput
   | SessionActivitySummarySourceWorkerInput
   | SessionRowPresenceWorkerInput
+  | SessionProjectionScanWorkerInput
   | SessionProjectionStatusWorkerInput
   | SessionMembersWorkerInput
   | SessionSuggestionsWorkerInput
@@ -400,8 +406,8 @@ export type SessionHistoryWorkerInput =
   | SessionMembershipFactsWorkerInput
   | SessionProgressCardWorkerInput
   | PendingInputHistoryWorkerInput
-  | PendingInputOrphansWorkerInput
   | SessionPendingInputReceiptsWorkerInput
+  | PendingInputOrphansWorkerInput
   | PendingInputSourceWorker.Input
   | ConversationRowsWorkerInput
   | ConversationBindingsWorkerInput
@@ -430,12 +436,13 @@ export type SessionTranscriptWorkerInput =
   | SessionEntriesWorkerInput
   | SessionResetRecallWorkerInput;
 
-export type SessionTranscriptWorkerRequest = SessionTranscriptWorkerInput & {
-  creationClaim?: AgentCreationClaimWitness;
-  validation?: OpenClawAgentDatabaseReadValidation;
-  readCustody?: readonly SessionStoreReadCustody[];
-  projectionReceipt?: SessionTranscriptProjectionReceipt;
-};
+export type SessionTranscriptWorkerRequest = SessionTranscriptWorkerInput &
+  Pick<SessionTranscriptHistoryWorkerInput, "timed" | "postgresTrace"> & {
+    creationClaim?: AgentCreationClaimWitness;
+    validation?: OpenClawAgentDatabaseReadValidation;
+    readCustody?: readonly SessionStoreReadCustody[];
+    projectionReceipt?: SessionTranscriptProjectionReceipt;
+  };
 
 type SessionHistoryDatabaseWorkerInput = Extract<SessionHistoryWorkerInput, { database: unknown }>;
 
@@ -443,7 +450,7 @@ type PreparedHistoryInput<Input> = Input extends unknown ? Omit<Input, "database
 export type SessionHistoryWorkerRequestOptions = {
   timeoutMs?: number;
   pointRead?: true;
-  diagnosticOperation?: string;
+  diagnosticOperation?: SessionHistoryWorkerPreparedInput["kind"] | "restart-recovery";
   onReadTiming?: (timing: SessionHistoryReadTiming) => void;
 };
 
@@ -551,6 +558,7 @@ export type SessionTranscriptWorkerValues = SessionTranscriptInventoryWorkerValu
       source: SessionActivitySummaryBatchResult;
     };
     "session-row-presence": boolean;
+    "projection-scan": { kind: "projection-scan"; page: TranscriptIndexScanPage };
     "projection-status": boolean;
     "session-members": { kind: "session-members" } & SessionMembersSnapshot;
     "session-suggestions": { kind: "session-suggestions"; suggestions: StoredSessionSuggestion[] };
@@ -614,7 +622,11 @@ export type SessionTranscriptWorkerError =
   | { kind: "delta-visibility"; partial: SessionHistoryDelta };
 
 /** When the worker started and finished a read, on the clock shared by all threads. */
-export type SessionHistoryReadTiming = { startedAt: number; endedAt: number };
+export type SessionHistoryReadTiming = {
+  startedAt: number;
+  endedAt: number;
+  postgres?: PostgresStatementBatch;
+};
 
 export type SessionTranscriptWorkerSuccess<Value> = {
   ok: true;
@@ -716,6 +728,7 @@ export type SessionHistoryWorkerDatabase = SessionTranscriptInventoryReaders &
     readStats: SessionHistoryReader<"transcript-stats", "stats">;
     readActivitySummarySource: SessionHistoryReader<"session-activity-summary-source", "source">;
     readEntryPresence: (scope: SessionRowPresenceWorkerInput["scope"]) => Promise<boolean>;
+    scanProjections: CancellableSessionHistoryReader<"projection-scan", "page">;
     readProjectionStatus: CancellableSessionHistoryReader<"projection-status">;
     readIdentityEvidence: CancellableSessionHistoryReader<"session-identity-evidence", "evidence">;
     readExactEntries: (
@@ -750,8 +763,12 @@ export type SessionHistoryWorkerDatabase = SessionTranscriptInventoryReaders &
     readProgressCard: SessionHistoryReader<"session-progress-card", "card">;
     readConversationDelivery: SessionHistoryReader<"conversation-delivery", "record">;
     readPendingInputSource: PendingInputSourceWorker.Reader;
-    readPendingInputHistory: SessionHistoryReader<"session-pending-input-history", "snapshot">;
+    readPendingInputHistory: (
+      input: Omit<PendingInputHistoryWorkerInput, "database" | "kind">,
+    ) => Promise<PendingInputHistorySnapshot>;
     readPendingInputOrphans: SessionHistoryReader<"session-pending-input-orphans", "targets">;
-    readPendingInputReceipts: SessionHistoryReader<"session-pending-input-receipts", "receipts">;
+    readPendingInputReceipts: (
+      input: Omit<SessionPendingInputReceiptsWorkerInput, "database" | "kind">,
+    ) => Promise<ReturnType<typeof listSessionPendingInputReceipts>>;
     readVoiceSessions: SessionHistoryReader<"voice-sessions">;
   };

@@ -187,6 +187,7 @@ it("keeps saved step status in the progress pill during later work", () => {
     expect(button.getAttribute("aria-label")).toContain(label);
     expect(button.getAttribute("title")).toContain(label);
     expect(button.querySelector(".activity-pill__spinner") !== null).toBe(spinning);
+    expect(button.querySelector(".activity-pill__spinner--running") !== null).toBe(spinning);
   }
 });
 

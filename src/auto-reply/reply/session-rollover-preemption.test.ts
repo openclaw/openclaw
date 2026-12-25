@@ -3,7 +3,6 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterAll, afterEach, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
-import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { disposeAllSessionMcpRuntimes } from "../../agents/agent-bundle-mcp-manager-api.js";
 import { prepareOperatorModelPolicy } from "../../agents/operator-model-policy.js";
@@ -22,6 +21,7 @@ import {
 } from "../../sessions/session-controller.lifecycle.js";
 import { resolvePendingInputEndCause } from "../../sessions/user-turn-transcript-processing.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
+import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { enqueueFollowupRun, getFollowupQueueDepth } from "./queue.js";
 import { createQueueTestRun } from "./queue.test-helpers.js";
 import { clearSessionQueues } from "./queue/cleanup.js";
@@ -40,8 +40,7 @@ vi.mock("../../plugins/hook-runner-global.js", async (importOriginal) => ({
   getGlobalHookRunner: () => null,
 }));
 
-const tempDirs = createTempDirTracker();
-afterAll(tempDirs.cleanup);
+const tempDirs = useSessionStoreTempDirs(afterAll, "openclaw-rollover-preemption-");
 
 afterEach(async () => {
   vi.useRealTimers();
@@ -50,7 +49,7 @@ afterEach(async () => {
 });
 
 async function rolloverFixture(suffix: string) {
-  const storePath = path.join(tempDirs.make("openclaw-rollover-preemption-"), "sessions.json");
+  const storePath = path.join(tempDirs.make(), "sessions.json");
   const sessionKey = `agent:main:telegram:dm:rollover-${suffix}`;
   const sessionId = `session-before-${suffix}-rollover`;
   await writeSessionStoreFast(storePath, {

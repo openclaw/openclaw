@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createApiKeyCredential,
   createAuthProfileStoreFixture,
@@ -13,6 +12,7 @@ import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createDoctorPrompterFixture } from "../flows/doctor-health-context.test-support.js";
 import { updateConfigMachineState } from "../state/config-machine-state-write.js";
+import { useAgentDatabaseDirectories } from "../state/openclaw-agent-db-lifecycle.test-support.js";
 import {
   closeOpenClawAgentDatabasesForTest,
   openOpenClawAgentDatabase,
@@ -53,7 +53,10 @@ import {
   inspectAuthProfileHealth,
 } from "./doctor-auth.js";
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useAgentDatabaseDirectories(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
 
 describe("inspectAuthProfileHealth", () => {
   const now = 1_700_000_000_000;
@@ -79,12 +82,6 @@ describe("inspectAuthProfileHealth", () => {
     authProfileMocks.hasAnyAuthProfileStoreSourceAsync.mockReset().mockResolvedValue(false);
     authProfileMocks.hasLocalAuthProfileStoreSourceAsync.mockReset().mockResolvedValue(false);
     authProfileMocks.resolveApiKeyForProfile.mockReset();
-  });
-
-  afterEach(() => {
-    closeOpenClawStateDatabaseForTest();
-    vi.unstubAllEnvs();
-    vi.restoreAllMocks();
   });
 
   function writeAuthStore(agentDir: string): void {
@@ -378,7 +375,8 @@ describe("inspectAuthProfileHealth", () => {
 
   it("has work only for an OAuth refresh or the unclaimed ambient-token notice", async () => {
     const cfg = configForAgents("main");
-    const pending = (env: NodeJS.ProcessEnv = {}, inspectProfiles = true) =>
+    const stateEnv = { OPENCLAW_STATE_DIR: tempDir };
+    const pending = (env: NodeJS.ProcessEnv = stateEnv, inspectProfiles = true) =>
       checkAuthProfileRefreshPending({ cfg, env, inspectProfiles });
     useLocalStore(expiredStore("openai-codex:default"));
     await expect(pending()).resolves.toBe("work");
@@ -387,7 +385,7 @@ describe("inspectAuthProfileHealth", () => {
       expect.any(String),
       expect.objectContaining({ readOnly: true, allowKeychainPrompt: false }),
     );
-    await expect(pending({}, false)).resolves.toBe("none");
+    await expect(pending(stateEnv, false)).resolves.toBe("none");
 
     useLocalStore(
       createAuthProfileStoreFixture({
@@ -396,7 +394,7 @@ describe("inspectAuthProfileHealth", () => {
     );
     await expect(pending()).resolves.toBe("none");
 
-    const env = { OPENCLAW_STATE_DIR: tempDir, GH_TOKEN: "synthetic-ambient-token" };
+    const env = { ...stateEnv, GH_TOKEN: "synthetic-ambient-token" };
     await expect(pending(env)).resolves.toBe("work");
     expect(await collectCopilotAmbientTokenFindings(cfg, env)).toHaveLength(1);
     await expect(pending(env)).resolves.toBe("none");

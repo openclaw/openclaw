@@ -52,6 +52,7 @@ import { listOpenClawStateFeatureSchemas } from "../src/state/openclaw-state-fea
 import { withLegacySubagentMaintenanceProtected } from "../src/state/openclaw-state-schema-runtime.ts";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { formatGeneratedModule } from "./lib/format-generated-module.mts";
+import { projectAgentCache } from "./lib/postgres-agent-cache-projection.mts";
 import { checkAgentPostgresBehavior } from "./lib/postgres-agent-conformance.mts";
 import { generatePostgresRuntimeSource } from "./lib/postgres-runtime-source.mts";
 import {
@@ -255,19 +256,18 @@ export async function generatePostgresSchemas(
   for (const name of ["state", "agent"]) {
     const db = new DatabaseSync(":memory:");
     try {
-      // SQLite permits same-version additive columns/indexes; PostgreSQL v42 seals exact catalogs.
-      // Adopt subagent_runs.maintenance_protected and its partial index with the next state migration.
       const rawSchemaSql = fs.readFileSync(
         path.join(root, `src/state/openclaw-${name}-schema.sql`),
         "utf8",
       );
       const stateSchemaVersion: number = OPENCLAW_STATE_SCHEMA_VERSION;
       db.exec(
-        name === "state" && stateSchemaVersion === 42
+        name === "state" && stateSchemaVersion <= 43
           ? withLegacySubagentMaintenanceProtected(rawSchemaSql)
           : rawSchemaSql,
       );
       if (name === "state") {
+        db.exec("DROP INDEX IF EXISTS idx_state_leases_expiry");
         for (const fragment of fragments) {
           db.exec(fragment.sql());
         }
@@ -278,10 +278,10 @@ export async function generatePostgresSchemas(
       db.close();
     }
     const data = catalogs[name]!;
+    let v48CacheIndexes: ReturnType<typeof projectAgentCache> | undefined;
     if (name === "agent") {
-      // SQLite permits extra indexes on downgrade; PostgreSQL v48 seals exact catalogs.
-      // Adopt this index with the next natural agent migration, preserving v48 DDL.
-      if (OPENCLAW_AGENT_SCHEMA_VERSION === 48) {
+      // The cache-only v49 migration leaves unrelated SQLite additions deferred.
+      if (OPENCLAW_AGENT_SCHEMA_VERSION <= 49) {
         for (const item of data.objects) {
           if (
             item.kind === "index" &&
@@ -305,6 +305,7 @@ export async function generatePostgresSchemas(
         );
       }
       translatePostgresTriggers(data);
+      v48CacheIndexes = projectAgentCache(data);
       const sources = data.tables.find((table) => table.name === "memory_index_sources");
       if (sources) {
         sources.indexes += MEMORY_PATH_POSTGRES_INDEXES.length;
@@ -332,6 +333,7 @@ export async function generatePostgresSchemas(
         } else if (
           item.table !== "sqlite_sequence" &&
           !item.pendingCapability &&
+          item.category !== "SQLite-only cache index" &&
           item.category !== "same-version SQLite index" &&
           item.category !== "same-version SQLite table" &&
           [
@@ -496,6 +498,7 @@ export async function generatePostgresSchemas(
           "agentPostgresRuntime",
           {
             sql: files["agent.postgres.sql"],
+            v48CacheIndexes,
           },
           postgresCatalogTables(data),
         ),

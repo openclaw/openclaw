@@ -4,13 +4,18 @@ import type { CronCompactJob, CronJob, ModelAuthStatusResult } from "../api/type
 import { pendingReconnectReply } from "../app/connection-bootstrap.ts";
 import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
 import { createMentionsCapability, type MentionsCapability } from "../app/mentions.ts";
-import { hasOperatorAdminAccess, hasOperatorReadAccess } from "../app/operator-access.ts";
+import {
+  hasOperatorAdminAccess,
+  hasOperatorReadAccess,
+  hasOperatorPairingAccess,
+} from "../app/operator-access.ts";
 import type {
   SidebarAttentionStoreOwner as StoreOwner,
   SidebarAttentionStoreSources,
 } from "../app/sidebar-attention-store.ts";
 import { t } from "../i18n/index.ts";
 import { registerSidebarAttentionEnglish } from "../i18n/locales/en-sidebar-attention.ts";
+import type { ChannelCapability } from "../lib/channels/index.ts";
 import type { listChatOutboxAttention } from "../lib/chat/outbox-attention.ts";
 import { subscribeChatOutboxAttentionChanges } from "../lib/chat/outbox-owner-registry.ts";
 import { subscribeStoredChatOutboxChanges } from "../lib/chat/outbox-store.ts";
@@ -20,6 +25,7 @@ import { readCompactCronInventory } from "../lib/cron/inventory-source.ts";
 import type { automationResetAttention } from "../lib/cron/reset-recovery.ts";
 import { formatCompactTokenCount } from "../lib/format.ts";
 import { isGatewayAvailable } from "../lib/gateway-availability.ts";
+import { isGatewayMethodAdvertised } from "../lib/gateway-methods.ts";
 import { modelAuthEventInvalidates } from "../lib/model-auth-request-state.ts";
 import {
   loadModelAuthStatus,
@@ -140,6 +146,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   #healthAttention: SidebarHealthAttention | null = null;
   #openClawIdReadGeneration = 0;
   #gatewayHealth?: SidebarGatewayHealth;
+  #channels?: ChannelCapability;
 
   constructor(
     private readonly sources: SidebarAttentionStoreSources,
@@ -161,6 +168,15 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
           this.#gatewayHealth?.refresh();
         } else if (event.event === "tick") {
           this.#gatewayHealth?.refresh();
+          void this.#refreshReef();
+        } else if (
+          event.event === "chat" &&
+          isRecord(event.payload) &&
+          event.payload.state === "final" &&
+          typeof event.payload.sessionKey === "string" &&
+          event.payload.sessionKey.includes(":reef:")
+        ) {
+          void this.#refreshReef();
         } else if (event.event === "openclawId.people.changed") {
           this.refreshOpenClawId();
         } else if (event.event === "cron") {
@@ -232,6 +248,10 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
             entry.dismissal.kind === "outbox" && this.#reviewedOutbox.has(entry.dismissal.signature)
           )),
     );
+  }
+
+  get reefReviews() {
+    return this.#channels?.state.reefReviews;
   }
 
   get hasFailedAutomation(): boolean {
@@ -319,6 +339,85 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     );
   }
 
+  #hasReef() {
+    const snapshot = this.sources.gateway.snapshot;
+    return (
+      snapshot.phase === "connected" &&
+      isGatewayMethodAdvertised(snapshot, "reef.reviews.list") &&
+      hasOperatorPairingAccess(snapshot.hello?.auth ?? null)
+    );
+  }
+
+  async #refreshReef() {
+    if (
+      !this.#hasReef() ||
+      document.visibilityState === "hidden" ||
+      !this.sources.acquireChannels
+    ) {
+      return;
+    }
+    if (!this.#channels) {
+      const { createChannelCapability } = await import("../lib/channels/index.ts");
+      if (this.#disposed || !this.#hasReef() || this.#channels) {
+        return;
+      }
+      this.#channels = this.sources.acquireChannels(createChannelCapability);
+      this.#stopSubscriptions.push(this.#channels.subscribe(this.onChange));
+    }
+    await this.#channels.refreshPairing({ background: true });
+  }
+
+  #reefEntries(): SidebarAttentionItem[] {
+    const state = this.#channels?.state;
+    if (!state || !this.#hasReef() || state.client !== this.sources.gateway.snapshot.client) {
+      return [];
+    }
+    const items: SidebarAttentionItem[] = [];
+    const approval = {
+      type: "attention",
+      category: "approvals",
+      severity: "warning",
+      requiresAction: true,
+      dismissal: null,
+      detail: "Reef",
+    } as const;
+    for (const request of state.pairingSnapshot?.requests ?? []) {
+      if (request.channel === "reef") {
+        items.push({
+          ...approval,
+          kind: "reefFriend",
+          icon: "users",
+          signature: request.requestId,
+          label: t("attention.reefFriend", { peer: request.senderId }),
+          arrivedAtMs: Date.parse(request.createdAt),
+          action: {
+            kind: "navigate",
+            routeId: "channels",
+            hash: "#channelsPage.pairingRequests." + request.requestId,
+          },
+        });
+      }
+    }
+    for (const review of state.reefReviews ?? []) {
+      items.push({
+        ...approval,
+        kind: "reefReview",
+        icon: "messageSquare",
+        signature: review.id,
+        label: t(
+          review.direction === "inbound" ? "attention.reefInbound" : "attention.reefOutbound",
+          { peer: review.peer },
+        ),
+        action: {
+          kind: "navigate",
+          routeId: "channels",
+          hash: "#channelsPage.reefReviews." + review.id,
+        },
+      });
+    }
+    return items;
+  }
+
   #buildEntries(): SidebarInboxEntry[] {
     const gateway = this.sources.gateway.snapshot;
     const now = Date.now();
@@ -399,6 +498,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     return buildSidebarInboxEntries({
       approvals: overlay.approvalQueue,
       attention: [
+        ...this.#reefEntries(),
         ...attention,
         ...(this.#gatewayHealth?.items() ?? []),
         ...automationOffers,
@@ -804,6 +904,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     this.#cronRetryAt = undefined;
     this.#scheduleHealthRefresh();
     this.#load();
+    void this.#refreshReef();
     this.refreshOpenClawId();
   }
 
@@ -811,6 +912,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     this.#scheduleHealthRefresh();
     if (document.visibilityState === "visible") {
       this.#gatewayHealth?.refresh();
+      void this.#refreshReef();
       this.refreshOpenClawId();
       this.onChange();
       if (this.#cronRefreshNeeded) {
