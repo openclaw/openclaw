@@ -15,8 +15,6 @@ openclaw-panel-loading-skeleton {
 
   p {
     margin: 0 0 12px;
-    font-size: 12px;
-    line-height: 1.5;
   }
 
   &[compact] {

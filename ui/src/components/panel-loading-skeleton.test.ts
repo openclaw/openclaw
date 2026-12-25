@@ -39,15 +39,29 @@ describe("panel presentations", () => {
     });
     const skeleton = view.container.querySelector<HTMLElement>("openclaw-panel-loading-skeleton")!;
     const viewport = skeleton.querySelector(".viewport");
-    view.update({ variant: "browser", label: "Reconnecting", compact: true, overlay: true });
+    view.update({
+      variant: "browser",
+      label: "Reconnecting",
+      showLabel: true,
+      compact: true,
+      overlay: true,
+    });
     expect(skeleton.querySelector(".viewport")).toBe(viewport);
     expect(skeleton.hasAttribute("compact")).toBe(true);
     expect(skeleton.hasAttribute("overlay")).toBe(true);
     expect(skeleton.getAttribute("aria-label")).toBe("Reconnecting");
-    view.update({ variant: "desktop", label: "Connecting", compact: false, overlay: false });
+    expect(skeleton.querySelector("p")?.textContent).toBe("Reconnecting");
+    view.update({
+      variant: "desktop",
+      label: "Connecting",
+      showLabel: true,
+      compact: false,
+      overlay: false,
+    });
     expect(skeleton.hasAttribute("compact")).toBe(false);
     expect(skeleton.hasAttribute("overlay")).toBe(false);
     expect(skeleton.querySelector(".skeleton")).toBeNull();
+    expect(skeleton.querySelector("p")).toBeNull();
     expect(skeleton.querySelector(".desktop-loading")?.textContent).toContain("Connecting");
     const spinner = skeleton.querySelector(".desktop-spinner");
     view.update({ variant: "desktop", label: "Authenticating", compact: true, overlay: false });
