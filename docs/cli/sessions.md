@@ -308,6 +308,11 @@ the configured local Gateway is not running. A failed remote connection exits wi
 an error and changes nothing local. Local cleanup refuses to run while a Gateway
 holds the state directory.
 
+If session removal fails, cleanup exits with a nonzero status. Check `partialError`
+in the JSON output for the cause and the number of confirmed removals. The
+incomplete store has no `applied` flag. A successful run with nothing to remove
+still reports `applied: true`.
+
 If usage stays above the target after cleanup, check file permissions and retry.
 Files that could not be deleted are not counted as freed.
 

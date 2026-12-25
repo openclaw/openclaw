@@ -31,6 +31,7 @@ export type SessionCleanupSummary = {
 
 export type SessionsCleanupFailure = {
   target: SessionStoreTarget;
+  summary?: SessionCleanupSummary;
   message: string;
   lifecycleCommitted: boolean;
 };
@@ -71,14 +72,16 @@ type SessionsCleanupAggregateResult = {
   stores: SessionCleanupSummary[];
 };
 
-type SessionsCleanupPartialResult = SessionsCleanupAggregateResult & {
-  partialError: SessionsCleanupPartialErrorDetail;
+export type SessionsCleanupResult = (SessionCleanupSummary | SessionsCleanupAggregateResult) & {
+  partialError?: SessionsCleanupPartialErrorDetail;
 };
 
-export type SessionsCleanupResult =
-  | SessionCleanupSummary
-  | (SessionsCleanupAggregateResult & { partialError?: never })
-  | SessionsCleanupPartialResult;
+function serializeSummary(summary: SessionCleanupSummary): SessionCleanupSummary {
+  const { path } = resolveSqliteTargetFromSessionStorePath(summary.storePath, {
+    agentId: summary.agentId,
+  });
+  return { ...summary, storePath: path };
+}
 
 export function serializeSessionCleanupResult(params: {
   mode: ResolvedSessionMaintenanceConfig["mode"];
@@ -86,35 +89,27 @@ export function serializeSessionCleanupResult(params: {
   summaries: SessionCleanupSummary[];
   failure?: SessionsCleanupFailure;
 }): SessionsCleanupResult {
-  const summaries = params.summaries.map((summary) => ({
-    ...summary,
-    storePath: resolveSqliteTargetFromSessionStorePath(summary.storePath, {
-      agentId: summary.agentId,
-    }).path,
-  }));
-  const [summary] = summaries;
-  if (summary && summaries.length === 1 && !params.failure) {
-    return summary;
+  const { failure } = params;
+  const summaries = params.summaries.map(serializeSummary);
+  if (failure?.summary) {
+    summaries.push(serializeSummary(failure.summary));
   }
-  return {
-    allAgents: true,
-    mode: params.mode,
-    dryRun: params.dryRun,
-    stores: summaries,
-    ...(params.failure
-      ? {
-          partialError: {
-            failingAgentId: params.failure.target.agentId,
-            failingStorePath: resolveSqliteTargetFromSessionStorePath(
-              params.failure.target.storePath,
-              { agentId: params.failure.target.agentId },
-            ).path,
-            message: params.failure.message,
-            lifecycleCommitted: params.failure.lifecycleCommitted,
-          },
-        }
-      : {}),
-  };
+  const [summary] = summaries;
+  const result: SessionsCleanupResult =
+    summary && summaries.length === 1 && (!failure || failure.summary)
+      ? summary
+      : { allAgents: true, mode: params.mode, dryRun: params.dryRun, stores: summaries };
+  if (failure) {
+    result.partialError = {
+      failingAgentId: failure.target.agentId,
+      failingStorePath: resolveSqliteTargetFromSessionStorePath(failure.target.storePath, {
+        agentId: failure.target.agentId,
+      }).path,
+      message: failure.message,
+      lifecycleCommitted: failure.lifecycleCommitted,
+    };
+  }
+  return result;
 }
 
 function isSessionCleanupSummary(value: unknown): value is SessionCleanupSummary {
@@ -145,16 +140,18 @@ function isSessionCleanupSummary(value: unknown): value is SessionCleanupSummary
 
 export function isSessionsCleanupPartialResult(
   value: unknown,
-): value is SessionsCleanupPartialResult {
+): value is SessionsCleanupResult & { partialError: SessionsCleanupPartialErrorDetail } {
   if (!isRecord(value) || !isRecord(value.partialError)) {
     return false;
   }
   return (
-    value.allAgents === true &&
-    (value.mode === "enforce" || value.mode === "warn") &&
-    typeof value.dryRun === "boolean" &&
-    Array.isArray(value.stores) &&
-    value.stores.every(isSessionCleanupSummary) &&
+    ("stores" in value
+      ? value.allAgents === true &&
+        (value.mode === "enforce" || value.mode === "warn") &&
+        typeof value.dryRun === "boolean" &&
+        Array.isArray(value.stores) &&
+        value.stores.every(isSessionCleanupSummary)
+      : isSessionCleanupSummary(value)) &&
     typeof value.partialError.failingAgentId === "string" &&
     typeof value.partialError.failingStorePath === "string" &&
     typeof value.partialError.message === "string" &&

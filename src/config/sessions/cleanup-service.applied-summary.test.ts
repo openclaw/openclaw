@@ -173,6 +173,39 @@ it.each(["age", "count"] as const)(
   },
 );
 
+it("reports committed removals when a later maintenance batch fails", async () => {
+  await withOpenClawTestState({}, async (state) => {
+    const run = await configuredCleanup(state, {
+      mode: "warn",
+      pruneAfter: "30d",
+      maxDiskBytes: false,
+    });
+    const storePath = path.join(state.sessionsDir(), "sessions.json");
+    const old = Date.now() - 31 * 24 * 60 * 60_000;
+    const scope = (index: number) => sessionScope(storePath, `hook:stale-${index}`);
+    setCleanupDeleteFault({
+      databasePath: resolveSqliteTargetFromSessionStorePath(storePath).path,
+      sessionId: scope(64).sessionId,
+      message: "refused stale session deletion",
+    });
+    for (let index = 0; index < 65; index++) {
+      const entry = scope(index);
+      replaceSessionEntrySync(entry, { sessionId: entry.sessionId, updatedAt: old + index });
+    }
+    const result = await run();
+    expect(activeCount(storePath)).toBe(1);
+    expect(loadSessionEntry(scope(64))).toBeDefined();
+    expect(result.appliedSummaries).toEqual([]);
+    expect(result.failure).toMatchObject({
+      lifecycleCommitted: true,
+      message: expect.stringContaining("refused stale session deletion"),
+      summary: { beforeCount: 65, afterCount: 1, pruned: 64, wouldMutate: true },
+    });
+    expect(result.failure?.message).toContain("64 of 65");
+    expect(result.failure?.summary?.applied).toBeUndefined();
+  });
+});
+
 it("skips protected conversations and restores usable history under continuing cap pressure", async () => {
   await withOpenClawTestState({}, async (state) => {
     const storePath = path.join(state.sessionsDir(), "sessions.json");
