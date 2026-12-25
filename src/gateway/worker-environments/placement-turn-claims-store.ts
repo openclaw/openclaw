@@ -218,7 +218,8 @@ export function createPlacementTurnClaimWorkerOps(runtime: {
                   command.type === "placementTurns.claim" ||
                     command.type === "placementTurns.release" ||
                     command.type === "placementTurns.releaseIfOwned" ||
-                    command.type === "placementTurns.claimReclaimResult" ||
+                    (command.type === "placementTurns.claimReclaimResult" &&
+                      command.input.resumeFailedGeneration === undefined) ||
                     command.type === "placementTurns.claimMutationResult" ||
                     command.type === "placementTurns.completeResult" ||
                     command.type === "placementTurns.cancelResult",
@@ -455,11 +456,17 @@ export function createPlacementTurnClaimWorkerOps(runtime: {
       input: Parameters<Claims["claimReclaimWorkspaceResult"]>[0],
       beforePublish?: (claim: WorkerSessionTurnClaim) => void,
       assertCurrent?: () => void,
+      resumeFailedGeneration?: number,
     ) {
       const receipt = await execute(
         {
           type: "placementTurns.claimReclaimResult",
-          input: { claim: input, gatewayInstanceId: runtime.instanceId, nowMs: runtime.now?.() },
+          input: {
+            claim: input,
+            resumeFailedGeneration,
+            gatewayInstanceId: runtime.instanceId,
+            nowMs: runtime.now?.(),
+          },
         },
         assertCurrent,
         undefined,

@@ -297,7 +297,8 @@ function resolveReplyMessageInjectionRejection(params: {
   const directTurn = operationState.turnKind === "direct";
   if (
     directTurn &&
-    (params.inboundAudio || hasInboundAudio({ media: params.options?.media })) &&
+    (hasInboundAudio({ media: params.options?.media }) ||
+      (params.inboundAudio && backend?.kind === "cli")) &&
     !promptInputMedia(params.options).audio
   ) {
     return { reason: "audio_input_unsupported" };

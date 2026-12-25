@@ -1,13 +1,12 @@
 import { For, createSignal } from "solid-js";
-import "../../../components/modal-dialog.tsx";
-import { registerChatUnsentEnglish } from "../../../i18n/locales/en-chat-unsent.ts";
+import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import { copyToClipboard } from "../../../lib/clipboard.ts";
 import { downloadBlobFile } from "../../../lib/download.ts";
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
 import { getChatAttachmentBlob } from "../attachment-payload-store.ts";
 import type { PrivateComposerDraft } from "./private-composer-recovery-dialog.tsx";
 
-registerEnglishCatalog(registerChatUnsentEnglish);
+registerEnglishCatalog(registerChatComposerEnglish);
 
 export function PrivateComposerRecoveryDialog(
   props: PrivateComposerDraft & { finish: (discard: boolean) => void },
@@ -16,10 +15,8 @@ export function PrivateComposerRecoveryDialog(
   let keepButton!: HTMLButtonElement;
   const [error, setError] = createSignal<"copyFailed" | "attachmentUnavailable">();
   const current = () => !props.signal.aborted && props.isCurrent();
-  const queued = () => props.source === "queue";
-  const title = () => t(queued() ? "chat.queue.memoryOnlyTitle" : "chat.privateDraftReload.title");
-  const description = () =>
-    t(queued() ? "chat.queue.memoryOnlyDescription" : "chat.privateDraftReload.description");
+  const title = () => props.labels?.title ?? t("chat.privateDraftReload.title");
+  const description = () => props.labels?.description ?? t("chat.privateDraftReload.description");
   const copyText = async () => {
     if (!current()) {
       props.finish(false);
@@ -48,9 +45,7 @@ export function PrivateComposerRecoveryDialog(
         {props.text && (
           <>
             <label class="field">
-              <span>
-                {t(queued() ? "chat.queue.memoryOnlyText" : "chat.privateDraftReload.text")}
-              </span>
+              <span>{props.labels?.text ?? t("chat.privateDraftReload.text")}</span>
               <textarea readonly rows="6" value={props.text} />
             </label>
             <button type="button" class="btn" onClick={() => void copyText()}>
@@ -101,7 +96,7 @@ export function PrivateComposerRecoveryDialog(
             {t("chat.privateDraftReload.keep")}
           </button>
           <button type="button" class="btn danger" onClick={() => props.finish(current())}>
-            {t(queued() ? "chat.queue.memoryOnlyDiscard" : "chat.privateDraftReload.discard")}
+            {props.labels?.discard ?? t("chat.privateDraftReload.discard")}
           </button>
         </openclaw-modal-actions>
       </section>

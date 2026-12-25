@@ -317,6 +317,39 @@ describe("Codex Code Mode nested OpenClaw tools", () => {
     ]);
   });
 
+  it("settles only pending scripts on local yield and preserves unrelated failures", async () => {
+    const projector = await h.createProjector();
+    for (const id of ["first", "second", "late"]) {
+      await startCell(projector, id);
+    }
+    const yieldCall = { callId: nestedId(0), tool: "sessions_yield", arguments: {} };
+    projector.recordDynamicToolCall(yieldCall);
+    projector.recordDynamicToolCall({ callId: nestedId(1), tool: "exec", arguments: {} });
+    projector.recordDynamicToolResult({ ...yieldCall, success: true, contentItems: [] });
+    projector.locallyReleasedYieldCallId = yieldCall.callId;
+    await raw(projector, {
+      type: "custom_tool_call_output",
+      call_id: "late",
+      output: cellOutput("failed", "Script error"),
+    });
+
+    expect(toolCalls(projector)).toContainEqual({
+      id: yieldCall.callId,
+      name: yieldCall.tool,
+      parent: undefined,
+    });
+    expect(toolResults(projector)).toMatchObject([
+      { toolCallId: yieldCall.callId, isError: false },
+      { toolCallId: "late", isError: true },
+      ...["first", "second"].map((toolCallId) => ({
+        toolCallId,
+        details: { status: "interrupted", reason: "sessions_yield" },
+        __openclaw: { toolOutput: { outcome: "unknown" } },
+      })),
+      { toolCallId: nestedId(1), isError: true, details: { reason: "missing_tool_result" } },
+    ]);
+  });
+
   it("stops linking once the cell has returned", async () => {
     const projector = await h.createProjector();
     await startCell(projector);

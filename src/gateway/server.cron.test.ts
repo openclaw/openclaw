@@ -82,7 +82,9 @@ vi.mock("../cron/delivery.js", async () => {
   return { ...actual, sendCronAnnouncePayloadStrict: sendCronAnnouncePayloadStrictMock };
 });
 
-installGatewayTestHooks({ scope: "suite" });
+// Each case starts its own Gateway. Reusing its database path could pair a
+// previous case's still-open SQLite sidecars with a new state database.
+installGatewayTestHooks();
 let cronSuiteTempRoot: string;
 let cronSuiteCaseId = 0;
 let caseDir: string;

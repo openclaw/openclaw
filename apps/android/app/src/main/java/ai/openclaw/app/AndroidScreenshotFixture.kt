@@ -1063,7 +1063,7 @@ internal object AndroidScreenshotFixture {
     session("agent:main:subagent:$key", label, 1_783_555_320_000).forEach { (field, value) -> put(field, value) }
     put("parentSessionKey", JsonPrimitive(parentKey))
     put("spawnedBy", JsonPrimitive(parentKey))
-    put("swarmGroupId", JsonPrimitive("swarm:$parentKey:research"))
+    put("swarmGroupId", JsonPrimitive("research"))
     put("swarmPhase", JsonPrimitive("Research"))
     put("swarmPhaseRank", JsonPrimitive(0))
     put("swarmLog", JsonPrimitive("Comparing labor, education, health, trust, and media signals."))

@@ -9,9 +9,10 @@ export function getSkillMocks() {
   return skillMocks;
 }
 
-vi.mock("../../../skills/runtime/env-overrides.js", () => ({
-  applySkillEnvOverrides: () => () => {},
-  applySkillEnvOverridesFromSnapshot: () => () => {},
+vi.mock("../../../skills/runtime/env-overrides.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../skills/runtime/env-overrides.js")>()),
+  resolveSkillEnv: () => ({}),
+  resolveSkillEnvFromSnapshot: () => ({}),
 }));
 
 vi.mock("../../../skills/loading/workspace-skill-prompt.js", async (importOriginal) => ({

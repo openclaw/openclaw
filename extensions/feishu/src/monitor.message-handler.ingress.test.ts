@@ -588,9 +588,10 @@ describe("Feishu durable ingress debounce lifecycle", () => {
       vi.setSystemTime(beyondAttempt.lastAttemptAt + 1_000);
       await expectBackoff(4);
     } finally {
+      vi.useRealTimers();
+      await closeOpenClawStateDatabaseAsync();
       closeOpenClawStateDatabaseForTest();
       await fs.rm(stateDir, { recursive: true, force: true });
-      vi.useRealTimers();
     }
   });
 });

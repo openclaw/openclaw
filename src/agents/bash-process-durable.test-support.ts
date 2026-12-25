@@ -60,7 +60,7 @@ import {
   startDurableExecProcess,
 } from "./bash-process-durable.js";
 import { launchdDurableSupervisor } from "./bash-process-launchd.js";
-import { readBackgroundProcesses } from "./bash-process-observation.js";
+import { readBackgroundProcesses, stopBackgroundProcess } from "./bash-process-observation.js";
 import {
   getSession,
   getFinishedSession,
@@ -690,6 +690,40 @@ void it("keeps a stopped and cleared durable process gone across restart", async
   });
 });
 
+void it(
+  "ends a refused stop unconfirmed and lets Stop try again after a restart",
+  { timeout: 20_000 },
+  async (t) => {
+    await scenario(async (state) => {
+      await initializeDurableProcesses();
+      const { id } = await launch(state, false);
+      const scope = { agentId: "main", scopeKeys: [sessionKey] };
+      await getSession(id)!.durable!.observe();
+      assert.ok(getSession(id)!.pid);
+      const refused = t.mock.method(systemdDurableSupervisor, "stop", async () => {
+        throw new Error("user manager unreachable");
+      });
+      await assert.rejects(
+        stopSessionExecProcesses([sessionKey], () => {}),
+        /still draining$/,
+      );
+      refused.mock.restore();
+      const stoppable = { status: "running", canStop: true };
+      assert.partialDeepStrictEqual(readBackgroundProcesses(scope).processes[0], stoppable);
+
+      await disposeDurableProcesses();
+      resetProcessRegistryForTests();
+      await initializeDurableProcesses();
+      const [row] = readBackgroundProcesses(scope).processes;
+      assert.partialDeepStrictEqual(row, stoppable);
+
+      assert.deepEqual(stopBackgroundProcess(scope, row!), { requested: true });
+      await waitForExecSession(getSession(id)!);
+      assert.equal(readBackgroundProcesses(scope).processes[0]?.status, "killed");
+    });
+  },
+);
+
 void it("records a downtime exit as one display-only session result", async () => {
   await scenario(async (state, managerFile) => {
     await initializeDurableProcesses();
@@ -868,13 +902,17 @@ void it("reports each wake-armed ordinary command a restart lost, once, with wha
       const crashed = await ordinary("sleep 30");
       await delay(5);
       const stopped = await ordinary("sleep 30");
-      const unobserved = (id: string, key: string, sandboxContainerName?: string) => {
+      const unobserved = (
+        id: string,
+        key: string,
+        facts?: Pick<ProcessSession, "sandboxContainerName" | "mcpTask">,
+      ) => {
         const session = createProcessSession({
           id,
           command: "sleep 30",
           agentId: "main",
           sessionKey: key,
-          sandboxContainerName,
+          ...facts,
           startedAt: Date.now(),
           cleanupMs: 60_000,
           maxOutputChars: 8_000,
@@ -893,7 +931,13 @@ void it("reports each wake-armed ordinary command a restart lost, once, with wha
         markBackgrounded(session);
         return session;
       };
-      const sandboxed = unobserved("sandboxed-waiter", sessionKey, "sandbox-container");
+      const sandboxed = unobserved("sandboxed-waiter", sessionKey, {
+        sandboxContainerName: "sandbox-container",
+      });
+      await delay(5);
+      const mcpJob = unobserved("mcp-waiter", sessionKey, {
+        mcpTask: true,
+      });
       unobserved("incognito-waiter", "agent:main:dashboard:incognito-waiter");
       setExitWakeRecorder(undefined);
       await stop(crashed);
@@ -905,9 +949,10 @@ void it("reports each wake-armed ordinary command a restart lost, once, with wha
           { id: crashed.id, kind: "ordinary", sessionKey, command: "Background exec" },
           { id: stopped.id, kind: "ordinary", sessionKey, command: "Background exec" },
           { id: sandboxed.id, kind: "ordinary", sandboxed: true, sessionKey },
+          { id: mcpJob.id, kind: "ordinary", mcpTask: true, sessionKey },
         ],
       );
-      assert.equal((await store.list()).length, 3);
+      assert.equal((await store.list()).length, 4);
       resetProcessRegistryForTests();
       const suspended = tryBeginGatewaySuspendAdmission(() => {});
       assert.ok(suspended?.commit());
@@ -960,6 +1005,19 @@ void it("reports each wake-armed ordinary command a restart lost, once, with wha
         );
         assert.match(await notice(stopped), /was stopped when the Gateway shut down/);
         assert.match(await notice(sandboxed), /It may still be running/);
+        const savedNotices = async () =>
+          JSON.stringify(
+            await listSessionPendingInputs({ agentId: "main", sessionKey, sessionId }),
+          );
+        for (let i = 0; i < 1_000 && !(await savedNotices()).includes('"mcpTask":true'); i++) {
+          await delay(10);
+        }
+        assert.match(await savedNotices(), /MCP job .* may have finished it/);
+        assert.match(await savedNotices(), /"mcpTask":true/);
+        for (let i = 0; i < 1_000 && getFinishedSession(mcpJob.id); i++) {
+          await delay(10);
+        }
+        assert.equal(getFinishedSession(mcpJob.id), undefined);
         assert.equal(
           peekSystemEventEntries(sessionKey).filter(
             (event) => event.contextKey === "exec:unrelated-process",
