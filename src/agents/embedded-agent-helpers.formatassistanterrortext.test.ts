@@ -1,4 +1,5 @@
 import { projectProviderError } from "@openclaw/ai/internal/shared";
+import * as fc from "fast-check";
 import { APIError } from "openai/core/error";
 import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
 import { describe, expect, it } from "vitest";
@@ -290,6 +291,99 @@ describe("formatAssistantErrorText", () => {
       }
     },
   );
+
+  it.each([
+    ['{"effort":"high"}', "low."],
+    [
+      JSON.stringify({ value: { text: '}"', trace: "Supported values are: medium." } }),
+      '["low", "medium"].',
+    ],
+    [JSON.stringify(["Supported values are: medium.", { effort: "high" }]), "low."],
+    [JSON.stringify(["Supported values are: medium.", "high"]), "low."],
+    ['[1,"Supported values are: medium. PRIVATE_TRACE"] or {"effort":"high"}', "low."],
+    ['{"effort":"high"} or {"effort":"max"}', "low."],
+  ])("reads an effort offer outside the rejected value %s", (value, offer) => {
+    const message = "Unsupported value " + value + ". Supported values are: " + offer;
+    const error = { param: "reasoning.effort", type: "invalid_request_error", message };
+    const provider = Object.assign(new Error("400 " + message), { status: 400, body: { error } });
+    const projected = projectProviderError(provider);
+    const assistant = makeAssistantMessageFixture(projected);
+    const saved = structuredClone(assistant);
+    for (const failure of [
+      captureApiRejection(provider.message, provider, projected),
+      captureApiRejection(projected.errorMessage, assistant),
+      captureApiRejection(projected.errorMessage, saved),
+    ]) {
+      expect(pickFallbackThinkingLevel({ ...failure, attempted: new Set(["high"]) })).toBe("low");
+    }
+    for (const text of [
+      formatUserFacingAssistantErrorText(assistant),
+      renderRecordedAssistantFailureCopy(saved),
+    ]) {
+      expect(text).toContain("Unsupported value");
+      expect(text).toMatch(/Supported values are.*low/);
+      expect(text).not.toMatch(/trace|effort|\/think/i);
+    }
+    expect(
+      renderRecordedAssistantFailureCopy(saved, { includeRawFormatDetails: false }),
+    ).not.toContain("Unsupported value");
+  });
+
+  it("ignores retry instructions anywhere inside a rejected input", () => {
+    fc.assert(
+      fc.property(fc.jsonValue({ maxDepth: 3 }), fc.boolean(), (value, array) => {
+        const trace = "Reasoning is required. Supported values are: medium.";
+        const quoted = JSON.stringify(array ? [value, trace] : { value, trace });
+        const pick = (suffix: string) =>
+          pickFallbackThinkingLevel({
+            rejection: {
+              param: "reasoning.effort",
+              message: "Unsupported value " + quoted + suffix,
+            },
+            attempted: new Set(["high"]),
+          });
+        expect(pick(".")).toBeUndefined();
+        expect(pick(". Supported values are: low.")).toBe("low");
+      }),
+      { numRuns: 100, seed: 25122026 },
+    );
+  });
+
+  it("uses a plain list after a quoted value only while the offer is visible", () => {
+    const message = 'Unsupported value {"effort":"high"}. Supported values are: [low, medium].';
+    const error = { param: "reasoning.effort", message };
+    const attempted = new Set<"high">(["high"]);
+    expect(pickFallbackThinkingLevel({ rejection: error, attempted })).toBe("low");
+    const cause = Object.assign(new Error("400 " + message), { status: 400, body: { error } });
+    const projected = projectProviderError(cause);
+    expect(projected.errorMessage).not.toContain("Supported values");
+    expect(
+      pickFallbackThinkingLevel({
+        ...captureApiRejection(cause.message, cause, projected),
+        attempted,
+      }),
+    ).toBeUndefined();
+  });
+
+  it("keeps quoted data and incomplete values out of retry decisions", () => {
+    const offer = "Supported values are: low.";
+    for (const message of [
+      'Invalid choice {"text":"Reasoning is required."}.',
+      'Unsupported value {"trace":"' + offer + '"}.',
+      'Invalid value {"field":1} then {"trace":"' + offer,
+      'Invalid value {"field":oops}. ' + offer,
+      'Invalid choice ["' + offer,
+      'Invalid choice {"status":503,"message":"Overloaded"}. ' + offer,
+      'Error: {"error":{"param":"reasoning.summary","message":"' + offer + '"}}',
+    ]) {
+      expect(
+        pickFallbackThinkingLevel({
+          rejection: { param: "reasoning.effort", message },
+          attempted: new Set(["high"]),
+        }),
+      ).toBeUndefined();
+    }
+  });
 
   it("does not turn an explanation of the selected field into a separate effort offer", () => {
     const param = "reasoning.effort";

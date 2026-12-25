@@ -1,3 +1,6 @@
+import { extractBalancedJsonFragments } from "@openclaw/normalization-core";
+import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   extractErrorHttpStatus,
   isNonValidationStatus,
@@ -112,9 +115,53 @@ function isValidationLabel(value: string) {
   return VALIDATION_HEADER_RE.test(label) || /^(?:bad|invalid) request(?: error)?$/iu.test(label);
 }
 
-export function stripValidationHeader(value: string): string {
+export function readValidationContent(
+  value: string,
+  purpose: "validation" | "detail" = "validation",
+): string {
   const start = value.search(/[{[<]/u);
-  return start > 0 && isValidationLabel(value.slice(0, start)) ? value.slice(start) : value;
+  if (start <= 0) {
+    return value;
+  }
+  if (isValidationLabel(value.slice(0, start))) {
+    return value.slice(start);
+  }
+  if (purpose === "detail" || !value.includes('"') || parseApiErrorInfo(value, "rejection")) {
+    return value;
+  }
+
+  // Quoted inputs can contain apparent offers. Keep only the surrounding
+  // prose and a provider's actual list of alternatives for retry and display.
+  let prose = "";
+  let offset = 0;
+  for (const { json, startIndex, endIndex } of extractBalancedJsonFragments(value)) {
+    // Numeric paths like messages[0] and plain lists like [low, medium]
+    // have no quoted data. An array starting with a number still can.
+    if (!json.includes('"')) {
+      continue;
+    }
+    const prefix = value.slice(offset, startIndex);
+    const data = safeParseJson(json);
+    if (
+      !Array.isArray(data) &&
+      (!isRecord(data) ||
+        "error" in data ||
+        "attempts" in data ||
+        ("message" in data &&
+          ["param", "type", "code", "status", "statusCode"].some((key) => key in data)))
+    ) {
+      return "";
+    }
+    const offered =
+      Array.isArray(data) &&
+      /supported values(?: are)?:\s*$/iu.test(prefix) &&
+      data.every((item) => typeof item === "string" && /^[\w.-]+$/u.test(item));
+    prose += prefix + (offered ? json : "[omitted]");
+    offset = endIndex + 1;
+  }
+  // A clipped fragment may hide a closing quote or a later attempt.
+  const tail = value.slice(offset);
+  return /\{\s*"|\[[^[\]]*"/u.test(tail) ? "" : prose + tail;
 }
 
 function isItemConflict(code?: string, message?: string) {
@@ -148,16 +195,15 @@ export function selectProviderRejection(
   body = "",
 ): ProviderRejection {
   const raw = stripRetryTiming(failure.message?.trim() ?? "");
-  function classifySelected(rejection: ApiRejection["rejection"]): SelectedProviderRejection {
+  function classifySelected(
+    rejection: ApiRejection["rejection"],
+    message = rejection?.message ?? raw,
+  ): SelectedProviderRejection {
     return {
       kind: "selected",
       message: failure.message ?? "",
-      rejection,
-      thinking: classifyThinkingRejection(
-        rejection?.message ?? raw,
-        rejection,
-        rejectionLabels(failure, rejection),
-      ),
+      rejection: rejection && { ...rejection, message },
+      thinking: classifyThinkingRejection(message, rejection, rejectionLabels(failure, rejection)),
     };
   }
 
@@ -177,10 +223,13 @@ export function selectProviderRejection(
     if (isItemConflict(selected ? selected.code : failure.errorCode, headline)) {
       return { kind: "item-conflict" };
     }
-    const content = stripValidationHeader(headline);
+    const content = readValidationContent(headline);
     // A quoted object, even a truncated one, is not a plain-text offer.
     // Keep a specific outer field authoritative without scanning its trace.
     const inline = /^[{[<]|\{\s*"/u.test(content);
+    if (!inline && content !== headline) {
+      return specific ? { ...specific, explanation: content } : classifySelected(selected, content);
+    }
     if (!inline && (selected || !/^[{[<]/u.test(body))) {
       break;
     }
@@ -191,7 +240,7 @@ export function selectProviderRejection(
     if (selected?.param && !isThinkingParentField(selected.param)) {
       // A complete child may explain the same field, never offer a new
       // effort. Without a field, require a recognized error envelope.
-      specific ??= classifySelected({ ...selected, message: "" });
+      specific ??= classifySelected(selected, "");
       if (
         !detail ||
         (detail.param

@@ -40,7 +40,7 @@ import {
   MAX_PROVIDER_ERROR_DEPTH,
   selectProviderRejection,
   type SelectedProviderRejection,
-  stripValidationHeader,
+  readValidationContent,
 } from "../embedded-agent-helpers/thinking-rejection.js";
 import { MODEL_REQUEST_POLICY_DENIED_TEXT } from "../harness/errors.js";
 import { failoverReasonFromClassification } from "./classification-rules.js";
@@ -290,15 +290,18 @@ type FailureCopyOptions = {
   includeRawFormatDetails?: boolean;
 };
 
-function readProviderErrorMessage(raw: string, stripErrorPrefix = true): string {
+function readProviderErrorMessage(
+  raw: string,
+  purpose: "validation" | "detail" = "validation",
+): string {
   const trimmed = raw.trim();
   const normalized =
     extractErrorHttpStatus(trimmed)?.rest ??
-    (stripErrorPrefix ? trimmed.replace(ERROR_PREFIX_RE, "").trim() : trimmed);
+    (purpose === "validation" ? trimmed.replace(ERROR_PREFIX_RE, "").trim() : trimmed);
   let candidate = extractErrorHttpStatus(normalized)?.rest ?? normalized;
   for (let depth = 0; depth <= MAX_PROVIDER_ERROR_DEPTH; depth++) {
     const content = extractErrorHttpStatus(candidate)?.rest ?? candidate;
-    candidate = stripValidationHeader(content);
+    candidate = readValidationContent(content, purpose);
     if (depth === MAX_PROVIDER_ERROR_DEPTH) {
       break;
     }
@@ -421,7 +424,7 @@ export function appendProviderErrorDetail(
         ? undefined
         : shared
           ? parseApiErrorInfo(raw)?.message
-          : readProviderErrorMessage(raw, false);
+          : readProviderErrorMessage(raw, "detail");
   return appendSanitizedErrorDetail(copy, message, shared);
 }
 
