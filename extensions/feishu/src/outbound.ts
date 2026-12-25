@@ -60,6 +60,7 @@ import {
   createFeishuReplyDeliveryResult,
   type FeishuReplyDeliverySource,
 } from "./reply-delivery-result.js";
+import { registerFeishuQuestionCardDelivery } from "./question-delivery.js";
 import { withFeishuSendContext } from "./send-context.js";
 import {
   chunkFeishuCardMarkdown,
@@ -485,19 +486,22 @@ export const feishuOutbound: ChannelOutboundAdapter = withFeishuOutboundSendCont
             replyToId,
             threadId: ctx.threadId,
           });
-          return attachChannelToResult(
-            "feishu",
-            toFeishuOutboundResult(
-              await sendCardFeishu({
-                cfg: ctx.cfg,
-                to: ctx.to,
-                card,
-                replyToMessageId,
-                replyInThread,
-                accountId: ctx.accountId ?? undefined,
-              }),
-            ),
-          );
+          const result = await sendCardFeishu({
+            cfg: ctx.cfg,
+            to: ctx.to,
+            card,
+            replyToMessageId,
+            replyInThread,
+            accountId: ctx.accountId ?? undefined,
+          });
+          await registerFeishuQuestionCardDelivery({
+            cfg: ctx.cfg,
+            accountId: ctx.accountId ?? undefined,
+            payload,
+            card,
+            result,
+          });
+          return attachChannelToResult("feishu", toFeishuOutboundResult(result));
         },
       });
     }
@@ -542,7 +546,7 @@ export const feishuOutbound: ChannelOutboundAdapter = withFeishuOutboundSendCont
           },
           finalize: async () => {
             const { replyToMessageId, replyInThread } = nextReplyMode();
-            return await sendCardFeishu({
+            const result = await sendCardFeishu({
               cfg: ctx.cfg,
               to: ctx.to,
               card,
@@ -550,6 +554,14 @@ export const feishuOutbound: ChannelOutboundAdapter = withFeishuOutboundSendCont
               replyInThread,
               accountId: ctx.accountId ?? undefined,
             });
+            await registerFeishuQuestionCardDelivery({
+              cfg: ctx.cfg,
+              accountId: ctx.accountId ?? undefined,
+              payload,
+              card,
+              result,
+            });
+            return result;
           },
         }),
       ),
