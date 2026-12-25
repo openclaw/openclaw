@@ -40,7 +40,8 @@ export async function findTalkConsultReply(
   }
   // End Talk removes the live caption. Only a reply Chat can show may replace it.
   return findSavedAssistantTranscriptReply(messages, runId, answer, (message) => {
-    const displayed = projectChatDisplayMessage(message);
+    // Match the full bounded result. The normal Chat preview can omit the distinguishing tail.
+    const displayed = projectChatDisplayMessage(message, { maxChars: maxBytes });
     const text = extractAssistantPhaseText(omitAssistantFallbackText(displayed));
     return text && stripAssistantInternalScaffolding(text).trim() ? text : undefined;
   });

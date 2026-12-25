@@ -249,6 +249,20 @@ describe("spoken copy of a consult reply", () => {
     },
   );
 
+  it("matches the full saved answer beyond the Chat preview before binding speech", async () => {
+    const { appendConsultReply, scope } = await prepareConsultTurn("voice-consult-long", true);
+    const prefix = "News ".repeat(2399);
+    const text = prefix + "Paris";
+    const messageId = appendConsultReply(text, runId);
+    await expect(
+      findTalkConsultReply(scope, runId, { text: prefix + "Tokyo" }),
+    ).resolves.toBeUndefined();
+    const bound = await findTalkConsultReply(scope, runId, { text });
+    expect(bound?.id).toBe(messageId);
+    expect(bound?.text).toBe(text);
+    await expect(findTalkConsultReply(scope, runId, { messageId })).resolves.toEqual(bound);
+  });
+
   it("binds the saved answer before speech, never an earlier update from its run", async () => {
     const { appendConsultReply, scope } = await prepareConsultTurn("voice-consult-answer");
     const messageId = appendConsultReply(reply, runId);
