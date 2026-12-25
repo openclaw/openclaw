@@ -27,7 +27,7 @@ export type RealtimeTalkTranscript = {
   role: "user" | "assistant";
   text: string;
   final: boolean;
-  textMode?: "verbatim" | "snapshot";
+  textMode?: "verbatim" | "snapshot" | "standalone";
   itemId?: string;
   transcriptId?: string;
   order?: number;

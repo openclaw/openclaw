@@ -532,7 +532,7 @@ export function projectTranscriptIndex(
         }
       }
       for (const part of parts) {
-        if (part.kind === "notice" && part.entryId) {
+        if ((part.kind === "notice" || part.kind === "divider") && part.entryId) {
           messageRowKeysById.set(part.entryId, item.key);
         } else if (part.kind === "stream-run") {
           for (const stream of part.parts) {

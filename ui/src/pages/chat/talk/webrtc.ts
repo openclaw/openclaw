@@ -366,6 +366,20 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
         if (role === "user" || role === "assistant") {
           const turnId =
             event.turn?.id ?? (role === "assistant" ? this.assistantTurn?.id : undefined);
+          if (role === "assistant" && this.assistantTurn?.id && turnId !== this.assistantTurn.id) {
+            // A late final belongs to its own history entry. It must not end
+            // the current readback or switch the call back to listening.
+            const text = event.turn?.transcript;
+            if (typeof text === "string" && text.trim()) {
+              this.ctx.callbacks.onTranscript?.({
+                role,
+                text,
+                final: true,
+                textMode: "standalone",
+              });
+            }
+            return;
+          }
           this.emitTranscript(role, event.turn?.transcript, true, turnId, "snapshot");
           if (this.closed) {
             return;
