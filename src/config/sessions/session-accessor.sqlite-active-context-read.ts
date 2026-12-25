@@ -24,8 +24,8 @@ import type {
   TranscriptEvent,
 } from "./session-accessor.sqlite-contract.js";
 import {
+  iterateForkCodeModeStoreRows,
   iterateUnindexedForkRows,
-  readForkCodeModeStoreRows,
   readLastCompletedForkCut,
 } from "./session-accessor.sqlite-parent-fork-read.js";
 import {
@@ -543,7 +543,7 @@ export function createSessionTranscriptActiveContextReader(
       }
     }
     if (forkFrom) {
-      for (const row of readForkCodeModeStoreRows(projection, fence?.beforeRawSeq)) {
+      for (const row of iterateForkCodeModeStoreRows(projection, fence?.beforeRawSeq)) {
         settings.push(row);
       }
     }

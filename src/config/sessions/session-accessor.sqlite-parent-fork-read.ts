@@ -1,7 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { sql } from "kysely";
 import { CODE_MODE_STORE_CUSTOM_TYPE } from "../../agents/code-mode-session-store-replay.js";
-import { jsonPathValue } from "../../infra/database-engine/json-values.js";
 import { iterateSqliteQuerySync } from "../../infra/kysely-sync.js";
 import {
   readSnapshotEventRows,
@@ -14,7 +12,7 @@ import { transcriptEventHeaderReadBytesSql } from "./session-transcript-read-byt
 import {
   readTranscriptPayload,
   transcriptEventModelNavigationSql,
-  transcriptEventResetNavigationSql,
+  transcriptPredicateSql,
 } from "./transcript-payload.js";
 
 export type ActiveContextCut = { beforeRawSeq: number; leafId: string | null };
@@ -63,69 +61,65 @@ export function readLastCompletedForkCut(
   return { beforeRawSeq: 0, leafId: null };
 }
 
-export function iterateUnindexedForkRows(
+export function* iterateUnindexedForkRows(
   projection: CurrentTranscriptProjection,
   type: string,
   beforeRawSeq?: number,
 ) {
   const { db } = projection.database;
-  const navigation = transcriptEventModelNavigationSql(db, "event");
-  return iterateSqliteQuerySync(
+  const storedType = transcriptPredicateSql(db, "navigation_last_type", "event");
+  for (const row of iterateSqliteQuerySync(
     db,
     selectActiveTranscriptEventRows(projection.database)
       .select([
         "event.seq",
         transcriptEventHeaderReadBytesSql("event").as("serialized_bytes"),
-        navigation.as("navigation_json"),
+        transcriptEventModelNavigationSql(db, "event").as("navigation_json"),
       ])
       .where("active.session_id", "=", projection.resolved.sessionId)
-      .where(jsonPathValue(db, navigation, sql.lit("$.type")), "=", type)
+      .where((eb) => eb.or([eb(storedType, "is", null), eb(storedType, "=", type)]))
       .$if(beforeRawSeq !== undefined, (query) =>
         query.where("active.event_seq", "<", beforeRawSeq!),
       )
       .orderBy("active.active_position", "desc"),
-  );
+  )) {
+    if (asOptionalRecord(JSON.parse(row.navigation_json))?.type === type) {
+      yield row;
+    }
+  }
 }
 
-export function readForkCodeModeStoreRows(
+export function* iterateForkCodeModeStoreRows(
   projection: CurrentTranscriptProjection,
   beforeRawSeq?: number,
-): Array<{ seq: number; serialized_bytes: number }> {
+): Generator<{ seq: number; serialized_bytes: number }> {
   const { db } = projection.database;
-  if (projection.hasUnindexedPrefix) {
-    return Array.from(iterateUnindexedForkRows(projection, "custom", beforeRawSeq))
-      .filter(
-        (row) =>
-          asOptionalRecord(JSON.parse(row.navigation_json))?.customType ===
-          CODE_MODE_STORE_CUSTOM_TYPE,
-      )
-      .map((row) => ({ seq: row.seq, serialized_bytes: row.serialized_bytes + 1 }));
-  }
-  return Array.from(
-    iterateSqliteQuerySync(
-      db,
-      selectActiveTranscriptIdentityRows(projection.database)
-        .innerJoin("transcript_events as event", (join) =>
-          join
-            .onRef("event.session_id", "=", "identity.session_id")
-            .onRef("event.seq", "=", "identity.seq"),
-        )
-        .select(["identity.seq", transcriptEventHeaderReadBytesSql("event").as("serialized_bytes")])
-        .where("identity.session_id", "=", projection.resolved.sessionId)
-        .where("identity.event_type", "=", "custom")
-        .where(
-          jsonPathValue(
-            db,
-            transcriptEventResetNavigationSql(db, "event"),
-            sql.lit("$.customType"),
+  const rows = projection.hasUnindexedPrefix
+    ? iterateUnindexedForkRows(projection, "custom", beforeRawSeq)
+    : iterateSqliteQuerySync(
+        db,
+        selectActiveTranscriptIdentityRows(projection.database)
+          .innerJoin("transcript_events as event", (join) =>
+            join
+              .onRef("event.session_id", "=", "identity.session_id")
+              .onRef("event.seq", "=", "identity.seq"),
+          )
+          .select([
+            "identity.seq",
+            transcriptEventHeaderReadBytesSql("event").as("serialized_bytes"),
+            transcriptEventModelNavigationSql(db, "event").as("navigation_json"),
+          ])
+          .where("identity.session_id", "=", projection.resolved.sessionId)
+          .where("identity.event_type", "=", "custom")
+          .$if(beforeRawSeq !== undefined, (query) =>
+            query.where("identity.seq", "<", beforeRawSeq!),
           ),
-          "=",
-          CODE_MODE_STORE_CUSTOM_TYPE,
-        )
-        .$if(beforeRawSeq !== undefined, (query) =>
-          query.where("identity.seq", "<", beforeRawSeq!),
-        ),
-    ),
-    (row) => ({ seq: row.seq, serialized_bytes: row.serialized_bytes + 1 }),
-  );
+      );
+  for (const row of rows) {
+    if (
+      asOptionalRecord(JSON.parse(row.navigation_json))?.customType === CODE_MODE_STORE_CUSTOM_TYPE
+    ) {
+      yield { seq: row.seq, serialized_bytes: row.serialized_bytes + 1 };
+    }
+  }
 }
