@@ -23,7 +23,7 @@ struct ChatStatusStripView: View {
 
     var body: some View {
         let (current, draftPill) = self.viewModel.composerStatuses
-        let announcements = [current, draftPill].compactMap { $0.map(Announcement.init) }
+        let restoredDraft = current?.id == OpenClawChatStatus.restoredDraftID ? current : draftPill
         let visible = current ?? self.lastShown
         let status = self.showsCompactStatus || visible?.isWide == true ? visible : nil
         let failure = self.viewModel.replyFailure
@@ -77,10 +77,11 @@ struct ChatStatusStripView: View {
         .sheet(isPresented: self.$showsDetails) {
             if let failure { ChatRunFailureDetails(failure: failure) }
         }
-        .onChange(of: announcements) { previous, current in
-            for announcement in current where !previous.contains(announcement) {
-                announcement.post()
-            }
+        .onChange(of: self.strip.current.map(Announcement.init)) { _, announcement in
+            announcement?.post()
+        }
+        .onChange(of: restoredDraft.map(Announcement.init), initial: true) { _, announcement in
+            announcement?.post()
         }
         .onChange(of: current, initial: true) { _, current in
             guard current == nil else {
