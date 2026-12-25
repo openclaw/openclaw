@@ -232,32 +232,16 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     }
     return;
   }
-  const canUseSavedPairing = async () => {
-    const savedGateway = (await loadNodeHostConfig(installEnv))?.gateway;
-    const identity = savedGateway
-      ? await loadDeviceIdentityIfPresentAsync({ env: installEnv })
-      : null;
-    return Boolean(
-      identity &&
-      (await canReuseNodeHostDeviceToken({
-        savedGateway,
-        gatewayCandidates: [{ host, port, contextPath, tls: Boolean(tls) }],
-        deviceId: identity.deviceId,
-        env: installEnv,
-      })),
-    );
-  };
   const serviceState = resolveStateDir(mergeGatewayServiceEnv(process.env, existingServiceCommand));
   const shellState = resolveStateDir(process.env);
   if (
     existingManagedCommand &&
     normalizePathForComparison(serviceState) !== normalizePathForComparison(shellState)
   ) {
-    const paired = gatewayTarget?.kind === "openclaw-id" || (await canUseSavedPairing());
     fail(
       `The node service uses the pairing in ${serviceState}, but this shell uses ${shellState}. The service was not changed.`,
       [
-        `If the Gateway uses Cloudflare Access, first set its variables in this shell. To use ${shellState} instead, ${paired ? "" : "pair a node from this shell and "}run ${formatCliCommand("openclaw node uninstall")}. Once that succeeds, run ${formatCliCommand("openclaw node install")}.`,
+        `To use ${shellState} instead, pair a node from this shell if it has none. If the Gateway uses Cloudflare Access, set its variables in this shell. Then run ${formatCliCommand("openclaw node uninstall")}. Once that succeeds, run ${formatCliCommand("openclaw node install")}.`,
       ],
     );
     return;
@@ -326,9 +310,23 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     delete environment.OPENCLAW_GATEWAY_PASSWORD;
     delete environment.CF_ACCESS_CLIENT_ID;
     delete environment.CF_ACCESS_CLIENT_SECRET;
-  } else if (!opts.authFromEnv && (await canUseSavedPairing())) {
-    delete environment.OPENCLAW_GATEWAY_TOKEN;
-    delete environment.OPENCLAW_GATEWAY_PASSWORD;
+  } else if (!opts.authFromEnv) {
+    const savedGateway = (await loadNodeHostConfig(installEnv))?.gateway;
+    const identity = savedGateway
+      ? await loadDeviceIdentityIfPresentAsync({ env: installEnv })
+      : null;
+    if (
+      identity &&
+      (await canReuseNodeHostDeviceToken({
+        savedGateway,
+        gatewayCandidates: [{ host, port, contextPath, tls: Boolean(tls) }],
+        deviceId: identity.deviceId,
+        env: installEnv,
+      }))
+    ) {
+      delete environment.OPENCLAW_GATEWAY_TOKEN;
+      delete environment.OPENCLAW_GATEWAY_PASSWORD;
+    }
   }
   if (cloudflareAccess && existingManagedCommand) {
     retainNodeHostCloudflareAccessEnv({
