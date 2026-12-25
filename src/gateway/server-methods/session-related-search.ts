@@ -289,7 +289,7 @@ export function createRelatedIndex(
         }
         return { rows: [], indexing: indexing() };
       };
-      if (!cache.size) {
+      if (!candidates.some((row) => eligible(row) && cache.has(rowId(row)))) {
         if (full) {
           schedule(0);
         }

@@ -585,14 +585,14 @@ describe("CommandPalette search", () => {
         : { ...exact, count: 0, sessions: [] };
     };
     await searchPalette(palette, "missing archive");
-    const filters = palette.querySelectorAll<HTMLButtonElement>(".cmd-palette__filter");
-    filters[2]!.click();
+    const filters = () => palette.querySelectorAll<HTMLButtonElement>(".cmd-palette__filter");
+    filters()[2]!.click();
     await palette.updateComplete;
     expect(query(".cmd-palette__no-results")).not.toBeNull();
     archive.reject(new Error("Archive unavailable"));
     await settlePalette(palette, 0);
     expect(palette.textContent).not.toContain("OpenClaw couldn’t finish the search.");
-    filters[0]!.click();
+    filters()[0]!.click();
     await palette.updateComplete;
     expect(palette.textContent).toContain("OpenClaw couldn’t finish the search.");
     await searchPalette(palette, "missing model");
@@ -605,7 +605,14 @@ describe("CommandPalette search", () => {
     expect(query(".cmd-palette__group-label")?.textContent).toContain("Related chats");
     expect(findPaletteOption(palette, "Dripping tap")).toBeDefined();
     expect(extra).toHaveBeenCalledTimes(3);
-    expect(query('[role="status"][aria-label="Finding related chats…"]')).not.toBeNull();
+    expect(palette.textContent).toContain("Keep search open");
+    filters()[2]!.click();
+    await palette.updateComplete;
+    expect(palette.textContent).not.toContain("Keep search open");
+    filters()[1]!.click();
+    await palette.updateComplete;
+    expect(palette.textContent).toContain("Keep search open");
+    filters()[0]!.click();
     await settlePalette(palette, 1000);
     await searchPalette(palette, "leaking faucet");
     await searchPalette(palette, "leaking faucet repair");
@@ -617,7 +624,7 @@ describe("CommandPalette search", () => {
     expect(findPaletteOption(palette, "Dripping tap")).toBeDefined();
     expect(query(".cmd-palette__group-label")?.textContent).not.toContain("Related chats");
     expect(findPaletteOption(palette, "Old result")).toBeUndefined();
-    expect(query('[role="status"][aria-label="Finding related chats…"]')).toBeNull();
+    expect(palette.textContent).not.toContain("Keep search open");
   });
 
   it.each(["titles", "messages"])(

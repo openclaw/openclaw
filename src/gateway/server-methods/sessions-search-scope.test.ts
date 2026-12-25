@@ -778,7 +778,7 @@ test("a failed chat store only prevents a complete miss in searches that include
     const owner = ensureProfileForEmail("search-reader@example.test").id;
     const context = requestContext({
       agents: {
-        entries: { main: {}, work: {}, empty: {} },
+        entries: { main: {}, work: {}, empty: {}, blank: {} },
         defaults: { experimental: { localEmbeddings: true } },
       },
     });
@@ -786,6 +786,7 @@ test("a failed chat store only prevents a complete miss in searches that include
     const client = identifiedClient(owner);
     const key = await seed("main", "faucet", owner, "Leaking faucet", { displayName: undefined });
     const unavailable = await seed("work", "flowers", owner, "Garden");
+    await seed("blank", "new", owner);
     const read = projected.readSearchTexts;
     const reads = vi.spyOn(projected, "readSearchTexts").mockImplementation(async (...args) => {
       const result = await read(...args);
@@ -822,6 +823,7 @@ test("a failed chat store only prevents a complete miss in searches that include
     });
     encode.mockClear().mockResolvedValueOnce(null);
     expect((await find("plants", "empty")).payload).toEqual({ results: [], sessions: [] });
+    expect((await find("plants", "blank")).payload).toEqual({ results: [], sessions: [] });
     expect(encode).not.toHaveBeenCalled();
   });
 });

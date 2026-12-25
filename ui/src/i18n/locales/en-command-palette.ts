@@ -33,7 +33,7 @@ const enCommandPalette = {
     filterLabel: "Filter search results",
     filters: { all: "All", sessions: "Sessions", messages: "Messages" },
     searchFailed: "OpenClaw couldn’t finish the search. Edit your search to try again.",
-    findingRelated: "Finding related chats…",
+    findingRelated: "Looking for related chats. Keep search open to see results.",
     relatedModelFailed:
       "OpenClaw couldn’t prepare the search model. Check access to huggingface.co and registry.npmjs.org on the computer running OpenClaw. Try again in 30 seconds or search for a word from the chat.",
     relatedUnsupported:

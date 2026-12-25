@@ -186,14 +186,17 @@ function PaletteSearch(props: {
   optionElements: Map<string, HTMLElement>;
 }) {
   const current = () => props.readProps();
-  const findingRelated = () => current().sessionSearchStatus === "finding";
   const sessionSearchPending = () =>
-    findingRelated() ? current().filter !== "messages" : isPending(props.sessionRead);
+    current().sessionSearchStatus === "finding"
+      ? current().filter !== "messages"
+      : isPending(props.sessionRead);
   const relatedNotice = () => {
     if (current().filter === "messages") {
       return null;
     }
     switch (current().sessionSearchStatus) {
+      case "finding":
+        return t("palette.findingRelated");
       case "archive":
         return t("palette.searchFailed");
       case "model":
@@ -277,13 +280,6 @@ function PaletteSearch(props: {
               </button>
             )}
           </For>
-          <Show when={findingRelated() && current().filter !== "messages"}>
-            <span
-              class="session-run-spinner"
-              role="status"
-              aria-label={t("palette.findingRelated")}
-            />
-          </Show>
         </div>
       </Show>
       <div
