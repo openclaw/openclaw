@@ -47,6 +47,7 @@ import type { GatewayRequestContext } from "./types.js";
 
 type SessionLifecycleParams = {
   action: "archive" | "delete";
+  automatic?: boolean;
   authorize?: () => void;
   beforeCancel?: () => void | Promise<void>;
   onPrepared?: () => void;

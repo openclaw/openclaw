@@ -287,7 +287,7 @@ export type WorkerPlacementMoveDestination = Pick<
 
 export type WorkerPlacementReclaimRequest = WorkerSessionPlacementIdentity & {
   recoverToGateway?: SessionsReclaimParams["recoverToGateway"];
-  idle?: true;
+  automatic?: boolean;
 };
 
 export type WorkerPlacementMoveRequest = WorkerSessionPlacementIdentity & {

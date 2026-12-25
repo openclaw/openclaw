@@ -442,6 +442,11 @@ async function deleteGatewaySessionInScope(
         try {
           drain = await prepareSessionLifecycleDrain({
             action: "delete",
+            automatic:
+              !client ||
+              client.internal?.syntheticClient === true ||
+              client.internal?.agentRuntimeIdentity !== undefined ||
+              client.internal?.pluginRuntimeOwnerId !== undefined,
             authorize: memory ? assertExternalCurrent : assertCurrent,
             beforeCancel: async () => {
               if (

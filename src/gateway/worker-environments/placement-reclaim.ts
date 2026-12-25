@@ -475,7 +475,7 @@ export function createWorkerPlacementReclaim(options: WorkerPlacementReclaimOpti
               }
               if (
                 !moveIntent &&
-                !request.idle &&
+                !request.automatic &&
                 !isRetryableWorkspaceFenceError(failure) &&
                 !options.isShuttingDown?.() &&
                 !wasAccepted()

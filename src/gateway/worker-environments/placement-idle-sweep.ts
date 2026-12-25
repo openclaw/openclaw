@@ -154,7 +154,7 @@ export function createWorkerPlacementIdleSweep(options: {
               },
               { assertCurrent },
             );
-            await options.dispatch.reclaim({ ...request, idle: true }, undefined, beforeDrain);
+            await options.dispatch.reclaim({ ...request, automatic: true }, undefined, beforeDrain);
             options.info(
               `auto-suspended ${placement.sessionKey} after ${suspendAfter} idle; wakes on next message`,
             );

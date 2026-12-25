@@ -350,6 +350,7 @@ export async function prepareSessionWorkerPlacementRetirement(
 export async function prepareSessionWorkerPlacementStop(params: {
   action: "archive" | "delete" | "recover";
   agentId: string;
+  automatic?: boolean;
   authorize?: () => void;
   context: SessionWorkerPlacementContext;
   sessionId?: string;
@@ -403,7 +404,12 @@ export async function prepareSessionWorkerPlacementStop(params: {
       throw new Error(`Session ${sessionKey} cloud worker reclaim is unavailable.`);
     }
     const reclaimed = await context.workerPlacementDispatchService.reclaim(
-      { agentId, sessionId, sessionKey: expected.sessionKey },
+      {
+        agentId,
+        sessionId,
+        sessionKey: expected.sessionKey,
+        ...(params.automatic ? { automatic: true } : {}),
+      },
       params.authorize,
       beforeDrain,
     );
