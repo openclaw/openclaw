@@ -571,8 +571,8 @@ export function createRealtimeCallAudioController(params: {
       const frame = Buffer.from(audio.subarray(-GREETING_HELD_CALLER_AUDIO_MAX_BYTES));
       heldCallerAudio.push(frame);
       heldCallerAudioBytes += frame.length;
-      while (heldCallerAudioBytes > GREETING_HELD_CALLER_AUDIO_MAX_BYTES) {
-        const first = heldCallerAudio[0];
+      let first = heldCallerAudio[0];
+      while (first && heldCallerAudioBytes > GREETING_HELD_CALLER_AUDIO_MAX_BYTES) {
         const excess = heldCallerAudioBytes - GREETING_HELD_CALLER_AUDIO_MAX_BYTES;
         if (excess < first.length) {
           heldCallerAudio[0] = first.subarray(excess);
@@ -580,6 +580,7 @@ export function createRealtimeCallAudioController(params: {
         } else {
           heldCallerAudio.shift();
           heldCallerAudioBytes -= first.length;
+          first = heldCallerAudio[0];
         }
       }
     },
