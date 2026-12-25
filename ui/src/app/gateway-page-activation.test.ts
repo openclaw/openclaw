@@ -275,6 +275,20 @@ it("keeps a slow socket after sleep when its reply trails the fresh one", async 
   expect(wsInstances).toHaveLength(2);
 });
 
+it("keeps the full deadline for a one-time command sent during the wake check", async () => {
+  const { socket, snapshot } = await connectRecovery();
+  await sleepWithoutPageEvent();
+  await vi.advanceTimersByTimeAsync(600);
+  const command = snapshot.client.request("chat.send", {}, { detachedCommand: true });
+  wsInstances[1]!.emitOpen();
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(socket.lastClose).toBeNull();
+  const { id } = JSON.parse(socket.sent.findLast((frame) => frame.includes("chat.send"))!);
+  socket.emitMessage({ type: "res", id, ok: true, payload: {} });
+  await expect(command).resolves.toEqual({});
+  expect(wsInstances).toHaveLength(2);
+});
+
 it("keeps the full deadline when a stalled page still has a request uploading", async () => {
   const { socket, snapshot } = await connectRecovery();
   void snapshot.client.request("chat.send", {}).catch(() => {});

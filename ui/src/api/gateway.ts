@@ -29,6 +29,7 @@ import { NativeGatewayAuthUnavailableError } from "../app/native-gateway-auth-co
 import { isRemoteControlUiIngress } from "../app/remote-ingress.ts";
 import { formatConnectionErrorSummary } from "../lib/connection-error.ts";
 import { clearDeviceAuthToken, storeDeviceAuthToken } from "../lib/nodes/index.ts";
+import { listen } from "../lib/reactive/listener.ts";
 import { listSessionPlacementRecoveryStorageKeys } from "../lib/sessions/session-placement-recovery-storage-scope.ts";
 import { generateUUID } from "../lib/uuid.ts";
 import { createBrowserGatewaySocket, startGatewayProbe } from "./gateway-browser-socket.ts";
@@ -106,6 +107,7 @@ export class GatewayBrowserClient {
   #lastInboundActivityAt = watchTime();
   #silenceCheckedAt = watchTime();
   #silentSendAt: WatchTime | null = null;
+  #detachedCommandSentAt: WatchTime | null = null;
   readonly #awaitingReply = new Map<string, WatchTime>();
   #firstReplyTimer?: ReturnType<typeof setTimeout>;
   #lastProbeRoundTripMs = 0;
@@ -650,13 +652,22 @@ export class GatewayBrowserClient {
       });
   }
 
+  #mayReplaceEarly(probe: SilenceProbe): boolean {
+    const command = this.#detachedCommandSentAt;
+    return (
+      this.#inboundSilenceProbe === probe &&
+      (command === null ||
+        elapsedMs(command) > elapsedMs(probe.started) + INBOUND_SILENCE_CHECK_INTERVAL_MS)
+    );
+  }
+
   async #replaceSilentSocket(probe: SilenceProbe): Promise<void> {
     const pause = (ms: number) =>
       new Promise<void>((resolve) => {
         setTimeout(resolve, ms);
       });
     await pause(Math.max(WAKE_REPLY_GRACE_MS, 2 * this.#lastProbeRoundTripMs));
-    while (this.#inboundSilenceProbe === probe) {
+    while (this.#mayReplaceEarly(probe)) {
       const started = watchTime();
       const reachable = await this.#opensFreshSocket(probe.abort.signal);
       const waiting = watchTime();
@@ -670,7 +681,7 @@ export class GatewayBrowserClient {
       await pause(graceMs);
       if (
         reachable &&
-        this.#inboundSilenceProbe === probe &&
+        this.#mayReplaceEarly(probe) &&
         elapsedMs(waiting) < graceMs + INBOUND_SILENCE_CHECK_INTERVAL_MS
       ) {
         this.forceReconnect("inbound silence probe timeout");
@@ -682,7 +693,7 @@ export class GatewayBrowserClient {
     const opened = Promise.withResolvers<boolean>();
     const fail = () => opened.resolve(false);
     const timeout = setTimeout(fail, WAKE_DIAL_TIMEOUT_MS);
-    signal.addEventListener("abort", fail, { once: true });
+    const stopListening = listen(signal, "abort", fail);
     let socket: ReturnType<typeof createBrowserGatewaySocket> | undefined;
     try {
       socket = createBrowserGatewaySocket(this.gatewayUrl, {
@@ -696,7 +707,7 @@ export class GatewayBrowserClient {
       return false;
     } finally {
       clearTimeout(timeout);
-      signal.removeEventListener("abort", fail);
+      stopListening();
       socket?.close(1000, "wake check");
     }
   }
@@ -877,6 +888,9 @@ export class GatewayBrowserClient {
       onSent: (requestId) => {
         const now = watchTime();
         this.#silentSendAt ??= now;
+        if (options?.detachedCommand) {
+          this.#detachedCommandSentAt = now;
+        }
         if ((!longOperation && !options?.detachedCommand) || this.#supportsReceipts) {
           this.#awaitingReply.set(requestId, now);
           if (this.#awaitingReply.size === 1) {
