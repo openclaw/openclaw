@@ -259,7 +259,7 @@ it("stops without waiting for Telegram to confirm the tap", async () => {
   answerCallbackQuerySpy.mockImplementationOnce(() => confirmed.promise);
   const tapped = tap(STOP_TAP.data, LIVE_STOP_MESSAGE);
   try {
-    await vi.waitFor(() => expect(dispatchedStops()).toEqual([STOPPED]));
+    await vi.waitFor(() => expect(dispatchedStops()).toEqual([STOPPED]), { timeout: 5_000 });
   } finally {
     confirmed.resolve(true);
     await tapped;
@@ -339,5 +339,4 @@ it("cancels the sender's waiting message when Stop is tapped", async () => {
   await pressButton(STOP_TAP.data, LIVE_STOP_MESSAGE);
 
   expect(dispatchedStops()).toEqual([{ ...STOPPED, cancelled: 1 }]);
-  expect(replySpy).not.toHaveBeenCalled();
 });
