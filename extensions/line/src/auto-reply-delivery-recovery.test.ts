@@ -466,7 +466,9 @@ describe("deliverLineAutoReply HTTP recovery", () => {
           withReceipt ? pushed : { messageId: pushed.messageId, chatId: pushed.chatId },
         );
       createDeps({
-        buildLineMediaMessage: vi.fn().mockRejectedValue(preparation),
+        buildMediaMessage: vi
+          .fn<LineAutoReplyDeps["buildMediaMessage"]>()
+          .mockRejectedValue(preparation),
         pushMessagesLine,
       });
 
