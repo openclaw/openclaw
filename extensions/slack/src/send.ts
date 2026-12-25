@@ -810,6 +810,15 @@ export async function sendMessageSlack(
           acceptedText,
         );
         deliveredResults.push(deliveryResult);
+        if (result.threadTs) {
+          noteSlackDraftOwnMessage({
+            accountId: account.accountId,
+            teamId: delivery.teamId,
+            channelId: result.channelId,
+            threadTs: result.threadTs,
+            messageTs: result.messageId,
+          });
+        }
         await opts.onDeliveryResult?.(deliveryResult);
         return deliveryResult;
       };
@@ -1058,13 +1067,6 @@ export async function sendMessageSlack(
   if (threadTs && sent.channelId && account.accountId) {
     recordSlackThreadParticipation(account.accountId, sent.channelId, threadTs, {
       teamId: delivery.teamId,
-    });
-    noteSlackDraftOwnMessage({
-      accountId: account.accountId,
-      teamId: delivery.teamId,
-      channelId: sent.channelId,
-      threadTs,
-      messageTs: sent.messageId,
     });
   }
   return sent;

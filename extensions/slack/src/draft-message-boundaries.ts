@@ -12,6 +12,7 @@ type SlackDraftConversation = {
 type ActiveSlackDraft = {
   messageTs?: string;
   latestHumanMessageTs?: string;
+  latestOwnMessageTs?: string;
   deliveryThreadTs?: string;
   onInterveningMessage: () => void;
   onOwnMessage?: () => void;
@@ -67,6 +68,12 @@ export function trackSlackDraftMessage(
       ) {
         activeDraft.onInterveningMessage();
       }
+      if (
+        activeDraft.latestOwnMessageTs &&
+        isLaterSlackMessage(activeDraft.latestOwnMessageTs, messageTs)
+      ) {
+        activeDraft.onOwnMessage?.();
+      }
     },
     stop() {
       for (const key of keys) {
@@ -101,10 +108,16 @@ export function noteSlackDraftOwnMessage(
   conversation: SlackDraftConversation & { messageTs: string },
 ): void {
   for (const draft of activeDraftsByConversation.get(conversationKey(conversation)) ?? []) {
-    if (
-      draft.deliveryThreadTs === conversation.threadTs &&
-      !(draft.messageTs && isLaterSlackMessage(draft.messageTs, conversation.messageTs))
-    ) {
+    if (draft.deliveryThreadTs !== conversation.threadTs) {
+      continue;
+    }
+    if (!draft.messageTs) {
+      if (isLaterSlackMessage(conversation.messageTs, draft.latestOwnMessageTs ?? "0")) {
+        draft.latestOwnMessageTs = conversation.messageTs;
+      }
+      continue;
+    }
+    if (!isLaterSlackMessage(draft.messageTs, conversation.messageTs)) {
       draft.onOwnMessage?.();
     }
   }
