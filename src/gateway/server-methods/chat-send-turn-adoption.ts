@@ -171,46 +171,35 @@ export function createChatSendTurnAdoptionLifecycle(params: {
     logGateway: params.context.logGateway,
     onTerminalDrop: (completion) => recordResult(completion, true),
     deliver: async (batch) => {
-      if (
-        batch.clientRunId === params.runId &&
-        params.sourceRef.adapter.queuedChatAbort?.presentation
-      ) {
-        if (batch.completion.kind === "progress") {
-          return { kind: "dropped", reason: "no-visible-content" };
-        }
-        batch = {
-          ...batch,
-          payloads: [],
-          completion:
-            batch.completion.kind === "aborted"
-              ? batch.completion
-              : { kind: "aborted", stopReason: "aborted" },
-        };
+      const isSource = batch.clientRunId === params.runId;
+      const stopped = isSource && params.sourceRef.adapter.queuedChatAbort?.presentation;
+      if (stopped && batch.completion.kind === "progress") {
+        return { kind: "dropped", reason: "no-visible-content" };
       }
-      if (
-        batch.clientRunId === params.runId &&
-        batch.completion.kind !== "progress" &&
-        batch.isCurrent() &&
-        ownsQueueIdentity()
-      ) {
+      const completion =
+        stopped && batch.completion.kind !== "aborted"
+          ? { kind: "aborted" as const, stopReason: "aborted" }
+          : batch.completion;
+      const sourceTerminal = isSource && completion.kind !== "progress";
+      if (sourceTerminal && batch.isCurrent() && ownsQueueIdentity()) {
         markChatAbortTerminalOutcome(params.sourceRef);
       }
       try {
         const result = finalizeReply
           ? await finalizeReply({
               ...batch,
+              completion,
+              payloads: stopped ? [] : batch.payloads,
               isCurrent: () =>
-                batch.isCurrent() &&
-                ownsQueueIdentity() &&
-                (batch.clientRunId !== params.runId || !terminalKnown),
+                batch.isCurrent() && ownsQueueIdentity() && (!isSource || !terminalKnown),
             })
           : { kind: "dropped" as const, reason: "no-visible-content" as const };
-        if (batch.clientRunId === params.runId && batch.completion.kind !== "progress") {
-          await recordResult(batch.completion);
+        if (sourceTerminal) {
+          await recordResult(completion);
         }
         return result;
       } catch (error) {
-        if (batch.clientRunId === params.runId && batch.completion.kind !== "progress") {
+        if (sourceTerminal) {
           await recordResult({ kind: "failed", error: String(error) });
         }
         throw error;
