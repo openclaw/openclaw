@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { isMap, type Scalar } from "yaml";
 import { inferKind } from "../../dispatch.js";
 import { findOcPaths } from "../../find.js";
 import { parseOcPath } from "../../oc-path.js";
@@ -67,9 +68,21 @@ describe("YAML", () => {
     );
   });
 
+  it("keeps the comment and newline when clearing a commented block scalar", () => {
+    expect(set("name: |- # keep\n  old\n", "name", "").raw).toBe('name: "" # keep\n');
+  });
+
+  it("writes the exact value behind a numeric key shadowed by a string key", () => {
+    const shadowed = set('outer:\n 1: |-\n   old\n "1": shadow\n', "outer/1", " leading");
+    const outer = parseYaml(shadowed.raw).doc.get("outer", true);
+    expect(isMap(outer) && outer.items.map((pair) => (pair.value as Scalar).value)).toEqual([
+      " leading",
+      "shadow",
+    ]);
+  });
+
   it.each([
     ["a long value under deeper indentation", "outer:\n    key: short\n    next: 1\n", "outer/key"],
-    // Comparing expanded values exceeds the yaml alias limit; the edit still succeeds.
     ["an alias-heavy document", `key: short\nbase: &b v\nrefs:\n${"  - *b\n".repeat(101)}`, "key"],
   ])("falls back to a full rendering for %s", (_case, raw, address) => {
     const value = "word ".repeat(25).trim();

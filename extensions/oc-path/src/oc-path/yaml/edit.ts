@@ -65,9 +65,6 @@ export function setYamlOcPath(ast: YamlAst, path: OcPath, newValue: unknown): Ya
   );
 }
 
-// Serializing the whole document reflows untouched lines: long scalars fold, indentation
-// and blank lines are normalized. Copy only the edited scalar's rendering into the source,
-// and keep that only when it reads back as the same document as the full rendering.
 function spliceEditedScalar(
   ast: YamlAst,
   segments: readonly unknown[],
@@ -76,15 +73,35 @@ function spliceEditedScalar(
   const before = ast.doc.getIn(segments, true);
   const after = parseYaml(rendered);
   const edited = after.doc.getIn(segments, true);
-  if (!isScalar(before) || !isScalar(edited) || !before.range || !edited.range) {
+  if (!isSingleLineScalar(before, ast.raw) || !isSingleLineScalar(edited, rendered)) {
     return undefined;
   }
   const spliced =
     ast.raw.slice(0, before.range[0]) +
     rendered.slice(edited.range[0], edited.range[1]) +
     ast.raw.slice(before.range[1]);
-  // The comparison fails closed, including when alias expansion exceeds the yaml limit.
-  return hasSameDocumentValue(spliced, rendered) ? parseYaml(spliced) : undefined;
+  if (!hasSameDocumentValue(spliced, rendered)) {
+    return undefined;
+  }
+  const result = parseYaml(spliced);
+  const written = result.doc.getIn(segments, true);
+  return isScalar(written) && isDeepStrictEqual(written.toJSON(), edited.toJSON())
+    ? result
+    : undefined;
+}
+
+function isSingleLineScalar(
+  node: unknown,
+  source: string,
+): node is Scalar & { range: [number, number, number] } {
+  return (
+    isScalar(node) &&
+    node.range !== undefined &&
+    node.range !== null &&
+    node.type !== Scalar.BLOCK_LITERAL &&
+    node.type !== Scalar.BLOCK_FOLDED &&
+    !/[\r\n]/.test(source.slice(node.range[0], node.range[1]))
+  );
 }
 
 export function insertYamlOcPath(
