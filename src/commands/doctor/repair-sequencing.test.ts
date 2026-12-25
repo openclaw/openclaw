@@ -274,7 +274,17 @@ describe("doctor repair sequencing", () => {
     mocks.loadPluginMetadataSnapshot.mockReturnValueOnce(refreshedSnapshot);
     mocks.maybeRepairStaleManagedNpmBundledPlugins.mockImplementation(() => {
       events.push("bundled-shadow-cleanup");
-      return { installRecords: {}, removedPluginIds: ["google-meet"] };
+      return {
+        installRecords: {},
+        removedPackages: [
+          {
+            pluginId: "google-meet",
+            packageName: "@openclaw/google-meet",
+            packageDir: "/tmp/npm/node_modules/@openclaw/google-meet",
+            npmRoot: "/tmp/npm",
+          },
+        ],
+      };
     });
     mocks.maybeRepairPluginOpenClawHostLinks.mockImplementation(async () => {
       events.push("openclaw-peer-links");
