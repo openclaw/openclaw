@@ -52,7 +52,7 @@ import {
 import { createCliEventHandlers } from "./execute-events.js";
 import { NODE_CLAUDE_FORWARD_ENV_KEYS, resolveNodeClaudeAuthEnv } from "./execute-logging.js";
 import { stripGatewayLocalClaudeArgs } from "./execute-node-claude.js";
-import { buildCliToolHookContext } from "./execute-plugin.js";
+import { buildCliToolHookContext, resolveLivePluginStart } from "./execute-plugin.js";
 import { executeCliProcess } from "./execute-process.js";
 import { createCliToolTracking } from "./execute-tool-tracking.js";
 import {
@@ -322,9 +322,7 @@ export async function executePreparedCliRun(
   const inputImages = promptContext?.forkInputImages ?? imagePayload.images ?? [];
   const liveSessionStart =
     acceptsCliLiveSession(context) && !params.onSuccessfulAuthBinding
-      ? isClaudeCli && backendResolved.pluginId === "anthropic"
-        ? "activation"
-        : "handoff"
+      ? resolveLivePluginStart(context)
       : undefined;
   const encodeInput = !nodePlacement && !manualCompaction ? backendResolved.encodeInput : undefined;
   const encodeLiveInput =

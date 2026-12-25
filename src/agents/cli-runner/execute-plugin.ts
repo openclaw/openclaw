@@ -48,6 +48,7 @@ import { createSteeredCliMessageInjection } from "./execute-plugin.steered-trans
 import { resolveCliExecutionInvocation } from "./execution-command.js";
 import { attachCliReplyBackend } from "./execution-target.js";
 import { createCliFailoverError as failover } from "./exit-error.js";
+import { isClaudeCliBackendId } from "./helpers.js";
 import { recordCliSubmittedInput } from "./input-attribution.js";
 import * as noOutputPolicy from "./no-output-timeout-policy.js";
 import { isCliNativeToolCallable, normalizeCliToolName } from "./tool-policy.js";
@@ -289,6 +290,12 @@ function createPluginUserInputHandler(params: {
       params.onPendingInput(-1);
     }
   };
+}
+
+export function resolveLivePluginStart({ backendResolved }: PreparedCliRunContext) {
+  return isClaudeCliBackendId(backendResolved.id) && backendResolved.pluginId === "anthropic"
+    ? "activation"
+    : "handoff";
 }
 
 export async function executePluginOwnedProcess(params: {
@@ -540,7 +547,13 @@ export async function executePluginOwnedProcess(params: {
       signal,
     });
     const prepare = scheduledNoticePrompt(run.runId);
-    if (liveSession && (prepare || run.onCommandStart || encodeLiveArgs)) {
+    if (
+      liveSession &&
+      (prepare ||
+        run.onCommandStart ||
+        encodeLiveArgs ||
+        resolveLivePluginStart(params.context) === "handoff")
+    ) {
       const current = liveSession.current();
       if (current && current.fingerprint !== liveSession.fingerprint) {
         await liveSession.restart();

@@ -908,24 +908,32 @@ describe("plugin-owned CLI execution host boundary", () => {
     expect(starts).toEqual(["first", "second", "internal"]);
   });
 
-  it.each([false, true])(
-    "does not expose a scheduled prompt before replacement admission (command start: %s)",
-    async (commandStart) => {
+  it.each(["notice", "notice and command", "SDK only"] as const)(
+    "does not expose a prompt before replacement admission: %s",
+    async (path) => {
       vi.useFakeTimers();
       const { context } = await createExecution({ timeoutMs: 250 });
+      if (path === "SDK only") {
+        context.params.provider = "fixture-sdk";
+        context.backendResolved.id = context.params.provider;
+        context.backendResolved.pluginId = "fixture-sdk";
+      }
       const owner = await registerOwnerSession(context, "old");
       const exit = createDeferred();
       vi.spyOn(owner.handle, "waitForExit").mockReturnValue(exit.promise);
       context.systemPrompt = "Changed prompt";
       const started = vi.fn(async () => {});
-      context.params.onCommandStart = commandStart ? started : undefined;
+      context.params.onCommandStart = path === "notice and command" ? started : undefined;
       const exposed = vi.fn(async () => {});
       const execute = vi.fn(async function* () {
         yield SUCCESS_RESULT;
       });
       try {
-        const pending = withScheduledNoticePrompt(context.params.runId, exposed, () =>
-          runPlugin(context, execute, { liveSession: true, useResume: true }),
+        const run = () => runPlugin(context, execute, { liveSession: true, useResume: true });
+        const pending = (
+          path === "SDK only"
+            ? run()
+            : withScheduledNoticePrompt(context.params.runId, exposed, run)
         ).catch((error: unknown) => error);
         await vi.advanceTimersByTimeAsync(250);
         expect(await pending).toMatchObject({ code: CLI_LIVE_SESSION_CLEANUP_TIMEOUT_ERROR_CODE });
