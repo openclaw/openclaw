@@ -45,6 +45,7 @@ Methods an operator client calls on behalf of a person: helper reads, exec appro
 - `tools.effective` (`operator.read`) fetches a prospective tool preview for a
   session.
   - `sessionKey` is required.
+  - For an agent's main session that has no messages yet, callers who can start it see the tools its first message would get. Any other session must already exist.
   - The gateway derives trusted runtime context from the session server-side
     instead of accepting caller-supplied auth or delivery context.
   - The response is a session-scoped server-derived projection from saved
