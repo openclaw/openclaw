@@ -17,12 +17,12 @@ function primaryProfile(snapshot: ControlUiChannelSettingsSnapshot) {
   const account = snapshot.accounts[0];
   // SAFETY: The plugin owns the status payload and copies its schema-validated profile to account metadata.
   const status = snapshot.status as NostrStatus | undefined;
-  const accountProfile = asNullableRecord(account)?.profile as NostrProfile | null | undefined;
+  const accountProfile = asNullableRecord(account)?.profile;
   return {
     status,
     accountId: account?.accountId ?? "default",
     configured: status?.configured ?? account?.configured ?? false,
-    profile: accountProfile ?? status?.profile ?? undefined,
+    profile: isNostrProfile(accountProfile) ? accountProfile : (status?.profile ?? undefined),
   };
 }
 

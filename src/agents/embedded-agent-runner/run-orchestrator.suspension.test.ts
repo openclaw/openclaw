@@ -25,6 +25,7 @@ import {
   closeOpenClawStateDatabaseForTest,
 } from "../../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
+import { AgentHarnessModelRequestPolicyError } from "../harness/errors.js";
 import {
   runWithDeferredSessionSuspension,
   suspendSession,
@@ -39,21 +40,25 @@ import {
   createResolvedEmbeddedRunnerModel,
   immediateEnqueue,
   makeEmbeddedRunnerAttempt,
+  reasoningRetryCapabilities,
 } from "../test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import {
   installEmbeddedRunnerBaseE2eMocks,
   installEmbeddedRunnerFastRunE2eMocks,
 } from "../test-helpers/embedded-agent-runner-e2e-mocks.js";
 import { withTestAdmission } from "./run-orchestrator.test-support.js";
-import type { EmbeddedRunAttemptParams, EmbeddedRunAttemptResult } from "./run/types.js";
+import type { EmbeddedRunAttemptInternalParams } from "./run/internal-params.js";
+import type { EmbeddedRunAttemptResult } from "./run/types.js";
 
 const tempRoots = createTempDirTracker();
-const runAttempt = vi.fn<(params: EmbeddedRunAttemptParams) => Promise<EmbeddedRunAttemptResult>>();
+const runAttempt =
+  vi.fn<(params: EmbeddedRunAttemptInternalParams) => Promise<EmbeddedRunAttemptResult>>();
 const summaryStream = vi.fn();
 const assistant = (text: string) =>
   buildEmbeddedRunnerAssistant({ content: [{ type: "text", text }] });
 const verified = { payloads: [{ text: "Verified." }] };
 const billingFailure = { reason: "billing", suspend: true };
+const retryModelId = "mock-reasoning";
 type ProductionRun = typeof import("./run.js").runEmbeddedAgent;
 let runEmbeddedAgent: ProductionRun;
 let acquireRuntime: typeof import("../prepared-model-runtime.js").acquireAgentRunPreparedModelRuntime;
@@ -77,7 +82,11 @@ beforeAll(async () => {
         const modelRegistry = ModelRegistry.inMemory(authStorage);
         return {
           ...resolved,
-          model: { ...resolved.model, contextWindow: 128_000 },
+          model: {
+            ...resolved.model,
+            ...(modelId === retryModelId && reasoningRetryCapabilities()),
+            contextWindow: 128_000,
+          },
           authStorage,
           modelRegistry,
         };
@@ -151,7 +160,12 @@ async function createRun(sessionPersistence?: "durable" | "detached", agentId = 
   const workspaceDir = path.join(root, "workspace");
   await fs.mkdir(agentDir, { recursive: true });
   await fs.mkdir(workspaceDir, { recursive: true });
-  const config = createEmbeddedAgentRunnerOpenAiConfig(["mock-1", "mock-2"]);
+  const config = createEmbeddedAgentRunnerOpenAiConfig(["mock-1", "mock-2", retryModelId]);
+  const retryModel = config.models?.providers?.openai?.models.find(
+    (model) => model.id === retryModelId,
+  );
+  assert(retryModel);
+  Object.assign(retryModel, reasoningRetryCapabilities());
   config.agents = {
     ownership: "explicit",
     entries: { main: {}, research: {} },
@@ -385,9 +399,19 @@ describe("embedded run detached session metadata", () => {
     },
   );
 
-  it("still applies and eagerly clears live switches for durable turns", async () => {
+  it("keeps a live switch pending through a policy denial and applies it on the next turn", async () => {
     const { params, scope, seed, run } = await createRun("durable");
     await seed(pendingSwitch());
+    const denial = new AgentHarnessModelRequestPolicyError();
+    runAttempt.mockResolvedValueOnce(
+      makeEmbeddedRunnerAttempt({
+        sessionIdUsed: params.sessionId,
+        terminal: { kind: "failed", source: "prompt", error: denial },
+      }),
+    );
+    await expect(run()).rejects.toBe(denial);
+    expect(loadSessionEntry(scope)).toMatchObject(pendingSwitch());
+
     failAttempt("prompt", params.sessionId);
     await expect(run()).rejects.toMatchObject({
       name: "LiveSessionModelSwitchError",
@@ -456,7 +480,9 @@ describe("embedded run detached session metadata", () => {
       const resolveTarget = vi.spyOn(targetResolver, "resolveSessionTranscriptRuntimeTarget");
       let replacement: import("../admitted-run-context.js").PreparedAgentRunAdmission | undefined;
       let historyAtSummary: ReturnType<SessionManager["getEntries"]> | undefined;
+      let checkpointPrompt: string | undefined;
       summaryStream.mockImplementation(async (_model, context: Context) => {
+        checkpointPrompt = context.systemPrompt;
         const prompt = JSON.stringify(context.messages);
         expect(prompt).toContain("Blue Heron");
         expect(prompt).not.toContain("BORROWED DURABLE HISTORY");
@@ -486,8 +512,11 @@ describe("embedded run detached session metadata", () => {
       engines.configured.engine.compact = compact;
       vi.mocked(registry.resolveLogicalTurnContextEngines).mockResolvedValueOnce(engines);
       runAttempt
-        .mockImplementationOnce(async () => {
+        .mockImplementationOnce(async (attempt) => {
           resolveTarget.mockClear();
+          if (owner === "active") {
+            attempt.onCompactionRequestBudget?.(undefined, () => "Foreground replacement only");
+          }
           return makeEmbeddedRunnerAttempt({
             sessionIdUsed: params.sessionId,
             terminal: { kind: "failed", source: "prompt", error: new Error("context overflow") },
@@ -524,6 +553,15 @@ describe("embedded run detached session metadata", () => {
       }
       expect(compact).toHaveBeenCalledOnce();
       expect(summaryStream).toHaveBeenCalledOnce();
+      if (owner === "active") {
+        expect(checkpointPrompt).toBe("Foreground replacement only");
+      } else {
+        expect(checkpointPrompt).not.toBe("Foreground replacement only");
+      }
+      expect(JSON.stringify(compact.mock.calls[0]?.[0].runtimeContext)).not.toContain(
+        "Foreground replacement only",
+      );
+      expect(JSON.stringify(manager.getEntries())).not.toContain("Foreground replacement only");
       expect(runAttempt).toHaveBeenCalledTimes(owner === "replaced" ? 1 : 2);
       expect(open).not.toHaveBeenCalled();
       expect(resolveTarget).not.toHaveBeenCalled();
@@ -537,24 +575,38 @@ describe("embedded run detached session metadata", () => {
     },
   );
 
-  it("retries unsupported thinking without creating durable session state", async () => {
-    const { params, run, expectNoAgent } = await createRun("detached");
-    runAttempt
-      .mockResolvedValueOnce(
-        makeEmbeddedRunnerAttempt({
-          sessionIdUsed: params.sessionId,
-          terminal: {
-            kind: "failed",
-            source: "prompt",
-            error: new Error("thinking level not supported; supported values: minimal"),
-          },
-        }),
-      )
-      .mockResolvedValueOnce(successfulAttempt(params.sessionId));
-    await expect(run({ sessionManager: undefined })).resolves.toMatchObject(verified);
-    expect(runAttempt).toHaveBeenCalledTimes(2);
-    await expectNoAgent();
-  });
+  it.each([retryModelId, "mock-1"])(
+    "retries only supported efforts on %s without creating durable session state",
+    async (model) => {
+      const { params, run, expectNoAgent } = await createRun("detached");
+      const rejection = new Error("thinking level not supported; supported values: minimal");
+      runAttempt
+        .mockResolvedValueOnce(
+          makeEmbeddedRunnerAttempt({
+            sessionIdUsed: params.sessionId,
+            terminal: {
+              kind: "failed",
+              source: "prompt",
+              error: rejection,
+            },
+          }),
+        )
+        .mockResolvedValueOnce(successfulAttempt(params.sessionId));
+      if (model === retryModelId) {
+        await expect(
+          run({ model, thinkLevel: "high", sessionManager: undefined }),
+        ).resolves.toMatchObject(verified);
+        expect(runAttempt.mock.calls.map(([attempt]) => attempt.thinkLevel)).toEqual([
+          "high",
+          "minimal",
+        ]);
+      } else {
+        await expect(run({ model, sessionManager: undefined })).rejects.toThrow(rejection);
+        expect(runAttempt).toHaveBeenCalledTimes(1);
+      }
+      await expectNoAgent();
+    },
+  );
 
   it.each([
     ["openclaw", true],

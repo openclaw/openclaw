@@ -236,9 +236,10 @@ it.each([
   const result = await detect({ config: {}, env: {} });
   expect(result?.modelRef ?? null).toBe(expected);
   if (failed) {
-    await expect(validate(nonInteractiveContext())).rejects.toThrow(
-      "No llama-server text models were found at http://localhost:8080.",
-    );
+    const diagnostic =
+      "llama-server reported a model load failure at http://localhost:8080. Check the server logs, then retry setup.";
+    await expect(runSetup(prompterFor())).rejects.toThrow(diagnostic);
+    await expect(validate(nonInteractiveContext())).rejects.toThrow(diagnostic);
     expectAuthUnchanged();
     await expect(validate(nonInteractiveContext({ customModelId: ids[0] }))).resolves.toBe(true);
   }
@@ -551,6 +552,41 @@ it.each(["merge", "replace"] as const)(
     expect(config.models.providers["llama-cpp"].models).toEqual([authored]);
     const fresh = await prepare({ config: {}, env: {}, modelRef: MODEL_REF });
     expect(fresh && configuredProvider(fresh)?.models).toEqual([]);
+  },
+);
+
+it.each([undefined, LLAMA_APP_SERVER])(
+  "seeds only writable chat rows and the explicit weak match for %j",
+  async (server) => {
+    const discovery = successfulDiscovery();
+    const manual = modelConfig({ id: "text-embedding-custom" });
+    discovery.models.push(
+      {
+        config: modelConfig({ id: "embed", inference: { chat: false } }),
+        status: "loaded",
+        failed: false,
+      },
+      {
+        config: { ...manual, inference: { chat: true, chatEvidence: "unlikely" } },
+        status: "loaded",
+        failed: false,
+      },
+    );
+    discoverMock.mockResolvedValue(discovery);
+    const id = server?.id ?? LLAMA_CPP_PROVIDER_ID;
+    const config = { models: { mode: "replace" as const } };
+    const guided = await prepare({ config, env: {}, modelRef: `${id}/${MODEL_ID}` }, server);
+    expect(guided?.configPatch?.models?.providers?.[id]?.models).toStrictEqual([
+      discovery.models[0]?.config,
+    ]);
+    const ctx = nonInteractiveContext({ customModelId: manual.id });
+    ctx.config = config;
+    const cli = await configure(ctx, server);
+    expect(cli?.models?.providers?.[id]?.models).toStrictEqual([
+      discovery.models[0]?.config,
+      manual,
+    ]);
+    expect(discovery.models.at(-1)?.config.inference?.chatEvidence).toBe("unlikely");
   },
 );
 

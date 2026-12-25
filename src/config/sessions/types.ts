@@ -268,6 +268,7 @@ type SessionEntryCore = SessionEntryProvenance &
     archiveReason?: SessionEntryArchiveReason;
     pinnedAt?: number;
     sidebarRoot?: boolean;
+    $sidebarParentKey?: string;
     snoozedUntil?: number;
     snoozedAt?: number;
     lastReadAt?: number;
@@ -416,6 +417,8 @@ type SessionEntryCore = SessionEntryProvenance &
     estimatedCostUsd?: number;
     cacheRead?: number;
     cacheWrite?: number;
+    /** Input and cache writes from calls without a cache read measurement. */
+    cacheUnmeasuredInput?: number;
     modelProvider?: string;
     model?: string;
     modelSelectionLocked?: boolean;
@@ -556,7 +559,10 @@ export type InternalSessionEntryCore = Omit<SessionEntryCore, "forkSource"> & {
     sourceRunId?: string;
     directChat?: true;
     admittedSource?: QueuedOperatorRecoverySource;
-    memoryImport?: import("../../agents/knowledge-scribe-scope.js").MemoryScribeSelection;
+    memoryImport?: {
+      kind: "memory";
+      sources: (import("../../agents/knowledge-scribe-scope.js").MemoryScribeSource | "dreams")[];
+    };
     operatorSource?: QueuedOperatorRecoverySource;
     scope?: string;
   };

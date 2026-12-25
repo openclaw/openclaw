@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import { expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
+import { withinTest } from "../../../test/helpers/promise.js";
 import { retainLegacyDefaultAgentId } from "../../config/legacy.default-agent-owner.js";
 import { resolveInternalSessionEffectsIdentity } from "../../config/sessions/internal-session-key.js";
 import * as sessionAccessor from "../../config/sessions/session-accessor.js";
@@ -16,6 +16,7 @@ import {
   resolveIncognitoOpenClawAgentSqlitePath,
 } from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { createTestCheckpoint } from "../entered-gate.test-support.js";
 import {
   resolveSession,
   resolveSessionKeyForRequestCore,
@@ -324,7 +325,7 @@ it.for(["key", "id"] as const)(
       }
       const recovery = createDeferredCore();
       const completion = createDeferredCore();
-      const entered = createDeferredCore();
+      const entered = createTestCheckpoint();
       const owner = createAgentDatabaseStartupObservation(new Map(), signal);
       owner.registerInputRecovery("main", {
         sessions: new Map([[sessionKey, recovery.promise]]),
@@ -348,12 +349,9 @@ it.for(["key", "id"] as const)(
             ...(target === "key" ? { sessionKey } : { sessionId: "resuming-id" }),
           });
           try {
-            await withinTest(
-              awaitGateBeforeSettlement(
-                entered.promise,
-                pending,
-                "session entry resolved before retained input admission",
-              ),
+            await entered.waitBefore(
+              pending,
+              "session entry resolved before retained input admission",
               signal,
             );
             const healthy = await withinTest(

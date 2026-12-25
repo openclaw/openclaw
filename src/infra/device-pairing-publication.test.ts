@@ -2,11 +2,13 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createEnteredGate, createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../state/openclaw-state-db-cache.js";
 import * as stateReads from "../state/openclaw-state-db-readonly.js";
 import { withOpenClawStateDatabaseReadSnapshot } from "../state/openclaw-state-db-readonly.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
+import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import * as stateWorker from "../state/openclaw-state-worker-store.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import {
@@ -26,7 +28,12 @@ import {
   recordPairedNodeHostStats,
   renamePairedNode,
 } from "./device-pairing-node.js";
-import { getPublishedPairedDeviceBinding } from "./device-pairing-publication.js";
+import {
+  captureDevicePairingPublication,
+  findPublishedNodePairingLifetime,
+  getPublishedPairedDeviceBinding,
+  peekPublishedNodePairingLifetime,
+} from "./device-pairing-publication.js";
 import { readDevicePairingNodeSnapshot } from "./device-pairing-store-readonly.js";
 import { persistDevicePairingStoreState } from "./device-pairing-store.js";
 import { revokeDeviceToken, verifyDeviceToken } from "./device-pairing-tokens.js";
@@ -293,6 +300,65 @@ test.for([
   },
 );
 
+test.each(["empty", "other device"] as const)(
+  "requires a fresh snapshot for untouched rows after uncertain settlement (%s delta)",
+  async (delta) => {
+    const { node, other } = await seedOther();
+    const changed =
+      delta === "empty"
+        ? []
+        : [
+            {
+              deviceId: other.deviceId,
+              binding: getPublishedPairedDeviceBinding(other.deviceId, baseDir),
+              device: { ...other, lastSeenAtMs: 2 },
+            },
+          ];
+    const { admission } = captureOpenClawStateWorkerContext({
+      env: { ...process.env, OPENCLAW_STATE_DIR: baseDir },
+    });
+    const publication = captureDevicePairingPublication(admission);
+    expect(publication.readDevice("node")).toEqual(node);
+    const lifetimes = () =>
+      inState(async () => [
+        findPublishedNodePairingLifetime("node"),
+        peekPublishedNodePairingLifetime("node"),
+      ]);
+    const [held, cached] = await lifetimes();
+    expect(held).toBeDefined();
+    expect(cached).toBe(held);
+    const stopped = createDeferredCore();
+    publication.beginMutation().finish(false, stopped.promise);
+    const uncertain = await lifetimes();
+    publication.beginMutation().publish({
+      kind: "devicePairing",
+      beforeRevision: "previous",
+      revision: "current",
+      changed,
+    });
+    stopped.resolve();
+    await stopped.promise;
+    if (delta === "other device") {
+      expect(publication.readDevice(other.deviceId)?.lastSeenAtMs).toBe(2);
+    }
+    expect(publication.readDevice("node")).toBeUndefined();
+    expect(publication.readNodes()).toBeUndefined();
+    expect(() => getPublishedPairedDeviceBinding("node", baseDir)).toThrow(
+      /current worker publication/,
+    );
+    const unrelated = await lifetimes();
+    expect({ uncertain, unrelated }).toEqual({
+      uncertain: [undefined, undefined],
+      unrelated: [undefined, undefined],
+    });
+    await readDevicePairingNodeSnapshot(baseDir);
+    expect(getPublishedPairedDeviceBinding("node", baseDir)).not.toBeNull();
+    const [confirmed, confirmedCache] = await lifetimes();
+    expect(confirmed).toBe(held);
+    expect(confirmedCache).toBe(held);
+  },
+);
+
 test.each(["lookup", "pending read", "token revocation"] as const)(
   "keeps unrelated node authority when a %s publishes a revision the cache missed",
   async (source) => {
@@ -325,7 +391,7 @@ test.for([
   expect(nodeBinding).not.toBeNull();
   expect(otherBinding).not.toBeNull();
   const generation = await generationFor("other");
-  const entered = createDeferredCore();
+  const entered = createTestCheckpoint();
   const release = createDeferredCore();
   const afterCommit: unknown[] = [];
   const delivery = probe.command(
@@ -348,7 +414,7 @@ test.for([
       expect(await mutation).toEqual({ ok: true });
       await withinTest(entered.promise, signal);
     } else {
-      await awaitGateBeforeSettlement(entered.promise, mutation, "pairing mutation was not held");
+      await entered.waitBefore(mutation, "pairing mutation was not held");
     }
     expect(getPublishedPairedDeviceBinding("node", baseDir)).toEqual(nodeBinding);
     expect(getPublishedPairedDeviceBinding("other", baseDir)).toEqual(otherBinding);
@@ -433,8 +499,7 @@ test("keeps inspection snapshot bytes without republishing revoked node authorit
 });
 
 test("retains pairing admission through final publication preparation and synchronous start", async () => {
-  const entered = createDeferredCore();
-  const release = createDeferredCore();
+  const enteredGate = createEnteredGate();
   const order: string[] = [];
   const delivery = withCurrentDevicePairingSnapshot(
     baseDir,
@@ -444,19 +509,16 @@ test("retains pairing admission through final publication preparation and synchr
         order.push("send");
       },
     }),
-    async () => {
-      entered.resolve();
-      await release.promise;
-    },
+    enteredGate.wait,
   );
-  await awaitGateBeforeSettlement(entered.promise, delivery, "Final preparation did not start");
+  await enteredGate.waitForEntry(delivery, "Final preparation did not start");
   const revocation = removePairedDevice("node", baseDir).then(() => {
     order.push("revoked");
   });
   try {
     expect(order).toEqual([]);
   } finally {
-    release.resolve();
+    enteredGate.release();
     await Promise.all([delivery, revocation]);
   }
   expect(order).toEqual(["send", "revoked"]);

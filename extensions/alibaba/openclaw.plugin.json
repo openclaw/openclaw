@@ -1,6 +1,9 @@
 {
   "id": "alibaba",
   "categories": ["media"],
+  "homepage": "https://www.alibabacloud.com/en/product/modelstudio",
+  "privacyPolicyUrl": "https://www.alibabacloud.com/help/en/legal/latest/alibaba-cloud-international-website-privacy-policy",
+  "termsOfServiceUrl": "https://www.alibabacloud.com/help/en/legal/latest/alibaba-cloud-international-website-product-terms-of-service-v-3-8-0",
   "activation": {
     "onStartup": false
   },

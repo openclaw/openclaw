@@ -76,6 +76,9 @@ function createFixture() {
   > = [];
   const stops: Array<() => Promise<void>> = [];
   const desktop: HostDesktopService = {
+    assertAvailable: vi.fn(),
+    assertComputerInputAllowed: vi.fn(),
+    takeControl: vi.fn(),
     reconcileRuntimePolicy: async () => {},
     observe: async () => {
       throw new Error("Computer control must not acquire an observer token");
@@ -635,4 +638,25 @@ describe("Gateway computer service", () => {
       f.calls({ start: 0, leases: 0 });
     },
   );
+});
+
+it("pauses provider input during human control but permits observation and source-owned takeover", async () => {
+  await f.service.status();
+  vi.mocked(f.desktop.assertComputerInputAllowed).mockImplementation(() => {
+    throw new Error("Computer input paused while the operator has control");
+  });
+  await expect(f.service.invoke(f.click("human-held"))).rejects.toThrow("Computer input paused");
+  expect(f.act).not.toHaveBeenCalled();
+  await expect(f.invoke()).resolves.toEqual(screenshot);
+  await expect(
+    f.invoke({
+      command: "computer.act",
+      params: { action: "__take_control", executionId: logicalId },
+      idempotencyKey: "takeover",
+    }),
+  ).resolves.toEqual({ ok: true });
+  expect(f.desktop.takeControl).toHaveBeenCalledWith(
+    JSON.stringify(["session-a", logicalId, "takeover"]),
+  );
+  expect(f.act).not.toHaveBeenCalled();
 });

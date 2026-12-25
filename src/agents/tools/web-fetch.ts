@@ -534,7 +534,6 @@ export function createWebFetchTool(options?: {
         const { resolveWebFetchDefinition } = await loadWebFetchRuntime();
         return resolveWebFetchDefinition({
           config,
-          sandboxed: options?.sandboxed,
           runtimeWebFetch,
         });
       });

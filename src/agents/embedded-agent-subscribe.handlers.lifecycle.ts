@@ -4,7 +4,10 @@ import { emitAgentEvent } from "../infra/agent-events.js";
 import { DEGENERATE_OUTPUT_ERROR_CODE } from "../llm/types.js";
 import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import { recordSessionCompacted } from "../sessions/session-state-events.js";
-import { extractErrorHttpStatus } from "../shared/assistant-error-format.js";
+import {
+  extractErrorHttpStatus,
+  isPublicProviderFailureCode,
+} from "../shared/assistant-error-format.js";
 import {
   hasAcceptedSessionSpawn,
   hasCompletionMessageSessionSpawn,
@@ -59,6 +62,7 @@ function emitCompactionAgentEvent(
         reason?: string;
         qualityDegraded?: true;
         summaryRefused?: true;
+        historyDropped?: true;
       },
 ): void {
   const event = { stream: "compaction" as const, data };
@@ -108,7 +112,10 @@ export function handleCompactionStart(
 ) {
   const rawReason = evt.reason;
   const reason =
-    rawReason === "manual" || rawReason === "threshold" || rawReason === "overflow"
+    rawReason === "manual" ||
+    rawReason === "threshold" ||
+    rawReason === "overflow" ||
+    rawReason === "history_guard"
       ? rawReason
       : "threshold";
   const kind = reason === "manual" ? "manual compaction" : "auto-compaction";
@@ -224,6 +231,7 @@ export function handleCompactionEnd(
     outcome: outcome.status,
     ...(completed && outcome.qualityDegraded ? { qualityDegraded: true } : {}),
     ...(completed && outcome.summaryRefused ? { summaryRefused: true } : {}),
+    ...(completed && outcome.historyDropped ? { historyDropped: true } : {}),
     ...(outcomeReason ? { reason: outcomeReason } : {}),
   });
 
@@ -386,10 +394,9 @@ export function handleAgentEnd(
       ...observedError,
       // Preserve existing policy and usage-limit presentations, not opaque upstream codes.
       providerErrorCode:
-        observedCode === "cyber_policy" ||
+        isPublicProviderFailureCode(observedCode) ||
         observedCode === "MCP_AUTHORIZATION_UNAVAILABLE" ||
         observedCode === DEGENERATE_OUTPUT_ERROR_CODE ||
-        observedCode === "item_conflict" ||
         observedCode === "subscription_sharing_workplace_individual_usage_limit_exceeded" ||
         observedCode === "subscription_sharing_usage_limit_exceeded"
           ? observedCode

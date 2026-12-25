@@ -387,18 +387,20 @@ export async function buildChannelsTable(
             if (allowFrom?.length) {
               const allowInternationalDigits =
                 plugin.configSchema?.uiHints?.allowFrom?.presentation === "phone-number";
-              const formatted = formatChannelAllowFrom({
+              const entries = formatChannelAllowFrom({
                 plugin,
                 cfg,
                 accountId: snapshot.accountId,
                 allowFrom,
-              })
+              });
+              const formatted = entries
                 .slice(0, 3)
                 .map((allowEntry) =>
                   formatPhoneNumberForCli(allowEntry, { allowInternationalDigits }),
                 );
               if (formatted.length > 0) {
-                notes.push(`allow:${formatted.join(",")}`);
+                const omitted = entries.length - formatted.length;
+                notes.push(`allow:${formatted.join(",")}${omitted ? ` (+${omitted} more)` : ""}`);
               }
             }
             return {

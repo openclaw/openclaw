@@ -148,6 +148,11 @@ describe("standalone runtime process build graph", () => {
       optional: ["src/node-host/node-worker-lineage-completion.ts"],
     },
   ];
+  const sharedTaskWorkers = [
+    ["gateway/cron-stream-matcher.worker", "media/image-processor.worker"],
+    ["cron/store/read-only.worker", "config/sessions/session-transcript-reconcile.worker"],
+    ["config/sessions/disk-budget.worker", "infra/fs-safe-copy.worker"],
+  ];
   const buildGroups = standaloneRuntimeProcessBuildGroups(standaloneRuntimeProcessBuildEntries)
     .map((entries) => Object.keys(entries))
     .filter((names) =>
@@ -165,6 +170,7 @@ describe("standalone runtime process build graph", () => {
         if (names.some((name) => codeSplitWorkers.has(name))) {
           expect(chunks.length).toBeLessThanOrEqual(PRIVATE_CHUNK_LIMIT);
         }
+        const byName = new Map(chunks.map((chunk) => [chunk.fileName, chunk]));
         for (const name of names) {
           const entrySource = path.resolve(standaloneRuntimeProcessBuildEntries[name]!);
           const entry = chunks.find(
@@ -175,10 +181,10 @@ describe("standalone runtime process build graph", () => {
           );
           expect(entry, `packaged entry ${name}`).toBeDefined();
           const optional = lazyWorkers.find((worker) => worker.name === name)?.optional;
-          if (!optional) {
+          const peers = sharedTaskWorkers.find((pair) => pair.includes(name));
+          if (!optional && !peers) {
             continue;
           }
-          const byName = new Map(chunks.map((chunk) => [chunk.fileName, chunk]));
           const closure = (includeDynamic: boolean) => {
             const reached = new Set<string>();
             const visit = (fileName: string) => {
@@ -206,7 +212,18 @@ describe("standalone runtime process build graph", () => {
           };
           const eager = closure(false);
           const reachable = closure(true);
-          for (const source of optional) {
+          if (peers) {
+            expect(names).toEqual(expect.arrayContaining(peers));
+            expect(names.filter((other) => reachable.has(`${other}.js`))).toEqual([name]);
+            const servers = chunks.filter((chunk) =>
+              Object.keys(chunk.modules).some((id) =>
+                id.replaceAll("\\", "/").endsWith("/src/infra/worker-task-server.ts"),
+              ),
+            );
+            expect(servers).toHaveLength(1);
+            expect(reachable.has(servers[0]!.fileName)).toBe(true);
+          }
+          for (const source of optional ?? []) {
             const owners = chunks.filter((chunk) =>
               Object.entries(chunk.modules).some(
                 ([id, module]) =>

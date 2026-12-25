@@ -272,6 +272,15 @@ it("aborts a pending host completion when its transport deadline expires", async
   expect(controller.signal.aborted).toBe(false);
 });
 
+it.each([1_000, 3_000_000_000])("preserves a %d ms host completion budget", async (timeoutMs) => {
+  completePrepared.mockImplementation(async () => {
+    await delay(20);
+    return fixtures.isolatedReply().assistant;
+  });
+  registerCompletion(runHostPreparedIsolatedCompletion);
+  await expect(runOwnedCompletion({ timeoutMs })).resolves.toMatchObject({ text: "done" });
+});
+
 it("retains each profile attempt rather than deduplicating the whole completion", async () => {
   fixtures.prepareQuotaProfiles();
   let attempts = 0;

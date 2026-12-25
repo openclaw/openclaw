@@ -9,6 +9,22 @@ const sourcePreparationOperations = resolveGlobalSingleton(
   () => new WeakSet<object>(),
 );
 
+const toolsRefusedBeforeEntry = resolveGlobalSingleton(
+  Symbol.for("openclaw.pluginToolsRefusedBeforeEntry"),
+  () => new WeakMap<object, string>(),
+);
+
+/** Records that the named tool was refused before any of its plugin code ran; a retry is safe. */
+export function markPluginToolRefusedBeforeEntry<T extends Error>(error: T, toolName: string): T {
+  toolsRefusedBeforeEntry.set(error, toolName);
+  return error;
+}
+
+/** The tool whose call was refused before entry; a nested tool's refusal names that tool. */
+export function readPluginToolRefusedBeforeEntry(error: unknown): string | undefined {
+  return error instanceof Error ? toolsRefusedBeforeEntry.get(error) : undefined;
+}
+
 export function markPluginSourcePreparationOperation<T extends object>(operation: T): T {
   sourcePreparationOperations.add(operation);
   return operation;

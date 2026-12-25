@@ -11,7 +11,7 @@ import {
 } from "./dotenv-global.js";
 import { clearFsSafeEnvFallback, normalizeFsSafeNativeEnv } from "./fs-safe-env.js";
 import {
-  isDangerousHostEnvOverrideVarName,
+  isBlockedHostRequestOverride,
   isDangerousHostEnvVarName,
   normalizeEnvVarKey,
 } from "./host-env-security.js";
@@ -117,6 +117,7 @@ const BLOCKED_WORKSPACE_DOTENV_KEYS = new Set([
   "CLAWHUB_URL",
   "COMSPEC",
   "DISCORD_API_URL",
+  "GOOGLE_CLOUD_LOCATION",
   "HTTP_PROXY",
   "HTTPS_PROXY",
   "HOMEBREW_API_DOMAIN",
@@ -136,6 +137,8 @@ const BLOCKED_WORKSPACE_DOTENV_KEYS = new Set([
   "LOCALAPPDATA",
   "MATTERMOST_URL",
   "MISE_DATA_DIR",
+  "NODE_COMPILE_CACHE",
+  "NODE_DISABLE_COMPILE_CACHE",
   "NODE_TLS_REJECT_UNAUTHORIZED",
   "NO_PROXY",
   "NPM_CONFIG_PREFIX",
@@ -177,6 +180,10 @@ const BLOCKED_WORKSPACE_DOTENV_KEYS = new Set([
   "SYNOLOGY_CHAT_INCOMING_URL",
   "SYNOLOGY_ALLOWED_USER_IDS",
   "SYNOLOGY_NAS_HOST",
+  "TEMP",
+  "TMP",
+  "TMPDIR",
+  "UV_FIND_LINKS",
   "UV_PYTHON",
   "XDG_BIN_HOME",
   "YARN_NPM_AUTH_IDENT",
@@ -237,7 +244,7 @@ function shouldBlockWorkspaceStaticDotEnvKey(key: string): boolean {
   const upper = key.toUpperCase();
   return (
     isDangerousHostEnvVarName(upper) ||
-    isDangerousHostEnvOverrideVarName(upper) ||
+    isBlockedHostRequestOverride(upper) ||
     BLOCKED_WORKSPACE_DOTENV_KEYS.has(upper) ||
     BLOCKED_WORKSPACE_DOTENV_PREFIXES.some((prefix) => upper.startsWith(prefix)) ||
     BLOCKED_WORKSPACE_DOTENV_SUFFIXES.some((suffix) => upper.endsWith(suffix)) ||

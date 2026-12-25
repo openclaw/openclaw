@@ -1,3 +1,4 @@
+import { LAUNCHER_NODE_RECOVERY, LAUNCHER_NODE_UNAVAILABLE } from "../shared/update-outcome.js";
 import { normalizeUpdateChannel } from "./update-channels.js";
 import {
   FAILED_PHASE_DESCRIPTIONS,
@@ -49,6 +50,8 @@ export function renderUpdateRequestRefusal(reason: string): string {
   switch (reason) {
     case "external-supervisor-update-required":
       return "The update didn’t start. Use the service that manages this Gateway to update OpenClaw and restart the Gateway.";
+    case LAUNCHER_NODE_UNAVAILABLE:
+      return LAUNCHER_NODE_RECOVERY;
     case "restart-unavailable":
       return "The Gateway can’t restart itself. Ask its operator to stop it, run `openclaw update` on the Gateway host, and start it again.";
     case "container-image-install":
@@ -221,9 +224,12 @@ export function isUpdateRunTerminalNoticeText(text: string): boolean {
     "\nFor details, open Settings → Updates in the Control UI or run `openclaw update status` in your terminal.",
     "\nFor details, open Settings → Updates in the OpenClaw app or run `openclaw update status` in your terminal.",
   );
-  const lines = currentText.split("\n");
+  const summaryText = currentText.replace(/\nSettings changed:\n(?:- [^\n]+\n)+/u, "\n");
+  const lines = summaryText.split("\n");
   if (
-    /^Failed step: .+\./u.test(lines[1] ?? "") &&
+    /^(?:Failed step: .+|Plugin maintenance didn't finish|Some update work didn't finish)\./u.test(
+      lines[1] ?? "",
+    ) &&
     (lines.slice(2).join("\n").startsWith("Next: ") ||
       (lines.length === 3 && lines[2] === UPDATE_RUN_DETAILS))
   ) {
@@ -249,7 +255,9 @@ export function isUpdateRunTerminalNoticeText(text: string): boolean {
       .join("\n");
     return advice.startsWith("Next: ") || advice === UPDATE_RUN_DETAILS;
   }
-  const repairFailure = /^⚠️ OpenClaw repair failed: .+\.$/u.test(lines[0] ?? "");
+  const repairFailure = /^⚠️ OpenClaw (?:repair failed: .+|couldn't finish the repair)\.$/u.test(
+    lines[0] ?? "",
+  );
   if (
     (lines[0] === UPDATE_RUN_HEADLINES.get("failed") ||
       lines[0] === UPDATE_RUN_HEADLINES.get("rolled-back") ||
@@ -268,24 +276,25 @@ export function isUpdateRunTerminalNoticeText(text: string): boolean {
         (description) =>
           (failure.startsWith(`${operation} failed ${description} (`) &&
             /\)\.(?: .+)?$/u.test(failure)) ||
+          failure === `${operation} failed ${description}.` ||
           failure.startsWith(`${operation} failed ${description}. `),
       )
     ) {
       return true;
     }
   }
-  if (currentText === `ℹ️ OpenClaw abandoned update reconciled.\n${UPDATE_RUN_DETAILS}`) {
+  if (summaryText === `ℹ️ OpenClaw abandoned update reconciled.\n${UPDATE_RUN_DETAILS}`) {
     return true;
   }
   return (
     [...UPDATE_RUN_HEADLINES.keys()].some(
       (status) =>
         status !== "running" &&
-        (currentText === renderUpdateRunSummary({ status, reason: null }) ||
-          currentText === `${UPDATE_RUN_HEADLINES.get(status)}\n${UPDATE_RUN_DETAILS}`),
+        (summaryText === renderUpdateRunSummary({ status, reason: null }) ||
+          summaryText === `${UPDATE_RUN_HEADLINES.get(status)}\n${UPDATE_RUN_DETAILS}`),
     ) ||
     [null, ...SKIPPED_UPDATE_RUN_HEADLINES.keys()].some(
-      (reason) => currentText === renderUpdateRunSummary({ status: "skipped", reason }),
+      (reason) => summaryText === renderUpdateRunSummary({ status: "skipped", reason }),
     )
   );
 }

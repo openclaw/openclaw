@@ -112,6 +112,7 @@ export const AgentDefaultsBaseSchema = z.strictObject({
           deny: z.array(z.string()).optional(),
         })
         .optional(),
+      anthropicToolClearing: z.boolean().optional(),
       hardClear: z
         .strictObject({
           enabled: z.boolean().optional(),
@@ -121,6 +122,12 @@ export const AgentDefaultsBaseSchema = z.strictObject({
     })
     .optional(),
   promptCacheKeepWarm: z.boolean().optional(),
+  contextHandoff: z
+    .strictObject({
+      maxBytes: NonNegativeByteSizeSchema.optional(),
+      windowShare: z.number().gt(0).lte(1).optional(),
+    })
+    .optional(),
   compaction: z
     .strictObject({
       enabled: z.boolean().optional(),

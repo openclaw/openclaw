@@ -1,13 +1,14 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { BundleMcpConfig } from "../plugins/bundle-mcp.types.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
+import type { ToolGrant } from "../shared/tool-grant.js";
 import type { McpToolCatalog } from "./agent-bundle-mcp-catalog.types.js";
 import { buildBundleMcpToolsFromCatalog } from "./agent-bundle-mcp-materialize.js";
 import type { PreparedNativeMcpPolicy, SessionMcpRuntime } from "./agent-bundle-mcp-types.js";
 import { isRecord } from "./bundle-mcp-adapter.js";
 import type { ResolvedConversationCapabilityProfile } from "./conversation-capability-profile.js";
 import { applyFinalEffectiveToolPolicy } from "./embedded-agent-runner/effective-tool-policy.js";
-import { applyEmbeddedAttemptToolsAllow } from "./embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { applyEmbeddedToolGrant } from "./embedded-agent-runner/run/attempt-tool-grant.js";
 
 function buildPolicyProjectionTools(catalog: McpToolCatalog) {
   const callableTools = buildBundleMcpToolsFromCatalog({ catalog }).filter(
@@ -44,13 +45,13 @@ export async function prepareNativeMcpPolicy(params: {
   config?: OpenClawConfig;
   workspaceDir: string;
   capabilityProfile: ResolvedConversationCapabilityProfile;
-  runtimeToolsAllow?: string[];
+  runtimeToolsAllow?: ToolGrant;
   warn: (message: string) => void;
 }): Promise<PreparedNativeMcpPolicy> {
   params.runtime.markUsed();
   const catalog = await params.runtime.getCatalog();
   const allTools = buildPolicyProjectionTools(catalog);
-  const runtimeAllowed = applyEmbeddedAttemptToolsAllow(allTools, params.runtimeToolsAllow, {
+  const runtimeAllowed = applyEmbeddedToolGrant(allTools, params.runtimeToolsAllow, {
     toolMeta: (tool) => getPluginToolMeta(tool),
   });
   const effectiveAllowed = applyFinalEffectiveToolPolicy({

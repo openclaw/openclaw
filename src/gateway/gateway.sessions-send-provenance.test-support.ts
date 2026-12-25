@@ -15,11 +15,7 @@ import { agentCommandFromIngress } from "../agents/agent-command.js";
 import { dispatchInboundMessageWithBufferedDispatcher } from "../auto-reply/dispatch.js";
 import { dispatchLowLevelChannelReplyFromConfig } from "../auto-reply/reply/dispatch-from-config.js";
 import type { MsgContext } from "../auto-reply/templating.js";
-import {
-  clearConfigCache,
-  clearRuntimeConfigSnapshot,
-  getRuntimeConfig,
-} from "../config/config.js";
+import { clearRuntimeConfigSnapshot, getRuntimeConfig } from "../config/config.js";
 import { resetConfigOverrides } from "../config/runtime-overrides.js";
 import { clearSessionStoreCacheForTest } from "../config/sessions/store-writer-state.js";
 import type { QueueConfig } from "../config/types.messages.js";
@@ -79,7 +75,8 @@ type Outbound = { to: string; text: string; accountId?: string };
 export type RunResult = { runId?: string; status?: string; error?: unknown };
 type ModelRequest = { tools: string[]; output: unknown };
 export type ProofModelRequest = ModelRequest & {
-  sessionCreateParameters?: unknown;
+  toolParameters: Record<string, unknown>;
+  modelInput: string;
   prompt: string;
   result?: Record<string, unknown>;
 };
@@ -200,7 +197,6 @@ export async function expectProofIdle() {
 function resetGatewayState() {
   resetConfigOverrides();
   clearRuntimeConfigSnapshot();
-  clearConfigCache();
   clearSessionStoreCacheForTest();
   resetAgentEventsForTest({ preserveListeners: true });
 }
@@ -276,16 +272,14 @@ async function startProviderAndSink() {
         respond(response, undefined, "REPLY_SKIP");
         return;
       }
-      let sessionCreateParameters: unknown;
+      const toolParameters: Record<string, unknown> = {};
       const modelRequest = {
         output: toolOutput(body),
         tools: (Array.isArray(body.tools) ? body.tools : []).flatMap((tool) => {
           if (!isRecord(tool) || typeof tool.name !== "string") {
             return [];
           }
-          if (tool.name === "sessions_create") {
-            sessionCreateParameters = tool.parameters;
-          }
+          toolParameters[tool.name] = tool.parameters;
           return [tool.name];
         }),
       };
@@ -293,7 +287,8 @@ async function startProviderAndSink() {
       if (script) {
         const reply = await script.respond({
           ...modelRequest,
-          sessionCreateParameters,
+          toolParameters,
+          modelInput: lastUserText(body, true),
           prompt,
           result: toolResult(body),
         });
@@ -383,6 +378,28 @@ let sessionOrchestrator: string | undefined;
 
 export function enableProofSessionOrchestrator(agentId: string) {
   sessionOrchestrator = agentId;
+}
+
+export async function startProofTurn(sessionKey: string, message: string) {
+  const run = await gateway.client.request<{ runId: string }>("chat.send", {
+    sessionKey,
+    message,
+    idempotencyKey: randomUUID(),
+  });
+  const outcome = await waitForProofRun(run.runId);
+  expect(outcome, JSON.stringify({ message, outcome })).toMatchObject({ status: "ok" });
+  await expectProofIdle();
+}
+
+export async function visibleAnswers(sessionKey: string) {
+  const { messages } = await gateway.client.request<{ messages: unknown[] }>("chat.history", {
+    sessionKey,
+    limit: 80,
+  });
+  return messages
+    .filter(isRecord)
+    .filter((message) => message.role === "assistant" && message.display !== false)
+    .map((message) => JSON.stringify(message.content));
 }
 
 beforeAll(async () => {
@@ -495,7 +512,7 @@ beforeAll(async () => {
   try {
     gateway = await startGatewayWithClient({
       cfg,
-      dangerouslyAllowSessionsAsUser: sessionOrchestrator,
+      dangerouslyAllowWorkerMessagesAsUser: sessionOrchestrator,
       configPath: path.join(stateDir, "openclaw.json"),
       token,
       portClaim: await acquireTestPortBlock({ offsets: [0, 1, 2, 3, 4] }),

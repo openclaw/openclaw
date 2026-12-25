@@ -5,7 +5,10 @@ import type {
   ApprovalPresentation,
   ApprovalSnapshot,
 } from "../../../../packages/gateway-protocol/src/approval-result-validators.js";
-import { escapeApprovalReviewText } from "../../../../src/infra/exec-approval-text-sanitize.ts";
+import {
+  escapeApprovalReviewJson,
+  escapeApprovalReviewText,
+} from "../../../../src/infra/exec-approval-text-sanitize.ts";
 import {
   approvalHostLabel,
   grantsForSession,
@@ -323,7 +326,7 @@ export function ApprovalContent(props: {
             <Show when={props.page.read().systemAgentEvidence !== null}>
               <div class="approval-page__preview-label">{t("approvalPage.requestLabel")}</div>
               <pre class="approval-page__preview mono" dir="ltr" data-system-agent-evidence>
-                {escapeApprovalReviewText(props.page.read().systemAgentEvidence ?? "")}
+                {escapeApprovalReviewJson(props.page.read().systemAgentEvidence ?? "")}
               </pre>
             </Show>
           </>

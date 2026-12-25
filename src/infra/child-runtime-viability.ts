@@ -145,6 +145,7 @@ function runtimeProbeOptions(options: { env?: NodeJS.ProcessEnv; cwd?: string } 
     env: options.env ?? { ...process.env, NODE_OPTIONS: undefined },
     timeout: 1_000,
     maxBuffer: 8_192,
+    windowsHide: true,
   };
 }
 
@@ -172,6 +173,7 @@ export async function probeChildRuntimeExecutable(
       error: result instanceof Error ? result : undefined,
       status: result.exitCode ?? null,
       signal: result.signal ?? null,
+      inconclusive: result.timedOut || result.code === "ERR_SPAWN_BROKER_UNAVAILABLE",
     };
   }
   return new Promise((resolve) => {
@@ -182,17 +184,19 @@ export async function probeChildRuntimeExecutable(
         error: error ?? undefined,
         status: error ? (typeof error.code === "number" ? error.code : null) : 0,
         signal: error?.signal ?? null,
+        inconclusive: error?.killed === true && error.code !== "ERR_CHILD_PROCESS_STDIO_MAXBUFFER",
       }),
     );
   });
 }
 
-type RuntimeProbe = {
+export type RuntimeProbe = {
   stdout: string;
   stderr: string;
   error?: Error;
   status: number | null;
   signal: NodeJS.Signals | null;
+  inconclusive?: boolean;
 };
 
 export function formatMissingChildRuntimeWarning(
@@ -289,7 +293,7 @@ export function classifyChildRuntimeFailure(params: RuntimeFailure): Error | und
 }
 
 export async function prepareChildRuntimeFailure(
-  params: RuntimeFailure,
+  params: RuntimeFailure & { probe?: false },
 ): Promise<Error | undefined> {
   if (params.started) {
     return undefined;
@@ -304,7 +308,7 @@ export async function prepareChildRuntimeFailure(
   ) {
     return recordUnavailableRuntime(execPath, params.error, params.stderr);
   }
-  if (params.error || !needsRuntimeProbe(params)) {
+  if (params.probe === false || params.error || !needsRuntimeProbe(params)) {
     return undefined;
   }
   const probe = await probeChildRuntimeExecutable(execPath);

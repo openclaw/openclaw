@@ -503,7 +503,14 @@ do not consume this jitter allowance; sustained sender under-rate invalidates th
 This opt-in scenario extends the same controller with real Gateway processes,
 throwaway Git workspaces, input receipts, metadata churn, and three restart legs
 (managed intent plus SIGTERM, raw SIGTERM, and deliberately injected SIGKILL).
-It is never run automatically by CI.
+It is never run automatically by CI. The source controller binds the selected
+candidate's built native process owner for the campaign and releases that binding
+on exit; it does not run a source-loader hook inside the native ownership process.
+
+History reads use the existing client helper: a server-marked retryable refusal
+with a retry delay gets one fresh read, honoring the campaign abort signal. A
+second refusal or a non-retryable error still fails the campaign; the Gateway log
+retains the original refused read. No action or input is replayed by this helper.
 
 Every workload session is created through `sessions.create`; the controller waits
 for the returned key before sending turns or starting metadata churn, matching the
@@ -518,6 +525,24 @@ node --import ./scripts/tsx.mjs scripts/perf/team-shape-stress.ts \
   --restart-chaos --dry --concurrency 8 --minutes 10 \
   --output /absolute/new-report-directory
 ```
+
+Add `--audit-health` to retain bounded, read-only audit observations beside
+the existing restart evidence. This explicitly enables execution identity,
+message auditing, and the Prometheus exporter **only in the disposable fixture**.
+Before and after restart legs, `report.json.auditSnapshots` records a health-RPC
+duration, a public activity page (limit 200, preserve its pagination metadata),
+up to eight recent acknowledged-run inspections, and audit/diagnostic-export
+metric lines. These are samples, not an exhaustive ledger inventory or a p99
+latency study. Empty audit metric lines are expected when comparing an older
+build without audit-health instrumentation; they do not prove healthy auditing.
+Sampling errors remain in the report and make the campaign fail.
+
+Use the same tooling, flags, and synthetic workload on both built revisions.
+Compare the samples with retained `isolated-state/` database rows and existing
+input/effect receipts. A process restart resets health totals; do not subtract
+counters across different processes. The existing controller's invariant verdicts
+are unchanged. The separate `--sre-targets` timing campaign remains the owner of
+steady-state responsiveness targets.
 
 For an approved live campaign replace `--dry` with
 `--live-model openai/<approved-model> --key-file /secure/staged-key`.

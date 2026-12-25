@@ -76,13 +76,20 @@ export function captureMessageDeliveryAuthority(input: MessageActionInput): Sess
   );
 }
 
-export async function beforeMessageDeliveryAttempt(input: MessageActionInput): Promise<void> {
+export async function beforeMessageDeliveryAttempt(
+  input: MessageActionInput,
+  phase: "send" | "lookup" | "after-lookup" = "send",
+): Promise<void> {
   const deliveryAttempt = input.messageActionAuthorization?.deliveryAttempt;
   if (!deliveryAttempt) {
     return;
   }
   assertMessageDeliveryCurrent(input);
-  await deliveryAttempt.beforeAttempt();
+  if (phase === "lookup" && deliveryAttempt.prepare) {
+    await deliveryAttempt.prepare();
+  } else if (phase !== "after-lookup" || deliveryAttempt.prepare) {
+    await deliveryAttempt.beforeAttempt();
+  }
   assertMessageDeliveryCurrent(input);
 }
 
@@ -109,13 +116,21 @@ export function projectGatewayQueuedDeliveryResult(error: unknown) {
     return undefined;
   }
   const details = asResultRecord(asResultRecord(error)?.details);
+  if (details?.reason === "REVIEW_PENDING") {
+    return {
+      status: "review_pending",
+      reviewId: details.reviewId,
+      delivered: false as const,
+      message: "Not sent. Waiting for review in Inbox. Do not resend.",
+    };
+  }
   if (details?.code !== GatewayErrorDetailCodes.OUTBOUND_DELIVERY_QUEUED) {
     return undefined;
   }
   return {
     status: "delivery_queued",
     delivered: false as const,
-    message: `Delivery is pending: ${error.message}. The gateway owns retry or reconciliation; delivery is not yet confirmed. Do not resend it.`,
+    message: `Delivery is pending: ${error.message.replace(/\.$/, "")}. Do not resend it.`,
   };
 }
 

@@ -2,13 +2,13 @@ import { t } from "../../i18n/index.ts";
 import { registerTerminalEnglish } from "../../i18n/locales/en-terminal.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import type { TerminalConnection, TerminalSessionInfo } from "./terminal-connection.ts";
-import { observeTerminalRestoreInput } from "./terminal-panel-session-boot.ts";
 import type {
   TerminalOperation,
   TerminalPanelError,
   TerminalPanelSessionTab,
   TerminalRestoreBatch,
 } from "./terminal-panel-session-types.ts";
+import { observeTerminalRestoreInput } from "./terminal-restore-input.ts";
 import {
   loadPersistedTerminalSessionIds,
   persistTerminalSessionIds,

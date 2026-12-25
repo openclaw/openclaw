@@ -44,6 +44,11 @@ export const agentProcessTestEntrypoints = {
     sourceWorkerName: "provider-local-service",
     distWorkerPath: "agents/provider-local-service.js",
   },
+  sandboxReservationHolder: {
+    currentModuleUrl: import.meta.url,
+    sourceWorkerName: "sandbox/runtime-reservation-holder.test-support",
+    distWorkerPath: "agents/sandbox/runtime-reservation-holder.test-support.js",
+  },
   lifecycleCreationRetention: {
     currentModuleUrl: import.meta.url,
     sourceWorkerName: "lifecycle-creation.retention.test-support",

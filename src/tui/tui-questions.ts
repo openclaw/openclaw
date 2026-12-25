@@ -345,6 +345,14 @@ export function createTuiQuestionController(deps: TuiQuestionControllerDeps) {
       }
     },
     refresh,
+    awaitsAnswer: () =>
+      [...questions.values()].some(
+        ({ record, resolving }) =>
+          record !== undefined &&
+          !resolving &&
+          matchesSession(record) &&
+          !record.questions.some((question) => question.isSecret || question.secretStore),
+      ),
     sessionChanged() {
       present();
       return refresh();

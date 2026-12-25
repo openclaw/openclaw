@@ -69,12 +69,7 @@ function context(
               includePatterns:
                 config === runtimeConfig
                   ? [directTarget, "src/config/io.meta.test.ts"]
-                  : config === infraConfig
-                    ? [
-                        groupTarget,
-                        "test/e2e/qa-lab/runtime/heartbeat-active-hours-runtime.test.ts",
-                      ]
-                    : [],
+                  : [groupTarget, "test/e2e/qa-lab/runtime/heartbeat-active-hours-runtime.test.ts"],
             },
           ],
           requiresDist: false,

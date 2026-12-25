@@ -3,11 +3,13 @@ import path from "node:path";
 import { ignoreNonCleanupCommandError } from "../process/exec-result.js";
 import { NODE_SERVICE_KIND } from "./constants.js";
 import { isCurrentProcessInsideLaunchdService } from "./launchd-current-service.js";
+import { LAUNCH_AGENT_ENV_FILE_HEADER } from "./launchd-env-wrapper.js";
 import {
   execLaunchctl,
   formatLaunchctlResultDetail,
   isLaunchctlNotLoaded,
 } from "./launchd-exec.js";
+import { readLaunchAgentGatewayForRemoval } from "./launchd-gateway-ownership.js";
 import { assertValidLaunchAgentLabel, resolveLaunchAgentLabel } from "./launchd-label.js";
 import { clearLaunchAgentOperatorDisable } from "./launchd-operator-disable.js";
 import { decodeLaunchdPlistMetadata, launchAgentStartupPolicyKeys } from "./launchd-plist.js";
@@ -16,6 +18,7 @@ import {
   compareLaunchAgentDefinitionSync,
   isLaunchAgentEnabled,
   probeLaunchAgentState,
+  readLoadedLaunchAgentState,
   resolveLaunchAgentGuiDomain,
   waitForLaunchAgentStart,
 } from "./launchd-runtime.js";
@@ -30,6 +33,8 @@ import { waitForLaunchAgentUnloaded } from "./launchd-stop.js";
 import { assertNoSystemLaunchDaemonOwnership } from "./launchd-system.js";
 import { formatLine, normalizeWindowsPathSeparators, writeFormattedLines } from "./output.js";
 import { resolveDaemonHomeDir } from "./paths.js";
+import { resolveGatewaySupervisorLogPaths } from "./restart-logs.js";
+import { removeReconcileBackups } from "./service-stage.js";
 import type { GatewayServiceInstallArgs, GatewayServiceManageArgs } from "./service-types.js";
 import {
   assertGatewayServiceUpdateCurrent,
@@ -37,16 +42,46 @@ import {
   withGatewayServiceInstallationRecovery,
 } from "./service-update-authority.js";
 
-async function removeLaunchAgent({ env, stdout }: GatewayServiceManageArgs): Promise<void> {
+export async function uninstallLaunchAgent(
+  args: GatewayServiceManageArgs,
+  kind: "gateway" | "node" = "gateway",
+): Promise<void> {
+  const { env } = args;
   await assertExternalLaunchAgentMutation(env, "uninstall");
   const domain = resolveLaunchAgentGuiDomain();
   const label = resolveLaunchAgentLabel(env);
-  const plistPath = resolveLaunchAgentPlistPath(env);
-  const probe = await probeLaunchAgentState(`${domain}/${label}`);
-  if (probe.state !== "not-loaded") {
+  const { loaded, environmentFiles } =
+    kind === "gateway"
+      ? await readLaunchAgentGatewayForRemoval(env)
+      : { loaded: await readLoadedLaunchAgentState(env), environmentFiles: undefined };
+  if (environmentFiles) {
+    await fs.access(path.dirname(environmentFiles.envFile), fs.constants.W_OK);
+  }
+  if (loaded.loadState.status === "loaded") {
     await bootoutLaunchAgent(`${domain}/${label}`);
+    await waitForLaunchAgentUnloaded(
+      `${domain}/${label}`,
+      loaded.runtime?.pid === undefined ? [] : [loaded.runtime.pid],
+    );
   }
 
+  await removeLaunchAgentPlist(args, label);
+  if (environmentFiles) {
+    const contents = await fs.readFile(environmentFiles.envFile, "utf8");
+    if (contents.startsWith(`${LAUNCH_AGENT_ENV_FILE_HEADER}\n`)) {
+      await fs.unlink(environmentFiles.envFile);
+    }
+    await fs.unlink(environmentFiles.wrapper);
+    await fs.rmdir(path.dirname(environmentFiles.envFile)).catch(() => undefined);
+  }
+  await clearLaunchAgentOperatorDisable(env);
+  await removeReconcileBackups(resolveLaunchAgentPlistPath(env));
+  const { stdoutPath } = resolveGatewaySupervisorLogPaths(env);
+  args.stdout.write(`${formatLine("Service log is not removed", stdoutPath)}\n`);
+}
+
+async function removeLaunchAgentPlist({ env, stdout }: GatewayServiceManageArgs, label: string) {
+  const plistPath = resolveLaunchAgentPlistPath(env);
   try {
     await fs.lstat(plistPath);
   } catch (error) {
@@ -79,11 +114,6 @@ async function removeLaunchAgent({ env, stdout }: GatewayServiceManageArgs): Pro
     }
     throw createLaunchAgentRemovalError(error);
   }
-}
-
-export async function uninstallLaunchAgent(args: GatewayServiceManageArgs): Promise<void> {
-  await removeLaunchAgent(args);
-  await clearLaunchAgentOperatorDisable(args.env);
 }
 
 function createLaunchAgentRemovalError(error: unknown): Error {

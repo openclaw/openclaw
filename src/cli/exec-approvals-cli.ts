@@ -30,6 +30,7 @@ import { readBestEffortConfig, type OpenClawConfig } from "../config/config.js";
 import { ADMIN_SCOPE, APPROVALS_SCOPE, type OperatorScope } from "../gateway/method-scopes.js";
 import { readFileDescriptorBounded } from "../infra/boundary-file-read.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { escapeApprovalReviewJson } from "../infra/exec-approval-text-sanitize.js";
 import {
   collectExecPolicyScopeSnapshots,
   SESSION_EXEC_OVERRIDES_NOTE,
@@ -266,6 +267,12 @@ function escapeApprovalTextForTerminal(value: string): string {
     escaped += char;
   }
   return escaped;
+}
+
+function escapePendingApprovalSummary(entry: PendingApprovalCliEntry): string {
+  return entry.kind === "system-agent"
+    ? escapeApprovalReviewJson(entry.summary)
+    : escapeApprovalTextForTerminal(entry.summary);
 }
 
 const APPROVAL_ID_TERMINAL_SAFE_RE = /^[A-Za-z0-9._:][A-Za-z0-9._:-]{0,127}$/;
@@ -551,6 +558,18 @@ function renderApprovalsSnapshot(snapshot: ExecApprovalsSnapshot, targetLabel: s
         rows: allowlistRows,
       }).trimEnd(),
     );
+    if (
+      allowlistRows.some(
+        (row) =>
+          row.Scope === "any args" && /(?:^|[\\/])(?:busybox|toybox)(?:\.exe)?$/i.test(row.Pattern),
+      )
+    ) {
+      defaultRuntime.log(
+        theme.warn(
+          "Warning: Path-only BusyBox or Toybox rules can allow shell applets. To restrict arguments, replace the broad rule with an argPattern using openclaw approvals set.",
+        ),
+      );
+    }
   } else {
     defaultRuntime.log(muted("No allowlist entries."));
   }
@@ -682,10 +701,16 @@ export function registerExecApprovalsCli(program: Command) {
               { key: "AgentSession", header: "Agent / Session", minWidth: 16, flex: true },
               { key: "Requested", header: "Requested", minWidth: 12 },
               { key: "Expires", header: "Expires In", minWidth: 10 },
-              { key: "Summary", header: "Command / Summary", minWidth: 20, flex: true },
+              {
+                key: "Summary",
+                header: "Command / Summary",
+                minWidth: 20,
+                flex: true,
+                preserveHomePaths: true,
+              },
             ],
             rows: entries.map((entry) => {
-              const summary = escapeApprovalTextForTerminal(entry.summary);
+              const summary = escapePendingApprovalSummary(entry);
               const formattedId = formatApprovalIdForTerminal(entry.id);
               const parts = [entry.agentId, entry.sessionKey].filter((value): value is string =>
                 Boolean(value),
@@ -705,7 +730,7 @@ export function registerExecApprovalsCli(program: Command) {
         defaultRuntime.log(theme.heading("Full request text"));
         for (const entry of entries) {
           defaultRuntime.log(
-            `${formatApprovalIdForTerminal(entry.id)}: ${escapeApprovalTextForTerminal(entry.summary)}`,
+            `${formatApprovalIdForTerminal(entry.id)}: ${escapePendingApprovalSummary(entry)}`,
           );
         }
       });
@@ -862,10 +887,11 @@ export function registerExecApprovalsCli(program: Command) {
   const grants = approvals
     .command("grants")
     .description("Standing grants minted by allow-always on automation approvals");
+  const defaultGrantListLimit = 200;
   const grantsListCmd = grants
     .command("list")
     .description("List standing grants, newest first")
-    .option("--limit <n>", "Maximum rows to return (default 200)")
+    .option("--limit <n>", `Maximum rows to return (default ${defaultGrantListLimit})`)
     .action(async (opts: ExecApprovalsCliOpts & { limit?: string }) => {
       await runApprovalsAction(opts, async () => {
         const limit = parseOptionalPositiveInteger(opts.limit, "--limit", ".");
@@ -884,8 +910,10 @@ export function registerExecApprovalsCli(program: Command) {
           return;
         }
         const now = Date.now();
+        const count = standingGrants.length;
+        const suffix = count >= (limit ?? defaultGrantListLimit) ? "+" : "";
         defaultRuntime.log(
-          `${theme.heading("Standing grants")} ${theme.muted(`(${standingGrants.length})`)}`,
+          `${theme.heading("Standing grants")} ${theme.muted(`(${count}${suffix})`)}`,
         );
         defaultRuntime.log(
           renderTerminalSafeTable({

@@ -107,6 +107,28 @@ describe("gateway restart handlers", () => {
     resetGatewayWorkAdmission();
   });
 
+  it("keeps the Gateway serving when a tagged update cannot relaunch Node", async () => {
+    vi.stubEnv("OPENCLAW_LAUNCHER_IPC", "1");
+    vi.stubGlobal(
+      "process",
+      Object.create(process, {
+        argv0: { value: process.execPath + ".missing" },
+      }),
+    );
+    try {
+      const respond = await invokeRestartRequestThroughGateway({ reason: "update.run" });
+      expectNoRestart();
+      expect(respond).toHaveBeenCalledWith(true, {
+        ok: false,
+        message:
+          "The Gateway launcher's Node.js is missing or can't run OpenClaw. Restart the Gateway with a supported Node.js installation to finish the update.",
+      });
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("refuses stale authority before targeted restart effects", async () => {
     await expect(
       invokeRestartRequest({ target: restartTarget }, () => {

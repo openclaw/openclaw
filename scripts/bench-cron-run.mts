@@ -206,7 +206,6 @@ try {
     ...cfg.plugins,
     entries: {
       ...cfg.plugins?.entries,
-      "memory-core": { config: { dreaming: { enabled: false } } },
     },
   };
   const configPath = writeGatewayBenchConfig(fixture, cfg, {});

@@ -1,9 +1,12 @@
 import { createApiRegistry, createNodeLlmRuntime, type Context, type Model } from "@openclaw/ai";
 import { registerBuiltInApiProviders } from "@openclaw/ai/providers";
 import { assert, beforeAll, expect, it, vi } from "vitest";
-import { resolveInitialThinkLevel } from "../../src/agents/embedded-agent-runner/run/runtime-resolution.js";
+import { resolveAttemptThinkLevel } from "../../src/agents/embedded-agent-runner/run/runtime-resolution.js";
 import { prepareCandidateModelProfile } from "../../src/agents/model-profile-selection.js";
-import { prepareThinkingProfileFixture } from "../../src/agents/model-profile-thinking.test-support.js";
+import {
+  prepareThinkingAttemptFixture,
+  prepareThinkingProfileFixture,
+} from "../../src/agents/model-profile-thinking.test-support.js";
 import type { PreparedCandidateModelProfile } from "../../src/agents/model-profile.types.js";
 import type { StreamFn } from "../../src/agents/runtime/index.js";
 import { resolveThinkingSelectionForModel } from "../../src/auto-reply/thinking.js";
@@ -15,6 +18,7 @@ import {
   registerProviderPlugin,
   requireRegisteredProvider,
 } from "../../src/test-utils/plugin-registration.js";
+import { expectedThinking } from "../helpers/expected-thinking-selection.js";
 import { loadBundledProviderPlugin } from "../helpers/media-generation/bundled-provider-builders.js";
 
 const provider = "qwen-token-plan";
@@ -79,7 +83,7 @@ function select(
   });
 }
 
-function initial(
+function attemptLevel(
   candidate: Model,
   modelId: string,
   preparedModelProfile: PreparedCandidateModelProfile | undefined,
@@ -90,14 +94,16 @@ function initial(
     .mockImplementation((params, options) =>
       originalThinkingResolver(params, { ...options, registry }),
     );
-  const level = resolveInitialThinkLevel({
-    provider: candidate.provider,
-    modelId,
-    model: candidate,
-    agentRuntime: "openclaw",
-    preparedModelProfile,
-    requested,
-  });
+  const level = resolveAttemptThinkLevel(
+    prepareThinkingAttemptFixture({
+      provider: candidate.provider,
+      modelId,
+      model: candidate,
+      agentRuntime: "openclaw",
+      preparedModelProfile,
+      requested,
+    }),
+  );
   if (requested === undefined) {
     expect(binding).toHaveBeenCalled();
   }
@@ -233,25 +239,21 @@ it.each(hooks.flatMap((hook) => routes.map((route) => ({ hook, route }))))(
       packIdentity: "openclaw/built-in",
       inherited: false,
     });
-    expect(select(candidate, modelId, undefined, requested)).toEqual({
-      requestedLevel: requested ?? "low",
-      level: "low",
-      supported: requested !== "off",
-    });
+    expect(select(candidate, modelId, undefined, requested)).toEqual(
+      expectedThinking(requested ?? "low", "low", requested !== "off"),
+    );
     expect(select(candidate, modelId, prepared, requested)).toEqual({
       requestedLevel: requested ?? "low",
       level: "low",
       supported: requested !== "off",
       ...(requested === undefined ? { requestedProfileDefault: true } : {}),
     });
-    const oldInitial = initial(candidate, modelId, undefined, requested);
-    const newInitial = initial(candidate, modelId, prepared, requested);
-    expect(newInitial).toBe(oldInitial);
-    expect(newInitial).toBe(requested ?? "low");
-    const normalized = select(candidate, modelId, prepared, newInitial).level;
-    expect(normalized).toBe("low");
-    assert(normalized === "low");
-    await request(hook, candidate, modelId, requested, normalized);
+    const unpreparedLevel = attemptLevel(candidate, modelId, undefined, requested);
+    const preparedLevel = attemptLevel(candidate, modelId, prepared, requested);
+    expect(preparedLevel).toBe(unpreparedLevel);
+    expect(preparedLevel).toBe("low");
+    assert(preparedLevel === "low");
+    await request(hook, candidate, modelId, requested, preparedLevel);
   },
 );
 
@@ -267,12 +269,8 @@ it.each(["off", "high"] as const)("ignores an incompatible %s profile default", 
     wireModelId: candidate.id,
     level,
   });
-  expect(select(candidate, candidate.id, prepared)).toEqual({
-    requestedLevel: "low",
-    level: "low",
-    supported: true,
-  });
-  expect(initial(candidate, candidate.id, prepared)).toBe("low");
+  expect(select(candidate, candidate.id, prepared)).toEqual(expectedThinking("low", "low", true));
+  expect(attemptLevel(candidate, candidate.id, prepared)).toBe("low");
 });
 
 it.each(["kimi-k2.7-code:gpt-5.4", "kimi-k2.7-code/gpt-5"])(
@@ -303,11 +301,9 @@ it("keeps native and incompatible API routes on their existing policy", () => {
     "requestedProfileDefault",
   );
   const incompatible = { ...candidate, api: "anthropic-messages" as const };
-  expect(select(incompatible, candidate.id, prepare(incompatible))).toEqual({
-    requestedLevel: "low",
-    level: "low",
-    supported: true,
-  });
+  expect(select(incompatible, candidate.id, prepare(incompatible))).toEqual(
+    expectedThinking("low", "low", true),
+  );
   for (const hook of hooks) {
     expect(
       policy[hook]?.({
@@ -324,9 +320,7 @@ it("rejects stale wire facts before consuming the prepared intent", () => {
   const candidate = model("proxy/selected-model");
   const modelId = "MiniMax-M2.5";
   const prepared = prepare(candidate, modelId);
-  expect(select({ ...candidate, id: "proxy/changed-model" }, modelId, prepared)).toEqual({
-    requestedLevel: "low",
-    level: "low",
-    supported: true,
-  });
+  expect(select({ ...candidate, id: "proxy/changed-model" }, modelId, prepared)).toEqual(
+    expectedThinking("low", "low", true),
+  );
 });

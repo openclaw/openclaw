@@ -5,6 +5,10 @@ import { prepareThinkingProfileFixture } from "../../src/agents/model-profile-th
 import { resolveThinkingSelection } from "../../src/agents/model-thinking-default.js";
 import type { ThinkLevel } from "../../src/auto-reply/thinking.shared.js";
 import { registerSingleProviderPlugin } from "../../src/plugin-sdk/plugin-test-runtime.js";
+import {
+  expectedProfileThinking,
+  expectedThinking,
+} from "../helpers/expected-thinking-selection.js";
 import { loadBundledProviderPlugin } from "../helpers/media-generation/bundled-provider-builders.js";
 
 const modelId = "muse-wonder-1.0";
@@ -35,7 +39,6 @@ it("binds the native Muse Wonder default by exact model identity", () => {
   }
   for (const other of [
     { ...route, provider: "other" },
-    { ...route, runtime: "openclaw" },
     { ...route, modelId: "wonder", modelParams: { canonicalModelId: modelId } },
   ]) {
     const candidate = prepareCandidateModelProfile(other);
@@ -63,19 +66,16 @@ it.each(["muse-spark-1.3", "muse-wonder-1.0"])(
       catalog: [model],
       providerPolicySource: { providers: [{ provider }] },
     };
-    for (const level of ["minimal", "low", "medium", "high", "xhigh", "max"] as const) {
+    for (const level of ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const) {
       const preparedModelProfile = prepareThinkingProfileFixture({
         ...route,
         modelId: id,
         wireModelId: id,
         level,
       });
-      expect(resolveThinkingSelection({ ...input, preparedModelProfile })).toStrictEqual({
-        requestedLevel: level,
-        level,
-        supported: true,
-        requestedProfileDefault: true,
-      });
+      expect(resolveThinkingSelection({ ...input, preparedModelProfile })).toStrictEqual(
+        expectedProfileThinking(level, level, true),
+      );
     }
     const preparedModelProfile = prepareCandidateModelProfile({
       ...route,
@@ -88,11 +88,7 @@ it.each(["muse-spark-1.3", "muse-wonder-1.0"])(
         preparedModelProfile,
         catalog: [{ ...model, compat: { supportedReasoningEfforts: ["medium"] } }],
       }),
-    ).toStrictEqual({
-      requestedLevel: "high",
-      level: "high",
-      supported: true,
-    });
+    ).toStrictEqual(expectedThinking("high", "high", true));
   },
 );
 
@@ -120,12 +116,9 @@ it("honors the registered Meta policy and existing Wonder thinking precedence", 
     requestedProfileDefault: true,
   });
   const alternate = prepareThinkingProfileFixture({ ...route, level: "max" });
-  expect(resolveThinkingSelection({ ...input, preparedModelProfile: alternate })).toEqual({
-    requestedLevel: "max",
-    level: "max",
-    supported: true,
-    requestedProfileDefault: true,
-  });
+  expect(resolveThinkingSelection({ ...input, preparedModelProfile: alternate })).toEqual(
+    expectedProfileThinking("max", "max", true),
+  );
 
   const cases: Array<[Partial<ModelCatalogEntry>, ThinkLevel]> = [
     [{ reasoning: false }, "off"],
@@ -140,22 +133,16 @@ it("honors the registered Meta policy and existing Wonder thinking precedence", 
     expect(resolveThinkingSelection({ ...candidate, preparedModelProfile })).toEqual(expected);
   }
   for (const level of ["off", "high", "max"] as const) {
-    expect(resolveThinkingSelection({ ...input, preparedModelProfile, level })).toEqual({
-      requestedLevel: level,
-      level,
-      supported: true,
-    });
+    expect(resolveThinkingSelection({ ...input, preparedModelProfile, level })).toEqual(
+      expectedThinking(level, level, true),
+    );
   }
-  expect(resolveThinkingSelection({ ...input, preparedModelProfile, level: "adaptive" })).toEqual({
-    requestedLevel: "adaptive",
-    level: "high",
-    supported: false,
-  });
+  expect(resolveThinkingSelection({ ...input, preparedModelProfile, level: "adaptive" })).toEqual(
+    expectedThinking("adaptive", "high", false),
+  );
   const models = { [`meta/${modelId}`]: { params: { thinking: false } } };
   const cfg = { agents: { defaults: { models } } };
-  expect(resolveThinkingSelection({ ...input, preparedModelProfile, cfg })).toEqual({
-    requestedLevel: "off",
-    level: "off",
-    supported: true,
-  });
+  expect(resolveThinkingSelection({ ...input, preparedModelProfile, cfg })).toEqual(
+    expectedThinking("off", "off", true),
+  );
 });

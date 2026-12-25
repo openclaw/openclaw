@@ -2,6 +2,7 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { applyRemoteModelCatalogUpdate } from "../agents/prepared-model-runtime.js";
+import { createMacosAppInstallOwner } from "../commands/test-runtime-config-helpers.js";
 import { currentUpdateCheckLifecycle } from "../infra/update-check-lifecycle.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
@@ -136,11 +137,15 @@ it.each(["background", "early manual"])(
   async (source) => {
     const clients = (
       [
-        ["pairing", "operator", "operator.pairing"],
+        ["pairing", "operator", "operator.pairing", true],
         ["node", "node", "node.read"],
         ["operator-read", "operator", "operator.read"],
+        ["host-reader", "operator", "operator.read", true],
       ] as const
-    ).map(([connId, role, scope]) => ({ connId, connect: { role, scopes: [scope] } }));
+    ).map(([connId, role, scope, host]) => ({
+      connId,
+      connect: { role, scopes: [scope], caps: host ? ["update-host-install"] : [] },
+    }));
     const broadcastToConnIds = vi.fn();
     const getClientConnIds: UpdateCheckStartupParams["getClientConnIds"] = (filter) =>
       new Set(
@@ -188,6 +193,12 @@ it.each(["background", "early manual"])(
 
     updateCheckParams.onUpdateAvailableChange?.(updateAvailable);
     updateCheckParams.onUpdateScheduleChange?.(schedule);
+    const legacy = { channel: "stable" as const, autoEnabled: false };
+    const host = {
+      ...legacy,
+      install: { kind: "host" as const, owner: createMacosAppInstallOwner() },
+    };
+    updateCheckParams.onUpdateScheduleChange?.(host);
 
     const broadcast = (payload: unknown, ids: string[]) => [
       "update.available",
@@ -197,9 +208,12 @@ it.each(["background", "early manual"])(
     ];
     const publicBroadcast = broadcast({ updateAvailable: publicUpdate }, ["pairing", "node"]);
     expect(broadcastToConnIds.mock.calls).toEqual([
-      broadcast({ updateAvailable }, ["operator-read"]),
+      broadcast({ updateAvailable }, ["operator-read", "host-reader"]),
       publicBroadcast,
-      broadcast({ updateAvailable, schedule }, ["operator-read"]),
+      broadcast({ updateAvailable, schedule }, ["operator-read", "host-reader"]),
+      publicBroadcast,
+      broadcast({ updateAvailable, schedule: host }, ["host-reader"]),
+      broadcast({ updateAvailable, schedule: legacy }, ["operator-read"]),
       publicBroadcast,
     ]);
     await result.stop();

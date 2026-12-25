@@ -510,11 +510,9 @@ const includeReleaseOnlyUiTests =
     compatibilityTarget ||
     changedPaths === null);
 const compactUiE2e = supportsUiE2eProjects && !includeReleaseOnlyUiTests;
-// Full main coverage needs ten Control UI shards to stay below the step deadline.
+// Full coverage needs ten Control UI shards to stay below the step deadline.
 let uiE2eJobCount = compactUiE2e
-  ? mainValidation
-    ? 11
-    : 10
+  ? 11
   : supportsUiE2eProjects
     ? 13
     : usesHostedRunnerProfile
@@ -1496,7 +1494,8 @@ const plannedUiRealGatewayShards =
     ? uiTestPlan.createUiRealGatewayTestShards(
         uiTestGroups.e2e,
         process.env,
-        releaseGate ||
+        mainValidation ||
+          releaseGate ||
           (workflowEventName === "workflow_dispatch" &&
             process.env.OPENCLAW_CI_TARGET_CONTEXT_TARGET === "true")
           ? 3
@@ -1736,6 +1735,7 @@ const nodeTestShards = targetNodeTestShards
           "src/agents/sessions/tools/grep.byte-path.test.ts",
           "src/agents/filesystem-tools-output-contract.test.ts",
           "test/scripts/check-database-worker-ratchet.test.ts",
+          "test/scripts/shrink-ratchet.test.ts",
           "test/scripts/pr-baseline-publication.test.ts",
           "test/scripts/pr-baseline-signing.test.ts",
           "test/scripts/pr-baseline-successor.test.ts",

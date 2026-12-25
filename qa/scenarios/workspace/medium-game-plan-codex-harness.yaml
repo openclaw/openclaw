@@ -19,7 +19,7 @@ scenario:
   docsRefs:
     - docs/plugins/sdk-agent-harness.md
     - docs/gateway/configuration-reference.md
-    - docs/help/testing.md
+    - contributing/help/testing.md
   codeRefs:
     - extensions/codex/src/app-server/event-projector-reasoning.ts
     - src/agents/harness/selection.ts

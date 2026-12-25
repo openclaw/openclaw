@@ -1,34 +1,29 @@
-import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
-import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
+import bunPin from "../../../scripts/lib/openclaw-bun.json" with { type: "json" };
 import { createFixtureLifetime } from "../../../test/helpers/fixture-lifetime.js";
 import {
   awaitGateBeforeSettlement,
   createDeferred,
   withinTest,
 } from "../../../test/helpers/promise.js";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type { SandboxBackendHandle } from "../../agents/sandbox/backend-handle.types.js";
+import { nativeWorktreeFilesystem } from "../../agents/worktrees/filesystem-native.js";
 import { requireGit } from "../../agents/worktrees/git.js";
-import { deleteRegistryWorktree } from "../../agents/worktrees/registry.js";
 import { getRegistryWorktree } from "../../agents/worktrees/registry.test-support.js";
 import {
-  clearRuntimeConfigSnapshot,
-  setRuntimeConfigSnapshot,
-} from "../../config/runtime-snapshot.js";
+  finishRetiredCheckoutForExpiryFixture,
+  waitForRetiredCheckoutCleanup,
+} from "../../agents/worktrees/service.test-support.js";
+import { clearRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { hasErrnoCode } from "../../infra/errno.js";
 import * as fsSafe from "../../infra/fs-safe.js";
-import { gitNullConfigPath } from "../../infra/git-exec.js";
-import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
 import {
   closeOpenClawStateDatabaseAsync,
-  closeOpenClawStateDatabaseByPathAsync,
   openOpenClawStateDatabase,
 } from "../../state/openclaw-state-db.js";
-import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
 import { decodeLocalWorkspaceTree } from "./local-workspace-cas.js";
 import { readLocalWorkspaceTree } from "./local-workspace-cas.kernel.js";
@@ -60,9 +55,15 @@ import {
 import {
   checkpointLocalWorkspace,
   resolveLocalWorkspaceOwner,
-  withLocalWorkspaceProjection,
   withSettledLocalWorkspace,
 } from "./local-workspace-projection.js";
+import {
+  expectText,
+  git,
+  readText,
+  useLocalWorkspaceProjectionFixture,
+  writeText,
+} from "./local-workspace-projection.test-support.js";
 import { registerLocalWorkspaceReconciliationTests } from "./local-workspace-reconciliation.test-support.js";
 import {
   proveHostWorkspaceOmission,
@@ -83,11 +84,7 @@ import {
   proveWarmWorkspaceReuse,
   proveWarmWorkspaceReuseFailure,
 } from "./local-workspace-reuse.test-support.js";
-import { withLocalWorkspaceStore } from "./local-workspace-store.js";
-import {
-  observeLocalWorkspaceStoreSql,
-  readLocalWorkspaceProjection,
-} from "./local-workspace-store.test-support.js";
+import { observeLocalWorkspaceStoreSql } from "./local-workspace-store.test-support.js";
 import type { LocalWorkspaceOwner } from "./local-workspace-types.js";
 
 const checkpointLog = vi.hoisted(() => vi.fn<(message: string) => void>());
@@ -109,105 +106,29 @@ let repo: string;
 let canonical: string;
 let owner: LocalWorkspaceOwner;
 let revoked = false;
-const git = (cwd: string, ...args: string[]) => requireGit(cwd, args);
 const podmanFixture = createFixtureLifetime();
-const readText = (directory: string, ...parts: string[]) =>
-  fs.readFile(path.join(directory, ...parts), "utf8");
-const prepare = () => withLocalWorkspaceProjection(owner, (state) => state.prepare());
-const synchronize = () =>
-  withLocalWorkspaceProjection(owner, (state) => state.synchronize("canonical"));
-const settleProjection = () => withLocalWorkspaceProjection(owner, (state) => state.settle());
-const readProjection = () => readLocalWorkspaceProjection(owner.worktree.id);
-const writeText = (directory: string, relative: string, data: string) =>
-  fs.writeFile(path.join(directory, relative), data);
-async function expectText(directory: string, relative: string, expected: string) {
-  expect(await readText(directory, relative)).toBe(expected);
-}
+const { setup, prepare, synchronize, settleProjection, readProjection } =
+  useLocalWorkspaceProjectionFixture({
+    assertCurrent: () => {
+      if (revoked) {
+        throw new Error("revoked");
+      }
+    },
+    cleanup: async () => {
+      await podmanFixture.cleanup();
+      revoked = false;
+    },
+  });
+beforeEach(async () => {
+  revoked = false;
+  ({ root, stateRoot, repo, canonical, owner } = await setup());
+});
 
 const archiveFixture = (provisionedPaths: string[] = []) =>
   prepareLocalWorkspaceArchiveFixture(owner, provisionedPaths);
 const treePaths = (tree: string) => git(repo, "ls-tree", "-r", "--name-only", tree);
 
 it("keeps archive preparation worker-owned and lossless", () => proveWorkerOwnedArchive(owner));
-
-const suiteDirs = useAutoCleanupTempDirTracker((cleanup) =>
-  afterAll(async () => {
-    await closeOpenClawAgentDatabasesAsync();
-    await closeOpenClawStateDatabaseAsync();
-    cleanup();
-  }),
-);
-beforeAll(() => {
-  stateRoot = suiteDirs.make("openclaw-local-projection-state-");
-  openOpenClawStateDatabase({ env: { ...process.env, OPENCLAW_STATE_DIR: stateRoot } });
-});
-
-beforeEach(async () => {
-  root = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), "openclaw-local-projection-"));
-  vi.stubEnv("OPENCLAW_STATE_DIR", stateRoot);
-  vi.stubEnv("GIT_CONFIG_GLOBAL", gitNullConfigPath());
-  vi.stubEnv("GIT_CONFIG_SYSTEM", gitNullConfigPath());
-  setRuntimeConfigSnapshot({});
-  repo = path.join(root, "source");
-  canonical = path.join(root, "canonical");
-  await fs.mkdir(repo);
-  await git(repo, "init", "--quiet", "-b", "main");
-  await git(repo, "config", "user.name", "Test");
-  await git(repo, "config", "user.email", "test@example.invalid");
-  await writeText(repo, "source.txt", "original\n");
-  await writeText(repo, ".gitignore", ".env.local\n");
-  await git(repo, "add", ".");
-  await git(repo, "commit", "--quiet", "-m", "base");
-  await git(repo, "worktree", "add", "--quiet", "-b", "openclaw/guest", canonical);
-  await writeText(canonical, ".env.local", "host-only-secret");
-  await git(repo, "config", "credential.helper", "!echo host-credential");
-  revoked = false;
-  const sessionKey = `agent:main:dashboard:guest-${randomUUID()}`;
-  owner = {
-    agentId: "main",
-    sessionKey,
-    sessionId: randomUUID(),
-    lifecycleRevision: null,
-    assertCurrent: () => {
-      if (revoked) {
-        throw new Error("revoked");
-      }
-    },
-    worktree: {
-      id: randomUUID(),
-      name: "guest",
-      repoFingerprint: "test",
-      repoRoot: repo,
-      path: canonical,
-      branch: "openclaw/guest",
-      baseRef: "main",
-      ownerKind: "session",
-      ownerId: sessionKey,
-      createdAt: 0,
-      lastActiveAt: 0,
-    },
-  };
-});
-
-afterEach(async () => {
-  await podmanFixture.cleanup();
-  revoked = false;
-  vi.restoreAllMocks();
-  await withLocalWorkspaceStore({ worktreeId: owner.worktree.id }, async (store) => {
-    const row = store.get();
-    if (row) {
-      await store.delete(row);
-      await fs.rm(path.dirname(row.projection_path), { recursive: true, force: true });
-    }
-  });
-  await deleteRegistryWorktree(process.env, owner.worktree.id);
-  if (process.env.OPENCLAW_STATE_DIR !== stateRoot) {
-    await closeOpenClawStateDatabaseByPathAsync(resolveOpenClawStateSqlitePath());
-  }
-  clearRuntimeConfigSnapshot();
-  vi.unstubAllEnvs();
-  await fs.rm(root, { recursive: true, force: true });
-});
 
 it("keeps projection-free settlement independent of runtime config", async () => {
   await archiveFixture();
@@ -260,6 +181,18 @@ it.each(["canonical", "projection"] as const)(
 
 it("reuses warm workspaces and reconciles edits", () => proveWarmWorkspaceReuse(owner));
 
+it("cleans checkout files with the enclosing projection staging directory", async () => {
+  const remove = vi.spyOn(nativeWorktreeFilesystem, "remove");
+  const projection = await prepare();
+  const parent = path.dirname(projection);
+  const stagingRemovals = remove.mock.calls
+    .map(([destination]) => destination)
+    .filter((destination) => destination.startsWith(path.join(parent, ".prepare-")));
+  expect(stagingRemovals.map(path.dirname)).toEqual([parent]);
+  expect((await fs.readdir(parent)).filter((entry) => entry.startsWith(".prepare-"))).toEqual([]);
+  await expectText(projection, "source.txt", "original\n");
+});
+
 it("isolates cold capacity", ({ signal }) => proveColdPreparationCapacityIsolation(owner, signal));
 
 it("attributes cold sandbox preparation, projection custody, and joined waits", () =>
@@ -284,9 +217,9 @@ it.each(["read", "observation", "cancel"] as const)(
 it("joins waiting sandbox checkpoints across handles without losing later writes", ({ signal }) =>
   proveSharedSandboxCheckpoints(owner, signal));
 
-it("skips oversized files and resumes an unstaged checkpoint", async () => {
+it("skips oversized files and resumes an unstaged checkpoint", async ({ signal }) => {
   await archiveFixture();
-  await proveOversizedWorkspaceOmission({ owner, canonical, stateRoot });
+  await proveOversizedWorkspaceOmission({ owner, canonical, stateRoot }, signal);
 });
 
 it("refuses publication and archive with oversized files", async () => {
@@ -991,6 +924,116 @@ it("reports successful native eviction and restores accepted workspace contents"
   expect((await readProjection())?.pending_ref).toBeNull();
 });
 
+it("doubles the wait after failed scheduled expiry checks up to a day and checks manually at once", async () => {
+  const { service, registry, retentionMs } = await archiveFixture();
+  const projection = await prepare();
+  const removed = await service.remove({ id: owner.worktree.id, reason: "retention" });
+  expect(removed.removed).toBe(true);
+  await finishRetiredCheckoutForExpiryFixture(owner.worktree);
+  expect(await readProjection()).toMatchObject({ pending_ref: null, baseline_json: null });
+  const gitWorker = await import("../../infra/git-worker.js");
+  using operations = vi.spyOn(gitWorker, "runGitWorkerOperation");
+  const manifestReads = () =>
+    operations.mock.calls.filter(([command]) => command.type === "workspace.manifest.local");
+  expect((await service.collectArtifacts({})).snapshotsPruned).toBe(0);
+  expect(manifestReads()).toHaveLength(0);
+
+  const removedAt = Date.now() - retentionMs - 1;
+  await registry.updateRegistryWorktree(process.env, owner.worktree.id, { removedAt });
+  await writeText(projection, "source.txt", "unaccepted edit\n");
+  const scheduled = () => service.collectArtifacts({ admitOrphanRemoval: () => true });
+  expect(await scheduled()).toMatchObject({ failedCount: 1, snapshotsPruned: 0 });
+  const expectDeferred = async () => {
+    const deferred = await scheduled();
+    expect(deferred.issues).toContainEqual(
+      expect.objectContaining({ id: owner.worktree.id, stage: "snapshots", outcome: "deferred" }),
+    );
+    expect(deferred.failedCount).toBe(0);
+  };
+  const now = performance.now.bind(performance);
+  using clock = vi.spyOn(performance, "now");
+  let elapsed = 0;
+  const advanceTo = (minutes: number) => {
+    elapsed = minutes;
+    clock.mockImplementation(() => now() + minutes * 60_000);
+  };
+  const waits = [30, 60, 120, 240, 480, 960, 1440];
+  for (const wait of waits) {
+    const failedAt = elapsed;
+    advanceTo(failedAt + wait - 1);
+    await expectDeferred();
+    advanceTo(failedAt + wait + 1);
+    expect(await scheduled()).toMatchObject({ failedCount: 1, snapshotsPruned: 0 });
+  }
+
+  await registry.updateRegistryWorktree(process.env, owner.worktree.id, {
+    removedAt: removedAt - 1,
+  });
+  expect(await scheduled()).toMatchObject({ failedCount: 1, snapshotsPruned: 0 });
+  expect(await service.collectArtifacts({})).toMatchObject({ failedCount: 1, snapshotsPruned: 0 });
+  expect(manifestReads()).toHaveLength(waits.length + 3);
+  expect(await readText(projection, "source.txt")).toBe("unaccepted edit\n");
+  await writeText(projection, "source.txt", "original\n");
+  await expectDeferred();
+  advanceTo(elapsed + 31);
+  expect((await scheduled()).snapshotsPruned).toBe(1);
+  expect(await readProjection()).toBeUndefined();
+});
+
+const bunCache = `.cache/openclaw-bun/${bunPin.tag}`;
+
+it.each([
+  { left: "the Bun cache", pruned: true },
+  { left: "an edited file", file: "source.txt" },
+  { left: "an ignored file", file: ".env.local" },
+  { left: "a file in ignored dist", file: "dist/notes.md" },
+  { left: "a backup in the Bun cache", file: `${bunCache}/manifest.json.backup` },
+  { left: "another Bun cache folder", file: ".cache/openclaw-bun/openclaw-v1-notes/manifest.json" },
+  { left: "a Bun cache Git does not ignore", rules: "" },
+  { left: "the Bun cache beside a saved ignored file", accepted: true, pruned: true },
+])(
+  "expires a retired sandbox only when nothing but the Bun cache is unsaved: $left",
+  async ({ file, accepted, pruned, rules = "dist\n.cache/\n" }) => {
+    const { service, registry, retentionMs } = await archiveFixture();
+    await writeText(canonical, ".gitignore", `*.local\n${rules}`);
+    const projection = await prepare();
+    if (accepted) {
+      await writeText(projection, "guest.local", "accepted\n");
+      await synchronize();
+    }
+    await service.remove({ id: owner.worktree.id, reason: "retention" });
+    expect(Boolean((await readProjection())?.pending_ref)).toBe(Boolean(accepted));
+    await finishRetiredCheckoutForExpiryFixture(owner.worktree);
+    await registry.updateRegistryWorktree(process.env, owner.worktree.id, {
+      removedAt: Date.now() - retentionMs - 1,
+    });
+    for (const name of [
+      `${bunCache}/SHA256SUMS`,
+      `${bunCache}/${bunPin.artifacts["linux-x64"].asset}`,
+      file ?? "",
+    ]) {
+      if (name) {
+        await fs.mkdir(path.dirname(path.join(projection, name)), { recursive: true });
+        await writeText(projection, name, "unsaved\n");
+      }
+    }
+
+    const result = await service.collectArtifacts({});
+
+    if (pruned) {
+      expect(result).toMatchObject({ failedCount: 0, snapshotsPruned: 1 });
+      await expectMissing(projection);
+      return;
+    }
+    expect(result).toMatchObject({
+      failedCount: 1,
+      snapshotsPruned: 0,
+      issues: [expect.objectContaining({ reason: expect.stringContaining("unaccepted edits") })],
+    });
+    await expectText(projection, file ?? `${bunCache}/SHA256SUMS`, "unsaved\n");
+  },
+);
+
 it.each([
   "legacy decoder",
   "failed restore retry",
@@ -1041,6 +1084,7 @@ it.each([
       mode === "corrupt baseline retention" ||
       mode === "revoked retention"
     ) {
+      await waitForRetiredCheckoutCleanup(owner.worktree);
       await registry.updateRegistryWorktree(process.env, owner.worktree.id, {
         removedAt: Date.now() - retentionMs - 1,
       });
@@ -1078,7 +1122,7 @@ it.each([
           expect(retireSnapshot).not.toHaveBeenCalled();
           expect(
             operations.mock.calls.filter(
-              ([command]) => command.type === "workspace.manifest.document",
+              ([command]) => command.type === "workspace.manifest.local",
             ),
           ).toHaveLength(0);
           await expect(fs.stat(projection)).resolves.toBeDefined();
@@ -1097,17 +1141,26 @@ it.each([
       const sql = observeLocalWorkspaceStoreSql();
       const gitWorker = await import("../../infra/git-worker.js");
       const operations = vi.spyOn(gitWorker, "runGitWorkerOperation");
+      const manifests = await import("./workspace-manifest.js");
+      const parse = vi.spyOn(manifests, "parseWorkerWorkspaceManifest");
+      const serialize = vi.spyOn(manifests, "serializeWorkerWorkspaceManifest");
       try {
         sql.calibrate();
         expect((await service.gc()).snapshotsPruned).toBe(1);
         sql.expectIdle();
+        expect(parse).toHaveBeenCalledTimes(0);
+        expect(serialize).toHaveBeenCalledTimes(0);
         expect(
           operations.mock.calls.filter(([command]) => command.type === "workspace.manifest.paths"),
-        ).toHaveLength(mode === "legacy retention" ? 1 : 0);
+        ).toHaveLength(0);
         expect(
-          operations.mock.calls.some(([command]) => command.type === "workspace.manifest.document"),
-        ).toBe(true);
+          operations.mock.calls.filter(
+            ([command]) => command.type === "workspace.manifest.document",
+          ),
+        ).toHaveLength(0);
       } finally {
+        parse.mockRestore();
+        serialize.mockRestore();
         operations.mockRestore();
         sql.restore();
       }

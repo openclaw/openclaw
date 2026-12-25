@@ -1,8 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { Type } from "typebox";
-import { afterEach, expect, it, vi } from "vitest";
-import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { expect, it, vi } from "vitest";
 import type { AnyAgentTool } from "../agents/agent-tools.types.js";
 import {
   filterLocalModelLeanTools,
@@ -10,14 +9,15 @@ import {
   resolveLocalModelLeanPreserveToolNames,
 } from "../agents/local-model-lean.js";
 import { prepareCandidateModelProfile } from "../agents/model-profile-selection.js";
-import {
-  closeOpenClawStateDatabaseAsync,
-  closeOpenClawStateDatabaseForTest,
-} from "../state/openclaw-state-db.js";
+import { formatOpenClawPathLookupCommand } from "../infra/openclaw-path-lookup.js";
+import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { createPathResolutionEnv, withEnvAsync } from "../test-utils/env.js";
+import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
+import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import { VERSION } from "../version.js";
 import { createConfigIO } from "./io.factory.js";
 import type { ConfigIoFactoryOptions } from "./io.types.js";
+import { warnIfConfigFromFuture } from "./io.warnings.js";
 import { normalizeExecSafeBinProfilesInConfig } from "./normalize-exec-safe-bin.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
 
@@ -34,8 +34,7 @@ vi.mock("../plugins/plugin-metadata-snapshot.js", async (importOriginal) => ({
   }),
 }));
 
-const roots = createTempDirTracker();
-afterEach(() => roots.cleanup());
+const roots = useStateDatabaseTempDirs();
 
 async function fixture(authored: unknown, extra: ConfigIoFactoryOptions = {}) {
   const home = roots.make("openclaw-config-compat-");
@@ -128,9 +127,28 @@ it.each([undefined, "1"])("reports newer config unless update handoff is %s", as
     expect(logger.warn).not.toHaveBeenCalled();
   } else {
     expect(logger.warn).toHaveBeenCalledWith(
-      `Your OpenClaw config was written by version 9999.1.1, but this command is running ${VERSION}.\nCheck: \`openclaw --version\`, \`which openclaw\`, and \`openclaw gateway status --deep\`.\nIf unexpected, update PATH so \`openclaw\` points to the version you want, or reinstall the Gateway service from that same OpenClaw install.`,
+      `Your OpenClaw config was written by version 9999.1.1, but this command is running ${VERSION}.\nCheck: \`openclaw --version\`, \`${formatOpenClawPathLookupCommand()}\`, and \`openclaw gateway status --deep\`.\nIf unexpected, update PATH so \`openclaw\` points to the version you want, or reinstall the Gateway service from that same OpenClaw install.`,
     );
   }
+});
+
+it("uses the platform PATH lookup command in newer config warnings", () => {
+  const logger = { warn: vi.fn() };
+  withMockedPlatform("win32", () =>
+    warnIfConfigFromFuture({ meta: { lastTouchedVersion: "9999.1.2" } }, logger),
+  );
+  expect(logger.warn).toHaveBeenNthCalledWith(
+    1,
+    expect.stringMatching(/^Check: .*`where\.exe openclaw`/m),
+  );
+
+  withMockedPlatform("linux", () =>
+    warnIfConfigFromFuture({ meta: { lastTouchedVersion: "9999.1.3" } }, logger),
+  );
+  expect(logger.warn).toHaveBeenNthCalledWith(
+    2,
+    expect.stringMatching(/^Check: .*`which openclaw`/m),
+  );
 });
 
 it("normalizes safe-bin config entries at config load time", () => {
@@ -265,8 +283,7 @@ it("preserves selector-free config and Lean behavior when model profile selectio
       ]);
       assertBehavior(after.config, true);
     } finally {
-      await closeOpenClawStateDatabaseAsync();
-      closeOpenClawStateDatabaseForTest();
+      await closeStateDatabaseForTest();
     }
   });
 });

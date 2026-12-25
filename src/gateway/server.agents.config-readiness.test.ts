@@ -6,12 +6,9 @@ import { afterAll, assert, beforeAll, expect, it, onTestFinished, vi } from "vit
 import type { MockInstance } from "vitest";
 import { GatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
 import { UI_RAIL_SHORTCUTS_PREFERENCE_KEY } from "../../packages/gateway-protocol/src/schema/ui-navigation-preferences.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { readRegisteredAgentDatabasePaths } from "../agents/agent-delete-databases.js";
+import { createEnteredGate, waitForGate } from "../agents/entered-gate.test-support.js";
 import { localStateOwnerFixtureEntrypoint } from "../cli/cli-entrypoint.test-support.js";
 import { runCliProcessChild } from "../cli/cli-process-child.test-helpers.js";
 import {
@@ -50,12 +47,19 @@ const cliEntrypoint = resolveRuntimeWorkerArgv(
 );
 
 const agentId = "readiness-agent";
-const publicationEntered = createDeferred();
-const releasePublication = createDeferred();
+const publicationGate = createEnteredGate();
 const creationBookkeepingCompleted = createDeferred();
 let publicationHeld = false;
 const watcherFirstAgent = "watcher-first";
 let observeAcceptedWrite: (() => void) | undefined;
+const heldLeaseAgent = "held-lease";
+let heldLeaseApplications = 0;
+const publications = new Map<string, ReturnType<typeof createDeferred<void>>>();
+const publicationOf = (id: string) => {
+  const publication = publications.get(id) ?? createDeferred();
+  publications.set(id, publication);
+  return publication;
+};
 let reloadScheduler: GatewayScheduler | undefined;
 const token = "agent-config-readiness-token";
 const recoveryRestart = vi.fn(() => {
@@ -104,10 +108,16 @@ beforeAll(async () => {
         onHotReload: async (...args) => {
           if (!publicationHeld && args[1].agents?.entries?.[agentId]) {
             publicationHeld = true;
-            publicationEntered.resolve();
-            await releasePublication.promise;
+            await publicationGate.hold();
           }
-          return options.onHotReload(...args);
+          const result = await options.onHotReload(...args);
+          if (args[0].changedPaths.includes(`agents.entries.${heldLeaseAgent}`)) {
+            heldLeaseApplications++;
+          }
+          for (const id of Object.keys(args[1].agents?.entries ?? {})) {
+            publicationOf(id).resolve();
+          }
+          return result;
         },
       });
     });
@@ -163,7 +173,7 @@ beforeAll(async () => {
 afterAll(async () => {
   const errors: unknown[] = [];
   const cleanups: Array<() => Promise<unknown> | void> = [
-    () => releasePublication.resolve(),
+    () => publicationGate.release(),
     () => client && disconnectGatewayClient(client),
     () => server?.close(),
     () => owner?.release(),
@@ -229,7 +239,7 @@ it("publishes agent mutations before acknowledging immediate session and roster 
     return JSON.parse(result.stdout);
   });
   onTestFinished(async () => {
-    releasePublication.resolve();
+    publicationGate.release();
     await Promise.allSettled([creation]);
   });
   const firstSession = creation.then(() => {
@@ -237,12 +247,10 @@ it("publishes agent mutations before acknowledging immediate session and roster 
     return rpc("sessions.create", { agentId, key });
   });
   try {
-    await withinTest(
-      awaitGateBeforeSettlement(
-        Promise.all([publicationEntered.promise, creationBookkeepingCompleted.promise]),
-        firstSession,
-        "Creation finished before reaching the held config publication",
-      ),
+    await waitForGate(
+      Promise.all([publicationGate.entered, creationBookkeepingCompleted.promise]),
+      firstSession,
+      "Creation finished before reaching the held config publication",
       signal,
     );
     await expect(rpc("agents.list", {})).resolves.toMatchObject({
@@ -255,7 +263,7 @@ it("publishes agent mutations before acknowledging immediate session and roster 
       false,
     );
   } finally {
-    releasePublication.resolve();
+    publicationGate.release();
   }
   await matches(creation, { agentId });
   await matches(rpc("agents.list", {}), roster({ id: agentId }));
@@ -307,14 +315,12 @@ it("finishes agent deletion when personal pins change during cleanup preparation
   const profile = await ensureCanonicalUserProfileForEmail("purge-pins@example.test", {
     env: state.env,
   });
-  const entered = createDeferred();
-  const release = createDeferred();
+  const gate = createEnteredGate();
   let preparations = 0;
   const unregister = registerSessionMaintenancePreserveKeysProvider(async ({ native }) => {
     if (++preparations === 1) {
       expect(native).toBe(false);
-      entered.resolve();
-      await release.promise;
+      await gate.hold();
     }
     return { capture: () => undefined, dispose: () => {} };
   });
@@ -323,26 +329,19 @@ it("finishes agent deletion when personal pins change during cleanup preparation
     (error: unknown) => ({ error }),
   );
   try {
-    await withinTest(
-      awaitGateBeforeSettlement(
-        entered.promise,
-        deletion,
-        "Deletion did not reach cleanup preparation",
-      ),
-      signal,
-    );
+    await gate.waitForEntry(deletion, "Deletion did not reach cleanup preparation", signal);
     const written = await setCanonicalUserPreferences(
       profile.id,
       { [UI_RAIL_SHORTCUTS_PREFERENCE_KEY]: ["session:agent:main:pinned"] },
       { env: state.env },
     );
     expect(written).toMatchObject({ ok: true });
-    release.resolve();
+    gate.release();
     expect(await withinTest(deletion, signal)).toMatchObject({ value: { ok: true, agentId: id } });
     expect(getRuntimeConfig().agents?.entries?.[id]).toBeUndefined();
     expect(preparations).toBe(2);
   } finally {
-    release.resolve();
+    gate.release();
     await deletion;
     unregister();
   }
@@ -357,13 +356,27 @@ it("publishes overlapping mutations from two operators", async ({ signal }) => {
           const otherOperator = index === 0 ? peer : client;
           for (let round = 0; round < 4; round += 1) {
             const overlapAgentId = `overlap-${index}-${round}`;
-            await matches(
+            const [creation] = await Promise.allSettled([
               operator.request("agents.create", {
                 name: overlapAgentId,
                 workspace: path.join(state.home, overlapAgentId),
               }),
-              { agentId: overlapAgentId },
-            );
+            ]);
+            if (creation.status === "fulfilled") {
+              expect(creation.value).toMatchObject({ agentId: overlapAgentId });
+            } else {
+              expect(creation.reason).toMatchObject({
+                code: "UNAVAILABLE",
+                details: {
+                  application: {
+                    status: "deferred",
+                    reason: expect.stringContaining("plugin lifecycle lease"),
+                  },
+                },
+              });
+              await publicationOf(overlapAgentId).promise;
+            }
+            expect(getRuntimeConfig().agents?.entries?.[overlapAgentId]).toBeDefined();
             await matches(
               operator.request("sessions.create", {
                 agentId: "main",
@@ -523,6 +536,35 @@ it("uses one reload root for an agent write already published by the watcher", a
     observeAcceptedWrite = undefined;
     audit.mockRestore();
   }
+});
+
+it("reports a saved create while the lifecycle lease is held and publishes it once after release", async ({
+  signal,
+}) => {
+  const id = heldLeaseAgent;
+  const model = "ollama/test";
+  const params = { name: id, workspace: path.join(state.home, id), model, onboarding: false };
+  const before = await rpc("agents.list", {});
+  expect(before).not.toMatchObject(roster({ id }));
+  await pluginLifecycleLease.withPluginLifecycleLease({ env: state.env }, async (lease) => {
+    lease.assertOwned();
+    await expect(
+      client.request("agents.create", params, { timeoutMs: 30_000 }),
+    ).rejects.toMatchObject({
+      code: "UNAVAILABLE",
+      message: expect.stringContaining("saved but deferred"),
+      details: { application: { status: "deferred", reason: expect.stringContaining("lease") } },
+    });
+    const saved = (await readConfigFileSnapshot()).sourceConfig.agents?.entries?.[id];
+    expect(resolveAgentModelPrimaryValue(saved?.model)).toBe(model);
+    expect(await rpc("agents.list", {})).toEqual(before);
+    expect(heldLeaseApplications).toBe(0);
+    lease.assertOwned();
+  });
+  await withinTest(publicationOf(id).promise, signal);
+  await matches(rpc("agents.list", {}), roster({ id }));
+  expect(heldLeaseApplications).toBe(1);
+  expect(recoveryRestart).not.toHaveBeenCalled();
 });
 
 it("reports unavailable publication and saved-only mutations", async ({ signal }) => {

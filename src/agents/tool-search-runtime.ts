@@ -36,6 +36,7 @@ import {
   type ToolOutputSelection,
   selectToolOutputSchema,
 } from "./schema/tool-output-schema.js";
+import { readGatewaySubagentNotice } from "./subagents/registry/subagent-pending-notice.js";
 import { bindJoinedCollectorInvocation } from "./subagents/swarm/swarm-collector-capability.js";
 import { markToolContractFailure } from "./tool-contract-error.js";
 import { readToolExecutionRefusal } from "./tool-effect-receipt.js";
@@ -204,6 +205,9 @@ export class ToolSearchRuntime {
   private readonly pluginRuntimeRefresh = captureAgentPluginRuntimeRefresh();
   private readonly applyToolResultMiddleware;
   completedReadCalls = 0;
+  codeModeToolCallStarted = false;
+  hasCodeModeOutput = false;
+  gatewaySubagentNotice?: string;
   private callSequence = 0;
   private readonly terminalTargetBatchByParent = new Map<string, boolean>();
   private readonly recalledMemory = new Set<string>();
@@ -604,7 +608,7 @@ export class ToolSearchRuntime {
       this.sourceReplyCell.observe(candidate);
       const refusal = readToolExecutionRefusal(candidate);
       excludeNetworkContent ||= Boolean(refusal);
-      if (refusal?.kind === "blocked") {
+      if (refusal) {
         if (entry.source === "mcp") {
           const operation = entry.mcp?.operation ?? "tool";
           if (operation === "tool") {
@@ -685,8 +689,9 @@ export class ToolSearchRuntime {
     const runExecution = async () => {
       this.pluginRuntimeRefresh.assertCurrent();
       const execute = () =>
-        runWithToolResultDelivery(delivery === "value" ? "value" : "direct", () =>
-          executeTool(invocation),
+        runWithToolResultDelivery(
+          delivery === "value" || options.mcpNamespaceGuest ? "value" : "direct",
+          () => executeTool(invocation),
         );
       if (entry.tool.resultContentSource !== "network") {
         return await execute();
@@ -731,6 +736,21 @@ export class ToolSearchRuntime {
         : await runExecution();
       acceptedResult = await acceptResultBeforeProjection(result);
       if (
+        this.ctx.subagentResultSource === "gateway" &&
+        isRecord(acceptedResult.details) &&
+        (entry.id === "openclaw:core:sessions_spawn" ||
+          (entry.id === "openclaw:core:subagents" && acceptedResult.details.action === "list"))
+      ) {
+        const notice = readGatewaySubagentNotice(acceptedResult.details);
+        if (
+          notice !== undefined ||
+          (acceptedResult.details.status !== "error" &&
+            acceptedResult.details.status !== "forbidden")
+        ) {
+          this.gatewaySubagentNotice = notice;
+        }
+      }
+      if (
         result === acceptedResult &&
         completedCatalogReadResults.get(invocation) === acceptedResult &&
         isAgentToolReplaySafe(entry.tool)
@@ -752,6 +772,7 @@ export class ToolSearchRuntime {
           }
         }
         if (images) {
+          this.hasCodeModeOutput = true;
           this.valueDeliveryImages.push({ images, bindFrame: frameDelivery });
         }
       } else {

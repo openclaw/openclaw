@@ -43,7 +43,7 @@ export async function listBifrostModels(params: {
   return {
     ...provider,
     models: buildOpenAICompatibleLiveModels(
-      result.rows.map(({ model }) => model),
+      result.catalogRows.map(({ model }) => model),
       provider,
     ),
   };

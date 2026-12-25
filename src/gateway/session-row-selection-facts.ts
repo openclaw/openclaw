@@ -29,6 +29,7 @@ const presentationFields = new Set<string>([
   "outputTokens",
   "cacheRead",
   "cacheWrite",
+  "cacheUnmeasuredInput",
   "estimatedCostUsd",
   "contextTokens",
   "contextTokensSource",
@@ -52,6 +53,15 @@ export function sameSelectionFacts(previous: SelectionRow, next: SelectionRow) {
   }
   if (previous.entry === next.entry) {
     return true;
+  }
+  // Goal summaries in search text read token usage, so usage is a selection fact for goal rows.
+  if (
+    (previous.entry.goal || next.entry.goal) &&
+    (previous.entry.totalTokens !== next.entry.totalTokens ||
+      previous.entry.totalTokensFresh !== next.entry.totalTokensFresh ||
+      previous.entry.totalTokensVersion !== next.entry.totalTokensVersion)
+  ) {
+    return false;
   }
   return sameSelectionEntry(previous.entry, next.entry);
 }
