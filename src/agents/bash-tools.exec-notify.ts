@@ -682,6 +682,7 @@ async function notifyOnExit(
             owed,
             {
               ...eventOptions,
+              readYieldedSourceReply: () => session.yieldedSourceReply,
               expectedTarget: admitted?.target ?? target,
             },
             (cancel) => recordNotifyOnExitRemoval(session, cancel),
