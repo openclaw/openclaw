@@ -72,8 +72,16 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   let currentClaudeMessageId: string | undefined;
   let currentClaudeMessageText = "";
   let pendingNativeText: string | undefined;
+  const resultNativeIds = new Set<string>();
   const nativeReplies = createClaudeNativeReplies(
-    params,
+    {
+      onNativeReply: params.onNativeReply,
+      onNativeReplyPhase: params.onNativeReplyPhase,
+      onNativeReplyRejected(id) {
+        resultNativeIds.delete(id);
+        params.onNativeReplyRejected?.(id);
+      },
+    },
     () => assistantText.length + pendingClaudeText.length,
   );
   let pendingMessageSeparator = false;
@@ -323,9 +331,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     return true;
   };
 
-  let segmentNativeIds: string[] = [];
   const resetReplySegment = () => {
-    segmentNativeIds = [];
     nativeReplies.start(undefined);
     segmentStart = assistantText.length;
     currentMessageStart = segmentStart;
@@ -392,7 +398,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       );
       if (nativeSource) {
         if (nativeId) {
-          segmentNativeIds.push(nativeId);
+          resultNativeIds.add(nativeId);
         }
         pendingNativeText = "";
       }
@@ -541,7 +547,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
             prepareAgentRunTerminalReply({ rawText: finalMessageText }).terminalReply
               .disposition === "visible"
           ) {
-            settled.answerNativeIds = { ...answers, [partIndex]: segmentNativeIds };
+            settled.answerNativeIds = { ...answers, [partIndex]: [...resultNativeIds] };
           } else if (answers) {
             settled.answerNativeIds = answers;
           }
@@ -562,6 +568,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       if (completedInterim) {
         params.onCompletedReply?.(completedInterim, partIndex);
       }
+      resultNativeIds.clear();
       resetReplySegment();
       return;
     }

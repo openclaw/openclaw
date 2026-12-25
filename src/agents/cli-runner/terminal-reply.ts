@@ -99,8 +99,7 @@ export function prepareCliRunTerminalReply(context: PreparedCliRunContext, outpu
     output.pendingUserReply &&
     completedFinalSource &&
     context.params.sourceReplyDeliveryMode !== "message_tool_only" &&
-    terminalReply.disposition === "visible" &&
-    (earlierText || !echoesMirror)
+    terminalReply.disposition === "visible"
   ) {
     sourceReplyMirror = { payloads: sourceReplyMirror.payloads, delivered: false };
   }

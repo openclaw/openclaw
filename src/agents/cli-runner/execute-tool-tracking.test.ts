@@ -600,6 +600,67 @@ describe("CLI message send evidence", () => {
     },
   );
 
+  it.each([true, false])(
+    "keeps an identical independent closing result (native %s)",
+    (hasNative) => {
+      const { context, tracking, send } = startSteeredTurn();
+      tracking.onInputSubmitted(createSteerRecorder());
+      send("Done.", true);
+      const output = tracking.withExecutionEvidence({
+        text: "Done.",
+        resumeCheckpointId: hasNative ? "closing" : undefined,
+      });
+      const preparedReply = prepareCliRunTerminalReply(context, output);
+      const result = buildCliRunResult({
+        context,
+        output,
+        preparedReply,
+        usedHistoryPrompt: false,
+        userTurnHandled: true,
+        sessionBindingDisabled: false,
+        preparedContextAgentMeta: {},
+      });
+      expect(result.payloads?.map((p) => p.text)).toEqual(["Done.", "Done."]);
+      const nativeReplies = hasNative
+        ? [{ cliSessionId: "session", externalId: "closing", text: "Done.", timestamp: 1 }]
+        : [];
+      const rows = resolveCliAssistantRows({
+        output,
+        cliSessionId: "session",
+        nativeReplies,
+        finalMessageText: preparedReply.nativeFinalText,
+        sourceReplyWasDelivered: preparedReply.sourceReplyMirror.delivered,
+      });
+      expect(rows.text).toBe("Done.");
+      expect(rows.nativeReplies).toEqual(nativeReplies);
+      expect(rows.nativeIdentity?.externalId).toBe(output.resumeCheckpointId);
+    },
+  );
+
+  it.each([
+    "[Details](https://example.com)",
+    "**Details**",
+    "MoreDetailsHere",
+    "See Details here.",
+  ])("keeps %s intact around a native fragment", (answer) => {
+    const original = {
+      cliSessionId: "session",
+      externalId: "original",
+      text: "Details",
+      timestamp: 1,
+    };
+    const closing = { ...original, text: "NO_REPLY", externalId: "closing" };
+    const rows = resolveCliAssistantRows({
+      output: { text: answer, answerNativeIds: { 0: ["original"] }, resumeCheckpointId: "closing" },
+      cliSessionId: "session",
+      nativeReplies: [original, closing],
+      nativeFallbackParts: [answer, ""],
+      sourceReplyWasDelivered: false,
+    });
+    expect(rows.nativeReplies).toEqual([{ ...original, text: answer }, closing]);
+    expect(rows.nativeIdentity?.externalId).toBe("closing");
+  });
+
   it("does not borrow a later native record for the same words before a textless checkpoint", () => {
     const textParts = ["First. Details.", "Details.", "NO_REPLY"];
     const later = { cliSessionId: "session", externalId: "later", text: "Details.", timestamp: 1 };

@@ -78,6 +78,7 @@ function mergeInterimAnswers(
     if (!text) {
       continue;
     }
+    const matches: { position: number; reply: CliNativeReply; start: number; end: number }[] = [];
     let offset = 0;
     let interimIndex = index;
     const addGap = (gap: string) => {
@@ -100,11 +101,33 @@ function mergeInterimAnswers(
       if (start < 0) {
         continue;
       }
-      rows.push(...replies.slice(next, position));
-      addGap(text.slice(offset, start));
-      rows.push(reply);
-      next = position + 1;
       offset = start + fragment.length;
+      matches.push({ position, reply, start, end: offset });
+    }
+    const last = matches.at(-1);
+    const split = last && (matches.length > 1 || last.start > 0 || last.end < text.length);
+    const keepWhole =
+      split &&
+      (!isStandaloneVisibleText(text) ||
+        matches.some(
+          ({ start, end }) =>
+            (start > 0 && !text.endsWith("\n\n", start)) ||
+            (end < text.length && !text.startsWith("\n\n", end)),
+        ));
+    offset = 0;
+    for (const match of matches) {
+      rows.push(...replies.slice(next, match.position));
+      next = match.position + 1;
+      if (keepWhole) {
+        if (match === last) {
+          rows.push({ ...match.reply, text });
+        }
+        offset = text.length;
+        continue;
+      }
+      addGap(text.slice(offset, match.start));
+      rows.push(match.reply);
+      offset = match.end;
     }
     addGap(text.slice(offset));
   }
@@ -132,6 +155,9 @@ export function resolveCliAssistantRows(params: {
   if (replies.length && output.messagingToolSourceReplyPayloads?.length) {
     const mirrored = new Set(output.messagingToolSourceReplyPayloads.map((p) => p.text?.trim()));
     const independent = new Set(Object.values(output.answerNativeIds ?? {}).flat());
+    if (params.finalMessageText && !params.sourceReplyWasDelivered && output.resumeCheckpointId) {
+      independent.add(output.resumeCheckpointId);
+    }
     replies = replies.filter(
       (reply) =>
         (output.pendingUserReply && independent.has(reply.externalId)) ||
