@@ -294,6 +294,8 @@ for (const [exitTick, expectedReads] of [
       await initializeDurableProcesses();
       const { id } = await launch(state, true);
       const session = getSession(id)!;
+      const storePath = session.notifySessionTarget?.storePath;
+      assert.ok(storePath);
       let exited = false;
       const read = t.mock.method(systemdDurableSupervisor, "read", async () =>
         exited
@@ -318,8 +320,6 @@ for (const [exitTick, expectedReads] of [
         await waitForExecSession(session);
         assert.equal(session.exitCode, 0);
         // The wake itself waits for results that finish close together; the saved row is the promise.
-        const storePath = session.notifySessionTarget?.storePath;
-        assert.ok(storePath);
         const owed = await readPendingOwed({
           id: `exec:${processSessionInstanceId(session)}`,
           to: chatRef({ agentId: "main", sessionKey, storePath }),
