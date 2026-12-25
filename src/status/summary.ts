@@ -38,7 +38,7 @@ import {
   listActiveDegradedPlugins,
   toPublicPluginVerificationDiagnostic,
 } from "../plugins/runtime-degraded-state.js";
-import { getActivePluginRegistry } from "../plugins/runtime.js";
+import { listFailedPluginIds } from "../plugins/runtime.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { getSecretEgressCertificateStatus } from "../secrets/egress-proxy/registry.js";
 import {
@@ -601,9 +601,7 @@ export async function prepareStatusSummary(
             state,
             diagnostic: toPublicPluginVerificationDiagnostic(diagnostic),
           })),
-          failedPlugins: (getActivePluginRegistry()?.plugins ?? []).flatMap((plugin) =>
-            plugin.status === "error" && plugin.activated === true ? [plugin.id] : [],
-          ),
+          failedPlugins: listFailedPluginIds(),
           sessions: {
             paths: includeSensitive ? publishedStores.paths : [],
             count: publishedStores.count,

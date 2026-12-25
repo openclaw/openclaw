@@ -17,6 +17,7 @@ import {
 } from "../infra/update-run-write.async.js";
 import { redactSensitiveText } from "../logging/redact.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { listFailedPluginIds } from "../plugins/runtime.js";
 import { withCommandProcessScope } from "../process/exec-spawn.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { resolveRuntimeServiceBuildId, VERSION } from "../version.js";
@@ -40,16 +41,14 @@ export function schedulePluginMaintenance(observer: { pluginMaintenanceRunning?:
     return;
   }
   wakeUpdateRunWatcher(undefined, async () => {
-    const phase = (await readTrial(resolvePrefix()))?.phase;
-    if (phase === "pending" || phase === "trial" || phase === "restoring") {
-      return;
-    }
-    if (observer.pluginMaintenanceRunning) {
+    const phase = (await readTrial(resolvePrefix()))?.phase ?? "";
+    if (observer.pluginMaintenanceRunning || ["pending", "trial", "restoring"].includes(phase)) {
       return;
     }
     observer.pluginMaintenanceRunning = true;
     await withCommandProcessScope(async () => {
       let pluginIds: string[] = [];
+      let action: "update" | "reload" | "load" = "update";
       let step: UpdateRunStepInput | undefined;
       try {
         const [
@@ -90,11 +89,11 @@ export function schedulePluginMaintenance(observer: { pluginMaintenanceRunning?:
           timeoutMs: 10 * 60_000,
         });
         step = result.step;
-        // A Gateway that just booted serves every installed plugin; reload targets must confirm.
         step.settlePluginConvergence = pluginConvergenceSettled(result.plugins);
         const targets = result.plugins?.reloadTargets ?? [];
         pluginIds = targets.map((target) => target.pluginId);
         if (targets.length > 0) {
+          action = "reload";
           if (!reload) {
             throw new Error("The serving Gateway was not found for plugin reload");
           }
@@ -126,15 +125,17 @@ export function schedulePluginMaintenance(observer: { pluginMaintenanceRunning?:
           }
         }
         getAsyncWorkSignal()?.throwIfAborted();
+        pluginIds = step.status === "completed" ? listFailedPluginIds() : [];
+        if (pluginIds.length > 0) {
+          action = "load";
+          throw new Error(`Plugins not loaded: ${pluginIds.join(", ")}`);
+        }
         step.endedAtMs = Date.now();
       } catch (error) {
         if (getAsyncWorkSignal()?.aborted) {
           return;
         }
-        const { fact } = createPluginMaintenanceRetry(
-          pluginIds.length ? "reload" : "update",
-          pluginIds,
-        );
+        const { fact } = createPluginMaintenanceRetry(action, pluginIds);
         step = {
           ...step,
           step: "plugins",
@@ -150,10 +151,12 @@ export function schedulePluginMaintenance(observer: { pluginMaintenanceRunning?:
       const pluginStep = lastRun?.steps.find((entry) => entry.step === "plugins");
       if (
         lastRun?.after?.version === VERSION &&
-        (!pluginStep || pluginStep.status === "pending" || pluginStep.status === "in_progress") &&
+        (!pluginStep ||
+          ["pending", "in_progress"].includes(pluginStep.status) ||
+          (pluginStep.status === "failed" && step.status === "completed")) &&
         (!lastRun.after.buildId || lastRun.after.buildId === resolveRuntimeServiceBuildId())
       ) {
-        await recordUpdateRunStepAsync(lastRun.runId, step);
+        await recordUpdateRunStepAsync(lastRun.runId, { failureFacts: [], detail: "", ...step });
         wakeUpdateRunWatcher(lastRun.runId);
       } else if (step.detail || step.failureFacts) {
         log.warn([step.detail, step.failureFacts?.[0]?.message].filter(Boolean).join("\n"));
@@ -215,10 +218,9 @@ async function settleRunFromTrial(trial: Trial | null, prefix = resolvePrefix())
       coreReady: true,
       ...(trial.outcome.status === "succeeded" ? { versionMatch: true } : {}),
     });
-    if (!finished) {
-      return;
+    if (finished) {
+      wakeUpdateRunWatcher(trial.runId);
     }
-    wakeUpdateRunWatcher(trial.runId);
     return;
   }
   if (trial && ["pending", "trial", "restoring"].includes(trial.phase)) {
@@ -252,10 +254,8 @@ export async function observeLegacyTrialReadiness(
 }
 
 export async function announceReady(buildId: string | null): Promise<void> {
-  if (process.env.OPENCLAW_LAUNCHER_IPC !== "1" || !process.send || !process.connected) {
-    return await settleRunFromTrial(await readTrial());
-  }
-  const confirmed = await launcherTrial({ buildId });
+  const supervised = process.env.OPENCLAW_LAUNCHER_IPC === "1" && process.send && process.connected;
+  const confirmed = supervised ? await launcherTrial({ buildId }) : null;
   if (confirmed?.phase === "committed" && confirmed.outcome?.status === "succeeded") {
     try {
       const { recordCommittedTrialConvergence } = await import("../state/state-upgrade.js");

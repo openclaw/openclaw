@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import {
   GatewayProtocolRequestError,
   retainGatewayResponsePayload,
@@ -56,6 +56,9 @@ import { updateRunWarningMessages } from "../infra/update-run-step.js";
 import { recordUpdateRestartFence, settleTrialHistory } from "../infra/update-run-trial.js";
 import * as writes from "../infra/update-run-write.async.js";
 import { hashStableJson } from "../plugins/installed-plugin-index-hash.js";
+import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
+import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
+import { createPluginRecord } from "../plugins/status.test-helpers.js";
 import type * as ProcessExec from "../process/exec.js";
 import type { SpawnResult } from "../process/exec.js";
 import { runCommandWithTimeout } from "../process/exec.js";
@@ -582,6 +585,70 @@ it("logs consent advice when boot maintenance has no update history", async () =
   expect(maintenanceWarning).toHaveBeenCalledExactlyOnceWith(
     "linear wants new permissions. Stop the Gateway, run `openclaw plugins update linear` to review and approve, then start the Gateway again, even if the update fails.",
   );
+});
+
+it.each([
+  { serving: "a plugin that failed to load", status: "error", activated: true, failed: true },
+  {
+    serving: "a failed plugin that is not in use",
+    status: "error",
+    activated: false,
+    failed: false,
+  },
+  { serving: "working plugins", status: "loaded", activated: true, failed: false },
+] as const)("reports a successful update with $serving", async ({ status, activated, failed }) => {
+  await useState("openclaw-boot-plugin-unloaded-");
+  openOpenClawStateDatabase({ env: process.env });
+  const run = await writes.createUpdateRunAsync({ trigger: "cli" });
+  await writes.finishUpdateRunAsync(run.runId, {
+    status: "succeeded",
+    after: { version: VERSION },
+  });
+  const registry = createEmptyPluginRegistry();
+  registry.plugins.push(
+    createPluginRecord({ id: "my-plugin", status, activated, enabled: activated }),
+  );
+  setActivePluginRegistry(registry, "unloaded", "default");
+  onTestFinished(resetPluginRuntimeStateForTest);
+  vi.mocked(runCommandWithTimeout).mockResolvedValue({
+    stdout: JSON.stringify(createPostCorePluginUpdateResult({ status: "ok" })),
+    stderr: "",
+    code: 0,
+    signal: null,
+    killed: false,
+    termination: "exit",
+  });
+
+  await bootReady();
+  await Promise.all(backgroundWork);
+
+  const updated = await getUpdateRunAsync(run.runId);
+  expect(updated).toMatchObject({ status: "succeeded" });
+  expect(updated?.steps).toContainEqual(
+    expect.objectContaining({ step: "plugins", status: failed ? "failed" : "completed" }),
+  );
+  const summary = renderUpdateRunSummary(updated!);
+  if (failed) {
+    expect(updated?.steps.find(({ step }) => step === "plugins")?.detail).toContain(
+      "Plugins not loaded: my-plugin",
+    );
+    expect(summary).toContain(`⚠️ OpenClaw updated to ${VERSION}.`);
+    expect(summary).toContain(
+      "Run `openclaw plugins doctor` to see why. After fixing it, restart the Gateway.",
+    );
+    expect(summary).not.toContain("openclaw plugins reload");
+    expect(selectUpdateOwedSteps([updated!])).toHaveLength(1);
+
+    registry.plugins[0]!.status = "loaded";
+    await bootReady();
+    await Promise.all(backgroundWork);
+
+    const settled = await getUpdateRunAsync(run.runId);
+    expect(renderUpdateRunSummary(settled!)).not.toContain("my-plugin");
+    expect(selectUpdateOwedSteps([settled!])).toEqual([]);
+  } else {
+    expect(summary).not.toContain("my-plugin");
+  }
 });
 
 it("lets a launcher child exit naturally while its IPC peer remains connected", async ({
