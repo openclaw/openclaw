@@ -44,18 +44,6 @@ export function createRuntime() {
         const ids = messages.map(() => `m-${nextId++}`);
         return lineResult(expectDefined(ids[0], "batch id"), "c1", ids);
       }),
-    pushFlexMessage: vi
-      .spyOn(send, "pushFlexMessage")
-      .mockImplementation(async () => lineResult("m-flex")),
-    pushTemplateMessage: vi
-      .spyOn(send, "pushTemplateMessage")
-      .mockImplementation(async () => lineResult("m-template")),
-    pushLocationMessage: vi
-      .spyOn(send, "pushLocationMessage")
-      .mockImplementation(async () => lineResult("m-loc")),
-    pushTextMessageWithQuickReplies: vi
-      .spyOn(send, "pushTextMessageWithQuickReplies")
-      .mockImplementation(async () => lineResult("m-quick")),
     createQuickReplyItems: vi.spyOn(templates, "createQuickReplyItems"),
     buildTemplateMessageFromPayload: vi
       .spyOn(templates, "buildTemplateMessageFromPayload")

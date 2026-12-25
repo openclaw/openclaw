@@ -4,6 +4,7 @@ import { isChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbou
 import { withServer } from "openclaw/plugin-sdk/test-env";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cancelTrackedTextResponse as createTrackedResponse } from "../../test-support/streaming-error-response.js";
+import { createFlexMessage, createQuickReplyItems } from "./template-messages.js";
 
 const realGlobalFetch = globalThis.fetch.bind(globalThis);
 const { client, fetchLine, Client, activity, verbose, resolveHost } = vi.hoisted(() => {
@@ -168,7 +169,7 @@ describe("LINE send helpers", () => {
   });
   it("sends the same provider-valid Flex alternative text through direct pushes", async () => {
     const altText = `${"a".repeat(1499)}😀 overflow`;
-    await send.pushFlexMessage("U123", altText, { type: "bubble" }, options);
+    await send.pushMessagesLine("U123", [createFlexMessage(altText, { type: "bubble" })], options);
     expect(client.pushMessage).toHaveBeenCalledWith({
       to: "U123",
       messages: [{ type: "flex", altText: "a".repeat(1499), contents: { type: "bubble" } }],
@@ -415,23 +416,48 @@ describe("LINE send helpers", () => {
     },
   );
 
-  it.each(["standalone media push", "reply"] as const)(
-    "retains the image on an unquoted retry for a %s",
-    async (route) => {
-      const url = "https://example.test/original.jpg";
-      const image = { type: "image" as const, originalContentUrl: url, previewImageUrl: url };
-      const caption = { type: "text" as const, text: "Image caption" };
-      const opts = { ...options, quoteToken: "stale-quote" };
-      fetchLine.mockResolvedValueOnce(new Response("invalid quote", { status: 400 }));
-      if (route === "reply") {
-        await send.replyMessageLine("reply-token", [image, caption], opts);
-      } else {
-        await send.pushMessageLine("U123", caption.text, { ...opts, mediaUrl: url });
-      }
-      expect(sentMessageBatches()).toEqual([
-        [image, { ...caption, quoteToken: "stale-quote" }],
-        [image, caption],
-      ]);
+  const mediaUrl = "https://example.test/original.jpg";
+  const image = { type: "image" as const, originalContentUrl: mediaUrl, previewImageUrl: mediaUrl };
+  const caption = { type: "text" as const, text: "Image caption" };
+  const quotedCaption = { ...caption, quoteToken: "stale-quote" };
+
+  it("retains the image when retrying a rejected reply token request without its quote", async () => {
+    fetchLine.mockResolvedValueOnce(new Response("invalid quote", { status: 400 }));
+    await send.replyMessageLine("reply-token", [image, caption], {
+      ...options,
+      quoteToken: quotedCaption.quoteToken,
+    });
+    expect(sentMessageBatches()).toEqual([
+      [image, quotedCaption],
+      [image, caption],
+    ]);
+  });
+
+  it.each([true, false])(
+    "reports only the recovered caption for a rejected standalone media push (quoted=%s)",
+    async (quoted) => {
+      fetchLine.mockResolvedValueOnce(new Response("invalid image", { status: 400 }));
+      client.pushMessage.mockResolvedValueOnce({ sentMessages: [{ id: "caption-id" }] });
+      const error = await capturePartialDelivery(() =>
+        send.pushMessageLine("U123", caption.text, {
+          ...options,
+          mediaUrl,
+          quoteToken: quoted ? quotedCaption.quoteToken : undefined,
+        }),
+      );
+      expect(sentMessageBatches()).toEqual([[image, quoted ? quotedCaption : caption], [caption]]);
+      expect(error).toMatchObject({
+        cause: { status: 400 },
+        deliveryResult: {
+          visibleReplySent: true,
+          messageIds: ["caption-id"],
+          receipt: {
+            platformMessageIds: ["caption-id"],
+            parts: [{ platformMessageId: "caption-id", kind: "text", index: 0 }],
+          },
+        },
+      });
+      expect(activity).toHaveBeenCalledOnce();
     },
   );
 
@@ -500,10 +526,15 @@ describe("LINE send helpers", () => {
 
   it("pushes quick-reply text and caps to 13 buttons", async () => {
     const label = "1234567890123456789😀";
-    await send.pushTextMessageWithQuickReplies(
+    const labels = [
+      "",
+      "  ",
+      label,
+      ...Array.from({ length: 19 }, (_, index) => `Choice ${index + 1}`),
+    ];
+    await send.pushMessagesLine(
       "U-quick",
-      "Pick one",
-      ["", "  ", label, ...Array.from({ length: 19 }, (_, index) => `Choice ${index + 1}`)],
+      [{ type: "text", text: "Pick one", quickReply: createQuickReplyItems(labels) }],
       options,
     );
     expect(client.pushMessage).toHaveBeenCalledTimes(1);
@@ -587,7 +618,7 @@ describe("LINE send helpers", () => {
       const caught = await captureError(() =>
         kind === "batch"
           ? send.pushMessagesLine("U123", [{ type: "text", text }], options)
-          : send.pushFlexMessage("U123", text, { type: "bubble" }, options),
+          : send.pushMessagesLine("U123", [createFlexMessage(text, { type: "bubble" })], options),
       );
       expect(caught).toBeInstanceOf(HTTPFetchError);
       expect(caught).toMatchObject({ status: 400, body: JSON.stringify({ message: text }) });

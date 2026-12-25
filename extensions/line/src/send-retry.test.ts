@@ -1,7 +1,7 @@
 import { HTTPFetchError } from "@line/bot-sdk";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { resolveLineNonDispatchRetryable, runLinePushWithRetries } from "./send-retry.js";
+import { explainLineRefusal, runLinePushWithRetries } from "./send-retry.js";
 import * as sendModule from "./send.js";
 const { requireConfig, resolveAccount, resolveToken, activity, verbose } = vi.hoisted(() => ({
   requireConfig: vi.fn((cfg: unknown) => cfg ?? {}),
@@ -108,7 +108,7 @@ describe("LINE push retries", () => {
       },
     };
     await expect(
-      sendModule.pushFlexMessage(LINE_TARGET, "card", contents, {
+      sendModule.pushMessagesLine(LINE_TARGET, [{ type: "flex", altText: "card", contents }], {
         cfg: LINE_TEST_CFG,
         authorize: () => active,
       }),
@@ -168,7 +168,7 @@ describe("LINE push retries", () => {
     expect(retryKeysOf(fetchMock)).toEqual([null]);
   });
 });
-it("keeps a push ambiguous when an earlier attempt never reached LINE", async () => {
+it("keeps a later HTTP 400 ambiguous after a connection reset", async () => {
   const rejected = new HTTPFetchError("400 - provider answered", {
     status: 400,
     statusText: "provider answered",
@@ -183,8 +183,9 @@ it("keeps a push ambiguous when an earlier attempt never reached LINE", async ()
       : rejected;
   }, "line:push").catch((error: unknown) => error);
   expect(attempt).toBeGreaterThan(1);
-  expect(resolveLineNonDispatchRetryable(failure)).toBeUndefined();
-  expect(
-    resolveLineNonDispatchRetryable(new Error("wrapped send failure", { cause: failure })),
-  ).toBeUndefined();
+  for (const error of [failure, new Error("wrapped send failure", { cause: failure })]) {
+    await expect(explainLineRefusal({ error, cfg: LINE_TEST_CFG })).resolves.toMatchObject({
+      retryable: undefined,
+    });
+  }
 });

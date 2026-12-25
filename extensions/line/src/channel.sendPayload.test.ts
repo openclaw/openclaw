@@ -12,6 +12,7 @@ import type { OpenClawConfig } from "../api.js";
 import { createQuickReply } from "./auto-reply-delivery.test-helpers.js";
 import { linePlugin } from "./channel.js";
 import { createRuntime, lineResult } from "./channel.sendPayload.test-support.js";
+import { quotesLineBotMessage } from "./outbound-message-log.js";
 import { lineOutboundAdapter } from "./outbound.js";
 import {
   createPendingLineResponse,
@@ -184,7 +185,7 @@ it("keeps a degraded location in the quick-reply inline batch", async () => {
   });
   const text = `${"A".repeat(100)}\n35.6895, 139.6917`;
   expectBatch([{ type: "text", text, quickReply: createQuickReply("Continue") }]);
-  expect(mocks.pushTextMessageWithQuickReplies).not.toHaveBeenCalled();
+  expect(mocks.pushMessagesLine).toHaveBeenCalledOnce();
 });
 
 it.each([false, true])(
@@ -333,7 +334,7 @@ it("preserves batch receipts and bounds Flex alternative text", async () => {
     },
     { to: "line:group:C123", onDeliveryResult },
   );
-  expect(mocks.pushFlexMessage).not.toHaveBeenCalled();
+  expect(mocks.pushMessagesLine).toHaveBeenCalledOnce();
   expectBatch(
     [
       { type: "flex", altText: "a".repeat(1500), contents: bubble },
@@ -557,10 +558,18 @@ const pairingCfg = lineConfig({
 });
 
 it("pushes the approval from the approved account", async () => {
+  mocks.pushMessageLine.mockRestore();
+  const id = "pairing-approval";
+  const fetchMock = stubLineApiFetch(Response.json({ sentMessages: [{ id }] }));
   await linePlugin.pairing!.notifyApproval!({ cfg: pairingCfg, id: "U-paired", accountId: "beta" });
-  expect(mocks.pushMessageLine).toHaveBeenCalledExactlyOnceWith(
-    "U-paired",
-    expect.any(String),
-    expect.objectContaining({ accountId: "beta", channelAccessToken: "token-beta" }),
-  );
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  const [input, init] = expectDefined(fetchMock.mock.calls[0], "pairing push");
+  expect(resolveRequestUrl(input)).toBe("https://api.line.me/v2/bot/message/push");
+  expect(new Headers(init?.headers).get("authorization")).toBe("Bearer token-beta");
+  expect(JSON.parse(String(init?.body))).toEqual({
+    to: "U-paired",
+    messages: [{ type: "text", text: "OpenClaw: your access has been approved." }],
+  });
+  expect(quotesLineBotMessage("beta", id)).toBe(true);
+  expect(quotesLineBotMessage("alpha", id)).toBe(false);
 });

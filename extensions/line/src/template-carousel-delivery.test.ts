@@ -55,12 +55,11 @@ describe("LINE carousel fallback delivery", () => {
   it.each(["", "After"])(
     "quotes the direct carousel fallback once when the following text is %j",
     async (text) => {
-      const { pushMessagesLine, pushTemplateMessage } = createOutboundRuntime();
+      const { pushMessagesLine } = createOutboundRuntime();
       recordQuote("Ucarousel", "m-carousel", "q-carousel");
 
       await sendCarousel("line:user:Ucarousel", text, undefined, "m-carousel");
 
-      expect(pushTemplateMessage).not.toHaveBeenCalled();
       expect(pushMessagesLine).toHaveBeenCalledExactlyOnceWith(
         "line:user:Ucarousel",
         [
@@ -75,13 +74,12 @@ describe("LINE carousel fallback delivery", () => {
   it.each([undefined, "q-carousel-quick"])(
     "keeps quick replies inline with quote %j",
     async (quoteToken) => {
-      const { pushMessagesLine, pushMessageLine, pushTemplateMessage } = createOutboundRuntime();
+      const { pushMessagesLine, pushMessageLine } = createOutboundRuntime();
       const to = `line:user:Ucarousel-${quoteToken ?? "unquoted"}`;
       recordQuote(to, "m-carousel-quick", quoteToken);
 
       await sendCarousel(to, "", ["Continue"], quoteToken ? "m-carousel-quick" : undefined);
 
-      expect(pushTemplateMessage).not.toHaveBeenCalled();
       expect(pushMessageLine).not.toHaveBeenCalled();
       expect(pushMessagesLine).toHaveBeenCalledExactlyOnceWith(
         to,

@@ -29,7 +29,7 @@ function resolveAttemptNonDispatchRetryable(error: unknown): boolean | undefined
 
 const pushErrorsWithAmbiguousAttempt = new WeakSet<object>();
 
-export function resolveLineNonDispatchRetryable(error: unknown): boolean | undefined {
+function resolveLineNonDispatchRetryable(error: unknown): boolean | undefined {
   const hasAmbiguousAttempt = collectErrorGraphCandidates(error, (candidate) => [
     candidate.cause,
     candidate.error,

@@ -23,20 +23,12 @@ import { resolveLineChannelAccessToken } from "./channel-access-token.js";
 import { normalizeLineMessagingTarget } from "./messaging-target.js";
 import { buildLineMediaMessage } from "./outbound-media.js";
 import { recordLineSentMessages } from "./outbound-message-log.js";
+import { deliverLinePushBatches } from "./push-recovery.js";
 import { applyLineQuoteToken, withoutLineQuoteTokens } from "./quote-tokens.js";
 import { isDefinitiveLineBadRequest, runLinePushWithRetries } from "./send-retry.js";
-import {
-  createFlexMessage,
-  createLocationMessage,
-  createQuickReplyItems,
-} from "./template-messages.js";
 import type { LineOutboundMediaKind, LineSendResult } from "./types.js";
 
 type Message = messagingApi.Message;
-type FlexContainer = messagingApi.FlexContainer;
-type TemplateMessage = messagingApi.TemplateMessage;
-type LineLocation = Parameters<typeof createLocationMessage>[0];
-
 type LineUserProfile = { displayName: string; pictureUrl?: string };
 const PROFILE_CACHE_TTL_MS = 5 * 60 * 1000;
 const PROFILE_CACHE_MAX_ENTRIES = 1000;
@@ -133,7 +125,6 @@ async function sendLineProviderMessages(
     assertDirectAdapterHandoff,
   }: Pick<LinePushOpts, "authorize" | "assertDirectAdapterHandoff">,
   retryKey?: string,
-  retryWithoutQuote = true,
 ): Promise<LineProviderResponse> {
   const send = (body: LineProviderRequest) => {
     const post = () =>
@@ -150,10 +141,15 @@ async function sendLineProviderMessages(
   try {
     return await send(request);
   } catch (error) {
-    const unquoted =
-      retryWithoutQuote && isDefinitiveLineBadRequest(error)
-        ? withoutLineQuoteTokens(request.messages)
-        : undefined;
+    if (
+      !isDefinitiveLineBadRequest(error) ||
+      (operation === "push" &&
+        request.messages.length > 1 &&
+        request.messages.some((message) => message.type !== "text"))
+    ) {
+      throw error;
+    }
+    const unquoted = withoutLineQuoteTokens(request.messages);
     if (!unquoted) {
       throw error;
     }
@@ -257,11 +253,10 @@ function resolveLineReceiptKind(messages: readonly Message[]) {
   return "unknown";
 }
 
-async function pushLineMessages(
+export async function pushMessagesLine(
   to: string,
   messages: Message[],
   opts: LinePushOpts,
-  retryWithoutQuote = true,
 ): Promise<LineSendResult> {
   if (messages.length === 0) {
     throw new Error("Message must be non-empty for LINE sends");
@@ -280,7 +275,6 @@ async function pushLineMessages(
     { to: chatId, messages: normalizedMessages },
     opts,
     retryKey,
-    retryWithoutQuote,
   );
   const { messageId, messageIds } = resolveLineProviderMessageIds(response, "push");
   const result: LineSendResult = {
@@ -320,7 +314,11 @@ export async function pushMessageLine(
     messages.push({ type: "text", text: text.trim() });
   }
 
-  return pushLineMessages(chatId, messages, opts);
+  const { quoteToken, ...pushOptions } = opts;
+  return deliverLinePushBatches({
+    messages: applyLineQuoteToken(messages, quoteToken),
+    push: (batch) => pushMessagesLine(chatId, batch, pushOptions),
+  });
 }
 
 export async function replyMessageLine(
@@ -340,54 +338,6 @@ export async function replyMessageLine(
   );
   const { messageIds } = resolveLineProviderMessageIds(response, "reply");
   recordLineOutboundActivity(account.accountId, { messageIds });
-}
-
-export async function pushMessagesLine(
-  to: string,
-  messages: Message[],
-  opts: LinePushOpts,
-): Promise<LineSendResult> {
-  const retryWithoutQuote =
-    messages.length === 1 || messages.every((message) => message.type === "text");
-  return pushLineMessages(to, messages, opts, retryWithoutQuote);
-}
-
-export async function pushLocationMessage(
-  to: string,
-  location: LineLocation,
-  opts: LinePushOpts,
-): Promise<LineSendResult> {
-  return pushLineMessages(to, [createLocationMessage(location)], opts);
-}
-
-export async function pushFlexMessage(
-  to: string,
-  altText: string,
-  contents: FlexContainer,
-  opts: LinePushOpts,
-): Promise<LineSendResult> {
-  return pushLineMessages(to, [createFlexMessage(altText, contents)], opts);
-}
-
-export async function pushTemplateMessage(
-  to: string,
-  template: TemplateMessage,
-  opts: LinePushOpts,
-): Promise<LineSendResult> {
-  return pushLineMessages(to, [template], opts);
-}
-
-export async function pushTextMessageWithQuickReplies(
-  to: string,
-  text: string,
-  quickReplyLabels: string[],
-  opts: LinePushOpts,
-): Promise<LineSendResult> {
-  return pushLineMessages(
-    to,
-    [{ type: "text", text, quickReply: createQuickReplyItems(quickReplyLabels) }],
-    opts,
-  );
 }
 
 export async function showLoadingAnimation(chatId: string, opts: LineClientOpts): Promise<void> {

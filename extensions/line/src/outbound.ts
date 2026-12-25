@@ -2,7 +2,6 @@ import type { messagingApi } from "@line/bot-sdk";
 import {
   createAcceptedChannelDeliveryResult,
   createChannelPartialDeliveryError,
-  type ChannelPartialDeliveryError,
   isChannelPartialDeliveryError,
 } from "openclaw/plugin-sdk/channel-inbound";
 import { createChannelMessageAdapterFromOutbound } from "openclaw/plugin-sdk/channel-outbound";
@@ -17,7 +16,7 @@ import { resolveOutboundMediaAccess } from "openclaw/plugin-sdk/outbound-media";
 import { resolveOutboundMediaUrls } from "openclaw/plugin-sdk/reply-payload";
 import { sanitizeAssistantVisibleText } from "openclaw/plugin-sdk/text-chunking";
 import { buildLineMediaMessage } from "./outbound-media.js";
-import { getLinePushRecoveryMessages } from "./push-recovery.js";
+import { deliverLinePushBatches } from "./push-recovery.js";
 import { buildLineQuickReplyFallbackText } from "./quick-reply-fallback.js";
 import {
   applyLineQuoteToken,
@@ -174,76 +173,37 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
     if (quoteToken && messages.length > 0 && !messages.some(canCarryLineQuoteToken)) {
       reportLineQuoteCarrierMissing(to);
     }
-    const acceptedResults: LineSendResult[] = [];
-    const acceptedDelivery = (partial?: ChannelPartialDeliveryError["deliveryResult"]) => {
-      const delivery = createAcceptedChannelDeliveryResult({
-        results: acceptedResults,
-        deliveryResults: partial ? [partial] : undefined,
+    if (mediaError && messages.length === 0) {
+      throw mediaError;
+    }
+    let result: LineSendResult;
+    try {
+      result = await deliverLinePushBatches({
+        messages: applyLineQuoteToken(messages, quoteToken),
+        quickReplyLabels,
+        push: (batch) => outboundRuntime.pushMessagesLine(to, batch, sendOptions),
+        onAccepted: (accepted) =>
+          onDeliveryResult?.(createEmptyChannelResult("line", { ...accepted })),
       });
-      delivery.receipt.parts = delivery.receipt.parts.map((part, index) => ({ ...part, index }));
-      return delivery;
-    };
-    const sendBatches = async (
-      pending: readonly messagingApi.Message[],
-      allowRecovery: boolean,
-    ): Promise<void> => {
-      for (let i = 0; i < pending.length; i += 5) {
-        const batch = pending.slice(i, i + 5);
-        let result: LineSendResult;
-        try {
-          result = await outboundRuntime.pushMessagesLine(to, batch, sendOptions);
-        } catch (error) {
-          if (allowRecovery) {
-            const recovery = getLinePushRecoveryMessages({
-              error,
-              failedBatch: batch,
-              unattemptedTail: pending.slice(i + batch.length),
-              quickReplyLabels,
-            });
-            if (recovery.length) {
-              await sendBatches(recovery, false);
-            }
-          }
-          const partial = isChannelPartialDeliveryError(error) ? error : undefined;
-          if (acceptedResults.length) {
-            throw createChannelPartialDeliveryError(partial?.cause ?? error, {
-              ...partial?.deliveryResult,
-              ...acceptedDelivery(partial?.deliveryResult),
-            });
-          }
-          if (partial) {
-            throw error;
-          }
-          const refusal = await explainLineRefusal({ error, cfg, accountId });
-          throw refusal.retryable !== undefined
-            ? new PlatformMessageNotDispatchedError(refusal.reason, {
-                cause: error,
-                retryable: refusal.retryable,
-              })
-            : error;
-        }
-        acceptedResults.push(result);
-        try {
-          await onDeliveryResult?.(createEmptyChannelResult("line", { ...result }));
-        } catch (error) {
-          throw createChannelPartialDeliveryError(error, acceptedDelivery());
-        }
+    } catch (error) {
+      if (isChannelPartialDeliveryError(error)) {
+        throw error;
       }
-    };
-    await sendBatches(applyLineQuoteToken(messages, quoteToken), true);
+      const refusal = await explainLineRefusal({ error, cfg, accountId });
+      throw refusal.retryable !== undefined
+        ? new PlatformMessageNotDispatchedError(refusal.reason, {
+            cause: error,
+            retryable: refusal.retryable,
+          })
+        : error;
+    }
     if (mediaError) {
-      throw acceptedResults.length
-        ? createChannelPartialDeliveryError(mediaError, acceptedDelivery())
-        : mediaError;
+      throw createChannelPartialDeliveryError(
+        mediaError,
+        createAcceptedChannelDeliveryResult({ results: [result] }),
+      );
     }
-    const completedResult = acceptedResults.at(-1);
-    if (!completedResult) {
-      throw new Error("Message must be non-empty for LINE sends");
-    }
-    return createEmptyChannelResult("line", {
-      ...completedResult,
-      ...(acceptedResults.length > 1 ? { receipt: acceptedDelivery().receipt } : {}),
-    });
+    return createEmptyChannelResult("line", { ...result });
   },
   ...createAttachedChannelResultAdapter({
     channel: "line",
