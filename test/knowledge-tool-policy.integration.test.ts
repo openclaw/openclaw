@@ -2035,6 +2035,18 @@ it("persists observed listing activity through the plugin-harness tool surface",
   expect(await hits("large")).toHaveLength(0);
   expect(await plan(s1)).toEqual({ pending: [src], covered: [] });
   const target = { correctionRef: promise.correctionRef, quote: promiseText };
+  const invalidExcerpts = [
+    { ...outcome, excerpt: sent, replaces: [target] },
+    { ...lesson, excerpt: "We chose glass for clarity." },
+  ];
+  for (const lessons of [invalidExcerpts, invalidExcerpts.toReversed()]) {
+    await expect(
+      fin(s1, [...lessons, { kind: "preference", text: independent[0], excerpt: independent[0] }]),
+    ).rejects.toThrow("A correction needs an exact quote from the new messages.");
+    expect(await hits("large")).toHaveLength(0);
+    expect((await f.detail(promise.id)).lifecycle).toBe("active");
+    expect(await plan(s1)).toEqual({ pending: [src], covered: [] });
+  }
   await expect(fin(s1, [{ ...outcome, excerpt: sent, replaces: [target] }])).rejects.toThrow(
     /new user-written message.*without replaces/,
   );

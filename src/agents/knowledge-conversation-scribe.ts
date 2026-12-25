@@ -550,6 +550,8 @@ export class ConversationScribeWork {
             "A correction needs an exact quote from the new messages. Nothing was published.",
           );
         }
+      }
+      for (const excerpt of corrections) {
         if (!messages.some(({ user, text }) => user && text.includes(excerpt))) {
           throw new Error(
             "Claim retirement requires an exact quote from a new user-written message, including an imported user message. " +
