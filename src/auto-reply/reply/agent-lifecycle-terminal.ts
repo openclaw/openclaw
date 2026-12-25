@@ -191,7 +191,6 @@ export function createAgentLifecycleTerminalBackstop(params: {
     if (restartAbort) {
       data.aborted = true;
       data.stopReason = AGENT_RUN_RESTART_ABORT_STOP_REASON;
-      delete data.livenessState;
     } else if (terminalPhase === "error") {
       const oauthFailure = classifyOAuthRefreshFailureError(terminalValue);
       data.error =
@@ -294,6 +293,13 @@ export function createAgentLifecycleTerminalBackstop(params: {
     }
     if (!workspaceFailure) {
       Object.assign(data, extraData);
+      if (
+        restartAbort &&
+        (data.stopReason === "error" || data.stopReason === AGENT_RUN_RESTART_ABORT_STOP_REASON)
+      ) {
+        data.stopReason = AGENT_RUN_RESTART_ABORT_STOP_REASON;
+        delete data.livenessState;
+      }
       if (
         terminalPhase === "error" &&
         isFailoverError(terminalValue) &&

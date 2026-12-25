@@ -276,9 +276,19 @@ describe("createAgentLifecycleTerminalBackstop", () => {
   );
 
   it.each([
-    { label: "a failed attempt waiting to retry", facts: {}, status: "killed" },
-    { label: "a run that timed out", facts: { timeoutPhase: "provider" }, status: "timeout" },
-  ])("settles a restart after $label as $status", ({ facts, status }) => {
+    { label: "a failed attempt waiting to retry", status: "killed" },
+    { label: "a returned failure", returned: { livenessState: "blocked" }, status: "killed" },
+    {
+      label: "a returned model error",
+      returned: { livenessState: "blocked", stopReason: "error" },
+      status: "killed",
+    },
+    {
+      label: "a run that timed out",
+      returned: { livenessState: "blocked", timeoutPhase: "provider" },
+      status: "timeout",
+    },
+  ])("settles a restart after $label as $status", ({ returned, status }) => {
     const terminal = createTerminal({
       resolveTerminationFields: () => ({ aborted: true, stopReason: "restart" }),
     });
@@ -287,9 +297,8 @@ describe("createAgentLifecycleTerminalBackstop", () => {
       error: "The request took too long.",
       errorObservation: { provider: "fixture", failoverReason: "timeout" },
       livenessState: "blocked",
-      ...facts,
     });
-    terminal.emit("error", new Error("agent run aborted for restart"));
+    terminal.emit("end", {}, returned);
     const event = emitted();
     expect(event.data).toMatchObject({ stopReason: "restart", executionStarted: true });
     expect(resolveSessionLifecycleTerminal({ ...event, ts: 200 }).status).toBe(status);
