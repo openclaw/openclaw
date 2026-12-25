@@ -1,3 +1,4 @@
+import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
 import { installWarmReloadTranscriptProbe } from "../../../scripts/perf/warm-reload-transcript-probe.ts";
@@ -45,22 +46,28 @@ suite.define(() => {
     "keeps the cached %s stable through an active history refresh (two rounds: %s, appended pairs: %i)",
     async (anchor, twoRounds, appendedPairs) => {
       await suite.withPage(
-        { serviceWorkers: "block", viewport: { width: 1720, height: 1180 } },
+        {
+          serviceWorkers: "block",
+          viewport: { width: 1720, height: 1180 },
+        },
         async ({ page }) => {
           const sessionKey = "agent:main:chat:active-reload";
           const session = createControlUiSessionRow(sessionKey, "Synthetic active conversation", 1);
-          const prefix = Array.from({ length: 12 }, (_, index) => [
-            {
-              role: "user",
-              content: `Synthetic prompt ${index}`,
-              __openclaw: { id: `prompt-${index}`, seq: index * 2 + 1 },
-            },
-            {
-              role: "assistant",
-              content: `Synthetic answer ${index}. ${"Evidence remains readable. ".repeat(12)}`,
-              __openclaw: { id: `answer-${index}`, seq: index * 2 + 2 },
-            },
-          ]).flat();
+          const prefix = Array.from(
+            { length: process.env.OPENCLAW_CAPTURE_UI_PROOF === "1" ? 40 : 12 },
+            (_, index) => [
+              {
+                role: "user",
+                content: `Synthetic prompt ${index}`,
+                __openclaw: { id: `prompt-${index}`, seq: index * 2 + 1 },
+              },
+              {
+                role: "assistant",
+                content: `Synthetic answer ${index}. ${"Evidence remains readable. ".repeat(12)}`,
+                __openclaw: { id: `answer-${index}`, seq: index * 2 + 2 },
+              },
+            ],
+          ).flat();
           const fixture = createActiveTranscriptReloadFixture(prefix, appendedPairs);
           const gateway = await installMockGateway(page, {
             sessionKey,
@@ -89,6 +96,23 @@ suite.define(() => {
           await page.locator(".chat-thread-inner--virtual").waitFor({ state: "visible" });
           await page.waitForFunction(() => Reflect.get(window, "__activeTranscriptReload").ready);
           await gateway.setHistoryMessages(twoRounds ? fixture.intermediate : fixture.live);
+          const capture =
+            process.env.OPENCLAW_CAPTURE_UI_PROOF === "1" &&
+            anchor === "end" &&
+            !twoRounds &&
+            appendedPairs === 1
+              ? await page.context().newCDPSession(page)
+              : undefined;
+          const capturedFrames: Buffer[] = [];
+          if (capture) {
+            capture.on("Page.screencastFrame", ({ data, sessionId }) => {
+              if (capturedFrames.length < 40) {
+                capturedFrames.push(Buffer.from(data, "base64"));
+              }
+              void capture.send("Page.screencastFrameAck", { sessionId });
+            });
+            await capture.send("Page.startScreencast", { format: "png", everyNthFrame: 1 });
+          }
           await gateway.resolveDeferred("connect");
           await page
             .locator('[data-position-marker-id="active-reload-fresh-result"]')
@@ -146,6 +170,26 @@ suite.define(() => {
           }
           const result: ReturnType<ReturnType<typeof installWarmReloadTranscriptProbe>["read"]> =
             await page.evaluate(() => Reflect.get(window, "__activeTranscriptReload").read());
+          if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+            await page.screenshot({
+              path: path.join(
+                suite.artifactDir,
+                `history-${anchor}-${twoRounds}-${appendedPairs}.png`,
+              ),
+            });
+          }
+          if (capture) {
+            await capture.send("Page.stopScreencast");
+            await Promise.all(
+              capturedFrames.map((frame, index) =>
+                writeFile(
+                  path.join(suite.artifactDir, `paint-${String(index).padStart(2, "0")}.png`),
+                  frame,
+                ),
+              ),
+            );
+            await capture.detach();
+          }
           const frames = result.frames;
           if (appendedPairs === 1) {
             expect(result.missingAnchorFrames).toBe(0);
@@ -171,8 +215,11 @@ suite.define(() => {
           } else {
             if (appendedPairs === 1) {
               expect(result.excessMovementPx, JSON.stringify(result)).toBe(0);
+              // A prefix correction can change scrollTop while the visible anchor stays still.
               expect(
-                new Set(frames.map((frame) => frame.scrollTop)).size,
+                new Set(
+                  frames.map((frame) => frame.rows.find((row) => row.key === retained.key)?.y),
+                ).size,
                 JSON.stringify(result),
               ).toBe(twoRounds ? 3 : 2);
             } else {

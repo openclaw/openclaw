@@ -228,10 +228,9 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
       scrollToFn: (offset, options, instance) =>
         options.behavior === undefined &&
         !this.initialRange.pending &&
-        !this.offsetState.hasPendingCommand
-          ? this.followsEnd
-            ? this.#scheduleEndReconcile()
-            : this.#position.queueReconcile()
+        !this.offsetState.hasPendingCommand &&
+        !this.followsEnd
+          ? this.#position.queueReconcile()
           : scrollTranscriptOffset(
               this.offsetState,
               this,
