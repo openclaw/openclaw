@@ -478,13 +478,15 @@ export function readCompactedModelContextNavigation(
       const tail = thinking ? new Map(pending).set(thinking.event_id, thinking) : new Map(pending);
       const isMessage = (entry: ContextEntry) => entry.type === "message";
       const loaded = [...rows.values()].map(({ entry }) => entry);
-      // Forks skip delivery rows when they look for the last reply and its tool results.
+      // After a reset, forks skip delivery rows to find the last reply and its tool results.
       const forkTail =
         kind === "fork" &&
         !loaded.some(
           (entry) =>
             entry.type === "message" &&
-            (entry.message.role !== "assistant" || isModelContextSource(entry)),
+            (boundary.event_type !== "reset" ||
+              entry.message.role !== "assistant" ||
+              isModelContextSource(entry)),
         );
       if (forkTail || !loaded.some(isModelContextSource)) {
         const candidates = activeRows

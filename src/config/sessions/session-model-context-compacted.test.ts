@@ -1384,7 +1384,8 @@ it.each([
     const context = (json: string) => buildSessionContext(JSON.parse(json).events);
     const full = JSON.stringify(readSessionTranscriptModelContext(scope, undefined, limits));
     expect(actual[0]!.json).toBe(full);
-    expect(context(actual[1]!.json)).toEqual(context(full));
+    const unlimited = JSON.stringify(readSessionTranscriptModelContext(scope));
+    expect(context(actual[1]!.json)).toEqual(context(unlimited));
     for (const { navigationRows } of actual) {
       expect(navigationRows).toBeLessThan(scenario.maxRows);
     }
