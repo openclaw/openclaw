@@ -6,7 +6,7 @@ import { logWarn } from "../logger.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
 import { assignSafeServerNames, TOOL_NAME_SEPARATOR } from "./agent-bundle-mcp-names.js";
 import {
-  resolveMcpSessionKeyHeaders,
+  selectMcpSessionKeyHeaders,
   type McpSessionKeyHeaders,
 } from "./agent-bundle-mcp-session-key.js";
 import { loadEmbeddedAgentMcpConfig } from "./embedded-agent-mcp.js";
@@ -18,7 +18,7 @@ import { createMcpServerToolDenyMatcher } from "./tool-policy-match.js";
 
 type McpServers = NonNullable<OpenClawConfig["mcp"]>["servers"];
 type LoadedMcpConfig = ReturnType<typeof loadEmbeddedAgentMcpConfig> & {
-  sessionKeyHeadersByServer?: Record<string, McpSessionKeyHeaders>;
+  sessionKeyHeadersByServer?: ReadonlyMap<string, McpSessionKeyHeaders>;
 };
 
 export function loadSessionMcpConfig(params: {
@@ -63,11 +63,7 @@ export function loadSessionMcpConfig(params: {
         );
   const mcpAppsEnabled = params.cfg?.mcp?.apps?.enabled === true;
   const mcpToolsDeny = normalizeMcpToolDenials(params.toolOverrides?.mcpToolsDeny);
-  const resolved = resolveMcpSessionKeyHeaders(loaded.mcpServers, {
-    operatorMcpServers: params.operatorMcpServers ?? params.cfg?.mcp?.servers,
-    sessionKey: params.sessionKey,
-  });
-  let mcpServers = resolved.mcpServers;
+  let mcpServers = loaded.mcpServers;
   const { includeServerNames, excludeServerNames, toolDenylist } = params;
   if (includeServerNames || excludeServerNames || toolDenylist?.length) {
     const filtered: typeof mcpServers = {};
@@ -94,13 +90,10 @@ export function loadSessionMcpConfig(params: {
   const fingerprintServers = params.redactConnectionServerNames?.size
     ? redactMcpServersForFingerprint(mcpServers, params.redactConnectionServerNames)
     : mcpServers;
-  const sessionKeyHeadersByServer = {
-    ...loaded.sessionKeyHeadersByServer,
-    ...resolved.sessionKeyHeadersByServer,
-  };
-  const sessionKeyHeaders = Object.entries(sessionKeyHeadersByServer).filter(([serverName]) =>
-    Object.hasOwn(mcpServers, serverName),
-  );
+  const sessionKeyHeadersByServer = selectMcpSessionKeyHeaders(mcpServers, {
+    operatorMcpServers: params.operatorMcpServers ?? params.cfg?.mcp?.servers,
+    sessionKey: params.sessionKey,
+  });
   return {
     safeServerNamesByServer,
     loaded: {
@@ -115,7 +108,9 @@ export function loadSessionMcpConfig(params: {
         mcpAppsEnabled,
         ...(safeServerNames ? { safeServerNames } : {}),
         mcpToolsDeny,
-        ...(sessionKeyHeaders.length ? { sessionKeyHeaders } : {}),
+        ...(sessionKeyHeadersByServer.size
+          ? { sessionKeyHeaders: [...sessionKeyHeadersByServer] }
+          : {}),
       }),
     ),
   };

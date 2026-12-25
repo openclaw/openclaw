@@ -113,10 +113,10 @@ function buildMcpHttpFetchWithRedirectPolicy(
       auditContext: "mcp-http",
       ...(params.sessionKeyHeaders
         ? {
-            originBoundHeaderNames: Object.keys(params.sessionKeyHeaders.templates),
+            originBoundHeaderNames: params.sessionKeyHeaders.names,
             capture: {
-              sensitiveRequestHeaderNames: Object.keys(params.sessionKeyHeaders.templates),
-              sensitiveValues: params.sessionKeyHeaders.values,
+              sensitiveRequestHeaderNames: params.sessionKeyHeaders.names,
+              sensitiveValues: params.sessionKeyHeaders.sensitiveValues,
             },
           }
         : {}),

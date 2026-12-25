@@ -196,16 +196,16 @@ The template resolves only in headers you write under `mcp.servers` for that ser
 
 Each agent run sends its own session key with tool discovery and tool calls. Sessions do not share a connection or tool list for that server.
 
-The key is sent only by clients that keep it on the server's own origin when the server redirects:
+The key is sent only with MCP requests to the server's own origin, by:
 
 - **Gateway connections**, including the tools the Gateway serves to CLI backends.
-- **Local Codex app-server threads.**
+- **Local Codex app-server threads**, if the server has an `Authorization` header or uses `auth: "oauth"`. Without either, Codex sends configured headers with OAuth discovery requests, so the header keeps the literal template.
 
-The Gateway redacts the key from MCP connection errors and debug proxy captures.
+The Gateway redacts the key from MCP errors and debug proxy captures.
 
-When Claude Code, Gemini CLI, Codex CLI, or a remote Codex app-server connects to the server itself, the header keeps the literal template. OAuth sign-in and token refresh requests keep it too.
+When Claude Code, Gemini CLI, Codex CLI, or a remote Codex app-server connects to the server itself, the header keeps the literal template. OAuth sign-in, discovery, and token requests keep it too.
 
-Printable ASCII keys are sent unchanged, except that `%` and `${` are percent-encoded. Control and non-ASCII characters are percent-encoded as UTF-8. Decode the value once to get the original key.
+Printable ASCII keys are sent unchanged, except that `%` is percent-encoded. Control and non-ASCII characters are percent-encoded as UTF-8. Decode the value once to get the original key.
 
 Without a session key, the header keeps the literal template. Use the value for attribution, not authorization.
 

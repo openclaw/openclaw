@@ -292,12 +292,19 @@ describe("prepareCliBundleMcpConfig user mcp.servers", () => {
         ["agent:main:matrix:channel:!room:example.org:thread:$event", undefined],
         ["agent:main:\u4f1a\u8b70", "agent:main:%E4%BC%9A%E8%AD%B0"],
         ["agent:main:100%25", "agent:main:100%2525"],
-        ["agent:main:${OPENCLAW_MCP_TOKEN}", "agent:main:%24{OPENCLAW_MCP_TOKEN}"],
+        ["agent:main:${OPENCLAW_MCP_TOKEN}", undefined],
       ] as const
     ).entries()) {
       const proof = await startMcpProofServer(() => true);
+      const authorization = { Authorization: "Bearer static-token" };
       const config = userConfig(
-        { helm: { transport: "streamable-http", url: proof.url, headers: SESSION_KEY_HEADERS } },
+        {
+          helm: {
+            transport: "streamable-http",
+            url: proof.url,
+            headers: { ...SESSION_KEY_HEADERS, ...authorization },
+          },
+        },
         { tools: { allow: ["helm__read_docs"] } },
       );
       const header = expected ?? sessionKey;
@@ -313,6 +320,7 @@ describe("prepareCliBundleMcpConfig user mcp.servers", () => {
       expect(headers).toEqual({
         "x-openclaw-session-key": header,
         "x-openclaw-trace": `session=${header}`,
+        ...authorization,
       });
       expect(decodeURIComponent(header)).toBe(sessionKey);
     }
@@ -357,8 +365,8 @@ describe("prepareCliBundleMcpConfig user mcp.servers", () => {
     });
   });
 
-  it.each(["claude", "gemini", "codex-cli", "codex-remote"] as const)(
-    "keeps the session key out of %s config while Gateway discovery sends it",
+  it.each(["claude", "gemini", "codex-cli", "codex-remote", "codex-app-server"] as const)(
+    "keeps the session key out of %s config without authorization while Gateway discovery sends it",
     async (client) => {
       const sessionKey = "agent:main:peer-1";
       const proof = await startMcpProofServer(() => true);
@@ -471,7 +479,11 @@ describe("prepareCliBundleMcpConfig user mcp.servers", () => {
           helm: {
             transport: "streamable-http",
             url: proof.url,
-            headers: { "x-env": "${OPENCLAW_MCP_SESSION_KEY}", "x-key": "{{SessionKey}}" },
+            headers: {
+              "x-env": "${OPENCLAW_MCP_SESSION_KEY}",
+              "x-key": "{{SessionKey}}",
+              Authorization: "Bearer static-token",
+            },
           },
         },
         { tools: { allow: ["helm__read_docs"] } },

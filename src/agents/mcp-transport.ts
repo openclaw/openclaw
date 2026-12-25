@@ -5,7 +5,10 @@ import type {
 } from "@modelcontextprotocol/client";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { logDebug } from "../logger.js";
-import type { McpSessionKeyHeaders } from "./agent-bundle-mcp-session-key.js";
+import {
+  resolveMcpSessionKeyHeaders,
+  type McpSessionKeyHeaders,
+} from "./agent-bundle-mcp-session-key.js";
 import type { SessionMcpRequesterScope } from "./agent-bundle-mcp-types.js";
 import { resolveMcpAuthProfileId, withMcpAuthProfileBearer } from "./mcp-auth-profile.js";
 import {
@@ -125,14 +128,15 @@ export function resolveMcpTransport(
     oauthIdentity = operatorMcpOAuthIdentity(serverName, resolved.url, options?.cfg);
   }
   const dynamicAuthorization = resolved.auth === "oauth" || Boolean(authProfileId);
-  const headers = dynamicAuthorization
+  const configuredHeaders = dynamicAuthorization
     ? withoutMcpAuthorizationHeader(resolved.headers)
     : resolved.headers;
+  const headers = resolveMcpSessionKeyHeaders(configuredHeaders, options?.sessionKeyHeaders);
   const endpoint = new URL(resolved.url);
   const errorRedactor = createMcpHttpErrorRedactor(
     endpoint,
     headers,
-    options?.sessionKeyHeaders?.values,
+    options?.sessionKeyHeaders?.sensitiveValues,
   );
   const httpFetchOptions = {
     sslVerify: resolved.sslVerify,
@@ -170,7 +174,7 @@ export function resolveMcpTransport(
             resourceUrl: resolved.url,
             timeoutMs: resolved.requestTimeoutMs,
             beforeRequest: options?.beforeRequest,
-            headers: { ...headers, ...options?.sessionKeyHeaders?.templates },
+            headers: configuredHeaders,
           }),
           identity: oauthIdentity,
           config: resolved.oauth,

@@ -372,6 +372,24 @@ abstract class OpenClawMcpHttpTransport implements Transport {
     this.onclose?.();
   }
 
+  protected redactError<T extends Error>(error: T): T {
+    const message = this.redactErrorMessage(error.message);
+    if (message !== error.message) {
+      const stack = this.redactErrorMessage(String(error.stack));
+      error.message = message;
+      error.stack = stack;
+    }
+    if (error instanceof SdkHttpError) {
+      for (const field of ["text", "statusText"] as const) {
+        const value = error.data[field];
+        if (typeof value === "string") {
+          error.data[field] = this.redactErrorMessage(value);
+        }
+      }
+    }
+    return error;
+  }
+
   protected emitError(error: Error): void {
     if (!this.closed) {
       this.onerror?.(error);
@@ -395,7 +413,7 @@ abstract class OpenClawMcpHttpTransport implements Transport {
     // oxlint-disable-next-line unicorn/prefer-add-event-listener
     this.transport.onclose = () => this.emitClose();
     // oxlint-disable-next-line unicorn/prefer-add-event-listener
-    this.transport.onerror = (error) => this.onTransportError(error);
+    this.transport.onerror = (error) => this.onTransportError(this.redactError(error));
     await this.transport.start();
   }
 
@@ -476,8 +494,10 @@ export class OpenClawSSEClientTransport extends OpenClawMcpHttpTransport {
     if (endpoint === this.announcedEndpoint || this.sessionReplacedError) {
       return;
     }
-    this.sessionReplacedError = new McpSseSessionExpiredError(
-      `MCP SSE server reconnected onto a replacement session endpoint: ${endpoint}`,
+    this.sessionReplacedError = this.redactError(
+      new McpSseSessionExpiredError(
+        `MCP SSE server reconnected onto a replacement session endpoint: ${endpoint}`,
+      ),
     );
     materializeErrorStack(this.sessionReplacedError);
     this.emitError(this.sessionReplacedError);

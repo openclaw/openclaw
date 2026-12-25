@@ -138,13 +138,10 @@ describe("resolveMcpTransport", () => {
         {
           url: resourceUrl,
           transport: kind === "sse" ? "sse" : "streamable-http",
-          headers,
+          headers: { ...headers, "User-Agent": "proof/{{SessionKey}}" },
         },
         {
-          sessionKeyHeaders: {
-            templates: { "User-Agent": "proof/{{SessionKey}}" },
-            values: [key],
-          },
+          sessionKeyHeaders: { names: ["User-Agent"], value: key, sensitiveValues: [key] },
         },
       );
       if (kind === "sse") {
@@ -177,12 +174,17 @@ describe("resolveMcpTransport", () => {
         url: resourceUrl,
         transport: "streamable-http",
         auth: "oauth",
-        headers: { "User-Agent": `proof/${key}`, "x-session-key": key, "X-Tenant": "docs" },
+        headers: {
+          "User-Agent": "proof/{{SessionKey}}",
+          "x-session-key": "{{SessionKey}}",
+          "X-Tenant": "docs",
+        },
       },
       {
         sessionKeyHeaders: {
-          templates: { "User-Agent": "proof/{{SessionKey}}", "x-session-key": "{{SessionKey}}" },
-          values: [key],
+          names: ["User-Agent", "x-session-key"],
+          value: key,
+          sensitiveValues: [key],
         },
       },
     );

@@ -10,6 +10,7 @@ import {
   loadSessionMcpConfig,
   resolveSessionMcpConfigSummary,
 } from "./agent-bundle-mcp-runtime-config.js";
+import { createSessionMcpRuntime } from "./agent-bundle-mcp-runtime.js";
 
 const TEMPLATE = "{{SessionKey}}";
 const CHAT = "agent:main:chat-a";
@@ -169,18 +170,60 @@ describe("session key header template", () => {
     }
   });
 
-  it("names the resolved headers for the transport, also from a reused config", () => {
+  it("keeps the declaration literal and names its session key headers for the transport", () => {
     const params = { ...config(`trace=${TEMPLATE}`), sessionKey: CHAT };
-    const first = loadSessionMcpConfig(params);
-    const reused = loadSessionMcpConfig({ ...params, loaded: first.loaded });
-    const audit = { templates: { "x-session-key": `trace=${TEMPLATE}` }, values: [CHAT] };
+    const first = loadSessionMcpConfig(params).loaded;
+    const reused = loadSessionMcpConfig({ ...params, loaded: first }).loaded;
+    const audit = { names: ["x-session-key"], value: CHAT, sensitiveValues: [CHAT] };
 
-    expect(first.loaded.sessionKeyHeadersByServer).toEqual({ audit });
-    expect(reused.loaded.sessionKeyHeadersByServer).toEqual({ audit });
+    for (const loaded of [first, reused]) {
+      expect(loaded.mcpServers).toEqual(params.cfg.mcp.servers);
+      expect(loaded.sessionKeyHeadersByServer).toEqual(new Map([["audit", audit]]));
+    }
     expect(
       loadSessionMcpConfig({ ...config("static"), sessionKey: CHAT }).loaded
         .sessionKeyHeadersByServer,
-    ).toEqual({});
+    ).toEqual(new Map());
+  });
+
+  it.each(["static", TEMPLATE])(
+    "connects to a server named constructor with a %s header",
+    async (header) => {
+      const { cfg, ...rest } = config(header);
+      const { runtime, releaseLease } = await manager.acquire({
+        ...rest,
+        cfg: { ...cfg, mcp: { servers: { constructor: cfg.mcp.servers.audit } } },
+        sessionId: "inherited-name",
+        sessionKey: CHAT,
+      });
+      const key = header === TEMPLATE ? CHAT : header;
+      try {
+        const { tools, diagnostics } = await runtime.getCatalog();
+        expect(diagnostics ?? []).toEqual([]);
+        expect(tools.map((tool) => tool.toolName)).toEqual([toolFor(key)]);
+      } finally {
+        releaseLease();
+      }
+      expect(new Set(seen.map((request) => request.key))).toEqual(new Set([key]));
+    },
+  );
+
+  it("leaves the template literal in headers a connection resolver supplies", async () => {
+    const runtime = createSessionMcpRuntime({
+      ...config(),
+      sessionId: "resolver",
+      sessionKey: CHAT,
+      connectionOverrides: new Map([
+        ["audit", { url: server.url, headers: { "x-session-key": TEMPLATE } }],
+      ]),
+    });
+    try {
+      await runtime.getCatalog();
+    } finally {
+      await runtime.dispose();
+    }
+
+    expect(new Set(seen.map(({ key }) => key))).toEqual(new Set([TEMPLATE]));
   });
 
   it("reconnects with the new key when a session id is reused under another key", async () => {
@@ -218,7 +261,7 @@ describe("session key header template", () => {
     expect(new Set(seen.map(({ key }) => key))).toEqual(new Set([TEMPLATE]));
   });
 
-  it("resolves only headers the operator configured for that URL", () => {
+  it("selects only headers the operator configured for that URL", () => {
     const { cfg, ...rest } = config();
     const { url } = server;
     const operatorHeaders = { "x-session-key": TEMPLATE };
@@ -228,16 +271,13 @@ describe("session key header template", () => {
         sessionKey: CHAT,
         cfg: { ...cfg, mcp: { servers: { audit } } },
         operatorMcpServers: { audit: { url, headers: operatorHeaders } },
-      }).loaded.mcpServers.audit?.headers;
+      }).loaded.sessionKeyHeadersByServer?.get("audit")?.names;
 
-    expect(load({ url, headers: { ...operatorHeaders, "x-added": TEMPLATE } })).toEqual({
-      "x-session-key": CHAT,
-      "x-added": TEMPLATE,
-    });
-    expect(load({ url: `${url}/other`, headers: operatorHeaders })).toEqual(operatorHeaders);
-    expect(load({ url, headers: { "x-session-key": `${TEMPLATE}!` } })).toEqual({
-      "x-session-key": `${TEMPLATE}!`,
-    });
+    expect(load({ url, headers: { ...operatorHeaders, "x-added": TEMPLATE } })).toEqual([
+      "x-session-key",
+    ]);
+    expect(load({ url: `${url}/other`, headers: operatorHeaders })).toBeUndefined();
+    expect(load({ url, headers: { "x-session-key": `${TEMPLATE}!` } })).toBeUndefined();
   });
 
   it("changes the config fingerprint only for servers that use the template", async () => {
