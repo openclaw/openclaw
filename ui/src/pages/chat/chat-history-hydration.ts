@@ -183,11 +183,16 @@ function captureInputs(state: ChatHistoryHost) {
   const snapshot = (partial = false) => {
     const queued = view?.queuedInputs;
     const page = view?.page;
-    return (chip?: NonNullable<typeof queued>[number]) =>
+    return (input?: NonNullable<typeof queued>[number]) =>
       view === getChatPendingInputs(state) &&
       (partial || !view?.request || view.request === request) &&
       ((view?.page === page &&
-        (view?.queuedInputs === queued || Boolean(partial && chip && queued?.includes(chip)))) ||
+        (view?.queuedInputs === queued ||
+          Boolean(
+            partial &&
+            input &&
+            (input.queued ? queued?.includes(input) : page?.items.includes(input)),
+          ))) ||
         (request?.accepted !== undefined &&
           view?.page === request.accepted.page &&
           view.queuedInputs === request.accepted.queuedInputs));
@@ -200,7 +205,7 @@ function captureInputs(state: ChatHistoryHost) {
     issue: () => {
       issued = snapshot(true);
     },
-    issued: (chip?: NonNullable<typeof view>["queuedInputs"][number]) => issued(chip),
+    issued: (input?: NonNullable<typeof view>["queuedInputs"][number]) => issued(input),
   };
 }
 

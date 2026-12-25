@@ -145,7 +145,7 @@ export function preparePartialInputs<Response extends ChatHistoryResult | ChatHi
     current: () => boolean;
     view: ChatPendingInputView | undefined;
     request: PendingInputRequest | undefined;
-    issued: (chip?: ChatPendingInputView["queuedInputs"][number]) => boolean;
+    issued: (input?: ChatPendingInputView["queuedInputs"][number]) => boolean;
   },
   result: Response,
   ids: readonly string[],
@@ -177,9 +177,18 @@ export function preparePartialInputs<Response extends ChatHistoryResult | ChatHi
       }
       const reader = current ? view?.request : undefined;
       const additions = current && (reader?.kind !== "refresh" || reader === request);
-      const retained = (key: "id" | "runId", value: string) =>
-        !current &&
-        view?.queuedInputs.some((chip) => chip.queued && chip[key] === value && issued(chip));
+      const retained = (key: "id" | "runId", value: string) => {
+        if (current || !view) {
+          return false;
+        }
+        const chip = view.queuedInputs.find((item) => item[key] === value);
+        return chip
+          ? chip.queued && issued(chip)
+          : view.page.items.some(
+              (item) =>
+                item.state === "queued" && !item.queued && item[key] === value && issued(item),
+            );
+      };
       const pending = (
         key: "id" | "runId",
         value: string,
@@ -261,24 +270,26 @@ function mergePendingInputs(
     true,
   );
   const unchanged = !page && queuedInputs.length === previous.length;
-  view?.request?.observeHistory?.(
-    displayPage,
-    { receipts, merge: true },
-    unchanged ? previous : queuedInputs,
-  );
-  if (unchanged) {
+  const selected = view?.page;
+  if (view?.request?.observeHistory) {
+    view.request.observeHistory(
+      displayPage,
+      { receipts, merge: true },
+      unchanged ? previous : queuedInputs,
+    );
+  } else if (view && (!view.request || view.request.kind === "refresh")) {
+    settleSelectedCancellations(view, observePendingInputs({ page, receipts }));
+  }
+  if (unchanged && view?.page === selected) {
     return;
   }
-  if (view) {
+  if (view && !unchanged) {
     view.queuedCount = Math.max(
       queuedInputs.length,
       page?.queuedCount ?? view.queuedCount - view.queuedInputs.length + queuedInputs.length,
     );
     view.queueBefore = page?.nextBefore ?? view.queueBefore;
     view.queuedInputs = queuedInputs;
-    if (!view.request) {
-      settleSelectedCancellations(view, observePendingInputs({ page, receipts }));
-    }
   }
   publishPendingInputs(state, view ?? createPendingInputView(state, displayPage, queuedInputs));
 }
@@ -381,6 +392,12 @@ function settleSelectedCancellations(
   if (pending && pending.items.some((item, index) => item !== view.page.items[index])) {
     view.page = pending;
   }
+}
+
+function settleCancelledChips(
+  view: ChatPendingInputView,
+  { cancelledRows, cancelledRuns }: ObservedPendingInputs,
+) {
   const kept = view.queuedInputs.filter(
     (item) => !cancelledRows?.has(item.id) && !(item.runId && cancelledRuns?.has(item.runId)),
   );
@@ -419,6 +436,9 @@ export async function fetchPendingInputPage(
       observed,
       merge ? undefined : (options.queriedRunIds ?? []),
     );
+    if (request.kind === "refresh" && current()) {
+      settleSelectedCancellations(view, observed);
+    }
     if (merge && !displayPage.items.some((item) => item.queued)) {
       observed.settledQueue = queued;
     }
@@ -430,13 +450,11 @@ export async function fetchPendingInputPage(
     const inputRunIds = readChatInputRunIds(state);
     if (history && request.kind === "refresh") {
       settleSelectedCancellations(view, observed);
+      settleCancelledChips(view, observed);
       publishPendingInputs(state, view);
     }
-    const selected = view.page;
     const queuedAtRequest = view.queuedInputs;
-    const ownsQueue = () =>
-      view.queuedInputs === queuedAtRequest || view.queuedInputs === observed.settledQueue;
-    const response = request.client.request<{
+    const result = await request.client.request<{
       sessionId?: string;
       pendingInputs?: ChatPendingInputsPage;
       inputReceipts?: ChatInputReceipts;
@@ -448,15 +466,6 @@ export async function fetchPendingInputPage(
       ...(inputRunIds.length ? { inputRunIds } : {}),
       ...(request.before === undefined ? {} : { pendingBefore: request.before }),
     });
-    let result: Awaited<typeof response>;
-    try {
-      result = await response;
-    } catch (error) {
-      if (request.kind === "refresh" && current() && view.page === selected && ownsQueue()) {
-        settleSelectedCancellations(view, observed);
-      }
-      throw error;
-    }
     if (!current() || result.sessionId !== view.sessionId) {
       return;
     }
@@ -466,7 +475,7 @@ export async function fetchPendingInputPage(
       result.inputReceipts,
     );
     const page = reconcilePendingInputPage(state, pending, receipts);
-    if (ownsQueue()) {
+    if (view.queuedInputs === queuedAtRequest || view.queuedInputs === observed.settledQueue) {
       view.queuedInputs = reconcileQueuedInputs(
         state,
         view.queuedInputs,

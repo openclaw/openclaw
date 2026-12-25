@@ -1514,7 +1514,12 @@ describe("server-owned pending input pagination", () => {
             ],
       });
       await vi.advanceTimersByTimeAsync(0);
-      expectPage(host, newer ? selected : initial, newer ? 21 : undefined);
+      const settled = { ...initial, items: [cancelled, other], queuedCount: 0 };
+      expectPage(
+        host,
+        newer ? selected : keepFirst || outbox ? initial : settled,
+        newer ? 21 : undefined,
+      );
       expect.soft(readChatInputRunIds(host)).toEqual(keepFirst ? ["first-run"] : []);
       expect.soft(getChatPendingInputs(host)?.queuedCount).toBe(keepFirst || discovery ? 1 : 0);
       expect(getChatPendingInputs(host)?.queueBefore).toBe(21);
@@ -1542,7 +1547,7 @@ describe("server-owned pending input pagination", () => {
         discovery
           ? initial
           : kind === "failed"
-            ? { ...initial, items: [cancelled, other], queuedCount: 0 }
+            ? settled
             : {
                 items: kind === "updated" ? [later] : [keepFirst ? first : cancelled, later],
                 total: 22,
@@ -1556,21 +1561,26 @@ describe("server-owned pending input pagination", () => {
   );
 
   it.each([
-    "receipt",
-    "row",
-    "both",
-    "failed refresh",
-    "failed receipt",
-    "before ack",
-    "receipt before ack",
-    "stale row before ack",
-    "stale receipt before ack",
-    "unrelated",
-    "no match",
-    "navigated",
+    ["receipt", "active", "stale"],
+    ["row", "active", "stale"],
+    ["both", "active", "stale"],
+    ["both", "active", "failed"],
+    ["receipt", "active", "failed"],
+    ["both", "before ack", "failed"],
+    ["receipt", "before ack", "failed"],
+    ["both", "before ack", "stale"],
+    ["receipt", "before ack", "stale"],
+    ["receipt", "replaced refresh", "stale"],
+    ["both", "replaced refresh", "failed"],
+    ["transcript", "before ack", "failed"],
+    ["transcript", "active", "failed"],
+    ["transcript", "before ack", "stale"],
+    ["unrelated", "active", "stale"],
+    ["no match", "active", "stale"],
+    ["both", "navigated", "stale"],
   ] as const)(
-    "keeps a different input's late cancellation through queue-chip Steer (%s)",
-    async (kind) => {
+    "keeps a different input's late cancellation through queue-chip Steer (%s, %s, %s)",
+    async (evidence, timing, outcome) => {
       vi.useFakeTimers();
       onTestFinished(() => {
         vi.useRealTimers();
@@ -1578,20 +1588,33 @@ describe("server-owned pending input pagination", () => {
       const retry = createDeferred<unknown>();
       const ack = createDeferred<unknown>();
       const refresh = createDeferred<unknown>();
-      const first = queuedInput("A", 1, undefined, "run-a");
+      const transcript = evidence === "transcript";
+      const previous = timing === "replaced refresh" ? createDeferred<unknown>() : undefined;
+      const first = {
+        ...queuedInput("A", 1, undefined, "run-a"),
+        ...(transcript
+          ? { queued: undefined, steerNow: { status: "available" as const, tools: [] } }
+          : {}),
+      };
       const steering = queuedInput("B", 2, undefined, "run-b");
-      const early = kind.endsWith("before ack");
-      const receiptOnly = kind.includes("receipt");
+      const early = timing === "before ack" || timing === "replaced refresh";
+      const receiptOnly = evidence === "receipt" || transcript;
       const cancelled = {
         ...first,
         state: "cancelled" as const,
         queued: undefined,
+        steerNow: undefined,
         ...(early && !receiptOnly ? { endCause: "failed" } : {}),
       };
       const later = queuedInput("C", 3);
-      const initial = { items: [first, steering], total: 22, queuedCount: 2, nextBefore: 21 };
+      const initial = {
+        items: [first, steering],
+        total: 22,
+        queuedCount: transcript ? 1 : 2,
+        nextBefore: 21,
+      };
       const settled = { ...initial, items: [cancelled, steering], queuedCount: 1 };
-      const navigated = kind === "navigated";
+      const navigated = timing === "navigated";
       const history = vi
         .fn()
         .mockRejectedValueOnce(
@@ -1608,6 +1631,9 @@ describe("server-owned pending input pagination", () => {
           pendingInputs: { items: [first, steering], total: 22, queuedCount: 2 },
         });
       }
+      if (previous) {
+        history.mockReturnValueOnce(previous.promise);
+      }
       history.mockReturnValueOnce(refresh.promise);
       const host = makeChatHost({
         sessionKey,
@@ -1616,6 +1642,15 @@ describe("server-owned pending input pagination", () => {
         requestHandlers: { "chat.history": history, "chat.steerNow": () => ack.promise },
       });
       applyChatPendingInputs(host, initial);
+      if (transcript) {
+        expect(
+          admitQueuedMessageForSession(
+            host,
+            captureChatOutboxAdmission(host, sessionKey),
+            retainedSource("outbox", "run-a"),
+          ),
+        ).toBe(true);
+      }
       const loading = loadChatHistory(host, { deferBranches: true });
       await vi.advanceTimersByTimeAsync(60_000);
       await loading;
@@ -1628,6 +1663,14 @@ describe("server-owned pending input pagination", () => {
       }
       const view = expectDefined(getChatPendingInputs(host), "selected page");
       const selected = view.page;
+      const reading = previous && requestPendingInputPage(host, undefined, "refresh");
+      if (reading) {
+        await vi.dynamicImportSettled();
+        expect(history.mock.calls[2]?.[0]).toMatchObject({
+          limit: 20,
+          inputRunIds: ["run-a", "run-b"],
+        });
+      }
       expect(host.chatRunId).toBe("run");
       expect(hasDirectSessionRun(host)).toBe(true);
       const action = steerQueuedChatMessage(host, "pending-input:B");
@@ -1636,7 +1679,7 @@ describe("server-owned pending input pagination", () => {
         expect.objectContaining({ sessionId, runId: "run-b", retryQueued: true }),
       ]);
       const visible = () => view.queuedInputs.filter((item) => item.queued).map((item) => item.id);
-      expect(visible()).toEqual(["A"]);
+      expect(visible()).toEqual(transcript ? [] : ["A"]);
       const acknowledge = async () => {
         ack.resolve({ status: "interrupted", tools: [] });
         await vi.dynamicImportSettled();
@@ -1659,8 +1702,8 @@ describe("server-owned pending input pagination", () => {
         message: { role: "assistant", content: "Live" },
       });
       expect(host.chatMessages.at(-1)).toMatchObject({ content: "Live" });
-      const unrelated = kind === "unrelated";
-      const keep = unrelated || kind === "no match" || navigated;
+      const unrelated = evidence === "unrelated";
+      const keep = unrelated || evidence === "no match" || navigated;
       const row = unrelated ? { ...later, state: "cancelled", queued: undefined } : cancelled;
       retry.resolve({
         sessionId,
@@ -1670,7 +1713,7 @@ describe("server-owned pending input pagination", () => {
           ? undefined
           : {
               items:
-                kind === "no match"
+                evidence === "no match"
                   ? [first, queuedInput("stale", 4)]
                   : [row, queuedInput("stale", 4)],
               total: 26,
@@ -1678,13 +1721,13 @@ describe("server-owned pending input pagination", () => {
               nextBefore: 17,
             },
         inputReceipts:
-          kind === "row"
+          evidence === "row"
             ? undefined
             : [
                 {
                   runId: unrelated ? "C" : "run-a",
                   state: "pending",
-                  cancelled: kind !== "no match" || undefined,
+                  cancelled: evidence !== "no match" || undefined,
                 },
               ],
       });
@@ -1692,28 +1735,32 @@ describe("server-owned pending input pagination", () => {
       await vi.dynamicImportSettled();
       expect(view.queueBefore).toBe(21);
       expect.soft(visible()).toEqual(keep ? ["A"] : []);
-      if (early) {
-        expect.soft(view.page).toEqual(settled);
-        expect(history).toHaveBeenCalledTimes(2);
-        await acknowledge();
-      } else {
+      if (keep) {
         expect(view.page).toBe(selected);
+      } else {
+        expect.soft(view.page).toEqual(settled);
       }
-      const failed = (early && !kind.startsWith("stale")) || kind.startsWith("failed");
+      if (early) {
+        expect(history).toHaveBeenCalledTimes(previous ? 3 : 2);
+        await acknowledge();
+      }
+      const failed = outcome === "failed";
       if (failed) {
         refresh.reject(new Error("Queue unavailable"));
       } else {
         refresh.resolve({
           sessionId,
-          pendingInputs: { items: [first, later], total: 22, queuedCount: 2 },
+          pendingInputs: { items: [first, later], total: 22, queuedCount: transcript ? 1 : 2 },
           inputReceipts: early ? [] : [{ runId: "run-a", state: "pending", queued: true }],
         });
       }
       await action;
+      previous?.resolve({ sessionId, pendingInputs: initial });
+      await reading;
       expect(host.request.mock.calls.map(([method]) => method)).toEqual([
         "chat.history",
         "chat.history",
-        ...(navigated ? ["chat.history"] : []),
+        ...(navigated || previous ? ["chat.history"] : []),
         "chat.steerNow",
         "chat.history",
       ]);
@@ -1730,7 +1777,7 @@ describe("server-owned pending input pagination", () => {
         );
         expect(view.queuedCount).toBe(keep ? 2 : 1);
       }
-      if (early) {
+      if (early || transcript) {
         const notices = buildPendingInputItems(view.page.items, { canResend: true }).filter(
           (item) => item.kind === "notice",
         );
@@ -1839,7 +1886,8 @@ describe("server-owned pending input pagination", () => {
       });
       await vi.advanceTimersByTimeAsync(0);
       const view = expectDefined(getChatPendingInputs(host), "selected page");
-      expect(view.page).toBe(initial);
+      const settled = { ...initial, items: [cancelled, steer, waiting], queuedCount: 1 };
+      expect.soft(view.page).toEqual(kind === "unrelated" ? initial : settled);
       expect.soft(view.queuedInputs).toEqual([{ ...waiting, waitingFor: "automation" }]);
       const replacement = { items: [first, waiting], total: 24, nextBefore: 12, queuedCount: 1 };
       if (kind === "superseded") {
@@ -1873,7 +1921,7 @@ describe("server-owned pending input pagination", () => {
         expect(view.page).toBe(initial);
         return;
       }
-      expectPage(host, { ...initial, items: [cancelled, steer, waiting], queuedCount: 1 });
+      expectPage(host, settled);
       const notices = buildPendingInputItems(view.page.items, { canResend: receipt }).filter(
         (item) => item.kind === "notice",
       );
