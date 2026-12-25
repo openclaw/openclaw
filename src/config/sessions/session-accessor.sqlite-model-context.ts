@@ -10,14 +10,17 @@ import {
   isSyntheticMissingToolResult,
   SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY,
 } from "../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
+import { OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
 import {
   jsonNativeFieldsValid,
   jsonLastStringValue,
+  jsonPathValue,
   jsonObjectTextLookup,
   jsonValid,
 } from "../../infra/database-engine/json-values.js";
 import {
   executeSqliteQueryTakeFirstSync,
+  executeSqliteQuerySync,
   iterateSqliteQuerySync,
   prepareSqliteQuerySync,
   sqliteNumberSet,
@@ -431,6 +434,48 @@ export function readSessionTranscriptModelContext(
     { kind, through, limits },
   );
   return result.found ? result.value : { events: [] };
+}
+
+/** Follows parent links back from an entry, so a compaction inside its turn doesn't hide the turn's input. */
+export function readSessionForkTurnEntries(through: TranscriptEntryAnchor) {
+  const resolved = resolveSqliteTranscriptReadScope(through);
+  const result = withOpenClawAgentDatabaseReadOnly(({ db }) => {
+    const entry = transcriptEventJsonSql(db, "event");
+    const role = transcriptPredicateSql(db, "message_role", "event");
+    const provider = jsonLastStringValue(db, entry, ["message", "provider"]);
+    const model = jsonLastStringValue(db, entry, ["message", "model"]);
+    const steered = jsonLastStringValue(db, entry, ["message", "__openclaw", "steerTargetRunId"]);
+    const excluded = jsonPathValue(db, entry, sql.lit("$.message.excludeFromContext"));
+    /* kysely-allow-raw: like the normal context, skip rows marked excludeFromContext. */
+    const shown = sql`(CASE WHEN ${jsonNativeFieldsValid(db, entry)} THEN CAST(${excluded} AS TEXT) IN ('1', 'true') END) IS NOT TRUE`;
+    const input = sql`(${role} = 'user' AND ${shown} AND ${steered} IS NULL)`;
+    const reply = sql`(child.replied IS NOT TRUE AND ${role} = 'assistant' AND ${shown})`;
+    const ancestors = /* kysely-allow-raw: recursive walk. */ sql<Record<"id" | "entry", string>>`(
+        SELECT event_id AS id, event_id AS parent_id, seq + 1 AS seq, NULLIF(event_id, event_id) AS entry, FALSE AS replied
+        FROM transcript_event_identities
+        WHERE session_id = ${resolved.sessionId} AND event_id = ${through.entryId}
+        UNION ALL
+        SELECT child.parent_id, CASE WHEN ${input} THEN NULL ELSE identity.parent_id END, identity.seq,
+          CASE WHEN identity.seq IS NULL THEN ''
+            WHEN ${input} OR ${reply} THEN ${entry} END,
+          child.replied OR (${reply} AND ${model} <> '' AND ${provider} NOT IN ('', ${OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER}))
+        FROM ancestor AS child
+        LEFT JOIN transcript_event_identities AS identity ON identity.session_id = ${resolved.sessionId}
+          AND identity.event_id = child.parent_id AND identity.seq < child.seq
+        LEFT JOIN transcript_events AS event ON event.session_id = identity.session_id AND event.seq = identity.seq
+        WHERE child.parent_id IS NOT NULL
+          AND (identity.seq < (SELECT MAX(seq) FROM transcript_event_identities
+            WHERE session_id = ${resolved.sessionId} AND event_type = 'reset' AND seq <= ${through.rawSeq})) IS NOT TRUE)`;
+    const query = getSessionKysely(db).withRecursive("ancestor", () => ancestors);
+    const rows = query.selectFrom("ancestor").selectAll().where("entry", "is not", null);
+    return executeSqliteQuerySync(db, rows).rows.map((row) => {
+      if (!row.entry) {
+        throw new Error(`Session "${through.sessionKey}" has no readable entry "${row.id}".`);
+      }
+      return JSON.parse(row.entry);
+    });
+  }, toDatabaseOptions(resolved));
+  return result.found ? result.value : [];
 }
 
 export function readSessionTranscriptContextMessages<T>(

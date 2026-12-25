@@ -700,6 +700,17 @@ export function shouldDropAssistantHistoryMessage(message: unknown): boolean {
     : isSilentAssistantTranscriptMessage(message);
 }
 
+export const UNDELIVERED_SEND_NOTICE_SOURCE = "restart-undelivered-send";
+
+function isUndeliveredSendNotice(message: unknown): boolean {
+  const entry = readObjectRecord(message);
+  return (
+    entry?.role === "custom" &&
+    entry.customType === "openclaw.system-note" &&
+    readObjectRecord(entry.details)?.source === UNDELIVERED_SEND_NOTICE_SOURCE
+  );
+}
+
 type ChatHistorySanitizeOptions = {
   includeCommentaryFallbacks?: boolean;
   includeCommentaryLineRanges?: boolean;
@@ -747,7 +758,7 @@ export function sanitizeChatHistoryMessages(
         next.push(projected.message);
       }
     }
-    if (shouldDropAssistantHistoryMessage(message)) {
+    if (shouldDropAssistantHistoryMessage(message) || isUndeliveredSendNotice(message)) {
       changed = true;
       continue;
     }

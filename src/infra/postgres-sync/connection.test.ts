@@ -1,6 +1,8 @@
 import { MessageChannel, receiveMessageOnPort, threadId } from "node:worker_threads";
+import pg from "pg";
 import { expect, it, vi } from "vitest";
 import { withEngineStoreAdmission } from "../database-engine/admission-scope.js";
+import { createNamedPostgresClient } from "../postgres-application-name.js";
 import { readSqliteDatabaseScopedWriteToken as readToken } from "../sqlite-database-admission.js";
 import { stageSqliteTransactionState } from "../sqlite-post-commit.js";
 import { readSqliteNativeMutationRevision as readRevision } from "../sqlite-schema-facts.js";
@@ -26,6 +28,54 @@ import { observeStatementEvents } from "./sql.test-support.js";
 
 const harness = usePostgresFixture();
 const writeBegin = "BEGIN ISOLATION LEVEL READ COMMITTED; SELECT pg_advisory_xact_lock(-42)";
+
+it("keeps PGAPPNAME unless the driver recognizes a nonempty DSN label", () => {
+  vi.stubEnv("PGAPPNAME", "ops");
+  try {
+    const dsn = "postgresql://localhost/store?";
+    for (const [connectionString, expected] of [
+      ["/socket?application_name=west", ""],
+      [dsn + "application%5Fname=west office", ""],
+      [dsn + "application_name=", ""],
+      [dsn + "application_name=&application%5Fname=west office", ""],
+      [dsn + "application_name=ops", "ops"],
+      [dsn + "application%5Fname=west", "west"],
+    ] as const) {
+      const { client, startupName } = createNamedPostgresClient(pg.Client, { connectionString });
+      expect(startupName).toBe(expected);
+      expect(client).toMatchObject({
+        connectionParameters: { application_name: expected || "ops" },
+      });
+    }
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+it("preserves a Unix socket when extracting a label from a DSN with spaces", () => {
+  const { client, startupName } = createNamedPostgresClient(pg.Client, {
+    connectionString:
+      "postgresql://localhost/gateway state?application_name=old&host=/socket&sslmode=disable&application_name=west",
+  });
+  expect(client.host).toBe("/socket");
+  expect(client.database).toBe("gateway state");
+  expect(startupName).toBe("west");
+});
+
+it("preserves driver parsing when only the DSN label contains a space", () => {
+  const connectionString =
+    "postgresql://localhost/store?host=%2Fsocket&application_name=west office";
+  const original = new pg.Client({ connectionString });
+  const { client, startupName } = createNamedPostgresClient(pg.Client, { connectionString });
+  const owner = createNamedPostgresClient(pg.Client, {
+    connectionString,
+    application_name: "owner",
+  });
+  expect(startupName).toBe("west office");
+  expect(owner.startupName).toBe("owner");
+  expect(client.host).toBe(original.host);
+  expect(owner.client.host).toBe(original.host);
+});
 
 function transactionFixture() {
   const db = harness.connection();

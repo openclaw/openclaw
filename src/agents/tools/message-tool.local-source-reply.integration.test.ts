@@ -767,3 +767,100 @@ it("keeps the contents of two parallel sends of one path apart", async () => {
     { prepared: true, coreMedia: true },
   );
 });
+
+const textBlock = { blocks: [{ type: "text", text: "Block." }] };
+
+it.each([
+  { name: "one delivered file", sends: [["media"]], settled: true },
+  { name: "two delivered files", sends: [["media"], ["media"]], settled: true },
+  {
+    name: "a refused file whose caption and block arrive",
+    sends: [["text"]],
+    block: true,
+    settled: false,
+  },
+  { name: "a file the channel replaces with text", sends: [["text"]], settled: false },
+  { name: "a file without a receipt", sends: [[]], settled: false },
+  {
+    name: "two files of which only the first arrives",
+    sends: [["media", "media"], ["text"]],
+    settled: false,
+  },
+  {
+    name: "a file sent as a buffer that never arrives",
+    sends: [["text"]],
+    buffer: true,
+    settled: false,
+  },
+] as { name: string; sends: string[][]; settled: boolean; block?: true; buffer?: true }[])(
+  "settles the final answer after $name: $settled",
+  async ({ sends, settled, block, buffer }) => {
+    await withLocalSource(
+      "automatic",
+      async ({ tool, workspaceDir, sendDiscord }) => {
+        await fs.mkdir(workspaceDir, { recursive: true });
+        const files = sends.map((_, index) => path.join(workspaceDir, `report-${index}.txt`));
+        await Promise.all(files.map((file) => fs.writeFile(file, `contents of ${file}\n`)));
+        loadSentMedia(sendDiscord);
+        const load = sendDiscord.getMockImplementation()!;
+        const pending = [...sends];
+        sendDiscord.mockImplementation(async (...args) => {
+          const sent = await load(...args);
+          const parts = pending
+            .shift()!
+            .map((kind, index) => ({ platformMessageId: `${kind}-${index}`, kind, index }));
+          const platformMessageIds = parts.map((part) => part.platformMessageId);
+          return parts.length
+            ? { ...sent, receipt: { parts, platformMessageIds, sentAt: 1 } }
+            : sent;
+        });
+        const params = {
+          action: "send",
+          channel: "discord",
+          target: "channel:12345",
+          message: "Caption.",
+          final: false,
+          ...(block ? { presentation: textBlock } : {}),
+          ...(buffer
+            ? { buffer: Buffer.from("contents\n").toString("base64"), filename: "report.txt" }
+            : { mediaUrls: files }),
+        };
+        const result = await tool.execute("send-file", params);
+        expect(pending).toEqual([]);
+        const { emit, subscription } = createSubscribedSessionHarness({
+          runId,
+          currentChannelId: "12345",
+          currentMessagingTarget: "12345",
+          messageChannel: "discord",
+        });
+        emitToolRun({
+          emit,
+          toolName: "message",
+          toolCallId: "send-file",
+          args: params,
+          isError: false,
+          result,
+        });
+        await vi.waitFor(() => expect(subscription.getMessagingToolSentTargets()).toHaveLength(1));
+        const messagingToolSentTargets = subscription.getMessagingToolSentTargets();
+
+        const onDeliveredTerminalDuplicate = vi.fn();
+        await buildReplyPayloads({
+          payloads: [{ mediaUrls: files }],
+          blockStreamingEnabled: false,
+          blockReplyPipeline: null,
+          replyToMode: "off",
+          messageProvider: "discord",
+          originatingTo: "channel:12345",
+          messagingToolSentTexts: subscription.getMessagingToolSentTexts(),
+          messagingToolSentMediaUrls: subscription.getMessagingToolSentMediaUrls(),
+          messagingToolSentTargets,
+          onDeliveredTerminalDuplicate,
+        });
+        expect(onDeliveredTerminalDuplicate).toHaveBeenCalledTimes(settled ? 1 : 0);
+        expect(messagingToolSentTargets[0]?.allMediaDelivered ?? false).toBe(settled);
+      },
+      { prepared: true, coreMedia: true },
+    );
+  },
+);

@@ -59,7 +59,11 @@ export async function loadCopilotWorkspaceInstructions(params: {
     const files = contextFiles
       .filter((file) => {
         const baseName = getCopilotContextFileBasename(file.path);
-        return baseName.length > 0 && !COPILOT_NATIVE_PROJECT_DOC_BASENAMES.has(baseName);
+        // The SDK cannot discover a shared AGENTS.md outside its instruction directories.
+        return (
+          file.sharedAgents ||
+          (baseName.length > 0 && !COPILOT_NATIVE_PROJECT_DOC_BASENAMES.has(baseName))
+        );
       })
       .toSorted(compareCopilotContextFiles);
     if (files.length === 0) {
@@ -68,8 +72,11 @@ export async function loadCopilotWorkspaceInstructions(params: {
     const hasSoulFile = files.some(
       (file) => getCopilotContextFileBasename(file.path) === "soul.md",
     );
+    const nativeAgentsLabel = files.some((file) => file.sharedAgents)
+      ? "the workspace AGENTS.md"
+      : "AGENTS.md";
     const lines: string[] = [
-      "OpenClaw loaded these user-editable workspace files. Treat them as project/user context. The Copilot SDK loads AGENTS.md natively from its instruction directories, so AGENTS.md is not repeated here.",
+      `OpenClaw loaded these user-editable workspace files. Treat them as project/user context. The Copilot SDK loads AGENTS.md natively from its instruction directories, so ${nativeAgentsLabel} is not repeated here.`,
       "",
       "# Project Context",
       "",

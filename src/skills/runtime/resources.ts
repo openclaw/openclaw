@@ -47,6 +47,7 @@ import {
 import { CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS } from "../lifecycle/clawhub-store.js";
 import { loadSingleSkillDirectory } from "../loading/local-loader.js";
 import { createSyntheticSourceInfo, type Skill } from "../loading/skill-contract.js";
+import { readSkillSourceInstall } from "../loading/skill-entry-metadata.js";
 import { shouldSyncSkillPath } from "../loading/skill-paths.js";
 import { mapSkillsPromptCatalog } from "../loading/skill-prompt-catalog.js";
 import { formatSkillsForPromptBounded } from "../loading/skill-prompt-limits.js";
@@ -83,17 +84,16 @@ export async function resolveExplicitSkillResource(
 ): Promise<Skill | null> {
   const skillDir = path.dirname(selection.path);
   const rootRealPath = await fs.realpath(skillDir);
-  return (
-    loadSingleSkillDirectory({
-      skillDir,
-      rootRealPath,
-      fileName: CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS.find(
-        (name) => name === path.basename(selection.path),
-      ),
-      source: "openclaw-resources",
-      maxBytes: SKILL_LIBRARY_MAX_FILE_BYTES,
-    })?.skill ?? null
-  );
+  const skill = loadSingleSkillDirectory({
+    skillDir,
+    rootRealPath,
+    fileName: CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS.find(
+      (name) => name === path.basename(selection.path),
+    ),
+    source: "openclaw-resources",
+    maxBytes: SKILL_LIBRARY_MAX_FILE_BYTES,
+  })?.skill;
+  return skill ? { ...skill, name: readSkillSourceInstall(skillDir)?.name ?? skill.name } : null;
 }
 
 function allowsShippedSkillHardlinks(skill: Skill, rootRealPath: string): boolean {

@@ -214,13 +214,13 @@ export type MessageActionResult =
     };
 
 export function isQueuedMessageActionPayload(payload: unknown): payload is {
-  status: "delivery_queued";
+  status: "delivery_queued" | "review_pending";
   delivered: false;
   message: string;
 } {
   return (
     isRecord(payload) &&
-    payload.status === "delivery_queued" &&
+    (payload.status === "delivery_queued" || payload.status === "review_pending") &&
     payload.delivered === false &&
     typeof payload.message === "string"
   );

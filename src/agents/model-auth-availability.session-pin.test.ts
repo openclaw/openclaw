@@ -388,6 +388,51 @@ describe("session account pin admission", () => {
   });
 });
 
+it.each(["ready", "expired"])(
+  "distinguishes a pinned Gemini API key from a remembered key when the plan is %s",
+  (state) => {
+    const provider = "google";
+    const modelId = "gemini-4-neon";
+    const pin = "google:key";
+    const env = { GEMINI_API_KEY: "fixture-env-key" };
+    const store = authStore({
+      "google:plan": subscription({
+        provider,
+        ...(state === "expired" ? { refreshExpiresAt: Date.now() - 1 } : {}),
+      }),
+      [pin]: apiKey(provider, "fixture-key"),
+    });
+    const resolver = createModelAuthAvailabilityResolver({ cfg: {}, env, authStore: store });
+    const ref = { modelId, preferredProfileId: pin };
+    const prepare = (source: "auto" | "user") =>
+      prepareAgentRuntimeAuth({
+        provider,
+        modelId,
+        env,
+        config: {},
+        authProfileStore: store,
+        sessionAuthProfileId: pin,
+        sessionAuthProfileSource: source,
+      }).attempts.map(({ profileId, plan }) => [profileId, plan.modelRoute?.authRequirement]);
+
+    expect(resolver.evaluateModelAuth(provider, ref)).toMatchObject({
+      availability: state === "ready",
+      selectedRoute: { authRequirement: "subscription" },
+    });
+    if (state === "expired") {
+      expect(() => prepare("auto")).toThrow(/expired.*Sign in again/);
+    } else {
+      expect(prepare("auto")).toEqual([["google:plan", "subscription"]]);
+    }
+    expect(resolver.evaluateModelAuth(provider, { ...ref, pinnedProfileId: pin })).toMatchObject({
+      availability: true,
+      selectedProfileId: pin,
+      selectedRoute: { authRequirement: "api-key" },
+    });
+    expect(prepare("user")).toEqual([[pin, "api-key"]]);
+  },
+);
+
 describe("OpenAI materialized route readiness", () => {
   it.each(["automatic", "pinned", "unavailable", "no-preference"] as const)(
     "keeps current %s selection authoritative over past API-route success",
