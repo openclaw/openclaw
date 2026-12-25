@@ -69,7 +69,11 @@ extension OpenClawChatViewModel {
             let context = self.outboxSendContextByMessageID[message.id]
             let dispatched = self.outboxCommandIDsByMessageID[message.id]
                 .map(self.outboxDispatchedCommandIDs.contains) ?? false
-            if state == .queued || state == .sending && !dispatched { unsent.insert(message.id) }
+            if state == .queued || state == .sending && !dispatched {
+                unsent.insert(message.id)
+                waiting.insert(message.id)
+                continue
+            }
             if let run = message.workRunID, self.gatewayHeldInputRunIDs.contains(run) {
                 waiting.insert(message.id)
                 continue

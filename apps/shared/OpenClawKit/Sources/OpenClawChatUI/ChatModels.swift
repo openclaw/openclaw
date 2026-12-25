@@ -1435,9 +1435,14 @@ public struct OpenClawChatHistoryPayload: Codable, Sendable {
     /// Inputs the Gateway queued for a later turn, whatever queue mode they were sent with. A pending input
     /// without the queue mark (a steer staged for the current turn) is not one of them.
     var heldInputRunIDs: Set<String> {
-        var ids = Set((self.pendingInputs?.items ?? []).compactMap { $0.state == "queued" ? $0.runId : nil })
-        ids.formUnion((self.inputReceipts ?? []).compactMap {
+        let receipts = self.inputReceipts ?? []
+        let exact = Set(receipts.compactMap(\.runId))
+        var ids = Set(receipts.compactMap {
             $0.state == "pending" && $0.cancelled != true && $0.queued == true ? $0.runId : nil
+        })
+        ids.formUnion((self.pendingInputs?.items ?? []).compactMap {
+            guard let run = $0.runId, !exact.contains(run), $0.state == "queued" else { return nil }
+            return run
         })
         return ids
     }

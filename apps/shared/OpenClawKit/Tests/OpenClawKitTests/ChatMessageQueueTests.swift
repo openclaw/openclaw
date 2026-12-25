@@ -103,6 +103,9 @@ struct ChatMessageQueueViewModelTests {
             idempotencyKey: "b:user")
         model.appendMessage(first)
         model.appendMessage(second)
+        model.healthOK = true
+        model.outboxCommandIDsByMessageID = [first.id: "a", second.id: "b"]
+        model.outboxDispatchedCommandIDs = ["a", "b"]
         model.outboxStatesByMessageID = [first.id: .sending, second.id: .sending]
         #expect(model.messageQueue.held.map(\.id) == [second.id])
         model.outboxStatesByMessageID = [first.id: .confirming, second.id: .sending]
@@ -138,6 +141,12 @@ struct ChatMessageQueueViewModelTests {
            {"runId":"c","state":"pending","cancelled":true}]}
         """#.utf8))
         #expect(payload.heldInputRunIDs == ["b"])
+        let staged = try JSONDecoder().decode(OpenClawChatHistoryPayload.self, from: Data(#"""
+        {"sessionKey":"agent:main:main","messages":[],
+         "pendingInputs":{"items":[{"runId":"s","state":"queued"},{"runId":"q","state":"queued"}]},
+         "inputReceipts":[{"runId":"s","state":"pending"}]}
+        """#.utf8))
+        #expect(staged.heldInputRunIDs == ["q"])
         model.gatewayHeldInputRunIDs = payload.heldInputRunIDs
         #expect(model.messageQueue.held.map(\.id) == [message.id])
     }
@@ -158,6 +167,10 @@ struct ChatMessageQueueViewModelTests {
         #expect(model.messageQueue.held.map(\.id) == [message.id])
         model.outboxDispatchedCommandIDs.insert("v")
         #expect(model.messageQueue.held.isEmpty)
+
+        model.outboxDispatchedCommandIDs = []
+        model.outboxSendContextByMessageID[message.id] = (mode: nil, waitsForReply: false)
+        #expect(model.messageQueue.held.map(\.id) == [message.id])
     }
 
     @Test func `a Gateway receipt overrides the local estimate`() {
