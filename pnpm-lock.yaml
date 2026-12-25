@@ -3351,8 +3351,8 @@ importers:
         specifier: 2.0.0-next.3
         version: 2.0.0-next.3
       '@zag-js/rect-utils':
-        specifier: 2.0.0-next.3
-        version: 2.0.0-next.3
+        specifier: 2.0.0-next.4
+        version: 2.0.0-next.4
       '@zag-js/vanilla':
         specifier: 2.0.0-next.3
         version: 2.0.0-next.3
@@ -7227,6 +7227,9 @@ packages:
 
   '@zag-js/rect-utils@2.0.0-next.3':
     resolution: {integrity: sha512-fVJef8Ia4bIPFJhTywlzUFa46AClJ9E5Dx3l2o7lerEofBXIvsownXpmQTajhE8khUKwyOw2my3B+OP+BgvmnQ==}
+
+  '@zag-js/rect-utils@2.0.0-next.4':
+    resolution: {integrity: sha512-+xYNUI55aB6IBgQHYb0uNQC6rKV1V8YSWPgcE37VPlMtb7Za9CprQcGRczjMw4Q5h/A7EElu+/2Pl7jSQ+SZpQ==}
 
   '@zag-js/store@2.0.0-next.3':
     resolution: {integrity: sha512-C1bDJZOUrIgw+/cKA3kY9Jw8NdlnlGZxbIndud3ZvCNmnV+tct4hLLFWrCBJMkGDfRKyWqTQyhTQE1iO9a15hQ==}
@@ -15138,6 +15141,8 @@ snapshots:
       '@zag-js/utils': 2.0.0-next.3
 
   '@zag-js/rect-utils@2.0.0-next.3': {}
+
+  '@zag-js/rect-utils@2.0.0-next.4': {}
 
   '@zag-js/store@2.0.0-next.3':
     dependencies:
