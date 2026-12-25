@@ -398,8 +398,8 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     const label = isDb ? `Checking database compatibility${detail ? ` (${detail})` : ""}` : step;
     const line =
       step === run.phase || step.startsWith("notice:") ? run.phase : `${run.phase}: ${label}`;
-    if (!opts.json && line !== lastLine) {
-      defaultRuntime.log(line);
+    if (line !== lastLine) {
+      defaultRuntime[opts.json ? "error" : "log"](line);
       lastLine = line;
     }
   };
