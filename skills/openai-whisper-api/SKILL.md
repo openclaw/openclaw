@@ -1,6 +1,6 @@
 ---
 name: openai-whisper-api
-description: "OpenAI Audio Transcriptions API via curl; gpt-4o-transcribe, mini, diarize, or whisper-1."
+description: "OpenAI Audio Transcriptions API via curl using gpt-transcribe."
 homepage: https://platform.openai.com/docs/guides/speech-to-text
 metadata:
   {
@@ -35,26 +35,25 @@ Transcribe audio through `/v1/audio/transcriptions`. For a trusted compatible en
 
 Defaults:
 
-- Model: `gpt-4o-transcribe`
+- Model: `gpt-transcribe`
 - Output: replaces the input filename extension with `.txt` (e.g. `audio.m4a` → `audio.txt`). Use `--out` to select another path.
 
 ## Useful flags
 
 ```bash
-"{baseDir}/scripts/transcribe.sh" /path/to/audio.ogg --model gpt-4o-transcribe --out /tmp/transcript.txt
-"{baseDir}/scripts/transcribe.sh" /path/to/audio.ogg --model gpt-4o-mini-transcribe
-"{baseDir}/scripts/transcribe.sh" /path/to/audio.ogg --model gpt-4o-transcribe-diarize --json
-"{baseDir}/scripts/transcribe.sh" /path/to/audio.ogg --model whisper-1
+"{baseDir}/scripts/transcribe.sh" /path/to/audio.ogg --model gpt-transcribe --out /tmp/transcript.txt
 "{baseDir}/scripts/transcribe.sh" /path/to/audio.m4a --language en
 "{baseDir}/scripts/transcribe.sh" /path/to/audio.m4a --prompt "Speaker names: Peter, Daniel"
 "{baseDir}/scripts/transcribe.sh" /path/to/audio.m4a --json --out /tmp/transcript.json
+"{baseDir}/scripts/transcribe.sh" /path/to/audio.ogg --model gpt-4o-transcribe-diarize --json
 ```
 
 Notes:
 
 - Supported upload formats include `mp3`, `mp4`, `mpeg`, `mpga`, `m4a`, `wav`, `webm`.
 - 25 MB upload limit on the hosted API.
-- Use diarize for speaker labels; script sends `chunking_strategy=auto` and rejects `--prompt`.
+- For `gpt-transcribe`, `--language` sends OpenAI's `languages[]` field and requests `json` (extracting `.text` unless `--json` is set).
+- Speaker labels currently use legacy `gpt-4o-transcribe-diarize`, which OpenAI shuts down on February 26, 2027 (along with `whisper-1`, `gpt-4o-transcribe`, and `gpt-4o-mini-transcribe`); the script sends `chunking_strategy=auto` and rejects `--prompt`.
 
 ## API key
 

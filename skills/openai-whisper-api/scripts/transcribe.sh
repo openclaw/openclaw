@@ -4,7 +4,7 @@ set -euo pipefail
 usage() {
   cat >&2 <<'EOF'
 Usage:
-  transcribe.sh <audio-file> [--model gpt-4o-transcribe] [--out /path/to/out.txt] [--language en] [--prompt "hint"] [--json]
+  transcribe.sh <audio-file> [--model gpt-transcribe] [--out /path/to/out.txt] [--language en] [--prompt "hint"] [--json]
 EOF
   exit 2
 }
@@ -16,7 +16,7 @@ fi
 in="${1:-}"
 shift || true
 
-model="gpt-4o-transcribe"
+model="gpt-transcribe"
 out=""
 language=""
 prompt=""
@@ -92,7 +92,12 @@ if [[ "$json_output" == "1" ]]; then
 fi
 
 diarize=0
-case "$model" in
+language_field="language"
+case "${model##*/}" in
+  gpt-transcribe | gpt-transcribe-*)
+    request_format="json"
+    language_field="languages[]"
+    ;;
   gpt-4o-transcribe | gpt-4o-mini-transcribe | gpt-4o-mini-transcribe-*)
     request_format="json"
     ;;
@@ -123,7 +128,7 @@ curl_args=(
   --form-string "response_format=${request_format}"
 )
 if [[ "$language" != "" ]]; then
-  curl_args+=(--form-string "language=${language}")
+  curl_args+=(--form-string "${language_field}=${language}")
 fi
 if [[ "$prompt" != "" ]]; then
   curl_args+=(--form-string "prompt=${prompt}")
