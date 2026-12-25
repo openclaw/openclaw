@@ -571,7 +571,9 @@ describe("renderAssistantRequestFailureCopy", () => {
       const inner = prefix + JSON.stringify({ ...payload, trace: "PRIVATE_TRACE" });
       for (const errorMessage of [
         inner,
-        JSON.stringify({ error: { type: "invalid_request_error", message: inner } }),
+        ...[undefined, "reasoning", "think", "thinking"].map((param) =>
+          JSON.stringify({ error: { type: "invalid_request_error", param, message: inner } }),
+        ),
       ]) {
         const assistant = makeAssistant({ errorMessage });
         for (const reply of [formatAssistantErrorText(assistant), ...copies(assistant)]) {
@@ -586,6 +588,110 @@ describe("renderAssistantRequestFailureCopy", () => {
       }
     },
   );
+
+  it.each([
+    ["503 Service Unavailable", false],
+    ["503", false],
+    ["500 Internal Server Error", false],
+    ["429 Too Many Requests", false],
+    ["400 Bad Request", true],
+    ["422 Unprocessable Entity", true],
+    ["", true],
+  ] as const)(
+    "checks the response status before using a detached validation remedy (%s)",
+    (errorMessage, validation) => {
+      for (const [message, remedy] of [
+        [cacheHeadline, "/new"],
+        [outputHeadline, "reply length"],
+      ] as const) {
+        const assistant = makeAssistant({
+          errorMessage,
+          errorBody: JSON.stringify({ error: { type: "invalid_request_error", message } }),
+        });
+        for (const text of copies(assistant)) {
+          expect(text).toBeTruthy();
+          expect(text?.includes(remedy)).toBe(validation);
+        }
+      }
+    },
+  );
+
+  it("drops the stale validation remedy when the last proxy attempt failed upstream", () => {
+    for (const message of [cacheHeadline, outputHeadline]) {
+      const assistant = makeAssistant({
+        errorMessage: "400 " + message,
+        errorBody: JSON.stringify({
+          message,
+          attempts: [
+            {
+              status: 503,
+              details: { error: { param: "reasoning.summary", message: "Reasoning is required." } },
+            },
+          ],
+        }),
+      });
+      for (const text of copies(assistant)) {
+        expect(text).toBeTruthy();
+        expect(text).not.toMatch(/\/new|reply length|\/think|reasoning summary setting/);
+      }
+    }
+  });
+
+  it.each(["code", "numeric", "type", "projected"])(
+    "honors a server status in the %s label before cache advice",
+    (label) => {
+      const error = {
+        type: label === "type" ? "503" : "invalid_request_error",
+        code: label === "code" ? "503" : label === "numeric" ? 503 : undefined,
+        message: cacheHeadline,
+      };
+      const msg = makeAssistant({
+        errorCode: label === "projected" ? "503" : "400",
+        errorMessage: "400 Bad Request",
+        errorBody: JSON.stringify({ error }),
+      });
+      for (const text of copies(msg)) {
+        expect(text).toBeTruthy();
+        expect(text).not.toContain("/new");
+      }
+    },
+  );
+
+  it.each([422, 503])("withholds a remedy after history loses the final %i status", (status) => {
+    const message = cacheHeadline;
+    const projection = projectProviderError({
+      status: 400,
+      message,
+      body: {
+        trace: "x".repeat(600),
+        error: {
+          message,
+          attempts: [{ status, details: { error: { type: "invalid_request_error", message } } }],
+        },
+      },
+    });
+    const msg = makeAssistant(projection);
+    expect(msg.errorBody).toContain("[truncated]");
+    expect(formatUserFacingAssistantErrorText(msg)?.includes("/new")).toBe(status === 422);
+    for (const reply of copies(structuredClone(msg))) {
+      expect(reply).toBeTruthy();
+      expect(reply).not.toContain("/new");
+    }
+  });
+
+  it("keeps a specific outer field when its message quotes another rejection", () => {
+    const child = { param: "reasoning.summary", message: "Reasoning is required." };
+    const message = "422 Unprocessable Entity: " + JSON.stringify({ error: child });
+    const assistant = makeAssistant({
+      errorMessage: JSON.stringify({
+        error: { type: "invalid_request_error", param: "service_tier", message },
+      }),
+    });
+    for (const text of copies(assistant)) {
+      expect(text).toBeTruthy();
+      expect(text).not.toMatch(/\/think|reasoning summary setting/);
+    }
+  });
 
   it.each([4, 5])("does not use leftover validation JSON as advice at depth %i", (depth) => {
     let errorMessage =

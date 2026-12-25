@@ -62,32 +62,58 @@ type ThinkingRejection =
   | { kind: "unsupported-effort"; raw: string }
   | { kind: "effort"; raw: string; requiresReasoning: boolean };
 
+type RejectionDetail = Partial<NonNullable<ApiRejection["rejection"]>>;
+
+function rejectionLabels(failure: Partial<ApiRejection>, detail?: RejectionDetail | null) {
+  return detail
+    ? [detail.code, detail.type, ...(detail.additionalLabels ?? [])]
+    : [failure.errorCode, failure.errorType];
+}
+
+function nonValidationStatus(status?: number, message?: string, labels?: (string | undefined)[]) {
+  if (isNonValidationStatus(status)) {
+    return status;
+  }
+  const code = message ? extractErrorHttpStatus(message)?.code : undefined;
+  return isNonValidationStatus(code)
+    ? code
+    : labels
+        ?.filter((label) => label && /^[45]\d{2}$/.test(label))
+        .map(Number)
+        .find(isNonValidationStatus);
+}
+
+export function findNonValidationStatus(
+  failure: Partial<ApiRejection>,
+  detail: RejectionDetail | null | undefined = failure.rejection,
+) {
+  const envelope = stripRetryTiming(failure.message?.trim() ?? "");
+  return (
+    nonValidationStatus(failure.status, envelope) ??
+    nonValidationStatus(detail?.upstreamStatus, detail?.message, rejectionLabels(failure, detail))
+  );
+}
+
+export function isThinkingParentField(param: string): boolean {
+  return /^(?:reasoning|think(?:ing)?)$/i.test(param);
+}
+
 export function readThinkingRejection(
   params: Partial<ApiRejection>,
 ): ThinkingRejection | undefined {
   const envelope = stripRetryTiming(params.message?.trim() ?? "");
-  // The proxy and its last attempt can report different statuses. Neither
-  // an auth failure nor a rate limit proves these request bytes were invalid.
-  if (
-    isNonValidationStatus(params.status) ||
-    isNonValidationStatus(extractErrorHttpStatus(envelope)?.code)
-  ) {
+  if (nonValidationStatus(params.status, envelope) !== undefined) {
     return undefined;
   }
   const error = params.rejection ?? parseApiErrorInfo(envelope, "rejection");
   const message = error ? (error.message ?? "") : envelope;
-  // A parsed attempt owns its own labels. Falling through to the wrapper
-  // can hide its offer. Projected labels still survive a truncated body.
-  const code = error ? error.code : params.errorCode;
-  const type = error ? error.type : params.errorType;
+  const labels = rejectionLabels(params, error);
   if (
-    isNonValidationStatus(error?.upstreamStatus) ||
-    (error && isNonValidationStatus(extractErrorHttpStatus(message)?.code)) ||
-    [message, code, type, ...(error?.additionalLabels ?? [])].some(
+    nonValidationStatus(error?.upstreamStatus, error?.message, labels) !== undefined ||
+    [message, ...labels].some(
       (value) =>
         value &&
-        ((/^[45]\d{2}$/.test(value) && isNonValidationStatus(Number(value))) ||
-          isAuthErrorMessage(value) ||
+        (isAuthErrorMessage(value) ||
           isAuthPermanentErrorMessage(value) ||
           isBillingErrorMessage(value) ||
           // An invalid model parameter can still be a valid effort diagnostic.
@@ -103,12 +129,10 @@ export function readThinkingRejection(
   }
   // Only a parent field or a missing field lets the message name the control.
   const param = error?.param;
-  // A proxy can use identical wording for both controls. Keep the
-  // selected field for the reply without offering an effort retry.
   if (param && /^reasoning[._]summary$/i.test(param)) {
     return { kind: "summary", explanation: SUMMARY.test(message) ? message : undefined };
   }
-  const parent = !param || /^(?:reasoning|think(?:ing)?)$/i.test(param);
+  const parent = !param || isThinkingParentField(param);
   // Scope the rejected control without rewriting an offer that mentions
   // summaries, such as "Supported values are: 'low' (summaries optional)".
   const clauses = message.split(/(?<=[.!?,;])\s+/).flatMap((part) => part.split(SUMMARY));

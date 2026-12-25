@@ -232,19 +232,12 @@ export function formatAssistantErrorText(
   if (failoverReason === "context_overflow") {
     return CONTEXT_OVERFLOW_ERROR_MESSAGE;
   }
-  // An HTTP validation headline can accompany a sign-in failure.
-  // Preserve the classified reason before using the schema fallback.
-  if (
-    providerRuntimeFailureKind === "schema" &&
-    (failoverReason === "auth" || failoverReason === "auth_permanent")
-  ) {
+  if (providerRuntimeFailureKind === "schema" && failoverReason && failoverReason !== "format") {
     return renderAssistantRequestFailureCopy(classifiedFacts);
   }
-  // Recovery and field-specific advice must agree with saved history.
-  // Keep generic provider details behind replay and tool recovery below.
   const formatCopy = renderAssistantFormatFailureCopy(
     msg,
-    providerRuntimeFailureKind === "schema" ? "format" : failoverReason,
+    failoverReason ?? (providerRuntimeFailureKind === "schema" ? "format" : undefined),
   );
   if (formatCopy && !formatCopy.startsWith("LLM request rejected:")) {
     return formatCopy;
@@ -280,8 +273,6 @@ export function formatAssistantErrorText(
     apiError?.type?.toLowerCase().includes("invalid_request") &&
     apiError.message?.trim()
   ) {
-    // Keep the internal plain-text form, without returning a nested
-    // validation envelope or its diagnostic fields as the explanation.
     return plainTextProviderRejection(formatCopy ?? PROVIDER_SCHEMA_REJECTION_USER_TEXT);
   }
 
