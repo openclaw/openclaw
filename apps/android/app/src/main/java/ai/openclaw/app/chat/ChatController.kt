@@ -3692,6 +3692,12 @@ class ChatController internal constructor(
       val telemetry = synchronized(liveRunTelemetryLock) { liveRunTelemetryByRunId.toMap() }
       val liveLocalRunIds = localRunIds.filterTo(mutableSetOf()) { telemetry[it]?.terminal != true }
       val liveAdvertisedRunIds = rawAdvertisedRunIds.filter { telemetry[it]?.terminal != true }
+      val retiredTools =
+        turnToolCallsById.keys.removeAll { (owner, _) ->
+          owner != null && owner.runId !in localRunIds && !unresolvedRepliesByRunId.containsKey(owner.runId) &&
+            (session?.hasActiveRun == false || owner.runId !in liveAdvertisedRunIds)
+        }
+      if (retiredTools) publishPendingToolCalls()
       val selectedRunId =
         resolvePreferredActiveRunId(
           localRunIds = liveLocalRunIds,
@@ -4215,7 +4221,7 @@ class ChatController internal constructor(
           }
 
           "agent", "session.tool" -> {
-            handleAgentEvent(payloadJson)
+            handleAgentEvent(payloadJson, sessionTool = event == "session.tool")
           }
 
           "question.requested" -> {
@@ -7040,6 +7046,10 @@ class ChatController internal constructor(
           val wasTimedOut = runId != null && timedOutRunIds.remove(runId)
           if (runId != null && runId == lastHandledTerminalRunId) return
           if (runId != null && !isOwned && !wasTimedOut) {
+            if (turnToolCallsById.keys.any { (run, _) -> run != null && run.runId == runId && ownsSessionToolRun(run, payload) }) {
+              retireRunTelemetry(runId)
+              publishRunPresentation()
+            }
             val hasLocalRun =
               synchronized(pendingRuns) { pendingRuns.isNotEmpty() } || unresolvedRepliesByRunId.isNotEmpty()
             if (!hasLocalRun) {
@@ -7415,7 +7425,26 @@ class ChatController internal constructor(
 
   private fun ownsLiveRunTelemetry(runId: String): Boolean = isLocallyOwnedRun(runId) || runId in advertisedRunIds()
 
-  private fun handleAgentEvent(payloadJson: String) {
+  private fun ownsSessionToolRun(
+    run: ChatRunOwner,
+    payload: JsonObject,
+  ): Boolean {
+    val owner = run.owner
+    if (owner.gatewayStableId == null || payload.nonBlankString("sessionKey") != owner.sessionKey) return false
+    if (payload.nonBlankString("agentId")?.let { it != owner.agentId } == true) return false
+    if (payload.nonBlankString("sessionId")?.let { it != _sessionId.value } == true) return false
+    if (hasTerminalRunTelemetry(run.runId)) return false
+    if (isLocallyOwnedRun(run.runId)) return true
+    val session = currentSelectedSession() ?: return false
+    return historyWindow?.owner == currentHistoryOwner() && session.ownerAgentId == owner.agentId &&
+      (session.sessionId == null || session.sessionId == _sessionId.value) &&
+      session.hasActiveRun != false && run.runId in session.activeRunIds.orEmpty()
+  }
+
+  private fun handleAgentEvent(
+    payloadJson: String,
+    sessionTool: Boolean,
+  ) {
     val payload = json.parseToJsonElement(payloadJson).asObjectOrNull() ?: return
     val sessionKey = payload["sessionKey"].asStringOrNull()?.trim()
     if (!sessionKey.isNullOrEmpty() && sessionKey != _sessionKey.value) return
@@ -7424,6 +7453,7 @@ class ChatController internal constructor(
     if (projection != null && projection.owner != currentChatComposerRoutingOwner()) return
 
     val stream = payload["stream"].asStringOrNull()
+    if (sessionTool && (stream != "tool" || runId == null)) return
     val data = payload["data"].asObjectOrNull()
     if (stream == "usage") {
       val usageRunId = runId?.takeIf(::ownsLiveRunTelemetry) ?: return
@@ -7464,7 +7494,7 @@ class ChatController internal constructor(
       return
     }
 
-    if (runId != null && !isLocallyOwnedRun(runId)) return
+    if (!sessionTool && runId != null && !isLocallyOwnedRun(runId)) return
     when (stream) {
       "assistant" -> {
         val text = data?.get("text")?.asStringOrNull()
@@ -7497,6 +7527,7 @@ class ChatController internal constructor(
         val ts = payload["ts"].asLongOrNull() ?: System.currentTimeMillis()
         synchronized(gatewayScopeApplyLock) {
           val owner = liveRunOwner(runId)
+          if (sessionTool && (owner == null || !ownsSessionToolRun(owner, payload))) return
           val key = owner to toolCallId
           val call =
             turnToolCallsById[key]
@@ -8056,6 +8087,8 @@ class ChatController internal constructor(
     // legacy output after navigation or a delayed acknowledgement.
     if (owner == null || owner != currentChatComposerRoutingOwner()) return
     if (synchronized(pendingRuns) { pendingRuns.isNotEmpty() }) return
+    val advertised = currentSelectedSession()?.activeRunIds.orEmpty()
+    if (advertised.isNotEmpty() && turnToolCallsById.keys.any { it.first?.runId?.let(advertised::contains) == true }) return
     clearLiveRunUi()
   }
 

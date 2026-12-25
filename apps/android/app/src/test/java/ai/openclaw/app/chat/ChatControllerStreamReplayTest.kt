@@ -1050,6 +1050,60 @@ class ChatControllerStreamReplayTest {
     }
 
   @Test
+  fun subscribedToolResultsRequireTheActiveRunOfTheSelectedSessionWithoutALocalSend() =
+    runTest {
+      val controller = loadController(ScriptedGateway(json))
+      val active = """{"reason":"patch","session":{"key":"main","agentId":"main","hasActiveRun":true,"activeRunIds":["remote"]}}"""
+      val result = """{"sessionKey":"main","agentId":"main","runId":"remote","stream":"tool","data":{"phase":"result","name":"exec","toolCallId":"call","args":{"command":"check report"},"isError":true,"result":"refused"}}"""
+      controller.handleGatewayEvent("session.tool", result)
+      assertTrue(controller.toolActivities.value.isEmpty())
+      controller.handleGatewayEvent("sessions.changed", active)
+      assertEquals("remote", controller.selectedActiveRunPresentation.value.runId)
+      controller.handleGatewayEvent("agent", result)
+      assertTrue(controller.toolActivities.value.isEmpty())
+      val fields = json.parseToJsonElement(result).jsonObject
+      for ((field, value) in listOf("runId" to "other", "sessionKey" to "elsewhere", "agentId" to "other", "sessionId" to "retired", "sessionKey" to null, "runId" to null)) {
+        val invalid = if (value == null) fields - field else fields + (field to JsonPrimitive(value))
+        controller.handleGatewayEvent("session.tool", JsonObject(invalid).toString())
+        assertTrue(field, controller.toolActivities.value.isEmpty())
+      }
+
+      controller.handleGatewayEvent("session.tool", result)
+      val tool = controller.toolActivities.value.single()
+      assertEquals("remote", tool.runId)
+      assertEquals(JsonPrimitive("check report"), tool.args?.get("command"))
+      assertEquals("refused", tool.result)
+      assertTrue(tool.isComplete)
+      assertEquals(0, controller.pendingRunCount.value)
+      assertTrue(controller.pendingToolCalls.value.isEmpty())
+
+      controller.handleGatewayEvent("agent", """{"sessionKey":"main","runId":"remote","stream":"lifecycle","data":{"phase":"end"}}""")
+      controller.handleGatewayEvent("session.tool", result)
+      assertTrue(controller.toolActivities.value.isEmpty())
+      controller.onDisconnected("offline")
+      controller.handleGatewayEvent("session.tool", result)
+      assertTrue(controller.toolActivities.value.isEmpty())
+    }
+
+  @Test
+  fun advertisedAndLocalToolsRetireIndependently() =
+    runTest {
+      withPendingRunReplay {
+        assertTrue(send("local"))
+        tool("local", "shared")
+        controller.handleGatewayEvent("sessions.changed", """{"session":{"key":"${owner.sessionKey}","agentId":"main","activeRunIds":["remote"],"hasActiveRun":true}}""")
+        val start = """{"sessionKey":"${owner.sessionKey}","agentId":"main","runId":"remote","stream":"tool","data":{"phase":"start","name":"exec","toolCallId":"shared"}}"""
+        controller.handleGatewayEvent("session.tool", start)
+        assertEquals(setOf("local", "remote"), controller.pendingToolCalls.value.map { it.runId }.toSet())
+        terminal("local", "lifecycle-end")
+        assertEquals("remote", controller.pendingToolCalls.value.single().runId)
+        controller.handleGatewayEvent("sessions.changed", """{"session":{"key":"${owner.sessionKey}","agentId":"main","activeRunIds":[],"hasActiveRun":false}}""")
+        controller.handleGatewayEvent("session.tool", start)
+        assertTrue(controller.toolActivities.value.isEmpty())
+      }
+    }
+
+  @Test
   fun liveToolResultCapturesCommandArgsAndErrorTextFromSessionTool() =
     runTest {
       val gateway = ScriptedGateway(json)
