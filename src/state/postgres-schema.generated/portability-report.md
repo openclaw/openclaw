@@ -21,10 +21,10 @@
 | state    | trigger       |     0 |          0 |        0 |
 | state    | virtualTable  |     0 |          0 |        0 |
 | state    | internalTable |     1 |          0 |        1 |
-| agent    | table         |    52 |         51 |        1 |
-| agent    | column        |   472 |        429 |       43 |
-| agent    | index         |   115 |        108 |        7 |
-| agent    | foreignKey    |    32 |         31 |        1 |
+| agent    | table         |    53 |         51 |        2 |
+| agent    | column        |   476 |        429 |       47 |
+| agent    | index         |   117 |        108 |        9 |
+| agent    | foreignKey    |    33 |         31 |        2 |
 | agent    | check         |    81 |         78 |        3 |
 | agent    | trigger       |     9 |          5 |        4 |
 | agent    | virtualTable  |     2 |          0 |        2 |
@@ -147,6 +147,15 @@
 - column `standing_intents_fts_idx.pgno`: Parent table omitted; pendingCapability: search. Source: ``
 - primaryKey `standing_intents_fts_idx.pk`: Parent table omitted; pendingCapability: search. Source: `segid, term`
 - index `standing_intents_fts_idx.sqlite_autoindex_standing_intents_fts_idx_1`: Parent table omitted; pendingCapability: search. Source: `segid, term`
+- table `transcript_report_runs.transcript_report_runs`: SQLite index of report run IDs on indexed transcripts, added by agent schema 50; PostgreSQL report reads use transcript navigation and never read it.; SQLite-only table. Source: `CREATE TABLE transcript_report_runs (   session_id TEXT NOT NULL,   seq INTEGER NOT NULL,   generation TEXT NOT NULL,   run_id TEXT,   PRIMARY KEY (session_id, seq),   FOREIGN KEY (session_id, seq) REFERENCES transcript_events(session_id, seq) ON DELETE CASCADE ) STRICT, WITHOUT ROWID`
+- column `transcript_report_runs.session_id`: SQLite index of report run IDs on indexed transcripts, added by agent schema 50; PostgreSQL report reads use transcript navigation and never read it.; SQLite-only table. Source: `TEXT`
+- column `transcript_report_runs.seq`: SQLite index of report run IDs on indexed transcripts, added by agent schema 50; PostgreSQL report reads use transcript navigation and never read it.; SQLite-only table. Source: `INTEGER`
+- column `transcript_report_runs.generation`: SQLite index of report run IDs on indexed transcripts, added by agent schema 50; PostgreSQL report reads use transcript navigation and never read it.; SQLite-only table. Source: `TEXT`
+- column `transcript_report_runs.run_id`: SQLite index of report run IDs on indexed transcripts, added by agent schema 50; PostgreSQL report reads use transcript navigation and never read it.; SQLite-only table. Source: `TEXT`
+- primaryKey `transcript_report_runs.pk`: SQLite index of report run IDs on indexed transcripts, added by agent schema 50; PostgreSQL report reads use transcript navigation and never read it.; SQLite-only table. Source: `session_id, seq`
+- index `transcript_report_runs.idx_agent_transcript_report_runs`: SQLite index of report run IDs on indexed transcripts, added by agent schema 50; PostgreSQL report reads use transcript navigation and never read it.; SQLite-only table. Source: `CREATE INDEX idx_agent_transcript_report_runs   ON transcript_report_runs(session_id, run_id)   WHERE run_id IS NOT NULL`
+- index `transcript_report_runs.sqlite_autoindex_transcript_report_runs_1`: SQLite index of report run IDs on indexed transcripts, added by agent schema 50; PostgreSQL report reads use transcript navigation and never read it.; SQLite-only table. Source: `session_id, seq`
+- foreignKey `transcript_report_runs.0`: SQLite index of report run IDs on indexed transcripts, added by agent schema 50; PostgreSQL report reads use transcript navigation and never read it.; SQLite-only table. Source: `FOREIGN KEY ( session_id , seq ) REFERENCES transcript_events ( session_id , seq ) ON DELETE CASCADE`
 - trigger `session_transcript_fts_rows.session_transcript_fts_rows_after_delete`: trigger is not translated; pendingCapability: search; FTS sync; plpgsql trigger; preserve atomicity and write authority. Source: `CREATE TRIGGER session_transcript_fts_rows_after_delete AFTER DELETE ON session_transcript_fts_rows BEGIN   DELETE FROM session_transcript_fts WHERE rowid = OLD.id; END`
 - trigger `standing_intents.standing_intents_fts_after_delete`: trigger is not translated; pendingCapability: search; FTS sync; plpgsql trigger; preserve atomicity and write authority. Source: `CREATE TRIGGER standing_intents_fts_after_delete AFTER DELETE ON standing_intents BEGIN   INSERT INTO standing_intents_fts(standing_intents_fts, rowid, trigger_keywords)   VALUES ('delete', old.intent_key, old.trigger_keywords); END`
 - trigger `standing_intents.standing_intents_fts_after_insert`: trigger is not translated; pendingCapability: search; FTS sync; plpgsql trigger; preserve atomicity and write authority. Source: `CREATE TRIGGER standing_intents_fts_after_insert AFTER INSERT ON standing_intents BEGIN   INSERT INTO standing_intents_fts(rowid, trigger_keywords)   VALUES (new.intent_key, new.trigger_keywords); END`

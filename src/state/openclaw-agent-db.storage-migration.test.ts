@@ -600,6 +600,35 @@ it.each([45, 47])(
   },
 );
 
+it.each([48, 49])("adds an empty report run index while migrating schema %i", async (previous) => {
+  await withOpenClawTestState({ scenario: "minimal" }, async ({ path, env }) => {
+    const pathname = path("report-runs-upgrade.sqlite");
+    using db = new DatabaseSync(pathname);
+    db.exec(getOpenClawAgentMigrationSchema(previous));
+    seedVersion(db, previous);
+    expect(
+      readRow(
+        db,
+        "SELECT count(*) AS count FROM sqlite_schema WHERE name = 'transcript_report_runs'",
+      ),
+    ).toEqual({ count: 0 });
+    await withAgentDatabaseMaintenanceLease({ env }, async () => {
+      runSqliteIntegrityOperationSync(
+        ensureOpenClawAgentDatabaseSchemaSteps(db, {
+          agentId: "main",
+          path: pathname,
+          env,
+          versionMigrationOnly: true,
+        }),
+      );
+    });
+    expectVersion(db, OPENCLAW_AGENT_SCHEMA_VERSION);
+    expect(readRow(db, "SELECT count(*) AS count FROM transcript_report_runs")).toEqual({
+      count: 0,
+    });
+  });
+});
+
 it.each([undefined, "quick"] as const)(
   "finishes a version-only v46 upgrade without scanning unchanged session tables (check: %s)",
   async (integrityCheck) => {

@@ -59,6 +59,7 @@ title: "Agent schema history"
 | 47      | Language-independent PostgreSQL keyword search             | `v2026.12.9`  |
 | 48      | Trajectory archive tables                                  | `v2026.12.15` |
 | 49      | Smaller PostgreSQL cache indexes for open voice sessions   | Unreleased    |
+| 50      | SQLite index of helper result run IDs                      | Unreleased    |
 
 Version 3 never shipped. Versions 2 and 4-8 first appeared in `v2026.7.2-beta.1`, and version 9 in `v2026.7.2-beta.2`.
 
@@ -85,6 +86,10 @@ Development databases that have session tables and a schema version below 8 cann
 4. Upgrade the copy.
 
 ## Version notes
+
+### Agent schema 50
+
+SQLite adds an empty table that records which helper result each saved chat message belongs to. The table fills in when a chat next checks for a new helper result. Before that, the check reads the whole chat once, which takes longer on chats with many saved results. PostgreSQL changes only its version number. Existing messages are unchanged. For rollback, restore the verified pre-upgrade backup with its matching build.
 
 ### Agent schema 49
 

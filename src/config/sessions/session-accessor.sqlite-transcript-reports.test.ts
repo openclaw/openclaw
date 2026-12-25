@@ -358,6 +358,138 @@ describe("SQLite report payload selection", () => {
     });
   });
 
+  it("checks a new run ID without rereading saved reports once they are indexed", async () => {
+    const pairs = 40;
+    const events: unknown[] = [messageEvent("root", null, { role: "user", content: body })];
+    for (let index = 0; index < pairs; index += 1) {
+      const parentId = index ? `notice-${index - 1}` : "root";
+      const details = { runId: `run-${index}` };
+      events.push(
+        {
+          type: "custom_message",
+          id: `result-${index}`,
+          parentId,
+          ...selected,
+          customType: "status-result",
+          display: false,
+          details,
+        },
+        {
+          type: "custom_message",
+          id: `notice-${index}`,
+          parentId: `result-${index}`,
+          ...statusReport("done"),
+          details,
+        },
+      );
+    }
+    await seedEvents(events);
+    const lookup = (customRunId: string, customType = "status") => {
+      const database = agentDatabase();
+      const { generation } = readTranscriptContextVersionInTransaction(database, scope.sessionId);
+      const counter = trackSqliteStatementExecutions(nativeDatabase(), ["events"], (sql) =>
+        sql.includes('"transcript_events"') ? "events" : null,
+      );
+      try {
+        const { latest } = prepareTranscriptReportSelection(
+          database,
+          resolveSqliteTranscriptScope(scope),
+          { kind: "custom", customTypes: [customType], customRunId },
+          generation,
+        );
+        return { latest, eventRows: counter.rowCounts.events };
+      } finally {
+        counter.restore();
+      }
+    };
+    const save = (customRunId: string) =>
+      expectReport({
+        kind: "custom",
+        customTypes: ["status"],
+        customRunId,
+        selectReport: (latest) =>
+          latest ? undefined : { ...statusReport("next"), details: { runId: customRunId } },
+      });
+    await save("first");
+    await save("second");
+    expect(lookup("third")).toEqual({ latest: undefined, eventRows: 2 });
+    expect(lookup("run-3")).toMatchObject({
+      latest: { customType: "status", content: "done", details: { runId: "run-3" } },
+    });
+    expect(lookup("run-3").eventRows).toBeLessThanOrEqual(4);
+    expect(lookup("run-3", "status-result")).toMatchObject({
+      latest: { customType: "status-result", content: body, details: { runId: "run-3" } },
+    });
+    await save("run-3");
+    expect(
+      (await loadTranscriptEvents(scope)).filter(
+        (event) => asOptionalRecord(asOptionalRecord(event)?.details)?.runId === "run-3",
+      ),
+    ).toHaveLength(2);
+    await replaceTranscriptEvents(scope, [
+      header,
+      messageEvent("root", null, { role: "user", content: body }),
+      {
+        type: "custom_message",
+        id: "rewritten",
+        parentId: "root",
+        ...selected,
+        display: false,
+        details: { runId: "third" },
+      },
+    ]);
+    expect(lookup("third").latest).toMatchObject({ details: { runId: "third" } });
+  });
+
+  it("saves a new run when an older compressed report of another type is unreadable", async () => {
+    const db = await seedEvents([
+      messageEvent("root", null, { role: "user", content: body }),
+      {
+        type: "custom_message",
+        id: "old-notice",
+        parentId: "root",
+        customType: "other-notice",
+        content: body,
+        display: true,
+        details: { runId: "old" },
+      },
+    ]);
+    const damaged = db
+      .prepare(
+        "UPDATE transcript_events SET event_zstd = x'010203' WHERE session_id = ? AND seq = 2 AND event_zstd IS NOT NULL",
+      )
+      .run(scope.sessionId);
+    expect(damaged.changes).toBe(1);
+    const selectReport = vi.fn(() => ({ ...statusReport("next"), details: { runId: "new" } }));
+    await expectReport({ ...custom(selectReport), customRunId: "new" });
+    expect(selectReport).toHaveBeenCalledExactlyOnceWith(undefined);
+    expect(db.prepare("SELECT count(*) AS count FROM transcript_report_runs").get()).toEqual({
+      count: 0,
+    });
+  });
+
+  it("records saved report run IDs when a new run ID is first checked", async () => {
+    const db = await seedEvents([
+      messageEvent("root", null, { role: "user", content: body }),
+      {
+        type: "custom_message",
+        id: "saved",
+        parentId: "root",
+        ...statusReport("done"),
+        details: { runId: "saved" },
+      },
+    ]);
+    expect(db.prepare("SELECT count(*) AS count FROM transcript_report_runs").get()).toEqual({
+      count: 0,
+    });
+    const selectReport = vi.fn(() => ({ ...statusReport("next"), details: { runId: "new" } }));
+    await expectReport({ ...custom(selectReport), customRunId: "new" });
+    expect(selectReport).toHaveBeenCalledExactlyOnceWith(undefined);
+    expect(db.prepare("SELECT seq, run_id FROM transcript_report_runs ORDER BY seq").all()).toEqual(
+      [{ seq: 2, run_id: "saved" }],
+    );
+  });
+
   it("keeps an opaque message link as the yield parent without replaying compressed history", async () => {
     await seedEvents([
       messageEvent("root", null, { role: "user", content: body }),
