@@ -531,17 +531,32 @@ describe("sessions_send communication boundary", () => {
     });
     await denied(input, "changed before delivery");
   });
-  it("does not launder parent restrictions through child overrides", async () => {
-    endpoint("parent", neverSend);
-    const input = operation(
-      endpoint("source", {
-        spawnedBy: "agent:main:parent",
+  it.each(["never", "ask"] as const)(
+    "keeps the parent's %s decision when a child has explicit Full access",
+    async (send) => {
+      const parent = endpoint("parent", { communication: { send } });
+      const source = endpoint("source", {
+        spawnedBy: parent.sessionKey,
         parentSessionId: "parent",
         communication: { send: "always" },
-      }),
-    );
-    await denied(input, "disabled");
-  });
+        permissionMode: "full",
+        fullAccessConsentSessionId: "source",
+      });
+      const input: Input = {
+        ...operation(source),
+        sourcePermissionPolicy: {
+          mode: "full",
+          root: "/workspace",
+          fullAccessConsentSessionId: "source",
+        },
+      };
+      state.approve.mockRejectedValueOnce(new Error("refused"));
+      await denied(input, send === "never" ? "disabled" : "refused");
+      expect(
+        state.approve.mock.calls.map(([request]) => request.approval.endpoint.sessionKey),
+      ).toEqual(send === "never" ? [] : [parent.sessionKey]);
+    },
+  );
   it("delivers parent and peer sends through recorded same-key rollover/recovery lineage", async () => {
     const { parent, entry: parentEntry } = await rotatedParent();
     const target = endpoint("child", {
