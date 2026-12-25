@@ -1,5 +1,6 @@
 import MarkdownIt, {
   type MarkdownIt as MarkdownItParser,
+  type StateBlock,
   type StateCore,
   type StateInline,
 } from "markdown-it";
@@ -209,6 +210,7 @@ export type MarkdownParseOptions = {
   enableSpoilers?: boolean;
   enableHtmlUnderline?: boolean;
   enableTaskLists?: boolean;
+  separateTableText?: boolean;
   headingStyle?: "none" | "bold" | "rich";
   blockquotePrefix?: string;
   autolink?: boolean;
@@ -235,9 +237,50 @@ function appendHeadingSeparator(state: RenderState, nextBlockStart: number | und
   state.headingLineEnd = undefined;
 }
 
+// Markdown accepts trailing prose as short rows; split it only if its formatting survives.
+function endsTable(state: StateBlock, line: number, endLine: number): boolean {
+  if (state.parentType !== "table" || !state.getLines(line - 1, line, 0, false).includes("|")) {
+    return false;
+  }
+  const rows: string[] = [];
+  for (let at = line; at < endLine && !state.isEmpty(at); at++) {
+    if ((state.sCount[at] ?? 0) < state.blkIndent) {
+      break;
+    }
+    const row = state.getLines(at, at + 1, state.blkIndent, false);
+    if (row.includes("|")) {
+      return false;
+    }
+    rows.push(row);
+  }
+  const header = state.getLines(state.line, state.line + 1, state.blkIndent, false).trim();
+  if (!header.startsWith("|") && !/[^\\]\|\s*\S/u.test(header)) {
+    return false;
+  }
+  const [paragraph, text] = state.md.parse(rows.join("\n"), {});
+  if (
+    paragraph?.type !== "paragraph_open" ||
+    text?.children?.some((token) => token.type === RAW_HTML_TOKEN_TYPE)
+  ) {
+    return false;
+  }
+  const tokens = (inline: typeof text) =>
+    inline?.children
+      ?.map(({ type, content }) =>
+        JSON.stringify([type === "hardbreak" ? "softbreak" : type, content]),
+      )
+      .join("\n");
+  const separate = rows
+    .slice(0, paragraph.map?.[1])
+    .map((row) => tokens(state.md.parse(row, {})[1]));
+  return separate.join('\n["softbreak",""]\n') === tokens(text);
+}
+
 const markdownParsers = new Map<number, MarkdownItParser>();
 
 function createMarkdownIt(options: MarkdownParseOptions): MarkdownItParser {
+  // Bullet lists drop the header of a table without rows.
+  const separateTableText = options.separateTableText && options.tableMode !== "bullets";
   const key =
     ((options.linkify ?? true) ? 1 : 0) |
     (options.preserveDunderIdentifiers ? 2 : 0) |
@@ -246,7 +289,8 @@ function createMarkdownIt(options: MarkdownParseOptions): MarkdownItParser {
     (options.enableSpoilers ? 16 : 0) |
     (options.tableMode && options.tableMode !== "off" ? 32 : 0) |
     (options.autolink === false ? 64 : 0) |
-    (options.allowAllLinkSchemes ? 128 : 0);
+    (options.allowAllLinkSchemes ? 128 : 0) |
+    (separateTableText ? 256 : 0);
   const prepared = markdownParsers.get(key);
   if (prepared) {
     return prepared;
@@ -282,6 +326,9 @@ function createMarkdownIt(options: MarkdownParseOptions): MarkdownItParser {
   md.enable("strikethrough");
   if (options.tableMode && options.tableMode !== "off") {
     md.enable("table");
+    if (separateTableText) {
+      md.block.ruler.push("end_table", endsTable, { alt: ["blockquote"] });
+    }
     md.block.ruler.before("table", "markdown_core_table_source", (state, line, _end, silent) => {
       // SAFETY: markdownToIRWithMeta creates and passes this parser's RenderEnv.
       const env = state.env as RenderEnv;

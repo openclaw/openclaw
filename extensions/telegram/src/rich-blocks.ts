@@ -11,7 +11,6 @@ import {
   type MarkdownTableCell,
   type MarkdownTableMeta,
 } from "openclaw/plugin-sdk/text-chunking";
-import { separateTelegramListSections, separateTelegramTableProse } from "./markdown-boundaries.js";
 import {
   inputRichBlocksToPlainText,
   MAX_RICH_BLOCK_NESTING,
@@ -506,20 +505,17 @@ export function markdownToTelegramRichBlocks(
 } {
   const tableMode = options.tableMode ?? "block";
   const skipEntityDetection = options.skipEntityDetection === true;
-  const parse = (source: string) =>
-    markdownToIRWithMeta(source, {
-      assistantTranscriptRoleHeaders: true,
-      linkify: true,
-      enableSpoilers: true,
-      enableTaskLists: true,
-      headingStyle: "rich",
-      blockquotePrefix: "",
-      tableMode,
-      allowAllLinkSchemes: true,
-    });
-  const { ir, tables } = parse(
-    separateTelegramTableProse(separateTelegramListSections(markdown ?? "", parse), tableMode),
-  );
+  const { ir, tables } = markdownToIRWithMeta(markdown ?? "", {
+    assistantTranscriptRoleHeaders: true,
+    linkify: true,
+    enableSpoilers: true,
+    separateTableText: true,
+    enableTaskLists: true,
+    headingStyle: "rich",
+    blockquotePrefix: "",
+    tableMode,
+    allowAllLinkSchemes: true,
+  });
 
   let rootDegradationReasons = new Set<TelegramRichBlocksDegradationReason>();
   const rootHtmlNodes = parseHtmlFragment(ir);

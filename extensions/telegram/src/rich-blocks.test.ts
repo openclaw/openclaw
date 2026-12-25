@@ -70,152 +70,6 @@ const hasStyle = (text: RichText, style: string) =>
   [...textNodes(text)].some((node) => node.type === style);
 
 describe("markdownToTelegramRichBlocks", () => {
-  const table = "| A | B |\n|---|---|\n| 1 | 2 |\n";
-  const row = (...cells: string[]) => cells.map((text) => ({ text }));
-  const grid = { type: "table", cells: [row("A", "B"), row("1", "2")] };
-  const list = (...items: unknown[]) => ({ type: "list", items });
-  const bullet = (text: RichText) => ({ blocks: [paragraph(text)] });
-  const step = (value: number, text: RichText) => ({ value, ...bullet(text) });
-  const bold = (text: string): RichText => ({ type: "bold", text });
-  const pair = list(bullet("a"), bullet("b"));
-  const resultParagraph = paragraph([bold("Result"), "\nText"]);
-  const label = ["a\n", bold("b"), "\nc"];
-  const code = table + "Tail\n- a\n**S**\n- b";
-  it.each([
-    [
-      "a title and prose after bullets",
-      "- Item 1\n- Item 2\n**Result**\nSome text.",
-      [list(bullet("Item 1"), bullet("Item 2")), paragraph([bold("Result"), "\nSome text."])],
-    ],
-    [
-      "a title after steps",
-      "1. Install\n2. Build\n**Result:**\nIt works.",
-      [list(step(1, "Install"), step(2, "Build")), paragraph([bold("Result:"), "\nIt works."])],
-    ],
-    [
-      "a title and prose between lists",
-      "- a\n- b\n**Result**\nText.\n- c",
-      [pair, paragraph([bold("Result"), "\nText."]), list(bullet("c"))],
-    ],
-    [
-      "a title after nested bullets",
-      "- P\n  - One\n  - Two\n**Result**\nText",
-      [list({ blocks: [paragraph("P"), list(bullet("One"), bullet("Two"))] }), resultParagraph],
-    ],
-    [
-      "a title in a quote",
-      "> - a\n> - b\n> **Result**\n> Text",
-      [{ type: "blockquote", blocks: [pair, resultParagraph] }],
-    ],
-    [
-      "a table under a title",
-      "- a\n**Compare**\n" + table,
-      [list(bullet("a")), paragraph(bold("Compare")), grid],
-    ],
-    [
-      "prose after a table and a title between lists",
-      table + "**1.** First\nPlain tail.\n\n- Item 1\n- Item 2\n**Section 2**\n- Item A\n- Item B",
-      [
-        grid,
-        paragraph([bold("1."), " First\nPlain tail."]),
-        list(bullet("Item 1"), bullet("Item 2")),
-        paragraph(bold("Section 2")),
-        list(bullet("Item A"), bullet("Item B")),
-      ],
-    ],
-    [
-      "a divider after table prose",
-      table + "Note\n---",
-      [grid, paragraph("Note"), paragraph(["\n", "───"])],
-    ],
-    [
-      "text outside a quoted table",
-      "> | A | B |\n> |---|---|\n> | 1 | 2 |\n> Note\nOutside",
-      [{ type: "blockquote", blocks: [grid, paragraph("Note")] }, paragraph("Outside")],
-    ],
-    [
-      "restarted numbering",
-      "1. a\n2. b\n**S**\n1. c",
-      [list(step(1, "a"), step(2, "b")), paragraph(bold("S")), list(step(1, "c"))],
-    ],
-    [
-      "a title before an unrelated numbered list",
-      "1. Run the installer\n**Result**\nIt works.\n\nNext time:\n\n1. Check the version",
-      [
-        list(step(1, "Run the installer")),
-        paragraph([bold("Result"), "\nIt works."]),
-        paragraph(["\n", "Next time:"]),
-        list(step(1, "Check the version")),
-      ],
-    ],
-    [
-      "a note between steps",
-      "1. Install\n**Important:**\nRun it as root.\n2. Build",
-      [list(step(1, ["Install\n", bold("Important:"), "\nRun it as root."]), step(2, "Build"))],
-    ],
-    [
-      "a nested note between steps",
-      "1. Install\n   - x\n**Important:**\nRun it.\n2. Build",
-      [
-        list(
-          {
-            value: 1,
-            blocks: [paragraph("Install"), list(bullet(["x\n", bold("Important:"), "\nRun it."]))],
-          },
-          step(2, "Build"),
-        ),
-      ],
-    ],
-    [
-      "a spoiler across lines",
-      "- ||Plot\n**twist**\nending||\n- Next",
-      [
-        list(
-          bullet({ type: "spoiler", text: ["Plot\n", bold("twist"), "\nending"] }),
-          bullet("Next"),
-        ),
-      ],
-    ],
-    [
-      "a link across lines",
-      "- [a\n**b**\nc](https://example.com)",
-      [list(bullet({ type: "url", url: "https://example.com", text: label }))],
-    ],
-    [
-      "an HTML spoiler across lines",
-      "- <tg-spoiler>a\n**b**\nc</tg-spoiler>",
-      [list(bullet({ type: "spoiler", text: label }))],
-    ],
-    [
-      "nested content below bold text",
-      "- a\n**T**\ntext\n    - x",
-      [list({ blocks: [paragraph(["a\n", bold("T"), "\ntext"]), list(bullet("x"))] })],
-    ],
-    ["a setext underline", "- a\n**T**\n===", [list(bullet(["a\n", bold("T"), "\n==="]))]],
-    [
-      "a single column",
-      "Name|\n---|\nAlice\nBob",
-      [{ type: "table", cells: [row("Name"), row("Alice"), row("Bob")] }],
-    ],
-    [
-      "a title between rows",
-      table + "Outdoor\n| 3 | 4 |",
-      [{ type: "table", cells: [...grid.cells, [{ text: "Outdoor" }, {}], row("3", "4")] }],
-    ],
-    [
-      "a link definition",
-      table + "[1]: /a",
-      [{ type: "table", cells: [...grid.cells, [{ text: "[1]: /a" }, {}]] }],
-    ],
-    [
-      "literal tables and lists in a fence",
-      "~~~\n" + code + "\n~~~",
-      [{ type: "pre", text: code }],
-    ],
-  ] satisfies [string, string, unknown[]][])("respects %s", (_name, source, blocks) => {
-    expect(markdownToTelegramRichBlocks(source).blocks).toMatchObject(blocks);
-  });
-
   it("maps task checkboxes from flattened text to native blocks", () => {
     const rendered = markdownToTelegramRichBlocks("- [ ] todo\n- [x] done");
     expect(rendered.blocks).toEqual([
@@ -331,6 +185,48 @@ describe("markdownToTelegramRichBlocks", () => {
     expect(collectLinkTargets(text)).toEqual(["https://example.com"]);
     expect(hasStyle(text, "code")).toBe(true);
     expect(plainText).toBe("afooz");
+  });
+
+  it.each([
+    ["Tail", "Tail"],
+    ["Tail  \nDone", "Tail\nDone"],
+    ["**Total:** 3\nDone", "<b>Total:</b> 3\nDone"],
+    ["[More](https://example.test)", '<a href="https://example.test">More</a>'],
+  ])("puts %s below the table in rich blocks and HTML", (tail, html) => {
+    const source = "A | B\n---|---\n1 | 2\n" + tail;
+    expect(markdownToTelegramRichBlocks(source).blocks).toEqual([
+      ...markdownToTelegramRichBlocks("A | B\n---|---\n1 | 2").blocks,
+      ...markdownToTelegramRichBlocks(tail).blocks,
+    ]);
+    expect(markdownToTelegramHtml(source, { tableMode: "code" })).toContain("</pre>\n" + html);
+  });
+
+  it.each([
+    "Title\n| 3 | 4 |",
+    "||hidden||",
+    "[ref]: https://example.test",
+    "_one\ntwo_",
+    "Title\n===",
+    "</pre>",
+  ])("keeps ambiguous table rows: %s", (tail) => {
+    const source = "| A | B |\n|---|---|\n| 1 | 2 |\n" + tail;
+    expect(markdownToTelegramRichBlocks(source).blocks).toMatchObject([{ type: "table" }]);
+    expect(markdownToTelegramHtml(source, { tableMode: "code" }).trimEnd()).toMatch(/<\/pre>$/u);
+  });
+
+  it("separates table text inside a numbered step", () => {
+    const html = markdownToTelegramHtml(
+      "1. one\n\n   A | B\n   ---|---\n   1 | 2\n   Tail\n2. two",
+      {
+        tableMode: "code",
+      },
+    );
+    expect(html).toContain("</pre>Tail\n\n2. two");
+  });
+
+  it("keeps the header of a table without rows in bullet mode", () => {
+    const source = "| Status |\n|---|\nAll good";
+    expect(markdownToTelegramHtml(source, { tableMode: "bullets" })).toBe("• Status: All good");
   });
 
   it("uses code tables when tableMode is code", () => {

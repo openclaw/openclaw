@@ -28,7 +28,6 @@ import {
   TELEGRAM_TIME_TAG_ATTRS_PATTERN,
   type TelegramHtmlTextSplitter,
 } from "./format-html.js";
-import { separateTelegramTableProse } from "./markdown-boundaries.js";
 import { parseHtmlAttrs } from "./rich-blocks-html.js";
 import { renderTelegramMonospaceGrid } from "./text-width.js";
 
@@ -150,11 +149,11 @@ function preserveTelegramListBoundarySpacing(markdown: string): string {
 }
 
 function parseTelegramLegacyMarkdown(markdown: string, tableMode?: MarkdownTableMode): MarkdownIR {
-  const source = separateTelegramTableProse(markdown ?? "", tableMode);
-  return markdownToIR(preserveTelegramListBoundarySpacing(source), {
+  return markdownToIR(preserveTelegramListBoundarySpacing(markdown ?? ""), {
     assistantTranscriptRoleHeaders: true,
     linkify: true,
     enableSpoilers: true,
+    separateTableText: true,
     headingStyle: "none",
     blockquotePrefix: "",
     tableMode: tableMode === "block" ? "code" : tableMode,
