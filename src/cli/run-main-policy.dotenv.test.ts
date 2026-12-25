@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveGatewayPort, resolveStateDir } from "../config/paths.js";
+import { loadDotEnv } from "../infra/dotenv.js";
 import {
   formatDoctorRecoveryCommand,
   withDoctorRecoveryContext,
@@ -57,6 +58,7 @@ describe("shouldLoadCliDotEnv gateway.env fallback", () => {
     }
     return withDoctorRecoveryContext(() => {
       loadCliDotEnv();
+      loadDotEnv();
       return formatDoctorRecoveryCommand("openclaw doctor --fix", { ...process.env });
     }, explicitProfile);
   }
@@ -80,6 +82,22 @@ describe("shouldLoadCliDotEnv gateway.env fallback", () => {
     expect(resolveStateDir()).toBe(path.join(alternate, ".openclaw-work"));
 
     vi.stubEnv("OPENCLAW_HOME", undefined);
+    expect(doctorHint("work")).toBe("openclaw --profile work doctor --fix");
+    expect(resolveStateDir()).toBe(path.join(root, "home", ".openclaw-work"));
+  });
+
+  it("replays a state redirect loaded later from the config directory only for inherited profiles", () => {
+    vi.stubEnv("OPENCLAW_PROFILE", "work");
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(root, "home", "separate", "openclaw.json"));
+    const redirected = path.join(root, "redirected");
+    writeHomeFile("separate/.env", `OPENCLAW_STATE_DIR=${redirected}\n`);
+
+    expect(doctorHint()).toBe(
+      "openclaw doctor --fix (only in the same shell and directory with OPENCLAW_PROFILE=work)",
+    );
+    expect(resolveStateDir()).toBe(redirected);
+
+    vi.stubEnv("OPENCLAW_STATE_DIR", undefined);
     expect(doctorHint("work")).toBe("openclaw --profile work doctor --fix");
     expect(resolveStateDir()).toBe(path.join(root, "home", ".openclaw-work"));
   });

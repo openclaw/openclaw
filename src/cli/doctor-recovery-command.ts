@@ -3,40 +3,27 @@ import { resolveStateDir } from "../config/state-dir.js";
 import { formatRecoveryCommand } from "./command-format.js";
 import { isValidProfileName } from "./profile-name.js";
 
-const recovery = new AsyncLocalStorage<{
-  explicitProfile?: string | null;
+type DoctorSelection = {
   profile?: string;
-  profileFromFile?: boolean;
-}>();
+  stateDir: string;
+  configPath?: string;
+  gatewayPort?: string;
+};
+
+const recovery = new AsyncLocalStorage<DoctorSelection | undefined>();
 
 export function withDoctorRecoveryContext<T>(run: () => T, explicitProfile?: string | null): T {
-  return recovery.run({ explicitProfile }, run);
-}
-
-export function recordDoctorDotEnvOverrides(
-  stateDir: string,
-  appliedKeys: readonly string[],
-): void {
-  const current = recovery.getStore();
-  if (!current || current.explicitProfile || appliedKeys.length === 0) {
-    return;
-  }
-  const profile = process.env.OPENCLAW_PROFILE?.trim();
-  if (!profile || !isValidProfileName(profile)) {
-    return;
-  }
-  const keys =
-    process.platform === "win32" ? appliedKeys.map((key) => key.toUpperCase()) : appliedKeys;
-  const profileFromFile = keys.includes("OPENCLAW_PROFILE");
-  if (
-    profileFromFile ||
-    stateDir !== resolveStateDir() ||
-    keys.includes("OPENCLAW_CONFIG_PATH") ||
-    (profile === "dev" && keys.includes("OPENCLAW_GATEWAY_PORT"))
-  ) {
-    current.profile = profile;
-    current.profileFromFile = profileFromFile;
-  }
+  // An explicit flag already pinned its target. Otherwise compare the original shell
+  // with the inspected target after both CLI and config-directory dotenv loading.
+  const initial = explicitProfile
+    ? undefined
+    : {
+        profile: process.env.OPENCLAW_PROFILE?.trim(),
+        stateDir: resolveStateDir(),
+        configPath: process.env.OPENCLAW_CONFIG_PATH,
+        gatewayPort: process.env.OPENCLAW_GATEWAY_PORT,
+      };
+  return recovery.run(initial, run);
 }
 
 export function formatDoctorRecoveryCommand(
@@ -44,8 +31,15 @@ export function formatDoctorRecoveryCommand(
   env: NodeJS.ProcessEnv = process.env,
 ): string {
   const profile = env.OPENCLAW_PROFILE?.trim();
-  const current = recovery.getStore();
-  const fromDotEnv = profile && profile === current?.profile;
+  const initial = recovery.getStore();
+  const fromDotEnv =
+    initial &&
+    profile &&
+    isValidProfileName(profile) &&
+    (!initial.profile ||
+      initial.stateDir !== resolveStateDir(env) ||
+      initial.configPath !== env.OPENCLAW_CONFIG_PATH ||
+      (profile === "dev" && initial.gatewayPort !== env.OPENCLAW_GATEWAY_PORT));
   const inheritedDev = profile === "dev" && !env.OPENCLAW_GATEWAY_PORT?.trim();
   if (!fromDotEnv && !inheritedDev) {
     return formatRecoveryCommand(command, env);
@@ -57,6 +51,6 @@ export function formatDoctorRecoveryCommand(
     return targeted;
   }
   const port = inheritedDev ? " and OPENCLAW_GATEWAY_PORT unchanged" : "";
-  const selection = fromDotEnv && current?.profileFromFile ? " unset" : `=${profile}`;
+  const selection = fromDotEnv && !initial.profile ? " unset" : `=${profile}`;
   return `${command} (only in the same shell and directory with OPENCLAW_PROFILE${selection}${port})`;
 }

@@ -63,6 +63,7 @@ import {
   type DoctorLintExecution,
 } from "./doctor-lint-output.js";
 import {
+  captureDoctorLintEnv,
   DoctorLintStateSnapshotError,
   recordSnapshotCleanupWarning,
   withDoctorLintStateEnv,
@@ -169,7 +170,7 @@ async function prepareDoctorLintExecution(
     throw new Error("Invalid --severity-min value. Expected one of: info, warning, error.");
   }
   maybeLoadDotEnvForConfig(process.env);
-  const sourceEnv = { ...process.env };
+  const sourceEnv = captureDoctorLintEnv(process.env);
   if (resolveUpdateRehearsalRoot(sourceEnv) && !opts.onlyIds?.length) {
     const snapshot = await createConfigIO({
       env: sourceEnv,

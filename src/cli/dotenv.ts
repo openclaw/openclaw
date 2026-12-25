@@ -4,7 +4,6 @@ import { loadGlobalRuntimeDotEnvFiles, loadWorkspaceDotEnvFile } from "../infra/
 import { tryProcessCwd } from "../infra/safe-cwd.js";
 import { isRemoteAgentDispatchInvocation, resolveCliArgvInvocation } from "./argv-invocation.js";
 import { resolveCliContainerTarget } from "./container-target.js";
-import { recordDoctorDotEnvOverrides } from "./doctor-recovery-command.js";
 import { isGatewayRunInvocationArgv } from "./gateway-run-argv.js";
 
 export function loadCliDotEnv(opts?: { loadGlobalEnv?: boolean }) {
@@ -16,12 +15,9 @@ export function loadCliDotEnv(opts?: { loadGlobalEnv?: boolean }) {
   if (opts?.loadGlobalEnv === false) {
     return;
   }
-  const stateDir = resolveStateDir(process.env);
-  const loaded = loadGlobalRuntimeDotEnvFiles({ stateEnvPath: path.join(stateDir, ".env") });
-  recordDoctorDotEnvOverrides(stateDir, [
-    ...loaded.stateEnvAppliedKeys,
-    ...loaded.gatewayEnvAppliedKeys,
-  ]);
+  loadGlobalRuntimeDotEnvFiles({
+    stateEnvPath: path.join(resolveStateDir(process.env), ".env"),
+  });
 }
 
 export async function loadCliDotEnvForEarlyDiagnostic(

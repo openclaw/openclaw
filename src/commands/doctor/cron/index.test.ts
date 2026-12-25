@@ -31,6 +31,7 @@ import {
 import { resolveOpenClawStateSqlitePath } from "../../../state/openclaw-state-db.paths.js";
 import { admitOpenClawMaintenanceLiveAuthorityReads } from "../../../state/openclaw-state-maintenance-context.js";
 import { prepareDoctorMigrationBackups } from "../../doctor-heartbeat-migration-backup.js";
+import { captureDoctorLintEnv } from "../../doctor-lint-state-snapshot.js";
 import { createDoctorPrompter } from "../../doctor-prompter.js";
 import { inspectDoctorModelReferences } from "../shared/model-reference-inventory.js";
 import { readCronStoreSelectionForDoctor } from "./default-store-selection.js";
@@ -1040,6 +1041,31 @@ it.each([
     ).toEqual(before);
   },
 );
+
+it("keeps the work database and recovery hint for a lowercase Windows profile variable", async () => {
+  vi.stubEnv("OPENCLAW_STATE_DIR", path.join(tempRoot!, ".openclaw-work"));
+  await writeCurrentCronStore([createCurrentCronJob()]);
+  const { db } = openOpenClawStateDatabase();
+  db.prepare("DELETE FROM config_machine_state WHERE state_key = 'cron.defaultStoreKey'").run();
+  await closeOpenClawStateDatabaseAsync();
+  vi.stubEnv("OPENCLAW_STATE_DIR", tempRoot!);
+
+  const source = { HOME: tempRoot!, openclaw_profile: "work", Path: "unchanged" };
+  const env = captureDoctorLintEnv(source, "win32");
+  expect(env).toEqual({ HOME: tempRoot!, OPENCLAW_PROFILE: "work", Path: "unchanged" });
+  const findings = await collectLegacyCronStoreHealthFindings({ cfg: {}, env });
+  expect(findings).toEqual([
+    expect.objectContaining({
+      requirement: "cron-default-partition-selected",
+      message: expect.stringContaining(JSON.stringify(storePath)),
+      fixHint: expect.stringContaining("openclaw --profile work doctor --fix"),
+    }),
+  ]);
+
+  const posix = captureDoctorLintEnv(source, "linux");
+  expect(posix).toEqual(source);
+  expect(await collectLegacyCronStoreHealthFindings({ cfg: {}, env: posix })).toEqual([]);
+});
 
 it("reports a moved partition, refuses --yes guessing, and binds only an explicit Doctor choice", async () => {
   vi.stubEnv("OPENCLAW_STATE_DIR", tempRoot!);
