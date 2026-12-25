@@ -133,8 +133,8 @@ describe("Scheduled Task shutdown and SQLite handle release", () => {
     expectNoNativeMutation();
   });
 
-  test.for(["stopped", "direct", "running", "custom", "vbs"])(
-    "rebuilds a leftover task only when it is ours and no Gateway runs (%s)",
+  test.for(["stopped", "direct", "disabled", "running", "custom", "vbs"])(
+    "rebuilds a leftover task only when it is ours, enabled and no Gateway runs (%s)",
     async (state, { env, stdout }) => {
       vi.spyOn(process, "platform", "get").mockReturnValue("win32");
       const scriptPath = resolveTaskScriptPath(env);
@@ -152,15 +152,17 @@ describe("Scheduled Task shutdown and SQLite handle release", () => {
             : { path: getWindowsCmdExePath(), arguments: `/d /s /c ""${launcher}""` };
       const probe = () =>
         jsonResult({
-          state: taskAction("/Run") ? 4 : 3,
-          enabled: true,
+          state: taskAction("/Run") ? 4 : state === "disabled" ? 1 : 3,
+          enabled: state !== "disabled",
           lastRunResult: taskAction("/Run") ? 267009 : 0,
           lastRunTime: "2026-09-27T00:00:00.0000000Z",
           actions: [{ type: 0, ...action, workingDirectory: "" }],
         });
       mockProcessCommands(() => jsonResult([]), probe);
 
-      expect(await hasOrphanedGatewayLauncher(env)).toBe(!["custom", "vbs"].includes(state));
+      expect(await hasOrphanedGatewayLauncher(env)).toBe(
+        ["stopped", "direct", "running"].includes(state),
+      );
       const installation = installScheduledTask({
         env,
         stdout,

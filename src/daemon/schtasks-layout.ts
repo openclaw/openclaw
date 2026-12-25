@@ -731,7 +731,7 @@ export async function hasOrphanedGatewayLauncher(
     return task.status === "missing" && entries.length > 0;
   }
   const action = task.actions?.length === 1 ? task.actions[0] : undefined;
-  if (action?.type !== 0 || (task.state !== 1 && task.state !== 3)) {
+  if (action?.type !== 0 || task.state !== 3) {
     return false;
   }
   const launcher =

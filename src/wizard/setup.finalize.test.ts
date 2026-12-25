@@ -1138,6 +1138,21 @@ describe("finalizeSetupWizard", () => {
     },
   );
 
+  it("resumes the Windows service normally when the leftover check fails", async () => {
+    hasOrphanedGatewayLauncher.mockRejectedValueOnce(new Error("Startup entry unreadable"));
+    startGatewayService.mockResolvedValueOnce({
+      outcome: "started",
+      state: { installed: true, loaded: true, running: true, env: process.env, command: null },
+    });
+
+    const result = await withMockedPlatform("win32", () =>
+      ensureGatewayServiceForOnboarding(createServiceSetupArgs({ loadedAction: "resume" })),
+    );
+
+    expect(result.gateway).toEqual({ status: "ready", action: "started" });
+    expectNoCalls(gatewayServiceRestart, gatewayServiceInstall);
+  });
+
   it("reuses a running gateway while resuming without restarting it", async () => {
     startGatewayService.mockResolvedValueOnce({
       outcome: "already-running",

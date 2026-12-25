@@ -304,7 +304,8 @@ export async function ensureGatewayServiceForOnboarding(params: {
   let gateway: GatewayServiceSetupOutcome = { status: "ready", action: "reused" };
   const service = resolveGatewayService();
   const rebuildLeftover =
-    process.platform === "win32" && (await hasOrphanedGatewayLauncher(process.env));
+    process.platform === "win32" &&
+    (await hasOrphanedGatewayLauncher(process.env).catch(() => false));
   if (params.loadedAction === "resume" && !rebuildLeftover) {
     try {
       const started = await startGatewayService(
