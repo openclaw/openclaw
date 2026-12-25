@@ -167,7 +167,7 @@ async function prepareHistoryRead(
         { readBoardSnapshotWithHtmlViewMetadata, readBoardWidgetDocument },
       ] = await Promise.all([
         import("../../state/openclaw-agent-db-readonly-scope.js"),
-        import("../../infra/sqlite-transaction.js"),
+        import("../../infra/database-engine/owned-read-snapshot.js"),
         import("../../boards/sqlite-board-store.kernel.js"),
       ]);
       return () => {

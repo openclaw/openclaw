@@ -43,7 +43,7 @@ import {
   type PostgresResult,
   type PostgresBridge,
 } from "./protocol.js";
-import { runPostgresTransactionSync } from "./transaction.js";
+import { isCommittingPostgresReadSnapshot, runPostgresTransactionSync } from "./transaction.js";
 
 const MAX_TRACED_STATEMENTS_PER_REQUEST = 1024;
 
@@ -147,7 +147,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
   }
 
   private loseConnection(): Error {
-    const unconfirmedReadClose = this.outcomeUnknown && this.readOnlyTransaction;
+    const unconfirmedReadClose = this.outcomeUnknown && isCommittingPostgresReadSnapshot(this);
     if (!this.failure && this.outcomeUnknown && !unconfirmedReadClose) {
       this.pendingWrite = true;
       beginSqliteDatabaseWrite(sqlPublicationAnchor(this), true);

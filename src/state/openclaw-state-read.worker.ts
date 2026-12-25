@@ -8,6 +8,7 @@ import {
 } from "../infra/database-engine/context.js";
 import { withStateDatabaseColdAdmission } from "../infra/gateway-state-owner.js";
 import { bunSqliteNativeCleanupPending } from "../infra/node-sqlite.js";
+import { commitPostgresReadSnapshot } from "../infra/postgres-sync/transaction.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import {
   currentSqliteOperationTiming,
@@ -194,9 +195,11 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
             success = readSucceeded;
           } finally {
             try {
-              if (db.isTransaction) {
+              if (success && isPostgresSqlConnection(db) && db.isTransaction) {
+                commitPostgresReadSnapshot(db);
+              } else if (db.isTransaction) {
                 // sqlite-allow-raw: Release the exporting PostgreSQL transaction after its consumer settles.
-                db.exec(success ? "COMMIT" : "ROLLBACK");
+                db.exec("ROLLBACK");
               }
             } finally {
               connection.close();

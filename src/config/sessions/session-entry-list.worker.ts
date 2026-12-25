@@ -1,12 +1,16 @@
 import type { WorkerTaskControl } from "@openclaw/worker-runtime/worker";
 import { expressionBuilder, sql } from "kysely";
+import { beginEngineStoreReadSnapshot } from "../../infra/database-engine/adapters.js";
 import {
   jsonExtractText,
   jsonNativeFieldsValid,
   jsonObjectFieldsForScan,
   jsonType,
 } from "../../infra/database-engine/json-values.js";
-import { beginStreamingReadSnapshot } from "../../infra/database-engine/streaming-read-snapshot.js";
+import {
+  finishEngineStoreReadSnapshot,
+  runOwnedReadSnapshotSync,
+} from "../../infra/database-engine/owned-read-snapshot.js";
 import {
   executeSqliteQuerySync,
   getNodeSqliteKysely,
@@ -24,7 +28,6 @@ import {
   readSqliteDatabaseWriteTokenForPath,
 } from "../../infra/sqlite-database-admission.js";
 import { readSqliteTextEncoding } from "../../infra/sqlite-schema-admission.js";
-import { runOwnedReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
 import { isPromptCacheRecoveryCandidate } from "../../sessions/prompt-cache-recovery.js";
 import {
@@ -581,7 +584,7 @@ export function readSessionStoreProjection(
       const writeToken =
         settledRevision === undefined ? undefined : readSqliteDatabaseWriteTokenForPath(filename);
       const unseededKeys = writeToken === undefined ? undefined : new Set<string>();
-      const endSnapshot = beginStreamingReadSnapshot(database.db);
+      const snapshot = beginEngineStoreReadSnapshot(database.db);
       let success = false;
       try {
         control.throwIfCancelled();
@@ -607,7 +610,7 @@ export function readSessionStoreProjection(
         claim.assertCurrent();
         success = true;
       } finally {
-        endSnapshot(success);
+        finishEngineStoreReadSnapshot(database.db, snapshot, success);
       }
       return {
         kind: "session-store-projection",

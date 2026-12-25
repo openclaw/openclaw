@@ -1,7 +1,12 @@
 import { MessageChannel, receiveMessageOnPort, threadId } from "node:worker_threads";
 import pg from "pg";
 import { expect, it, vi } from "vitest";
+import { beginEngineStoreReadSnapshot } from "../database-engine/adapters.js";
 import { withEngineStoreAdmission } from "../database-engine/admission-scope.js";
+import {
+  finishEngineStoreReadSnapshot,
+  runOwnedReadSnapshotSync as snapshot,
+} from "../database-engine/owned-read-snapshot.js";
 import { createNamedPostgresClient } from "../postgres-application-name.js";
 import { readSqliteDatabaseScopedWriteToken as readToken } from "../sqlite-database-admission.js";
 import { stageSqliteTransactionState } from "../sqlite-post-commit.js";
@@ -9,7 +14,6 @@ import { readSqliteNativeMutationRevision as readRevision } from "../sqlite-sche
 import {
   runSqliteImmediateTransaction as prepared,
   runSqliteImmediateTransactionSync as immediate,
-  runOwnedReadSnapshotSync as snapshot,
   runSqliteReservedTransactionSync as reserved,
   runSqliteWorkerTransactionSync as worker,
 } from "../sqlite-transaction.js";
@@ -565,7 +569,13 @@ it.each(["callback", "held", "stream"] as const)(
         snapshot(fixture.db, fixture.dropReplies);
         return;
       }
-      const close = beginPostgresReadOnlyTransaction(fixture.db, lifetime);
+      if (lifetime === "stream") {
+        const stream = beginEngineStoreReadSnapshot(fixture.db);
+        fixture.dropReplies();
+        finishEngineStoreReadSnapshot(fixture.db, stream, true);
+        return;
+      }
+      const close = beginPostgresReadOnlyTransaction(fixture.db);
       fixture.dropReplies();
       close(true);
     }).toThrow("PostgreSQL connection lost; read-only transaction close unconfirmed");
@@ -573,6 +583,17 @@ it.each(["callback", "held", "stream"] as const)(
     expect(readToken(fixture.db.anchor, "entry")).toBe(before);
   },
 );
+
+it("retains unknown-write handling for a lost raw batch after a read-only BEGIN", () => {
+  const fixture = transportFixture("normal");
+  fixture.db.exec("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+  const before = readToken(fixture.db.anchor, "entry");
+  fixture.dropReplies();
+  expect(() => fixture.db.exec("COMMIT; UPDATE entries SET value = 8")).toThrow(
+    expect.objectContaining({ code: "outcome-unknown" }),
+  );
+  expect(readToken(fixture.db.anchor, "entry")).not.toBe(before);
+});
 
 it("invalidates staged authority after a lost COMMIT reply", () => {
   const fixture = transportFixture("normal");

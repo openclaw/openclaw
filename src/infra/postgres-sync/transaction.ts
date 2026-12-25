@@ -10,6 +10,21 @@ import { beginPostgresReadSnapshotScope } from "../sqlite-schema-facts.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../sqlite-worker-contract.js";
 import { currentSqliteWorkerOperationAdmission } from "../sqlite-worker-operation-settlement.js";
 
+const committingReads = new WeakSet<PostgresSqlConnection>();
+
+export function commitPostgresReadSnapshot(db: PostgresSqlConnection): void {
+  committingReads.add(db);
+  try {
+    db.exec("COMMIT");
+  } finally {
+    committingReads.delete(db);
+  }
+}
+
+export function isCommittingPostgresReadSnapshot(db: PostgresSqlConnection): boolean {
+  return committingReads.has(db);
+}
+
 function assertPostgresOperationCurrent(): void {
   const scope = currentSqliteWorkerOperationAdmission.getStore();
   if (scope && (!scope.active || scope.owner.refusal)) {
@@ -87,11 +102,15 @@ function runTransaction<T>(
       } else {
         const commit = () => {
           assertPostgresOperationCurrent();
-          if (!readOnly) {
+          if (mode === "snapshot") {
+            commitPostgresReadSnapshot(db);
+          } else if (mode === "isolated") {
+            db.exec("ROLLBACK");
+          } else {
             prepareSqliteTransactionCommit(db);
+            db.exec("COMMIT");
+            writeCommitted = true;
           }
-          db.exec(mode === "isolated" ? "ROLLBACK" : "COMMIT");
-          writeCommitted = !readOnly;
         };
         if (options?.withCommit) {
           assertSyncTransactionResult(options.withCommit(commit));
@@ -132,30 +151,28 @@ function runTransaction<T>(
 
 export function beginPostgresReadOnlyTransaction(
   db: PostgresSqlConnection,
-  lifetime: "held" | "stream" = "held",
 ): (success: boolean) => void {
   if (db.isTransaction) {
     throw new Error("A held PostgreSQL read snapshot requires an idle connection");
   }
-  let closeReadScope: (() => void) | undefined;
-  if (lifetime === "held") {
-    assertPostgresOperationCurrent();
-    closeReadScope = beginPostgresReadSnapshotScope(db);
-  }
+  assertPostgresOperationCurrent();
+  const closeReadScope = beginPostgresReadSnapshotScope(db);
   const end = (success: boolean) => {
     try {
-      if (db.isTransaction) {
-        db.exec(success ? "COMMIT" : "ROLLBACK");
+      if (db.isTransaction && success) {
+        commitPostgresReadSnapshot(db);
+      } else if (db.isTransaction) {
+        db.exec("ROLLBACK");
       }
     } catch (error) {
       try {
         db.close();
       } catch {}
-      if (success || lifetime === "stream") {
+      if (success) {
         throw error;
       }
     } finally {
-      closeReadScope?.();
+      closeReadScope();
     }
   };
   try {

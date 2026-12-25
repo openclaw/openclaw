@@ -1,5 +1,6 @@
 import type { TranscriptUtterance } from "../../packages/gateway-protocol/src/schema/transcripts.js";
 import { executeSqliteQueryTakeFirstSync, iterateSqliteQuerySync } from "../infra/kysely-sync.js";
+import { commitPostgresReadSnapshot } from "../infra/postgres-sync/transaction.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
 import { isSqliteCorruptionError } from "../infra/sqlite-error-diagnostics.js";
 import { throwSqliteLifecycleErrors } from "../infra/sqlite-lifecycle-errors.js";
@@ -132,9 +133,11 @@ export async function streamTranscriptExportInWorker(
     }
   }
   try {
-    if (db.isTransaction) {
+    if (db.isTransaction && result.ok && !errors.length && isPostgresSqlConnection(db)) {
+      commitPostgresReadSnapshot(db);
+    } else if (db.isTransaction) {
       // sqlite-allow-raw -- End the snapshot before releasing its reader.
-      db.exec(result.ok && !errors.length && isPostgresSqlConnection(db) ? "COMMIT" : "ROLLBACK");
+      db.exec("ROLLBACK");
     }
   } catch (error) {
     errors.push(error);

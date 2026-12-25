@@ -1,5 +1,5 @@
+import { runOwnedReadSnapshotSync } from "../infra/database-engine/owned-read-snapshot.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
-import { runOwnedReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import type { WorkerWriteOperationContext } from "../state/worker-operation-registry.js";
 import { transcriptReadResult } from "./library-read.read.worker.js";
 import { ensureMeetingTranscriptsSchema } from "./sqlite-schema.js";
