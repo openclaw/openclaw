@@ -1,5 +1,5 @@
 import { resolveGroupToolPolicy } from "../../agents/agent-tools.policy.js";
-import { getFinishedSession, matchesProcessOwner } from "../../agents/bash-process-registry.js";
+import { trackProcessExit } from "../../agents/bash-process-registry.js";
 import {
   cliBackendAcceptsAuthProfileForwarding,
   resolveCliExecutionAuthProfileId,
@@ -26,7 +26,6 @@ import { isPreparedModelRuntimePublicationSupersededError } from "../../agents/p
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
 import { resolveScheduledToolCallerContext } from "../../agents/scheduled-tool-policy.js";
 import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
-import { isSuccessfulCronExecExit } from "../../agents/tool-error-summary.js";
 import { resolveDeferredLifecycleTerminal } from "../../auto-reply/reply/agent-lifecycle-terminal.js";
 import type { VerboseLevel } from "../../auto-reply/thinking.js";
 import { hasCliSessionReuseMetadata } from "../../config/sessions/cli-session-binding.js";
@@ -145,17 +144,14 @@ export function createCronPromptExecutor(
 
   let sandboxPlacement: CronSandboxPlacement | undefined;
   let modelWorkState: RunModelWorkState | undefined;
+  const trackCronExecExit = (id: string) =>
+    trackProcessExit(id, {
+      agentId: params.agentId,
+      sessionKey: params.runSessionKey,
+    });
   const settleBackgroundRecovery = (work: RunModelWorkState) => {
-    for (const id of work.cronExecRecoverySessions ?? []) {
-      const session = getFinishedSession(id);
-      if (
-        session &&
-        matchesProcessOwner(session, {
-          agentId: params.agentId,
-          sessionKey: params.runSessionKey,
-        }) &&
-        isSuccessfulCronExecExit(session.terminalStatus, session)
-      ) {
+    for (const receipt of work.cronExecRecoverySessions?.values() ?? []) {
+      if (receipt?.succeeded) {
         work.pendingCronExecDenial = undefined;
         work.cronExecRecoverySessions = undefined;
         return;
@@ -312,6 +308,9 @@ export function createCronPromptExecutor(
           settleBackgroundRecovery(modelWorkState);
           work.pendingCronExecDenial = modelWorkState.pendingCronExecDenial;
           work.cronExecRecoverySessions = modelWorkState.cronExecRecoverySessions;
+        }
+        if (work && trigger === "cron") {
+          work.trackCronExecExit = trackCronExecExit;
         }
         modelWorkState = work;
         currentContextSnapshot = undefined;

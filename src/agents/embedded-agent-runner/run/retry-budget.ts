@@ -31,11 +31,14 @@ export function recordRunRetry(budget: RunRetryBudget, kind: RunRetryKind): void
   }
 }
 
+type CronExecExitReceipt = { readonly succeeded: boolean };
+
 export type RunModelWorkState = {
   hasModelWork: boolean;
   // Only a typed cron denial survives model retries and fallback, not the attempt's other errors.
   pendingCronExecDenial?: EmbeddedRunFailureSignal;
-  cronExecRecoverySessions?: Set<string>;
+  trackCronExecExit?: (id: string) => CronExecExitReceipt | undefined;
+  cronExecRecoverySessions?: Map<string, CronExecExitReceipt | undefined>;
 };
 
 export type ProviderRetryState = RunModelWorkState & {
