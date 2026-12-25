@@ -62,14 +62,16 @@ export class OpenAIQuicksilverTranscript {
         return;
       }
     } else {
-      this.publicOutputOpen = true;
-      if (event.kind === "transcript-delta" && event.clientEventId) {
-        if (this.pendingReadback?.eventIds.has(event.clientEventId)) {
-          this.startPublicReadback(this.pendingReadback, target);
-        } else if (this.publicReadback && !this.publicReadback.has(event.clientEventId)) {
-          this.endPublicReadback(target);
-        }
+      const id = event.kind === "transcript-delta" ? event.clientEventId : undefined;
+      const pending = this.pendingReadback;
+      // A delayed acknowledgment can arrive after the answer. Keep the answer
+      // eligible for its own command ID while publishing unrelated speech.
+      if (pending && (id ? pending.eventIds.has(id) : !this.publicOutputOpen)) {
+        this.startPublicReadback(pending, target);
+      } else if (id && this.publicReadback && !this.publicReadback.has(id)) {
+        this.endPublicReadback(target);
       }
+      this.publicOutputOpen = true;
     }
     for (const text of chunkOpenAIQuicksilverAppendText(
       event.text,
@@ -146,14 +148,13 @@ export class OpenAIQuicksilverTranscript {
     return snapshot;
   }
 
-  beginPublicReadback(readback: PublicReadback, target: PublicationTarget): void {
-    // Public deltas have no turn end. Neither consuming context nor sending a new
-    // answer proves an acknowledgement is over. Require a matching command ID.
-    if (this.publicOutputOpen) {
-      this.pendingReadback = readback;
-      return;
-    }
-    this.startPublicReadback(readback, target);
+  expectPublicSpeech(): void {
+    // An unbound speakable request can still be in flight before the first delta.
+    this.publicOutputOpen = true;
+  }
+
+  queuePublicReadback(readback: PublicReadback): void {
+    this.pendingReadback = readback;
   }
 
   private startPublicReadback(readback: PublicReadback, target: PublicationTarget): void {

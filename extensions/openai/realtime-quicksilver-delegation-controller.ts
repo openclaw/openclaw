@@ -589,10 +589,7 @@ export class OpenAIQuicksilverDelegationController {
       }
       const deliver = () => delivery?.({ delegationItemId: delegationId, ...binding });
       if (eventIds) {
-        this.transcript.beginPublicReadback(
-          { eventIds, deliver },
-          { onTranscript: this.options.onTranscript },
-        );
+        this.transcript.queuePublicReadback({ eventIds, deliver });
       } else {
         deliver();
       }
@@ -655,6 +652,9 @@ export class OpenAIQuicksilverDelegationController {
         eventIds?.add(eventId);
       }
       socket.send(JSON.stringify(eventId ? { ...append, event_id: eventId } : append));
+    }
+    if (channel === "speakable" && !eventIds && isOpenAIGptLiveApiModel(this.options.model)) {
+      this.transcript.expectPublicSpeech();
     }
     return true;
   }
