@@ -2,7 +2,10 @@ import { randomUUID } from "node:crypto";
 import type { Context } from "grammy";
 import { resolveAgentDir, resolveDefaultModelForAgent } from "openclaw/plugin-sdk/agent-runtime";
 import { parseExecApprovalCommandText } from "openclaw/plugin-sdk/approval-reply-runtime";
-import { buildCommandsMessagePaginated } from "openclaw/plugin-sdk/command-status";
+import {
+  buildCommandsMessagePaginated,
+  buildSkillsMessagePaginated,
+} from "openclaw/plugin-sdk/command-status";
 import { isUsageCostCommand } from "openclaw/plugin-sdk/command-surface";
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { agentControlText } from "openclaw/plugin-sdk/interactive-runtime";
@@ -60,7 +63,7 @@ import {
   getTelegramCallbackQueryAnswerPromise,
   startTelegramCallbackQueryAnswer,
 } from "./callback-query-answer-state.js";
-import { buildCommandsPaginationKeyboard } from "./command-ui.js";
+import { buildCommandsPaginationKeyboard, buildSkillsKeyboard } from "./command-ui.js";
 import { escapeTelegramHtml } from "./format-html.js";
 import { markdownToTelegramHtml } from "./format.js";
 import { resolveTelegramInlineButtonsScope } from "./inline-buttons.js";
@@ -375,9 +378,10 @@ export function createTelegramCallbackRouter({
         }
       };
 
-      const paginationMatch = data.match(/^commands_page_(\d+|noop)(?::(.+))?$/);
+      const paginationMatch = data.match(/^(commands|skills)_page_(\d+|noop)(?::(.+))?$/);
       if (paginationMatch) {
-        const pageValue = paginationMatch[1];
+        const list = paginationMatch[1];
+        const pageValue = paginationMatch[2];
         if (pageValue === "noop") {
           return;
         }
@@ -385,24 +389,35 @@ export function createTelegramCallbackRouter({
         if (page === undefined) {
           return;
         }
-        const agentId = paginationMatch[2]?.trim() || (await resolveSessionState()).agentId;
+        const agentId = paginationMatch[3]?.trim() || (await resolveSessionState()).agentId;
         const result = await retryModelAction(async () => {
           const skillCommands = await prepareSkillCommandsForAgents({
             cfg: runtimeCfg,
             agentIds: [agentId],
           });
-          return buildCommandsMessagePaginated(runtimeCfg, skillCommands, {
+          if (list === "skills") {
+            const skills = buildSkillsMessagePaginated(skillCommands, { page });
+            return { text: skills.text, buttons: buildSkillsKeyboard({ ...skills, agentId }) };
+          }
+          const commands = buildCommandsMessagePaginated(runtimeCfg, skillCommands, {
             page,
             forcePaginatedList: true,
             surface: "telegram",
           });
+          return {
+            text: commands.text,
+            buttons:
+              commands.totalPages > 1
+                ? buildCommandsPaginationKeyboard(
+                    commands.currentPage,
+                    commands.totalPages,
+                    agentId,
+                  )
+                : [],
+          };
         });
         const keyboard =
-          result.totalPages > 1
-            ? buildInlineKeyboard(
-                buildCommandsPaginationKeyboard(result.currentPage, result.totalPages, agentId),
-              )
-            : undefined;
+          result.buttons.length > 0 ? buildInlineKeyboard(result.buttons) : undefined;
         try {
           await editCallbackMessage(markdownToTelegramHtml(result.text), {
             parse_mode: "HTML",
@@ -419,7 +434,7 @@ export function createTelegramCallbackRouter({
           agentId: session.agentId,
           sessionKey: session.sessionKey,
           expectedSessionId: session.sessionEntry?.sessionId,
-          commandText: `/commands ${page}`,
+          commandText: list === "skills" ? "/skill" : "/commands",
           commandId: `telegram:${accountId}:${callback.id}`,
           replyId: String(callbackMessage.message_id),
           replyText: result.text,

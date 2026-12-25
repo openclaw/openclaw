@@ -35,7 +35,7 @@ function menuCommands() {
   return buildPluginTelegramMenuCommands({
     specs: createPluginCommandRuntime().listNativeCandidates("telegram"),
     existingCommands: new Set(),
-  }).commands;
+  }).selectedCommands.map(({ command, description }) => ({ command, description }));
 }
 
 it.each(["forward", "reverse", "alias"])("preserves command owners (%s)", (mode) => {

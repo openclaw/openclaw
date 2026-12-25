@@ -1177,6 +1177,37 @@ describe("createTelegramBot", () => {
     expect(answerCallbackQuerySpy).toHaveBeenCalledWith("cbq-group-1");
   });
 
+  it("edits the skill list in place with a button for each skill", async () => {
+    const callbackHandler = await createCallbackHandler();
+    prepareSkillCommandsForAgents.mockResolvedValueOnce(
+      Array.from({ length: 9 }, (_, index) => ({
+        name: `demo_${index + 1}`,
+        skillName: `demo-${index + 1}`,
+        description: `Demo ${index + 1}`,
+      })),
+    );
+
+    await callbackHandler(makeCallbackContext("cbq-skills-2", "skills_page_2:main"));
+
+    expect(editMessageTextSpy).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.stringContaining("Skills (2/2)"),
+      {
+        parse_mode: "HTML",
+        reply_markup: {
+          inline_keyboard: [
+            [{ text: "demo-9", callback_data: "tgcmd:/skill demo_9" }],
+            [
+              { text: "◀ Prev", callback_data: "skills_page_1:main" },
+              { text: "2/2", callback_data: "skills_page_noop:main" },
+            ],
+          ],
+        },
+      },
+    );
+  });
+
   it("targets the group member who requests custom question input", async () => {
     const config = makeTelegramConfig(questionCallbackConfig());
     loadConfig.mockReturnValue(config);

@@ -370,6 +370,12 @@ export type ChannelCommandAdapter = {
     totalPages: number;
     agentId?: string;
   }) => ReplyPayload["channelData"] | null;
+  buildSkillsListChannelData?: (params: {
+    skills: ReadonlyArray<{ name: string; label: string }>;
+    currentPage: number;
+    totalPages: number;
+    agentId?: string;
+  }) => ReplyPayload["channelData"] | null;
   buildModelsMenuChannelData?: (params: {
     providers: Array<{ id: string; name?: string; count: number }>;
   }) => ReplyPayload["channelData"] | null;
