@@ -124,6 +124,7 @@ describe("registered native command routing through the message pipeline", () =>
     const cfg: OpenClawConfig = {
       commands: { native: true },
       agents: { entries: { alpha: {}, beta: {} } },
+      bindings: [{ agentId: "alpha", match: { channel: "telegram", accountId: "default" } }],
       channels: {
         telegram: {
           groupPolicy: "open",
@@ -424,7 +425,10 @@ describe("registered native command routing through the message pipeline", () =>
           dmPolicy: "open",
           allowFrom: ["*"],
           streaming: { mode: "off" },
-          accounts: { "bot-a": { botToken: "424242:native-test-token" }, "bot-b": {} },
+          accounts: {
+            "bot-a": { botToken: "424242:native-test-token" },
+            "bot-b": { botToken: "424243:native-test-token" },
+          },
         },
       },
     };
