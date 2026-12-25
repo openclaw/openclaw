@@ -7,7 +7,6 @@ import ai.openclaw.app.canonicalSharedAttachmentMimeType
 import ai.openclaw.app.chat.CHAT_COMPOSER_MAX_IMAGE_DECODED_BYTES
 import ai.openclaw.app.chat.CHAT_IMAGE_MAX_BASE64_CHARS
 import ai.openclaw.app.node.JpegSizeLimiter
-import ai.openclaw.app.normalizeSharedAttachmentMimeType
 import ai.openclaw.app.sharedAttachmentDisplayName
 import ai.openclaw.app.sharedAttachmentKindForMimeType
 import ai.openclaw.app.sharedAttachmentMimeTypeForAdmission
@@ -46,10 +45,7 @@ internal fun loadPickedMediaOrDocumentAttachment(
   uri: Uri,
 ): PendingAttachment {
   val mimeType =
-    sharedAttachmentMimeTypeForAdmission(
-      normalizeSharedAttachmentMimeType(resolver.getType(uri)),
-      sharedAttachmentDisplayName(resolver, uri),
-    )
+    sharedAttachmentMimeTypeForAdmission(resolver.getType(uri)) { sharedAttachmentDisplayName(resolver, uri) }
   val kind = sharedAttachmentKindForMimeType(mimeType) ?: throw UnsupportedSharedAttachmentException()
   return loadSharedAttachment(resolver, SharedAttachment(uri = uri, kind = kind, mimeType = requireNotNull(mimeType)))
 }

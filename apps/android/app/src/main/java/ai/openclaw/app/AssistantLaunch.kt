@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.core.content.IntentCompat
+import kotlinx.coroutines.CancellationException
 import java.util.Locale
 
 /** Android Assistant entry point used by manifest-declared app actions. */
@@ -140,20 +141,12 @@ fun parseShareLaunchIntent(
   var unsupportedAttachmentCount = 0
   for (uri in validUris) {
     // Once the cap is full, further files are limit omissions, not type rejections.
-    if (resolved.size >= MAX_SHARED_ATTACHMENT_COUNT) continue
-    val providerMimeType =
-      try {
-        normalizeSharedAttachmentMimeType(resolveMimeType(uri))
-      } catch (_: Exception) {
-        null
+    if (resolved.size >= MAX_SHARED_ATTACHMENT_COUNT) break
+    val providerMimeType = optionalShareMetadata { normalizeSharedAttachmentMimeType(resolveMimeType(uri)) }
+    val mimeType =
+      sharedAttachmentMimeTypeForAdmission(providerMimeType ?: fallbackMimeType) {
+        optionalShareMetadata { resolveDisplayName(uri) }
       }
-    val displayName =
-      try {
-        resolveDisplayName(uri)?.trim()?.takeIf { it.isNotEmpty() }
-      } catch (_: Exception) {
-        null
-      }
-    val mimeType = sharedAttachmentMimeTypeForAdmission(providerMimeType ?: fallbackMimeType, displayName)
     val kind =
       sharedAttachmentKindForMimeType(mimeType) ?: run {
         unsupportedAttachmentCount += 1
@@ -193,11 +186,11 @@ internal fun sharedAttachmentKindForMimeType(mimeType: String?): SharedAttachmen
  */
 internal fun sharedAttachmentMimeTypeForAdmission(
   rawMimeType: String?,
-  displayName: String? = null,
+  displayName: () -> String? = { null },
 ): String? {
   val canonical = canonicalSharedAttachmentMimeType(rawMimeType)
   if (canonical != null && canonical != "application/octet-stream") return canonical
-  return allowlistedDocumentMimeTypeForDisplayName(displayName) ?: canonical
+  return allowlistedDocumentMimeTypeForDisplayName(displayName()) ?: canonical
 }
 
 internal fun canonicalSharedAttachmentMimeType(mimeType: String?): String? {
@@ -224,13 +217,20 @@ internal fun sharedAttachmentDisplayName(
   resolver: ContentResolver,
   uri: Uri,
 ): String? =
-  try {
+  optionalShareMetadata {
     resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
       if (!cursor.moveToFirst()) return@use null
       val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
       if (index < 0 || cursor.isNull(index)) return@use null
       cursor.getString(index)?.trim()?.takeIf { it.isNotEmpty() }
     }
+  }
+
+private inline fun <T> optionalShareMetadata(read: () -> T): T? =
+  try {
+    read()
+  } catch (error: CancellationException) {
+    throw error
   } catch (_: Exception) {
     null
   }

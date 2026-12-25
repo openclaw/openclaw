@@ -784,10 +784,7 @@ internal fun ChatScreen(
       }
 
       ChatComposerAttachmentNotice.UnsupportedType -> {
-        NativeText.Resource(
-          source = "This file type isn't supported. Choose a PDF, Office, CSV, Markdown, or media file.",
-          formatArgs = emptyList(),
-        )
+        nativeText("Unsupported file type. Choose an image, audio file, video, PDF, DOCX, XLSX, PPTX, CSV, or Markdown file.")
       }
 
       ChatComposerAttachmentNotice.Image -> {

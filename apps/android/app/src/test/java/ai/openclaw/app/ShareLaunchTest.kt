@@ -3,12 +3,15 @@ package ai.openclaw.app
 import android.content.ClipData
 import android.content.Intent
 import android.net.Uri
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -31,6 +34,20 @@ class ShareLaunchTest {
     requireNotNull(parsed)
     assertEquals("Article title\n\nhttps://example.com/article", parsed.text)
     assertEquals(emptyList<SharedAttachment>(), parsed.attachments)
+  }
+
+  @Test
+  fun genericProviderFileNameLookupPropagatesCancellation() {
+    val file = Uri.parse("content://share/document")
+    val intent = Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, file)
+    val cancelled = CancellationException("share cancelled")
+
+    val error =
+      assertThrows(CancellationException::class.java) {
+        parseShareLaunchIntent(intent, { "application/octet-stream" }) { throw cancelled }
+      }
+
+    assertSame(cancelled, error)
   }
 
   @Test
