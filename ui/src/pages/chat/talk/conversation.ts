@@ -118,6 +118,16 @@ function applyRealtimeTalkTranscript(
 ): RealtimeTalkConversationState {
   const text = update.text;
   if (update.final ? text.trim() === "" : text === "") {
+    // An interrupted output can end with a whitespace-only snapshot. Keep
+    // what was heard, but never append the next answer to the abandoned turn.
+    if (
+      update.final &&
+      update.itemId === undefined &&
+      update.textMode === "snapshot" &&
+      update.role === "assistant"
+    ) {
+      return finishRealtimeConversationEntry(state, "assistant");
+    }
     if (update.final && update.itemId !== undefined && update.textMode === "snapshot") {
       const id = `item-${update.itemId}`;
       const entries = state.entries.filter((entry) => entry.id !== id || !entry.isStreaming);

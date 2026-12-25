@@ -7,6 +7,8 @@ import {
 } from "../../../lib/keyboard-shortcut-contract.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 
+export const CHAT_BUBBLE_SELECTOR = ".chat-bubble, .chat-spoken-response";
+
 export type ChatSelectionPopupActions = {
   paneId: string;
   applicationContext?: ApplicationContext;

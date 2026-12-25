@@ -414,6 +414,19 @@ describe("WebRtcSdpRealtimeTalkTransport", () => {
     expect(onTalkEvent.mock.calls.map(([event]) => event.type)).toEqual(["session.closed"]);
   });
 
+  it("ends an interrupted spoken caption even if the final transcript is empty", async () => {
+    const { transport, dispatch, onTranscript } = await startWebRtcTransport();
+    dispatch({ type: "output_transcript.added", item: { id: "part", text: "Sure." } });
+    dispatch({ type: "turn.done", turn: { id: "end", role: "assistant", transcript: "" } });
+    expect(onTranscript).toHaveBeenLastCalledWith({
+      role: "assistant",
+      text: "",
+      final: true,
+      textMode: "snapshot",
+    });
+    transport.stop();
+  });
+
   it("maps frameless Codex transcript events by role and finality", async () => {
     const { transport, dispatch, onTranscript } = await startWebRtcTransport();
     for (const event of [

@@ -15,7 +15,7 @@ import {
   type SenderIdentity,
 } from "../../lib/chat/sender-label.ts";
 import { prepareMessagesForGrouping } from "./chat-thread-duplicates.ts";
-import { persistedMessageEntryId } from "./chat-thread-item-identity.ts";
+import { isTalkTranscriptMessage, persistedMessageEntryId } from "./chat-thread-item-identity.ts";
 import { transcriptRunId } from "./chat-thread-run-identity.ts";
 import {
   assistantGroupIsIndependentBoundary,
@@ -428,7 +428,9 @@ function groupChatItemSegment(
     const replyTargetKey =
       role === "assistant" ? JSON.stringify(normalized.replyTarget ?? null) : null;
     const shouldSplitBySender = role === "user" || role === "assistant";
+    // An unsaved spoken aside may still be anchored between two saved inputs.
     const startsProjectedTurn =
+      (role === "user" && isTalkTranscriptMessage(item.message)) ||
       item.startsTurn === true ||
       rowsAfterHiddenTurn?.has(item.key) === true ||
       messageStartsProjectedTurnBoundary(item.message);

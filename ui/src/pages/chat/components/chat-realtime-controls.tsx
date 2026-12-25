@@ -61,7 +61,7 @@ export function RealtimeTalkConversation(props: {
                     : props.assistantName}
                 </span>{" "}
                 <Show
-                  when={entry().findConsultReply !== undefined}
+                  when={entry().role === "assistant"}
                   fallback={
                     <div class="chat-bubble chat-bubble--first">
                       <Caption entry={entry()} />

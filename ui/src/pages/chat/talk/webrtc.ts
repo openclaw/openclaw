@@ -493,7 +493,10 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
   ): boolean {
     let entry: RealtimeTalkTranscript;
     if (textMode) {
-      if (!text) {
+      if (
+        typeof text !== "string" ||
+        (!text && !(final && role === "assistant" && textMode === "snapshot"))
+      ) {
         return false;
       }
       entry = { role, text, final, textMode };
