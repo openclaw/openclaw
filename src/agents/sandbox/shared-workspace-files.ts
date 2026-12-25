@@ -545,13 +545,13 @@ export async function migrateSharedWorkspaceFiles(params: {
         | undefined;
       let failure: unknown;
       let destinationWasEmpty = prior?.destinationWasEmpty;
-      const destinationEmpty = async () => {
-        const entries = source.entries(destinationRelative, { signal: params.signal });
-        try {
-          return (await entries.next()).done === true;
-        } finally {
-          await entries.return?.();
+      const directoryEmpty = async (relative: string, except?: string) => {
+        for await (const entry of source.entries(relative, { signal: params.signal })) {
+          if (entry.name !== except) {
+            return false;
+          }
         }
+        return true;
       };
       const recordPending = () =>
         writeSharedWorkspaceFilesMigration(
@@ -610,7 +610,7 @@ export async function migrateSharedWorkspaceFiles(params: {
           await source.mkdir(destinationRelative, { mutationSymlinks: "reject" });
         }
         if (retainRoot) {
-          if (!confirmed && !(await destinationEmpty())) {
+          if (!confirmed && !(await directoryEmpty(destinationRelative))) {
             const decision = await params.chooseSeparateWorkspace?.({
               rootDir: source.rootReal,
               workspaceDir,
@@ -623,6 +623,8 @@ export async function migrateSharedWorkspaceFiles(params: {
               );
             }
           }
+          const retained =
+            rootExisted && !(await directoryEmpty(".", destinationRelative).catch(() => false));
           assertCurrent();
           await writeSharedWorkspaceFilesMigration(
             {
@@ -630,11 +632,11 @@ export async function migrateSharedWorkspaceFiles(params: {
               phase: "completed",
               rootDir: source.rootReal,
               workspaceDir,
-              skipped: rootExisted ? ["."] : [],
+              skipped: retained ? ["."] : [],
             },
             params.guard,
           );
-          const recovery = rootExisted
+          const recovery = retained
             ? retainedRootWarning(source.rootReal, workspaceDir)
             : undefined;
           if (recovery) {
@@ -643,7 +645,7 @@ export async function migrateSharedWorkspaceFiles(params: {
           return { recovery };
         }
         if (destinationWasEmpty === undefined) {
-          destinationWasEmpty = await destinationEmpty();
+          destinationWasEmpty = await directoryEmpty(destinationRelative);
           if (finish) {
             await recordPending();
           }

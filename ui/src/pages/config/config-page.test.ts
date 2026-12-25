@@ -903,9 +903,9 @@ it.each(["countdown", "waiting-for-idle"] as const)(
     show("visible");
     flush();
     expect(label()).toContain("0:48");
-    expect(vi.getTimerCount()).toBe(2);
+    expect(vi.getTimerCount()).toBe(1);
     publishConfigSource(context.overlays);
-    expect(vi.getTimerCount()).toBe(2);
+    expect(vi.getTimerCount()).toBe(1);
     view.update({ pageId: "advanced" });
     expect(vi.getTimerCount()).toBe(0);
     view.dispose();

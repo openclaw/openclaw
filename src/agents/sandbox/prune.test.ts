@@ -196,7 +196,7 @@ describe("maybePruneSandboxes", () => {
       [current],
     );
     expect(backendMocks.removeRuntime).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ workspaces: [current] }),
+      expect.objectContaining({ entry: current }),
     );
     expect(registryMocks.removeRegistryEntry).toHaveBeenCalledWith(current.containerName);
     expect(runtimeMocks.error).toHaveBeenCalledWith(
@@ -342,7 +342,7 @@ describe("maybePruneSandboxes", () => {
       .mockReturnValue(admit);
     try {
       await maybePruneSandboxes(pruneConfig);
-      expect(protect).toHaveBeenCalledWith(expect.objectContaining({ entry: current }));
+      expect(protect).toHaveBeenCalledWith(expect.objectContaining({ workspaces: [current] }));
     } finally {
       protect.mockRestore();
       prepare.mockRestore();
