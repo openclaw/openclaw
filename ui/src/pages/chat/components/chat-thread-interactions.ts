@@ -1,3 +1,4 @@
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { MessageReactionSummary } from "../../../../../packages/gateway-protocol/src/index.js";
 import type { ChatPendingInputsPage } from "../../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { ThemeBranding } from "../../../../../packages/gateway-protocol/src/theme.ts";
@@ -30,6 +31,8 @@ import type {
   MessageGroup,
   ChatRunError,
 } from "../../../lib/chat/chat-types.ts";
+import { extractTextCached } from "../../../lib/chat/message-extract.ts";
+import { isRealUserInput, resolveMessageRole } from "../../../lib/chat/message-normalizer.ts";
 import type { PresentationValue } from "../../../lib/presentation.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import type { ModelProviderSettingsAction } from "../../model-providers/settings-action.ts";
@@ -79,6 +82,11 @@ export type ChatThreadState = Parameters<typeof createAsyncQuestionPresentation>
   threadElement?: HTMLElement;
   commentPins?: ChatCommentPinsHandle;
   observedWorkRun?: { sessionKey: string; runId: string };
+  talkHistory?: {
+    saved: readonly unknown[];
+    displayed: readonly unknown[];
+    visible: ReadonlyMap<string, string>;
+  };
   talkCaptionAnchors?: Map<string, string | null>;
   lastPlacedTalkConsult?: string;
   talkStatusPlacement?: {
@@ -352,6 +360,7 @@ export function resetTranscriptSession(paneId: string, owner?: ParentNode): void
     state.talkStatusPlacement = undefined;
     state.talkCaptionAnchors = undefined;
     state.lastPlacedTalkConsult = undefined;
+    state.talkHistory = undefined;
     state.readerExpandedWork = undefined;
     state.search.reset();
   }
@@ -555,6 +564,50 @@ function selectionIntersectsElement(
   return false;
 }
 
+// A cut is a prefix of the stored branch. A late caption can cross the
+// selected message in either direction without changing that branch.
+function savedCutPreview(paneId: string, entryId: string) {
+  const history = getTranscriptState(paneId).talkHistory;
+  if (!history) {
+    return undefined;
+  }
+  const { saved, displayed } = history;
+  const cut = saved.findIndex((row) => persistedMessageEntryId(row) === entryId);
+  const position = displayed.indexOf(saved[cut]);
+  if (cut < 0 || position < 0) {
+    return undefined;
+  }
+  const above = new Set(displayed.slice(0, position));
+  const kept = saved.slice(0, cut);
+  const omitted = saved.slice(cut).filter((row) => above.has(row));
+  if (!omitted.length && above.size === cut) {
+    return undefined;
+  }
+  const summary = (row: unknown) => {
+    const id = persistedMessageEntryId(row);
+    if (
+      !id ||
+      !history.visible.has(id) ||
+      (!isRealUserInput(row) && resolveMessageRole(row) !== "assistant")
+    ) {
+      return "";
+    }
+    const text = extractTextCached(row)?.trim();
+    return text
+      ? text.length > 100
+        ? truncateUtf16Safe(text, 99) + "…"
+        : text
+      : t("chat.messages.message");
+  };
+  // Show the retained tail and every visible turn on the unexpected side.
+  const tail = kept.findLast((row) => summary(row));
+  const retained = kept.filter((row) => row === tail || !above.has(row));
+  return {
+    kept: retained.map(summary).filter(Boolean),
+    excluded: [saved[cut], ...omitted].map(summary).filter(Boolean),
+  };
+}
+
 function rewindTranscriptMessage(
   props: Pick<ChatThreadProps, "onRewindMessage" | "onFocusComposer">,
   entryId: string,
@@ -568,7 +621,10 @@ function rewindTranscriptMessage(
 
 export function transcriptRewindOptions(
   group: MessageGroup,
-  props: Pick<ChatThreadProps, "onRewindMessage" | "onFocusComposer" | "runActive" | "runWorking">,
+  props: Pick<
+    ChatThreadProps,
+    "paneId" | "onRewindMessage" | "onFocusComposer" | "runActive" | "runWorking"
+  >,
 ) {
   const entryId =
     group.role.toLowerCase() === "user"
@@ -577,6 +633,7 @@ export function transcriptRewindOptions(
   return {
     onRewind:
       entryId && props.onRewindMessage ? () => rewindTranscriptMessage(props, entryId) : undefined,
+    readRewindPreview: entryId ? () => savedCutPreview(props.paneId, entryId) : undefined,
     rewindDisabled: Boolean(props.runActive || props.runWorking),
   };
 }
@@ -714,10 +771,14 @@ export function handleTranscriptContextMenu(
       className: "chat-confirm-wrap chat-rewind-wrap",
       onClick: (rewindEvent) => {
         // SAFETY: Menu actions bind directly to their native button.
-        openChatRewindConfirmation(rewindEvent.currentTarget as HTMLButtonElement, () => {
-          removeReplyContextMenu();
-          rewindTranscriptMessage(props, entryId);
-        });
+        openChatRewindConfirmation(
+          rewindEvent.currentTarget as HTMLButtonElement,
+          () => {
+            removeReplyContextMenu();
+            rewindTranscriptMessage(props, entryId);
+          },
+          savedCutPreview(props.paneId, entryId),
+        );
       },
     });
   }
@@ -749,9 +810,18 @@ export function handleTranscriptContextMenu(
       label: t("chat.messages.forkFromHere"),
       disabled: working,
       tooltip: working ? t("chat.messages.forkUnavailable") : t("chat.messages.forkFromHere"),
-      onClick: () => {
-        removeReplyContextMenu();
-        void props.onForkMessage?.(entryId);
+      className: "chat-confirm-wrap",
+      onClick: (forkEvent) => {
+        const fork = () => {
+          removeReplyContextMenu();
+          void props.onForkMessage?.(entryId);
+        };
+        const preview = savedCutPreview(props.paneId, entryId);
+        if (preview && forkEvent.currentTarget instanceof HTMLElement) {
+          openChatRewindConfirmation(forkEvent.currentTarget, fork, preview, "fork");
+        } else {
+          fork();
+        }
       },
     });
   }

@@ -445,8 +445,17 @@ describe("browser Talk provider item ordering", () => {
       turn("done", "turn_repeat", "assistant", " Could you repeat that?");
       bind("item_expired");
       appendResult("item_expired");
+      appendResult("item_interrupted");
       turn("created", "turn_thanks", "user", " Thanks");
+      call.onTalkEvent.mockClear();
+      bind("item_interrupted");
+      expect(call.onTalkEvent).toHaveBeenCalledExactlyOnceWith({
+        type: "tool.result",
+        name: "openclaw_agent_consult",
+        runId,
+      });
       turn("done", "turn_thanks", "user", " Thanks.");
+      appendResult("item_interrupted");
       appendResult("x".repeat(513));
       turn("created", "turn_welcome", "assistant", " You\u2019re welcome.");
       turn("done", "turn_welcome", "assistant", " You\u2019re welcome.");
