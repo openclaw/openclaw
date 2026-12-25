@@ -16,6 +16,8 @@ import { PanelEmptyState } from "../../../components/solid/panel-empty-state.tsx
 import { PanelLoadingSkeleton } from "../../../components/solid/panel-loading-skeleton.tsx";
 import { SwitchIndicator } from "../../../components/solid/switch.tsx";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
+import { projectGateway } from "../../../lib/reactive/application.ts";
+import { useOptionalApplication } from "../../../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { projectProgressCardRuntime } from "../chat-progress-card-runtime.ts";
 import { hasLoadedDetailsSubagents } from "../chat-spawned-subagent.ts";
@@ -34,6 +36,8 @@ type Props = {
 
 export function ChatDetailsProgress(props: Props) {
   let host!: HTMLElement;
+  const application = useOptionalApplication();
+  const gateway = application && projectGateway(application.gateway);
   const live = createMemo<ChatDetailsSnapshot["progress"]>(() => {
     const details = props.props;
     if (!details?.progressCard) {
@@ -62,7 +66,13 @@ export function ChatDetailsProgress(props: Props) {
     props.props?.connected &&
     !props.props.progressCardInitialLoading &&
     (hasLoadedDetailsSubagents(props.props) || props.props.subagentSessionsUnavailable);
-  const presentation = () => (!liveReady() && cached()) || live();
+  const presentation = () => {
+    const value = (!liveReady() && cached()) || live();
+    const phase = gateway?.read()?.snapshot.phase;
+    return value && (phase === "reconnecting" || phase === "offline")
+      ? { ...value, runtime: { ...value.runtime, connected: false } }
+      : value;
+  };
   const receipt = createMemo(() => {
     const progress = props.desktop && liveReady() ? live() : undefined;
     const write = progress && props.props?.onDetailsSnapshot;
