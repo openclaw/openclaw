@@ -1,7 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createManagedMediaSourceLoader } from "./managed-image-attachments.prepare.js";
 
-const saveRemoteMediaForStoreMock = vi.fn(async () => ({
+type SaveRemoteMediaForStore =
+  typeof import("../media/store.remote.runtime.js").saveRemoteMediaForStore;
+
+const saveRemoteMediaForStoreMock = vi.fn<SaveRemoteMediaForStore>(async () => ({
   id: "saved",
   path: "/tmp/saved.png",
   size: 1,
@@ -10,7 +13,7 @@ const saveRemoteMediaForStoreMock = vi.fn(async () => ({
 
 vi.mock("../media/store.remote.runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../media/store.remote.runtime.js")>()),
-  saveRemoteMediaForStore: (...args: unknown[]) => saveRemoteMediaForStoreMock(...args),
+  saveRemoteMediaForStore: saveRemoteMediaForStoreMock,
 }));
 
 describe("createManagedMediaSourceLoader remote preview policy", () => {
