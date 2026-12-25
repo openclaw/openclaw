@@ -8,11 +8,15 @@ import {
   readSessionProgressCard,
   writeSessionProgressCard,
 } from "../../session-cards/progress-card-store.js";
+import { chatRef } from "../../sessions/chat-ref.js";
+import { owe } from "../../sessions/owed.js";
 import { onSessionLifecycleEvent } from "../../sessions/session-lifecycle-events.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import * as sessions from "./session-accessor.js";
+import { stageSessionPendingInput } from "./session-accessor.pending-inputs.js";
 import { appendTranscriptMessageSync } from "./session-accessor.sqlite-transcript-write.kernel.js";
+import { listSessionPendingInputs } from "./session-pending-input-history.js";
 import { resolveSqliteTargetFromSessionStorePath } from "./session-sqlite-target.js";
 
 it.each([
@@ -21,7 +25,7 @@ it.each([
   ["batched", "clear", false],
   ["batched", "clear", true],
   ["batched", "preserve-tail", false],
-] as const)("%s %s reset owns the card lifetime (rollback=%s)", (writer, context, rollback) =>
+] as const)("%s %s reset owns card and results (rollback=%s)", (writer, context, rollback) =>
   withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const sessionKey = "agent:main:reset-progress";
     const sessionId = "same-reset-session";
@@ -49,6 +53,33 @@ it.each([
       content: { kind: "html", html: "<p>kept</p>" },
     });
     const boardBefore = await boards.getSnapshot({ sessionKey });
+    await owe({ id: "exec:waiting", to: chatRef(scope), kind: "exec", text: "Exec completed" });
+    const otherChat = { ...scope, sessionKey: "agent:main:other", sessionId: "other-session" };
+    await sessions.upsertSessionEntryCore(otherChat, { sessionId: "other-session", updatedAt: 1 });
+    await owe({ id: "exec:other", to: chatRef(otherChat), kind: "exec", text: "Exec completed" });
+    await stageSessionPendingInput(scope, {
+      runId: "older-result",
+      message: {
+        role: "user",
+        content: "Exec completed before the update",
+        timestamp: 1,
+        idempotencyKey: "exec:older-result",
+        provenance: { kind: "internal_system", sourceTool: "exec" },
+      },
+      assertCurrent() {},
+      trackCompletion: false,
+    });
+    await stageSessionPendingInput(scope, {
+      runId: "message",
+      message: {
+        role: "user",
+        content: "next question",
+        timestamp: 1,
+        idempotencyKey: "message",
+      },
+      assertCurrent() {},
+      trackCompletion: false,
+    });
     const historyBefore = await sessions.loadTranscriptEvents(scope);
     const entryBefore = sessions.loadSessionEntry(scope);
     writeCard({ markdown: "old", steps: [{ step: "old", status: "in_progress" }] });
@@ -99,6 +130,19 @@ it.each([
       using reader = new DatabaseSync(database.path, { readOnly: true });
       expect(readSessionProgressCard(reader, sessionKey)).toEqual(cleared ? null : before);
     }
+    const inputs = (await listSessionPendingInputs(scope)).items;
+    expect(
+      Object.fromEntries(
+        inputs.map(({ message, state: kept, endCause }) => [message.content, [kept, endCause]]),
+      ),
+    ).toEqual({
+      "Exec completed": cleared ? ["cancelled", "reset"] : ["queued", undefined],
+      "Exec completed before the update": cleared ? ["cancelled", "reset"] : ["queued", undefined],
+      "next question": ["queued", undefined],
+    });
+    expect((await listSessionPendingInputs(otherChat)).items).toEqual([
+      expect.objectContaining({ state: "queued" }),
+    ]);
     expect(await boards.getSnapshot({ sessionKey })).toEqual(boardBefore);
     expect((await readBoardHtml(boards, { sessionKey }, "widget"))?.html).toBe("<p>kept</p>");
     expect(readCard()).toEqual(cleared ? null : before);
