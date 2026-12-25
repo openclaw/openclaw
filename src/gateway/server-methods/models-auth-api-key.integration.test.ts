@@ -31,74 +31,93 @@ it("models.authSetApiKey validates the old wire request, saves the key, and allo
     plugins: { enabled: false },
     gateway: { mode: "local", auth: { mode: "token", token }, reload: { mode: "off" } },
   };
+  const lock = await acquireGatewayLock({ env: state.env, allowInTests: true, role: "gateway" });
   try {
-    const { client, server, port } = await startGatewayWithClient({
-      cfg,
-      configPath: state.configPath,
-      token,
-      scopes: ["operator.admin"],
-    });
-    try {
-      await server.startupSettled;
-      const request = { provider: " Fixture ", apiKey: "synthetic-first-key", agentId: "" };
-      const saved = await client.request<ModelsAuthSetApiKeyResult>("models.authSetApiKey", {
-        ...request,
-        futureField: true,
-      });
-      expect(validateModelsAuthSetApiKeyResult(saved)).toBe(true);
-      expect(saved).toMatchObject({ provider: "fixture", profileId: "fixture:manual" });
-      const persisted = () => loadPersistedAuthProfileStore()?.profiles;
-      expect(persisted()?.[saved.profileId]).toMatchObject({
-        type: "api_key",
-        provider: "fixture",
-        key: request.apiKey,
-      });
-      const savedConfig = JSON.parse(await fs.readFile(state.configPath, "utf8"));
-      expect(savedConfig.agents.defaults.modelPolicy.allow).toEqual(["other/*", "fixture/*"]);
-      for (const invalid of [
-        { ...request, provider: "" },
-        { ...request, apiKey: "\n\t" },
-        { ...request, provider: 1 },
-        { ...request, agentId: "retired" },
-        { ...request, provider: "openai", apiKey: "not-an-api-key" },
-        { ...request, expectedOwnerId: "wrong-owner" },
-        { ...request, expectedOwnerId: "" },
-      ]) {
-        await expect(client.request("models.authSetApiKey", invalid)).rejects.toThrow();
-      }
-      expect(persisted()).toEqual({
-        [saved.profileId]: expect.objectContaining({ key: request.apiKey }),
-      });
-      await expect(
-        client.request("models.authSetApiKey", {
-          provider: "openai",
-          apiKey: ["eyJhbGciOiJub25l", "eyJzdWIiOiJjb2RleCJ9", "signature123456"].join("."),
-          agentId: "main",
-        }),
-      ).rejects.toThrow(
-        "Stop the Gateway through its service owner first, then run openclaw models auth paste-token --provider openai --agent main for token auth material.",
-      );
-      expect(persisted()).toEqual({
-        [saved.profileId]: expect.objectContaining({ key: request.apiKey }),
-      });
-      const reader = await connectGatewayClient({
-        url: `ws://127.0.0.1:${port}`,
+    await lock!.run(async () => {
+      const { client, server, port } = await startGatewayWithClient({
+        cfg,
+        configPath: state.configPath,
         token,
-        scopes: ["operator.read"],
+        scopes: ["operator.admin"],
       });
       try {
-        await expect(reader.request("models.authSetApiKey", request)).rejects.toThrow(
-          "operator.admin",
+        await server.startupSettled;
+        const owner = captureGatewayStateOwner(resolveOpenClawStateSqlitePath(state.env));
+        const request = { provider: " Fixture ", apiKey: "synthetic-first-key", agentId: "" };
+        const saved = await client.request<ModelsAuthSetApiKeyResult>("models.authSetApiKey", {
+          ...request,
+          futureField: true,
+        });
+        expect(validateModelsAuthSetApiKeyResult(saved)).toBe(true);
+        expect(saved).toMatchObject({ provider: "fixture", profileId: "fixture:manual" });
+        const persisted = () => loadPersistedAuthProfileStore()?.profiles;
+        expect(persisted()?.[saved.profileId]).toMatchObject({
+          type: "api_key",
+          provider: "fixture",
+          key: request.apiKey,
+        });
+        const savedConfig = JSON.parse(await fs.readFile(state.configPath, "utf8"));
+        expect(savedConfig.agents.defaults.modelPolicy.allow).toEqual(["other/*", "fixture/*"]);
+        for (const invalid of [
+          { ...request, provider: "" },
+          { ...request, apiKey: "\n\t" },
+          { ...request, provider: 1 },
+          { ...request, agentId: "retired" },
+          { ...request, provider: "openai", apiKey: "not-an-api-key" },
+          { ...request, expectedOwnerId: "wrong-owner" },
+          { ...request, expectedOwnerId: "" },
+        ]) {
+          await expect(client.request("models.authSetApiKey", invalid)).rejects.toThrow();
+        }
+        expect(persisted()).toEqual({
+          [saved.profileId]: expect.objectContaining({ key: request.apiKey }),
+        });
+        await expect(
+          client.request("models.authSetApiKey", {
+            provider: "openai",
+            apiKey: ["eyJhbGciOiJub25l", "eyJzdWIiOiJjb2RleCJ9", "signature123456"].join("."),
+            agentId: "main",
+          }),
+        ).rejects.toThrow(
+          "Use an OpenAI API key instead, or connect OpenAI with Codex login or Sign in with ChatGPT in Settings → Models.",
         );
+        expect(owner?.role).toBe("gateway");
+        if (!owner?.ownerId) {
+          throw new Error("The real Gateway did not acquire state ownership");
+        }
+        await expect(
+          client.request("models.authSetApiKey", {
+            provider: "openai",
+            apiKey: ["eyJhbGciOiJub25l", "eyJzdWIiOiJjb2RleCJ9", "signature123456"].join("."),
+            agentId: "main",
+            expectedOwnerId: owner.ownerId,
+          }),
+        ).rejects.toThrow(
+          "Stop the Gateway through its service owner first, then run openclaw models auth paste-token --provider openai --agent main for token auth material.",
+        );
+        expect(persisted()).toEqual({
+          [saved.profileId]: expect.objectContaining({ key: request.apiKey }),
+        });
+        const reader = await connectGatewayClient({
+          url: `ws://127.0.0.1:${port}`,
+          token,
+          scopes: ["operator.read"],
+        });
+        try {
+          await expect(reader.request("models.authSetApiKey", request)).rejects.toThrow(
+            "operator.admin",
+          );
+        } finally {
+          await disconnectGatewayClient(reader);
+        }
+        expect(persisted()?.[saved.profileId]).toMatchObject({ key: request.apiKey });
       } finally {
-        await disconnectGatewayClient(reader);
+        await disconnectGatewayClient(client);
+        await server.close({ reason: "API-key contract test complete" });
       }
-      expect(persisted()?.[saved.profileId]).toMatchObject({ key: request.apiKey });
-    } finally {
-      await disconnectGatewayClient(client);
-      await server.close({ reason: "API-key contract test complete" });
-    }
+    });
   } finally {
+    await lock?.release();
     await state.cleanup();
   }
 });

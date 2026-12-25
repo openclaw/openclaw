@@ -51,6 +51,7 @@ import { normalizeSecretInput } from "../../utils/normalize-secret-input.js";
 import {
   normalizeManualAuthProvider,
   resolvePasteTokenAgentFlag,
+  type TokenPasteSurface,
   validateOpenAICodexApiKeyInput,
 } from "./auth-manual-input.js";
 import { allowProviderModelsInConfig } from "./auth-model-policy.js";
@@ -92,7 +93,7 @@ export async function saveModelProviderApiKey(params: {
   apiKey: string;
   profileId?: string;
   agentSelector?: string;
-  tokenPasteRequiresStoppedGateway?: boolean;
+  tokenPasteSurface?: TokenPasteSurface;
   agentId: string;
   agentDir: string;
   keepSharedKey?: boolean;
@@ -110,7 +111,7 @@ export async function saveModelProviderApiKey(params: {
     ? "API key is required"
     : provider === "openai"
       ? validateOpenAICodexApiKeyInput(key, resolvePasteTokenAgentFlag(params.agentSelector), {
-          tokenPasteRequiresStoppedGateway: params.tokenPasteRequiresStoppedGateway,
+          tokenPasteSurface: params.tokenPasteSurface ?? "cli",
         })
       : undefined;
   if (validationError) {

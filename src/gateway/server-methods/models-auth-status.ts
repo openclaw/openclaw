@@ -356,7 +356,7 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
         apiKey: params.apiKey,
         ...(requestedProfileId ? { profileId: requestedProfileId } : {}),
         ...(params.agentId ? { agentSelector: params.agentId } : {}),
-        tokenPasteRequiresStoppedGateway: true,
+        tokenPasteSurface: expectedOwnerId !== undefined ? "cli-via-gateway" : "gateway-rpc",
         agentId: scope.agentId,
         agentDir: scope.agentDir,
         ...(expectedOwnerId !== undefined ? { keepSharedKey: true } : {}),
