@@ -68,7 +68,8 @@ function readTarballPackageJson(tarball, registryRoot = false) {
     const streamRoot =
       registryRoot &&
       process.platform === "linux" &&
-      fs.existsSync(new URL("./e2e/lib/update-fixture-gzip.mjs", import.meta.url));
+      fs.existsSync(new URL("./e2e/lib/update-fixture-gzip.mjs", import.meta.url)) &&
+      spawnSync("tar", ["--version"], { encoding: "utf8" }).stdout?.includes("GNU tar");
     const args = streamRoot
       ? [
           "--force-local",
