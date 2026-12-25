@@ -29,14 +29,22 @@ import { toolResultSurfaceProps } from "./chat-tool-render-model.ts";
 registerEnglishCatalog(registerChatToolContentEnglish);
 
 // Isolate row loading so a slow import cannot hide the live activity headline or its siblings.
-function activityRow<P extends object>(Row: Component<P>, title: (props: P) => string) {
+function activityRow<P extends object>(
+  Row: Component<P>,
+  title: (props: P) => string,
+  placeholder?: (props: P) => JSX.Element,
+) {
   return (props: P & { position: number }) => (
     <ChatLazyBoundary
       recoveryTarget={`${title(props)} (${props.position})`}
       fallback={
-        <LoadingToolRow icon={null} running={false}>
-          {t("common.loading")}
-        </LoadingToolRow>
+        placeholder ? (
+          placeholder(props)
+        ) : (
+          <LoadingToolRow icon={null} running={false}>
+            {title(props)}
+          </LoadingToolRow>
+        )
       }
     >
       <Row {...props} />
@@ -48,6 +56,7 @@ const loadActivity = () => import("./chat-message-activity-operation.tsx");
 export const ActivityOperation = activityRow(
   lazy(loadActivity, { export: "ActivityOperation" }),
   (row) => resolveToolDisplayIdentity(row.group.card.name).label,
+  (row) => <ToolCardRowPlaceholder card={row.group.card} options={row.options} />,
 );
 export const PreparedActivityRow = activityRow(
   lazy(loadActivity, { export: "PreparedActivityRow" }),

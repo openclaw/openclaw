@@ -7,6 +7,13 @@ import { prepareChatMessageRender } from "../../../lib/chat/message-display.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { GroupedMessage } from "./chat-message-bubble-view.tsx";
+import { ActivityGroup } from "./chat-message-group-view.tsx";
+import {
+  createAssistantMessage,
+  createToolCall,
+  createMessageEntry,
+  createToolGroup,
+} from "./chat-message.test-support.ts";
 import { ChatToolCard } from "./chat-tool-cards.solid.tsx";
 
 const { retryStale } = vi.hoisted(() => ({
@@ -225,4 +232,68 @@ it("keeps card chrome through import recovery and retains the current resolved r
   expect(root.container.querySelector("button.chat-tool-row")).toBe(row);
   expect(root.container.querySelector(".chat-tool-row[aria-busy]")).toBeNull();
   expect(row.querySelector(".chat-tool-row__cmd")?.textContent).toBe("echo latest");
+});
+
+it("keeps live file operations readable while the expanded Activity module loads", async () => {
+  const pending = createDeferred();
+  // mock-isolation: hold the outer import before the detailed tool card can mount.
+  vi.doMock(import("./chat-message-activity-operation.tsx"), async (original) => {
+    await pending.promise;
+    return original();
+  });
+  onTestFinished(() => {
+    pending.resolve();
+    vi.doUnmock("./chat-message-activity-operation.tsx");
+  });
+  const [added, setAdded] = createSignal(1);
+  const group = () =>
+    createToolGroup(
+      "files",
+      ["edit", "write"].map((name) =>
+        createMessageEntry(
+          name,
+          createAssistantMessage(
+            [
+              createToolCall(name, name, {
+                path: "src/" + name + ".ts",
+                oldText: "old",
+                newText: "new",
+                content: "new",
+              }),
+            ],
+            {
+              __openclawToolStreamLive: true,
+              __openclawToolStreamDiffStat: { added: added(), removed: 1 },
+            },
+          ),
+        ),
+      ),
+    );
+  const view = mountSolid(() => (
+    <ActivityGroup
+      groups={[group()]}
+      presentation="standalone"
+      options={{
+        runActive: true,
+        showToolCalls: true,
+        showReasoning: true,
+        isToolMessageExpanded: () => true,
+      }}
+    />
+  ));
+  onTestFinished(view.unmount);
+  await waitForSolid(() =>
+    expect(view.container.querySelectorAll(".chat-tool-row[aria-busy]")).toHaveLength(2),
+  );
+  const rows = () =>
+    Array.from(
+      view.container.querySelectorAll(".chat-tool-row[aria-busy]"),
+      (row) => row.textContent,
+    );
+  expect(rows()).toEqual([
+    expect.stringMatching(/Editing.*edit\.ts.*\+1.*-1/),
+    expect.stringMatching(/Writing.*write\.ts.*\+1.*-1/),
+  ]);
+  setAdded(4);
+  await waitForSolid(() => expect(rows().filter((text) => text?.includes("+4"))).toHaveLength(2));
 });
