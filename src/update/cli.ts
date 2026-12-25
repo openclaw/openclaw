@@ -10,6 +10,7 @@ import { isTerminalInteractive } from "../cli/terminal-interactivity.js";
 import {
   assertGlobalUpdateOwner,
   requestUpdateDowngradeConfirmation,
+  UpdatePreMutationError,
   type UpdateCommandOptions,
 } from "../cli/update-cli/shared.js";
 import { findSystemServicePackageUnit } from "../cli/update-cli/update-command-admit-service-account.js";
@@ -22,6 +23,7 @@ import {
   prepareLocalGatewayRestartConnection,
 } from "../gateway/call.js";
 import { GatewayClientRequestError } from "../gateway/client.js";
+import { isGatewaySecretRefUnavailableError } from "../gateway/credentials.js";
 import { isAbortError } from "../infra/abort-signal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { GATEWAY_RESTART_REPLACEMENT_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
@@ -37,6 +39,7 @@ import { finishUpdateRunRecord, type UpdateRunRecord } from "../infra/update-run
 import { createUpdateRunAsync } from "../infra/update-run-write.async.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
+import { isSecretResolutionError } from "../secrets/resolve-errors.js";
 import { releaseOpenClawStateDatabaseCustody } from "../state/openclaw-state-db-cache.js";
 import { scheduleAbsoluteDeadline } from "../utils/absolute-deadline.js";
 import { VERSION } from "../version.js";
@@ -299,7 +302,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
   }
   const deadline: ReleaseUpdateDeadline = {
     at: startedAt + (opts.timeoutMs ?? RUN_DEADLINE_MS),
-    expired: new Error(UPDATE_TIMEOUT_MESSAGE),
+    expired: new UpdatePreMutationError("timeout", UPDATE_TIMEOUT_MESSAGE),
   };
   const switchingToPackage =
     opts.channel !== undefined &&
@@ -369,22 +372,30 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     opts.sha && upstreamRef
       ? { kind: "git" as const, upstreamRef, upstreamSha: opts.sha }
       : undefined;
-  requireUpdateBudget(deadline);
-  const channelChanged = Boolean(opts.channel && opts.channel !== opts.storedChannel);
-  let channelWritten = false;
-  const saveChannel = async () => {
-    if (channelChanged) {
-      await writeUpdateChannel(opts.channel);
-      channelWritten = true;
+  let savedChannel = opts.storedChannel;
+  const saveChannel = async (channel: UpdateChannel | undefined) => {
+    if (channel !== savedChannel) {
+      await writeUpdateChannel(channel);
+      savedChannel = channel;
     }
   };
-  if (!opts.firstDevSwitch && !pin) {
-    await saveChannel();
+  const restoreChannel = () => saveChannel(opts.storedChannel);
+  let restartConnection: RestartConnection | undefined;
+  const admitTarget = async (current: boolean) => {
+    requireUpdateBudget(deadline);
+    restartConnection ??= opts.restart && !current ? await connectBeforeUpdate() : undefined;
+    requireUpdateBudget(deadline);
+    await saveChannel(opts.channel ?? opts.storedChannel);
+    if (remainingUpdateBudget(deadline) === 0) {
+      await restoreChannel();
+      throw deadline.expired;
+    }
+  };
+  let request: Awaited<ReturnType<typeof requestGatewayUpdate>> = null;
+  if (opts.restart && !prepareLocally) {
+    await admitTarget(false);
+    request = await requestGatewayUpdate(target, opts, deadline, restoreChannel, restartConnection);
   }
-  let request =
-    opts.restart && !prepareLocally
-      ? await requestGatewayUpdate(target, opts, deadline, undefined, channelWritten)
-      : null;
   let record: UpdateRunRecord | undefined;
   let followedActivation = request !== null;
   let expiredBeforeRestart = false;
@@ -403,18 +414,12 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       lastLine = line;
     }
   };
+  const hooks = { onProgress: logProgress, admitTarget, restoreChannel };
   try {
-    let restartConnection: RestartConnection | null | undefined;
     record = request
       ? await followRun(request.runId, request.connection, logProgress, deadline)
-      : await updateWithoutGateway(opts, deadline, installStatus, logProgress, async () => {
-          if (opts.restart) {
-            restartConnection = (await prepareLocalGatewayRestartConnection()) ?? null;
-          }
-          await saveChannel();
-        });
+      : await updateWithoutGateway(opts, deadline, installStatus, hooks);
     if (prepareLocally && opts.restart && record && isPendingActivation(record)) {
-      channelWritten ||= Boolean(pin && channelChanged);
       expiredBeforeRestart = remainingUpdateBudget(deadline) === 0;
       const connection = await requestLocalGatewayRestart(deadline, restartConnection).catch(
         (error: unknown) => {
@@ -433,8 +438,8 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
         }
       }
     }
-    if (channelWritten && (record?.status === "failed" || record?.status === "rolled-back")) {
-      await writeUpdateChannel(opts.storedChannel);
+    if (record?.status === "failed" || record?.status === "rolled-back") {
+      await restoreChannel();
     }
     if (
       request &&
@@ -442,7 +447,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       opts.acceptCapabilities &&
       (record?.status === "succeeded" || record?.status === "skipped")
     ) {
-      const retry = await requestGatewayUpdate(target, opts, deadline, record);
+      const retry = await requestGatewayUpdate(target, opts, deadline, null, undefined, record);
       if (retry) {
         request = retry;
         record = await followRun(retry.runId, retry.connection, logProgress, deadline);
@@ -493,6 +498,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
         !followedActivation &&
         !opts.yes &&
         record.reason !== "interrupted" &&
+        record.reason !== "gateway-credentials-unavailable" &&
         isTerminalInteractive() &&
         process.env.OPENCLAW_UPDATE_RUN_HANDOFF !== "1"
       ) {
@@ -540,13 +546,21 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       : 1;
 }
 
+const connectBeforeUpdate = () =>
+  prepareLocalGatewayRestartConnection().catch((error: unknown) => {
+    if (!isGatewaySecretRefUnavailableError(error) && !isSecretResolutionError(error)) {
+      throw error;
+    }
+    const text = `No new version was activated. ${error.message}\nThen run the update again. Or rerun now with --no-restart to apply the update the next time the Gateway starts.`;
+    throw new UpdatePreMutationError("gateway-credentials-unavailable", text);
+  });
+
 async function requestLocalGatewayRestart(
   deadline: ReleaseUpdateDeadline,
-  prepared?: RestartConnection | null,
+  prepared?: RestartConnection,
 ): Promise<RestartConnection | null> {
   requireUpdateBudget(deadline);
-  const connection =
-    prepared === undefined ? await prepareLocalGatewayRestartConnection() : prepared;
+  const connection = prepared ?? (await prepareLocalGatewayRestartConnection());
   if (!connection) {
     return null;
   }
@@ -574,8 +588,9 @@ async function requestGatewayUpdate(
   target: { kind: "git"; upstreamRef: string; upstreamSha: string } | undefined,
   opts: ReleaseUpdateOptions,
   deadline: ReleaseUpdateDeadline,
+  restoreChannel: (() => Promise<void>) | null,
+  prepared: RestartConnection | undefined,
   consentRetry?: UpdateRunRecord,
-  restoreChannel = false,
 ): Promise<{ runId: string; supportsConsent: boolean; connection: RestartConnection } | null> {
   const requestDeadline = consentRetry
     ? {
@@ -586,7 +601,7 @@ async function requestGatewayUpdate(
       }
     : deadline;
   requireUpdateBudget(requestDeadline);
-  const connection = await prepareLocalGatewayRestartConnection();
+  const connection = prepared ?? (await prepareLocalGatewayRestartConnection());
   if (!connection) {
     if (consentRetry) {
       throw new Error(
@@ -629,9 +644,6 @@ async function requestGatewayUpdate(
       },
     });
     if (!response.runId) {
-      if (restoreChannel && !consentRetry) {
-        await writeUpdateChannel(opts.storedChannel);
-      }
       throw new Error(response.message ?? "The Gateway refused the update.");
     }
     if (!opts.json) {
@@ -647,6 +659,9 @@ async function requestGatewayUpdate(
       (isGatewayTransportError(error) || isGatewayCredentialsRequiredError(error))
     ) {
       return null;
+    }
+    if (error !== requestDeadline.expired) {
+      await restoreChannel?.();
     }
     throw error;
   }
@@ -729,13 +744,12 @@ async function updateWithoutGateway(
   opts: ReleaseUpdateOptions,
   deadline: ReleaseUpdateDeadline,
   installStatus: () => ReturnType<typeof resolveStartupInstallStatus>,
-  onProgress: (record: UpdateRunRecord) => void,
-  beforeFirstSwitch: () => Promise<void>,
+  hooks: Pick<Parameters<typeof prepareUpdate>[0], "onProgress" | "admitTarget" | "restoreChannel">,
 ) {
   requireUpdateBudget(deadline);
   if (opts.firstDevSwitch) {
     opts.firstDevSwitch.assertOptions?.();
-    await beforeFirstSwitch();
+    await hooks.admitTarget?.(false);
   }
   const pin = opts.gitTag ?? localGitCommit(opts);
   const { runId } = await createUpdateRunAsync({
@@ -757,18 +771,16 @@ async function updateWithoutGateway(
       runId,
       runningRoot: opts.runningRoot,
       restart: opts.restart,
+      ...hooks,
       firstDevSwitch: opts.firstDevSwitch,
       runningVersion: VERSION,
       channel,
       requestedChannel: opts.channel,
       sha: opts.sha,
       tag: opts.tag,
-      gitPin: pin
-        ? { ref: pin, yes: opts.yes, json: opts.json, previousChannel: opts.storedChannel }
-        : undefined,
+      gitPin: pin ? { ref: pin, yes: opts.yes, json: opts.json } : undefined,
       timeoutMs: opts.timeoutMs === undefined ? undefined : requireUpdateBudget(deadline),
       acceptCapabilities: opts.acceptCapabilities,
-      onProgress,
       signal,
     }),
   );
