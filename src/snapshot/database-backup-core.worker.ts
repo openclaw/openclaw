@@ -548,9 +548,7 @@ export async function pruneOrphanedPostgresCaptures(
   } = {},
 ) {
   let manualOnly = params.manualOnly ?? (singleConnection ? "capacity" : undefined);
-  if (!manualOnly) {
-    await preparePostgresCaptureCatalog(client);
-  }
+  let catalogReady = false;
   const assertCurrent = async () => {
     await params.assertCurrent();
     params.signal?.throwIfAborted();
@@ -628,8 +626,13 @@ export async function pruneOrphanedPostgresCaptures(
         }
         continue;
       }
-      if (params.pendingOnly && !manualOnly && reserveControl && !(await reserveControl())) {
-        manualOnly = "capacity";
+      if (!manualOnly && !catalogReady) {
+        if (params.pendingOnly && reserveControl && !(await reserveControl())) {
+          manualOnly = "capacity";
+        } else {
+          await preparePostgresCaptureCatalog(client);
+          catalogReady = true;
+        }
       }
       if (manualOnly && (existing || automatic)) {
         if (manualOnly === "startup") {
