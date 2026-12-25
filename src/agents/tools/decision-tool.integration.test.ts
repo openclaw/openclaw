@@ -39,7 +39,8 @@ afterEach(() => harness.resetDecisionTestRuntime(traceKey));
 it("keeps capability guidance bound to catalog order, visibility and prepared precedence", () => {
   const decision: ModelDecisionCapabilities = {
     protocol: "fixture",
-    input: ["text"],
+    input: ["text", "image"],
+    mediaInput: { document: true, audio: false },
     limits: { maxQuestions: 3 },
   };
   const model = {
@@ -55,6 +56,7 @@ it("keeps capability guidance bound to catalog order, visibility and prepared pr
       chat: false,
       decision: {
         ...decision,
+        mediaInput: { document: true, video: true, audio: true },
         limits: { maxQuestions: 7 },
       },
     },
@@ -78,6 +80,7 @@ it("keeps capability guidance bound to catalog order, visibility and prepared pr
   setCurrentPluginMetadataSnapshotState(snapshot, undefined, undefined, undefined, "gateway");
   for (const [selection, guidance] of [
     ["fixture/native", "at most 3 questions"],
+    ["fixture/native", "Supported input modalities: text, image, document."],
     ["fixture/native@fixture-profile", "at most 3 questions"],
     ["fixture/undeclared", "Provider limits are undeclared"],
     ["inherited/native", "Provider limits are undeclared"],
@@ -97,18 +100,20 @@ it("keeps capability guidance bound to catalog order, visibility and prepared pr
     metadataSnapshot: snapshot,
     createStores: () => expect.fail("Catalog guidance must not acquire runtime stores"),
   });
-  expect(
-    createDecisionTool("main", {
-      config,
-      preparedModelRuntime: {
-        ...prepared,
-        modelCatalog: {
-          ...prepared.modelCatalog,
-          entries: [{ ...later, id: "native", provider: "fixture" }],
-        },
+  const preparedTool = createDecisionTool("main", {
+    config,
+    preparedModelRuntime: {
+      ...prepared,
+      modelCatalog: {
+        ...prepared.modelCatalog,
+        entries: [{ ...later, id: "native", provider: "fixture" }],
       },
-    })?.description,
-  ).toContain("at most 7 questions");
+    },
+  });
+  expect(preparedTool?.description).toContain("at most 7 questions");
+  expect(preparedTool?.description).toContain(
+    "Supported input modalities: text, image, audio, video, document.",
+  );
   expect(
     createDecisionTool("main", { config, preparedModelRuntime: prepared })?.description,
   ).toContain("Provider limits are undeclared");

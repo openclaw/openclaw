@@ -1,5 +1,9 @@
 import { applyProviderPayloadHook, buildOpenAICompletionsParams } from "@openclaw/ai/transports";
 import { assert, beforeAll, describe, expect, it } from "vitest";
+import {
+  expectedThinking,
+  expectedProfileThinking,
+} from "../../test/helpers/expected-thinking-selection.js";
 import { loadBundledProviderPlugin } from "../../test/helpers/media-generation/bundled-provider-builders.js";
 import {
   resolveProviderThinkingLevel,
@@ -108,30 +112,23 @@ describe.each([
   });
 
   it.each(["low", "off", defaultLevel] as const)("respects an explicit %s", (level) => {
-    expect(select(prepareCandidateModelProfile(route), { level })).toStrictEqual({
-      requestedLevel: level,
-      level,
-      supported: true,
-    });
+    expect(select(prepareCandidateModelProfile(route), { level })).toStrictEqual(
+      expectedThinking(level, level, true),
+    );
   });
 
   it("keeps the model's effort ceiling for an explicit max", () => {
     const max = modelId === "glm-5.2" ? "max" : "xhigh";
-    expect(select(prepareCandidateModelProfile(route), { level: "max" })).toStrictEqual({
-      requestedLevel: "max",
-      level: max,
-      supported: max === "max",
-    });
+    expect(select(prepareCandidateModelProfile(route), { level: "max" })).toStrictEqual(
+      expectedThinking("max", max, max === "max"),
+    );
   });
 
   it("keeps the requested default when the row excludes that level", () => {
     const catalog = [{ ...row, thinkingLevelMap: { [defaultLevel]: null } }];
-    expect(select(prepareCandidateModelProfile(route), { catalog })).toStrictEqual({
-      requestedLevel: defaultLevel,
-      level: "medium",
-      supported: false,
-      requestedProfileDefault: true,
-    });
+    expect(select(prepareCandidateModelProfile(route), { catalog })).toStrictEqual(
+      expectedProfileThinking(defaultLevel, "medium", false),
+    );
   });
 
   it("sends both selected profile levels through the registered wrapper on an alias", async () => {
@@ -148,12 +145,7 @@ describe.each([
       level: "low",
     });
     const selected = select(alternate, { catalogResolver });
-    expect(selected).toStrictEqual({
-      requestedLevel: "low",
-      level: "low",
-      supported: true,
-      requestedProfileDefault: true,
-    });
+    expect(selected).toStrictEqual(expectedProfileThinking("low", "low", true));
 
     const model = makeProviderModelFixture<"openai-completions">({
       ...alias,
@@ -192,12 +184,9 @@ describe.each([
         level,
       });
       const effective = level === "max" && modelId !== "glm-5.2" ? "xhigh" : level;
-      expect(select(alternate, { catalogResolver: () => alias })).toStrictEqual({
-        requestedLevel: level,
-        level: effective,
-        supported: effective === level,
-        requestedProfileDefault: true,
-      });
+      expect(select(alternate, { catalogResolver: () => alias })).toStrictEqual(
+        expectedProfileThinking(level, effective, effective === level),
+      );
       expect(select(alternate)).toStrictEqual(fallback);
       expect(select(alternate, { catalog: [] })).toStrictEqual(fallback);
       expect(
@@ -218,17 +207,13 @@ describe.each([
     expect(select(prepared, { catalog: [{ ...row, api: "anthropic-messages" }] })).toStrictEqual(
       fallback,
     );
-    expect(select(prepared, { catalog: [{ ...row, reasoning: false }] })).toStrictEqual({
-      requestedLevel: "off",
-      level: "off",
-      supported: true,
-    });
+    expect(select(prepared, { catalog: [{ ...row, reasoning: false }] })).toStrictEqual(
+      expectedThinking("off", "off", true),
+    );
     const compat = { defaultThinkingLevel: "medium", thinkingLevels: ["off", "medium", "high"] };
-    expect(select(prepared, { catalog: [{ ...row, compat }] })).toStrictEqual({
-      requestedLevel: "medium",
-      level: "medium",
-      supported: true,
-    });
+    expect(select(prepared, { catalog: [{ ...row, compat }] })).toStrictEqual(
+      expectedThinking("medium", "medium", true),
+    );
   });
 });
 
@@ -275,16 +260,12 @@ describe("Qwen Token Plan route ownership", () => {
           reasoning: true,
         }),
       };
-      expect(resolveThinkingSelectionForModel(params)).toStrictEqual({
-        requestedLevel: "medium",
-        level: "medium",
-        supported: true,
-      });
-      expect(resolveThinkingSelectionForModel({ ...params, level: "off" })).toStrictEqual({
-        requestedLevel: "off",
-        level: "off",
-        supported: true,
-      });
+      expect(resolveThinkingSelectionForModel(params)).toStrictEqual(
+        expectedThinking("medium", "medium", true),
+      );
+      expect(resolveThinkingSelectionForModel({ ...params, level: "off" })).toStrictEqual(
+        expectedThinking("off", "off", true),
+      );
     }
   });
 

@@ -397,15 +397,16 @@ internal fun WearTranscript.terminalFor(runId: String): WearReplyTerminal? =
   }
 
 internal fun WearUiState.reconcileReplyHistory(transcript: WearTranscript): WearUiState {
-  val recoveredTerminal =
+  val pending =
     pendingReply
       ?.takeIf {
         transcript.sessionKey == selectedSession?.key && transcript.phoneNodeId == phoneNodeId
-      }?.let { pending ->
-        // A run-correlated canonical assistant can complete a missed terminal even
-        // when another run has appended a later message to the transcript.
-        transcript.terminalFor(pending.runId)
       }
+  val recoveredTerminal = pending?.let { transcript.terminalFor(it.runId) }
+  val retirePending =
+    pending != null && !pending.retryable && !sending && pendingAbortRunId == null && !hasActiveStream &&
+      transcript.resolvedInputRunId == pending.runId &&
+      (transcript.completedRunId != null || transcript.abortedRunId != null || transcript.failedRunId != null)
   val pendingTerminal = (pendingReply?.terminalAwaitingHistory ?: recoveredTerminal)?.takeIf { !hasActiveStream }
   val completion =
     (replyCompletion ?: pendingReply?.terminalAwaitingHistory ?: recoveredTerminal)
@@ -437,6 +438,7 @@ internal fun WearUiState.reconcileReplyHistory(transcript: WearTranscript): Wear
     replyCompletion = completion,
     pendingReply =
       pendingReply
+        ?.takeUnless { retirePending }
         ?.takeUnless { it.runId == completion?.runId && completion.history != null }
         ?.let { if (it.runId == completion?.runId) it.copy(retryable = false) else it },
   ).reconcileReplyAbort()
@@ -567,6 +569,7 @@ internal class WearViewModel(
 
   fun refreshFromControls() {
     mutableState.update { state ->
+      if (state.hasActiveStream) return@update state
       state.copy(
         selectedSession = state.selectedSession?.copy(phoneAgentIdAtNotificationOpen = null),
         sessionToRestore = state.sessionToRestore?.copy(phoneAgentIdAtNotificationOpen = null),
@@ -1479,7 +1482,14 @@ internal class WearViewModel(
       viewModelScope.launch {
         mutableState.update { it.copy(loading = true, failure = null) }
         try {
-          val transcript = repository.history(session.key, session.phoneNodeId, session.gatewayRoute)
+          val current = mutableState.value
+          val transcript =
+            repository.history(
+              session.key,
+              session.phoneNodeId,
+              session.gatewayRoute,
+              inputRunId = current.pendingReply?.runId.takeIf { WearProxyCapability.ChatHistoryInputReceipt in current.proxyCapabilities },
+            )
           val currentSession = mutableState.value.selectedSession ?: return@launch
           if (
             !wearTranscriptRequestIsCurrent(session, currentSession, transcript.phoneNodeId) ||

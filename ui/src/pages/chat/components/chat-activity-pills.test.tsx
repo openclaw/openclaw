@@ -49,21 +49,18 @@ function mountPills(initial: Partial<ChatActivityPillsProps>) {
   };
 }
 
-it("reports a pursuing goal only after execution is confirmed and opens its current destination", () => {
+it("follows live goal state across a yield and opens the same goal", () => {
   const onOpen = vi.fn();
-  const initial = { value: goal, executionConfirmed: false, onOpen };
-  const view = mountPills({ goal: initial });
-  expect(view.button("Goal active: Verify the release")).toBeTruthy();
-  expect(view.queryByRole("button", { name: /Pursuing goal/ })).toBeNull();
-
-  view.update({ goal: { ...initial, executionConfirmed: true } });
-  const button = view.button("Pursuing goal: Verify the release");
+  const initial = { value: goal, onOpen };
+  const view = mountPills({ goal: { ...initial, goalRunState: "continuing" } });
+  const button = view.button("Continuing: Verify the release");
+  expect(button.querySelector(".text-shimmer")).not.toBeNull();
   button.click();
   expect(onOpen).toHaveBeenCalledExactlyOnceWith(button);
-
-  view.update({ goal: initial });
-  expect(view.button("Goal active: Verify the release")).toBeTruthy();
-  expect(view.queryByRole("button", { name: /Pursuing goal/ })).toBeNull();
+  view.update({ goal: { ...initial, goalRunState: "waiting" } });
+  expect(view.button("Waiting: Verify the release").querySelector(".text-shimmer")).toBeNull();
+  view.update({ goal: { ...initial, goalRunState: "idle" } });
+  expect(view.button("Paused until next reply: Verify the release")).toBeTruthy();
 });
 
 it("keeps a pending goal resume openable", () => {
@@ -71,7 +68,6 @@ it("keeps a pending goal resume openable", () => {
   const view = mountPills({
     goal: {
       value: goal,
-      executionConfirmed: false,
       pending: { goalId: goal.id, action: "resume" },
       onOpen,
     },
@@ -130,11 +126,76 @@ it("preserves Markdown-only progress refresh outcomes and clears them after reco
   expect(onOpen).toHaveBeenCalledExactlyOnceWith(button);
 });
 
+it("keeps saved step status in the progress pill during later work", () => {
+  const progress: NonNullable<ChatActivityPillsProps["progress"]> = {
+    card: {
+      sessionKey: "agent:main:progress",
+      revision: 1,
+      updatedAt: 100,
+      steps: [{ step: "Compare inputs", status: "pending" }],
+    },
+    pane: {
+      connected: true,
+      selectedSession: {
+        key: "agent:main:progress",
+        kind: "direct",
+        status: "running",
+        startedAt: 200,
+        hasActiveRun: true,
+      },
+    },
+    hasActiveRun: true,
+    onOpen: vi.fn(),
+  };
+  const view = mountPills({ progress, navigate: false });
+  for (const [status, sessionStatus, hasActiveSubagentRun, label, spinning] of [
+    ["pending", "running", false, "Pending", false],
+    ["completed", "running", false, "Completed", false],
+    ["in_progress", "running", false, "Running", true],
+    ["in_progress", "queued", false, "Queued", false],
+    ["in_progress", "queued", true, "Running", true],
+  ] as const) {
+    view.update({
+      progress: {
+        ...progress,
+        card: { ...progress.card, steps: [{ step: "Compare inputs", status }] },
+        pane: {
+          ...progress.pane,
+          subagentParentKey: progress.pane.selectedSession!.key,
+          subagentSessionsHydrated: true,
+          subagentSessionsPending: false,
+          subagentSessions: hasActiveSubagentRun
+            ? [
+                {
+                  key: "agent:main:subagent:comparison",
+                  kind: "direct",
+                  spawnedBy: progress.pane.selectedSession!.key,
+                  status: "running",
+                  hasActiveRun: true,
+                },
+              ]
+            : [],
+          selectedSession: {
+            ...progress.pane.selectedSession!,
+            status: sessionStatus,
+            hasActiveSubagentRun,
+          },
+        },
+      },
+    });
+    const button = view.button(/Compare inputs/);
+    expect(button.getAttribute("aria-label")).toContain(label);
+    expect(button.getAttribute("title")).toContain(label);
+    expect(button.querySelector(".activity-pill__spinner") !== null).toBe(spinning);
+    expect(button.querySelector(".activity-pill__spinner--running") !== null).toBe(spinning);
+  }
+});
+
 it("retains the goal action while approval hides subagent activity, then restores it", () => {
   const onGoal = vi.fn();
   const onSubagents = vi.fn();
   const view = mountPills({
-    goal: { value: goal, executionConfirmed: false, onOpen: onGoal },
+    goal: { value: goal, onOpen: onGoal },
     subagents: {
       activities: [
         {

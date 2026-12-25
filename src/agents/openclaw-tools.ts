@@ -8,6 +8,7 @@ import { getRuntimeConfig, selectApplicableRuntimeConfig } from "../config/confi
 import { resolveControlUiSessionLinkBase } from "../config/control-ui-link-base.js";
 import { isTerminalConfigEnabled } from "../gateway/terminal/enabled.js";
 import { isEmbeddedMode } from "../infra/embedded-mode.js";
+import { gatewaySubsystems } from "../infra/gateway-subsystems.js";
 import { resolveWidgetPresenters } from "../plugins/widget-presenters.js";
 import { getActiveSecretsRuntimeConfigSnapshot } from "../secrets/runtime-state.js";
 import { getActiveRuntimeWebToolsMetadataFromState } from "../secrets/runtime-web-tools-state.js";
@@ -84,7 +85,10 @@ import {
 } from "./tools/goal-tools.js";
 import { createImageGenerateTool } from "./tools/image-generate-tool.js";
 import { createImageTool } from "./tools/image-tool.js";
-import { callAgentToolGatewayRequest } from "./tools/in-process-gateway.js";
+import {
+  callAgentToolGatewayRequest,
+  getInProcessGatewayToolContext,
+} from "./tools/in-process-gateway.js";
 import { createInstalledSkillTools } from "./tools/installed-skill-tools.js";
 import { createMessageTool, createMessageToolAsync } from "./tools/message-tool-execution.js";
 import { createMobileUiTool } from "./tools/mobile-ui-tool.js";
@@ -323,6 +327,7 @@ function* createOpenClawToolsSteps(
     requesterRunSessionKey: trimmedRunSessionKey,
     requesterAgentId: sessionAgentId,
     requesterOrigin: widgetDeliveryContext,
+    inputProvenance: options.inputProvenance ?? options.recordedInputProvenance,
     workspaceDir,
     sandbox,
   };
@@ -420,15 +425,19 @@ function* createOpenClawToolsSteps(
         },
       })[0] ?? null);
   options?.recordToolPrepStage?.("openclaw-tools:message-tool");
-  const nodesToolBase = createNodesTool({
-    ...options,
-    agentId: sessionAgentId,
-    agentSessionKey: requesterSessionKey,
-  });
-  const nodesTool = applyNodesToolWorkspaceGuard(nodesToolBase, {
-    ...options,
-    workspaceDir,
-  });
+  const nodesTool = gatewaySubsystems.nodes
+    ? applyNodesToolWorkspaceGuard(
+        createNodesTool({
+          ...options,
+          agentId: sessionAgentId,
+          agentSessionKey: requesterSessionKey,
+        }),
+        {
+          ...options,
+          workspaceDir,
+        },
+      )
+    : null;
   options?.recordToolPrepStage?.("openclaw-tools:nodes-tool");
   const embedded = isEmbeddedMode();
   const headlessUiUnavailable = embedded || options?.oneShotCliRun === true;
@@ -448,7 +457,10 @@ function* createOpenClawToolsSteps(
     inlineWidgetClientAvailable &&
     options?.clientCaps?.includes("inline-widgets") !== true;
   const { sessionReadAgentOnly } = resolveSessionReadInvocationPolicy(options);
+  const inventoryScan = options?.toolBindings?.knowledge_conversation_scan;
+  const compactList = options?.toolBindings?.knowledge_conversation_compact;
   const historyAfter = options?.toolBindings?.knowledge_conversation_history_after;
+  const recoveryExhausted = options?.toolBindings?.knowledge_conversation_exhausted;
   const recoverBoundary = options?.toolBindings?.knowledge_conversation_recover_boundary;
   const sessionLookupToolOptions = {
     agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,
@@ -512,7 +524,7 @@ function* createOpenClawToolsSteps(
       ? []
       : [
           nodesTool,
-          createMobileUiTool({ idempotencyScope: options?.runId }),
+          gatewaySubsystems.nodes ? createMobileUiTool({ idempotencyScope: options?.runId }) : null,
           options?.modelHasVision === false || options?.computerTransport === null
             ? null
             : createComputerTool({
@@ -551,6 +563,7 @@ function* createOpenClawToolsSteps(
                 agentId: sessionAgentId,
                 githubIdentitySettingsAvailable:
                   options?.clientCaps?.includes("ui-agent-github-settings") === true,
+                clientCaps: options.listingClientCaps,
               }),
           resolvedConfig?.gateway?.controlUi?.enabled === false ? null : createThemeTool(),
           ...(options?.sandboxed
@@ -563,7 +576,9 @@ function* createOpenClawToolsSteps(
                       agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,
                     })
                   : null,
-                ...(headlessUiUnavailable ? [] : createAvailablePortalTools(options)),
+                ...(headlessUiUnavailable || !gatewaySubsystems.portals
+                  ? []
+                  : createAvailablePortalTools(options)),
               ]),
         ]),
     ...(!embedded &&
@@ -676,6 +691,9 @@ function* createOpenClawToolsSteps(
       return refusal ? gateAgentToolExecution(tool, refusal) : tool;
     }),
     createSessionsListTool({
+      inventoryScan:
+        typeof inventoryScan === "function" ? (...args) => inventoryScan(...args) : undefined,
+      compact: typeof compactList === "function" ? (page) => compactList(page) === true : undefined,
       ...sessionLookupToolOptions,
       requesterAgentIdOverride: sessionAgentId,
       requesterProfileId: options?.gatewayUiCommandTarget?.profileId,
@@ -686,12 +704,18 @@ function* createOpenClawToolsSteps(
     }),
     createSessionsHistoryTool({
       ...sessionLookupToolOptions,
+      modelContextWindowTokens: options?.modelContextWindowTokens,
+      getToolResultMaxBytes: options?.getToolResultMaxBytes,
       ...(sessionReadAgentOnly && typeof historyAfter === "function"
         ? {
+            recoveryExhausted:
+              typeof recoveryExhausted === "function"
+                ? (key: string, offset: number) => recoveryExhausted(key, offset)
+                : undefined,
             recoverBoundary: (key: string, offset: number) =>
               typeof recoverBoundary === "function" && recoverBoundary(key, offset) === true,
-            historyAfter: (key: string) => {
-              const stamp: unknown = historyAfter(key);
+            historyAfter: (key: string, result: object) => {
+              const stamp: unknown = historyAfter(key, result);
               return typeof stamp === "number" ? stamp : undefined;
             },
           }
@@ -713,6 +737,9 @@ function* createOpenClawToolsSteps(
     ...swarmToolGroups.agentsWait,
     createSessionsYieldTool({
       ...options,
+      orchestrator:
+        !options?.requesterIsSubagent &&
+        getInProcessGatewayToolContext()?.startupRequiredAgentId === sessionAgentId,
       claimYield: createRequesterYieldCallback({
         ...options,
         requesterSessionKey,

@@ -3,9 +3,16 @@ import { expect, it } from "vitest";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { loadPluginManifest } from "../../plugins/manifest.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
-import { resolveModelProviderCapabilities } from "./model-provider-capabilities.js";
+import {
+  resolveProviderChannelLoginChoice,
+  resolveModelProviderCapabilities,
+} from "../../plugins/provider-login-options.js";
 
-function bundledCapabilities(pluginIds: string[], config: OpenClawConfig) {
+function bundledLookup(
+  pluginIds: string[],
+  config: OpenClawConfig,
+  providerAuthAliases?: Record<string, string>,
+) {
   const metadataSnapshot = createPluginMetadataSnapshotFixture({
     plugins: pluginIds.map((pluginId) => {
       const rootDir = path.resolve("extensions", pluginId);
@@ -19,15 +26,16 @@ function bundledCapabilities(pluginIds: string[], config: OpenClawConfig) {
         rootDir,
         origin: "bundled" as const,
         providers: manifest.providers,
+        providerAuthAliases: providerAuthAliases ?? manifest.providerAuthAliases,
         providerAuthChoices: manifest.providerAuthChoices,
       };
     }),
   });
-  return resolveModelProviderCapabilities({
-    config,
-    metadataSnapshot,
-    workspaceDir: path.resolve("workspace-fixture"),
-  }).capabilities;
+  return { config, metadataSnapshot, workspaceDir: path.resolve("workspace-fixture") };
+}
+
+function bundledCapabilities(pluginIds: string[], config: OpenClawConfig) {
+  return resolveModelProviderCapabilities(bundledLookup(pluginIds, config)).capabilities;
 }
 
 it("offers Meta API keys and Muse device sign-in before the Muse runtime is installed or enabled", () => {
@@ -63,8 +71,52 @@ it("tells the catalog which providers share a manifest group", () => {
   expect(groupOf("minimax-portal")).toBe("minimax");
 });
 
+it("offers each Qwen plan and region instead of an unqualified key", () => {
+  const capabilities = bundledCapabilities(["qwen"], {});
+  expect(capabilities.map((entry) => entry.quickApiKeySetup)).toEqual([false, false]);
+  expect(capabilities.flatMap((entry) => entry.loginOptions?.map((option) => option.id))).toEqual([
+    "qwen/qwen-api-key",
+    "qwen/qwen-api-key-cn",
+    "qwen/qwen-standard-api-key-cn",
+    "qwen/qwen-standard-api-key",
+    "qwen/qwen-token-plan-cn",
+    "qwen/qwen-token-plan",
+  ]);
+});
+
+it.each([
+  [undefined, false, true],
+  ["qwen", false, false],
+  ["qwen", true, false],
+  ["qwen-token-plan", true, true],
+] as const)("routes Qwen setup with endpoint %s and alias %s", (endpoint, aliased, inCatalog) => {
+  const id = aliased ? "qwen/qwen-token-plan-cn" : "qwen/qwen-standard-api-key-cn";
+  const lookup = bundledLookup(
+    ["qwen"],
+    endpoint
+      ? {
+          models: {
+            providers: { [endpoint]: { baseUrl: "https://example.test/qwen", models: [] } },
+          },
+        }
+      : {},
+    aliased ? { "qwen-token-plan": "qwen" } : undefined,
+  );
+  const options = resolveModelProviderCapabilities(lookup).capabilities.flatMap(
+    (entry) => entry.loginOptions ?? [],
+  );
+  expect(options.some((option) => option.id === id)).toBe(inCatalog);
+  const login = resolveProviderChannelLoginChoice(id, lookup, "handoff");
+  expect(login).toMatchObject({ status: "resolved", choice: { mode: "setup" } });
+  expect(login.status === "resolved" && Boolean(login.choice.appSetupWizardOnly)).toBe(!inCatalog);
+});
+
 it("offers llmman a quick API-key setup", () => {
-  expect(bundledCapabilities(["llmman"], {})).toMatchObject([
+  const lookup = bundledLookup(["llmman"], {});
+  const login = resolveProviderChannelLoginChoice("llmman/llmman-api-key", lookup, "handoff");
+  expect(login).toMatchObject({ status: "resolved", choice: { mode: "setup" } });
+  expect(login).not.toMatchObject({ choice: { appSetupWizardOnly: true } });
+  expect(resolveModelProviderCapabilities(lookup).capabilities).toMatchObject([
     { provider: "llmman", apiKeySupported: true, quickApiKeySetup: true },
   ]);
 });

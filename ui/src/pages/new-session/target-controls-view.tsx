@@ -5,7 +5,6 @@ import type { PopoverHandle } from "../../components/solid/popover.tsx";
 import { registerNewSessionSetupEnglish } from "../../i18n/locales/en-new-session-setup.ts";
 import { normalizeAgentTargetLabel } from "../../lib/agents/display.ts";
 import { t } from "../../lib/reactive/i18n.ts";
-import { liveValue } from "../../lib/reactive/live-value.ts";
 import { normalizeAgentId } from "../../lib/sessions/session-key.ts";
 import * as catalog from "./catalog-target.ts";
 import { CheckoutChip } from "./checkout-chip.tsx";
@@ -14,7 +13,7 @@ import "../../components/agent-select-registration.ts";
 import { resolveProjectChip } from "./project-chip.ts";
 import { ProjectChip } from "./project-chip.tsx";
 import type { AgentSelectOptions, NewSessionPlaceControlsOptions } from "./target-controls.ts";
-import { NewSessionTerminalHost } from "./terminal-start-view.tsx";
+import { NewSessionTerminalHostChip } from "./terminal-start-view.tsx";
 import { draftWhereChipParams, resolveWhereChip } from "./where-chip.ts";
 import { WhereChip } from "./where-chip.tsx";
 
@@ -124,21 +123,20 @@ export function NewSessionPlaceControls(props: {
   ref?: (elements: () => readonly HTMLElement[]) => void;
 }) {
   let required: HTMLSpanElement | undefined;
-  let terminal: HTMLElement | undefined;
+  let terminalStatus: HTMLElement | undefined;
   let where: PopoverHandle | undefined;
   let workspace: HTMLDivElement | undefined;
   onSettled(() => {
     props.ref?.(() =>
       [
         required,
-        terminal,
+        terminalStatus,
         where?.overlay.trigger?.parentElement ?? undefined,
         where?.overlay.surface,
         workspace,
       ].filter((element): element is HTMLElement => element?.isConnected === true),
     );
   });
-  const folderValue = liveValue(() => props.params.place.folder);
   const view = createMemo(() => {
     const { context, data, gateway, place } = props.params;
     const browser = place.browser;
@@ -197,15 +195,13 @@ export function NewSessionPlaceControls(props: {
       ) : (
         <>
           {view().nativeTerminal ? (
-            <NewSessionTerminalHost
-              ref={(element) => {
-                terminal = element;
+            <NewSessionTerminalHostChip
+              params={props.params}
+              statusRef={(element) => {
+                terminalStatus = element;
               }}
-              params={{
-                hosts: props.params.data?.terminalHosts,
-                hostId: props.params.place.terminalHostId,
-                submitting: props.params.submitting,
-                onSelect: (hostId) => props.params.place.selectTerminalHost(hostId),
+              ref={(handle) => {
+                where = handle;
               }}
             />
           ) : (
@@ -223,23 +219,13 @@ export function NewSessionPlaceControls(props: {
             }}
             class="new-session-page__workspace"
           >
-            {props.params.place.execNode ? null : props.params.place.hostedEnvironment ? (
+            {props.params.place.hostedEnvironment ? (
               <span
                 class="new-session-page__select new-session-page__hosted-workspace"
                 title={t("newSession.hostedHint")}
               >
                 {t("newSession.hostedWorkspace")}
               </span>
-            ) : view().nativeTerminal && props.params.place.terminalOnNode ? (
-              <label class="new-session-page__select new-session-page__menu-field">
-                <span>{t("newSession.terminalNodeFolder")}</span>
-                <input
-                  aria-label={t("newSession.terminalNodeFolder")}
-                  ref={folderValue}
-                  disabled={props.params.submitting}
-                  onInput={(event) => props.params.place.applyFolder(event.currentTarget.value)}
-                />
-              </label>
             ) : (
               <ProjectChip
                 params={props.params}
@@ -249,8 +235,7 @@ export function NewSessionPlaceControls(props: {
                 focus={view().browser.projectFocus}
               />
             )}
-            {!props.params.place.execNode &&
-            (view().checkoutPending || props.params.place.checkoutVisible) &&
+            {(view().checkoutPending || props.params.place.checkoutVisible) &&
             !(view().nativeTerminal && props.params.place.terminalOnNode) ? (
               view().checkoutPending || props.params.place.repositoryState.checkoutPending ? (
                 <CheckoutLoadingRow />

@@ -12,6 +12,7 @@ import {
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { gatewayWithRole } from "../operator-role.test-support.js";
 import { createRequestGate } from "../server-methods.request-gate.test-support.js";
 import { gatewayConnect, gatewayProfile } from "../server/client-fixtures.test-support.js";
 import { bindSessionRowProjection } from "../session-row-projection-access.js";
@@ -202,18 +203,11 @@ it.each(["commands.list", "skills.status"] as const)(
               policy: () =>
                 setConfig({
                   ...cfg,
-                  gateway: {
-                    roles: {
-                      default: "blocked",
-                      definitions: {
-                        blocked: {
-                          sessions: { others: "none" },
-                          agents: "*",
-                          scopes: ["operator.read", "operator.write"],
-                        },
-                      },
-                    },
-                  },
+                  gateway: gatewayWithRole("blocked", {
+                    sessions: { others: "none" },
+                    agents: "*",
+                    scopes: ["operator.read", "operator.write"],
+                  }),
                 }),
               session: () => {
                 replaceSessionEntrySync(scope, {

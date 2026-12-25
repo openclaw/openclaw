@@ -45,6 +45,7 @@ import { runtimeProcessEntrypoints } from "./runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
 import { resolvePreferredOpenClawTmpDir } from "./tmp-openclaw-dir.js";
 import { createWorkerMutationAuthority } from "./worker-mutation-authority.js";
+import { tryAcquireWorkerComputePermits } from "./worker-task-capacity.js";
 import {
   WorkerTaskError,
   createOwnedWorkerTaskPool,
@@ -418,6 +419,8 @@ async function executeOperation(
   let outcome: "returned" | "threw" = "threw";
   const hostWork = new Set<Promise<WorkerTaskResponse>>();
   const temporaryDirectories = new Set<string>();
+  const computeGrants = new Map<number, () => void>();
+  let computeGrantSequence = 0;
   const hostErrors = new Map<number, unknown>();
   let cleanupFailure: Error | undefined;
   let errorSequence = 0;
@@ -568,6 +571,21 @@ async function executeOperation(
         );
         temporaryDirectories.add(directory);
         result = directory;
+      } else if (effect.type === "compute.acquire") {
+        const grant = tryAcquireWorkerComputePermits(effect.input.requested);
+        if (grant.count > 0) {
+          const grantId = ++computeGrantSequence;
+          computeGrants.set(grantId, grant.release);
+          result = { grantId, granted: grant.count };
+        } else {
+          result = { grantId: 0, granted: 0 };
+        }
+      } else if (effect.type === "compute.release") {
+        const release = computeGrants.get(effect.input.grantId);
+        if (release) {
+          computeGrants.delete(effect.input.grantId);
+          release();
+        }
       } else if (effect.type === "workspace.inventory.write") {
         if (!options.onInventoryChunk) {
           throw new Error("Workspace inventory has no active output owner");
@@ -695,6 +713,10 @@ async function executeOperation(
     authority?.throwIfRefused();
     throw error;
   } finally {
+    for (const release of computeGrants.values()) {
+      release();
+    }
+    computeGrants.clear();
     authority?.dispose();
     let cleanupSucceeded = false;
     try {

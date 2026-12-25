@@ -1,6 +1,7 @@
 import type { SqliteWalHealth } from "../../infra/sqlite-wal-checkpoint.js";
 import type {
   SessionEntrySummary,
+  SessionTranscriptVisibleMessageDeltaLimits,
   TranscriptEvent,
   TranscriptMessageAppendResult,
 } from "./session-accessor.types.js";
@@ -38,16 +39,26 @@ export type TranscriptEventAppendResult =
   | { appended: false }
   | { appended: true; effectiveParentId?: string | null };
 
+export type VisibleMessageDeltaReadOptions = SessionTranscriptVisibleMessageDeltaLimits & {
+  projection?: "touched-files";
+};
+
 export type TranscriptEventReadOptions = {
   beforeEventSeq?: number;
   afterEventSeq?: number;
-  projection?: "reset-boundary";
+  projection?: "reset-boundary" | "reset-navigation" | "reset-tail";
   maxEventBytes?: number;
 };
 
 export type CacheTtlProjectionPrefix = Readonly<{
   anchorIds: readonly string[];
   entries: readonly Readonly<Record<string, unknown>>[];
+}>;
+
+/** A superseded system-prompt checkpoint the bounded read left out; `event` carries navigation only. */
+type SkippedPromptCheckpoint = Readonly<{
+  rawSeq: number;
+  event: TranscriptEvent;
 }>;
 
 export type SessionTranscriptBoundedActiveContext = {
@@ -65,7 +76,10 @@ export type SessionTranscriptBoundedActiveContext = {
   transcriptMutationAt: number | null;
   truncated: boolean;
   omittedAfterBoundary?: true;
+  /** The read omitted nothing except `skippedPromptCheckpoints`. */
   completeActivePath?: true;
+  requiresFullFork?: true;
+  skippedPromptCheckpoints?: readonly SkippedPromptCheckpoint[];
 };
 
 export type CanonicalSessionValidationResult = {

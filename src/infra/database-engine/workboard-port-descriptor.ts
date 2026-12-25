@@ -8,7 +8,7 @@ import type { DatabaseEngineInput } from "./types.js";
 import metadata from "./workboard-port.generated.json" with { type: "json" };
 
 export async function loadDescriptor(sourceVersion = metadata.version): Promise<PortDescriptor> {
-  if (sourceVersion !== metadata.version && sourceVersion !== 3) {
+  if (sourceVersion !== metadata.version && sourceVersion !== 4 && sourceVersion !== 3) {
     throw new DatabasePortDataError(
       `Missing workboard PostgreSQL backup descriptor for version ${sourceVersion}`,
     );
@@ -38,5 +38,23 @@ export async function loadDescriptor(sourceVersion = metadata.version): Promise<
   if (sourceVersion === metadata.version) {
     return descriptor;
   }
-  return historicalIndexOrderingPort(descriptor, sourceVersion, postgres);
+  const previous = api.version4;
+  const split = previous.postgres.indexOf("CREATE INDEX");
+  const tables = metadata.tables.map((table) => {
+    const columns = table.columns.filter((column) => !column.name.endsWith("session_key_lookup"));
+    return { ...table, columns, indexes: table.indexes - (table.columns.length - columns.length) };
+  });
+  return historicalIndexOrderingPort(
+    {
+      ...descriptor,
+      tables,
+      sqlite: previous.sqlite,
+      preData: previous.postgres.slice(0, split),
+      postData: previous.postgres.slice(split),
+      expectedCatalog: expectedPostgresCatalog({ ...metadata, tables }),
+    },
+    sourceVersion,
+    previous.postgres,
+    sourceVersion === 4 ? "current" : "sqlite",
+  );
 }

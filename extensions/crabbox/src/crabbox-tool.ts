@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { isStringArray } from "openclaw/plugin-sdk/collection-input-runtime";
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { asSafeIntegerInRange } from "openclaw/plugin-sdk/number-runtime";
 import { readPositiveIntegerParam, readStringParam } from "openclaw/plugin-sdk/param-readers";
 import type {
   AnyAgentTool,
@@ -9,7 +10,17 @@ import type {
   WorkerMachineOption,
 } from "openclaw/plugin-sdk/plugin-entry";
 import type { SpawnResult } from "openclaw/plugin-sdk/process-runtime";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { textResult } from "openclaw/plugin-sdk/tool-results";
+
+const READ_TIMEOUT_MS = 30_000;
+const CREATE_TIMEOUT_MS = 20 * 60_000;
+const STOP_TIMEOUT_MS = 10 * 60_000;
+const MAX_COMMAND_TIMEOUT_MS = 600_000;
+
+function commandGatewayTimeoutMs(timeoutMs?: number): number {
+  return 30 * 60_000 + (timeoutMs ?? 120_000) + 15_000;
+}
 
 type CrabboxEnvironment = {
   id: string;
@@ -103,7 +114,7 @@ const CRABBOX_TOOL_PARAMETERS = {
     timeoutMs: {
       type: "integer",
       minimum: 1,
-      maximum: 600000,
+      maximum: MAX_COMMAND_TIMEOUT_MS,
       description: "exec: foreground command timeout.",
     },
     background: {
@@ -151,6 +162,23 @@ export function createCrabboxTool({ context, gateway }: CrabboxToolOptions): Any
   return {
     name: "crabbox",
     label: "Crabbox",
+    getExecutionTimeoutMs(rawArgs) {
+      if (!isRecord(rawArgs)) {
+        return undefined;
+      }
+      if (rawArgs.action === "create") {
+        return READ_TIMEOUT_MS + CREATE_TIMEOUT_MS;
+      }
+      if (rawArgs.action === "stop") {
+        return STOP_TIMEOUT_MS;
+      }
+      if (rawArgs.action === "exec") {
+        return commandGatewayTimeoutMs(
+          asSafeIntegerInRange(rawArgs.timeoutMs, { min: 1, max: MAX_COMMAND_TIMEOUT_MS }),
+        );
+      }
+      return undefined;
+    },
     description:
       "Create and use a temporary Crabbox attached to this conversation while keeping the agent and its main workspace in place. profiles lists configured machines and desktop capability; create reuses the current attachment. For open-and-show requests, pass presentation=desktop for native apps or portal for web apps to open the sidebar during provisioning. exec runs commands there, with background=true for persistent apps and servers. Inspect/stop owned processes or stop the entire box. Desktop-enabled profiles support native app viewing and computer use. Read the crabbox-apps skill for the complete workflow.",
     parameters: CRABBOX_TOOL_PARAMETERS,
@@ -222,7 +250,11 @@ export function createCrabboxTool({ context, gateway }: CrabboxToolOptions): Any
         reportProgress("Requesting a Crabbox for this conversation (create or reuse)…");
         const status = await gateway.request<{
           attachment: { environmentId: string } | null;
-        }>("environments.session.status", {}, { timeoutMs: 30_000, scopes: ["operator.read"] });
+        }>(
+          "environments.session.status",
+          {},
+          { timeoutMs: READ_TIMEOUT_MS, scopes: ["operator.read"] },
+        );
         const result = await gateway.request<{
           attachment: CrabboxAttachment;
           environment: CrabboxEnvironment;
@@ -236,7 +268,7 @@ export function createCrabboxTool({ context, gateway }: CrabboxToolOptions): Any
             ...(machineClass ? { machineClass } : {}),
             ...(presentation ? { presentation } : {}),
           },
-          { timeoutMs: 20 * 60_000, scopes: ["operator.admin"] },
+          { timeoutMs: CREATE_TIMEOUT_MS, scopes: ["operator.admin"] },
         );
         return textResult(
           `${result.reused ? "Reusing" : "Created"} Crabbox ${result.attachment.environmentId}.\n${crabboxEnvironmentText(result.environment)}`,
@@ -264,7 +296,7 @@ export function createCrabboxTool({ context, gateway }: CrabboxToolOptions): Any
         const result = await gateway.request<{ stopped: true; environment?: CrabboxEnvironment }>(
           "environments.session.destroy",
           target,
-          { timeoutMs: 10 * 60_000, scopes: ["operator.admin"] },
+          { timeoutMs: STOP_TIMEOUT_MS, scopes: ["operator.admin"] },
         );
         return textResult(
           result.environment
@@ -279,7 +311,9 @@ export function createCrabboxTool({ context, gateway }: CrabboxToolOptions): Any
           throw new Error("argv must be a non-empty array of strings");
         }
         const input = readStringParam(params, "input", { trim: false, allowEmpty: true });
-        const timeoutMs = readPositiveIntegerParam(params, "timeoutMs", { max: 600_000 });
+        const timeoutMs = readPositiveIntegerParam(params, "timeoutMs", {
+          max: MAX_COMMAND_TIMEOUT_MS,
+        });
         if (params.background !== undefined && typeof params.background !== "boolean") {
           throw new Error("background must be a boolean");
         }
@@ -303,7 +337,7 @@ export function createCrabboxTool({ context, gateway }: CrabboxToolOptions): Any
                 ...(processId ? { processId } : {}),
               },
               {
-                timeoutMs: 30 * 60_000 + (timeoutMs ?? 120_000) + 15_000,
+                timeoutMs: commandGatewayTimeoutMs(timeoutMs),
                 scopes: ["operator.admin"],
               },
             ),

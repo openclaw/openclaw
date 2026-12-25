@@ -358,6 +358,12 @@ class WearChatEventFlowTest {
       flow.clickAppAction("Retry")
       flow.idle()
       assertEquals(originalKey, flow.state.selectedSession?.key)
+      flow.emit("delta", text = "Still working", sessionKey = originalKey)
+      flow.dropTerminal("completedRunId")
+      flow.vm.refreshFromControls()
+      flow.idle()
+      assertEquals(originalKey, flow.state.selectedSession?.key)
+      assertFalse(flow.state.hasActiveStream)
       flow.vm.refreshFromControls()
       flow.idle()
       assertEquals("agent:other:phone", flow.state.selectedSession?.key)
@@ -1250,6 +1256,8 @@ class WearChatEventFlowTest {
     }
 
   @Test
+  @Config(qualifiers = "en-rUS-w227dp-h227dp-round-xhdpi")
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
   fun lostTerminalWithoutAssistantTextAllowsFollowUpInSameChat() {
     val terminals =
       listOf(
@@ -1259,8 +1267,10 @@ class WearChatEventFlowTest {
       )
     for ((field, outcome) in terminals) {
       withFlow { flow ->
+        flow.observeApp(initialPage = WearHomePage.Controls)
         flow.historyTerminal = field to "earlier-run"
         flow.send()
+        flow.emit("delta", text = "Still working")
         assertEquals(flow.runId, flow.state.pendingReply?.runId)
         flow.historyMessages = """[{"role":"user","content":"Hello","idempotencyKey":"${flow.runId}:user"}]"""
         flow.dropTerminal(field)
@@ -1268,7 +1278,12 @@ class WearChatEventFlowTest {
           flow.abortAccepted = false
           flow.vm.abort()
         } else {
-          flow.vm.refresh()
+          flow.scrollAppTo(8)
+          assertFalse(
+            "Refresh must remain available to reconcile a missing terminal",
+            SemanticsProperties.Disabled in flow.appAction("Refresh").config,
+          )
+          flow.clickAppAction("Refresh")
         }
         flow.idle()
         assertEquals(listOf("Hello"), flow.state.messages.map { it.text })
@@ -1518,6 +1533,52 @@ class WearChatEventFlowTest {
       assertNull("The owned assistant exists even when it is not the latest transcript entry", flow.state.pendingReply)
       assertEquals(listOf("Owned reply"), flow.completedReplies.map { it?.text })
     }
+
+  @Test
+  fun refreshRetiresConsumedReplyAfterALaterTurnWithoutConfirmingItsText() {
+    for (uncertain in listOf(false, true)) {
+      withFlow { flow ->
+        flow.supportsInputReceipts = true
+        flow.vm.refresh()
+        flow.idle()
+        flow.sendFails = uncertain
+        flow.send()
+        val ownRun = flow.runId
+        flow.observeReplyCompletion()
+        flow.historyMessages = """[{"role":"assistant","content":"Later phone reply","idempotencyKey":"later-run"}]"""
+        flow.historyTerminal = "completedRunId" to "later-run"
+        flow.vm.refresh()
+        flow.idle()
+        assertNotNull("A different terminal alone cannot settle an unconsumed input", flow.state.pendingReply)
+
+        flow.historyResolvedInputRunId = ownRun
+        flow.historyGate = CompletableDeferred()
+        flow.vm.refresh()
+        flow.idle()
+        flow.emit("delta", eventRunId = null, text = "New live reply")
+        flow.historyGate?.complete(Unit)
+        flow.idle()
+        assertFalse("A live event during Refresh keeps sending blocked", flow.state.canSubmitReply)
+        assertTrue(flow.completedReplies.isEmpty())
+        flow.vm.refresh()
+        flow.idle()
+        if (uncertain) {
+          assertEquals(ownRun, flow.state.pendingReply?.runId)
+          assertTrue(flow.completedReplies.isEmpty())
+          flow.sendFails = false
+          flow.send()
+          assertEquals("Uncertain delivery keeps the original retry identity", listOf(ownRun, ownRun), flow.sentRunIds)
+        }
+        assertNull(flow.state.pendingReply)
+        assertNull("The later reply does not establish the original outcome", flow.state.replyCompletion)
+        assertEquals("Release the wait without speaking the later reply", listOf<WearChatMessage?>(null), flow.completedReplies)
+        assertTrue(flow.vm.sendReply("Follow-up"))
+        flow.idle()
+        assertEquals("Follow-up", flow.sentMessages.last())
+        assertEquals("The follow-up starts new work, not another copy of the original", 2, flow.sentRunIds.distinct().size)
+      }
+    }
+  }
 
   @Test
   fun shorterNonemptyHistoryCannotSupersedeACompletedError() =
@@ -4200,6 +4261,8 @@ class WearChatEventFlowTest {
     var historyMessages = "[]"
     var historyRun: JsonObject? = null
     var historyTerminal: Pair<String, String>? = null
+    var supportsInputReceipts = false
+    var historyResolvedInputRunId: String? = null
     var historyGate: CompletableDeferred<Unit>? = null
     var historyFails = false
     var sendGate: CompletableDeferred<Unit>? = null
@@ -4297,14 +4360,17 @@ class WearChatEventFlowTest {
       idle()
     }
 
-    fun observeApp(autoSpeak: Boolean = false) {
+    fun observeApp(
+      autoSpeak: Boolean = false,
+      initialPage: WearHomePage = WearHomePage.Chat,
+    ) {
       val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup().visible()
       replyObserver = controller
       val speaker = WearReplySpeaker(app)
       val settings = WearSettingsStore(app)
       settings.writeAutoSpeak(autoSpeak)
       controller.get().setContent {
-        OpenClawWearApp(vm, settings, speaker)
+        OpenClawWearApp(vm, settings, speaker, initialPage = initialPage)
       }
       idle()
     }
@@ -4564,6 +4630,7 @@ class WearChatEventFlowTest {
                 put("activeSessionKey", "agent:main:proof")
                 val capabilities =
                   buildJsonArray {
+                    if (supportsInputReceipts) add("chat-history-input-receipt")
                     if (rejectAgentSelection || phoneActiveChat != null) add("agent-controls")
                     if (sessionSearchList != null) add("session-search-pagination")
                     if (offListSessionKey != null || rosterReportsActiveSession) {
@@ -4607,12 +4674,14 @@ class WearChatEventFlowTest {
 
           WearRpcMethod.ChatHistory -> {
             historyRequests += 1
+            if (!supportsInputReceipts) assertFalse("Older phones reject unknown history fields", "inputRunId" in request.params)
             val snapshot =
               buildJsonObject {
                 put("sessionKey", request.params.getValue("sessionKey"))
                 put("messages", Json.parseToJsonElement(historyMessages))
                 historyRun?.let { put("inFlightRun", it) }
                 historyTerminal?.let { (field, id) -> put(field, id) }
+                historyResolvedInputRunId?.takeIf { it == request.params["inputRunId"]?.jsonPrimitive?.content }?.let { put("resolvedInputRunId", it) }
               }
             historyGate?.await()
             snapshot

@@ -4,23 +4,13 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { join, resolve } from "node:path";
 import vm from "node:vm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import {
-  fixtureReceiptClientSource,
-  openFixtureReceiptChannel,
-  type FixtureReceiptChannel,
-} from "../helpers/fixture-receipts.js";
+import { fixtureReceiptClientSource, useFixtureReceipts } from "../helpers/fixture-receipts.js";
 import { withinTest } from "../helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { expectStatus, readJson, writeJson } from "./upgrade-survivor-io.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-let receipts: FixtureReceiptChannel;
-beforeAll(async () => {
-  receipts = await openFixtureReceiptChannel();
-});
-afterAll(async () => {
-  await receipts.close();
-});
+const getReceipts = useFixtureReceipts(beforeAll, afterAll, "required");
 const owner = resolve("scripts/e2e/lib/upgrade-survivor/update-restart-auth.sh");
 function fixture() {
   const home = tempDirs.make("survivor-stop-policy-");
@@ -411,7 +401,7 @@ describe.skipIf(process.platform === "win32")("survivor loaded stop policy", () 
       const runtime = () => readJson(runtimeFile);
       writeFileSync(
         program,
-        `${fixtureReceiptClientSource(receipts.endpoint)}
+        `${fixtureReceiptClientSource(getReceipts().endpoint)}
 import fs from "node:fs";
 process.on("SIGTERM", () => ${removed ? "{}" : "process.exit(0)"});
 fs.writeFileSync(${JSON.stringify(ready)}, String(process.pid));
@@ -421,7 +411,7 @@ sendReceipt(${JSON.stringify(ready)}, "ready"); setInterval(() => {}, 1000);`,
       try {
         const started = f.systemctl("start", "openclaw-gateway.service");
         expectStatus(started);
-        await withinTest(receipts.waitFor(ready, "ready"), signal);
+        await withinTest(getReceipts().waitFor(ready, "ready"), signal);
         const pid = Number(readFileSync(ready, "utf8"));
         if (removed) {
           rmSync(f.unit);

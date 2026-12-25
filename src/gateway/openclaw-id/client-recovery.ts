@@ -11,6 +11,9 @@ import {
   type ClientRecoveryRequest,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 
+const OWNER_APPROVAL_MS = 30 * 60_000;
+const ENROLLMENT_MS = 5 * 60_000;
+
 type Binding = Pick<ClientRecoveryRequest, "clawId" | "generation" | "rootPin" | "bindingDigest">;
 type Grant = Pick<ClientRecoveryRequest, "accountId" | "role" | "grantId" | "scopeDigest">;
 export type RecoveryAuthority = {
@@ -92,7 +95,7 @@ export function prepareClientRecovery(
     method,
     operationId: askOwner ? `owner:${crypto.randomUUID()}` : crypto.randomUUID(),
     challenge: bytesToBase64url(randomBytes(32)),
-    expiresAtMs: Date.now() + 120_000,
+    expiresAtMs: Date.now() + (askOwner ? OWNER_APPROVAL_MS : ENROLLMENT_MS),
   };
   assertClientRecoveryRequest(request);
   return request;
@@ -105,9 +108,20 @@ function currentRequest({ authority, pending }: RecoveryAttempt) {
   if (!subject || !pending || pending.expiresAtMs <= Date.now()) {
     return null;
   }
-  const { keys, peerKey, method, operationId, challenge, expiresAtMs } = pending;
+  const {
+    keys,
+    peerKey,
+    method,
+    operationId,
+    challenge,
+    expiresAtMs,
+    predecessorRevision,
+    predecessorDigest,
+  } = pending;
   return isDeepStrictEqual(pending, {
     ...subject,
+    predecessorRevision,
+    predecessorDigest,
     keys,
     peerKey,
     method,

@@ -3,7 +3,12 @@ import {
   CONTROL_UI_RESERVED_ROUTE_SEGMENTS,
   isControlUiReservedRouteSegment,
 } from "@openclaw/session-url-contract";
-import { notFound, type RouteLocation, type RouterHistory } from "@openclaw/uirouter";
+import {
+  normalizeRouteBasePath,
+  notFound,
+  type RouteLocation,
+  type RouterHistory,
+} from "@openclaw/uirouter";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   agentRouteFromPath,
@@ -15,6 +20,7 @@ import {
   inferBasePathFromPathname,
   memoryTabFromPath,
   pathForMemoryTab,
+  pathForRoute,
   pathForAgentPanel,
   pathForTemplateCatalogEntry,
   pathForPluginSettings,
@@ -239,6 +245,15 @@ describe("Dynamic route startup bridge", () => {
     expect([...CONTROL_UI_RESERVED_ROUTE_SEGMENTS].toSorted()).toEqual(reservedRouteSegments);
     expect(reservedRouteSegments.every(isControlUiReservedRouteSegment)).toBe(true);
   });
+
+  it.each(["", "/", " ui/ ", "/portable/control/", "/ui//"])(
+    "matches the runtime router mount during startup for %j",
+    (basePath) => {
+      const pathname = `${normalizeRouteBasePath(basePath)}/new`;
+      expect(pathForRoute("new-session", basePath)).toBe(pathname);
+      expect(routeIdFromPath(`${pathname}/`, basePath)).toBe("new-session");
+    },
+  );
 
   it("matches mixed-case deep links exactly like the uirouter path key", () => {
     expect(routeIdFromPath("/Usage")).toBe("usage");

@@ -136,8 +136,14 @@ export function LabsPage() {
     const retired = lifetime.promise;
     const work = (async () => {
       try {
-        const patched = await runtimeConfig.patch({ raw, note: `labs: update ${featureId}` });
-        if (isCurrent() && !patched) {
+        let reported = false;
+        const patched = await runtimeConfig.patch(
+          { raw, note: `labs: update ${featureId}` },
+          () => {
+            reported = true;
+          },
+        );
+        if (isCurrent() && !patched && !reported) {
           throw new Error(runtimeConfig.state.lastError ?? t("labsPage.saveFailed"));
         }
       } finally {

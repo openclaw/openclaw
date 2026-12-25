@@ -1,8 +1,13 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
-import { createDeferred } from "../../../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  withinTest,
+} from "../../../../test/helpers/promise.js";
 import { SqliteWorkerError } from "../../../infra/sqlite-worker-contract.js";
 import { createCollectorLaunchCallbacks } from "../spawn/subagent-spawn-collector.js";
+import { restoreUncertainSubagentWrites } from "./subagent-registry-persistence.js";
 import {
   withQueuedRegistrationFixture,
   type QueuedRegistrationFixture,
@@ -42,6 +47,39 @@ function collector(
 }
 
 export function registerQueuedRegistrationClaimCases() {
+  it("resumes a waiting registration after a released kill claim loses its receipt", async ({
+    signal,
+  }) => {
+    await withQueuedRegistrationFixture(async (f) => {
+      await f.register();
+      const kill = killControls(f);
+      const claim = await kill.claim();
+      const settling = f.track(f.scope.settleFailedLaunch("launch failed"));
+      const releaseAck = f.holdNextWrite();
+      const releasing = f.track(kill.release(claim));
+      try {
+        await withinTest(
+          awaitGateBeforeSettlement(releaseAck.entered, releasing, "claim release did not commit"),
+          signal,
+        );
+        releaseAck.loseReceipt(
+          new SqliteWorkerError("release acknowledgement lost", "outcome-unknown"),
+        );
+        await expect(releasing).rejects.toMatchObject({ outcome: "unknown" });
+        await restoreUncertainSubagentWrites(f.runs);
+        await withinTest(settling, signal);
+        expect(f.current().execution.status).toBe("terminal");
+        expect(f.current().killIntent).toBeUndefined();
+        expect(f.writes).toBe(4);
+      } finally {
+        releaseAck.release();
+        await releasing.catch(() => {});
+        await restoreUncertainSubagentWrites(f.runs);
+        await settling.catch(() => {});
+      }
+    });
+  });
+
   it("waits outside row admission for released and reacquired kill claims before settlement", async () => {
     await withQueuedRegistrationFixture(async (f) => {
       await f.register();

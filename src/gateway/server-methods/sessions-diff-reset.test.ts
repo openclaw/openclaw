@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { prepareCommandSessionDiffBaseline } from "../../agents/command/session-preparation.js";
 import { updateRegistryWorktree } from "../../agents/worktrees/registry.js";
 import { finalizeInboundContext } from "../../auto-reply/reply/inbound-context.js";
@@ -14,10 +14,13 @@ import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.j
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
+import { dispatchAuthorizationRequest } from "../server-methods.authorization.test-support.js";
+import * as sessionFileWorkspace from "../session-file-workspace.js";
 import { performGatewaySessionReset } from "../session-reset-service.js";
 import { loadGatewaySessionEntryReadOnlyAsync } from "../session-utils-store.js";
 import { readLocalWorkspaceProjection } from "../worker-environments/local-workspace-store.test-support.js";
-import { loadSessionDiff } from "./sessions-diff.js";
+import { loadSessionDiff, sessionsDiffHandlers } from "./sessions-diff.js";
 import { initRepo, seedManagedReview } from "./sessions-diff.test-support.js";
 
 afterEach(() => resetPluginRuntimeStateForTest());
@@ -216,7 +219,7 @@ it.each([false, true])("shows no changes before the first turn (managed: %s)", a
     const commit = git("rev-parse", "HEAD");
     await fs.writeFile(path.join(repo, "before-session.txt"), "existing\n");
     const sessionKey = "agent:main:main";
-    const { sessionEntry } = await initSessionState({
+    const { sessionEntry, storePath } = await initSessionState({
       ctx: finalizeInboundContext({
         Body: "hello",
         ChatType: "direct",
@@ -245,6 +248,36 @@ it.each([false, true])("shows no changes before the first turn (managed: %s)", a
     if (worktree) {
       await updateRegistryWorktree(process.env, worktree.id, { removedAt: 0 });
       await expect(loadSessionDiff({ sessionKey })).rejects.toThrow("worktree was removed");
+      await updateRegistryWorktree(process.env, worktree.id, { removedAt: undefined });
     }
+    const prepareWorkspace = sessionFileWorkspace.prepareSessionFileWorkspace;
+    using preparation = vi.spyOn(sessionFileWorkspace, "prepareSessionFileWorkspace");
+    preparation.mockImplementationOnce(async (...args) => {
+      const workspace = await prepareWorkspace(...args);
+      await prepareCommandSessionDiffBaseline({
+        entry: { ...sessionEntry, ...(worktree ? { worktree, spawnedCwd: repo } : {}) },
+        agentId: "main",
+        sessionKey,
+        storePath,
+        cfg,
+        cwd: repo,
+        isNewSession: false,
+      });
+      await fs.writeFile(path.join(repo, "first-edit.txt"), "session edit\n");
+      return workspace;
+    });
+    const response = await dispatchAuthorizationRequest(
+      "sessions.diff",
+      { sessionKey },
+      {
+        client: null,
+        context: createDirectChatContext({ getRuntimeConfig: () => cfg }),
+        extraHandlers: sessionsDiffHandlers,
+      },
+    );
+    expect(response.mock.calls[0]?.[0]).toBe(true);
+    expect(response.mock.calls[0]?.[1]?.files.map((file: { path: string }) => file.path)).toEqual([
+      "first-edit.txt",
+    ]);
   });
 });

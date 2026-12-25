@@ -23,6 +23,7 @@ import type {
 import { createSessionTranscriptHeader } from "./transcript-header.js";
 import {
   isSessionTranscriptLeafControl,
+  relinkSelectedTranscriptEntry,
   scanSessionTranscriptTree,
   selectSessionTranscriptTreePathNodes,
   selectSessionTranscriptTreeTipNodes,
@@ -51,7 +52,6 @@ export type SessionMessageCutInPlacePlan =
   | {
       status: "prepared";
       leafEvent: TranscriptEvent;
-      leafTargetId: string | null;
       result: Extract<SessionMessageCutResult, { status: "created" }>;
     };
 
@@ -262,7 +262,6 @@ export function planInPlaceSessionMessageCut(
   }
   return {
     status: "prepared",
-    leafTargetId: repointTargetId,
     leafEvent: {
       type: "leaf",
       id: reader.allocateEventId(),
@@ -413,8 +412,10 @@ function readMessageCutEditorFields(message: Record<string, unknown> | undefined
   }
   const editorText = readMessageWorkContext(message)?.text ?? extractEditorText(message.content);
   const { attachments, incomplete } = extractEditorAttachments(message.content);
-  const media = asRecord(message["__openclaw"])?.media;
-  const editorMediaRefs = extractEditorMediaRefs(media);
+  const metadata = asRecord(message["__openclaw"]);
+  const media = metadata?.media;
+  const revision = asRecord(metadata?.chatSendRuntime)?.recordingRevision;
+  const editorMediaRefs = extractEditorMediaRefs(media, revision);
   return {
     ...(editorText ? { editorText } : {}),
     ...(attachments.length ? { editorAttachments: attachments } : {}),
@@ -447,11 +448,7 @@ function resolveForkPrefix(
   const prefix: TranscriptEvent[] = [];
   for (const node of activePath.slice(0, targetIndex)) {
     const entry = asRecord(node.entry);
-    prefix.push(
-      entry && entry.parentId !== node.parentId
-        ? { ...entry, parentId: node.parentId }
-        : node.entry,
-    );
+    prefix.push(entry ? relinkSelectedTranscriptEntry(entry, node.parentId) : node.entry);
   }
   return {
     status: "cut",
@@ -493,11 +490,14 @@ function extractEditorAttachments(content: unknown) {
   return { attachments, incomplete };
 }
 
-function extractEditorMediaRefs(media: unknown): SessionEditorMediaRef[] | undefined {
+function extractEditorMediaRefs(
+  media: unknown,
+  revision: unknown,
+): SessionEditorMediaRef[] | undefined {
   if (!Array.isArray(media)) {
     return undefined;
   }
-  const refs = media.flatMap((entry) => {
+  const refs = media.flatMap<SessionEditorMediaRef>((entry) => {
     const record = asRecord(entry);
     const mediaUrl = typeof record?.url === "string" ? record.url.trim() : undefined;
     const mediaPath =
@@ -515,7 +515,15 @@ function extractEditorMediaRefs(media: unknown): SessionEditorMediaRef[] | undef
             path: mediaPath,
             contentType,
             ...(typeof record?.fileName === "string" ? { fileName: record.fileName } : {}),
-            ...(record?.nativeAudio === true ? { nativeAudio: true as const } : {}),
+            ...(record?.origin === "file" || record?.origin === "paste"
+              ? { origin: record.origin }
+              : {}),
+            ...(record?.nativeAudio === true && record.audioUpload !== true
+              ? {
+                  nativeAudio: true as const,
+                  ...(typeof revision === "string" ? { recordingRevision: revision } : {}),
+                }
+              : {}),
           },
         ]
       : [];

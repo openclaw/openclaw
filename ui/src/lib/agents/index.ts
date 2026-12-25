@@ -326,10 +326,17 @@ export function createAgentCapability(gateway: AgentGateway) {
             }
           }
         };
-        const reply = hadList && nextClient && pendingReconnectReply(nextClient);
+        const reply = nextClient && pendingReconnectReply(nextClient);
         if (reply) {
           void reply.then((resume) => {
-            if (resume && state.client === nextClient && state.connected && !disposed) {
+            if (
+              resume &&
+              state.client === nextClient &&
+              state.connected &&
+              !disposed &&
+              presentationKey === nextPresentationKey &&
+              hasOperatorSelfReadAccess(gateway.snapshot.hello?.auth ?? null)
+            ) {
               refresh();
             }
           });

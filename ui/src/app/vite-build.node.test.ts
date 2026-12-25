@@ -144,10 +144,21 @@ afterEach(async () => {
 });
 
 it("keeps inline recovery executable and its DOM intact after document compaction", async () => {
-  const source = `<style>/* fallback */ h1 { color: rgb(255, 0, 0); }</style>
+  const source = `<head>
+    <title>  Keep title spacing  </title>
+    <style>/* fallback */ h1 { color: rgb(255, 0, 0); }</style>
+    </head><body>
     <h1>Still loading</h1><button>Retry</button>
     <p><span>Keep</span>
       <span>spacing</span></p><pre>  code\n  next</pre><textarea>  draft\n  next</textarea>
+    <svg><defs>
+      <linearGradient id="gradient">
+        <stop offset="0%" stop-color="red" />
+      </linearGradient>
+    </defs><g>
+      <circle r="1" />
+      <text>one <tspan> two </tspan> three</text>
+    </g></svg>
     <script data-cfasync="false">/* recovery */
       document.querySelector("button").addEventListener("click", function () {
         document.querySelector("h1").textContent = "Retrying";
@@ -158,6 +169,14 @@ it("keeps inline recovery executable and its DOM intact after document compactio
   const { html: compact } = await buildOutput(createConfig());
   const dom = new JSDOM(compact, { runScripts: "dangerously" });
   const { document } = dom.window;
+  expect(document.title).toBe("Keep title spacing");
+  expect(document.querySelector("title")?.textContent).toBe("  Keep title spacing  ");
+  expect(
+    [...document.head.childNodes]
+      .filter((node) => node.nodeType === dom.window.Node.TEXT_NODE)
+      .map((node) => node.textContent)
+      .join(""),
+  ).toBe("");
   expect(document.querySelector("h1")?.outerHTML).toBe("<h1>Still loading</h1>");
   expect(dom.window.getComputedStyle(document.querySelector("h1")!).color).toBe("rgb(255, 0, 0)");
   document.querySelector("button")!.click();
@@ -169,6 +188,7 @@ it("keeps inline recovery executable and its DOM intact after document compactio
   expect(document.querySelector("p")?.textContent).toBe("Keep spacing");
   expect(document.querySelector("pre")?.textContent).toBe("  code\n  next");
   expect(document.querySelector("textarea")?.value).toBe("  draft\n  next");
+  expect(document.querySelector("svg")?.textContent).toBe("one  two  three");
   dom.window.close();
 });
 
@@ -596,7 +616,7 @@ it("compresses small route boot modules while leaving deferred modules lazy", as
   await missingOutput(`${lazy.fileName}.br`);
 });
 
-it.each(["login", "saved transcript", "attachment"] as const)(
+it.each(["login", "saved transcript", "draft", "attachment"] as const)(
   "prepares %s assets offline without preloading the wrong modules",
   async (kind) => {
     const attachment = kind === "attachment";
@@ -604,6 +624,7 @@ it.each(["login", "saved transcript", "attachment"] as const)(
       {
         attachment: "components/app-sidebar.tsx",
         login: "components/login-gate-solid.tsx",
+        draft: "lib/chat/composer-draft-store.runtime.ts",
         "saved transcript": "lib/protocol-validators.generated/history-state.js",
       }[kind],
     );
@@ -925,7 +946,8 @@ it("consolidates shared boot without pulling in the chat route or optional panel
   };
   const repoRoot = new URL("../../..", import.meta.url).pathname.replace(/\/$/, "");
   expect(bootGroup.test(`${repoRoot}/ui/src/components/app-sidebar.tsx`)).toBe(true);
-  expect(bootGroup.test(`${repoRoot}/ui/src/lib/chat/composer-draft-store.runtime.ts`)).toBe(true);
+  expect(bootGroup.test(`${repoRoot}/ui/src/lib/chat/composer-draft-store.ts`)).toBe(true);
+  expect(bootGroup.test(`${repoRoot}/ui/src/lib/chat/composer-draft-store.runtime.ts`)).toBe(false);
   expect(
     bootGroup.test(`${repoRoot}/ui/src/components/app-sidebar-narration-subscriptions.ts`),
   ).toBe(true);

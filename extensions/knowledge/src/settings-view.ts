@@ -5,7 +5,7 @@ import { t } from "./i18n/index.js";
 import { loadVocabulary } from "./inspection-client.js";
 import { ontologyView } from "./ontology-view.js";
 import type { Page } from "./page-context.js";
-import { button, choice, el, human, label, time } from "./page-dom.js";
+import { button, choice, el, human, label, newRequestId, time } from "./page-dom.js";
 import { andList, recordsText } from "./store-entries.js";
 import { GRANT_SESSION_KEY, type StoreChange } from "./stores-contract.js";
 import {
@@ -376,7 +376,7 @@ export async function settings(ui: Page, n: number, settingsTarget: HTMLElement)
           feedback.className = "knowledge-dialog-feedback";
           try {
             const result = await base.invoke("stores_change", {
-              requestId: crypto.randomUUID(),
+              requestId: newRequestId(),
               expectedRevision: state.storesSnapshot!.revision,
               agent: changing,
               change: next,
@@ -443,7 +443,7 @@ export async function settings(ui: Page, n: number, settingsTarget: HTMLElement)
               return result.message;
             }
             ui.announce(result.message);
-            void load(true);
+            void load("background");
             return undefined;
           } catch {
             return t("knowledge.settings.accessFailed");
@@ -624,7 +624,7 @@ function assignmentApplied(
     s.vocabulary = undefined;
   }
   if (s.tab === "settings") {
-    void load(true);
+    void load("background");
   }
   void refresh();
 }

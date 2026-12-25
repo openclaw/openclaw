@@ -1,5 +1,6 @@
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import {
   AsyncWorkScope,
   captureAsyncWorkTracker,
@@ -723,14 +724,10 @@ it("retains resumed independent work until its original completion after admissi
   const controller = new AbortController();
   const suspension = tryBeginGatewaySuspendAdmission(() => {});
   expect(suspension?.commit()).toBe(true);
-  const started = createDeferredCore();
-  const release = createDeferredCore();
+  const startedGate = createEnteredGate();
   let settled = false;
   const execution = runWithGatewayIndependentRootWorkAdmission(
-    async () => {
-      started.resolve();
-      await release.promise;
-    },
+    startedGate.wait,
     "test:cancellable",
     controller.signal,
   ).then(() => {
@@ -738,14 +735,14 @@ it("retains resumed independent work until its original completion after admissi
   });
   try {
     suspension?.release();
-    await started.promise;
+    await startedGate.entered;
     controller.abort();
     await nextTurn();
     expect(settled).toBe(false);
     expect(getActiveGatewayRootWorkCount()).toBe(1);
   } finally {
     suspension?.release();
-    release.resolve();
+    startedGate.release();
     await execution;
   }
   expect(settled).toBe(true);

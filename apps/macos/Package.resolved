@@ -1,13 +1,13 @@
 {
-  "originHash" : "30f5b159c9e5fb2ee672858fe92b5f1b0820f68e42208cbc33a40388bfc862d3",
+  "originHash" : "87f37e8a391fa6233b07e7f77aa08e0839b8c7459f457ab8521f0a2defcf946c",
   "pins" : [
     {
       "identity" : "axorcist",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/openclaw/AXorcist.git",
       "state" : {
-        "revision" : "4e686ee334a836e7b1de42d001b3338535d15e22",
-        "version" : "0.2.4"
+        "revision" : "192906f44700948e29c3568d32c685c19516d190",
+        "version" : "0.2.5"
       }
     },
     {
@@ -33,8 +33,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/groue/GRDB.swift.git",
       "state" : {
-        "revision" : "92a554cd0d5e8d67cb18993c6054e73fe42c066c",
-        "version" : "7.12.0"
+        "revision" : "ba709ef3c4976c5bde0eea7e997d6a7e31ac1c8d",
+        "version" : "7.12.1"
       }
     },
     {
@@ -51,8 +51,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/openclaw/Peekaboo.git",
       "state" : {
-        "revision" : "96905c52e4231e8ee3b004500ffbafeb5ca3e7c0",
-        "version" : "4.9.11"
+        "revision" : "80110f0e0a1fadba580446983150d4e49a93e17f",
+        "version" : "4.9.12"
       }
     },
     {
@@ -141,8 +141,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/mgriebling/SwiftMath",
       "state" : {
-        "revision" : "fa8244ed032f4a1ade4cb0571bf87d2f1a9fd2d7",
-        "version" : "1.7.3"
+        "revision" : "404bdc709e43d0940e27969db0d98adc6ff39c4b",
+        "version" : "1.8.1"
       }
     }
   ],

@@ -234,7 +234,7 @@ export function createPreparedPoolPresence(
       }
     }
   };
-  const maintainStanding = async () => {
+  const maintainStanding = async (paused: boolean) => {
     const source = standingSource();
     const limits = source && standingLimits(source.profileId);
     if (!source || !limits || limits.target <= 0 || limits.maxTotal <= 0) {
@@ -252,7 +252,7 @@ export function createPreparedPoolPresence(
       }
     };
     assertSourceCurrent();
-    if (!standing) {
+    if (!standing || paused) {
       reconstructing = (record) => {
         try {
           assertSourceCurrent();
@@ -266,6 +266,9 @@ export function createPreparedPoolPresence(
           return false;
         }
       };
+    }
+    if (paused) {
+      return undefined;
     }
     try {
       const preparedAtMs = now();
@@ -295,14 +298,15 @@ export function createPreparedPoolPresence(
       reconstructing = undefined;
     }
   };
-  const maintain = async () => {
+  const maintain = async (paused = false) => {
     let state = await read();
+    reconstructing = undefined;
     current();
     if (getRepositoryIntegration()?.preparedCapacity === "image") {
       if (state) {
         await write(null);
       }
-      return maintainStanding();
+      return maintainStanding(paused);
     }
     standing = undefined;
     const source = policy();
@@ -327,6 +331,9 @@ export function createPreparedPoolPresence(
         };
         await write(state);
       }
+      return state;
+    }
+    if (paused) {
       return state;
     }
     const config = options.getConfig().cloudWorkers;

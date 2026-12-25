@@ -136,7 +136,16 @@ export async function runReleasePublishPreflight(
         options.publishOpenclawNpm !== false &&
         options.pluginPublishScope !== "all-publishable"
       ) {
-        throw new Error("Core npm publication requires plugin_publish_scope=all-publishable.");
+        const deferral =
+          options.npmDistTag === "beta" &&
+          options.tag.includes("-beta.") &&
+          !options.openclawNpmResumeRunId &&
+          options.fullReleaseValidationRunId
+            ? " For an explicit auth deferral on the original qualified beta, keep the prepared artifacts and supply prepared_plugins.corePluginDeferrals in the workflow input (packageName, version, sourceSha, reason, evidence = original Actions job URL). The npm-release approval receipt must bind the deferral."
+            : "";
+        throw new Error(
+          `Core npm publication requires plugin_publish_scope=all-publishable. Repeat preflight with --plugin-publish-scope all-publishable and omit --plugins.${deferral}`,
+        );
       }
       if (options.retiredLinePublicationReason !== undefined) {
         validateRetiredLineReason(options.retiredLinePublicationReason);

@@ -1,4 +1,4 @@
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import { CUSTOM_LOCAL_AUTH_MARKER } from "../agents/model-auth-markers.js";
 import type { OpenClawConfig } from "../config/types.js";
@@ -138,12 +138,17 @@ it.each<[AudioCase, Expected]>([
 ])("runCapability media auth case %# (%j): %j", checkAudioCase);
 
 it.each([
-  { capability: "video", model: undefined, pin: "gemini-3-flash-preview" },
-  { capability: "video", model: undefined, pin: "gemini-3-flash" },
-  { capability: "audio", model: "gemini-3-flash-preview", pin: "gemini-3-flash" },
+  { capability: "video", model: undefined, pin: "gemini-3-flash-preview", status: 200 },
+  { capability: "video", model: undefined, pin: "gemini-3-flash", status: 200 },
+  { capability: "audio", model: "gemini-3-flash-preview", pin: "gemini-3-flash", status: 200 },
+  { capability: "audio", model: "gemini-3-flash", pin: "gemini-3-flash", status: 429 },
 ] as const)(
-  "keeps the profile and request settings for $capability pin $pin",
-  async ({ capability, model, pin }) => {
+  "keeps the profile and request settings for $capability pin $pin on HTTP $status",
+  async ({ capability, model, pin, status }) => {
+    vi.stubEnv("GEMINI_API_KEY", "environment-key");
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
     authControl.forceMissingProvider = false;
     authControl.store = {
       version: 1,
@@ -155,6 +160,9 @@ it.each([
       headers,
     }: Pick<AudioTranscriptionRequest, "apiKey" | "headers">) => {
       requests.push({ apiKey, headers });
+      if (status === 429 && apiKey === "profile-key") {
+        throw new Error("HTTP 429 Too Many Requests");
+      }
       return { text: "Media description." };
     };
     await withTestDir({ prefix: "openclaw-media-profile-" }, async (agentDir) => {
@@ -185,8 +193,93 @@ it.each([
           },
         }),
       });
-      expect(result.decision.outcome).toBe("success");
       expect(requests).toEqual([{ apiKey: "profile-key", headers: { "x-media-route": "work" } }]);
+      expect(result.decision.outcome).toBe(status === 429 ? "failed" : "success");
     });
   },
 );
+
+it("forwards media entry baseUrl to resolveAuth and honors autoSelect.audio: false", async () => {
+  authControl.forceMissingProvider = true;
+  authControl.store = { version: 1, profiles: {} };
+  const observedBaseUrls: Array<string | undefined> = [];
+  const vertexTranscribe = vi.fn(async ({ model }: AudioTranscriptionRequest) => ({
+    text: "vertex",
+    model,
+  }));
+  const openaiTranscribe = vi.fn(async () => ({ text: "openai-transcript" }));
+  await withEnvAsync({ OPENAI_API_KEY: "test-openai-key" }, async () => {
+    await withTestDir({ prefix: "openclaw-media-vertex-core-" }, async (agentDir) => {
+      const explicit = await runMediaFixture("audio", "openclaw-media-effective-baseurl", {
+        agentDir,
+        cfg: {
+          tools: {
+            media: {
+              models: [
+                {
+                  provider: "google-vertex",
+                  model: "gemini-2.5-flash",
+                  baseUrl: "https://us-central1-aiplatform.googleapis.com",
+                },
+              ],
+            },
+          },
+        },
+        providerRegistry: buildProviderRegistry({
+          "google-vertex": {
+            id: "google-vertex",
+            autoSelect: { audio: false },
+            capabilities: ["audio"],
+            resolveAuth: (ctx) => {
+              observedBaseUrls.push(ctx.providerConfig?.baseUrl);
+              return ctx.providerConfig?.baseUrl
+                ? { kind: "none", source: "google-vertex-adc" }
+                : null;
+            },
+            transcribeAudio: vertexTranscribe,
+          },
+        }),
+      });
+      expect(explicit.decision.outcome).toBe("success");
+      expect(observedBaseUrls).toEqual(["https://us-central1-aiplatform.googleapis.com"]);
+
+      authControl.forceMissingProvider = false;
+      authControl.store = {
+        version: 1,
+        profiles: {
+          "google-vertex:default": {
+            type: "api_key",
+            provider: "google-vertex",
+            key: "gcp-vertex-credentials",
+          },
+          "openai:default": { type: "api_key", provider: "openai", key: "openai-key" },
+        },
+      };
+      vertexTranscribe.mockClear();
+      const autoAudio = await runMediaFixture("audio", "openclaw-media-autoselect-audio", {
+        agentDir,
+        activeModel: { provider: "google-vertex", model: "gemini-2.5-flash" },
+        cfg: {},
+        providerRegistry: buildProviderRegistry({
+          "google-vertex": {
+            id: "google-vertex",
+            autoSelect: { audio: false },
+            capabilities: ["audio"],
+            defaultModels: { audio: "gemini-2.5-flash" },
+            transcribeAudio: vertexTranscribe,
+          },
+          openai: {
+            id: "openai",
+            capabilities: ["audio"],
+            autoPriority: { audio: 10 },
+            defaultModels: { audio: "gpt-4o-mini-transcribe" },
+            transcribeAudio: openaiTranscribe,
+          },
+        }),
+      });
+      expect(autoAudio.decision.outcome).toBe("success");
+      expect(vertexTranscribe).not.toHaveBeenCalled();
+      expect(openaiTranscribe).toHaveBeenCalledOnce();
+    });
+  });
+});

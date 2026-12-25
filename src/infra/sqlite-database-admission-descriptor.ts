@@ -145,6 +145,10 @@ export function createSqliteDatabaseDescriptorOwner() {
         params.assertCurrent();
         return observed;
       }
+      if (params.observedLocation?.retire) {
+        state.registry.retireDescriptor(key, params.observedLocation);
+        return observed;
+      }
       const custody = exists ? state.registry.getDescriptorCustody(key) : undefined;
       if (custody) {
         assertDatabaseFileIdentity(custody.file, observed);
@@ -277,6 +281,10 @@ export function createSqliteDatabaseDescriptorOwner() {
     if (observedLocation) {
       if (expected) {
         assertDatabaseFileIdentity(custody.file, expected);
+      }
+      if (observedLocation.retire) {
+        state.registry.retireDescriptor(observedLocation.identity, observedLocation);
+        return true;
       }
       const canonicalPath = observedLocation.canonicalPath;
       const retained =

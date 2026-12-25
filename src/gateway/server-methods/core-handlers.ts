@@ -142,6 +142,10 @@ const CORE_GATEWAY_HANDLER_MODULES = {
     import("./sessions-mutations.js").then((module) => module.sessionMutationHandlers),
   "session-processes": () =>
     import("./session-processes.js").then((module) => module.sessionProcessHandlers),
+  "sessions-list": () =>
+    import("./sessions-list.js").then((module) => ({
+      "sessions.list": module.sessionsListHandler,
+    })),
   "sessions-read": () => import("./sessions-read.js").then((module) => module.sessionReadHandlers),
   "sessions-rewind": () =>
     import("./sessions-rewind.js").then((module) => module.sessionRewindHandlers),
