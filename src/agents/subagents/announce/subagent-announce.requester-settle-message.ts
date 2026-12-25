@@ -144,7 +144,7 @@ function describeReadResults(children: readonly SubagentRunRecord[]): string {
       .map((entry) => {
         const name = entry.label?.trim() || entry.taskName?.trim();
         const task = [name, entry.task].filter(Boolean).join(": ").replace(/\s+/g, " ").trim();
-        return `- ${entry.runId}: ${truncateUtf16Safe(task, taskMaxChars)}`;
+        return `- ${entry.taskRunId ?? entry.runId}: ${truncateUtf16Safe(task, taskMaxChars)}`;
       })
       .join("\n"),
   });

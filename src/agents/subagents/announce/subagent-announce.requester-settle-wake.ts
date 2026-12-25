@@ -41,6 +41,7 @@ import { observeSubagentRequesterDelivery } from "../registry/subagent-requester
 import {
   buildRequesterSettleWakeIdentity,
   hasRequesterCompletionCohort,
+  isSubagentObligationRetired,
   resolveCurrentRequesterSettleWakeBatch,
   settledCompletions,
 } from "../registry/subagent-requester-settle-identity.js";
@@ -523,6 +524,22 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
       isCurrent: isSourceSessionEffectsAllowed,
       deliveryRoute: normalizeDeliveryContext(params.requesterOrigin),
     });
+    const wakeRows = [...completionRows, ...coveredBatches.flat()];
+    const readEarlier =
+      pendingMembers.length > 0 || wakeRows.some(needsRequesterSettleFindings)
+        ? []
+        : currentCompletionRows(
+            readRequesterRuns([
+              ...new Set(wakeRows.flatMap((entry) => entry.requesterSettleWake?.batchRunIds ?? [])),
+            ]),
+          ).filter(
+            (entry) =>
+              entry.requesterSettleWake === undefined &&
+              entry.expectsCompletionMessage === true &&
+              entry.completionTarget === currentSettledEntry.completionTarget &&
+              !needsRequesterSettleFindings(entry) &&
+              !isSubagentObligationRetired(entry),
+          );
     const requesterSessionOrigin = continuationCaller.deliveryRoute;
     const directOrigin = resolveAnnounceOrigin(requesterEntry, requesterSessionOrigin);
     const liveMessage = buildRequesterSettleWakeMessage({
@@ -531,7 +548,7 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
       parentOnly,
       yieldedFinalDeliverable: admissionMarker.yieldedFinalDeliverable,
       descendantsUnsettled: !pauseNotice && currentDescendants.unsettled,
-      children: [...completionRows, ...coveredBatches.flat()],
+      children: [...wakeRows, ...readEarlier],
       pendingMembers,
       requesterIsSubagent: requesterDepth >= 1,
       completionChannel: directOrigin?.channel,

@@ -263,7 +263,11 @@ describe("maybeWakeRequesterAfterAllChildrenSettled", () => {
     const few = message([
       makeSettledChild({ runId: "run-a", taskName: "lookup", task: "Find the green crate" }),
       makeSettledChild({ runId: "run-b", taskName: "lookup", task: "Find the\namber crate" }),
-      makeSettledChild({ runId: "run-c", task: "Find the violet crate" }),
+      makeSettledChild({
+        runId: "run-c-resumed",
+        taskRunId: "run-c",
+        task: "Find the violet crate",
+      }),
     ]);
     expect(few).toContain(
       "- run-a: lookup: Find the green crate\n- run-b: lookup: Find the amber crate\n- run-c: Find the violet crate\n",
@@ -275,6 +279,30 @@ describe("maybeWakeRequesterAfterAllChildrenSettled", () => {
     );
     expect(runIds.filter((runId) => !many.includes(runId))).toEqual([]);
     expect(many.length).toBeLessThan(10_000);
+  });
+
+  it("names a result that was read while a sibling was still working", async () => {
+    const batch = ["run-a", "run-b"];
+    const [first, last] = batch.map((runId) =>
+      makeSettledChild({
+        runId,
+        task: `Task of ${runId}`,
+        delivery: { status: "delivered", deliveredAt: 4_000 },
+        requesterSettleWake: wakeState(batch),
+      }),
+    ) as [Child, Child];
+    const working: Child = {
+      ...last,
+      execution: { status: "running", startedAt: 2_000 },
+      delivery: { status: "pending" },
+    };
+    setChildren([first, working]);
+    await expectNoWake({ settledEntry: first });
+    expect(first.requesterSettleWake).toBeUndefined();
+
+    setChildren([first, last]);
+    await expectWake({ settledEntry: last });
+    expectMessage(["- run-a: Task of run-a\n- run-b: Task of run-b\n"]);
   });
 
   it.each([
