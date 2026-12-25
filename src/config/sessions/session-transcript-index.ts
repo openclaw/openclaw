@@ -480,31 +480,14 @@ export function createTranscriptIndexAppenderInTransaction(
     if (removedRole !== "assistant") {
       return false;
     }
-    const retainedMessageCount =
-      executeSqliteQueryTakeFirstSync(
-        db,
-        indexDb
-          .selectFrom("session_transcript_active_events")
-          .select((eb) => eb.fn.countAll<number>().as("messages"))
-          .where("session_id", "=", sessionId)
-          .where("active_position", "<", retainedActiveCount)
-          .where("message_position", "is not", null),
-      )?.messages ?? 0;
-    if (state.activeMessageCount - retainedMessageCount !== 1) {
+    if (removed.message_position !== state.activeMessageCount - 1) {
       return false;
     }
-    deleteSessionTranscriptFtsRowsInTransaction(db, sessionId, {
-      messageIds: [removed.event_id],
+    const retainedMessageCount = removed.message_position;
+    deleteSessionTranscriptSuffixRowsInTransaction(db, sessionId, {
+      retainedActiveCount,
+      removedMessageIds: [removed.event_id],
     });
-    withSqliteDatabaseWriteScope(db, [sqliteSessionIdWriteScope(sessionId)], () =>
-      executeSqliteQuerySync(
-        db,
-        indexDb
-          .deleteFrom("session_transcript_active_events")
-          .where("session_id", "=", sessionId)
-          .where("active_position", ">=", retainedActiveCount),
-      ),
-    );
     const nextWatermark = {
       activeEventCount: retainedActiveCount,
       activeMessageCount: retainedMessageCount,
@@ -672,6 +655,27 @@ export function deleteSessionTranscriptIndexInTransaction(
   );
 }
 
+function deleteSessionTranscriptSuffixRowsInTransaction(
+  db: EngineConnection,
+  sessionId: string,
+  params: { retainedActiveCount: number; removedMessageIds: readonly string[] },
+): void {
+  if (params.removedMessageIds.length > 0) {
+    deleteSessionTranscriptFtsRowsInTransaction(db, sessionId, {
+      messageIds: params.removedMessageIds,
+    });
+  }
+  withSqliteDatabaseWriteScope(db, [sqliteSessionIdWriteScope(sessionId)], () =>
+    executeSqliteQuerySync(
+      db,
+      getIndexKysely(db)
+        .deleteFrom("session_transcript_active_events")
+        .where("session_id", "=", sessionId)
+        .where("active_position", ">=", params.retainedActiveCount),
+    ),
+  );
+}
+
 export function replaceSessionTranscriptIndexSuffixInTransaction(
   db: EngineConnection,
   sessionId: string,
@@ -683,7 +687,6 @@ export function replaceSessionTranscriptIndexSuffixInTransaction(
     retainedActiveCount?: number;
   },
 ): void {
-  const kysely = getIndexKysely(db);
   const incremental = params.retainedActiveCount !== undefined;
   let retainedCount: number;
   if (incremental) {
@@ -729,18 +732,10 @@ export function replaceSessionTranscriptIndexSuffixInTransaction(
             .flatMap((row) => (row.ftsEntry ? [row.ftsEntry.messageId] : [])),
         ),
       ];
-  if (removedMessageIds.length > 0) {
-    deleteSessionTranscriptFtsRowsInTransaction(db, sessionId, { messageIds: removedMessageIds });
-  }
-  withSqliteDatabaseWriteScope(db, [sqliteSessionIdWriteScope(sessionId)], () =>
-    executeSqliteQuerySync(
-      db,
-      kysely
-        .deleteFrom("session_transcript_active_events")
-        .where("session_id", "=", sessionId)
-        .where("active_position", ">=", retainedCount),
-    ),
-  );
+  deleteSessionTranscriptSuffixRowsInTransaction(db, sessionId, {
+    retainedActiveCount: retainedCount,
+    removedMessageIds,
+  });
 
   const insertActive = createActiveEventInserter(db, sessionId);
   const insertFts = createSessionTranscriptFtsInserter(db, sessionId);
