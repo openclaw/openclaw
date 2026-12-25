@@ -66,7 +66,7 @@ export const handleCommandsListCommand: CommandHandler = defineAuthorizedTextCom
     match: (body) => matchCommandPrefix(body, "/commands"),
   },
   async (params, query) => {
-    const skillCommands = await resolveSkillCommands(params);
+    const skillCommands = await resolveSkillCommands(params, true);
     const surface = params.ctx.Surface;
     const commandPlugin = surface ? getChannelPlugin(surface) : null;
     const paginated = buildCommandsMessagePaginated(params.cfg, skillCommands, {

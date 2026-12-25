@@ -96,8 +96,8 @@ describe("bot-native-command-menu sync lifecycle", () => {
     await sync(COMMANDS);
     expect(deleteMyCommands.mock.calls.map(([options]) => options)).toEqual([
       undefined,
-      { scope: { type: "all_private_chats" } },
       { scope: { type: "all_group_chats" } },
+      { scope: { type: "all_private_chats" } },
     ]);
     expect(setMyCommands.mock.calls.map(([payload, options]) => [payload, options])).toEqual([
       [COMMANDS, undefined],
@@ -125,9 +125,12 @@ describe("bot-native-command-menu sync lifecycle", () => {
       .mockRejectedValueOnce(new Error("transient failure"))
       .mockResolvedValue(undefined);
     await sync([]);
-    expect(deleteMyCommands).toHaveBeenCalledTimes(3);
+    expect(deleteMyCommands.mock.calls.map(([options]) => options)).toEqual([
+      undefined,
+      { scope: { type: "all_group_chats" } },
+    ]);
     await sync([]);
-    expect(deleteMyCommands).toHaveBeenCalledTimes(6);
+    expect(deleteMyCommands).toHaveBeenCalledTimes(4);
   });
 
   it("retries with fewer commands without reporting a recovered error", async () => {
@@ -165,12 +168,12 @@ describe("bot-native-command-menu sync lifecycle", () => {
 
     await sync(COMMANDS);
     expect(setMyCommands).toHaveBeenCalledTimes(2);
-    expect(localizedClears()).toEqual(["fr", "fr", "fr"]);
+    expect(localizedClears()).toEqual(["fr", "fr"]);
     expect(ledgerRows.has(botId)).toBe(true);
 
     await sync(COMMANDS);
     expect(setMyCommands).toHaveBeenCalledTimes(4);
-    expect(localizedClears()).toHaveLength(6);
+    expect(localizedClears()).toHaveLength(4);
     expect(ledgerRows.has(botId)).toBe(false);
 
     await sync(COMMANDS);

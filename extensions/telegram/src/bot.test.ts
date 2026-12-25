@@ -1177,8 +1177,16 @@ describe("createTelegramBot", () => {
     expect(answerCallbackQuerySpy).toHaveBeenCalledWith("cbq-group-1");
   });
 
-  it("edits the skill list in place with a button for each skill", async () => {
-    const callbackHandler = await createCallbackHandler();
+  it("pages the skill list with the skills this group allows", async () => {
+    const skills = ["demo-1", "demo-9"];
+    const callbackHandler = await createCallbackHandler({
+      config: makeTelegramConfig({
+        dmPolicy: "open",
+        allowFrom: ["*"],
+        groupPolicy: "open",
+        groups: { "*": { requireMention: false, skills } },
+      }),
+    });
     prepareSkillCommandsForAgents.mockResolvedValueOnce(
       Array.from({ length: 9 }, (_, index) => ({
         name: `demo_${index + 1}`,
@@ -1189,11 +1197,14 @@ describe("createTelegramBot", () => {
 
     await callbackHandler(
       makeCallbackContext("cbq-skills-2", "skills_page_2:main", {
-        chat: { id: 1234, type: "private" },
+        chat: groupChat,
         message_id: 21,
       }),
     );
 
+    expect(prepareSkillCommandsForAgents).toHaveBeenLastCalledWith(
+      expect.objectContaining({ agentIds: ["main"], skillFilter: skills }),
+    );
     expect(editMessageTextSpy).toHaveBeenCalledWith(
       expect.anything(),
       expect.anything(),

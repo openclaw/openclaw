@@ -133,7 +133,7 @@ test("registers short Telegram menus through a real Gateway", async () => {
           const countCustom = customCommands("count", 100);
           const textCustom = customCommands("text", 24, "x".repeat(256));
           const retryCustom = customCommands("retry", 2);
-          const skillCustom = customCommands("skillcustom", 1);
+          const skillCustom = customCommands("skillcustom", 100);
           const baseAccount = {
             enabled: true,
             dmPolicy: "disabled" as const,
@@ -201,7 +201,10 @@ test("registers short Telegram menus through a real Gateway", async () => {
               timeout: 30_000,
             })
             .toBe(true);
-          expect(payload(COUNT_TOKEN)).toEqual(countCustom);
+          expect(names(payload(COUNT_TOKEN))).toEqual([
+            "skill",
+            ...names(countCustom.slice(0, 99)),
+          ]);
           const textPayload = payload(TEXT_TOKEN);
           expect(names(textPayload)).toEqual([...names(textCustom), ...MENU]);
           expect(textPayload[0]?.description.length).toBeLessThan(256);
@@ -210,7 +213,10 @@ test("registers short Telegram menus through a real Gateway", async () => {
             ...names(retryCustom),
             ...MENU.slice(0, 5),
           ]);
-          expect(names(payload(SKILL_TOKEN))).toEqual([...names(skillCustom), ...MENU]);
+          expect(names(payload(SKILL_TOKEN))).toEqual([
+            "skill",
+            ...names(skillCustom.slice(0, 99)),
+          ]);
           for (const token of TOKENS) {
             expect(payload(token, true)).toEqual(payload(token));
           }

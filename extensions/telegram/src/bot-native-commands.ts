@@ -122,13 +122,14 @@ export const registerTelegramNativeCommands = async ({
       );
     }
   }
-  const menuCatalog = buildCappedTelegramMenuCommands([
-    ...customResolution.commands,
-    ...TELEGRAM_MENU_COMMANDS.flatMap((name) => {
-      const command = nativeCommands.find((candidate) => candidate.name === name);
-      return command ? [{ command: name, description: command.description }] : [];
-    }),
-  ]);
+  const builtinMenuCommands = TELEGRAM_MENU_COMMANDS.flatMap((name) => {
+    const command = nativeCommands.find((candidate) => candidate.name === name);
+    return command ? [{ command: name, description: command.description }] : [];
+  });
+  const menuCatalog = buildCappedTelegramMenuCommands(
+    customResolution.commands,
+    builtinMenuCommands,
+  );
   const loginCommand = builtinCommands.find(
     (command) =>
       findCommandByNativeName(command.name, "telegram", { includeBundledChannelFallback: false })

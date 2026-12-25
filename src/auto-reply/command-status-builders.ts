@@ -132,10 +132,12 @@ export function buildSkillsMessagePaginated(
 ): SkillsMessageResult {
   const query = options?.query?.trim() ?? "";
   const { items, matchCount, totalPages, currentPage } = selectListItems(
-    skillCommands.map((command) => {
-      const label = command.skillName || command.name;
-      return { name: command.name, label, text: `${label} - ${command.description}` };
-    }),
+    skillCommands
+      .map((command) => {
+        const label = command.skillName || command.name;
+        return { name: command.name, label, text: `${label} - ${command.description}` };
+      })
+      .toSorted((left, right) => left.label.localeCompare(right.label, "en")),
     { page: options?.page, query, paginate: true },
   );
   const lines = [
@@ -151,7 +153,7 @@ export function buildSkillsMessagePaginated(
     items.length > 0
       ? "Tap a skill to run it, or send /skill <name> <request>."
       : "Send /skill to see them all.",
-    ...(items.length > 0 ? ["Search: /skill <word>"] : []),
+    ...(items.length > 0 ? ["Don't know the name? /skill <word> searches."] : []),
   ];
   return {
     text: lines.join("\n"),

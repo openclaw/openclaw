@@ -66,6 +66,7 @@ import {
 import { buildCommandsPaginationKeyboard, buildSkillsKeyboard } from "./command-ui.js";
 import { escapeTelegramHtml } from "./format-html.js";
 import { markdownToTelegramHtml } from "./format.js";
+import { resolveTelegramGroupPromptSettings } from "./group-config-helpers.js";
 import { resolveTelegramInlineButtonsScope } from "./inline-buttons.js";
 import {
   buildModelsKeyboard,
@@ -389,11 +390,17 @@ export function createTelegramCallbackRouter({
         if (page === undefined) {
           return;
         }
-        const agentId = paginationMatch[3]?.trim() || (await resolveSessionState()).agentId;
+        const session = await retryModelAction(resolveSessionState);
+        const agentId = paginationMatch[3]?.trim() || session.agentId;
+        const { skillFilter } = resolveTelegramGroupPromptSettings(eventAuthContext);
         const result = await retryModelAction(async () => {
           const skillCommands = await prepareSkillCommandsForAgents({
             cfg: runtimeCfg,
             agentIds: [agentId],
+            skillFilter,
+            ...(agentId === session.agentId
+              ? { sessionEntry: session.sessionEntry, sessionKey: session.sessionKey }
+              : {}),
           });
           if (list === "skills") {
             const skills = buildSkillsMessagePaginated(skillCommands, { page });
@@ -428,7 +435,6 @@ export function createTelegramCallbackRouter({
             throw new TelegramRetryableCallbackError(editErr);
           }
         }
-        const session = await resolveSessionState();
         await recordDeliveredCommandExchange({
           config: runtimeCfg,
           agentId: session.agentId,

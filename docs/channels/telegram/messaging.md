@@ -117,7 +117,7 @@ See [Inbound debouncing](/concepts/messages#inbound-debouncing).
     The `/` menu stays short: your custom commands, then `/new`, `/stop`, `/status`, `/model`, `/skill`, `/commands` and `/help`. Every other built-in, plugin and skill command still works when you type it.
 
     - `/commands` lists everything, a page at a time. `/commands <word>` searches it.
-    - `/skill` lists your skills as buttons; tap one to run it. `/skill <word>` searches them, and `/skill <name> <request>` runs one with a request.
+    - `/skill` lists your skills as buttons; tap one to run it. `/skill <name> <request>` runs one with a request. If no skill has that name, `/skill <word>` searches instead.
 
     In groups, end a command with the bot's mention to address it. For example, `/goal read me @your_bot` saves `read me`.
 
