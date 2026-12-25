@@ -160,6 +160,7 @@ export function observeTranscriptPaint() {
         height: layer.offsetHeight,
         insetTop: Number.parseFloat(layerStyle.top),
         insetBottom: Number.parseFloat(layerStyle.bottom),
+        // Chromium and WebKit measure sticky insets inside the scroll container padding.
         viewTop: thread.clientTop + Number.parseFloat(threadStyle.paddingTop),
         viewBottom:
           thread.clientTop + thread.clientHeight - Number.parseFloat(threadStyle.paddingBottom),
