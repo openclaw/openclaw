@@ -94,7 +94,7 @@ export async function admitMemoryHistoryImport(params: {
   agentIds: string[];
   initialAgentIds?: string[];
   initialPrivateHistoryAgentIds?: string[];
-}): Promise<void> {
+}): Promise<Map<string, string> | undefined> {
   const runtime = await import("../gateway/server-methods/memory-provider.js");
   return runtime.admitMemoryHistoryImport(params);
 }

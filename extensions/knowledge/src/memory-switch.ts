@@ -161,19 +161,25 @@ export function registerMemorySwitch(api: OpenClawPluginApi, stores: Stores) {
     const agents: Batch["agents"] = previous
       ? previous.filter((agent) => roster.has(agent.id))
       : Array.from(roster, (agentId) => ({ id: agentId, status: "pending" }));
+    let refused: Map<string, string> | undefined;
     if (retry) {
       const agentIds = agents
         .filter((agent) => agent.status === "failed" && agent.sources?.includes("sessions"))
         .map((agent) => agent.id);
       if (agentIds.length) {
         const { admitMemoryHistoryImport } = await import("openclaw/plugin-sdk/memory-host-search");
-        await admitMemoryHistoryImport({ requestId: id, agentIds });
+        refused = await admitMemoryHistoryImport({ requestId: id, agentIds });
       }
     }
     batch = { id, agents };
     if (retry) {
       for (const agent of agents) {
         if (agent.status === "failed") {
+          const refusal = refused?.get(agent.id);
+          if (refusal) {
+            agent.refusal = refusal;
+            continue;
+          }
           agent.status = "pending";
           delete agent.refusal;
         }

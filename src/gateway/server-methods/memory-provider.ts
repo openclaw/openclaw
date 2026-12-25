@@ -286,8 +286,9 @@ export async function admitMemoryHistoryImport(params: {
     if (params.initialAgentIds && !authority.scopes.includes(ADMIN_SCOPE)) {
       throw new Error("Starting a memory switch requires administrator authority.");
     }
-    const agents = [...new Set(params.agentIds)];
-    for (const agentId of agents) {
+    const agents: string[] = [];
+    const refused = new Map<string, string>();
+    for (const agentId of new Set(params.agentIds)) {
       const dispatch = resolveInProcessGatewayDispatch(
         "memory.get",
         { agentId },
@@ -307,10 +308,15 @@ export async function admitMemoryHistoryImport(params: {
           dispatch.assertInvocationCurrent();
         },
       });
+      if (admitted.error && !params.initialAgentIds) {
+        refused.set(agentId, admitted.error.message);
+        continue;
+      }
       if (admitted.error) {
         throw new Error(admitted.error.message);
       }
       admitted.close();
+      agents.push(agentId);
     }
     const assertCurrent = () => {
       captured.assertInvocationCurrent?.();
@@ -346,6 +352,7 @@ export async function admitMemoryHistoryImport(params: {
         })),
       });
     }
+    return refused;
   } finally {
     captured.release?.();
   }

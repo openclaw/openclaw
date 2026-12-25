@@ -29,7 +29,7 @@ vi.mock("openclaw/plugin-sdk/resource-profile", async (importOriginal) => ({
 
 const admitHistory = vi.hoisted(() =>
   vi.fn<typeof import("openclaw/plugin-sdk/memory-host-search").admitMemoryHistoryImport>(
-    async () => {},
+    async () => undefined,
   ),
 );
 vi.mock("openclaw/plugin-sdk/memory-host-search", async (importOriginal) => ({
