@@ -257,35 +257,31 @@ function resolveAuthProfileCandidateOrder(
         signIns = pendingKeyOrder.filter((id) => !store.profiles[id]);
       }
       const local = store.runtimeLocalProfileIds;
-      if (
-        !keyMode &&
-        !signIns.length &&
-        candidates.some((id) => store.profiles[id]?.type === "api_key") &&
-        resolveProviderEnvAuthEvidence(providerAuthKey, params.authAliasLookupParams?.env, {
-          config: cfg,
-          workspaceDir: params.authAliasLookupParams?.workspaceDir,
-        })?.mode === "oauth"
+      const ownKeys =
+        !signIns.length && local?.length && storeProfiles.some((id) => !local.includes(id))
+          ? storeProfiles.filter(
+              (id) =>
+                local.includes(id) &&
+                store.profiles[id]?.type === "api_key" &&
+                isSetupCredentialAccessible({ profileId: id, credential: store.profiles[id] }),
+            )
+          : [];
+      if (ownKeys.length) {
+        profileIds = ownKeys;
+      } else if (
+        signIns.length ||
+        (!keyMode &&
+          candidates.some((id) => store.profiles[id]?.type === "api_key") &&
+          resolveProviderEnvAuthEvidence(providerAuthKey, params.authAliasLookupParams?.env, {
+            config: cfg,
+            workspaceDir: params.authAliasLookupParams?.workspaceDir,
+          })?.mode === "oauth")
       ) {
-        profileIds = candidates.filter(
-          (id) => id === params.inheritedProfile || store.profiles[id]?.type !== "api_key",
-        );
-      }
-      if (signIns.length) {
         const pin = params.inheritedProfile;
         profileIds =
           automatic && pin && storeProfiles.includes(pin) && store.profiles[pin]?.type === "api_key"
             ? [pin, ...signIns]
             : signIns;
-      } else if (local?.length && storeProfiles.some((id) => !local.includes(id))) {
-        const ownKeys = storeProfiles.filter(
-          (id) =>
-            local.includes(id) &&
-            store.profiles[id]?.type === "api_key" &&
-            isSetupCredentialAccessible({ profileId: id, credential: store.profiles[id] }),
-        );
-        if (ownKeys.length) {
-          profileIds = ownKeys;
-        }
       }
     }
     subscriptionProfileId = signIns[0];
