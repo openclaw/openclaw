@@ -58,8 +58,10 @@ You can answer from any supported conversation surface:
   prompt.
 - On a supported messaging channel, a plain-text reply can answer a question
   created by an active OpenClaw run when your current permissions match the
-  creator's. Reply with a number, an option label, or your own answer. For
-  multi-select questions, separate choices with commas.
+  creator's. Reply with a number, an option label (you can omit `(Recommended)`),
+  or your own answer. For multi-select questions, separate choices with commas.
+  If any part doesn't match an option, nothing is selected. The agent reads
+  your whole reply as your own answer.
 
 Questions from a standalone [attached MCP client](/cli/attach) do not carry an
 OpenClaw run's creator binding. Answer those using the question controls in the
