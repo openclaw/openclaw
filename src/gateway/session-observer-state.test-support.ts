@@ -1,13 +1,14 @@
 import { createSessionActivityNoteState } from "../agents/session-activity-notes.js";
 import type { SessionObserverState } from "./session-observer-model.js";
 
-export function observerState(overrides: Partial<SessionObserverState> = {}): SessionObserverState {
+export function createObserverState(
+  overrides: Partial<SessionObserverState> = {},
+): SessionObserverState {
   return {
     ...createSessionActivityNoteState(),
     sessionKey: "agent:main:session-1",
     runId: "run-1",
     agentId: "main",
-    utilityModelRef: "openai/gpt-test",
     startedAt: 0,
     lastActivityAt: 0,
     lastRunAt: 0,
@@ -19,4 +20,8 @@ export function observerState(overrides: Partial<SessionObserverState> = {}): Se
     finalPending: false,
     ...overrides,
   };
+}
+
+export function observerState(overrides: Partial<SessionObserverState> = {}): SessionObserverState {
+  return createObserverState({ utilityModelRef: "openai/gpt-test", ...overrides });
 }
