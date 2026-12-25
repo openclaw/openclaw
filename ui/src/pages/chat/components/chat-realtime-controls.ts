@@ -171,6 +171,49 @@ function hasCaptionText(entry: RealtimeTalkConversationEntry) {
   return entry.text.trim().length > 0;
 }
 
+function captionTurns(
+  props: Pick<ChatThreadProps, "messages" | "readRealtimeTalkConversation">,
+  liveAnswerRunId?: () => string | undefined,
+) {
+  const replaced = new Set<string>();
+  let moved: { from: string | null | undefined; to: string | undefined } | undefined;
+  const turns = (props.readRealtimeTalkConversation?.() ?? []).map((entry) => {
+    const id = entry.transcriptId;
+    const replacement = id && savedMessageIds(props.messages).has(id) ? id : undefined;
+    if (replacement) {
+      replaced.add(replacement);
+    }
+    const reply = entry.findConsultReply?.(props.messages, liveAnswerRunId?.());
+    if (reply && !replacement) {
+      // An interruption recorded against the same history must follow this answer too.
+      moved = { from: entry.afterMessageId, to: reply.id };
+    } else if (entry.afterMessageId !== moved?.from) {
+      moved = undefined;
+    }
+    return {
+      entry: moved ? { ...entry, afterMessageId: moved.to } : entry,
+      replacement: replacement ?? reply?.id,
+    };
+  });
+  return { turns, replaced };
+}
+
+// Group history before resolving the live stream. Only saved rows can be
+// split around a pending caption. The live stream is already a separate row.
+export function pendingTalkAnchors(
+  props: Pick<ChatThreadProps, "messages" | "readRealtimeTalkConversation">,
+  displayedTails?: ReadonlyMap<string, string>,
+) {
+  return createMemo(
+    () =>
+      captionTurns(props).turns.flatMap(({ entry, replacement }) => {
+        const anchor = entry.afterMessageId;
+        return !replacement && anchor ? [displayedTails?.get(anchor) ?? anchor] : [];
+      }),
+    { equals: transcriptArraysEqual },
+  )();
+}
+
 export function projectRealtimeTalkConversation(
   props: Pick<
     ChatThreadProps,
@@ -212,29 +255,7 @@ export function projectRealtimeTalkConversation(
       return speech;
     }).get(id);
   };
-  const captions = createParkedProjection(() => {
-    const replaced = new Set<string>();
-    let moved: { from: string | null | undefined; to: string | undefined } | undefined;
-    const turns = (props.readRealtimeTalkConversation?.() ?? []).map((entry) => {
-      const id = entry.transcriptId;
-      const replacement = id && savedIds().has(id) ? id : undefined;
-      if (replacement) {
-        replaced.add(replacement);
-      }
-      const reply = entry.findConsultReply?.(props.messages, liveAnswerRunId?.());
-      if (reply && !replacement) {
-        // An interruption recorded against the same history must follow this answer too.
-        moved = { from: entry.afterMessageId, to: reply.id };
-      } else if (entry.afterMessageId !== moved?.from) {
-        moved = undefined;
-      }
-      return {
-        entry: moved ? { ...entry, afterMessageId: moved.to } : entry,
-        replacement: replacement ?? reply?.id,
-      };
-    });
-    return { turns, replaced };
-  }, presented);
+  const captions = createParkedProjection(() => captionTurns(props, liveAnswerRunId), presented);
   const hasEntries = createMemo(() => captions().turns.some((turn) => !turn.replacement));
   return {
     hasEntries,

@@ -6,7 +6,11 @@ import { projectSessionsYieldItems } from "./chat-sessions-yield.ts";
 import { projectSubagentCompletions } from "./chat-subagent-completions.ts";
 import type { ChatItemsFacts } from "./chat-thread-facts.ts";
 import { groupMessages } from "./chat-thread-grouping.ts";
-import { timestampAfterVisibleItems } from "./chat-thread-items.ts";
+import {
+  buildActivityBoundary,
+  persistedMessageEntryId,
+  timestampAfterVisibleItems,
+} from "./chat-thread-items.ts";
 import { coalesceToolActivityMessages } from "./chat-tool-activity-coalesce.ts";
 import type { TranscriptSearchQuery } from "./chat-transcript-query.ts";
 import type { ChatReasoning } from "./tool-stream-contract.ts";
@@ -23,6 +27,7 @@ export type ChatThreadDisplayProps = {
   searchQuery?: TranscriptSearchQuery;
   skillCommands?: readonly SlashCommandDef[];
   runWorking?: boolean;
+  breakAfterMessageIds?: readonly string[];
   replyPeople?: readonly string[];
   replyLocalPerson?: string;
 };
@@ -58,7 +63,7 @@ export function groupChatDisplayItems(
     );
   }
   const complete = hidden ? projectYields(coalesceToolActivityMessages(items)) : undefined;
-  const projected = projectYields(coalesceToolActivityMessages(items, completionHidden), complete);
+  let projected = projectYields(coalesceToolActivityMessages(items, completionHidden), complete);
   const onset =
     streamOnset &&
     !complete &&
@@ -70,6 +75,14 @@ export function groupChatDisplayItems(
       projected.findIndex((item) => item.kind === "reading-indicator" && item.key === onset.key),
       0,
       onset,
+    );
+  }
+  if (props.breakAfterMessageIds?.length) {
+    const anchors = new Set(props.breakAfterMessageIds);
+    projected = projected.flatMap((item) =>
+      item.kind === "message" && anchors.has(persistedMessageEntryId(item.message) ?? "")
+        ? [item, buildActivityBoundary(item)]
+        : [item],
     );
   }
   const grouped = groupMessages(
