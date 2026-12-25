@@ -1109,7 +1109,7 @@ const enSettings = {
     advertised: "Advertised",
     unavailable: "Unavailable",
     profileSaved: "Profile saved",
-    settingsSaved: "Saved. Changes apply without restarting the Gateway.",
+    settingsSaved: "Saved.",
     adminRequired: "You need admin access to manage cloud device profiles.",
     reconnectRequired: "Reconnect to manage cloud device profiles.",
     unavailableAccess: "This connection doesn’t support changing cloud device settings.",

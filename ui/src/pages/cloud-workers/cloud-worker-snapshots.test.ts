@@ -33,6 +33,7 @@ vi.mock("../../components/confirm-dialog.ts", () => ({ showConfirmDialog: vi.fn(
 vi.mock("../../lib/toast.ts", () => ({ showToast: vi.fn() }));
 const mountTestPage = setupSnapshotTests();
 const methods = ["environments.list", "crabbox.images.list", "config.patch"];
+const SAVED_NOTICE = "Saved.";
 
 function input(page: Element, label: string) {
   return expectDefined(page.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`), label);
@@ -511,6 +512,16 @@ describe("Cloud environments", () => {
         cloudWorkers: { projectProfiles: { "github.com/acme/app": next } },
       });
       expect(patch?.baseHash).toBe("snapshot-config");
+      const notice = () =>
+        expectDefined(sheet(page).querySelector(".cloud-environments__machine"), "Machine row")
+          .closest("section")
+          ?.querySelector('[role="status"]');
+      await waitForSolid(() => expect(notice()?.textContent).toBe(SAVED_NOTICE));
+      click(sheet(page), "Change");
+      await waitForSolid(() => expect(notice()).toBeNull());
+      click(sheet(page), "Cancel");
+      expect(notice()).toBeNull();
+      expect(request.mock.calls.filter(([method]) => method === "config.patch")).toHaveLength(1);
     },
   );
 
@@ -632,12 +643,22 @@ describe("Cloud environments", () => {
     });
     await waitForSolid(() => expect(input(page, "Pool limit").disabled).toBe(false));
     await waitText(() => page, "1 ready cloud devices · Pool limit");
+    const notice = () => {
+      const sibling = input(page, "Pool limit").closest(".settings-row")?.nextElementSibling;
+      return sibling?.getAttribute("role") === "status" ? sibling : null;
+    };
     change(input(page, "Pool limit"), "6");
     click(page, "Save pool");
     const patch = await configPatch(request);
     expect(JSON.parse(String(patch?.raw))).toEqual({
       cloudWorkers: { preparedPool: { maxTotal: 6 } },
     });
+    await waitForSolid(() => expect(notice()?.textContent).toBe(SAVED_NOTICE));
+    change(input(page, "Pool limit"), "7");
+    expect(input(page, "Pool limit").value).toBe("7");
+    expect(notice()).toBeNull();
+    click(page, "Save pool");
+    await waitForSolid(() => expect(notice()?.textContent).toBe(SAVED_NOTICE));
   });
 });
 

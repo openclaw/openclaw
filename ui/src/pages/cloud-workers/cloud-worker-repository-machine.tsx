@@ -25,6 +25,10 @@ function RepositoryMachine(props: RepositoryMachineProps) {
     editor.dismissRefusals();
     setEditing(false);
   }
+  function openEditor() {
+    editor.update({ notice: null });
+    setEditing(true);
+  }
   const profiles = createMemo(() => readCloudWorkerProfiles(editor.config()));
   const configuredProfile = createMemo(() =>
     profiles().find((profile) => profile.id === props.profileId),
@@ -71,7 +75,7 @@ function RepositoryMachine(props: RepositoryMachineProps) {
                 type="button"
                 class="btn btn--sm"
                 disabled={!editable()}
-                onClick={() => setEditing(true)}
+                onClick={() => openEditor()}
               >
                 {t("cloudWorkersPage.environments.change")}
               </button>
@@ -105,6 +109,11 @@ function RepositoryMachine(props: RepositoryMachineProps) {
         <InlineAlert tone="warning" role="alert">
           {editor.state().error}
         </InlineAlert>
+      </Show>
+      <Show when={editor.state().notice}>
+        <div class="callout" role="status">
+          {editor.state().notice}
+        </div>
       </Show>
     </SettingsSection>
   );

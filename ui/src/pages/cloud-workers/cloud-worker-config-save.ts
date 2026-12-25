@@ -45,6 +45,10 @@ export class CloudWorkerConfigSave {
     this.update({ busy: true, error: null, notice: null });
     let pending = true;
     let refusedBeforeStart = false;
+    // Only the attempt this editor dispatches has its own notice beside the
+    // control. A later Settings Retry replays the builder without that
+    // callback, so the shared Saved status has to speak for it.
+    let ownNotice = true;
     const refusalKey = options.refusalKey ?? options.note;
     try {
       const patched = await runtimeConfig.patchFromSnapshot((base) => {
@@ -55,11 +59,14 @@ export class CloudWorkerConfigSave {
         if (pending && isCurrent() && options.canPresent()) {
           this.dismissRefusal(refusalKey);
         }
+        const suppressSavedNotice = ownNotice;
+        ownNotice = false;
         return {
           options: {
             raw: built.patch,
             ...(built.replacePaths ? { replacePaths: built.replacePaths } : {}),
             note: options.note,
+            suppressSavedNotice,
             canDispatch: options.canDispatch,
             reportStartRefusal: () => {
               if (!pending) {

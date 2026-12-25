@@ -43,7 +43,10 @@ export function CloudWorkerMachinePool(props: { inventory: EnvironmentsListResul
               value={draft() ?? readCloudWorkerPreparedPool(editor.config())}
               placeholder={String(props.inventory?.preparedPool?.maxTotal ?? 4)}
               disabled={!editor.editable()}
-              onInput={(event) => setDraft(event.currentTarget.value)}
+              onInput={(event) => {
+                setDraft(event.currentTarget.value);
+                editor.update({ notice: null });
+              }}
             />
             <button
               class="btn btn--sm"
@@ -60,6 +63,11 @@ export function CloudWorkerMachinePool(props: { inventory: EnvironmentsListResul
         <InlineAlert tone="warning" role="alert">
           {editor.state().error}
         </InlineAlert>
+      </Show>
+      <Show when={editor.state().notice}>
+        <div class="callout" role="status">
+          {editor.state().notice}
+        </div>
       </Show>
     </>
   );

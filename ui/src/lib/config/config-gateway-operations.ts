@@ -78,6 +78,8 @@ export type ConfigPatchOptions = {
   canDispatch?: () => boolean;
   onValidationRejected?: () => void;
   reportStartRefusal?: () => boolean;
+  /** The caller already confirms this write beside the edited control. */
+  suppressSavedNotice?: boolean;
 };
 
 export type ConfigPatchBuildResult = { options: ConfigPatchOptions } | { error: string };
@@ -694,7 +696,7 @@ export async function patchConfig(
           : state.configFormDirty
             ? "idle"
             : "saved";
-    if (state.configAutoSaveStatus === "saved") {
+    if (state.configAutoSaveStatus === "saved" && options.suppressSavedNotice !== true) {
       state.configSaveReceipts += 1;
     }
     return "saved";

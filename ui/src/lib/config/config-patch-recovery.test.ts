@@ -410,6 +410,7 @@ describe("config patch recovery", () => {
     );
     const cloud = new CloudWorkerConfigSave(() => {});
     const notStarted = vi.fn(() => "Cloud action didn’t start");
+    const receipts = state.configSaveReceipts;
     await expect(
       cloud.save(runtimeConfig, () => true, {
         build: () => ({ patch: { count: 2 } }),
@@ -428,6 +429,9 @@ describe("config patch recovery", () => {
     await expect(runtimeConfig.retry()).resolves.toBe(true);
     expect(notes).toEqual(["Cloud action", "Cloud action", "Cloud action"]);
     await expectStoredConfig(server, { count: 2 });
+    // The editor's own notice never ran for the replay, so the shared Saved
+    // status is the only confirmation this successful Retry has.
+    expect(state.configSaveReceipts).toBe(receipts + 1);
   });
 
   it("clears a scalar patch conflict after refresh and a successful Workshop retry", async () => {
@@ -461,6 +465,16 @@ describe("config patch recovery", () => {
     await expectStoredConfig(server.store, expected);
     expect(state.configForm).toEqual(expected);
     expectFeedback(state, "saved", null);
+    const receipts = state.configSaveReceipts;
+    await expect(
+      runtimeConfig.patch({
+        raw: { count: 8 },
+        note: "Cloud workers: save pool",
+        suppressSavedNotice: true,
+      }),
+    ).resolves.toBe(true);
+    expect(state.configSaveReceipts).toBe(receipts);
+    expect(state.configSnapshot?.config).toMatchObject({ count: 8 });
   });
   it.each(["raw", "form"] as const)(
     "keeps a %s draft conflict through refresh and patch",
