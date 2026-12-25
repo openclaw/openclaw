@@ -1,7 +1,7 @@
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { defaultRuntime } from "../../runtime.js";
-import { captureEnv } from "../../test-utils/env.js";
+import { captureEnv, withEnvAsync } from "../../test-utils/env.js";
 import { applyParentDefaultHelpAction, isParentDefaultHelpAction } from "./parent-default-help.js";
 
 describe("applyParentDefaultHelpAction (#73077)", () => {
@@ -66,7 +66,9 @@ describe("applyParentDefaultHelpAction (#73077)", () => {
     const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
     const helpSpy = vi.spyOn(target, "outputHelp").mockImplementation(() => {});
     applyParentDefaultHelpAction(target);
-    await parent.parent!.parseAsync(["node", "test", ...argv]);
+    await withEnvAsync({ OPENCLAW_PROFILE: undefined, OPENCLAW_CONTAINER_HINT: undefined }, () =>
+      parent.parent!.parseAsync(["node", "test", ...argv]),
+    );
     expect(helpSpy).not.toHaveBeenCalled();
     expect(error).not.toHaveBeenCalled();
     expect(writeJson).toHaveBeenCalledWith(
