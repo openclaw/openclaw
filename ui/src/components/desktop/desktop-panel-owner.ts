@@ -121,7 +121,7 @@ export function createDesktopPanel(
 
   const audioTarget = () => ({
     connected: phase === "connected",
-    reconnect: () => void connectEnvironment(currentId, controlling),
+    reconnect,
   });
 
   function detach(): void {
@@ -336,9 +336,19 @@ export function createDesktopPanel(
       if (inventory && inventoryRequest.isCurrent()) {
         requestedSource = inventory.selectedSource;
         hostSetup.set(usesAutomaticSource() ? (inventory.hostSetup ?? null) : null);
-        environments = inventory.environments;
+        const listed = inventory.environments;
+        environments = listed;
         notify();
         refreshed = true;
+        void inventory.findSandboxBrowser?.().then(
+          (browser) => {
+            if (browser && environments === listed) {
+              environments = [...listed, browser];
+              notify();
+            }
+          },
+          () => undefined,
+        );
       }
     } catch (error) {
       if (inventoryRequest.isCurrent()) {
@@ -397,6 +407,11 @@ export function createDesktopPanel(
       return;
     }
     void connectEnvironment(environmentId, false);
+  }
+
+  function reconnect(): void {
+    // The sandbox viewer can belong to a new browser, so control is asked for again.
+    void connectEnvironment(currentId, controlling && currentSource?.kind !== "sandbox");
   }
 
   async function connectEnvironment(
@@ -699,7 +714,7 @@ export function createDesktopPanel(
               void connectRequestedEnvironment(currentId);
               return;
             }
-            void connectEnvironment(currentId, controlling);
+            reconnect();
           },
           onSizingChange: (mode) => {
             sizingMode = mode;

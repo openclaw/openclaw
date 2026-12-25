@@ -11,6 +11,7 @@ import type { SessionCapability } from "../../lib/sessions/session-capability.ts
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import {
   loadDesktopEnvironments,
+  requestDesktopEnvironments,
   sandboxDesktopSource,
   type DesktopTargetResolution,
 } from "./desktop-inventory.ts";
@@ -102,7 +103,7 @@ export class DesktopSessionOwner {
         if (resolution) {
           void resolution
             .read()
-            .then(({ target: source, sandboxBrowser }) => {
+            .then(({ target: source, findSandboxBrowser }) => {
               const target = source && typeof source === "object" ? source.id : source;
               const current = this.currentTarget();
               if (
@@ -112,7 +113,7 @@ export class DesktopSessionOwner {
                 // A sandbox view closes with its browser; a failed lookup must not close it.
                 !(target === "gateway" && current && sandboxDesktopSource(current))
               ) {
-                this.onTargetChange(sandboxBrowser ? undefined : target);
+                this.onTargetChange(findSandboxBrowser ? undefined : target);
               }
             })
             .catch((error: unknown) => {
@@ -330,41 +331,41 @@ export class DesktopSessionOwner {
         if (!isCurrent()) {
           return { target: null };
         }
-        const status = await client.request<
-          { sandboxBrowser?: { sessionId: string; environment: EnvironmentSummary } } & (
-            | { attachment: null }
-            | {
-                attachment: { sessionId: string };
-                closed: boolean;
-                environment: EnvironmentSummary;
-              }
-          )
-        >("environments.session.status", {
-          sessionKey: selected.sessionKey,
-          agentId: selected.agentId,
-          includeSandboxBrowser: true,
-        });
+        const readStatus = (options: { includeSandboxBrowser?: true } = {}) =>
+          client.request<
+            { sandboxBrowser?: { sessionId: string; environment: EnvironmentSummary } } & (
+              | { attachment: null }
+              | {
+                  attachment: { sessionId: string };
+                  closed: boolean;
+                  environment: EnvironmentSummary;
+                }
+            )
+          >("environments.session.status", {
+            sessionKey: selected.sessionKey,
+            agentId: selected.agentId,
+            ...options,
+          });
+        const status = await readStatus();
         if (status.attachment !== null && status.attachment.sessionId !== selected.sessionId) {
           return { target: null };
         }
         const attached =
           status.attachment !== null && !status.closed ? status.environment : undefined;
-        const sandbox = status.sandboxBrowser;
-        if (!sandbox || attached?.desktop) {
-          return { target: attached ?? "gateway" };
+        if (attached && (attached.desktop || attached.status !== "available")) {
+          return { target: attached };
         }
-        if (sandbox.sessionId !== selected.sessionId) {
-          return { target: null };
+        const primary = attached ?? (await requestDesktopEnvironments(client, "gateway"))[0];
+        const findSandboxBrowser = async () => {
+          const { sandboxBrowser } = await readStatus({ includeSandboxBrowser: true });
+          return sandboxBrowser?.sessionId === selected.sessionId
+            ? sandboxBrowser.environment
+            : undefined;
+        };
+        if (primary?.desktop) {
+          return { target: primary, findSandboxBrowser };
         }
-        if (!attached) {
-          const host = await client.request<EnvironmentSummary>("environments.status", {
-            environmentId: "gateway",
-          });
-          if (host.desktop) {
-            return { target: host, sandboxBrowser: sandbox.environment };
-          }
-        }
-        return { target: sandbox.environment };
+        return { target: (await findSandboxBrowser()) ?? primary ?? "gateway" };
       },
       isCurrent,
     };

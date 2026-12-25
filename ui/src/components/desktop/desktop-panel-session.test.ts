@@ -38,7 +38,7 @@ function waitForStatus(request: unknown) {
     }),
   );
 }
-type Params = { control?: boolean; environmentId?: string };
+type Params = { control?: boolean; environmentId?: string; includeSandboxBrowser?: boolean };
 type Reply = (params?: Params) => unknown;
 function requests(handlers: Record<string, Reply>, fallback: Reply = () => observation) {
   return vi.fn(async (method: string, params?: Params) => (handlers[method] ?? fallback)(params));
@@ -116,6 +116,7 @@ describe("session desktop connection", () => {
           environment: { ...desktopEnvironment, desktop: false },
           sandboxBrowser: { sessionId: "sandbox-session", environment },
         }),
+        "desktop.observe": (params) => ({ ...observation, control: params?.control === true }),
       });
       const onFocusTargetChange = vi.fn();
       const { panel, connect } = await mount(request, {
@@ -130,7 +131,10 @@ describe("session desktop connection", () => {
       const statusCalls = rpcCalls(request, "environments.session.status");
       expect(statusCalls).toEqual(
         surface === "session"
-          ? [["environments.session.status", { sessionKey, agentId, includeSandboxBrowser: true }]]
+          ? [
+              ["environments.session.status", { sessionKey, agentId }],
+              ["environments.session.status", { sessionKey, agentId, includeSandboxBrowser: true }],
+            ]
           : [],
       );
       expect(request).toHaveBeenLastCalledWith("desktop.observe", { source, control: false });
@@ -146,6 +150,16 @@ describe("session desktop connection", () => {
         source: environment.id,
         control: false,
       });
+      await waitForSolid(() => expect(connect).toHaveBeenCalledTimes(2));
+      connect.mock.lastCall![0].onDisconnect?.({ code: 1006, reason: "", clean: false });
+      const reconnect = () =>
+        [...panel.querySelectorAll("button")].find(
+          (button) => button.textContent?.trim() === "Reconnect",
+        );
+      await waitForSolid(() => expect(reconnect()).toBeDefined());
+      reconnect()?.click();
+      await waitForSolid(() => expect(connect).toHaveBeenCalledTimes(3));
+      expect(request).toHaveBeenLastCalledWith("desktop.observe", { source, control: false });
     },
   );
 
@@ -232,14 +246,10 @@ describe("session desktop connection", () => {
   it("opens Host Desktop first and offers the running sandbox browser", async () => {
     const sessionKey = "agent:main:preview";
     const id = `sandbox:${sessionKey}`;
+    const lookup = createDeferred<object>();
     const request = requests({
-      "environments.session.status": () => ({
-        attachment: null,
-        sandboxBrowser: {
-          sessionId: "current-session",
-          environment: { id, type: "local", status: "available", desktop: true },
-        },
-      }),
+      "environments.session.status": (params) =>
+        params?.includeSandboxBrowser ? lookup.promise : { attachment: null },
       "environments.status": () => ({
         id: "gateway",
         type: "local",
@@ -258,6 +268,15 @@ describe("session desktop connection", () => {
     expect(rpcCalls(request, "desktop.observe")).toEqual([
       ["desktop.observe", { source: { kind: "host" }, control: false }],
     ]);
+    expect(panel.textContent).not.toContain("Sandbox browser");
+    lookup.resolve({
+      attachment: null,
+      sandboxBrowser: {
+        sessionId: "current-session",
+        environment: { id, type: "local", status: "available", desktop: true },
+      },
+    });
+    await waitForSolid(() => expect(panel.textContent).toContain("Sandbox browser"));
     choose("This computer");
     choose("Sandbox browser");
     await waitForSolid(() => expect(connect).toHaveBeenCalledTimes(2));
@@ -339,7 +358,7 @@ describe("session desktop connection", () => {
     const calls = rpcCalls(request, "environments.session.status").length;
     gateway.emit("sessions.changed", { sessionKey, reason: "placement" });
     await waitForSolid(() =>
-      expect(rpcCalls(request, "environments.session.status")).toHaveLength(calls + 1),
+      expect(rpcCalls(request, "environments.session.status")).toHaveLength(calls + 2),
     );
     await panel.updateComplete;
     expect(disconnect).not.toHaveBeenCalled();
