@@ -25,10 +25,7 @@ import {
   classifyAgentRunTerminalOutcome,
   projectAgentRunAttemptTerminal,
 } from "../../agent-run-terminal-outcome.js";
-import {
-  endsWithSilentReplyLine,
-  sanitizeAgentRunTerminalReply,
-} from "../../agent-run-terminal-reply.js";
+import { sanitizeAgentRunTerminalReply } from "../../agent-run-terminal-reply.js";
 import {
   readAgentTerminalPayloadSnapshot,
   withAgentTerminalPayloadSnapshot,
@@ -45,7 +42,7 @@ import type { ResolvedProviderAuth } from "../../model-auth.js";
 import {
   createMissingReplyNotice,
   isHostMissingReplyNoticeText,
-  isOptionalTopLevelSettleWake,
+  isQuietSettleWake,
   MISSING_REPLY_NOTICE_TEXT,
   resolveReplyExpectation,
   shouldDeliverMissingReplyNotice,
@@ -198,9 +195,11 @@ export async function resolveEmbeddedRunTerminal(input: {
   const terminalPendingYield =
     !attempt.yieldDetected && settledBatch?.terminatedAtPendingYield === true;
   const settledTurnFinalizationAttempted = input.settledTurnFinalizationOutcome !== "not-attempted";
-  const quietSettleWake =
-    isOptionalTopLevelSettleWake(runParams) &&
-    (endsWithSilentReplyLine(input.prepared.finalAssistantRawText) || terminalPendingYield);
+  const quietSettleWake = isQuietSettleWake(
+    runParams,
+    input.prepared.finalAssistantRawText,
+    terminalPendingYield,
+  );
   const emptyAssistantReplyIsSilent =
     quietSettleWake ||
     shouldTreatEmptyAssistantReplyAsSilent({

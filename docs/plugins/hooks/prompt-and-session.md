@@ -319,7 +319,9 @@ Handlers have a 15s default budget; a timeout is logged and other handlers' deci
 are kept. The embedded runner, the native hook relay and the ACPX harness support this
 hook, and Codex native `Stop` hooks are relayed into it. The Copilot harness does not
 dispatch it. On ACP (ACPX) turns, a registered `before_agent_finalize` hook holds the
-candidate text until the hook accepts it, so the reply does not stream live.
+candidate text until the hook accepts it, so the reply does not stream live. The run
+timeout covers that wait. A turn that is stopped or times out first ends without
+the candidate.
 
 Add `retry` to bound repeated revision requests within a run:
 

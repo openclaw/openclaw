@@ -21,6 +21,7 @@ import {
 import {
   buildCurrentInboundPrompt,
   createAgentHarnessAttemptLifecycle,
+  isQuietSettleWake,
 } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import {
   AgentHarnessPreflightError,
@@ -888,6 +889,7 @@ export async function runAcpHarnessAttempt(params: {
     )
       ? hookRunner
       : undefined;
+  let reviewPending = Boolean(finalizeHookRunner);
   async function retryStaleHandle<A, T>(
     operation: (arg: A) => Promise<T>,
     arg: A,
@@ -2067,7 +2069,9 @@ export async function runAcpHarnessAttempt(params: {
     if (approvalFailure) {
       throw approvalFailure;
     }
-    clearTimeout(timer);
+    if (!finalizeHookRunner) {
+      clearTimeout(timer);
+    }
     toolFacts = await closeLoopback();
     assertActive();
     await toolCalls.settle();
@@ -2310,21 +2314,10 @@ export async function runAcpHarnessAttempt(params: {
         }
         return run < 0;
       });
-      const quietSettleWake =
-        input.inputProvenance?.kind === "inter_session" &&
-        input.inputProvenance.sourceTool === "subagent_settle" &&
-        !isSubagentSessionKey(sessionKey) &&
-        input.terminalReplyExpectation === "optional" &&
-        isSilentReplyText(
-          answer
-            .trimEnd()
-            .split(/[\r\n]/u)
-            .at(-1),
-        );
       if (finalizeOutcome.action !== "revise") {
         finalPresentation = finalizeOutcome.finalPresentation;
       } else if (
-        !quietSettleWake &&
+        !isQuietSettleWake(input, answer) &&
         !toolFacts?.didSendViaMessagingTool &&
         !toolFacts?.acceptedSessionSpawns.length &&
         !toolFacts?.successfulCronAdds &&
@@ -2336,6 +2329,8 @@ export async function runAcpHarnessAttempt(params: {
         beforeAgentFinalizeRevisionReason = finalizeOutcome.reason;
       }
     }
+    clearTimeout(timer);
+    reviewPending = false;
     const deferred = deferredHandoffs.get(sessionKey);
     const replyRecord =
       handoffRecord ?? (deferred?.runId === input.runId ? deferred.record : undefined);
@@ -2385,6 +2380,11 @@ export async function runAcpHarnessAttempt(params: {
         activeAttachment,
       );
     }
+  }
+
+  if (reviewPending) {
+    text = "";
+    assistant = undefined;
   }
 
   const {

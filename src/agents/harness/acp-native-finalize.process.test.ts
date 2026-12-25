@@ -52,6 +52,7 @@ async function withFinalizeRun(
   reply: string,
   body: (run: FinalizeRun) => Promise<void>,
   agentArgs: string[] = [],
+  sessionKey = "agent:main:main",
 ) {
   const work = withOpenClawTestState(
     { label: "acp-native-finalize", env: { OPENCLAW_SKIP_ACPX_RUNTIME_PROBE: "1" } },
@@ -124,7 +125,7 @@ api.on("agent_end", () => globalThis.acpFinalizeProbe.agentEnd());`,
       };
       const target = {
         agentId: "main",
-        sessionKey: "agent:main:main",
+        sessionKey,
         sessionId: "acp-native-finalize",
         storePath: path.join(state.sessionsDir(), "sessions.json"),
       };
@@ -286,10 +287,21 @@ it.each([
     prompts: 2,
     visible: true,
   },
+  {
+    name: "a nested subagent key is not a top-level quiet settle wake",
+    reply: "Work finished.\nNO_REPLY",
+    params: {
+      prompt: "Subagent results are in.",
+      inputProvenance: { kind: "inter_session" as const, sourceTool: "subagent_settle" },
+    },
+    sessionKey: "agent:main:thread:subagent:worker",
+    prompts: 2,
+    visible: true,
+  },
 ])(
   "$name",
   async (testCase) => {
-    await withFinalizeRun(testCase.reply, async (finalize) => {
+    const body = async (finalize: FinalizeRun) => {
       const result = await finalize.run(testCase.params);
 
       const [prompts] = await finalize.peerPrompts();
@@ -302,7 +314,41 @@ it.each([
       expect
         .soft(texts)
         .toEqual(testCase.visible ? [expect.stringContaining("Work finished.")] : []);
-    });
+    };
+    await withFinalizeRun(testCase.reply, body, [], testCase.sessionKey);
+  },
+  60_000,
+);
+
+it.each([
+  { name: "while the finalize verdict is pending", agentArgs: [], reviews: 1 },
+  { name: "before the reply reached review", agentArgs: ["--hold-prompt-reply"], reviews: 0 },
+])(
+  "ends with only the timeout notice when the run times out $name",
+  async ({ agentArgs, reviews }) => {
+    await withFinalizeRun(
+      "Unreviewed draft.",
+      async (finalize) => {
+        finalize.revise.mockReset().mockImplementation(
+          () =>
+            new Promise((resolve) => {
+              setTimeout(resolve, 14_000);
+            }),
+        );
+
+        const result = await finalize.run({ timeoutMs: 12_000 });
+
+        expect.soft(finalize.revise).toHaveBeenCalledTimes(reviews);
+        expect
+          .soft(result.payloads?.map((payload) => payload.text))
+          .toEqual([expect.stringContaining("timed out")]);
+        expect.soft(JSON.stringify(result)).not.toContain("Unreviewed draft.");
+        expect
+          .soft(JSON.stringify(await finalize.assistantRows()))
+          .not.toContain("Unreviewed draft.");
+      },
+      agentArgs,
+    );
   },
   60_000,
 );

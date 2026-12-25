@@ -6311,6 +6311,9 @@ describe("runAcpHarnessAttempt before_agent_finalize", () => {
     });
 
     expect(result.terminal.kind).toBe("aborted");
+    expect(result.assistantTexts).toEqual([]);
+    expect(result.lastAssistant).toBeUndefined();
+    expect(result.currentAttemptAssistant).toBeUndefined();
     expect(result.beforeAgentFinalizeRevisionReason).toBeUndefined();
     expect(result.finalPresentation).toBeUndefined();
     expect(result.assistantTranscriptOwned).toBeUndefined();
