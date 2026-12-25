@@ -1,5 +1,5 @@
 import path from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, assert, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
@@ -17,11 +17,6 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { stageSessionPendingInput } from "../../config/sessions/session-accessor.pending-inputs.js";
 import { readSessionTranscriptBoundedActiveContextCore } from "../../config/sessions/session-accessor.sqlite-active-context.js";
-import {
-  resolveSqliteTranscriptScope,
-  toDatabaseOptions,
-} from "../../config/sessions/session-accessor.sqlite-scope.js";
-import { appendTranscriptEventsInTransaction } from "../../config/sessions/session-accessor.sqlite-transcript-store.js";
 import { replaceTranscriptEventsSync } from "../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { resolveSessionTranscriptDatabasePath } from "../../config/sessions/session-accessor.transcript-target.js";
 import {
@@ -41,6 +36,7 @@ import {
 } from "../../state/openclaw-agent-db.js";
 import * as agentExecution from "../../state/openclaw-agent-execution.js";
 import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
+import { repairRejectedThinkingReplayInSessionManager } from "../embedded-agent-runner/thinking-replay-repair.js";
 import { isRecordedModelFallbackStop } from "../model-fallback-stop.js";
 import { createZeroUsageFixture } from "../test-helpers/usage-fixtures.js";
 import { sessionScope } from "./session-manager-fixtures.test-support.js";
@@ -797,58 +793,50 @@ it.each([
   expect(() => openWindow(4)).not.toThrow();
 });
 
-function appendSideMessage(
-  scope: ReturnType<typeof sessionScope>,
-  id: string,
-  parentId: string | null,
-) {
-  const transcriptScope = resolveSqliteTranscriptScope(scope);
-  const event = {
-    type: "message",
-    id,
-    parentId,
-    appendMode: "side",
-    message: { role: "assistant", content: `copied ${id}` },
-  };
-  runOpenClawAgentWriteTransaction(
-    (database) => appendTranscriptEventsInTransaction(database, transcriptScope, [event]),
-    toDatabaseOptions(transcriptScope),
-  );
-}
+it.each(["a revised answer", "rejected thinking"])(
+  "keeps a large chat readable after %s",
+  async (cause) => {
+    const { dir, scope, openDatabase } = await createSessionScope("large-go-back");
+    const manager = await SessionManager.openAsync(scope, dir);
+    const question = await manager.appendMessageAsync(
+      makeUserMessage("x".repeat(SYNC_REBUILD_MAX_BYTES + 1), 1),
+    );
+    assert(question);
+    await manager.appendMessageAsync({
+      ...buildAssistantMessage("answer"),
+      content: [
+        { type: "thinking", thinking: "private", thinkingSignature: "sig_bad" },
+        { type: "text", text: "answer" },
+      ],
+    });
+    if (cause === "rejected thinking") {
+      expect(
+        await repairRejectedThinkingReplayInSessionManager({ sessionManager: manager }),
+      ).toEqual({ repaired: true });
+    } else {
+      await manager.appendLeafControlAsync({ targetId: question, appendParentId: question });
+    }
 
-it.each([
-  { name: "a revised answer", copies: [], targetId: "question", kept: ["question"] },
-  {
-    name: "rejected thinking",
-    copies: ["copy"],
-    targetId: "copy",
-    kept: ["question", "copy"],
+    expect(
+      openDatabase()
+        .db.prepare(
+          "SELECT needs_rebuild, leaf_event_id FROM session_transcript_index_state WHERE session_id = ?",
+        )
+        .get(scope.sessionId),
+    ).toEqual({ needs_rebuild: 0, leaf_event_id: manager.getLeafId() });
+    const context = readSessionTranscriptBoundedActiveContextCore(scope, {
+      maxBytes: 2 * SYNC_REBUILD_MAX_BYTES,
+      maxEvents: 4,
+    });
+    expect(
+      context.events.flatMap((event) => {
+        const { message } = event as { message?: { role: string; content: unknown } };
+        return message?.role === "assistant" ? [message.content] : [];
+      }),
+    ).toEqual(cause === "rejected thinking" ? [[{ type: "text", text: "answer" }]] : []);
+    expect(context.activeLeafEntryId).toBe(manager.getLeafId());
   },
-])("keeps a large chat readable after $name", async ({ copies, targetId, kept }) => {
-  const { scope, openDatabase, appendText } = await createSessionScope("large-go-back");
-  await appendText("question", "user", "x".repeat(SYNC_REBUILD_MAX_BYTES + 1), null);
-  await appendText("answer", "assistant", "taken back", "question");
-  for (const id of copies) {
-    appendSideMessage(scope, id, "question");
-  }
-  await appendTranscriptEvent(scope, { type: "leaf", id: "back", parentId: "answer", targetId });
-
-  expect(
-    openDatabase()
-      .db.prepare(
-        "SELECT needs_rebuild, leaf_event_id FROM session_transcript_index_state WHERE session_id = ?",
-      )
-      .get(scope.sessionId),
-  ).toEqual({ needs_rebuild: 0, leaf_event_id: targetId });
-  const context = readSessionTranscriptBoundedActiveContextCore(scope, {
-    maxBytes: 2 * SYNC_REBUILD_MAX_BYTES,
-    maxEvents: 4,
-  });
-  expect(context.events.map((event) => (event as { id?: string }).id)).toEqual([
-    scope.sessionId,
-    ...kept,
-  ]);
-});
+);
 
 it("rewinds a large chat that began with a captured reply without a rebuild", async () => {
   const { scope, openDatabase, appendText } = await createSessionScope("captured-reply-first");
@@ -873,31 +861,6 @@ it("rewinds a large chat that began with a captured reply without a rebuild", as
       )
       .get(scope.sessionId),
   ).toEqual({ needs_rebuild: 0, leaf_event_id: "answer" });
-});
-
-it("rebuilds a chat whose first entries selected no branch", async () => {
-  const { scope, openDatabase } = await createSessionScope("no-selected-branch");
-  const activeSeqs = async () => {
-    await reconcile(scope);
-    return openDatabase()
-      .db.prepare(
-        "SELECT event_seq FROM session_transcript_active_events WHERE session_id = ? ORDER BY active_position",
-      )
-      .all(scope.sessionId)
-      .map((row) => (row as { event_seq: number }).event_seq);
-  };
-  appendSideMessage(scope, "first", null);
-  await reconcile(scope);
-  appendSideMessage(scope, "second", null);
-  expect(await activeSeqs()).toEqual([0, 1]);
-
-  await appendTranscriptEvent(scope, {
-    type: "leaf",
-    id: "select",
-    parentId: null,
-    targetId: "second",
-  });
-  expect(await activeSeqs()).toEqual([1]);
 });
 
 it("preserves inactive siblings when the bounded active branch fits its limits", async () => {

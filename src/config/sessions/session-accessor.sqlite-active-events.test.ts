@@ -684,6 +684,28 @@ describe("SQLite active transcript event projection", () => {
     },
   );
 
+  it("rebuilds a chat whose first entries selected no branch", async () => {
+    const append = async (event: Record<string, unknown>) => {
+      runOpenClawAgentWriteTransaction(
+        (database) => appendTranscriptEventsInTransaction(database, scope, [event]),
+        agentOptions(),
+      );
+      await reconcile();
+      return sessionSql(
+        "SELECT event_seq FROM session_transcript_active_events WHERE session_id = ? ORDER BY active_position",
+      )
+        .all(scope.sessionId)
+        .map((row) => (row as { event_seq: number }).event_seq);
+    };
+    await append({ ...toolEvent("first", null, "first"), appendMode: "side" });
+    expect(await append({ ...toolEvent("second", null, "second"), appendMode: "side" })).toEqual([
+      0, 1,
+    ]);
+    expect(
+      await append({ type: "leaf", id: "select", parentId: null, targetId: "second" }),
+    ).toEqual([1]);
+  });
+
   it("keeps dirty batch appends off the synchronous writer stack", async () => {
     await persistMessages([{ eventId: "root", message: { role: "user", content: "root" } }]);
     const databaseOptions = agentOptions();

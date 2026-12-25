@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expressionBuilder, sql, type Expression } from "kysely";
 import {
   executeSqliteQuerySync,
@@ -12,6 +13,7 @@ import {
   withoutSqliteDatabaseWriteScope,
 } from "../../infra/sqlite-database-admission.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "../../state/openclaw-agent-db.generated.js";
+import { readTranscriptEventAtSeqInTransaction } from "./session-accessor.sqlite-transcript-metadata-read.js";
 import {
   readSessionActorTransactionState,
   writableSessionActorMap,
@@ -26,7 +28,6 @@ import {
   type TranscriptWindowPostimage,
   type TranscriptWindowUpdate,
 } from "./session-transcript-index-postgres.js";
-import { readTranscriptNavigation } from "./session-transcript-navigation.js";
 import {
   prepareSessionTranscriptProjectionAppend,
   type SessionTranscriptProjectionState,
@@ -38,10 +39,7 @@ import {
   type PreparedSessionTranscriptProjection,
 } from "./session-transcript-projection-rebuild.js";
 import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js";
-import {
-  TRANSCRIPT_INSERT_BATCH_SIZE,
-  transcriptEventNavigationSql,
-} from "./transcript-payload.js";
+import { TRANSCRIPT_INSERT_BATCH_SIZE } from "./transcript-payload.js";
 import {
   isCanonicalSessionTranscriptEntry,
   isSessionTranscriptSideAppendEntry,
@@ -333,17 +331,10 @@ function deleteActiveEventRows(db: EngineConnection, sessionId: string): void {
 }
 
 function firstEntrySelectsPath(db: EngineConnection, sessionId: string): boolean {
-  const first = executeSqliteQuerySync(
-    db,
-    getIndexKysely(db)
-      .selectFrom("transcript_events")
-      .select(transcriptEventNavigationSql(db).as("navigation_json"))
-      .where("session_id", "=", sessionId)
-      .orderBy("seq", "asc")
-      .limit(2),
-  )
-    .rows.map((row) => readTranscriptNavigation(row.navigation_json))
-    .find((entry) => entry?.type !== "session");
+  const readEvent = (seq: number) =>
+    readTranscriptEventAtSeqInTransaction({ db }, sessionId, seq)?.event;
+  const opening = readEvent(0);
+  const first = isRecord(opening) && opening.type === "session" ? readEvent(1) : opening;
   return (
     isCanonicalSessionTranscriptEntry(first) &&
     parseSessionTranscriptTreeEntry(first)?.leafId !== undefined
