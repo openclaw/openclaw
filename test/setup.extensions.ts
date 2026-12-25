@@ -1,5 +1,6 @@
 // Extension test setup installs extension-specific mocks and cleanup.
 import { afterAll, afterEach, beforeEach, expect, vi } from "vitest";
+import { useRemovedDatabaseCleanup } from "./setup-removed-databases.js";
 import { installSharedTestSetup } from "./setup.shared.js";
 
 const codexAppServerTestPattern = /\/extensions\/codex\/src\/app-server\/.*\.test\.ts$/;
@@ -9,6 +10,7 @@ if (codexAppServerTestPattern.test(expect.getState().testPath?.replaceAll("\\", 
 }
 
 const testEnv = installSharedTestSetup({ loadProfileEnv: false });
+useRemovedDatabaseCleanup();
 let restoreUpstreamLinks: (() => void) | undefined;
 
 beforeEach(async (context) => {

@@ -4,6 +4,7 @@
 // sees the developer's real ~/.openclaw (e.g. an openclaw.json key the branch
 // schema rejects deterministically fails schema-reading tests locally while CI
 // stays green).
+import { useRemovedDatabaseCleanup } from "./setup-removed-databases.js";
 import { installTestEnv } from "./test-env.js";
 
 process.env.VITEST = "true";
@@ -29,6 +30,8 @@ if (!globalState[ENV_ISOLATION_SETUP]) {
   process.once("exit", handle.cleanup);
   globalState[ENV_ISOLATION_SETUP] = handle;
 }
+
+useRemovedDatabaseCleanup();
 
 const { declarePostgresTestRoot, installPostgresTestRootGuard } =
   await import("./helpers/postgres-pool-roots.js");
