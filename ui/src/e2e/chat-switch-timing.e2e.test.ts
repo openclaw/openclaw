@@ -116,6 +116,85 @@ suite.define(() => {
   });
 
   it.each([
+    { returns: false, outcomes: ["ok"] },
+    { returns: true, outcomes: ["ok", "ok"] },
+  ])("drops a split pane left before its load is drawn, returns: $returns", async (scenario) => {
+    await suite.withPage({ viewport: { height: 900, width: 1440 } }, async ({ page }) => {
+      const { gateway, shown, switches } = await openChats(page, true);
+      await shown(text[second]);
+      const select = async (pane: number, key: string) => {
+        await page.locator(".chat-split-view__cell").nth(pane).locator("textarea").click();
+        await expect.poll(() => new URL(page.url()).pathname).toBe(controlUiSessionPath(key));
+        await page.waitForTimeout(100);
+      };
+      const scope = { match: { sessionKey: second } };
+      await gateway.deferNext("chat.history", scope.match);
+      await gateway.emitGatewayEvent("sessions.changed", {
+        sessionKey: second,
+        agentId: "main",
+        reason: "branch-switch",
+      });
+      await gateway.waitForRequest("chat.history", scope);
+      await select(1, second);
+      const awayMs = 1_000;
+      await page.waitForTimeout(awayMs);
+      await select(0, first);
+      if (scenario.returns) {
+        await select(1, second);
+      }
+      await gateway.resolveDeferred("chat.history", undefined, scope);
+      await page.waitForTimeout(200);
+
+      const samples = await switches();
+      expect(samples.map(({ outcome }) => outcome)).toEqual(scenario.outcomes);
+      expect(samples.at(-1)?.durationMs).toBeLessThan(awayMs);
+    });
+  });
+
+  it.each([
+    { failed: "before", code: "INVALID_REQUEST", outcome: "error" },
+    { failed: "after", code: "GATEWAY_TIMEOUT", outcome: "timeout" },
+  ])("records $outcome for a kept chat whose load failed $failed the switch", async (scenario) => {
+    await suite.withPage({ viewport: { height: 900, width: 1440 } }, async ({ page }) => {
+      const { click, gateway, historyReads, shown, switches } = await openChats(page);
+      await click(second);
+      await shown(text[second]);
+      const scope = { match: { sessionKey: first } };
+      await gateway.deferNext("chat.history", scope.match);
+      await gateway.emitGatewayEvent("sessions.changed", {
+        sessionKey: first,
+        agentId: "main",
+        reason: "branch-switch",
+      });
+      await gateway.waitForRequest("chat.history", scope);
+      const reads = await historyReads(first);
+      const message = "History is not available.";
+      const fail = () =>
+        gateway.rejectDeferred("chat.history", { code: scenario.code, message }, scope);
+      if (scenario.failed === "before") {
+        await fail();
+        await click(first);
+      } else {
+        await click(first);
+        await shown(text[first]);
+        await fail();
+      }
+      await page
+        .locator('openclaw-chat-pane[aria-hidden="false"]')
+        .getByText(message)
+        .first()
+        .waitFor();
+      const readingMs = 2_000;
+      await page.waitForTimeout(readingMs);
+      expect(await historyReads(first)).toBe(reads);
+
+      const samples = await switches();
+      expect(samples.map(({ outcome }) => outcome)).toEqual(["ok", scenario.outcome]);
+      expect(samples[1]?.durationMs).toBeLessThan(readingMs);
+    });
+  });
+
+  it.each([
     { started: "by the switch", background: false },
     { started: "before the switch", background: true },
   ])("times a kept chat until a load started $started is drawn", async ({ background }) => {

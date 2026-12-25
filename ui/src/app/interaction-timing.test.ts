@@ -265,6 +265,43 @@ describe("startControlUiInteractionTiming", () => {
     }
   });
 
+  it("cancels a claimed switch when its chat is left, not when its title changes", async () => {
+    vi.useFakeTimers();
+    const { gateway, requests, setPhase } = createFakeGateway();
+    const { router, navigate } = createFakeRouter("/chat/main");
+    const stop = startControlUiInteractionTiming(gateway, router, "", () => true);
+
+    try {
+      setPhase("connected");
+      claimControlUiAppOpen()?.finish("ok");
+      flushRaf();
+
+      navigate("/chat/main/first-title-12345678");
+      const left = claimControlUiSessionSwitch();
+      vi.advanceTimersByTime(3_000);
+      navigate("/chat/main");
+      navigate("/chat/main/first-title-12345678");
+      const shown = claimControlUiSessionSwitch();
+      vi.advanceTimersByTime(500);
+      navigate("/chat/main/second-title-12345678");
+      expect(claimControlUiSessionSwitch()).toBeNull();
+      vi.advanceTimersByTime(500);
+      left?.finish("ok");
+      shown?.finish("ok");
+      flushRaf();
+
+      await vi.advanceTimersByTimeAsync(10_000);
+      const samples = extractSamples(requests).filter(
+        ({ interaction }) => interaction === "switch_session",
+      );
+      expect(samples.map(({ outcome }) => outcome)).toEqual(["ok"]);
+      expect(Number(samples[0]?.durationMs)).toBeGreaterThanOrEqual(1_000);
+      expect(Number(samples[0]?.durationMs)).toBeLessThan(3_000);
+    } finally {
+      stop();
+    }
+  });
+
   it("records in-flight switch_session and send as abandoned with elapsed time when the tab hides", async () => {
     vi.useFakeTimers();
     const { gateway, requests, setPhase } = createFakeGateway();

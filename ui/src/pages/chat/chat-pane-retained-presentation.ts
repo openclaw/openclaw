@@ -639,27 +639,28 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
       return;
     }
     const load = getChatHistoryLoadState(state);
-    if (load.phase !== "committed" && load.phase !== "in-flight") {
+    if (load.phase !== "committed" && load.phase !== "failed" && load.phase !== "in-flight") {
       return;
     }
     const timing = claimControlUiSessionSwitch();
     if (!timing) {
       return;
     }
-    if (load.phase === "committed") {
-      timing.finish("ok");
-      return;
+    const settle = () => {
+      const shown = getChatHistoryLoadState(state);
+      const outcome =
+        shown.phase === "committed" ? "ok" : shown.phase === "failed" ? shown.outcome : null;
+      if (outcome) {
+        timing.finish(outcome);
+      } else {
+        timing.cancel();
+      }
+    };
+    if (load.phase === "in-flight") {
+      void load.promise.then(settle, settle);
+    } else {
+      settle();
     }
-    void load.promise.then(
-      () => {
-        if (this.presented && getChatHistoryLoadState(state).phase === "committed") {
-          timing.finish("ok");
-        } else {
-          timing.cancel();
-        }
-      },
-      () => timing.cancel(),
-    );
   }
 
   public prepareForEviction(): void {

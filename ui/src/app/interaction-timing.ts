@@ -1,4 +1,5 @@
 import { routeIdFromPath } from "../app-route-paths.ts";
+import { sessionRefFromPath } from "../app-session-route-paths.ts";
 import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import { CONFIG_PAGE_IDS } from "../pages/config/config-sections.ts";
@@ -183,6 +184,11 @@ function resolveChatSessionRouteKey(pathname: string, basePath: string): string 
   if (!pathname || routeIdFromPath(pathname, basePath) !== "chat") {
     return null;
   }
+  const target = sessionRefFromPath(pathname, basePath);
+  if (target?.kind === "short") {
+    // A title change rewrites the slug, not the chat.
+    return `${target.agentId}/${target.shortId}`;
+  }
   const normalizedBase = basePath.endsWith("/") ? basePath.slice(0, -1) : basePath;
   const rel =
     normalizedBase && pathname.startsWith(normalizedBase)
@@ -227,7 +233,9 @@ export function startControlUiInteractionTiming(
     { handle: ControlUiInteractionHandle; setKey: (next: string) => void }
   >();
   let visibilityEpoch = 0;
+  // Kept after a claim: leaving the chat cancels a switch that has not settled.
   let pendingSwitch: ControlUiInteractionHandle | null = null;
+  let switchClaimed = false;
   let pendingSettingsOpen: ControlUiInteractionHandle | null = null;
   let paletteHandle: ControlUiInteractionHandle | null = null;
   let flushInFlight = false;
@@ -487,9 +495,11 @@ export function startControlUiInteractionTiming(
         return createHandle("app_open", bootStartedAtMs);
       },
       claimSessionSwitch: () => {
-        const handle = pendingSwitch;
-        pendingSwitch = null;
-        return handle;
+        if (switchClaimed) {
+          return null;
+        }
+        switchClaimed = true;
+        return pendingSwitch;
       },
       claimSettingsOpen: () => {
         const handle = pendingSettingsOpen;
@@ -550,6 +560,7 @@ export function startControlUiInteractionTiming(
       if (nextSessionRouteKey !== prevSessionRouteKey) {
         pendingSwitch?.cancel();
         pendingSwitch = null;
+        switchClaimed = false;
         if (prevSessionRouteKey && nextSessionRouteKey && !isDocumentHidden()) {
           pendingSwitch = createHandle("switch_session", performance.now());
         }

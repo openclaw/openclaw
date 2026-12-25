@@ -254,6 +254,7 @@ async function synchronizeSelectedSessionMessageSubscription(
         load.phase !== "idle" && "startup" in load ? load.startup : !paneRequests.acceptedHistory,
       message,
       retryable: isRetryableChatReadError(error, "sessions.messages.subscribe"),
+      outcome: "error",
     });
   };
   let initialHistoryReceipt: InitialChatHistoryReceipt | undefined;

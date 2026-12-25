@@ -211,6 +211,7 @@ export async function hydrateChatHistory(
               startup: method === "chat.startup",
               message: requests.subscriptionError,
               retryable: requests.historyLoad.phase === "failed" && requests.historyLoad.retryable,
+              outcome: "error",
             });
             switchTiming?.finish("error");
           }
@@ -643,6 +644,7 @@ export async function hydrateChatHistory(
       switchTiming?.cancel();
       return undefined;
     }
+    const outcome = classifyControlUiErrorOutcome(err);
     setChatHistoryLoad(state, {
       phase: "failed",
       sessionKey,
@@ -654,8 +656,8 @@ export async function hydrateChatHistory(
       retryable:
         isRetryableChatReadError(err, method) ||
         (err instanceof GatewayRequestError && err.retryable),
+      outcome,
     });
-    const outcome = classifyControlUiErrorOutcome(err);
     if (outcome) {
       switchTiming?.finish(outcome);
     } else {
