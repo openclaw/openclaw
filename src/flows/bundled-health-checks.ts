@@ -28,7 +28,7 @@ import { collectConfiguredWorkerProviderIds } from "../plugins/worker-provider-c
 import { listBundledWorkerProviderOwners } from "../plugins/worker-provider-manifest.js";
 import type { SetupSecretMigrationInspection } from "../secrets/setup-secret-migration.js";
 import { getHealthCheck, registerHealthCheck } from "./health-check-registry.js";
-import type { HealthFinding } from "./health-checks.js";
+import type { HealthCheck, HealthFinding } from "./health-checks.js";
 
 type EmbeddingProviderSetupInspectionResult =
   | Awaited<ReturnType<InspectEmbeddingProviderSetup>>
