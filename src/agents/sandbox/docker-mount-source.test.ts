@@ -79,6 +79,16 @@ describe("Docker source namespace", () => {
     expect(vi.mocked(execContainer).mock.calls[0]?.[1][4]).toContain("{{json .ID}}");
   });
 
+  it("shares the snapshot between callers of one daemon", async () => {
+    const first = await resolveNamespace();
+    const guarded = { ...DOCKER_SANDBOX_ENGINE, stateGuard: { filesystem: [] } };
+    expect(await resolveDockerSourceNamespace(guarded)).toBe(first);
+    expect(execContainer).toHaveBeenCalledTimes(2);
+    vi.stubEnv("DOCKER_CONTEXT", "another-daemon");
+    await resolveDockerSourceNamespace(guarded);
+    expect(execContainer).toHaveBeenCalledTimes(4);
+  });
+
   it("sets standalone script mode inside docker exec", async () => {
     vi.stubGlobal("__openclawStandaloneRootUrl", "file:///runtime/");
     await resolveNamespace();

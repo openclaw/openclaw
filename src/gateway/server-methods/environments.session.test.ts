@@ -332,10 +332,12 @@ it("discovers and observes an existing sandbox browser through the session opera
         "permission denied while trying to connect to the Docker daemon socket at unix:///example.sock",
         "Docker refused access",
       ],
+      ["authorization denied by plugin example-policy", "The cause is in the Gateway log"],
     ] as const) {
       dockerFailure = failure;
       await expectWorkerStatusWithoutSandbox();
       await expectObserveRefused(reason);
+      expect(context.logGateway.warn).toHaveBeenLastCalledWith(expect.stringContaining(failure));
     }
     execute.mockRejectedValueOnce(Object.assign(new Error("docker not found"), { code: "ENOENT" }));
     await expectWorkerStatusWithoutSandbox();

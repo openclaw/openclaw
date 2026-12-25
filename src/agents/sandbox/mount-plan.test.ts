@@ -102,6 +102,20 @@ describe("managed mount plan", () => {
     expect(realpath).not.toHaveBeenCalled();
   });
 
+  it("inspects the mounts of a running container without creating mountpoints", async () => {
+    vi.mocked(resolveDockerSourceNamespace).mockResolvedValue(undefined);
+    const mountpoint = path.join(root, "agent/.openclaw");
+    using lstat = vi.spyOn(fs, "lstatSync");
+    using realpath = vi.spyOn(fs, "realpathSync");
+    const overrides = { workspaceSource: "managed-worktree" } as const;
+    const inspected = await prepare("rw", { ...overrides, inspectOnly: true });
+    expect(lstat).not.toHaveBeenCalled();
+    expect(realpath).not.toHaveBeenCalled();
+    expect(fs.existsSync(mountpoint)).toBe(false);
+    expect(await prepare("rw", overrides)).toEqual(inspected);
+    expect(fs.existsSync(mountpoint)).toBe(true);
+  });
+
   it("allocates managed skill mount targets as the workspace host owner before engine create", async () => {
     const workspace = path.join(root, "agent");
     fs.mkdirSync(path.join(workspace, ".openclaw"), { mode: 0o750 });

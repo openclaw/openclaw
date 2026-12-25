@@ -39,6 +39,15 @@ export function canObserveSandboxBrowser(client: GatewayRequestHandlerOptions["c
   );
 }
 
+export function warnSandboxBrowserLookupFailed(
+  context: Pick<GatewayRequestHandlerOptions["context"], "logGateway">,
+  error: unknown,
+) {
+  // A log line is short, so it holds the cause and not the text that the operator already sees.
+  const cause = error instanceof Error ? (error.cause ?? error) : error;
+  context.logGateway.warn(`sandbox browser lookup failed: ${formatForLog(cause)}`);
+}
+
 export function readSessionEnvironmentToolCaller(client: GatewayRequestHandlerOptions["client"]) {
   const ambient = client?.internal?.syntheticClient ? getGatewayToolCallerIdentity() : undefined;
   return (
@@ -308,7 +317,7 @@ export const environmentsSessionHandlers: GatewayRequestHandlers = {
               };
             }
           } catch (error) {
-            context.logGateway.warn(`sandbox browser lookup failed: ${formatForLog(error)}`);
+            warnSandboxBrowserLookupFailed(context, error);
           }
         }
         caller.assertCurrent();

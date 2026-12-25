@@ -7,11 +7,9 @@ import { resolveSandboxBrowserDockerCreateConfig } from "./config.js";
 import { DOCKER_SANDBOX_ENGINE, SandboxContainerEngineNotFoundError } from "./container-engine.js";
 import { isDockerDaemonUnavailable } from "./container-image.js";
 import { containerState } from "./container-inspect.js";
-import { resolveDockerSourceNamespace } from "./docker-mount-source.js";
 import { bindDockerEndpoint, resolveLocalDockerEndpoint } from "./docker-persistent-target.js";
 import { resolveSandboxDockerUser } from "./docker-user.js";
-import { compareSandboxMountPlan } from "./mount-plan.js";
-import { prepareSandboxMountPlanFilesystem } from "./mount-plan.prepare.js";
+import { compareSandboxMountPlan, prepareSandboxMountPlan } from "./mount-plan.js";
 import { isNoVncEnabled, NOVNC_PASSWORD_ENV_KEY } from "./novnc-auth.js";
 import { buildSandboxContainerName, slugifySessionKey } from "./shared.js";
 import type { SandboxConfig } from "./types.js";
@@ -118,22 +116,19 @@ export async function readSandboxBrowserObserverTarget(params: {
       }),
       browser: cfg.browser,
     });
-    const mountPlan = await prepareSandboxMountPlanFilesystem(
-      {
-        // The browser tool's engine names the same daemon and shares its cached mounts.
-        namespace: await resolveDockerSourceNamespace(DOCKER_SANDBOX_ENGINE),
-        workspaceDir: params.workspaceDir,
-        agentWorkspaceDir: params.agentWorkspaceDir,
-        skillsWorkspaceDir: params.skillsWorkspaceDir,
-        workspaceSource: params.workspaceSource,
-        workspaceAccess: cfg.workspaceAccess,
-        workdir: cfg.docker.workdir,
-        binds: docker.binds,
-        tmpfs: docker.tmpfs,
-      },
-      undefined,
-      false,
-    );
+    const mountPlan = await prepareSandboxMountPlan({
+      // The browser tool plans with this engine, so both share its cached Gateway mounts.
+      engine: DOCKER_SANDBOX_ENGINE,
+      inspectOnly: true,
+      workspaceDir: params.workspaceDir,
+      agentWorkspaceDir: params.agentWorkspaceDir,
+      skillsWorkspaceDir: params.skillsWorkspaceDir,
+      workspaceSource: params.workspaceSource,
+      workspaceAccess: cfg.workspaceAccess,
+      workdir: cfg.docker.workdir,
+      binds: docker.binds,
+      tmpfs: docker.tmpfs,
+    });
     const expectedHash = computeSandboxBrowserRuntimeHash({
       ...params,
       docker,
@@ -157,14 +152,15 @@ export async function readSandboxBrowserObserverTarget(params: {
     }
     const causes = collectNestedErrorCandidates(error);
     const reason = describeDockerFailure(causes);
-    if (reason) {
-      throw new SandboxBrowserLookupError(reason, { cause: error });
-    }
     // A workspace that is gone has no matching browser.
-    if (causes.some((cause) => hasErrnoCode(cause, "ENOENT"))) {
+    if (!reason && causes.some((cause) => hasErrnoCode(cause, "ENOENT"))) {
       return undefined;
     }
-    throw error;
+    throw new SandboxBrowserLookupError(
+      reason ??
+        "The Gateway could not check the sandbox browser. The cause is in the Gateway log, after `sandbox browser lookup failed`. Correct it, then reopen Desktop.",
+      { cause: error },
+    );
   }
 }
 

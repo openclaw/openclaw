@@ -59,6 +59,7 @@ import {
   canObserveSandboxBrowser,
   environmentsSessionHandlers,
   resolveSessionEnvironmentCaller,
+  warnSandboxBrowserLookupFailed,
 } from "./environments.session.js";
 import { respondError, respondUnavailableOnThrow } from "./response.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
@@ -738,7 +739,7 @@ export const environmentsHandlers: GatewayRequestHandlers = {
           if (!(error instanceof SandboxBrowserLookupError)) {
             throw error;
           }
-          context.logGateway.warn(`sandbox browser lookup failed: ${formatForLog(error)}`);
+          warnSandboxBrowserLookupFailed(context, error);
           respondError(respond, ErrorCodes.UNAVAILABLE, error.message);
         } finally {
           caller.release();

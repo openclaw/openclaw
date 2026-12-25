@@ -50,60 +50,60 @@ export type SandboxMountPlanInput = {
   binds?: readonly string[];
   tmpfs?: readonly string[];
   readOnlyResourceMounts?: readonly { hostPath: string; containerPath: string }[];
+  /** Plan the mounts of a running container without creating missing mountpoints. */
+  inspectOnly?: true;
 };
 
 export async function prepareSandboxMountPlanFilesystem(
   params: SandboxMountPlanInput,
   assertCurrent?: () => void,
-  prepareSources = true,
 ): Promise<SandboxMountPlan> {
   const selection = resolveSandboxMountSelection(params);
   const namespace = params.namespace;
+  const relativeSkillMount = `${MATERIALIZED_SANDBOX_SKILLS_WORKSPACE}/skills`;
+  const skillTarget = normalizeMountContainerPath(`${params.workdir}/${relativeSkillMount}`);
+  const managedSkillMount =
+    !params.inspectOnly &&
+    params.workspaceSource === "managed-worktree" &&
+    selection.readOnlyWorkspaceSkillMounts.some((mount) => mount.containerPath === skillTarget)
+      ? path.join(params.workspaceDir, relativeSkillMount)
+      : undefined;
   const ancestors = resolveProtectedMountAncestors(selection.mounts).filter(
     (ancestor) => !namespace || !gatewaySourceIsReadOnly(namespace, ancestor.hostPath),
   );
-  if (prepareSources) {
-    const relativeSkillMount = `${MATERIALIZED_SANDBOX_SKILLS_WORKSPACE}/skills`;
-    const skillTarget = normalizeMountContainerPath(`${params.workdir}/${relativeSkillMount}`);
-    const managedSkillMount =
-      params.workspaceSource === "managed-worktree" &&
-      selection.readOnlyWorkspaceSkillMounts.some((mount) => mount.containerPath === skillTarget)
-        ? path.join(params.workspaceDir, relativeSkillMount)
-        : undefined;
-    for (const ancestor of ancestors) {
-      if (managedSkillMount && isPathInside(ancestor.hostPath, managedSkillMount)) {
-        continue;
-      }
-      const owner = await openFsSafeRoot(ancestor.ownerHostPath, {
+  for (const ancestor of params.inspectOnly ? [] : ancestors) {
+    if (managedSkillMount && isPathInside(ancestor.hostPath, managedSkillMount)) {
+      continue;
+    }
+    const owner = await openFsSafeRoot(ancestor.ownerHostPath, {
+      mode: 0o755,
+      mutationSymlinks: "reject",
+      assertBeforeMutation: assertCurrent,
+    });
+    await owner.mkdir(ancestor.relativePath);
+  }
+  if (managedSkillMount) {
+    try {
+      const workspace = await openFsSafeRoot(params.workspaceDir, {
         mode: 0o755,
         mutationSymlinks: "reject",
         assertBeforeMutation: assertCurrent,
       });
-      await owner.mkdir(ancestor.relativePath);
-    }
-    if (managedSkillMount) {
-      try {
-        const workspace = await openFsSafeRoot(params.workspaceDir, {
-          mode: 0o755,
-          mutationSymlinks: "reject",
-          assertBeforeMutation: assertCurrent,
-        });
-        await workspace.mkdir(relativeSkillMount);
-      } catch (error) {
-        const permissionError = collectNestedErrorCandidates(error).find(
-          (candidate) => hasErrnoCode(candidate, "EACCES") || hasErrnoCode(candidate, "EPERM"),
-        );
-        if (!permissionError) {
-          throw error;
-        }
-        const target = path.join(params.workspaceDir, relativeSkillMount);
-        throw new Error(
-          `Cannot prepare sandbox skills mountpoint "${target}": permission denied. ` +
-            "Fix ownership or ACLs on the existing directory and its parents so the gateway user " +
-            "has search (execute) and write access, then retry.",
-          { cause: error },
-        );
+      await workspace.mkdir(relativeSkillMount);
+    } catch (error) {
+      const permissionError = collectNestedErrorCandidates(error).find(
+        (candidate) => hasErrnoCode(candidate, "EACCES") || hasErrnoCode(candidate, "EPERM"),
+      );
+      if (!permissionError) {
+        throw error;
       }
+      const target = path.join(params.workspaceDir, relativeSkillMount);
+      throw new Error(
+        `Cannot prepare sandbox skills mountpoint "${target}": permission denied. ` +
+          "Fix ownership or ACLs on the existing directory and its parents so the gateway user " +
+          "has search (execute) and write access, then retry.",
+        { cause: error },
+      );
     }
   }
   const ancestorsByProtectedTarget = new Map(
