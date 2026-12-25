@@ -27,6 +27,7 @@ Bind account, profile, Gateway and session before effects. Report and reconcile 
 
 ## Operator Admission
 
+- Apply the [source-comment rule](../../AGENTS.md#design) to Gateway code. Preserve refusal text returned to RPC clients.
 - `decideOperatorAdmission` takes prepared facts and committed config. Add new permission facts here. Only `decideTurnGrant` constructs `TurnGrant`. Apply reloads and role edits at next admission. Exclude provenance and turn kind.
 - Admit queued, replayed and recovered turns at start under the original authenticated source. Require the recorded durable policy grant if present. Supported legacy output without requester custody uses [display-only recovery](../../docs/concepts/multi-user.md#restarted-command-output-without-requester-custody).
 - Distinct operations use their own admission, approval or mutation owner. `captureGatewayOperatorContinuation` may narrow scopes under current policy without changing parent admission. Command permission writes bind physical store, session ID and lifecycle revision, including `null`.
