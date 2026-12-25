@@ -20,6 +20,7 @@ import {
 import { formatCliCommand } from "../cli/command-format.js";
 import { resolveCommandSecretRefsViaGateway } from "../cli/command-secret-gateway.js";
 import { getMemoryEmbeddingCommandSecretTargetIds } from "../cli/command-secret-targets.js";
+import { resolveConfigWidePluginManifestRegistry } from "../config/io.plugin-metadata.js";
 import { captureRuntimeConfig } from "../config/runtime-source-projection.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isSecretRef } from "../config/types.secrets.js";
@@ -34,7 +35,10 @@ import {
   OPENAI_COMPATIBLE_MODEL_APIS,
 } from "../plugins/embedding-provider-config.js";
 import { isInstalledPluginEnabled } from "../plugins/installed-plugin-index.js";
-import { resolveManifestOwnerBasePolicyBlock } from "../plugins/manifest-owner-policy.js";
+import {
+  isActivatedManifestOwner,
+  resolveManifestOwnerBasePolicyBlock,
+} from "../plugins/manifest-owner-policy.js";
 import {
   getActiveMemoryProviderCore,
   resolveActiveMemoryBackendConfig,
@@ -103,37 +107,41 @@ function isOpenAICompatibleMemoryProvider(providerId: string, cfg: OpenClawConfi
   return !api && Boolean(normalizeOptionalString(providerConfig.baseUrl));
 }
 
-function selectsAlternateMemoryPluginSlot(cfg: OpenClawConfig): boolean {
+function hasActiveAlternateMemoryPluginSlot(cfg: OpenClawConfig): boolean {
   const plugins = normalizePluginsConfig(cfg.plugins);
   const memorySlot = plugins.slots.memory;
   if (
     !plugins.enabled ||
     !memorySlot ||
     memorySlot === defaultSlotIdForKey("memory") ||
-    plugins.deny.includes(memorySlot)
+    plugins.deny.includes(memorySlot) ||
+    !Object.hasOwn(plugins.entries, memorySlot)
   ) {
     return false;
   }
-  return plugins.entries[memorySlot]?.enabled !== false;
-}
-
-function hasActiveAlternateMemoryPluginSlot(cfg: OpenClawConfig): boolean {
-  if (!selectsAlternateMemoryPluginSlot(cfg)) {
+  const entry = plugins.entries[memorySlot];
+  if (!entry || entry.enabled === false) {
     return false;
   }
-  const plugins = normalizePluginsConfig(cfg.plugins);
-  const entry = plugins.slots.memory ? plugins.entries[plugins.slots.memory] : undefined;
-  return entry?.enabled === true || entry?.config !== undefined;
+  return entry.enabled === true || entry.config !== undefined;
 }
 
 export function usesWorkspaceMemorySystem(cfg: OpenClawConfig, agentId: string): boolean {
-  if (normalizePluginsConfig(cfg.plugins).slots.memory === null) {
+  const plugins = normalizePluginsConfig(cfg.plugins);
+  const memorySlot = plugins.slots.memory;
+  if (memorySlot === null || !isMemorySearchEnabled(cfg, agentId)) {
     return false;
   }
-  if (selectsAlternateMemoryPluginSlot(cfg)) {
-    return false;
+  if (!memorySlot || memorySlot === defaultSlotIdForKey("memory")) {
+    return true;
   }
-  return isMemorySearchEnabled(cfg, agentId);
+  // Another plugin owns memory only when the loader would activate it, which needs its origin.
+  const plugin = resolveConfigWidePluginManifestRegistry({ config: cfg }).plugins.find(
+    (entry) => entry.id === memorySlot,
+  );
+  return (
+    !plugin || !isActivatedManifestOwner({ plugin, normalizedConfig: plugins, rootConfig: cfg })
+  );
 }
 
 function resolveActiveMemoryConversationRecallSupport(

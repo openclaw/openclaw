@@ -400,32 +400,54 @@ describe("root memory repair", () => {
     },
   );
 
+  const writeMemoryPlugin = async (dir: string) => {
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(
+      path.join(dir, "openclaw.plugin.json"),
+      JSON.stringify({ id: "Basic-Memory", kind: "memory", configSchema: { type: "object" } }),
+    );
+    await fs.writeFile(path.join(dir, "index.js"), "module.exports = { register() {} };\n");
+  };
+
+  const suggestsMemorySystem = async (cfg: OpenClawConfig) => {
+    const notes: string[] = [];
+    for await (const suggestion of collectWorkspaceSuggestionNotes(tmpDir, {
+      cfg,
+      agentId: "helper",
+    })) {
+      notes.push(suggestion);
+    }
+    return notes.includes(MEMORY_SYSTEM_PROMPT);
+  };
+
   it.each([
-    [
-      "an alternate memory plugin",
-      {
-        plugins: {
-          slots: { memory: "basic-memory" },
-          entries: { "basic-memory": { enabled: true } },
-        },
-      },
-      false,
-    ],
-    [
-      "an alternate memory plugin selected by the slot alone",
-      { plugins: { slots: { memory: "basic-memory" } } },
-      false,
-    ],
-    [
-      "a slot-selected memory plugin turned off",
-      {
-        plugins: {
-          slots: { memory: "basic-memory" },
-          entries: { "basic-memory": { enabled: false } },
-        },
-      },
-      true,
-    ],
+    ["the slot alone", {}, false],
+    ["an enabled entry", { entries: { "Basic-Memory": { enabled: true } } }, false],
+    ["a disabled entry", { entries: { "basic-memory": { enabled: false } } }, true],
+    ["a deny entry", { deny: ["basic-memory"] }, true],
+  ])("follows a slot-selected memory plugin with %s", async (_label, policy, expected) => {
+    const pluginDir = path.join(tmpDir, "installed", "basic-memory");
+    await writeMemoryPlugin(pluginDir);
+    const cfg = {
+      plugins: { load: { paths: [pluginDir] }, slots: { memory: "Basic-Memory" }, ...policy },
+    } as OpenClawConfig;
+    expect(await suggestsMemorySystem(cfg)).toBe(expected);
+  });
+
+  it.each([
+    ["the slot alone", {}, true],
+    ["an enabled entry", { entries: { "basic-memory": { enabled: true } } }, false],
+  ])("follows a workspace memory plugin with %s", async (_label, policy, expected) => {
+    await writeMemoryPlugin(path.join(tmpDir, ".openclaw", "extensions", "basic-memory"));
+    const cfg = {
+      agents: { entries: { helper: { workspace: tmpDir } } },
+      plugins: { slots: { memory: "Basic-Memory" }, ...policy },
+    } as OpenClawConfig;
+    expect(await suggestsMemorySystem(cfg)).toBe(expected);
+  });
+
+  it.each([
+    ["a slot that names no installed plugin", { plugins: { slots: { memory: "absent" } } }, true],
     ["memory plugins turned off", { plugins: { slots: { memory: "none" } } }, false],
     ["memory search turned off", { memory: { search: { enabled: false } } }, false],
     [
@@ -439,14 +461,7 @@ describe("root memory repair", () => {
       true,
     ],
   ])("suggests the memory system with %s", async (_label, cfg, expected) => {
-    const notes: string[] = [];
-    for await (const suggestion of collectWorkspaceSuggestionNotes(tmpDir, {
-      cfg: cfg as OpenClawConfig,
-      agentId: "helper",
-    })) {
-      notes.push(suggestion);
-    }
-    expect(notes.includes(MEMORY_SYSTEM_PROMPT)).toBe(expected);
+    expect(await suggestsMemorySystem(cfg as OpenClawConfig)).toBe(expected);
   });
 
   it("suggests the memory system only to the agent that turns memory search on when it is off by default", async () => {
