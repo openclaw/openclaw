@@ -41,6 +41,7 @@ export type ActiveHandlerState<TPayload, TMetadata> = {
   claimRefreshTimer?: ReturnType<typeof setInterval>;
   guillotined: boolean;
   superseded: boolean;
+  finalizingAdoption?: boolean;
   settleOnce: (fn: () => Promise<void>) => Promise<void>;
 };
 
@@ -102,6 +103,12 @@ export function isPreAdoptionState<TPayload, TMetadata>(
     !state.guillotined &&
     !state.superseded
   );
+}
+
+export function isSupersedablePreAdoptionState<TPayload, TMetadata>(
+  state: ActiveHandlerState<TPayload, TMetadata>,
+): boolean {
+  return isPreAdoptionState(state) && state.finalizingAdoption !== true;
 }
 
 export function createIngressSettleOwner<TPayload, TMetadata>(

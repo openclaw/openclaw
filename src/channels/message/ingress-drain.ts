@@ -388,6 +388,7 @@ export function createChannelIngressDrainOwner<
         if (!isPreAdoptionState(state)) {
           return;
         }
+        state.finalizingAdoption = true;
         clearStallTimer(state);
       },
       onFailed,
@@ -406,6 +407,7 @@ export function createChannelIngressDrainOwner<
     await supersedeActiveStatesIfNeeded({
       candidate,
       laneKey,
+      orderBy,
       activeByClaim,
       laneOwnerByKey,
       shouldSupersedePending: options.shouldSupersedePending,
@@ -432,6 +434,7 @@ export function createChannelIngressDrainOwner<
       occupiesLane: true,
       guillotined: false,
       superseded: false,
+      finalizingAdoption: false,
       task: Promise.resolve(),
       settleOnce: async () => {},
     } as ActiveHandlerState<TPayload, TMetadata>;
