@@ -32,6 +32,7 @@ export const McpServerSchema = z
     transport: z
       .union([z.literal("stdio"), z.literal("sse"), z.literal("streamable-http")])
       .optional(),
+    versionNegotiation: z.enum(["auto", "legacy"]).optional(),
     headers: createMcpSensitiveRecordSchema(),
     connectionTimeoutMs: z.number().finite().positive().optional(),
     requestTimeoutMs: z.number().finite().positive().optional(),
@@ -84,6 +85,13 @@ export const McpServerSchema = z
       if (Object.hasOwn(data, key)) {
         ctx.addIssue({ code: "unrecognized_keys", keys: [key] });
       }
+    }
+    if (data.versionNegotiation !== undefined && data.transport !== "streamable-http") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["versionNegotiation"],
+        message: 'versionNegotiation requires "streamable-http" transport',
+      });
     }
     const codex = data.codex;
     if (codex && Object.hasOwn(codex, "default_tools_approval_mode")) {
