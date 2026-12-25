@@ -666,6 +666,26 @@ it.each([
     await Promise.all(backgroundWork);
     expect((await getUpdateRunAsync(run.runId))!.steps).toEqual(updated!.steps);
 
+    vi.mocked(runCommandWithTimeout).mockResolvedValueOnce({
+      stdout: JSON.stringify(
+        createPostCorePluginUpdateResult({
+          status: "warning",
+          npm: {
+            changed: false,
+            outcomes: [{ pluginId: "blocked-plugin", status: "error", message: "Needs consent." }],
+          },
+        }),
+      ),
+      stderr: "",
+      code: 0,
+      signal: null,
+      killed: false,
+      termination: "exit",
+    });
+    await bootReady();
+    await Promise.all(backgroundWork);
+    expect((await getUpdateRunAsync(run.runId))!.steps).toEqual(updated!.steps);
+
     registry.plugins[0]!.status = "loaded";
     vi.mocked(runCommandWithTimeout).mockResolvedValueOnce({
       stdout: JSON.stringify(
@@ -706,9 +726,9 @@ it.each([
     await Promise.all(backgroundWork);
 
     const settled = await getUpdateRunAsync(run.runId);
-    expect(renderUpdateRunSummary(settled!)).not.toContain("my-plugin");
+    expect(renderUpdateRunSummary(settled!)).not.toMatch(/⚠️|my-plugin|other-plugin/);
     expect(selectUpdateOwedSteps([settled!])).toEqual([]);
-    expect(JSON.stringify(settled!.steps)).not.toContain("my-plugin");
+    expect(JSON.stringify(settled!.steps)).not.toMatch(/my-plugin|other-plugin/);
   } else {
     expect(summary).not.toContain("my-plugin");
   }

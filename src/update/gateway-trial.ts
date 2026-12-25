@@ -120,11 +120,12 @@ export function schedulePluginMaintenance(observer: { pluginMaintenanceRunning?:
             { mode: "tools" },
           );
         }
+        const completed = step.status === "completed";
         step.settlePluginConvergence =
-          pluginIds.length === 0 && pluginConvergenceSettled(result.plugins);
+          completed && pluginIds.length === 0 && pluginConvergenceSettled(result.plugins);
         getAsyncWorkSignal()?.throwIfAborted();
         const failed = listFailedPluginIds().filter((id) => !pluginIds.includes(id));
-        if (step.status === "completed" && failed.length > 0) {
+        if (completed && failed.length > 0) {
           action = "load";
           pluginIds = failed;
           throw new Error(`Plugins not loaded: ${pluginIds.join(", ")}`);
@@ -151,9 +152,8 @@ export function schedulePluginMaintenance(observer: { pluginMaintenanceRunning?:
       const pluginStep = lastRun?.steps.find((entry) => entry.step === "plugins");
       if (
         lastRun?.after &&
-        (!pluginStep ||
-          ["pending", "in_progress"].includes(pluginStep.status) ||
-          (pluginStep.status === "failed" && step.settlePluginConvergence)) &&
+        ([undefined, "pending", "in_progress"].includes(pluginStep?.status) ||
+          (pluginStep?.status === "failed" && step.settlePluginConvergence)) &&
         (!lastRun.after.buildId || lastRun.after.buildId === resolveRuntimeServiceBuildId())
       ) {
         await recordUpdateRunStepAsync(lastRun.runId, { failureFacts: [], detail: "", ...step });
