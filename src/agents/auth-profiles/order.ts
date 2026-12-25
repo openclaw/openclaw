@@ -210,10 +210,8 @@ function resolveAuthProfileCandidateOrder(
   let profileIds = candidates;
   let subscriptionProfileId: string | undefined;
   let pendingKeyOrder: string[] | undefined;
-  if (
-    params.forModel !== undefined &&
-    resolveMergedModelProviderConfig(cfg, provider)?.auth !== "api-key"
-  ) {
+  if (params.forModel !== undefined) {
+    const keyMode = resolveMergedModelProviderConfig(cfg, provider)?.auth === "api-key";
     const isSignIn = (profileId: string) => {
       const credential = store.profiles[profileId];
       return (
@@ -228,8 +226,9 @@ function resolveAuthProfileCandidateOrder(
           }).authRequirement !== null)
       );
     };
-    let signIns = candidates.filter(isSignIn);
+    let signIns = keyMode ? [] : candidates.filter(isSignIn);
     if (
+      !keyMode &&
       explicitOrder &&
       !automatic &&
       candidates.some((id) => store.profiles[id]?.type === "api_key")
@@ -250,7 +249,7 @@ function resolveAuthProfileCandidateOrder(
       }
     }
     if (automatic || pendingKeyOrder) {
-      if (!signIns.length) {
+      if (!keyMode && !signIns.length) {
         signIns = storeProfiles.filter(isSignIn);
       }
       if (pendingKeyOrder && !signIns.length) {

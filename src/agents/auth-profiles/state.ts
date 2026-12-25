@@ -16,10 +16,18 @@ export function mergeAuthProfileState(
     return { ...left, ...right };
   };
 
+  const confirmedOrder = mergeRecord(base.confirmedOrder, override.confirmedOrder);
+  if (confirmedOrder) {
+    for (const provider of Object.keys(override.order ?? {})) {
+      if (!override.confirmedOrder?.[provider]) {
+        delete confirmedOrder[provider];
+      }
+    }
+  }
   return {
     order: mergeRecord(base.order, override.order),
     generatedOrder: mergeRecord(base.generatedOrder, override.generatedOrder),
-    confirmedOrder: mergeRecord(base.confirmedOrder, override.confirmedOrder),
+    confirmedOrder,
     lastGood: mergeRecord(base.lastGood, override.lastGood),
     usageStats: mergeRecord(base.usageStats, override.usageStats),
   };
