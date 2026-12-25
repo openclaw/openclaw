@@ -13,13 +13,43 @@ import type { SessionPendingInputReceipt as PendingInputCustodyReceipt } from ".
 import type {
   SessionPendingInput,
   SessionPendingInputCustodyRow,
+  SessionPendingInputWorkerFacts,
   SessionPendingInputRow,
 } from "./session-pending-input.types.js";
 
-export function parseSessionPendingInputMessage(messageJson: string): PersistedUserTurnMessage {
+export function parseSessionPendingInputMessage(
+  messageJson: string,
+  locations?: SessionPendingInputWorkerFacts["redeliveredMedia"],
+): PersistedUserTurnMessage {
   const value: unknown = JSON.parse(messageJson);
   if (asOptionalRecord(value)?.role !== "user") {
     throw new Error("Pending input has an invalid persisted user message");
+  }
+  if (locations) {
+    const media = asOptionalRecord(asOptionalRecord(value)?.["__openclaw"])?.media;
+    if (!Array.isArray(media) || media.length !== locations.length) {
+      throw new Error("Pending input media changed before redelivery");
+    }
+    for (const [index, location] of locations.entries()) {
+      if (!location) {
+        continue;
+      }
+      const fact = asOptionalRecord(media[index]);
+      if (!fact || typeof fact.path !== "string") {
+        throw new Error("Pending input media is missing before redelivery");
+      }
+      fact.path = location.path;
+      if (location.url === undefined) {
+        delete fact.url;
+      } else {
+        fact.url = location.url;
+      }
+      if (location.workspaceDir === undefined) {
+        delete fact.workspaceDir;
+      } else {
+        fact.workspaceDir = location.workspaceDir;
+      }
+    }
   }
   // SAFETY: only typed admission writes this JSON; parsing preserves its canonical message shape.
   return value as PersistedUserTurnMessage;

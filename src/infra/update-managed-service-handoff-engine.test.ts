@@ -129,7 +129,11 @@ itUnix.for(["transfer", "cancel"] as const)(
     );
     const { spawn } =
       await vi.importActual<typeof import("node:child_process")>("node:child_process");
-    const parent = spawn(resolveTestNodeExecPath(), [parentScript], {
+    const parentRuntime =
+      process.env.OPENCLAW_TEST_BUN_LAUNCHER === "1"
+        ? (process.env.BUN_BIN ?? "bun")
+        : resolveTestNodeExecPath();
+    const parent = spawn(parentRuntime, [parentScript], {
       env: {
         ...process.env,
         OPENCLAW_STATE_DIR: root,

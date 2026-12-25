@@ -174,12 +174,13 @@ export async function runCronSessionTurn(
         : undefined
       : params.deliveryContext;
     let checkedDeliveryConfig: OpenClawConfig | undefined;
-    const assertDeliveryCurrent = () => {
-      if (checkedDeliveryConfig && checkedDeliveryConfig !== getRuntimeConfig()) {
+    const assertDeliveryConfig = (cfg: OpenClawConfig | undefined) => {
+      if (cfg && cfg !== getRuntimeConfig()) {
         throw new Error("Automation delivery policy changed before send");
       }
     };
-    const beforeDeliver = async () => {
+    const assertDeliveryCurrent = () => assertDeliveryConfig(checkedDeliveryConfig);
+    const checkDelivery = async () => {
       await params.prepare?.();
       assertCurrent();
       const cfg = getRuntimeConfig();
@@ -202,9 +203,13 @@ export async function runCronSessionTurn(
           );
         }
       }
+      assertDeliveryConfig(cfg);
+      return cfg;
+    };
+    const beforeDeliver = async () => {
+      checkedDeliveryConfig = await checkDelivery();
       await params.deliveryAttemptFence?.beforeAttempt();
       assertCurrent();
-      checkedDeliveryConfig = cfg;
     };
     const scratch = (
       params.sessionPreparation?.scratch ??
@@ -305,6 +310,9 @@ export async function runCronSessionTurn(
           requestedChat && (route || conversationDelivery)
             ? {
                 recordWithheld: params.deliveryAttemptFence?.recordWithheld,
+                prepare: async () => {
+                  await checkDelivery();
+                },
                 beforeAttempt: beforeDeliver,
                 assertCurrent: () => {
                   params.deliveryAttemptFence?.assertCurrent();

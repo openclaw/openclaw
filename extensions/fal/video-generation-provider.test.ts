@@ -66,6 +66,7 @@ describe("fal video generation provider", () => {
           supportsResolution: false,
           supportsAspectRatio: false,
           supportsSize: false,
+          supportsDuration: false,
           supportsAudio: false,
         },
       });
@@ -87,10 +88,40 @@ describe("fal video generation provider", () => {
         return;
       }
       await generation;
-      expect(requireFetchGuardCall(1).url).toBe(`https://queue.fal.run/${model}`);
+      expect(requireFetchGuardCall(1).url).toBe(`https://queue.fal.run/${model}/image-to-video`);
       expect(getSubmitBody()).toEqual({ prompt: "Animate this", image_url: image });
     },
   );
+
+  it("lists custom forwarding controls and complete model capabilities", () => {
+    const provider = buildFalVideoGenerationProvider();
+    expect(provider.capabilities.generate).toMatchObject({
+      supportsSize: true,
+      supportsAspectRatio: true,
+      supportsResolution: true,
+      supportsDuration: true,
+    });
+    const catalogCapabilities = (model: string) =>
+      provider.catalogByModel?.[model]?.capabilities ?? provider.capabilities;
+    expect(catalogCapabilities("fal-ai/wan/v2.2-a14b/image-to-video").imageToVideo).toMatchObject({
+      maxInputImages: 1,
+      supportedImageRoles: ["first_frame"],
+    });
+    const reference = catalogCapabilities(referenceModel);
+    for (const mode of ["imageToVideo", "videoToVideo"] as const) {
+      expect(reference[mode]).toMatchObject({
+        maxInputImages: 9,
+        maxInputAudios: 3,
+        maxInputImagesByModel: { [referenceModel]: 9 },
+        maxInputAudiosByModel: { [referenceModel]: 3 },
+        supportedImageRoles: ["reference_image"],
+      });
+    }
+    expect(reference.videoToVideo).toMatchObject({
+      maxInputVideos: 3,
+      maxInputVideosByModel: { [referenceModel]: 3 },
+    });
+  });
 
   it("keeps MiniMax Live untagged images distinct from explicit frame roles", async () => {
     await expect(
@@ -187,38 +218,89 @@ describe("fal video generation provider", () => {
     expect(fetchGuardMock).not.toHaveBeenCalled();
   });
 
-  it.each([
-    { model: "fal-ai/minimax/video-01-live", ignored: ["aspectRatio", "resolution", "audio"] },
-    { model: "fal-ai/heygen/v2/video-agent", ignored: ["aspectRatio", "resolution", "audio"] },
-    { model: "fal-ai/kling-video/v2.1/master/text-to-video", ignored: ["audio"] },
-    { model: "fal-ai/wan/v2.2-a14b/text-to-video", ignored: ["audio"] },
-    { model: "bytedance/seedance-2.0/text-to-video", ignored: [] },
-  ])("reports ignored overrides through the runtime for $model", async ({ model, ignored }) => {
-    mockCompletedFalVideoJob();
-    const provider = buildFalVideoGenerationProvider();
-    const result = await generateRuntimeVideo(
-      {
-        cfg: { agents: { defaults: { mediaModels: { video: `fal/${model}` } } } },
-        prompt: "Animate this",
-        aspectRatio: "16:9",
-        resolution: "1080P",
-        audio: true,
+  it.each<{
+    model: string;
+    ignored: string[];
+    controls: Record<string, unknown>;
+    image?: boolean;
+    resolution?: string;
+    durationSeconds?: number;
+  }>([
+    ...["fal-ai/minimax/video-01-live", "fal-ai/heygen/v2/video-agent"].map((model) => ({
+      model,
+      ignored: ["size", "aspectRatio", "resolution", "audio", "durationSeconds"],
+      controls: {},
+    })),
+    {
+      model: "fal-ai/custom/text-to-video",
+      ignored: ["audio"],
+      controls: { size: "1280x720", aspect_ratio: "16:9", resolution: "480P", duration: 8 },
+    },
+    {
+      model: "fal-ai/kling-video/v2.1/master/text-to-video",
+      ignored: ["size", "resolution", "audio"],
+      controls: { aspect_ratio: "16:9", duration: "10" },
+    },
+    ...["text-to-video", "image-to-video"].map((mode) => ({
+      model: `fal-ai/wan/v2.2-a14b/${mode}`,
+      image: mode === "image-to-video",
+      ignored: ["size", "audio"],
+      resolution: mode === "image-to-video" ? "1080P" : "480P",
+      durationSeconds: mode === "image-to-video" ? 12 : 8,
+      controls: {
+        aspect_ratio: "16:9",
+        resolution: mode === "image-to-video" ? "720p" : "480p",
+        num_frames: mode === "image-to-video" ? 160 : 128,
+        frames_per_second: 16,
       },
-      runtimeWithProvider(provider),
-    );
-    expect(result.ignoredOverrides.map((override) => override.key)).toEqual(ignored);
-    const body = getSubmitBody();
-    if (ignored.includes("aspectRatio")) {
-      expect(body).toEqual({ prompt: "Animate this" });
-    } else {
-      expect(body).toMatchObject({ aspect_ratio: "16:9" });
-      if (ignored.includes("audio")) {
-        expect(body).not.toHaveProperty("generate_audio");
-      } else {
-        expect(body).toMatchObject({ resolution: "1080p", generate_audio: true });
+    })),
+    ...[false, true].map((fast) => ({
+      model: `bytedance/seedance-2.0/${fast ? "fast/" : ""}text-to-video`,
+      ignored: fast ? ["size", "resolution"] : ["size"],
+      resolution: "4K",
+      controls: {
+        aspect_ratio: "16:9",
+        ...(!fast ? { resolution: "4k" } : {}),
+        duration: "8",
+        generate_audio: true,
+      },
+    })),
+  ])(
+    "maps supported controls and reports ignored overrides for $model",
+    async ({ model, ignored, controls, image, resolution = "480P", durationSeconds = 8 }) => {
+      mockCompletedFalVideoJob();
+      const imageUrl = "https://example.test/frame.png";
+      const result = await generateRuntimeVideo(
+        {
+          cfg: { agents: { defaults: { mediaModels: { video: `fal/${model}` } } } },
+          prompt: "Animate this",
+          size: "1280x720",
+          aspectRatio: "16:9",
+          resolution,
+          durationSeconds,
+          audio: true,
+          ...(image ? { inputImages: [{ url: imageUrl }] } : {}),
+        },
+        runtimeWithProvider(buildFalVideoGenerationProvider()),
+      );
+      expect(result.ignoredOverrides.map((override) => override.key)).toEqual(ignored);
+      if (model === "fal-ai/kling-video/v2.1/master/text-to-video") {
+        expect(result.normalization?.durationSeconds).toEqual({
+          requested: 8,
+          applied: 10,
+          supportedValues: [5, 10],
+        });
       }
-    }
-  });
+      if (resolution === "4K" && ignored.includes("resolution")) {
+        expect(result.ignoredOverrides).toContainEqual({ key: "resolution", value: "4K" });
+      }
+      expect(getSubmitBody()).toEqual({
+        prompt: "Animate this",
+        ...controls,
+        ...(image ? { image_url: imageUrl } : {}),
+      });
+    },
+  );
 
   function mockFalProviderRuntime() {
     vi.spyOn(providerAuth, "resolveApiKeyForProvider").mockResolvedValue({
@@ -373,13 +455,17 @@ describe("fal video generation provider", () => {
     await expect(generateVideo()).rejects.toThrow("fal video generation response malformed");
   });
 
-  it.each([{}, { status: "ALMOST_DONE" }])("rejects status %j immediately", async (response) => {
+  it.each([
+    [{}, "fal video generation response malformed"],
+    [{ status: "ALMOST_DONE" }, "fal video generation response malformed"],
+    [{ status: "COMPLETED", error: "The image link has expired." }, "The image link has expired."],
+  ])("rejects status %j immediately", async (response, message) => {
     mockFalProviderRuntime();
     fetchGuardMock
       .mockResolvedValueOnce(releasedJson(queueSubmission))
       .mockResolvedValueOnce(releasedJson(response));
 
-    await expect(generateVideo()).rejects.toThrow("fal video generation response malformed");
+    await expect(generateVideo()).rejects.toThrow(message);
     expect(fetchGuardMock).toHaveBeenCalledTimes(2);
   });
 

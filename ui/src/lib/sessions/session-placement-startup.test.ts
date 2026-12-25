@@ -8,6 +8,11 @@ import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../../../packages/gateway-
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { useFakeClock as fakeTimers } from "../../test-helpers/fake-clock.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
+import {
+  gatewayErrorFrame,
+  gatewaySuccessFrame,
+} from "../../test-helpers/gateway-frames.test-support.ts";
 import { sessionRequest as gatewayRequest } from "./hydration-family.test-support.ts";
 import {
   deleteSessionPlacementDraft,
@@ -132,25 +137,19 @@ describe("session placement startup", () => {
       const { frames, pending, request } = pendingSend((frame) => {
         if (ready) {
           writes += 1;
-          pending.handleResponse({
-            type: "res",
-            id: frame.id,
-            ok: true,
-            payload: { runId: "initial-turn", status: "started" },
-          });
+          pending.handleResponse(
+            gatewaySuccessFrame(frame.id, { runId: "initial-turn", status: "started" }),
+          );
         } else {
-          pending.handleResponse({
-            type: "res",
-            id: frame.id,
-            ok: false,
-            error: {
+          pending.handleResponse(
+            gatewayErrorFrame(frame.id, {
               code: "UNAVAILABLE",
               message: "Agent is preparing",
               retryable: true,
               retryAfterMs: 500,
               details: { reason: "startup-sidecars", method: "chat.send" },
-            },
-          });
+            }),
+          );
         }
       });
       const outcome = start(request, { signal: abort.signal }, () => !abort.signal.aborted);
@@ -196,12 +195,9 @@ describe("session placement startup", () => {
       expect(settled).toBe(false);
       expect(request).not.toHaveBeenCalledWith("sessions.reclaim", expect.anything());
 
-      pending.handleResponse({
-        type: "res",
-        id: frame.id,
-        ok: true,
-        payload: { status: "started", runId: "accepted-after-cancellation" },
-      });
+      pending.handleResponse(
+        gatewaySuccessFrame(frame.id, { status: "started", runId: "accepted-after-cancellation" }),
+      );
       await expect(outcome).resolves.toEqual({ status: cleanup ? "cancelled" : "interrupted" });
       expect(request.mock.calls.filter(([method]) => method === "sessions.reclaim")).toHaveLength(
         cleanup ? 1 : 0,
@@ -234,13 +230,11 @@ describe("session placement startup", () => {
   });
 
   it("reports a definitive dispatch rejection while placement reconciliation is pending", async () => {
-    const request = vi.fn().mockRejectedValue(
-      new GatewayRequestError({
-        code: "INVALID_REQUEST",
-        message: "unknown cloud profile",
-        retryable: false,
-      }),
-    );
+    const request = vi
+      .fn()
+      .mockRejectedValue(
+        gatewayRequestError("INVALID_REQUEST", "unknown cloud profile", { retryable: false }),
+      );
 
     await expect(start(request)).resolves.toEqual({
       status: "dispatch-rejected",
@@ -312,9 +306,7 @@ describe("session placement startup", () => {
       }
       if (method === "sessions.describe") {
         if (unavailableReads++ < 8) {
-          throw new GatewayRequestError({
-            code: "UNAVAILABLE",
-            message: "Gateway temporarily unavailable",
+          throw gatewayRequestError("UNAVAILABLE", "Gateway temporarily unavailable", {
             retryable: true,
             details: { reason: "gateway-restarting" },
           });
@@ -375,9 +367,7 @@ describe("session placement startup", () => {
         request.mockResolvedValue({ session: { placement: pending } });
       } else {
         request.mockRejectedValue(
-          new GatewayRequestError({
-            code: "UNAVAILABLE",
-            message: "gateway restarting",
+          gatewayRequestError("UNAVAILABLE", "gateway restarting", {
             retryable: true,
             details: { reason: "gateway-restarting" },
           }),
@@ -527,11 +517,7 @@ describe("session placement startup", () => {
             return sessionRow(lookup);
           }),
         "chat.send": () => {
-          throw new GatewayRequestError({
-            code: "INVALID_REQUEST",
-            message: "message rejected",
-            retryable: false,
-          });
+          throw gatewayRequestError("INVALID_REQUEST", "message rejected", { retryable: false });
         },
         "sessions.reclaim": () => ({ ok: true }),
       });

@@ -98,7 +98,7 @@ it("preserves committed CRLF bytes when capturing clean and edited workspaces", 
   const tree = f.git("rev-parse", "HEAD^{tree}");
   expect(f.git("status", "--porcelain")).toBe("");
   const before = await state(f, [file]);
-  const manifestHome = temporary.make(".publication-home-", process.cwd());
+  const manifestHome = temporary.make(".publication-home-");
   for (const edited of [false, true]) {
     if (edited) {
       await f.write("counter.txt", "changed\r\n");
@@ -311,6 +311,18 @@ it("rejects an unresolved index without changing conflict stages or working file
   expect(f.capture).toThrow();
   await expect(local(f)).rejects.toThrow();
   await expect(state(f, ["counter.txt"])).resolves.toEqual(before);
+});
+
+it.each([
+  ["--local", "url"],
+  ["--worktree", "pushurl"],
+] as const)("rejects a destination-shaped remote in %s (%s)", async (scope, key) => {
+  const f = await fixture("linked-config");
+  f.git("config", scope, "remote.origin." + key, "https://example.invalid/repo.git");
+  await f.write("counter.txt", "changed\n");
+  expect(f.capture()).toBeTruthy();
+  f.git("config", scope, "remote.https://example.invalid/repo.git." + key, "unused");
+  expect(f.capture).toThrow(/unsupported Git transport configuration/);
 });
 
 it.each(["--local", "--worktree"] as const)(

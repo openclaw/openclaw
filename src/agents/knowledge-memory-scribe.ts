@@ -1,19 +1,61 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join, posix, relative, resolve, sep } from "node:path";
-import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
+import { extractBalancedJsonPrefix } from "@openclaw/normalization-core";
+import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+import { asOptionalObjectRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveStateDir } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { memoryImportSourceForPath } from "../plugin-sdk/memory-host-markdown.js";
 import { AsyncContext } from "../shared/async-context.js";
+import { extractTextFromChatContent } from "../shared/chat-content.js";
+import type { JsonSchemaObject } from "../shared/json-schema.types.js";
+import { truncateUtf8Prefix } from "../utils/utf8-truncate.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
-import { isMemoryScribeSelection, type MemoryScribeSource } from "./knowledge-scribe-scope.js";
+import { buildCliTranscriptCounters } from "./cli-transcript-usage.js";
+import {
+  createUsageAccumulator,
+  mergeUsageIntoAccumulator,
+  toNormalizedUsage,
+} from "./embedded-agent-runner/usage-accumulator.js";
+import { IsolatedCompletionError } from "./isolated-completion-error.js";
+import type { RunIsolatedCompletionParams } from "./isolated-completion-types.js";
+import {
+  isMemoryScribeSelection,
+  memoryImportResult,
+  scribeStatusLine,
+  type MemoryScribeSource,
+} from "./knowledge-scribe-scope.js";
 import type { SandboxFsBridge } from "./sandbox/fs-bridge.types.js";
 import type { SandboxContext } from "./sandbox/types.js";
 import type { ReadToolDetails } from "./sessions/tools/tool-contracts.js";
 import { readToolOutputSchema } from "./sessions/tools/tool-schemas.js";
+import { readToolExecutionRefusal } from "./tool-effect-receipt.js";
+import { isToolResultError } from "./tool-result-error.js";
+import { normalizeUsage } from "./usage.js";
+
+type NoteExtraction = {
+  systemPrompt: string;
+  outputSchema: JsonSchemaObject;
+  readResult: (
+    value: unknown,
+    source: string,
+    path: string,
+  ) =>
+    | { noDurableFacts: string }
+    | { batches: { excerpt: string; items: unknown[] }[]; incomplete: boolean };
+  maxBytes: number;
+  defaultPrompt: string;
+};
+
+type MemoryImportRun = Omit<RunIsolatedCompletionParams, "systemPrompt" | "prompt"> & {
+  tools: readonly AnyAgentTool[];
+  instructions?: unknown;
+};
 
 const MEMORY_READ_RECEIPT_BYTES = 12;
+const EMPTY_FILE_SHA256 = sha256Hex("");
 
 type SourceReadPage = {
   path: string;
@@ -38,6 +80,8 @@ const savedMemoryRecovery = {
   failed: "Couldn’t read the saved memories. Check that the originals are still available.",
 };
 type ImportProgress = {
+  extraction?: NoteExtraction;
+  nextCursor?: string;
   expectsLanceDb?: boolean;
   lanceDbStatus?: keyof typeof savedMemoryRecovery;
   sourceRoot?: string;
@@ -117,18 +161,205 @@ export class MemoryScribeWork {
   private savedMemories?: "pending" | "complete" | keyof typeof savedMemoryRecovery;
   private readonly missingWorkspace = new Set<string>();
   private dailyInventory?: Promise<void>;
-  private lastContinuation?: string;
+  private extraction?: NoteExtraction;
+  private nextCursor?: string;
 
   constructor(readonly sources?: readonly MemoryScribeSource[]) {
     if (sources?.includes("memory-md")) {
       this.missingWorkspace.add("MEMORY.md");
     }
-    if (sources?.includes("dreams")) {
-      this.missingWorkspace.add("DREAMS.md");
-    }
     if (sources?.includes("daily-notes")) {
       this.missingWorkspace.add("memory/");
     }
+  }
+
+  async runSelected(input: MemoryImportRun) {
+    const { tools, instructions, ...model } = input;
+    const { abortSignal: signal, assertCurrent } = model;
+    const progress = tools.find((tool) => tool.name === "knowledge_memory_import_progress");
+    const read = tools.find((tool) => tool.name === "read");
+    if (!progress || !read) {
+      throw new Error("This agent needs permission to read and import memory notes.");
+    }
+    const current = () => {
+      signal?.throwIfAborted();
+      assertCurrent?.();
+    };
+    let blockedReason: string | undefined;
+    const invoke = async (tool: AnyAgentTool, args: Record<string, unknown>) => {
+      current();
+      const reply = await tool.execute(randomUUID(), args, signal);
+      current();
+      const refusal = readToolExecutionRefusal(reply);
+      if (refusal && (args.operation === "check" || args.operation === "import_lancedb")) {
+        return { refusal };
+      }
+      if (refusal) {
+        blockedReason ??= refusal.reason;
+        throw new Error(refusal.reason);
+      }
+      if (isToolResultError(reply)) {
+        throw new Error("The memory tool could not complete this operation.");
+      }
+      return { details: reply.details };
+    };
+    let cursor: string | undefined;
+    do {
+      const { refusal } = await invoke(progress, {
+        operation: "check",
+        ...(cursor ? { cursor } : {}),
+      });
+      if (refusal) {
+        memoryImportResult.getStore()?.(false, refusal.reason);
+        return {
+          text: `Scribe status: failed — ${refusal.reason}`,
+          usage: undefined,
+          transcriptUsage: buildCliTranscriptCounters(undefined),
+          modelIterations: 0,
+        };
+      }
+      const next = this.nextCursor;
+      if (next && cursor && next <= cursor) {
+        throw new Error("Couldn’t finish listing the selected notes.");
+      }
+      cursor = next;
+    } while (cursor);
+    const { extraction } = this;
+    if (!extraction) {
+      throw new Error("Couldn’t check the selected memory files.");
+    }
+    const prompt = extractTextFromChatContent(instructions, {
+      joinWith: "\n",
+      normalizeText: (text) => text.trim(),
+    });
+    const guidance = prompt === extraction.defaultPrompt ? undefined : prompt;
+    const { runIsolatedCompletion } = await import("./isolated-completion.js");
+    const totals = createUsageAccumulator();
+    let modelIterations = 0;
+    let providerFailure: Error | undefined;
+    for (const [path, note] of this.files) {
+      if (note.state !== "unverified" || !note.sha256 || note.savedMemory) {
+        continue;
+      }
+      const file = { path, sha256: note.sha256 };
+      const readPath = this.sourcePath(path);
+      try {
+        let position: Record<string, unknown> = {};
+        let pending: Record<string, unknown> | undefined;
+        let incomplete = false;
+        let review: Record<string, unknown> = { noDurableFacts: "Empty note." };
+        for (;;) {
+          const { details: page } = await invoke(read, { path: readPath, ...position });
+          if (
+            !isRecord(page) ||
+            typeof page.content !== "string" ||
+            (page.kind !== "text" && page.kind !== "truncated")
+          ) {
+            throw new Error("Couldn’t read the selected note.");
+          }
+          let remaining = file.sha256 === EMPTY_FILE_SHA256 ? "" : page.content;
+          while (remaining) {
+            const prefix = truncateUtf8Prefix(remaining, extraction.maxBytes);
+            const boundary = prefix.length < remaining.length ? prefix.lastIndexOf("\n") : -1;
+            const excerpt = boundary < 0 ? prefix : prefix.slice(0, boundary + 1);
+            remaining = remaining.slice(excerpt.length);
+            if (!excerpt.trim()) {
+              continue;
+            }
+            current();
+            const reply = await runIsolatedCompletion({
+              ...model,
+              systemPrompt: extraction.systemPrompt,
+              outputSchema: extraction.outputSchema,
+              outputTextPolicy: "strict-visible",
+              prompt: JSON.stringify({
+                guidance,
+                referenceDate: file.path.match(/(?:^|\/)(\d{4}-\d\d-\d\d)/u)?.[1],
+                note: excerpt,
+              }),
+            }).catch((error: unknown) => {
+              if (
+                !(error instanceof IsolatedCompletionError) ||
+                error.code === "runtime-unavailable" ||
+                error.cause
+              ) {
+                providerFailure = toErrorObject(error, "The model couldn’t read the notes.");
+              }
+              throw error;
+            });
+            modelIterations++;
+            mergeUsageIntoAccumulator(
+              totals,
+              normalizeUsage(reply.diagnosticUsage ?? reply.usage) ?? {
+                usageReport: { state: "unavailable" },
+              },
+            );
+            if (reply.truncated) {
+              throw new Error("The model stopped before it finished reading the passage.");
+            }
+            const json = extractBalancedJsonPrefix(reply.text)?.json;
+            if (!json) {
+              throw new Error("Couldn’t extract facts from this note.");
+            }
+            const result = extraction.readResult(JSON.parse(json), excerpt, path);
+            if ("noDurableFacts" in result) {
+              review = result;
+              continue;
+            }
+            incomplete ||= result.incomplete;
+            const batches = pending ? [pending, ...result.batches] : result.batches;
+            pending = incomplete ? undefined : batches.pop();
+            for (const batch of batches) {
+              await invoke(progress, { operation: "save", file, result: batch });
+            }
+          }
+          if (page.kind === "text") {
+            break;
+          }
+          if (!isRecord(page.continuation)) {
+            throw new Error("Couldn’t continue reading the selected note.");
+          }
+          const { offset, cursor: next } = page.continuation;
+          position = { offset, ...(next !== undefined ? { cursor: next } : {}) };
+        }
+        const readReceipt = this.reads.get(readPath)?.readReceipt;
+        if (readReceipt && !incomplete) {
+          await invoke(progress, {
+            operation: "complete",
+            file,
+            readReceipt,
+            result: pending ?? review,
+          });
+        }
+      } catch (error) {
+        current();
+        if (error instanceof IsolatedCompletionError && error.code === "unsupported") {
+          throw error;
+        }
+      }
+    }
+    const saved =
+      this.savedMemories === "pending"
+        ? await invoke(progress, { operation: "import_lancedb" })
+        : undefined;
+    if (!saved?.refusal && !modelIterations && providerFailure) {
+      throw providerFailure;
+    }
+    current();
+    const usage = toNormalizedUsage(totals);
+    const transcriptUsage = buildCliTranscriptCounters(usage);
+    transcriptUsage.contextUsage = { state: "unavailable" };
+    transcriptUsage.usageReport = usage?.usageReport;
+    transcriptUsage.cost = {
+      ...transcriptUsage.cost,
+      ...usage?.cost,
+      status: usage?.cost ? "complete" : "unavailable",
+    };
+    const outcome = saved?.refusal
+      ? { complete: false, text: `Scribe status: failed — ${saved.refusal.reason}` }
+      : this.outcome(blockedReason);
+    memoryImportResult.getStore()?.(outcome.complete, saved?.refusal?.reason ?? blockedReason);
+    return { text: outcome.text, usage, transcriptUsage, modelIterations };
   }
 
   observe = async (
@@ -211,6 +442,8 @@ export class MemoryScribeWork {
             : "processed";
       }
     } else if (progress.files) {
+      this.extraction = progress.extraction;
+      this.nextCursor = progress.nextCursor;
       const found = new Set(progress.files.map((file) => file.path));
       if (this.missingWorkspace.has("memory/") && listDaily) {
         this.dailyInventory ??= listDaily()
@@ -236,7 +469,7 @@ export class MemoryScribeWork {
           this.reads.delete(this.sourcePath(path));
           if (this.files.has(path)) {
             this.files.set(path, { state: "unverified" });
-          } else if (path === "MEMORY.md" || path === "DREAMS.md") {
+          } else if (path === "MEMORY.md") {
             this.missingWorkspace.delete(path);
           }
         }
@@ -339,9 +572,6 @@ export class MemoryScribeWork {
         this.remainingRead({ path, sha256: file.sha256 }) ??
         "Finish this source with its supported facts.";
       const fileArg = JSON.stringify({ path, sha256: file.sha256 });
-      if (path === "DREAMS.md") {
-        return `${read} Save grounded inferences with knowledge_create_claim, then call knowledge_memory_import_progress with operation "complete", file ${fileArg}, and the readReceipt from the final page.`;
-      }
       return `${read} After the final read, call knowledge_memory_import_progress with {"operation":"complete","file":${fileArg},"readReceipt":"<from the final page>","result":{"excerpt":"<exact passage>","items":[{"kind":"fact","text":"<fact from that passage>"}]}}. Replace the example with this source’s evidence and items, including facts already known. Only if it contains no durable facts, give result.noDurableFacts explaining why.`;
     }
     const missing = this.missingWorkspace.values().next().value;
@@ -358,31 +588,8 @@ export class MemoryScribeWork {
     return undefined;
   }
 
-  continueIncomplete(finalText: string): string | undefined {
-    const next = this.nextAction();
-    if (
-      !next ||
-      next === this.lastContinuation ||
-      (this.formatReport(finalText) === undefined && finalText.trim() !== this.report())
-    ) {
-      return undefined;
-    }
-    this.lastContinuation = next;
-    return next;
-  }
-
   formatReport = (text: string): string | undefined => {
-    const status = text
-      .split(/\n|(?<=[.!?])\s+(?=[*_`>]*scribe status\b)/i)
-      .map((line) =>
-        line
-          .replace(/[*\x60>]/g, "")
-          .trim()
-          .replace(/^_+|_+$/g, ""),
-      )
-      .findLast((line) =>
-        /^Scribe status\s*:\s*(?:on|done|failed|needs[ -]attention)\b/i.test(line),
-      );
+    const status = scribeStatusLine(text);
     if (this.savedMemories && this.savedMemories !== "complete") {
       const report = this.report();
       const failure = /^Scribe status\s*:\s*(?:failed|needs[ -]attention)\s*[—–:-]?\s*(.+)$/i.exec(
@@ -397,6 +604,10 @@ export class MemoryScribeWork {
   };
 
   report(): string {
+    return this.outcome().text;
+  }
+
+  private outcome(blockedReason?: string) {
     const states = [...this.files.values()];
     const processed = states.filter(({ state }) => state === "processed").length;
     const skipped = states.filter(({ state }) => state === "skipped").length;
@@ -418,10 +629,7 @@ export class MemoryScribeWork {
           : undefined;
     const missing = [
       this.missingWorkspace.has("MEMORY.md") ? "MEMORY.md" : undefined,
-      this.missingWorkspace.has("DREAMS.md") ? "DREAMS.md" : undefined,
-      [...this.missingWorkspace].some((path) => path !== "MEMORY.md" && path !== "DREAMS.md")
-        ? "memory notes"
-        : undefined,
+      [...this.missingWorkspace].some((path) => path !== "MEMORY.md") ? "memory notes" : undefined,
     ].filter(Boolean);
     const workspaceIssue = !this.workspaceChecked
       ? "Couldn’t check the selected files."
@@ -450,11 +658,13 @@ export class MemoryScribeWork {
         .join(" ");
     }
     const summary = [counts, issues].filter(Boolean).join(" ");
-    const needsRetry =
-      Boolean(savedIssue) || !this.workspaceChecked || missing.length > 0 || unverified > 0;
-    return needsRetry
-      ? `Scribe status: needs attention — ${summary} Try again.`
-      : `Scribe status: done — ${summary}`;
+    const complete = !issues && !unverified;
+    const text = complete
+      ? `Scribe status: done — ${summary}`
+      : issues && this.extraction
+        ? `Scribe status: failed — ${summary}`
+        : `Scribe status: needs attention — ${summary} ${blockedReason || "Try again."}`;
+    return { complete, text };
   }
 }
 

@@ -160,6 +160,7 @@ describe("chat page retained sessions", () => {
       narrow: () => false,
       selectReplacement: () => {},
       adoptNavigation: () => {},
+      warmSnapshot: () => undefined,
     });
     retention.retain([pane]);
     expect(retention.retainProvisional([{ ...pane, sessionKey: distinct }]).get("p1")).toEqual([
@@ -598,6 +599,55 @@ describe("chat page retained sessions", () => {
     ).toEqual(["agent:main:a", "agent:main:d", "agent:main:e"]);
   });
 
+  it("drops a snapshot-held open once newer navigation or a history step takes over", async () => {
+    const host = document.body.appendChild(document.createElement("div"));
+    const reads = new Map<string, () => void>();
+    const retention = new ChatPageRetainedSessions(host, {
+      context: () => undefined,
+      presented: () => true,
+      routeHref: () => window.location.href,
+      layout: () => ({
+        activePaneId: "p1",
+        columnWeights: [1],
+        columns: [
+          { id: "c1", paneWeights: [1], panes: [{ id: "p1", sessionKey: "agent:main:a" }] },
+        ],
+      }),
+      narrow: () => false,
+      selectReplacement: () => {},
+      adoptNavigation: () => {},
+      warmSnapshot: (key) => {
+        const read = createDeferred();
+        reads.set(key, read.resolve);
+        return read.promise;
+      },
+    });
+    retention.connect();
+    try {
+      const commitB = vi.fn(() => true);
+      const commitC = vi.fn(() => true);
+      const commitD = vi.fn(() => true);
+      window.dispatchEvent(navigationIntent("agent:main:b", "chat", commitB));
+      window.dispatchEvent(navigationIntent("agent:main:c", "chat", commitC));
+      reads.get("agent:main:b")?.();
+      reads.get("agent:main:c")?.();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(commitB).not.toHaveBeenCalled();
+      expect(commitC).toHaveBeenCalledOnce();
+
+      window.dispatchEvent(navigationIntent("agent:main:d", "chat", commitD));
+      window.dispatchEvent(new PopStateEvent("popstate"));
+      reads.get("agent:main:d")?.();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(commitD).not.toHaveBeenCalled();
+    } finally {
+      retention.disconnect();
+      host.remove();
+    }
+  });
+
   it("rolls a retained preview back when authoritative navigation never commits", async () => {
     vi.useFakeTimers();
     try {
@@ -711,10 +761,32 @@ describe("chat page retained sessions", () => {
     disposedSecondFrame?.(32);
     expect(commitC).not.toHaveBeenCalled();
   });
+  it("does not activate a late Side chat after another pane was selected", async () => {
+    const { page, mount } = createChatPageFixture("agent:main:parent");
+    await mount();
+    const parent = paneIn(page);
+    command({
+      command: { kind: "split", direction: "right", sessionKey: "agent:main:sibling" },
+      sessionKey: "agent:main:parent",
+      agentId: "main",
+    });
+    await settleChatPage(page);
+    const selected = loadSettings().chatSplitLayout;
+    expect(selected?.columns).toHaveLength(2);
+    expect(parent.active).toBe(false);
+    expect(parent.presented).toBe(true);
+    expect(
+      parent.onPaneSessionChange?.(parent.paneId, "agent:main:late", {
+        splitRight: { draft: "" },
+      }),
+    ).toBe(false);
+    expect(loadSettings().chatSplitLayout).toEqual(selected);
+  });
   it.each([
     { entry: "button", scope: "global" },
     { entry: "command", scope: "global" },
     { entry: "edge-drop", scope: "global" },
+    { entry: "side-chat", scope: "global" },
     { entry: "button", scope: "per-sender" },
     { entry: "command", scope: "per-sender" },
     { entry: "edge-drop", scope: "per-sender" },
@@ -735,6 +807,11 @@ describe("chat page retained sessions", () => {
       await settleChatPage(page);
       if (entry === "button") {
         paneIn(page).viewport?.onOpenSplitView?.();
+      } else if (entry === "side-chat") {
+        const pane = paneIn(page);
+        expect(
+          pane.onPaneSessionChange?.(pane.paneId, workSessionKey, { splitRight: { draft: "" } }),
+        ).toBe(true);
       } else if (entry === "command") {
         command({
           command: { kind: "split", direction: "right", sessionKey: workSessionKey },

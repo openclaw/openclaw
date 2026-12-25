@@ -6,13 +6,12 @@ read_when:
 title: "Kimi search"
 ---
 
-Kimi is a `web_search` provider backed by Moonshot's `POST /tools/search`
-endpoint. It returns a structured list of results with titles, URLs,
-descriptions, and source metadata. No chat model is used to synthesize an answer.
+Kimi is a `web_search` provider backed by Moonshot. It returns a list of results with
+titles, URLs, and descriptions, not an AI-written answer.
 
 ## Setup
 
-The `moonshot` plugin does not ship with OpenClaw; install it first.
+The `moonshot` plugin does not ship with OpenClaw, so install it first.
 
 <Steps>
   <Step title="Install the plugin">
@@ -68,40 +67,26 @@ also prompts for the Moonshot API region: `https://api.moonshot.ai/v1` or
 }
 ```
 
-`tools.web.search.provider` is auto-detected from available API keys when omitted;
-set it to `kimi` explicitly if multiple search credentials are configured.
+When `tools.web.search.provider` is omitted, OpenClaw picks a provider from the
+available API keys. Set it to `kimi` if you have several search credentials.
 
-Configure Kimi-specific `apiKey` and `baseUrl` values under
-`plugins.entries.moonshot.config.webSearch`.
+If Kimi's `baseUrl` is unset, OpenClaw uses the China host when
+`models.providers.moonshot.baseUrl` is `https://api.moonshot.cn/v1`, and
+`https://api.moonshot.ai/v1` otherwise. `.cn` keys fail with HTTP 401 on the
+international host.
 
-The `baseUrl` defaults to `https://api.moonshot.ai/v1` when omitted.
-
-`plugins.entries.moonshot.config.webSearch.model` is deprecated and ignored.
-Existing configurations containing it remain valid; you can remove the key
-manually. Doctor does not remove it automatically. The older
-`tools.web.search.kimi` block is already legacy config: `openclaw doctor --fix`
-moves it into the plugin config, where its `model` key is likewise ignored.
-
-If chat traffic uses the China host (`models.providers.moonshot.baseUrl`:
-`https://api.moonshot.cn/v1`), Kimi `web_search` reuses that host automatically
-when its own `baseUrl` is unset, so `.cn` keys do not accidentally hit the
-international endpoint (which returns HTTP 401 for those keys). Set an explicit
-Kimi `baseUrl` to override this inheritance.
+`plugins.entries.moonshot.config.webSearch.model` is deprecated and ignored, so you can
+remove it. If your config still has a `tools.web.search.kimi` block, run
+`openclaw doctor --fix` to move it into the plugin config.
 
 <a id="grounding-requirement" />
 
 ## Search results
 
-OpenClaw sends `{ "text_query": "your query", "limit": 5 }` to
-`<baseUrl>/tools/search`. The requested `count` becomes `limit`. Results expose
-`title`, `url`, `description` (from the search snippet), `siteName`, and
-`published` when available. Titles and descriptions are wrapped as untrusted
-web content. An empty result list is a successful search with `count: 0`.
-
-This replaces Moonshot's chat-completions search builtin, which retires on
-October 20, 2026. Search billing follows Moonshot's
-[web-search pricing](https://platform.kimi.ai/docs/pricing/websearch), rather
-than the selected chat model.
+Each result has `title`, `url`, `description`, `siteName`, and `published` when
+available. Searches are billed at Moonshot's
+[web-search pricing](https://platform.kimi.ai/docs/pricing/websearch), not the price of
+your chat model.
 
 ## Tool parameters
 
@@ -111,8 +96,7 @@ than the selected chat model.
 | `count`                                                         | Number of results (1–10, default: 5) |
 | `country`, `language`, `freshness`, `date_after`, `date_before` | No                                   |
 
-When `count` is omitted, `tools.web.search.maxResults` applies. If neither is
-set, Kimi returns up to five results.
+When `count` is omitted, `tools.web.search.maxResults` applies.
 
 ## Related
 

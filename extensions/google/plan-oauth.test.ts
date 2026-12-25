@@ -379,6 +379,7 @@ describe("Sign in with Google (AI Ultra)", () => {
       expect(pasteSignal?.aborted).toBe(true);
       expect(close).toHaveBeenCalled();
       expect(codes).toEqual(["auth-code", null]);
+      expect(result.defaultModel).toBe("google/gemini-helium");
       expect(result.profiles[0]?.profileId).toBe("google:1076915035");
       expect(note.mock.calls.map(([message]) => message)).toEqual([SIGN_IN_NOTE]);
       expect(text.mock.calls[0]?.[0].message).toBe(PASTE_PROMPT);

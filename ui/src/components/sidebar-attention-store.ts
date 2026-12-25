@@ -1,6 +1,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { CronCompactJob, CronJob, ModelAuthStatusResult } from "../api/types.ts";
+import { pendingReconnectReply } from "../app/connection-bootstrap.ts";
 import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
 import { createMentionsCapability, type MentionsCapability } from "../app/mentions.ts";
 import { hasOperatorAdminAccess, hasOperatorReadAccess } from "../app/operator-access.ts";
@@ -15,7 +16,8 @@ import { subscribeChatOutboxAttentionChanges } from "../lib/chat/outbox-owner-re
 import { subscribeStoredChatOutboxChanges } from "../lib/chat/outbox-store.ts";
 import { resolveCronJobAttention } from "../lib/cron-status.ts";
 import { isCronInventoryInvalidation } from "../lib/cron/inventory-connection.ts";
-import { readCompactCronInventory } from "../lib/cron/inventory.ts";
+import { readCompactCronInventory } from "../lib/cron/inventory-source.ts";
+import type { automationResetAttention } from "../lib/cron/reset-recovery.ts";
 import { formatCompactTokenCount } from "../lib/format.ts";
 import { isGatewayAvailable } from "../lib/gateway-availability.ts";
 import { modelAuthEventInvalidates } from "../lib/model-auth-request-state.ts";
@@ -50,6 +52,7 @@ import {
   resolveSidebarUpdateAttention,
   retainedDismissals,
 } from "./sidebar-attention-update.ts";
+import { SidebarGatewayHealth } from "./sidebar-gateway-health.ts";
 
 registerSidebarAttentionEnglish();
 
@@ -131,9 +134,12 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   #modelAuthRefresh: { generation: number; agentId: string; requested: boolean } | null = null;
   readonly #stopSubscriptions: Array<() => void>;
   #listChatOutboxAttention: typeof listChatOutboxAttention | null = null;
+  #automationResetAttention: typeof automationResetAttention | null = null;
+  #automationRecoveryRequested = false;
   #disposed = false;
   #healthAttention: SidebarHealthAttention | null = null;
   #openClawIdReadGeneration = 0;
+  #gatewayHealth?: SidebarGatewayHealth;
 
   constructor(
     private readonly sources: SidebarAttentionStoreSources,
@@ -145,9 +151,17 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     this.loadedClient = null;
     this.#stopSubscriptions = [
       sources.gateway.subscribe(() => this.#synchronizeGateway()),
-      sources.config.subscribe(() => this.refreshOpenClawId()),
+      sources.config.subscribe(() => {
+        this.refreshOpenClawId();
+        this.#requestAutomationRecovery();
+      }),
       sources.gateway.subscribeEvents((event) => {
-        if (event.event === "openclawId.people.changed") {
+        if (event.event === "health") {
+          this.#gatewayHealth?.receive(event.payload);
+          this.#gatewayHealth?.refresh();
+        } else if (event.event === "tick") {
+          this.#gatewayHealth?.refresh();
+        } else if (event.event === "openclawId.people.changed") {
           this.refreshOpenClawId();
         } else if (event.event === "cron") {
           this.#applyCronEvent(event.payload);
@@ -181,7 +195,32 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
         }
       })
       .catch(() => {});
+    this.#requestAutomationRecovery();
     this.#synchronizeGateway();
+  }
+
+  #requestAutomationRecovery(disabledAutomations = false) {
+    if (
+      this.#automationRecoveryRequested ||
+      (!disabledAutomations && this.sources.config.current.openclawIdEnabled !== true)
+    ) {
+      return;
+    }
+    this.#automationRecoveryRequested = true;
+    void this.#loadAutomationRecovery().catch(() => {
+      this.#automationRecoveryRequested = false;
+    });
+  }
+
+  async #loadAutomationRecovery() {
+    const { automationRecovery, automationResetAttention } =
+      await import("../lib/cron/reset-recovery.ts");
+    if (this.#disposed) {
+      return;
+    }
+    this.#automationResetAttention = automationResetAttention;
+    this.#stopSubscriptions.push(automationRecovery(this.sources.gateway).subscribe(this.onChange));
+    this.onChange();
   }
 
   get entries(): readonly SidebarInboxEntry[] {
@@ -351,12 +390,17 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
         ];
       },
     );
+    const reset = this.#automationResetAttention?.(this.sources.gateway);
+    if (reset) {
+      attention.push(reset);
+    }
     const { items: mentions, dismissing } = this.mentions.snapshot;
     const pending = mentions.length && dismissing.length ? new Set(dismissing) : null;
     return buildSidebarInboxEntries({
       approvals: overlay.approvalQueue,
       attention: [
         ...attention,
+        ...(this.#gatewayHealth?.items() ?? []),
         ...automationOffers,
         ...(historicalUpdate ? [historicalUpdate] : []),
         ...(this.#healthAttention?.items(now) ?? []),
@@ -458,6 +502,9 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
               this.#cronRetryAt = inventory ? undefined : Date.now() + 60_000;
               if (inventory && !this.#cronRefreshNeeded) {
                 this.#clearCronJobs();
+                if (inventory.jobs.some((job) => !job.enabled)) {
+                  this.#requestAutomationRecovery(true);
+                }
                 for (const job of inventory.jobs) {
                   const { id, review, enabled, lastRunStatus, autoDisabled, lastMeaningfulResult } =
                     job;
@@ -507,6 +554,10 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
         this.#modelAuthRefresh = refresh;
         void (async () => {
           try {
+            const reply = pendingReconnectReply(client);
+            if (reply && !(await reply)) {
+              return;
+            }
             while (refresh.requested && currentAuth()) {
               refresh.requested = false;
               const status = await loadModelAuthStatus(client, { agentId }).catch(() => null);
@@ -646,6 +697,24 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       snapshot.selfUser === undefined &&
       this.#dismissalKey !== null &&
       hasOperatorReadAccess(snapshot.hello?.auth ?? null);
+    const admin = snapshot.hello?.auth?.scopes && hasOperatorAdminAccess(snapshot.hello.auth);
+    if (
+      identityChanged ||
+      snapshot.phase === "stopped" ||
+      (snapshot.phase === "connected" && !admin)
+    ) {
+      this.#gatewayHealth?.retireRead();
+      if (this.#gatewayHealth) {
+        this.#gatewayHealth = undefined;
+        this.onChange();
+      }
+    }
+    if (snapshot.phase === "connected" && admin && !identityPending) {
+      this.#gatewayHealth ??= new SidebarGatewayHealth(this.sources, this.onChange);
+      this.#gatewayHealth.refresh();
+    } else {
+      this.#gatewayHealth?.retireRead();
+    }
     const key =
       (snapshot.phase !== "connected" || identityPending) && !identityChanged
         ? this.#dismissalKey
@@ -741,6 +810,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   readonly #refreshDeferred = () => {
     this.#scheduleHealthRefresh();
     if (document.visibilityState === "visible") {
+      this.#gatewayHealth?.refresh();
       this.refreshOpenClawId();
       this.onChange();
       if (this.#cronRefreshNeeded) {
@@ -788,6 +858,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
 
   dispose(): void {
     this.#disposed = true;
+    this.#gatewayHealth?.retireRead();
     this.#loadGeneration += 1;
     this.#modelAuthRefreshAt = undefined;
     this.#scheduleHealthRefresh();

@@ -20,9 +20,11 @@ import { retireSessionPaneHandoffs } from "../pages/chat/chat-pane-handoff-lifec
 import type { ShellRouteState } from "./app-host-route-state.ts";
 import { handleShellMetadataEvent } from "./app-shell-metadata.ts";
 import type { ShellNavigationCapability } from "./app-shell-navigation.ts";
+import { pendingReconnectReply } from "./connection-bootstrap.ts";
 import type { ApplicationContext } from "./context.ts";
+import { gatewayPresentationScope } from "./gateway-presentation-scope.ts";
 import { isNativeMobileHost } from "./native-web-chrome.ts";
-import { hasOperatorWriteAccess } from "./operator-access.ts";
+import { hasOperatorSelfReadAccess, hasOperatorWriteAccess } from "./operator-access.ts";
 import {
   profilePreferencesState,
   resolveProfileAppearanceProfileId,
@@ -84,6 +86,10 @@ export class ShellGatewayOwner {
   private runtimeConfigSource: ApplicationContext["runtimeConfig"] | null = null;
   private previousGatewayPhase: ApplicationContext["gateway"]["snapshot"]["phase"] | null = null;
   private agentRosterRefreshTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
+  private agentRosterReply?: {
+    reply: Promise<boolean>;
+    read: ApplicationContext["agents"]["listRead"];
+  };
   private runtimeConfigProfileId: string | null = null;
   private runtimeConfigReady: Promise<void> | null = null;
   private preferenceGeneration = 0;
@@ -95,6 +101,7 @@ export class ShellGatewayOwner {
     generation: number;
     failed: boolean;
     retryAttempt: number;
+    waitingForReply?: Promise<boolean>;
     retryTimer?: ReturnType<typeof globalThis.setTimeout>;
     promise: Promise<void>;
   } | null = null;
@@ -430,9 +437,37 @@ export class ShellGatewayOwner {
     if (!context) {
       return;
     }
-    const previous = context.agents.state.agentsList;
+    const { agents } = context;
+    const { client, agentsList: previous } = agents.state;
     const activeAgentId = context.agentSelection.state.selectedId;
-    const next = await context.agents.refreshList();
+    const reply = client && pendingReconnectReply(client);
+    let refresh = true;
+    if (reply) {
+      if (this.agentRosterReply?.reply === reply) {
+        this.agentRosterReply.read = agents.listRead;
+        return;
+      }
+      const pending = { reply, read: agents.listRead };
+      this.agentRosterReply = pending;
+      const scope = gatewayPresentationScope(context.gateway);
+      const resume = await reply;
+      if (this.agentRosterReply !== pending) {
+        return;
+      }
+      this.agentRosterReply = undefined;
+      if (
+        !resume ||
+        this.host.context !== context ||
+        scope !== gatewayPresentationScope(context.gateway) ||
+        agents.state.client !== client ||
+        !agents.state.connected ||
+        !hasOperatorSelfReadAccess(context.gateway.snapshot.hello?.auth ?? null)
+      ) {
+        return;
+      }
+      refresh = pending.read === agents.listRead;
+    }
+    const next = await (refresh ? agents.refreshList() : agents.ensureList());
     if (!next || this.host.context !== context) {
       return;
     }
@@ -475,12 +510,19 @@ export class ShellGatewayOwner {
     this.host.shellNavigation.recoverDeletedActiveSession();
     if (snapshot.phase === "connected" && context) {
       const connectionBootstrap = context.connectionBootstrap;
-      void connectionBootstrap.run("runtime-config", () =>
-        this.ensureRuntimeConfig(snapshot, context.runtimeConfig),
-      );
+      void this.ensureRuntimeConfig(snapshot, context.runtimeConfig).catch(() => undefined);
       if (context.agents && !context.agents.state.agentsList) {
-        void connectionBootstrap.run("agents", () =>
-          this.ensureAgentsList(snapshot, context.agents),
+        void connectionBootstrap.run(
+          "agents",
+          async () => {
+            if (
+              this.host.context === context &&
+              context.gateway.snapshot.client === snapshot.client
+            ) {
+              await this.ensureAgentsList(context.gateway.snapshot, context.agents);
+            }
+          },
+          { background: Boolean(snapshot.client && pendingReconnectReply(snapshot.client)) },
         );
       }
       void connectionBootstrap.run("outbox", () => this.host.outboxStoreImport.load());
@@ -508,7 +550,7 @@ export class ShellGatewayOwner {
     if (awaitsDocumentProfile(snapshot, runtimeConfig.state.client?.gatewayUrl ?? "")) {
       return runtimeConfig.state.bootstrapConfig
         ? Promise.resolve()
-        : runtimeConfig.ensureDisplayLoaded();
+        : runtimeConfig.ensureDisplayLoaded({ background: true });
     }
     const profileId = snapshot.selfUser?.id ?? null;
     if (
@@ -538,7 +580,9 @@ export class ShellGatewayOwner {
     const generation = ++this.preferenceGeneration;
     const profileReady = context ? this.refreshProfileAppearancePrefs(context) : Promise.resolve();
     this.runtimeConfigReady = (
-      runtimeConfig.state.bootstrapConfig ? Promise.resolve() : runtimeConfig.ensureDisplayLoaded()
+      runtimeConfig.state.bootstrapConfig
+        ? Promise.resolve()
+        : runtimeConfig.ensureDisplayLoaded({ background: true })
     ).then(async () => {
       if (
         this.host.context !== context ||
@@ -563,7 +607,7 @@ export class ShellGatewayOwner {
       this.agentsListAttempt = null;
       return;
     }
-    if (!agents || agents.state.agentsList) {
+    if (!agents || agents.state.agentsList || pendingReconnectReply(snapshot.client)) {
       return;
     }
     if (
@@ -615,7 +659,12 @@ export class ShellGatewayOwner {
       previous.runtimeConfig === runtimeConfig &&
       previous.generation === this.preferenceGeneration &&
       previous.invalidationId === profilePreferencesState.invalidationId;
-    if (!force && sameSource && (!previous.failed || previous.retryTimer !== undefined)) {
+    const reply = pendingReconnectReply(client);
+    if (
+      sameSource &&
+      ((reply && previous.waitingForReply === reply) ||
+        (!force && (!previous.failed || previous.retryTimer !== undefined)))
+    ) {
       return previous.promise;
     }
     globalThis.clearTimeout(previous?.retryTimer);
@@ -657,6 +706,15 @@ export class ShellGatewayOwner {
         }
       }, delay);
     };
+    if (reply) {
+      source.waitingForReply = reply;
+      void reply.then((resume) => {
+        if (resume && remainsCurrent()) {
+          void this.refreshProfileAppearancePrefs(context, true, source.retryAttempt);
+        }
+      });
+      return source.promise;
+    }
     source.promise = import("./server-prefs-reconcile.ts")
       .then(async (runtime) => {
         if (!remainsCurrent()) {
@@ -716,6 +774,7 @@ export class ShellGatewayOwner {
     globalThis.clearTimeout(this.profileAppearanceSource?.retryTimer);
     this.profileAppearanceSource = null;
     this.previousGatewayPhase = null;
+    this.agentRosterReply = undefined;
     if (this.agentRosterRefreshTimer !== null) {
       globalThis.clearTimeout(this.agentRosterRefreshTimer);
       this.agentRosterRefreshTimer = null;

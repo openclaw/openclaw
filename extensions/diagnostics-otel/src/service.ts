@@ -35,6 +35,7 @@ import {
 import { createDiagnosticsLogExporter } from "./service-logs.js";
 import { createDiagnosticsMetrics } from "./service-metrics.js";
 import { registerOwnedSdkRuntime } from "./service-propagation.js";
+import { createAuditHealthRecorder } from "./service-recorders-audit.js";
 import { createHarnessRecorders } from "./service-recorders-harness.js";
 import { createModelRecorders } from "./service-recorders-model.js";
 import { createOperationsRecorders } from "./service-recorders-operations.js";
@@ -406,7 +407,7 @@ export function createDiagnosticsOtelService(
                   ...(headers ? { headers } : {}),
                   ...(metricHttpAgentOptions ? { httpAgentOptions: metricHttpAgentOptions } : {}),
                 }),
-                { emitExporterEvent, signal: "metrics" },
+                { emitExporterEvent, signal: "metrics", logger: ctx.logger, url: metricUrl },
               )
             : undefined;
           const metricInterval =
@@ -441,7 +442,7 @@ export function createDiagnosticsOtelService(
                   ...(headers ? { headers } : {}),
                   ...(traceHttpAgentOptions ? { httpAgentOptions: traceHttpAgentOptions } : {}),
                 }),
-                { emitExporterEvent, signal: "traces" },
+                { emitExporterEvent, signal: "traces", logger: ctx.logger, url: traceUrl },
               )
             : undefined;
           if (traceExporter) {
@@ -590,6 +591,7 @@ export function createDiagnosticsOtelService(
                 ],
               }
             : { include: ["log.record", "security.event"] },
+        metricsActive ? { onAuditHealth: createAuditHealthRecorder(recorderRuntime) } : undefined,
       );
       if (tracesActive) {
         active.unregisterTracePropagationBridge =

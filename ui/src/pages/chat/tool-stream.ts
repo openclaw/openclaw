@@ -14,8 +14,7 @@ import {
   resolveToolApprovalReviewOutcome,
   withToolApprovalReviews,
 } from "../../lib/chat/tool-approval-reviews.ts";
-import { readLiveDiffStat } from "../../lib/chat/tool-call-diff.ts";
-import { readLiveToolOutput } from "../../lib/chat/tool-live-output.ts";
+import { readLiveDiffStat, readLiveToolOutput } from "../../lib/chat/tool-live-output.ts";
 import { formatUiExternalText } from "../../lib/format-error.ts";
 import { formatUnknownText, truncateText } from "../../lib/format.ts";
 import {
@@ -34,6 +33,7 @@ import { bindTextBeforeRootTool, handlePreambleProgress } from "./tool-stream-pr
 import {
   cancelToolStreamSync,
   closeWidgetInput,
+  publishGuardianNotice,
   refreshToolStreamMessage,
   syncToolStreamMessages,
 } from "./tool-stream-state.ts";
@@ -87,7 +87,7 @@ function refreshSessionStatusModel(host: ToolStreamHost, data: Record<string, un
   void host.sessions.reconcileMutation(agentId);
 }
 
-function flushToolStreamSync(host: ToolStreamHost) {
+export function flushToolStreamSync(host: ToolStreamHost) {
   cancelToolStreamSync(host);
   syncToolStreamMessages(host, host.toolStreamStructureChanged !== false);
 }
@@ -252,10 +252,7 @@ function handleNoticeEvent(host: ToolStreamHost, payload: AgentEventPayload): bo
   if (!systemNotice && payload.stream !== "codex_app_server.guardian") {
     return false;
   }
-  if (
-    !acceptsToolStreamSession(host, payload) ||
-    (boundedContext && ownsChatRun(host, payload.runId))
-  ) {
+  if (!acceptsToolStreamSession(host, payload)) {
     return true;
   }
   const data = payload.data ?? {};
@@ -328,10 +325,15 @@ function handleNoticeEvent(host: ToolStreamHost, payload: AgentEventPayload): bo
       : payload.seq);
   const noticeKey =
     `${systemNotice ? "system" : "guardian"}:${payload.runId}:` +
-    (phase === "warning"
-      ? `warning:${payload.seq}`
-      : `${threadId ?? "thread"}:${turnId ?? "turn"}:${correlationId}`);
+    (boundedContext
+      ? "context_bounded"
+      : phase === "warning"
+        ? `warning:${payload.seq}`
+        : `${threadId ?? "thread"}:${turnId ?? "turn"}:${correlationId}`);
   const current = host.guardianNotices ?? [];
+  if (current.some((notice) => notice.key === noticeKey && notice.source === "webchat")) {
+    return true;
+  }
   const kind =
     phase === "strict_review_required"
       ? "strict-review-required"
@@ -376,11 +378,11 @@ function handleNoticeEvent(host: ToolStreamHost, payload: AgentEventPayload): bo
       notice[field] = value;
     }
   }
-  const existingIndex = current.findIndex((candidate) => candidate.key === notice.key);
-  host.guardianNotices =
-    existingIndex === -1
-      ? [...current.slice(-49), notice]
-      : current.map((candidate, index) => (index === existingIndex ? notice : candidate));
+  if (boundedContext && data.webchatNotice === true) {
+    host.pendingHistoryNotice = notice;
+    return true;
+  }
+  publishGuardianNotice(host, notice);
   return true;
 }
 
@@ -388,6 +390,7 @@ export function handleAgentEvent(
   host: ToolStreamHost,
   payload?: AgentEventPayload,
   source: "live" | "history" = "live",
+  onAccepted?: () => void,
 ): boolean {
   if (!payload) {
     return false;
@@ -414,6 +417,7 @@ export function handleAgentEvent(
   if (!acceptActivityEvent(host, payload, toolStreamIdentity)) {
     return false;
   }
+  onAccepted?.();
   if ((payload.stream === "tool" || payload.stream === "item") && payload.data.display === false) {
     return false;
   }

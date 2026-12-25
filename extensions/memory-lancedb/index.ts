@@ -603,10 +603,11 @@ export default definePluginEntry({
     );
 
     api.on("agent_end", async (event, ctx) => {
+      const captureAllowed = ctx.toolNames?.includes("memory_store") === true;
       if (
         captureStopped ||
         !ctx.agentId?.trim() ||
-        !event.success ||
+        (!event.success && captureAllowed) ||
         !event.messages?.length ||
         isIncognitoSessionKey(ctx.sessionKey)
       ) {
@@ -621,7 +622,7 @@ export default definePluginEntry({
           key: cursorKey ?? agentId,
           task: async () => {
             const currentCfg = resolveCurrentHookConfig();
-            if (captureStopped || !currentCfg.autoCapture || !resolveEnabledAgentId(agentId)) {
+            if (captureStopped || !currentCfg.autoCapture) {
               return;
             }
             const session: AutoCaptureSession = (cursorKey
@@ -635,6 +636,15 @@ export default definePluginEntry({
             const { completedTexts } = session;
             if (cursorKey) {
               autoCaptureSessions.set(cursorKey, session);
+            }
+            if (!captureAllowed) {
+              for (const entry of session.messages) {
+                entry.visited = true;
+              }
+              return;
+            }
+            if (!resolveEnabledAgentId(agentId)) {
+              return;
             }
             let stored = 0;
             let capturableSeen = 0;

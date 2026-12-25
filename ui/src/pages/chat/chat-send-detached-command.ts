@@ -35,6 +35,7 @@ export async function sendDetachedCommandMessage(
     try {
       ack = await requestChatSend(host, {
         message: message.trim(),
+        detachedCommand: true,
         attachments: opts.attachments,
         runId: generateUUID(),
         expectedLeafEntryId: resolveDisplayedLeafEntryId(host),
@@ -47,7 +48,10 @@ export async function sendDetachedCommandMessage(
           activeLeafChanged ? t("chat.sendErrors.activeLeafChanged") : formatConnectError(err),
         );
         if (activeLeafChanged) {
-          void Promise.all([loadChatHistory(host), refreshChatBranches(host)]);
+          void Promise.all([
+            loadChatHistory(host, { reconcileBeforeSend: true }),
+            refreshChatBranches(host),
+          ]);
         }
       }
     }

@@ -35,11 +35,12 @@ vi.mock("../media/media-probe.js", () => ({
   probeMediaFilesWithinBudget: probeMediaFilesWithinBudgetMock,
 }));
 
-import { MAX_IMAGE_BYTES } from "@openclaw/media-core/constants";
+import { MAX_AUDIO_BYTES, MAX_IMAGE_BYTES } from "@openclaw/media-core/constants";
 import {
   DEFAULT_WORKER_PENDING_BYTES,
   getWorkerComputeCapacity,
 } from "../infra/worker-task-capacity.js";
+import { WorkerTaskPool } from "../infra/worker-task-pool.js";
 import {
   canonicalizePersistedUserMessageMedia,
   readPersistedMediaFacts,
@@ -52,13 +53,17 @@ import { resolveChatAttachmentPolicy } from "./chat-attachment-policy.js";
 import {
   type ChatAttachment,
   discardPreparedInboundMedia,
+  initialRecordingError,
   MediaOffloadError,
   parseMessageWithAttachments,
   persistInboundImagesForTranscript,
   stripImageMediaMarkers,
 } from "./chat-attachments.js";
 import { sanitizeChatHistoryMessages } from "./chat-display-projection.sanitize.js";
-import { normalizeRpcAttachmentsToChatAttachments } from "./server-methods/attachment-normalize.js";
+import {
+  initialAudioInspection,
+  normalizeRpcAttachmentsToChatAttachments,
+} from "./server-methods/attachment-normalize.js";
 
 const PNG_1x1 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/woAAn8B9FD5fHAAAAAASUVORK5CYII=";
@@ -682,4 +687,74 @@ describe("attachment validation", () => {
       expect(saveMediaBufferMock).not.toHaveBeenCalled();
     },
   );
+});
+
+function wavOfSize(size: number) {
+  const clip = Buffer.alloc(size);
+  Buffer.from(
+    "524946462800000057415645666d74201000000001000100803e0000007d000002001000646174610400000001000200",
+    "hex",
+  ).copy(clip);
+  clip.writeUInt32LE(clip.length - 8, 4);
+  clip.writeUInt32LE(clip.length - 44, 40);
+  return clip;
+}
+
+it.each([false, true])(
+  "keeps a 17 MiB batch of uploads together as files (audio model: %s)",
+  async (supportsAudio) => {
+    const mib = 1024 * 1024;
+    const files: ChatAttachment[] = [
+      { origin: "file", mimeType: "audio/wav", content: wavOfSize(9 * mib).toString("base64") },
+      { origin: "paste", mimeType: "audio/wav", content: wavOfSize(8 * mib).toString("base64") },
+    ];
+    expect(initialAudioInspection(files, MAX_AUDIO_BYTES).length).toBe(0);
+    const parsed = await parseMessageWithAttachments("", files, {
+      supportsAudio: async () => supportsAudio,
+    });
+    expect(parsed.offloadedRefs.map((ref) => [ref.origin, ref.sizeBytes, ref.nativeAudio])).toEqual(
+      [
+        ["file", 9 * mib, undefined],
+        ["paste", 8 * mib, undefined],
+      ],
+    );
+  },
+);
+
+it("accepts the audio limit with a non-audio sibling before session creation", async () => {
+  const half = wavOfSize(MAX_AUDIO_BYTES / 2).toString("base64");
+  const upload: ChatAttachment = { origin: "paste", content: half };
+  expect(initialAudioInspection([upload, upload], MAX_AUDIO_BYTES / 2)).toEqual([]);
+  expect(initialAudioInspection([upload], MAX_AUDIO_BYTES / 2 - 1)).toHaveLength(1);
+  const batch = initialAudioInspection(
+    [
+      upload,
+      { type: "native-audio", content: half },
+      { origin: "file", fileName: "misleading.wav", mimeType: "audio/wav", content: "aGk=" },
+    ],
+    MAX_AUDIO_BYTES,
+  );
+  await expect(initialRecordingError(batch, MAX_AUDIO_BYTES)).resolves.toBeUndefined();
+  expect(saveMediaBufferMock).not.toHaveBeenCalled();
+});
+
+it("checks large recording bytes off-thread and rejects oversize before scanning", async () => {
+  const clip = wavOfSize(MAX_AUDIO_BYTES);
+  const check = (bytes: Buffer) =>
+    initialRecordingError(
+      [{ type: "native-audio", mimeType: "audio/wav", content: bytes.toString("base64") }],
+      20 * 1024 * 1024,
+    );
+  using tasks = vi.spyOn(WorkerTaskPool.prototype, "run");
+  await expect(check(clip)).resolves.toBeUndefined();
+  expect(tasks).toHaveBeenCalledOnce();
+  const result = await tasks.mock.results[0]?.value;
+  expect(result).toMatchObject({ sizeBytes: MAX_AUDIO_BYTES, byteMime: "audio/wav" });
+  expect(result).not.toHaveProperty("buffer");
+  tasks.mockClear();
+  await expect(check(Buffer.alloc(MAX_AUDIO_BYTES + 1024 * 1024))).resolves.toMatch(
+    /exceeds.*limit/i,
+  );
+  expect(tasks).not.toHaveBeenCalled();
+  expect(saveMediaBufferMock).not.toHaveBeenCalled();
 });

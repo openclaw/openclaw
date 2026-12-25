@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
@@ -43,7 +42,10 @@ import {
 } from "./preparation-timing.js";
 import { prepareWorktreeTemplate, retainWorktreeTemplate } from "./template-cache.js";
 import { readTemplateAsync } from "./template-registry-async.js";
-import type { ManagedTemplateRequest } from "./template-registry.js";
+import {
+  managedWorktreeTemplateCacheKey,
+  type ManagedTemplateRequest,
+} from "./template-registry.js";
 import type { WorktreeWaitBudget } from "./types.js";
 
 const log = createSubsystemLogger("agents/worktrees");
@@ -108,16 +110,6 @@ function checkoutGitOptions(options: CheckoutOptions, cloneBytes?: number): GitC
   };
 }
 
-const templateCacheKey = (
-  options: Pick<CheckoutOptions, "commonDir" | "worktreeRoot" | "sourceOnly">,
-) =>
-  createHash("sha256")
-    .update(`${options.commonDir}\n${options.worktreeRoot}\n${options.sourceOnly === true}`)
-    .digest("hex");
-
-// The published template a create snapshots as-is. Background refresh owns its fetch,
-// advance and validation, so a create never waits for them. Only that owner writes a ready
-// template, and an advance unpublishes it first, so a create does not revalidate its files.
 // Templates are Gateway-owned, read-only snapshot sources. Accepted: a template modified on
 // disk outside OpenClaw produces a wrong checkout until background refresh replaces it.
 export async function readReadyManagedTemplate(
@@ -128,7 +120,7 @@ export async function readReadyManagedTemplate(
 ) {
   const record = await readTemplateAsync(
     options.env,
-    templateCacheKey(options),
+    managedWorktreeTemplateCacheKey(options),
     options.commitGuard,
   );
   if (!record) {
@@ -175,7 +167,7 @@ export async function prepareManagedWorktreeTemplate(options: CheckoutOptions) {
     const record = await retainWorktreeTemplate(
       options.env,
       {
-        cacheKey: templateCacheKey(options),
+        cacheKey: managedWorktreeTemplateCacheKey(options),
         contentKey: ready.record.contentKey,
         backend: ready.backend.id,
         now: options.now(),
@@ -210,7 +202,7 @@ export async function prepareManagedWorktreeTemplate(options: CheckoutOptions) {
     return undefined;
   }
   const commit = options.base;
-  const cacheKey = templateCacheKey(options);
+  const cacheKey = managedWorktreeTemplateCacheKey(options);
   const { repoRoot, commonDir, worktreeRoot, onColdTemplate } = options;
   if (
     backend.id === "btrfs" &&

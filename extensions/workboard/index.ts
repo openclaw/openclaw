@@ -200,7 +200,6 @@ export default definePluginEntry({
         guardWorkboardToolsForWorkspaceAccess(
           createWorkboardTools({ context, store, gateway: api.runtime.gateway }),
           context,
-          api.runtime.sandbox.resolveWorkspaceAuthority,
         ),
       {
         names: [...WORKBOARD_CARD_TOOL_NAMES],

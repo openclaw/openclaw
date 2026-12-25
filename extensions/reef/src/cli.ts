@@ -448,9 +448,17 @@ export function registerReefCli({ program }: { program: Command }): void {
     .option("--json", "Emit JSON", false)
     .action(
       reefCliAction<{ code?: string; json: boolean }, [string]>(async (output, options, handle) => {
-        const { manager } = await loadConfiguredManager();
         const peer = handle.replace(/^@/, "").toLowerCase();
-        const result = await manager.request(peer, options.code);
+        const { runWithLocalStateOwner } = await import("openclaw/plugin-sdk/cli-state-owner");
+        const result = await runWithLocalStateOwner<{ status: string }>({
+          method: "reef.friend.request",
+          target: "Reef friend request",
+          params: { peer, code: options.code },
+          runLocal: async ({ assertCurrent }) => {
+            const { manager } = await loadConfiguredManager();
+            return manager.request(peer, options.code, assertCurrent);
+          },
+        });
         emit(output, { peer, status: result.status }, [
           `Friend request to @${peer}: ${result.status}. Adopted automatically once the peer accepts.`,
         ]);

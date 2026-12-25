@@ -121,6 +121,7 @@ export function createCiWorkflowPlanningFixtures(
         "ios-configure",
         "ios-simulator",
         "ios-app-build",
+        "ios-simulator-boot",
       ].map((id) => [id, { outputs: {}, outcome: "success" as const }]),
     );
   }

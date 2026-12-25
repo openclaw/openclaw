@@ -134,17 +134,40 @@ export function createOperationsRecorders(
       if (!parentContext) {
         return;
       }
+      const attrs: Record<string, string | number> = {
+        "db.system.name": "sqlite",
+        "openclaw.sqlite.kind": evt.kind === "sqlite_writer" ? "writer" : "read",
+        "openclaw.sqlite.request_class": evt.requestClass,
+      };
+      const timing = evt.timing;
+      if (timing) {
+        const between = (start?: number, end?: number) =>
+          start === undefined || end === undefined
+            ? undefined
+            : Math.round(Math.max(0, end - start) * 10) / 10;
+        assignOptionalNumberAttrs(attrs, "openclaw.sqlite.", {
+          queue_wait_ms: between(timing.enqueued, timing.dispatched),
+          delivery_ms: between(timing.posted, timing.received),
+          admission_wait_ms: timing.admissionWaitMs,
+          lock_wait_ms: timing.lockWaitMs,
+          execute_ms: between(timing.executeStarted, timing.executeFinished),
+          commit_ms: timing.commitMs,
+          native_commit_ms: timing.nativeCommitMs,
+          wal_checkpoint_ms: timing.walCheckpointMs,
+          wal_checkpoint_overlap_ms: timing.walCheckpointOverlapMs,
+        });
+      }
+      if (evt.lockHolderOperation) {
+        attrs["openclaw.sqlite.lock_holder_operation"] = normalizeDiagnosticValue(
+          evt.lockHolderOperation,
+        );
+      }
       runtime
-        .spanWithDuration(
-          "openclaw.sqlite.request",
-          {
-            "db.system.name": "sqlite",
-            "openclaw.sqlite.kind": evt.kind === "sqlite_writer" ? "writer" : "read",
-            "openclaw.sqlite.request_class": evt.requestClass,
-          },
-          evt.durationMs,
-          { endTimeMs: evt.ts, parentContext, kind: SpanKind.CLIENT },
-        )
+        .spanWithDuration("openclaw.sqlite.request", attrs, evt.durationMs, {
+          endTimeMs: evt.ts,
+          parentContext,
+          kind: SpanKind.CLIENT,
+        })
         .end(evt.ts);
     },
     "gateway.rpc"(evt, metadata) {
@@ -203,7 +226,13 @@ export function createOperationsRecorders(
         ...attrs,
         ...outcomeAttrs,
         ...(evt.phase === "handler"
-          ? { "openclaw.gateway.rpc.admission_ms": evt.admissionMs }
+          ? {
+              "openclaw.gateway.rpc.admission_ms": evt.admissionMs,
+              ...(evt.reply ? { "openclaw.gateway.rpc.reply_type": evt.reply.type } : {}),
+              ...(evt.reply?.bytes !== undefined
+                ? { "openclaw.gateway.rpc.reply_bytes": evt.reply.bytes }
+                : {}),
+            }
           : {}),
         ...(evt.phase === "dispatch" ? { "openclaw.gateway.rpc.response": evt.response } : {}),
       };
