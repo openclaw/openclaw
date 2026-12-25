@@ -1183,7 +1183,10 @@ export async function forkSessionLatestTurn<T>(
   if (!source) {
     throw new Error(`Session "${session.key}" has no active entry "${entryId}".`);
   }
-  const turn = await readSessionForkTurn(source, input.abortSignal);
+  const turn =
+    input.currentModel && input.requester
+      ? undefined
+      : await readSessionForkTurn(source, input.abortSignal);
   assertCurrent();
   if (!turn && input.tools.length > 0) {
     throw new Error(`Session "${session.key}" no longer holds the input of entry "${entryId}".`);

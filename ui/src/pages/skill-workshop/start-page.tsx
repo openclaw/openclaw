@@ -5,6 +5,7 @@ import type {
   SkillWorkshopSkillSummary,
 } from "@openclaw/gateway-protocol";
 import { createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
+import { foldSearchCase } from "../../../../src/shared/search-case.js";
 import { AgentScopeControl } from "../../components/agent-scope-control.tsx";
 import { CatalogDiscoverySearch } from "../../components/solid/catalog-discovery.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
@@ -279,14 +280,21 @@ function LearnedSkills(
     onQuery: (query: string) => void;
   },
 ) {
-  const needle = () => props.query.trim().toLowerCase();
-  const matches = (text: string) => !needle() || text.toLowerCase().includes(needle());
-  const rows = createMemo(() =>
-    props.library[props.view().filter].filter((skill) =>
-      matches("description" in skill ? skill.name + " " + skill.description : skill.name),
-    ),
-  );
-  const count = (filter: WorkshopFilter) => props.library[filter].length;
+  const needle = createMemo(() => foldSearchCase(props.query.trim()).normalize("NFC"));
+  const matches = (skills: SkillRowEntry[]) =>
+    !needle()
+      ? skills
+      : skills.filter((skill) => {
+          const text = "description" in skill ? skill.name + " " + skill.description : skill.name;
+          return (
+            text.toLowerCase().includes(props.query.trim().toLowerCase()) ||
+            foldSearchCase(text).normalize("NFC").includes(needle())
+          );
+        });
+  const filtered = createMemo(() => ({
+    active: matches(props.library.active),
+    archived: matches(props.library.archived),
+  }));
   return (
     <div class="sw-skills">
       <CatalogDiscoverySearch>
@@ -312,7 +320,7 @@ function LearnedSkills(
             label: (
               <>
                 {t(`skillWorkshop.skills.${value}`)}{" "}
-                <span class="settings-count">{count(value)}</span>
+                <span class="settings-count">{filtered()[value].length}</span>
               </>
             ),
           }))}
@@ -341,7 +349,7 @@ function LearnedSkills(
       </div>
       <div class="sw-list__rows sw-grid">
         <For
-          each={rows()}
+          each={filtered()[props.view().filter]}
           keyed={(skill) => skill.name}
           fallback={
             <SettingsEmpty

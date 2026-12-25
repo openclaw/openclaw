@@ -1,19 +1,18 @@
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { describe, expect, it } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { saveExecApprovals } from "../infra/exec-approvals-store.test-support.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
-import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
 import { createModelExecAutoReviewer } from "./exec-auto-reviewer.js";
 import { isLiveTestEnabled } from "./live-test-helpers.js";
 
 const live = isLiveTestEnabled(["ANTHROPIC_LIVE_TEST"]) && Boolean(process.env.ANTHROPIC_API_KEY);
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useStateDatabaseTempDirs();
 
 describe.skipIf(!live || process.platform === "win32")("exec approval with a live reviewer", () => {
   it("executes the reviewed glob despite shell startup customization", async () => {
@@ -115,7 +114,6 @@ describe.skipIf(!live || process.platform === "win32")("exec approval with a liv
         } finally {
           await scope.drain();
           resetProcessRegistryForTests();
-          closeOpenClawStateDatabaseForTest();
         }
       },
     );

@@ -390,6 +390,17 @@ describe("sessionsCleanupCommand", () => {
     expectLogsToInclude(logs, "Total: 3 kept, 4 pruned");
   });
 
+  it.each([true, false])("groups a single --all-agents store (dryRun=%s)", async (dryRun) => {
+    mockPreviews(cleanupPreview({}));
+    mocks.callGateway.mockResolvedValue(gatewayCleanupResult("/gateway/main.sqlite"));
+    await cleanup({ json: true, dryRun, allAgents: true });
+
+    const { stores, allAgents, ...summary } = JSON.parse(logs[0] ?? "{}");
+    expect(allAgents).toBe(true);
+    expect(summary).toMatchObject({ agentId: "main", dryRun });
+    expect(stores).toEqual([summary]);
+  });
+
   it("returns grouped JSON for --all-agents dry-runs", async () => {
     const targets = ["main", "work"].map((agentId) => ({
       agentId,

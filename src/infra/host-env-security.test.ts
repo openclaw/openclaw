@@ -104,9 +104,9 @@ describe("sanitizeHostExecEnv", () => {
 });
 
 it("reports blocked and invalid requested overrides", () => {
-  const blockedKeys = ["CARGO_REGISTRIES_CRATES_IO_INDEX", "PATH"];
+  const blockedKeys = ["CARGO_REGISTRIES_CRATES_IO_INDEX", "DOCKER_CONFIG", "PATH"];
   const result = sanitizeHostExecEnvWithDiagnostics({
-    baseEnv: { PATH: "/usr/bin:/bin" },
+    baseEnv: { DOCKER_CONFIG: "/operator", PATH: "/usr/bin:/bin" },
     overrides: {
       ...Object.fromEntries(blockedKeys.map((key) => [key, "untrusted"])),
       SAFE_KEY: "ok",
@@ -116,6 +116,7 @@ it("reports blocked and invalid requested overrides", () => {
   expect(result.rejectedOverrideBlockedKeys).toEqual(blockedKeys);
 
   expect(result.rejectedOverrideInvalidKeys).toEqual(["BAD-KEY"]);
+  expect(result.env.DOCKER_CONFIG).toBe("/operator");
   expect(result.env).toMatchObject({ SAFE_KEY: "ok", PATH: "/usr/bin:/bin" });
   expect(result.env.CARGO_REGISTRIES_CRATES_IO_INDEX).toBeUndefined();
 });

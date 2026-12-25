@@ -55,6 +55,7 @@ import {
 } from "../../../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import { setTestEnvValue } from "../../../test-utils/env.js";
+import { cleanupSessionStateForTest } from "../../../test-utils/session-state-cleanup.js";
 import { loadAgentRuntimePluginRegistryHandle } from "../../runtime-plugins.js";
 import {
   createSubagentRunRecord,
@@ -760,6 +761,7 @@ describe("killSubagentRunAdmin", () => {
             await reserved.settlement.promise;
           }
         }
+        await cleanupSessionStateForTest({ stateDir: replacementDir, rootPath: scratch });
         fs.rmSync(scratch, { recursive: true, force: true });
       }
     },
@@ -1071,6 +1073,7 @@ describe("killSubagentRunAdmin", () => {
           retireSessionControllerInput(input);
           await input.settlement.promise;
         }
+        await cleanupSessionStateForTest({ stateDir: replacementDir, rootPath: scratch });
         fs.rmSync(scratch, { recursive: true, force: true });
       }
     },

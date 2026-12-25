@@ -1,3 +1,4 @@
+import { LAUNCHER_NODE_RECOVERY, LAUNCHER_NODE_UNAVAILABLE } from "../shared/update-outcome.js";
 import { normalizeUpdateChannel } from "./update-channels.js";
 import {
   FAILED_PHASE_DESCRIPTIONS,
@@ -49,6 +50,8 @@ export function renderUpdateRequestRefusal(reason: string): string {
   switch (reason) {
     case "external-supervisor-update-required":
       return "The update didn’t start. Use the service that manages this Gateway to update OpenClaw and restart the Gateway.";
+    case LAUNCHER_NODE_UNAVAILABLE:
+      return LAUNCHER_NODE_RECOVERY;
     case "restart-unavailable":
       return "The Gateway can’t restart itself. Ask its operator to stop it, run `openclaw update` on the Gateway host, and start it again.";
     case "container-image-install":
