@@ -166,6 +166,7 @@ describe("Codex native configuration lifecycle", () => {
   it.each([
     {
       reply: "no rollout found for thread id saved-thread",
+      expected: { threadId: "replacement-thread" },
     },
     {
       reply:
@@ -175,14 +176,16 @@ describe("Codex native configuration lifecycle", () => {
     {
       reply:
         "failed to resolve rollout path `/codex/rollout-2026-saved-thread.jsonl`: file does not exist",
+      expected: { threadId: "replacement-thread" },
     },
     {
       reply:
         "failed to resolve rollout path `/codex/rollout-2026-saved-thread.jsonl`: permission denied",
     },
     { reply: "no rollout found for thread id other-thread" },
-  ])("handles a refused resume of recorded history: $reply", async (testCase) => {
-    const { reply, expected } = testCase;
+    { reply: "no rollout found for thread id saved-thread", serverVersion: "0.179.0" },
+  ])("handles a refused resume of recorded history: $reply $serverVersion", async (testCase) => {
+    const { reply, expected, serverVersion = CODEX_APP_SERVER_VERSION } = testCase;
     registerCodexTestSessionIdentity(sessionFile, "session-1", "agent:main:session-1");
     const fixture = await createAgentLifecycleHarness({
       persistedThreads: [threadStartResult("saved-thread")],
@@ -199,7 +202,7 @@ describe("Codex native configuration lifecycle", () => {
       },
     });
     ownCodexInferenceClient(fixture.client);
-    vi.spyOn(fixture.client, "getServerVersion").mockReturnValue(CODEX_APP_SERVER_VERSION);
+    vi.spyOn(fixture.client, "getServerVersion").mockReturnValue(serverVersion);
     await writeCodexAppServerBinding(sessionFile, {
       threadId: "saved-thread",
       cwd: workspaceDir,
@@ -215,7 +218,9 @@ describe("Codex native configuration lifecycle", () => {
       (error: unknown) => error,
     );
     expect(outcome).toMatchObject(expected ?? { message: reply });
-    expect((await readCodexAppServerBinding(sessionFile))?.threadId).toBe("saved-thread");
+    expect((await readCodexAppServerBinding(sessionFile))?.threadId).toBe(
+      expected?.threadId ?? "saved-thread",
+    );
     fixture.client.close();
   });
 
