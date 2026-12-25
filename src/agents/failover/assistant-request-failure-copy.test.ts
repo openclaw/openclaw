@@ -22,7 +22,6 @@ import {
   PROVIDER_SCHEMA_REJECTION_USER_TEXT,
   renderAssistantRequestFailureCopy,
   renderRecordedAssistantFailureCopy,
-  renderFormatErrorCopy,
   renderRuntimeCoordinationFailureCopy,
 } from "./assistant-request-failure-copy.js";
 import { isAuthErrorMessage } from "./message-patterns.js";
@@ -365,6 +364,8 @@ describe("renderAssistantRequestFailureCopy", () => {
 
   const effortHeadline = "Unsupported parameter: 'reasoning_effort'.";
   const outputHeadline = "max_tokens (384000) exceeds model's maximum output tokens (65536)";
+  const replyLimitCopy =
+    "The reply length is set too high for this model. Lower its reply limit in the OpenClaw app settings, or choose another model.";
   const cacheHeadline = "A maximum of 4 blocks with cache_control may be provided. Found 5.";
   it.each([
     [outputHeadline, cacheHeadline, "reply length", "/new"],
@@ -906,13 +907,19 @@ describe("renderAssistantRequestFailureCopy", () => {
   });
 
   it.each([
-    [outputHeadline, "Lower its reply limit"],
-    ["max_output_tokens 4096 exceeds maximum output tokens: 2048", "Lower its reply limit"],
-    ['"bge-m3" does not support chat', "is an embedding model"],
-    ["Invalid session transcript entry", "doctor --fix"],
+    [outputHeadline, replyLimitCopy],
+    ["max_output_tokens 4096 exceeds maximum output tokens: 2048", replyLimitCopy],
+    [
+      '"bge-m3" does not support chat',
+      String.raw`bge\-m3 is an embedding model and cannot chat; pick a chat model with /model (or remove it from models.providers.ollama.models).`,
+    ],
+    [
+      "Invalid session transcript entry",
+      "OpenClaw couldn't read this conversation's history. Ask the Gateway operator to try `openclaw doctor --fix`. If it still fails, preserve the history and contact support with the Gateway logs.",
+    ],
   ] as const)(
     "keeps the explicit validation remedy when only the separate body is clipped (%s)",
-    (message, remedy) => {
+    (message, expected) => {
       for (const status of [400, 422]) {
         const body = { message, trace: "PRIVATE_TRACE" + "x".repeat(600) };
         const error = Object.assign(new Error(message), { status, body });
@@ -920,8 +927,6 @@ describe("renderAssistantRequestFailureCopy", () => {
         expect(projection.errorBody).toContain("[truncated]");
         const msg = makeAssistant(projection);
         const saved = structuredClone(msg);
-        const expected = renderFormatErrorCopy(message);
-        expect(expected).toContain(remedy);
         for (const reply of [
           formatAssistantErrorText(msg),
           ...copies(msg),
@@ -1046,10 +1051,10 @@ describe("renderAssistantRequestFailureCopy", () => {
       const projection = projectProviderError(error);
       const projectedAssistant = makeAssistant(projection);
       const saved = structuredClone(projectedAssistant);
-      const expected = renderFormatErrorCopy(message);
-      expect(expected).toContain(
-        param === "service_tier" ? "selected tier" : "Lower its reply limit",
-      );
+      const expected =
+        param === "service_tier"
+          ? String.raw`LLM request rejected: The selected tier is unavailable for this model\.`
+          : replyLimitCopy;
       for (const text of [
         ...copies(projectedAssistant),
         ...copies(saved),
@@ -1297,17 +1302,21 @@ describe("renderAssistantRequestFailureCopy", () => {
   });
 
   it.each([
-    JSON.stringify({
-      error: { type: "invalid_request_error", message: '{"input":"PRIVATE_PROMPT"}' },
-    }),
-    "422 Unprocessable Content: <html>PRIVATE_PROMPT</html>",
-    '400 Bad Request: [{"input":"PRIVATE_PROMPT"}]',
-    '422 Unprocessable Entity: [{"input":"PRIVATE_PROMPT"',
-  ])("keeps raw response bodies out of live and saved replies: %s", (errorMessage) => {
-    for (const copy of copies(makeAssistant({ errorMessage }))) {
+    [
+      JSON.stringify({
+        error: { type: "invalid_request_error", message: '{"input":"PRIVATE_PROMPT"}' },
+      }),
+      PROVIDER_SCHEMA_REJECTION_USER_TEXT,
+    ],
+    ["422 Unprocessable Content: <html>PRIVATE_PROMPT</html>", runFailure],
+    ['400 Bad Request: [{"input":"PRIVATE_PROMPT"}]', runFailure],
+    ['422 Unprocessable Entity: [{"input":"PRIVATE_PROMPT"', runFailure],
+  ])("keeps raw response bodies out of live and saved replies: %s", (errorMessage, expected) => {
+    const assistant = makeAssistant({ errorMessage });
+    for (const copy of copies(assistant)) {
       expect(copy).not.toContain("PRIVATE");
     }
-    expect(renderFormatErrorCopy(errorMessage)).toBe(PROVIDER_SCHEMA_REJECTION_USER_TEXT);
+    expect(formatAssistantErrorText(assistant)).toBe(expected);
   });
 
   it("handles partial model context", () => {

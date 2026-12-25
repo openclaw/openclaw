@@ -545,7 +545,7 @@ function renderHeadlineRecovery(candidate: string, field?: string): string | und
   return undefined;
 }
 
-export function renderFormatErrorCopy(
+function renderFormatErrorCopy(
   raw: string,
   options?: FailureCopyOptions,
   rejectedParam?: string,
