@@ -13,7 +13,7 @@ export function createMemoryScopeMatcher(
   settings: Pick<ResolvedMemorySearchConfig, "extraPaths" | "multimodal"> & {
     excludePaths?: readonly string[];
   },
-): (indexedPath: string) => boolean {
+): (indexedPath: string, size?: number) => boolean {
   const extras = normalizeExtraMemoryPathEntries(workspaceDir, settings.extraPaths);
   const coreRoots = ["MEMORY.md", "USER.md", "memory"].map((name) =>
     path.resolve(workspaceDir, name),
@@ -30,20 +30,24 @@ export function createMemoryScopeMatcher(
       !isRoot(root, current) && isPathInside(root, current);
       current = path.dirname(current)
     ) {
-      if (excluded(current)) {
+      if (
+        excluded(current) ||
+        (current !== file && path.basename(current) === ".openclaw-repair")
+      ) {
         return false;
       }
     }
     return !excluded(root);
   };
-  return (indexedPath) => {
+  return (indexedPath, size) => {
     const file = path.resolve(workspaceDir, indexedPath);
     const markdown = path.extname(file).toLowerCase() === ".md";
     if (markdown && coreRoots.some((root) => reaches(root, file))) {
       return true;
     }
+    const media = !markdown && classifyMemoryMultimodalPath(file, settings.multimodal) !== null;
     return (
-      (markdown || classifyMemoryMultimodalPath(file, settings.multimodal) !== null) &&
+      (markdown || (media && !((size ?? 0) > settings.multimodal.maxFileBytes))) &&
       extras.some((entry) => matchesExtraMemoryPathEntry(entry, file) && reaches(entry.path, file))
     );
   };

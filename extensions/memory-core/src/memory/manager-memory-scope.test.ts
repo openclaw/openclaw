@@ -12,6 +12,7 @@ const files = [
   "memory/day.md",
   "memory/archive/old.md",
   "memory/dreaming/report.md",
+  "memory/.openclaw-repair/fix.md",
   "notes/one.md",
   "notes/deep/two.md",
   "notes/deep/photo.png",
@@ -29,6 +30,7 @@ it.each([
   { name: "an excluded folder", extraPaths: ["notes"], excludePaths: ["memory/archive/**"] },
   { name: "an excluded directory name", extraPaths: ["notes"], excludePaths: ["**/deep"] },
   { name: "an excluded root file", excludePaths: ["USER.md"] },
+  { name: "a repair folder as its own root", extraPaths: ["memory/.openclaw-repair"] },
 ])("selects the same notes as indexing for $name", async (scope) => {
   const state = await createOpenClawTestState({ label: "memory-scope" });
   try {
@@ -56,4 +58,14 @@ it.each([
   } finally {
     await state.cleanup();
   }
+});
+
+it("leaves out media over the current size limit", () => {
+  const inScope = createMemoryScopeMatcher("/workspace", {
+    extraPaths: ["notes"],
+    multimodal: { ...images, maxFileBytes: 512 },
+  });
+  expect(inScope("notes/photo.png", 512)).toBe(true);
+  expect(inScope("notes/photo.png", 768)).toBe(false);
+  expect(inScope("notes/large.md", 768)).toBe(true);
 });

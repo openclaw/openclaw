@@ -469,8 +469,8 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
         const rows = await database.readSourceState({ source: "memory" });
         assertReadOwner();
         keywordOptions.excludedMemoryPaths = rows
-          .map((row) => row.path)
-          .filter((rowPath) => !inScope(rowPath));
+          .filter((row) => !inScope(row.path, row.size))
+          .map((row) => row.path);
         if (keywordOptions.excludedMemoryPaths.length > 0) {
           preparedKeyword = undefined;
         }
