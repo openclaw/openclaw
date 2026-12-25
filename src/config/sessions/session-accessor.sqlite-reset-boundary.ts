@@ -11,6 +11,7 @@ import {
 } from "./session-accessor.sqlite-projection-read.js";
 import { loadTranscriptEventsFromDatabase } from "./session-accessor.sqlite-read.js";
 import type { ResolvedTranscriptScope } from "./session-accessor.sqlite-scope.js";
+import { readActiveTranscriptEntryIdentityInSnapshot } from "./session-accessor.sqlite-transcript-anchor.js";
 import { ensureTranscriptHeader } from "./session-accessor.sqlite-transcript-header.js";
 import { appendTranscriptEventInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 import {
@@ -28,15 +29,20 @@ function createIndexedClearBoundaryEvent(
   if (boundary.context !== "clear") {
     return undefined;
   }
-  const event = readCurrentProjectionSnapshot(database, scope, ({ hasUnindexedPrefix, state }) => {
-    if (hasUnindexedPrefix || (state.leafEventId === null && state.activeEventCount > 0)) {
+  const event = readCurrentProjectionSnapshot(database, scope, (projection) => {
+    const { indexedSeq, leafEventId } = projection.state;
+    if (
+      projection.hasUnindexedPrefix ||
+      !leafEventId ||
+      readActiveTranscriptEntryIdentityInSnapshot(projection, leafEventId)?.seq !== indexedSeq
+    ) {
       return undefined;
     }
     const readIdentity = createTranscriptIdentityReader(database, scope.sessionId);
     return createSessionResetBoundaryEvent({
       boundaryId: boundary.boundaryId,
       reason: boundary.reason,
-      parentId: state.leafEventId,
+      parentId: leafEventId,
       hasEntry: (id) => readIdentity(id) !== undefined,
     });
   });

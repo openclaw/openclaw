@@ -159,7 +159,24 @@ it.each(["single reset", "bulk lifecycle reset"])(
   },
 );
 
-it("writes the /reset marker for a long chat without reading all of it", async () => {
+it.each([
+  ["without reading all of it", [], "m399", 100],
+  [
+    "on the selected branch when the last entry is beside it",
+    [
+      { type: "leaf", id: "select", parentId: "m399", targetId: "m398" },
+      {
+        type: "thinking_level_change",
+        id: "beside-the-branch",
+        parentId: "m398",
+        appendMode: "side",
+        thinkingLevel: "high",
+      },
+    ],
+    "m398",
+    500,
+  ],
+])("writes the /reset marker for a long chat %s", async (_name, last, parentId, maxRowsRead) => {
   const sessionId = "long-chat";
   const sessionKey = "agent:main:long-chat";
   const entry = { sessionId, updatedAt: 10 };
@@ -179,14 +196,7 @@ it("writes the /reset marker for a long chat without reading all of it", async (
         timestamp,
         message: { role: index % 2 === 0 ? "user" : "assistant", content: `text ${index}` },
       })),
-      {
-        type: "thinking_level_change",
-        id: "beside-the-branch",
-        parentId: "m399",
-        timestamp,
-        appendMode: "side",
-        thinkingLevel: "high",
-      },
+      ...last.map((event) => ({ ...event, timestamp })),
     ]);
     reconcileSessionTranscriptIndexInTransaction(writer.db, sessionId);
   }, options);
@@ -214,9 +224,9 @@ it("writes the /reset marker for a long chat without reading all of it", async (
     reads.mockRestore();
   }
 
-  expect(rowsRead).toBeLessThan(100);
+  expect(rowsRead).toBeLessThan(maxRowsRead);
   const boundary = (await loadTranscriptEvents({ sessionId, sessionKey, storePath })).at(-1);
-  expect(boundary).toMatchObject({ type: "reset", id: "boundary", parentId: "beside-the-branch" });
+  expect(boundary).toMatchObject({ type: "reset", id: "boundary", parentId });
   expect(boundary).not.toHaveProperty("firstKeptEntryId");
   const database = agentDatabase.openOpenClawAgentDatabase(options);
   expect(sessionTranscriptIndexNeedsReconcile(database.db, sessionId)).toBe(false);
