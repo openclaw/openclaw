@@ -392,7 +392,7 @@ describe("skills library CLI", () => {
     ["read --revision", ["read", skillId, "--revision", ""], "--revision must not be blank"],
     [
       "import --version local",
-      ["import", directory, "--slug", "checklist", "--version", ""],
+      ["import", "./local-skill", "--slug", "checklist", "--version", ""],
       "--version must not be blank",
     ],
     [
