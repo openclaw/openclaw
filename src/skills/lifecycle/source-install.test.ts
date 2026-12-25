@@ -1,6 +1,7 @@
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { registerAgentWorkspaceAccess } from "../../agents/workspace-access.js";
@@ -133,6 +134,53 @@ function mutateAfterStat(marker: string, mutate: () => void) {
 }
 
 describe("installSkillFromSource", () => {
+  it.each(["equal", "nested", "alias", "gitdir", "worktree"])(
+    "preserves a local Git checkout during forced replacement (%s)",
+    async (kind) => {
+      const target = path.join(workspaceDir, "skills", "git-skill");
+      await fs.mkdir(target, { recursive: true });
+      const repo =
+        kind === "nested"
+          ? path.join(target, "nested")
+          : kind === "equal" || kind === "alias"
+            ? target
+            : sourceDir;
+      if (kind === "worktree") {
+        await initGitSkillRepo(target);
+        await runGitOk(target, ["worktree", "add", "--detach", repo]);
+      } else {
+        await initGitSkillRepo(repo);
+        if (kind === "gitdir") {
+          await runGitOk(repo, ["init", "--separate-git-dir", path.join(target, "history")]);
+        }
+      }
+      const head = await runGitOk(repo, ["rev-parse", "HEAD"]);
+      await fs.writeFile(path.join(repo, "SKILL.md"), "uncommitted");
+      await fs.writeFile(path.join(repo, "draft"), "untracked");
+      if (kind === "alias") {
+        await fs.symlink(repo, sourceDir, "junction");
+      }
+      const url =
+        kind === "nested"
+          ? `./${path.relative(process.cwd(), repo)}`
+          : pathToFileURL(kind === "alias" ? sourceDir : repo).href;
+      await expect(install({ spec: `git:${url}`, force: true })).rejects.toThrow("local Git");
+      expect(await fs.readFile(path.join(repo, "SKILL.md"), "utf8")).toBe("uncommitted");
+      expect(await fs.readFile(path.join(repo, "draft"), "utf8")).toBe("untracked");
+      expect(await runGitOk(repo, ["rev-parse", "HEAD"])).toBe(head);
+    },
+  );
+
+  it("allows a forced Git update from a separate checkout", async () => {
+    await initGitSkillRepo(sourceDir);
+    await writeSkill(path.join(workspaceDir, "skills", "git-skill"));
+    const spec = `git:${pathToFileURL(sourceDir).href}`;
+    expect(await install({ spec, force: true })).toMatchObject({
+      source: "git",
+      slug: "git-skill",
+    });
+  });
+
   it.each(["", "Display name with spaces"])(
     "uses the source label for display name %j",
     async (name) => {
