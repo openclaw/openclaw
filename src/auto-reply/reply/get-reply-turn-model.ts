@@ -67,6 +67,7 @@ export function resolvePreprocessingReplyModels(params: {
       agentId,
       sessionKey,
       selectedModel: selected,
+      selectionContext: "chat",
       ...sessionModelFallbackSelection(sessionEntry, selected),
       modelSelectionLocked: sessionEntry?.modelSelectionLocked,
     }) ?? resolveAgentModelFallbackValues(cfg.agents?.defaults?.model);

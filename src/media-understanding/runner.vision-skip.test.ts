@@ -297,6 +297,7 @@ describe("automatic media selection", () => {
     { name: "keeps it when a fallback model cannot receive video", fallback: "gpt-4.1", calls: 1 },
     { name: "keeps it when the reply model is not settled", unsettled: true, calls: 1 },
     { name: "keeps it when a video prompt is configured", prompt: "Count the cars.", calls: 1 },
+    { name: "keeps it when video understanding is enabled explicitly", enabled: true, calls: 1 },
   ] as const)("video description: $name", async ({ calls, ...options }) => {
     const model = "gemini-3.5-flash";
     catalog = [
@@ -334,6 +335,7 @@ describe("automatic media selection", () => {
           providerRegistry,
           activeModel: { provider: "google", model, api: "google-interactions" },
           ...("prompt" in options ? { config: { prompt: options.prompt } } : {}),
+          ...("enabled" in options ? { config: { enabled: options.enabled } } : {}),
           ...("unsettled" in options
             ? {}
             : {

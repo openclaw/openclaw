@@ -45,3 +45,17 @@ it.each([
 ])("does not guess with $name", (options) => {
   expect(resolve(options)).toBeUndefined();
 });
+
+it("keeps configured fallbacks for a model the user selected in chat", () => {
+  const cfg = {
+    agents: {
+      defaults: { model: { primary: "google/gemini-3.5-flash", fallbacks: ["openai/gpt-4.1"] } },
+    },
+  };
+  const entry = {
+    providerOverride: "google",
+    modelOverride: "gemini-3.5-pro",
+    modelOverrideSource: "user" as const,
+  };
+  expect(resolve({ cfg, entry })).toContainEqual({ provider: "openai", model: "gpt-4.1" });
+});

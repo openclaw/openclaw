@@ -708,6 +708,7 @@ async function runCapabilityForAttachments(
     capability === "video" &&
     activeProvider &&
     resolvedEntries.length === 0 &&
+    config.enabled === undefined &&
     !config.prompt?.trim() &&
     (await replyModelsReceiveVideo(params))
   ) {
