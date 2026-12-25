@@ -405,21 +405,30 @@ export function renderChatPrimaryActionsSolid(
     !props.draft &&
     !props.hasAttachments;
   const [talkGuardArmed, setTalkGuardArmed] = createSignal(false);
+  let talkGuardDeadline = 0;
   createTimeout(
-    () => setTalkGuardArmed(false),
-    () => (talkGuardArmed() && showIdleTalk() ? STOP_TO_TALK_GUARD_MS : undefined),
-  );
-  const talkGuardArmExpiry = createTimeout(() => {
-    if (!showIdleTalk()) {
+    () => {
+      talkGuardDeadline = 0;
       setTalkGuardArmed(false);
-    }
-  }, STOP_TO_TALK_ARM_MS);
+    },
+    () => {
+      if (!talkGuardArmed()) {
+        return undefined;
+      }
+      if (showIdleTalk() && talkGuardDeadline === 0) {
+        talkGuardDeadline = Date.now() + STOP_TO_TALK_GUARD_MS;
+      }
+      return talkGuardDeadline === 0
+        ? STOP_TO_TALK_ARM_MS
+        : Math.max(0, talkGuardDeadline - Date.now());
+    },
+  );
   const armStopToTalkGuard = (event: MouseEvent) => {
     if (event.detail === 0) {
       return;
     }
+    talkGuardDeadline = 0;
     setTalkGuardArmed(true);
-    talkGuardArmExpiry.schedule();
   };
   const talkGuarded = () => talkGuardArmed();
   const microphonePicker = (

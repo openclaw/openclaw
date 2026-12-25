@@ -325,6 +325,30 @@ describe("renderChatComposer controls", () => {
     expect(onToggleRealtimeTalk).toHaveBeenCalledOnce();
   });
 
+  it("expires the Talk guard on its original deadline while a draft hides Talk", async () => {
+    const { container, props, onToggleRealtimeTalk } = await renderTalkComposer(activeRun());
+    primaryButton(container).dispatchEvent(
+      new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }),
+    );
+    props.canAbort = false;
+    renderComposerInto(container, props);
+    await vi.waitFor(
+      () => expect(query(container, ".chat-send-btn--talk-idle")?.disabled).toBe(true),
+      { timeout: 4_000, interval: 10 },
+    );
+
+    props.draft = "follow up";
+    renderComposerInto(container, props);
+    expect(query(container, ".chat-send-btn--talk-idle")).toBeNull();
+    await new Promise((resolve) => setTimeout(resolve, 1_200));
+    props.draft = "";
+    renderComposerInto(container, props);
+    const talk = query(container, ".chat-send-btn--talk-idle");
+    expect(talk?.disabled).toBe(false);
+    talk?.click();
+    expect(onToggleRealtimeTalk).toHaveBeenCalledOnce();
+  });
+
   it("holds Talk during initial history while preserving draft input and dictation", async () => {
     const { container } = await renderTalkComposer({
       submitDisabledReason: t("chat.thread.loading"),
