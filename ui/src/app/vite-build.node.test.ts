@@ -570,7 +570,7 @@ it("preloads chat history and live events but leaves streaming Markdown on deman
     ]),
     { "fixture:chat": entry, "fixture:events": events },
   );
-  const { output, html } = await buildOutput(config);
+  const { output, html, worker } = await buildOutput(config);
   const chunkFor = (id: string) => {
     const chunk = output.find((item) => item.type === "chunk" && Object.hasOwn(item.modules, id));
     assert.ok(chunk?.type === "chunk", `Expected a chunk for ${id}`);
@@ -582,6 +582,7 @@ it("preloads chat history and live events but leaves streaming Markdown on deman
   expect(chat).toContain(`href="./${chunkFor(thread)}"`);
   expect(chat).toContain(`href="./${chunkFor(events)}"`);
   expect(chat).not.toContain(`href="./${chunkFor(streaming)}"`);
+  expect(worker).not.toContain(chunkFor(streaming));
 });
 
 it("compresses small route boot modules while leaving deferred modules lazy", async () => {
