@@ -346,17 +346,25 @@ if (
       return;
     }
     const token = event.key?.endsWith(TOKEN_SIGN_IN_SUFFIX);
-    if (token !== undefined && tabUsesToken !== undefined && token !== tabUsesToken) {
-      return;
-    }
     const scope = event.key?.slice(
       BOOT_RECORD_PREFIX.length,
       token ? -TOKEN_SIGN_IN_SUFFIX.length : undefined,
     );
+    const previous = parseBootRecord(event.oldValue, scope);
+    const unsplitTokenRecord =
+      previous?.authMethod === "token" &&
+      !getSafeLocalStorage()?.getItem(bootRecordKey(scope, "token"));
+    if (
+      token !== undefined &&
+      tabUsesToken !== undefined &&
+      token !== tabUsesToken &&
+      !(tabUsesToken && unsplitTokenRecord)
+    ) {
+      return;
+    }
     const next = parseBootRecord(event.newValue, scope);
     const replacement =
       next && Date.now() - next.savedAt <= BOOT_RECORD_MAX_AGE ? bootRecordOwner(next) : undefined;
-    const previous = parseBootRecord(event.oldValue, scope);
     const retiredOwner = previous ? bootRecordOwner(previous) : undefined;
     if (
       (!scope || pending?.scope === scope) &&

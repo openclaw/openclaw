@@ -375,6 +375,32 @@ describe("Control UI boot record", () => {
     },
   );
 
+  it.each([
+    { name: "forgotten", stops: true },
+    { name: "replaced by another account", next: "account-b", stops: true },
+    { name: "replaced after this tab saved its own", next: "account-b", saved: true, stops: false },
+  ])(
+    "follows a shared-token record from an earlier version when it is $name",
+    async ({ next, saved, stops }) => {
+      const { gateway, current, scope, key, rejected } = createConnection();
+      const previous = { ...accountRecord(scope), authMethod: "token" };
+      gateway.connect();
+      current().testOptions.onHello?.({
+        type: "hello-ok",
+        protocol: 1,
+        auth: { role: "operator", scopes: [], method: "token", recoveryScope: "account-a" },
+      });
+      disposers.push(subscribeWarmBootConnection(gateway, null, rejected));
+      if (saved) {
+        await write(previous);
+      }
+
+      storageChange(key, previous, next ? accountRecord(scope, next) : null);
+      expect(gateway.snapshot.phase).toBe(stops ? "stopped" : "connected");
+      expect(rejected).toHaveBeenCalledTimes(stops ? 1 : 0);
+    },
+  );
+
   it.each(["local", "external"])(
     "isolates a throwing %s retirement observer without keeping boot access",
     (source) => {
