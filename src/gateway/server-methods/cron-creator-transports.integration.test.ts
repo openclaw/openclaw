@@ -1,7 +1,10 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred, withinTest, withTestTimeout } from "../../../test/helpers/promise.js";
-import { getAdmittedRunDelegatedAuthority } from "../../agents/admitted-run-context.js";
+import {
+  createAdmittedRunOperatorAuthority,
+  getAdmittedRunDelegatedAuthority,
+} from "../../agents/admitted-run-context.js";
 import { persistAuthProfileBatch } from "../../agents/auth-profiles/upsert-with-lock.js";
 import { bindCronRequesterGrant } from "../../agents/cron-creator-authority-context.js";
 import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
@@ -12,6 +15,7 @@ import {
   replaceSessionEntrySync,
 } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolveCronOperatorExecutionRevision } from "../../cron/service/jobs-tool-policy.js";
 import {
   bindGatewayContextResolver,
   clearGatewayContextResolver,
@@ -1148,3 +1152,88 @@ it.each(["admin", "caller", "non-admin"] as const)(
     }
   },
 );
+
+it("lets the owner edit from a chat what was last saved through the Gateway", async () => {
+  const owner = ensureProfileForEmail("automation-owner@example.test").id;
+  const client = createOperatorClient({ profileId: owner, scopes: ["operator.admin"] });
+  client.internal = { authenticatedOperator: true };
+  client.authPolicy = captureGatewayAuthPolicy(config, { role: "operator", authMethod: "token" });
+  const signedIn = expectDefined(
+    await prepareGatewayOperatorRunAuthority({
+      client,
+      context: fixture.context,
+      sourceAuthority: null,
+    }),
+    "Gateway sign-in",
+  );
+  const job = await cronService.add({
+    name: "Daily report",
+    enabled: true,
+    agentId: "main",
+    schedule: { kind: "every", everyMs: 60_000 },
+    sessionTarget: "isolated",
+    wakeMode: "now",
+    payload: { kind: "agentTurn", message: "Original prompt", toolsAllow: [] },
+    owner: { agentId: "main", sessionKey: "agent:main:telegram:group:1", accountId: "default" },
+    delivery: { mode: "none" },
+  });
+  await cronService.update(
+    job.id,
+    { description: "Saved through the Gateway" },
+    {
+      operatorSource: {
+        version: 1,
+        kind: "gateway",
+        agentId: "main",
+        sourceRunId: "gateway-save",
+        snapshot: expectDefined(signedIn.authority.recoverySnapshot, "Gateway snapshot"),
+      },
+      operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision(job),
+    },
+  );
+  const runId = "chat-owner-edit";
+  const chatAuthority = createAdmittedRunOperatorAuthority({
+    ...signedIn.authority,
+    recoverySnapshot: undefined,
+  });
+  const creatorAdmission = resolveGatewayChatCronCreatorAuthorityAdmission({
+    runId,
+    resolvedSessionKey: SESSION,
+    client,
+    grant: chatAuthority.grant,
+    operatorAuthority: chatAuthority,
+    hasExplicitOrigin: false,
+    hasRestoredCronContinuation: false,
+    isIncognito: false,
+    isSystemGenerated: false,
+    turnKind: "main",
+    isDirectExternalUser: true,
+  });
+  try {
+    await inRun(
+      runId,
+      creatorAdmission,
+      boundTo(fixture, async (_identity, admitted, creator) => {
+        const tools = await createCreatorTransportTools({
+          transport: "embedded",
+          config,
+          admitted,
+          creator,
+          senderIsOwner: false,
+        });
+        await tools.invoke(AUTOMATIONS_TOOL_NAME, {
+          action: "update",
+          jobId: job.id,
+          job: { payload: { kind: "agentTurn", message: "Edited from the chat" } },
+        });
+      }),
+      chatAuthority,
+    );
+  } finally {
+    fixture.release.resolve();
+    signedIn.release();
+  }
+  expect(await fixture.read()).toMatchObject([
+    { id: job.id, enabled: true, payload: { message: "Edited from the chat" } },
+  ]);
+});
