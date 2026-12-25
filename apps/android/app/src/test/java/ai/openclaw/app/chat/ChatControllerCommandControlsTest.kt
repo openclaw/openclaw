@@ -730,7 +730,7 @@ class ChatControllerCommandControlsTest {
           .sessionId,
       )
 
-      controller.setPresentation(ChatPresentation.Visible)
+      controller.setChatVisible(true)
       controller.switchSession("main")
       advanceUntilIdle()
       controller.switchSession("main")
@@ -799,7 +799,7 @@ class ChatControllerCommandControlsTest {
 
       controller.refreshSessions()
       advanceUntilIdle()
-      controller.setPresentation(ChatPresentation.Visible)
+      controller.setChatVisible(true)
       controller.switchSession("main")
       advanceUntilIdle()
       assertEquals(1, requests.count { it.first == "sessions.patch" })
@@ -870,7 +870,7 @@ class ChatControllerCommandControlsTest {
           respond("sessions.list", """{"sessions":[{"key":"main","unread":false}]}""")
         }
 
-      controller.setPresentation(ChatPresentation.Visible)
+      controller.setChatVisible(true)
       controller.refreshSessions()
       advanceUntilIdle()
       controller.switchSession("main")
@@ -918,7 +918,7 @@ class ChatControllerCommandControlsTest {
           )
         }
 
-      controller.setPresentation(ChatPresentation.Visible)
+      controller.setChatVisible(true)
       controller.refreshSessions()
       advanceUntilIdle()
       controller.switchSession("main")
@@ -957,6 +957,32 @@ class ChatControllerCommandControlsTest {
     }
 
   @Test
+  fun answerDuringASessionListReadStaysUnread() =
+    runTest {
+      val listSent = CompletableDeferred<Unit>()
+      var unread = false
+      val (controller, _) =
+        chatControllerTestSetup {
+          respond("sessions.list") {
+            val row = """{"key":"main","unread":$unread}"""
+            listSent.await()
+            """{"sessions":[$row]}"""
+          }
+        }
+      controller.refreshSessions()
+      runCurrent()
+      unread = true
+      controller.handleGatewayEvent(
+        "sessions.changed",
+        """{"sessionKey":"main","session":{"key":"main","agentId":"main","unread":true}}""",
+      )
+      listSent.complete(Unit)
+      advanceUntilIdle()
+      val row = controller.sessions.value.first { it.key == "main" }
+      assertEquals(true, row.unread)
+    }
+
+  @Test
   fun reminderSetElsewhereAfterOfflineOpenSurvivesReconnect() =
     runTest {
       var connected = false
@@ -972,7 +998,7 @@ class ChatControllerCommandControlsTest {
               }.takeIf { connected }
           },
         ) { method, _ -> emptyChatGatewayResponse(method).also { requests += method } }
-      controller.setPresentation(ChatPresentation.Visible)
+      controller.setChatVisible(true)
       controller.handleGatewayEvent(
         "sessions.changed",
         """{"sessionKey":"main","session":{"key":"main","agentId":"main","unread":true}}""",

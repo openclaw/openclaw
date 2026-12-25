@@ -1,5 +1,6 @@
 package ai.openclaw.app.ui
 
+import ai.openclaw.app.ConversationNotificationTarget
 import ai.openclaw.app.HomeDestination
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.NodeApp
@@ -7,14 +8,18 @@ import ai.openclaw.app.NodeRuntime
 import ai.openclaw.app.NodeRuntimeGatewayTestFixture
 import ai.openclaw.app.SecurePrefs
 import ai.openclaw.app.bindNodeRuntimeTestFixture
+import ai.openclaw.app.gateway.ErrorShape
+import ai.openclaw.app.gateway.GatewayRequestRejected
 import android.content.Context
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonPrimitive
@@ -42,6 +47,8 @@ class ChatReadMarkTest {
   private lateinit var model: MainViewModel
   private var originalRuntime: NodeRuntime? = null
 
+  @Volatile private var chatOpens = CompletableDeferred(Unit)
+
   private val sessions get() = runtime.chat.sessions.value
 
   private val markedRead: List<String>
@@ -61,11 +68,30 @@ class ChatReadMarkTest {
     gateway.respond = { request ->
       val key = request.params["key"]?.jsonPrimitive?.content
       when (request.method) {
-        "sessions.create" -> """{"ok":true,"key":"${key ?: NEW_CHAT}"}"""
-        "sessions.list" -> """{"sessions":[${listOf(CHAT, OTHER_CHAT, NEW_CHAT).joinToString { row(it) }}]}"""
-        "chat.history" -> """{"sessionId":"history","messages":[]}"""
-        "sessions.patch" -> "{}".also { if (request.params["unread"] == JsonPrimitive(false)) unreadRows.remove(key) }
-        else -> null
+        "sessions.create" -> {
+          chatOpens.await()
+          """{"ok":true,"key":"${key ?: NEW_CHAT}"}"""
+        }
+
+        "sessions.list" -> {
+          val otherAgent = request.params["agentId"] == JsonPrimitive("beta")
+          if (otherAgent) chatOpens.await()
+          val chats = if (otherAgent) listOf(BETA_CHAT) else listOf(CHAT, OTHER_CHAT, NEW_CHAT, runtime.chat.sessionKey.value).distinct()
+          """{"sessions":[${chats.joinToString { row(it) }}]}"""
+        }
+
+        "chat.history" -> {
+          """{"sessionId":"history","messages":[]}"""
+        }
+
+        "sessions.patch" -> {
+          if (request.params["unread"] == JsonPrimitive(false)) unreadRows.remove(key)
+          "{}"
+        }
+
+        else -> {
+          null
+        }
       }
     }
     bindNodeRuntimeTestFixture(app, runtime)
@@ -125,6 +151,40 @@ class ChatReadMarkTest {
   }
 
   @Test
+  fun previousAnswerStaysUnreadWhileANewChatOpens() = verifyUntouchedByNewChat(markedUnreadAt = null)
+
+  @Test
+  fun previousReminderStaysWhileANewChatOpens() = verifyUntouchedByNewChat(markedUnreadAt = 100)
+
+  @Test
+  fun previousAnswerIsReadWhenTheNewChatFails() {
+    startNewChatFromOverview()
+    chatOpens.completeExceptionally(GatewayRequestRejected(ErrorShape("UNAVAILABLE", "create failed")))
+    awaitMarkedRead(CHAT)
+  }
+
+  @Test
+  fun previousAnswerIsReadWhenTheConnectionDropsWhileANewChatOpens() {
+    startNewChatFromOverview()
+    gateway.requests
+      .last { it.method == "sessions.create" }
+      .socket
+      .close(1001, "restart")
+    awaitMarkedRead(CHAT)
+  }
+
+  @Test
+  fun notificationOfAnotherChatLeavesThePreviousAnswerUnread() {
+    select(CHAT)
+    leaveApp()
+    publishUnread(CHAT)
+    publishUnread(OTHER_CHAT)
+    model.openConversationNotification(ConversationNotificationTarget(gateway.endpoint.stableId, "main", OTHER_CHAT, "run"))
+    returnToApp()
+    awaitMarkedRead(OTHER_CHAT)
+  }
+
+  @Test
   fun answerInTheStartupChatIsReadOnScreen() {
     val startupChat = runtime.chat.sessionKey.value
     publishUnread(startupChat)
@@ -136,7 +196,7 @@ class ChatReadMarkTest {
     select(CHAT)
     leaveApp()
     publishUnread(CHAT)
-    publishUnreadWhileHidden(OTHER_CHAT)
+    publishUnread(OTHER_CHAT)
     select(OTHER_CHAT)
     assertNothingMarkedRead()
     returnToApp()
@@ -144,16 +204,43 @@ class ChatReadMarkTest {
   }
 
   @Test
-  fun manualReminderSurvivesTheAppSwitchUntilTheChatIsReopened() {
+  fun agentsMainChatStaysUnreadWhileItsLastChatOpens() {
+    chatOpens = CompletableDeferred()
+    model.selectChatAgent("beta")
+    publishUnread(runtime.chat.sessionKey.value)
+    publishUnread(BETA_CHAT)
+    assertNothingMarkedRead()
+    chatOpens.complete(Unit)
+    awaitMarkedRead(BETA_CHAT)
+  }
+
+  @Test
+  fun reminderOnAListedChatStaysUntilItIsOpenedAgain() {
     select(CHAT)
-    publishUnread(CHAT, markedUnreadAt = 100)
+    verifyReminderStaysUntilReopened(CHAT)
+  }
+
+  @Test
+  fun reminderOnANewChatStaysUntilItIsOpenedAgain() {
+    model.startNewChat()
+    awaitSelected(NEW_CHAT)
+    verifyReminderStaysUntilReopened(NEW_CHAT)
+  }
+
+  @Test
+  fun reminderOnTheStartupChatStaysUntilItIsOpenedAgain() = verifyReminderStaysUntilReopened(runtime.chat.sessionKey.value)
+
+  private fun verifyReminderStaysUntilReopened(key: String) {
+    publish(key)
+    publishUnread(key, markedUnreadAt = 100)
     leaveApp()
     returnToApp()
     assertNothingMarkedRead()
     open(HomeDestination.Connect)
-    assertNothingMarkedRead()
     open(HomeDestination.Chat)
-    awaitMarkedRead(CHAT)
+    assertNothingMarkedRead()
+    select(key)
+    awaitMarkedRead(key)
   }
 
   private fun verifyReadOnReturn(
@@ -162,10 +249,28 @@ class ChatReadMarkTest {
   ) {
     select(CHAT)
     leave()
-    publishUnreadWhileHidden(CHAT)
+    publishUnread(CHAT)
     assertNothingMarkedRead()
     comeBack()
     awaitMarkedRead(CHAT)
+  }
+
+  private fun verifyUntouchedByNewChat(markedUnreadAt: Long?) {
+    startNewChatFromOverview(markedUnreadAt)
+    chatOpens.complete(Unit)
+    awaitSelected(NEW_CHAT)
+    assertNothingMarkedRead()
+  }
+
+  private fun startNewChatFromOverview(markedUnreadAt: Long? = null) {
+    select(CHAT)
+    open(HomeDestination.Connect)
+    publishUnread(CHAT, markedUnreadAt)
+    assertNothingMarkedRead()
+    chatOpens = CompletableDeferred()
+    composeRule.onNodeWithText("New chat").performClick()
+    composeRule.waitForIdle()
+    assertNothingMarkedRead()
   }
 
   private fun leaveApp() {
@@ -203,21 +308,14 @@ class ChatReadMarkTest {
     markedUnreadAt: Long? = null,
   ) {
     unreadRows[key] = markedUnreadAt?.let { ""","markedUnreadAt":$it""" }.orEmpty()
+    publish(key)
+  }
+
+  private fun publish(key: String) {
     runtime.chat.handleGatewayEvent("sessions.changed", """{"sessionKey":"$key","session":${row(key)}}""")
   }
 
-  private fun publishUnreadWhileHidden(key: String) {
-    publishUnread(key)
-    val earlierRequests = gateway.requests.size
-    runtime.chat.refreshSessions()
-    composeRule.waitUntil(timeoutMillis = 5_000) {
-      val listRefreshed = gateway.requests.drop(earlierRequests).any { it.method == "sessions.list" }
-      val unreadShown = sessions.any { it.key == key && it.unread == true }
-      markedRead.isNotEmpty() || (listRefreshed && unreadShown)
-    }
-  }
-
-  private fun row(key: String): String = """{"key":"$key","agentId":"main","unread":${key in unreadRows}${unreadRows[key].orEmpty()}}"""
+  private fun row(key: String): String = """{"key":"$key","agentId":"${key.split(":")[1]}","unread":${key in unreadRows}${unreadRows[key].orEmpty()}}"""
 
   private fun assertNothingMarkedRead() {
     runBlocking { gateway.awaitWire() }
@@ -234,5 +332,6 @@ class ChatReadMarkTest {
     const val CHAT = "agent:main:work"
     const val OTHER_CHAT = "agent:main:other"
     const val NEW_CHAT = "agent:main:dashboard:new"
+    const val BETA_CHAT = "agent:beta:work"
   }
 }

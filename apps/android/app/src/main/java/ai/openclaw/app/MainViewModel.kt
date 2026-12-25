@@ -9,7 +9,6 @@ import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatOutboxItem
 import ai.openclaw.app.chat.ChatPendingToolCall
 import ai.openclaw.app.chat.ChatPermissionMode
-import ai.openclaw.app.chat.ChatPresentation
 import ai.openclaw.app.chat.ChatProgressCard
 import ai.openclaw.app.chat.ChatQuestionDraft
 import ai.openclaw.app.chat.ChatQuestionPrompt
@@ -1106,8 +1105,12 @@ class MainViewModel internal constructor(
 
   fun setVoiceScreenActive(active: Boolean): Unit = ensureRuntime().setVoiceScreenActive(active)
 
-  internal fun setChatPresentation(presentation: ChatPresentation) {
-    runtimeRef.value?.chat?.setPresentation(presentation)
+  internal fun setChatVisible(visible: Boolean) {
+    runtimeRef.value?.chat?.setChatVisible(visible)
+  }
+
+  private fun trackChatOpening(opening: Job) {
+    runtimeRef.value?.chat?.trackChatOpening(opening)
   }
 
   /** Routes assistant intents into chat, either as a draft or queued auto-send prompt. */
@@ -1215,7 +1218,7 @@ class MainViewModel internal constructor(
           return@launchGatewayConnectionOperation
         }
       }
-    }
+    }.also(::trackChatOpening)
   }
 
   internal fun consumeChatDraft(
@@ -1566,7 +1569,7 @@ class MainViewModel internal constructor(
   private fun launchGatewayConnectionOperation(
     quickSwitch: Boolean = false,
     action: suspend (NodeRuntime, NodeRuntime.GatewayConnectionOperation) -> Unit,
-  ) {
+  ): Job {
     val createIntent = {
       val processIntent = resumeNodeServiceForConnection()
       val sequence = gatewayConfigOperationSeq.incrementAndGet()
@@ -1576,7 +1579,7 @@ class MainViewModel internal constructor(
     // Preserve resume-before-startup for existing callers; a rejected quick switch has no service intent.
     val existingCallerIntent = if (quickSwitch) null else createIntent()
     // Publish owner-held admission before dispatch: returning Unit never means the handoff completed.
-    viewModelScope.launch(Dispatchers.Default, start = if (quickSwitch) CoroutineStart.UNDISPATCHED else CoroutineStart.DEFAULT) {
+    return viewModelScope.launch(Dispatchers.Default, start = if (quickSwitch) CoroutineStart.UNDISPATCHED else CoroutineStart.DEFAULT) {
       val runtime = ensureRuntime()
       val operation =
         if (quickSwitch) {
@@ -1924,7 +1927,7 @@ class MainViewModel internal constructor(
   }
 
   fun createSessionCatalogEntry(catalogId: String) {
-    viewModelScope.launch { ensureRuntime().createSessionCatalogEntry(catalogId) }
+    trackChatOpening(viewModelScope.launch { ensureRuntime().createSessionCatalogEntry(catalogId) })
   }
 
   fun setSidebarPageOrder(pageIds: List<String>): Unit = prefs.setSidebarPageOrder(pageIds)

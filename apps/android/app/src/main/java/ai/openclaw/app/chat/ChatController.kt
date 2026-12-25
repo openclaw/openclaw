@@ -199,8 +199,6 @@ private data class ChatMetadataScope(
     }
 }
 
-internal enum class ChatPresentation { Closed, Hidden, Visible }
-
 private enum class ChatMetadataRefreshReason { Invalidation, Retry, Health, Status }
 
 private class ChatMetadataRefresh(
@@ -971,7 +969,8 @@ class ChatController internal constructor(
     sessionRosterLoadFailedMutable.value = false
   }
 
-  private var presentation = ChatPresentation.Closed
+  private var chatVisible = false
+  private val chatOpenings = mutableSetOf<Job>()
 
   // One acknowledgement per unread episode: the pending flag clears when the
   // server-confirmed read (unread=false) arrives, so fresh activity on the open
@@ -1354,7 +1353,6 @@ class ChatController internal constructor(
         refreshHealth = false,
       )
     }
-    acknowledgeSelectedSession()
   }
 
   /** Clears and reloads an unscoped chat when the gateway's routing owner changes. */
@@ -2510,7 +2508,7 @@ class ChatController internal constructor(
 
   /** Starts a fresh chat for the active gateway session key. */
   fun startNewChat(worktree: Boolean = false) {
-    scope.launch { startNewChatAwait(worktree = worktree) }
+    trackChatOpening(scope.launch { startNewChatAwait(worktree = worktree) })
   }
 
   /** Starts a fresh chat and returns whether the gateway created the session. */
@@ -3207,6 +3205,7 @@ class ChatController internal constructor(
       synchronized(gatewayScopeApplyLock) {
         if (rememberSelection) rememberSelectedChatSession(key, owner)
         if (key == _sessionKey.value && owner == _sessionOwnerAgentId.value) {
+          unreadActivationObserved = false
           null
         } else {
           beginHistoryLoad(key, ownerAgentId = owner, refreshSessions = false)
@@ -3225,12 +3224,17 @@ class ChatController internal constructor(
     lastSelectedChatSessionByOwner[ChatAgentSessionSelectionOwner(currentCacheScope()?.gatewayId, agentId)] = RememberedChatSession(key, sessionId)
   }
 
-  internal fun setPresentation(next: ChatPresentation) {
-    synchronized(gatewayScopeApplyLock) {
-      if (presentation == ChatPresentation.Closed && next != ChatPresentation.Closed) resetUnreadActivation()
-      presentation = next
-    }
+  internal fun setChatVisible(visible: Boolean) {
+    synchronized(gatewayScopeApplyLock) { chatVisible = visible }
     acknowledgeSelectedSession()
+  }
+
+  internal fun trackChatOpening(opening: Job) {
+    synchronized(gatewayScopeApplyLock) { chatOpenings += opening }
+    opening.invokeOnCompletion {
+      synchronized(gatewayScopeApplyLock) { chatOpenings -= opening }
+      acknowledgeSelectedSession()
+    }
   }
 
   private fun resetUnreadActivation() {
@@ -5459,7 +5463,11 @@ class ChatController internal constructor(
             if (
               settingsRevision != settingsMutationRevision(requestCacheScope) ||
               pendingSettingsMutations.any { (key, lane) -> key.gatewayScope == requestCacheScope && !lane.tail.isCompleted } ||
-              refresh.hasConflictingSettings(result)
+              refresh.hasConflictingSettings(result) ||
+              result.any { row ->
+                val received = refresh.settingsSnapshots[row.key]?.entry
+                received?.unread != null && ((received.unread == true) != (row.unread == true) || received.markedUnreadAt != row.markedUnreadAt)
+              }
             ) {
               settingsChanged = true
               null
@@ -9263,7 +9271,7 @@ class ChatController internal constructor(
       }
       val markedUnreadAt = entry.markedUnreadAt
       if (markedUnreadAt != null && markedUnreadAt != unreadActivationMarkedUnreadAt) return
-      if (entry.unread != true || !connected || unreadPatchRequested || presentation != ChatPresentation.Visible) return
+      if (entry.unread != true || !connected || unreadPatchRequested || !chatVisible || chatOpenings.isNotEmpty()) return
       unreadPatchRequested = true
     }
     // Native app and Gateway releases can skew. Only current Gateways accept

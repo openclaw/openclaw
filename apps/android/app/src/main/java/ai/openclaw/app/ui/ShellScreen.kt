@@ -10,7 +10,6 @@ import ai.openclaw.app.GatewaySummaryState
 import ai.openclaw.app.HomeDestination
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.R
-import ai.openclaw.app.chat.ChatPresentation
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.currentAppLanguage
 import ai.openclaw.app.firstGraphemeOrNull
@@ -89,6 +88,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -200,16 +200,17 @@ fun ShellScreen(
         conversationScreenWasActive = conversationScreenActive
       }
 
-      val chatPresentation =
-        when {
-          nav.activeTab != Tab.Chat -> ChatPresentation.Closed
-          commandOpen || (!permanentSidebar && sidebarDrawerState.isOpen) -> ChatPresentation.Hidden
-          else -> ChatPresentation.Visible
-        }
-      LifecycleStartEffect(viewModel, runtimeInitialized, chatPresentation) {
-        viewModel.setChatPresentation(chatPresentation)
+      val chatVisible = nav.activeTab == Tab.Chat && !commandOpen && (permanentSidebar || !sidebarDrawerState.isOpen)
+      val visibilityScope = rememberCoroutineScope()
+      LifecycleStartEffect(viewModel, runtimeInitialized, chatVisible) {
+        val shown =
+          visibilityScope.launch {
+            withFrameNanos {}
+            viewModel.setChatVisible(chatVisible)
+          }
         onStopOrDispose {
-          if (chatPresentation == ChatPresentation.Visible) viewModel.setChatPresentation(ChatPresentation.Hidden)
+          shown.cancel()
+          viewModel.setChatVisible(false)
         }
       }
 
