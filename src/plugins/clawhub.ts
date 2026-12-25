@@ -520,17 +520,16 @@ async function resolveCompatibleCodePluginUpdate(
     latest: ClawHubInstallArtifactDecision;
     runtimeVersion: string;
     expectedIntegrity?: string | null;
-    installedCodePluginVersion?: string;
+    acceptCodePluginUpdate?: (version: string) => boolean;
     logger?: PluginInstallLogger;
   },
 ): Promise<({ ok: true } & ClawHubInstallArtifactDecision) | undefined> {
-  const { latest, runtimeVersion, installedCodePluginVersion: installedVersion } = params;
+  const { latest, runtimeVersion, acceptCodePluginUpdate } = params;
   const pkg = params.detail.package;
   const { pluginApiRange, minGatewayVersion } = latest.compatibility ?? {};
   if (
     pkg?.family !== "code-plugin" ||
-    !installedVersion ||
-    !isExactSemverVersion(installedVersion) ||
+    !acceptCodePluginUpdate ||
     (params.requestedVersion && params.requestedVersion.toLowerCase() !== "latest") ||
     params.expectedIntegrity ||
     !normalizeOpenClawVersionBase(runtimeVersion) ||
@@ -560,7 +559,7 @@ async function resolveCompatibleCodePluginUpdate(
           isExactSemverVersion(version) &&
           !isPrereleaseSemverVersion(version) &&
           comparePackageUpdateVersions(version, latest.version) < 0 &&
-          comparePackageUpdateVersions(version, installedVersion) >= 0,
+          acceptCodePluginUpdate(version),
       )
       .toSorted((left, right) => comparePackageUpdateVersions(right, left));
     for (const version of candidates) {
@@ -613,7 +612,7 @@ export async function installPluginFromClawHub(
       confirmInstall?: (warning?: string) => boolean | Promise<boolean>;
       requireClawHubTrust?: boolean;
       retainInstalled?: { record: PluginInstallRecord; installPath: string };
-      installedCodePluginVersion?: string;
+      acceptCodePluginUpdate?: (version: string) => boolean;
       clawhubInstallSource?: ClawHubInstallSource;
     },
 ): Promise<
@@ -713,7 +712,7 @@ export async function installPluginFromClawHub(
         latest: versionState,
         runtimeVersion,
         expectedIntegrity,
-        installedCodePluginVersion: params.installedCodePluginVersion,
+        acceptCodePluginUpdate: params.acceptCodePluginUpdate,
         logger: params.logger,
       });
       if (!compatibleUpdate) {

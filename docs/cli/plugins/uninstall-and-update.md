@@ -73,11 +73,11 @@ Gateway start. If one package fails, the others still update.
 | On the beta channel               | The newer of the package's `beta` and `latest` releases that works with your OpenClaw version.                                                  |
 | Third-party, or with a custom tag | The version or tag you installed with.                                                                                                          |
 
-A tracked ClawHub code plugin that follows `latest` (no version, or `@latest`) can also update when
-`latest` needs a newer OpenClaw. It then gets the newest stable ClawPack release that works with your
-version and is not older than the version you have, and a warning names the skipped release. If there is
-none, or the plugin has a fixed version, another tag, or is a client bundle, it stays as it is and the
-update reports the compatibility error.
+If this selects the `latest` release of a ClawHub code plugin and that release needs a newer OpenClaw, you
+get the newest stable ClawPack release that works, and a warning names the skipped one. It is never older
+than your installed version, or than your OpenClaw version for a saved tag that moved back to the stable
+line. If no release qualifies, or the update selects a fixed version or another tag, the plugin stays as it
+is and the update reports the compatibility error. The same applies to client bundles.
 
 To choose another version of an npm plugin, name it. OpenClaw remembers your choice:
 

@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import * as artifacts from "../infra/clawhub-artifacts.js";
+import { ClawHubRequestError } from "../infra/clawhub-client.js";
 import * as packages from "../infra/clawhub-packages.js";
 import type { OpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { clawHubSecurityResponse, clawHubVersionMetadata } from "./clawhub.test-fixtures.js";
@@ -425,5 +426,79 @@ it.each<{
         : { status, nextVersion: "2026.12.13" },
     ]);
     expect(result.changed).toBe(updated);
+  });
+});
+
+it("applies the stable channel floor before it selects a compatible ClawHub release", async () => {
+  await withPluginState("clawhub-stable-floor", async (state) => {
+    vi.stubEnv("OPENCLAW_COMPATIBILITY_HOST_VERSION", "2026.12.14");
+    const name = "@openclaw/firecrawl-plugin";
+    const manifest = JSON.stringify({
+      name,
+      version: "2026.12.12",
+      openclaw: { extensions: ["./index.js"] },
+    });
+    await state.writeText("extensions/firecrawl/package.json", manifest);
+    vi.spyOn(packages, "fetchClawHubPackageDetail").mockResolvedValue({
+      package: {
+        name,
+        displayName: "Firecrawl",
+        family: "code-plugin",
+        channel: "official",
+        isOfficial: true,
+        createdAt: 0,
+        updatedAt: 0,
+        latestVersion: "2026.12.15",
+      },
+    });
+    vi.spyOn(packages, "fetchClawHubPackageArtifact").mockImplementation(async (request) => {
+      const version = request.version === "latest" ? "2026.12.15" : request.version;
+      if (version === "2026.12.14") {
+        throw new ClawHubRequestError({ path: "/versions/2026.12.14", status: 404, body: "" });
+      }
+      return clawHubVersionMetadata({
+        version,
+        artifact: { kind: "npm-pack", format: "tgz", sha256: "a".repeat(64) },
+        compatibility: { pluginApiRange: `>=${version}` },
+      });
+    });
+    vi.spyOn(packages, "listClawHubPackageVersions").mockResolvedValue({
+      items: [{ version: "2026.12.15" }, { version: "2026.12.13" }],
+      nextCursor: null,
+    });
+    const download = vi
+      .spyOn(artifacts, "downloadClawHubPackageArchive")
+      .mockRejectedValue(new Error("unexpected download"));
+    const warn = vi.fn();
+    const result = await updateNpmInstalledPlugins({
+      config: singleInstallConfig("firecrawl", {
+        source: "clawhub",
+        spec: `clawhub:${name}@latest`,
+        version: "2026.12.12",
+        installPath: state.statePath("extensions", "firecrawl"),
+        clawhubUrl: "https://clawhub.ai",
+        clawhubPackage: name,
+        clawhubFamily: "code-plugin",
+        clawhubChannel: "official",
+      }),
+      updateChannel: "stable",
+      coreVersion: "2026.12.14",
+      onCapabilityConsent: acceptCapabilities,
+      logger: { warn },
+    });
+    expect(result.outcomes).toMatchObject([
+      {
+        status: "error",
+        message: expect.stringContaining(
+          "requires plugin API >=2026.12.15, but this OpenClaw runtime exposes 2026.12.14",
+        ),
+      },
+    ]);
+    expect(warn).not.toHaveBeenCalledWith(expect.stringContaining("using newest compatible"));
+    expect(download).not.toHaveBeenCalled();
+    expect(result.changed).toBe(false);
+    expect(await fs.readFile(state.statePath("extensions/firecrawl/package.json"), "utf8")).toBe(
+      manifest,
+    );
   });
 });

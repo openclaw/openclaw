@@ -703,7 +703,7 @@ it.each<{
   {
     name: "reads partial versions in the latest range like the compatibility check",
     host: "2026.11.30",
-    options: { installedCodePluginVersion: "2026.11.28" },
+    options: { acceptCodePluginUpdate: (version) => version >= "2026.11.28" },
     latest: { pluginApiRange: ">2026.12 <=2026.12.31" },
     installs: "2026.11.30",
   },
@@ -729,12 +729,12 @@ it.each<{
   { name: "excludes bundles", family: "bundle-plugin", scans: 0 },
   {
     name: "excludes installs",
-    options: { mode: "install", installedCodePluginVersion: undefined },
+    options: { mode: "install", acceptCodePluginUpdate: undefined },
     scans: 0,
   },
   {
     name: "excludes forced replacements",
-    options: { mode: "update", installedCodePluginVersion: undefined },
+    options: { mode: "update", acceptCodePluginUpdate: undefined },
     scans: 0,
   },
 ])("compatible update fallback $name", async (scenario) => {
@@ -779,7 +779,7 @@ it.each<{
   const logger = createLoggerSpies();
   const result = await installDemo({
     mode: "update",
-    installedCodePluginVersion: "2026.12.12",
+    acceptCodePluginUpdate: (version) => version >= "2026.12.12",
     logger,
     ...scenario.options,
   });
