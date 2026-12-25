@@ -66,7 +66,7 @@ export async function withPostgresConnection<T>(
     await racePromiseWithAbortSignal(() => client.connect(), signal);
     signal?.throwIfAborted();
     let work: Backend | undefined;
-    if (signal || onSingleConnection) {
+    if (signal || onSingleConnection || deferControl) {
       const result = await client.query<Backend>(
         "SELECT pid, backend_start::text AS started, set_config('lock_timeout', $1, false), set_config('statement_timeout', $2, false) FROM pg_stat_activity WHERE pid = pg_backend_pid()",
         [`${POSTGRES_LOCK_TIMEOUT_MS}ms`, `${POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS}ms`],
@@ -98,12 +98,12 @@ export async function withPostgresConnection<T>(
         backend = work;
       } catch (error) {
         signal?.throwIfAborted();
-        if (!onSingleConnection) {
+        if (!deferControl && !onSingleConnection) {
           throw error;
         }
         await client.query("SET lock_timeout = '1s'");
         singleConnection = true;
-        onSingleConnection();
+        onSingleConnection?.();
       }
       signal?.throwIfAborted();
       return !singleConnection;

@@ -1731,6 +1731,31 @@ it.skipIf(!connection).each(["supervised", "environment", "startup"])(
     }),
 );
 
+it.skipIf(!connection)("reserves cancellation only for work before a PostgreSQL capture", () =>
+  withSeededWorkboard(async (seeded) => {
+    const old = await captureDoctorServer(seeded);
+    const prune = (manualOnly?: "startup" | "update") =>
+      prunePostgresSchemaCaptures(seeded.config, {
+        namespace: seeded.namespace,
+        storeId: seeded.storeId,
+        directoryPrefix: `${seeded.anchorPath}.pre-startup-migration-`,
+        signal: new AbortController().signal,
+        manualOnly,
+        assertCurrent() {},
+      });
+    using connect = vi.spyOn(Client.prototype, "connect");
+    for (const mode of [undefined, "startup", "update"] as const) {
+      connect.mockClear();
+      expect(await prune(mode)).toEqual([]);
+      expect.soft(connect, mode ?? "standalone").toHaveBeenCalledTimes(1);
+    }
+    await fs.rm(old.directory, { recursive: true });
+    connect.mockClear();
+    expect(await prune("update")).toEqual([old.schema]);
+    expect(connect).toHaveBeenCalledTimes(2);
+  }),
+);
+
 it.skipIf(!connection)("reclaims a manually removed capture without directory sync support", () =>
   withSeededWorkboard(async (seeded) => {
     const old = await captureDoctorServer(seeded);
