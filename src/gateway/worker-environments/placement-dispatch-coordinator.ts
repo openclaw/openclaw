@@ -375,11 +375,20 @@ export function coordinateWorkerPlacementDispatch(
           sessionIds.add(sessionId);
         }
       }
-      coordinator.cancelEnvironmentSetup(environmentId, authorize);
+      const refused = createDeferredCore<never>();
+      void refused.promise.catch(() => undefined);
+      coordinator.cancelEnvironmentSetup(environmentId, () => {
+        try {
+          authorize?.();
+        } catch (error) {
+          refused.reject(error);
+          throw error;
+        }
+      });
       const admission = reserveSessions([...sessionIds]);
       return await admission.hold(
         (async () => {
-          await admission.ready;
+          await Promise.race([admission.ready, refused.promise]);
           return await service.forceDestroyEnvironment(environmentId, onCleanupError, authorize);
         })(),
       );

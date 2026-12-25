@@ -83,6 +83,7 @@ export function createWorkerRuntimeRefreshWaiter(params: {
       await waitForNode(deviceId, {
         signal: signal ? AbortSignal.any([signal, drain]) : drain,
         assertCurrent,
+        endWhenHostingDisabled: true,
       });
     } finally {
       setWaitingForDevice(sessionId, false);

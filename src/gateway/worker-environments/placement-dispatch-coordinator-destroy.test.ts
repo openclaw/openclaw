@@ -137,6 +137,7 @@ it.each([true, false])(
   async (authorized) => {
     const provisioning = createDeferredCore();
     const startCopy = createDeferredCore();
+    const finishCopy = createDeferredCore();
     let aborted: boolean | undefined;
     const coordinated = coordinateWorkerPlacementDispatch(
       createCoordinatorTestService({
@@ -152,6 +153,7 @@ it.each([true, false])(
           });
           aborted = signal?.aborted;
           signal?.throwIfAborted();
+          await finishCopy.promise;
           return { ...ACTIVE_PLACEMENT, ...REQUEST };
         },
         readEnvironmentSessionIds: async () => [REQUEST.sessionId],
@@ -176,13 +178,14 @@ it.each([true, false])(
     setImmediate(() => queued.resolve());
     await queued.promise;
     startCopy.resolve();
+    const result = await destroying;
+    finishCopy.resolve();
     await expect(setup).resolves.toMatchObject(
       authorized
         ? { message: expect.stringContaining("its environment was removed") }
         : { state: "active" },
     );
     expect(aborted).toBe(authorized);
-    const result = await destroying;
     if (authorized) {
       expect(result).toMatchObject({ state: "destroyed" });
     } else {
