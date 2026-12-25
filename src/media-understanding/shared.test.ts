@@ -92,7 +92,7 @@ function createTricklingResponse(status = 200): Response {
   );
 }
 
-const pollLabel = "video generation task task-1";
+const pollTimeout = "video generation task task-1 did not finish in time";
 const makeDeadline = (timeoutMs?: number, label = "video generation") =>
   createProviderOperationDeadline({ label, timeoutMs });
 const jsonResponse = (body: unknown) => new Response(JSON.stringify(body));
@@ -103,13 +103,13 @@ function poll(fetchFn: typeof fetch, timeoutMs?: number, options: PollOptions = 
   return pollProviderOperationJson<PollPayload>({
     url: "https://api.example.com/v1/videos/task-1",
     headers: new Headers(),
-    deadline: makeDeadline(timeoutMs, pollLabel),
+    deadline: makeDeadline(timeoutMs),
     defaultTimeoutMs: 5_000,
     fetchFn,
     maxAttempts: 3,
     pollIntervalMs: 1_000,
     requestFailedMessage: "status failed",
-    timeoutMessage: "task timed out",
+    timeoutMessage: pollTimeout,
     isComplete: (payload: { status?: string }) => payload.status === "completed",
     ...options,
   });
@@ -233,8 +233,11 @@ describe("provider operation deadlines", () => {
             deadline: makeDeadline(100, "download failed"),
             retry: { attempts: 1 },
           });
-    const label = stage === "poll" ? pollLabel : "download failed";
-    const assertion = expect(result).rejects.toThrow(`${label} timed out after 100ms`);
+    const message =
+      stage === "poll"
+        ? `${pollTimeout} (timed out after 100ms)`
+        : "download failed timed out after 100ms";
+    const assertion = expect(result).rejects.toThrow(message);
     await vi.advanceTimersByTimeAsync(110);
     await assertion;
     expect(fetchFn).toHaveBeenCalledTimes(1);
@@ -247,9 +250,9 @@ describe("provider operation deadlines", () => {
       4_500,
       Infinity,
       5,
-      `${pollLabel} timed out after 4500ms`,
+      `${pollTimeout} (timed out after 4500ms)`,
     ],
-    ["attempt cap without a deadline", undefined, Infinity, 3, "task timed out"],
+    ["attempt cap without a deadline", undefined, Infinity, 3, pollTimeout],
   ] as const)(
     "polls until %s",
     async (_scenario, timeoutMs, completedAt, expectedAttempts, error) => {
@@ -267,6 +270,20 @@ describe("provider operation deadlines", () => {
       expect(fetchFn).toHaveBeenCalledTimes(expectedAttempts);
     },
   );
+
+  it("names the task when a status request times out", async () => {
+    guardedFetch.mockResolvedValueOnce({
+      response: new Response(
+        new ReadableStream({
+          start: (controller) =>
+            controller.error(new DOMException("request timed out", "TimeoutError")),
+        }),
+      ),
+      finalUrl: "https://api.example.com",
+      release: async () => {},
+    });
+    await expect(poll(fetch, 5_000)).rejects.toThrow(`${pollTimeout} (request timed out)`);
+  });
 
   it("redacts the headers generated for the poll request", async () => {
     queueGuardedResponse(new Response("bad tenant studio", { status: 400 }));
@@ -321,8 +338,11 @@ describe("provider operation deadlines", () => {
               deadline: makeDeadline(1_000, "video download"),
               retry: { attempts: 2, baseDelayMs: 0, maxDelayMs: 0, sleep },
             });
-      const label = stage === "poll" ? pollLabel : "video download";
-      const assertion = expect(result).rejects.toThrow(`${label} timed out after 1000ms`);
+      const message =
+        stage === "poll"
+          ? `${pollTimeout} (timed out after 1000ms)`
+          : "video download timed out after 1000ms";
+      const assertion = expect(result).rejects.toThrow(message);
       if (stage === "poll") {
         await vi.advanceTimersByTimeAsync(250);
       }

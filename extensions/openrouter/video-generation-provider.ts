@@ -296,7 +296,7 @@ export function buildOpenRouterVideoGenerationProvider(): VideoGenerationProvide
         completed = await pollProviderOperation({
           deadline: pollDeadline,
           maxAttempts: MAX_POLL_ATTEMPTS,
-          timeoutMessage: "OpenRouter video generation did not finish in time",
+          timeoutMessage: `OpenRouter video generation job ${jobId} did not finish in time`,
           wait: () =>
             waitProviderOperationPollInterval({
               deadline: pollDeadline,
