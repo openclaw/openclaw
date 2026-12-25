@@ -248,7 +248,7 @@ export type ApiRejection = {
 // through the current turn, while JSON transcripts only get the display fields.
 const selectedFailure = Symbol.for("openclaw.ai.selectedProviderFailure");
 
-export function readProviderFailure(value: unknown, message: string): ApiRejection | undefined {
+function readProviderFailure(value: unknown, message: string): ApiRejection | undefined {
   // SAFETY: The transport only installs frozen, bounded fields under this symbol.
   const source = value as { [selectedFailure]?: ApiRejection } | undefined;
   const failure = source?.[selectedFailure];
