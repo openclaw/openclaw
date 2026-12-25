@@ -192,11 +192,13 @@ function mockSystemdManagerSnapshot(
   snapshot: SystemdManagerSnapshotFixture & {
     fragmentPath: string;
     managerEnvironment?: string[];
+    managerEnvironmentTruncatedBytes?: number;
     killMode?: string;
   },
 ) {
   vi.mocked(execFileUtf8).mockImplementation(async (command, args) => {
     let stdout: string;
+    let stdoutTruncatedBytes: number | undefined;
     if (command === "busctl" && (args.includes("LoadUnit") || args.includes("GetUnit"))) {
       stdout = JSON.stringify({ type: "o", data: ["/org/freedesktop/systemd1/unit/fixture"] });
     } else if (command === "busctl" && args.includes("org.freedesktop.systemd1.Unit")) {
@@ -211,6 +213,7 @@ function mockSystemdManagerSnapshot(
       stdout = `After=network-online.target\nWants=network-online.target\nRestartUSec=5s\nKillMode=${snapshot.killMode ?? "mixed"}\nLoadState=loaded\nTimeoutStopUSec=330s\nDelegate=yes\nDelegateSubgroup=gateway\n`;
     } else if (command === "systemctl" && args[0] === "--user" && args[1] === "show-environment") {
       stdout = (snapshot.managerEnvironment ?? []).join("\n");
+      stdoutTruncatedBytes = snapshot.managerEnvironmentTruncatedBytes;
     } else if (
       command === "systemctl" &&
       args[0] === "--user" &&
@@ -220,7 +223,13 @@ function mockSystemdManagerSnapshot(
     } else {
       throw new Error(`Unexpected native fixture request: ${command} ${args.join(" ")}`);
     }
-    return { code: 0, termination: "exit", stdout, stderr: "" };
+    return {
+      code: 0,
+      termination: "exit",
+      stdout,
+      stderr: "",
+      ...(stdoutTruncatedBytes ? { stdoutTruncatedBytes } : {}),
+    };
   });
 }
 
@@ -565,6 +574,17 @@ it.skipIf(process.platform === "win32").each([
     expectRepairable: false,
     expectUnknownEdit: true,
   },
+  {
+    name: "truncated manager environment suppresses unattended repair",
+    baseKillMode: undefined,
+    baseUnset: undefined,
+    dropInLines: undefined as string[] | undefined,
+    effectiveUnset: [],
+    managerEnvironment: ["OTHER_VAR=1"],
+    managerEnvironmentTruncatedBytes: 19,
+    expectMissing: false,
+    expectRepairable: false,
+  },
 ])(
   "evaluates effective systemd unset semantics for MALLOC_ARENA_MAX ($name)",
   async ({
@@ -573,6 +593,7 @@ it.skipIf(process.platform === "win32").each([
     dropInLines,
     effectiveUnset,
     managerEnvironment,
+    managerEnvironmentTruncatedBytes,
     expectMissing,
     expectRepairable,
     expectUnknownEdit,
@@ -618,6 +639,7 @@ it.skipIf(process.platform === "win32").each([
       environmentFiles: [],
       unsetEnvironment: [...effectiveUnset, "SYNTHETIC_TOKEN=secret-value-123"],
       managerEnvironment,
+      managerEnvironmentTruncatedBytes,
       killMode: baseKillMode,
     });
 

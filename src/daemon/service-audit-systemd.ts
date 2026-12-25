@@ -165,7 +165,11 @@ export async function readInheritedSystemdMallocArenaMaxState(
     assertServiceInspectionFallbackAllowed(error);
     return "unavailable";
   }
-  if (manager.termination !== "exit" || manager.code !== 0) {
+  if (
+    manager.termination !== "exit" ||
+    manager.code !== 0 ||
+    (manager.stdoutTruncatedBytes ?? 0) > 0
+  ) {
     return "unavailable";
   }
   const raw = manager.stdout.match(/^MALLOC_ARENA_MAX=(.*)$/mu)?.[1];

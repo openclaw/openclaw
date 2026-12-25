@@ -367,7 +367,11 @@ describe("auditGatewayServiceConfig systemd", () => {
       ].join("\n"),
     );
   }
-  function manager(lines: string[], managerEnv: string[] | null = []) {
+  function manager(
+    lines: string[],
+    managerEnv: string[] | null = [],
+    managerEnvExtra?: { stdoutTruncatedBytes?: number },
+  ) {
     const showOutput = nativeExit(
       ["Delegate=yes", "DelegateSubgroup=gateway", ...lines].join("\n"),
     );
@@ -375,7 +379,7 @@ describe("auditGatewayServiceConfig systemd", () => {
       args[0] === "show-environment"
         ? managerEnv === null
           ? { stdout: "", stderr: "systemd unavailable", code: 1, termination: "exit" }
-          : nativeExit(managerEnv.join("\n"))
+          : { ...nativeExit(managerEnv.join("\n")), ...managerEnvExtra }
         : showOutput,
     );
   }
@@ -1043,9 +1047,16 @@ describe("auditGatewayServiceConfig systemd", () => {
       command: {},
       expectMissing: false,
     },
+    {
+      name: "truncated user manager environment fails closed",
+      managerEnv: ["OTHER_VAR=1"],
+      managerEnvExtra: { stdoutTruncatedBytes: 19 },
+      command: {},
+      expectMissing: false,
+    },
   ])(
     "evaluates systemd user manager inherited MALLOC_ARENA_MAX ($name)",
-    async ({ managerEnv, command, expectMissing }) => {
+    async ({ managerEnv, managerEnvExtra, command, expectMissing }) => {
       await drainingUnit();
       manager(
         [
@@ -1056,6 +1067,7 @@ describe("auditGatewayServiceConfig systemd", () => {
           "TimeoutStopUSec=5min 30s",
         ],
         managerEnv,
+        managerEnvExtra,
       );
       const result = await audit(
         {
@@ -1094,6 +1106,15 @@ describe("auditGatewayServiceConfig systemd", () => {
       expectUnknownEdit: true,
     },
     {
+      name: "blocks KillMode rewrite when user manager environment is truncated with drop-in UnsetEnvironment=MALLOC_ARENA_MAX=6",
+      managerEnv: ["OTHER_VAR=1"],
+      managerEnvExtra: { stdoutTruncatedBytes: 19 },
+      dropInLine: "UnsetEnvironment=MALLOC_ARENA_MAX=6",
+      mallocArenaMaxUnset: ["6"] as const,
+      expectMissing: false,
+      expectUnknownEdit: true,
+    },
+    {
       name: "allows KillMode and allocator repair when drop-in UnsetEnvironment=MALLOC_ARENA_MAX=8 clears manager MALLOC_ARENA_MAX=8",
       managerEnv: ["MALLOC_ARENA_MAX=8"],
       dropInLine: "UnsetEnvironment=MALLOC_ARENA_MAX=8",
@@ -1111,7 +1132,14 @@ describe("auditGatewayServiceConfig systemd", () => {
     },
   ])(
     "$name",
-    async ({ managerEnv, dropInLine, mallocArenaMaxUnset, expectMissing, expectUnknownEdit }) => {
+    async ({
+      managerEnv,
+      managerEnvExtra,
+      dropInLine,
+      mallocArenaMaxUnset,
+      expectMissing,
+      expectUnknownEdit,
+    }) => {
       await writeUnit([...network, "KillMode=control-group", "TimeoutStopSec=330"]);
       const dropInPath = `${unitPath}.d/override.conf`;
       await fs.mkdir(path.dirname(dropInPath), { recursive: true });
@@ -1125,6 +1153,7 @@ describe("auditGatewayServiceConfig systemd", () => {
           "TimeoutStopUSec=5min 30s",
         ],
         managerEnv,
+        managerEnvExtra,
       );
       const result = await audit(
         {

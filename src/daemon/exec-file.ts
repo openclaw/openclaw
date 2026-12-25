@@ -13,7 +13,7 @@ import {
   GatewayServiceAuthorityError,
 } from "./service-update-authority.js";
 
-export type ExecResult = Pick<SpawnResult, "stdout" | "stderr"> & {
+export type ExecResult = Pick<SpawnResult, "stdout" | "stderr" | "stdoutTruncatedBytes"> & {
   code: number;
   termination: SpawnResult["termination"] | "error";
   errorCode?: string;
@@ -46,9 +46,8 @@ export async function execFileUtf8(
   try {
     beforeEffect?.();
     const runNative = scopedNative ?? runCommandWithTimeout;
-    const { stdout, stderr, code, termination, signal, cleanup } = await withChildProcessOperation(
-      "service.manager",
-      () =>
+    const { stdout, stderr, stdoutTruncatedBytes, code, termination, signal, cleanup } =
+      await withChildProcessOperation("service.manager", () =>
         runNative([command, ...args], {
           baseEnv: resolveServiceManagerEnv(options.env),
           cwd: options.cwd ?? (process.platform === "win32" ? undefined : "/"),
@@ -57,7 +56,7 @@ export async function execFileUtf8(
           timeoutMs: options.timeout,
           ...(scopedNative && beforeEffect ? { beforeInput: beforeEffect } : {}),
         }),
-    );
+      );
     if (scoped && cleanup === "uncertain") {
       throw new CommandProcessCleanupError();
     }
@@ -77,6 +76,7 @@ export async function execFileUtf8(
       stderr: [stderr, diagnostic].filter(Boolean).join("\n"),
       code: termination === "exit" ? (code ?? 1) : code || 1,
       termination,
+      ...(stdoutTruncatedBytes && stdoutTruncatedBytes > 0 ? { stdoutTruncatedBytes } : {}),
     };
   } catch (error) {
     if (error instanceof GatewayServiceAuthorityError || hasCommandProcessCleanupError(error)) {
