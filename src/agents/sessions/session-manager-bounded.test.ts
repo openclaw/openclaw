@@ -17,6 +17,11 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { stageSessionPendingInput } from "../../config/sessions/session-accessor.pending-inputs.js";
 import { readSessionTranscriptBoundedActiveContextCore } from "../../config/sessions/session-accessor.sqlite-active-context.js";
+import {
+  resolveSqliteTranscriptScope,
+  toDatabaseOptions,
+} from "../../config/sessions/session-accessor.sqlite-scope.js";
+import { appendTranscriptEventsInTransaction } from "../../config/sessions/session-accessor.sqlite-transcript-store.js";
 import { replaceTranscriptEventsSync } from "../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { resolveSessionTranscriptDatabasePath } from "../../config/sessions/session-accessor.transcript-target.js";
 import {
@@ -782,6 +787,36 @@ it("keeps a long transcript readable when a revision takes back the newest answe
   expect((await searchSessionTranscripts({ ...scope, query: "retained" })).hits).toMatchObject([
     { messageId: prompt },
   ]);
+});
+
+it("buffers a revision leaf control with its payloads in one import batch", async () => {
+  const { scope, openDatabase } = await createSessionScope("revision-batch");
+  const transcriptScope = resolveSqliteTranscriptScope(scope);
+  const databaseOptions = toDatabaseOptions(transcriptScope);
+  const events = [
+    {
+      type: "message",
+      id: "batch-user",
+      parentId: null,
+      timestamp: new Date(1).toISOString(),
+      message: { role: "user", content: "batched prompt" },
+    },
+    {
+      type: "message",
+      id: "batch-answer",
+      parentId: "batch-user",
+      timestamp: new Date(2).toISOString(),
+      message: { role: "assistant", content: [{ type: "text", text: "rejected answer" }] },
+    },
+    { type: "leaf", id: "batch-leaf", parentId: "batch-user", targetId: "batch-user" },
+  ];
+  runOpenClawAgentWriteTransaction((database) => {
+    expect(appendTranscriptEventsInTransaction(database, transcriptScope, events)).toBe(3);
+  }, databaseOptions);
+  const state = openDatabase()
+    .db.prepare("SELECT needs_rebuild FROM session_transcript_index_state WHERE session_id = ?")
+    .get(scope.sessionId) as { needs_rebuild?: number } | undefined;
+  expect(state?.needs_rebuild).toBe(1);
 });
 
 it("keeps a long transcript projection available when removing a trailing entry", async () => {

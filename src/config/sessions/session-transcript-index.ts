@@ -334,8 +334,13 @@ export function createTranscriptIndexAppenderInTransaction(
   flushRows: () => void;
   flush: (windowUpdate?: TranscriptWindowUpdate) => TranscriptWindowPostimage | undefined;
   readPostimage: () =>
-    | { state: Readonly<SessionTranscriptProjectionState>; flushed: boolean }
+    | {
+        state: Readonly<SessionTranscriptProjectionState>;
+        flushed: boolean;
+        forwardSearchAppend: boolean;
+      }
     | undefined;
+  readForwardSearchAppend: () => boolean;
 } {
   const actor = readSessionActorTransactionState({ db }, { sessionId });
   const initial = prepared ? prepared.state : readSessionTranscriptProjectionState(db, sessionId);
@@ -346,6 +351,7 @@ export function createTranscriptIndexAppenderInTransaction(
   let updateWatermark: ReturnType<typeof createWatermarkWriter> | undefined;
   let persisted = initial !== undefined;
   let pendingUpdatedAt: number | undefined;
+  let forwardSearchAppend = true;
   const pendingActiveRows: PreparedSessionTranscriptProjection["activeRows"] = [];
   const pendingFtsRows: TranscriptIndexEntry[] = [];
   const flushPostgres = isPostgresSqlConnection(db)
@@ -400,8 +406,14 @@ export function createTranscriptIndexAppenderInTransaction(
     if (typeof targetId !== "string" || targetId.length === 0) {
       return false;
     }
+    // Buffered batch rows have not been inserted yet; keep their payload-first order.
     if (pendingActiveRows.length > 0 || pendingFtsRows.length > 0) {
-      flushRows();
+      return false;
+    }
+    // The control must be appended off the displaced leaf itself; a control appended
+    // from a sibling append parent stays on canonical reconciliation.
+    if (params.event.parentId !== state.leafEventId) {
+      return false;
     }
     const indexDb = getIndexKysely(db);
     const leafParentId = executeSqliteQueryTakeFirstSync(
@@ -438,12 +450,17 @@ export function createTranscriptIndexAppenderInTransaction(
     const removed = executeSqliteQueryTakeFirstSync(
       db,
       indexDb
-        .selectFrom("session_transcript_active_events")
-        .select(["event_seq", "message_position"])
-        .where("session_id", "=", sessionId)
-        .where("active_position", "=", targetPosition + 1),
+        .selectFrom("session_transcript_active_events as active")
+        .innerJoin("transcript_event_identities as identity", (join) =>
+          join
+            .onRef("identity.session_id", "=", "active.session_id")
+            .onRef("identity.seq", "=", "active.event_seq"),
+        )
+        .select(["active.event_seq", "active.message_position", "identity.event_id"])
+        .where("active.session_id", "=", sessionId)
+        .where("active.active_position", "=", targetPosition + 1),
     );
-    if (!removed || removed.message_position === null) {
+    if (!removed || removed.message_position === null || removed.event_id !== state.leafEventId) {
       return false;
     }
     const removedRole = executeSqliteQueryTakeFirstSync(
@@ -471,7 +488,7 @@ export function createTranscriptIndexAppenderInTransaction(
       return false;
     }
     deleteSessionTranscriptFtsRowsInTransaction(db, sessionId, {
-      messageIds: [state.leafEventId],
+      messageIds: [removed.event_id],
     });
     withSqliteDatabaseWriteScope(db, [sqliteSessionIdWriteScope(sessionId)], () =>
       executeSqliteQuerySync(
@@ -492,6 +509,7 @@ export function createTranscriptIndexAppenderInTransaction(
     };
     watermark = nextWatermark;
     pendingUpdatedAt = params.createdAt;
+    forwardSearchAppend = false;
     if (actor) {
       const active = writableSessionActorMap(actor.transcript.active);
       for (const [key, row] of active) {
@@ -561,6 +579,7 @@ export function createTranscriptIndexAppenderInTransaction(
   return {
     append: appendEvent,
     flushRows,
+    readForwardSearchAppend: () => forwardSearchAppend,
     flush(windowUpdate) {
       if (flushPostgres) {
         const next =
@@ -599,6 +618,7 @@ export function createTranscriptIndexAppenderInTransaction(
       return {
         state: watermark,
         flushed: persisted && pendingUpdatedAt === undefined && pendingActiveRows.length === 0,
+        forwardSearchAppend,
       };
     },
   };

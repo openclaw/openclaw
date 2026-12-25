@@ -428,13 +428,23 @@ export function appendTranscriptEventInTransaction(
             persistActorMutation: options.persistActorMutation,
             writeActorMutation: flushProjectionWithMutation,
             projectionReady: !projectionNeedsRebuild,
-            forwardSearchAppend: !projectionNeedsRebuild,
+            forwardSearchAppend:
+              !projectionNeedsRebuild && cursor.appendToIndex?.readForwardSearchAppend() === true,
           });
         });
       } else if (projectionNeedsRebuild && !batch) {
         publishIndeterminateTranscriptAppend(database, scope.sessionKey);
       } else if (actor && !batch) {
-        publishForwardTranscriptAppendFromActor(database, actor, scope.sessionId, scope.sessionKey);
+        if (cursor.appendToIndex?.readForwardSearchAppend() === true) {
+          publishForwardTranscriptAppendFromActor(
+            database,
+            actor,
+            scope.sessionId,
+            scope.sessionKey,
+          );
+        } else {
+          publishIndeterminateTranscriptAppend(database, scope.sessionKey);
+        }
       }
       scheduleTranscriptProjectionReconcile(
         database,
