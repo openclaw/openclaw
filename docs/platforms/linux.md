@@ -324,7 +324,7 @@ In custom units:
 - Set an explicit heap limit with native-memory headroom. Only the managed
   installer sizes the heap for you.
 
-Doctor and Gateway status flag `user@<uid>.service` timeouts under 90s
+Doctor, Gateway status, and `openclaw update status` flag `user@<uid>.service` timeouts under 90s
 (Ubuntu 24.04: 5s):
 `systemctl show user@$(id -u).service -p TimeoutStopUSec`.
 
