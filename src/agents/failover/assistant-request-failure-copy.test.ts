@@ -895,14 +895,14 @@ describe("renderAssistantRequestFailureCopy", () => {
       };
       const error = Object.assign(new Error(JSON.stringify({ error: outer })), { status: 400 });
       const projection = projectProviderError(error);
-      const live = makeAssistant(projection);
-      const saved = structuredClone(live);
+      const projectedAssistant = makeAssistant(projection);
+      const saved = structuredClone(projectedAssistant);
       const expected = renderFormatErrorCopy(message);
       expect(expected).toContain(
         param === "service_tier" ? "selected tier" : "Lower its reply limit",
       );
       for (const text of [
-        ...copies(live),
+        ...copies(projectedAssistant),
         ...copies(saved),
         resolveReplyFailoverFacts(error, projection.errorMessage).requestFailureText,
       ]) {
