@@ -15,7 +15,7 @@ enum MacGatewayProfileError: LocalizedError, Equatable {
     case invalidURL
     case insecureRemoteURL
     case profileNotFound
-    case signInRequired(String)
+    case signInRequired(GatewayEndpointStore.Credential, String)
     case connectionFailed(String)
     case unsupportedRegistryVersion(Int)
     case keychain(OSStatus)
@@ -26,7 +26,7 @@ enum MacGatewayProfileError: LocalizedError, Equatable {
             "Enter a Gateway hostname or an HTTPS, ws://, or wss:// URL."
         case .insecureRemoteURL:
             "Public Gateway hosts require wss://. Use ws:// only on loopback, a trusted private network, or Tailnet."
-        case let .signInRequired(reason), let .connectionFailed(reason):
+        case let .signInRequired(_, reason), let .connectionFailed(reason):
             reason
         case .profileNotFound:
             "That Gateway profile no longer exists."
@@ -607,9 +607,10 @@ actor MacGatewayProfileStore {
         guard let auth = error as? GatewayConnectAuthError else { return .connectionFailed(error.localizedDescription) }
         switch auth.detail {
         case .authPasswordNotConfigured, .authTokenNotConfigured:
-            return .connectionFailed(String(localized: "Gateway not configured"))
+            let reason = String(localized: "Gateway not configured")
+            return .connectionFailed(reason + " · " + String(localized: "Ask admin"))
         case .pairingRequired:
-            return .connectionFailed(String(localized: "This device needs pairing approval"))
+            return .connectionFailed(String(localized: "Approve from another device"))
         case .authBootstrapTokenInvalid:
             return .connectionFailed(String(localized: "This setup code is no longer valid"))
         case .authRateLimited:
@@ -619,11 +620,11 @@ actor MacGatewayProfileStore {
         case _ where credentials.browserSession != nil:
             return .connectionFailed(String(localized: "Sign in again in Connection → Gateways."))
         case .authTokenMissing:
-            return .signInRequired(String(localized: "Gateway sign-in required"))
+            return .signInRequired(.token, String(localized: "Gateway sign-in required"))
         case .authTokenMismatch:
-            return .signInRequired(String(localized: "Sign-in failed"))
+            return .signInRequired(.token, String(localized: "Sign-in failed"))
         case .authPasswordMissing, .authPasswordMismatch:
-            return .signInRequired(String(localized: "Check this gateway's password"))
+            return .signInRequired(.password, String(localized: "Check this gateway's password"))
         default:
             return .connectionFailed(error.localizedDescription)
         }

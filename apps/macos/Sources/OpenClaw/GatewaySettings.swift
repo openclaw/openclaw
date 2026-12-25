@@ -230,6 +230,7 @@ struct GatewayProfileEditor: View {
     @State private var token = ""
     @State private var password = ""
     @State private var showSignIn = false
+    @FocusState private var signInField: GatewayEndpointStore.Credential?
     @State private var isSaving = false
     @State private var errorMessage: String?
     @State private var connectionTask: Task<Void, Never>?
@@ -300,11 +301,13 @@ struct GatewayProfileEditor: View {
                         Text("Token")
                         SecureField("Optional", text: self.$token)
                             .textFieldStyle(.roundedBorder)
+                            .focused(self.$signInField, equals: .token)
                     }
                     GridRow {
                         Text("Password")
                         SecureField("Optional", text: self.$password)
                             .textFieldStyle(.roundedBorder)
+                            .focused(self.$signInField, equals: .password)
                     }
                 }
                 .padding(.top, 8)
@@ -368,8 +371,9 @@ struct GatewayProfileEditor: View {
         } catch is CancellationError {
             return
         } catch {
-            if case MacGatewayProfileError.signInRequired = error {
+            if case let MacGatewayProfileError.signInRequired(field, _) = error {
                 self.showSignIn = true
+                self.signInField = field
             }
             self.errorMessage = error.localizedDescription
         }
