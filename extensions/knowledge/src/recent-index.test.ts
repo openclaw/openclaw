@@ -422,9 +422,10 @@ it("keeps every claim and speaker before it finishes long titles", () => {
     Date.now(),
   );
   expect(index.length).toBeLessThanOrEqual(4_000);
+  expect(index).toContain("Take care applying another person's memory to the current user.");
   for (const n of numbers) {
     expect(index).toContain(`- note: page ${n} `);
-    expect(index).toContain(`- fact: claim ${n} `);
+    expect(index).toContain(`[Attribution: Owner] - fact: claim ${n} `);
   }
 });
 
