@@ -511,6 +511,7 @@ export function prepareAgentRuntimeAuth(
   const allowDirectFallback =
     !subscriptionProfileId ||
     directPlanningEvidence?.mode === "oauth" ||
+    (providerBindingNeedsNonProfileFallback && configuredAuthMode === "token") ||
     (directPlanningEvidence?.kind === "setup-provider" &&
       !providerHasDirectMaterial &&
       listOpenClawPluginManifestMetadataRuntime(params.env).some(

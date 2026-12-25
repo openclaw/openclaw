@@ -33,6 +33,7 @@ import {
   preparedAgentRuntimeProfileAttemptHasCandidate,
 } from "./prepare-auth.js";
 import { prepareAuthFixture } from "./prepare-auth.test-support.js";
+import { resolvePreparedRuntimeModelAuth } from "./resolve-auth.js";
 
 const { prepare, preparePlan, expectAuthError } = createPreparationFixture(prepareAuthFixture);
 type Params = Parameters<typeof prepare>[0];
@@ -555,6 +556,37 @@ it("keeps an expired sign-in from unlocking stored or ambient keys", () => {
     env: { OPENAI_API_KEY: "ambient-key" },
   }).toThrow(/sign in.*openai:chatgpt/iu);
 });
+
+it.each([undefined, "unchosen-key"])(
+  "keeps the configured Claude token after sign-in expiry with environment key %s",
+  async (key) => {
+    const provider = "anthropic";
+    const modelId = "claude-sonnet-4-6";
+    const cfg = providerConfig(provider, { auth: "token", apiKey: "configured-token" });
+    const store = authStore({
+      "anthropic:old": oauth({ provider, expires: 1, refreshExpiresAt: 1 }),
+    });
+    const env = { ANTHROPIC_OAUTH_TOKEN: undefined, ANTHROPIC_API_KEY: key };
+    const available = createModelAuthAvailabilityResolver({ cfg, authStore: store, env });
+    expect.soft(available.evaluateModelAuth(provider, { modelId }).availability).toBe(true);
+    await withEnvAsync(env, async () => {
+      const expected = { mode: "token", apiKey: "configured-token" };
+      const resolved = resolveApiKeyForProviderCore({ provider, modelId, store, cfg });
+      await expect.soft(resolved).resolves.toMatchObject(expected);
+      const auth = { provider, modelId, config: cfg, authProfileStore: store, env };
+      const { plan } = prepareAgentRuntimeAuth(auth);
+      const model = {
+        ...authModel(plan),
+        provider,
+        id: modelId,
+        api: "anthropic-messages" as const,
+        baseUrl: "https://api.anthropic.com",
+      };
+      const attempt = await resolvePreparedRuntimeModelAuth({ plan, model, cfg, store });
+      expect(attempt.auth).toMatchObject(expected);
+    });
+  },
+);
 
 it("keeps Claude’s environment sign-in available after a saved sign-in expires", async () => {
   const provider = "anthropic";

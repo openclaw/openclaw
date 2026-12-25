@@ -678,6 +678,7 @@ export function createModelAuthAvailabilityResolver(
     return {
       direct,
       evaluation,
+      hasConfiguredToken: auth.binding.kind === "literal" && auth.configuredAuth === "token",
       hasDirectFallback: hasDirectMaterial || (!pinned && direct.evidence !== "none"),
       required,
     };
@@ -720,7 +721,9 @@ export function createModelAuthAvailabilityResolver(
       explicitOrder: order.hasExplicitOrder,
       preserveProfilePriority: options.preserveProfilePriority,
       ...(policy.hasDirectFallback &&
-      (!order.subscriptionProfileId || envAuth(provider)?.mode === "oauth")
+      (!order.subscriptionProfileId ||
+        policy.hasConfiguredToken ||
+        envAuth(provider)?.mode === "oauth")
         ? { fallback: policy.direct }
         : {}),
     });

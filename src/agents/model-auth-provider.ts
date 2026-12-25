@@ -500,7 +500,7 @@ async function resolveApiKeyForProviderCoreInner(input: {
       authConfig.assertInlineProviderApiKeyUsable({ store, provider });
     }
   };
-  const resolveEnvAuth = async (): Promise<ResolvedProviderAuth | null> => {
+  const resolveEnvAuth = async (oauthOnly = false): Promise<ResolvedProviderAuth | null> => {
     const resolved = authConfig.resolveConfigAwareEnvApiKey(
       cfg,
       provider,
@@ -511,7 +511,7 @@ async function resolveApiKeyForProviderCoreInner(input: {
       return null;
     }
     const isOAuth = resolved.source.includes("OAUTH_TOKEN");
-    if (selection?.subscriptionProfileId && !isOAuth) {
+    if ((selection?.subscriptionProfileId || oauthOnly) && !isOAuth) {
       return null;
     }
     const mode = resolveDirectProviderCredentialMode({
@@ -661,11 +661,12 @@ async function resolveApiKeyForProviderCoreInner(input: {
     throw refreshFailure;
   }
 
-  const envAuth = await resolveEnvAuth();
+  const configuredToken = providerConfig?.auth === "token" && Boolean(configuredLocalKey);
+  const envAuth = await resolveEnvAuth(configuredToken);
   if (envAuth) {
     return envAuth;
   }
-  if (selection?.subscriptionProfileId) {
+  if (selection?.subscriptionProfileId && !configuredToken) {
     if (order.length > 0) {
       throw new ProviderAuthError(
         "missing-provider-auth",
