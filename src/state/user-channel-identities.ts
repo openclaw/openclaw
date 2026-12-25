@@ -422,7 +422,6 @@ export function resolveUserChannelIdentityInDatabase(
       if (!profile || profile.id === GATEWAY_OWNER_PROFILE_ID) {
         return undefined;
       }
-      const kysely = userProfilesDb(db);
       const { emails, githubIdentity, loginIdentities, openclawIdAccountIds } = selectProfileLogins(
         db,
         profile.id,
