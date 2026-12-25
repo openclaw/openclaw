@@ -80,7 +80,7 @@ export function refreshGatewayUpdateStatus(getConfig: () => OpenClawConfig): Pro
           const { version, tag, error } = await resolveNpmChannelTag({
             channel,
             signal,
-            runCommand: createNpmMetadataCommandRunner(),
+            runCommand: createNpmMetadataCommandRunner({ isolateArtifacts: true }),
           });
           signal.throwIfAborted();
           if (

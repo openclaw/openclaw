@@ -36,8 +36,33 @@ const extendedStable = (
 ) => resolveExtendedStablePackage({ installKind: "package", timeoutMs: 1000, ...options });
 const commandResult = (value: unknown) => ({ stdout: JSON.stringify(value), stderr: "", code: 0 });
 const nodeRunnerFixtureUnsupported = process.platform !== "win32" || Boolean(process.versions.bun);
-const STOCK_NPM_CMD =
-  '@ECHO OFF\r\nSET "NPM_PREFIX_JS=%~dp0\\node_modules\\npm\\bin\\npm-prefix.js"\r\n"%NODE_EXE%" "%NPM_CLI_JS%" %*\r\n';
+const STOCK_NPM_CMD = [
+  ":: Created by npm, please don't edit manually.",
+  "@ECHO OFF",
+  "",
+  "SETLOCAL",
+  "",
+  'SET "NODE_EXE=%~dp0\\node.exe"',
+  'IF NOT EXIST "%NODE_EXE%" (',
+  '  SET "NODE_EXE=node"',
+  ")",
+  "",
+  'SET "NPM_PREFIX_JS=%~dp0\\node_modules\\npm\\bin\\npm-prefix.js"',
+  'SET "NPM_CLI_JS=%~dp0\\node_modules\\npm\\bin\\npm-cli.js"',
+  `FOR /F "delims=" %%F IN ('CALL "%NODE_EXE%" "%NPM_PREFIX_JS%"') DO (`,
+  '  SET "NPM_PREFIX_NPM_CLI_JS=%%F\\node_modules\\npm\\bin\\npm-cli.js"',
+  ")",
+  'IF EXIST "%NPM_PREFIX_NPM_CLI_JS%" (',
+  '  SET "NPM_CLI_JS=%NPM_PREFIX_NPM_CLI_JS%"',
+  ")",
+  "",
+  '"%NODE_EXE%" "%NPM_CLI_JS%" %*',
+  "",
+].join("\r\n");
+const npmFixture = {
+  command: process.platform === "win32" ? "C:/fixture/npm.cmd" : "/fixture/npm",
+  node: process.execPath,
+};
 const legacySchemaVersions = { state: 1, agent: 1 };
 const packageMetadata = (version: string, node = ">=22.19.0") => ({
   version,
@@ -80,6 +105,7 @@ it.each([
           root: null,
           includeRegistry: true,
           signal: new AbortController().signal,
+          npm: npmFixture,
         })
       ).registry?.latestVersion,
   },
@@ -87,6 +113,10 @@ it.each([
   vi.useFakeTimers();
   if (name === "update status") {
     const viewCalls: Array<{ argv: string[]; timeoutMs?: number; signal?: AbortSignal }> = [];
+    let markViewEntered: () => void = () => {};
+    const viewEntered = new Promise<void>((resolve) => {
+      markViewEntered = resolve;
+    });
     vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(
       async (argv, optionsOrTimeout) => {
         const options = typeof optionsOrTimeout === "object" ? optionsOrTimeout : undefined;
@@ -94,6 +124,7 @@ it.each([
           return { stdout: "", stderr: "", code: 1 } as never;
         }
         viewCalls.push({ argv, timeoutMs: options?.timeoutMs, signal: options?.signal });
+        markViewEntered();
         return await new Promise((resolve, reject) => {
           const signal = options?.signal;
           if (!signal) {
@@ -125,6 +156,7 @@ it.each([
       },
     );
     const result = run();
+    await viewEntered;
     await vi.advanceTimersByTimeAsync(598_000);
     await expect(result).resolves.toBe("2026.8.33");
     expect(viewCalls).toHaveLength(1);
@@ -420,7 +452,7 @@ it("reads registry status through npm so the configured registry applies", async
     return { stdout: JSON.stringify({ version: "2026.12.21" }), stderr: "", code: 0 } as never;
   });
 
-  const status = await registryStatus({});
+  const status = await registryStatus({ npm: npmFixture });
 
   expect(status.registry).toEqual({ latestVersion: "2026.12.21" });
   expect(viewCalls).toHaveLength(1);
@@ -441,7 +473,7 @@ it("forwards the caller signal to the npm metadata command", async () => {
     },
   );
 
-  await registryStatus({ signal: controller.signal });
+  await registryStatus({ signal: controller.signal, npm: npmFixture });
 
   expect(signals).toEqual([controller.signal]);
 });
@@ -831,6 +863,77 @@ it.skipIf(nodeRunnerFixtureUnsupported)(
   },
 );
 
+it.skipIf(nodeRunnerFixtureUnsupported)(
+  "runs a customized stock Windows npm.cmd launcher instead of bypassing its settings",
+  async () => {
+    await withTestDir({ prefix: "openclaw-update-check-npm-stock-custom-" }, async (root) => {
+      const nodeDir = path.join(root, "node");
+      const node = path.join(nodeDir, "node.exe");
+      const npmDir = path.join(root, "stock npm");
+      const npmCmd = path.join(npmDir, "npm.cmd");
+      const cliDir = path.join(npmDir, "node_modules", "npm", "bin");
+      const prefixScript = path.join(cliDir, "npm-prefix.js");
+      const prefixCli = path.join(cliDir, "npm-cli.js");
+      await fs.mkdir(nodeDir, { recursive: true });
+      await fs.mkdir(cliDir, { recursive: true });
+      await fs.writeFile(node, "");
+      await fs.writeFile(
+        npmCmd,
+        STOCK_NPM_CMD.replace(
+          "SETLOCAL\r\n",
+          'SETLOCAL\r\nSET "npm_config_registry=http://127.0.0.1:4873/"\r\n',
+        ),
+      );
+      await fs.writeFile(prefixScript, "");
+      await fs.writeFile(prefixCli, "");
+      const calls: string[][] = [];
+      vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (argv) => {
+        calls.push(argv);
+        return { stdout: JSON.stringify({ version: "2026.12.21" }), stderr: "", code: 0 } as never;
+      });
+
+      const runner = createNpmMetadataCommandRunner({
+        node,
+        env: { PATH: npmDir, PATHEXT: ".EXE;.CMD" },
+      });
+
+      assert(runner);
+      await runner(["npm", "view", "openclaw@latest"], { timeoutMs: 1000 });
+      expect(calls).toEqual([[npmCmd, "view", "openclaw@latest"]]);
+    });
+  },
+);
+
+it("keeps the configured npm cache and log directory for managed target lookup", async () => {
+  await withTestDir({ prefix: "openclaw-update-check-npm-managed-cache-" }, async (root) => {
+    const npmDir = path.join(root, "npm");
+    const npmCommand = path.join(npmDir, process.platform === "win32" ? "npm.cmd" : "npm");
+    await fs.mkdir(npmDir, { recursive: true });
+    await fs.writeFile(npmCommand, "");
+    let capturedEnv: NodeJS.ProcessEnv | undefined;
+    vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (_argv, options) => {
+      capturedEnv = typeof options === "object" && options ? options.env : undefined;
+      return { stdout: JSON.stringify({ version: "2026.12.21" }), stderr: "", code: 0 } as never;
+    });
+    const configuredCache = path.join(root, "configured-cache");
+    const configuredLogs = path.join(root, "configured-logs");
+    const env = {
+      npm_config_cache: configuredCache,
+      npm_config_logs_dir: configuredLogs,
+      npm_config_offline: "true",
+    };
+
+    const runner = createNpmMetadataCommandRunner({
+      npm: { command: npmCommand, node: process.execPath },
+      env,
+    });
+
+    assert(runner);
+    await runner(["npm", "view", "openclaw@latest"], { timeoutMs: 1000, env });
+    expect(capturedEnv).toBe(env);
+  });
+});
+
 it("runs npm metadata with a disposable cache and log workspace", async () => {
   await withTestDir({ prefix: "openclaw-update-check-npm-cache-" }, async (root) => {
     const home = path.join(root, "home");
@@ -840,6 +943,7 @@ it("runs npm metadata with a disposable cache and log workspace", async () => {
     await fs.mkdir(npmDir, { recursive: true });
     await fs.writeFile(npmCommand, "");
     const cacheDirs: string[] = [];
+    const logsDirs: string[] = [];
     vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (_argv, options) => {
       const env = typeof options === "object" && options ? options.env : undefined;
       expect(env?.npm_config_update_notifier).toBe("false");
@@ -853,23 +957,40 @@ it("runs npm metadata with a disposable cache and log workspace", async () => {
           () => false,
         ),
       ).toBe(true);
+      const logs = env?.npm_config_logs_dir;
+      expect(typeof logs).toBe("string");
+      const logsDir = String(logs);
+      expect(logsDir).not.toBe(cacheDir);
+      expect(logsDir.startsWith(home)).toBe(false);
+      const logsStat = await fs.stat(logsDir).catch(() => undefined);
+      expect(logsStat?.isDirectory()).toBe(true);
       await fs.writeFile(path.join(cacheDir, "npm-debug.log"), "{}");
+      await fs.writeFile(path.join(logsDir, "debug.log"), "{}");
       cacheDirs.push(cacheDir);
+      logsDirs.push(logsDir);
       return { stdout: JSON.stringify({ version: "2026.12.21" }), stderr: "", code: 0 } as never;
     });
 
     const runner = createNpmMetadataCommandRunner({
       npm: { command: npmCommand, node: process.execPath },
       env: { PATH: "", HOME: home, PATHEXT: ".EXE;.CMD" },
+      isolateArtifacts: true,
     });
 
     assert(runner);
     const result = await runner(["npm", "view", "openclaw@latest"], { timeoutMs: 1000 });
     expect(result.code).toBe(0);
     expect(cacheDirs).toHaveLength(1);
+    expect(logsDirs).toHaveLength(1);
     expect(await fs.readdir(home)).toEqual([]);
     expect(
       await fs.stat(cacheDirs[0]!).then(
+        () => true,
+        () => false,
+      ),
+    ).toBe(false);
+    expect(
+      await fs.stat(logsDirs[0]!).then(
         () => true,
         () => false,
       ),
@@ -1223,7 +1344,7 @@ it.each(["beta", "latest"])(
           } as never),
     );
 
-    const status = await registryStatus({ resolveRegistryChannel: () => "beta" });
+    const status = await registryStatus({ resolveRegistryChannel: () => "beta", npm: npmFixture });
 
     expect(status.registry).toEqual({ latestVersion: "2026.6.6", tag: selectedTag });
   },

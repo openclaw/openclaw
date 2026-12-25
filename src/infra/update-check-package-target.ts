@@ -100,12 +100,40 @@ const GENERATED_SHIM_PLUMBING_LINES = new Set([
   ")",
 ]);
 
+const STOCK_NPM_LAUNCHER_LINES = new Set([
+  "",
+  "@echo off",
+  "setlocal",
+  ":: created by npm, please don't edit.",
+  ":: created by npm, please don't edit manually.",
+  'set "node_exe=%~dp0\\node.exe"',
+  'if not exist "%node_exe%" (',
+  'set "node_exe=node"',
+  ")",
+  'set "npm_prefix_js=%~dp0\\node_modules\\npm\\bin\\npm-prefix.js"',
+  'set "npm_cli_js=%~dp0\\node_modules\\npm\\bin\\npm-cli.js"',
+  `for /f "delims=" %%f in ('call "%node_exe%" "%npm_prefix_js%"') do (`,
+  'set "npm_prefix_npm_cli_js=%%f\\node_modules\\npm\\bin\\npm-cli.js"',
+  'if exist "%npm_prefix_npm_cli_js%" (',
+  'set "npm_cli_js=%npm_prefix_npm_cli_js%"',
+  '"%node_exe%" "%npm_cli_js%" %*',
+]);
+
 function isStockNpmLauncher(npmCommand: string): boolean {
+  let source: string;
   try {
-    return fs.readFileSync(npmCommand, "utf8").toLowerCase().includes("npm-prefix.js");
+    source = fs.readFileSync(npmCommand, "utf8");
   } catch {
     return false;
   }
+  const lines = source
+    .replace(/^\uFEFF/u, "")
+    .split(/\r?\n/u)
+    .map((line) => line.trim().toLowerCase());
+  return (
+    lines.some((line) => line.includes("npm-prefix.js")) &&
+    lines.every((line) => STOCK_NPM_LAUNCHER_LINES.has(line))
+  );
 }
 
 function resolveLauncherNode(node: string, npmCommand: string): string {
@@ -205,12 +233,38 @@ async function resolveDirectNpmCommand(
     : resolveGeneratedNpmShimCommand(node, npmCommand);
 }
 
+export function isolatedNpmStatusEnv(
+  dir: string,
+  env: NodeJS.ProcessEnv | undefined,
+): NodeJS.ProcessEnv {
+  return {
+    ...env,
+    npm_config_cache: dir,
+    npm_config_logs_dir: path.join(dir, "logs"),
+    npm_config_update_notifier: "false",
+  };
+}
+
+export async function withIsolatedNpmStatusWorkspace<T>(
+  prefix: string,
+  run: (dir: string) => Promise<T>,
+): Promise<T> {
+  return await withTempWorkspace(
+    { rootDir: resolvePreferredOpenClawTmpDir(), prefix },
+    async ({ dir }) => {
+      fs.mkdirSync(path.join(dir, "logs"), { recursive: true });
+      return await run(dir);
+    },
+  );
+}
+
 export function createNpmMetadataCommandRunner(
   params: {
     npm?: NodeNpm;
     node?: string;
     env?: NodeJS.ProcessEnv;
     requireBundledNpm?: boolean;
+    isolateArtifacts?: boolean;
   } = {},
 ): NpmMetadataCommandRunner | undefined {
   const node = params.node ?? process.execPath;
@@ -254,19 +308,19 @@ export function createNpmMetadataCommandRunner(
       return { stdout: "", stderr: "", code: null, killed: true, termination: "timeout" };
     }
     const command = direct ?? [npmCommand!];
-    return await withTempWorkspace(
-      { rootDir: resolvePreferredOpenClawTmpDir(), prefix: "openclaw-npm-metadata-" },
-      async ({ dir }) =>
-        await runCommandWithTimeout([...command, ...argv.slice(1)], {
-          ...options,
-          env: {
-            ...options.env,
-            npm_config_cache: dir,
-            npm_config_update_notifier: "false",
-          },
-          timeoutMs: Math.max(1, options.timeoutMs - (Date.now() - startedAt)),
-          baseEnv,
-        }),
+    const invoke = async (env: NodeJS.ProcessEnv | undefined) =>
+      await runCommandWithTimeout([...command, ...argv.slice(1)], {
+        ...options,
+        env,
+        timeoutMs: Math.max(1, options.timeoutMs - (Date.now() - startedAt)),
+        baseEnv,
+      });
+    if (params.isolateArtifacts !== true) {
+      return await invoke(options.env);
+    }
+    return await withIsolatedNpmStatusWorkspace(
+      "openclaw-npm-metadata-",
+      async (dir) => await invoke(isolatedNpmStatusEnv(dir, options.env)),
     );
   };
 }

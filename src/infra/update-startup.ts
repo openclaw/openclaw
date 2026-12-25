@@ -682,7 +682,7 @@ async function runGatewayUpdateCheckOwned(
           signal: params.signal,
           ...(channel === "extended-stable"
             ? {}
-            : { runCommand: createNpmMetadataCommandRunner() }),
+            : { runCommand: createNpmMetadataCommandRunner({ isolateArtifacts: true }) }),
         })
       : {
           tag: "latest",

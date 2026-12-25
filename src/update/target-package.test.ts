@@ -58,6 +58,17 @@ it("reads release metadata with the selected npm and Node", async () => {
   expect(options.baseEnv.PATH.split(path.delimiter)[0]).toBe(path.dirname(npm.node));
 });
 
+it("keeps the configured npm cache for managed target lookup", async () => {
+  viewReturns("2026.12.5");
+  const npm = { command: path.join("/opt/npm/bin", "npm"), node: "/opt/node24/bin/node" };
+  await expect(resolveTarget({ kind: "package", channel: "stable", npm })).resolves.toMatchObject({
+    spec: "openclaw@2026.12.5",
+  });
+  const [, options] = npmView.mock.lastCall ?? [];
+  expect(options.env?.npm_config_cache).toBeUndefined();
+  expect(options.env?.npm_config_logs_dir).toBeUndefined();
+});
+
 it("reports the bundled npm prerequisite for managed package updates under Bun", async () => {
   npmView.mockClear();
   const npmCommand = await import("../infra/npm-command.js");

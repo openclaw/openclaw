@@ -71,6 +71,14 @@ vi.mock("./update-check.js", async (importOriginal) => ({
   checkUpdateStatus: vi.fn(),
   resolveNpmChannelTag: vi.fn(),
 }));
+vi.mock("./update-check-package-target.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./update-check-package-target.js")>()),
+  createNpmMetadataCommandRunner: vi.fn(() => async () => ({
+    stdout: "",
+    stderr: "",
+    code: 1,
+  })),
+}));
 vi.mock("./update-git-metadata.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./update-git-metadata.js")>()),
   resolveDevGitCommits: vi.fn(),

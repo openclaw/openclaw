@@ -1,6 +1,5 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { withTempWorkspace } from "@openclaw/fs-safe/temp";
 import type { UpdateImmutableInstall } from "../../packages/gateway-protocol/src/schema/config.js";
 import { CommandProcessCleanupError } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
@@ -10,10 +9,10 @@ import { isMissingPathError } from "./errno.js";
 import { createGitCommandError, executeGitCommand } from "./git-exec.js";
 import { withGitFetchQuarantine } from "./git-object-store-transport.js";
 import { readInstallOwner, type InstallOwner } from "./install-owner.js";
+import type { NodeNpm } from "./node-npm.js";
 import { isExactRegistryVersion } from "./npm-registry-spec.js";
 import { readPackageName } from "./package-json.js";
 import { canAccess } from "./path-existence.js";
-import { resolvePreferredOpenClawTmpDir } from "./tmp-openclaw-dir.js";
 import {
   channelToNpmTag,
   DEV_BRANCH,
@@ -23,6 +22,8 @@ import {
 import {
   createNpmMetadataCommandRunner,
   fetchNpmPackageTargetStatus,
+  isolatedNpmStatusEnv,
+  withIsolatedNpmStatusWorkspace,
 } from "./update-check-package-target.js";
 import {
   readGitUpdateFetchTarget,
@@ -624,6 +625,7 @@ export async function checkUpdateStatus(params: {
   root: string | null;
   timeoutMs?: number;
   signal?: AbortSignal;
+  npm?: NodeNpm;
   onGitProbeTimeout?: GitUpdateOptions["onGitProbeTimeout"];
   fetchGit?: boolean;
   useDetachedDevUpstream?: boolean;
@@ -644,7 +646,7 @@ export async function checkUpdateStatus(params: {
       signal: params.signal,
       runCommand:
         useNpmTransport && targetChannel !== "extended-stable"
-          ? createNpmMetadataCommandRunner()
+          ? createNpmMetadataCommandRunner({ npm: params.npm, isolateArtifacts: true })
           : undefined,
     });
     return {
@@ -700,16 +702,12 @@ export async function checkUpdateStatus(params: {
   } else {
     const runCommand: CommandRunner = async (argv, options) => {
       params.signal?.throwIfAborted();
-      return await withTempWorkspace(
-        { rootDir: resolvePreferredOpenClawTmpDir(), prefix: "openclaw-update-probe-" },
-        async ({ dir }) =>
+      return await withIsolatedNpmStatusWorkspace(
+        "openclaw-update-probe-",
+        async (dir) =>
           await runCommandWithTimeout(argv, {
             ...options,
-            env: {
-              ...options.env,
-              npm_config_cache: dir,
-              npm_config_update_notifier: "false",
-            },
+            env: isolatedNpmStatusEnv(dir, options.env),
             signal: params.signal,
             killProcessTree: true,
           }),

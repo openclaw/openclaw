@@ -235,6 +235,7 @@ export async function resolveTarget(params: {
     const runCommand = createNpmMetadataCommandRunner({
       npm: params.npm,
       requireBundledNpm: true,
+      isolateArtifacts: false,
     });
     const selected = params.tag
       ? await fetchNpmTagVersion({ tag: params.tag, timeoutMs, runCommand })
