@@ -622,6 +622,11 @@ export function createDesktopPanel(
     }
     connectionFailure = clean ? "closed" : "lost";
     phase = "disconnected";
+    if (code === 4006 && currentSource?.kind === "sandbox") {
+      disconnectedReason = t("desktop.sandboxViewEnded");
+      notify();
+      return;
+    }
     disconnectedReason =
       formatUiExternalText(reason, code ? t("desktop.closeCode", { code: String(code) }) : "") ||
       (!clean ? t("desktop.errors.connectionFailed") : null);

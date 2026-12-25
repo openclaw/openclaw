@@ -215,19 +215,23 @@ it("discovers and observes an existing sandbox browser through the session opera
     });
   const desktopSessionRegistry = createDesktopSessionRegistry();
   const environment = workerRecord({ state: "attached" });
+  let attached = true;
   const service = workerService({
-    getSessionAttachmentStatus: () => ({
-      attachment: {
-        ...identity,
-        environmentId: environment.environmentId,
-        ownerEpoch: 1,
-        generation: 1,
-        createdAtMs: 1,
-        lastUsedAtMs: 1,
-        closedAtMs: null,
-      },
-      environment,
-    }),
+    getSessionAttachmentStatus: () =>
+      attached
+        ? {
+            attachment: {
+              ...identity,
+              environmentId: environment.environmentId,
+              ownerEpoch: 1,
+              generation: 1,
+              createdAtMs: 1,
+              lastUsedAtMs: 1,
+              closedAtMs: null,
+            },
+            environment,
+          }
+        : undefined,
   });
   const context = createDirectChatContext({
     getRuntimeConfig: () => config,
@@ -312,6 +316,10 @@ it("discovers and observes an existing sandbox browser through the session opera
     expect(context.logGateway.warn).toHaveBeenCalledWith(
       expect.stringContaining("docker inspect timed out"),
     );
+    attached = false;
+    execute.mockRejectedValueOnce(new Error("docker inspect timed out"));
+    expect(await status()).toEqual([true, { attachment: null }]);
+    attached = true;
     execute.mockImplementation(inspectDocker);
     await withEnvAsync(
       { DOCKER_CONTEXT: undefined, DOCKER_HOST: "ssh://docker.example.test" },

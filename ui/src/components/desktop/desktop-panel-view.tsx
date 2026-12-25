@@ -568,6 +568,38 @@ function DesktopConnection(
   );
 }
 
+export function DesktopSourceSwitch(props: {
+  environments: EnvironmentSummary[];
+  currentId: string | null;
+  onConnect: (environmentId: string) => void;
+}) {
+  return (
+    <Show when={props.environments.length > 1}>
+      <div class="desktop-toolbar" role="group" aria-label={t("desktop.pickerTitle")}>
+        <For each={props.environments} keyed={(environment) => environment.id}>
+          {(environment) => {
+            const current = () => environment().id === props.currentId;
+            return (
+              <button
+                class={["desktop-button", { "desktop-button--primary": current() }]}
+                type="button"
+                aria-pressed={current() ? "true" : "false"}
+                onClick={() => !current() && props.onConnect(environment().id)}
+              >
+                {t(
+                  desktopSourceForEnvironment(environment()).kind === "host"
+                    ? "desktop.thisMachine"
+                    : "desktop.sandboxBrowser",
+                )}
+              </button>
+            );
+          }}
+        </For>
+      </div>
+    </Show>
+  );
+}
+
 export function DesktopNotice(props: {
   errorText: string | null;
   noticeText: string | null;

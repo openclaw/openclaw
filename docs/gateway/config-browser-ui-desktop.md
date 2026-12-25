@@ -137,7 +137,9 @@ Agent names, emoji, and avatars are set in each agent's `identity`. See [Agent c
 
 Host Desktop shows the Gateway machine's screen in the Control UI. It is a Labs
 feature and is off by default. It can attach to a screen-sharing server on the
-Gateway, or start its own headless Linux desktop.
+Gateway, or start its own headless Linux desktop. In a session that also has a
+running [sandbox browser](/gateway/sandboxing/docker-backend#sandboxed-browser),
+Host Desktop opens first and the browser is a choice at the top of the pane.
 
 To turn it on, open **Systems**, select the **Gateway host**, and choose **Enable
 desktop access in OpenClaw**. You need Gateway administrator access. You can also

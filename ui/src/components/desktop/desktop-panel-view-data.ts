@@ -1,6 +1,6 @@
 import type { EnvironmentSummary, WorkerDesktopAppId } from "@openclaw/gateway-protocol";
 import type { DockLayout } from "../dock-layout.ts";
-import { desktopSourceForEnvironment } from "./desktop-inventory.ts";
+import { desktopSourceForEnvironment, sandboxDesktopSource } from "./desktop-inventory.ts";
 import type { DesktopPanelControls, DesktopPanelInputs } from "./desktop-panel-inputs.ts";
 import type { DesktopPanelState, DesktopSizingMode } from "./desktop-panel-state.ts";
 import type { DesktopSessionOwner } from "./desktop-session-owner.ts";
@@ -105,6 +105,14 @@ export function projectDesktopPanelView(facts: DesktopViewFacts, actions: Deskto
         controlTakeoverRecoveryUsed && (phase === "connecting" || phase === "connected")
           ? noticeText
           : null,
+      sources: {
+        environments:
+          currentId && environments.some((entry) => sandboxDesktopSource(entry.id))
+            ? environments
+            : [],
+        currentId,
+        onConnect: actions.onConnect,
+      },
       transition: connectionTransition,
       availability: sessionSource.desktopAvailability,
       picker: {

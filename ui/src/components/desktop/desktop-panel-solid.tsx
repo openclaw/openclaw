@@ -30,6 +30,7 @@ import {
   DesktopCredentials,
   DesktopPicker,
   DesktopNotice,
+  DesktopSourceSwitch,
   DesktopPanelView,
 } from "./desktop-panel-view.tsx";
 import {
@@ -237,6 +238,7 @@ function DesktopPresentation(props: {
     notice(): SolidJSX.Element {
       return (
         <>
+          <DesktopSourceSwitch {...props.view.content.sources} />
           <DesktopActionNotice
             outcome={props.view.pictureInPicture.outcome()}
             pending={props.view.pictureInPicture.feedback().pending}

@@ -9,7 +9,11 @@ import { t } from "../../i18n/index.ts";
 import { readSessionChangedEvent } from "../../lib/sessions/reconcile.ts";
 import type { SessionCapability } from "../../lib/sessions/session-capability.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
-import { loadDesktopEnvironments } from "./desktop-inventory.ts";
+import {
+  loadDesktopEnvironments,
+  sandboxDesktopSource,
+  type DesktopTargetResolution,
+} from "./desktop-inventory.ts";
 import {
   resolveChatPaneDesktopTarget,
   sameDesktopTarget,
@@ -55,7 +59,7 @@ export class DesktopSessionOwner {
     private readonly context: DesktopSessionContext,
     private readonly notify: () => void,
     private readonly currentTarget: () => string | null,
-    private readonly onTargetChange: (target: string | null) => void,
+    private readonly onTargetChange: (target: string | null | undefined) => void,
     private readonly onInventoryChange: () => void,
     private readonly requestedAvailabilityTarget: () => string | null,
     private readonly onTargetError: (error: unknown) => void,
@@ -98,14 +102,17 @@ export class DesktopSessionOwner {
         if (resolution) {
           void resolution
             .read()
-            .then((source) => {
+            .then(({ target: source, sandboxBrowser }) => {
               const target = source && typeof source === "object" ? source.id : source;
+              const current = this.currentTarget();
               if (
                 resolution.isCurrent() &&
                 target !== undefined &&
-                (target === null || target !== this.currentTarget())
+                (target === null || target !== current) &&
+                // A sandbox view closes with its browser; a failed lookup must not close it.
+                !(target === "gateway" && current && sandboxDesktopSource(current))
               ) {
-                this.onTargetChange(target);
+                this.onTargetChange(sandboxBrowser ? undefined : target);
               }
             })
             .catch((error: unknown) => {
@@ -198,7 +205,7 @@ export class DesktopSessionOwner {
     const client = this.context.client;
     const resolution = options.automatic
       ? this.resolveTarget(options.target, options.refresh)
-      : { read: () => Promise.resolve(options.target), isCurrent: () => true };
+      : { read: async () => ({ target: options.target }), isCurrent: () => true };
     const isCurrent = () =>
       this.context.isConnected &&
       this.context.available &&
@@ -212,7 +219,7 @@ export class DesktopSessionOwner {
           ? this.waitForStartup(
               () =>
                 loadDesktopEnvironments(client, {
-                  target: resolution.read(),
+                  resolution: resolution.read(),
                   isCurrent,
                   recoverToPicker: this.context.documentMode && !this.context.embedded,
                 }),
@@ -315,13 +322,13 @@ export class DesktopSessionOwner {
             .then(({ session }) => resolveChatPaneDesktopTarget(session ?? undefined))
         : (target ?? (sessionKey !== null ? null : undefined));
     return {
-      read: async () => {
+      read: async (): Promise<DesktopTargetResolution> => {
         const selected = await selection;
         if (!selected || typeof selected === "string") {
-          return selected;
+          return { target: selected };
         }
         if (!isCurrent()) {
-          return null;
+          return { target: null };
         }
         const status = await client.request<
           { sandboxBrowser?: { sessionId: string; environment: EnvironmentSummary } } & (
@@ -337,22 +344,27 @@ export class DesktopSessionOwner {
           agentId: selected.agentId,
           includeSandboxBrowser: true,
         });
-        if (status.attachment !== null) {
-          if (status.attachment.sessionId !== selected.sessionId) {
-            return null;
-          }
+        if (status.attachment !== null && status.attachment.sessionId !== selected.sessionId) {
+          return { target: null };
         }
         const attached =
           status.attachment !== null && !status.closed ? status.environment : undefined;
-        if (attached?.desktop) {
-          return attached;
+        const sandbox = status.sandboxBrowser;
+        if (!sandbox || attached?.desktop) {
+          return { target: attached ?? "gateway" };
         }
-        if (status.sandboxBrowser) {
-          return status.sandboxBrowser.sessionId === selected.sessionId
-            ? status.sandboxBrowser.environment
-            : null;
+        if (sandbox.sessionId !== selected.sessionId) {
+          return { target: null };
         }
-        return attached ?? "gateway";
+        if (!attached) {
+          const host = await client.request<EnvironmentSummary>("environments.status", {
+            environmentId: "gateway",
+          });
+          if (host.desktop) {
+            return { target: host, sandboxBrowser: sandbox.environment };
+          }
+        }
+        return { target: sandbox.environment };
       },
       isCurrent,
     };

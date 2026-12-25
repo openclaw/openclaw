@@ -156,11 +156,14 @@ are under `agents.defaults.sandbox.browser`:
 | `allowHostControl`                                                 | `false`                    | Let sandboxed sessions use the browser on the host.                                                                                    |
 | `allowedControlUrls`, `allowedControlHosts`, `allowedControlPorts` | none                       | Limit what `target: "custom"` can reach.                                                                                               |
 
-To watch a running browser, open **Desktop** in its session. When the session has no attached
-desktop, the pane shows **Sandbox browser**. It starts view-only. Choose **Take control** to use
-the keyboard and pointer. This needs `operator.admin`, `headless: false`, and `noVncEnabled: true`.
+To watch a running browser, open **Desktop** in its session. If [Host Desktop](/gateway/config-browser-ui-desktop)
+is on, it opens first, and **Sandbox browser** is a choice at the top of the pane. Otherwise the pane
+opens the sandbox browser. An attached worker's own desktop always comes first. The browser opens
+view-only. Choose **Take control** to use the keyboard and pointer. This needs `operator.admin`,
+`headless: false`, and `noVncEnabled: true`.
 
-- Opening Desktop does not start a browser. Let the agent open a page first.
+- Opening Desktop does not start a browser. Let the agent open a page first, then open or reopen
+  Desktop.
 - A tab that the agent opens comes to the front. After the agent closes its tabs, the pane shows an
   empty tab.
 - Taking control does not pause the agent. Stop its run first if it is still working.

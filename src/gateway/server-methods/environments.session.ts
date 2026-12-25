@@ -309,9 +309,6 @@ export const environmentsSessionHandlers: GatewayRequestHandlers = {
               };
             }
           } catch (error) {
-            if (!attached) {
-              throw error;
-            }
             context.logGateway.warn(`sandbox browser lookup failed: ${formatForLog(error)}`);
           }
         }
