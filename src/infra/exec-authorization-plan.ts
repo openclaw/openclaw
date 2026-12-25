@@ -5,6 +5,7 @@ import { resolveProgramFile } from "./command-analysis/inline-eval.js";
 import {
   detectInlineEvalArgv,
   detectInlineEvalInSegments,
+  ENV_LAUNCHERS,
   inspectInlineEvalArgv,
 } from "./command-analysis/risks.js";
 import { explainShellCommand } from "./command-explainer/extract.js";
@@ -393,10 +394,11 @@ async function commandSegmentFromArgv(
   };
   const effective = segment.resolution?.effectiveArgv ?? argv;
   const real = segment.resolution?.execution.resolvedRealPath;
+  const envLauncher = ENV_LAUNCHERS.has(normalizeExecutableToken(real ?? effective[0] ?? ""));
   if (
     !context.remote &&
     context.platform !== "win32" &&
-    (isShellExecutable(effective) || (real && isPosixScriptShell(real)))
+    (envLauncher || isShellExecutable(effective) || (real && isPosixScriptShell(real)))
   ) {
     segment.nestedInlineEval =
       (await detectResolvedInlineEval(effective, context, real)) ?? undefined;

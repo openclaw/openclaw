@@ -1457,12 +1457,10 @@ describe("mutable file operand binding", () => {
   );
 
   it.runIf(process.platform !== "win32")(
-    "refuses a positional source builtin even with a same-name program on PATH",
+    "refuses positional code-loading builtins even with same-name programs on PATH",
     async () => {
       await withTempDir("positional-source-", async (dir) => {
         const cwd = await fsp.realpath(dir);
-        const file = path.join(cwd, "source");
-        await fsp.writeFile(file, "external", { mode: 0o755 });
         await fsp.writeFile(path.join(cwd, "job.sh"), "first");
         const prepare = (program: string, shellCommand = '"$0" "$@"') =>
           prepareSystemRunMutableFileBinding({
@@ -1474,14 +1472,18 @@ describe("mutable file operand binding", () => {
             cwd,
             env: { PATH: cwd },
           });
-        for (const name of ["source", "."]) {
+        await expect(prepare(".")).resolves.toMatchObject({ ok: false });
+        for (const name of ["source", "eval"]) {
+          const file = path.join(cwd, name);
+          await fsp.writeFile(file, "external", { mode: 0o755 });
           await expect(prepare(name)).resolves.toMatchObject({ ok: false });
-        }
-        for (const result of [
-          await prepare("./source"),
-          await prepare("source", 'exec "$0" "$@"'),
-        ]) {
-          expect(scriptPaths(expectOk(result).binding)).toEqual([file]);
+          for (const result of [
+            await prepare("./" + name),
+            await prepare(name, 'exec "$0" "$@"'),
+            await prepare(name, 'exec -- "$0" "$@"'),
+          ]) {
+            expect(scriptPaths(expectOk(result).binding)).toEqual([file]);
+          }
         }
       });
     },
@@ -1628,6 +1630,19 @@ describe("mutable file operand binding", () => {
       for (const flags of [
         ["--stack-size=8192"],
         ["--stack_size=8192"],
+        [
+          "--tls-cipher-list=DEFAULT",
+          "--inspect-publish-uid",
+          "stderr",
+          "--network-family-autoselection-attempt-timeout=250",
+        ],
+        [
+          "--tls-cipher-list",
+          "DEFAULT",
+          "--inspect-publish-uid=stderr",
+          "--network-family-autoselection-attempt-timeout",
+          "250",
+        ],
         ["--permission", "--allow-fs-read=./one.test.mjs", "--allow-fs-write", "./out"],
         ["--permission", "--allow-fs-write=./out", "--allow-fs-read", "./other.mjs"],
         ["--trace-opt", "--trace-deopt", "--trace-file-names"],
@@ -1687,6 +1702,9 @@ describe("mutable file operand binding", () => {
       for (const tail of [
         [],
         ["--stack-size", "8192", "./one.test.mjs"],
+        ["--tls-cipher-list", "./one.test.mjs"],
+        ["--inspect-publish-uid=stderr", "--require", "./other.mjs", "./one.test.mjs"],
+        ["--network-family-autoselection-attempt-timeout", "--import", "./one.test.mjs"],
         ["--permission", "--allow-fs-read", "./one.test.mjs"],
         ["--permission", "--allow-fs-write", "./one.test.mjs"],
         ["--permission", "--allow-fs-read=.", "--import", "./other.mjs", "./one.test.mjs"],

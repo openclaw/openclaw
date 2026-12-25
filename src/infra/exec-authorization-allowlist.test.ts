@@ -209,21 +209,40 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     expect(await inspect("./forward COLOR=blue runner -p 42")).toBeNull();
     expect(await inspect("./forward -C sub /bin/echo blue")).toBeNull();
     expect(await inspect("./forward PATH=sub ./runner blue")).toBeNull();
+    expect(await inspect("/bin/sh -c 'COLOR=blue PATH=sub runner -p 42'")).toBeTruthy();
+    expect(await inspect("/bin/sh -c 'PATH=sub ./runner blue'")).toBeNull();
+    expect(await inspect("/bin/sh -c 'COLOR=blue runner blue'")).toBeNull();
   });
 
-  it("keeps a positional source builtin separate from a same-name program grant", async () => {
+  it("keeps strict review for uncertain env split strings", async () => {
     const cwd = fs.realpathSync(makeExecApprovalsTempDir());
-    const pattern = makeExecutable(cwd, "source");
-    const env = shellEnv(cwd);
-    const prefix = `/bin/bash -c '"$0" "$@"' `;
-    const options = { cwd, env, allowlist: [{ pattern }] };
-    const result = await evaluate(prefix + "source ./job.sh", options);
-    expect(result.allowlistSatisfied).toBe(false);
-    expect(await resolveAllowAlwaysPatternEntries({ cwd, env, segments: result.segments })).toEqual(
-      [],
-    );
-    expect((await evaluate(prefix + "./source ./job.sh", options)).allowlistSatisfied).toBe(true);
+    const inspect = async (command: string) =>
+      detectInlineEvalInSegments((await evaluate(command, { cwd, env: shellEnv(cwd) })).segments);
+    const prefix = `/bin/sh -c '"$0" "$@"' /usr/bin/env `;
+    expect(await inspect(prefix + "-S 'node\\_-p\\_42'")).toBeTruthy();
+    expect(await inspect("/usr/bin/env --split-string='node\\_-p\\_42'")).toBeTruthy();
+    expect(await inspect(prefix + "-S '/bin/echo blue'")).toBeNull();
+    expect(await inspect(prefix + "-S '/bin/echo \"two words\"'")).toBeNull();
   });
+
+  it.each(["source", "eval"])(
+    "keeps a positional %s builtin separate from a same-name program grant",
+    async (name) => {
+      const cwd = fs.realpathSync(makeExecApprovalsTempDir());
+      const pattern = makeExecutable(cwd, name);
+      const env = shellEnv(cwd);
+      const prefix = `/bin/bash -c '"$0" "$@"' `;
+      const options = { cwd, env, allowlist: [{ pattern }] };
+      const result = await evaluate(prefix + name + " ./job.sh", options);
+      expect(result.allowlistSatisfied).toBe(false);
+      expect(
+        await resolveAllowAlwaysPatternEntries({ cwd, env, segments: result.segments }),
+      ).toEqual([]);
+      expect((await evaluate(prefix + "./" + name + " ./job.sh", options)).allowlistSatisfied).toBe(
+        true,
+      );
+    },
+  );
 
   it.each(["/bin/bash", "/usr/bin/env"])(
     "does not delegate or save a program rule for a link to %s",

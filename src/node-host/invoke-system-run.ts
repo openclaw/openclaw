@@ -393,12 +393,17 @@ async function evaluateSystemRunPolicyPhase(
     agentExec?.strictInlineEval === true || cfg.tools?.exec?.strictInlineEval === true;
   const inspectionSegments = segmentsForInspection(segments);
   const plan = allowlistEvaluation.authorizationPlan;
+  const direct = !parsed.shellPayload ? segments[0]?.resolution?.execution : undefined;
   const inlineEvalHit = !strictInlineEval
     ? null
     : plan && !plan.ok && plan.inspection === "incomplete"
       ? "a shell command that could not be fully inspected"
       : (detectInlineEvalInSegments(segments) ??
-        (await detectResolvedInlineEval(parsed.argv, parsed)));
+        (await detectResolvedInlineEval(
+          parsed.argv,
+          parsed,
+          direct && direct.rawExecutable === parsed.argv[0] ? direct.resolvedRealPath : undefined,
+        )));
   const isWindows = process.platform === "win32";
   const cmdDetectionArgv = resolveShellWrapperTransportArgv(parsed.argv) ?? parsed.argv;
   const cmdBase = normalizeLowercaseStringOrEmpty(

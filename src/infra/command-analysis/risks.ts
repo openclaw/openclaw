@@ -107,6 +107,8 @@ function physicalShellAlias(argv: string[], real?: string) {
     : null;
 }
 
+export const ENV_LAUNCHERS = new Set(["env", "genv"]);
+
 export function* inspectInlineEvalArgv(
   argv: string[] | undefined | null,
   inspectPayload = false,
@@ -115,7 +117,11 @@ export function* inspectInlineEvalArgv(
   if (!Array.isArray(argv)) {
     return null;
   }
-  let words = physicalShellAlias(argv, lookup?.realPath) ?? argv;
+  const realPath = lookup?.realPath;
+  let words =
+    realPath && ENV_LAUNCHERS.has(normalizeExecutableToken(realPath))
+      ? argv.with(0, "env")
+      : (physicalShellAlias(argv, realPath) ?? argv);
   let remainingChars = MAX_COMMAND_EXPLANATION_SOURCE_CHARS;
   let remainingWords = MAX_COMMAND_EXPLANATION_NODES;
   let shellDepth = 0;
@@ -151,11 +157,17 @@ export function* inspectInlineEvalArgv(
     const normalizedExecutable = normalizeExecutableToken(words[0] ?? "");
     if (!POSIX_PARSEABLE_SHELL_WRAPPERS.has(normalizedExecutable)) {
       let carried: string[] | null;
-      if (lookup && launcher && normalizedExecutable === "env") {
-        const { prelude, uncertainCwd } = inspectEnvInvocation(words);
+      if (lookup && ENV_LAUNCHERS.has(normalizedExecutable)) {
+        const { prelude, uncertainCwd } = inspectEnvInvocation(
+          normalizedExecutable === "env" ? words : words.with(0, "env"),
+        );
         if (!prelude) {
           return uncertainCwd ? uncertain("<command>") : null;
         }
+        if (prelude.uncertainSplit) {
+          return uncertain("-S");
+        }
+        launcher = "external";
         changedCwd ||= uncertainCwd;
         changedPath ||= prelude.uncertainPath || prelude.assignmentKeys.includes("PATH");
         carried = prelude.splitArgv ?? words.slice(prelude.commandIndex);
@@ -201,6 +213,9 @@ export function* inspectInlineEvalArgv(
         launcher = "shell";
       }
       if (words !== payload) {
+        changedPath ||= payload
+          .slice(0, payload.length - words.length)
+          .some((word) => word.startsWith("PATH="));
         const literal = detectInterpreterInlineEvalArgv(payload);
         if (literal) {
           return literal;

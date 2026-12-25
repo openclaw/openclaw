@@ -2593,24 +2593,20 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       approvalsStore.saveExecApprovals(policy("full", "off", "deny", {}));
       const cwd = fixtureDir("forwarded-cwd-");
       fs.mkdirSync(path.join(cwd, "sub"));
+      fs.symlinkSync("/usr/bin/env", path.join(cwd, "forward"));
       fs.symlinkSync("/bin/echo", path.join(cwd, "runner"));
       fs.symlinkSync(process.execPath, path.join(cwd, "sub", "runner"));
-      const invoke = await runLocal({
-        cwd,
-        command: [
-          "/bin/sh",
-          "-c",
-          '"$0" "$@"',
-          "/usr/bin/env",
-          "-C",
-          "sub",
-          "./runner",
-          "-p",
-          "42",
-        ],
-      });
-      expect(invoke.runCommand).not.toHaveBeenCalled();
-      expectError(invoke.sendInvokeResult, "requires explicit approval in strictInlineEval mode");
+      const shell = ["/bin/sh", "-c", '"$0" "$@"'];
+      const change = ["/usr/bin/env", "-C", "sub"];
+      for (const prefix of [
+        [...shell, ...change],
+        [...change, ...shell],
+        ["./forward", "-C", "sub", ...shell],
+      ]) {
+        const invoke = await runLocal({ cwd, command: [...prefix, "./runner", "-p", "42"] });
+        expect(invoke.runCommand).not.toHaveBeenCalled();
+        expectError(invoke.sendInvokeResult, "requires explicit approval in strictInlineEval mode");
+      }
     },
   );
 
