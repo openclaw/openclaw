@@ -911,3 +911,30 @@ it.each(["stop", "route", "disconnect", "superseded", "replacement"] as const)(
     }
   },
 );
+
+it.each([null, "stop", "aborted"] as const)(
+  "anchors new speech outside a changing Talk progress group (terminal %s)",
+  async (terminal) => {
+    const { callbacks } = await start();
+    const runId = "talk-realtime-consult-42";
+    state.chatMessages = [
+      { role: "user", content: "Add the links.", __openclaw: { id: "voice:call:3" } },
+      {
+        role: "assistant",
+        content: "Checking.",
+        stopReason: "stop",
+        __openclaw: { id: "progress", runId, mirrorOrigin: "codex-app-server" },
+      },
+      terminal
+        ? {
+            role: "assistant",
+            content: "Here they are.",
+            stopReason: terminal,
+            __openclaw: { id: "answer", runId, runTerminal: true },
+          }
+        : { role: "toolResult", content: "Search", __openclaw: { id: "tool", runId } },
+    ];
+    callbacks.onTranscript?.({ role: "assistant", text: "Sure.", final: false });
+    expect(entries().at(-1)?.afterMessageId).toBe(terminal ? "answer" : "voice:call:3");
+  },
+);

@@ -1,11 +1,9 @@
 import { createMemo, untrack } from "solid-js";
-import { resolveMessageRole } from "../../../lib/chat/message-normalizer.ts";
 import { createParkedProjection } from "../../../lib/reactive/parked-projection.ts";
 import { projectPresentation } from "../../../lib/reactive/presentation.ts";
-import { assistantMessageCanOwnTurnActions } from "../chat-assistant-reply.ts";
+import { talkProgressRunId } from "../chat-assistant-reply.ts";
 import type { ChatAvatarProps } from "../chat-avatar-view.tsx";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
-import { isTalkConsultRun, transcriptRunId } from "../chat-thread-run-identity.ts";
 import type { RealtimeTalkConversationEntry } from "../talk/conversation-state.ts";
 import type { ChatThreadProps, ChatThreadState } from "./chat-thread-interactions.ts";
 import type { TranscriptRow } from "./chat-transcript-layout.ts";
@@ -46,23 +44,15 @@ export function placeTalkCaptions(
         continue;
       }
       let to = from;
-      const runId = transcriptRunId(result[from - 1]);
-      if (!isTalkConsultRun(runId)) {
+      const runId = talkProgressRunId(result[from - 1]);
+      if (!runId) {
         continue;
       }
       while (
         to > 0 &&
         persistedMessageEntryId(result[to - 1]) !== anchor &&
-        transcriptRunId(result[to - 1]) === runId
+        talkProgressRunId(result[to - 1]) === runId
       ) {
-        const previous = result[to - 1];
-        const role = resolveMessageRole(previous);
-        if (
-          role === "user" ||
-          (role === "assistant" && assistantMessageCanOwnTurnActions(previous))
-        ) {
-          break;
-        }
         to--;
       }
       if (to !== from) {

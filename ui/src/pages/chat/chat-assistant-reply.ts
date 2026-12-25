@@ -5,9 +5,11 @@ import {
 } from "../../../../src/shared/chat-message-content.js";
 import type { MessageGroup } from "../../lib/chat/chat-types.ts";
 import { extractTextCached } from "../../lib/chat/message-extract.ts";
+import { resolveMessageRole } from "../../lib/chat/message-normalizer.ts";
 import { isTalkTranscriptMessage } from "./chat-thread-item-identity.ts";
 import {
   isKeyedAssistantStreamFallbackMessage,
+  isTalkConsultRun,
   transcriptRunId,
 } from "./chat-thread-run-identity.ts";
 import { assistantGroupIsIndependentBoundary } from "./chat-turn-boundary.ts";
@@ -90,6 +92,21 @@ export function assistantMessageCanOwnTurnActions(message: unknown, explicitOnly
     return false;
   }
   return !explicitOnly || phase === "final_answer" || stopReason === "stop";
+}
+
+// A Talk progress row groups later tool updates. A caption anchored to that
+// row would move past each new update, both live and when saved.
+export function talkProgressRunId(message: unknown): string | undefined {
+  const runId = transcriptRunId(message);
+  if (!runId || !isTalkConsultRun(runId)) {
+    return undefined;
+  }
+  const role = resolveMessageRole(message);
+  return role === "user" ||
+    (role === "assistant" &&
+      (hasTerminalRunOutcome(message, runId) || assistantMessageCanOwnTurnActions(message)))
+    ? undefined
+    : runId;
 }
 
 export function hasTerminalRunOutcome(message: unknown, runId: string): boolean {

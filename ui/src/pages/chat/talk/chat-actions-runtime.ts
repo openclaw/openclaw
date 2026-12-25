@@ -4,6 +4,7 @@ import { loadSettings, patchSettings } from "../../../app/settings.ts";
 import { t } from "../../../i18n/index.ts";
 import { formatUiError, formatUiExternalText } from "../../../lib/format-error.ts";
 import type { GatewaySpeechPlayback } from "../../../lib/speech-playback.ts";
+import { talkProgressRunId } from "../chat-assistant-reply.ts";
 import type { ChatRealtimeState, stopChatRealtimeTalk } from "../chat-realtime.ts";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
 import { RealtimeTalkSelectedMicrophoneError } from "./capture.ts";
@@ -14,14 +15,21 @@ import { RealtimeTalkSession } from "./session.ts";
 import type { SplitTalkOptions } from "./split.ts";
 import { RealtimeTalkVoiceSelection } from "./voice-selection.ts";
 
-function latestSavedMessageId(messages: readonly unknown[]): string | null | undefined {
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
+function talkCaptionAnchor(messages: readonly unknown[]): string | null | undefined {
+  let end = messages.length;
+  const progress = talkProgressRunId(messages.at(-1));
+  if (progress) {
+    do {
+      end--;
+    } while (end > 0 && talkProgressRunId(messages[end - 1]) === progress);
+  }
+  for (let index = end - 1; index >= 0; index -= 1) {
     const id = persistedMessageEntryId(messages[index]);
     if (id) {
       return id;
     }
   }
-  return messages.length ? undefined : null;
+  return end ? undefined : null;
 }
 
 const talkStatusIsError = (state: ChatRealtimeState) =>
@@ -317,7 +325,7 @@ export async function startChatRealtimeSession(
                     itemId: `${itemPrefix}${entry.itemId}`,
                     order: entry.order === undefined ? undefined : orderOffset + entry.order,
                   }),
-              afterMessageId: latestSavedMessageId(state.chatMessages),
+              afterMessageId: talkCaptionAnchor(state.chatMessages),
             },
           ),
         });
