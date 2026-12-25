@@ -719,6 +719,8 @@ async function hasUnboundShellScript(command: string, cwd: string | undefined): 
 }
 export const UNSTABLE_SHELL_TARGET =
   "SYSTEM_RUN_DENIED: shell expansion can change which command or script runs";
+export const UNSTABLE_SCRIPT_OPERAND =
+  "SYSTEM_RUN_DENIED: approval requires a stable script operand";
 
 function hasUnstableShellTarget(argv: string[], firstExpansion?: number): boolean {
   return (
@@ -1106,7 +1108,7 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
     return {
       ok: false,
       ...(isNodeInterpreter(executable) ? { requiresReview: true } : {}),
-      message: "SYSTEM_RUN_DENIED: approval requires a stable script operand",
+      message: UNSTABLE_SCRIPT_OPERAND,
     };
   }
   return { ok: true, ...operand };

@@ -698,6 +698,21 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     expect(spawn).not.toHaveBeenCalled();
   });
 
+  it("explains how to retry a script refused for an expanding option", async () => {
+    fs.writeFileSync(path.join(root, "stable"), "true\n");
+    const denied = await makeTool("ask").execute("script-option", {
+      command: "bash -o * ./stable",
+    });
+    expect(denied.details).toMatchObject({ status: "failed", code: "SYSTEM_RUN_DENIED" });
+    expect(callGatewayTool).not.toHaveBeenCalled();
+    expect(spawn).not.toHaveBeenCalled();
+    expect(denied.content[0]).toMatchObject({
+      text: expect.stringMatching(
+        /No approval request was created[^\n]*explicit script path[^\n]*literal values/,
+      ),
+    });
+  });
+
   it("denies a cwd-changing command before approval and approves the workdir retry", async () => {
     const workdir = fs.realpathSync(root);
     const subdir = path.join(workdir, "sub");

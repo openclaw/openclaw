@@ -35,6 +35,7 @@ import {
   PROGRAM_SEARCH_DENIED,
   UNBOUND_INTERPRETER,
   resolveMutableShellStep,
+  UNSTABLE_SCRIPT_OPERAND,
   UNSTABLE_SHELL_TARGET,
   resolveSystemRunMutableFileOperandTarget,
   unwrapArgvForMutableOperand,
@@ -74,6 +75,9 @@ const APPROVAL_SHELL_PIPELINE_DENIED_MESSAGE =
 export function formatSystemRunBindingRecovery(message: string): string | undefined {
   if (message === UNSTABLE_SHELL_TARGET) {
     return "Retry with literal shell option values or an explicit script path.";
+  }
+  if (message === UNSTABLE_SCRIPT_OPERAND) {
+    return "Retry with an explicit script path and literal values for any preceding options.";
   }
   if (message === APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE) {
     return "Approval can bind only simple commands. Retry as separate simple commands, one call each if needed, without loops, conditionals, subshells, background jobs, `$VAR`, `$(...)` or backtick expansion, redirects or heredocs.";
@@ -286,7 +290,7 @@ export async function resolveMutableFileOperandSnapshot(params: {
   if (!filePath) {
     return {
       ok: false,
-      message: "SYSTEM_RUN_DENIED: approval requires a stable script operand",
+      message: UNSTABLE_SCRIPT_OPERAND,
     };
   }
   const result = await snapshotFileOperandAtPath({
@@ -575,7 +579,7 @@ async function prepareMutableFileBindingsForSegments(params: {
           ? APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE
           : extractShellWrapperInlineCommand(shell.argv) !== null
             ? UNSTABLE_SHELL_TARGET
-            : "SYSTEM_RUN_DENIED: approval requires a stable script operand";
+            : UNSTABLE_SCRIPT_OPERAND;
       return { ok: false, message };
     }
     const executableIndex = SHELL_BUILTIN_DISPATCHERS.has(effectiveArgv[0]?.trim() ?? "") ? 1 : 0;
