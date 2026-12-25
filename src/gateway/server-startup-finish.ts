@@ -461,6 +461,7 @@ export async function finishGatewayStartup(params: {
     startOpenClawIdPeopleEvents({
       clients,
       service: runtime.openclawIdService,
+      context: gatewayRequestContext,
       broadcastToConnIds,
       log,
     }),

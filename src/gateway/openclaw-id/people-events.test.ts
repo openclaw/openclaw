@@ -20,6 +20,7 @@ import { retireSessionControllerInput } from "../../sessions/session-controller.
 import { registerRpcSource } from "../../sessions/session-controller.rpc-sources.js";
 import { markReplyOperationExecutionStarted } from "../../sessions/session-controller.state.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import type { GatewayRequestContext } from "../server-methods/types.js";
 import { GatewayClientRegistry } from "../server/client-registry.js";
 import type { GatewayWsClient } from "../server/ws-types.js";
 import { applyMailboxMessage } from "./mailbox-reader.js";
@@ -35,17 +36,9 @@ function client(connId: string, peerKey?: string, scopes = ["operator.admin"]): 
   } as GatewayWsClient;
 }
 
-function personalAdmin(connId: string): GatewayWsClient {
-  return {
-    ...client(connId),
-    internal: { authenticatedOperator: true },
-    authenticatedUserProfile: { profileId: "pat" },
-  } as GatewayWsClient;
-}
-
-async function fixture(config = { enabled: true }) {
+async function fixture() {
   const claw = await linkedClaw();
-  const { service, effects, log } = serviceFor(claw.authority, config);
+  const { service, effects, log } = serviceFor(claw.authority);
   await service.linkStatus();
   const local = client("local");
   const owner = client("owner", claw.w1);
@@ -57,6 +50,7 @@ async function fixture(config = { enabled: true }) {
   const events = startOpenClawIdPeopleEvents({
     clients,
     service,
+    context: {} as GatewayRequestContext,
     broadcastToConnIds: broadcast,
     log,
   });
@@ -124,13 +118,6 @@ describe("OpenClaw ID People invalidations", () => {
     const readerAdded = h.next();
     h.clients.add(client("local-read", undefined, ["operator.read"]));
     await readerAdded;
-    const admin = personalAdmin("tailnet-admin");
-    const adminAdded = h.next();
-    h.clients.add(admin);
-    expect((await adminAdded).ids).toEqual(["local", "owner", "tailnet-admin"]);
-    const adminLeft = h.next();
-    h.clients.delete(admin);
-    await adminLeft;
     const run = h.next();
     notifyGatewayWorkMetricsChanged();
     expect(await run).toMatchObject({ payload: { activityOnly: true }, ids: ["local", "owner"] });
@@ -155,22 +142,6 @@ describe("OpenClaw ID People invalidations", () => {
     await h.claw.authority.submit(removal, "local_operator");
     expect(prepared()).toBe(false);
     expect((await changed).ids).toEqual(["local"]);
-  });
-
-  it("sends nothing to an admin on a personal sign-in while Labs is off", async () => {
-    const config = { enabled: true };
-    const h = await fixture(config);
-    const added = h.next();
-    h.clients.add(personalAdmin("tailnet-admin"));
-    expect((await added).ids).toContain("tailnet-admin");
-    h.broadcast.mockClear();
-    config.enabled = false;
-    notifyGatewayWorkMetricsChanged();
-    h.clients.add(client("another"));
-    await new Promise<void>((resolve) => {
-      setImmediate(resolve);
-    });
-    expect(h.broadcast).not.toHaveBeenCalled();
   });
 
   it("observes actual RPC input registration, execution start and settlement", async () => {

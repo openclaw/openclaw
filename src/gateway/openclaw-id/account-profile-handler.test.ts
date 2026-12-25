@@ -60,7 +60,7 @@ describe("verified account profile RPC boundary", () => {
       if (setup === "fails") {
         localSetup.mockRejectedValue(new Error("endpoint key is damaged"));
       } else if (setup === "ready") {
-        localSetup.mockResolvedValue({ upgradeOwner: undefined, signedIn: vi.fn(), run: vi.fn() });
+        localSetup.mockResolvedValue({ signedIn: vi.fn(), run: vi.fn() });
       }
       const call = async (params: Record<string, unknown>) => {
         const respond = vi.fn();

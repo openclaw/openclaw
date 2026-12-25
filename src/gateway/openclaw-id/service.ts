@@ -1396,6 +1396,17 @@ export function createOpenClawIdService(params: {
         ? formerPeopleProgress(record.formerPeople, record.client_trust)
         : null;
     },
+    async upgradeOwner() {
+      if (!enabled()) {
+        return null;
+      }
+      await selectProtocol();
+      if (v2) {
+        return null;
+      }
+      const { registeredOwner } = await import("./service-upgrade.js");
+      return registeredOwner((await getAuthority()).current()) ?? null;
+    },
     async localSetup() {
       const lifetime = authorityLifetime.signal;
       if (!enabled()) {

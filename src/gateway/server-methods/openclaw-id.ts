@@ -211,7 +211,7 @@ async function verifySetupAccount(
   setup: RemoteAccessSetup,
   action: SetupAction,
   params: Record<string, unknown>,
-  upgradeOwner: string | undefined,
+  upgradeOwner: string | null,
 ): Promise<OpenClawIdAccount | OpenClawIdSignInRefusal> {
   const held = verifyHeldOpenClawIdSignIn(opts, params.idToken);
   if ("ok" in held) {
@@ -220,11 +220,11 @@ async function verifySetupAccount(
   if (held.owner !== setup.profileId) {
     return { ok: false, code: "not_admin", detail: "this connection changed" };
   }
-  if (action === "setup_resume") {
-    return held.account;
-  }
   if (upgradeOwner && held.account.sub !== upgradeOwner) {
     throw new OpenClawIdSetupError("upgrade_account_mismatch");
+  }
+  if (action === "setup_resume") {
+    return held.account;
   }
   const existing = await existingProfileLink(held.owner, held.account.sub);
   if (existing && existing !== "linked") {
@@ -268,33 +268,40 @@ async function handleSetup(
   };
   const remote = setup.route === "personal_admin";
   try {
-    const flow = await service.localSetup();
     let input = params;
     let assertAccount = () => {};
-    if (flow && connection && remote) {
+    let account: OpenClawIdAccount | undefined;
+    let mayStage = true;
+    if (connection && remote) {
+      const upgradeOwner = await service.upgradeOwner();
       if (action === "setup_cancel") {
         const held = verifyHeldOpenClawIdSignIn(opts, params.idToken);
         if ("account" in held && held.owner === setup.profileId) {
-          flow.signedIn(connection, held.account);
+          account = held.account;
         }
+        mayStage = !upgradeOwner || account?.sub === upgradeOwner;
       } else {
         const linksUnchanged = captureResidentProfileLinks();
-        const account = await verifySetupAccount(opts, setup, action, params, flow.upgradeOwner);
-        if ("ok" in account) {
-          fail(account.code);
-          refuse(opts, account);
+        const verified = await verifySetupAccount(opts, setup, action, params, upgradeOwner);
+        if ("ok" in verified) {
+          fail(verified.code);
+          refuse(opts, verified);
           return;
         }
+        account = verified;
         assertAccount = () => {
           if (action !== "setup_resume" && !linksUnchanged()) {
             throw new OpenClawIdSetupError("profile_links_changed");
           }
         };
-        setup.assertCurrent();
-        flow.signedIn(connection, account);
       }
       const { idToken, ownerAccountId: _ownerAccountId, ...rest } = params;
       input = saves ? { ...rest, idToken } : rest;
+    }
+    const flow = mayStage ? await service.localSetup() : null;
+    if (flow && connection && account) {
+      setup.assertCurrent();
+      flow.signedIn(connection, account);
     }
     const request = readGatewayRequestMutationAuthority(opts);
     const result =

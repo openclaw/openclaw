@@ -6,6 +6,8 @@ import {
   prepareClawBinding,
   proveOwnership,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
+import { listDirectoryTreeStrict } from "../../infra/directory-walk.js";
+import { notifyGatewayWorkMetricsChanged } from "../../infra/gateway-work-metrics-events.js";
 import { stateTest } from "../../plugin-state/plugin-state-fixtures.test-support.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import {
@@ -22,9 +24,15 @@ import {
   setCanonicalUserProfileRole,
 } from "../../state/user-profile-writes.js";
 import { openclawIdHandlers } from "../server-methods/openclaw-id.js";
-import type { GatewayRequestHandlerOptions } from "../server-methods/types.js";
+import type {
+  GatewayRequestContext,
+  GatewayRequestHandlerOptions,
+} from "../server-methods/types.js";
+import { GatewayClientRegistry } from "../server/client-registry.js";
+import type { GatewayWsClient } from "../server/ws-types.js";
 import { readStoredClaw, writeStoredClaw } from "./claw-store.js";
 import { linkedClaw } from "./openclaw-id.test-support.js";
+import { startOpenClawIdPeopleEvents } from "./people-events.js";
 import { createOpenClawIdService } from "./service.js";
 
 const network = vi.hoisted(() => {
@@ -515,16 +523,28 @@ it("upgrades a v1 claw for the admin who owns it, but never approves people that
   }
 });
 
-it("refuses an upgrade by an admin whose OpenClaw ID doesn't own the claw", async ({
-  state: _state,
-}) => {
+it("refuses an upgrade by an admin whose OpenClaw ID doesn't own the claw", async ({ state }) => {
   sub = "account-other";
   const { service, call, signIn, address } = await startUpgrade();
+  const files = async () =>
+    (await listDirectoryTreeStrict(state.stateDir)).map((entry) => entry.relativePath);
   try {
-    const before = await readStoredClaw();
-    const key = { action: "setup_key", hostname: address, idToken: await signIn() };
-    expect(await call(key)).toMatchObject({ ok: false, code: "upgrade_account_mismatch" });
-    expect(await readStoredClaw()).toEqual(before);
+    const idToken = await signIn();
+    const localSetup = vi.spyOn(service, "localSetup");
+    const before = { claw: await readStoredClaw(), files: await files() };
+    const code = "upgrade_account_mismatch";
+    const binding = { bindingDigest: "x", enrollmentCode: "x" };
+    for (const params of [
+      { action: "setup_key", hostname: address },
+      { action: "setup_prepare", keys: {} },
+      { action: "setup_commit", ...binding },
+      { action: "setup_resume", ...binding },
+    ]) {
+      expect(await call({ ...params, idToken })).toMatchObject({ ok: false, code });
+    }
+    expect(await call({ action: "setup_cancel", idToken })).toMatchObject({ ok: false });
+    expect(localSetup).not.toHaveBeenCalled();
+    expect({ claw: await readStoredClaw(), files: await files() }).toEqual(before);
   } finally {
     await service.stop();
   }
@@ -558,6 +578,54 @@ it.for(["someone else's profile", "their profile's other account"] as const)(
     }
   },
 );
+
+it("tells a remote admin only about list changes they can still read", async ({
+  state: _state,
+}) => {
+  const { service, client } = await startUpgrade();
+  const local = { ...client, connId: "local", internal: { isLocalClient: true } };
+  let runtime: object = config;
+  let changed = () => {};
+  vi.spyOn(service, "onPeopleChanged").mockImplementation((listener) => {
+    changed = listener;
+    return () => {};
+  });
+  const broadcast = vi.fn();
+  const events = startOpenClawIdPeopleEvents({
+    clients: new GatewayClientRegistry([client, local] as unknown as GatewayWsClient[]),
+    service,
+    context: {
+      getRuntimeConfig: () => runtime,
+      getClientConnIds: (match: (value: unknown) => boolean) =>
+        new Set(match(client) ? ["person"] : []),
+    } as unknown as GatewayRequestContext,
+    broadcastToConnIds: broadcast,
+    log: { warn: vi.fn() },
+  });
+  const recipients = async (notify: () => void) => {
+    broadcast.mockClear();
+    notify();
+    await vi.waitFor(() => expect(broadcast).toHaveBeenCalledOnce());
+    return [...broadcast.mock.calls[0]![2]];
+  };
+  try {
+    expect(await recipients(() => changed())).toEqual(["person", "local"]);
+    expect(await recipients(notifyGatewayWorkMetricsChanged)).toEqual(["local"]);
+    const { roles } = config.gateway;
+    runtime = {
+      gateway: {
+        ...config.gateway,
+        roles: { ...roles, definitions: { ...roles.definitions, admin: roles.definitions.reader } },
+      },
+    };
+    expect(await recipients(() => changed())).toEqual(["local"]);
+    runtime = { gateway: { ...config.gateway, openclawId: { enabled: false } } };
+    expect(await recipients(() => changed())).toEqual(["local"]);
+  } finally {
+    events.stop();
+    await service.stop();
+  }
+});
 
 it("hides and refuses an upgrade for members, shared credentials and the tunnel", async ({
   state: _state,

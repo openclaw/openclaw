@@ -168,7 +168,6 @@ export function createProductionSetup(
       return null;
     },
     api: {
-      upgradeOwner: upgrade?.accountId,
       signedIn(connection: AbortSignal, { sub, exp }: OpenClawIdAccount) {
         accounts.set(connection, { sub, exp });
       },
