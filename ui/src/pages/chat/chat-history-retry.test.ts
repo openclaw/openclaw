@@ -1740,6 +1740,293 @@ describe("shared chat history transient recovery", () => {
   });
 
   it.each([
+    "immediate",
+    "changed run",
+    "missing run",
+    "paged",
+    "cursor replacement",
+    "omitted",
+    "paged omission",
+    "unsettled",
+    "ordinary partial",
+    "other session",
+    "other active run",
+    "changed branch",
+  ] as const)("distinguishes a replaced persisted final from an omission (%s)", async (kind) => {
+    const { state, history, socket, reply, reads } = await activeHistory();
+    const prompt = (id: string, seq: number) => ({
+      role: "user",
+      content: id,
+      __openclaw: { id, seq },
+    });
+    const answer = (id: string, seq: number, content: string, runId: string) => ({
+      role: "assistant",
+      content,
+      stopReason: "stop",
+      __openclaw: { id, seq, runId },
+    });
+    const prefix = [prompt("Pier?", 1), answer("pier", 2, "North pier", "pier-run")];
+    const friday = prompt("Friday", 3);
+    const live = answer("ferry-answer", 4, "7:30", "travel-update");
+    const weekend = [prompt("Saturday", 3), answer("weekend-answer", 4, "8:15", "weekend")];
+    state.chatMessages = [...prefix, friday];
+    state.chatRunId = "travel-update";
+    const cursor = kind === "cursor replacement";
+    if (cursor) {
+      setChatHistoryCursor(state, "old");
+    }
+    const loading = loadChatHistory(state, { deferBranches: true });
+    if (cursor) {
+      socket.emitMessage(gatewaySuccessFrame(history()[0].id, { kind: "reset" }));
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    const run = { sessionKey: "main", runId: "travel-update" };
+    handleChatGatewayEvent(state, { ...run, state: "delta", seq: 1, deltaText: "7:" });
+    const immediate = kind === "immediate";
+    if (!immediate) {
+      await vi.advanceTimersByTimeAsync(31_000);
+      reply(history()[Number(cursor)].id, []);
+      await vi.advanceTimersByTimeAsync(12_500);
+    }
+    const unsettled = kind === "unsettled";
+    if (!unsettled) {
+      handleChatGatewayEvent(state, { ...run, state: "final", seq: 2, message: live });
+    }
+    await vi.advanceTimersByTimeAsync(immediate ? 15_000 : 18_400);
+    if (!immediate) {
+      await loading;
+      expect(getChatHistoryLoadState(state).phase).toBe(cursor || unsettled ? "failed" : "idle");
+      await vi.advanceTimersByTimeAsync(2_800);
+    }
+    const original = unsettled
+      ? [...prefix, friday]
+      : [...prefix, friday, expect.objectContaining(live)];
+    expect(state.chatMessages).toEqual(original);
+    if (kind === "changed branch") {
+      state.chatDisplayedLeafEntryId = "another";
+    }
+    const target = history().at(-1)!;
+    expect(target.params).toMatchObject({ limit: 80 });
+    expect(target.params).not.toHaveProperty("cursor");
+    const paged = kind === "paged" || kind === "ordinary partial" || kind === "paged omission";
+    const omitted = kind === "omitted";
+    const messages =
+      kind === "paged omission"
+        ? [friday]
+        : paged
+          ? weekend
+          : omitted
+            ? [...prefix, friday]
+            : [...prefix, ...weekend];
+    socket.emitMessage(
+      gatewaySuccessFrame(target.id, {
+        sessionInfo: {
+          key: "main",
+          sessionId: kind === "other session" ? "other" : "s",
+          status: kind === "other active run" ? "running" : "done",
+          hasActiveRun: kind === "other active run",
+          ...(kind === "missing run" ? {} : { lastRunId: omitted ? "pier-run" : "weekend" }),
+        },
+        messages,
+        windowReset: !cursor && kind !== "ordinary partial",
+        deltaCursor: "updated",
+        ...(paged
+          ? { hasMore: true, totalMessages: 4, nextOffset: 2, olderCursor: "older" }
+          : { completeSnapshot: true, hasMore: false }),
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.dynamicImportSettled();
+    await loading;
+    const ignored = [
+      "unsettled",
+      "paged omission",
+      "ordinary partial",
+      "other session",
+      "other active run",
+      "changed branch",
+    ].includes(kind);
+    expect(state.chatMessages).toEqual(ignored || omitted ? original : messages);
+    if (unsettled) {
+      expect(getChatHistoryLoadState(state).phase).toBe("failed");
+      expect(state.chatRunId).toBe("travel-update");
+    }
+    expect(state.chatHistoryCursor?.cursor).toBe(ignored ? undefined : "updated");
+    if (kind === "paged") {
+      expect(state.chatHistoryPagination).toMatchObject({ hasMore: true, olderCursor: "older" });
+    }
+    expect(history()).toHaveLength(1 + Number(cursor) + Number(!immediate));
+    expect(reads().some(({ method }) => method === "chat.send")).toBe(false);
+  });
+
+  it.each([
+    ["window", "immediate", true],
+    ["window", "changed run", true],
+    ["window", "missing run", true],
+    ["window", "no session info", true],
+    ["window", "missing messages", false],
+    ["window", "active run", false],
+    ["window", "after deadline", true],
+    ["window", "live during read", true],
+    ["cursor", "immediate", true],
+    ["cursor", "changed run", true],
+    ["cursor", "missing run", true],
+    ["local reset", "changed run", true],
+    ["ordinary", "partial", false],
+    ["cursor", "partial", false],
+    ["ordinary", "changed run", false],
+    ["ordinary", "missing run", false],
+    ["window", "foreign session", false],
+    ["cursor", "foreign session", false],
+    ["window", "changed cursor", false],
+    ["window", "new reader", false],
+    ["window", "new turn", false],
+    ["window", "new connection", false],
+    ["window", "changed leaf", false],
+    ["window", "hidden", false],
+    ["window", "disposed", false],
+  ] as const)(
+    "reconciles a rewound transcript without the old turn receipt (%s, %s)",
+    async (source, scenario, accepted) => {
+      const { state, history, finish, socket, reply, reads } = await activeHistory();
+      const earlier = { role: "user", content: "Earlier", __openclaw: { id: "prior", seq: 1 } };
+      const obsolete = {
+        role: "assistant",
+        content: "Obsolete",
+        __openclaw: { id: "old", seq: 3 },
+      };
+      state.chatMessages = [earlier];
+      const prior = getChatSessionProjection(state);
+      const held = reduceSessionProjection(prior, {
+        type: "messagePersisted",
+        message: obsolete,
+        scope: prior.scope,
+      });
+      publishChatSessionProjection(state, held);
+      state.chatMessages = [...held.messages];
+      expect(state.chatMessages).toEqual([earlier, obsolete]);
+      const cursor = source === "cursor";
+      const local = source === "local reset";
+      if (cursor) {
+        setChatHistoryCursor(state, "rejected");
+      } else if (local) {
+        chatHistoryRequests(state).windowReset = { isCurrent: () => true };
+      }
+      const loading = loadChatHistory(state, { deferBranches: true });
+      if (cursor) {
+        expect(history()[0].params.cursor).toBe("rejected");
+        socket.emitMessage(gatewaySuccessFrame(history()[0].id, { kind: "reset" }));
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      const immediate = scenario === "immediate";
+      if (!immediate) {
+        await vi.advanceTimersByTimeAsync(31_000);
+        reply(history()[cursor ? 1 : 0].id, []);
+      }
+      const target = history().at(-1)!;
+      expect(target.params.cursor).toBeUndefined();
+      const during = {
+        role: "assistant",
+        content: "Newer",
+        __openclaw: { id: "newer", seq: 4, runId: "another" },
+      };
+      if (scenario === "live during read") {
+        const current = getChatSessionProjection(state);
+        publishChatSessionProjection(
+          state,
+          reduceSessionProjection(current, {
+            type: "messagePersisted",
+            message: during,
+            scope: current.scope,
+          }),
+        );
+        expect(state.chatMessages).toContainEqual(during);
+      }
+      if (scenario !== "after deadline") {
+        finish();
+      }
+      if (!immediate) {
+        await vi.advanceTimersByTimeAsync(29_125);
+        await loading;
+        expect(getChatHistoryLoadState(state).phase).toBe(
+          cursor || local || scenario === "after deadline" ? "failed" : "idle",
+        );
+      }
+      if (scenario === "after deadline") {
+        finish();
+      }
+      if (immediate || scenario === "after deadline") {
+        await vi.advanceTimersByTimeAsync(15_000);
+      }
+      expect(state.chatMessages.at(-1)).toMatchObject({ content: "Live" });
+      if (scenario === "changed cursor") {
+        setChatHistoryCursor(state, "newer");
+      } else if (scenario === "new turn") {
+        state.chatRunId = "next";
+      } else if (scenario === "new connection") {
+        state.connectionEpoch++;
+      } else if (scenario === "changed leaf") {
+        state.chatDisplayedLeafEntryId = "other";
+      } else if (scenario === "hidden" || scenario === "disposed") {
+        retireChatHistoryRead(state, scenario === "hidden");
+      } else if (scenario === "new reader") {
+        const newer = loadChatHistory(state, { deferBranches: true });
+        reply(history().at(-1)!.id, [earlier]);
+        await newer;
+      }
+      const previous = state.chatMessages;
+      const previousCursor = state.chatHistoryCursor;
+      const replacement = {
+        role: "assistant",
+        content: "Restored",
+        stopReason: "stop",
+        __openclaw: { id: "restored", seq: 2, runId: "previous" },
+      };
+      socket.emitMessage(
+        gatewaySuccessFrame(target.id, {
+          sessionId: scenario === "foreign session" ? "foreign" : "s",
+          sessionInfo:
+            scenario === "no session info"
+              ? undefined
+              : {
+                  key: "main",
+                  sessionId: scenario === "foreign session" ? "foreign" : "s",
+                  status: scenario === "active run" ? "running" : "done",
+                  hasActiveRun: scenario === "active run",
+                  ...(scenario === "missing run" ? {} : { lastRunId: "previous" }),
+                },
+          messages: scenario === "missing messages" ? undefined : [earlier, replacement],
+          windowReset: source === "window",
+          ...(scenario === "partial"
+            ? { hasMore: true, olderCursor: "older" }
+            : { completeSnapshot: true, hasMore: false }),
+          deltaCursor: "rewound",
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.dynamicImportSettled();
+      await loading;
+      if (accepted) {
+        expect(state.chatMessages).toEqual([
+          earlier,
+          replacement,
+          ...(scenario === "live during read" ? [during] : []),
+          expect.objectContaining({ content: "Live" }),
+        ]);
+        expect(state.chatHistoryCursor?.cursor).toBe("rewound");
+        expect(getChatHistoryLoadState(state).phase).toBe("committed");
+      } else {
+        expect(state.chatMessages).toBe(previous);
+        expect(state.chatHistoryCursor).toBe(previousCursor);
+      }
+      expect(history()).toHaveLength(
+        1 + Number(cursor) + Number(!immediate) + Number(scenario === "new reader"),
+      );
+      expect(reads().some(({ method }) => method === "chat.send")).toBe(false);
+    },
+  );
+
+  it.each([
     "before",
     "after",
     "paged",

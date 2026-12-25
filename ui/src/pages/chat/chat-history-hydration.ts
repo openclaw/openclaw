@@ -125,6 +125,43 @@ function confirmsCompletedTurn(
   return last ? last === runId : hasCompletedReply(result.messages, runId, isHistoryCursor(result));
 }
 
+function acceptsHistoryReplacement(
+  page: ChatHistoryResult,
+  sessionId: string,
+  runId: string,
+  live: unknown,
+) {
+  const info = page.sessionInfo;
+  return (
+    historySessionId(page) === sessionId &&
+    Array.isArray(page.messages) &&
+    !page.inFlightRun &&
+    !info?.hasActiveRun &&
+    !info?.activeRunIds?.length &&
+    (!info || !isSessionRunStateActive(info)) &&
+    (!info?.lastRunId || info.lastRunId === runId || !hasCompletedReply(page.messages, runId)) &&
+    (!resolveChatHistoryPagination(page).hasMore ||
+      (page.windowReset && replacesPersistedReply(page.messages, live)))
+  );
+}
+
+function replacesPersistedReply(messages: unknown[], live: unknown) {
+  const prior = readSessionMessageIdentity(live);
+  if (!prior?.id || prior.isImported || prior.sequence === null) {
+    return false;
+  }
+  return messages.some((message) => {
+    const saved = readSessionMessageIdentity(message);
+    return (
+      saved?.role === "assistant" &&
+      !saved.isImported &&
+      saved.sequence === prior.sequence &&
+      saved.id &&
+      saved.id !== prior.id
+    );
+  });
+}
+
 function captureInputs(state: ChatHistoryHost) {
   const view = getChatPendingInputs(state);
   const request = view?.request;
@@ -197,7 +234,10 @@ export async function hydrateChatHistory(
       (!client.offlineRecoveryRetired && client.recoveryScope === recoveryScope)) &&
     acceptsHistoryResult(state, ownership);
   const readRuns = () => readRunProjections(state, sessionKey, requestAgentId);
-  const previousRunProjections = readRuns();
+  const atRead = getChatSessionProjection(
+    state,
+    readChatSessionProjectionScope(state, { sessionKey, agentId: requestAgentId }),
+  );
   const previousRunId = state.chatRunId;
   const currentTurn = !startup
     ? captureChatHistoryRun(state, isCurrent, completedRunId)
@@ -519,7 +559,7 @@ export async function hydrateChatHistory(
       applyHistoryRun(
         state,
         runResponse,
-        [previousRunProjections, runProjectionsBeforeApply, currentRunProjections],
+        [atRead.runs, runProjectionsBeforeApply, currentRunProjections],
         resetStream,
         applyStream,
         observedRunActivity,
@@ -632,9 +672,11 @@ export async function hydrateChatHistory(
     const nextDisplayedLeafEntryId = hasActiveLeafEntryId
       ? res.sessionInfo?.activeLeafEntryId?.trim() || null
       : (previousDisplayedLeafEntryId ?? null);
+    const resetBoundary =
+      beforeReset ?? (res.windowReset || requests.windowReset?.isCurrent() ? atRead : undefined);
     const held = prepareHeldHistory?.(state, res, {
       heldSession,
-      beforeReset,
+      beforeReset: resetBoundary,
       nextSessionId,
       nextDisplayedLeafEntryId,
       previousMessages: previousTerminalMessages,
@@ -650,13 +692,22 @@ export async function hydrateChatHistory(
       ...(hasActiveLeafEntryId ? { activeLeafEntryId: nextDisplayedLeafEntryId } : {}),
     });
     state.chatSubmissions?.observeInitialSession(sessionKey, client, nextSessionId);
+    const visible = held?.visibility() ?? isVisibleChatHistoryMessage;
+    const adoptsFinal =
+      turn &&
+      resetBoundary &&
+      (res.windowReset || !nextPagination.hasMore) &&
+      ((res.windowReset && hasCompletedReply(messages, turn.runId)) ||
+        replacesPersistedReply(visibleMessages, runProjectionsBeforeApply[turn.runId]?.message));
     const historyProjection = reduceChatSessionProjection(
       state,
       {
         type: "snapshotLoaded",
         messages: authoritativeMessages,
         options: {
-          shouldIncludeMessage: held?.visibility() ?? isVisibleChatHistoryMessage,
+          shouldIncludeMessage: adoptsFinal
+            ? (message) => !isLiveTerminalForRun(message, turn.runId) && visible(message)
+            : visible,
         },
       },
       {
@@ -785,20 +836,31 @@ export async function hydrateChatHistory(
               return;
             }
             const page = isHistoryCursor(result) && result.kind === "reset" ? undefined : result;
-            if (
-              page
-                ? (beforeReset && isHistoryCursor(page)) ||
-                  !confirmsCompletedTurn(page, timedOutTurn.sessionId, timedOutTurn.runId)
-                : !beforeCursorRead || beforeReset
-            ) {
+            const replacement =
+              page && !isHistoryCursor(page) && (page.windowReset || requiredReset);
+            const { sessionId, runId } = timedOutTurn;
+            const current = timedOutTurn.isCurrent();
+            if (!current && !settled()) {
               return;
             }
-            if (!timedOutTurn.isCurrent()) {
-              if (!settled()) {
+            if (page) {
+              if (beforeReset && isHistoryCursor(page)) {
                 return;
               }
-              if (page && !isHistoryCursor(page) && page.windowReset) {
-                beforeReset ??= getChatSessionProjection(state);
+              if (
+                !confirmsCompletedTurn(page, sessionId, runId) &&
+                (current ||
+                  !replacement ||
+                  !acceptsHistoryReplacement(page, sessionId, runId, readRuns()[runId]?.message))
+              ) {
+                return;
+              }
+            } else if (!beforeCursorRead || beforeReset) {
+              return;
+            }
+            if (!current) {
+              if (replacement) {
+                beforeReset ??= atRead;
               } else if (page && !requiredReset) {
                 const { view } = inputSnapshot;
                 const hasRows = page.pendingInputs?.items.length;
