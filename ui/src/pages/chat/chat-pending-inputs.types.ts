@@ -1,4 +1,7 @@
-import type { ChatPendingInputsPage } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import type {
+  ChatInputReceipts,
+  ChatPendingInputsPage,
+} from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 
 export type ChatPendingInputAction =
@@ -10,8 +13,11 @@ export type PendingInputRequest = {
   kind: "navigation" | "refresh" | "discovery";
   refreshAfterRequest?: boolean;
   accepted?: Pick<ChatPendingInputView, "page" | "queuedInputs">;
-  consumed?: Set<string>;
-  settledQueue?: ChatPendingInputView["queuedInputs"];
+  observeHistory?: (
+    page: ChatPendingInputsPage,
+    options: { receipts?: ChatInputReceipts; queriedRunIds?: readonly string[]; merge?: boolean },
+    queued: ChatPendingInputView["queuedInputs"],
+  ) => void;
   client: GatewayBrowserClient;
   connectionEpoch: number;
 };

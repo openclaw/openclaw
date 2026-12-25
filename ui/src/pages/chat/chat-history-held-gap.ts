@@ -1,4 +1,6 @@
 import { asSafeIntegerInRange } from "@openclaw/normalization-core/number-coercion";
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { findUniqueSnapshotTerminalMatch } from "../../../../packages/gateway-client/src/session-projection-final-identity.js";
 import {
   readSessionMessageIdentity,
@@ -11,6 +13,7 @@ import {
   nativeHistoryMessageSourceId,
   prependUniqueNativeMessages,
 } from "../../lib/chat/history-message-identity.ts";
+import { extractText } from "../../lib/chat/message-extract.ts";
 import {
   isVisibleChatHistoryMessage,
   visibleChatHistoryMessages,
@@ -36,21 +39,26 @@ import {
 import {
   reconcileNativeToolPreambles,
   persistedCurrentToolStreamIds,
+  prunePersistedToolStreamMessages,
 } from "./chat-history-tool-reconciliation.ts";
 import { isChatRunRecoveryStatus, reconcileChatRunStartup } from "./chat-run-startup.ts";
 import type { ChatHistoryHost, ChatState } from "./chat-state-contract.ts";
 import { getChatSessionProjection, publishChatSessionProjectionMessages } from "./history-merge.ts";
-import { retainPersistedStreamPrefix } from "./stream-causal-boundary.ts";
+import { lastUserMessageIndex, retainPersistedStreamPrefix } from "./stream-causal-boundary.ts";
 import {
-  historyReplacedVisibleStream,
+  hasAssistantStreamPartReplacement,
   visibleAssistantStreamParts,
   visibleCurrentAssistantStreamTail,
 } from "./stream-reconciliation.ts";
-import {
-  prunePersistedAssistantStreamSegments,
-  prunePersistedToolStreamMessages,
-} from "./stream-segment-pruning.ts";
+import { prunePersistedAssistantStreamSegments } from "./stream-segment-pruning.ts";
 import { resetToolStream } from "./tool-stream-state.ts";
+
+export function pruneReplacedHistoryTools(state: ChatHistoryHost) {
+  const retained = state.toolStreamOrder.filter(
+    (id) => state.toolStreamById.get(id)?.retainedAfterSend,
+  );
+  prunePersistedToolStreamMessages(state, new Set(retained));
+}
 
 export function prepareHeldHistory(
   state: ChatHistoryHost,
@@ -101,6 +109,39 @@ export function prepareHeldHistory(
         : isVisibleChatHistoryMessage,
     reconcileStream: () => reconcileHistoryStream(state, res, retainsTranscriptIdentity),
   };
+}
+
+function hasVisibleAssistantMessageAfterUser(
+  messages: unknown[],
+  isHiddenAssistantMessage: ReturnType<typeof historyStreamVisibility>["isHiddenAssistantMessage"],
+): boolean {
+  const startIndex = lastUserMessageIndex(messages) + 1;
+  return messages.slice(startIndex).some((message) => {
+    const role = normalizeLowercaseStringOrEmpty(asNullableRecord(message)?.role);
+    if (role !== "assistant" || isHiddenAssistantMessage(message)) {
+      return false;
+    }
+    return Boolean(extractText(message)?.trim());
+  });
+}
+
+export function historyReplacedVisibleStream(
+  messages: unknown[],
+  parts: ReturnType<typeof visibleAssistantStreamParts>,
+  opts: Pick<
+    ReturnType<typeof historyStreamVisibility>,
+    "isHiddenAssistantMessage" | "persistCommentary"
+  >,
+): boolean {
+  const required = opts.persistCommentary ? parts : parts.filter((part) => !part.itemId);
+  return (
+    parts.length > 0 &&
+    (required.length > 0 ||
+      hasVisibleAssistantMessageAfterUser(messages, opts.isHiddenAssistantMessage)) &&
+    required.every((part) =>
+      hasAssistantStreamPartReplacement(messages, part, opts.isHiddenAssistantMessage),
+    )
+  );
 }
 
 function reconcileHistoryStream(

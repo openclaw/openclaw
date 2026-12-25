@@ -128,6 +128,65 @@ export async function executePendingInputAction(
   }
 }
 
+type ObservedPendingInputs = {
+  consumed?: Set<string>;
+  cancelled?: Map<string, ChatPendingInputsPage["items"][number]>;
+  settledQueue?: ChatPendingInputView["queuedInputs"];
+};
+
+function settlePendingPage(
+  { consumed, cancelled }: ObservedPendingInputs,
+  pending: ChatPendingInputsPage | undefined,
+  receipts: ChatInputReceipts | undefined,
+) {
+  if (!pending || (!consumed && !cancelled)) {
+    return { pending, receipts };
+  }
+  const stale = new Set<string>();
+  const items: ChatPendingInputsPage["items"] = [];
+  for (const item of pending.items) {
+    const removed = item.state === "queued" && item.runId && consumed?.has(item.runId);
+    const match = item.state === "queued" && cancelled?.get(item.id);
+    if (item.queued && (removed || match)) {
+      stale.add(item.id);
+    }
+    if (removed) {
+      continue;
+    }
+    if (!match) {
+      items.push(item);
+    } else if (match.state === "cancelled") {
+      items.push(match);
+    } else {
+      const { id, runId, acceptedAt, message } = item;
+      items.push({ id, runId, acceptedAt, message, state: "cancelled" });
+    }
+  }
+  const byRun =
+    cancelled && new Map(Array.from(cancelled.values(), (item) => [item.runId, item.id]));
+  const confirmed = byRun
+    ? receipts?.map<ChatInputReceipts[number]>((receipt) => {
+        const id = receipt.state === "pending" && receipt.queued && byRun.get(receipt.runId);
+        if (!id) {
+          return receipt;
+        }
+        stale.add(id);
+        return { runId: receipt.runId, state: "pending", cancelled: true };
+      })
+    : receipts;
+  const removed = pending.items.length - items.length;
+  const count = pending.queuedCount;
+  return {
+    pending: {
+      ...pending,
+      items,
+      total: pending.total - removed,
+      queuedCount: count === undefined ? count : Math.max(0, count - stale.size),
+    },
+    receipts: confirmed,
+  };
+}
+
 export async function fetchPendingInputPage(
   state: ChatState,
   view: ChatPendingInputView,
@@ -145,6 +204,33 @@ export async function fetchPendingInputPage(
     }
     return;
   }
+  const observed: ObservedPendingInputs = {};
+  request.observeHistory = (displayPage, options, queued) => {
+    const { receipts, merge } = options;
+    for (const receipt of receipts ?? []) {
+      if (!merge && !options.queriedRunIds?.includes(receipt.runId)) {
+        continue;
+      }
+      if (receipt.state === "consumed") {
+        (observed.consumed ??= new Set()).add(receipt.runId);
+      } else if (receipt.cancelled && request.kind === "navigation") {
+        const item = view.queuedInputs.find((input) => input.runId === receipt.runId);
+        if (item) {
+          (observed.cancelled ??= new Map()).set(item.id, item);
+        }
+      }
+    }
+    if (request.kind === "navigation") {
+      for (const row of displayPage.items) {
+        if (row.state === "cancelled") {
+          (observed.cancelled ??= new Map()).set(row.id, row);
+        }
+      }
+    }
+    if (merge && !displayPage.items.some((item) => item.queued)) {
+      observed.settledQueue = queued;
+    }
+  };
   while (current()) {
     const queuedAtRequest = view.queuedInputs;
     const inputRunIds = readChatInputRunIds(state);
@@ -163,31 +249,18 @@ export async function fetchPendingInputPage(
     if (!current() || result.sessionId !== view.sessionId) {
       return;
     }
-    const consumed = request.consumed;
-    let pending = result.pendingInputs;
-    if (consumed && pending) {
-      let queuedCount = pending.queuedCount;
-      const items = pending.items.filter((item) => {
-        if (item.state !== "queued" || !item.runId || !consumed.has(item.runId)) {
-          return true;
-        }
-        if (item.queued && queuedCount) {
-          queuedCount--;
-        }
-        return false;
-      });
-      const removed = pending.items.length - items.length;
-      if (removed) {
-        pending = { ...pending, items, total: pending.total - removed, queuedCount };
-      }
-    }
-    const page = reconcilePendingInputPage(state, pending, result.inputReceipts);
-    if (view.queuedInputs === queuedAtRequest || view.queuedInputs === request.settledQueue) {
+    const { pending, receipts } = settlePendingPage(
+      observed,
+      result.pendingInputs,
+      result.inputReceipts,
+    );
+    const page = reconcilePendingInputPage(state, pending, receipts);
+    if (view.queuedInputs === queuedAtRequest || view.queuedInputs === observed.settledQueue) {
       view.queuedInputs = reconcileQueuedInputs(
         state,
         view.queuedInputs,
         page,
-        result.inputReceipts,
+        receipts,
         inputRunIds,
       );
       view.queuedCount = page.queuedCount ?? view.queuedCount;
@@ -214,16 +287,24 @@ export async function fetchPendingInputPage(
 
 export async function restoreOwnCancelledInputs(
   state: ChatState,
-  current: () => boolean,
+  ownsRequest: () => boolean,
+  sessionKey: string,
+  sessionId: ChatState["currentSessionId"],
+  agentId: string | undefined,
 ): Promise<void> {
+  const current = () =>
+    ownsRequest() &&
+    state.sessionKey === sessionKey &&
+    state.currentSessionId === sessionId &&
+    resolveUiSelectedSessionAgentId(state) === agentId;
+  if (!current() || !state.client) {
+    return;
+  }
   try {
-    const result = await state.client!.request<{
+    const result = await state.client.request<{
       sessionId?: string;
       pendingInputs: ChatPendingInputsPage;
-    }>("chat.pendingInputs.own", {
-      sessionKey: state.sessionKey,
-      agentId: resolveUiSelectedSessionAgentId(state),
-    });
+    }>("chat.pendingInputs.own", { sessionKey, agentId });
     if (!current()) {
       return;
     }

@@ -75,7 +75,6 @@ import {
 } from "./history-merge.ts";
 import { applySessionMessagePayload } from "./session-message-apply.ts";
 import { readChatHistoryCursor, readChatHistoryState } from "./session-message-cache.ts";
-import { prunePersistedToolStreamMessages } from "./stream-segment-pruning.ts";
 import {
   isLiveTerminalForRun,
   reconcileAuthoritativeTerminalHistory,
@@ -148,13 +147,12 @@ function captureInputs(state: ChatHistoryHost) {
       issued = snapshot(true);
     },
     partial: (result: ChatHistoryResult | ChatHistoryDeltaResult, ids: string[]) => {
-      const confirmed = (includeCancelled = false) =>
-        result.inputReceipts?.filter(
-          (input) =>
-            (input.state === "consumed" || (includeCancelled && input.cancelled)) &&
-            ids.includes(input.runId),
-        );
-      const receipts = owned() ? confirmed() : undefined;
+      const confirmed = owned()
+        ? result.inputReceipts?.filter(
+            (input) => (input.state === "consumed" || input.cancelled) && ids.includes(input.runId),
+          )
+        : undefined;
+      const receipts = confirmed?.filter((input) => input.state === "consumed");
       return {
         receipts,
         apply(commit?: "foreground" | "recovered") {
@@ -163,34 +161,29 @@ function captureInputs(state: ChatHistoryHost) {
           }
           const current = issued?.();
           const page = current ? result.pendingInputs : undefined;
-          const navigating =
-            view?.request?.kind === "navigation" && page?.items.some((input) => input.queued);
+          const navigating = current && view?.request?.kind === "navigation";
           const items = page?.items.filter(
             (input) => input.queued || (navigating && input.state === "cancelled"),
           );
-          const pending = (key: "id" | "runId", value: string) =>
-            view?.page.items.some((item) => item.state === "queued" && item[key] === value) ||
-            (view?.before === undefined && view?.queuedInputs.some((item) => item[key] === value));
-          if (
-            !navigating &&
-            (commit || current) &&
-            view &&
-            ((commit === "foreground" && view.before !== undefined) ||
-              result.pendingInputs?.items.some(
-                (row) => row.state === "cancelled" && pending("id", row.id),
+          if (view && !navigating && (commit || current)) {
+            const conflicts = (input: (typeof view.page.items)[number]) =>
+              input.state === "queued" &&
+              (result.pendingInputs?.items.some(
+                (row) => row.state === "cancelled" && row.id === input.id,
               ) ||
-              result.inputReceipts?.some(
-                (receipt) =>
-                  receipt.state === "pending" &&
-                  receipt.cancelled &&
-                  ids.includes(receipt.runId) &&
-                  pending("runId", receipt.runId),
-              ))
-          ) {
-            void requestPendingInputPage(state, view.before, "refresh");
+                confirmed?.some(
+                  (receipt) => receipt.state === "pending" && receipt.runId === input.runId,
+                ));
+            if (
+              (commit === "foreground" && view.before !== undefined) ||
+              view.page.items.some(conflicts) ||
+              (view.before === undefined && view.queuedInputs.some(conflicts))
+            ) {
+              void requestPendingInputPage(state, view.before, "refresh");
+            }
           }
           applyChatPendingInputs(state, page && items?.length ? { ...page, items } : undefined, {
-            receipts: navigating ? confirmed(true) : receipts,
+            receipts: navigating ? confirmed : receipts,
             merge: true,
           });
         },
@@ -481,14 +474,20 @@ export async function hydrateChatHistory(
     const {
       fillHeldHistoryGap,
       prepareHeldHistory,
-    }: Partial<typeof import("./chat-history-held-gap.ts")> =
-      !isHistoryCursor(response) &&
-      (heldSession ||
-        state.chatStream ||
-        state.chatStreamSegments.length ||
-        state.toolStreamOrder.length)
-        ? await loadHeldHistoryGap()
-        : {};
+      pruneReplacedHistoryTools,
+    }: Partial<typeof import("./chat-history-held-gap.ts")> = (
+      isHistoryCursor(response)
+        ? heldSession &&
+          physical &&
+          heldSession !== physical &&
+          state.toolStreamOrder.some((id) => state.toolStreamById.get(id)?.retainedAfterSend)
+        : heldSession ||
+          state.chatStream ||
+          state.chatStreamSegments.length ||
+          state.toolStreamOrder.length
+    )
+      ? await loadHeldHistoryGap()
+      : {};
     if (!isCurrent()) {
       return undefined;
     }
@@ -619,10 +618,7 @@ export async function hydrateChatHistory(
       });
     };
     if (previousSessionId && nextSessionId && previousSessionId !== nextSessionId) {
-      const retained = state.toolStreamOrder.filter(
-        (id) => state.toolStreamById.get(id)?.retainedAfterSend,
-      );
-      prunePersistedToolStreamMessages(state, new Set(retained));
+      pruneReplacedHistoryTools?.(state);
     }
     if (isHistoryCursor(response)) {
       if (!response.sessionInfo) {

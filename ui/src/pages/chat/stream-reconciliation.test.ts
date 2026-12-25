@@ -1,18 +1,18 @@
 import { expect, it } from "vitest";
-import { persistedCurrentToolStreamIds as persistedToolIds } from "./chat-history-tool-reconciliation.ts";
+import { historyReplacedVisibleStream } from "./chat-history-held-gap.ts";
+import {
+  persistedCurrentToolStreamIds as persistedToolIds,
+  prunePersistedToolStreamMessages as prunePersistedTools,
+} from "./chat-history-tool-reconciliation.ts";
 // @vitest-environment node
 import { nativeMessage } from "./chat-thread-fixtures.test-support.ts";
 import {
   appendTerminalAssistantMessage as appendTerminal,
-  historyReplacedVisibleStream,
   materializeVisibleStreamState,
   visibleAssistantStreamParts as visibleParts,
   visibleCurrentAssistantStreamTail as currentTail,
 } from "./stream-reconciliation.ts";
-import {
-  prunePersistedAssistantStreamSegments as prunePersistedAssistant,
-  prunePersistedToolStreamMessages as prunePersistedTools,
-} from "./stream-segment-pruning.ts";
+import { prunePersistedAssistantStreamSegments as prunePersistedAssistant } from "./stream-segment-pruning.ts";
 import { rememberLiveTerminalRun } from "./terminal-message-identity.ts";
 import type { ToolStreamEntry } from "./tool-stream-contract.ts";
 import { buildToolStreamIdentity as toolIdentity } from "./tool-stream-identity.ts";
