@@ -15,6 +15,10 @@ read_when:
     - **Local**: sessions, memory, config, and workspace, on the Gateway host.
     - **Sent out**: messages go to your model provider and your chat platform. With a local model, only the chat platform sees them.
 
+    When you chat as the shared owner, OpenClaw can send your display name to the model provider with your message. By default, this can be the full name of the account that runs the Gateway.
+
+    To use a different name for new messages, change it in [Settings → Profile → Identity](/web/control-ui/settings#personal-identity). Earlier messages can still include the old name.
+
     For update checks and statistics, see [What does OpenClaw send to the Foundation?](/help/faq/what-is-openclaw#what-does-openclaw-send-to-the-foundation)
 
   </Accordion>
