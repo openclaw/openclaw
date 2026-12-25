@@ -1,10 +1,9 @@
 import { MessageChannel, receiveMessageOnPort, threadId } from "node:worker_threads";
 import pg from "pg";
 import { expect, it, vi } from "vitest";
-import { beginEngineStoreReadSnapshot } from "../database-engine/adapters.js";
 import { withEngineStoreAdmission } from "../database-engine/admission-scope.js";
 import {
-  finishEngineStoreReadSnapshot,
+  beginOwnedReadSnapshot,
   runOwnedReadSnapshotSync as snapshot,
 } from "../database-engine/owned-read-snapshot.js";
 import { createNamedPostgresClient } from "../postgres-application-name.js";
@@ -582,9 +581,9 @@ it.each(["callback", "held", "stream"] as const)(
         return;
       }
       if (lifetime === "stream") {
-        const stream = beginEngineStoreReadSnapshot(fixture.db);
+        const stream = beginOwnedReadSnapshot(fixture.db);
         fixture.dropReplies();
-        finishEngineStoreReadSnapshot(fixture.db, stream, true);
+        stream.close(true);
         return;
       }
       const close = beginPostgresReadOnlyTransaction(fixture.db);

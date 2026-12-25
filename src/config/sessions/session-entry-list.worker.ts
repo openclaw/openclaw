@@ -1,6 +1,5 @@
 import type { WorkerTaskControl } from "@openclaw/worker-runtime/worker";
 import { expressionBuilder, sql } from "kysely";
-import { beginEngineStoreReadSnapshot } from "../../infra/database-engine/adapters.js";
 import {
   jsonExtractText,
   jsonNativeFieldsValid,
@@ -8,7 +7,7 @@ import {
   jsonType,
 } from "../../infra/database-engine/json-values.js";
 import {
-  finishEngineStoreReadSnapshot,
+  beginOwnedReadSnapshot,
   runOwnedReadSnapshotSync,
 } from "../../infra/database-engine/owned-read-snapshot.js";
 import {
@@ -584,7 +583,7 @@ export function readSessionStoreProjection(
       const writeToken =
         settledRevision === undefined ? undefined : readSqliteDatabaseWriteTokenForPath(filename);
       const unseededKeys = writeToken === undefined ? undefined : new Set<string>();
-      const snapshot = beginEngineStoreReadSnapshot(database.db);
+      const snapshot = beginOwnedReadSnapshot(database.db);
       let success = false;
       try {
         control.throwIfCancelled();
@@ -610,7 +609,7 @@ export function readSessionStoreProjection(
         claim.assertCurrent();
         success = true;
       } finally {
-        finishEngineStoreReadSnapshot(database.db, snapshot, success);
+        snapshot.close(success);
       }
       return {
         kind: "session-store-projection",

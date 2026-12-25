@@ -4,7 +4,7 @@ import {
 } from "../postgres-sync/transaction.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../sql-connection.js";
 import { runSqliteReadSnapshotSync, type SqliteTransactionOptions } from "../sqlite-transaction.js";
-import type { beginEngineStoreReadSnapshot } from "./adapters.js";
+import { beginEngineStoreReadSnapshot } from "./adapters.js";
 
 export function runOwnedReadSnapshotSync<T>(
   db: EngineConnection,
@@ -17,14 +17,15 @@ export function runOwnedReadSnapshotSync<T>(
   return runSqliteReadSnapshotSync(db, operation, options);
 }
 
-export function finishEngineStoreReadSnapshot(
-  db: EngineConnection,
-  snapshot: ReturnType<typeof beginEngineStoreReadSnapshot>,
-  success: boolean,
-): void {
-  if (success && isPostgresSqlConnection(db) && db.isTransaction) {
-    commitPostgresReadSnapshot(db);
-  } else {
-    snapshot.close();
-  }
+export function beginOwnedReadSnapshot(db: EngineConnection) {
+  const snapshot = beginEngineStoreReadSnapshot(db);
+  return {
+    close(success: boolean) {
+      if (success && isPostgresSqlConnection(db) && db.isTransaction) {
+        commitPostgresReadSnapshot(db);
+      } else {
+        snapshot.close();
+      }
+    },
+  };
 }
