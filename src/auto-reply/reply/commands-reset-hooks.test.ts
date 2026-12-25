@@ -199,6 +199,9 @@ describe("handleCommands reset hooks", () => {
     const params = buildResetParams(text);
     markTranscriptCommand(params.ctx, true);
     expect(await maybeHandleResetCommand(params)).toBeNull();
+    expect(triggerInternalHookMock).not.toHaveBeenCalled();
+    expect(params.command.softResetTriggered).toBeUndefined();
+    expect(params.command.resetHookTriggered).toBe(false);
   });
 
   it.each(["/reset", "/reset soft"])(

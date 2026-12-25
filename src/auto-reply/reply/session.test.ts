@@ -799,6 +799,42 @@ describe("initSessionState RawBody", () => {
     },
   );
 
+  it.each([
+    { origin: "spoken", spoken: true },
+    { origin: "typed", spoken: false },
+  ])("handles $origin /reset when the audio says the same words", async ({ spoken }) => {
+    const storePath = await makeStorePath("openclaw-audio-reset-origin-");
+    const sessionKey = "agent:main:telegram:dm:reset-origin";
+    await seedSession(storePath, sessionKey, {
+      sessionId: "existing-audio-session",
+      lifecycleRevision: "before-reset",
+      updatedAt: Date.now(),
+      systemSent: true,
+    });
+    const ctx: MsgContext = {
+      Body: "/reset",
+      CommandBody: "/reset",
+      RawBody: "/reset",
+      Transcript: "/reset",
+      ChatType: "direct",
+      SessionKey: sessionKey,
+    };
+    markTranscriptCommand(ctx, spoken);
+    const result = await initSessionState({
+      ctx: { ...ctx },
+      cfg: { session: { store: storePath } },
+      commandAuthorized: true,
+    });
+
+    expect(result.resetTriggered).toBe(!spoken);
+    const persisted = expectDefined(
+      loadSessionEntry({ storePath, sessionKey, readConsistency: "latest" }),
+      "saved session",
+    );
+    expect(persisted.lifecycleRevision).toEqual(expect.any(String));
+    expect(persisted.lifecycleRevision === "before-reset").toBe(spoken);
+  });
+
   it("preserves an authorized spoken /help for inline dispatch", async () => {
     const store = await makeStorePath("openclaw-spoken-help-");
     const helpCtx: MsgContext = {

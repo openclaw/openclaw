@@ -527,6 +527,36 @@ describe("applyMediaUnderstanding", () => {
     ).toEqual([]);
   });
 
+  it.each(["", "/reset"])(
+    "tracks the original caption %j when speech is identical",
+    async (caption) => {
+      const ctx = await createAudioCtx({ body: caption });
+      ctx.RawBody = caption;
+      ctx.CommandBody = caption;
+      await applyAudio(ctx, "/reset");
+
+      expect(ctx.commandText).toBe("/reset");
+      expect(isTranscriptCommand({ ...ctx })).toBe(!caption);
+    },
+  );
+
+  it.each(["", "/reset soft"])(
+    "keeps preflight command origin with raw caption %j",
+    async (caption) => {
+      const ctx = await createAudioCtx();
+      ctx.media = ctx.media?.map((entry) => ({ ...entry, transcribed: true }));
+      ctx.Transcript = "/reset  soft";
+      ctx.RawBody = caption;
+      ctx.CommandBody = "/reset soft";
+      ctx.commandText = ctx.CommandBody;
+      const transcribeAudio = vi.fn(async () => ({ text: "unexpected transcription" }));
+      await applyAudio(ctx, transcribeAudio);
+
+      expect(transcribeAudio).not.toHaveBeenCalled();
+      expect(isTranscriptCommand({ ...ctx })).toBe(!caption);
+    },
+  );
+
   it.each([
     { name: "only quoted speech", own: false, command: "" },
     { name: "own and quoted speech", own: true, command: "heard own.ogg" },
