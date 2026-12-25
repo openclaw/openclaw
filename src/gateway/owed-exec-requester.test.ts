@@ -37,6 +37,7 @@ import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gate
 import * as gatewayWork from "../process/gateway-work-admission.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import { owe, withhold } from "../sessions/owed.js";
+import { onSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
 import { buildPersistedUserTurnMessage } from "../sessions/user-turn-transcript.message.js";
 import * as wakeOwner from "../sessions/wake.js";
 import { createAgentDatabaseStartupObservation } from "../state/agent-database-startup-observation.js";
@@ -450,11 +451,24 @@ describe("configured channel owner's saved work after a restart", () => {
         throw new Error("the first wake could not start");
       });
       using waiting = vi.spyOn(wakeOwner, "wakeForOwed");
-      await scan(exec);
-      expect(await waiting.mock.results[0]?.value.settled).toBe(false);
+      const { agentId, sessionKey } = exec.target;
+      const announced: Array<ReturnType<typeof pendingInputs.listSessionPendingInputs>> = [];
+      const unsubscribe = onSessionLifecycleEvent((event) => {
+        if (event.reason === "agent.input.settled") {
+          expect(event).toMatchObject({ agentId, sessionKey });
+          announced.push(pendingInputs.listSessionPendingInputs(exec.target));
+        }
+      });
+      try {
+        await scan(exec);
+        expect(await waiting.mock.results[0]?.value.settled).toBe(false);
+      } finally {
+        unsubscribe();
+      }
       expect(turns).toHaveBeenCalledTimes(1);
-      const [row] = (await pendingInputs.listSessionPendingInputs(exec.target)).items;
-      expect(row).toMatchObject({ state: "cancelled", endCause: "revoked" });
+      expect((await Promise.all(announced)).map(({ items }) => items)).toEqual([
+        [expect.objectContaining({ state: "cancelled", endCause: "revoked" })],
+      ]);
     }));
 
   it("delivers saved exits together, in order, skipping withdrawals", () =>

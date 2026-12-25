@@ -674,6 +674,59 @@ describe("pending input read boundary", () => {
       });
     }));
 
+  it("reports a held command result without its command or output", () =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const scope = await createScope("held-results", "held-session");
+      await using inputs = pendingInputs(scope);
+      const stage = async (
+        sourceTool: string,
+        endCause: Parameters<Awaited<ReturnType<typeof inputs.stage>>["finish"]>[1] | undefined,
+      ) => {
+        const receipt = await inputs.stage(`${sourceTool}-${endCause ?? "waiting"}`, {
+          content: "Exec completed (SECRET_COMMAND, code 0) :: SECRET_OUTPUT",
+          provenance: { kind: "internal_system", sourceTool },
+        });
+        if (endCause) {
+          receipt.finish("cancelled", endCause);
+          await receipt.settled?.();
+        }
+        return receipt.inputId;
+      };
+      const held = [await stage("exec", "revoked"), await stage("exec", "policy-refused")];
+      const hidden = [
+        await stage("exec", "restart-unrecoverable"),
+        await stage("exec", "user-stop"),
+        await stage("exec", "failed"),
+        await stage("exec", undefined),
+        await stage("restart", "revoked"),
+        await stage("cron_failure_repair", "revoked"),
+        await stage("tool_handoff", "revoked"),
+      ];
+      const context = await createHistoryReadContext();
+      const history = await read(context, { sessionKey: scope.sessionKey }, "chat.history");
+      expect(history).toMatchObject({ pendingInputs: { total: held.length + hidden.length } });
+      const { items } = (
+        history as { pendingInputs: { items: { id: string; endCause?: string }[] } }
+      ).pendingInputs;
+      expect(new Map(items.map(({ id, endCause }) => [id, endCause]))).toEqual(
+        new Map([
+          [held[0], "revoked"],
+          [held[1], "policy-refused"],
+        ]),
+      );
+      expect(JSON.stringify(history)).not.toContain("SECRET_");
+      const [id] = held;
+      expect(
+        JSON.stringify(
+          await read(
+            context,
+            { sessionKey: scope.sessionKey, messageId: `pending:${id}` },
+            "chat.message.get",
+          ),
+        ),
+      ).not.toContain("SECRET_");
+    }));
+
   it("does not reveal an input hidden by the canonical history visibility policy", () =>
     withOpenClawTestState({ scenario: "minimal" }, async () => {
       const scope = await createScope("hidden-input", "hidden-session");
