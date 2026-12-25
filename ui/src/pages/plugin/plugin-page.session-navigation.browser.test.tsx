@@ -84,6 +84,7 @@ async function mount(options: MountOptions = {}) {
     getFrame: () => container.querySelector("iframe"),
     frame: container.querySelector("iframe")!,
     descriptor,
+    config,
     refresh,
   };
 }
@@ -207,10 +208,35 @@ it("rejects live descriptor, scope, client, and grant changes before a render", 
   expect([navigate, setSessionKey].map((fn) => fn.mock.calls)).toEqual([[], []]);
 });
 
-it.each(["reconnect", "descriptor"] as const)("retires %s frames", async (change) => {
+it("keeps a reconnecting frame but ignores it until its access is confirmed again", async () => {
+  const { config, frame, getFrame, navigate, notify, refresh, snapshot } = await mount();
+  const renewal = createDeferred();
+  refresh.mockImplementationOnce(async () => {
+    await renewal.promise;
+    return config;
+  });
+  for (const phase of ["reconnecting", "connected"] as const) {
+    snapshot.phase = phase;
+    notify();
+    expect(getFrame()).toBe(frame);
+    dispatch(frame.contentWindow);
+  }
+  await waitForSolid(() => expect(refresh).toHaveBeenCalledTimes(2));
+  dispatch(frame.contentWindow);
+  expect(navigate).not.toHaveBeenCalled();
+  renewal.resolve();
+  await waitForSolid(() => {
+    dispatch(frame.contentWindow);
+    expect(navigate).toHaveBeenCalled();
+  });
+  expect(getFrame()).toBe(frame);
+});
+
+it.each(["client", "descriptor"] as const)("retires %s frames", async (change) => {
   const fixture = await mount();
   const staleWindow = fixture.frame.contentWindow;
-  if (change === "reconnect") {
+  if (change === "client") {
+    fixture.snapshot.client = { request: vi.fn() } as unknown as GatewayBrowserClient;
     fixture.snapshot.phase = "reconnecting";
     fixture.notify();
     flush();

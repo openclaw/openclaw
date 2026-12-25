@@ -109,6 +109,7 @@ export class PluginPageOwner {
   private externalAuthRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   private externalAuthExpiryTimer: ReturnType<typeof setTimeout> | null = null;
   private externalAuthRefreshedAt = 0;
+  private externalAuthRenewed = false;
   private pluginThemeFrame: HTMLIFrameElement | null = null;
   private releasePluginTheme: (() => void) | null = null;
   private readonly handleVisibilityChange = () => {
@@ -186,7 +187,8 @@ export class PluginPageOwner {
     const frame = this.pluginThemeFrame;
     const authenticated =
       this.externalAuthReadyKey !== null &&
-      this.externalAuthReadyKey === this.externalAuthTargetKey;
+      this.externalAuthReadyKey === this.externalAuthTargetKey &&
+      this.externalAuthRenewed;
     const authenticatedAt = this.externalAuthRefreshedAt;
     if (
       !frame?.isConnected ||
@@ -412,6 +414,7 @@ export class PluginPageOwner {
         this.externalAuthProbeAbortController = null;
         if (available) {
           this.externalAuthReadyKey = targetKey;
+          this.externalAuthRenewed = true;
           this.externalAuthRefreshedAt = refreshedAt;
           this.scheduleExternalTabAuthExpiry(targetKey, refreshedAt);
           this.scheduleExternalTabAuthRefresh(targetKey, true);
@@ -556,6 +559,7 @@ export class PluginPageOwner {
     this.gatewayHello = hello;
     this.gatewayConnectionRevision = gateway.connectionRevision;
     this.gatewayConnected = connected;
+    this.externalAuthRenewed = false;
     if (sameClient && this.externalAuthReadyKey) {
       if (connected) {
         this.requestExternalTabAuthRestart(this.externalAuthReadyKey);

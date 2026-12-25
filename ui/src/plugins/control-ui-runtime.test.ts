@@ -1099,17 +1099,16 @@ it.each(["plugins.changed", "plugins.controlUi.changed"] as const)(
       ...pluginDescriptor(version),
       uiCapabilities: ["replacement", "widget", "navigation"],
     });
-    const context = connectedContext(
-      clientFor(async (method) => {
-        if (method === "plugins.controlUi.list") {
-          return catalog(revision ? [descriptor(revision)] : []);
-        }
-        if (method === "plugins.controlUi.report") {
-          return { ok: true };
-        }
-        throw new Error(`Unexpected request: ${method}`);
-      }),
-    );
+    const request = async (method: string) => {
+      if (method === "plugins.controlUi.list") {
+        return catalog(revision ? [descriptor(revision)] : []);
+      }
+      if (method === "plugins.controlUi.report") {
+        return { ok: true };
+      }
+      throw new Error(`Unexpected request: ${method}`);
+    };
+    const context = connectedContext(clientFor(request));
     let onConnection: Parameters<ApplicationContext["gateway"]["subscribe"]>[0] = () => {};
     let onEvent: Parameters<ApplicationContext["gateway"]["subscribeEvents"]>[0] = () => {};
     context.gateway.subscribe = (listener) => {
@@ -1191,7 +1190,7 @@ it.each(["plugins.changed", "plugins.controlUi.changed"] as const)(
       expect(runtime.selectedReplacement("composer")).toBeUndefined();
       runtime.selectReplacement("composer", "review/composer");
       const reinstalled = runtime.selectedReplacement("composer")!;
-      Object.assign(context.gateway.snapshot, { client: { ...context.gateway.snapshot.client } });
+      Object.assign(context.gateway.snapshot, { client: clientFor(request) });
       onConnection(context.gateway.snapshot);
       await vi.waitFor(() => {
         expect(runtime.registrations("replacements")).toHaveLength(1);
