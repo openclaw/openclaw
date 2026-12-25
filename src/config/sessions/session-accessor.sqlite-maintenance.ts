@@ -353,10 +353,14 @@ export async function finalizeSessionEntryMaintenancePlansAfterWriterReleaseBest
   };
   const entryRemovals = plans.flatMap((plan) => plan.entryRemovals);
   let failure: Error | undefined;
+  let archivePublicationError: Error | undefined;
   const finish = (
     archivedTranscripts: SessionLifecycleArchivedTranscript[] = [],
   ): SessionEntryMaintenanceResult => {
     const result: SessionEntryMaintenanceResult = { archivedTranscripts, ...committedCounts };
+    if (archivePublicationError) {
+      result.archivePublicationError = archivePublicationError;
+    }
     if (failure) {
       const confirmed = result.modelRunPruned + result.pruned + result.capped - result.capArchived;
       result.maintenanceError = new Error(
@@ -375,13 +379,20 @@ export async function finalizeSessionEntryMaintenancePlansAfterWriterReleaseBest
     error: unknown,
     warnedStateDeletePlans: readonly SessionStateDeletePlan[],
   ) => {
-    failure ??= new Error(message, { cause: error });
     getChildLogger({ subsystem: "session-sqlite" }).warn(message, {
       agentId: scope.agentId,
       error,
       path: scope.path,
       sessionIds: uniqueStrings(warnedStateDeletePlans.map((plan) => plan.sessionId)),
     });
+  };
+  const recordFailure = (
+    message: string,
+    error: unknown,
+    failedPlans: readonly SessionStateDeletePlan[],
+  ) => {
+    failure ??= new Error(message, { cause: error });
+    warn(message, error, failedPlans);
   };
   const authority = {
     assertCurrent() {
@@ -487,11 +498,11 @@ export async function finalizeSessionEntryMaintenancePlansAfterWriterReleaseBest
         await actor.release();
       }
     } catch (error) {
-      warn("Memory session maintenance cleanup failed", error, stateDeletePlans);
+      recordFailure("Memory session maintenance cleanup failed", error, stateDeletePlans);
     } finally {
       await mcp
         ?.drain()
-        .catch((error: unknown) => warn("Session MCP retirement failed", error, []));
+        .catch((error: unknown) => recordFailure("Session MCP retirement failed", error, []));
     }
     return finish();
   }
@@ -512,7 +523,7 @@ export async function finalizeSessionEntryMaintenancePlansAfterWriterReleaseBest
       options.retainedExecution,
     );
   } catch (error) {
-    warn("SQLite session maintenance archive sizing failed", error, stateDeletePlans);
+    recordFailure("SQLite session maintenance archive sizing failed", error, stateDeletePlans);
     await refreshSqliteSessionPlannerStatisticsBestEffort(
       scope,
       options.deletedEntriesBeforeMaintenance ?? 0,
@@ -599,12 +610,12 @@ export async function finalizeSessionEntryMaintenancePlansAfterWriterReleaseBest
         expectDefined(removalOutcomes[index], "Missing committed maintenance entry"),
       );
     } catch (error) {
-      warn("SQLite session maintenance cleanup failed", error, batch.stateDeletePlans);
+      recordFailure("SQLite session maintenance cleanup failed", error, batch.stateDeletePlans);
       break;
     } finally {
       await mcp
         ?.drain()
-        .catch((error: unknown) => warn("Session MCP retirement failed", error, []));
+        .catch((error: unknown) => recordFailure("Session MCP retirement failed", error, []));
     }
     if (!isCurrent()) {
       break;
@@ -636,8 +647,11 @@ export async function finalizeSessionEntryMaintenancePlansAfterWriterReleaseBest
           ? options.publishArchives(archivedTranscripts)
           : publishSessionStateArchives(scope, archivedTranscripts))),
       );
+      archivePublicationError = undefined;
     } catch (error) {
-      warn("SQLite session maintenance archive publication failed", error, batch.stateDeletePlans);
+      const message = "SQLite session maintenance archive publication failed";
+      archivePublicationError = new Error(message, { cause: error });
+      warn(message, error, batch.stateDeletePlans);
     }
   }
   if (isCurrent()) {

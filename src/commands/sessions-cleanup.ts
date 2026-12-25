@@ -106,7 +106,7 @@ function renderCleanupResult(
   runtime: RuntimeEnv,
   opts: SessionsCleanupOptions,
 ) {
-  const { partialError } = result;
+  const partialError = "partialError" in result ? result.partialError : undefined;
   if (opts.json) {
     const output =
       opts.allAgents && !("stores" in result)
@@ -123,18 +123,19 @@ function renderCleanupResult(
         runtime.log(terminalText`Agent: ${summary.agentId}`);
       }
       runtime.log(terminalText`Session store: ${summary.storePath}`);
-      if (partialError && !summary.applied) {
-        runtime.log(
-          `Maintenance incomplete. Entries: ${summary.beforeCount} -> ${summary.afterCount}`,
-        );
-      } else {
-        runtime.log(`Applied maintenance. Current entries: ${summary.appliedCount ?? 0}`);
-      }
+      runtime.log(`Applied maintenance. Current entries: ${summary.appliedCount ?? 0}`);
       if (summary.unreferencedArtifacts?.removedFiles) {
         runtime.log(`Pruned unreferenced artifacts: ${summary.unreferencedArtifacts.removedFiles}`);
       }
     }
     if (partialError) {
+      const incomplete = partialError.summary;
+      if (incomplete) {
+        runtime.log(terminalText`Session store: ${incomplete.storePath}`);
+        runtime.log(
+          `Maintenance incomplete. Entries: ${incomplete.beforeCount} -> ${incomplete.afterCount}`,
+        );
+      }
       runtime.error(terminalText`[error] ${partialError.message}`);
     }
   }

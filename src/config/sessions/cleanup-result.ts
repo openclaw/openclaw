@@ -60,6 +60,7 @@ export class SessionsCleanupFailureError extends Error {
 
 type SessionsCleanupPartialErrorDetail = {
   failingAgentId: string;
+  summary?: SessionCleanupSummary;
   failingStorePath: string;
   message: string;
   lifecycleCommitted: boolean;
@@ -72,9 +73,14 @@ type SessionsCleanupAggregateResult = {
   stores: SessionCleanupSummary[];
 };
 
-export type SessionsCleanupResult = (SessionCleanupSummary | SessionsCleanupAggregateResult) & {
-  partialError?: SessionsCleanupPartialErrorDetail;
+type SessionsCleanupPartialResult = SessionsCleanupAggregateResult & {
+  partialError: SessionsCleanupPartialErrorDetail;
 };
+
+export type SessionsCleanupResult =
+  | SessionCleanupSummary
+  | (SessionsCleanupAggregateResult & { partialError?: never })
+  | SessionsCleanupPartialResult;
 
 function serializeSummary(summary: SessionCleanupSummary): SessionCleanupSummary {
   const { path } = resolveSqliteTargetFromSessionStorePath(summary.storePath, {
@@ -89,27 +95,33 @@ export function serializeSessionCleanupResult(params: {
   summaries: SessionCleanupSummary[];
   failure?: SessionsCleanupFailure;
 }): SessionsCleanupResult {
-  const { failure } = params;
   const summaries = params.summaries.map(serializeSummary);
-  if (failure?.summary) {
-    summaries.push(serializeSummary(failure.summary));
-  }
   const [summary] = summaries;
-  const result: SessionsCleanupResult =
-    summary && summaries.length === 1 && (!failure || failure.summary)
-      ? summary
-      : { allAgents: true, mode: params.mode, dryRun: params.dryRun, stores: summaries };
-  if (failure) {
-    result.partialError = {
-      failingAgentId: failure.target.agentId,
-      failingStorePath: resolveSqliteTargetFromSessionStorePath(failure.target.storePath, {
-        agentId: failure.target.agentId,
-      }).path,
-      message: failure.message,
-      lifecycleCommitted: failure.lifecycleCommitted,
-    };
+  if (summary && summaries.length === 1 && !params.failure) {
+    return summary;
   }
-  return result;
+  return {
+    allAgents: true,
+    mode: params.mode,
+    dryRun: params.dryRun,
+    stores: summaries,
+    ...(params.failure
+      ? {
+          partialError: {
+            failingAgentId: params.failure.target.agentId,
+            ...(params.failure.summary
+              ? { summary: serializeSummary(params.failure.summary) }
+              : {}),
+            failingStorePath: resolveSqliteTargetFromSessionStorePath(
+              params.failure.target.storePath,
+              { agentId: params.failure.target.agentId },
+            ).path,
+            message: params.failure.message,
+            lifecycleCommitted: params.failure.lifecycleCommitted,
+          },
+        }
+      : {}),
+  };
 }
 
 function isSessionCleanupSummary(value: unknown): value is SessionCleanupSummary {
@@ -140,18 +152,18 @@ function isSessionCleanupSummary(value: unknown): value is SessionCleanupSummary
 
 export function isSessionsCleanupPartialResult(
   value: unknown,
-): value is SessionsCleanupResult & { partialError: SessionsCleanupPartialErrorDetail } {
+): value is SessionsCleanupPartialResult {
   if (!isRecord(value) || !isRecord(value.partialError)) {
     return false;
   }
   return (
-    ("stores" in value
-      ? value.allAgents === true &&
-        (value.mode === "enforce" || value.mode === "warn") &&
-        typeof value.dryRun === "boolean" &&
-        Array.isArray(value.stores) &&
-        value.stores.every(isSessionCleanupSummary)
-      : isSessionCleanupSummary(value)) &&
+    value.allAgents === true &&
+    (value.mode === "enforce" || value.mode === "warn") &&
+    typeof value.dryRun === "boolean" &&
+    Array.isArray(value.stores) &&
+    value.stores.every(isSessionCleanupSummary) &&
+    (value.partialError.summary === undefined ||
+      isSessionCleanupSummary(value.partialError.summary)) &&
     typeof value.partialError.failingAgentId === "string" &&
     typeof value.partialError.failingStorePath === "string" &&
     typeof value.partialError.message === "string" &&

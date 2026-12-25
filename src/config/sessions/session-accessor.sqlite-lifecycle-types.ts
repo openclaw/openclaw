@@ -362,6 +362,7 @@ export type SessionEntryMaintenancePlan = SessionEntryMaintenanceCounts & {
 };
 export type SessionEntryMaintenanceResult = SessionEntryMaintenanceCounts & {
   maintenanceError?: Error;
+  archivePublicationError?: Error;
   archivedTranscripts: SessionLifecycleArchivedTranscript[];
 };
 export type LifecycleArtifactCleanupPlan = {
