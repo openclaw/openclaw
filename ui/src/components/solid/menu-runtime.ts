@@ -289,8 +289,10 @@ export function createMenuRuntime(
             machine.implementations?.actions?.highlightMatchedItem?.(params);
             return;
           }
-          const state = params.refs.get("typeaheadState");
-          const search = state.keysSoFar + params.event.key;
+          const search = params.refs.get("typeaheadState").type(params.event.key);
+          if (!search) {
+            return;
+          }
           const repeated =
             search.length > 1 && Array.from(search).every((char) => char === search[0]);
           const query = repeated ? search[0]! : search;
@@ -315,12 +317,6 @@ export function createMenuRuntime(
               .trim();
             return text.toLowerCase().startsWith(query.toLowerCase());
           });
-          clearTimeout(state.timer);
-          state.keysSoFar = search;
-          state.timer = window.setTimeout(() => {
-            state.keysSoFar = "";
-            state.timer = -1;
-          }, 350);
           if (match) {
             params.context.set("highlightedValue", match.value);
           }
@@ -354,7 +350,7 @@ export function createMenuRuntime(
       },
     },
   };
-  const props: MenuProps = {
+  let props: MenuProps = {
     id: overlay.id,
     ids: options.ids,
     getRootNode: () => {
@@ -389,16 +385,34 @@ export function createMenuRuntime(
     navigate: ({ node }) => queueMicrotask(() => node.click()),
   };
   const service = new VanillaMachine(adapted, () => props);
+  const typeahead = service.service.refs.get("typeaheadState");
+  // Zag owns the timer but exposes no text getter for Backspace.
+  let typeaheadText = "";
+  service.service.refs.set("typeaheadState", {
+    ...typeahead,
+    type(key) {
+      const query = typeahead.type(key);
+      if (query) {
+        typeaheadText = query;
+      }
+      return query;
+    },
+  });
   const read = () => connect(service.service, menuPropNormalizer);
+  // Zag caches resolved props by object identity.
+  const updateProps = (dir: "ltr" | "rtl", open = props.open) => {
+    if (props.dir !== dir || props.open !== open) {
+      props = { ...props, dir, open };
+    }
+  };
   const start = () => {
-    props.dir = direction();
+    updateProps(direction());
     const unsubscribe = service.subscribe((state) => {
       notify();
       focusItem(state);
     });
     const syncOpen = (open: boolean) => {
-      props.dir = direction();
-      props.open = open;
+      updateProps(direction(), open);
       service.send({
         type: open ? "CONTROLLED.OPEN" : "CONTROLLED.CLOSE",
         previousEvent: service.service.event,
@@ -424,7 +438,7 @@ export function createMenuRuntime(
       unsubscribe();
       stopOpen();
       service.stop();
-      clearTimeout(service.service.refs.get("typeaheadState").timer);
+      service.service.refs.get("typeaheadState").reset();
       if (parent) {
         const children = { ...parent.refs.get("children") };
         delete children[overlay.id];
@@ -439,7 +453,7 @@ export function createMenuRuntime(
   ) => {
     const api = read();
     if (props.dir !== dir) {
-      props.dir = dir;
+      updateProps(dir);
       notify();
     }
     if (!catalog) {
@@ -489,10 +503,14 @@ export function createMenuRuntime(
       event.stopPropagation();
     } else if (!editing && event.key === "Backspace") {
       const state = service.service.refs.get("typeaheadState");
-      const keys = state.keysSoFar.slice(0, -1);
-      state.keysSoFar = "";
-      if (keys) {
-        service.send({ type: "TYPEAHEAD", key: keys });
+      const keys = state.typing() ? typeaheadText.slice(0, -1) : "";
+      state.reset();
+      const key = keys.at(-1);
+      if (key) {
+        for (const previousKey of keys.slice(0, -1)) {
+          state.type(previousKey);
+        }
+        service.send({ type: "TYPEAHEAD", key });
       }
       event.preventDefault();
       event.stopPropagation();
@@ -506,7 +524,7 @@ export function createMenuRuntime(
       focusFromKeyboard = true;
       service.send({
         type:
-          event.key === " " && !service.service.refs.get("typeaheadState").keysSoFar
+          event.key === " " && !service.service.refs.get("typeaheadState").typing()
             ? "ENTER"
             : "TYPEAHEAD",
         key: event.key,

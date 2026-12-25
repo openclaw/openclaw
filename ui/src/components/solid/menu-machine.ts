@@ -56,6 +56,7 @@ export type MenuBinding = {
   ): Record<string, unknown>;
   trigger(parentBinding?: MenuBinding, disabled?: boolean): Record<string, unknown>;
   content(): Record<string, unknown> & { onKeyDown(event: KeyboardEvent): void };
+  list(): Record<string, unknown>;
   keydown(event: KeyboardEvent): void;
   error(): unknown;
   retry(): void;
@@ -408,6 +409,17 @@ export function useMenuMachine(
         ...current()?.content(),
         onKeyDown: (event: KeyboardEvent) =>
           runtime ? runtime.content().onKeyDown(event) : deferKey(event, "content"),
+      };
+    },
+    list() {
+      // Zag must find the list immediately when it replays keyboard input after loading.
+      return {
+        id: options.ids?.list ?? `${overlay.id}:list`,
+        "data-scope": "menu",
+        "data-part": "list",
+        "data-ownedby": overlay.id,
+        role: "presentation",
+        ...current()?.read().getListProps(),
       };
     },
   };

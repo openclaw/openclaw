@@ -624,6 +624,7 @@ export function PickerContent<Option extends PickerOption>(props: {
         </Show>
         {windowSizer()}
         <div
+          {...menu.list()}
           ref={[(element) => (list = element), scrollRef, pointerHighlightRef]}
           class="picker-select__options"
           onScroll={markPointerHighlight}
