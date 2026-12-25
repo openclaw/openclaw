@@ -184,7 +184,7 @@ it.each([
   { run: "that owes the person a reply", promotes: true, open: true, queued: false },
   { run: "that owes a reply, with queued context", promotes: true, open: true, queued: true },
   { run: "whose runtime cannot promise a reply", promotes: false, open: true, queued: false },
-  { run: "whose reply others may read", promotes: true, open: false, queued: false },
+  { run: "whose sender may not share the reply", promotes: true, open: false, queued: false },
 ])(
   "decides whether a web chat reader joins another session's run $run",
   async ({ promotes, open, queued }) => {
