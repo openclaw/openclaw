@@ -12,7 +12,6 @@ export type PreparedSessionRun = Readonly<{
   sessionKey: string;
   sessionId: string;
   lifecycleRevision: string | null;
-  continuationChainId?: string;
   runId: string;
   freshChild?: FreshChildSession;
 }>;
@@ -52,10 +51,6 @@ export function takeInProcessFreshChildSession(params: object): FreshChildSessio
 
 export function isInProcessSessionRun(method: string, params: unknown): boolean {
   return getInProcessSessionRun(method, params) !== undefined;
-}
-
-export function readInProcessSessionRunContinuationChainId(params: object): string | undefined {
-  return getInProcessSessionRun("agent", params)?.continuationChainId;
 }
 
 function getInProcessSessionRun(method: string, params: unknown): PreparedSessionRun | undefined {

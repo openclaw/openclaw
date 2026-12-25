@@ -10,7 +10,7 @@ import {
   getDelegateRecord,
   type QueuedDelegateCutoff,
 } from "../auto-reply/continuation/delegate-flow-store.js";
-import { matchesContinuationRequesterIncarnation } from "../auto-reply/continuation/delegate-fold-payment.js";
+import { matchesContinuationRequesterSession } from "../auto-reply/continuation/delegate-fold-payment.js";
 import {
   createContinuationOwnerSessionLoader,
   registerContinuationDelegateDispatchClaim,
@@ -359,11 +359,10 @@ async function coordinateSubagentContinuationInOwnedWork(params: {
   const liveRequesterMatchesOrigin = Boolean(
     provedOriginTarget &&
     typeof liveRequesterEntry?.sessionId === "string" &&
-    matchesContinuationRequesterIncarnation(
+    matchesContinuationRequesterSession(
       {
         sessionId: liveRequesterEntry.sessionId,
         lifecycleRevision: liveRequesterEntry.lifecycleRevision,
-        continuationChainId: liveRequesterEntry.continuationChainId,
       },
       provedOriginTarget,
     ),

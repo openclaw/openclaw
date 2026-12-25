@@ -40,7 +40,10 @@ import {
 import { quarantineBracketElection } from "../auto-reply/continuation/bracket-election-quarantine.js";
 import { isHeldContinuationQuarantine } from "../auto-reply/continuation/custody/custody-record-codec.js";
 import { listContinuationRecords } from "../auto-reply/continuation/custody/custody-store.js";
-import { UNNAMED_ROOT_REQUESTER_CHAIN_ID } from "../auto-reply/continuation/delegate-fold-payment.js";
+import {
+  UNNAMED_ROOT_REQUESTER_CHAIN_ID,
+  matchesContinuationRequesterSession,
+} from "../auto-reply/continuation/delegate-fold-payment.js";
 import { continuationBracketDelegateRecordId } from "../auto-reply/continuation/delegate-store.js";
 import { stripContinuationSignal } from "../auto-reply/continuation/signal.js";
 import { getRuntimeConfig, getRuntimeConfigSnapshot } from "../config/config.js";
@@ -864,24 +867,29 @@ function latestRecordedTime(child: SubagentRunRecord): number {
   return times.length ? Math.max(...times) : child.createdAt;
 }
 
+// Missing historical chain/unnamed-root evidence is never treated as a proved original (for charge OR notice).
+function matchesOriginalRequesterSession(
+  child: SubagentRunRecord,
+  entry: { sessionId: string; lifecycleRevision?: string },
+): boolean {
+  return (
+    child.completionRequesterSessionId !== undefined &&
+    Boolean(child.completionRequesterContinuationChainId) &&
+    matchesContinuationRequesterSession(entry, {
+      sessionId: child.completionRequesterSessionId,
+      lifecycleRevision: child.completionRequesterLifecycleRevision,
+    })
+  );
+}
+
 function matchesOriginalRequesterIncarnation(
   child: SubagentRunRecord,
   entry: { sessionId: string; lifecycleRevision?: string; chainId?: string },
 ): boolean {
-  if (!child.completionRequesterSessionId || !entry.sessionId) {
-    return false;
-  }
-  if (
-    child.completionRequesterSessionId !== entry.sessionId ||
-    child.completionRequesterLifecycleRevision !== entry.lifecycleRevision
-  ) {
+  if (!matchesOriginalRequesterSession(child, entry)) {
     return false;
   }
   const recordedRequesterChainId = child.completionRequesterContinuationChainId;
-  // Missing historical chain/unnamed-root evidence is never treated as a proved original (for charge OR notice).
-  if (!recordedRequesterChainId) {
-    return false;
-  }
   if (recordedRequesterChainId === UNNAMED_ROOT_REQUESTER_CHAIN_ID) {
     return entry.chainId === undefined;
   }
@@ -963,7 +971,7 @@ async function settleRefusedRestartCompletions(params: {
   }
   const now = Date.now();
   const identityProven = settleable.filter((child) =>
-    matchesOriginalRequesterIncarnation(child, expectedRequesterTarget),
+    matchesOriginalRequesterSession(child, expectedRequesterTarget),
   );
   const identityUnprovenWithoutNotice = settleable.length - identityProven.length;
   const recent = identityProven.filter(

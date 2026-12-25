@@ -1,6 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { matchesContinuationRequesterIncarnation } from "../../auto-reply/continuation/delegate-fold-payment.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import {
   consumeSessionEffectHandoff,
@@ -13,7 +12,6 @@ export type ExpectedExistingSessionConstraint = {
   handoffId?: string;
   sessionId: string;
   lifecycleRevision?: string | null;
-  continuationChainId?: string;
 };
 
 const EXPECTED_EXISTING_SESSION_CHANGED_REASON = "expected_existing_session_changed";
@@ -38,7 +36,6 @@ export function resolveExpectedExistingSessionConstraint(params: {
   canUseInternalRuntimeHandoff: boolean;
   expectedExistingSessionId?: unknown;
   expectedExistingSessionLifecycleRevision?: string | null;
-  expectedExistingSessionContinuationChainId?: string;
   internalRuntimeHandoffId?: unknown;
 }): { ok: true; constraint?: ExpectedExistingSessionConstraint } | { ok: false; error: string } {
   const sessionId = normalizeOptionalString(params.expectedExistingSessionId);
@@ -58,15 +55,11 @@ export function resolveExpectedExistingSessionConstraint(params: {
     };
   }
   const handoffId = normalizeOptionalString(params.internalRuntimeHandoffId);
-  const continuationChainId = normalizeOptionalString(
-    params.expectedExistingSessionContinuationChainId,
-  );
   return {
     ok: true,
     constraint: {
       sessionId,
       lifecycleRevision: params.expectedExistingSessionLifecycleRevision,
-      ...(continuationChainId ? { continuationChainId } : {}),
       ...(handoffId ? { handoffId } : {}),
     },
   };
@@ -98,13 +91,7 @@ export function assertExpectedExistingSession(params: {
     params.constraint &&
     (params.entry?.sessionId !== params.constraint.sessionId ||
       (params.constraint.lifecycleRevision !== undefined &&
-        (params.entry?.lifecycleRevision ?? null) !== params.constraint.lifecycleRevision) ||
-      (params.constraint.continuationChainId !== undefined &&
-        !matchesContinuationRequesterIncarnation(params.entry, {
-          sessionId: params.constraint.sessionId,
-          lifecycleRevision: params.constraint.lifecycleRevision ?? undefined,
-          chainId: params.constraint.continuationChainId,
-        })))
+        (params.entry?.lifecycleRevision ?? null) !== params.constraint.lifecycleRevision))
   ) {
     throw new ExpectedExistingSessionChangedError(params.message);
   }

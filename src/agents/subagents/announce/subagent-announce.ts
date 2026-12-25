@@ -1,4 +1,4 @@
-import { matchesContinuationRequesterIncarnation } from "../../../auto-reply/continuation/delegate-fold-payment.js";
+import { matchesContinuationRequesterSession } from "../../../auto-reply/continuation/delegate-fold-payment.js";
 import { stripContinuationSignal } from "../../../auto-reply/continuation/signal.js";
 import { deliverGoalCommandResult } from "../../../auto-reply/reply/goal-continuation.js";
 import { isSilentReplyText } from "../../../auto-reply/tokens.js";
@@ -775,7 +775,7 @@ async function runSubagentAnnounceFlowBound(
               targetRequesterAgentId,
               { refresh: true },
             );
-            latestMatches = matchesContinuationRequesterIncarnation(
+            latestMatches = matchesContinuationRequesterSession(
               latestRequester.entry,
               continuation.expectedRequesterTarget,
             );

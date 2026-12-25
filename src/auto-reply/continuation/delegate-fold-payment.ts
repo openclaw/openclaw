@@ -211,12 +211,7 @@ function targetMatchesEntry(
   expectedTarget: ContinuationFoldChargeTarget,
   cohortIds?: readonly string[],
 ): boolean {
-  if (
-    !entry.sessionId ||
-    !expectedTarget.sessionId ||
-    entry.sessionId !== expectedTarget.sessionId ||
-    (entry.lifecycleRevision ?? undefined) !== (expectedTarget.lifecycleRevision ?? undefined)
-  ) {
+  if (!matchesContinuationRequesterSession(entry, expectedTarget)) {
     return false;
   }
   if (isUnnamedRootRequesterTarget(expectedTarget.chainId, cohortIds)) {
@@ -231,8 +226,24 @@ function targetMatchesEntry(
 }
 
 /**
+ * Whether a result may go back to this session: the one that started the run, not reset or
+ * replaced since. An ordinary turn starts a new chain in the same session, so the chain id
+ * decides what may be charged, never whether the answer is delivered.
+ */
+export function matchesContinuationRequesterSession(
+  entry: Pick<SessionEntry, "sessionId" | "lifecycleRevision"> | undefined,
+  requester: Pick<ContinuationFoldChargeTarget, "sessionId" | "lifecycleRevision">,
+): boolean {
+  return Boolean(
+    entry?.sessionId &&
+    entry.sessionId === requester.sessionId &&
+    (entry.lifecycleRevision ?? undefined) === (requester.lifecycleRevision ?? undefined),
+  );
+}
+
+/**
  * Exact current-incarnation check (sessionId + lifecycleRevision + chainId, including
- * observed unnamed-root) shared by continuation accounting and notice delivery.
+ * observed unnamed-root) for continuation accounting.
  */
 export function matchesContinuationRequesterIncarnation(
   entry: Pick<SessionEntry, "sessionId" | "continuationChainId" | "lifecycleRevision"> | undefined,

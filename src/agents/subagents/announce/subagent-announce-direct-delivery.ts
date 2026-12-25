@@ -1,5 +1,5 @@
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
-import { matchesContinuationRequesterIncarnation } from "../../../auto-reply/continuation/delegate-fold-payment.js";
+import { matchesContinuationRequesterSession } from "../../../auto-reply/continuation/delegate-fold-payment.js";
 import { resolveQueueSettings } from "../../../auto-reply/reply/queue.js";
 import { runOutsideAdmittedTurnScopes } from "../../../auto-reply/reply/queue/drain-admission-scope.js";
 import { getRuntimeConfig as getSubagentAnnounceRuntimeConfig } from "../../../config/config.js";
@@ -122,7 +122,7 @@ async function sendSubagentAnnounceDirectlyBound(
     const requesterAgentId = requester.agentId;
     if (
       params.expectedRequesterTarget &&
-      !matchesContinuationRequesterIncarnation(requesterEntry, params.expectedRequesterTarget)
+      !matchesContinuationRequesterSession(requesterEntry, params.expectedRequesterTarget)
     ) {
       return { delivered: false, path: "none", reason: "requester_incarnation_mismatch" };
     }
@@ -392,9 +392,6 @@ async function sendSubagentAnnounceDirectlyBound(
           sessionKey: canonicalRequesterSessionKey,
           sessionId: boundRequesterSessionId,
           lifecycleRevision: requesterLifecycleRevision ?? null,
-          ...(params.expectedRequesterTarget
-            ? { continuationChainId: params.expectedRequesterTarget.chainId }
-            : {}),
           runId: params.directIdempotencyKey,
         }
       : undefined;
@@ -434,7 +431,7 @@ async function sendSubagentAnnounceDirectlyBound(
             params.targetRequesterSessionKey,
             params.requesterAgentId,
           );
-          admissionMatches = matchesContinuationRequesterIncarnation(
+          admissionMatches = matchesContinuationRequesterSession(
             freshRequester.entry,
             params.expectedRequesterTarget,
           );
