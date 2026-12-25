@@ -80,9 +80,7 @@ import { clawOriginOfRecord } from "./claw-origin.js";
 import * as clawStore from "./claw-store.js";
 import { readStoredClaw, writeStoredClaw } from "./claw-store.js";
 import { fullClaw } from "./claw-store.test-support.js";
-import {
-  type ClientRecoveryTrustSource,
-} from "./client-recovery-operations.js";
+import type { ClientRecoveryTrustSource } from "./client-recovery-operations.js";
 import type { DeliveryHead } from "./client-trust.js";
 import { createDeviceEnrollment } from "./device-enrollment.js";
 import { gatewayKeyPath } from "./gateway-key.js";

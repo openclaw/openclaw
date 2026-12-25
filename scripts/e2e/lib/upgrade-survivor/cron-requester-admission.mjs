@@ -681,7 +681,9 @@ async function prove(p, packageRoot) {
     const secondWitness = readJson(p.service).authorityResults.slice(secondAuthority);
     assert(
       secondWitness.length > 0 &&
-        secondWitness.every((item) => item.requesterAdmitted && item.ownerDenied === Boolean(limit)),
+        secondWitness.every(
+          (item) => item.requesterAdmitted && item.ownerDenied === Boolean(limit),
+        ),
       "Later occurrence did not keep the access it was saved with",
     );
     await page.reload();

@@ -446,6 +446,7 @@ it.skipIf(process.platform === "win32").each([false, true])(
     writeJson(path.join(root, "cron-requester-fixture.json"), {
       jobId: "saved-job",
       profileId: "profile",
+      baseline: {},
       effects: 0,
     });
     writeJson(path.join(root, "cron-requester-service.json"), {
