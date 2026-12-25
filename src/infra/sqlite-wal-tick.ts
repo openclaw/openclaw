@@ -8,13 +8,11 @@ import { createOwnedWorkerTaskPool } from "./worker-task-pool.js";
 export type WalTick = {
   identity: DatabasePathIdentity;
   checkpoint?: SqliteWalCheckpointSnapshot;
-  emergency: boolean;
 };
 
 export type WalTickResult = {
   checkpoint: SqliteWalCheckpointSnapshot;
   elapsedMs: number;
-  truncateDeferred: boolean;
 };
 
 function createTickPool() {

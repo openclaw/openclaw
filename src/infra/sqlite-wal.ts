@@ -452,14 +452,6 @@ export function guardSqliteWalWriteback(
   };
 }
 
-function recycleAfterPassive(health: SqliteWalHealth | undefined, deferSlow: boolean) {
-  const bytes = health?.walBytes ?? 0;
-  if (health?.state !== "complete" || bytes <= DEFAULT_SQLITE_WAL_JOURNAL_SIZE_LIMIT_BYTES) {
-    return undefined;
-  }
-  return deferSlow && bytes < EMERGENCY_SQLITE_WAL_BYTES ? "defer" : "truncate";
-}
-
 export function checkpointAgentWalTick(
   db: DatabaseSync,
   input: WalTick,
@@ -474,26 +466,15 @@ export function checkpointAgentWalTick(
   if (input.checkpoint) {
     owner.adopt(input.checkpoint);
   }
-  let elapsedMs = 0;
-  const run = (mode: SqliteWalCheckpointMode) => {
-    inspect();
-    const start = readProcessTimeMs();
-    owner.checkpoint(mode, { quiet: true });
-    elapsedMs += readProcessTimeMs() - start;
-  };
-  run("PASSIVE");
-  const recycle = recycleAfterPassive(
-    owner.health,
-    !input.emergency && elapsedMs >= SLOW_SQLITE_WAL_CHECKPOINT_MS,
-  );
-  if (recycle === "truncate") {
-    run("TRUNCATE");
-  }
+  inspect();
+  const start = readProcessTimeMs();
+  owner.checkpoint("PASSIVE", { quiet: true });
+  const elapsedMs = readProcessTimeMs() - start;
   const checkpoint = owner.snapshot;
   if (!checkpoint) {
     throw new Error("SQLite checkpoint returned no observation");
   }
-  return { checkpoint, elapsedMs, truncateDeferred: recycle === "defer" };
+  return { checkpoint, elapsedMs };
 }
 
 export function configureSqliteWalMaintenance(
@@ -717,25 +698,12 @@ function configureSqliteWalMaintenanceInternal(
       isEmergency,
     };
   };
-  const backOff = (elapsedMs: number, state: BigInt64Array | undefined) => {
-    const delayMs = Math.min(
-      MAX_SQLITE_WAL_CHECKPOINT_TICK_MS,
-      Math.max(checkpointTickMs, Math.round(elapsedMs * 20)),
-    );
-    const until = Math.ceil(readProcessTimeMs() + delayMs);
-    const target = state ?? currentState();
-    if (target) {
-      Atomics.store(target, NEXT_PASSIVE_TICK_MS, BigInt(until));
-    } else {
-      localTickDeadline = until;
-    }
-  };
-  const completeTick = (state: BigInt64Array | undefined, revision: number | undefined) => {
-    completedTickRevision = revision;
-    if (state && revision !== undefined) {
-      Atomics.store(state, COMPLETED_REVISION, BigInt(revision));
-    }
-  };
+  const canSchedule = () =>
+    timerIntervalMs > 0 &&
+    !scope.signal.aborted &&
+    !sidecars.invalidated &&
+    !sidecars.maintenancePaused &&
+    !options.isScheduledMaintenanceSuspended?.();
   const workerIdentity = options.checkpointWorker;
   const runWorkerTick =
     workerIdentity &&
@@ -745,37 +713,22 @@ function configureSqliteWalMaintenanceInternal(
         return;
       }
       const { runWalTick } = await import("./sqlite-wal-tick.js");
-      if (scope.signal.aborted || !db.isOpen) {
+      if (!db.isOpen || !canSchedule()) {
         return;
       }
-      const result = await runWalTick({
-        identity: workerIdentity,
-        checkpoint: request.checkpoint,
-        emergency: plan.isEmergency,
-      });
-      if (!db.isOpen) {
-        return;
+      const result = await runWalTick({ identity: workerIdentity, checkpoint: request.checkpoint });
+      if (db.isOpen) {
+        maintainPeriodic(request, undefined, undefined, false, { plan, result });
       }
-      checkpointOwner.adopt(result.checkpoint);
-      if (result.elapsedMs >= SLOW_SQLITE_WAL_CHECKPOINT_MS) {
-        backOff(result.elapsedMs, plan.scheduledState);
-      }
-      const completed = result.checkpoint.health.state === "complete";
-      if (completed && plan.sharedState) {
-        Atomics.add(plan.sharedState, CHECKPOINT_COUNT, 1n);
-      }
-      completeTick(
-        plan.sharedState,
-        completed && !result.truncateDeferred ? plan.writeRevision : undefined,
-      );
     });
   const maintainPeriodic = (
     request: SqliteWalPeriodicRequest,
     admit?: (stage: "transaction" | "commit") => void,
     maintain?: () => void,
     inspected: boolean | "lease" = false,
+    worker?: { plan: ReturnType<typeof preparePeriodic>; result: WalTickResult },
   ): SqliteWalPeriodicResult => {
-    const plan = preparePeriodic(request);
+    const plan = worker?.plan ?? preparePeriodic(request);
     if (plan.skipped) {
       return plan.skipped;
     }
@@ -820,7 +773,15 @@ function configureSqliteWalMaintenanceInternal(
       };
       const runTickCheckpoint = (mode: SqliteWalCheckpointMode) =>
         runInspectedCheckpoint(mode, { quiet });
-      if (checkpointOnly) {
+      if (worker) {
+        const { checkpoint: passive, elapsedMs } = worker.result;
+        checkpointOwner.adopt(passive);
+        checkpointed = passive.health.state === "complete";
+        if (checkpointed && sharedState) {
+          Atomics.add(sharedState, CHECKPOINT_COUNT, 1n);
+        }
+        startedAt = readProcessTimeMs() - elapsedMs;
+      } else if (checkpointOnly) {
         admitMaintenance("transaction");
         beforeCheckpoint();
         checkpointed = runTickCheckpoint("PASSIVE");
@@ -852,17 +813,31 @@ function configureSqliteWalMaintenanceInternal(
           );
         }
       }
+      const walBytes = checkpointOwner.health?.walBytes ?? 0;
       const slowBeforeTruncate =
         startedAt !== undefined && readProcessTimeMs() - startedAt >= SLOW_SQLITE_WAL_CHECKPOINT_MS;
-      if (checkpointed && request.checkpointMode === "PASSIVE") {
-        const recycle = recycleAfterPassive(
-          checkpointOwner.health,
-          isScheduled && !isEmergency && slowBeforeTruncate,
-        );
-        if (recycle === "defer") {
+      if (
+        checkpointed &&
+        request.checkpointMode === "PASSIVE" &&
+        checkpointOwner.health?.state === "complete" &&
+        walBytes > DEFAULT_SQLITE_WAL_JOURNAL_SIZE_LIMIT_BYTES
+      ) {
+        const writerChanged =
+          worker &&
+          (!canSchedule() ||
+            db.isTransaction ||
+            isSqliteWalWorkerMaintained(db) ||
+            readSqliteDatabaseWriteRevision(db, { requireSettled: true }) !== writeRevision);
+        if (
+          writerChanged ||
+          (isScheduled &&
+            !isEmergency &&
+            slowBeforeTruncate &&
+            walBytes < EMERGENCY_SQLITE_WAL_BYTES)
+        ) {
           deferred = true;
           truncateDeferred = true;
-        } else if (recycle === "truncate") {
+        } else {
           admitMaintenance("transaction");
           runWithSqliteBusyTimeout(db, 0, () => {
             beforeCheckpoint();
@@ -875,7 +850,17 @@ function configureSqliteWalMaintenanceInternal(
         const elapsedMs = finishedAt - startedAt;
         if (elapsedMs >= SLOW_SQLITE_WAL_CHECKPOINT_MS) {
           deferred = true;
-          backOff(elapsedMs, scheduledState);
+          const delayMs = Math.min(
+            MAX_SQLITE_WAL_CHECKPOINT_TICK_MS,
+            Math.max(checkpointTickMs, Math.round(elapsedMs * 20)),
+          );
+          const until = Math.ceil(finishedAt + delayMs);
+          const backoffState = scheduledState ?? currentState();
+          if (backoffState) {
+            Atomics.store(backoffState, NEXT_PASSIVE_TICK_MS, BigInt(until));
+          } else {
+            localTickDeadline = until;
+          }
         }
       }
       if (checkpointed && request.maxPages > 0 && !request.continuation && !deferred) {
@@ -889,15 +874,16 @@ function configureSqliteWalMaintenanceInternal(
       }
       return checkpointed;
     });
-    completeTick(
-      sharedState,
+    completedTickRevision =
       checkpointOnly &&
-        completed &&
-        !truncateDeferred &&
-        checkpointOwner.health?.state === "complete"
+      completed &&
+      !truncateDeferred &&
+      checkpointOwner.health?.state === "complete"
         ? writeRevision
-        : undefined,
-    );
+        : undefined;
+    if (sharedState && completedTickRevision !== undefined) {
+      Atomics.store(sharedState, COMPLETED_REVISION, BigInt(completedTickRevision));
+    }
     return {
       reclaimedPages,
       checkpoint: checkpointOwner.snapshot,
@@ -917,11 +903,7 @@ function configureSqliteWalMaintenanceInternal(
       return maintainPeriodic(request, undefined, undefined, probe ? "lease" : inspected);
     },
     (maxPages) =>
-      timerIntervalMs > 0 &&
-      !scope.signal.aborted &&
-      !sidecars.invalidated &&
-      !sidecars.maintenancePaused &&
-      !options.isScheduledMaintenanceSuspended?.()
+      canSchedule()
         ? {
             maxPages,
             scheduled: true,

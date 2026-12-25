@@ -8,11 +8,12 @@ import {
   sqliteMaintenanceFixture,
   sqliteSchedulerClock,
 } from "./sqlite-maintenance-fixture.test-support.js";
+import * as walTick from "./sqlite-wal-tick.js";
 import {
   cancelSqliteWalWriteAdmission,
   registerSqliteWalWorkerMaintenance,
 } from "./sqlite-wal-write-admission.js";
-import { configureSqlitePreSchemaPragmas } from "./sqlite-wal.js";
+import { configureSqlitePreSchemaPragmas, EMERGENCY_SQLITE_WAL_BYTES } from "./sqlite-wal.js";
 import { readDatabasePathIdentitySync } from "./sqlite-worker-identity.js";
 
 const resources = sqliteMaintenanceFixture();
@@ -61,6 +62,38 @@ describe("sqlite WAL checkpoint tick", () => {
     expect(maintenance.health?.walBytes).toBeLessThan(4 * 1024 * 1024);
     expect(counts.inline).toBe(0);
   });
+
+  it.each([false, true])(
+    "recycles on the writer only if PASSIVE is current (new save: %s)",
+    async (save) => {
+      const clock = sqliteSchedulerClock();
+      const databasePath = resources.file();
+      const db = resources.open(databasePath, {}, true);
+      const maintenance = resources.maintain(db, {
+        databasePath,
+        busyTimeoutMs: 5_000,
+        checkpointWorker: readDatabasePathIdentitySync(databasePath),
+      });
+      db.exec("CREATE TABLE events(value TEXT); INSERT INTO events VALUES ('one')");
+      const run = walTick.runWalTick;
+      vi.spyOn(walTick, "runWalTick").mockImplementationOnce(async (input) => {
+        const result = await run(input);
+        result.checkpoint.health.walBytes = EMERGENCY_SQLITE_WAL_BYTES;
+        if (save) {
+          db.exec("INSERT INTO events VALUES ('two')");
+        }
+        return result;
+      });
+      const { counts } = resources.count(db, "recycle", /wal_checkpoint.*TRUNCATE/iu);
+      await clock.advanceBy(10_000);
+      expect(counts.recycle).toBe(save ? 0 : 1);
+      expect(maintenance.health?.state).toBe("complete");
+      expect(db.prepare("PRAGMA busy_timeout").get()?.timeout).toBe(5_000);
+      expect(db.prepare("SELECT value FROM events ORDER BY rowid").all()).toEqual(
+        save ? [{ value: "one" }, { value: "two" }] : [{ value: "one" }],
+      );
+    },
+  );
 
   it.each(["before", "after"])(
     "cancels delegated checkpoint wakeups when registered %s configuration",
