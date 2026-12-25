@@ -462,16 +462,17 @@ Doctor and pre-migration update snapshots default to local exports. `recoveryCap
 
 Set `recoveryCaptureRetention.maxEntries` (minimum 2), `maxAgeDays` or both. Each store’s first verified and latest copies per run count but survive both limits. Doctor warns and excludes unverifiable copies. Ownership or anchor changes stop cleanup.
 
-Only standalone Doctor starts or retries automatic cleanup. It requires two connections, directory sync and `track_counts=on`. Startup can reclaim manually deleted copies without directory sync. Single-connection lock waits: one second.
+Automatic cleanup requires standalone Doctor, two connections, directory sync and `track_counts=on`. Startup can reclaim manually deleted copies without directory sync. Single-connection lock waits: one second.
 
-**More copies than expected?** In `psql` (`\dn+ restore_*`), match `openclawCapture.captureId` to `*.pre-startup-migration-<captureId>.postgres.bak` beside the anchor. Update-time (`"update":true`) and legacy (missing `update`) copies don’t count. To retire an unwanted copy, stop writers and delete only its matching directory. The next capture of that store can reclaim its schema. Never drop schemas by prefix: restored stores can be live.
+**Extra copies?** In `psql` (`\dn+ restore_*`), match `openclawCapture.captureId` to `*.pre-startup-migration-<captureId>.postgres.bak` beside the anchor. Update-time (`"update":true`) and legacy (missing `update`) copies don’t count. Stop writers before deleting an unwanted copy’s directory. Its next capture can reclaim the schema. Never drop schemas by prefix: restored stores can be live.
 
-**Before downgrading**, stop all writers. An older Doctor can delete a recoverable schema after interrupted retirement.
+**Before downgrading**, stop writers. An older Doctor can delete a recoverable schema after interrupted retirement.
 
-1. Check for `*.postgres.bak.retiring-*` beside each anchor and `"retiring":true` in `\dn+ restore_*`.
-2. **Keep:** Remove `recoveryCaptureRetention`. Only with intact `manifest.json` and `anchor.sqlite` and an unflagged matching schema, strip the directory’s `.retiring-<schema>` suffix without overwriting. Otherwise seek recovery help before retrying.
-3. **Delete:** Keep server captures enabled. Resolve `PostgreSQL recovery cleanup pending` warnings. Run `openclaw doctor --fix` on the current version, even without pending migrations. Confirm `Removed pre-migration PostgreSQL backup` for that path.
-4. **Recheck both. Never downgrade while either remains.**
+1. Check beside each anchor for `*.postgres.bak.retiring-<schema>` and in `\dn+ restore_*` for `"retiring":true`.
+2. **Keep:** Remove `recoveryCaptureRetention`. Only with intact `manifest.json` and `anchor.sqlite` and an unflagged matching schema, strip `.retiring-<schema>` without overwriting. Otherwise seek recovery help before retrying.
+3. **Delete:** Keep server captures enabled. Resolve `PostgreSQL recovery cleanup pending` warnings. Run the current `openclaw doctor --fix` even without migrations.
+4. If the drop committed locally, Doctor may not report `Removed pre-migration PostgreSQL backup` on retry. After replication recovers, verify the staged directory is absent and `\dn+ <schema>` on the primary finds no match.
+5. **Recheck both. Never downgrade while either remains.**
 
 ### Timeouts and durability
 
