@@ -280,8 +280,7 @@
         "additionalProperties": false,
         "properties": {
           "enabled": {
-            "type": "boolean",
-            "default": false
+            "type": "boolean"
           },
           "autoInstall": {
             "type": "boolean",
@@ -334,12 +333,10 @@
             "type": "string"
           },
           "pluginName": {
-            "type": "string",
-            "default": "computer-use"
+            "type": "string"
           },
           "mcpServerName": {
-            "type": "string",
-            "default": "computer-use"
+            "type": "string"
           }
         }
       },

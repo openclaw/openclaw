@@ -46,7 +46,7 @@ CUA's driver ships prerelease builds for macOS, Windows (x64 and ARM64), and Lin
 
 ## Quick setup
 
-Set `autoInstall: true` to opt in and let OpenClaw install or re-enable Computer Use before a turn:
+Set `autoInstall: true` to opt in and let OpenClaw install or re-enable Computer Use before a turn. An empty Computer Use block leaves it disabled. An explicit `enabled: false` overrides `autoInstall`.
 
 ```json5
 {
