@@ -475,7 +475,11 @@ export function buildCachedChatItems(
   const facts: ChatItemsFacts = {
     firsts: new Map(),
     indexedDividers: [],
-    history: previous?.messages === input.messages ? cached.facts?.history : undefined,
+    history:
+      previous?.messages === input.messages &&
+      previous.messagesInDisplayOrder === input.messagesInDisplayOrder
+        ? cached.facts?.history
+        : undefined,
   };
   const items = prepended
     ? [

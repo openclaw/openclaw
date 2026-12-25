@@ -114,7 +114,7 @@ export function placeTalkCaptions(
         result.splice(to, 0, ...result.splice(from, 1));
       }
     }
-    return displayedTails.size ? { messages: result, displayedTails } : { messages };
+    return { messages: result, displayedTails };
   });
 }
 

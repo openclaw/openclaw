@@ -241,6 +241,8 @@ describe("incremental history build equivalence", () => {
     const updated = { ...props, toolMessages: [result] };
     const items = buildCachedChatItems(updated);
     expect(display).toHaveBeenCalledOnce();
+    buildCachedChatItems({ ...updated, messagesInDisplayOrder: true });
+    expect(display).toHaveBeenCalledTimes(2);
     display.mockRestore();
     expect(items).toEqual(buildChatItems(updated));
 
