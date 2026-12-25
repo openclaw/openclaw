@@ -581,7 +581,10 @@ export async function fetchNpmTagVersion(
     runNpm &&
     ((argv, runOptions) =>
       withInstallWorkspace("openclaw-update-check-", (cache) =>
-        runNpm([...argv, "--cache", cache, "--fetch-retries=0"], runOptions),
+        runNpm([...argv, "--fetch-retries=0"], {
+          ...runOptions,
+          env: { ...runOptions.env, npm_config_cache: cache, NPM_CONFIG_CACHE: cache },
+        }),
       ));
   const res = await fetchNpmPackageTargetStatus({
     ...options,
