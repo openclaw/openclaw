@@ -249,7 +249,7 @@ function appendCronFailureAlertDetails(
 function redactWebhookAccounts(text: string): string {
   return text
     .replace(/`openclaw models auth order set [^`\r\n]*`/gu, "`openclaw models auth order set`")
-    .replace(/\b[a-z][a-z0-9-]*:(?:[a-z0-9_-]|\\_)+/giu, "your account");
+    .replace(/\b[a-z](?:[a-z0-9]|\\?-)*\\?:(?:[a-z0-9]|\\?[_-])+/giu, "your account");
 }
 
 function cronErrorWithoutProviderDetails(text: string, agentTurn: boolean): string {

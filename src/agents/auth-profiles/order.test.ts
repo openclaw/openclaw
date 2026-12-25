@@ -89,6 +89,13 @@ describe("resolveAuthProfileOrder", () => {
     expect(resolveAuthProfileOrder(request)).toEqual([plan]);
     delete store.profiles[plan];
     expect(resolveAuthProfileOrder(request)).toEqual([]);
+    expect(
+      resolveAuthProfileOrder({
+        ...request,
+        store: { ...store, order: { openai: order } },
+        cfg: { auth: { profiles: { [plan]: { provider: "openai", mode: "oauth" } } } },
+      }),
+    ).toEqual([]);
     store.profiles["openai:new"] = oauth();
     expect(resolveAuthProfileOrder(request)).toEqual(["openai:new"]);
     store.profiles[plan] = oauth();

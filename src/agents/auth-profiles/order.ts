@@ -239,7 +239,13 @@ function resolveAuthProfileCandidateOrder(
         findNormalizedProviderValue(orders, providerAuthKey) ??
         findNormalizedProviderValue(orders, providerKey);
       const matches = recorded === JSON.stringify(explicitOrder);
-      if (explicitOrderFromStore ? !matches && signIns.length > 0 : matches) {
+      const mixed =
+        signIns.length > 0 ||
+        candidates.some((id) => {
+          const mode = !store.profiles[id] && cfg?.auth?.profiles?.[id]?.mode;
+          return mode === "oauth" || mode === "token";
+        });
+      if (explicitOrderFromStore ? !matches && mixed : matches) {
         pendingKeyOrder = explicitOrder;
       }
     }
