@@ -82,6 +82,7 @@ function mockYieldedGatewayTurn(
   runs: RunOutcomes,
   later: unknown[] = [],
   armed = () => expect(runtime.log).toHaveBeenCalledWith("Checking with a helper."),
+  turn: object = yieldedTurn,
 ) {
   const request = vi.fn(async (method: string, params: { runId: string }) => {
     expect(method).toBe("agent.wait");
@@ -99,7 +100,7 @@ function mockYieldedGatewayTurn(
     }
     let settled = false;
     const waiting = Promise.resolve(
-      call.onResponse?.(request, new AbortController().signal, yieldedTurn),
+      call.onResponse?.(request, new AbortController().signal, turn),
     ).finally(() => {
       settled = true;
     });
@@ -114,7 +115,7 @@ function mockYieldedGatewayTurn(
       call.onEvent?.(event);
     }
     await waiting;
-    return yieldedTurn;
+    return turn;
   });
   return request;
 }
@@ -178,6 +179,35 @@ it("prints a yielded turn's acknowledgment, then the reply its subagents settle"
     ["Checking with a helper."],
     ["The helper says 17 × 19 = 323."],
   ]);
+  expect(runtime.error).not.toHaveBeenCalled();
+  expect(process.exitCode).toBe(0);
+});
+
+it("prints the reply of a turn that yielded to wait for a background command", async () => {
+  const main = "agent:main:main";
+  const waitingOnCommand = {
+    runId: "turn-1",
+    status: "ok",
+    result: {
+      payloads: [],
+      meta: { yielded: true, yieldAcknowledgment: "Waiting for the build." },
+    },
+  };
+  mockYieldedGatewayTurn(
+    [lifecycle("turn-1", main, "start"), lifecycle("turn-1", main, "end")],
+    { "wake-1": { runId: "wake-1", status: "ok" } },
+    [
+      lifecycle("wake-1", main, "start"),
+      chatFinal("wake-1", main, "RESULT=42"),
+      lifecycle("wake-1", main, "end"),
+    ],
+    () => expect(runtime.log).toHaveBeenCalledWith("Waiting for the build."),
+    waitingOnCommand,
+  );
+
+  await runTo();
+
+  expect(vi.mocked(runtime.log).mock.calls).toEqual([["Waiting for the build."], ["RESULT=42"]]);
   expect(runtime.error).not.toHaveBeenCalled();
   expect(process.exitCode).toBe(0);
 });

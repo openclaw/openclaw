@@ -3,10 +3,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { readAcceptedRunWarning } from "../../packages/gateway-client/src/agent-run-warning.js";
 import type { EventFrame } from "../../packages/gateway-protocol/src/index.js";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
-import {
-  hasCompletionMessageSessionSpawn,
-  type AcceptedSessionSpawn,
-} from "../agents/accepted-session-spawn.js";
+import type { AcceptedSessionSpawn } from "../agents/accepted-session-spawn.js";
 import type { EmbeddedAgentRunMeta } from "../agents/embedded-agent-runner/types.js";
 import { formatCliJsonFailure, recordCliGatewayRunFailure } from "../cli/failure-output.js";
 import { createCliProgress, type ProgressReporter } from "../cli/progress.js";
@@ -140,6 +137,7 @@ export function createYieldFollower(params: {
   let settledRunId: string | undefined;
   let envelope: object | undefined;
   let gatewayRunId: string | undefined;
+  let awaitsChildren = true;
   return {
     get following() {
       return envelope !== undefined;
@@ -188,19 +186,20 @@ export function createYieldFollower(params: {
       progress?: ProgressReporter;
       outstandingChildRunIds?: readonly string[];
     }): Promise<boolean> {
-      const spawns = input.turn.acceptedSessionSpawns;
       if (
         !input.sessionKey ||
-        ((input.turn.meta?.yielded !== true || !hasCompletionMessageSessionSpawn(spawns)) &&
-          !input.outstandingChildRunIds?.length)
+        (input.turn.meta?.yielded !== true && !input.outstandingChildRunIds?.length)
       ) {
         buffered.length = 0;
         return false;
       }
       const children = new Set([
-        ...(spawns ?? []).filter((spawn) => spawn.expectsCompletionMessage).map((s) => s.runId),
+        ...(input.turn.acceptedSessionSpawns ?? [])
+          .filter((spawn) => spawn.expectsCompletionMessage)
+          .map((s) => s.runId),
         ...(input.outstandingChildRunIds ?? []),
       ]);
+      awaitsChildren = children.size > 0;
       envelope = input.envelope;
       gatewayRunId = input.gatewayRunId;
       input.progress?.done();
@@ -208,7 +207,9 @@ export function createYieldFollower(params: {
         await input.printTurnReply?.();
       }
       const waiting = createCliProgress({
-        label: `Waiting on ${children.size === 1 ? "1 subagent" : `${children.size} subagents`}…`,
+        label: !awaitsChildren
+          ? "Waiting for the agent to resume…"
+          : `Waiting on ${children.size === 1 ? "1 subagent" : `${children.size} subagents`}…`,
         indeterminate: true,
         enabled: !json,
       });
@@ -249,7 +250,7 @@ export function createYieldFollower(params: {
             : { kind: "reply" },
         );
       };
-      let childEnded = false;
+      let childEnded = !awaitsChildren;
       const followUp = new Set<string>();
       observe = (event) => {
         const runId = String(event.runId);
@@ -279,6 +280,7 @@ export function createYieldFollower(params: {
         } else if (
           phase === "start" &&
           childEnded &&
+          runId !== yieldedRunId &&
           followUp.size === 0 &&
           event.sessionKey === input.sessionKey
         ) {
@@ -340,9 +342,11 @@ export function createYieldFollower(params: {
             ? `The follow-up reply failed: ${outcome.reason}`
             : cancelledChildren
               ? "The run stopped before its subagents finished."
-              : outcome?.kind === "timeout"
-                ? `Stopped waiting after ${timeoutSeconds}s. The subagents' result will be added to ${where}.`
-                : `Stopped waiting for the subagents. Their result will still be added to ${where}.`;
+              : !awaitsChildren
+                ? `Stopped waiting${outcome?.kind === "timeout" ? ` after ${timeoutSeconds}s` : ""}. The agent's reply will still be added to ${where} when it resumes.`
+                : outcome?.kind === "timeout"
+                  ? `Stopped waiting after ${timeoutSeconds}s. The subagents' result will be added to ${where}.`
+                  : `Stopped waiting for the subagents. Their result will still be added to ${where}.`;
       if (json) {
         const failure = new Error(message);
         recordCliGatewayRunFailure(failure, gatewayRunId);
