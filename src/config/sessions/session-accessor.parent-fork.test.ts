@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
-import { afterAll, afterEach, assert, expect, it, vi } from "vitest";
+import { afterAll, afterEach, assert, expect, it, onTestFinished, vi } from "vitest";
 import { buildSessionContext } from "../../../packages/agent-core/src/harness/session/session.js";
 import { testing as cliBackendsTesting } from "../../agents/cli-backends.test-support.js";
 import { rewriteTranscriptEntriesInSessionManager } from "../../agents/embedded-agent-runner/transcript-rewrite.js";
@@ -892,6 +892,8 @@ it.each<{
           "UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = ?",
         )
         .run(sessionId);
+      const expired = vi.spyOn(AbortSignal, "timeout").mockReturnValue(AbortSignal.abort());
+      onTestFinished(() => expired.mockRestore());
     }
     const side = await prepareContext(storePath, sessionId, true, forkFrom);
     const full = await prepareContext(storePath, sessionId, false, forkFrom);

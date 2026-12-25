@@ -41,8 +41,6 @@ import { isRebuildingSessionTranscript } from "./session-transcript-projection-u
 import { normalizeStoreSessionKey } from "./store-entry.js";
 import type { SessionEntry } from "./types.js";
 
-const PROJECTION_RECOVERY_TIMEOUT_MS = 30_000;
-
 export async function prepareSessionForkTranscript(
   input: ForkSessionFromParentTranscriptParams & {
     sessionActor?: SessionActorStorageBinding;
@@ -126,16 +124,9 @@ export async function prepareSessionForkTranscript(
         if (!isRebuildingSessionTranscript(error, sourceScope)) {
           throw error;
         }
-        const deadline = AbortSignal.timeout(PROJECTION_RECOVERY_TIMEOUT_MS);
-        try {
-          await recoverSessionTranscriptProjection(sourceScope, deadline, () =>
-            params.commitGuard?.(),
-          );
-        } catch (recoveryError) {
-          if (!deadline.aborted) {
-            throw recoveryError;
-          }
-        }
+        await recoverSessionTranscriptProjection(sourceScope, undefined, () =>
+          params.commitGuard?.(),
+        );
         params.commitGuard?.();
         return await read(selection);
       }
