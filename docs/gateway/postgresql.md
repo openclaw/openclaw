@@ -486,7 +486,7 @@ These limits are fixed and override role, database and DSN settings:
 
 After a timeout, check server load, locks, network and storage before you retry.
 
-Manual cleanup respects `synchronous_commit`. Automatic retirement forces the safe default, `on`. `ALTER ROLE <openclaw_role> SET synchronous_commit = off` speeds writes but risks losing recent ones in a crash.
+Manual cleanup respects `synchronous_commit`. Automatic retirement requires `on`. If standby confirmation stalls, restore replication and rerun `openclaw doctor --fix`. Using `off` risks losing recent writes.
 
 ## Search on PostgreSQL
 

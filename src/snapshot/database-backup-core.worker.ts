@@ -323,11 +323,16 @@ export type PostgresCleanupRetry = "capture" | "retirement" | "both";
 type RetirementDeferral = "capacity" | "update";
 
 export class PostgresRetirementDeferredError extends Error {
-  constructor(reason: RetirementDeferral = "capacity") {
+  constructor(
+    reason: RetirementDeferral | "standby" = "capacity",
+    readonly retirementPath?: string,
+  ) {
     super(
-      reason === "update"
-        ? "Automatic PostgreSQL retirement deferred during an update"
-        : "Automatic PostgreSQL retirement deferred: a second connection is required for cancellation",
+      reason === "standby"
+        ? "Automatic PostgreSQL retirement deferred: check synchronous standby availability before retrying"
+        : reason === "update"
+          ? "Automatic PostgreSQL retirement deferred during an update"
+          : "Automatic PostgreSQL retirement deferred: a second connection is required for cancellation",
     );
   }
 }
@@ -520,6 +525,25 @@ async function dropRetiredCapture(
   }
 }
 
+async function checkRetirementDurability(client: Client) {
+  const { rows } = await client.query<{ track_counts: string; standbys: string }>(
+    "SELECT current_setting('track_counts') AS track_counts, current_setting('synchronous_standby_names') AS standbys",
+  );
+  if (rows[0]?.track_counts !== "on") {
+    throw new Error("Enable PostgreSQL track_counts before retiring recovery captures");
+  }
+  if (!rows[0].standbys) {
+    return false;
+  }
+  const replicas = await client.query<{ connected: boolean }>(
+    "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_stat_replication) AS connected",
+  );
+  if (!replicas.rows[0]?.connected) {
+    throw new PostgresRetirementDeferredError("standby");
+  }
+  return true;
+}
+
 export async function pruneOrphanedPostgresCaptures(
   client: Client,
   params: {
@@ -540,9 +564,11 @@ export async function pruneOrphanedPostgresCaptures(
   {
     config,
     reserveControl,
+    commitAbort,
   }: {
     config?: OpenClawConfig;
     reserveControl?: () => Promise<boolean>;
+    commitAbort?: AbortController;
   } = {},
 ) {
   let manualOnly = params.manualOnly;
@@ -563,7 +589,11 @@ export async function pruneOrphanedPostgresCaptures(
     await params.assertCurrent();
     params.signal?.throwIfAborted();
   };
-  const commit = async (automatic: boolean, change: () => Promise<unknown>) => {
+  const commit = async (
+    automatic: boolean,
+    standbyPath: string | undefined,
+    change: () => Promise<unknown>,
+  ) => {
     await client.query(
       automatic
         ? "BEGIN ISOLATION LEVEL READ COMMITTED; SET LOCAL synchronous_commit = on"
@@ -573,7 +603,19 @@ export async function pruneOrphanedPostgresCaptures(
       await assertCurrent();
       await change();
       await assertCurrent();
-      await client.query("COMMIT");
+      const timer =
+        standbyPath && commitAbort
+          ? setTimeout(
+              () => commitAbort.abort(new PostgresRetirementDeferredError("standby", standbyPath)),
+              3000,
+            )
+          : undefined;
+      try {
+        await client.query("COMMIT");
+        params.signal?.throwIfAborted();
+      } finally {
+        clearTimeout(timer);
+      }
     } catch (error) {
       await client.query("ROLLBACK").catch(() => {});
       throw error;
@@ -677,13 +719,7 @@ export async function pruneOrphanedPostgresCaptures(
           params.retained.set(directory, { schema, excluded: false });
           continue;
         }
-        if (
-          automatic &&
-          (await client.query<{ track_counts: string }>("SHOW track_counts")).rows[0]
-            ?.track_counts !== "on"
-        ) {
-          throw new Error("Enable PostgreSQL track_counts before retiring recovery captures");
-        }
+        const synchronousStandby = automatic && (await checkRetirementDurability(client));
         const parent = path.dirname(directory);
         if (params.selected) {
           await assertCaptureHasNoExternalDependents(client, schema);
@@ -712,19 +748,22 @@ export async function pruneOrphanedPostgresCaptures(
             await verifyPostgresCaptureOnConnection(client, manifest, config, params.signal);
           }
           await syncPostgresCaptureParent(parent);
-          if (capture.retiring !== true) {
-            const retirementNote = JSON.stringify({
-              ...marker,
-              openclawCapture: {
-                ...capture,
-                retiring: true,
-                storeId: params.storeId,
-                retirementGeneration: captureFingerprint,
-              },
-            });
-            await commit(automatic, async () => {
+          if (capture.retiring !== true || synchronousStandby) {
+            const retirementNote =
+              capture.retiring === true
+                ? note
+                : JSON.stringify({
+                    ...marker,
+                    openclawCapture: {
+                      ...capture,
+                      retiring: true,
+                      storeId: params.storeId,
+                      retirementGeneration: captureFingerprint,
+                    },
+                  });
+            await commit(automatic, synchronousStandby ? retired : undefined, async () => {
               await assertCaptureHasNoExternalDependents(client, schema);
-              await assertRetirementEntries(retired, true);
+              await assertRetirementEntries(retired, capture.retiring !== true);
               await assertCurrent();
               await client.query(
                 `COMMENT ON SCHEMA "${schema}" IS ${client.escapeLiteral(retirementNote)}`,
@@ -732,7 +771,7 @@ export async function pruneOrphanedPostgresCaptures(
             });
           }
         }
-        await commit(automatic, async () => {
+        await commit(automatic, synchronousStandby ? cleanupTarget : undefined, async () => {
           if (!automatic) {
             await discardPostgresNamespace(client, schema);
             return;

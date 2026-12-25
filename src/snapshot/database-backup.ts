@@ -327,12 +327,20 @@ export async function prunePostgresSchemaCaptures(
 ) {
   const { withDatabasePortConnection } = await import("../infra/database-engine/port-provider.js");
   const { pruneOrphanedPostgresCaptures } = await import("./database-backup-core.worker.js");
+  const commitAbort = new AbortController();
+  const signal = params.signal
+    ? AbortSignal.any([params.signal, commitAbort.signal])
+    : commitAbort.signal;
   return withDatabasePortConnection(
     config,
     (client, reserveControl) =>
-      pruneOrphanedPostgresCaptures(client, params, { config, reserveControl }),
+      pruneOrphanedPostgresCaptures(
+        client,
+        { ...params, signal },
+        { config, reserveControl, commitAbort },
+      ),
     undefined,
-    { signal: params.signal, deferControl: true },
+    { signal, deferControl: true },
   );
 }
 

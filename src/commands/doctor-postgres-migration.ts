@@ -253,7 +253,11 @@ export async function backupDoctorPostgresMigration(
       warn,
     }).catch((error: unknown) => {
       retained?.clear();
-      warn(sourcePath, error);
+      if (error instanceof PostgresRetirementDeferredError && error.retirementPath) {
+        warn(error.retirementPath, error, "retirement");
+      } else {
+        warn(sourcePath, error);
+      }
     });
     await assertCurrent();
   };
