@@ -16,7 +16,7 @@ export type MlDsaReply =
   | { type: "failed"; id: number };
 
 export type OwnerKitProblem = "insecure" | "browser" | "module";
-export type OwnerKitSupport = { provider: RecoveryMlDsa87Provider } | { problem: OwnerKitProblem };
+type OwnerKitSupport = { provider: RecoveryMlDsa87Provider } | { problem: OwnerKitProblem };
 
 /** Picks this browser's ML-DSA-87 provider. Aborting `signal` discards the keys it holds. */
 export async function openOwnerKitProvider(signal: AbortSignal): Promise<OwnerKitSupport> {
