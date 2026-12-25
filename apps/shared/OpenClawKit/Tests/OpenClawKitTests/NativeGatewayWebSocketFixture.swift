@@ -17,6 +17,7 @@ final class NativeGatewayWebSocketFixture: @unchecked Sendable {
         let message: String
         let detailCode: String
         let requestId: String
+        var canRetryWithDeviceToken = false
 
         static let pairingRequired = ConnectFailure(
             message: "pairing required",
@@ -613,6 +614,7 @@ final class NativeGatewayWebSocketFixture: @unchecked Sendable {
                 "details": [
                     "code": failure.detailCode,
                     "requestId": failure.requestId,
+                    "canRetryWithDeviceToken": failure.canRetryWithDeviceToken,
                 ],
             ],
         ]

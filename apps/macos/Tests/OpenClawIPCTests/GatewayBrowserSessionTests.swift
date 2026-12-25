@@ -291,21 +291,41 @@ struct MacGatewayBrowserSessionStoreTests {
         }
     }
 
-    @Test @MainActor
-    func `refused connection preserves saved sign-in`() async throws {
+    @Test(arguments: ["", "replacement"])
+    @MainActor
+    func `paired device retry applies only to a saved sign-in`(_ token: String) async throws {
         try await self.withIsolatedStore { store in
-            let server = try await DashboardHTTPFixture.start()
+            let failure = NativeGatewayWebSocketFixture.ConnectFailure(
+                message: "token mismatch",
+                detailCode: "AUTH_TOKEN_MISMATCH",
+                requestId: "retry",
+                canRetryWithDeviceToken: true)
+            let server = try await NativeGatewayWebSocketFixture.start(
+                issuedDeviceTokens: [], connectFailures: [0: failure])
             defer { server.stop() }
-            let url = server.websocketURL()
+            server.acceptedOperatorScopes = ["operator.read"]
+            server.requestHandler = { _, method, _ in method == "health" ? ["ok": true] : nil }
             let profile = try await store.saveConnection(
-                name: "Saved", token: "original", password: nil, attempt: store.beginBrowserSignIn(url: url))
-            await #expect(throws: MacGatewayProfileError.self) {
-                try await GatewayBrowserSignInCoordinator.connect(
-                    name: "Replacement",
-                    address: url.absoluteString,
-                    token: "replacement",
+                name: "Saved", token: "original", password: nil, attempt: store.beginBrowserSignIn(url: server.url()))
+            _ = DeviceAuthStore.storeToken(
+                deviceId: DeviceIdentityStore.loadOrCreate().deviceId,
+                role: "operator",
+                token: "paired",
+                scopes: GatewayChannelActor.defaultOperatorConnectScopes,
+                gatewayID: profile.id)
+            do {
+                _ = try await GatewayBrowserSignInCoordinator.connect(
+                    name: "Saved",
+                    address: profile.url.absoluteString,
+                    token: token,
                     password: "",
                     progress: GatewayBrowserSignInProgress())
+                #expect(token.isEmpty)
+                #expect(server.capturedAuth(at: 1)?.deviceToken == "paired")
+                let dashboard = await MacGatewayConnectionFleet.shared.connection(profileID: profile.id)
+                #expect(await dashboard.authSource() == .deviceToken)
+            } catch MacGatewayProfileError.signInRequired {
+                #expect(!token.isEmpty)
             }
             #expect(try await store.endpoint(profileID: profile.id).config.token == "original")
             try await store.remove(profileID: profile.id)

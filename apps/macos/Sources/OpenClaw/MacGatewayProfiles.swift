@@ -266,6 +266,38 @@ actor MacGatewayProfileStore {
             attempt: attempt)
     }
 
+    private func verifySavedConnection(_ attempt: BrowserSignInAttempt) async throws {
+        let connection = await MacGatewayConnectionFleet.shared.connection(profileID: attempt.profileID)
+        try self.requireCurrentAttempt(attempt)
+        let config = try self.endpoint(profileID: attempt.profileID).config
+        do {
+            _ = try await connection.controlUiBrowserIdentityURL(config: config)
+        } catch let error as GatewayConnectAuthError {
+            guard error.detail == .authTokenMismatch, error.canRetryWithDeviceToken else { throw error }
+            try self.requireCurrentAttempt(attempt)
+            _ = try await connection.controlUiBrowserIdentityURL(config: config)
+        }
+    }
+
+    private static func verifyCandidate(_ candidate: StoredProfile, attempt: BrowserSignInAttempt) async throws {
+        let connection = GatewayConnection(
+            endpointProvider: {
+                guard attempt.isCurrent else { throw GatewayBrowserSessionError.superseded }
+                return try Self.endpoint(for: candidate)
+            },
+            supportsSharedEndpointRecovery: false)
+        do {
+            let endpoint = try Self.endpoint(for: candidate)
+            if let identity = try await connection.controlUiBrowserIdentityURL(config: endpoint.config) {
+                try endpoint.browserSession?.validate(for: identity)
+            }
+        } catch {
+            await connection.shutdown()
+            throw error
+        }
+        await connection.shutdown()
+    }
+
     private func commit(
         name: String,
         credentials: Credentials?,
@@ -275,28 +307,23 @@ actor MacGatewayProfileStore {
         try self.requireCurrentAttempt(attempt)
         let profile = try Self.makeProfile(name: name, url: attempt.url)
         let candidate = credentials.map { StoredProfile(profile: profile, credentials: $0) }
+        let old = try self.loadRegistry().profiles.first { $0.profile.id == attempt.profileID }
+        let reuseConnection = attempt.verifyConnection && old != nil &&
+            old?.credentials == credentials && credentials?.browserSession == nil
         if attempt.verifyConnection, let candidate {
-            let connection = GatewayConnection(
-                endpointProvider: {
-                    guard attempt.isCurrent else { throw GatewayBrowserSessionError.superseded }
-                    return try Self.endpoint(for: candidate)
-                },
-                supportsSharedEndpointRecovery: false)
             do {
-                let endpoint = try Self.endpoint(for: candidate)
-                if let identity = try await connection.controlUiBrowserIdentityURL(config: endpoint.config) {
-                    try endpoint.browserSession?.validate(for: identity)
+                if reuseConnection {
+                    try await self.verifySavedConnection(attempt)
+                } else {
+                    try await Self.verifyCandidate(candidate, attempt: attempt)
                 }
             } catch {
-                await connection.shutdown()
                 try self.requireCurrentAttempt(attempt)
                 throw Self.connectionError(error, credentials: candidate.credentials)
             }
-            await connection.shutdown()
             try self.requireCurrentAttempt(attempt)
         }
         let isCurrent: @Sendable () -> Bool = { attempt.isCurrent && !Task.isCancelled }
-        let old = try self.loadRegistry().profiles.first { $0.profile.id == attempt.profileID }
         let oldStoreID = old.map { Self.chatStoreID(profileID: $0.profile.id, credentials: $0.credentials) }
         let newStoreID = credentials.map { Self.chatStoreID(profileID: attempt.profileID, credentials: $0) }
         let changesPrincipal = oldStoreID != nil && oldStoreID != newStoreID
@@ -331,7 +358,7 @@ actor MacGatewayProfileStore {
             try self.requireCurrentAttempt(attempt)
             _ = await MacGatewayConnectionFleet.shared.remove(
                 profileID: attempt.profileID, ifCurrent: isCurrent)
-        } else if !renewsBrowserSession {
+        } else if !renewsBrowserSession, !reuseConnection {
             await MacGatewayConnectionFleet.shared.disconnect(
                 profileID: attempt.profileID, ifCurrent: isCurrent)
         }
