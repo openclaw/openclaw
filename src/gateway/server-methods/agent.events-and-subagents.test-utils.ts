@@ -156,6 +156,7 @@ describe("gateway agent handler", () => {
       isControlUiVisible: false,
       lifecycleGeneration: "test-generation",
       replyOwnedByPeerSession: false,
+      webChatMayJoinPeerRun: false,
     });
   });
 
@@ -163,11 +164,11 @@ describe("gateway agent handler", () => {
     { source: "agent:main:peer", owned: true, joins: true },
     { source: "agent:main:main", owned: false },
     { source: "agent:ops:peer", owned: true, joins: true },
-    { source: "agent:ops:send-only", owned: true, mayReadTarget: false },
+    { source: "agent:ops:send-only", owned: true, webChatMayJoin: false },
     { source: "agent:main:poster", owned: true, deliver: true },
     { source: "agent:main:parent", owned: true, spawnedBy: "agent:main:parent" },
   ])("records who a sessions_send run from $source answers", async (row) => {
-    const { source, owned, joins, mayReadTarget = true, deliver, spawnedBy } = row;
+    const { source, owned, joins, webChatMayJoin = true, deliver, spawnedBy } = row;
     primeMainAgentRun({ cfg: mocks.loadConfigReturn });
     if (spawnedBy) {
       mockMainSessionEntry({ sessionId: "existing-session-id", spawnedBy }, mocks.loadConfigReturn);
@@ -190,7 +191,7 @@ describe("gateway agent handler", () => {
             sessionId: "existing-session-id",
           },
           sandboxed: false,
-          mayReadTarget: () => mayReadTarget,
+          webChatMayJoin,
           message: "peer task",
         },
       },
@@ -205,8 +206,10 @@ describe("gateway agent handler", () => {
     );
     await waitForAgentCommandCall();
     const recorded = mocks.registerAgentRunContext.mock.calls.find(([id]) => id === runId)?.[1];
-    expect(recorded).toMatchObject({ replyOwnedByPeerSession: owned });
-    expect(recorded?.webChatMayJoinPeerRun?.() ?? false).toBe(joins === true);
+    expect(recorded).toMatchObject({
+      replyOwnedByPeerSession: owned,
+      webChatMayJoinPeerRun: joins === true,
+    });
   });
 
   it("allows backend internal runs without a persisted session row", async () => {

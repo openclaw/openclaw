@@ -556,7 +556,6 @@ export async function executeSessionsSend(
         toolCallId,
       });
       let communication: Awaited<ReturnType<typeof prepareSessionsSendCommunication>>;
-      let fallbackCommunication: typeof communication | undefined;
       try {
         communication = await prepareSessionsSendCommunication({
           config: cfg,
@@ -720,7 +719,7 @@ export async function executeSessionsSend(
           onSteerPending: (pending) => onSteerPending(pending ? receiptKey : undefined),
           prepareFallback: async (fallbackSessionKey) => {
             const fallback = await readSession(fallbackSessionKey, targetAgentId);
-            fallbackCommunication = await prepareSessionsSendCommunication({
+            return prepareSessionsSendCommunication({
               config: cfg,
               allowApproval: opts?.retainedReplay ? false : undefined,
               sourcePermissionPolicy: opts?.sessionPermissionPolicy,
@@ -740,7 +739,6 @@ export async function executeSessionsSend(
               signal: opts?.signal,
               callGateway: sendGatewayCall,
             });
-            return fallbackCommunication;
           },
         };
         const pluginOwner = getPluginRuntimeGatewayRequestScope()?.sessionSendCompletionOwner;
@@ -832,7 +830,6 @@ export async function executeSessionsSend(
           isIsolatedCronRequester,
         });
       } finally {
-        fallbackCommunication?.close();
         communication.close();
       }
     },

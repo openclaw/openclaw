@@ -465,7 +465,6 @@ function prepareSessionEntryWrite(
                       sessionId: normalizedEntry.sessionId,
                       category: normalizedEntry.category?.trim() || null,
                       communicationBinding: communicationEntryBinding(normalizedEntry),
-                      publicShare: resolveSessionPublicShare(normalizedEntry) && true,
                       clearMembers:
                         canonicalPreviousEntry !== undefined &&
                         canonicalPreviousEntry.sessionId !== normalizedEntry.sessionId,

@@ -506,7 +506,7 @@ describe("requester-settle processing survives later user turns", () => {
       source: { agentId: "main", sessionId: "peer-source", sessionKey: sourceSessionKey },
       target: { agentId: "main", sessionId, sessionKey },
       sandboxed: false,
-      mayReadTarget: () => true,
+      webChatMayJoin: true,
       message: "Peer result",
     };
     const preparePeer = () =>

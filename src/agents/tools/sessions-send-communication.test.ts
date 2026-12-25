@@ -143,8 +143,6 @@ const askSend = { communication: { send: "ask" } } satisfies Partial<SessionEntr
 const neverSend = { communication: { send: "never" } } satisfies Partial<SessionEntry>;
 const askReceive = { communication: { receive: "ask" } } satisfies Partial<SessionEntry>;
 const neverReceive = { communication: { receive: "never" } } satisfies Partial<SessionEntry>;
-const completionOwnerSessionKey = "agent:main:telegram:group:42";
-const publicShare = { id: "a".repeat(48), sessionId: "source", createdAt: 1 };
 const selfOnly: OpenClawConfig = { tools: { sessions: { visibility: "self" } } };
 function expectNoApprovalOrDelivery(input: ReturnType<typeof operation>) {
   expect(input.callGateway).not.toHaveBeenCalled();
@@ -475,40 +473,35 @@ describe("sessions_send communication boundary", () => {
 
   it.each<{
     sender: string;
-    mayRead: boolean;
+    mayJoin: boolean;
     agentId?: string;
     sendOnly?: boolean;
     child?: boolean;
     policy?: Parameters<typeof wrapToolWithSessionReadInvocationPolicy>[1];
-    others?: "none" | "invited" | "view";
     channel?: string;
     startedBySession?: boolean;
     source?: Partial<SessionEntry>;
-    storedSource?: Partial<SessionEntry>;
-    target?: Partial<SessionEntry>;
   }>([
-    { sender: "a session of the same agent", agentId: "main", mayRead: true },
-    { sender: "an agent that may read the chat", agentId: "worker", mayRead: true },
-    { sender: "an agent that may only send", agentId: "worker", sendOnly: true, mayRead: false },
+    { sender: "a session of the same agent", mayJoin: true },
+    { sender: "an agent that may read the chat", agentId: "worker", mayJoin: true },
+    { sender: "an agent that may only send", agentId: "worker", sendOnly: true, mayJoin: false },
     {
       sender: "a run that may only read its own agent",
       agentId: "worker",
       policy: { sessionReadAgentOnly: true },
-      mayRead: false,
+      mayJoin: false,
     },
-    { sender: "a parent limited to its children", agentId: "main", child: true, mayRead: true },
-    { sender: "a chat, for a Draft", target: { visibility: "draft" }, mayRead: false },
-    { sender: "a chat others may view", others: "view", mayRead: true },
-    { sender: "a chat, with invited-only roles", others: "invited", mayRead: false },
-    { sender: "a chat, with roles limited to own chats", others: "none", mayRead: false },
-    { sender: "a chat with a public link", source: { publicShare }, mayRead: false },
-    { sender: "a chat that just got a public link", storedSource: { publicShare }, mayRead: false },
-    { sender: "a turn or job that answers in Telegram", channel: "telegram", mayRead: false },
-    { sender: "a job without a channel", channel: undefined, mayRead: false },
-    { sender: "a visible child", source: { completionOwnerSessionKey }, mayRead: false },
-    { sender: "a run another session started", startedBySession: true, mayRead: false },
-  ])("records whether $sender may read the target", async (row) => {
-    const { agentId = "main", sendOnly, child, policy = {}, mayRead } = row;
+    { sender: "a parent limited to its children", child: true, mayJoin: true },
+    { sender: "a turn or job that answers in Telegram", channel: "telegram", mayJoin: false },
+    { sender: "a job without a channel", channel: undefined, mayJoin: false },
+    {
+      sender: "a child that reports to a Telegram chat",
+      source: { completionOwnerSessionKey: "agent:main:telegram:group:42" },
+      mayJoin: false,
+    },
+    { sender: "a run another session started", startedBySession: true, mayJoin: false },
+  ])("records whether web chat may join a task from $sender", async (row) => {
+    const { agentId = "main", sendOnly, child, policy = {}, mayJoin } = row;
     const agentToAgent = sendOnly ? { send: ["main"] } : undefined;
     state.config = {
       agents: { entries: { main: {}, worker: { tools: { agentToAgent } } } },
@@ -516,25 +509,9 @@ describe("sessions_send communication boundary", () => {
         sessions: { visibility: child ? "tree" : sendOnly ? "agent" : "all" },
         agentToAgent: { enabled: true, allow: ["main", "worker"] },
       },
-      ...(row.others
-        ? {
-            gateway: {
-              roles: {
-                default: "guest",
-                definitions: {
-                  guest: { sessions: { others: row.others }, agents: "*", scopes: [] },
-                },
-              },
-            },
-          }
-        : {}),
     };
     const source = endpoint("source", row.source, agentId);
-    const input = operation(source, child ? childOf(source) : endpoint("target", row.target));
-    state.rows.set(source.sessionKey, {
-      ...source,
-      entry: { ...source.entry!, ...row.storedSource },
-    });
+    const input = operation(source, child ? childOf(source) : endpoint("target"));
     const { runId } = state.caller.operationalRunInstance;
     const claim = claimAgentRunContext(
       runId,
@@ -555,10 +532,8 @@ describe("sessions_send communication boundary", () => {
         const lineage = { parentSessionKey: owner, childOwnerSessionKeys: [owner] };
         return { session: { ...target, key: target.sessionKey, ...lineage } };
       }
-      recorded = readSessionSendDeliveryAdmission({
-        ...target,
-        runId: "peer",
-      })?.delivery.mayReadTarget();
+      recorded = readSessionSendDeliveryAdmission({ ...target, runId: "peer" })?.delivery
+        .webChatMayJoin;
       return undefined;
     });
     const send = wrapToolWithSessionReadInvocationPolicy(
@@ -577,70 +552,7 @@ describe("sessions_send communication boundary", () => {
     );
     await send.execute("send", {});
     releaseAgentRunContext(runId, claim);
-    expect(recorded).toBe(mayRead);
-  });
-
-  it.each<{
-    change: string;
-    side: "source" | "target";
-    entry: Partial<SessionEntry>;
-    mayRead: boolean;
-    maySend: boolean;
-  }>([
-    {
-      change: "it becomes a Draft",
-      side: "target",
-      entry: { visibility: "draft" },
-      mayRead: false,
-      maySend: false,
-    },
-    {
-      change: "the sender's chat gets a public link",
-      side: "source",
-      entry: { publicShare },
-      mayRead: false,
-      maySend: true,
-    },
-    {
-      change: "only its activity changes",
-      side: "target",
-      entry: { lastInteractionAt: 9 },
-      mayRead: true,
-      maySend: true,
-    },
-  ])("updates who may read a target after the send when $change", async (row) => {
-    const input = operation();
-    const storePath = path.join(tempDirs.make(), "sessions.sqlite");
-    for (const side of [input.source, input.target]) {
-      side.storePath = storePath;
-      await upsertSessionEntryCore(side, side.entry!);
-    }
-    const inputProvenance = {
-      kind: "inter_session" as const,
-      sourceChannel: "webchat",
-      sourceTool: "sessions_send",
-      sourceSessionKey: input.source.sessionKey,
-    };
-    let mayReadTarget: (() => boolean) | undefined;
-    input.callGateway.mockImplementation(async () => {
-      const target = { agentId: "main", sessionKey: input.target.sessionKey, sessionId: "target" };
-      mayReadTarget = readSessionSendDeliveryAdmission({ ...target, runId: "peer" })?.delivery
-        .mayReadTarget;
-    });
-    using gate = await openGate({ ...input, inputProvenance });
-    await gate.callGateway(agentRequest(input, { idempotencyKey: "peer", inputProvenance }));
-    expect(mayReadTarget?.()).toBe(true);
-    const side = input[row.side];
-    await upsertSessionEntryCore(side, row.entry);
-    expect(mayReadTarget?.()).toBe(row.mayRead);
-    await replaceSessionEntry(side, { ...loadSessionEntry(side)!, lastInteractionAt: 10 });
-    expect(mayReadTarget?.()).toBe(row.mayRead);
-    const checkSend = expect(() => gate.assertCurrent());
-    if (row.maySend) {
-      checkSend.not.toThrow();
-    } else {
-      checkSend.toThrow("changed before admission");
-    }
+    expect(recorded).toBe(mayJoin);
   });
 
   it.each([

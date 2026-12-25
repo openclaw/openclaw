@@ -22,7 +22,6 @@ export type SessionRowFacts =
       kind: "replacement";
       membership: SessionMembershipFact;
       communicationBinding?: string;
-      publicShare?: true;
       lifecycleChanged?: boolean;
     }
   | {
@@ -39,7 +38,6 @@ export type SessionRowFacts =
       category: string | null;
       clearMembers: boolean;
       communicationBinding?: string;
-      publicShare?: true;
       lifecycleChanged?: boolean;
     }
   | {

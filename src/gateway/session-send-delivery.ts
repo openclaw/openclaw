@@ -14,7 +14,7 @@ type SessionSendDelivery = {
   source: SessionSendDeliveryEndpoint;
   target: SessionSendDeliveryEndpoint;
   sandboxed: boolean;
-  mayReadTarget: () => boolean;
+  webChatMayJoin: boolean;
   message: string;
 };
 

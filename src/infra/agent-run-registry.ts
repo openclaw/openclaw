@@ -163,13 +163,11 @@ export function registerAgentRunContext(
     "projectSessionMessages",
     "projectNodePermissionNotices",
     "replyOwnedByPeerSession",
+    "webChatMayJoinPeerRun",
   ] as const) {
     if (context[key] !== undefined) {
       existing[key] = context[key];
     }
-  }
-  if ("webChatMayJoinPeerRun" in context) {
-    existing.webChatMayJoinPeerRun = context.webChatMayJoinPeerRun;
   }
   if (context.mainSessionRestartRecovery === true) {
     existing.mainSessionRestartRecovery = true;

@@ -2744,7 +2744,6 @@ src/config/sessions/session-canonical-validation.ts
 src/config/sessions/session-entry-capability-facts.ts
 src/config/sessions/session-entry-navigation.ts
 src/config/sessions/session-entry-publication-source.ts
-src/config/sessions/session-public-share.ts
 src/config/sessions/session-pin-policy.ts
 src/config/sessions/session-sharing-store.kernel.ts
 src/config/sessions/session-transcript-anchor-read.kernel.ts

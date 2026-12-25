@@ -12,10 +12,12 @@ import {
   readInProcessSubagentResume,
 } from "../../gateway/in-process-subagent-resume.js";
 import { requestSessionCommunicationApproval } from "../../gateway/session-communication-approval.js";
-import { sourceReadersMayReadTarget } from "../../gateway/session-reply-readers.js";
 import { withSessionSendDelivery } from "../../gateway/session-send-delivery.js";
 import { resolveSessionChildController } from "../../gateway/session-utils-core.js";
-import { validateAgentRunDelegatedAuthority } from "../../infra/agent-run-registry.js";
+import {
+  getAgentRunContext,
+  validateAgentRunDelegatedAuthority,
+} from "../../infra/agent-run-registry.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { createSessionHistoryVisibilityGuard } from "../../plugin-sdk/session-visibility.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
@@ -33,6 +35,7 @@ import {
   sessionChangeScopeAffectsStoredRows,
 } from "../../sessions/session-row-changes.js";
 import { formatSystemTurnPrompt } from "../../sessions/system-turn-prompt.js";
+import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { registerActiveEmbeddedRunHumanInputWait } from "../embedded-agent-runner/run-state.js";
 import type { ExecPolicyOverrides } from "../exec-defaults.js";
 import { resolveSandboxRuntimeStatus } from "../sandbox/runtime-status.js";
@@ -142,7 +145,6 @@ export async function prepareSessionsSendCommunication(params: {
   }));
   let closed = false;
   let dirty = false;
-  let sourceIsPublic = false;
   const changedBindings = new Map<CommunicationEndpoint, string>();
   let currentTarget = params.target;
   let creatingTarget = false;
@@ -221,9 +223,6 @@ export async function prepareSessionsSendCommunication(params: {
       (facts?.kind === "entry" || facts?.kind === "replacement") &&
       facts.communicationBinding !== undefined
     ) {
-      if (change.sessionKey === params.source.sessionKey) {
-        sourceIsPublic = facts.publicShare === true;
-      }
       for (const endpoint of selected) {
         if (communicationEntryBinding(endpoint.entry) !== facts.communicationBinding) {
           const previous = changedBindings.get(endpoint);
@@ -614,8 +613,18 @@ export async function prepareSessionsSendCommunication(params: {
         return params.callGateway<T>(request);
       }
       const readTarget = target[0]!;
-      let mayReadTarget = false;
-      if (inputProvenance?.sourceTool === "sessions_send" && readTarget.entry) {
+      const sourceEntry = source[0]!.entry;
+      const senderAnswersInWebChat =
+        isInternalMessageChannel(inputProvenance?.sourceChannel) &&
+        sourceEntry !== undefined &&
+        sourceEntry.completionOwnerSessionKey === undefined &&
+        !(run && getAgentRunContext(run.runId)?.replyOwnedByPeerSession);
+      let webChatMayJoin = false;
+      if (
+        inputProvenance?.sourceTool === "sessions_send" &&
+        readTarget.entry &&
+        senderAnswersInWebChat
+      ) {
         const { checkRow } = await createSessionHistoryVisibilityGuard({
           config: currentPolicyConfig(),
           requesterAgentId: params.source.agentId,
@@ -630,15 +639,7 @@ export async function prepareSessionsSendCommunication(params: {
           sessionId,
           archived: archivedAt !== undefined,
         });
-        mayReadTarget =
-          access.allowed &&
-          sourceReadersMayReadTarget({
-            config: currentPolicyConfig(),
-            source: (await read(source[0]!)).entry,
-            sourceChannel: inputProvenance.sourceChannel,
-            sourceRunId: run?.runId,
-            target: readTarget.entry,
-          });
+        webChatMayJoin = access.allowed;
       }
       await refresh();
       if (
@@ -728,8 +729,7 @@ export async function prepareSessionsSendCommunication(params: {
                   : { lifecycleRevision: endpoint.entry.lifecycleRevision }),
               },
               sandboxed,
-              mayReadTarget: () =>
-                mayReadTarget && !sourceIsPublic && !dirty && changedBindings.size === 0,
+              webChatMayJoin,
               message: dispatchMessage,
             },
           },

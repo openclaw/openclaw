@@ -44,7 +44,6 @@ import {
 } from "./session-accessor.sqlite-sharing-acquisition.js";
 import type { SessionEntryMetadataReceipt } from "./session-entry-metadata-receipt.js";
 import { isSessionEntryPublicationSourceCurrent } from "./session-entry-publication-source.js";
-import { resolveSessionPublicShare } from "./session-public-share.js";
 import { retainSessionTranscriptWorkerPublication } from "./session-transcript-authority.js";
 import type { SessionTranscriptAuthorityReceipt } from "./session-transcript-authority.types.js";
 import type { SessionEntry } from "./types.js";
@@ -549,7 +548,6 @@ export function retainSessionEntryWorkerPublication(params: {
                 kind: "replacement",
                 membership: currentEntry.projection.membership,
                 communicationBinding: communicationEntryBinding(currentEntry.entry),
-                publicShare: resolveSessionPublicShare(currentEntry.entry) && true,
                 lifecycleChanged: !generationUnchanged.has(sessionKey),
               }
             : undefined;

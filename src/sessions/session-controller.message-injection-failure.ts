@@ -51,7 +51,7 @@ export function resolveReplyBackendQueueMessageMismatch(
       (runContext?.replyOwnedByPeerSession === true &&
         !(
           options.readsRunInWebChat &&
-          runContext.webChatMayJoinPeerRun?.() &&
+          runContext.webChatMayJoinPeerRun &&
           backend.supportsUserReplyPromotion
         )) ||
       (runContext?.isControlUiVisible === false && runContext.projectSessionMessages === false)
