@@ -264,7 +264,7 @@ export async function admitMemoryHistoryImport(params: {
   initialPrivateHistoryAgentIds?: string[];
 }) {
   if (params.agentIds.length === 0 && !params.initialAgentIds) {
-    return;
+    return undefined;
   }
   const [{ captureAmbientGatewayOperatorAuthority }, { resolveInProcessGatewayDispatch }] =
     await Promise.all([

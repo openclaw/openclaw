@@ -211,12 +211,17 @@ it("retries permitted agents while preserving another agent's permission refusal
   const refusal = "Your role on this Gateway does not include this agent.";
   const saved = {
     id,
-    agents: ["main", "ops", "idle"].map((id) => ({ id, status: "failed", sources: ["sessions"] })),
+    agents: ["main", "ops", "idle"].map((agentId) => ({
+      id: agentId,
+      status: "failed",
+      sources: ["sessions"],
+    })),
   };
   const register = vi.fn();
   const respond = vi.fn();
   const run = vi.fn(async (request) => {
     request.toolBindings.knowledge_memory_import_progress.onResult(true);
+    return { payloads: [], meta: { durationMs: 0 } };
   });
   const scheduler = fakeScheduler(Date.now());
   host.api.pluginConfig = { ...host.api.pluginConfig, memoryImportId: id };
