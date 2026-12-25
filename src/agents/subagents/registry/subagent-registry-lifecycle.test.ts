@@ -3543,12 +3543,24 @@ describe("subagent registry lifecycle hardening", () => {
     },
   );
 
-  it.each(["main", "agent:main:main"])(
-    "settles a given-up return in history when its spawn recorded the requester as %s",
-    async (requesterSessionKey) => {
+  it.each([
+    { requesterSessionKey: "main", recorded: "rev", live: "rev", settles: true },
+    { requesterSessionKey: "agent:main:main", recorded: "rev", live: "rev", settles: true },
+    { requesterSessionKey: "main", recorded: undefined, live: undefined, settles: true },
+    { requesterSessionKey: "main", recorded: undefined, live: "after-reset", settles: false },
+    {
+      requesterSessionKey: "main",
+      recorded: undefined,
+      live: undefined,
+      liveSessionId: "replacement-session",
+      settles: false,
+    },
+  ])(
+    "give-up for $requesterSessionKey (recorded=$recorded, live=$live, session=$liveSessionId) settles: $settles",
+    async ({ requesterSessionKey, recorded, live, liveSessionId, settles }) => {
       const requester = {
-        sessionId: "requester-session",
-        lifecycleRevision: "requester-revision",
+        sessionId: liveSessionId ?? "requester-session",
+        lifecycleRevision: live,
         continuationChainId: "requester-chain",
         updatedAt: 1,
       };
@@ -3558,8 +3570,8 @@ describe("subagent registry lifecycle hardening", () => {
       const entry = createRunEntry({
         requesterSessionKey,
         requesterAgentId: "main",
-        completionRequesterSessionId: requester.sessionId,
-        completionRequesterLifecycleRevision: requester.lifecycleRevision,
+        completionRequesterSessionId: "requester-session",
+        completionRequesterLifecycleRevision: recorded,
         completionRequesterContinuationChainId: requester.continuationChainId,
         endedAt: 4_000,
         endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
@@ -3580,8 +3592,8 @@ describe("subagent registry lifecycle hardening", () => {
       await join();
 
       expect(entryRead).toHaveBeenCalledWith("agent:main:main", "main");
-      expect(settle).toHaveBeenCalledOnce();
-      expect(readLifecycleRun(entry).delivery?.status).not.toBe("not_required");
+      expect(settle).toHaveBeenCalledTimes(settles ? 1 : 0);
+      expect(readLifecycleRun(entry).delivery?.status).toBe(settles ? "delivered" : "not_required");
     },
   );
 

@@ -11,7 +11,12 @@ const spawnSubagentDirectMock = vi.fn();
 // requester is the owner proves the Gateway admitted that attempt.
 const subagentRunsByRunId = new Map<
   string,
-  { requesterSessionKey: string; childSessionKey: string }
+  {
+    requesterSessionKey: string;
+    childSessionKey: string;
+    completionRequesterSessionId?: string;
+    completionRequesterLifecycleRevision?: string;
+  }
 >();
 let updateSessionStoreForRecoveryShouldThrow = false;
 let updateSessionStoreForRecoveryRequiredWriteCalls = 0;
@@ -48,32 +53,8 @@ vi.mock("../../agents/subagents/registry/subagent-registry-state.js", async (imp
       value: consume(
         new Map(
           runIds.flatMap((runId) => {
-            const run = subagentRunsByRunId.get(runId) as Record<string, unknown> | undefined;
-            if (!run) {
-              return [];
-            }
-            const reqKey =
-              typeof run.requesterSessionKey === "string" ? run.requesterSessionKey : "";
-            const reqEntry = reqKey
-              ? (loadSessionStoreForRecoveryMock("")[reqKey] as Record<string, unknown> | undefined)
-              : undefined;
-            const reqSid =
-              typeof reqEntry?.sessionId === "string" ? reqEntry.sessionId : "session-child";
-            const reqRev =
-              typeof reqEntry?.lifecycleRevision === "string"
-                ? reqEntry.lifecycleRevision
-                : `rev-${reqSid}`;
-            return [
-              [
-                runId,
-                {
-                  runId,
-                  completionRequesterSessionId: reqSid,
-                  completionRequesterLifecycleRevision: reqRev,
-                  ...run,
-                },
-              ] as const,
-            ];
+            const run = subagentRunsByRunId.get(runId);
+            return run ? [[runId, { runId, ...run }] as const] : [];
           }),
         ),
       ),
@@ -131,7 +112,7 @@ function loadRecoverySessionEntry(
 ): Record<string, unknown> | undefined {
   const store = loadSessionStoreForRecoveryMock(storePath);
   const entry = store[sessionKey] as Record<string, unknown> | undefined;
-  return entry && typeof entry.sessionId === "string" && !entry.lifecycleRevision
+  return entry && typeof entry.sessionId === "string" && !("lifecycleRevision" in entry)
     ? { ...entry, lifecycleRevision: `rev-${entry.sessionId}` }
     : entry;
 }
@@ -172,15 +153,13 @@ vi.mock("../../config/sessions/session-accessor.js", async (importOriginal) => (
         throw new Error("session store write failed");
       }
     }
-    const sourceStore = loadSessionStoreForRecoveryMock(storePath);
-    const sourceEntry = recoveryStoreByPath.get(storePath)?.[sessionKey] ?? sourceStore[sessionKey];
+    const sourceEntry =
+      recoveryStoreByPath.get(storePath)?.[sessionKey] ??
+      loadRecoverySessionEntry(storePath, sessionKey);
     if (!sourceEntry) {
       return null;
     }
     const entry = { ...(sourceEntry as Record<string, unknown>) };
-    if (typeof entry.sessionId === "string" && !entry.lifecycleRevision) {
-      entry.lifecycleRevision = `rev-${entry.sessionId}`;
-    }
     const patch = await update(entry);
     if (!patch) {
       return entry;
@@ -297,15 +276,15 @@ async function claimAsCrashedDispatch(
   now = Date.now(),
 ): Promise<{ record: ContinuationRecord; childRunId: string }> {
   const current = await readRecord(record.recordId);
-  const store = loadSessionStoreForRecoveryMock("/tmp/sessions.json");
-  const ownerEntry = store[current.ownerSessionKey] as
+  const storePath = "/tmp/sessions.json";
+  const ownerEntry = loadRecoverySessionEntry(storePath, current.ownerSessionKey) as
     | { sessionId?: string; lifecycleRevision?: string; owner?: unknown }
     | undefined;
   const sessionId = ownerEntry?.sessionId ?? `sess-${current.recordId}`;
-  const lifecycleRevision = ownerEntry?.lifecycleRevision ?? `rev-${sessionId}`;
+  const lifecycleRevision = ownerEntry ? ownerEntry.lifecycleRevision : `rev-${sessionId}`;
   if (!ownerEntry) {
     loadSessionStoreForRecoveryMock.mockReturnValue({
-      ...store,
+      ...loadSessionStoreForRecoveryMock(storePath),
       [current.ownerSessionKey]: { sessionId, lifecycleRevision, updatedAt: now },
     });
   }
@@ -331,8 +310,13 @@ async function claimAsCrashedDispatch(
 
 /** Record the Gateway's admission of an attempt in `subagent_runs`. */
 function admitChildRun(params: { childRunId: string; ownerSessionKey: string; recordId: string }) {
+  const requester = loadRecoverySessionEntry("/tmp/sessions.json", params.ownerSessionKey);
   subagentRunsByRunId.set(params.childRunId, {
     requesterSessionKey: params.ownerSessionKey,
+    completionRequesterSessionId:
+      typeof requester?.sessionId === "string" ? requester.sessionId : undefined,
+    completionRequesterLifecycleRevision:
+      typeof requester?.lifecycleRevision === "string" ? requester.lifecycleRevision : undefined,
     childSessionKey: deriveContinuationDelegateChildSessionKeyFromParent(
       params.ownerSessionKey,
       params.recordId,
@@ -628,6 +612,40 @@ describe("recoverPendingContinuationDelegates", () => {
     });
     expect(custodyStateForTest(settled)).toMatchObject({ childSessionKey: deterministicChildKey });
     expect(await interruptedNoticeRows(sessionKey)).toEqual([]);
+  });
+
+  it.each([
+    { name: "unchanged", live: {}, accepted: true },
+    { name: "reset", live: { lifecycleRevision: "after-reset" }, accepted: false },
+    { name: "replaced", live: { sessionId: "replacement" }, accepted: false },
+  ])("admitted child recovery for a revisionless parent: $name", async ({ live, accepted }) => {
+    const sessionKey = "agent:main:parent";
+    const requester = { sessionId: "parent", lifecycleRevision: undefined };
+    loadSessionStoreForRecoveryMock.mockReturnValue({ [sessionKey]: requester });
+    const record = await enqueuePendingDelegate(sessionKey, { task: "recover admitted child" });
+    const { childRunId } = await claimAsCrashedDispatch(record);
+    admitChildRun({ childRunId, ownerSessionKey: sessionKey, recordId: record.recordId });
+    loadSessionStoreForRecoveryMock.mockReturnValue({
+      [sessionKey]: { ...requester, ...live },
+    });
+
+    const recovered = await recoverPendingContinuationDelegates({});
+
+    expect(spawnSubagentDirectMock).not.toHaveBeenCalled();
+    expect(recovered.dispatched).toBe(accepted ? 1 : 0);
+    const settled = await readRecord(record.recordId);
+    if (accepted) {
+      expect(settled).toMatchObject({
+        status: "succeeded",
+        handoff: { target: "subagent_runs", childRunId },
+      });
+      expect(findPersistedRecoveryEntry(sessionKey)?.continuationChainCount).toBe(1);
+    } else {
+      expect(settled.status).toBe("running");
+      expect(settled.handoff).toBeUndefined();
+      expect(updateSessionStoreForRecoveryRequiredWriteCalls).toBe(0);
+      expect(findPersistedRecoveryEntry(sessionKey)).toBeUndefined();
+    }
   });
 
   it("does not replay running delegates claimed after recovery starts", async () => {

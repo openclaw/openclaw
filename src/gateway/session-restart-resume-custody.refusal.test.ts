@@ -77,9 +77,9 @@ afterEach(() => {
   restore.mockRestore();
 });
 
-function openChat(name: string) {
+function openChat(name: string, revision: string | null = `${name}-rev`) {
   const sessionKey = `agent:main:dashboard:${name}`;
-  const entry = { sessionId: name, lifecycleRevision: `${name}-rev`, updatedAt: 1 };
+  const entry = { sessionId: name, lifecycleRevision: revision ?? undefined, updatedAt: 1 };
   replaceSessionEntrySync({ ...target(), sessionKey }, entry);
   return { sessionKey, ...entry };
 }
@@ -749,6 +749,15 @@ it.for([
     liveChainId: "repl-chain",
   },
   {
+    name: "replacement when neither session has a revision",
+    recordedSessionId: "orig-sess",
+    recordedRevision: undefined,
+    recordedChainId: "orig-chain",
+    liveSessionId: "repl-sess",
+    liveRevision: undefined,
+    liveChainId: "orig-chain",
+  },
+  {
     name: "missing recorded session id",
     recordedSessionId: undefined,
     recordedRevision: "orig-rev",
@@ -916,9 +925,9 @@ it.for([
     }),
 );
 
-it("matches an unnamed-root requester when provably recorded as unnamed root and live chain is absent", () =>
+it.for(["root-rev", null])("credits the unchanged unnamed root (revision %s)", (revision) =>
   withState(async () => {
-    const chat = openChat("unnamed-root-positive");
+    const chat = openChat("unnamed-root-positive", revision);
     replaceSessionEntrySync(
       { ...target(), sessionKey: chat.sessionKey },
       {
@@ -972,7 +981,8 @@ it("matches an unnamed-root requester when provably recorded as unnamed root and
     expect(updated?.continuationChainFoldReceipts?.length).toBe(1);
     expect(subagentRuns.get(child.runId)?.delivery?.status).toBe("discarded");
     expect(await notices(chat)).toHaveLength(1);
-  }));
+  }),
+);
 
 it("pays a real-registered named requester once (1000->1500) and preserves true original named chain on held cohorts after pre-accounting replacement", () =>
   withState(async () => {
