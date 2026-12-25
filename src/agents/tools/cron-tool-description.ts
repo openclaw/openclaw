@@ -1,7 +1,7 @@
 import { buildCronSelfDescription } from "./cron-tool-presentation.js";
 
 export const AUTOMATION_END_GUIDANCE =
-  'Runs see the message, not the description. If the user says when a repeating job should end, put that in the message too: "Once <end>, say so and use record_result with stop:true." That turns it off and tells the user; never have a run remove or disable its job.';
+  'Runs see the message, not the description. If the user says when a repeating job should end, make it an agentTurn (a script cannot end its job) and put that in the message too: "Once <end>, say so and use record_result with stop:true." That turns it off and tells the user; never have a run remove or disable its job.';
 
 export function buildCronToolDescription(params: {
   triggersEnabled: boolean;
