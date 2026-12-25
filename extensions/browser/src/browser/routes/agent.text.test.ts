@@ -8,6 +8,7 @@ import {
 import {
   getPwMocks,
   setBrowserControlServerProfiles,
+  setBrowserControlServerReachable,
   setBrowserControlServerSsrFPolicy,
   setBrowserControlServerTabUrl,
 } from "../server.control-server.test-harness.js";
@@ -39,6 +40,43 @@ describe("browser page text route", () => {
         selector: "article",
         maxChars: 13,
         signal: expect.any(AbortSignal),
+      }),
+    );
+  });
+
+  it("carries the external profile endpoint hint for attach stalls", async () => {
+    pageText.mockResolvedValueOnce({ text: "External", truncated: false });
+    setBrowserControlServerReachable(true);
+    setBrowserControlServerProfiles(
+      {
+        manual: {
+          cdpUrl: "http://127.0.0.1:9222",
+          color: "#FF4500",
+          attachOnly: true,
+        },
+      },
+      "manual",
+    );
+    const base = await startServerAndBase();
+    const response = await getBrowserTestFetch()(`${base}/text?profile=manual&targetId=abcd1234`);
+    expect(response.status).toBe(200);
+    expect(pageText).toHaveBeenCalledWith(
+      expect.objectContaining({
+        attachTimeoutHint:
+          "The browser profile is external to OpenClaw; make sure its browser/CDP endpoint " +
+          "is running and reachable. Restarting the OpenClaw gateway will not launch it.",
+      }),
+    );
+  });
+
+  it("carries browser diagnostics for local managed attach stalls", async () => {
+    pageText.mockResolvedValueOnce({ text: "Local", truncated: false });
+    const base = await startServerAndBase();
+    const response = await getBrowserTestFetch()(`${base}/text?targetId=abcd1234`);
+    expect(response.status).toBe(200);
+    expect(pageText).toHaveBeenCalledWith(
+      expect.objectContaining({
+        attachTimeoutHint: expect.stringContaining("openclaw browser doctor"),
       }),
     );
   });

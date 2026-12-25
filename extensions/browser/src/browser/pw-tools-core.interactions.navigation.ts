@@ -28,6 +28,7 @@ export type InteractionTargetOptions = CurrentDocumentPolicy & {
   cdpPolicy: SsrFPolicy;
   browserFilesystemLocal?: boolean;
   uploadPathsFallbackOnPayloadLimit?: boolean;
+  attachTimeoutHint?: string;
   targetId?: string;
   assertCurrent?: () => void | Promise<void>;
 };

@@ -1,6 +1,7 @@
 import { formatErrorMessage } from "openclaw/plugin-sdk/security-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { getBrowserProfileCapabilities } from "../profile-capabilities.js";
+import { resolveBrowserProfileOperatorHint } from "../profile-guidance.js";
 import type { PwAiModule } from "../pw-ai-module.js";
 import type { NavigationTargetOptions } from "../pw-tools-core.interactions.navigation.js";
 import type { BrowserRouteContext } from "../server-context.js";
@@ -84,6 +85,9 @@ export function createPlaywrightRouteRegistrar(
               cdpUrl,
               cdpPolicy,
               targetId: tab.targetId,
+              ...(mode === "inspection" && path === "/text"
+                ? { attachTimeoutHint: resolveBrowserProfileOperatorHint(operationProfile.profile) }
+                : {}),
               ...(mode === "inspection" || method === "get"
                 ? { signal, ...(assertCurrentUrlAllowed ? { assertCurrentUrlAllowed } : {}) }
                 : {}),

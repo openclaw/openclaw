@@ -3,7 +3,6 @@ import { extractErrorCode, formatErrorMessage } from "openclaw/plugin-sdk/error-
 import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
 import { readRuntimeConfig as getRuntimeConfig } from "openclaw/plugin-sdk/runtime-config-snapshot";
-import { formatCliCommand } from "openclaw/plugin-sdk/setup-tools";
 import { fetchWithSsrFGuard, isLoopbackHost } from "openclaw/plugin-sdk/ssrf-runtime";
 import {
   normalizeOptionalString,
@@ -22,6 +21,7 @@ import {
   type BrowserErrorMetadata,
   type BrowserNoDisplayErrorDetails,
 } from "./errors.js";
+import { resolveBrowserProfileOperatorHint } from "./profile-guidance.js";
 import { resolveBrowserRateLimitMessage } from "./rate-limit-message.js";
 import { getBrowserRequestScope } from "./request-scope.js";
 
@@ -128,23 +128,15 @@ function resolveBrowserFetchOperatorHint(url: string): string {
   if (isAbsoluteHttp(url)) {
     return "If this is a sandboxed session, check that the sandbox browser is running.";
   }
+  let profile: ReturnType<typeof resolveProfile> = null;
   try {
     const cfg = getRuntimeConfig();
     const resolved = resolveBrowserConfig(cfg?.browser, cfg);
     const parsed = new URL(url, "http://localhost");
     const requestedProfile = parsed.searchParams.get("profile")?.trim();
-    const profile = resolveProfile(resolved, requestedProfile || resolved.defaultProfile);
-    if (
-      profile &&
-      (profile.driver !== "openclaw" || !profile.cdpIsLoopback || profile.attachOnly)
-    ) {
-      return (
-        "The browser profile is external to OpenClaw; make sure its browser/CDP endpoint " +
-        "is running and reachable. Restarting the OpenClaw gateway will not launch it."
-      );
-    }
+    profile = resolveProfile(resolved, requestedProfile || resolved.defaultProfile);
   } catch {}
-  return `Run \`${formatCliCommand("openclaw browser doctor")}\` and check the Gateway logs.`;
+  return resolveBrowserProfileOperatorHint(profile);
 }
 
 function normalizeErrorMessage(err: unknown): string {
