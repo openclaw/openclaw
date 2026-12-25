@@ -22,6 +22,7 @@ import {
   holdExecRequestOwners,
   readExecRequestOwners,
   withExecRequestOwners,
+  type ExecRequestOwner,
 } from "../infra/exec-request-context.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { channelRouteDedupeKey } from "../plugin-sdk/channel-route.js";
@@ -56,6 +57,11 @@ export type OwedWake = {
    */
   admit: () => Promise<Admission>;
   options?: Pick<SessionEventOptions, "deliveryContext">;
+  /**
+   * After a restart the run that started the command is gone. This lets Stop find its result.
+   * The turn must not get it: a turn without owners knows that its result was recovered.
+   */
+  standInOwner?: ExecRequestOwner;
 };
 
 type OwedWakeReceipt = {
@@ -99,7 +105,7 @@ export function wakeForOwed(wake: OwedWake): OwedWakeReceipt {
       ...wake,
       parts: [part],
       // Stop saves its decision at once; the loop may be asleep and only tidies up afterwards.
-      releaseRequest: holdExecRequestOwners(readExecRequestOwners(wake.options ?? {}) ?? [], () =>
+      releaseRequest: holdExecRequestOwners(stopOwners(wake), () =>
         withhold(wake.owed, "user-stop"),
       ),
     });
@@ -263,6 +269,10 @@ async function gather(waiting: Waiting[], head: Waiting, admissions: Admission[]
   return target;
 }
 
+/** The requests whose Stop also ends this result. */
+const stopOwners = ({ standInOwner, options }: OwedWake): readonly ExecRequestOwner[] =>
+  standInOwner ? [standInOwner] : (readExecRequestOwners(options ?? {}) ?? []);
+
 /** Results of one run, of one kind and for one destination. */
 const turnKey = ({ owed, options }: Waiting) =>
   JSON.stringify([
@@ -273,8 +283,8 @@ const turnKey = ({ owed, options }: Waiting) =>
   ]);
 
 function sharesTurn(first: Waiting, next: Waiting): boolean {
-  const owners = new Set(readExecRequestOwners(first.options ?? {}));
-  const nextOwners = new Set(readExecRequestOwners(next.options ?? {}));
+  const owners = new Set(stopOwners(first));
+  const nextOwners = new Set(stopOwners(next));
   return (
     turnKey(first) === turnKey(next) &&
     owners.size === nextOwners.size &&
@@ -336,7 +346,7 @@ function withdraw(waiting: Waiting[], part: Part): boolean {
 
 const isStopped = (item: Waiting) =>
   item.parts.every((part) => part.withdrawn) ||
-  readExecRequestOwners(item.options ?? {})?.some((owner) => owner.signal.aborted) === true;
+  stopOwners(item).some((owner) => owner.signal.aborted);
 
 async function end(
   waiting: Waiting[],

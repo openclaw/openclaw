@@ -23,7 +23,7 @@ import { matchesSessionTranscriptRef } from "../config/sessions/transcript-store
 import { runWithoutOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context-store.js";
 import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
 import { resolveCronStoredDeliveryContext } from "../cron/delivery-context.js";
-import { createExecRequestOwner, withExecRequestOwners } from "../infra/exec-request-context.js";
+import { createExecRequestOwner } from "../infra/exec-request-context.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
 import { classifyGatewayStorageFailure } from "../infra/sqlite-error-diagnostics.js";
 import { isRecordedAudioFact, readPersistedMediaFacts } from "../media/media-facts.js";
@@ -392,16 +392,13 @@ export async function continueSessionQueuedInputs(
         const requester = JSON.stringify(owedSource) ?? "";
         const sourceRunId = normalizeOptionalString(originFacts?.sourceRunId);
         const requestKey = JSON.stringify([requester, sourceRunId]);
-        // The run that started these commands is gone; this stands in for it, so Stop finds them.
         const request = owedRequests.get(requestKey) ?? {
           requester,
           admit: () =>
             run(() =>
               captureOwedRequesterTarget(chatRef(target), owedSource, context, assertCurrent),
             ),
-          options: withExecRequestOwners({}, [
-            createExecRequestOwner({ ...target, runId: sourceRunId }),
-          ]),
+          standInOwner: createExecRequestOwner({ ...target, runId: sourceRunId }),
         };
         owedRequests.set(requestKey, request);
         owedResults.push({

@@ -29,6 +29,7 @@ import {
 } from "../config/sessions/session-sharing-store.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { rotateAgentEventLifecycleGeneration } from "../infra/agent-events.js";
+import { readExecRequestOwners } from "../infra/exec-request-context.js";
 import * as bootLifecycle from "../infra/gateway-boot-lifecycle.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { SqliteWorkerError } from "../infra/sqlite-worker-error.js";
@@ -668,6 +669,42 @@ describe("configured channel owner's saved work after a restart", () => {
         expect(row).toMatchObject({ state: "cancelled", endCause: "user-stop" });
       });
       expect(wakes).toEqual([]);
+    }));
+
+  it("lets Stop find a recovered result by its run without giving the turn an owner", () =>
+    withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+      const { exec, source } = await ownerFixture(stateDir);
+      for (const sourceRunId of ["stopped-run", "kept-run"]) {
+        await owe({
+          id: `exec:${sourceRunId}`,
+          to: chatRef(exec.target),
+          kind: "exec",
+          text: text(sourceRunId),
+          originFacts: { operatorSource: source, sourceRunId },
+        });
+      }
+      using turns = vi.spyOn(handoff, "enqueueSessionEventForHost").mockImplementation(() => ({
+        id: "recovered-turn",
+        cancel: () => false,
+        accepted: Promise.resolve({ ok: true }),
+        settled: Promise.resolve({
+          status: "cancelled",
+          executionStarted: false,
+          delivered: false,
+        }),
+      }));
+      using waiting = vi.spyOn(wakeOwner, "wakeForOwed");
+      await scan(exec);
+      const { agentId, sessionKey } = exec.target;
+      const stop = captureExecRequestCancellation({ agentId, sessionKey, runId: "stopped-run" });
+      expect(stop.cancel()).toBe(true);
+      await stop.settle();
+      await Promise.all(waiting.mock.results.map(({ value }) => value.settled));
+      expect(turns.mock.calls.map(([message]) => message)).toEqual([text("kept-run")]);
+      // Without owners, the turn knows the run may have ended before it answered the user.
+      const options = turns.mock.calls[0]?.[1];
+      expect(options).toMatchObject({ sourceRunId: "kept-run", execResultStored: true });
+      expect(readExecRequestOwners(options ?? {})).toBeUndefined();
     }));
 
   it("leaves the result owed when the Gateway shuts down first", () =>
