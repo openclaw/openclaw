@@ -192,50 +192,52 @@ export function createSharedWorkspaceOriginalPathCheck(migration: SharedWorkspac
       if (retained[0] === ".." || retained.every((part, index) => part === requested[index])) {
         return true;
       }
-      try {
-        let left = migration.rootDir;
-        let right = migration.rootDir;
-        for (const [index, firstName] of retained.entries()) {
-          const secondName = requested[index];
-          if (secondName === undefined) {
-            return true;
-          }
-          left = path.join(left, firstName);
-          right = path.join(right, secondName);
-          const first = fsSync.lstatSync(left, { bigint: true, throwIfNoEntry: false });
-          const second =
-            left === right
-              ? first
-              : fsSync.lstatSync(right, { bigint: true, throwIfNoEntry: false });
-          if (!first || !second) {
-            if (first || second) {
+      return [migration.rootDir, migration.workspaceDir].some((rootDir) => {
+        try {
+          let left = rootDir;
+          let right = rootDir;
+          for (const [index, firstName] of retained.entries()) {
+            const secondName = requested[index];
+            if (secondName === undefined) {
+              return true;
+            }
+            left = path.join(left, firstName);
+            right = path.join(right, secondName);
+            const first = fsSync.lstatSync(left, { bigint: true, throwIfNoEntry: false });
+            const second =
+              left === right
+                ? first
+                : fsSync.lstatSync(right, { bigint: true, throwIfNoEntry: false });
+            if (!first || !second) {
+              if (first || second) {
+                return false;
+              }
+              const asciiCase =
+                firstName !== secondName &&
+                /^[ -~]+$/u.test(firstName + secondName) &&
+                firstName.toLowerCase() === secondName.toLowerCase();
+              return (
+                !asciiCase ||
+                tryResolvePathCaseInsensitive(left, { allowTemporaryProbe: false }) !== false
+              );
+            }
+            if (
+              first.ino !== 0n &&
+              second.ino !== 0n &&
+              (process.platform !== "win32" || (first.dev !== 0n && second.dev !== 0n)) &&
+              getSandboxHostIdentityKey(first) !== getSandboxHostIdentityKey(second)
+            ) {
               return false;
             }
-            const asciiCase =
-              firstName !== secondName &&
-              /^[ -~]+$/u.test(firstName + secondName) &&
-              firstName.toLowerCase() === secondName.toLowerCase();
-            return (
-              !asciiCase ||
-              tryResolvePathCaseInsensitive(left, { allowTemporaryProbe: false }) !== false
-            );
+            if (!first.isDirectory() || !second.isDirectory()) {
+              return true;
+            }
           }
-          if (
-            first.ino !== 0n &&
-            second.ino !== 0n &&
-            (process.platform !== "win32" || (first.dev !== 0n && second.dev !== 0n)) &&
-            getSandboxHostIdentityKey(first) !== getSandboxHostIdentityKey(second)
-          ) {
-            return false;
-          }
-          if (!first.isDirectory() || !second.isDirectory()) {
-            return true;
-          }
+          return true;
+        } catch {
+          return true;
         }
-        return true;
-      } catch {
-        return true;
-      }
+      });
     });
   };
 }

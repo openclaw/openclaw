@@ -1,5 +1,7 @@
+import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { promisify } from "node:util";
 import { afterEach, expect, it, vi } from "vitest";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { execContainer } from "../../agents/sandbox/container-engine.js";
@@ -293,6 +295,10 @@ it("preserves released historical file links without reopening the shared parent
     const sharedRoot = path.join(workspaceRoot, "shared-a4d26868");
     await fs.mkdir(privateRoot, { recursive: true });
     await fs.mkdir(sharedRoot);
+    const casefoldDestination = process.env.OPENCLAW_TEST_SANDBOX_CASEFOLD_DESTINATION === "1";
+    if (casefoldDestination) {
+      await promisify(execFile)("chattr", ["+F", sharedRoot]);
+    }
     await fs.chmod(sharedRoot, (await fs.stat(workspaceRoot)).mode & 0o7777);
     await fs.mkdir(projectRoot);
     await fs.writeFile(path.join(workspaceRoot, "notes.txt"), "existing shared work");
@@ -301,17 +307,25 @@ it("preserves released historical file links without reopening the shared parent
     await fs.writeFile(path.join(projectRoot, "notes.txt"), "current project work");
     await fs.writeFile(path.join(workspaceRoot, "collision.css"), "original {}");
     await fs.writeFile(path.join(sharedRoot, "collision.css"), "other {}");
-    const caseVariant = await fs
-      .writeFile(path.join(workspaceRoot, "Collision.css"), "moved {}", { flag: "wx" })
-      .then(
-        () => true,
-        (error: unknown) => {
-          if (hasErrnoCode(error, "EEXIST")) {
-            return false;
-          }
-          throw error;
-        },
-      );
+    if (casefoldDestination) {
+      await expect(fs.stat(path.join(workspaceRoot, "COLLISION.CSS"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+      expect(await fs.readFile(path.join(sharedRoot, "COLLISION.CSS"), "utf8")).toBe("other {}");
+    }
+    const caseVariant =
+      !casefoldDestination &&
+      (await fs
+        .writeFile(path.join(workspaceRoot, "Collision.css"), "moved {}", { flag: "wx" })
+        .then(
+          () => true,
+          (error: unknown) => {
+            if (hasErrnoCode(error, "EEXIST")) {
+              return false;
+            }
+            throw error;
+          },
+        ));
     const cfg: OpenClawConfig = {
       agents: {
         defaults: {
