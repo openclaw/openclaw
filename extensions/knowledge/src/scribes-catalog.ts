@@ -483,18 +483,24 @@ const BATCH_WORDING: RunWording = {
 };
 const SAVE_ONLY_RECOVERY =
   "A retirement denial that explicitly says this attempt published nothing and offers a save-only retry is recoverable: follow that action without replaces, leave existing claims unchanged and report skipped retirement. Complete the window only after its ordinary publication succeeds. Other failures still stop the run.";
-const saveOnlyWording = (wording: RunWording): RunWording => ({
+const CONVERSATION_RECOVERY =
+  "Follow recovery actions documented by the conversation skill or returned by its tools, including accepted-request recovery, partial saves and save-only retirement retries. Never bypass authority, store or evidence refusals. Complete a window only after its required publication succeeds. Stop if no recovery applies or recovery fails.";
+const recoveryWording = (wording: RunWording, recovery: string): RunWording => ({
   ...wording,
   rules: {
     ...wording.rules,
-    conversations: [wording.rules?.conversations, SAVE_ONLY_RECOVERY].filter(Boolean).join("\n"),
+    conversations: [wording.rules?.conversations, recovery].filter(Boolean).join("\n"),
   },
 });
-const CURRENT_WINDOW_WORDING = saveOnlyWording(EARLIER_WORDINGS.at(-1)!);
-const CURRENT_WORDING = saveOnlyWording(BATCH_WORDING);
+const SAVE_ONLY_WINDOW_WORDING = recoveryWording(EARLIER_WORDINGS.at(-1)!, SAVE_ONLY_RECOVERY);
+const SAVE_ONLY_BATCH_WORDING = recoveryWording(BATCH_WORDING, SAVE_ONLY_RECOVERY);
+const CURRENT_WINDOW_WORDING = recoveryWording(EARLIER_WORDINGS.at(-1)!, CONVERSATION_RECOVERY);
+const CURRENT_WORDING = recoveryWording(BATCH_WORDING, CONVERSATION_RECOVERY);
 const RUN_WORDINGS: readonly RunWording[] = [
   ...EARLIER_WORDINGS,
   BATCH_WORDING,
+  SAVE_ONLY_WINDOW_WORDING,
+  SAVE_ONLY_BATCH_WORDING,
   CURRENT_WINDOW_WORDING,
   CURRENT_WORDING,
 ];
@@ -521,7 +527,12 @@ export function runPrompt(setup: ScribeSetup, version?: RunWording, amounts = tr
     setup.scribe === "conversations" && "since" in setup.options && setup.options.since === "all";
   const wording = version ?? (batch ? CURRENT_WORDING : CURRENT_WINDOW_WORDING);
   const settings = workSettings(setup, wording, amounts);
-  if (batch && (wording === CURRENT_WORDING || wording === BATCH_WORDING)) {
+  if (
+    batch &&
+    (wording === CURRENT_WORDING ||
+      wording === SAVE_ONLY_BATCH_WORDING ||
+      wording === BATCH_WORDING)
+  ) {
     settings.push(`${EACH_RUN} learn up to 8 pending conversations.`);
   }
   return [

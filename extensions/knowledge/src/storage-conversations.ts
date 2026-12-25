@@ -468,7 +468,7 @@ export class StorageConversations extends StorageIngestion {
               {
                 items: resolved.map(({ lesson }) => lesson),
                 resolved: resolved.map(({ lesson, fields }) =>
-                  lesson.replaces?.length ? fields : undefined,
+                  lesson.replaces?.length || lesson.about ? fields : undefined,
                 ),
                 attribution,
               },
@@ -489,6 +489,12 @@ export class StorageConversations extends StorageIngestion {
             );
             if (outcomes.size === 1) {
               const selected = candidates[0]!;
+              if (
+                item.fields.subject_hint !== undefined &&
+                item.fields.subject_hint !== resolved[selected]!.fields.subject_hint
+              ) {
+                continue;
+              }
               const outcome = plan[selected]!;
               resolved[n] = resolved[selected]!;
               plan[n] = {
@@ -519,7 +525,10 @@ export class StorageConversations extends StorageIngestion {
           );
           const duplicateOf =
             plan[group]!.duplicateOf ??
-            members.map((index) => fallback[index]?.duplicateOf).find(Boolean);
+            members
+              .filter((index) => resolved[index]!.lesson.replaces?.length)
+              .map((index) => fallback[index]?.duplicateOf)
+              .find(Boolean);
           const selected =
             members.find((index) => resolved[index]!.lesson.replaces?.length) ?? group;
           return { by: duplicateOf ?? "@lesson" + group, duplicateOf, selected };

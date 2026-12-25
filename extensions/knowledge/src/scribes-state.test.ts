@@ -262,9 +262,19 @@ describe("scribes catalog", () => {
         if (id !== "conversations") {
           return message;
         }
-        expect(message).toContain("save-only retry is recoverable");
-        expect(setupPrompt(setup)).toContain("save-only retry is recoverable");
+        for (const prompt of [message, setupPrompt(setup)]) {
+          expect(prompt).toContain("accepted-request recovery, partial saves and save-only");
+          expect(prompt).toContain("Never bypass authority, store or evidence refusals");
+        }
         const previous = message.split("\n").slice(0, -1).join("\n");
+        const saveOnly =
+          previous +
+          "\nA retirement denial that explicitly says this attempt published nothing and offers a save-only retry is recoverable: follow that action without replaces, leave existing claims unchanged and report skipped retirement. Complete the window only after its ordinary publication succeeds. Other failures still stop the run.";
+        expect(checkRunMessage(id, saveOnly)).toEqual({
+          state: "outdated",
+          current: message,
+          options,
+        });
         expect(checkRunMessage(id, previous)).toEqual({
           state: "outdated",
           current: message,

@@ -855,13 +855,16 @@ it.each(["decision", "event"] as const)(
       "shared",
       "hints",
       "saved-hints",
+      "ordinary-hint",
+      "saved-ordinary-hint",
     ] as const) {
       const originals = [];
+      const ordinaryHint = scenario === "ordinary-hint" || scenario === "saved-ordinary-hint";
       const links: string[] =
-        scenario === "saved-hints" ? [s.project.id] : [s.project.id, s.person.id];
-      const hinted = scenario === "hints" || scenario === "saved-hints";
+        scenario === "saved-hints" || ordinaryHint ? [s.project.id] : [s.project.id, s.person.id];
+      const hinted = scenario === "hints" || scenario === "saved-hints" || ordinaryHint;
       const text = "The team chose the " + scenario + " plan.";
-      for (const index of [0, 1]) {
+      for (const index of ordinaryHint ? [0] : [0, 1]) {
         const ordered = index && scenario !== "requirements" ? links.toReversed() : links;
         originals.push(
           await s.saveClaim({
@@ -879,7 +882,7 @@ it.each(["decision", "event"] as const)(
         );
       }
       const existing =
-        scenario === "saved-hints"
+        scenario === "saved-hints" || scenario === "saved-ordinary-hint"
           ? await s.saveClaim({
               title: "Entrance signs outcome",
               body: text,
@@ -895,6 +898,9 @@ it.each(["decision", "event"] as const)(
         through: 2000,
         lessons: [
           ...(existing ? [{ kind, text, subject: "Garden Pilot", excerpt: text }] : []),
+          ...(ordinaryHint
+            ? [{ kind, text, subject: "Garden Pilot", about: "Exit signs", excerpt: text }]
+            : []),
           ...originals.map((original, index) => ({
             kind,
             text,
@@ -912,7 +918,30 @@ it.each(["decision", "event"] as const)(
       });
       expect(
         grouped.items.filter((item: { key: string }) => item.key !== "checkpoint"),
-      ).toHaveLength(scenario === "requirements" || scenario === "hints" ? 2 : 1);
+      ).toHaveLength(
+        scenario === "requirements" || scenario === "hints" || scenario === "ordinary-hint" ? 2 : 1,
+      );
+      if (ordinaryHint) {
+        const statements: { id: string }[] = (
+          await s.tool("knowledge_grep", { query: text, kind: "claim" })
+        ).hits;
+        const exact = await Promise.all(statements.map((row: { id: string }) => s.detail(row.id)));
+        const matching = exact.filter((record) => record.body === text);
+        expect(matching).toHaveLength(2);
+        expect(matching.map((record) => record.metadata.subject_hint).toSorted()).toEqual([
+          "Entrance signs",
+          "Exit signs",
+        ]);
+        expect(matching.every((record) => record.lifecycle === "active")).toBe(true);
+        expect(
+          await s.tool("knowledge_plan_conversations", {
+            sources: [{ sessionKey: "agent:main:" + scenario, updatedAt: 2000 }],
+          }),
+        ).toMatchObject({
+          pending: [],
+          covered: [{ sessionKey: "agent:main:" + scenario, through: 2000 }],
+        });
+      }
       for (const [index, original] of originals.entries()) {
         const retired = await s.detail(original.id);
         expect(retired.lifecycle).toBe("superseded");
