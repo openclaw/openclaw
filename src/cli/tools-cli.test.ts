@@ -29,6 +29,8 @@ it.each([
     { agentId: "work", sinceDays: 14, dryRun: false },
   ],
   [["reset", "--agent", "work"], "reset", { agentId: "work" }],
+  [["reset"], "reset", { agentId: "main" }],
+  [["status", "--agent", " work "], "status", { agentId: " work ", limit: 20 }],
   [
     ["status", "--session", "agent:main:example", "--limit", "3"],
     "status",
@@ -47,6 +49,15 @@ it.each([
   expect(mocks.writeJson).toHaveBeenCalledExactlyOnceWith(result, 2);
   expect(mocks.log).not.toHaveBeenCalled();
 });
+
+for (const action of ["status", "import", "reset"]) {
+  it.each(["", "   "])(`rejects blank --agent %j before ${action} RPC`, async (agent) => {
+    await expect(run([action, "--agent", agent, "--json"])).rejects.toThrow(
+      "--agent must not be blank",
+    );
+    expect(mocks.call).not.toHaveBeenCalled();
+  });
+}
 
 it.each(["0", "91", "2.5", "not-a-number"])(
   "rejects invalid import days %s before RPC",
