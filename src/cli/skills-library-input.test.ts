@@ -187,9 +187,6 @@ it.each([
     expect(defaultRuntime.error).toHaveBeenCalledWith(
       expect.stringMatching(/Skill source path must not be empty/),
     );
-    const saved = rpc()
-      .mock.calls.filter((call) => call[0] === "skills.library.save")
-      .map((call) => call[2]);
-    expect(saved).toEqual([]);
+    expect(rpc()).not.toHaveBeenCalled();
   },
 );
