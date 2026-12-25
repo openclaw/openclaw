@@ -714,7 +714,21 @@ it.each([
     await bootReady();
     await Promise.all(backgroundWork);
 
+    const current = await writes.createUpdateRunAsync({ trigger: "cli" });
+    await writes.recordUpdateRunStepAsync(current.runId, { step: "plugins", status: "completed" });
+    await writes.finishUpdateRunAsync(current.runId, {
+      status: "skipped",
+      reason: "already-current",
+    });
     registry.plugins[0]!.status = "loaded";
+    registry.plugins.push({ ...registry.plugins[0]!, id: "other-plugin", status: "error" });
+    await bootReady();
+    await Promise.all(backgroundWork);
+    const partial = JSON.stringify((await getUpdateRunAsync(run.runId))!.steps);
+    expect(partial).toContain("other-plugin");
+    expect(partial).not.toContain("my-plugin");
+    registry.plugins[1]!.status = "loaded";
+
     vi.mocked(runCommandWithTimeout).mockResolvedValueOnce({
       stdout: JSON.stringify(
         createPostCorePluginUpdateResult({
@@ -735,20 +749,6 @@ it.each([
     expect(renderUpdateRunSummary((await getUpdateRunAsync(run.runId))!)).not.toContain(
       "my-plugin",
     );
-
-    const current = await writes.createUpdateRunAsync({ trigger: "cli" });
-    await writes.recordUpdateRunStepAsync(current.runId, { step: "plugins", status: "completed" });
-    await writes.finishUpdateRunAsync(current.runId, {
-      status: "skipped",
-      reason: "already-current",
-    });
-    registry.plugins.push({ ...registry.plugins[0]!, id: "other-plugin", status: "error" });
-    await bootReady();
-    await Promise.all(backgroundWork);
-    const partial = JSON.stringify((await getUpdateRunAsync(run.runId))!.steps);
-    expect(partial).toContain("other-plugin");
-    expect(partial).not.toContain("my-plugin");
-    registry.plugins[1]!.status = "loaded";
 
     await bootReady();
     await Promise.all(backgroundWork);
