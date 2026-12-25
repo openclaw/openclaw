@@ -668,7 +668,7 @@ private struct ChatActivityProgressPage: View {
                             ChatActivityStepRow(
                                 step: step,
                                 isCurrent: index == plan.currentIndex && !plan.isComplete,
-                                isRunning: plan.runActive)
+                                isRunning: plan.runActive || plan.helperActive)
                         }
                     } header: {
                         self.ending(plan)

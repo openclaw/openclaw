@@ -272,6 +272,7 @@ struct ChatActivityPlan {
     let steps: [ProgressCardStep]
     let note: String?
     let runActive: Bool
+    var helperActive = false
     let sessionStatus: String?
     let refreshPending: Bool
 
@@ -310,7 +311,9 @@ struct ChatActivityPlan {
         case "timeout", "timed_out": return .timedOut
         case "failed", "error": return .failed
         case "killed", "aborted", "stopped", "cancelled": return .stopped
-        default: return self.steps.contains { $0.status == .inProgress } ? .paused : .waiting
+        default:
+            guard self.steps.contains(where: { $0.status == .inProgress }) else { return .waiting }
+            return self.helperActive ? .running : .paused
         }
     }
 }

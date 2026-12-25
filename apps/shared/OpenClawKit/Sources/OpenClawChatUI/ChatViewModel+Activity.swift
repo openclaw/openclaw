@@ -128,7 +128,8 @@ extension OpenClawChatViewModel {
         return ChatActivityPlan(
             steps: card.steps ?? [],
             note: card.markdown,
-            runActive: self.hasBlockingRunActivity || !self.activeSwarmGroups.isEmpty ||
+            runActive: self.hasBlockingRunActivity,
+            helperActive: !self.activeSwarmGroups.isEmpty ||
                 !ChatActivityChild.roster(self.activityChildren.rows.values, workingOnly: true).isEmpty,
             sessionStatus: session?.status,
             refreshPending: self.progressCardRefreshPending)
