@@ -569,6 +569,8 @@ describe("renderAssistantRequestFailureCopy", () => {
       for (const [param, message, expected] of [
         ["service_tier", "Invalid service_tier argument", "Invalid service\\_tier argument"],
         ["reasoning.summary", "Invalid summary value. Try concise.", "Try concise"],
+        ["reasoning.summary", "Pick brief or extended mode.", "brief or extended"],
+        ["reasoning.summary", "Supported values are: auto, off.", "auto"],
         ["reasoning.effort", "Unsupported value. Supported values are: low.", "Supported values"],
       ] as const) {
         const error = { code, message, param, type: "invalid_request_error" };
@@ -624,6 +626,42 @@ describe("renderAssistantRequestFailureCopy", () => {
       for (const reply of [...copies(msg), ...copies(structuredClone(msg))]) {
         expect(reply).toBeTruthy();
         expect(reply).not.toContain("PRIVATE");
+      }
+    }
+  });
+
+  it.each([
+    [400, "reasoning.summary", "Unsupported value. Supported values are: concise, detailed."],
+    [422, "reasoning_summary", 'Invalid value {"example":"PRIVATE"}. Choose concise or detailed.'],
+  ] as const)(
+    "keeps the choices when only the field names the summary (%i, %s)",
+    (status, param, message) => {
+      const error = { type: "invalid_request_error", param, message };
+      const assistant = makeAssistant({ errorMessage: status + " " + JSON.stringify({ error }) });
+      for (const text of [formatAssistantErrorText(assistant), ...copies(assistant)]) {
+        expect(text).toContain("reasoning summary setting");
+        expect(text).toContain("concise");
+        expect(text).toContain("detailed");
+        expect(text).not.toMatch(/PRIVATE|\/think|supportsReasoningEffort/);
+      }
+      const hidden = renderRecordedAssistantFailureCopy(assistant, {
+        includeRawFormatDetails: false,
+      });
+      expect(hidden).toContain("reasoning summary setting");
+      expect(hidden).not.toMatch(/PRIVATE|concise|detailed/);
+    },
+  );
+
+  it("does not present effort levels as choices for a rejected summary", () => {
+    for (const offered of ["medium", "'low', 'high'", '["low", "medium"]']) {
+      const error = {
+        param: "reasoning.summary",
+        message: "Unsupported value. Supported values are: " + offered + ".",
+      };
+      const assistant = makeAssistant({ errorMessage: "400 " + JSON.stringify({ error }) });
+      for (const text of copies(assistant)) {
+        expect(text).toContain("reasoning summary setting");
+        expect(text).not.toMatch(/Supported values|\/think/);
       }
     }
   });

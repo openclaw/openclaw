@@ -590,12 +590,17 @@ function renderThinkingFailureCopy(
   const rejection = failure.thinking;
   const field = failure.rejection?.param;
   if (rejection?.kind === "summary") {
+    const detail = failure.rejection?.message;
     if (
       options?.includeRawFormatDetails !== false &&
       rejection.explanation &&
-      rejection.explanation === readProviderErrorMessage(failure.message)
+      detail &&
+      !isValidationEnvelope(detail) &&
+      detail === readProviderErrorMessage(failure.message)
     ) {
-      return renderFormatErrorCopy(failure.message, options, field);
+      return renderRejectionDetail(
+        rejection.explanation === "named" ? detail : `Invalid reasoning summary setting. ${detail}`,
+      );
     }
     return "The AI service rejected the reasoning summary setting. Use /model list to find another model, then try again.";
   }

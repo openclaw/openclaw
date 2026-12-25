@@ -3,7 +3,6 @@ import {
   ownsThinkingProfile,
   resolveOpenAIThinkingApi,
 } from "@openclaw/model-catalog-core/model-catalog-types";
-import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { resolveAgentReasoningOption } from "../../../packages/agent-core/src/reasoning.js";
 import { normalizeOpenAIReasoningEffort } from "../../../packages/ai/src/providers/openai-reasoning-effort.js";
 import { resolveOpenAIRequestReasoning } from "../../../packages/ai/src/providers/openai-request-reasoning.js";
@@ -19,7 +18,7 @@ import {
 import type { Model } from "../../llm/types.js";
 import type { ApiRejection } from "../../shared/assistant-error-format.js";
 import { mapThinkingLevel } from "../embedded-agent-runner/utils.js";
-import { selectProviderRejection } from "./thinking-rejection.js";
+import { readSupportedThinkingValues, selectProviderRejection } from "./thinking-rejection.js";
 
 type ThinkingRetryInput = Partial<ApiRejection> & {
   responseApi?: string;
@@ -46,19 +45,7 @@ export function resolveThinkingRetry(params: ThinkingRetryInput) {
     return { level: undefined };
   }
   const { raw, requiresReasoning } = rejection;
-  // Stop at explanatory notes, preserving periods inside provider values.
-  const fragment =
-    raw
-      .match(/supported values(?: are)?:\s*([^\r\n]+)/i)?.[1]
-      ?.split(/\.(?=\s|$)|\s+(?:\(|with\s|when\s)/i, 1)[0] ?? "";
-  const quoted = Array.from(fragment.matchAll(/['"]([^'"]+)['"]/g), ([, value]) => value);
-  const supported = normalizeStringEntries(
-    quoted.length > 0
-      ? quoted
-      : fragment
-          .split(/,|\band\b/gi)
-          .map((entry) => entry.replace(/^[^a-zA-Z0-9]+|[^a-zA-Z0-9]+$/g, "")),
-  );
+  const supported = readSupportedThinkingValues(raw);
   if (!requiresReasoning && !supported.length && !/not supported/i.test(raw)) {
     // The classifier has confirmed the rejection. No offer means there is
     // no next level here, even if another summary triggers a retry.

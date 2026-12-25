@@ -1,6 +1,8 @@
 import { extractBalancedJsonFragments } from "@openclaw/normalization-core";
 import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
+import { ALL_THINKING_LEVELS } from "../../auto-reply/thinking.shared.js";
 import {
   extractErrorHttpStatus,
   isNonValidationStatus,
@@ -60,8 +62,24 @@ function explicitlyRejectsEffort(text: string) {
   );
 }
 
+export function readSupportedThinkingValues(raw: string) {
+  // Stop at explanatory notes, preserving periods inside provider values.
+  const fragment =
+    raw
+      .match(/supported values(?: are)?:\s*([^\r\n]+)/i)?.[1]
+      ?.split(/\.(?=\s|$)|\s+(?:\(|with\s|when\s)/i, 1)[0] ?? "";
+  const quoted = Array.from(fragment.matchAll(/['"]([^'"]+)['"]/g), ([, value]) => value);
+  return normalizeStringEntries(
+    quoted.length > 0
+      ? quoted
+      : fragment
+          .split(/,|\band\b/gi)
+          .map((entry) => entry.replace(/^[^a-zA-Z0-9]+|[^a-zA-Z0-9]+$/g, "")),
+  );
+}
+
 type ThinkingRejection =
-  | { kind: "summary"; explanation?: string }
+  | { kind: "summary"; explanation?: "named" | "unnamed" }
   | { kind: "unsupported-effort"; raw: string }
   | { kind: "effort"; raw: string; requiresReasoning: boolean };
 
@@ -349,7 +367,22 @@ function classifyThinkingRejection(
   // Only a parent field or a missing field lets the message name the control.
   const param = error?.param;
   if (param && /^reasoning[._]summary$/i.test(param)) {
-    return { kind: "summary", explanation: SUMMARY.test(message) ? message : undefined };
+    if (SUMMARY.test(message)) {
+      return { kind: "summary", explanation: "named" };
+    }
+    // The field can identify a summary even if the prose only lists choices.
+    // Do not offer effort levels as summary modes. Switches and aliases like
+    // "off" and "auto" can be valid summary options in their own right.
+    const values = readSupportedThinkingValues(message);
+    const effortOnly =
+      values.length > 0 &&
+      values.every((value) =>
+        ALL_THINKING_LEVELS.some((level) => level !== "off" && level === value.toLowerCase()),
+      );
+    if (effortOnly || requiresReasoningInClause(message) || EFFORT_CONTROL.test(message)) {
+      return { kind: "summary" };
+    }
+    return { kind: "summary", explanation: "unnamed" };
   }
   const parent = !param || isThinkingParentField(param);
   // Scope the rejected control without rewriting an offer that mentions
