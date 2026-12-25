@@ -17,6 +17,7 @@ import {
   type ChatRealtimeState,
 } from "./chat-realtime.ts";
 import { RealtimeTalkSelectedMicrophoneError } from "./talk/capture.ts";
+import type { RealtimeTalkCameraDevice } from "./talk/input.ts";
 import { RealtimeTalkSession } from "./talk/session.ts";
 import type { RealtimeTalkCallbacks } from "./talk/shared.ts";
 
@@ -65,6 +66,10 @@ function read() {
 
 function entries() {
   return read().realtimeTalkConversationState.entries;
+}
+
+function videoInputs(devices: RealtimeTalkCameraDevice[]) {
+  return devices.map(({ deviceId, label }) => ({ deviceId, label, kind: "videoinput" }));
 }
 
 function preview(nextDeviceId: string, label: string) {
@@ -620,9 +625,7 @@ it.each(["cold", "known", "disabled", "disconnected"] as const)(
     expect(read().realtimeTalkDetail).toContain(t("chat.composer.switchCamera"));
     expect(read().realtimeTalkDetail).toContain(t("lazyView.staleSubtitle"));
     expect(read().realtimeTalkVideoStream).toBe(stream);
-    const enumerateDevices = vi.fn(async () =>
-      devices.map(({ deviceId, label }) => ({ deviceId, label, kind: "videoinput" })),
-    );
+    const enumerateDevices = vi.fn(async () => videoInputs(devices));
     vi.stubGlobal("navigator", { mediaDevices: { enumerateDevices } });
     enumerateDevices.mockRejectedValueOnce(new DOMException("Busy", "NotReadableError"));
     await state.switchRealtimeTalkCamera();
@@ -640,6 +643,40 @@ it.each(["cold", "known", "disabled", "disconnected"] as const)(
   },
 );
 
+it.each(["ready", "busy"] as const)(
+  "offers a retry on the first preview only if camera discovery failed (%s)",
+  async (mode) => {
+    const { callbacks } = await startVideo();
+    callbacks.onStatus?.("listening");
+    const stream = preview("usb", "USB Camera");
+    const devices = videoInputs(read().realtimeTalkCameraDevices);
+    state.realtimeTalk.update({ realtimeTalkCameraDevices: [] });
+    const enumerateDevices = vi.fn(async () => devices);
+    if (mode === "busy") {
+      enumerateDevices.mockRejectedValueOnce(new DOMException("Busy", "NotReadableError"));
+    } else {
+      enumerateDevices.mockResolvedValueOnce(devices.slice(0, 1));
+    }
+    vi.stubGlobal("navigator", { mediaDevices: { enumerateDevices } });
+    const switchCamera = vi.spyOn(RealtimeTalkSession.prototype, "switchCamera");
+    callbacks.onVideoStream?.(stream);
+    await vi.dynamicImportSettled();
+    expect(read().realtimeTalkVideoStream).toBe(stream);
+    if (mode === "busy") {
+      expect(read().realtimeTalkCameraError).toBe("discovery");
+      expect(read().realtimeTalkDetail).toContain(t("chat.composer.cameraBusy"));
+      await state.switchRealtimeTalkCamera();
+      expect(switchCamera).toHaveBeenCalledExactlyOnceWith("usb");
+    } else {
+      await state.switchRealtimeTalkCamera();
+      expect(enumerateDevices).toHaveBeenCalledOnce();
+      expect(switchCamera).not.toHaveBeenCalled();
+    }
+    expect(read().realtimeTalkCameraError).toBe(false);
+    expect(read().realtimeTalkDetail).toBeNull();
+  },
+);
+
 it.each(["unplugged", "call ended"] as const)(
   "ignores an unavailable target during camera retry (%s)",
   async (mode) => {
@@ -653,7 +690,7 @@ it.each(["unplugged", "call ended"] as const)(
     const connected = mode === "unplugged" ? devices.slice(0, 1) : devices;
     const enumerateDevices = vi.fn(async () => {
       await pending.promise;
-      return connected.map((device) => ({ ...device, kind: "videoinput" }));
+      return videoInputs(connected);
     });
     vi.stubGlobal("navigator", { mediaDevices: { enumerateDevices } });
     const retry = state.switchRealtimeTalkCamera();
@@ -674,6 +711,14 @@ it.each(["unplugged", "call ended"] as const)(
       expect(read().realtimeTalkVideoStream).toBe(stream);
       expect(read().realtimeTalkCameraDevices).toEqual(connected);
       expect(read().realtimeTalkDetail).toBe(t("chat.composer.noCameras"));
+      callbacks.onStatus?.("thinking");
+      expect(read().realtimeTalkCameraError).toBe("discovery");
+      enumerateDevices.mockResolvedValueOnce(videoInputs(devices));
+      await state.switchRealtimeTalkCamera();
+      expect(switchCamera).toHaveBeenCalledExactlyOnceWith("usb");
+      expect(loadSettings().realtimeTalkVideoDeviceId).toBe("usb");
+      expect(read().realtimeTalkCameraError).toBe(false);
+      expect(read().realtimeTalkDetail).toBeNull();
     } else {
       expect(read().realtimeTalkCameraDevices).toEqual([]);
       expect(read().realtimeTalkVideoStream).toBeNull();

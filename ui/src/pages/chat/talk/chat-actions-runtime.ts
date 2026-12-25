@@ -66,15 +66,13 @@ async function refreshCameraDevices(
   }
   if (!result || result.issue) {
     // Keep the last usable list. Switch camera can retry discovery without restarting capture.
-    if (!result || state.realtimeTalk.snapshot.realtimeTalkCameraError === "discovery") {
-      const detail = result?.issue
-        ? realtimeTalkDeviceIssueMessage(result.issue, "videoinput")
-        : t("lazyView.staleSubtitle");
-      state.realtimeTalk.update({
-        realtimeTalkCameraError: "discovery",
-        realtimeTalkDetail: `${t("chat.composer.switchCamera")} — ${detail}`,
-      });
-    }
+    const detail = result?.issue
+      ? realtimeTalkDeviceIssueMessage(result.issue, "videoinput")
+      : t("lazyView.staleSubtitle");
+    state.realtimeTalk.update({
+      realtimeTalkCameraError: "discovery",
+      realtimeTalkDetail: `${t("chat.composer.switchCamera")} — ${detail}`,
+    });
     return undefined;
   }
   state.realtimeTalk.update({ realtimeTalkCameraDevices: result.devices });
@@ -156,7 +154,8 @@ export async function switchRealtimeTalkCamera(state: ChatRealtimeState) {
       return;
     }
     if (available.length < 2) {
-      showCameraError(state, t("chat.composer.noCameras"));
+      // A disconnected camera may return during this call. Keep the discovery action available.
+      state.realtimeTalk.update({ realtimeTalkDetail: t("chat.composer.noCameras") });
       return;
     }
     const activeDeviceId =
