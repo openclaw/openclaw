@@ -397,6 +397,8 @@ openclaw models auth paste-api-key --provider openrouter --profile-id openrouter
 openclaw agent --agent <agentId> --model openrouter/<model> -m "Reply with exactly: KEY-OK"
 ```
 
+`--agent work` without `--profile-id` saves the key for the `work` agent only. If that agent can still use [another account](/concepts/multi-agent), the command shows how to put the new key first.
+
 In automation, pipe the key on stdin to step 2 instead of passing it as an argument.
 Do not put the new key in `env.vars` or an environment variable while a saved
 profile exists, because the saved profile keeps winning. Do not edit config or state

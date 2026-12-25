@@ -344,25 +344,34 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
         respond(false, undefined, scope.error);
         return;
       }
-      const { saveModelProviderApiKey } = await import("../../commands/models/auth-api-key.js");
+      const { ProviderKeySetInConfigError, saveModelProviderApiKey } =
+        await import("../../commands/models/auth-api-key.js");
       const requestedProfileId =
         typeof params.profileId === "string" && params.profileId.trim()
           ? params.profileId.trim()
           : undefined;
-      const {
-        profileId,
-        warning: configWarning,
-        billingRouteWarnings,
-        modelAccess,
-      } = await saveModelProviderApiKey({
+      const saved = await saveModelProviderApiKey({
         config,
         provider,
         apiKey: params.apiKey,
         ...(requestedProfileId ? { profileId: requestedProfileId } : {}),
         agentId: scope.agentId,
         agentDir: scope.agentDir,
+        ...(expectedOwnerId !== undefined ? { keepSharedKey: true } : {}),
         assertCurrent,
+      }).catch((error: unknown) => {
+        if (!(error instanceof ProviderKeySetInConfigError)) {
+          throw error;
+        }
+        respondError(respond, ErrorCodes.INVALID_REQUEST, error.message, {
+          details: { mutationAccepted: false },
+        });
+        return undefined;
       });
+      if (!saved) {
+        return;
+      }
+      const { profileId, warning: configWarning, billingRouteWarnings, modelAccess } = saved;
       if (modelAccess) {
         log.info(modelAccess);
       }

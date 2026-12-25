@@ -99,7 +99,8 @@ vi.mock("../../agents/auth-profiles.js", async (importOriginal) => ({
   setAuthProfileOrder: mocks.setAuthProfileOrder,
 }));
 
-vi.mock("../../commands/models/auth-api-key.js", () => ({
+vi.mock("../../commands/models/auth-api-key.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../commands/models/auth-api-key.js")>()),
   saveModelProviderApiKey: mocks.saveModelProviderApiKey,
 }));
 
