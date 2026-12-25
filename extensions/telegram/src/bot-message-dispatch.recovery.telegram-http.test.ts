@@ -1004,8 +1004,9 @@ describe("Telegram transcript-backed answer recovery through HTTP", () => {
       },
     });
     expect(voiceCalls).toBe(1);
-    expect(await uploadTexts()).toEqual(["A\n"]);
-    expect(http.texts().filter(Boolean)).toEqual(["Spoken text."]);
+    expect(await uploadTexts()).toEqual(["OggS\0\x02voice-note", "A\n"]);
+    const sent = acceptedCalls.map((call) => JSON.stringify(call.fields)).join("\n");
+    expect(sent.split("Spoken text.")).toHaveLength(2);
   });
 
   it("keeps the buttons of a final that repeats the sent file without text", async () => {

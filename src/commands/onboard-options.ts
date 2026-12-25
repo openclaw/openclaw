@@ -1,3 +1,4 @@
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { formatInvalidPortOption } from "../cli/error-format.js";
 import { formatCliJsonFailure } from "../cli/failure-output.js";
 import { type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
@@ -5,6 +6,11 @@ import { isGatewayDaemonRuntime } from "./daemon-runtime.js";
 import { isNodeManagerChoice, isOnboardFlow, type OnboardOptions } from "./onboard-types.js";
 
 const GATEWAY_BIND_CHOICES = ["loopback", "tailnet", "lan", "auto", "custom"] as const;
+
+export function existingRosterMessage(opts: Pick<OnboardOptions, "json">) {
+  const command = "openclaw agents team create";
+  return `An agent roster already exists. Use \`${opts.json ? command : formatRecoveryCommand(command)}\` to add a team.`;
+}
 
 export function rejectOnboardingOption(
   opts: { json?: boolean },

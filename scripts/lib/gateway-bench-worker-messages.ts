@@ -90,6 +90,7 @@ const taskOperations = new Set([
   "transcript-raw-delta",
   "transcript-visible-delta",
   "transcript-latest-assistant",
+  "projection-scan",
   "projection-status",
   "trajectory-events",
   "trajectory-log-source",

@@ -118,7 +118,7 @@ selector chooses **Utility model** (default), **Session model**, or **Default mo
 
 The **+** menu lists attachment choices first, then session capability controls:
 
-- **Skills** enables or disables individual skills for this session.
+- **Skills** toggles skills for this session, except [learned skills](/tools/skill-workshop).
 - **Plugins** enables or disables configured MCP servers for this session. Select a server marked **Needs attention**, then **Show details**, to read the error. Expand a server to turn individual tools on or off. Tools in Codex sessions do not appear here.
 - **Web search** toggles managed web search plus native OpenAI and Codex search. When `tools.web.search.enabled` is `false`, it stays off.
 - **Plugins → Manage plugins** opens the Plugins page. Administrators can select **Add MCP server**: **This session** saves the definition globally but disabled, enabled only here; **Everywhere** saves it enabled globally. See [Connect MCP servers](/tools/mcp).
@@ -149,32 +149,25 @@ cache**, such as `warm for 2:30` or `expired`. `/usage` reports the same.
 
 ### Send a recording
 
-Models marked **Audio input** in the model picker can listen to a recording. Drop a WAV or
-MP3 file into Chat or New session. If the model does not support audio, or the files total
-more than 16 MiB, they are sent as [ordinary files](/nodes/audio).
+In local workspaces, drop WAV/MP3 files into **Chat** or **New session**. Labs optional. Direct audio requires a compatible **Audio input** model, account and connection. Remote workspaces, worker inference and required cloud worker profiles block it.
 
-To record with the microphone, turn on **Settings → Labs → Audio recordings** (off by
-default):
+If shared Codex can’t verify your account, choose a verifiable ChatGPT account or run Codex locally. Switching models can redirect Gateway-queued clips to the new model and account without resending. Check both before choosing **Retry** for older browser clips without saved destinations.
 
-- **Record audio** starts a clip. **Send** it while recording, stop to review it first, or press **Escape** to discard it.
-- If the model does not support audio, you get **Dictation** instead, which turns speech into text you can edit.
+Start existing device folder chats without attachments. Later, attach only supported images. Reference recordings by path.
 
-The model gets the sound and your typed text, not the captions. Choose who creates captions
-in **Settings → Talk → Voice notes**. **Automatic** can use a local transcriber.
+Upload and provider limits apply. Above 16 MiB of recognized WAV/MP3 audio per message, Chat rejects messages containing microphone clips. Uploads alone use [ordinary file handling](/nodes/audio) above that limit, for other formats or without direct audio.
 
-Recordings in one message are limited to 16 MiB in total. Providers can have lower limits.
-Older clips may be left out of later requests. If a clip may not have been sent, it stays playable but is
-not included with later messages; send it again if you need it.
+Admins control **Settings → Labs → Audio recordings** Gateway-wide (default off). Choose **Record audio**, allow microphone access, then **Send** while recording, stop to preview or **Escape** to discard.
+
+Models receive audio and optional text, not captions. Select a captioner in **Settings → Talk → Voice notes**. **Automatic** can transcribe locally.
+
+Later requests may omit older clips. Unconfirmed clips remain playable but won’t accompany later requests.
 
 ### Voice dictation
 
-With **Audio recordings** off, the microphone always dictates. Click it to start, click
-again to keep the text, or press **Escape** to discard it. Choose the input under
-**+ → Microphone options**. Mobile browsers may stop recording in the background.
+With recording off or unsupported, dictation requires browser support, microphone permission and Gateway transcription. If prompted, choose **Set up dictation**. Select input beside the mic (mobile: **+ → Microphone options**). Tap to start, again for editable text. **Escape** cancels. Backgrounding may interrupt capture.
 
-If the connection drops while you dictate in an existing chat, reopen the chat in the same
-browser and account within 30 minutes to get the text back. It does not survive a Gateway
-restart.
+For possible recovery, reopen an eligible existing non-Incognito chat within 30 minutes using the same browser and account. Gateway restarts erase it.
 
 <a id="talk-mode-browser-realtime" />
 
@@ -401,7 +394,7 @@ Omit `channel` and `target` to reply to the current conversation.
 
 Side chat lets you ask a question beside the conversation without interrupting it. Open it from **Panels**, with Shift-Command-S (Apple) or Ctrl-Shift-S, or by typing `/btw` or `/side`. Add a question to send it in Side chat.
 
-Side chat starts with the conversation so far, through the last completed reply if the agent is busy. It uses that history as background and answers your question rather than continuing the original task. The original chat keeps its draft and never sees the side exchange. Select **Show context** to read the earlier messages.
+Side chat copies the agent's current context, through the last completed reply if it is busy, as background for your question. Messages that a compaction or reset dropped [usually stay](/reference/session-management-compaction/schema#forks) in the original chat, which keeps its draft and never sees the side exchange. Select **Show context** to read the copy.
 
 Sent side chats stay in the sidebar after closing. Empty ones from wide, non-incognito chats start on first send.
 
@@ -546,7 +539,7 @@ YouTube cards work regardless of `gateway.controlUi.allowExternalEmbedUrls`. Wit
 
 ### Follow-ups while the agent is working
 
-- **Queue** waits until the reply ends.
+- **Queue** waits until the reply ends. If you use Queue, a message you type while a [question](/tools/ask-user) from the current reply is open is sent as **Steer** instead.
 - **Steer** gives the agent your message after its current step. The message shows **Steering…** until it enters the conversation.
 
 Choose the default in **Settings → Appearance → Chat → Follow-ups while the agent is

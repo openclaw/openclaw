@@ -390,7 +390,11 @@ if (process.argv[2] === "run") {
     const entries = name === "negative" ? execFileSync("tar", ["-tzf", archive], { encoding: "utf8" }).trim().split("\\n") : undefined;
     return { sha256, entries };
   };
-  fs.writeFileSync(path.join(artifact, "summary.json"), JSON.stringify({ source,
+  const recorded = args.find(arg => arg.endsWith(":/tmp/openclaw-first-hop-recorded:ro")).split(":")[0];
+  const sourceBuild = JSON.parse(fs.readFileSync(path.join(recorded, "package/dist/build-info.json"), "utf8"));
+  const integrity = "sha512-" + createHash("sha512").update(fs.readFileSync(path.join(recorded, "source.tgz"))).digest("base64");
+  if (integrity !== source.integrity) throw new Error("mounted source mismatch");
+  fs.writeFileSync(path.join(artifact, "summary.json"), JSON.stringify({ source, sourceBuild,
     candidate: inspect("candidate"), negative: inspect("negative"), future: inspect("future"), original: inspect("original") }));
 }
 `,
@@ -444,6 +448,7 @@ process.stdout.write(JSON.stringify(version === "2026.9.2" ? { openclaw: packed 
   });
   const summary = readJson(path.join(root, "artifacts/summary.json"));
   for (const artifact of summary.sources) {
+    expect(artifact.sourceBuild).toEqual({ version: artifact.source.version });
     const fixtureDirectory = path.join(root, "artifacts", artifact.source.version);
     expect(fs.readFileSync(path.join(fixtureDirectory, "inputs.txt"), "utf8")).toContain(
       `source_build_info=${JSON.stringify({ version: artifact.source.version }, null, 2)}`,

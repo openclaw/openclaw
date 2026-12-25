@@ -1480,6 +1480,8 @@ src/infra/sqlite-wal-checksum.ts
 src/infra/sqlite-wal-filesystem.ts
 src/infra/sqlite-wal-reclamation.ts
 src/infra/sqlite-wal-split-brain.ts
+src/infra/sqlite-wal-tick.ts
+src/infra/sqlite-wal-tick.worker.ts
 src/infra/sqlite-wal-write-admission.ts
 src/infra/sqlite-wal.ts
 src/infra/sqlite-worker-admission-retry.ts
@@ -1976,6 +1978,7 @@ src/plugins/plugin-registry.ts
 src/plugins/plugin-retention-diagnostics.ts
 src/plugins/plugin-return-value.ts
 src/plugins/plugin-tool-execution.ts
+src/plugins/plugin-turn-handover-eligibility.ts
 src/plugins/plugin-runtime-artifact-fingerprint.ts
 src/plugins/plugin-runtime-artifact-identity.ts
 src/plugins/plugin-runtime-artifact-resolution.ts
@@ -2290,6 +2293,7 @@ src/state/config-machine-state.ts
 src/state/creator-namespace-migration.ts
 src/state/json-predicate-fields.ts
 src/state/openclaw-agent-board-schema.ts
+src/state/openclaw-agent-cache-projection.ts
 src/state/openclaw-agent-canonical-validation-migration.ts
 src/state/openclaw-agent-canonical-validation-receipt.ts
 src/state/openclaw-agent-canonical-validation-schema.ts
@@ -2468,6 +2472,7 @@ src/state/openclaw-state-db-schema-v40-worker-provision-source.ts
 src/state/openclaw-state-db-schema-v40-lazy-additions.ts
 src/state/openclaw-state-db-schema-v41-approval-profile.ts
 src/state/openclaw-state-db-schema-v42-worker-loss-recovery.ts
+src/state/openclaw-state-db-schema-v43-indexes.ts
 src/state/openclaw-state-db-schema-v22-columns.ts
 src/state/openclaw-state-db-schema-v24-indexes.ts
 src/state/openclaw-state-db-schema-v26-layout.ts
@@ -2859,6 +2864,7 @@ packages/ai/src/utils/oauth/openai-chatgpt-jwt.ts
 packages/ai/src/utils/overflow.ts
 packages/ai/src/utils/prompt-cache-stability.ts
 packages/ai/src/utils/provider-error.ts
+packages/ai/src/utils/provider-failure.ts
 packages/ai/src/utils/reasoning-tag-text-partitioner.ts
 packages/ai/src/utils/retryable-network-errors.ts
 packages/ai/src/utils/sanitize-unicode.ts
@@ -2930,6 +2936,7 @@ src/agents/bash-tools.exec-output.ts
 src/agents/bash-tools.process-actions.ts
 src/agents/embedded-agent-helpers/image-errors.ts
 src/agents/embedded-agent-helpers/sanitize-user-facing-text.ts
+src/agents/embedded-agent-helpers/thinking-rejection.ts
 src/agents/embedded-agent-helpers/user-facing-text.ts
 src/agents/embedded-agent-runner/cache-ttl-checkpoint.ts
 src/agents/exec-approval-result.ts
@@ -2984,6 +2991,7 @@ src/config/sessions/permission-selection.ts
 src/config/sessions/provider-review-store.ts
 src/config/sessions/session-accessor.sqlite-normalize.ts
 src/config/sessions/session-accessor.sqlite-parent-fork.ts
+src/config/sessions/session-parent-fork-completion.ts
 src/config/sessions/session-accessor.sqlite-replacement-worker.ts
 src/config/sessions/session-accessor.sqlite-visible-cursor.ts
 src/config/sessions/session-actor-memory-closed-turn.ts
