@@ -18,6 +18,10 @@ import {
   isCronSessionKey,
   parseAgentSessionKey,
 } from "../sessions/session-key-utils.js";
+import { listAgentDatabaseAdmissionRefusals } from "../state/agent-database-admission.js";
+
+const unreadable = (agentId: string) =>
+  new Error(`Saved output of chats was kept: sessions of ${agentId} cannot be read`);
 
 const databasePath = (storePath: string) =>
   resolveUnsuffixedSqliteTargetFromSessionStorePath(storePath).path;
@@ -34,7 +38,7 @@ async function assertEveryStoreFound(cfg: OpenClawConfig, found: readonly Sessio
       (error: unknown) => hasErrnoCode(error, "ENOENT"),
     );
     if (!missing) {
-      throw new Error(`Saved output of chats was kept: sessions of ${agentId} cannot be read`);
+      throw unreadable(agentId);
     }
   }
 }
@@ -44,6 +48,13 @@ export async function readSavedOutputActivity(
   since: number,
 ): Promise<ReadonlyMap<string, number>> {
   const active = new Map<string, number>();
+  // Discovery leaves out refused databases without saying so. Held and deleted agents have no chats.
+  const refused = listAgentDatabaseAdmissionRefusals().find(
+    ({ code }) => code !== "agent-database-held" && code !== "agent-deletion",
+  );
+  if (refused) {
+    throw unreadable(refused.agentId);
+  }
   const stored = await resolveAllAgentSessionStoreTargetsAsync(cfg);
   await assertEveryStoreFound(cfg, stored);
   for (const target of [...stored, ...listMemorySessionStoreTargets()]) {

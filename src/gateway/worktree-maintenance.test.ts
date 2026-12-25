@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { Value } from "typebox/value";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { WorktreesGcResultSchema } from "../../packages/gateway-protocol/src/schema/worktrees.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -41,6 +41,10 @@ import {
   resetGatewayWorkAdmission,
 } from "../process/gateway-work-admission.js";
 import { emitMaintenanceWorktreeArchive } from "../sessions/session-lifecycle-events.js";
+import {
+  createAgentDatabaseInspectionRefusal,
+  recordAgentDatabaseAdmissions,
+} from "../state/agent-database-admission.js";
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import {
@@ -277,9 +281,9 @@ it.runIf(process.platform !== "win32")(
   },
 );
 
-it.runIf(process.platform !== "win32")(
-  "keeps chat output when the sessions of one agent cannot be read",
-  async () => {
+it.runIf(process.platform !== "win32").each(["own store", "shared store"])(
+  "keeps chat output when the sessions of one agent cannot be read (%s)",
+  async (kind) => {
     const stateDir = tempDirs.make("worktree-maintenance-state-");
     vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
     const now = 1_800_000_000_000;
@@ -292,9 +296,20 @@ it.runIf(process.platform !== "win32")(
       resolveSessionStorePathCore(undefined, { agentId: "other" }),
       { agentId: "other" },
     ).path;
-    await fs.mkdir(path.dirname(database), { recursive: true });
-    await fs.symlink(path.join(stateDir, "unreadable.sqlite"), database);
-    await using fixture = maintenanceFixture({ agents: { entries: { main: {}, other: {} } } });
+    if (kind === "own store") {
+      await fs.mkdir(path.dirname(database), { recursive: true });
+      await fs.symlink(path.join(stateDir, "unreadable.sqlite"), database);
+    } else {
+      const reason = "synthetic damage";
+      recordAgentDatabaseAdmissions([
+        createAgentDatabaseInspectionRefusal({ agentId: "other", paths: [database], reason }),
+      ]);
+      onTestFinished(() => recordAgentDatabaseAdmissions([]));
+    }
+    await using fixture = maintenanceFixture({
+      agents: { entries: { main: {}, other: {} } },
+      ...(kind === "shared store" && { session: { store: path.join(stateDir, "sessions.json") } }),
+    });
     fixture.clock.setTime(now);
     fixture.start().request();
     await fixture.run();
