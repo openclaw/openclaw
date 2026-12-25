@@ -7,6 +7,8 @@ import {
   type RestartDeferralHandle,
   setGatewayRestartPolicy,
 } from "../infra/restart.js";
+import { runOutsidePluginInvocationScope } from "../plugins/plugin-instance-scope.js";
+import { runOutsidePluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import type { GatewayReloadPlan } from "./config-reload.js";
 import type { createGatewayActiveWorkTracker } from "./server-reload-active-work.js";
 import type {
@@ -156,9 +158,12 @@ class GatewayRestartTransaction {
     const prepareForEmit = async () => {
       try {
         await params.assertRestartReady?.(nextConfig);
-        const preparedConfig = options?.prepareRuntimeConfig
-          ? await options.prepareRuntimeConfig()
-          : nextConfig;
+        let preparedConfig = nextConfig;
+        if (options?.prepareRuntimeConfig) {
+          preparedConfig = await runOutsidePluginRuntimeGenerationScope(() =>
+            runOutsidePluginInvocationScope(() => options.prepareRuntimeConfig!()),
+          );
+        }
         if (!this.isCurrentRequest(operation)) {
           return false;
         }
