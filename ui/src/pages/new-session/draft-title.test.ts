@@ -73,6 +73,52 @@ it("does not retry failures until the draft changes", async () => {
   expect(titles.takePreparedTitle()).toBeUndefined();
 });
 
+it("retains a prepared title when edits only change text beyond the request cap", async () => {
+  const { edit, prepare, titles } = fixture();
+  const opening = "review the release checklist ".repeat(40);
+  edit(opening);
+  await vi.advanceTimersByTimeAsync(1_000);
+  edit(`${opening} and the desktop app`);
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(prepare).toHaveBeenCalledOnce();
+  expect(titles.takePreparedTitle()).toBe("Prepared");
+});
+
+it("keeps an in-flight title when edits do not alter the capped request", async () => {
+  const { edit, prepare, titles, finish } = fixture(true);
+  const opening = "review the release checklist ".repeat(40);
+  edit(opening);
+  await vi.advanceTimersByTimeAsync(1_000);
+  edit(`${opening} and the desktop app`);
+  finish({ title: "Pending title" });
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(prepare).toHaveBeenCalledOnce();
+  expect(titles.takePreparedTitle()).toBe("Pending title");
+});
+
+it("prepares a new title when the capped text changes", async () => {
+  const { edit, prepare, titles } = fixture();
+  const opening = "review the release checklist ".repeat(40);
+  edit(opening);
+  await vi.advanceTimersByTimeAsync(1_000);
+  edit(`Check ${opening}`);
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(prepare).toHaveBeenCalledTimes(2);
+  expect(titles.takePreparedTitle()).toBe("Prepared");
+});
+
+it("does not suppress a later distinct draft after taking the prepared title", async () => {
+  const { edit, prepare, titles } = fixture();
+  const opening = "review the release checklist ".repeat(40);
+  edit(opening);
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(titles.takePreparedTitle()).toBe("Prepared");
+  edit(`${opening} and the desktop app`);
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(prepare).toHaveBeenCalledTimes(2);
+  expect(titles.takePreparedTitle()).toBe("Prepared");
+});
+
 it.each([
   ["Plan the release", false],
   ["Plan the next release", true],

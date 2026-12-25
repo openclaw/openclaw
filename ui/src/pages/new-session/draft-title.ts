@@ -16,12 +16,15 @@ type DraftTitleInput = {
   model?: string;
 };
 
+const TITLE_MESSAGE_LIMIT = 1_000;
+
 function sameDraft(left: DraftTitleInput | null, right: DraftTitleInput | null): boolean {
   return (
     left?.client === right?.client &&
     left?.agentId === right?.agentId &&
     left?.ownerKey === right?.ownerKey &&
-    left?.message === right?.message &&
+    (left && truncateUtf16Safe(left.message, TITLE_MESSAGE_LIMIT)) ===
+      (right && truncateUtf16Safe(right.message, TITLE_MESSAGE_LIMIT)) &&
     left?.model === right?.model
   );
 }
@@ -103,7 +106,7 @@ export function createNewSessionTitle(
         "sessions.title.prepare",
         {
           agentId: preparing.agentId,
-          message: truncateUtf16Safe(preparing.message, 1_000),
+          message: truncateUtf16Safe(preparing.message, TITLE_MESSAGE_LIMIT),
           ...(preparing.model ? { model: preparing.model } : {}),
         },
         { timeoutMs: 20_000 },
@@ -143,6 +146,6 @@ export function createNewSessionTitle(
       message: submission.message.trim(),
       model: place.modelControl.modelForSubmission(),
     };
-    return sameDraft(input, submitted) ? null : input;
+    return sameDraft(input, submitted) && input.message === submitted?.message ? null : input;
   }
 }
