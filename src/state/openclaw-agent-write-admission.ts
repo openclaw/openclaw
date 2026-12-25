@@ -83,22 +83,30 @@ function acquireAgentDatabaseWriter<T, Prepared>(
   return pending.then(({ operation }) => operation);
 }
 
-async function withAvailableWriter<T>(run: () => T | Promise<T>, signal?: AbortSignal): Promise<T> {
+async function withAvailableWriter<T>(
+  run: () => T | Promise<T>,
+  signal?: AbortSignal,
+  required?: number,
+): Promise<T> {
   const { available, waiting, writer } = admission;
+  const position = required === undefined ? 0 : available.indexOf(required);
   const index =
-    available.shift() ??
-    (await new Promise<number>((resolve) => {
-      waiting.push(resolve);
-    }));
+    position >= 0 && position < available.length
+      ? available.splice(position, 1)[0]!
+      : await new Promise<number>((grant) => {
+          waiting.push({ required, grant });
+        });
   const reservation = { index, active: true };
   try {
     signal?.throwIfAborted();
     return await writer.run(reservation, run);
   } finally {
     reservation.active = false;
-    const next = waiting.shift();
-    if (next) {
-      next(index);
+    const next = waiting.findIndex(
+      (entry) => entry.required === undefined || entry.required === index,
+    );
+    if (next >= 0) {
+      waiting.splice(next, 1)[0]!.grant(index);
     } else {
       available.unshift(index);
     }
@@ -347,6 +355,7 @@ async function runAgentDatabasePathWriteAdmission<T>(
   worker = false,
   preparedIdentity?: DatabasePathIdentity,
   keys?: string[],
+  readWriter?: number,
 ): Promise<T> {
   const queueKeys = keys ?? (concurrentBoardReads ? ["transcript"] : undefined);
   const sharedWorker = worker && canShareSqliteDatabaseAdmissions();
@@ -439,7 +448,11 @@ async function runAgentDatabasePathWriteAdmission<T>(
                 assertCurrent();
               }
               return keys && (worker || observed.operation === "ordered-read")
-                ? await withAvailableWriter(() => run(currentIdentity, assertCurrent), signal)
+                ? await withAvailableWriter(
+                    () => run(currentIdentity, assertCurrent),
+                    signal,
+                    readWriter,
+                  )
                 : await run(currentIdentity, assertCurrent);
             } finally {
               if (holders.at(-1) === holder) {
@@ -598,6 +611,7 @@ export async function runOpenClawAgentWriteAdmissions<T>(
   run: () => Promise<T> | T,
   signal?: AbortSignal,
   chatKeys?: readonly string[],
+  readWriter?: number,
 ): Promise<T> {
   signal?.throwIfAborted();
   const keys = options.length === 1 && chatKeys ? admissionKeys({ chatKeys }) : undefined;
@@ -703,6 +717,7 @@ export async function runOpenClawAgentWriteAdmissions<T>(
                     false,
                     captured.get(pathname),
                     keys,
+                    readWriter,
                   );
                 }
                 if (option.readIdentity.canonicalPath !== pathname) {
@@ -715,7 +730,7 @@ export async function runOpenClawAgentWriteAdmissions<T>(
                   label: "agent database ordered read admission",
                   keys,
                   reentrant: true,
-                  fn: keys ? () => withAvailableWriter(next, signal) : next,
+                  fn: keys ? () => withAvailableWriter(next, signal, readWriter) : next,
                   timing,
                   signal,
                 });

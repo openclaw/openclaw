@@ -94,7 +94,17 @@ export function createAgentDatabaseNativeGeneration(
     isPrepared: () => current().isPrepared(),
     getPendingNativeOpen: () => current().getPendingNativeOpen(),
     getPendingPreparation: () => current().getPendingPreparation(),
-    captureClaim: (assertBorrowed) => current().captureClaim(assertBorrowed),
+    captureClaim(assertBorrowed, previous) {
+      if (previous?.postgresWriter === undefined) {
+        return current().captureClaim(assertBorrowed);
+      }
+      previous.assertCurrent();
+      const claim = writers.get(previous.postgresWriter)?.captureClaim(assertBorrowed);
+      if (!claim || claim.incarnation !== previous.incarnation) {
+        throw new Error("Agent database generation changed during read admission");
+      }
+      return claim;
+    },
     run: (source, operation, check, create, signal) =>
       current().run(source, operation, check, create, signal),
     async close(onClose) {
@@ -692,6 +702,7 @@ function createWriter(
       return {
         identity: captured.physicalIdentity,
         incarnation: captured.incarnation,
+        ...(postgresWriter === undefined ? {} : { postgresWriter }),
         authority: {
           logical: logicalLifetime,
           native: lifetime.state,

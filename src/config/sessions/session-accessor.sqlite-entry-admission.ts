@@ -194,7 +194,7 @@ export async function loadSessionEntryForAdmission(
                 borrowed: OpenClawAgentDatabaseExecution,
                 admittedEntry: SessionAdmissionEntryIdentity | undefined,
               ): ActorSessionAdmissionClaim => {
-                const generation = borrowed.captureGenerationClaim();
+                const generation = borrowed.captureGenerationClaim(nativeOwner);
                 const identity = borrowed.fileIdentity;
                 if (!identity) {
                   throw new Error("Session admission requires its captured physical identity");

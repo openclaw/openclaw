@@ -603,12 +603,14 @@ export function createAgentDatabaseExecution(
         cleanup?.assertCurrentHost();
         assertReferenceCurrent();
       };
-      const captureGenerationClaim = () => {
+      const captureGenerationClaim: OpenClawAgentDatabaseExecution["captureGenerationClaim"] = (
+        previous,
+      ) => {
         assertBorrowed();
         if (!generation) {
           throw new Error("Agent database execution has no admitted generation");
         }
-        return generation.captureClaim(assertBorrowed);
+        return generation.captureClaim(assertBorrowed, previous);
       };
       const borrowed: OpenClawAgentDatabaseExecution = {
         agentId,

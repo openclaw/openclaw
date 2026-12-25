@@ -3,6 +3,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { Client } from "pg";
 import { afterEach, describe, expect, it } from "vitest";
 import { getRuntimeConfig } from "../../config/config.js";
+import { loadSessionEntryForAdmission } from "../../config/sessions/session-accessor.sqlite-entry-admission.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import { withEngineStoreAdmission } from "../../infra/database-engine/admission-scope.js";
 import {
@@ -114,6 +115,34 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       gate = undefined;
     } finally {
       await Promise.all(tasks.splice(0));
+    }
+  });
+
+  it("returns an admitted snapshot read to its writer after another writer becomes free", async () => {
+    const a = chat();
+    const b = chat();
+    const blocked = await hold(a);
+    const pending = send(a, "blocked");
+    await expect.poll(blocked, deadline).toBe(1);
+    const { databaseClaim } = await loadSessionEntryForAdmission(b.scope);
+    try {
+      if (!("reader" in databaseClaim) || !databaseClaim.reader) {
+        throw new Error("Expected a durable reader");
+      }
+      await gate!.query("ROLLBACK");
+      await pending;
+      const result = await databaseClaim.reader.withRead(
+        { sessionKeys: [b.scope.sessionKey], includeAuthProfileSource: true },
+        () => databaseClaim.assertCurrent(),
+        (read, assertCurrent) => {
+          assertCurrent();
+          return read;
+        },
+      );
+      expect(result.databaseIdentity?.incarnation).toBe(databaseClaim.incarnation);
+      expect(result.entries[0]?.entry?.sessionId).toBe(b.scope.sessionId);
+    } finally {
+      await databaseClaim.release();
     }
   });
 

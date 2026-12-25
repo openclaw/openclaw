@@ -29,7 +29,7 @@ export const agentDatabaseWriteAdmissionState = resolveGlobalSingleton(
     acquisition?: Promise<void>;
     writer: AsyncLocalStorage<{ index: number; active: boolean }>;
     available: number[];
-    waiting: Array<(index: number) => void>;
+    waiting: Array<{ required?: number; grant: (index: number) => void }>;
   } => ({
     queues: new Map(),
     writer: new AsyncLocalStorage(),
