@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
+import { resolveGatewayPort } from "../config/paths.js";
 import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import { WizardCancelledError } from "../wizard/prompts.js";
 import type { WizardSection } from "./configure.shared.js";
@@ -22,6 +23,11 @@ function queue(...select: string[]) {
 
 function configure(sections?: WizardSection[]) {
   return runConfigureWizard({ sections });
+}
+
+async function refuseUnsavedPort(params: { port: number; unsavedPort?: { onKept: () => void } }) {
+  params.unsavedPort?.onKept();
+  return "skipped" as const;
 }
 
 type Gateway = NonNullable<OpenClawConfig["gateway"]>;
@@ -121,84 +127,82 @@ it.each([
   },
 );
 
-it.each([
-  { action: "install rejected", outcome: "skipped", port: 18789 },
-  { action: "skip", outcome: "skipped", port: 19001 },
-  { action: "restart", outcome: "succeeded", port: 19001 },
-] as const)("handles an unsaved Daemon port ($action)", async ({ action, outcome, port }) => {
-  localGateway();
-  queueWizardPrompts({ select: ["local"], confirm: [], text: "19001" });
-  maybeInstallDaemon.mockImplementationOnce(async ({ onUnsavedPort }) => {
-    if (action === "install rejected") {
-      onUnsavedPort?.();
-    }
-    return outcome;
+it("uses the initial port for health and the summary after a refusal", async () => {
+  const initialPort = 19001;
+  vi.stubEnv("OPENCLAW_GATEWAY_PORT", String(initialPort));
+  vi.stubEnv("OPENCLAW_PROFILE", undefined);
+  setupBaseWizardState({ gateway: { mode: "local", port: 19000 } });
+  mocks.resolveGatewayPort.mockImplementation(resolveGatewayPort);
+  queueWizardPrompts({ select: ["local"], confirm: [], text: "19500" });
+  maybeInstallDaemon.mockImplementationOnce(refuseUnsavedPort);
+  const links = ({ port }: { port: number }) => ({
+    httpUrl: `http://127.0.0.1:${port}/`,
+    wsUrl: `ws://127.0.0.1:${port}`,
   });
-  mocks.resolveLocalControlUiProbeLinks.mockImplementation((params: { port: number }) => ({
-    wsUrl: `ws://127.0.0.1:${params.port}`,
-  }));
+  mocks.resolveLocalControlUiProbeLinks.mockImplementation(links);
+  mocks.resolveAdvertisedControlUiLinks.mockImplementation(async (params: { port: number }) =>
+    links(params),
+  );
   mocks.waitForGatewayReachable.mockResolvedValue({ ok: true });
+  mocks.probeGatewayReachable.mockResolvedValue({ ok: true });
 
-  await configure(action === "skip" ? ["daemon", "health"] : ["daemon"]);
+  await configure(["daemon", "health"]);
 
-  expect(maybeInstallDaemon).toHaveBeenCalledOnce();
+  const { httpUrl, wsUrl } = links({ port: initialPort });
+  expectRequest(mocks.healthCommand, { localPortOverride: initialPort }, expect.anything());
+  expectRequest(mocks.waitForGatewayReachable, { url: wsUrl, deadlineMs: 15_000 });
+  expect(mocks.probeGatewayReachable).toHaveBeenLastCalledWith(
+    expect.objectContaining({ url: wsUrl }),
+  );
+  expect(noted("Control UI")).toContain(`Web UI: ${httpUrl}`);
+  expect(noted("Control UI")).toContain(`Gateway WS: ${wsUrl}`);
+  expect(noted("Control UI")).toContain("Gateway: reachable");
   expect(mocks.writeConfigFile).not.toHaveBeenCalled();
-  expect(mocks.resolveAdvertisedControlUiLinks).toHaveBeenLastCalledWith(
-    expect.objectContaining({ port }),
-  );
-  expectRequest(maybeInstallDaemon, { port: 19001, onUnsavedPort: expect.any(Function) });
-  const probe = action === "restart" ? mocks.waitForGatewayReachable : mocks.probeGatewayReachable;
-  expect(probe).toHaveBeenLastCalledWith(
-    expect.objectContaining({ url: `ws://127.0.0.1:${port}` }),
-  );
-  if (action === "install rejected") {
-    expect(mocks.clackOutro).toHaveBeenCalledWith("Daemon setup skipped.");
-  } else if (action === "skip") {
-    expect(mocks.healthCommand).toHaveBeenLastCalledWith(
-      expect.objectContaining({ localPortOverride: port }),
-      expect.anything(),
-    );
-  }
 });
 
-it("accepts the saved and initial ports after rejecting a third port", async () => {
-  setupBaseWizardState({ gateway: { mode: "local", port: 19001 } });
-  mocks.resolveGatewayPort.mockReturnValue(18789);
-  queue("local", "daemon", "daemon", "daemon", "__continue");
-  mocks.clackText
-    .mockResolvedValueOnce("19002")
-    .mockResolvedValueOnce("19001")
-    .mockResolvedValueOnce("18789");
-  maybeInstallDaemon.mockImplementation(async ({ onUnsavedPort }) => {
-    onUnsavedPort?.();
-    return "skipped";
-  });
-
-  await configure();
-
-  expect(maybeInstallDaemon.mock.calls.flat()).toStrictEqual([
-    { port: 19002, portChanged: false, onUnsavedPort: expect.any(Function) },
-    { port: 19001, portChanged: false },
-    { port: 18789, portChanged: false },
-  ]);
-});
-
-it.each([
-  { port: 18991, portChanged: true },
-  { port: 18789, portChanged: false },
-])(
-  "passes portChanged=$portChanged to Daemon after setting Gateway port $port",
-  async ({ port, portChanged }) => {
-    setupBaseWizardState({ gateway: { mode: "local", port: 18789 } });
-    queue("local");
+it.each([undefined, 18900])(
+  "scopes the daemon port guard (configured port: %s)",
+  async (configuredPort) => {
+    vi.stubEnv("OPENCLAW_GATEWAY_PORT", "19001");
+    vi.stubEnv("OPENCLAW_PROFILE", undefined);
+    setupBaseWizardState({
+      gateway: { mode: "local", ...(configuredPort === undefined ? {} : { port: configuredPort }) },
+    });
+    mocks.resolveGatewayPort.mockImplementation(resolveGatewayPort);
+    const savedPort = configuredPort ?? 18789;
+    const gatewayPort = 20000;
+    queue("local", "daemon", "daemon", "daemon", "gateway", "daemon", "__continue");
+    mocks.clackText
+      .mockResolvedValueOnce(String(savedPort))
+      .mockResolvedValueOnce("19500")
+      .mockResolvedValueOnce("19001");
     mocks.promptGatewayConfig.mockImplementationOnce(async (cfg: OpenClawConfig) => ({
-      config: { ...cfg, gateway: { ...cfg.gateway, port } },
-      port,
+      config: { ...cfg, gateway: { ...cfg.gateway, port: gatewayPort } },
+      port: gatewayPort,
     }));
+    maybeInstallDaemon
+      .mockResolvedValue("succeeded")
+      .mockResolvedValueOnce("succeeded")
+      .mockImplementationOnce(refuseUnsavedPort);
 
-    await configure(["gateway", "daemon"]);
+    await configure();
 
-    expectRequest(maybeInstallDaemon, { port, portChanged });
+    expect(maybeInstallDaemon.mock.calls.flat()).toStrictEqual([
+      { port: savedPort },
+      {
+        port: 19500,
+        unsavedPort: { initialPort: 19001, onKept: expect.any(Function) },
+      },
+      { port: 19001 },
+      { port: gatewayPort },
+    ]);
+    expect(mocks.clackText.mock.calls.map(([options]) => options.initialValue)).toEqual([
+      "19001",
+      String(savedPort),
+      "19001",
+    ]);
+    expect(mocks.writeConfigFile).toHaveBeenCalledOnce();
+    expect(written().gateway?.port).toBe(gatewayPort);
   },
 );
 

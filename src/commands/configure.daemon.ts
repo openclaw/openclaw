@@ -2,10 +2,12 @@ import { note } from "../../packages/terminal-core/src/note.js";
 import { formatRecoveryCommand } from "../cli/command-format.js";
 import { withProgress } from "../cli/progress.js";
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
+import { resolveGatewayPort } from "../config/paths.js";
 import { isGatewayServiceInstalled } from "../daemon/service-load-state.js";
 import { describeGatewayServiceRestart, resolveGatewayService } from "../daemon/service.js";
 import { isNonFatalSystemdInstallProbeError } from "../daemon/systemd.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { parseTcpPortFromArgs } from "../infra/tcp-port.js";
 import { defaultRuntime } from "../runtime.js";
 import { configurePrompts as prompts } from "./configure.prompts.js";
 import { gatewayInstallErrorHint } from "./daemon-install-helpers.js";
@@ -19,8 +21,7 @@ export type DaemonSetupOutcome = "succeeded" | "failed" | "skipped";
 
 export async function maybeInstallDaemon(params: {
   port: number;
-  portChanged?: boolean;
-  onUnsavedPort?: () => void;
+  unsavedPort?: { initialPort: number; onKept: () => void };
 }): Promise<DaemonSetupOutcome> {
   const service = resolveGatewayService();
   let installed;
@@ -31,31 +32,6 @@ export async function maybeInstallDaemon(params: {
       throw error;
     }
     installed = false;
-  }
-  if (installed && params.portChanged) {
-    note(
-      [
-        "Restart keeps the port the service is already set up with.",
-        `Choose Reinstall to update the service definition for port ${params.port}.`,
-        "Restart is enough if the service already starts on that port.",
-      ].join(" "),
-      "Gateway",
-    );
-  }
-  if (params.onUnsavedPort) {
-    const message = [
-      `Port ${params.port} is not saved in the config, so this step will not install the service on it.`,
-      "To use it, exit configure and run:",
-      formatRecoveryCommand(`openclaw config set gateway.port ${params.port}`),
-      "After that succeeds, install the service on that port:",
-      formatRecoveryCommand(`openclaw gateway install --force --port ${params.port}`),
-      ...(installed ? ["Restart keeps the port the service is already set up with."] : []),
-    ].join("\n");
-    note(message, "Gateway");
-    if (!installed) {
-      params.onUnsavedPort();
-      return "skipped";
-    }
   }
   const action = installed
     ? await prompts.select({
@@ -82,15 +58,28 @@ export async function maybeInstallDaemon(params: {
         progress.setLabel(describeGatewayServiceRestart("Gateway", restartResult).progressMessage);
       },
     );
-  } else if (params.onUnsavedPort) {
-    note(
-      `The service was not reinstalled because port ${params.port} is not saved in the config.`,
-      "Gateway",
-    );
-    return "skipped";
   } else {
     let installError: string | null = null;
     const existingCommand = await service.readCommand(process.env);
+    const { port, unsavedPort } = params;
+    const commandPort = unsavedPort && parseTcpPortFromArgs(existingCommand?.programArguments);
+    if (unsavedPort && (existingCommand ? commandPort === unsavedPort.initialPort : !installed)) {
+      const activePort = resolveGatewayPort({ gateway: { port } });
+      const lines = [
+        `Port ${port} is not saved in the config, so the Gateway service was not installed or changed.`,
+        `Exit configure, then run the following command.\n${formatRecoveryCommand(`openclaw config set gateway.port ${port}`)}`,
+        `After that succeeds, run the next command.\n${formatRecoveryCommand(`openclaw gateway install --force --port ${port}`)}`,
+        `Or run ${formatRecoveryCommand("openclaw configure --section gateway --section daemon")}, set this port in the Gateway section, then install or choose Reinstall.`,
+      ];
+      if (activePort !== port) {
+        lines.push(
+          `OPENCLAW_GATEWAY_PORT currently selects port ${activePort}; set it to ${port} for the CLI and Gateway, inside any target container.`,
+        );
+      }
+      note(lines.join("\n"), "Gateway");
+      unsavedPort.onKept();
+      return "skipped";
+    }
     const selection = await resolveGatewaySetupRuntime({
       env: process.env,
       existingCommand,

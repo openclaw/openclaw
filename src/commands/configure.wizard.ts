@@ -399,7 +399,6 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
     };
     let gatewayPort = resolveGatewayPort(baseConfig);
     const initialPort = gatewayPort;
-    const configuredPort = baseConfig.gateway?.port ?? initialPort;
     let didPersistConfig = false;
     let daemonSetupOutcome: DaemonSetupOutcome | undefined;
     let healthCheckOutcome: GatewayHealthCheckOutcome | undefined;
@@ -546,7 +545,6 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
         );
       },
       daemon: async () => {
-        const previousPort = gatewayPort;
         if (!didConfigureGateway) {
           const portInput = await prompts.text({
             message: "Gateway port for service install",
@@ -554,17 +552,23 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
             validate: validateGatewayPortInput,
           });
           gatewayPort = parseTcpPort(portInput) ?? gatewayPort;
+          const savedPort = resolveGatewayPort(nextConfig, {
+            OPENCLAW_PROFILE: process.env.OPENCLAW_PROFILE,
+          });
+          if (gatewayPort !== initialPort && gatewayPort !== savedPort) {
+            daemonSetupOutcome = await maybeInstallDaemon({
+              port: gatewayPort,
+              unsavedPort: {
+                initialPort,
+                onKept: () => {
+                  gatewayPort = initialPort;
+                },
+              },
+            });
+            return;
+          }
         }
-        const onUnsavedPort = () => {
-          gatewayPort = previousPort;
-        };
-        daemonSetupOutcome = await maybeInstallDaemon({
-          port: gatewayPort,
-          portChanged: didConfigureGateway && gatewayPort !== configuredPort,
-          ...(!didConfigureGateway &&
-            gatewayPort !== initialPort &&
-            gatewayPort !== nextConfig.gateway?.port && { onUnsavedPort }),
-        });
+        daemonSetupOutcome = await maybeInstallDaemon({ port: gatewayPort });
       },
       health: async () => {
         healthCheckOutcome = await runGatewayHealthCheck({
