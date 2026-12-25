@@ -913,7 +913,8 @@ export class ManagedWorktreeService {
   }
 
   async collectArtifacts(
-    params: Pick<ManagedWorktreeGcParams, "admitOrphanRemoval" | "signal" | "commitGuard">,
+    params: Pick<ManagedWorktreeGcParams, "admitOrphanRemoval" | "signal" | "commitGuard"> &
+      Pick<ServiceOptions, "getConfig">,
   ): Promise<ManagedWorktreeGcResult> {
     return withWorktreeRunEnd(this.env, async () => {
       const progress = new WorktreeGcProgress();
@@ -929,7 +930,7 @@ export class ManagedWorktreeService {
   }
 
   private async collectArtifactsInto(
-    params: ManagedWorktreeGcParams,
+    params: ManagedWorktreeGcParams & Pick<ServiceOptions, "getConfig">,
     records: readonly ManagedWorktreeRecord[],
     progress: WorktreeGcProgress,
     now: number,
@@ -962,7 +963,7 @@ export class ManagedWorktreeService {
     }
     const result = await collectRetiredWorktreeArtifacts({
       env: this.env,
-      getConfig: this.getConfig,
+      getConfig: params.getConfig ?? this.getConfig,
       records,
       expiresBefore: now - SNAPSHOT_RETENTION_MS,
       retryDeferred: params.retryDeferred,
