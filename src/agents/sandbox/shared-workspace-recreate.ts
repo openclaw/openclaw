@@ -29,6 +29,7 @@ import {
   createSharedWorkspaceProbeSignal,
   validateSharedWorkspaceEngineTarget,
 } from "./shared-workspace-engine.js";
+import { protectSharedWorkspaceFiles } from "./shared-workspace-files.js";
 import type { SharedWorkspaceRuntime } from "./shared-workspace-migration.types.js";
 import {
   createSharedWorkspaceMigration,
@@ -36,10 +37,7 @@ import {
   retireLegacySharedWorkspaceRuntime,
 } from "./shared-workspace-retirement.js";
 import { resolveSandboxAgentId } from "./shared.js";
-import {
-  createSharedSandboxWorkspacePruneAdmission,
-  protectSandboxWorkspaceBeforePrune,
-} from "./workspace-layout.js";
+import { createSharedSandboxWorkspacePruneAdmission } from "./workspace-layout.js";
 
 export function createDisjointLegacySandboxRecreation(params: {
   assertCurrent: () => void;
@@ -52,7 +50,6 @@ export function createDisjointLegacySandboxRecreation(params: {
   };
   const guard = { assertHost: assertCurrent, beforeLegacyApply: assertCurrent };
   let admit: ReturnType<typeof createSharedSandboxWorkspacePruneAdmission> | undefined;
-  let roots: string[] = [];
   return async (containerName: string) => {
     const entry = await readRegistryEntry(containerName);
     const target = entry?.backendTarget;
@@ -66,7 +63,7 @@ export function createDisjointLegacySandboxRecreation(params: {
         readSharedWorkspaceMigrations(),
         readSharedWorkspaceMigrations(undefined, true),
       ]);
-      roots = [
+      const roots = [
         ...new Set([
           ...listAgentIds(config).map(
             (agentId) => resolveSandboxConfigForAgent(config, agentId).workspaceRoot,
@@ -92,7 +89,7 @@ export function createDisjointLegacySandboxRecreation(params: {
       });
     }
     const id = await admit({ kind: "container", entry });
-    await protectSandboxWorkspaceBeforePrune({ config, entry, roots, guard, assertCurrent });
+    await protectSharedWorkspaceFiles({ config, workspaces: [entry], guard, assertCurrent });
     const context = captureOpenClawStateWorkerContext();
     const database = {
       path: context.admission.databasePath,
@@ -161,6 +158,12 @@ export async function prepareLegacySharedWorkspaceRecreation(params: {
   }
   const runtime = registeredRuntime;
   const { entry } = runtime;
+  const protect = () =>
+    protectSharedWorkspaceFiles({
+      config: getRuntimeConfig(),
+      workspaces: [entry],
+      assertCurrent: params.assertCurrent,
+    });
   const backend = runtime.kind === "browser" ? "docker" : (runtime.entry.backendId ?? "docker");
   if (backend !== "docker" && backend !== "podman") {
     return null;
@@ -208,6 +211,7 @@ export async function prepareLegacySharedWorkspaceRecreation(params: {
         if (backend === "docker") {
           await assertSharedWorkspaceDockerTargetSelected(target, params.signal);
         }
+        await protect();
         await forgetAbsentLegacySharedWorkspaceRuntime({
           runtime,
           engine,
@@ -265,6 +269,7 @@ export async function prepareLegacySharedWorkspaceRecreation(params: {
       if (backend === "docker") {
         await assertSharedWorkspaceDockerTargetSelected(target, params.signal);
       }
+      await protect();
       await retireLegacySharedWorkspaceRuntime({
         runtime,
         engine,

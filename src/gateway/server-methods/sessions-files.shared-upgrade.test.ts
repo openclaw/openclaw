@@ -59,7 +59,7 @@ it.each(["list", "get", "reveal", "app", "upload"] as const)(
       using owner = acquireSandboxGatewayOwner(state.stateDir);
       owner.assertCurrent();
       mockSharedUpgradeEngine();
-      const workspaceRoot = state.path("legacy-sandboxes");
+      const workspaceRoot = state.statePath("sandboxes");
       vi.mocked(execOpenPath)
         .mockReset()
         .mockImplementation(async (command) => {
@@ -160,27 +160,32 @@ it.each(["list", "get", "reveal", "app", "upload"] as const)(
   },
 );
 
-it.each(["none", "ro"] as const)(
-  "preserves a configured checkout when shared Files first opens (%s)",
-  async (workspaceAccess) => {
+it.each([
+  { workspaceAccess: "none", root: "checkout" },
+  { workspaceAccess: "ro", root: "checkout" },
+  { workspaceAccess: "none", root: "state" },
+] as const)(
+  "preserves the configured $root directory when shared Files first opens ($workspaceAccess)",
+  async ({ workspaceAccess, root }) => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       using owner = acquireSandboxGatewayOwner(state.stateDir);
       owner.assertCurrent();
       mockSharedUpgradeEngine();
-      const workspaceRoot = state.path("agent-checkout");
+      const workspaceRoot = root === "state" ? state.stateDir : state.path("agent-checkout");
       const secureWorkspace = path.join(workspaceRoot, "shared-a4d26868");
-      await fs.mkdir(workspaceRoot);
+      await fs.mkdir(workspaceRoot, { recursive: true });
       await fs.writeFile(path.join(workspaceRoot, "notes.txt"), "checkout work");
       const original = await fs.stat(path.join(workspaceRoot, "notes.txt"));
       const cfg: OpenClawConfig = {
         agents: {
           defaults: {
-            workspace: workspaceRoot,
+            workspace: root === "state" ? state.workspaceDir : workspaceRoot,
             skipBootstrap: true,
             sandbox: { mode: "all", scope: "shared", workspaceAccess, workspaceRoot },
           },
         },
       };
+      await fs.writeFile(state.configPath, JSON.stringify(cfg));
       setRuntimeConfigSnapshot(cfg);
       const sessionKey = "agent:main:shared-checkout-upgrade";
       await upsertSessionEntryCore(
@@ -201,6 +206,8 @@ it.each(["none", "ro"] as const)(
         isWebchatConnect: () => false,
         extraHandlers: sessionsFilesHandlers,
       });
+      expect(await fs.readFile(state.configPath, "utf8")).toBe(JSON.stringify(cfg));
+      expect((await fs.stat(state.statePath("state", "openclaw.sqlite"))).isFile()).toBe(true);
       expect(respond).toHaveBeenCalledOnce();
       expect(respond.mock.calls[0]?.[0]).toBe(true);
       expect(respond.mock.calls[0]?.[2]).toBeUndefined();
@@ -240,7 +247,7 @@ it("preserves released historical file links without reopening the shared parent
     using owner = acquireSandboxGatewayOwner(state.stateDir);
     owner.assertCurrent();
     mockSharedUpgradeEngine();
-    const workspaceRoot = state.path("legacy-sandboxes");
+    const workspaceRoot = state.statePath("sandboxes");
     const projectRoot = state.path("project-checkout");
     const privateRoot = path.join(workspaceRoot, "agent-private-12345678");
     await fs.mkdir(privateRoot, { recursive: true });

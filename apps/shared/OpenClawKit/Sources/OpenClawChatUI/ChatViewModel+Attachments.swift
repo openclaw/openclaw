@@ -266,8 +266,9 @@ extension OpenClawChatViewModel {
                 preview: isImage ? OpenClawPlatformImage(data: data) : nil)
         }
         guard incomplete || self.attachments.count < (editorAttachments?.count ?? 0) else { return }
-        self.composerNoticesBySession[self.visibleComposerKey] = String(
+        let notice = String(
             localized: "An attachment could not be loaded. Review the message and reattach the file before sending.")
+        self.composerNoticesBySession[self.visibleComposerKey] = .missingAttachment(notice)
     }
 
     /// What the composer shows: everything except what a send took at its tap.

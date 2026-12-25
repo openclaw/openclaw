@@ -196,7 +196,7 @@ describe("maybePruneSandboxes", () => {
       [current],
     );
     expect(backendMocks.removeRuntime).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ entry: current }),
+      expect.objectContaining({ workspaces: [current] }),
     );
     expect(registryMocks.removeRegistryEntry).toHaveBeenCalledWith(current.containerName);
     expect(runtimeMocks.error).toHaveBeenCalledWith(
@@ -333,8 +333,9 @@ describe("maybePruneSandboxes", () => {
       }
       return candidate.containerName === idle.containerName ? "b".repeat(64) : "a".repeat(64);
     });
+    const files = await import("./shared-workspace-files.js");
     const protect = vi
-      .spyOn(layout, "protectSandboxWorkspaceBeforePrune")
+      .spyOn(files, "protectSharedWorkspaceFiles")
       .mockRejectedValue(new Error("workspace exclusion unavailable"));
     const prepare = vi
       .spyOn(layout, "createSharedSandboxWorkspacePruneAdmission")

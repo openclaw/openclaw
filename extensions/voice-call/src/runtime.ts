@@ -89,16 +89,31 @@ function mapVoiceCallConsultTranscript(
   return transcript;
 }
 
-async function resolveProvider(config: VoiceCallConfig): Promise<VoiceCallProvider> {
+async function resolveProvider(
+  config: VoiceCallConfig,
+  log: PluginLogger,
+): Promise<VoiceCallProvider> {
   const allowNgrokFreeTierLoopbackBypass =
     config.tunnel.provider === "ngrok" &&
     isLoopbackHost(config.serve.bind) &&
     config.tunnel.allowNgrokFreeTierLoopbackBypass;
 
+  const seconds = Math.floor(config.ringTimeoutMs / 1000);
+  const ringTimeoutSec = Math.max(config.provider === "telnyx" ? 5 : 1, Math.min(seconds, 600));
+  if (
+    (config.provider === "twilio" || config.provider === "telnyx") &&
+    ringTimeoutSec * 1000 !== config.ringTimeoutMs
+  ) {
+    log.warn(
+      `[voice-call] ${config.provider} will use ${ringTimeoutSec}s for ringTimeoutMs=${config.ringTimeoutMs}.`,
+    );
+  }
+
   switch (config.provider) {
     case "telnyx": {
       const { TelnyxProvider } = await import("./providers/telnyx.js");
       return new TelnyxProvider(config.telnyx ?? {}, {
+        ringTimeoutSec,
         skipVerification: config.skipSignatureVerification,
       });
     }
@@ -112,6 +127,7 @@ async function resolveProvider(config: VoiceCallConfig): Promise<VoiceCallProvid
           record: config.twilio?.record,
         },
         {
+          ringTimeoutSec,
           allowNgrokFreeTierLoopbackBypass,
           publicUrl: config.publicUrl,
           skipVerification: config.skipSignatureVerification,
@@ -130,7 +146,7 @@ async function resolveProvider(config: VoiceCallConfig): Promise<VoiceCallProvid
         {
           publicUrl: config.publicUrl,
           skipVerification: config.skipSignatureVerification,
-          ringTimeoutSec: Math.max(1, Math.floor(config.ringTimeoutMs / 1000)),
+          ringTimeoutSec: Math.max(1, seconds),
           webhookSecurity: config.webhookSecurity,
         },
       );
@@ -231,7 +247,7 @@ export async function createVoiceCallRuntime(params: {
     );
   }
 
-  const provider = await resolveProvider(config);
+  const provider = await resolveProvider(config, log);
   if (stateRuntime) {
     setVoiceCallStateRuntime({ state: stateRuntime });
   }

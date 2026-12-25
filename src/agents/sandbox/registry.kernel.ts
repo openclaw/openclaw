@@ -541,9 +541,17 @@ export function writeSharedWorkspaceFilesMigrationInDatabase(
       ...new Set([...(prior?.protectedPaths ?? []), ...(migration.protectedPaths ?? [])]),
     ],
   };
+  recordSandboxMigration(db, recorded);
+}
+
+function recordSandboxMigration(
+  db: EngineConnection,
+  migration: SharedWorkspaceFilesMigration | SharedWorkspaceMigration,
+): void {
   const now = Date.now();
-  const reportJson = JSON.stringify(recorded);
-  const status = recorded.phase;
+  const reportJson = JSON.stringify(migration);
+  const status = migration.phase;
+  const runtime = "runtime" in migration;
   recordLegacyMigrationRun(db, {
     runId: migration.key,
     startedAt: now,
@@ -554,12 +562,12 @@ export function writeSharedWorkspaceFilesMigrationInDatabase(
   });
   recordLegacyMigrationSource(db, {
     sourceKey: migration.key,
-    migrationKind: "sandbox-shared-files-v1",
+    migrationKind: runtime ? SHARED_WORKSPACE_MIGRATION_KIND : "sandbox-shared-files-v1",
     sourcePath: migration.rootDir,
     targetTable: "sandbox_registry_entries",
     sourceSha256: null,
     sourceSizeBytes: null,
-    sourceRecordCount: null,
+    sourceRecordCount: runtime ? 1 : null,
     runId: migration.key,
     status,
     importedAt: now,
@@ -713,30 +721,7 @@ export function writeSharedWorkspaceMigrationInDatabase(
   if (input.begin && prior) {
     return prior;
   }
-  const now = Date.now();
-  const reportJson = JSON.stringify(migration);
-  recordLegacyMigrationRun(db, {
-    runId: migration.key,
-    startedAt: now,
-    finishedAt: migration.phase === "completed" ? now : null,
-    status: migration.phase,
-    reportJson,
-    upsert: true,
-  });
-  recordLegacyMigrationSource(db, {
-    sourceKey: migration.key,
-    migrationKind: SHARED_WORKSPACE_MIGRATION_KIND,
-    sourcePath: migration.rootDir,
-    targetTable: "sandbox_registry_entries",
-    sourceSha256: null,
-    sourceSizeBytes: null,
-    sourceRecordCount: 1,
-    runId: migration.key,
-    status: migration.phase,
-    importedAt: now,
-    reportJson,
-    upsert: true,
-  });
+  recordSandboxMigration(db, migration);
   if (
     (migration.phase === "completed" || migration.phase === "retained") &&
     prior?.phase !== "retained"
@@ -770,7 +755,6 @@ function readSharedWorkspaceFilesMigrationStatusInDatabase(
   const migration = readSharedWorkspaceFilesMigrationInDatabase(db, key);
   return {
     type: "sandboxRegistry.workspaceFilesMigrated" as const,
-    completed: migration !== undefined && migration.phase !== "pending",
     migration,
     candidates: migration ? [] : readSharedWorkspaceFilesMigrationsInDatabase(db),
   };

@@ -5,6 +5,7 @@ import { readConfigFileSnapshot } from "../config/io.js";
 import { ExitError, type RuntimeEnv } from "../runtime.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { ensureValidConfigSnapshotForCli } from "./config-cli-validation.js";
+import { runConfigUnset } from "./config-cli.js";
 import { ensureConfigReady, testApi } from "./program/config-guard.js";
 
 const originalArgv = process.argv;
@@ -67,6 +68,22 @@ it.each([
         });
       }
     }),
+);
+
+it.each([
+  [unreadableConfig, missingInclude],
+  ["{", "JSON5 parse failed"],
+])("reports existing config failures in dry-run JSON for %s", async (raw, message) =>
+  withConfig(raw, async (host) => {
+    const path = "gateway.port";
+    const run = runConfigUnset({ path, runtime: host, cliOptions: { dryRun: true, json: true } });
+    await expect(run).rejects.toMatchObject({ code: 1 });
+    expect(JSON.parse(host.log.mock.calls.flat().join(""))).toMatchObject({
+      ok: false,
+      operations: 0,
+      errors: [{ kind: "schema", message: expect.stringContaining(message) }],
+    });
+  }),
 );
 
 it("keeps gateway probes available after a config read failure", async () =>

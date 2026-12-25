@@ -350,6 +350,9 @@ const fixtureNames = declarationNames(vitestWorkerDeclarationEntries).filter(
   (name) => !runtimeNames.includes(name),
 );
 const fixtureImport = new RegExp(`/(?:${fixtureNames.join("|")})\\.`, "u");
+/** Quoted built paths such as "plugins/test-helpers/x.js"; only the full build has them. */
+const builtFixturePath =
+  /["'`](?![./@])[^"'`\s]*(?:test-support|test-helpers\/)[^"'`\s]*\.js["'`]/u;
 const helperImport = /"(\.{1,2}\/[^"]*(?:test|harness|fixture|suite|support)[^"]*\.[cm]?[jt]s)"/gu;
 
 function namesWorkerFixture(file: string, seen: Set<string>): boolean {
@@ -360,6 +363,7 @@ function namesWorkerFixture(file: string, seen: Set<string>): boolean {
   const source = fs.readFileSync(file, "utf8");
   return (
     fixtureImport.test(source) ||
+    builtFixturePath.test(source) ||
     [...source.matchAll(helperImport)].some(([, helper]) =>
       namesWorkerFixture(path.resolve(path.dirname(file), helper!.replace(/js$/u, "ts")), seen),
     )

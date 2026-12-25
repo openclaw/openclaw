@@ -77,7 +77,7 @@ src/agents/cli-auth-epoch.ts	2
 src/agents/codex-native-web-search-core.ts	6
 src/agents/codex-native-web-search.ts	2
 src/agents/command/attempt-execution.helpers.ts	3
-src/agents/command/attempt-execution.ts	4
+src/agents/command/attempt-execution.ts	3
 src/agents/command/cli-compaction.ts	3
 src/agents/context-resolution.ts	8
 src/agents/context-window-guard.ts	2

@@ -44,6 +44,7 @@ import {
   selectSharedWorkspaceDockerEngine,
   validateSharedWorkspaceEngineTarget,
 } from "./shared-workspace-engine.js";
+import { protectSharedWorkspaceFiles } from "./shared-workspace-files.js";
 import { inspectSharedWorkspaceContainerLayouts } from "./shared-workspace-inspection.js";
 import type {
   SharedWorkspaceMigration,
@@ -92,6 +93,7 @@ export function createSharedWorkspaceMigrationInventory() {
   const engineProbes = new Map<string, Promise<string | undefined>>();
   const currentTargets = new Map<string, Promise<SandboxContainerEngineTarget>>();
   let dockerEngine: ReturnType<typeof selectSharedWorkspaceDockerEngine> | undefined;
+  let fileProtection: Promise<void> | undefined;
   const currentDockerEngine = (signal?: AbortSignal) => {
     dockerEngine ??= selectSharedWorkspaceDockerEngine(signal);
     return racePromiseWithAbortSignal(dockerEngine, signal);
@@ -105,6 +107,9 @@ export function createSharedWorkspaceMigrationInventory() {
     }
   };
   return {
+    protectFiles(params: Parameters<typeof protectSharedWorkspaceFiles>[0]) {
+      return (fileProtection ??= protectSharedWorkspaceFiles(params));
+    },
     retire(engine: SandboxContainerEngine, id: string, rootDir?: string) {
       retired.add(JSON.stringify([engineKey(engine), id]));
       retainRoot(rootDir);
@@ -262,6 +267,14 @@ export async function assertLegacySharedWorkspaceRetired(
         ...browsers.entries.map((entry) => ({ kind: "browser" as const, entry })),
       ]);
   params.assertCurrent();
+  if (!selectedRuntime) {
+    await inventory.protectFiles({
+      config: params.config,
+      workspaces: registered.map(({ entry }) => entry),
+      guard: params.guard,
+      assertCurrent: params.assertCurrent,
+    });
+  }
   const engines = new Map<
     string,
     {
@@ -272,10 +285,10 @@ export async function assertLegacySharedWorkspaceRetired(
       owners: Map<string, SharedWorkspaceRuntime>;
     }
   >();
-  const configuredBackends = new Set<"docker" | "podman">();
-  if (params.cfg.backend === "docker" || params.cfg.backend === "podman") {
-    configuredBackends.add(params.cfg.backend);
-  }
+  const configuredBackend =
+    params.cfg.backend === "docker" || params.cfg.backend === "podman"
+      ? params.cfg.backend
+      : undefined;
   const recordedMigrations = new Map<SharedWorkspaceRuntime, SharedWorkspaceMigration>();
   const currentTarget = (backend: "docker" | "podman") =>
     inventory.currentTarget(backend, params.signal);
@@ -491,10 +504,8 @@ export async function assertLegacySharedWorkspaceRetired(
     selected.configured ||= configured;
     return selected;
   };
-  if (!selectedRuntime) {
-    for (const backend of configuredBackends) {
-      await addEngine(backend, await currentTarget(backend), true);
-    }
+  if (!selectedRuntime && configuredBackend) {
+    await addEngine(configuredBackend, await currentTarget(configuredBackend), true);
   }
   for (const runtime of registered) {
     if (runtime.entry.workspaceLayoutVersion === 1) {
@@ -514,7 +525,7 @@ export async function assertLegacySharedWorkspaceRetired(
       receipt?.engineTarget ??
       (runtime.kind === "container" ? runtime.entry.backendTarget : undefined);
     try {
-      if (!recordedTarget && (selectedRuntime || !configuredBackends.has(backend))) {
+      if (!recordedTarget && (selectedRuntime || configuredBackend !== backend)) {
         if (selectedRuntime || (await relevant(runtime, receipt))) {
           throw new Error("The original container engine is not recorded.");
         }
@@ -779,9 +790,8 @@ export async function assertLegacySharedWorkspaceRetired(
       if (cutover || inventory.isRetired(engine, id)) {
         continue;
       }
-      let runtime = reconciledOwners.get(id)?.runtime ?? (name ? owners.get(name) : undefined);
       const reconciled = reconciledOwners.get(id);
-      runtime ??= reconciled?.runtime;
+      let runtime = reconciled?.runtime ?? (name ? owners.get(name) : undefined);
       const recorded =
         reconciled?.migration ?? (runtime ? recordedMigrations.get(runtime) : undefined);
       const migration = recorded?.id === id ? recorded : undefined;

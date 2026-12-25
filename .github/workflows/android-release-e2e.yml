@@ -142,6 +142,7 @@ jobs:
         uses: ./.github/actions/setup-android-toolchain
         with:
           cache-mode: "off"
+          gradle-java-version: "21"
           install-screenshot-emulators: "true"
 
       - name: Qualify phone and controlled Wear boundary
