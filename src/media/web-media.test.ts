@@ -26,7 +26,7 @@ type MediaOptions = Exclude<Parameters<typeof media.loadWebMedia>[1], number | u
 const suiteDirs = useAutoCleanupTempDirTracker(afterAll);
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const TINY_PNG = createSolidPngBuffer(1, 1, { r: 255, g: 255, b: 255 });
-// Fixed CP932 bytes for "摘要,金額\\r\\n保険料,100\\r\\n"; no UTF-8 re-encoding.
+// "摘要,金額\\r\\n保険料,100\\r\\n" in CP932.
 const CP932_CSV = Buffer.from("934597762c8be08a7a0d0a95db8caf97bf2c3130300d0a", "hex");
 const IMAGE_MODELS = [
   { maxSidePx: 32, preferredSidePx: 32 },
@@ -434,8 +434,10 @@ describe("loadWebMedia", () => {
       "text/csv",
     ],
   ] as const)("allows validated host-read %s", async (name, body, contentType) => {
-    const result = await loadWithHostRead(await writeFile(name, body));
+    const file = await writeFile(name, body);
+    const result = await loadWithHostRead(file);
     expect(result).toMatchObject({ kind: "document", contentType });
+    expect(result.buffer).toEqual(await fs.readFile(file));
   });
 
   it.each([
