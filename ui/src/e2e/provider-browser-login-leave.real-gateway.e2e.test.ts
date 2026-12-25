@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { Page, WebSocketRoute } from "playwright";
 import { expect, it } from "vitest";
 import { loadPersistedAuthProfileStoreAtDatabasePath } from "../../../src/agents/auth-profiles/persisted.ts";
+import { resolveOpenClawStateSqlitePath } from "../../../src/state/openclaw-state-db.paths.ts";
 import type { ModelAuthStatusResult } from "../api/types.ts";
 import { resolveAgentModelPrimary } from "../lib/agents/display.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
@@ -157,12 +158,12 @@ function defineLeaveCase(entry: Entry, interruption: "reload" | "reconnect", nam
           refresh: randomUUID(),
           expires: Date.now() + 86_400_000,
         };
-  let database: string;
   const checkSavedAccount = () => {
     if (!saved) {
       return;
     }
-    const store = loadPersistedAuthProfileStoreAtDatabasePath(database, "agent");
+    const database = resolveOpenClawStateSqlitePath(fixture.instance.env);
+    const store = loadPersistedAuthProfileStoreAtDatabasePath(database, "shared-state");
     expect(isDeepStrictEqual(store?.profiles[savedProfile], saved)).toBe(true);
   };
   const suite = createControlUiE2eSuite({
@@ -174,7 +175,7 @@ function defineLeaveCase(entry: Entry, interruption: "reload" | "reconnect", nam
         savedModelAccess: saved?.access,
         async bootstrap({ instance, startCandidate }) {
           if (saved) {
-            database = await instance.state.writeAuthProfiles({
+            await instance.state.writeAuthProfiles({
               version: 1,
               profiles: { [savedProfile]: saved },
             });

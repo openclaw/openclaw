@@ -107,6 +107,20 @@ it("retains a missing key's provider and declared owner before combining regiona
   expect(regional?.rejectedKeyProviders).toEqual(["minimax-cn", "regional-sign-in"]);
 });
 
+it("does not infer a saved key from a configured provider's listed model", () => {
+  const [listed] = build(
+    [],
+    {
+      configProviders: [{ key: "tencent-tokenhub", hasApiKey: false }],
+      models: [model("hy4-preview", { provider: "tencent-tokenhub", available: true })],
+    },
+    [capability("tencent-tokenhub")],
+  );
+  expect(listed?.availableModelCount).toBe(1);
+  expect(listed?.credentialProviderIds).toEqual([]);
+  expect(listed?.catalogProviderIds ?? []).toEqual([]);
+});
+
 it("retains model-service environment auth but excludes tool-only credentials", () => {
   const cards = build(
     [

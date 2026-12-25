@@ -26,7 +26,6 @@ async function loadModelProvidersRouteData(
     agentId: selection.state.selectedId,
     firstRun,
   };
-  void import("../model-setup/model-setup-page.tsx").catch(() => undefined);
   const { loadProviderSelection } = await import("./load.ts");
   return loadProviderSelection(context.agents, selection, options, source);
 }

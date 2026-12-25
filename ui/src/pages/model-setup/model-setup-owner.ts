@@ -6,6 +6,8 @@ import type {
 } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
+import { resolveAgentModelPrimary } from "../../lib/agents/display.ts";
+import { currentConfigObject } from "../../lib/config/config-state-model.ts";
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { subscribeModelCatalogChanges } from "../../lib/model-catalog-store.ts";
 import { i18nRevision, t } from "../../lib/reactive/i18n.ts";
@@ -81,6 +83,7 @@ export function createModelSetup(
   }
 
   let observedConnection: ReturnType<typeof captureModelSetupConnection> | null = null;
+  let optionsOnly = false;
   let pendingPrepareOption: ModelSetupPrepareOption | null = null;
   let wizardMutationGeneration = 0;
   let wizardMutationActive = false;
@@ -279,6 +282,7 @@ export function createModelSetup(
       firstRun.connectionChanged(connection);
     }
     state.detectionRequest = null;
+    optionsOnly = false;
     setDetectionRequest(undefined);
     retireWizardMutation();
     void runDetection([null, null, null]);
@@ -289,8 +293,29 @@ export function createModelSetup(
     void wizard.cancel();
     state.pageState = { phase: "loading" };
     if (canUseSetup(connection.client, currentRoute)) {
-      void detect(currentRoute);
+      void loadInitialOptions(connection, currentRoute);
     }
+  }
+
+  async function loadInitialOptions(
+    connection: ReturnType<typeof captureModelSetupConnection>,
+    currentRoute: ModelSetupRouteData,
+  ) {
+    if (
+      props.inlineCatalog &&
+      connection.agentId &&
+      isGatewayMethodAdvertised(connection, "openclaw.setup.options")
+    ) {
+      await context.runtimeConfig.ensureLoaded().catch(() => undefined);
+      if (disposed || observedConnection !== connection || state.detectionRequest) {
+        return null;
+      }
+      const config = currentConfigObject(context.runtimeConfig.state);
+      if (!props.discoveryOpen && resolveAgentModelPrimary(config, connection.agentId)) {
+        return detect(currentRoute, true);
+      }
+    }
+    return detect(currentRoute);
   }
 
   function canUseSetup(
@@ -307,13 +332,17 @@ export function createModelSetup(
     );
   }
 
-  async function detect(currentRoute = routeData()): Promise<SystemAgentSetupDetectResult | null> {
+  async function detect(
+    currentRoute = routeData(),
+    listOnly = false,
+  ): Promise<SystemAgentSetupDetectResult | null> {
     const client = context.gateway.snapshot.client;
     if (!canUseSetup(client, currentRoute)) {
       return null;
     }
     resetVerify();
     const cold = state.pageState.phase !== "ready";
+    optionsOnly = listOnly;
     if (cold) {
       state.pageState = { phase: "loading" };
     }
@@ -323,7 +352,7 @@ export function createModelSetup(
       client,
       agentSelection(currentRoute).state.selectedId,
       token,
-      cold,
+      listOnly ? "options" : cold ? "both" : "detect",
     ]);
     setDetectionRequest({ completion });
     const outcome = await completion;
@@ -575,6 +604,9 @@ export function createModelSetup(
       credentialChoices: props.credentialChoices ?? [],
       onClose: closeDiscovery,
       onDiscoveryShown: () => {
+        if (optionsOnly) {
+          void detect();
+        }
         if (state.wizardState.phase === "idle") {
           wizardReturnFocus?.focus({ preventScroll: true });
           wizardReturnFocus = null;
@@ -688,7 +720,7 @@ export function createModelSetup(
     const stopGateway = context.gateway.subscribe(synchronizeCurrentGateway);
     const stopFirstRun = firstRun.subscribe(notify);
     const stopCatalog = subscribeModelCatalogChanges(context.gateway, () => {
-      if (!actionsDisabled()) {
+      if (!props.inlineCatalog && !actionsDisabled()) {
         void detect();
       }
     });

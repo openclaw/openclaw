@@ -69,6 +69,7 @@ export async function loadProviderSelection(
   >,
 ): Promise<ModelProvidersRouteData> {
   const { gateway, gatewaySnapshot, selectionIntentRevision, firstRun } = source;
+  void import("../model-setup/model-setup-page.tsx").catch(() => undefined);
   let agentId = source.agentId;
   const search = new URLSearchParams(options.location.search);
   const connect = search.get("connect") === "1";

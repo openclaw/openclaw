@@ -211,6 +211,7 @@ export function buildModelProviderCards(input: ModelProviderCardsInput): ModelPr
     return id ? ensureDraft(drafts, id, displayName || providerDisplayLabel(id)) : undefined;
   };
   const apiKeyCapabilities = new Map<string, boolean>();
+  const keylessListings = new Set<string>();
   const apiKeySources = new Map(
     input.authStatus?.providers.map((provider) => [
       normalizeProviderId(provider.provider),
@@ -245,6 +246,11 @@ export function buildModelProviderCards(input: ModelProviderCardsInput): ModelPr
           apiKeySources.get(normalizeProviderId(provider.key)) === "env",
       });
       addProviderId(card.credentialProviderIds, provider.key);
+    } else if (
+      apiKeyCapabilities.get(card.id) &&
+      (!provider.authMode || provider.authMode === "api-key")
+    ) {
+      keylessListings.add(normalizeProviderId(provider.key));
     }
     if (provider.authMode !== undefined) {
       card.configAuthMode = provider.authMode;
@@ -290,7 +296,9 @@ export function buildModelProviderCards(input: ModelProviderCardsInput): ModelPr
     draft.card.modelCount += 1;
     if (entry.available === true) {
       draft.card.availableModelCount += 1;
-      addProviderId((draft.card.catalogProviderIds ??= []), entry.provider);
+      if (!keylessListings.has(normalizeProviderId(entry.provider))) {
+        addProviderId((draft.card.catalogProviderIds ??= []), entry.provider);
+      }
     } else if (entry.available === undefined) {
       draft.card.unknownModelCount += 1;
     }
