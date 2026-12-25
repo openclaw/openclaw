@@ -4,7 +4,6 @@ import { z } from "zod";
 import { safeParseJsonWithSchema } from "../utils/zod-parse.js";
 import { isContainerEnvironment } from "./container-environment.js";
 import { readProcessMachineIdentity } from "./current-machine-identity.js";
-import { readProcessInstance } from "./current-process-instance.js";
 import { isTruthyEnvValue } from "./env.js";
 import { isLockOwnerDefinitelyStale } from "./stale-lock-file.js";
 import { managedHandoffBootSchema } from "./update-managed-service-handoff-boot-schema.js";
@@ -129,15 +128,11 @@ export function classifyGatewayOwnerProcessNamespace(
   options: {
     ownerHost?: string;
     machineIdentity?: unknown;
-    processInstance?: unknown;
     readGatewayHeartbeat?: () => number | undefined;
   } = {},
 ): "same" | "dead" | "unknown" {
   const owner = GatewayProcessNamespaceSchema.safeParse(value).data;
-  if (!owner) {
-    return options.processInstance === readProcessInstance() ? "same" : "unknown";
-  }
-  if (options.ownerHost !== undefined && options.ownerHost !== owner.host) {
+  if (!owner || (options.ownerHost !== undefined && options.ownerHost !== owner.host)) {
     return "unknown";
   }
   const current = readGatewayLockProcessNamespace();

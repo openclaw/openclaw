@@ -5,6 +5,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { WorkerRetirementReason } from "@openclaw/worker-runtime";
 import { createRetainedOperation } from "@openclaw/worker-runtime/lifecycle";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { readProcessInstance } from "./current-process-instance.js";
 import type { DiagnosticMemoryUsage, WorkerMemorySample } from "./diagnostic-process-types.js";
 import { freezeOwnedDiagnosticSnapshot } from "./diagnostic-value-snapshot.js";
 import type { GcSample } from "./gc-observer.js";
@@ -88,6 +89,9 @@ export function createCpuTrackedWorker(
   options?: ConstructorParameters<typeof Worker>[1],
   requestClass?: () => string | undefined,
 ): Worker {
+  // Workers inherit a snapshot. Seed the process identity before a retained
+  // host can outlive startup and create its own database workers.
+  readProcessInstance();
   const worker = runWithMainThreadTask(
     `worker:${workerScriptName(filename, options?.eval)}`,
     () =>
