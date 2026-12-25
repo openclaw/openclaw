@@ -276,3 +276,62 @@ it.each(
     expect(request.mock.calls.filter(([method]) => method === "sessions.resolve")).toHaveLength(1);
   },
 );
+
+it.each([
+  {
+    link: "budget-review-12345678",
+    answer: {
+      ok: true,
+      key: "agent:roboclaw:chat:12345678-0000-4000-8000-000000000000",
+      agentId: "roboclaw",
+    },
+    expected: {
+      kind: "session",
+      sessionKey: "agent:roboclaw:chat:12345678-0000-4000-8000-000000000000",
+    },
+  },
+  {
+    link: "12345678",
+    answer: {
+      ok: false,
+      candidates: [
+        createSessionRouteRow(),
+        createSessionRouteRow({ key: "agent:roboclaw:chat:12345678-0000-4000-8000-000000000000" }),
+      ],
+    },
+    expected: { kind: "ambiguous", shortId: "12345678" },
+  },
+])(
+  "confirms a snapshot-admitted $link link by the link itself, not the saved chat",
+  async ({ link, answer, expected }) => {
+    const { context, request } = await setup();
+    const resolved = createDeferred<unknown>();
+    request.mockImplementation((method) =>
+      method === "sessions.resolve" ? resolved.promise : new Promise(() => {}),
+    );
+    const router = createApplicationRouter();
+    context.router = router;
+    onTestFinished(() => router.stop());
+    vi.spyOn(router.getRoute("chat")!, "component").mockResolvedValue({ renderSolid: () => null });
+    const location = { pathname: `/chat/roboclaw/${link}`, search: "", hash: "" };
+    await startApplicationRouter(
+      router,
+      { location: () => location, push: () => {}, replace: () => {}, listen: () => () => {} },
+      "",
+      context,
+    );
+    await vi.dynamicImportSettled();
+    expect(router.getState().matches[0]?.data).toMatchObject({
+      sessionKey: sessionRouteKey,
+      sessionResolutionFromCache: "snapshot",
+    });
+    const resolves = request.mock.calls.filter(([method]) => method === "sessions.resolve");
+    expect(resolves).toHaveLength(1);
+    expect(resolves[0]?.[1]).toMatchObject({ shortId: "12345678", agentId: "roboclaw" });
+    expect(resolves[0]?.[1]).not.toHaveProperty("reference");
+    resolved.resolve(answer);
+    await vi.dynamicImportSettled();
+    expect(router.getState().matches[0]?.data).toMatchObject(expected);
+    expect(router.getState().matches[0]?.data).not.toHaveProperty("sessionResolutionFromCache");
+  },
+);

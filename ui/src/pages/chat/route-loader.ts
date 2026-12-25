@@ -37,6 +37,7 @@ import {
   findCachedShortSession,
   findLocalSessionReference,
   findSnapshotSessionReference,
+  linkNamesSession,
 } from "./route-loader-short-cache.ts";
 import {
   resolveShortSessionReference,
@@ -225,6 +226,10 @@ export async function loadChatRoute(
   revalidation?: {
     sessionKey?: string;
     catalogProfileRelation?: Extract<ChatRouteData, { kind: "session" }>["catalogProfileRelation"];
+    sessionResolutionFromCache?: Extract<
+      ChatRouteData,
+      { kind: "session" }
+    >["sessionResolutionFromCache"];
   },
 ): Promise<ChatRouteData | ReturnType<typeof notFound>> {
   const { client, hello } = context.gateway.snapshot;
@@ -269,7 +274,10 @@ export async function loadChatRoute(
     );
   const revalidatedResolution =
     revalidation?.sessionKey &&
-    (target.kind === "short" || (target.kind === "literal" && target.slugCandidate))
+    ((target.kind === "short" &&
+      (revalidation.sessionResolutionFromCache !== "snapshot" ||
+        linkNamesSession(target, revalidation.sessionKey))) ||
+      (target.kind === "literal" && target.slugCandidate))
       ? await resolveReference(revalidation.sessionKey)
       : undefined;
   if (revalidatedResolution === null) {

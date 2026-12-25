@@ -26,13 +26,25 @@ export function sessionKeyUuid(sessionKey: string): string | null {
   return uuid ? uuid.toLowerCase().replaceAll("-", "") : null;
 }
 
+function fullSessionId(target: Extract<SessionPathTarget, { kind: "short" }>): string | null {
+  const literalId =
+    parseAgentSessionKey(target.literalSessionKey)?.rest.toLowerCase().replaceAll("-", "") ?? "";
+  return /^[0-9a-f]{32}$/u.test(literalId) ? literalId : null;
+}
+
+export function linkNamesSession(
+  target: Extract<SessionPathTarget, { kind: "short" }>,
+  sessionKey: string,
+): boolean {
+  const id = fullSessionId(target);
+  return id !== null && sessionKeyUuid(sessionKey) === id;
+}
+
 export async function findSnapshotSessionReference(
   context: ApplicationContext,
   target: Extract<SessionPathTarget, { kind: "short" }>,
 ): Promise<{ key: string; agentId: string } | undefined> {
-  const literalId =
-    parseAgentSessionKey(target.literalSessionKey)?.rest.toLowerCase().replaceAll("-", "") ?? "";
-  const reference = /^[0-9a-f]{32}$/u.test(literalId) ? literalId : target.shortId;
+  const reference = fullSessionId(target) ?? target.shortId;
   const entry = peekPrewarmedChatSnapshot();
   if (!entry) {
     return undefined;

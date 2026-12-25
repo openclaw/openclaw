@@ -17,22 +17,26 @@ const sessionKey = `agent:main:chat:${id}`;
 const transcript = "The cached conversation is ready before route resolution.";
 const row = createControlUiSessionRow(sessionKey, "Snapshot conversation", 1);
 
-async function openCachedRoute(page: Page) {
-  const gateway = await installMockGateway(page, {
-    subscriptionInitialHistory: false,
-    sessionKey,
-    authMethod: "trusted-proxy",
-    authMode: "trusted-proxy",
-    sessions: [],
-    heldMethods: ["sessions.resolve", "chat.startup", "chat.send"],
-    sessionTranscripts: {
-      [sessionKey]: { messages: [{ role: "assistant", content: transcript }] },
+async function openCachedRoute(page: Page, afterInitScript?: string) {
+  const gateway = await installMockGateway(
+    page,
+    {
+      subscriptionInitialHistory: false,
+      sessionKey,
+      authMethod: "trusted-proxy",
+      authMode: "trusted-proxy",
+      sessions: [],
+      heldMethods: ["sessions.resolve", "chat.startup", "chat.send"],
+      sessionTranscripts: {
+        [sessionKey]: { messages: [{ role: "assistant", content: transcript }] },
+      },
+      methodResponses: {
+        "sessions.describe": { session: row },
+        "sessions.resolve": { ok: true, ...row },
+      },
     },
-    methodResponses: {
-      "sessions.describe": { session: row },
-      "sessions.resolve": { ok: true, ...row },
-    },
-  });
+    afterInitScript ? { afterInitScript } : {},
+  );
   await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
   await gateway.waitForRequest("chat.startup");
   await gateway.resolveDeferred("chat.startup");
@@ -366,14 +370,12 @@ suite.define(() => {
     await suite.withPage(
       { viewport: { width: 390, height: 844 }, serviceWorkers: "block" },
       async ({ page }) => {
-        const gateway = await openCachedRoute(page);
-        await page.addInitScript(() => {
-          const mock: unknown = Reflect.get(window, "openclawControlUiE2eGateway");
-          Reflect.get(Object(mock), "deferNext")("connect");
-        });
-        await page.goto(
-          new URL(`/chat/main/snapshot-conversation-${id.slice(0, 8)}`, suite.server.baseUrl).href,
+        const shortPath = `/chat/main/snapshot-conversation-${id.slice(0, 8)}`;
+        const gateway = await openCachedRoute(
+          page,
+          `;if (location.pathname === ${JSON.stringify(shortPath)}) window.openclawControlUiE2eGateway.deferNext("connect");`,
         );
+        await page.goto(new URL(shortPath, suite.server.baseUrl).href);
         const saved = page.getByText(transcript, { exact: true });
         await saved.waitFor();
         await gateway.waitForRequest("connect");
