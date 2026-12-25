@@ -131,8 +131,7 @@ export function observeTranscriptPaint() {
     const at = performance.now(),
       viewport = thread.getBoundingClientRect(),
       offset = thread.scrollTop;
-    // SAFETY: The fixture hook supplies ChatTranscriptRenderer. Its active keys are
-
+    // SAFETY: The fixture hook supplies ChatTranscriptRenderer, whose committed props own the virtualizer.
     const snapshot = renderer
       ? (Reflect.get(renderer, "committed") as Snapshot | undefined)
       : undefined;
@@ -148,6 +147,24 @@ export function observeTranscriptPaint() {
           }
         : null;
     const sampleBlock = thread.querySelector<HTMLElement>(".chat-virtual-block")!;
+    const layer = thread.querySelector<HTMLElement>(".chat-virtual-layer");
+    const column = thread.querySelector<HTMLElement>(".chat-virtual-sizer");
+    const threadStyle = getComputedStyle(thread);
+    const layerStyle = layer && getComputedStyle(layer);
+    const layerTop = layer?.getBoundingClientRect().top ?? 0;
+    const columnTop = column?.getBoundingClientRect().top ?? 0;
+    const sticky = layer &&
+      column &&
+      layerStyle && {
+        top: columnTop + offset - viewport.top,
+        height: layer.offsetHeight,
+        insetTop: Number.parseFloat(layerStyle.top),
+        insetBottom: Number.parseFloat(layerStyle.bottom),
+        viewTop: thread.clientTop + Number.parseFloat(threadStyle.paddingTop),
+        viewBottom:
+          thread.clientTop + thread.clientHeight - Number.parseFloat(threadStyle.paddingBottom),
+        shift: layerTop - columnTop,
+      };
     const ancestors = [thread, inner, sampleBlock].map((element) => {
       const style = getComputedStyle(element);
       return {
@@ -241,7 +258,9 @@ export function observeTranscriptPaint() {
         textHiddenBy,
       };
     });
-    const firstActiveModel = rows.find((row) => row.model)?.model;
+    const firstActiveModel = rows.find(
+      (row) => row.style.position !== "absolute" && row.model,
+    )?.model;
     const modelOrigin = firstActiveModel
       ? sampleBlock.getBoundingClientRect().top + offset - viewport.top - firstActiveModel.start
       : null;
@@ -255,6 +274,8 @@ export function observeTranscriptPaint() {
       range: range ? { ...range } : null,
       rangeModel,
       modelOrigin,
+      committed: view !== undefined,
+      sticky,
       ownerOffset: view?.scrollOffset,
       viewport: {
         left: viewport.left,

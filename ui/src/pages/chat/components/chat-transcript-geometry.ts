@@ -135,19 +135,25 @@ export function isTranscriptRangeCommitted(
 // Chromium and WebKit keep at least this much rastered beyond the visible rect while scrolling.
 const PAINTED_MARGIN_DEVICE_PX = 128;
 
-export function stickTranscriptBlock(viewport: HTMLElement): void {
-  const layer = viewport.querySelector<HTMLElement>(".chat-virtual-layer");
+export type TranscriptStickyElements = {
+  readonly columnElement?: HTMLElement;
+  readonly layerElement?: HTMLElement;
+};
+
+export function stickTranscriptBlock(
+  viewport: HTMLElement,
+  { columnElement: column, layerElement: layer }: TranscriptStickyElements,
+): void {
   const block = layer?.firstElementChild;
-  const origin = layer?.closest<HTMLElement>(".chat-virtual-sizer");
-  if (!layer || !origin || !(block instanceof HTMLElement)) {
+  if (!layer || !column || !(block instanceof HTMLElement)) {
     return;
   }
   const { clientHeight } = viewport;
   const start = block.offsetTop;
   const end = start + block.offsetHeight;
-  const first = start > 0 ? start : -origin.offsetTop - clientHeight;
+  const first = start > 0 ? start : -column.offsetTop - clientHeight;
   const last = end < layer.offsetHeight - 1 ? end : end + clientHeight;
-  const visible = viewport.getBoundingClientRect().top - origin.getBoundingClientRect().top;
+  const visible = viewport.getBoundingClientRect().top - column.getBoundingClientRect().top;
   const margin = PAINTED_MARGIN_DEVICE_PX / devicePixelRatio;
   const top = Math.max(first, visible - margin);
   const bottom = Math.min(last, visible + clientHeight + margin);
@@ -155,12 +161,13 @@ export function stickTranscriptBlock(viewport: HTMLElement): void {
   layer.style.bottom = `min(0px, calc(100% - ${layer.offsetHeight - top}px))`;
 }
 
-export function transcriptViewportTop(viewport: HTMLElement): number {
+export function transcriptViewportTop(
+  viewport: HTMLElement,
+  { columnElement: column, layerElement: layer }: TranscriptStickyElements,
+): number {
   const { top } = viewport.getBoundingClientRect();
-  const layer = viewport.querySelector(".chat-virtual-layer");
-  const origin = layer?.closest(".chat-virtual-sizer");
-  return layer && origin
-    ? top + layer.getBoundingClientRect().top - origin.getBoundingClientRect().top
+  return layer && column
+    ? top + layer.getBoundingClientRect().top - column.getBoundingClientRect().top
     : top;
 }
 

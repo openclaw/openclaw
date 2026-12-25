@@ -201,14 +201,14 @@ suite.define(() => {
       await waitForChatScrollIdle(page);
       expect(await captureTopVisibleVirtualRow(thread)).toMatchObject({
         key: footerAnchor.key,
-        viewportTop: footerAnchor.viewportTop,
+        viewportTop: expect.closeTo(footerAnchor.viewportTop, 0),
       });
       await page.locator(".agent-chat__composer-footer").hover();
       await page.mouse.wheel(200, 0);
       await waitForChatScrollIdle(page);
       expect(await captureTopVisibleVirtualRow(thread)).toMatchObject({
         key: footerAnchor.key,
-        viewportTop: footerAnchor.viewportTop,
+        viewportTop: expect.closeTo(footerAnchor.viewportTop, 0),
       });
       await page.waitForTimeout(201);
       const beforeFooterWheel = await scrollTop(thread);

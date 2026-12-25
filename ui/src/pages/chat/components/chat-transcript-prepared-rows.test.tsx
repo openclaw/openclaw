@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { registerMcpAppUnmountTarget } from "../../../components/mcp-app-unmount.ts";
 import { prepareChatMessageRender } from "../../../lib/chat/message-display.ts";
 import { createFrameClock } from "../../../test-helpers/animation-frame-clock.ts";
 import { mountSolid } from "../../../test-helpers/solid-render.tsx";
@@ -121,7 +122,7 @@ async function transcriptFixture(
       );
     }
   };
-  const rows: TranscriptRow<number>[] = Array.from({ length: 256 }, (_, index) => {
+  let rows: TranscriptRow<number>[] = Array.from({ length: 256 }, (_, index) => {
     return {
       kind: "item",
       key: `fragment:${index}`,
@@ -206,6 +207,12 @@ async function transcriptFixture(
     resizeRow,
     elapse(milliseconds: number) {
       now += milliseconds;
+    },
+    async appendRow() {
+      const item = rows.length;
+      rows = [...rows, { kind: "item", key: `fragment:${item}`, item, estimatedSize: 100 }];
+      draw();
+      await settle();
     },
     async updateRow(index: number, item: number) {
       rows[index] = {
@@ -436,6 +443,30 @@ it("keeps a nearby row mounted while scrolling away and back, within a bounded r
     ).not.toBeNull();
   }
   expect(first?.isConnected).toBe(false);
+});
+
+it("keeps an app beyond the viewport running when a reply appends a row", async () => {
+  const view = await transcriptFixture();
+  await view.scrollTo(100);
+  await view.frame(8);
+  const row = view.container.querySelector<HTMLElement>('[data-virtual-row-key="fragment:110"]')!;
+  expect(view.host["virtualizer"].range!.endIndex).toBeLessThan(109);
+  const teardown = vi.fn(async () => {});
+  const app = Object.assign(row.appendChild(document.createElement("div")), {
+    teardown,
+    restartAfterTeardown: vi.fn(),
+  });
+  disposers.push(registerMcpAppUnmountTarget(app));
+
+  await view.appendRow();
+  await view.frame(2);
+  expect(teardown).not.toHaveBeenCalled();
+  expect(app.isConnected).toBe(true);
+  expect(view.host.layout.rows).toHaveLength(257);
+
+  await view.scrollTo(10);
+  await view.frame(8);
+  expect(teardown).toHaveBeenCalledOnce();
 });
 
 it("pauses queued preparation while hidden and retires it on disconnect", async () => {

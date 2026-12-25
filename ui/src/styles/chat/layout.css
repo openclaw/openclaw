@@ -624,6 +624,12 @@ openclaw-pending-session-create {
   initial-value: 0px;
 }
 
+@property --chat-virtual-held-shift {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
 .chat-virtual-header {
   position: relative;
   z-index: 1;

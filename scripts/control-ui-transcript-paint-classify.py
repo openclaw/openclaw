@@ -51,6 +51,7 @@ CAVEATS = [
     "A requires absence of coverage from the stored virtual-range model, mounted models, physical rows and hidden slots. Legacy captures without range extents support only an observational mounted-coverage gap, not certified range lag.",
     "Shifted mounted model or stored range overlap without physical coverage is D, not range lag. Raw model intersections conservatively use the full crop width and can include masked-edge/gutter ambiguity.",
     "All model slots use the captured block-to-first-active-model origin; older captures derive it from the first active row. This accounts for shared header/scrollMargin/reader shifts, not cumulative per-row size differences. Missing origin is D when coverage cannot otherwise be established.",
+    "Rows sit in a sticky layer. Its recorded insets give the layer position at the decoded offset, so rows the browser holds in view count as covering it. Captures without that record assume rows scroll with the document.",
     "Stored range extents use the live virtualizer's cached first/last models without invoking its calculations. A common model-to-document offset is not itself a layout fault.",
     "Ruler scanlines implying offsets outside the observed transcript extent are absent/corrupt reference pixels, not valid competing offsets; intact lines must still agree independently.",
     "The synthetic-fixture crop and control masks are fixed; different viewports/fixtures require inspected masks.",
@@ -138,16 +139,28 @@ def project(rect, sample, offset, common=False):
             rect[2], rect[3] + sample["viewport"]["top"] - bottom_offset)
 
 
+def sticky_shift(sticky, offset):
+    """How far the browser moves the row layer to keep it in view at a scroll offset."""
+    down = offset + sticky["viewTop"] + sticky["insetTop"] - sticky["top"]
+    up = offset + sticky["viewBottom"] - sticky["insetBottom"] - sticky["top"] - sticky["height"]
+    return max(down, 0) or min(up, 0)
+
+
 def assess(sample, offset, crop):
-    if not sample or sample.get("activeKeys") is None:
+    if not sample or not (sample.get("committed") or sample.get("activeKeys") is not None):
         return {"cause": "d", "reason": "missing committed owner snapshot"}
+    sticky = sample.get("sticky")
+    if sticky:
+        if abs(sticky_shift(sticky, sample["scrollTop"]) - sticky["shift"]) > 1:
+            return {"cause": "d", "reason": "sticky layer position disagrees with its recorded insets"}
+        offset = tuple(value - sticky_shift(sticky, value) + sticky["shift"] for value in offset)
     if any(hidden(style) for style in sample["ancestors"]):
         return {"cause": "b", "reason": "recorded transcript ancestor hidden", "evidence": ["ancestor"]}
     if any(style.get("clipPath", "none") != "none" or style.get("clip", "auto") != "auto"
            for style in sample["ancestors"]):
         return {"cause": "d", "reason": "unmodeled ancestor clipping"}
     rows = sample["rows"]
-    anchor = next((row for row in rows if not row["prepared"] and row.get("model")), None)
+    anchor = next((row for row in rows if not row.get("prepared") and row.get("model")), None)
     origin = sample.get("modelOrigin")
     origin_source = "captured-block" if origin is not None else None
     if origin is None and anchor:
@@ -169,13 +182,13 @@ def assess(sample, offset, crop):
                 (crop[0], model["start"] + origin, crop[2], model["end"] + origin), sample, offset), crop):
             raw_models.append(row["index"])
         if hidden(row["style"]):
-            if row["prepared"] and model and origin is not None:
+            if row.get("prepared") and model and origin is not None:
                 slot = (crop[0], model["start"] + origin, crop[2], model["end"] + origin)
                 if unmasked(project(slot, sample, offset, common=True), crop):
                     intended.append(key)
-            elif row["prepared"] and origin is None:
+            elif row.get("prepared") and origin is None:
                 uncertain.append("hidden prepared slot lacks an active origin")
-            elif not row["prepared"]:
+            elif not row.get("prepared"):
                 body = (row["left"], row["top"], row["left"] + row["width"], row["top"] + row["height"])
                 if unmasked(project(body, sample, offset, common=True), crop):
                     intended.append(key)

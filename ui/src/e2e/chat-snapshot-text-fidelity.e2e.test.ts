@@ -171,6 +171,14 @@ suite.define(() => {
           } else {
             if (appendedPairs === 1) {
               expect(result.excessMovementPx, JSON.stringify(result)).toBeLessThanOrEqual(2);
+              const positions: number[] = [];
+              for (const frame of frames) {
+                const { y } = frame.rows.find((row) => row.key === retained.key)!;
+                if (Math.abs(y - (positions.at(-1) ?? Infinity)) > 1) {
+                  positions.push(y);
+                }
+              }
+              expect(positions, JSON.stringify(result)).toHaveLength(twoRounds ? 3 : 2);
             } else {
               const landed = frames
                 .filter((frame) => frame.distanceFromEnd <= 1)
