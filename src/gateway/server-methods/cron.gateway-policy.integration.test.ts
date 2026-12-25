@@ -4368,8 +4368,19 @@ it.each(["enabled", "admin", "paused", "save"] as const)(
   "requires deliberate Shared owner transfer with a fresh source (%s)",
   async (mode) => {
     await withSharedOwner(
-      async ({ admin, writer, tokenAdmin, source, cron, rpc, readJobs, call }) => {
-        const alice = profileWriter("alex");
+      async ({
+        admin,
+        writer,
+        tokenAdmin,
+        source,
+        context,
+        stateDir,
+        cron,
+        rpc,
+        readJobs,
+        call,
+      }) => {
+        let alice = profileWriter("alex");
         const aliceId = expectDefined(alice.authenticatedUserProfile, "owner").profileId;
         const job = await cron.add(
           { ...jobInput, enabled: mode !== "save" },
@@ -4477,12 +4488,26 @@ it.each(["enabled", "admin", "paused", "save"] as const)(
               await edit({ enabled: true });
               await edit(destination);
               await edit({ enabled: false });
-              expect(resolveCronJobConfigRevision(saved())).toBe(revision);
+              return resolveCronJobConfigRevision(saved());
             };
             await edit({ ownerProfileId: aliceId });
             await expect(rpc(admin, request)).rejects.toThrow("save its full settings");
             await expect(rpc(tokenAdmin, request)).rejects.toThrow("save its full settings");
-            await renewOffer();
+            const { client } = await recoveryFixture(stateDir, aliceId, {
+              context,
+              config: context.getRuntimeConfig(),
+              scopes: ["operator.read", "operator.write"],
+              sessionKey: "agent:main:renew-shared-offer",
+            });
+            client.internal = {
+              ...client.internal,
+              authenticatedControlUi: true,
+              operatorAccessAuthority: null,
+            };
+            alice = client;
+            request.expectedConfigRevision = await renewOffer();
+            expect(request.expectedConfigRevision).not.toBe(revision);
+            expect(saved().operatorSource?.source.snapshot.profileId).toBe(aliceId);
             const update = cron.updateWithPrecondition.bind(cron);
             vi.spyOn(cron, "updateWithPrecondition").mockImplementationOnce(async (...args) => {
               await edit({ ownerProfileId: aliceId });
@@ -4490,7 +4515,7 @@ it.each(["enabled", "admin", "paused", "save"] as const)(
             });
             await expect(rpc(admin, request)).rejects.toThrow();
             expect(saved().ownerProfileId).toBe(aliceId);
-            await renewOffer();
+            expect(await renewOffer()).toBe(request.expectedConfigRevision);
           }
           await expect(rpc(admin, request)).resolves.toMatchObject(destination);
         }
