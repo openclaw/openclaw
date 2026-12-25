@@ -137,8 +137,8 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
     let movedMessageId = 0;
     await dispatchProgressTurn(
       async (options) => {
-        await options?.onPartialReply?.({ text: "Looking for hotels in Goa" });
-        await http.waitForText("Looking for hotels in Goa", "sendMessage");
+        await options?.onPartialReply?.({ text: "Looking for hotels in Goa with a sea view" });
+        await http.waitForText("Looking for hotels in Goa with a sea view", "sendMessage");
         await vi.waitFor(() => expect(liveTelegramStopButtons.size).toBe(1));
         movedMessageId = [...visibleMessages.keys()][0]!;
         await emitToolStart(options, { toolCallId: "search", name: "exec", phase: "start" });
@@ -764,7 +764,10 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
             await http.waitForMethod("sendMessage");
             await options?.onBlockReply?.(controls);
             await waitForBotApiCall(
-              (call) => call.method === "editMessageText" && call.fields.reply_markup !== undefined,
+              (call) =>
+                call.method === "editMessageText" &&
+                JSON.stringify(call.fields.reply_markup)?.includes('"callback_data":"retry"') ===
+                  true,
             );
             expect(visibleMarkup.get(1)).toMatchObject({
               inline_keyboard: expect.arrayContaining([
