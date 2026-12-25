@@ -117,6 +117,12 @@ final, or generated media to a channel; the parent can still send a message with
 its permitted tools. With no current conversation, the parent records its final
 reply in the session.
 
+The parent's final reply in a private turn stays on record, but OpenClaw leaves it
+out of the history it builds for later turns. They see the child result and the
+parent's tool calls. Runtimes that resume their own conversation, such as Codex,
+Claude CLI, and Copilot, can still remember that reply.
+Anything you need to read or answer must be sent as a message.
+
 If the parent called `sessions_yield` while waiting, it resumes when the children
 settle and answers under its normal reply rules: with automatic replies its final
 text is delivered; with `visibleReplies: "message_tool"` it must use the
