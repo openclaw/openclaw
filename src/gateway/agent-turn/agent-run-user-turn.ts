@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { buildAgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
 import {
@@ -18,6 +19,7 @@ import type { ReplyExpectation } from "../../agents/reply-completion.js";
 import { captureRequesterOrigin, type RequesterOrigin } from "../../agents/requester-origin.js";
 import { isAgentRunRestartAbortReason } from "../../agents/run-termination.js";
 import { isSubagentAnnounceCompletionHandoff } from "../../agents/subagents/announce/subagent-announce-handoff.js";
+import { resolveAgentTimeoutMs } from "../../agents/timeout.js";
 import { prepareCommandOwnerAuthority } from "../../auto-reply/command-owner-facts.js";
 import type { InternalSessionEntry } from "../../config/sessions.js";
 import { readSessionSubmittedInput } from "../../config/sessions/session-accessor.pending-inputs.js";
@@ -56,12 +58,23 @@ import { captureOrdinaryOperatorRecoverySource } from "../operator-run-recovery-
 import type { AgentRunRequest } from "../server-methods/agent-request-types.js";
 import { resolveSessionRuntimeCwd } from "../server-methods/agent-session-reset.js";
 import { gatewayClientSenderFields } from "../server-methods/gateway-client-identity.js";
+import { isAttendedSessionCreator } from "../server-methods/gateway-personal-caller.js";
 import { resolveGatewayInputParticipant } from "../session-input-participant.js";
 import { readSessionSendDeliveryAdmission } from "../session-send-delivery.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-worker.js";
 import { formatForLog } from "../ws-log.js";
+import type { AgentDeliveryPhaseResult } from "./agent-delivery-phase.js";
 import type { RequesterSettleWakeReplay } from "./internal-facade.types.js";
 import type { AgentTurnContext, AgentTurnIo, AgentTurnPrincipal } from "./types.js";
+
+const replayableAgentFields = new Set(
+  [
+    ["message", "idempotencyKey", "thinking", "timeout", "deliver"],
+    ["agentId", "sessionKey", "sessionId", "createSessionIfMissing"],
+    ["to", "channel", "accountId", "threadId"],
+    ["replyTo", "replyChannel", "replyAccountId"],
+  ].flat(),
+);
 
 export type PreparedAgentRunUserTurn = {
   privateCompletion?: true;
@@ -156,6 +169,10 @@ export async function prepareAgentRunUserTurn(params: {
   abortSignal?: AbortSignal;
   getAbortStopReason?: () => string;
   request: AgentRunRequest;
+  delivery?: Pick<
+    AgentDeliveryPhaseResult,
+    "deliver" | "resolvedChannel" | "resolvedTo" | "resolvedAccountId"
+  >;
   cfg: OpenClawConfig;
   cfgForAgent?: OpenClawConfig;
   sessionEntry?: InternalSessionEntry;
@@ -358,6 +375,15 @@ export async function prepareAgentRunUserTurn(params: {
         sessionId: params.admittedSessionId,
         agentId: params.activeSessionAgentId,
       });
+      const { delivery, request } = params;
+      const replay =
+        delivery &&
+        isAttendedSessionCreator(params.client) &&
+        !params.inputProvenance &&
+        !params.subagentCompletions &&
+        !peerDelivery &&
+        !restartResumeSkipReason(params.resolvedSessionKey, params.sessionEntry) &&
+        Object.keys(request).every((key) => replayableAgentFields.has(key));
       const input: UserTurnInput = {
         subagentCompletions: params.subagentCompletions,
         ...(params.privateCompletion ||
@@ -399,6 +425,31 @@ export async function prepareAgentRunUserTurn(params: {
         beforeMessageWrite: (writeContext) => {
           const preparedMessage = runAgentHarnessBeforeMessageWriteHook(writeContext);
           params.assertCurrent();
+          if (replay && preparedMessage?.role === "user") {
+            return {
+              ...preparedMessage,
+              __openclaw: {
+                ...asOptionalRecord(Reflect.get(preparedMessage, "__openclaw")),
+                suppressCommandInterpretation: true,
+                chatSendDelivery: delivery.deliver
+                  ? {
+                      deliver: true,
+                      originatingChannel: delivery.resolvedChannel,
+                      originatingTo: delivery.resolvedTo,
+                      originatingAccountId: delivery.resolvedAccountId,
+                      originatingThreadId: params.resolvedThreadId?.toString(),
+                    }
+                  : { deliver: false },
+                chatSendRuntime: {
+                  thinking: request.thinking,
+                  timeoutMs: resolveAgentTimeoutMs({
+                    cfg: params.cfgForAgent ?? params.cfg,
+                    overrideSeconds: request.timeout,
+                  }),
+                },
+              },
+            };
+          }
           return preparedMessage;
         },
         onPersistenceError: (error) => {
@@ -411,9 +462,10 @@ export async function prepareAgentRunUserTurn(params: {
         !(await recorder.stageApproved!({
           runId: params.runId,
           recoverySource:
-            settleWakeReplay &&
-            completionTarget?.sessionEntry &&
-            !restartResumeSkipReason(completionTarget.sessionKey, completionTarget.sessionEntry)
+            replay ||
+            (settleWakeReplay &&
+              completionTarget?.sessionEntry &&
+              !restartResumeSkipReason(completionTarget.sessionKey, completionTarget.sessionEntry))
               ? captureOrdinaryOperatorRecoverySource(params.admittedOperatorAuthority)
               : undefined,
           retryCancelled: trackRequesterCompletion,

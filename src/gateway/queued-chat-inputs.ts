@@ -509,6 +509,7 @@ export async function continueSessionQueuedInputs(
               message,
               requestHash: row.request_hash,
             },
+            recoverQueuedInput: row.request_hash.startsWith("request:") ? undefined : row,
             onAdmitted: () => {
               awaitingAdmission = false;
             },

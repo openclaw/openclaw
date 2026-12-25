@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import type { PreparedRequesterProfile } from "../auto-reply/requester-profile.js";
+import type { SessionPendingInputRow } from "../config/sessions/session-pending-input.types.js";
 import type { PersistedUserTurnMessage } from "../sessions/user-turn-input.types.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 
@@ -17,6 +18,7 @@ type QueuedChatInputTarget = {
 
 type QueuedChatInputAdmission = {
   target: QueuedChatInputTarget;
+  recoverQueuedInput?: Pick<SessionPendingInputRow, "input_id" | "request_hash" | "message_json">;
   requestFingerprint: string;
   onAdmitted?: () => void;
   requesterProfile?: PreparedRequesterProfile;

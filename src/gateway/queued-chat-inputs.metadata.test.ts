@@ -36,6 +36,10 @@ import { setDisplayName, setUserProfileRole } from "../state/user-profile-writes
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { useUserProfileCatalogForTest } from "../test-utils/user-profile-catalog.js";
+import {
+  prepareAgentRunUserTurn,
+  releasePreparedAgentRunUserTurn,
+} from "./agent-turn/agent-run-user-turn.js";
 import { prepareGatewayRecipientProfile } from "./expected-profile.js";
 import { createMentionInbox } from "./mention-inbox.js";
 import { readMentionInbox } from "./mention-inbox.test-support.js";
@@ -80,7 +84,7 @@ function expectStarted(response: Awaited<ReturnType<Fixture["send"]>>) {
   );
 }
 
-async function createFixture(sessionKey?: string) {
+async function createFixture(sessionKey?: string, scopes?: string[]) {
   const profile = ensureProfileForEmail("queued-metadata-author@example.test");
   setDisplayName(profile.id, "Queued author");
   const fixture = await createBrowserFollowupFixture({
@@ -113,12 +117,13 @@ async function createFixture(sessionKey?: string) {
     profileId: profile.id,
     config: getRuntimeConfig(),
     ...fixture.scope,
-    scopes: ["operator.read", "operator.write", "operator.admin"],
+    scopes: scopes ?? ["operator.read", "operator.write", "operator.admin"],
+    ...(scopes ? { clientInfo: { id: "cli" as const, mode: "cli" as const } } : {}),
     device: pairedOperator(),
   });
   Object.assign(fixture.client, source.client);
   fixture.client.internal!.operatorAccessAuthority = null;
-  return { fixture, profile };
+  return { fixture, profile, source };
 }
 
 async function retireOriginalInputs(fixture: Fixture) {
@@ -139,6 +144,115 @@ async function retireOriginalInputs(fixture: Fixture) {
     assertCurrent() {},
   };
 }
+
+it.each(["limited", "revoked", "consumed", "routed", "unsupported"] as const)(
+  "recovers only an unconsumed CLI agent input under its accepted source: %s",
+  async (mode) => {
+    const deliver = mode === "routed";
+    const scopes = deliver ? ["operator.admin"] : ["operator.read", "operator.write"];
+    const { fixture: created, source } = await createFixture(
+      "agent:main:dashboard:agent-queue",
+      scopes,
+    );
+    await using fixture = created;
+    const runId = "queued-cli-agent";
+    const message = "/stop";
+    const turn = await prepareAgentRunUserTurn({
+      request: {
+        message,
+        idempotencyKey: runId,
+        deliver,
+        thinking: "high",
+        timeout: 17,
+        ...(deliver ? { replyChannel: "discord", replyTo: "channel:queued-result" } : {}),
+        ...(mode === "unsupported" ? { model: "test-override" } : {}),
+      },
+      delivery: {
+        deliver,
+        resolvedChannel: "discord",
+        resolvedTo: "channel:queued-result",
+        resolvedAccountId: "queued-account",
+      },
+      resolvedThreadId: 23,
+      client: fixture.client,
+      context: fixture.context,
+      cfg: getRuntimeConfig(),
+      admittedOperatorAuthority: source.sourceAuthority,
+      admittedSessionId: fixture.scope.sessionId,
+      sessionEntry: source.entry,
+      resolvedSessionKey: fixture.scope.sessionKey,
+      activeSessionAgentId: fixture.scope.agentId,
+      message,
+      effectiveTranscriptInputText: message,
+      runId,
+      images: [],
+      offloadedRefs: [],
+      senderIsOwner: false,
+      suppressVisibleSessionEffects: false,
+      requestedPromptPersistenceSuppression: false,
+      canUseInternalRuntimeHandoff: false,
+      onUserTurnMediaPersisted() {},
+      assertCurrent() {},
+    });
+    if (mode === "consumed") {
+      await turn.recorder!.persistApproved();
+      expect(turn.recorder!.isPendingInputConsumed?.()).toBe(true);
+    }
+    await releasePreparedAgentRunUserTurn(
+      turn,
+      "interrupted",
+      AbortSignal.abort(createAgentRunRestartAbortError()),
+    );
+    const retained = await retireOriginalInputs(fixture);
+    fixture.client.connect.scopes = ["operator.admin"];
+    if (mode === "revoked") {
+      persistDevices(resolveStateDir(), [], "both");
+    }
+    const dispatched: DispatchedInput[] = [];
+    dispatchInboundMessageMock.mockImplementation(async (input) => {
+      dispatched.push(input);
+      await input.replyOptions?.userTurnTranscriptRecorder?.persistApproved();
+      return {};
+    });
+    await continueSessionQueuedInputs(fixture.context, retained.target, retained);
+    await fixture.finishDispatch();
+    if (mode === "revoked" || mode === "unsupported") {
+      expect(dispatched).toHaveLength(0);
+      expect((await listSessionPendingInputs(fixture.scope)).items).toMatchObject([
+        { state: "cancelled", endCause: mode === "revoked" ? "revoked" : "restart-unrecoverable" },
+      ]);
+      return;
+    }
+    if (mode === "consumed") {
+      expect(dispatched).toHaveLength(0);
+    } else {
+      expect(dispatched).toHaveLength(1);
+      expect(dispatched[0]?.replyOptions).toMatchObject({
+        operatorAuthority: { scopes },
+        thinkingLevelOverride: "high",
+        timeoutOverrideMs: 17_000,
+      });
+      expect(dispatched[0]?.ctx).toMatchObject({
+        CommandInterpretationSuppressed: true,
+        CommandAuthorized: false,
+      });
+      if (deliver) {
+        expect(dispatched[0]?.ctx).toMatchObject({
+          ExplicitDeliverRoute: true,
+          OriginatingChannel: "discord",
+          OriginatingTo: "channel:queued-result",
+          AccountId: "queued-account",
+          MessageThreadId: "23",
+        });
+      } else {
+        expect(dispatched[0]?.ctx.ExplicitDeliverRoute).not.toBe(true);
+      }
+    }
+    expect(
+      fixture.readTranscript().filter((row) => JSON.stringify(row).includes(message)),
+    ).toHaveLength(1);
+  },
+);
 
 it("retains a recording queued before destinations were saved for an explicit resend", async () => {
   const created = await createFixture();

@@ -1,4 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import * as execHandoff from "../../agents/bash-tools.exec-approval-followup-state.js";
 import {
   createAgentRunDirectAbortError,
@@ -7,6 +8,11 @@ import {
 import type { SessionEntry } from "../../config/sessions.js";
 import type { stageSessionPendingInput } from "../../config/sessions/session-accessor.pending-inputs.js";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
+import {
+  gatewayConnect,
+  gatewayProfile,
+  operatorRecoverySnapshotFixture,
+} from "../server/client-fixtures.test-support.js";
 import { prepareAgentRunUserTurn } from "./agent-run-user-turn.js";
 import type { AgentTurnContext } from "./types.js";
 
@@ -109,6 +115,67 @@ beforeEach(() => {
     };
   });
   loadEntry(sessionEntry);
+});
+
+it.each([
+  "own",
+  "synthetic",
+  "sessions_send",
+  "subagent",
+  "internal",
+  "lane",
+  "cwd",
+  "extraSystemPrompt",
+])("only saves an ordinary sender's recoverable agent request: %s", async (kind) => {
+  const profileId = "cli-sender";
+  const scopes = ["operator.write"];
+  const authority = createTestOperatorAuthority({
+    profileId,
+    scopes,
+    recoverySnapshot: operatorRecoverySnapshotFixture(profileId, "grant", {
+      scopes: ["operator.admin"],
+    }),
+  });
+  await prepareTurn(sessionEntry, {
+    client: {
+      authenticatedUserProfile: gatewayProfile(profileId),
+      connect: gatewayConnect(scopes, { id: "cli", mode: "cli" }),
+      internal: kind === "synthetic" ? { syntheticClient: true } : { authenticatedOperator: true },
+    },
+    admittedOperatorAuthority: authority,
+    inputProvenance:
+      kind === "sessions_send" || kind === "subagent"
+        ? { kind: "inter_session", sourceTool: kind === "subagent" ? "subagent_announce" : kind }
+        : undefined,
+    request: {
+      message: "user input",
+      idempotencyKey: "admitted-session-run",
+      deliver: false,
+      ...(kind === "internal" ? { internalEvents: [] } : {}),
+      ...(kind === "lane" ? { lane: "custom" } : {}),
+      ...(kind === "cwd" ? { cwd: "/workspace/project" } : {}),
+      ...(kind === "extraSystemPrompt" ? { extraSystemPrompt: "Use short replies." } : {}),
+    },
+    delivery: {
+      deliver: false,
+      resolvedChannel: "webchat",
+      resolvedAccountId: undefined,
+      resolvedTo: undefined,
+    },
+  });
+  const options = mocks.stageSessionPendingInput.mock.calls[0]![1];
+  if (kind === "own") {
+    expect(options.recoverySource).toMatchObject({
+      kind: "gateway",
+      snapshot: { profileId, scopes },
+    });
+    expect(mocks.persistedMessages).toMatchObject([
+      { __openclaw: { chatSendDelivery: { deliver: false }, suppressCommandInterpretation: true } },
+    ]);
+  } else {
+    expect(options.recoverySource).toBeUndefined();
+    expect(mocks.persistedMessages[0]).not.toHaveProperty("__openclaw.chatSendDelivery");
+  }
 });
 
 it.each([undefined, "replacement-session"])(
