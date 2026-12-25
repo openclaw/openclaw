@@ -183,10 +183,11 @@ export function ModelProviders(props: ModelProvidersViewProps) {
       if (!isProviderUsable(card) || providerSignInRejected(card)) {
         continue;
       }
-      const owners = card.credentialProviderIds.length
-        ? card.credentialProviderIds
-        : card.configKeys;
-      for (const id of owners) {
+      for (const id of [
+        ...card.credentialProviderIds,
+        ...Object.values(card.profileProviderIds),
+        ...(card.catalogProviderIds ?? []),
+      ]) {
         ids.set(normalizeProviderId(id), card.id);
       }
     }

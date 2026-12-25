@@ -228,6 +228,7 @@ async function measure(
     await control.focus(); // No further scroll or focus actions until the original coordinate click.
     await frame(action === "remove" ? "saved-visible" : "remote-visible");
     await expect.poll(() => chunk.requests()).toBeGreaterThan(0);
+    expect(await page.locator("[data-models-login-discover]").isDisabled()).toBe(true);
     proof.chunk = new URL(await chunk.request).pathname;
     expect(await rows.count()).toBe(0);
     const probe = await trackTarget(page, targets[action]);

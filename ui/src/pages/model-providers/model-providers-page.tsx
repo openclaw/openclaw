@@ -4,6 +4,7 @@ import {
   Errored,
   lazy,
   Loading,
+  onSettled,
   Show,
   type ComponentProps,
 } from "solid-js";
@@ -73,9 +74,11 @@ export function ModelProvidersContent(props: {
   );
   const [firstRunDiscovery, setFirstRunDiscovery] = createSignal(false);
   const [advancedOpen, setAdvancedOpen] = createSignal(false);
+  const [advancedReady, setAdvancedReady] = createSignal(false);
   const InlineCatalog = (catalog: ComponentProps<typeof ProviderCatalog>) => (
     <ProviderCatalog
       {...catalog}
+      discoverDisabled={catalog.discoverDisabled || !advancedReady()}
       onDiscover={() => setAdvancedOpen(true)}
       renderLocal={(search) => (
         <Errored fallback={() => <p role="alert">{t("modelProviders.catalog.localLoadError")}</p>}>
@@ -102,6 +105,9 @@ export function ModelProvidersContent(props: {
                 current().props.onRefresh();
               }}
               inlineCatalog={(setup) => {
+                onSettled(() => {
+                  setAdvancedReady(true);
+                });
                 const result = createMemo(() =>
                   setup.page.phase === "ready" ? setup.page.result : undefined,
                 );

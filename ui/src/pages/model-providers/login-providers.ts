@@ -212,9 +212,19 @@ export function providerAccounts(group: LoginProvider, authStatus?: ModelAuthSta
     return [];
   }
   const owners = new Set(group.authProviders.map(normalizeProviderId));
-  const providers = authStatus.providers.filter((entry) =>
-    owners.has(normalizeProviderId(entry.provider)),
-  );
+  const providers: ModelAuthStatusResult["providers"] = [];
+  for (const entry of authStatus.providers) {
+    const ownsKey = owners.has(normalizeProviderId(entry.provider));
+    const ownsProfiles = owners.has(normalizeProviderId(entry.authProvider ?? entry.provider));
+    if (ownsKey && ownsProfiles) {
+      providers.push(entry);
+    } else if (ownsProfiles && entry.profiles.length) {
+      const { apiKey: _key, ...profiles } = entry;
+      providers.push(profiles);
+    } else if (ownsKey && entry.apiKey) {
+      providers.push({ ...entry, profiles: [] });
+    }
+  }
   return buildModelProviderCards({
     authStatus: { ...authStatus, providers },
     models: null,

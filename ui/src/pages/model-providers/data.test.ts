@@ -158,6 +158,7 @@ it.each<[string, CardsInput, unknown[]]>([
       {
         id: "anthropic",
         credentialProviderIds: ["claude-cli"],
+        catalogProviderIds: ["anthropic"],
         displayName: "Claude",
         auth: { kind: "ok" },
         usage: {

@@ -75,6 +75,7 @@ export type ModelProviderCard = ProviderPresentation & {
   configAuthMode?: string;
   apiKeySupported?: boolean;
   credentialProviderIds: string[];
+  catalogProviderIds?: string[];
   logoutTargets: ModelProviderLogoutTarget[];
   displayName: string;
   auth?: {
@@ -253,6 +254,9 @@ export function buildModelProviderCards(input: ModelProviderCardsInput): ModelPr
       continue;
     }
     const current = draft.catalogOutcome;
+    if (outcome.status === "ready") {
+      addProviderId((draft.card.catalogProviderIds ??= []), outcome.provider);
+    }
     const providerWide = outcome.profileId === undefined;
     const priority = CATALOG_OUTCOME_PRIORITY[providerWide ? "provider" : "profile"];
     if (
@@ -276,6 +280,7 @@ export function buildModelProviderCards(input: ModelProviderCardsInput): ModelPr
     draft.card.modelCount += 1;
     if (entry.available === true) {
       draft.card.availableModelCount += 1;
+      addProviderId((draft.card.catalogProviderIds ??= []), entry.provider);
     } else if (entry.available === undefined) {
       draft.card.unknownModelCount += 1;
     }
