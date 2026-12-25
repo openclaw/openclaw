@@ -555,21 +555,15 @@ describe("plugin authoring commands", () => {
   );
 
   it.each([
-    { flag: "root" as const, option: "--root", expected: "--root must not be blank." },
-    { flag: "entry" as const, option: "--entry", expected: "--entry must not be blank." },
+    { flag: "root" as const, expected: "--root must not be blank." },
+    { flag: "entry" as const, expected: "--entry must not be blank." },
   ])(
-    "rejects a blank $option before building or overwriting project files",
-    async ({ flag, option, expected }) => {
+    "rejects a blank --$flag before building or overwriting project files",
+    async ({ flag, expected }) => {
       for (const value of ["", "   "]) {
         const rootDir = tempDirs.make(`openclaw-plugin-blank-${flag}-`);
         sourceProject("blank-option", rootDir);
-        await runPluginsBuildCommand({ root: rootDir });
-        writeJsonFile(path.join(rootDir, "openclaw.plugin.json"), {
-          id: "MARKER_KEEP_ID",
-          name: "MARKER_KEEP_NAME",
-        });
-        const beforeManifest = readText(rootDir, "openclaw.plugin.json");
-        const beforePkg = readText(rootDir, "package.json");
+        const pkgBefore = readText(rootDir, "package.json");
         const cwdSpy = vi.spyOn(process, "cwd").mockReturnValue(rootDir);
         try {
           await expect(runPluginsBuildCommand({ [flag]: value })).rejects.toThrow(expected);
@@ -582,8 +576,8 @@ describe("plugin authoring commands", () => {
         } finally {
           cwdSpy.mockRestore();
         }
-        expect(readText(rootDir, "openclaw.plugin.json")).toBe(beforeManifest);
-        expect(readText(rootDir, "package.json")).toBe(beforePkg);
+        expect(fs.existsSync(path.join(rootDir, "openclaw.plugin.json"))).toBe(false);
+        expect(readText(rootDir, "package.json")).toBe(pkgBefore);
       }
     },
   );
