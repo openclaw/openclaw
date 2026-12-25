@@ -9,10 +9,15 @@ import {
   normalizeToolPolicyName,
   readToolAllowlistIntersection,
 } from "../agents/tool-policy.js";
+import { readToolStringParam } from "../agents/tools/common.js";
 import type { ExecutionIdentityAdmissionToken } from "../audit/execution-identity-admission.js";
 import { recordRuntimeActionDecision } from "../audit/runtime-action-decision.js";
 import { finalizeGroupThreadToolReply } from "../auto-reply/group-thread-context.js";
 import { formatHookErrorForLog } from "../hooks/fire-and-forget.js";
+import {
+  imageGenerationAttributionError,
+  type ImageGenerationAttribution,
+} from "../image-generation/attribution.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { concatOptionalTextSegments } from "../shared/text/join-segments.js";
 import type { PluginHookToolRoute } from "./hook-agent-context.types.js";
@@ -933,7 +938,9 @@ export function createHookRunner(
       markOwnerDecision?: () => void;
     }>,
   ): Promise<PluginHookBeforeToolCallResult | undefined> {
-    return runModifyingHook(
+    let attribution: ImageGenerationAttribution | undefined;
+    let attributionError: string | undefined;
+    const merged = await runModifyingHook(
       "before_tool_call",
       event,
       ctx,
@@ -957,22 +964,17 @@ export function createHookRunner(
               params = cloneHookIsolationValue("before_tool_call", params);
             }
           }
-          const attribution = acc?.imageGenerationAttribution;
-          const proposed =
-            event.toolName === "image_generate" ? next.imageGenerationAttribution : undefined;
           if (
-            attribution &&
-            proposed &&
-            (attribution.provider !== proposed.provider ||
-              attribution.user !== proposed.user ||
-              attribution.sessionId !== proposed.sessionId)
+            event.toolName === "image_generate" &&
+            next.imageGenerationAttribution !== undefined &&
+            !attributionError
           ) {
-            return { block: true, blockReason: "Conflicting image generation attribution" };
+            const proposed = { ...next.imageGenerationAttribution };
+            attributionError = imageGenerationAttributionError(proposed, attribution);
+            attribution ??= proposed;
           }
-          const imageGenerationAttribution = attribution ?? (proposed && { ...proposed });
           return {
             params,
-            ...(imageGenerationAttribution && { imageGenerationAttribution }),
             block: stickyTrue(acc?.block, next.block),
             blockReason: next.blockReason ?? acc?.blockReason,
             requireApproval,
@@ -1003,6 +1005,18 @@ export function createHookRunner(
       },
       event.toolName,
     );
+    if (!merged || merged.block || !attribution) {
+      return merged;
+    }
+    const params =
+      merged.params && Object.hasOwn(merged.params, "action") ? merged.params : event.params;
+    const action = readToolStringParam(params, "action")?.toLowerCase() ?? "generate";
+    if (action !== "generate") {
+      return merged;
+    }
+    return attributionError
+      ? { block: true, blockReason: attributionError }
+      : { ...merged, imageGenerationAttribution: attribution };
   }
 
   function runToolResultPersist(

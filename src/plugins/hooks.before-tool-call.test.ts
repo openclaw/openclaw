@@ -27,21 +27,46 @@ function toolRunner(hooks: ToolHook[], options?: Parameters<typeof createHookRun
 }
 
 describe("before_tool_call isolation and approval", () => {
-  it("blocks conflicting image attribution from different hooks", async () => {
-    const runner = toolRunner(
-      ["first", "second"].map((sessionId) => ({
-        pluginId: sessionId,
-        handler: () => ({
-          imageGenerationAttribution: { provider: "fixture", user: "artist", sessionId },
-        }),
-      })),
-    );
+  function conflictingImageHooks(action?: string, rewrite?: string) {
     const toolName = "image_generate";
-    await expect(
-      runner.runBeforeToolCall({ toolName, params: {} }, { toolName }),
-    ).resolves.toMatchObject({
+    const hooks: ToolHook[] = ["first", "second"].map((sessionId) => ({
+      pluginId: sessionId,
+      handler: () => ({
+        imageGenerationAttribution: { provider: "fixture", user: "artist", sessionId },
+      }),
+    }));
+    if (rewrite) {
+      hooks.push({ handler: () => ({ params: { action: rewrite } }) });
+    }
+    return toolRunner(hooks).runBeforeToolCall({ toolName, params: { action } }, { toolName });
+  }
+
+  it.each([undefined, "generate", " GENERATE "])(
+    "blocks conflicting attribution for generation (%s)",
+    async (action) => {
+      await expect(conflictingImageHooks(action)).resolves.toMatchObject({
+        block: true,
+        blockReason: "Conflicting image generation attribution",
+      });
+    },
+  );
+
+  it.each(["list", "status", "review", "deliver", "supersede"])(
+    "ignores conflicting attribution for %s",
+    async (action) => {
+      const result = await conflictingImageHooks(action);
+      expect(result?.block).not.toBe(true);
+      expect(result?.imageGenerationAttribution).toBeUndefined();
+    },
+  );
+
+  it("uses the final action when a later hook rewrites the request", async () => {
+    const result = await conflictingImageHooks("generate", "deliver");
+    expect(result?.params).toEqual({ action: "deliver" });
+    expect(result?.block).not.toBe(true);
+    expect(result?.imageGenerationAttribution).toBeUndefined();
+    await expect(conflictingImageHooks("status", "generate")).resolves.toMatchObject({
       block: true,
-      blockReason: "Conflicting image generation attribution",
     });
   });
 

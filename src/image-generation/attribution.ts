@@ -4,18 +4,28 @@ export type ImageGenerationAttribution = {
   sessionId: string;
 };
 
-// Keep per-call context outside JSON arguments and duplicate detection.
 const attributionKey = Symbol("imageGenerationAttribution");
+
+export function imageGenerationAttributionError(
+  proposed: ImageGenerationAttribution,
+  previous?: ImageGenerationAttribution,
+): string | undefined {
+  for (const field of ["provider", "user", "sessionId"] as const) {
+    const value = proposed[field];
+    if (typeof value !== "string" || !value || value.trim() !== value || value.length > 256) {
+      return `imageGenerationAttribution.${field} must be a non-empty, trimmed string of at most 256 characters`;
+    }
+    if (previous && value !== previous[field]) {
+      return "Conflicting image generation attribution";
+    }
+  }
+  return undefined;
+}
 
 export function withImageGenerationAttribution(
   params: Record<string, unknown>,
   { provider, user, sessionId }: ImageGenerationAttribution,
 ) {
-  for (const value of [provider, user, sessionId]) {
-    if (typeof value !== "string" || !value || value.trim() !== value || value.length > 256) {
-      throw new Error("Invalid image generation attribution");
-    }
-  }
   return Object.defineProperties(
     {},
     {

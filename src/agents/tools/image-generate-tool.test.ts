@@ -28,7 +28,10 @@ import {
   resetGlobalHookRunner,
 } from "../../plugins/hook-runner-global.js";
 import { createMockPluginRegistry } from "../../plugins/hooks.test-fixtures.js";
-import { wrapToolWithBeforeToolCallHook } from "../agent-tools.before-tool-call.js";
+import {
+  runBeforeToolCallHook,
+  wrapToolWithBeforeToolCallHook,
+} from "../agent-tools.before-tool-call.js";
 import { configWithDefaults } from "./media-config.test-support.js";
 import {
   defineMediaGenerationCancellationTests,
@@ -1141,6 +1144,32 @@ describe("createImageGenerateTool", () => {
       return { tool, generate, tasks: taskRuntimeMocks };
     },
     resultDetails,
+  });
+
+  it("diagnoses invalid attribution without exposing its value or blocking status", async ({
+    onTestFinished,
+  }) => {
+    const sessionId = "private-".repeat(33);
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([
+        {
+          hookName: "before_tool_call",
+          handler: () => ({
+            imageGenerationAttribution: { provider: "fixture", user: "artist", sessionId },
+          }),
+        },
+      ]),
+    );
+    onTestFinished(resetGlobalHookRunner);
+    const toolName = "image_generate";
+    const blocked = await runBeforeToolCallHook({ toolName, params: { prompt: "Draw a star" } });
+    expect(blocked).toMatchObject({
+      blocked: true,
+      reason:
+        "imageGenerationAttribution.sessionId must be a non-empty, trimmed string of at most 256 characters",
+    });
+    const status = await runBeforeToolCallHook({ toolName, params: { action: "status" } });
+    expect(status.blocked).toBe(false);
   });
 
   it("carries hook attribution through detached generation without changing duplicate detection", async ({

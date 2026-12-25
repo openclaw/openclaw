@@ -276,6 +276,7 @@ describe("openrouter image generation provider", () => {
       expect(request).toMatchObject({ body: { user: "artist", session_id: "turn-1", n: 1 } });
     }
     expect(result.metadata?.generationIds).toEqual(["gen-img-first", null]);
+    expect(first.release).toHaveBeenCalledOnce();
   });
 
   it("fails a canonical batch when any request fails", async () => {
@@ -286,6 +287,13 @@ describe("openrouter image generation provider", () => {
     await expect(generateImage({ prompt: "draw two stickers", count: 2 })).rejects.toThrow(
       "upstream capacity",
     );
+  });
+
+  it("releases the response when the image body is invalid JSON", async () => {
+    const release = vi.fn(async () => {});
+    postJsonRequestMock.mockResolvedValueOnce({ response: new Response("{"), release });
+    await expect(generateImage()).rejects.toThrow(/JSON/);
+    expect(release).toHaveBeenCalledOnce();
   });
 
   it("wraps wrong-shape successful dedicated image responses", async () => {

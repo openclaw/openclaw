@@ -13,7 +13,11 @@ import {
 import { resolveGeneratedImageDownloadMaxBytes } from "openclaw/plugin-sdk/media-generation-runtime";
 import { resolveIntegerOption } from "openclaw/plugin-sdk/number-runtime";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
-import { postJsonResponse } from "openclaw/plugin-sdk/provider-http";
+import {
+  assertOkOrThrowHttpError,
+  postJsonRequest,
+  readProviderJsonResponse,
+} from "openclaw/plugin-sdk/provider-http";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveOpenRouterGenerationRequestContext } from "./generation-request-context.js";
 import { normalizeOpenRouterBaseUrl } from "./provider-catalog.js";
@@ -266,7 +270,7 @@ export function buildOpenRouterImageGenerationProvider(): ImageGenerationProvide
       const generationIds: (string | null)[] = [];
       const generated = await Promise.all(
         Array.from({ length: canonicalBaseUrl ? count : 1 }, async (_, index) => {
-          const payload = await postJsonResponse<unknown>({
+          const { response, release } = await postJsonRequest({
             url: canonicalBaseUrl ? `${canonicalBaseUrl}/images` : `${baseUrl}/chat/completions`,
             headers,
             body,
@@ -276,20 +280,22 @@ export function buildOpenRouterImageGenerationProvider(): ImageGenerationProvide
             allowPrivateNetwork,
             ssrfPolicy: req.ssrfPolicy,
             dispatcherPolicy,
-            errorLabel: "OpenRouter image generation failed",
-            responseLabel: "openrouter.image-generation",
-            onResponseHeaders(responseHeaders) {
-              if (canonicalBaseUrl) {
-                generationIds[index] = responseHeaders.get("x-generation-id");
-              }
-            },
-            readOptions: {
+          });
+          let payload: unknown;
+          try {
+            await assertOkOrThrowHttpError(response, "OpenRouter image generation failed");
+            if (canonicalBaseUrl) {
+              generationIds[index] = response.headers.get("x-generation-id");
+            }
+            payload = await readProviderJsonResponse(response, "openrouter.image-generation", {
               maxBytes: resolveInlineImageJsonResponseMaxBytes(
                 canonicalBaseUrl ? 1 : count * CHAT_ENCODED_PAYLOADS_PER_IMAGE,
                 resolveGeneratedImageDownloadMaxBytes(req.cfg),
               ),
-            },
-          });
+            });
+          } finally {
+            await release();
+          }
           const images = canonicalBaseUrl
             ? parseOpenAiCompatibleImageResponse(normalizeDedicatedImageResponse(payload), {
                 malformedResponseError: OPENROUTER_IMAGE_MALFORMED_RESPONSE,
