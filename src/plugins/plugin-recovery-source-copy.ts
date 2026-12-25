@@ -1,6 +1,5 @@
 import fs from "node:fs";
 import path from "node:path";
-import { copyFileDescriptorSync } from "@openclaw/fs-safe/advanced";
 import { relativePluginPathInsideRootSync } from "./path-safety.js";
 import type { PluginSourceCaptureStorage } from "./plugin-instance-invocation.types.js";
 import {
@@ -50,7 +49,7 @@ function tryWriteFile(from: string, to: string, entry: fs.Stats): boolean {
     try {
       const created = fs.fstatSync(target);
       if (created.uid === entry.uid && created.gid === entry.gid && created.mode === entry.mode) {
-        copyFileDescriptorSync(source, target);
+        fs.writeFileSync(target, fs.readFileSync(source));
         return true;
       }
     } finally {
