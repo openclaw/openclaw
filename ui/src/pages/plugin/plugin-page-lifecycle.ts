@@ -328,7 +328,7 @@ export class PluginPageOwner {
     this.externalAuthRefreshAbortController = abortController;
     this.externalAuthRefreshWatchdog = setTimeout(() => {
       if (this.externalAuthRefreshAbortController === abortController) {
-        this.retireExpiredExternalTabAuth();
+        this.retireUnconfirmedExternalTabAuth();
         this.requestExternalTabAuthRestart(targetKey);
       }
     }, EXTERNAL_AUTH_REFRESH_TIMEOUT_MS);
@@ -380,13 +380,13 @@ export class PluginPageOwner {
           this.externalAuthRefreshedAt = 0;
           this.notify();
         } else {
-          this.retireExpiredExternalTabAuth();
+          this.retireUnconfirmedExternalTabAuth();
           this.scheduleExternalTabAuthRefresh(targetKey, false);
         }
       })
       .catch(() => {
         if (finish()) {
-          this.retireExpiredExternalTabAuth();
+          this.retireUnconfirmedExternalTabAuth();
           this.scheduleExternalTabAuthRefresh(targetKey, false);
         }
       });
@@ -421,9 +421,7 @@ export class PluginPageOwner {
           this.notify();
           return;
         }
-        this.retireExpiredExternalTabAuth();
-        if (this.externalAuthReadyKey === targetKey) {
-          this.scheduleExternalTabAuthRefresh(targetKey, false);
+        if (!this.gatewayConnected) {
           return;
         }
         this.externalAuthReadyKey = null;
@@ -434,8 +432,12 @@ export class PluginPageOwner {
       });
   }
 
-  private retireExpiredExternalTabAuth() {
-    if (Date.now() - this.externalAuthRefreshedAt < CONTROL_UI_PLUGIN_AUTH_GRANT_TTL_MS) {
+  private retireUnconfirmedExternalTabAuth() {
+    if (
+      !this.gatewayConnected ||
+      (this.externalAuthRenewed &&
+        Date.now() - this.externalAuthRefreshedAt < CONTROL_UI_PLUGIN_AUTH_GRANT_TTL_MS)
+    ) {
       return;
     }
     this.externalAuthReadyKey = null;
