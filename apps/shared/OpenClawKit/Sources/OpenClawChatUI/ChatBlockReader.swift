@@ -21,7 +21,7 @@ final class ChatBlockReader {
 
         func matches(_ other: Self) -> Bool {
             if let run = self.run, let otherRun = other.run { return run == otherRun }
-            return self.isLatest && other.isLatest
+            return self.isLatest == other.isLatest
         }
     }
 
@@ -30,24 +30,36 @@ final class ChatBlockReader {
         let source: Source
         var block: ChatCodeBlock
         var svg: String?
+        var failure: String?
         let isShort: Bool
     }
 
     var item: Item?
 
-    func open(_ block: ChatCodeBlock, from source: Source, svg: String? = nil, isShort: Bool) {
-        self.item = Item(source: source, block: block, svg: svg, isShort: isShort)
+    func open(
+        _ block: ChatCodeBlock,
+        from source: Source,
+        svg: String? = nil,
+        failure: String? = nil,
+        isShort: Bool)
+    {
+        self.item = Item(source: source, block: block, svg: svg, failure: failure, isShort: isShort)
     }
 
-    func follow(_ block: ChatCodeBlock, from source: Source, svg: @autoclosure () -> String? = nil) {
-        guard let item else { return }
+    func follow(
+        _ block: ChatCodeBlock,
+        from source: Source,
+        svg: @autoclosure () -> String? = nil,
+        failure: String? = nil)
+    {
+        guard let item, source.matches(item.source), item.block.language == block.language else { return }
         if item.block != block {
-            guard source.matches(item.source), !item.block.isComplete,
-                  item.block.language == block.language, block.code.hasPrefix(item.block.code)
-            else { return }
+            guard !item.block.isComplete, block.code.hasPrefix(item.block.code) else { return }
             self.item?.block = block
         }
-        if let svg = svg(), svg != item.svg { self.item?.svg = svg }
+        guard item.svg == nil else { return }
+        if let svg = svg() { self.item?.svg = svg }
+        if failure != item.failure { self.item?.failure = failure }
     }
 }
 
@@ -93,8 +105,8 @@ private struct ChatBlockReaderSheet: View {
             .background(Color(uiColor: OpenClawIOSBrand.canvas))
             .navigationBarTitleDisplayMode(.inline)
             .safeAreaInset(edge: .bottom) {
-                if self.diagramFailed {
-                    Text("Couldn’t render this diagram")
+                if let failure = self.failure {
+                    Text(verbatim: failure)
                         .font(OpenClawChatTypography.footnote)
                         .foregroundStyle(.secondary)
                         .padding(.vertical, 12)
@@ -118,6 +130,10 @@ private struct ChatBlockReaderSheet: View {
         .presentationDragIndicator(.visible)
         .presentationBackground(Color(uiColor: OpenClawIOSBrand.canvas))
         .task(id: self.item.block) { await self.readTree() }
+    }
+
+    private var failure: String? {
+        self.diagramFailed ? String(localized: "Couldn’t render this diagram") : self.item.failure
     }
 
     private var diagram: String? {

@@ -69,5 +69,23 @@ struct ChatBlockReaderTests {
         reader.follow(finished, from: source, svg: "<svg/>")
         #expect(reader.item?.block == finished)
         #expect(reader.item?.svg == "<svg/>")
+        reader.follow(finished, from: source, svg: "<svg width='2'/>")
+        #expect(reader.item?.svg == "<svg/>")
+    }
+
+    @Test func `a sheet opened on diagram source says why there is no drawing`() {
+        let reader = ChatBlockReader()
+        let source = ChatBlockReader.Source(reply: .init(isLatest: true), path: [0, 1])
+        let block = self.block("flowchart LR\n  A[", isComplete: true, language: "mermaid")
+        reader.open(block, from: source, isShort: false)
+        reader.follow(block, from: .init(reply: .init(isLatest: true), path: [0, 3]), svg: "<svg/>")
+        #expect(reader.item?.svg == nil)
+        reader.follow(block, from: source, failure: "Check its syntax.")
+        #expect(reader.item?.failure == "Check its syntax.")
+    }
+
+    @Test func `reasoning before an answer does not move the answer's blocks`() {
+        #expect(AssistantTextSegment.Kind.response.position(at: 1, in: [.thinking, .response]) == 0)
+        #expect(AssistantTextSegment.Kind.response.position(at: 2, in: [.response, .thinking, .response]) == 1)
     }
 }

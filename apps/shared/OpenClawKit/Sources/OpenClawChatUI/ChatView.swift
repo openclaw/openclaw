@@ -918,7 +918,7 @@ extension OpenClawChatView {
                         .environment(\.openClawQueueContinues, queueContinues.contains(cell.id))
                         .environment(
                             \.openClawChatBlockReply,
-                            .init(run: cell.group.runID, isLatest: cell.id == latestReply))
+                            .init(run: ChatReadingRowKey(cell).answerRun, isLatest: cell.id == latestReply))
                     if let answers = questions[cell.position] {
                         OpenClawQuestionCards(viewModel: self.viewModel, cards: answers)
                             .padding(.vertical, Layout.messageSpacing / 2)

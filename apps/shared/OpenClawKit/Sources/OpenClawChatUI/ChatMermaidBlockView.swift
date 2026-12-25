@@ -174,11 +174,25 @@ struct ChatMermaidBlockView: View {
         }
         .onChange(of: self.source, initial: true) { self.updateReader() }
         .onChange(of: self.rendered?.svg) { self.updateReader() }
+        .onChange(of: self.failure) { self.updateReader() }
         .onChange(of: self.reply) { self.updateReader() }
     }
 
     private func updateReader() {
-        self.reader?.follow(self.codeBlock, from: self.readerSource, svg: self.rendered.map { Self.readerSVG($0.svg) })
+        self.reader?.follow(
+            self.codeBlock,
+            from: self.readerSource,
+            svg: self.rendered.map { Self.readerSVG($0.svg) },
+            failure: self.failure)
+    }
+
+    private var failure: String? {
+        guard case let .failure(error)? = self.result else { return nil }
+        return switch error {
+        case .rendering(_, retryable: false): String(localized: "Couldn’t render this diagram. Check its syntax.")
+        case .invalidRequest, .tooLarge: String(localized: "This diagram is too large to render.")
+        default: String(localized: "Couldn’t render this diagram")
+        }
     }
 
     private var readerSource: ChatBlockReader.Source {
@@ -247,10 +261,13 @@ struct ChatMermaidBlockView: View {
                 bodyScale: self.bodyScale,
                 isAnswer: self.isAnswer,
                 clippedLines: isClipped ? Self.sourceLines : nil)
-                .modifier(ChatClippedSourceTap(block: isClipped ? self.codeBlock : nil, source: self.readerSource))
-            if self.result != nil {
+                .modifier(ChatClippedSourceTap(
+                    block: isClipped ? self.codeBlock : nil,
+                    source: self.readerSource,
+                    failure: self.failure))
+            if let failure = self.failure {
                 HStack(spacing: 6) {
-                    Text("Couldn’t render this diagram")
+                    Text(verbatim: failure)
                         .font(OpenClawChatTypography.footnote)
                     Spacer(minLength: 0)
                     if self.canRetry {
@@ -269,7 +286,11 @@ struct ChatMermaidBlockView: View {
                 .frame(minHeight: ChatBlockFooterLabel.height)
                 if isClipped {
                     ChatBlockFooter(title: ChatCodeBlock.showAllLines(lines)) {
-                        self.reader?.open(self.codeBlock, from: self.readerSource, isShort: false)
+                        self.reader?.open(
+                            self.codeBlock,
+                            from: self.readerSource,
+                            failure: self.failure,
+                            isShort: false)
                     }
                 }
             }

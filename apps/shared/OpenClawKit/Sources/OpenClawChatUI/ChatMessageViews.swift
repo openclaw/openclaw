@@ -2079,6 +2079,10 @@ private struct ChatReasoningDisclosure<Content: View>: View {
 #endif
 
 extension AssistantTextSegment.Kind {
+    func position(at index: Int, in kinds: [Self]) -> Int {
+        kinds.prefix(index).count { $0 == self }
+    }
+
     @MainActor @ViewBuilder
     fileprivate func render(
         defaultColor: Color,
@@ -2106,7 +2110,8 @@ private struct ChatAssistantTextBody: View {
     var body: some View {
         let segments = AssistantTextParser.segments(from: self.text, includeThinking: self.includesThinking)
         return VStack(alignment: .leading, spacing: 10) {
-            ForEach(segments) { segment in
+            ForEach(Array(segments.enumerated()), id: \.element.id) { entry in
+                let segment = entry.element
                 segment.kind.render(defaultColor: self.textColor) { color in
                     ChatMarkdownRenderer(
                         text: segment.text,
@@ -2117,6 +2122,9 @@ private struct ChatAssistantTextBody: View {
                         isComplete: true)
                         .chatMarkdownFileLinks()
                 }
+                #if os(iOS)
+                .chatBlockPosition(segment.kind.position(at: entry.offset, in: segments.map(\.kind)))
+                #endif
             }
         }
     }
@@ -2205,6 +2213,13 @@ struct ChatStreamingAssistantTextBody: View {
                         reveal: reveal)
                         .chatMarkdownFileLinks()
                 }
+                #if os(iOS)
+                .transformEnvironment(\.openClawChatBlockPath) { path in
+                        if !self.isListItem {
+                            path.append(segment.kind.position(at: entry.offset, in: self.snapshot.segments.map(\.kind)))
+                        }
+                    }
+                #endif
             }
         }
     }

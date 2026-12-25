@@ -143,15 +143,17 @@ struct ChatBlockFooterLabel: View {
 struct ChatClippedSourceTap: ViewModifier {
     let block: ChatCodeBlock?
     let source: ChatBlockReader.Source
+    var failure: String?
     @Environment(\.openClawChatBlockReader) private var reader
 
     func body(content: Content) -> some View {
         if let block = self.block {
             content
-                .onTapGesture { self.reader?.open(block, from: self.source, isShort: false) }
+                .onTapGesture { self.reader?.open(block, from: self.source, failure: self.failure, isShort: false) }
                 .accessibilityAction(named: "Show full code") { self.reader?.open(
                     block,
                     from: self.source,
+                    failure: self.failure,
                     isShort: false) }
         } else {
             content
