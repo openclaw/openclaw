@@ -294,6 +294,7 @@ export function showRemoteSetupDialog(options: Options) {
       let cancelling = false;
       let checks = 0;
       let checking = false;
+      let actions = 0;
       const signInExpired = () => account.exp * 1000 <= Date.now() + 60_000;
       const kitDetails = createMemo(() => {
         const value = prepared();
@@ -336,6 +337,7 @@ export function showRemoteSetupDialog(options: Options) {
             }
             await reconcile(latest, false);
             if (current() && isPreparation(latest)) {
+              setStalled(true);
               setMessage(
                 t(
                   openClawIdErrorCode(error) === "setup_refused"
@@ -483,6 +485,7 @@ export function showRemoteSetupDialog(options: Options) {
           return;
         }
         running = true;
+        actions++;
         setBusy(true);
         if (step() !== "failed") {
           setMessage("");
@@ -904,10 +907,11 @@ export function showRemoteSetupDialog(options: Options) {
         }
         checking = true;
         checks++;
+        const action = actions;
         const read = readStatus();
         await read.catch(() => undefined);
         checking = false;
-        if (step() === "progress") {
+        if (action === actions && step() === "progress") {
           await run(() => read.then((next) => reconcile(next, true)));
         }
       };

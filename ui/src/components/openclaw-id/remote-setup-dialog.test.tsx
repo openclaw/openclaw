@@ -343,6 +343,7 @@ it("clears the interruption when the preparation is already gone", async () => {
   expect(document.body.textContent).not.toContain("Cancel setup in the original tab");
 });
 it("explains a refused cancellation and follows the Gateway into switching", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   const { request } = open(upgrade("preparing"), upgrade("switching"));
   request
     .mockRejectedValueOnce(refusal("setup_refused"))
@@ -350,6 +351,8 @@ it("explains a refused cancellation and follows the Gateway into switching", asy
   await click("Sign in to cancel");
   await shows("Cancel setup in the original tab");
   expect(document.body.textContent).not.toContain("Private server diagnostic");
+  await vi.advanceTimersByTimeAsync(4_000);
+  await shows("Cancel setup in the original tab");
   request.mockRejectedValueOnce(refusal("setup_refused"));
   await click("Sign in to cancel");
   await shows("Switching remote access");
@@ -919,6 +922,34 @@ it("offers Refresh once a start takes too long", async () => {
   await click("Refresh");
   await waitForSolid(() => expect(document.querySelector('[role="alert"]')).toBeNull());
   expect(refreshButton()).toBeUndefined();
+});
+
+it("ignores a check that fails after a newer Refresh succeeded", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const remote = {
+    ...startingStatus,
+    channel: null,
+    accountSignIn: "device",
+    remoteAccessSetup: "personal_admin",
+  } as const;
+  const { request } = open({ ...remote, status: { state: "failed" } }, remote);
+  await shows("isn’t ready yet");
+  const older = Promise.withResolvers<never>();
+  request.mockReturnValueOnce(older.promise);
+  window.dispatchEvent(new Event("focus"));
+  expect(request).toHaveBeenCalledTimes(1);
+  await click("Refresh");
+  await shows("Starting remote access");
+  const settle = () =>
+    new Promise((resolve) => {
+      setTimeout(resolve, 20);
+    });
+  await settle();
+  older.reject(new Error("Timed out"));
+  await settle();
+  flush();
+  expect(document.querySelector('[role="alert"]')).toBeNull();
+  await shows("Starting remote access");
 });
 
 const secureDiscovery =
