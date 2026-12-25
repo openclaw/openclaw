@@ -17,6 +17,10 @@ export function renderGatewayCostUsageSummary(
     `${cachePrefix}${colorize(rich, theme.muted, "Total:")} ${formatTotals(summary.totals)}`,
   ];
 
+  if (summary.partial) {
+    lines.push(`${colorize(rich, theme.muted, "Partial:")} ${summary.partial.message}`);
+  }
+
   if (summary.totals.missingCostEntries > 0) {
     lines.push(
       `${colorize(rich, theme.muted, "Missing cost:")} ${formatMissingCostEntries(summary.totals)}`,

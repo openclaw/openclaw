@@ -42,6 +42,7 @@ RPC methods for Gateway status, models, usage, memory, channels, plugins, sendin
 - `usage.cost` and `sessions.usage` accept `agentId`, or `agentScope: "all"` for all configured agents.
 - For calendar days in a time zone, send `mode: "specific"` and an IANA `timeZone`. Older clients can use `utcOffset`.
 - `sessions.usage` stops after 15 seconds. With `projection: "overview"`, it then returns partial results marked `time-budget`. Unfinished rows are marked `computing`.
+- `usage.cost` also stops after 15 seconds. If the only totals it has by then are incomplete, it returns `UNAVAILABLE` with them in `error.details.partialSummary`.
 - Detail reports cover at most 20,000 sessions. Choose a shorter date range if you exceed that.
 - For one session, send `key`, and also `agentId` for keys such as `global`.
 

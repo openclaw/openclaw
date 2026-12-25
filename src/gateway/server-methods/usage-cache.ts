@@ -40,6 +40,30 @@ function setUsageCache<T extends object>(
   cache.set(cacheKey, entry);
 }
 
+function matchingUsageCache<T extends object>(params: {
+  cache: Map<string, UsageCacheEntry<T>>;
+  cacheKey: string;
+  configRef: object;
+  revision: string | number;
+  canReuse?: (value: T) => boolean;
+}): UsageCacheEntry<T> | undefined {
+  const candidate = params.cache.get(params.cacheKey);
+  return candidate?.configRef === params.configRef &&
+    candidate.revision === params.revision &&
+    (!candidate.value || params.canReuse?.(candidate.value) !== false)
+    ? candidate
+    : undefined;
+}
+
+export function readRetainedUsageResult<T extends object>(params: {
+  cache: Map<string, UsageCacheEntry<T>>;
+  cacheKey: string;
+  configRef: object;
+  revision: string | number;
+}): T | undefined {
+  return matchingUsageCache(params)?.value;
+}
+
 export async function loadUsageResultCached<T extends object>(params: {
   cache: Map<string, UsageCacheEntry<T>>;
   cacheKey: string;
@@ -54,13 +78,7 @@ export async function loadUsageResultCached<T extends object>(params: {
 }): Promise<T> {
   const { cache, cacheKey, configRef, revision } = params;
   const nowMonotonic = monotonicNow();
-  const candidate = cache.get(cacheKey);
-  const cached =
-    candidate?.configRef === configRef &&
-    candidate.revision === revision &&
-    (!candidate.value || params.canReuse?.(candidate.value) !== false)
-      ? candidate
-      : undefined;
+  const cached = matchingUsageCache(params);
   if (cached) {
     cached.lastAccessedMonotonic = nowMonotonic;
   }

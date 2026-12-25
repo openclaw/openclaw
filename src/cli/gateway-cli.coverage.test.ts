@@ -4,6 +4,7 @@ import path from "node:path";
 import { Command } from "commander";
 import JSZip from "jszip";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { GatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createEmptyCostUsageTotals } from "../infra/session-cost-usage-totals.js";
 import type { CostUsageSummary } from "../infra/session-cost-usage.js";
@@ -40,7 +41,7 @@ vi.mock("../shared/async-work-scope.js", async (importActual) => ({
 
 vi.mock(
   new URL("../../gateway/call.ts", new URL("./gateway-cli/call.ts", import.meta.url)).href,
-  () => ({
+  async () => ({
     buildGatewayConnectionDetails: () => ({
       message: "Gateway mode: local\nGateway target: ws://127.0.0.1:18789",
       url: "ws://127.0.0.1:18789",
@@ -55,6 +56,9 @@ vi.mock(
     formatGatewayClientRequestErrorJson: (error: unknown) =>
       formatGatewayClientRequestErrorJson(error),
     formatGatewayTransportErrorJson: (error: unknown) => formatGatewayTransportErrorJson(error),
+    isGatewayClientRequestError: (
+      await vi.importActual<typeof import("../gateway/call.js")>("../gateway/call.js")
+    ).isGatewayClientRequestError,
     isGatewayCredentialsRequiredError: () => false,
     randomIdempotencyKey: () => "rk_test",
   }),
@@ -227,6 +231,116 @@ describe("gateway-cli coverage", () => {
     expect(runtimeLogs.join("\n")).toContain(
       "Missing cost: 12 (openai/gpt-5.6-sol 10, openai-codex/gpt-5.5 2)",
     );
+  });
+
+  const usageTotals = {
+    ...createEmptyCostUsageTotals(),
+    totalTokens: 3000,
+    totalCost: 0.15,
+    missingCostEntries: 1,
+    missingCostByModel: { "openai/gpt-5.6-sol": 1 },
+  };
+  const deadlineSummary = {
+    updatedAt: 1,
+    days: 7,
+    daily: [
+      { date: "2026-08-31", ...usageTotals },
+      { date: "2026-09-01", ...usageTotals },
+    ],
+    totals: usageTotals,
+    cacheStatus: { status: "refreshing", cachedFiles: 1, pendingFiles: 1, staleFiles: 0 },
+    partial: { reason: "time-budget", message: "Usage request ran out of time." },
+  };
+  const deadlineError = (partialSummary: unknown, code = "UNAVAILABLE") =>
+    new GatewayClientRequestError({
+      code,
+      message: "Usage request exceeded its 15-second budget.",
+      details: { partialSummary },
+    });
+
+  it.each([deadlineSummary, { ...deadlineSummary, daily: [] }])(
+    "prints retained totals with the Gateway error when usage-cost reaches the deadline",
+    async (summary) => {
+      callGateway.mockRejectedValue(deadlineError(summary));
+
+      await expectGatewayExit(["usage-cost", "--days", "7"]);
+
+      const output = runtimeLogs.join("\n");
+      expect(output).toContain("Total: ≥ $0.15 (partial) · 3.0k tokens");
+      expect(output).toContain("Partial: Usage request ran out of time.");
+      expect(runtimeErrors).toEqual([
+        "Gateway usage cost failed: Usage request exceeded its 15-second budget.",
+      ]);
+    },
+  );
+
+  it("keeps the Gateway error JSON when usage-cost reaches the deadline", async () => {
+    const { formatGatewayClientRequestErrorJson: format } =
+      await vi.importActual<typeof import("../gateway/call.js")>("../gateway/call.js");
+    formatGatewayClientRequestErrorJson.mockImplementation(format);
+    callGateway.mockRejectedValue(deadlineError(deadlineSummary));
+
+    await expectGatewayExit(["usage-cost", "--days", "7", "--json"]);
+
+    expect(defaultRuntime.writeJson).toHaveBeenCalledExactlyOnceWith({
+      ok: false,
+      error: {
+        type: "gateway_request_error",
+        code: "UNAVAILABLE",
+        message: "Usage request exceeded its 15-second budget.",
+        details: { partialSummary: deadlineSummary },
+        retryable: false,
+      },
+    });
+    expect(runtimeLogs).toHaveLength(1);
+    expect(runtimeErrors).toHaveLength(0);
+  });
+
+  const invalidTotals: Array<[string, unknown]> = [
+    ["empty totals", {}],
+    ["null totals", null],
+    ["a null cost", { ...usageTotals, totalCost: null }],
+    ["a NaN cost", { ...usageTotals, totalCost: Number.NaN }],
+    ["a string token count", { ...usageTotals, totalTokens: "3000" }],
+    ["no missing cost count", { ...usageTotals, missingCostEntries: undefined }],
+    ["a string model count", { ...usageTotals, missingCostByModel: { "openai/gpt-5.6-sol": "1" } }],
+  ];
+  it.each<[string, unknown, string?]>([
+    ["no summary", undefined],
+    ["a string summary", "totals"],
+    ["empty objects", { totals: {}, partial: {}, daily: [] }],
+    ["another error code", deadlineSummary, "INVALID_REQUEST"],
+    ["no deadline marker", { ...deadlineSummary, partial: undefined }],
+    [
+      "another partial reason",
+      { ...deadlineSummary, partial: { reason: "aggregate-boundary", message: "Partial." } },
+    ],
+    ["no partial message", { ...deadlineSummary, partial: { reason: "time-budget" } }],
+    ["no cache status", { ...deadlineSummary, cacheStatus: undefined }],
+    [
+      "a fresh cache status",
+      { ...deadlineSummary, cacheStatus: { ...deadlineSummary.cacheStatus, status: "fresh" } },
+    ],
+    ["no daily rows field", { ...deadlineSummary, daily: undefined }],
+    ["a null daily row", { ...deadlineSummary, daily: [null, ...deadlineSummary.daily] }],
+    ["a daily row without a date", { ...deadlineSummary, daily: [usageTotals] }],
+    ...invalidTotals.flatMap(([name, totals]): Array<[string, unknown]> => [
+      [name, { ...deadlineSummary, totals }],
+      [
+        `${name} in an earlier daily row`,
+        {
+          ...deadlineSummary,
+          daily: [{ date: "2026-08-30", ...(totals as object | null) }, ...deadlineSummary.daily],
+        },
+      ],
+    ]),
+  ])("reports the Gateway error for deadline details with %s", async (_name, summary, code) => {
+    const error = deadlineError(summary, code);
+    callGateway.mockRejectedValue(error);
+
+    await expectGatewayExit(["usage-cost", "--days", "7"]);
+    expect(runtimeLogs).toHaveLength(0);
+    expect(runtimeErrors.join("\n")).toContain("Usage request exceeded its 15-second budget.");
   });
 
   it("preserves the first unavailable partial usage-cost result", async () => {

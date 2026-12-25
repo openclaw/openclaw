@@ -356,18 +356,28 @@ export function registerGatewayCli(program: Command) {
           if (agentId && opts.allAgents) {
             throw new Error("Use --agent or --all-agents, not both");
           }
+          const printSummary = (summary: CostUsageSummary) =>
+            printGatewayResult(rpcOpts.json, summary, async (rich) =>
+              (await loadCostUsageRenderer()).renderGatewayCostUsageSummary(summary, days, rich),
+            );
           const reply = await callGatewayReadOnlyCliUnlessAborted("usage.cost", rpcOpts, {
             days,
             ...(agentId ? { agentId } : {}),
             ...(opts.allAgents ? { agentScope: "all" } : {}),
+          }).catch(async (error: unknown) => {
+            if (!rpcOpts.json) {
+              const { readDeadlineCostUsageSummary } = await import("./usage-cost-deadline.js");
+              const summary = readDeadlineCostUsageSummary(error);
+              if (summary) {
+                await printSummary(summary);
+              }
+            }
+            throw error;
           });
           if (!reply) {
             return;
           }
-          const summary = reply.result as CostUsageSummary;
-          await printGatewayResult(rpcOpts.json, summary, async (rich) =>
-            (await loadCostUsageRenderer()).renderGatewayCostUsageSummary(summary, days, rich),
-          );
+          await printSummary(reply.result as CostUsageSummary);
         }, "Gateway usage cost failed"),
       ),
   );
