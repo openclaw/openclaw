@@ -76,6 +76,20 @@ it.each([
   { target: "session:daily", mode: "read-only", expected: "read-only" },
   { target: "session:daily", mode: "read-only", expected: "read-only", global: true },
   { target: "session:daily", mode: "workspace", expected: "workspace" },
+  {
+    target: "session:daily",
+    mode: "read-only",
+    expected: "read-only",
+    global: true,
+    otherMode: "workspace",
+  },
+  {
+    target: "session:daily",
+    mode: "workspace",
+    expected: "workspace",
+    global: true,
+    otherMode: "read-only",
+  },
   { target: "current", mode: "read-only", expected: "read-only" },
   { target: "isolated", mode: "workspace", expected: undefined },
   { target: "isolated", mode: undefined, expected: undefined },
@@ -83,12 +97,14 @@ it.each([
   "a $target automation scheduled from a $mode conversation runs with $expected",
   async (scenario) => {
     const { target, mode, expected } = scenario;
+    const creatorAgentId = "otherMode" in scenario ? "worker" : "main";
     const agentId = "retarget" in scenario ? "worker" : "main";
     const creatorDepth = "creatorDepth" in scenario ? scenario.creatorDepth : undefined;
     const creatorLineageParentDepth =
       "creatorLineageParentDepth" in scenario ? scenario.creatorLineageParentDepth : undefined;
     const lineageParentKey = "agent:main:subagent:parent";
     const session = {
+      agentId: creatorAgentId,
       sessionKey: "global" in scenario ? "global" : SESSION,
       sessionId: SESSION_ID,
     };
@@ -108,7 +124,7 @@ it.each([
       },
       tools: { allow: [AUTOMATIONS_TOOL_NAME, "read", "write"] },
     });
-    if (agentId === "worker") {
+    if (agentId === "worker" || creatorAgentId === "worker") {
       config.agents = { ...config.agents, entries: { ...config.agents?.entries, worker: {} } };
     }
     if (creatorLineageParentDepth !== undefined) {
@@ -122,8 +138,19 @@ it.each([
         },
       );
     }
+    if ("otherMode" in scenario) {
+      config.agents = {
+        ...config.agents,
+        ownership: "explicit",
+        defaults: { ...config.agents?.defaults, systemAgent: { agentId: "main" } },
+      };
+      replaceSessionEntrySync(
+        { agentId: "main", sessionKey: "global" },
+        { sessionId: "other-global", updatedAt: Date.now(), permissionMode: scenario.otherMode },
+      );
+    }
     replaceSessionEntrySync(
-      { agentId: "main", sessionKey: session.sessionKey },
+      { agentId: creatorAgentId, sessionKey: session.sessionKey },
       {
         sessionId: SESSION_ID,
         updatedAt: Date.now(),
@@ -136,7 +163,7 @@ it.each([
         ...(creatorLineageParentDepth !== undefined ? { spawnedBy: lineageParentKey } : {}),
       },
     );
-    const namedKey = "agent:main:daily";
+    const namedKey = `agent:${agentId}:daily`;
     if (target === "session:daily") {
       replaceSessionEntrySync(
         { sessionKey: namedKey },
@@ -189,6 +216,9 @@ it.each([
       mode: "account",
       ownerSessionKey: session.sessionKey,
     });
+    if ("otherMode" in scenario) {
+      expect(job.owner).toMatchObject({ agentId: creatorAgentId, sessionKey: "global" });
+    }
     expect(job.operatorSource).toBeUndefined();
     using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
     let seen: RunEmbeddedAgentParams | undefined;
@@ -208,7 +238,7 @@ it.each([
     const execution = createAuthorityCronService(config, runCronIsolatedAgentTurn);
     await execution.start();
     try {
-      if (agentId === "worker") {
+      if ("retarget" in scenario || "otherMode" in scenario) {
         await execution.update(job.id, { agentId });
       }
       await execution.run(job.id, "force");
