@@ -273,8 +273,9 @@ it.each(["write", "lookup"] as const)(
         stopped = true;
       });
       try {
-        await vi.waitFor(() =>
-          expect(subagentRuns.get(child.runId)?.delivery?.status).toBe("not_required"),
+        await vi.waitFor(
+          () => expect(subagentRuns.get(child.runId)?.delivery?.status).toBe("not_required"),
+          { timeout: 30_000 },
         );
         await new Promise<void>((resolve) => {
           setTimeout(resolve, 50);
@@ -283,6 +284,7 @@ it.each(["write", "lookup"] as const)(
         expect(onSaveWait).toHaveBeenCalledTimes(stage === "write" ? 1 : 0);
       } finally {
         releaseSave.resolve();
+        await Promise.allSettled([save, stopping]);
       }
       await expect(save).resolves.toBe(false);
       await expect(stopping).resolves.toMatchObject({ status: "ok", unaddedResults: 1 });

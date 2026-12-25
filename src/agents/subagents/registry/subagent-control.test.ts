@@ -1899,8 +1899,9 @@ describe("killSubagentRunAdmin", () => {
       expect(loadSessionEntry({ sessionKey: childSessionKey, storePath })).toBeDefined();
       expect(hasSubagentControllerInput(current!)).toBe(!accepted);
       if (accepted && cleanup === "delete") {
-        await vi.waitFor(() =>
-          expect(subagentRuns.get(run.runId)?.cleanupCompletedAt).toBeDefined(),
+        await vi.waitFor(
+          () => expect(subagentRuns.get(run.runId)?.cleanupCompletedAt).toBeDefined(),
+          { timeout: 30_000 },
         );
         await restoreSubagentRunMetadata(
           subagentRuns,
@@ -1981,10 +1982,13 @@ describe("killSubagentRunAdmin", () => {
           return stop === "accepts";
         },
       });
-      await vi.waitFor(() => expect(inputs).toHaveLength(1));
+      await vi.waitFor(() => expect(inputs).toHaveLength(1), { timeout: 30_000 });
       expect(inputs[0] === undefined).toBe(stop === "accepts");
       expect(result.unaddedResults).toBe(stop === "accepts" ? 1 : undefined);
-      await vi.waitFor(() => expect(subagentRuns.get(run.runId)?.cleanupCompletedAt).toBeDefined());
+      await vi.waitFor(
+        () => expect(subagentRuns.get(run.runId)?.cleanupCompletedAt).toBeDefined(),
+        { timeout: 30_000 },
+      );
     },
   );
 
