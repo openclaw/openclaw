@@ -312,7 +312,9 @@ it("discovers and observes an existing sandbox browser through the session opera
         { sandboxBrowser: { environment: { id: `sandbox:${identity.sessionKey}` } } },
       ]);
       expect(context.logGateway.warn).not.toHaveBeenCalled();
-      await expectObserveRefused("`openclaw sandbox recreate --browser --agent main`");
+      await expectObserveRefused(
+        `\`openclaw sandbox recreate --browser --session ${layout.scopeKey}\``,
+      );
       vi.mocked(context.logGateway.warn).mockClear();
     };
     const bindings = inspect.Ports[`${cfg.browser.noVncPort}/tcp`]!;

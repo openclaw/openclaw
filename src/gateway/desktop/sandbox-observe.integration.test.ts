@@ -154,5 +154,11 @@ it("authenticates single-use observations on the current noVNC port and closes t
       }
       expect((await closed)[0]).toBe(1000);
     }
+    const { containerId, noVncHost } = options.target;
+    const sourceKey = `sandbox:${containerId}:${noVncHost}:${control ? restartedPort : noVncPort}`;
+    expect(registry.isOwnerEpochCurrent(sourceKey, 1)).toBe(true);
+    await registry.stop(sourceKey);
+    // A replaced browser never comes back under this key, so nothing of it may stay.
+    expect(registry.isOwnerEpochCurrent(sourceKey, 1)).toBe(false);
   }
 });

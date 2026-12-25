@@ -48,6 +48,8 @@ type DesktopSessionAcquireRequest = {
   ) => Promise<DesktopSessionAcquireResult>;
   teardown?: () => Promise<void>;
   dispose?: () => Promise<void>;
+  /** For a source key that no later owner reuses: forget its owner claim when the session stops. */
+  singleOwner?: boolean;
 };
 
 type DesktopSessionActivateRequest = Omit<DesktopSessionAcquireRequest, "start">;
@@ -68,6 +70,7 @@ type DesktopSessionEntry = {
   lingerTimer?: ReturnType<typeof setTimeout>;
   teardown?: DesktopSessionAcquireRequest["teardown"];
   dispose?: DesktopSessionAcquireRequest["dispose"];
+  singleOwner?: boolean;
   pendingStreams: Map<string, { stream: Duplex; reservation: { release(): void } }>;
 };
 
@@ -154,6 +157,9 @@ export function createDesktopSessionRegistry() {
         owners.delete(entry);
         if (entries.get(entry.sourceKey) === entry) {
           entries.delete(entry.sourceKey);
+          if (entry.singleOwner) {
+            claimedOwnerEpochs.delete(entry.sourceKey);
+          }
         }
       })
       .then(stopped.resolve, (error: unknown) => {
@@ -221,6 +227,7 @@ export function createDesktopSessionRegistry() {
       observers: new Set(),
       observerReservations: new Set(),
       activities: new Set(),
+      singleOwner: request.singleOwner,
       pendingStreams: new Map(),
     };
     entries.set(request.sourceKey, entry);

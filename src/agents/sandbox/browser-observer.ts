@@ -39,8 +39,13 @@ function describeDockerFailure(causes: unknown[]): string | undefined {
 /** A browser runs, but the browser tool made it for settings that differ from the current ones. */
 export class SandboxBrowserOutdatedError extends SandboxBrowserLookupError {}
 
-function outdatedBrowserError(scope: SandboxConfig["scope"], sessionKey: string) {
-  const recreate = formatSandboxRecreateHint({ browser: true, scope, sessionKey });
+function outdatedBrowserError(scopeKey: string) {
+  // The registry keeps each browser under its scope key, so this selects only this browser.
+  const recreate = formatSandboxRecreateHint({
+    browser: true,
+    scope: "session",
+    sessionKey: scopeKey,
+  });
   return new SandboxBrowserOutdatedError(
     `The running sandbox browser does not match the current sandbox settings, so Desktop cannot show it. To replace it, stop the Gateway, run \`${recreate}\`, and start the Gateway again. Then let the agent open a page and reopen Desktop.`,
   );
@@ -90,7 +95,7 @@ export async function readSandboxBrowserObserverTarget(params: {
     ) {
       return undefined;
     }
-    const outdated = () => outdatedBrowserError(cfg.scope, scopeKey);
+    const outdated = () => outdatedBrowserError(scopeKey);
     const bindings = state.ports?.[`${cfg.browser.noVncPort}/tcp`];
     if (!Array.isArray(bindings) || bindings.length === 0) {
       throw outdated();

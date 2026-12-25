@@ -171,6 +171,7 @@ export async function observeSandboxDesktop(params: {
   const { attachment } = await registry.acquire({
     sourceKey,
     ownerEpoch: 1,
+    singleOwner: true,
     start: async () => ({
       attachment: { kind: "websocket", host: target.noVncHost, port: target.noVncPort },
     }),
