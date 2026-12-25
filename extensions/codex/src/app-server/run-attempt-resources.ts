@@ -658,6 +658,7 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
       sessionKey: contextSessionKey,
       config: params.config,
       autoApproveMcpTools: shouldAutoApproveCodexAppServerApprovals(appServer),
+      deferMcpToolApprovals: decision.deferMcpToolApprovals,
       projectedMcpServers: runtime.bundleMcpThreadConfig.configPatch?.mcp_servers,
       runId: params.runId,
       channelId: hookChannelId,

@@ -714,6 +714,7 @@ export async function runCodexAppServerSideQuestion(
         },
         {
           autoApproveMcpTools,
+          deferMcpToolApprovals: approvalPolicy !== "never" ? true : undefined,
           nativeToolNames,
           projectedMcpServers,
           runId: sideRunParams.runId,

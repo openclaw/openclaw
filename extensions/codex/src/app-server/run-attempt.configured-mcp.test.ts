@@ -1,6 +1,7 @@
 import "./run-attempt.configured-mcp.test-support.js";
 import { getEventListeners } from "node:events";
 import path from "node:path";
+import { invokeNativeHookRelay } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { openFileBackedSessionManagerForTest } from "openclaw/plugin-sdk/agent-runtime-test-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { initializeGlobalHookRunner } from "openclaw/plugin-sdk/hook-runtime";
@@ -30,6 +31,7 @@ import {
   createParams,
   createTestParams,
   createStartedThreadHarness,
+  extractRelayIdFromThreadRequest,
   runCodexAppServerAttempt,
   tempDir,
   userMessage,
@@ -707,12 +709,14 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
   );
 
   it.each([
-    { explicitlyDisabled: true, scheduled: false },
-    { explicitlyDisabled: false, scheduled: false },
-    { explicitlyDisabled: false, scheduled: true },
-  ])(
-    "delegates unverified MCP approvals (native plugins explicitly disabled=$explicitlyDisabled, scheduled=$scheduled)",
-    async ({ explicitlyDisabled, scheduled }) => {
+    { explicitlyDisabled: true, scheduled: false, sandbox: "danger-full-access" },
+    { explicitlyDisabled: false, scheduled: false, sandbox: "danger-full-access" },
+    { explicitlyDisabled: false, scheduled: true, sandbox: "danger-full-access" },
+    { explicitlyDisabled: true, scheduled: false, sandbox: "workspace-write" },
+    { explicitlyDisabled: false, scheduled: true, sandbox: "workspace-write" },
+  ] as const)(
+    "delegates unverified MCP approvals (native plugins explicitly disabled=$explicitlyDisabled, scheduled=$scheduled, sandbox=$sandbox)",
+    async ({ explicitlyDisabled, scheduled, sandbox }) => {
       const params = createMcpParams(scheduled ? ["*"] : undefined);
       if (scheduled || explicitlyDisabled) {
         delete params.config!.mcp!.servers!.fake!.codex;
@@ -733,7 +737,7 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
       });
       const { harness, finish } = await startMcpAttempt(params, {
         pluginConfig: {
-          appServer: { approvalPolicy: "never", sandbox: "danger-full-access" },
+          appServer: { approvalPolicy: "never", sandbox },
           ...(explicitlyDisabled ? { codexPlugins: { enabled: false } } : {}),
         },
       });
@@ -743,6 +747,25 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
             harness.requests.find((request) => request.method === method)?.params,
           ).toMatchObject({ approvalPolicy: { granular: { mcp_elicitations: true } } });
         }
+        const relayId = extractRelayIdFromThreadRequest(
+          harness.requests.find((request) => request.method === "thread/start")?.params,
+        );
+        await expect(
+          invokeNativeHookRelay({
+            provider: "codex",
+            relayId,
+            event: "permission_request",
+            rawPayload: {
+              hook_event_name: "PermissionRequest",
+              session_id: "thread-1",
+              turn_id: "turn-1",
+              tool_name: "mcp__native__show",
+              tool_use_id: "hook-approval",
+              tool_input: {},
+            },
+          }),
+        ).resolves.toEqual({ stdout: "", stderr: "", exitCode: 0 });
+        expect(requestApproval).not.toHaveBeenCalled();
         const requiresUser = !explicitlyDisabled && !scheduled;
         const approval = {
           threadId: "thread-1",
@@ -777,7 +800,9 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
             params: approval,
           }),
         ).resolves.toMatchObject({ action: "accept" });
-        expect(requestApproval).toHaveBeenCalledTimes(requiresUser ? 1 : 0);
+        expect(requestApproval).toHaveBeenCalledTimes(
+          Number(requiresUser) + Number(sandbox === "workspace-write"),
+        );
       } finally {
         await finish();
       }

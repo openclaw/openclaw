@@ -204,6 +204,7 @@ function registerNativeHookRelayInternal(
     params,
     stateDbPath,
     () => partialRegistration !== undefined && relays.get(relayId) === partialRegistration,
+    owner?.deferMcpToolApprovals === true,
   );
   unregisterNativeHookRelay(relayId, undefined, {
     deferListenerCloseMs: NATIVE_HOOK_BRIDGE_REPLACEMENT_RECORD_GRACE_MS,

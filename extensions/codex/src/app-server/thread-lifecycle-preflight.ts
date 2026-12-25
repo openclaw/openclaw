@@ -466,6 +466,7 @@ export async function prepareCodexThreadFinalConfigPatch(
       {
         ...(binding ? { action: "resume", binding } : { action: "start" }),
         ...(nativeModelInputTools ? { nativeModelInputTools } : {}),
+        ...(params.appServer.approvalPolicy !== "never" ? { deferMcpToolApprovals: true } : {}),
       },
       params.client,
     )) ?? { configPatch: undefined, nativeHookRelayGeneration: undefined }

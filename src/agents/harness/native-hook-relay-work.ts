@@ -23,6 +23,7 @@ export function prepareNativeHookRelayMcpPolicy(
   >,
   stateDbPath: string,
   isCurrent: () => boolean,
+  deferMcpToolApprovals: boolean,
 ): Promise<boolean | undefined> {
   const agentId = params.agentId;
   const autoApproveMcpTools = params.autoApproveMcpTools === true;
@@ -42,6 +43,7 @@ export function prepareNativeHookRelayMcpPolicy(
       return undefined;
     }
     return (
+      deferMcpToolApprovals ||
       autoApproveMcpTools ||
       (agentId ? (await loadMcpToolGrants(agentId, { path: stateDbPath })).length > 0 : false) ||
       configuredMcpToolApprovals

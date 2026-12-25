@@ -636,11 +636,17 @@ describe("runCodexAppServerSideQuestion", () => {
     expect(correlate?.(item.server)).toBeUndefined();
   });
 
-  it.each([true, false])(
-    "declines unverified native plugin approvals on a binding saved before native policy (enabled=%s)",
-    async (enabled) => {
+  it.each([
+    { enabled: true, sandbox: "danger-full-access" },
+    { enabled: false, sandbox: "danger-full-access" },
+    { enabled: false, sandbox: "workspace-write" },
+  ] as const)(
+    "declines unverified native plugin approvals on a binding saved before native policy (enabled=$enabled, sandbox=$sandbox)",
+    async ({ enabled, sandbox }) => {
       const { client, turnStarted } = pendingSide();
       const requestApproval = vi.fn(async () => ({ id: "plugin:side-unverified" }));
+      const genericApproval = vi.fn(async () => "allow" as const);
+      nativeHookRelayTesting.setNativeHookRelayPermissionApprovalRequesterForTests(genericApproval);
       const run = runSide(
         {
           hostCapabilities: {
@@ -650,8 +656,9 @@ describe("runCodexAppServerSideQuestion", () => {
           },
         },
         {
+          nativeHookRelay: { enabled: true },
           pluginConfig: {
-            appServer: { mode: "yolo" },
+            appServer: { approvalPolicy: "never", sandbox },
             codexPlugins: {
               enabled,
               plugins: {
@@ -667,9 +674,29 @@ describe("runCodexAppServerSideQuestion", () => {
       );
       await waitForTurn(turnStarted.promise, run);
       try {
-        expect(requestedParams(client, "thread/fork")).toMatchObject({
+        const fork = requestedParams(client, "thread/fork");
+        expect(fork).toMatchObject({
           approvalPolicy: { granular: { mcp_elicitations: true } },
         });
+        const relayId = extractRelayIdFromThreadConfig(
+          (fork as { config?: Record<string, unknown> }).config,
+        );
+        await expect(
+          invokeNativeHookRelay({
+            provider: "codex",
+            relayId,
+            event: "permission_request",
+            rawPayload: {
+              hook_event_name: "PermissionRequest",
+              session_id: "side-thread",
+              turn_id: "turn-1",
+              tool_name: "mcp__calendar-mcp__edit",
+              tool_use_id: "side-hook-approval",
+              tool_input: {},
+            },
+          }),
+        ).resolves.toEqual({ stdout: "", stderr: "", exitCode: 0 });
+        expect(genericApproval).not.toHaveBeenCalled();
         await expect(
           client.handleRequest({
             id: "native-plugin-approval",

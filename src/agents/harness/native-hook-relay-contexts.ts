@@ -193,6 +193,7 @@ export type NativeHookRelayExecutionAdmission = Readonly<{
 
 export type NativeHookRelayOwnerOptions = {
   requireForegroundTurn?: boolean;
+  deferMcpToolApprovals?: true;
   retention?: NativeHookRelayRetention;
   approvalHost?: NativeHookRelayRegistration["approvalHost"];
   executionAdmission?: NativeHookRelayExecutionAdmission;

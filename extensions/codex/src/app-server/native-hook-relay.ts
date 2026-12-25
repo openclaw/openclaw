@@ -172,6 +172,7 @@ export function createCodexNativeHookRelay(params: {
   sessionKey: string | undefined;
   config: EmbeddedRunAttemptParams["config"];
   autoApproveMcpTools?: boolean;
+  deferMcpToolApprovals?: true;
   projectedMcpServers?: Parameters<typeof registerNativeHookRelay>[0]["projectedMcpServers"];
   runId: string;
   channelId?: string;
@@ -254,6 +255,7 @@ export function createCodexNativeHookRelay(params: {
     ...(params.config ? { config: params.config } : {}),
     nativeToolNames: params.nativeToolNames,
     autoApproveMcpTools: params.autoApproveMcpTools,
+    deferMcpToolApprovals: params.deferMcpToolApprovals,
     projectedMcpServers: params.projectedMcpServers,
     runId: params.runId,
     ...(params.channelId ? { channelId: params.channelId } : {}),

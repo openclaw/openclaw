@@ -45,7 +45,7 @@ export type CodexAppServerThreadLifecycleBinding = CodexAppServerThreadBinding &
 export type CodexThreadFinalConfigPatchDecision = (
   | { action: "resume"; binding: CodexAppServerThreadBinding }
   | { action: "start" }
-) & { nativeModelInputTools?: CodexNativeModelInputTools };
+) & { nativeModelInputTools?: CodexNativeModelInputTools; deferMcpToolApprovals?: true };
 
 export type CodexThreadFinalConfigPatchResult = {
   configPatch?: JsonObject;
