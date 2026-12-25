@@ -31,6 +31,8 @@ const BYTE_ORDER_MARK_RE = /^\uFEFF/;
 const FENCE_OPENING_RE = /^(`{3,}|~{3,}).*/;
 const FENCE_CLOSING_RE = /^(`{3,}|~{3,})\s*$/;
 const TOP_LEVEL_INDENT_RE = /^ {0,3}$/;
+const NEXT_FENCE_LINE_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/m;
+const NEXT_LINE_HAS_TEXT_RE = /^[^\S\n]*\n[^\S\n]*\S/;
 const JOINS_PRECEDING_PARAGRAPH_RE =
   /^((?: {0,3}> ?)*) {0,3}(?:(?!1[.)])\d+[.)](?=\s|$)|[-=]+\s*$)/;
 
@@ -51,13 +53,15 @@ export function findMarkdownSplitSpans(markdown: string): MarkdownSplitSpans {
   });
   const listItems: SourceSpan[] = [];
   const nestedFences: MarkdownSplitFence[] = [];
+  const allFencesClose = !scanFenceSpans(markdown).state.open;
   const pending: MarkdownNode[] = [tree];
   for (let node = pending.pop(); node; node = pending.pop()) {
     if (node.type === "listItem") {
       const start = node.position?.start.offset ?? 0;
       listItems.push({ start, end: findContentEnd(markdown, node) });
     }
-    const fence = node.type === "code" ? readNestedFence(markdown, node, lines) : undefined;
+    const fence =
+      node.type === "code" ? readNestedFence(markdown, node, lines, allFencesClose) : undefined;
     if (fence) {
       nestedFences.push(fence);
     }
@@ -119,6 +123,7 @@ function readNestedFence(
   markdown: string,
   node: MarkdownCode,
   lines: Map<number, ContainerLine>,
+  allFencesClose: boolean,
 ): MarkdownSplitFence | undefined {
   const { start, end } = node.position ?? {};
   const line = lines.get(start?.line ?? 0);
@@ -133,7 +138,11 @@ function readNestedFence(
       : FENCE_CLOSING_RE.exec(markdown.slice(lines.get(end?.line ?? 0)?.end, end?.offset));
   const endsWithContainer = !closing?.[1]?.startsWith(marker);
   const isTopLevelIndent = TOP_LEVEL_INDENT_RE.test(markdown.slice(line.start, start?.offset));
-  if (endsWithContainer && isTopLevelIndent && contentEnd < markdown.trimEnd().length) {
+  if (
+    endsWithContainer &&
+    isTopLevelIndent &&
+    closesOutsideList(markdown.slice(contentEnd), marker, allFencesClose)
+  ) {
     return undefined;
   }
   const indent = blankMarkers(line.containers) + " ".repeat(line.ownIndent);
@@ -159,6 +168,17 @@ function readNestedFence(
     endsWithContainer,
     ownIndent,
   };
+}
+
+/**
+ * Replies often leave the list's indent out for the closing line, or for the code too.
+ * The line scan still pairs that line with its fence. If the scan leaves a fence open,
+ * it counts here only when the text goes on right after the list item.
+ */
+function closesOutsideList(rest: string, marker: string, allFencesClose: boolean): boolean {
+  const [, nextMarker = "", info = ""] = NEXT_FENCE_LINE_RE.exec(rest) ?? [];
+  const isClosingLine = nextMarker.startsWith(marker) && !info.trim();
+  return isClosingLine && (allFencesClose || NEXT_LINE_HAS_TEXT_RE.test(rest));
 }
 
 export function continueMarkdownFence(
@@ -203,7 +223,21 @@ export function findListContinuationEdits(
     openItems.map((item) => [markdown.indexOf("\n", item.end) + 1, item]),
   );
   for (const [nextLine, item] of itemByNextLine) {
-    if (nextLine <= start || nextLine >= end) {
+    if (nextLine <= start) {
+      continue;
+    }
+    const fence = findFenceSpanAt(fences, item.end - 1);
+    const closeFence = resolveOpenFenceEnd(fence, start);
+    if (fence && closeFence !== undefined && fence.end > start) {
+      const lastCodeCharacter = fence.end - 1;
+      edits.push({
+        start: lastCodeCharacter,
+        end: fence.end,
+        text: `${markdown.slice(lastCodeCharacter, fence.end)}\n${closeFence}`,
+      });
+      continue;
+    }
+    if (nextLine >= end) {
       continue;
     }
     const edit = edits.find((candidate) => candidate.start === nextLine) ?? {
@@ -213,9 +247,7 @@ export function findListContinuationEdits(
     };
     const lineEnd = markdown.indexOf("\n", nextLine);
     const rest = markdown.slice(edit.end, lineEnd < 0 ? undefined : lineEnd);
-    const separator =
-      resolveOpenFenceEnd(findFenceSpanAt(fences, item.end - 1), start) ??
-      resolveParagraphEnd(`${edit.text}${rest}`);
+    const separator = resolveParagraphEnd(`${edit.text}${rest}`);
     if (separator !== undefined) {
       if (!edits.includes(edit)) {
         edits.push(edit);

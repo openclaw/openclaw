@@ -342,7 +342,8 @@ export function chunkMarkdownText(text: string, limit: number): string[] {
     let fenceToSplit = initialFence;
     if (initialFence) {
       const closeLine = resolveFenceCloseLine(initialFence, start);
-      if (!resolveFenceReopenLine(initialFence, normalizedLimit)) {
+      const nextFence = continueMarkdownFence(initialFence, breakIdx);
+      if (!resolveFenceReopenLine(nextFence, normalizedLimit)) {
         breakIdx = findEnd(start, windowEnd);
         fenceToSplit = undefined;
       } else {
@@ -389,6 +390,12 @@ export function chunkMarkdownText(text: string, limit: number): string[] {
             pickedNewline ? maxIdxIfAlreadyNewline : maxIdxIfNeedNewline,
             pickedNewline ? breakIdx : maxIdxIfNeedNewline,
           );
+          if (!pickedNewline) {
+            breakIdx = findEnd(
+              start,
+              findCodeLineCut(text, start, breakIdx, normalizedLimit, nextFence),
+            );
+          }
           const fenceAtBreak = findFenceSpanAt(spans, breakIdx);
           fenceToSplit =
             fenceAtBreak && fenceAtBreak.start === initialFence.start ? fenceAtBreak : undefined;
@@ -483,6 +490,32 @@ function resolveFenceReopenPrefix(
 /** Prefix for the rest of a cut code line. A bare ">" would take the first space of that rest. */
 function resolveCodePrefix({ containers, indent }: MarkdownSplitFence): string {
   return containers ? indent.replace(/>$/, "> ") : "";
+}
+
+/** Moves a cut in a code line back until neither part of the line can close a fence. */
+function findCodeLineCut(
+  text: string,
+  start: number,
+  end: number,
+  limit: number,
+  fence: MarkdownSplitFence,
+): number {
+  if (/[\r\n]/.test(text.charAt(end))) {
+    return end;
+  }
+  const closingLine = new RegExp(`^(?: {0,3}> ?)*[ \\t]{0,3}${fence.marker}+[ \\t]*(?:\\r?\\n|$)`);
+  const prefix = resolveCodePrefix(fence);
+  const lineStart = start + text.slice(start, end).lastIndexOf("\n") + 1;
+  // Only a line that starts in this message has the indent and quote marks of its containers.
+  const containerPrefix = lineStart > start ? /^[ \t>]*/.exec(text.slice(lineStart, end))?.[0] : "";
+  const codeStart = lineStart + (containerPrefix?.length ?? 0);
+  for (let cut = end; cut > start; cut -= 1) {
+    const parts = [text.slice(codeStart, cut), text.slice(cut, cut + limit)];
+    if (cut === lineStart || !parts.some((part) => closingLine.test(prefix + part))) {
+      return cut;
+    }
+  }
+  return end;
 }
 
 function resolveFenceReopenLine(fence: MarkdownSplitFence, limit: number): string {
