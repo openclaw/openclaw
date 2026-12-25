@@ -44,7 +44,7 @@ import { parseSessionTranscriptTreeEntry } from "./transcript-tree.js";
 
 export const MODEL_CONTEXT_PAYLOAD_BATCH_SIZE = 400;
 const MAX_VERIFIED_PREFIXES = 512;
-const RESET_MODEL_LOOKUP_BATCHES = [1, 4, 16, 64, 256];
+const RESET_REPLY_LOOKUP_BATCHES = [1, 4, 16, 64, 256];
 
 type VerifiedPrefix = {
   token: string;
@@ -211,6 +211,46 @@ export function readCompactedModelContextNavigation(
         ])
         .where("active.session_id", "=", sessionId)
         .orderBy("active.active_position", "asc");
+      const recent = new Map<number, ModelContextNavigationRow>();
+      const hasRecentModel = (candidates: typeof activeRows) => {
+        let offset = 0;
+        for (const size of RESET_REPLY_LOOKUP_BATCHES) {
+          const batch = candidates
+            .where("identity.event_type", "is not", null)
+            .clearOrderBy()
+            .orderBy("active.active_position", "desc")
+            .limit(size)
+            .offset(offset);
+          const sequences = Array.from(
+            iterateSqliteQuerySync(database.db, batch),
+            (row) => row.event_seq,
+          );
+          let found = false;
+          for (const row of readRows(-1, lastSeq, sequences)) {
+            const { entry } = row;
+            recent.set(entry.seq, row);
+            found ||= isModelContextSource(entry) && (kind !== "fork" || entry.type === "message");
+          }
+          if (found || sequences.length < size) {
+            return found;
+          }
+          offset += size;
+        }
+        return false;
+      };
+      // Before any other work, leave a reset without a nearby model reply to the full read.
+      if (
+        boundary.event_type === "reset" &&
+        !hasRecentModel(
+          activeRows
+            .where("active.active_position", ">=", start)
+            .where("active.active_position", "<=", end)
+            .where("active.event_seq", "<", fence?.beforeRawSeq ?? lastSeq + 1),
+        ) &&
+        !hasRecentModel(activeRows.where("active.active_position", "<", start))
+      ) {
+        return undefined;
+      }
       const window = Array.from(
         iterateSqliteQuerySync(
           database.db,
@@ -419,7 +459,14 @@ export function readCompactedModelContextNavigation(
       }
       const rows = new Map([[seq, boundaryRow]]);
       const loadRows = (identities: typeof window) => {
-        for (const batch of chunkItems(identities, MODEL_CONTEXT_PAYLOAD_BATCH_SIZE)) {
+        const missing = identities.filter(({ event_seq }) => {
+          const row = recent.get(event_seq);
+          if (row) {
+            rows.set(event_seq, row);
+          }
+          return !row;
+        });
+        for (const batch of chunkItems(missing, MODEL_CONTEXT_PAYLOAD_BATCH_SIZE)) {
           const sequences = batch.map((row) => row.event_seq);
           for (const row of readRows(-1, lastSeq, sequences)) {
             rows.set(row.entry.seq, row);
@@ -445,40 +492,16 @@ export function readCompactedModelContextNavigation(
           .where("identity.event_type", "is not", null)
           .clearOrderBy()
           .orderBy("active.active_position", "desc");
-        const carry = (row: (typeof window)[number], entry: ContextEntry | undefined) => {
-          const isSource = entry !== undefined && isModelContextSource(entry);
+        for (const row of iterateSqliteQuerySync(database.db, candidates)) {
+          const [candidate] = recent.has(row.event_seq)
+            ? [recent.get(row.event_seq)]
+            : readRows(row.event_seq - 1, row.event_seq);
+          const isSource = candidate !== undefined && isModelContextSource(candidate.entry);
           if (forkTail || isSource) {
             tail.set(row.event_id!, row);
           }
-          return isSource && (!forkTail || isMessage(entry));
-        };
-        if (boundary.event_type === "reset") {
-          // Leave a longer run without a reply to the full read.
-          let offset = 0;
-          let found = false;
-          for (const size of RESET_MODEL_LOOKUP_BATCHES) {
-            const batch = Array.from(
-              iterateSqliteQuerySync(database.db, candidates.limit(size).offset(offset)),
-            );
-            const sequences = batch.map((row) => row.event_seq);
-            const entriesBySeq = new Map(
-              Array.from(readRows(-1, lastSeq, sequences), ({ entry }) => [entry.seq, entry]),
-            );
-            found = batch.some((row) => carry(row, entriesBySeq.get(row.event_seq)));
-            if (found || batch.length < size) {
-              break;
-            }
-            offset += size;
-          }
-          if (!found) {
-            return undefined;
-          }
-        } else {
-          for (const row of iterateSqliteQuerySync(database.db, candidates)) {
-            const [candidate] = readRows(row.event_seq - 1, row.event_seq);
-            if (carry(row, candidate?.entry)) {
-              break;
-            }
+          if (isSource && (!forkTail || isMessage(candidate.entry))) {
+            break;
           }
         }
       }

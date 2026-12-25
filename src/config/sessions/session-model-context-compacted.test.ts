@@ -1333,10 +1333,11 @@ it("skips compacted history for messages and admitted-key seed reads while prese
   }));
 
 it.each([
-  { notices: 200, hasReply: true, maxRows: 600 },
-  { notices: 1000, hasReply: false, maxRows: 1400 },
-])("limits the model lookup across $notices notices before a reset", (scenario) =>
-  withOpenClawTestState({ label: `reset-notices-${scenario.notices}` }, async (state) => {
+  { name: "a reply 200 notices before", notices: 200, hasReply: true, maxRows: 400 },
+  { name: "1000 notices before", notices: 1000, maxRows: 1400 },
+  { name: "1000 notices after", notices: 1000, resetFirst: true, maxRows: 1400 },
+])("limits the model lookup around a reset: $name", (scenario) =>
+  withOpenClawTestState({ label: "reset-notices" }, async (state) => {
     const scope = {
       agentId: "main",
       sessionId: "reset-notices",
@@ -1363,11 +1364,18 @@ it.each([
             }
             message("reply", { role: "assistant", provider: "openai", model: "latest" });
           }
+          const reset = () => add("reset", { type: "reset", reason: "new" });
+          if (scenario.resetFirst) {
+            message("question", { role: "user" });
+            reset();
+          }
           for (let index = 0; index < scenario.notices; index++) {
             const model = "delivery-mirror";
             message(`notice-${index}`, { role: "assistant", provider: "openclaw", model });
           }
-          add("reset", { type: "reset", reason: "new" });
+          if (!scenario.resetFirst) {
+            reset();
+          }
         },
       },
     ]);
