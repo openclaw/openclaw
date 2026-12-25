@@ -18,7 +18,10 @@ import {
   resolveCronOwnerAccountReplacementRefusal,
 } from "../../cron/human-owner.js";
 import { cronPersonalProfileMatchesOwner } from "../../cron/operator-source-retention.js";
-import { cronJobUsesCurrentOwnerAccount } from "../../cron/service/jobs-tool-policy.js";
+import {
+  cronJobUsesCurrentOwnerAccount,
+  isCronReceivingOwnerSource,
+} from "../../cron/service/jobs-tool-policy.js";
 import { resolveCronSessionTargetSessionKey } from "../../cron/session-target.js";
 import { cronUpdateRequiresStreamExecAuthority } from "../../cron/stream-exec-authority.js";
 import type { CronJob, CronJobPatch, CronStoredJob } from "../../cron/types.js";
@@ -184,7 +187,7 @@ export async function prepareCronAccountViewer(options: GatewayRequestHandlerOpt
   }
   const currentSource = (job: CronStoredJob) => {
     try {
-      if (prepared.authority.signal?.aborted || !human.owns(job)) {
+      if (prepared.authority.signal?.aborted) {
         return undefined;
       }
       return captureScheduledOperatorSource({
@@ -241,8 +244,7 @@ export async function prepareCronAccountViewer(options: GatewayRequestHandlerOpt
     needsRecovery: (job: CronStoredJob) =>
       job.operatorSource !== undefined &&
       checked.get(JSON.stringify(job.operatorSource.source.snapshot)) === true,
-    usesCurrentAccount: (job: CronStoredJob) =>
-      cronJobUsesCurrentOwnerAccount(job, currentSource(job)),
+    currentSource,
   };
 }
 
@@ -268,10 +270,14 @@ export function cronViewerAccess(
       (human.supportsOwnAccount && current.ownerTransferPending) ||
       view.pendingOwnerProfileId) &&
     resolveCronJobConfigRevision(current) === view.configRevision;
+  const source = current && currentRevision ? accountViewer?.currentSource(current) : undefined;
+  const canAuthorize = Boolean(
+    current && isCronReceivingOwnerSource(source, human.profileId, current),
+  );
   const ownAccount = human.supportsOwnAccount
     ? {
         canUseOwnAccount: Boolean(
-          eligible && currentRevision && current && !accountViewer?.usesCurrentAccount(current),
+          eligible && canAuthorize && current && !cronJobUsesCurrentOwnerAccount(current, source),
         ),
         ...(current &&
         currentRevision &&
@@ -280,7 +286,7 @@ export function cronViewerAccess(
         !current.openClawIdSuspension
           ? {
               pendingOwnerAuthorization: {
-                canAuthorize: human.canAuthorizeOwnerExecution(current),
+                canAuthorize: canAuthorize && human.canAuthorizeOwnerExecution(current),
               },
             }
           : {}),

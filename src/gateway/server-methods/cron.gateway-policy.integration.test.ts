@@ -1822,6 +1822,73 @@ it("requires owner authorization to change an unsigned script’s executable nam
   });
 });
 
+it("offers account recovery only when the current sign-in can authorize future runs", async () => {
+  await withSharedOwner(async ({ cron, rpc, source, context, stateDir, readJobs }) => {
+    const profileId = expectDefined(
+      profileWriter("unrecoverable-account").authenticatedUserProfile,
+      "owner",
+    ).profileId;
+    const { id } = await cron.add(jobInput, ownedBy(profileId, source));
+    const pending = await cron.add(
+      { ...jobInput, name: "Pending authorization" },
+      ownedBy("gateway-owner", source),
+    );
+    await cron.update(pending.id, { ownerProfileId: profileId });
+    const { client } = await recoveryFixture(stateDir, profileId, {
+      context,
+      config: context.getRuntimeConfig(),
+      scopes: ["operator.read", "operator.write"],
+      sessionKey: "agent:main:unrecoverable-account",
+    });
+    client.internal = {
+      ...client.internal,
+      authenticatedControlUi: true,
+      operatorAccessAuthority: null,
+    };
+    client.connect = { ...client.connect, caps: [GATEWAY_CLIENT_CAPS.CRON_ACCOUNT_ELIGIBILITY] };
+    const expectEligibility = async (canUseOwnAccount: boolean) => {
+      await expect(rpc(client, { id }, "cron.get")).resolves.toMatchObject({ canUseOwnAccount });
+      await expect(rpc(client, { id: pending.id }, "cron.get")).resolves.toMatchObject({
+        pendingOwnerAuthorization: { canAuthorize: canUseOwnAccount },
+      });
+      await expect(rpc(client, { includeDisabled: true }, "cron.list")).resolves.toMatchObject({
+        jobs: expect.arrayContaining([
+          expect.objectContaining({ id, canUseOwnAccount }),
+          expect.objectContaining({
+            id: pending.id,
+            pendingOwnerAuthorization: { canAuthorize: canUseOwnAccount },
+          }),
+        ]),
+      });
+    };
+    await expectEligibility(true);
+    const saved = expectDefined(
+      (await readJobs()).jobs.find((job) => job.id === id),
+      "job",
+    );
+    const recoverable = client.internal;
+    client.internal = {
+      ...recoverable,
+      operatorAccessAuthority: { signal: new AbortController().signal, assertCurrent() {} },
+    };
+    try {
+      await expectEligibility(false);
+      await expect(
+        rpc(client, {
+          id,
+          expectedConfigRevision: resolveCronJobConfigRevision(saved),
+          executionAccount: "self",
+          patch: {},
+        }),
+      ).rejects.toThrow(/authenticated authority|authenticated execution authority/i);
+      expect((await readJobs()).jobs.find((job) => job.id === id)).toEqual(saved);
+    } finally {
+      client.internal = recoverable;
+    }
+    await expectEligibility(true);
+  });
+});
+
 it("offers account recovery only after a member’s saved device sign-in ends", async () => {
   await withSharedOwner(async ({ cron, rpc, source, context, stateDir, readJobs }) => {
     const profileId = expectDefined(
@@ -3954,6 +4021,7 @@ async function sharedCronList(
   context: ReturnType<typeof createPolicyFixture>["context"],
   client: GatewayClient,
   previews: boolean,
+  hasCurrentClientAuthority?: () => boolean,
 ) {
   const respond = vi.fn<RespondFn>();
   const params = { includeDisabled: true, includeDeliveryPreviews: previews };
@@ -3964,6 +4032,7 @@ async function sharedCronList(
       params,
       client,
       context,
+      hasCurrentClientAuthority,
       respond,
       isWebchatConnect: () => false,
     },
@@ -3974,7 +4043,7 @@ async function sharedCronList(
 }
 
 it("negotiates account eligibility independently for each cron reader", async () => {
-  await withSharedOwner(async ({ admin, writer, source, cron, context, call }) => {
+  await withSharedOwner(async ({ admin, writer, source, cron, context, call, rpc }) => {
     const job = await cron.add(jobInput, ownedBy("gateway-owner", source));
     const list = vi.spyOn(cron, "listPage");
     for (const previews of [true, false]) {
@@ -3987,23 +4056,28 @@ it("negotiates account eligibility independently for each cron reader", async ()
               caps: supported ? ["cron-account-eligibility"] : [],
             },
           };
-          const page = await sharedCronList(context, client, previews);
-          const get = await call(client, "cron.get", { id: job.id });
-          expect(get[0], get[2]?.message).toBe(true);
+          const page = await sharedCronList(context, client, previews, () => true);
+          const get = await rpc(client, { id: job.id }, "cron.get");
           expect(page).toMatchObject({ jobs: [{ id: job.id }] });
-          expect(get[1]).toMatchObject({ id: job.id });
+          expect(get).toMatchObject({ id: job.id });
           if (supported) {
             const expected = { canUseOwnAccount: actor === admin };
             expect(page).toMatchObject({ jobs: [expected] });
-            expect(get[1]).toMatchObject(expected);
+            expect(get).toMatchObject(expected);
           } else {
             expect(page).not.toHaveProperty("jobs.0.canUseOwnAccount");
-            expect(get[1]).not.toHaveProperty("canUseOwnAccount");
+            expect(get).not.toHaveProperty("canUseOwnAccount");
           }
         }
       }
     }
     expect(list).toHaveBeenCalledTimes(8);
+    expect(await sharedCronList(context, admin, false)).toMatchObject({
+      jobs: [{ canUseOwnAccount: false }],
+    });
+    expect((await call(admin, "cron.get", { id: job.id }))[1]).toMatchObject({
+      canUseOwnAccount: false,
+    });
     const compact = await call(admin, "cron.list", { compact: true, includeDisabled: true });
     expect(compact[1]).not.toHaveProperty("jobs.0.canUseOwnAccount");
   });
@@ -4391,8 +4465,7 @@ it.each(["enabled", "admin", "paused", "save"] as const)(
         );
         const { id } = job;
         const edit = async (patch: CronJobPatch) => {
-          const response = await call(alice, "cron.update", { id, patch });
-          expect(response[0], response[2]?.message).toBe(true);
+          await rpc(alice, { id, patch });
         };
         const destination = { ownerProfileId: "gateway-owner" };
         const saved = () => expectDefined(cron.getJob(id), "saved");
