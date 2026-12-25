@@ -949,6 +949,24 @@ it("offers Refresh on time when a status read hangs", async () => {
   await shows("Remote access is ready");
 });
 
+it("keeps Refresh when a late reply still isn't ready", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const { request } = open(startingStatus);
+  await shows("Starting remote access");
+  const late = Promise.withResolvers<OpenClawIdStatusResult>();
+  request.mockReturnValueOnce(late.promise);
+  await vi.advanceTimersByTimeAsync(90_000);
+  await waitForSolid(() => expect(refreshButton()).toBeDefined());
+  late.resolve({
+    ...active,
+    status: { state: "on", tunnel: { state: "running", relayOnline: false } },
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  await waitForSolid(() => expect(refreshButton()?.disabled).toBe(false));
+  await click("Refresh");
+  await shows("Remote access is ready");
+});
+
 it("ignores a check that fails after a newer Refresh succeeded", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   const remote = {

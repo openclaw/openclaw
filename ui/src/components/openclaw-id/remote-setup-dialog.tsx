@@ -935,11 +935,8 @@ export function showRemoteSetupDialog(options: Options) {
           return;
         }
         checking = false;
-        if (stalled()) {
-          if (!next || progressKey(next) === lastProgress) {
-            return;
-          }
-          checks = 0;
+        if (stalled() && (!next || progressKey(next) === lastProgress)) {
+          return;
         }
         if (step() === "progress") {
           await run(() => read.then((latest) => reconcile(latest, true)));
