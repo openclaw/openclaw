@@ -427,7 +427,7 @@ describe("llama.cpp provider plugin", () => {
   it.each([
     ["a mutable file", "hf:owner/repo/model.gguf", true],
     ["a branch", "hf:owner/repo/model.gguf#v2", true],
-    ["a repository that picks its own file", `hf:owner/repo#${"c".repeat(40)}`, true],
+    ["a repository that picks its own file", `hf:owner/repo/#${"c".repeat(40)}`, true],
     ["a file at a pinned commit", `hf:owner/repo/model.gguf#${"c".repeat(40)}`, false],
     ["the built-in model", DEFAULT_MODEL, false],
   ])("ties the index to the weights of %s", async (_name, modelPath, tied) => {

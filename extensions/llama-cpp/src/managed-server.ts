@@ -161,7 +161,7 @@ export function isPinnedHuggingFaceFile(source: string): boolean {
     return false;
   }
   const { file, revision } = parseHuggingFaceSource(source);
-  return file !== undefined && /^[a-f\d]{40}$/iu.test(revision);
+  return Boolean(file) && /^[a-f\d]{40}$/iu.test(revision);
 }
 
 async function resolveHuggingFaceArtifact(
