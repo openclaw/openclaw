@@ -110,3 +110,21 @@ it("allows shipped Markdown reference guides", () => {
   paths.push(String.raw`docs\reference\test\docker.md`);
   expect(collectPackedTestCargoErrors(paths)).toStrictEqual([]);
 });
+
+it("allows only the bundled Playwright component-testing button specs", () => {
+  const templates =
+    "node_modules/playwright-core/lib/tools/skills/playwright-component-testing/templates";
+  const react = `${templates}/react/button.spec.ts`;
+  const vue = `${templates}/vue/button.spec.ts`;
+  expect(collectPackedTestCargoErrors([react, vue, vue.replaceAll("/", "\\")])).toEqual([]);
+  for (const path of [
+    `${templates}/react/input.spec.ts`,
+    `${templates}/svelte/button.spec.ts`,
+    react.replace("playwright-core", "other"),
+    "dist/button.spec.ts",
+  ]) {
+    expect(collectPackedTestCargoErrors([path])).toEqual([
+      `npm package must not include test cargo "${path}".`,
+    ]);
+  }
+});

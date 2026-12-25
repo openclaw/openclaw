@@ -83,6 +83,15 @@ function pathContainsPackedTestCargo(packedPath: string): boolean {
   if (normalizedPath.startsWith("docs/") && normalizedPath.endsWith(".md")) {
     return false;
   }
+  // Playwright's bundled component-testing skill uses these specs as starter templates.
+  if (
+    normalizedPath ===
+      "node_modules/playwright-core/lib/tools/skills/playwright-component-testing/templates/react/button.spec.ts" ||
+    normalizedPath ===
+      "node_modules/playwright-core/lib/tools/skills/playwright-component-testing/templates/vue/button.spec.ts"
+  ) {
+    return false;
+  }
   if (PACKED_TEST_CARGO_FILE_RE.test(normalizedPath)) {
     return true;
   }
