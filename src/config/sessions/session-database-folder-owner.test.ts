@@ -2,15 +2,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { expect, it, onTestFinished } from "vitest";
+import { listExistingAgentDatabaseTargets } from "../../infra/session-sqlite-migration-readers.js";
 import {
   closeOpenClawAgentDatabasesForTest,
   openOpenClawAgentDatabase,
-} from "../state/openclaw-agent-db.js";
-import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db-cache.js";
-import { parkForeignAgentFolders } from "./doctor-parked-agent-folder.js";
+} from "../../state/openclaw-agent-db.js";
+import { closeOpenClawStateDatabaseForTest } from "../../state/openclaw-state-db-cache.js";
 
-it("moves a former folder of a configured agent out of agents/", () => {
-  const stateDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-parked-")));
+it("uses the registered owner for a database in a former agent folder", () => {
+  const stateDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-owner-")));
   onTestFinished(() => {
     closeOpenClawAgentDatabasesForTest(stateDir);
     closeOpenClawStateDatabaseForTest();
@@ -21,10 +21,7 @@ it("moves a former folder of a configured agent out of agents/", () => {
   openOpenClawAgentDatabase({ agentId: "scribe", env, path: former });
   closeOpenClawAgentDatabasesForTest(stateDir);
 
-  parkForeignAgentFolders({ agents: { entries: { scribe: {} } } }, env);
-
-  expect(fs.existsSync(former)).toBe(false);
-  expect(
-    fs.existsSync(path.join(stateDir, "parked-agents", "former", "agent", "openclaw-agent.sqlite")),
-  ).toBe(true);
+  expect(listExistingAgentDatabaseTargets({ agents: { entries: { scribe: {} } } }, env)).toEqual([
+    { agentId: "scribe", sqlitePath: former, storePath: former },
+  ]);
 });

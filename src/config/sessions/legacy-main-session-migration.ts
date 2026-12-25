@@ -6,6 +6,8 @@ import { withEngineStoreAdmission } from "../../infra/database-engine/admission-
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import { groupPluginRecords as groupRecords } from "../../plugins/record-groups.js";
 import { normalizeAgentId, normalizeMainKey } from "../../routing/session-key.js";
+import { createAgentDatabaseOwnerLookup } from "../../state/agent-database-path-discovery.js";
+import { listOpenClawRegisteredAgentDatabases } from "../../state/openclaw-agent-db-registry-listing.js";
 import {
   createOpenClawAgentDatabasePathMatcher,
   isSameOpenClawAgentDatabasePath,
@@ -42,6 +44,7 @@ import type {
   SessionComparisonClaim,
 } from "./legacy-main-session-migration.contract.js";
 import { resolveSessionArtifactDirectory, resolveSessionStorePathCore } from "./paths.js";
+import { resolveDatabaseFolderOwner } from "./session-database-folder-owner.js";
 import { resolveSqliteTargetFromSessionStorePath } from "./session-sqlite-target.js";
 import { selectSessionStoreMaintenanceTargets } from "./targets-maintenance.js";
 import {
@@ -156,6 +159,9 @@ function resolvePhysicalStores(params: {
       return [];
     }
   });
+  const ownerForPath = createAgentDatabaseOwnerLookup(
+    listOpenClawRegisteredAgentDatabases({ env: params.env }),
+  );
   for (const { target, resolved } of selectSessionStoreMaintenanceTargets(candidates, {
     ...params,
     onExcluded:
@@ -173,9 +179,19 @@ function resolvePhysicalStores(params: {
       ) {
         jsonPaths.add(path.resolve(target.storePath));
       }
+      const folderAgentId = normalizeAgentId(resolved.agentId ?? target.agentId);
+      const databaseAgentId = resolveDatabaseFolderOwner(
+        params.cfg,
+        folderAgentId,
+        resolved.path,
+        ownerForPath,
+      );
+      if (!databaseAgentId) {
+        continue;
+      }
       const physical: PhysicalStore = {
-        databaseAgentId: normalizeAgentId(resolved.agentId ?? target.agentId),
-        ownerStorePath: target.storePath,
+        databaseAgentId,
+        ownerStorePath: databaseAgentId === folderAgentId ? target.storePath : resolved.path,
         path: resolved.path,
       };
       resolvePhysicalPathIdentity(physical.path);
