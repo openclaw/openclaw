@@ -312,8 +312,6 @@ export type RelaySession = {
   toolResultEpoch: number;
   speech: RelaySpeechQueue;
   steeredReplies: Map<string, SteeredReplies>;
-  /** Replies already heard, by the active run whose closing message may repeat them. */
-  heardReplies: Map<string, string[]>;
   voiceConfig?: OpenClawConfig;
   voiceSessionSource?: ClientVoiceSessionSource;
   voiceSessionCreated: boolean;

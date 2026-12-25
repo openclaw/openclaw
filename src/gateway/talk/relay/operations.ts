@@ -32,7 +32,6 @@ import {
 import { createRelayAgentRunRegistration } from "./agent-consult.js";
 import { scheduleRelayCancellationDeadline } from "./cancellation-deadline.js";
 import {
-  buildAlreadyDeliveredToolResult,
   submitForcedTalkRealtimeRelayToolResult,
   submitRelayAgentControlProviderResults,
 } from "./forced-consults.js";
@@ -56,12 +55,7 @@ import {
   retireRelayAgentRuns,
   type RelaySession,
 } from "./state.js";
-import {
-  currentSteeredReplies,
-  removeHeardReplies,
-  silentResultOptions,
-  SteeredReplyFollower,
-} from "./steered-reply.js";
+import { currentSteeredReplies, SteeredReplyFollower } from "./steered-reply.js";
 import {
   captureRelayVoiceSessionSource,
   closeRelayVoiceSession,
@@ -324,7 +318,7 @@ export function submitTalkRealtimeRelayToolResult(
   if (
     params.options?.willContinue === true ||
     session.toolCalls.hasCancelled(params.callId) ||
-    (followers.length === 0 && !session.speech.hasEntries && session.heardReplies.size === 0)
+    (followers.length === 0 && !session.speech.hasEntries)
   ) {
     return submitRelayToolResult(session, params);
   }
@@ -332,33 +326,13 @@ export function submitTalkRealtimeRelayToolResult(
     session.speech.enqueue({
       owner: session,
       run: () => {
-        const closing = withoutHeardReplies(session, params);
-        if (closing.options?.suppressResponse !== true) {
+        if (params.options?.suppressResponse !== true) {
           session.speech.noteResponseExpected();
         }
-        return [submitRelayToolResult(session, closing)];
+        return [submitRelayToolResult(session, params)];
       },
     });
   }
-}
-
-function withoutHeardReplies(session: RelaySession, params: RelayToolResult): RelayToolResult {
-  const runId = session.activeAgentToolCalls.get(params.callId)?.run.runId;
-  const heard = runId ? session.heardReplies.get(runId) : undefined;
-  if (!runId || !heard) {
-    return params;
-  }
-  session.heardReplies.delete(runId);
-  const result = removeHeardReplies(params.result, heard);
-  if (result !== undefined) {
-    return { ...params, result };
-  }
-  const options = silentResultOptions(session, params.callId);
-  return {
-    callId: params.callId,
-    result: buildAlreadyDeliveredToolResult(),
-    ...(options ? { options } : {}),
-  };
 }
 
 /** Speaks the answer to a consult that was steered into an active run from that run's output. */

@@ -673,7 +673,6 @@ export function createTalkRealtimeRelaySession(
     toolResultEpoch: 0,
     speech,
     steeredReplies: new Map(),
-    heardReplies: new Map(),
     ...(params.cfg ? { voiceConfig: params.cfg } : {}),
     voiceSessionCreated: false,
     voiceTranscriptSeq: 0,

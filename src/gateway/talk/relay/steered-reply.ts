@@ -1,4 +1,3 @@
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   buildAgentRunTerminalOutcome,
   classifyAgentRunTerminalOutcome,
@@ -171,12 +170,6 @@ export class SteeredReplyFollower implements SteeredReplies {
         }
         return this.deliver(texts.join("\n\n"), callIds);
       },
-      onHeard: () => {
-        if (this.closingSpokenByCaller && text.length <= FORCED_CONSULT_RESULT_MAX_CHARS) {
-          const heard = this.session.heardReplies.get(this.runId) ?? [];
-          this.session.heardReplies.set(this.runId, [...heard, ...texts]);
-        }
-      },
     });
   }
 
@@ -245,35 +238,14 @@ export class SteeredReplyFollower implements SteeredReplies {
   }
 
   private settle(callId: string, result: unknown, silent = false): void | Promise<void> {
-    const options = silentResultOptions(this.session, callId);
+    const isForced = this.session.harness.forcedConsults
+      .handles()
+      .some((handle) => handle.id === callId);
+    const options = isForced
+      ? { suppressResponse: true }
+      : suppressedToolResultOptions(this.session);
     return this.submit({ callId, result, ...(silent && options ? { options } : {}) });
   }
-}
-
-export function silentResultOptions(
-  session: RelaySession,
-  callId: string,
-): RealtimeVoiceToolResultOptions | undefined {
-  const isForced = session.harness.forcedConsults.handles().some((handle) => handle.id === callId);
-  return isForced ? { suppressResponse: true } : suppressedToolResultOptions(session);
-}
-
-/** Leaves replies the user already heard out of a closing message; undefined if nothing is left. */
-export function removeHeardReplies(result: unknown, heard: readonly string[]): unknown {
-  if (typeof result === "string") {
-    let text = `\n\n${result.trim()}\n\n`;
-    for (const reply of heard) {
-      text = text.replace(`\n\n${reply}\n\n`, () => "\n\n");
-    }
-    return text.trim() || undefined;
-  }
-  const record = asOptionalRecord(result);
-  const field = ["result", "text"].find((name) => typeof record?.[name] === "string");
-  if (!field) {
-    return result;
-  }
-  const text = removeHeardReplies(record?.[field], heard);
-  return text === undefined ? undefined : { ...record, [field]: text };
 }
 
 /** Current followers; ones retired by a cancelled turn or continuity reset are removed. */
