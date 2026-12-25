@@ -94,15 +94,14 @@ export class SessionManagerNavigation extends SessionEntryNavigation<SessionEntr
 
   protected override normalizeEntryParent(entry: SessionEntry): SessionEntry {
     let normalized = super.normalizeEntryParent(entry);
+    if (normalized.type !== "compaction" && normalized.type !== "reset") {
+      return normalized;
+    }
     const boundedFirstKept = this.boundedFirstKeptById.get(normalized.id)?.entryId;
-    if (
-      boundedFirstKept !== undefined &&
-      (normalized.type === "compaction" || normalized.type === "reset")
-    ) {
+    if (boundedFirstKept !== undefined) {
       normalized = { ...normalized, firstKeptEntryId: boundedFirstKept };
     }
     if (
-      (normalized.type === "compaction" || normalized.type === "reset") &&
       normalized.firstKeptEntryId !== undefined &&
       !this.byId.has(normalized.firstKeptEntryId) &&
       this.opaqueParentsById.has(normalized.firstKeptEntryId)

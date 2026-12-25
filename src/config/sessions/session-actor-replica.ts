@@ -53,7 +53,7 @@ import { sameSessionTranscriptContextVersion } from "./session-transcript-contex
 import type { SessionTranscriptProjectionReceipt } from "./session-transcript-projection-facts.types.js";
 
 const MAX_SNAPSHOTS = 128;
-const MAX_BYTES = 8 * 1024 * 1024;
+const MAX_BYTES = 64 * 1024 * 1024;
 
 const transcriptSizes = new WeakMap<object, number>();
 
