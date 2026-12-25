@@ -2005,6 +2005,12 @@ describe("shared chat history transient recovery", () => {
     "paged",
     "cursor replacement",
     "cursor correction",
+    "manual replacement",
+    "manual correction",
+    "manual omission",
+    "manual paged replacement",
+    "manual paged omission",
+    "manual repeated",
     "local correction",
     "paged cursor replacement",
     "paged cursor omission",
@@ -2031,15 +2037,21 @@ describe("shared chat history transient recovery", () => {
     const prefix = [prompt("Pier?", 1), answer("pier", 2, "North pier", "pier-run")];
     const friday = prompt("Friday", 3);
     const live = answer("ferry-answer", 4, "7:30", "travel-update");
-    const corrected = kind === "cursor correction" || kind === "local correction";
+    const manual = kind.startsWith("manual ");
+    const corrected =
+      kind === "cursor correction" || kind === "local correction" || kind === "manual correction";
     const weekend = [
       prompt("Saturday", 3),
       answer("weekend-answer", 4, "8:15", corrected ? "travel-update" : "weekend"),
     ];
     state.chatMessages = [...prefix, friday];
     state.chatRunId = "travel-update";
-    const pagedCursor = kind === "paged cursor replacement" || kind === "paged cursor omission";
-    const cursor = kind === "cursor replacement" || kind === "cursor correction" || pagedCursor;
+    const pagedCursor =
+      kind === "paged cursor replacement" ||
+      kind === "paged cursor omission" ||
+      kind.startsWith("manual paged ");
+    const cursor =
+      manual || kind === "cursor replacement" || kind === "cursor correction" || pagedCursor;
     const local = kind === "local correction";
     if (cursor) {
       setChatHistoryCursor(state, "old");
@@ -2078,12 +2090,34 @@ describe("shared chat history transient recovery", () => {
     if (kind === "changed branch") {
       state.chatDisplayedLeafEntryId = "another";
     }
+    const retry = () => loadChatHistory(state, { deferBranches: true });
+    if (kind === "manual repeated") {
+      const superseded = history().at(-1)!;
+      const failed = retry();
+      const next = history().at(-1)!;
+      expect(next.params.cursor).toBeUndefined();
+      expect(next.id).not.toBe(superseded.id);
+      reply(superseded.id, []);
+      await vi.advanceTimersByTimeAsync(31_000);
+      expect(state.client?.connected).toBe(true);
+      expect(getChatHistoryLoadState(state).phase).toBe("in-flight");
+      expect(history()).toHaveLength(5);
+      reply(next.id, []);
+      await vi.advanceTimersByTimeAsync(29_000);
+      await failed;
+      expect(state.client?.connected).toBe(true);
+      expect(getChatHistoryLoadState(state)).toMatchObject({ phase: "failed", retryable: true });
+    }
+    const manualRead = manual ? retry() : undefined;
     const target = history().at(-1)!;
     expect(target.params).toMatchObject({ limit: 80 });
     expect(target.params).not.toHaveProperty("cursor");
-    const pagedOmission = kind === "paged omission" || kind === "paged cursor omission";
+    const pagedOmission =
+      kind === "paged omission" ||
+      kind === "paged cursor omission" ||
+      kind === "manual paged omission";
     const paged = pagedCursor || kind === "paged" || kind === "ordinary partial" || pagedOmission;
-    const omitted = kind === "omitted";
+    const omitted = kind === "omitted" || kind === "manual omission";
     const messages = pagedOmission
       ? [friday]
       : paged
@@ -2114,6 +2148,7 @@ describe("shared chat history transient recovery", () => {
     );
     await vi.advanceTimersByTimeAsync(0);
     await vi.dynamicImportSettled();
+    await manualRead;
     await loading;
     const ignored = [
       "unsettled",
@@ -2124,7 +2159,9 @@ describe("shared chat history transient recovery", () => {
       "other active run",
       "changed branch",
     ].includes(kind);
-    expect(state.chatMessages).toEqual(ignored || omitted ? original : messages);
+    expect(state.chatMessages).toEqual(
+      ignored || omitted || kind === "manual paged omission" ? original : messages,
+    );
     if (unsettled) {
       expect(getChatHistoryLoadState(state).phase).toBe("failed");
       expect(state.chatRunId).toBe("travel-update");
@@ -2132,13 +2169,19 @@ describe("shared chat history transient recovery", () => {
     expect(state.chatHistoryCursor?.cursor).toBe(
       ignored ? (cursor ? "old" : undefined) : "updated",
     );
-    if (pagedCursor || corrected) {
+    if (manual || pagedCursor || corrected) {
       expect(getChatHistoryLoadState(state).phase).toBe(ignored ? "failed" : "committed");
     }
     if (kind === "paged" || kind === "paged cursor replacement") {
       expect(state.chatHistoryPagination).toMatchObject({ hasMore: true, olderCursor: "older" });
     }
-    expect(history()).toHaveLength(1 + Number(cursor) + Number(!immediate));
+    expect(history()).toHaveLength(
+      1 +
+        Number(cursor) +
+        Number(!immediate) +
+        Number(manual) +
+        (kind === "manual repeated" ? 2 : 0),
+    );
     expect(reads().some(({ method }) => method === "chat.send")).toBe(false);
   });
 

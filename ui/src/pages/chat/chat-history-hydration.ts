@@ -89,6 +89,7 @@ type RejectedCursor = {
   client: NonNullable<ChatState["client"]>;
   connectionEpoch: number;
   projection: ReturnType<typeof getChatSessionProjection>;
+  runId?: string;
   failure?: Extract<ReturnType<typeof chatHistoryRequests>["historyLoad"], { phase: "failed" }>;
 };
 const rejectedCursors = new WeakMap<NonNullable<ChatState["chatHistoryCursor"]>, RejectedCursor>();
@@ -385,6 +386,7 @@ export async function hydrateChatHistory(
   let retainedHistory: ChatHistoryRecovery | undefined;
   let rejection: RejectedCursor | undefined;
   let beforeReset = recovered?.beforeReset;
+  let resetRunId = turn?.runId;
   let beforeCursorRead = recovered?.beforeCursorRead;
   let continuation: Promise<void> | undefined;
   let waiting: typeof requests.historyLoad;
@@ -523,6 +525,7 @@ export async function hydrateChatHistory(
       rejection = prior;
       if (retry && prior.failure === retry) {
         beforeReset ??= prior.projection;
+        resetRunId = prior.runId;
         cursor = undefined;
       }
     }
@@ -565,7 +568,7 @@ export async function hydrateChatHistory(
       delete requests.sendTarget;
       beforeReset = rejection?.projection ?? beforeCursorRead;
       if (!rejection && receipt && beforeReset) {
-        rejection = { client, connectionEpoch, projection: beforeReset };
+        rejection = { client, connectionEpoch, projection: beforeReset, runId: resetRunId };
         rejectedCursors.set(receipt, rejection);
       }
       if (!resumedLookup && !inputSnapshot.view?.ownOnly) {
@@ -839,11 +842,11 @@ export async function hydrateChatHistory(
     state.chatSubmissions?.observeInitialSession(sessionKey, client, nextSessionId);
     const visible = held?.visibility() ?? isVisibleChatHistoryMessage;
     const displayed =
-      turn && resetBoundary ? completedReply(previousMessages, turn.runId) : undefined;
+      resetRunId && resetBoundary ? completedReply(previousMessages, resetRunId) : undefined;
     const adoptsFinal =
-      turn &&
+      resetRunId &&
       displayed &&
-      (hasCompletedReply(messages, turn.runId) ||
+      (hasCompletedReply(messages, resetRunId) ||
         replacesPersistedReply(visibleMessages, displayed) ||
         (held?.replacesPrompt() && completedReply(visibleMessages)));
     const historyProjection = reduceChatSessionProjection(
