@@ -23,6 +23,7 @@ import type {
 import { distroboxTestEnv, setHostUserRuntime } from "../../test-utils/container-host-fs.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
+import { quoteCliArg } from "../quote-cli-arg.js";
 import { runNodeDaemonInstall, runNodeDaemonLifecycle, runNodeDaemonStatus } from "./daemon.js";
 
 const TLS_FINGERPRINT = "ab".repeat(32);
@@ -480,13 +481,20 @@ describe("runNodeDaemonInstall", () => {
     service?: Record<string, string>;
     shell?: Record<string, string>;
     stops?: boolean;
+    keep?: string;
     force?: boolean;
   }>([
-    { name: "stops when only the shell has a home", shell: { OPENCLAW_HOME: "b" }, stops: true },
+    {
+      name: "stops when only the shell has a home",
+      shell: { OPENCLAW_HOME: "b" },
+      stops: true,
+      keep: "unset OPENCLAW_HOME in this shell",
+    },
     {
       name: "stops when only the service has a home",
       service: { OPENCLAW_HOME: "b" },
       stops: true,
+      keep: `set OPENCLAW_HOME=${quoteCliArg(path.resolve("b"))} in this shell`,
     },
     { name: "accepts the default home written out", shell: { OPENCLAW_HOME: "a" }, stops: false },
     {
@@ -500,7 +508,7 @@ describe("runNodeDaemonInstall", () => {
       shell: { OPENCLAW_HOME: "b" },
       force: false,
     },
-  ])("on reinstall $name", async ({ shell, service, stops, force = true }) => {
+  ])("on reinstall $name", async ({ shell, service, stops, keep, force = true }) => {
     const env = (values: Record<string, string> = {}): Record<string, string> =>
       Object.fromEntries(
         Object.entries({ HOME: "a", ...values }).map(([key, value]) => [key, path.resolve(value)]),
@@ -522,6 +530,7 @@ describe("runNodeDaemonInstall", () => {
       const message = mocks.runtime.error.mock.calls.join("\n");
       expect(message).toContain(path.resolve("a", ".openclaw"));
       expect(message).toContain(path.resolve("b", ".openclaw"));
+      expect(mocks.runtime.log.mock.calls.join("\n")).toContain(keep);
     }
   });
 

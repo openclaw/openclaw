@@ -108,7 +108,7 @@ it.skipIf(process.platform === "win32")(
         ok: true,
         result: "installed",
         message: expect.stringContaining(
-          "npx -y openclaw@latest --profile npx-test node install --force",
+          `Update this node: OPENCLAW_HOME=${home} OPENCLAW_STATE_DIR=${state} npx -y openclaw@latest --profile npx-test node install --force`,
         ),
       }),
     );

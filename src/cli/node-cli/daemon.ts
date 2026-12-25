@@ -97,6 +97,16 @@ function renderNodeServiceStartHints(): string[] {
   });
 }
 
+function formatNodeStateSelectors(
+  env: Record<string, string | undefined> | undefined,
+  stateDir: string,
+): string[] {
+  return [
+    ...(env?.OPENCLAW_HOME ? [`OPENCLAW_HOME=${quoteCliArg(env.OPENCLAW_HOME)}`] : []),
+    ...(env?.OPENCLAW_STATE_DIR ? [`OPENCLAW_STATE_DIR=${quoteCliArg(stateDir)}`] : []),
+  ];
+}
+
 export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
   const { json, stdout, warnings, warn, emit, emitMessage, fail } =
     createDaemonInstallActionContext(opts.json);
@@ -238,9 +248,21 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     existingManagedCommand &&
     normalizePathForComparison(serviceState) !== normalizePathForComparison(shellState)
   ) {
+    const installedEnv = existingManagedCommand.environment;
+    const keep = [
+      ...formatNodeStateSelectors(installedEnv, serviceState).map((value) => `set ${value}`),
+      ...["OPENCLAW_HOME", "OPENCLAW_STATE_DIR"]
+        .filter((key) => process.env[key] && !installedEnv?.[key])
+        .map((key) => `unset ${key}`),
+    ];
     fail(
       `The node service uses the pairing in ${serviceState}, but this shell uses ${shellState}. The service was not changed.`,
       [
+        ...(keep.length
+          ? [
+              `To keep the current pairing, ${keep.join(" and ")} in this shell. Then reinstall the node.`,
+            ]
+          : []),
         `To use ${shellState} instead, pair a node from this shell if it has none. If the Gateway uses Cloudflare Access, set its variables in this shell. Then run ${formatCliCommand("openclaw node uninstall")}. Once that succeeds, run ${formatCliCommand("openclaw node install")}.`,
       ],
     );
@@ -336,11 +358,17 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
       installed: existingManagedCommand,
     });
   }
+  const updateSelectors =
+    process.platform === "win32" ? [] : formatNodeStateSelectors(environment, shellState);
+  const updateCommand = formatCliCommand("openclaw node install --force", installEnv).replace(
+    "openclaw",
+    "npx -y openclaw@latest",
+  );
   const installationMessage = [
     `OpenClaw ${VERSION}`,
     `Runtime: ${runtime} (${programArguments[0]})`,
     `Service command: ${programArguments.map(quoteCliArg).join(" ")}`,
-    `Update this node: ${formatCliCommand("openclaw node install --force", installEnv).replace("openclaw", "npx -y openclaw@latest")}`,
+    `Update this node: ${[...updateSelectors, updateCommand].join(" ")}`,
   ].join("\n");
 
   if (!json) {

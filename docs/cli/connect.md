@@ -80,7 +80,7 @@ npx openclaw connect https://gateway.example/j/<shortcode> --service
 
 The node pairs first and is then installed as a user service. Check it with [`openclaw node status`](/cli/node#service-background).
 
-With `npx`, OpenClaw is installed under the node's state directory. To update it later, run this on the node machine with the same profile and state directory:
+With `npx`, OpenClaw is installed under the node's state directory. To update it later, run this on the node machine with the same profile, `OPENCLAW_HOME`, and `OPENCLAW_STATE_DIR`:
 
 ```bash
 npx -y openclaw@latest node install --force
