@@ -16,7 +16,6 @@ import {
 import { createModelCatalogSnapshotView } from "./model-catalog-view.js";
 import type { ModelFallbackResultClassifier } from "./model-fallback-attempt.js";
 import { resolveModelCandidateChain } from "./model-fallback-candidates.js";
-import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 import { materializePreparedModelCatalogOwner } from "./prepared-model-catalog.js";
 import {
   getPreparedModelRuntimeAuthStore,
@@ -35,6 +34,7 @@ export type UtilityCompletionAttempt = Pick<
 function resolveUtilityCompletionForAgent(
   params: Parameters<typeof resolveSimpleCompletionSelectionForAgent>[0] & {
     preferredProfile?: string;
+    sessionPrimary?: Parameters<typeof resolveAutomaticUtilityRuntimeOverride>[0]["sessionPrimary"];
   },
 ) {
   const selection = resolveSimpleCompletionSelectionForAgent(params);
@@ -60,7 +60,6 @@ function resolveUtilityCompletionForAgent(
     : undefined;
   return {
     config: params.cfg,
-    ...(params.sessionPrimary ? { sessionPrimary: params.sessionPrimary } : {}),
     provider: selection.provider,
     model: selection.modelId,
     authProfileId: selection.profileId ?? params.preferredProfile,
@@ -73,28 +72,9 @@ function resolveUtilityCompletionForAgent(
   };
 }
 
-type SessionPrimary = Parameters<
-  typeof resolveSimpleCompletionSelectionForAgent
->[0]["sessionPrimary"];
-
-function inheritedUtilityProfile(
-  provider: string,
-  requested: { provider: string; authProfileId?: string },
-  session?: SessionPrimary,
-) {
-  if (session?.primaryProvider === provider) {
-    const profile = splitTrailingAuthProfile(session.primaryModelRef).profile;
-    if (profile) {
-      return profile;
-    }
-  }
-  return provider === requested.provider ? requested.authProfileId : undefined;
-}
-
 export async function runUtilityCompletion(
   params: Parameters<typeof runIsolatedCompletion>[0] & {
     useUtilityModel?: boolean;
-    sessionPrimary?: SessionPrimary;
     onAttempt?: (attempt: UtilityCompletionAttempt) => void;
     classifyResult?: ModelFallbackResultClassifier<
       Awaited<ReturnType<typeof runIsolatedCompletion>>
@@ -102,7 +82,7 @@ export async function runUtilityCompletion(
   },
   run?: typeof runIsolatedCompletion,
 ) {
-  const { onAttempt, classifyResult, sessionPrimary, ...request } = params;
+  const { onAttempt, classifyResult, ...request } = params;
   const complete = run ?? (await import("./isolated-completion.js")).runIsolatedCompletion;
   const attempt = (candidate: Parameters<typeof runIsolatedCompletion>[0]) => {
     onAttempt?.(candidate);
@@ -164,7 +144,7 @@ export async function runUtilityCompletion(
           ? {
               authProfileId:
                 options.configuredFallbackProfileId ??
-                inheritedUtilityProfile(provider, params, sessionPrimary),
+                (provider === params.provider ? params.authProfileId : undefined),
               agentHarnessRuntimeOverride: undefined,
             }
           : {}),
@@ -312,10 +292,8 @@ export async function hasAvailableUtilityCompletionAuth(
         ...params,
         ...candidate,
         authProfileId:
-          candidate.routeOrigin === "requested"
-            ? params.authProfileId
-            : (candidate.configuredFallbackProfileId ??
-              inheritedUtilityProfile(candidate.provider, params, params.sessionPrimary)),
+          candidate.configuredFallbackProfileId ??
+          (candidate.provider === params.provider ? params.authProfileId : undefined),
         agentHarnessRuntimeOverride: index === 0 ? params.agentHarnessRuntimeOverride : undefined,
       };
       if (await resolveUtilityCompletionRuntimeForAgent(runtimeParams, prepared)) {

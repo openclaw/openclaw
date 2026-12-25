@@ -9,8 +9,6 @@ import { ACTIVITY_SUMMARY_FORMAT_REVISION } from "../config/sessions/activity-su
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
-import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { createSessionActivitySummaries } from "./session-activity-summaries.js";
 import * as source from "./session-activity-summary-source.js";
@@ -19,47 +17,10 @@ import {
   seedProjectionRow,
   withSessionRowProjectionState,
 } from "./session-row-projection.test-support.js";
-import { prepareSessionUtilityRoute } from "./session-utility-route.js";
 
 afterEach(() => {
   clearRuntimeConfigSnapshot();
   vi.restoreAllMocks();
-});
-
-it("shares inherited routes in the published generation across parent account changes", () => {
-  const cfg = {
-    agents: { defaults: { model: "other/main", utilityModel: { fallbacks: ["fixture/small"] } } },
-  };
-  setRuntimeConfigSnapshot(cfg);
-  const metadataSnapshot = createPluginMetadataSnapshotFixture({
-    plugins: [
-      {
-        id: "fixture",
-        modelCatalog: { providers: { fixture: { defaultUtilityModel: "stale", models: [] } } },
-      },
-    ],
-  });
-  const reads = vi.spyOn(preparedCatalog, "getPublishedPreparedModelCatalogOwnerSnapshot");
-  const parent = {
-    sessionId: "p",
-    updatedAt: 1,
-    providerOverride: "fixture",
-    modelOverride: "chat",
-    authProfileOverride: "work",
-  };
-  const select = () =>
-    prepareSessionUtilityRoute(
-      cfg,
-      "main",
-      { parentSessionKey: "agent:main:parent" },
-      { readSourceEntry: () => parent },
-    ).ref;
-  withPluginRuntimeGenerationScope({ metadataSnapshot }, () => {
-    expect(select()).toBe("fixture/small");
-    parent.authProfileOverride = "personal";
-    expect(select()).toBe("fixture/small");
-    expect(reads).toHaveBeenCalledTimes(1);
-  });
 });
 
 it("shares each published utility route across observer events, recap admission, and resident rows", () =>

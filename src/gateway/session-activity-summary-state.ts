@@ -126,11 +126,7 @@ export function projectSessionActivitySummary(
       ? runtime
       : undefined;
   const enabled =
-    params.enabled ??
-    Boolean(
-      prepareSessionUtilityRoute(params.cfg, params.agentId, entry, { sessionKey: canonicalKey })
-        .ref,
-    );
+    params.enabled ?? Boolean(prepareSessionUtilityRoute(params.cfg, params.agentId, entry).ref);
   const watermark = params.watermark;
   const fresh =
     summary &&

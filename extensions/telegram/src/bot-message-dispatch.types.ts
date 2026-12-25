@@ -151,11 +151,6 @@ export type TelegramDeliveryStateSlice = {
   transcriptMirrorSequence: number;
   transcriptMirrorTurnId: string;
   transcriptMirrorRunId?: string;
-  topicLabel?: {
-    sessionKey: string;
-    prompt: string;
-    entry?: SessionEntry | Promise<SessionEntry | undefined>;
-  };
   restartResumeTarget?: PreparedAgentRunStart["transcriptStart"];
   implicitQuoteReplyTargetId: string | undefined;
   currentMessageIdForQuoteReply: string | undefined;

@@ -39,7 +39,7 @@ export function createSessionObserverCompletion(params: {
       assertCurrent: () => undefined,
     });
     try {
-      const prepared = await owner.prepare(entry, state.sessionKey);
+      const prepared = await owner.prepare(entry);
       const reason = prepared.refused?.reason;
       if (reason === "agent-denied" || reason === "role-policy") {
         throw new SessionObserverOwnerRefusal(reason);

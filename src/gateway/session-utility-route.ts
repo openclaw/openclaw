@@ -1,13 +1,10 @@
+import { resolveNativeModelPrimary } from "../agents/agent-scope.js";
+import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
 import { runOutsidePreparedModelRuntimePluginGenerationScope } from "../agents/prepared-model-runtime-generation-scope.js";
 import { getPreparedModelFactsRevision } from "../agents/prepared-model-runtime.publication-events.js";
-import {
-  resolveSessionUtilityPrimary,
-  type SessionPrimary,
-} from "../agents/session-utility-primary.js";
+import { resolveSessionModelRef } from "../agents/session-model-ref.js";
 import { resolveUtilityModelRefForAgent } from "../agents/utility-model.js";
-import { resolveSessionParentSessionKey } from "../channels/plugins/session-conversation.js";
 import { runtimeConfigPublication } from "../config/runtime-config-publication.js";
-import { resolveSessionAuthProfileOverrideSource } from "../config/sessions/auth-profile-override-provenance.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { LruCache } from "../infra/lru-cache.js";
@@ -26,36 +23,32 @@ export const inPublishedSessionUtilityScope = <T>(run: () => T) =>
 
 export function projectSessionUtilitySelection(entry: SessionEntry) {
   return {
-    parentSessionKey: entry.parentSessionKey,
     providerOverride: entry.providerOverride,
     modelOverride: entry.modelOverride,
-    modelSelectionLocked: entry.modelSelectionLocked,
     modelOverrideSource: entry.modelOverrideSource,
     modelOverrideRouteResolution: entry.modelOverrideRouteResolution,
     modelOverrideFallbackOriginProvider: entry.modelOverrideFallbackOriginProvider,
     modelOverrideFallbackOriginModel: entry.modelOverrideFallbackOriginModel,
     authProfileOverride: entry.authProfileOverride,
-    authProfileOverrideSource: resolveSessionAuthProfileOverrideSource(entry),
   };
 }
 
 type SessionSelection = Partial<ReturnType<typeof projectSessionUtilitySelection>>;
+type SessionPrimary = ReturnType<typeof resolveSessionUtilityPrimary>;
 const routeKey = (agentId: string, entry: SessionSelection | undefined) =>
   JSON.stringify([
     agentId,
     entry?.providerOverride,
     entry?.modelOverride,
-    entry?.modelSelectionLocked,
     entry?.modelOverrideSource,
     entry?.modelOverrideRouteResolution,
     entry?.modelOverrideFallbackOriginProvider,
     entry?.modelOverrideFallbackOriginModel,
     entry?.authProfileOverride,
-    resolveSessionAuthProfileOverrideSource(entry),
   ]);
 
 type PreparedSessionUtilityRoute = {
-  primary: SessionPrimary | undefined;
+  primary: SessionPrimary;
   ref: string | undefined;
 };
 const routesByConfigRevision = new WeakMap<
@@ -71,13 +64,8 @@ export function prepareSessionUtilityRoute(
   cfg: OpenClawConfig,
   agentId: string,
   entry?: SessionSelection,
-  source?: {
-    sessionPrimary?: SessionPrimary;
-    sessionKey?: string;
-    readSourceEntry?: (key: string) => SessionEntry | undefined;
-  },
+  admitted?: { sessionPrimary?: SessionPrimary },
 ): PreparedSessionUtilityRoute {
-  let admitted = source && "sessionPrimary" in source ? source : undefined;
   const publication = sessionUtilityConfigRevision(cfg);
   const catalog = getPreparedModelFactsRevision();
   const metadata = getProcessGatewayPluginMetadataSnapshot();
@@ -86,30 +74,20 @@ export function prepareSessionUtilityRoute(
     generation = { catalog, metadata, routes: new LruCache(256) };
     routesByConfigRevision.set(publication, generation);
   }
-  const inherits =
-    entry?.modelOverrideSource !== "default" &&
-    (entry?.parentSessionKey || resolveSessionParentSessionKey(source?.sessionKey));
-  if (inherits && !admitted) {
-    admitted = {
-      sessionPrimary: inPublishedSessionUtilityScope(() =>
-        resolveSessionUtilityPrimary(cfg, agentId, entry, source),
-      ),
-    };
-  }
   const routes = generation?.routes;
   const key = routeKey(agentId, entry);
   const prepare = (cacheKey: string, captured?: { sessionPrimary?: SessionPrimary }) => {
     const read = () => {
       const primary = captured
         ? captured.sessionPrimary
-        : resolveSessionUtilityPrimary(cfg, agentId, entry, source);
+        : resolveSessionUtilityPrimary(cfg, agentId, entry);
       return {
         primary,
         ref: resolveUtilityModelRefForAgent({ cfg, agentId, ...primary }),
       };
     };
     if (!routes) {
-      return inPublishedSessionUtilityScope(read);
+      return read();
     }
     const route = inPublishedSessionUtilityScope(read);
     routes.set(cacheKey, route);
@@ -118,16 +96,44 @@ export function prepareSessionUtilityRoute(
   if (!routes) {
     return prepare(key, admitted);
   }
-  const route = inherits ? undefined : (routes.get(key) ?? prepare(key));
+  const route = routes.get(key) ?? prepare(key);
   const primary = admitted?.sessionPrimary;
   if (
     admitted &&
-    (!route ||
-      primary?.primaryModelRef !== route.primary?.primaryModelRef ||
+    (primary?.primaryModelRef !== route.primary?.primaryModelRef ||
       primary?.primaryModelId !== route.primary?.primaryModelId)
   ) {
     const admittedKey = JSON.stringify([key, primary?.primaryModelRef, primary?.primaryModelId]);
     return routes.get(admittedKey) ?? prepare(admittedKey, admitted);
   }
-  return route ?? prepare(key);
+  return route;
+}
+
+export function resolveSessionUtilityPrimary(
+  cfg: OpenClawConfig,
+  agentId: string,
+  entry?: Partial<SessionEntry>,
+  profileSource: "session" | "agent" = "session",
+) {
+  const model = resolveSessionModelRef(cfg, entry, agentId);
+  if (!model) {
+    return undefined;
+  }
+  let profile = profileSource === "session" ? entry?.authProfileOverride?.trim() : undefined;
+  if (!profile) {
+    const configured = resolveNativeModelPrimary(cfg, agentId);
+    const configuredProfile = configured && splitTrailingAuthProfile(configured).profile;
+    if (
+      configuredProfile &&
+      resolveSessionModelRef(cfg, undefined, agentId)?.provider === model.provider
+    ) {
+      profile = configuredProfile;
+    }
+  }
+  return {
+    primaryProvider: model.provider,
+    primaryModelId: model.model,
+    primaryModelRef: model.provider + "/" + model.model + (profile ? "@" + profile : ""),
+    preferredProfile: profile,
+  };
 }

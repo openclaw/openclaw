@@ -1,5 +1,4 @@
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
-import { resolveSessionUtilityPrimary } from "../agents/session-utility-primary.js";
 import { resolveUtilityModelSelectionForAgent } from "../agents/utility-model.js";
 import { captureRuntimeConfig } from "../config/runtime-source-projection.js";
 import { sessionPersonalProfileId } from "../config/sessions/session-entry-provenance.js";
@@ -15,6 +14,7 @@ import { resolveOperatorRolePolicyForAssignment } from "./operator-role-policy.j
 import { captureChannelOperatorRunAuthority } from "./operator-run-authority.js";
 import type { GatewayRequestContext } from "./server-methods/shared-types.js";
 import { prepareSessionPrincipalRunAuthority } from "./session-sharing-authorization-async.js";
+import { resolveSessionUtilityPrimary } from "./session-utility-route.js";
 
 export type ActivitySummaryRefusal = {
   reason: "profile-unavailable" | "agent-denied" | "role-policy" | "session-access";
@@ -62,7 +62,6 @@ export function createActivitySummaryAuthority({
     async prepare(
       this: void,
       sessionEntry?: SessionEntry,
-      sessionKey = session?.sessionKey,
     ): Promise<
       | {
           config: OpenClawConfig;
@@ -150,8 +149,7 @@ export function createActivitySummaryAuthority({
       const utility = resolveUtilityModelSelectionForAgent({
         cfg,
         agentId,
-        ...(sessionEntry &&
-          resolveSessionUtilityPrimary(cfg, agentId, sessionEntry, { sessionKey })),
+        ...(sessionEntry && resolveSessionUtilityPrimary(cfg, agentId, sessionEntry)),
         modelPolicy: authority.modelPolicy,
       });
       return "disabled" in utility && utility.disabled === "role-policy"

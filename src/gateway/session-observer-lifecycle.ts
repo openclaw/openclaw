@@ -1,7 +1,6 @@
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { resolveSessionAgentId } from "../agents/agent-scope.js";
 import { createSessionActivityNoteState } from "../agents/session-activity-notes.js";
-import { resolveSessionUtilityPrimary } from "../agents/session-utility-primary.js";
 import { readUtilityModelSetting } from "../agents/utility-model-setting.js";
 import { resolveSessionObserverDigestForLifecycle } from "../config/sessions/observer-digest.js";
 import type { SessionEntry } from "../config/sessions/types.js";
@@ -29,6 +28,7 @@ import { resolveSessionSubscriptionKey } from "./session-subscription-keys.js";
 import {
   prepareSessionUtilityRoute,
   projectSessionUtilitySelection,
+  resolveSessionUtilityPrimary,
 } from "./session-utility-route.js";
 
 export function createSessionObserverLifecycle(params: {
@@ -65,8 +65,7 @@ export function createSessionObserverLifecycle(params: {
     string,
     {
       agentId: string;
-      config: ReturnType<typeof params.getConfig>;
-      sessionPrimary: SessionObserverState["sessionPrimary"];
+      store?: string;
       selection: ReturnType<typeof projectSessionUtilitySelection>;
     }
   >();
@@ -94,10 +93,15 @@ export function createSessionObserverLifecycle(params: {
       return false;
     }
     const miss = unoffered.get(scopeKey);
-    if (!miss || miss.agentId !== agentId || miss.config !== cfg || event.stream === "lifecycle") {
+    if (
+      !miss ||
+      miss.agentId !== agentId ||
+      miss.store !== cfg.session?.store ||
+      event.stream === "lifecycle"
+    ) {
       return true;
     }
-    return Boolean(prepareSessionUtilityRoute(cfg, agentId, miss.selection, miss).ref);
+    return Boolean(prepareSessionUtilityRoute(cfg, agentId, miss.selection).ref);
   };
   const admissionRoute = (
     scopeKey: string,
@@ -107,23 +111,20 @@ export function createSessionObserverLifecycle(params: {
     isPreamble: boolean,
   ) => {
     const cfg = params.getConfig();
-    const route = watchesModel
-      ? prepareSessionUtilityRoute(cfg, agentId, session, { sessionKey: scopeKey })
-      : undefined;
+    const route = watchesModel ? prepareSessionUtilityRoute(cfg, agentId, session) : undefined;
     const modelRef = route?.ref;
     const utilityModelRef = claimModel(modelRef, states.get(scopeKey));
     const sessionSelection = projectSessionUtilitySelection(session);
     if (utilityModelRef || isPreamble) {
       const sessionPrimary = route
         ? route.primary
-        : resolveSessionUtilityPrimary(cfg, agentId, session, { sessionKey: scopeKey });
+        : resolveSessionUtilityPrimary(cfg, agentId, session);
       return { sessionPrimary, sessionSelection, utilityModelRef };
     }
     if (!modelRef && watchesModel) {
       unoffered.set(scopeKey, {
         agentId,
-        config: cfg,
-        sessionPrimary: route?.primary,
+        store: cfg.session?.store,
         selection: sessionSelection,
       });
       pruneMapToMaxSize(unoffered, 256);

@@ -94,10 +94,9 @@ These tasks send content to the utility model's provider: up to the first 1,000 
 </Warning>
 
 - Its fallbacks are separate from `model.fallbacks`. Use `fallbacks: []` to clear inherited ones.
-- Auto follows the stored session provider and account, except for Discord threads whose model parent is available only in the incoming message and models selected through `channels.modelByChannel`; background tasks can still use the agent's provider in those cases. A utility model or fallback on the selected provider inherits the session account unless it specifies its own `@profile`. Other providers never inherit that account.
-- If the provider declares no small model and you have not configured a utility fallback, titles use the chat's model. Recaps, digests, detailed notification summaries, narration and Utility-mode composer predictions are skipped.
+- When unset, detailed notifications use the stored chat provider and account, as Activity recaps do. Progress narration uses the model and account selected for the reply. Without a small model or configured utility fallback, notifications use the short text and narration is off. Titles can still use the main model.
 - `utilityModel: ""` turns it off. Titles then use the session's model; recaps and detailed notifications stop.
-- If a title fails on the utility model, OpenClaw tries once with the session's model.
+- If a title fails on the utility model, OpenClaw tries once with the main model.
 - During setup, a `utilityModel` alone can run the setup assistant, but you still need a main model to chat.
 - If setup says the primary model was never set explicitly, run `openclaw doctor --fix` or choose one.
 

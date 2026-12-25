@@ -7,17 +7,13 @@ import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 import { resolveModelRefWithConfiguredAliases } from "./model-selection-shared.js";
 import { resolveDefaultModelForAgent } from "./model-selection.js";
 import type { AgentSimpleCompletionSelection } from "./simple-completion.types.js";
-import type { UtilityModelSelectionParams } from "./utility-model-selection.js";
-import type { resolveAutomaticUtilityRuntimeOverride } from "./utility-model.js";
-import { resolveUtilityModelSelectionForAgent } from "./utility-model.js";
+import { resolveUtilityModelRefForAgent } from "./utility-model.js";
 
 export type SimpleCompletionSelectionParams = {
   cfg: OpenClawConfig;
   agentId: string;
   agentDir?: string;
   modelRef?: string;
-  sessionPrimary?: Parameters<typeof resolveAutomaticUtilityRuntimeOverride>[0]["sessionPrimary"];
-  modelPolicy?: UtilityModelSelectionParams["modelPolicy"];
   useUtilityModel?: boolean | "required";
   manifestPlugins?:
     | PluginMetadataSnapshot["plugins"]
@@ -41,32 +37,26 @@ export function resolveSimpleCompletionSelectionRequest(
   };
   const fallbackRef = configuredHint ? undefined : resolveDefaultModelForAgent(context);
   if (!split) {
-    let modelRef: string | undefined;
-    if (params.useUtilityModel) {
-      const utility = resolveUtilityModelSelectionForAgent({
-        cfg: params.cfg,
-        agentId: params.agentId,
-        primaryProvider: fallbackRef?.provider,
-        primaryModelId: fallbackRef?.model,
-        ...params.sessionPrimary,
-        modelPolicy: params.modelPolicy,
-        metadataSnapshot:
-          params.manifestPlugins &&
-          ("plugins" in params.manifestPlugins
-            ? params.manifestPlugins
-            : { plugins: params.manifestPlugins }),
-      });
-      if ("modelRef" in utility) {
-        modelRef = utility.modelRef;
-      } else if (utility.disabled === "role-policy") {
-        return null;
-      }
-    }
-    if (!modelRef && params.useUtilityModel !== "required") {
-      modelRef =
-        params.sessionPrimary?.primaryModelRef ??
-        resolveNativeModelPrimary(params.cfg, params.agentId);
-    }
+    const modelRef =
+      (params.useUtilityModel
+        ? resolveUtilityModelRefForAgent({
+            cfg: params.cfg,
+            agentId: params.agentId,
+            primaryProvider: fallbackRef?.provider,
+            primaryModelId: fallbackRef?.model,
+            ...(params.manifestPlugins
+              ? {
+                  metadataSnapshot:
+                    "plugins" in params.manifestPlugins
+                      ? params.manifestPlugins
+                      : { plugins: params.manifestPlugins },
+                }
+              : {}),
+          })
+        : undefined) ||
+      (params.useUtilityModel === "required"
+        ? undefined
+        : resolveNativeModelPrimary(params.cfg, params.agentId));
     split = modelRef ? splitTrailingAuthProfile(modelRef) : null;
   }
   const resolved = split
@@ -90,11 +80,7 @@ export function resolveSimpleCompletionSelectionRequest(
     selection: {
       provider,
       modelId,
-      profileId:
-        split?.profile ||
-        (params.sessionPrimary?.primaryProvider === provider
-          ? splitTrailingAuthProfile(params.sessionPrimary.primaryModelRef).profile
-          : undefined),
+      profileId: split?.profile || undefined,
     },
     ...(split && !split.model.includes("/") ? { shorthandModelId: split.model } : {}),
   };

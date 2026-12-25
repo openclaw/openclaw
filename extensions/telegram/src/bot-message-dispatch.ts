@@ -314,6 +314,7 @@ export const dispatchTelegramMessage = async (
     },
   };
 
+  let shouldLabelDmTopic = false;
   let topicNameScope: string | undefined;
   let topicNameBeforeLabel: string | undefined;
   let turnDispatched: boolean | undefined;
@@ -322,13 +323,7 @@ export const dispatchTelegramMessage = async (
     dispatchContext.threadSpec.scope === "dm" &&
     dispatchContext.threadSpec.id != null;
   await prepareTelegramSticker({ cfg, context: dispatchContext });
-  if (isDmTopic && !dispatchContext.ctxPayload.CommandSource) {
-    const autoTopicConfig = resolveAutoTopicLabelConfig(
-      dispatchContext.groupConfig && "autoTopicLabel" in dispatchContext.groupConfig
-        ? dispatchContext.groupConfig.autoTopicLabel
-        : undefined,
-      telegramCfg.autoTopicLabel,
-    );
+  if (isDmTopic) {
     try {
       const sessionKey = dispatchContext.ctxPayload.SessionKey;
       if (sessionKey) {
@@ -339,9 +334,7 @@ export const dispatchTelegramMessage = async (
           direct: true,
         });
         topicNameBeforeLabel = dispatchContext.ctxPayload.ThreadLabel ?? entry?.topicName;
-        if (autoTopicConfig && (!entry?.systemSent || topicNameBeforeLabel === "New Thread")) {
-          turn.topicLabel = { sessionKey, entry, prompt: autoTopicConfig.prompt };
-        }
+        shouldLabelDmTopic = !entry?.systemSent || topicNameBeforeLabel === "New Thread";
       } else {
         logVerbose("auto-topic-label: SessionKey is absent, skipping first-turn detection");
       }
@@ -507,38 +500,30 @@ export const dispatchTelegramMessage = async (
   }
 
   const scheduleDmTopicLabel = () => {
-    if (!turn.topicLabel) {
+    if (!isDmTopic || !shouldLabelDmTopic || dispatchContext.ctxPayload.CommandSource) {
       return;
     }
-    const { sessionKey, entry, prompt } = turn.topicLabel;
     const { RawBody, BodyForAgent, Body, media } = dispatchContext.ctxPayload;
     const labelSource = RawBody?.trim() || BodyForAgent?.trim();
     const userMessage = truncateUtf16Safe(
       labelSource || formatMediaPlaceholderText(media ?? []) || Body || "",
       500,
     );
-    if (!userMessage.trim()) {
+    const autoTopicConfig = resolveAutoTopicLabelConfig(
+      dispatchContext.groupConfig && "autoTopicLabel" in dispatchContext.groupConfig
+        ? dispatchContext.groupConfig.autoTopicLabel
+        : undefined,
+      telegramCfg.autoTopicLabel,
+    );
+    if (!autoTopicConfig || !userMessage.trim()) {
       return;
     }
     const topicThreadId = dispatchContext.threadSpec.id!;
     void runInDetachedAsyncContext(async () => {
       try {
-        const sessionEntry = entry ? await entry : {};
-        if (!sessionEntry) {
-          return;
-        }
-        if (entry) {
-          loadFreshSessionEntry.clear();
-          const current = await loadFreshSessionEntry(dispatchContext.route.agentId, sessionKey);
-          if (!current.entry) {
-            return;
-          }
-        }
         const label = await generateTopicLabel({
           userMessage,
-          sessionKey,
-          sessionEntry,
-          prompt,
+          prompt: autoTopicConfig.prompt,
           maxLength: 128,
           cfg,
           agentId: dispatchContext.route.agentId,

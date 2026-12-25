@@ -486,21 +486,12 @@ export function readResidentSessionRow(
   let activitySummaryEnabled: boolean | undefined;
   if (row.entry.sessionId && !row.entry.initializationPending) {
     const defaults =
-      !row.entry.providerOverride &&
-      !row.entry.modelOverride &&
-      !row.entry.authProfileOverride &&
-      !row.entry.parentSessionKey &&
-      !resolveSessionParentSessionKey(row.key)
+      !row.entry.providerOverride && !row.entry.modelOverride && !row.entry.authProfileOverride
         ? activitySummaryEnabledByAgent
         : undefined;
     activitySummaryEnabled = defaults?.get(row.agentId);
     if (activitySummaryEnabled === undefined) {
-      activitySummaryEnabled = Boolean(
-        prepareSessionUtilityRoute(cfg, row.agentId, row.entry, {
-          sessionKey: row.key,
-          readSourceEntry: prepared ? (key) => prepared.entries[key] : params.readSourceEntry,
-        }).ref,
-      );
+      activitySummaryEnabled = Boolean(prepareSessionUtilityRoute(cfg, row.agentId, row.entry).ref);
       defaults?.set(row.agentId, activitySummaryEnabled);
     }
   }

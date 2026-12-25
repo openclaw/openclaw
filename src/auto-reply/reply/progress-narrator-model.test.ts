@@ -1,8 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { FailoverError } from "../../agents/failover-error.js";
-import { prepareOperatorModelPolicy } from "../../agents/operator-model-policy.js";
-import { mockPublishedUtilityModel } from "../../agents/test-helpers/published-utility-model.js";
+import * as pluginMetadata from "../../plugins/current-plugin-metadata-snapshot.js";
+import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import {
   generateNarrationWithUtilityModel,
   prepareNarrationModel,
@@ -35,74 +34,52 @@ beforeEach(() => {
   complete.mockReset();
 });
 
-it("skips narration when the pinned provider has no small model", async () => {
-  mockPublishedUtilityModel("local", "chat", "local:session");
-
-  const original = { onNarrationUpdate: vi.fn(), onToolStart: vi.fn() };
-  const opts = attachProgressNarratorToReplyOptions({
-    cfg: { agents: { defaults: { model: "primary/chat" } } },
+it.each([
+  ["local", undefined, undefined],
+  ["local", "local:mine", undefined],
+  ["plain", undefined, undefined],
+  ["primary", "work", undefined],
+  ["plain", "plain:mine", "backup/small@service"],
+] as const)("narrates on %s with account %s", async (provider, authProfileId, fallback) => {
+  using metadata = vi.spyOn(pluginMetadata, "getCurrentPluginMetadataSnapshot");
+  metadata.mockReturnValue(
+    createPluginMetadataSnapshotFixture({
+      plugins: ["primary", "local"].map((id) => ({
+        id,
+        modelCatalog: { providers: { [id]: { defaultUtilityModel: "small", models: [] } } },
+      })),
+    }),
+  );
+  complete.mockResolvedValue({ text: "Checking." });
+  const updated = Promise.withResolvers<void>();
+  const original = { onNarrationUpdate: () => updated.resolve(), onToolStart: vi.fn() };
+  const defaults = {
+    model: "primary/chat@work",
+    utilityModel: fallback ? { fallbacks: [fallback] } : undefined,
+  };
+  const params = {
+    cfg: { agents: { defaults } },
     agentId: "main",
-    model: { provider: "local", model: "chat" },
-    authProfileId: "local:session",
+    model: { provider, model: "chat" },
+    authProfileId,
     userMessage: "Check the invoice",
     opts: original,
-  });
-  await opts?.onToolStart?.({ name: "read", phase: "start" });
-  expect(opts).toBe(original);
-  expect(complete).not.toHaveBeenCalled();
-});
-
-it("prepares the current narration route and skips a denied fallback after a retryable failure", async () => {
-  const cfg = {
-    agents: {
-      defaults: {
-        model: "primary/chat",
-        utilityModel: {
-          fallbacks: ["forbidden/small", "local/first", "local/denied", "local/backup"],
-        },
-      },
-    },
   };
-  const operatorAuthority = createTestOperatorAuthority({
-    profileId: "owner",
-    scopes: ["operator.write"],
-    modelPolicy: prepareOperatorModelPolicy({
-      cfg,
-      policy: { sourceAgent: "main", allow: ["local/first", "local/backup"] },
-      manifestPlugins: [],
-    }),
-  });
-  mockPublishedUtilityModel("local", "backup", "local:session");
-  const onNarrationUpdate = vi.fn();
-  const opts = attachProgressNarratorToReplyOptions({
-    cfg,
-    agentId: "main",
-    model: { provider: "local", model: "chat" },
-    authProfileId: "local:session",
-    userMessage: "Check the invoice",
-    opts: { operatorAuthority, onNarrationUpdate, onToolStart: vi.fn() },
-  });
-  mockPublishedUtilityModel("local", "first", "local:session");
-  complete.mockImplementation(async ({ model }) => {
-    if (model === "first") {
-      throw new FailoverError("Fixture server unavailable", { reason: "server_error" });
-    }
-    return { text: "Checking the invoice." };
-  });
+  const opts = attachProgressNarratorToReplyOptions(params);
   await opts?.onToolStart?.({ name: "read", phase: "start" });
-  await vi.waitFor(() =>
-    expect(onNarrationUpdate).toHaveBeenCalledWith({ text: "Checking the invoice." }),
+  if (provider === "plain" && !fallback) {
+    expect(opts).toBe(original);
+    expect(complete).not.toHaveBeenCalled();
+    return;
+  }
+  await updated.promise;
+  expect(complete).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      provider: fallback ? "backup" : provider,
+      model: "small",
+      authProfileId: fallback ? "service" : authProfileId,
+    }),
   );
-  expect(
-    complete.mock.calls.map(([{ provider, model, authProfileId }]) => [
-      provider,
-      model,
-      authProfileId,
-    ]),
-  ).toEqual([
-    ["local", "first", "local:session"],
-    ["local", "backup", "local:session"],
-  ]);
 });
 
 it.each(["fallback", "exhausted", "direct", "aborted"] as const)(

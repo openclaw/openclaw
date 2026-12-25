@@ -7,7 +7,6 @@ import { AgentHarnessModelRequestPolicyError } from "../agents/harness/errors.js
 import { resolveAgentHarnessSelectionDecision } from "../agents/harness/selection-decision.js";
 import { resolveSessionRuntimeOverrideForProvider } from "../agents/session-runtime-compat.js";
 import { createCrustaceanSlug } from "../agents/session-slug.js";
-import { resolveSessionUtilityPrimary } from "../agents/session-utility-primary.js";
 import { resolveUtilityModelSelectionForAgent } from "../agents/utility-model.js";
 import { withWorktreeSourceWait } from "../agents/worktrees/allocation.js";
 import type { WorktreeSourceStage, WorktreeWaitBudget } from "../agents/worktrees/types.js";
@@ -42,6 +41,7 @@ import {
   sessionTitleRequests,
 } from "./session-title-state.js";
 import { readSessionTitleFieldsFromTranscriptAsync } from "./session-transcript-title-reader.js";
+import { resolveSessionUtilityPrimary } from "./session-utility-route.js";
 
 type DashboardSessionTitleModelEntry = Pick<
   SessionEntry,
@@ -49,16 +49,9 @@ type DashboardSessionTitleModelEntry = Pick<
   | "agentRuntimeOverride"
   | "agentRuntimeOverrideSource"
   | "authProfileOverride"
-  | "authProfileOverrideSource"
-  | "authProfileOverrideCompactionCount"
   | "model"
   | "modelOverride"
-  | "modelOverrideSource"
-  | "modelOverrideRouteResolution"
-  | "modelOverrideFallbackOriginProvider"
-  | "modelOverrideFallbackOriginModel"
   | "modelProvider"
-  | "parentSessionKey"
   | "modelSelectionLocked"
   | "providerOverride"
 >;
@@ -290,7 +283,6 @@ async function generateDashboardSessionTitle(params: {
   cfg: OpenClawConfig;
   agentId: string;
   entry?: DashboardSessionTitleModelEntry;
-  sessionKey?: string;
   sourceText: string;
   streamParamsMode?: "preferred";
   utilityOnly?: boolean;
@@ -301,12 +293,7 @@ async function generateDashboardSessionTitle(params: {
   onFallback?: () => void;
 }): Promise<string | null> {
   const sourceText = params.sourceText;
-  const sessionPrimary = resolveSessionUtilityPrimary(
-    params.cfg,
-    params.agentId,
-    params.entry,
-    params,
-  );
+  const sessionPrimary = resolveSessionUtilityPrimary(params.cfg, params.agentId, params.entry);
   if (!sessionPrimary) {
     params.onFallback?.();
     return null;
@@ -320,17 +307,13 @@ async function generateDashboardSessionTitle(params: {
     cfg: params.cfg,
   });
   const agentPrimary = runsChatsOnly(params.cfg, params.agentId, sessionPrimary, sessionRuntime)
-    ? resolveSessionUtilityPrimary(params.cfg, params.agentId, {
-        authProfileOverride: params.entry?.authProfileOverride,
-        authProfileOverrideSource: params.entry?.authProfileOverrideSource,
-        authProfileOverrideCompactionCount: params.entry?.authProfileOverrideCompactionCount,
-      })
+    ? resolveSessionUtilityPrimary(params.cfg, params.agentId)
     : undefined;
   const useAgentRoute =
-    agentPrimary?.primaryProvider === sessionPrimary.primaryProvider &&
-    !runsChatsOnly(params.cfg, params.agentId, agentPrimary);
+    agentPrimary !== undefined && !runsChatsOnly(params.cfg, params.agentId, agentPrimary);
   const primary = useAgentRoute ? agentPrimary : sessionPrimary;
   const agentHarnessRuntimeOverride = useAgentRoute ? undefined : sessionRuntime;
+  const { preferredProfile, primaryModelRef: regularModelRef } = primary;
   const utility = resolveUtilityModelSelectionForAgent({
     cfg: params.cfg,
     agentId: params.agentId,
@@ -352,8 +335,8 @@ async function generateDashboardSessionTitle(params: {
         agentId: params.agentId,
         ...(agentHarnessRuntimeOverride ? { agentHarnessRuntimeOverride } : {}),
         ...(utilityModelRef ? { utilityModelRef } : {}),
-        regularModelRef: primary.primaryModelRef,
-        sessionPrimary: primary,
+        regularModelRef,
+        ...(preferredProfile ? { preferredProfile } : {}),
         streamParamsMode: params.streamParamsMode,
         normalizeLabel: normalizeDashboardSessionTitle,
         maxLength: DASHBOARD_SESSION_TITLE_MAX_CHARS,
@@ -635,7 +618,6 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
         cfg: params.cfg,
         agentId: params.agentId,
         entry: params.entry ?? entry,
-        sessionKey,
         sourceText: titleSource,
         streamParamsMode:
           autoTitleSessionKind(sessionKey) === "dashboard" ? "preferred" : undefined,

@@ -4,7 +4,6 @@ import {
   flushSessionActivityAssistantNote,
   noteSessionActivityEvent,
 } from "../../agents/session-activity-notes.js";
-import { sessionUtilityPrimaryForModel } from "../../agents/session-utility-primary.js";
 import { isCommandBearingToolCall } from "../../agents/tool-display.js";
 import { resolveUtilityModelSelectionForAgent } from "../../agents/utility-model.js";
 import { PROGRESS_STATUS_PREAMBLE_FRESH_MS } from "../../channels/progress-draft-compositor.js";
@@ -58,14 +57,17 @@ export function attachProgressNarratorToReplyOptions(params: {
   if (!opts || !onNarrationUpdate || params.disabled === true) {
     return opts;
   }
-  const sessionPrimary =
-    params.model && sessionUtilityPrimaryForModel(params.model, params.authProfileId);
-  const modelPolicy = opts.operatorAuthority?.modelPolicy;
+  const { model: selected, authProfileId: profile } = params;
+  const sessionPrimary = selected && {
+    primaryProvider: selected.provider,
+    primaryModelId: selected.model,
+    primaryModelRef: selected.provider + "/" + selected.model + (profile ? "@" + profile : ""),
+  };
   const utility = resolveUtilityModelSelectionForAgent({
+    ...sessionPrimary,
     cfg: params.cfg,
     agentId: params.agentId,
-    ...sessionPrimary,
-    modelPolicy,
+    modelPolicy: opts.operatorAuthority?.modelPolicy,
   });
   if (!("modelRef" in utility)) {
     return opts;
@@ -148,8 +150,8 @@ export function attachProgressNarratorToReplyOptions(params: {
       const prepared = await (preparedPromise ??= prepareNarrationModel({
         cfg,
         agentId,
+        modelRef: utility.modelRef,
         sessionPrimary,
-        modelPolicy,
       }));
       if (!prepared || prepared.agentHarnessRuntimeOverride) {
         preparedPromise = undefined;

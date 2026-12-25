@@ -1,9 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
-import { prepareOperatorModelPolicy } from "../agents/operator-model-policy.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
-import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import { completeComposerPrediction } from "./composer-prediction-completion.js";
 
 const { completion, route } = vi.hoisted(() => ({ completion: vi.fn(), route: vi.fn() }));
@@ -47,64 +43,6 @@ beforeEach(() => {
 });
 
 it.each([
-  [undefined, "example", "small", "profile:chosen"],
-  ["example/small@service", "example", "small", "service"],
-  ["external/small@external:utility", "external", "small", "external:utility"],
-  [{ fallbacks: ["external/small"] }, "external", "small", undefined],
-])(
-  "keeps the correct utility prediction account and runtime: %j",
-  async (utilityModel, provider, model, authProfileId) => {
-    const params = input("utility", { model: "primary/chat", utilityModel });
-    const entry = { ...params.entry, agentRuntimeOverride: "claude-cli" };
-    const predict = () => completeComposerPrediction({ ...params, entry });
-    if (utilityModel === undefined) {
-      const metadataSnapshot = createPluginMetadataSnapshotFixture({
-        plugins: [
-          {
-            id: "example",
-            modelCatalog: { providers: { example: { defaultUtilityModel: "small", models: [] } } },
-          },
-        ],
-      });
-      await withPluginRuntimeGenerationScope({ metadataSnapshot }, predict);
-    } else {
-      await predict();
-    }
-    const expected = { provider, model, authProfileId };
-    expect(route).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ ...expected, explicitRuntimeOverride: undefined }),
-    );
-    expect(completion).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ ...expected, agentHarnessRuntimeOverride: "openclaw" }),
-    );
-  },
-);
-
-it("prepares the permitted fallback on the session account before predicting", async () => {
-  const params = input("utility", {
-    model: "primary/chat",
-    utilityModel: { fallbacks: ["denied/small", "example/spare"] },
-  });
-  const operatorAuthority = createTestOperatorAuthority({
-    profileId: "owner",
-    scopes: ["operator.write"],
-    modelPolicy: prepareOperatorModelPolicy({
-      cfg: params.cfg,
-      policy: { sourceAgent: "main", allow: ["example/spare"] },
-      manifestPlugins: [],
-    }),
-  });
-  await completeComposerPrediction({ ...params, operatorAuthority });
-  expect(completion).toHaveBeenCalledExactlyOnceWith(
-    expect.objectContaining({
-      provider: "example",
-      model: "spare",
-      authProfileId: "profile:chosen",
-    }),
-  );
-});
-
-it.each([
   ["utility", "small"],
   ["default", "default"],
   ["conversation", "conversation"],
@@ -122,7 +60,7 @@ it.each([
       prompt: params.conversation,
       agentHarnessRuntimeOverride: "openclaw",
       systemPrompt: expect.stringMatching(/\S/),
-      authProfileId: choice === "default" ? undefined : "profile:chosen",
+      authProfileId: choice === "conversation" ? "profile:chosen" : undefined,
     }),
   );
 });
@@ -134,19 +72,6 @@ it.each([
   route.mockResolvedValueOnce(runtime(harness));
   await expect(completeComposerPrediction(input("utility", configuration))).rejects.toThrow(error);
   expect(completion).not.toHaveBeenCalled();
-});
-
-it("returns to the pinned account when a utility retry returns to the session provider", async () => {
-  const params = input("utility", {
-    model: "agent/default",
-    utilityModel: { primary: "other/small@other:service", fallbacks: ["example/spare"] },
-  });
-  completion.mockRejectedValueOnce(new Error("503 service unavailable"));
-  await completeComposerPrediction(params);
-  expect(completion.mock.calls.map(([call]) => [call.provider, call.authProfileId])).toEqual([
-    ["other", "other:service"],
-    ["example", "profile:chosen"],
-  ]);
 });
 
 it("checks the zero-tool contract again for utility fallback runtimes", async () => {

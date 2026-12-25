@@ -145,11 +145,11 @@ export function createSessionActivitySummaries(deps: {
   const owner = Symbol("activity-summary-owner");
   let disposed = false;
   const now = () => deps.scheduler.now();
-  const prepareRoute = (target: ActivitySummaryTarget, entry: SessionEntry) => {
+  const prepareRoute = (agentId: string, entry: SessionEntry) => {
     const cfg = deps.getConfig();
-    const prepare = () =>
-      prepareSessionUtilityRoute(cfg, target.agentId, entry, { sessionKey: target.key });
-    return sessionUtilityConfigRevision(cfg) ? prepare() : inPublishedSessionUtilityScope(prepare);
+    return sessionUtilityConfigRevision(cfg)
+      ? prepareSessionUtilityRoute(cfg, agentId, entry)
+      : inPublishedSessionUtilityScope(() => prepareSessionUtilityRoute(cfg, agentId, entry));
   };
   const storePathFor = createActivitySummaryStorePaths(deps.getConfig);
   const scope = (target: ActivitySummaryTarget) => ({
@@ -216,7 +216,7 @@ export function createSessionActivitySummaries(deps: {
       entry.incognito ||
       entry.heartbeatIsolatedBaseSessionKey ||
       readSessionListSelectionFacts(target.key, entry).isSubagent ||
-      !prepareRoute(target, entry).ref
+      !prepareRoute(target.agentId, entry).ref
     ) {
       return undefined;
     }
@@ -596,7 +596,7 @@ export function createSessionActivitySummaries(deps: {
         if (!current(candidate)) {
           return true;
         }
-        route = prepareRoute(candidate, candidate.entry);
+        route = prepareRoute(candidate.agentId, candidate.entry);
         const { ref } = route;
         const readyAt = Math.max(candidate.readyAt, ref ? (modelBackoffs.get(ref)?.until ?? 0) : 0);
         earliest = Math.min(earliest, readyAt);
