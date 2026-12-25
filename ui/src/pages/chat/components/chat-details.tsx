@@ -184,13 +184,15 @@ export function ChatDetails(props: ChatDetailsViewProps) {
         : wantsPanel() &&
           (intent() === "open" || !props.chat?.realtimeTalkActive || wasOpen === true)),
   );
-  // Keep a deferred panel closed when the call ends, until explicitly opened.
+  // Only suppress auto-docking after hang-up if Talk actually deferred a panel.
   createEffect(
     () =>
       props.chat?.realtimeTalkActive &&
       !props.mobileHost &&
       isPresented() &&
       intent() === "auto" &&
+      canDock() &&
+      available() &&
       !opened(),
     (hold) => {
       if (hold) {

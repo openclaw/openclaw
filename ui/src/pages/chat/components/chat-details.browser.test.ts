@@ -524,6 +524,18 @@ describe("chat Details presentation", () => {
     await expect.poll(() => trigger.getAttribute("aria-expanded")).toBe("true");
   });
 
+  it("still docks Details when a narrow chat widens after Talk ends", async () => {
+    await page.viewport(1700, 900);
+    const { updateChat, frame, trigger } = await fixture(props({ realtimeTalkActive: true }), 900);
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    updateChat({ realtimeTalkActive: false });
+    flush();
+    frame.style.width = "1320px";
+    window.dispatchEvent(new Event("resize"));
+    flush();
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+  });
+
   it("keeps an already visible panel when Talk starts", async () => {
     await page.viewport(1700, 900);
     const { updateChat, trigger } = await fixture(
