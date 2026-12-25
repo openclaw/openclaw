@@ -114,20 +114,16 @@ class WearTalkStartLifecycleTest {
     }
 
   @Test
-  fun refusedStartKeepsThePhoneRecoveryVisibleWithoutStartingCapture() =
-    assertRefusedStart("action_rejected", "Stop Talk on your phone.", "Stop Talk on your phone.")
+  fun refusedStartKeepsThePhoneRecoveryVisibleWithoutStartingCapture() = assertRefusedStart("action_rejected", "Stop Talk on your phone.", "Stop Talk on your phone.")
 
   @Test
-  fun unexplainedStartFailureShowsTheGenericAudioErrorWithoutStartingCapture() =
-    assertRefusedStart("rejected", "Real-Time Talk is unavailable", "")
+  fun unexplainedStartFailureShowsTheGenericAudioErrorWithoutStartingCapture() = assertRefusedStart("rejected", "Real-Time Talk is unavailable", "")
 
   @Test
-  fun legacyPhoneRefusalShowsTheGenericAudioError() =
-    assertRefusedStart("action_rejected", "Real-Time Talk is unavailable", "")
+  fun legacyPhoneRefusalShowsTheGenericAudioError() = assertRefusedStart("action_rejected", "Real-Time Talk is unavailable", "")
 
   @Test
-  fun unavailablePhoneDoesNotShowTransportDiagnostics() =
-    assertRefusedStart("unavailable", "Phone gateway request failed", "")
+  fun unavailablePhoneDoesNotShowTransportDiagnostics() = assertRefusedStart("unavailable", "Phone gateway request failed", "")
 
   private fun assertRefusedStart(
     code: String,
