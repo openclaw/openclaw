@@ -411,7 +411,7 @@ export async function streamSessionTranscriptHydration(
     }
     try {
       try {
-        snapshot?.close();
+        snapshot?.close("value" in outcome);
       } finally {
         database.close();
       }

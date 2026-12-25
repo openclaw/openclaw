@@ -133,7 +133,8 @@ export async function streamTranscriptExportInWorker(
   }
   try {
     if (db.isTransaction) {
-      db.exec("ROLLBACK"); // sqlite-allow-raw -- End the snapshot before releasing its reader.
+      // sqlite-allow-raw -- End the snapshot before releasing its reader.
+      db.exec(result.ok && !errors.length && isPostgresSqlConnection(db) ? "COMMIT" : "ROLLBACK");
     }
   } catch (error) {
     errors.push(error);

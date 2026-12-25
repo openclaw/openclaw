@@ -118,8 +118,8 @@ async function transaction<T>(
     await client.query("SET LOCAL statement_timeout = '5000ms'");
     const result = await run();
     beforeCommit?.();
-    const completed = await client.query(readOnly ? "ROLLBACK" : "COMMIT");
-    if (!readOnly && completed.command !== "COMMIT") {
+    const completed = await client.query("COMMIT");
+    if (completed.command !== "COMMIT") {
       throw new Error("PostgreSQL Gateway recovery transaction did not commit");
     }
     return result;

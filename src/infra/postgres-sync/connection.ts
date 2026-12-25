@@ -277,6 +277,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
       }
       if (request.operation === "query" && /^\s*COMMIT\b/i.test(request.sql)) {
         this.isTransaction = false;
+        this.readOnlyTransaction = false;
         this.finishWrite();
       }
       throw decodePostgresError(reply.error);
@@ -308,7 +309,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
     }
     const result = this.request(
       { operation: "query", schema: this.schema, sql, parameters },
-      !wasTransaction || /^\s*COMMIT\b/i.test(sql),
+      !wasTransaction || (!this.readOnlyTransaction && /^\s*COMMIT\b/i.test(sql)),
     );
     const wasReadOnlyTransaction = this.readOnlyTransaction;
     this.isTransaction = result.inTransaction;

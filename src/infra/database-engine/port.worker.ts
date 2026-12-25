@@ -634,6 +634,7 @@ export async function inspectDatabasePort(
   } else {
     source.db.exec("BEGIN");
   }
+  let success = false;
   try {
     let catalog =
       source.engine === "postgres"
@@ -643,14 +644,16 @@ export async function inspectDatabasePort(
       assertPostgresCatalog(catalog, definitions.source ?? definitions.base);
       catalog = definitions.base;
     }
-    return {
+    const result = {
       catalog,
       ...(await scan(source, descriptor, legacyDigest)),
       allocations: await readDatabasePortAllocations(source, descriptor),
     };
+    success = true;
+    return result;
   } finally {
     if (source.engine === "postgres") {
-      await source.db.query("ROLLBACK");
+      await source.db.query(success ? "COMMIT" : "ROLLBACK");
     } else {
       source.db.exec("ROLLBACK");
     }
@@ -757,6 +760,7 @@ export async function materializeDatabasePort(params: {
   } else if (!sameServer) {
     await source.db.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
   }
+  let success = false;
   try {
     if (destination.engine === "postgres") {
       await destination.db.query(
@@ -854,6 +858,7 @@ export async function materializeDatabasePort(params: {
       );
       params.onPlannerStatistics?.(statistics);
     }
+    success = true;
     return verified;
   } catch (error) {
     if (destination.engine === "postgres") {
@@ -864,7 +869,7 @@ export async function materializeDatabasePort(params: {
     if (source.engine === "sqlite") {
       source.db.exec("ROLLBACK");
     } else if (!sameServer) {
-      await source.db.query("ROLLBACK");
+      await source.db.query(success ? "COMMIT" : "ROLLBACK");
     }
   }
 }

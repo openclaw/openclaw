@@ -68,7 +68,7 @@ const observe = (message: unknown) => {
   observed.push((message as { sql?: string }).sql ?? "");
 };
 const begins = () => observed.filter((sql) => /^BEGIN\b/i.test(sql));
-const rollbacks = () => observed.filter((sql) => /^ROLLBACK\b/i.test(sql));
+const closes = () => observed.filter((sql) => /^(?:COMMIT|ROLLBACK)$/i.test(sql));
 
 afterEach(() => {
   statements.unsubscribe(observe);
@@ -252,7 +252,7 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL chat.history page reads", () 
     ]);
     expect(page?.pagination).toMatchObject({ totalMessages: 252, rawPageMessages: 252 });
     expect(begins()).toEqual(["BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"]);
-    expect(rollbacks()).toHaveLength(1);
+    expect(closes()).toEqual(["COMMIT"]);
   });
 
   it("keeps an empty PostgreSQL batch when a cold transcript reader cannot connect", async () => {
@@ -438,6 +438,6 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL chat.history page reads", () 
     );
     statements.unsubscribe(observe);
     expect(begins()).toHaveLength(2);
-    expect(rollbacks()).toHaveLength(2);
+    expect(closes()).toEqual(["ROLLBACK", "COMMIT"]);
   });
 });

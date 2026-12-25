@@ -582,6 +582,7 @@ export function readSessionStoreProjection(
         settledRevision === undefined ? undefined : readSqliteDatabaseWriteTokenForPath(filename);
       const unseededKeys = writeToken === undefined ? undefined : new Set<string>();
       const snapshot = beginEngineStoreReadSnapshot(database.db);
+      let success = false;
       try {
         control.throwIfCancelled();
         assertCanonicalSqliteSessionKeysCurrent(database);
@@ -604,8 +605,9 @@ export function readSessionStoreProjection(
           scope.afterSessionKey = page.nextSessionKey;
         } while (scope.afterSessionKey !== undefined);
         claim.assertCurrent();
+        success = true;
       } finally {
-        snapshot.close();
+        snapshot.close(success);
       }
       return {
         kind: "session-store-projection",

@@ -91,6 +91,35 @@ function transactionFixture() {
   return { db, statements };
 }
 
+it.each([
+  { readOnly: true, fail: false, close: "COMMIT" },
+  { readOnly: true, fail: true, close: "ROLLBACK" },
+  { readOnly: false, fail: false, close: "COMMIT" },
+  { readOnly: false, fail: true, close: "ROLLBACK" },
+])("closes with $close (readOnly=$readOnly, fail=$fail)", ({ readOnly, fail, close }) => {
+  const { db, statements } = transactionFixture();
+  const run = () =>
+    db.runTransaction(
+      () => {
+        if (fail) {
+          throw new Error("operation failed");
+        }
+        return 42;
+      },
+      undefined,
+      readOnly,
+    );
+  if (fail) {
+    expect(run).toThrow("operation failed");
+  } else {
+    expect(run()).toBe(42);
+  }
+  expect(statements).toEqual([
+    readOnly ? "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY" : writeBegin,
+    close,
+  ]);
+});
+
 function transportFixture(
   initialMode:
     | "normal"
@@ -526,6 +555,15 @@ it("runs the commit authority guard and rolls back when it refuses", () => {
   ).toThrow(refusal);
   expect(statements).toEqual([writeBegin, "ROLLBACK"]);
   expect(db.isTransaction).toBe(false);
+});
+
+it("does not invalidate write state after losing a read-only COMMIT reply", () => {
+  const fixture = transportFixture("normal");
+  const before = readToken(fixture.db.anchor, "entry");
+  expect(() => fixture.db.runTransaction(fixture.dropReplies, undefined, true)).toThrow(
+    "PostgreSQL connection lost; transaction rolled back",
+  );
+  expect(readToken(fixture.db.anchor, "entry")).toBe(before);
 });
 
 it("invalidates staged authority after a lost COMMIT reply", () => {

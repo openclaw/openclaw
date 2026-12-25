@@ -177,6 +177,7 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
             input.expectedIdentity,
           );
           const db = connection.database.db;
+          let success = false;
           try {
             if (!isPostgresSqlConnection(db)) {
               throw new Error("PostgreSQL discovery snapshot requires PostgreSQL state");
@@ -189,11 +190,12 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
                 .get()?.snapshot;
             const response = await channel.request(snapshot);
             response.consumed();
+            success = true;
           } finally {
             try {
               if (db.isTransaction) {
                 // sqlite-allow-raw: Release the exporting PostgreSQL transaction after its consumer settles.
-                db.exec("ROLLBACK");
+                db.exec(success ? "COMMIT" : "ROLLBACK");
               }
             } finally {
               connection.close();

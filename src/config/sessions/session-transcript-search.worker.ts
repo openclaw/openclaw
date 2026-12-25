@@ -121,10 +121,10 @@ function* readSessionTranscriptSearch(
   const connection = database.db;
   const db = getNodeSqliteKysely<DB>(connection);
   const postgres = isPostgresSqlConnection(connection);
-  using _ =
-    filtered && postgres
-      ? { [Symbol.dispose]: beginPostgresReadOnlyTransaction(connection) }
-      : null;
+  const endSnapshot =
+    filtered && postgres ? beginPostgresReadOnlyTransaction(connection) : undefined;
+  let success = false;
+  using _ = endSnapshot && { [Symbol.dispose]: () => endSnapshot(success) };
   type PageQuery<Row> = Compilable<Row> & {
     limit(count: number): PageQuery<Row>;
     offset(count: number): PageQuery<Row>;
@@ -707,6 +707,7 @@ function* readSessionTranscriptSearch(
       .map((clause) => clause.text)
       .filter(isTranscriptSearchSubstringTerm);
   } while (substringTerms.length > 0);
+  success = true;
   return {
     found: true,
     hits: hits.slice(0, limit),

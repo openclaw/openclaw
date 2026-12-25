@@ -79,6 +79,7 @@ function* readHistoryCandidateRows(
   }
   const bounded = select.limit(CANDIDATE_BATCH_SIZE);
   const snapshot = beginEngineStoreReadSnapshot(db);
+  let success = false;
   try {
     let cursor: { createdAt: number; id: string } | undefined;
     for (;;) {
@@ -93,13 +94,14 @@ function* readHistoryCandidateRows(
       ).rows;
       yield* rows;
       if (rows.length < CANDIDATE_BATCH_SIZE) {
+        success = true;
         return;
       }
       const last = rows[rows.length - 1]!;
       cursor = { createdAt: last.created_at, id: last.task_id };
     }
   } finally {
-    snapshot.close();
+    snapshot.close(success);
   }
 }
 

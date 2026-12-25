@@ -71,7 +71,7 @@ export function runPostgresTransactionSync<T>(
           if (!readOnly) {
             prepareSqliteTransactionCommit(db);
           }
-          db.exec(readOnly ? "ROLLBACK" : "COMMIT");
+          db.exec("COMMIT");
           writeCommitted = !readOnly;
         };
         if (options?.withCommit) {
@@ -111,16 +111,18 @@ export function runPostgresTransactionSync<T>(
   });
 }
 
-export function beginPostgresReadOnlyTransaction(db: PostgresSqlConnection): () => void {
+export function beginPostgresReadOnlyTransaction(
+  db: PostgresSqlConnection,
+): (success: boolean) => void {
   if (db.isTransaction) {
     throw new Error("A held PostgreSQL read snapshot requires an idle connection");
   }
   assertPostgresOperationCurrent();
   let closeReadScope: (() => void) | undefined;
-  const end = () => {
+  const end = (success: boolean) => {
     try {
       if (db.isTransaction) {
-        db.exec("ROLLBACK");
+        db.exec(success ? "COMMIT" : "ROLLBACK");
       }
     } catch {
       try {
@@ -134,7 +136,7 @@ export function beginPostgresReadOnlyTransaction(db: PostgresSqlConnection): () 
     closeReadScope = beginPostgresReadSnapshotScope(db);
     db.exec("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
   } catch (error) {
-    end();
+    end(false);
     throw error;
   }
   return end;
