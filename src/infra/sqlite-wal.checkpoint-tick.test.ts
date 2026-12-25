@@ -1,3 +1,4 @@
+import { setImmediate } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import { createEnteredGate } from "../agents/entered-gate.test-support.js";
@@ -122,7 +123,7 @@ describe("sqlite WAL checkpoint tick", () => {
     expect(maintenance.health).toBeUndefined();
     const stopped = vi.fn();
     const stopping = maintenance.stop().then(stopped);
-    await Promise.resolve();
+    await setImmediate();
     expect(stopped).not.toHaveBeenCalled();
 
     gate.release();

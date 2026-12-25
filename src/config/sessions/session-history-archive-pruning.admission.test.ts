@@ -548,12 +548,19 @@ it("flushes a large log before page cleanup asks for the writer or starts its ti
     )
     .run(bytes);
   expect(fs.statSync(database.path).size).toBeLessThan(bytes);
+  let flushedAt = Infinity;
+  process.once("worker", (worker) => {
+    worker.once("exit", () => {
+      flushedAt = performance.now();
+    });
+  });
+  const maxElapsedMs = 60_000;
   const reclaimPages = vi.fn(async (_maxPages?: number, deadline?: number) => {
     expect(fs.statSync(database.path).size).toBeGreaterThan(bytes);
-    expect(deadline! - performance.now()).toBeGreaterThan(900);
+    expect(deadline! - maxElapsedMs).toBeGreaterThanOrEqual(flushedAt);
     return createSqliteWalReclamationResult();
   });
-  await own(reclaimSqliteFreePages(options, undefined, { reclaimPages, maxElapsedMs: 1_000 }));
+  await own(reclaimSqliteFreePages(options, undefined, { reclaimPages, maxElapsedMs }));
   expect(reclaimPages).toHaveBeenCalledOnce();
 });
 

@@ -10,6 +10,8 @@ try {
     databasePath,
     databaseLabel: "openclaw-agent",
   });
+  // sqlite-allow-raw -- The first read takes the shared lock that keeps other closes from removing the log.
+  database.prepare("PRAGMA schema_version;").get();
   flushSqliteWal(database, sidecars.check);
 } finally {
   database.close();
