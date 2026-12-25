@@ -21,6 +21,9 @@ extension IOSGatewayChatTransport {
         async let patchMethodAdvertised = self.gateway.supportsServerMethod(
             "sessions.patch",
             ifCurrentRoute: route)
+        async let archiveMethodAdvertised = self.gateway.supportsServerMethod(
+            "skills.workshop.archive",
+            ifCurrentRoute: route)
         async let settingsSupportRequest = self.sessionSettingsSupport(ifCurrentRoute: route)
         let scopes = await operatorScopes ?? []
         let canAdmin = scopes.contains("operator.admin")
@@ -58,11 +61,13 @@ extension IOSGatewayChatTransport {
             skillsSurface,
             toolsSurface,
             patchCapability,
+            archiveCapability,
             settingsSupport) = await (
             authRequest,
             skillsRequest,
             toolsRequest,
             patchMethodAdvertised,
+            archiveMethodAdvertised,
             settingsSupportRequest)
         let patchAdvertised = patchCapability == true
         let sessionSettingsAvailable = settingsSupport.settingsContract && patchAdvertised
@@ -126,6 +131,8 @@ extension IOSGatewayChatTransport {
             toolOverrideMutationRequiresGatewayUpgrade: sessionSettingsAvailable &&
                 !settingsSupport.settingsCAS,
             canSelectFullPermission: sessionSettingsAvailable && settingsSupport.settingsCAS && canAdmin,
+            learnedSkillArchiveAvailable: canAdmin && archiveCapability == true && config != nil &&
+                config?.runtimeConfig.gateway?.controlUi?.enabled != false,
             loadFailureMessage: failureMessage)
     }
 
@@ -390,8 +397,17 @@ private struct ComposerConfigSnapshot: Decodable, Sendable {
 }
 
 private struct ComposerRuntimeConfig: Decodable, Sendable {
+    let gateway: ComposerGatewayConfig?
     let mcp: ComposerMCPConfig?
     let tools: ComposerToolsConfig?
+}
+
+private struct ComposerGatewayConfig: Decodable, Sendable {
+    let controlUi: ComposerControlUIConfig?
+}
+
+private struct ComposerControlUIConfig: Decodable, Sendable {
+    let enabled: Bool?
 }
 
 private struct ComposerMCPConfig: Decodable, Sendable {

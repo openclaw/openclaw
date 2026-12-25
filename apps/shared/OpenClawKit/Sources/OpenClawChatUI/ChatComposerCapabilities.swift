@@ -268,6 +268,7 @@ public struct OpenClawChatComposerCapabilityCatalog: Equatable, Sendable {
     public let toolOverrideMutationAvailable: Bool
     public let toolOverrideMutationRequiresGatewayUpgrade: Bool
     public let canSelectFullPermission: Bool
+    public let learnedSkillArchiveAvailable: Bool
     public let loadFailureMessage: String?
 
     public init(
@@ -287,6 +288,7 @@ public struct OpenClawChatComposerCapabilityCatalog: Equatable, Sendable {
         toolOverrideMutationAvailable: Bool = false,
         toolOverrideMutationRequiresGatewayUpgrade: Bool = false,
         canSelectFullPermission: Bool = false,
+        learnedSkillArchiveAvailable: Bool = false,
         loadFailureMessage: String? = nil)
     {
         self.sessionSettingsAvailable = sessionSettingsAvailable
@@ -305,6 +307,7 @@ public struct OpenClawChatComposerCapabilityCatalog: Equatable, Sendable {
         self.toolOverrideMutationAvailable = toolOverrideMutationAvailable
         self.toolOverrideMutationRequiresGatewayUpgrade = toolOverrideMutationRequiresGatewayUpgrade
         self.canSelectFullPermission = canSelectFullPermission
+        self.learnedSkillArchiveAvailable = learnedSkillArchiveAvailable
         self.loadFailureMessage = loadFailureMessage
     }
 }

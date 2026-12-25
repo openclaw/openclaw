@@ -928,7 +928,7 @@ private struct ChatComposerSkillSwitchesPage: View {
                                     .foregroundStyle(.secondary)
                                     .lineLimit(2)
                             }
-                            if skill.learned, catalog.toolOverrideMutationAvailable {
+                            if skill.learned, catalog.learnedSkillArchiveAvailable {
                                 Text("Learned skill — archive in Workshop to hide")
                                     .font(OpenClawChatTypography.settingsFootnote)
                                     .foregroundStyle(.secondary)

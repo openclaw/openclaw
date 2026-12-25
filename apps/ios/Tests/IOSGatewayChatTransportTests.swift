@@ -349,6 +349,9 @@ struct IOSGatewayChatTransportTests {
         streamDeltas: Bool = false,
         swarmError: GatewayResponseError? = nil,
         modelCatalog: (@Sendable () async -> String)? = nil,
+        scopes: [String] = ["operator.write"],
+        extraMethods: [String] = [],
+        config: String? = nil,
         _ run: @MainActor (IOSGatewayChatTransport, RequestRecorder) async throws -> Void) async throws
     {
         let recorder = RequestRecorder()
@@ -389,6 +392,7 @@ struct IOSGatewayChatTransportTests {
                             ? "2026-03-19T12:00:00Z" : "2026-03-18T12:00:00Z",
                     ]), as: UTF8.self)
                 case "models.list": await modelCatalog?() ?? #"{"models":[]}"#
+                case "config.get": config ?? "{}"
                 case "agents.list": GatewayWebSocketTestSupport.agentCatalogPayload
                 case "agent.identity.get":
                     try String(decoding: JSONEncoder().encode(AgentIdentityResult(
@@ -437,11 +441,11 @@ struct IOSGatewayChatTransportTests {
                         "users.self",
                         "session.reactions.list",
                         "session.reactions.set",
-                    ],
+                    ] + extraMethods,
                     capabilities: (unreadAckAdvertisement == true ? ["session-unread-ack-contract"] : []) +
                         (streamDeltas ? ["session-scoped-stream-deltas"] : []) +
                         (modelCatalog != nil ? ["published-model-catalog"] : []),
-                    scopes: ["operator.write"])
+                    scopes: scopes)
                 var frame = try #require(JSONSerialization.jsonObject(with: hello) as? [String: Any])
                 var payload = try #require(frame["payload"] as? [String: Any])
                 var auth = try #require(payload["auth"] as? [String: Any])
@@ -1138,6 +1142,33 @@ struct IOSGatewayChatTransportTests {
             #expect(catalog.modelMutationAvailable)
             #expect(catalog.effortMutationAvailable)
             #expect(!catalog.verboseMutationAvailable)
+        }
+    }
+
+    @Test(arguments: [
+        ("operator.admin", ["skills.workshop.archive"], #"{"runtimeConfig":{}}"#, true),
+        ("operator.write", ["skills.workshop.archive"], #"{"runtimeConfig":{}}"#, false),
+        ("operator.admin", [], #"{"runtimeConfig":{}}"#, false),
+        (
+            "operator.admin",
+            ["skills.workshop.archive"],
+            #"{"runtimeConfig":{"gateway":{"controlUi":{"enabled":false}}}}"#,
+            false),
+    ])
+    func `archiving a learned skill is suggested only when Workshop can do it`(
+        scope: String,
+        methods: [String],
+        config: String,
+        isAvailable: Bool) async throws
+    {
+        try await self.withSessionTransport(
+            scopes: [scope],
+            extraMethods: methods,
+            config: config)
+        { transport, _ in
+            let catalog = await transport.loadComposerCapabilityCatalog(
+                sessionKey: "main", agentID: nil, isLocalDraft: false)
+            #expect(catalog.learnedSkillArchiveAvailable == isAvailable)
         }
     }
 
