@@ -34,7 +34,8 @@ const observer = await vi.hoisted(async () => {
 });
 const embedding = vi.hoisted(() => ({
   close: vi.fn<() => Promise<void>>(),
-  embed: vi.fn<() => Promise<number[]>>(),
+  embed:
+    vi.fn<(input: EmbeddingInput, options: EmbeddingProviderCallOptions) => Promise<number[]>>(),
   embedBatch:
     vi.fn<
       (inputs: EmbeddingInput[], options: EmbeddingProviderCallOptions) => Promise<number[][]>
@@ -314,6 +315,37 @@ describe("MemoryIndexManager observation close lifecycle", () => {
       }
     },
   );
+
+  it("stops a search that waits for its query embedding after the Gateway stop grace", async () => {
+    const { manager, fields, entry } = await open(() => {});
+    entry.close.mockResolvedValue(undefined);
+    await manager.sync({ reason: "initial", force: true });
+    getMemoryManagerLifecycle().gatewaySignal = AbortSignal.abort();
+    const entered = createDeferred<void>();
+    const finish = createDeferred<number[]>();
+    embedding.embed.mockReset().mockImplementation(async (_input, { signal }) => {
+      signal?.addEventListener("abort", () => finish.reject(signal.reason), { once: true });
+      entered.resolve();
+      return await finish.promise;
+    });
+    const outcome = Promise.allSettled([manager.search("alpha")]);
+    try {
+      await entered.promise;
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const closing = manager.close();
+      await vi.advanceTimersByTimeAsync(3_000);
+      vi.useRealTimers();
+      await vi.waitFor(() => expect(fields.closed).toBe(true));
+      await closing;
+      const reason = { message: expect.stringContaining(stoppedMessage) };
+      expect(await outcome).toMatchObject([{ status: "rejected", reason }]);
+      expect(embedding.embed).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+      finish.resolve([1, 0]);
+      await outcome;
+    }
+  });
 
   it("keeps the previous index when a Gateway stop finds a rebuild behind a reader", async () => {
     const { manager, fields, entry } = await open(() => {});
