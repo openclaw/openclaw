@@ -7,35 +7,22 @@ title: "Channel routing"
 
 # Channels & routing
 
-OpenClaw routes replies **back to the channel where a message came from**. The
-model does not choose a channel; routing follows fixed rules controlled by the
-host configuration. Under the default DM scope, direct messages from every
-channel converge on the agent's [main session](/concepts/main-session).
+OpenClaw sends replies **back to the channel where a message came from**. The model
+does not choose a channel; your configuration does. By default, direct messages from
+every channel share the agent's [main session](/concepts/main-session).
 
 ## Key terms
 
-- **Channel**: a channel plugin such as `discord`, `googlechat`, `imessage`, `irc`, `line`, `signal`, `slack`, `telegram`, or `whatsapp`. `webchat` is the internal WebChat UI channel and is not a configurable outbound channel.
-- **AccountId**: per-channel account instance (when supported).
-- Optional channel default account: `channels.<channel>.defaultAccount` chooses
-  which account is used when an outbound path does not specify `accountId`.
-  - In multi-account setups, set an explicit default (`defaultAccount` or an account named `default`) when two or more accounts are configured. Without it, fallback routing may pick the first normalized account ID.
-- **AgentId**: an isolated workspace + session store ("brain").
-- **SessionKey**: the bucket key used to store context and control concurrency.
+- **Channel**: a channel plugin such as `discord`, `googlechat`, `imessage`, `irc`, `line`, `signal`, `slack`, `telegram`, or `whatsapp`. `webchat` is the internal WebChat UI channel and cannot be an outbound target.
+- **AccountId**: one account on a channel, when supported. `channels.<channel>.defaultAccount` sets the account used when an outbound message names none. See the [shared account schema](/gateway/config-channels/shared-policies#multi-account-all-channels).
+- **AgentId**: an agent with its own workspace and session store.
+- **SessionKey**: identifies one conversation's context.
 
 ## Outbound target prefixes
 
-Explicit outbound targets may include a provider prefix, such as `telegram:123` or `tg:123`. Core treats that prefix as a channel-selection hint only when the selected channel is `last` or otherwise unresolved, and only when the loaded plugin advertises that prefix. If the caller already selected an explicit channel, the provider prefix must match that channel; cross-channel combinations such as WhatsApp delivery to `telegram:123` fail before plugin-specific target normalization.
+Outbound targets may include a provider prefix, such as `telegram:123` or `tg:123`. The prefix selects the channel only when the channel is `last` or not set. With an explicit channel, the prefix must match it; WhatsApp delivery to `telegram:123` fails.
 
-Target-kind and service prefixes such as `channel:<id>`, `user:<id>`, `room:<id>`, `thread:<id>`, `imessage:<handle>`, and `sms:<number>` stay inside the selected channel's grammar. They do not select the provider by themselves.
-
-Plugin send receipts that report failure, suppression, or dry run leave the
-conversation's stored route and delivery transcript unchanged. Confirmed partial
-sends can establish a route, but requested content is not mirrored as fully
-delivered.
-
-Conversation recency tracks inbound initialization, observed routes, and address changes. Session-only
-bookkeeping, such as usage or delivery-custody updates, preserves the existing
-conversation association and does not refresh its `lastSeenAt` timestamp.
+Prefixes such as `channel:<id>`, `user:<id>`, `room:<id>`, `thread:<id>`, `imessage:<handle>`, and `sms:<number>` do not select a channel.
 
 ## Session key shapes (examples)
 
@@ -43,14 +30,12 @@ Direct messages collapse to the agent's **main** session by default:
 
 - `agent:<agentId>:main` (for example: `agent:main:main`)
 
-`session.dmScope` controls DM collapsing: `main` (default) shares one main
-session, while `per-peer`, `per-channel-peer`, and `per-account-channel-peer`
-keep DMs in separate sessions. A route binding can override the scope for its
-matched peers via `bindings[].session.dmScope`.
+`session.dmScope` controls this: `main` (default) shares one main session, while
+`per-peer`, `per-channel-peer`, and `per-account-channel-peer` keep DMs in separate
+sessions. Override it for matched peers with `bindings[].session.dmScope`.
 
-Even when direct-message conversation history is shared with main, sandbox and
-tool policy use a derived per-account direct-chat runtime key for external DMs
-so channel-originated messages are not treated like local main-session runs.
+Even when external DMs share the main session, sandbox and tool policy treat them as
+channel messages, not as local main-session runs.
 
 With the default `session.groupScope: "per-group"`, groups and channels remain
 isolated per channel:
@@ -58,10 +43,9 @@ isolated per channel:
 - Groups: `agent:<agentId>:<channel>:group:<id>`
 - Channels/rooms: `agent:<agentId>:<channel>:channel:<id>`
 
-Set `session.groupScope: "main"` to route all non-direct peers into the agent's
-main session, or use `bindings[].session.groupScope` for selected rooms. The
-binding override wins over the global value. This changes shared context only;
-mention gating and replies still use the originating group or channel.
+Set `session.groupScope: "main"` to put all groups and channels in the agent's main
+session, or `bindings[].session.groupScope` for selected rooms. The binding wins.
+Mention gating and replies still use the original group or channel.
 
 Threads:
 
@@ -75,31 +59,19 @@ Examples:
 
 ## Main DM route pinning
 
-When `session.dmScope` is `main`, direct messages may share one main session.
-To prevent the session's `lastRoute` from being overwritten by non-owner DMs,
-OpenClaw infers a pinned owner from `allowFrom` when all of these are true:
+When `session.dmScope` is `main`, a DM from someone else could redirect replies and
+reminders that belong to you. OpenClaw prevents this when `allowFrom` has exactly one
+concrete sender (no wildcard; paired senders do not count). It still answers other
+senders, but main-session reminders keep going to the current route.
 
-- `allowFrom` has exactly one non-wildcard entry. Senders approved through
-  pairing are not counted.
-- The entry can be normalized to a concrete sender ID for that channel.
-- The inbound DM sender does not match that pinned owner.
+If the route already points at another sender, send the bot a new DM to reset it.
+Some channels, such as WhatsApp and IRC, do not have this protection, so a DM from
+someone else can still move the route.
 
-In that mismatch case, OpenClaw still replies to the sender and, on channels
-whose reply setup carries the pin, keeps the main session's current `lastRoute`.
-Main-session reminders keep going wherever that route already points.
+<a id="guarded-inbound-recording" />
 
-The pin preserves the current route; it does not create or repair one. If the
-owner has not messaged yet, or the route already points at another sender, the
-owner sends a new DM to set it. Some channels, such as WhatsApp and IRC, do not
-yet carry the pin into reply setup, so a non-owner DM there can still move the
-route.
-
-## Guarded inbound recording
-
-Channel plugins can mark an inbound session record as `createIfMissing: false`
-when a guarded path must not create a new OpenClaw session. In that mode,
-OpenClaw may update metadata and `lastRoute` for an existing session, but it
-does not create a route-only session entry just because a message was observed.
+Channel plugin authors: record an inbound session with `createIfMissing: false` to
+update an existing session without creating a new one.
 
 ## Routing rules (how an agent is chosen)
 
@@ -113,21 +85,16 @@ Ordinary routing picks **one agent** for each inbound message:
 6. **Team match** (Slack) via `teamId`.
 7. **Account match** (`accountId` on the channel).
 8. **Channel match** (any account on that channel, `accountId: "*"`).
-9. **Fallback owner**: an owner supplied by the caller, otherwise the sole configured agent or a retained legacy owner. Multiple agents without an owner require a matching binding; routing does not pick the first roster entry.
+9. **Fallback owner**: the only configured agent, or a retained legacy owner. With several agents and no owner, a matching binding is required.
 
-Run `openclaw doctor --fix` to migrate legacy default markers before startup. Fresh configurations without an agent roster receive the single `main` agent.
+Run `openclaw doctor --fix` to migrate legacy default markers. A new configuration without agents gets a single `main` agent.
 
-When a binding includes multiple match fields (`peer`, `guildId`, `teamId`, `roles`), **all provided fields must match** for that binding to apply.
-
-The matched agent determines which workspace and session store are used.
+When a binding includes multiple match fields (`peer`, `guildId`, `teamId`, `roles`), **all of them must match**. The matched agent determines which workspace and session store are used.
 
 ## Broadcast groups (run multiple agents)
 
-Agent group threads use the top-level `broadcast` config to run several agents
-for an admitted inbound message. A qualified `"<channel>:<peerId>"` key takes
-precedence over an unqualified WhatsApp peer key. Ordinary routing still
-provides the conversation route; the coordinator gives each participant its
-own agent session for that channel, account, peer, and thread.
+Use the top-level `broadcast` config to run several agents on one inbound message.
+Each agent gets its own session:
 
 ```json5
 {
@@ -144,18 +111,8 @@ own agent session for that channel, account, peer, and thread.
 }
 ```
 
-Qualified entries default to explicit mention selection, one round, and one
-turn per configured agent. `maxTurns` bounds participant runs started across
-all rounds, not physical platform messages. Legacy WhatsApp arrays retain
-single-pass fan-out to all listed agents.
-
-Channel allowlists still apply. On Discord, Slack, and Telegram, an explicit
-mention of any qualified participant can satisfy the room’s mention gate.
-Configured ACP bindings remain exclusive and bypass group-thread fan-out.
-
-See [Broadcast groups](/channels/broadcast-groups) for selection, continuation
-eligibility, budgets, and participant labeling. Control UI does not yet offer a
-dedicated team-thread session.
+See [Broadcast groups](/channels/broadcast-groups) for mention selection, limits, and
+participant labels.
 
 ## Config overview
 
@@ -187,61 +144,35 @@ Example:
 
 ## Session storage
 
-Runtime session rows and transcripts live in each agent's SQLite database under
-the state directory (default `~/.openclaw`):
+Sessions and transcripts live in each agent's SQLite database under the state
+directory (default `~/.openclaw`):
 
 - `~/.openclaw/agents/<agentId>/agent/openclaw-agent.sqlite`
 
-Older installs may have legacy transcript JSONL files and a `sessions.json` row
-store under `~/.openclaw/agents/<agentId>/sessions/`. To import that history into
-SQLite, stop the Gateway, back up its state, and run `openclaw doctor --fix`
-before restarting it. Gateway startup does not import legacy session files: if
-it finds a legacy store, it refuses readiness and prints the Doctor command for
-the active profile. Use `openclaw doctor --session-sqlite inspect
---session-sqlite-all-agents` and the
-[Doctor](/cli/doctor#session-sqlite-migration) migration sequence for inspection
-and validation.
+Older installs may have transcript JSONL files and a `sessions.json` file under
+`~/.openclaw/agents/<agentId>/sessions/`. If the Gateway finds
+that old store, it does not become ready and prints the Doctor command to run. To
+import the history, stop the Gateway, back up its state, and run `openclaw doctor --fix`. To inspect first, run
+`openclaw doctor --session-sqlite inspect --session-sqlite-all-agents`; see
+[Doctor](/cli/doctor#session-sqlite-migration).
 
-`session.store` supports `{agentId}` templating. At runtime, a legacy store path
-selects its corresponding SQLite database; the JSON file itself is only a
-migration input or an explicit offline-maintenance target.
-
-Gateway session discovery can include on-disk stores under the default `agents/`
-root and templated `session.store` roots that use the
-`agents/<agentId>/sessions/sessions.json` layout. It recognizes the corresponding
-`agent/openclaw-agent.sqlite` database without requiring a legacy `sessions.json`
-file. Discovered store files must be regular files within the resolved agent
-root; symlinked store files and out-of-root paths are ignored.
-
-ACP session discovery reads SQLite ACP metadata and joins it to the corresponding
-session entries.
+`session.store` supports `{agentId}` templating. A legacy store path selects its
+corresponding SQLite database.
 
 ## WebChat behavior
 
-WebChat attaches to the **selected agent** and defaults to the agent's main
-session. Because of this, WebChat lets you see cross-channel context for that
-agent in one place.
+WebChat attaches to the **selected agent** and defaults to its main session, so you
+can see that agent's conversations from every channel in one place. Replies to a
+WebChat message stay in WebChat unless you select an external route.
 
-A WebChat turn and its background completions stay in WebChat unless an external
-route is explicitly selected. The session's saved external route is retained for
-callers that intentionally use it; it does not override the current turn's origin.
-Internally triggered media tasks can use a WebChat channel sentinel without an
-interactive WebChat origin; their media admission still pins the saved external
-route.
-
-An outbound `send` request can set `sessionKey` to mirror delivered output into
-a different transcript. This does not rebind that transcript's delivery route:
-the resolved destination conversation owns the saved route, including when
-channel routing intentionally selects a shared main session.
+An outbound `send` request can set `sessionKey` to copy delivered output into a
+different transcript. This does not change where that session's replies go.
 
 ## Reply context
 
-Inbound replies include:
-
-- `ReplyToId`, `ReplyToBody`, and `ReplyToSender` when available.
-- Quoted context is appended to `Body` as a `[Replying to ...]` block.
-
-This is consistent across channels.
+When someone replies to a message, the agent sees the quoted text as a
+`[Replying to ...]` block. `ReplyToId`, `ReplyToBody`, and `ReplyToSender` are set when
+available.
 
 ## Related
 

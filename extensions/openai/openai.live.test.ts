@@ -237,7 +237,7 @@ describeLive("openai plugin live", () => {
     const { mediaProviders } = await registerOpenAIPlugin();
     const mediaProvider = requireRegisteredProvider(mediaProviders, "openai");
     const audio = await fs.readFile(
-      new URL("./test-fixtures/batch-transcription.mp3", import.meta.url),
+      new URL("../../test/fixtures/media/batch-transcription.mp3", import.meta.url),
     );
 
     const transcription = await mediaProvider.transcribeAudio?.({

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { expectDefined } from "@openclaw/normalization-core";
-import { expect, it, vi, type MockInstance } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
+import { expect, it, onTestFinished, vi, type MockInstance } from "vitest";
+import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { resolveAdmittedRunActiveAssertion } from "../agents/admitted-run-context.js";
 import { addSession, deleteSession, markExited } from "../agents/bash-process-registry.js";
 import { createProcessSessionFixture } from "../agents/bash-process-registry.test-helpers.js";
@@ -12,10 +12,16 @@ import {
 import * as runs from "../agents/embedded-agent-runner/runs.js";
 import type { runEmbeddedAgent as executeEmbeddedAgent } from "../agents/embedded-agent.js";
 import {
+  addSubagentRunForTests,
+  releaseSubagentRun,
+} from "../agents/subagents/registry/subagent-registry.test-helpers.js";
+import {
   withGatewayToolCallerIdentity,
   withoutGatewayToolCallerIdentity,
 } from "../agents/tools/gateway-caller-context.js";
 import { createCreateGoalTool, createUpdateGoalTool } from "../agents/tools/goal-tools.js";
+import { dispatchInboundMessageWithDispatcher } from "../auto-reply/dispatch.js";
+import * as statusReplies from "../auto-reply/reply/commands-status.js";
 import * as goalContinuation from "../auto-reply/reply/goal-continuation.js";
 import * as sessionEventHandoff from "../auto-reply/reply/session-event-handoff.js";
 import * as sessionEventTarget from "../auto-reply/reply/session-event-target.js";
@@ -25,10 +31,13 @@ import { createSessionGoal, updateSessionGoalStatus } from "../config/sessions/g
 import { loadSessionEntry, patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import { waitForGatewayActiveWork } from "../infra/gateway-active-work.js";
+import { getReplyFromConfig as getSdkReply } from "../plugin-sdk/reply-runtime.js";
 import {
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayContextResolver,
 } from "../plugins/runtime/gateway-request-scope.js";
+import { onSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
+import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { runOutsideOperatorToolGatewayAuthority } from "./operator-tool-gateway-authority.js";
 import type { RespondFn } from "./server-methods/types.js";
 
@@ -60,6 +69,130 @@ export function registerGoalAutomaticContinuationCases(
     }));
   const start = async (message: string) =>
     expect((await rpc("chat.send", goalStart(message))).mock.calls[0]?.[0]).toBe(true);
+  it("continues a Goal past a yielded child whose delivery was discarded", async () => {
+    const runId = randomUUID();
+    await addSubagentRunForTests({
+      runId,
+      childSessionKey: `agent:main:subagent:${runId}`,
+      requesterSessionKey: scope().sessionKey,
+      expectsCompletionMessage: true,
+      execution: { status: "terminal", endedAt: Date.now() },
+      pauseReason: "sessions_yield",
+      requesterSettleWake: { status: "pending", attemptCount: 0 },
+      delivery: { status: "discarded", discardReason: "expired" },
+    });
+    onTestFinished(async () => {
+      await releaseSubagentRun(runId);
+    });
+    runEmbeddedAgent.mockImplementation(async (params) => {
+      if (params.inputProvenance?.sourceTool === "session_goal_continue") {
+        await setGoalStatus("complete");
+      }
+      return result(params.sessionId);
+    });
+    await start("Finish the checklist");
+    await expectDrained();
+    expect(loadSessionEntry(scope())?.goal).toMatchObject({
+      status: "complete",
+      continuationTurns: 1,
+    });
+  });
+  it.each([
+    ["/status", 2, "sdk"],
+    ["/goal", 3, "dispatch"],
+    ["/goal edit Verify the revised checklist", 3, "dispatch"],
+  ] as const)("advances past %s until turn %i via %s", async (body, finishAt, route) => {
+    const editing = body.startsWith("/goal edit ");
+    const entered = createDeferred();
+    const release = createDeferred();
+    const select = goalContinuation.enqueueTurnSuccessor;
+    const selection = vi
+      .spyOn(goalContinuation, "enqueueTurnSuccessor")
+      .mockImplementation(async (params) => {
+        const queued = await select(params);
+        if (params.base.goalContinuation) {
+          release.resolve();
+        }
+        return queued;
+      });
+    let command: Promise<unknown> | undefined;
+    runEmbeddedAgent.mockImplementation(async (params) => {
+      const turn = runEmbeddedAgent.mock.calls.length;
+      if (turn > finishAt) {
+        return result(params.sessionId, true);
+      }
+      if (turn === 2) {
+        const ctx = {
+          SessionKey: scope().sessionKey,
+          ChatType: "direct",
+          Body: body,
+          RawBody: body,
+          SenderId: "456",
+          InboundAccessAuthorized: true,
+          CommandAuthorized: true,
+          CommandSource: "text",
+          From: "telegram:456",
+          To: "telegram:456",
+          Provider: "telegram",
+        } as const;
+        const holdStatus = async () => {
+          entered.resolve();
+          await release.promise;
+          return { text: "Status" };
+        };
+        const unsubscribe = editing
+          ? onSessionLifecycleEvent((event) => {
+              if (event.sessionKey === ctx.SessionKey && event.reason === "agent.input.queued") {
+                entered.resolve();
+              }
+            })
+          : undefined;
+        try {
+          using render =
+            route === "sdk"
+              ? vi.spyOn(statusReplies, "buildStatusReply").mockImplementationOnce(holdStatus)
+              : undefined;
+          command = runInDetachedAsyncContext(() =>
+            render
+              ? getSdkReply(ctx)
+              : dispatchInboundMessageWithDispatcher({
+                  cfg: getRuntimeConfig(),
+                  ctx,
+                  dispatcherOptions: { deliver: async () => {} },
+                  replyResolver: editing ? undefined : holdStatus,
+                }),
+          );
+          await awaitGateBeforeSettlement(entered.promise, command, "command did not start");
+        } finally {
+          unsubscribe?.();
+        }
+      }
+      if (turn === finishAt || (editing && turn === 2)) {
+        await createUpdateGoalTool({
+          agentSessionKey: scope().sessionKey,
+          config: { session: { store: scope().storePath } },
+          inputProvenance: params.inputProvenance,
+        }).execute("finish", { status: "complete" });
+      }
+      return result(params.sessionId);
+    });
+    try {
+      await start("Finish the checklist");
+      await expectDrained();
+    } finally {
+      release.resolve();
+      selection.mockRestore();
+      await command;
+    }
+    if (editing) {
+      const next = runEmbeddedAgent.mock.calls[2]?.[0];
+      expect(next?.inputProvenance?.sourceTool).toBe("session_goal_continue");
+      expect(next?.currentInboundContext?.text).toContain("Verify the revised checklist");
+    }
+    expect(runEmbeddedAgent).toHaveBeenCalledTimes(finishAt);
+    expect(loadSessionEntry(scope())?.goal?.status).toBe("complete");
+  });
+
   it.each(["missing", "complete"] as const)(
     "nudges consecutive normal final turns with a %s predecessor",
     async (predecessor) => {

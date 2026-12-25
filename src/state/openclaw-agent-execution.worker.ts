@@ -4,7 +4,6 @@ import type { Result } from "@openclaw/normalization-core/result";
 import { isSessionActorCommand } from "../config/sessions/session-actor-command.js";
 import { materializeErrorStack } from "../infra/error-graph-internal.js";
 import { sqlPublicationAnchor } from "../infra/sql-connection.js";
-import { recordSqliteDatabaseIntegrity } from "../infra/sqlite-database-admission.js";
 import { createSqliteLifecycleAggregateError } from "../infra/sqlite-lifecycle-errors.js";
 import {
   assertTransactionUsable,
@@ -43,7 +42,6 @@ import { prepareOpenClawAgentDatabaseWorkerLease } from "./openclaw-agent-db-lea
 import { refreshOpenClawAgentDatabaseSchema } from "./openclaw-agent-db-schema-refresh.js";
 import {
   getOpenClawAgentDatabaseValidation,
-  publishOpenClawAgentDatabaseSchema,
   type OpenClawAgentDatabaseValidation,
 } from "./openclaw-agent-db-validation-cache.js";
 import {
@@ -221,7 +219,10 @@ function openAgentDatabaseBackend(
       expectDefined(shared, "Agent execution shared-state owner").db,
       input.agentId,
     ) !== "absent";
-  function* openClaimedWriterSteps(refreshSchema = false): Generator<
+  function* openClaimedWriterSteps(
+    refreshSchema = false,
+    transactionAdmissionFollows = false,
+  ): Generator<
     {
       lease: ReturnType<typeof prepareOpenClawAgentDatabaseWorkerLease>;
       observer: OpenClawAgentDatabaseRegistrationObserver;
@@ -244,10 +245,6 @@ function openAgentDatabaseBackend(
         };
       }
       prepareAgentDatabaseSharedOwner(sharedDatabase, lease);
-      lease.startupIntegrityRequired = startup?.startupIntegrityRequired;
-      lease.startupRepair = startup?.startupJournal
-        ? maintenance.repairStartupIntegrity.bind(undefined, lease.receipt)
-        : undefined;
       assertFileIdentity();
       let registration: OpenClawAgentDatabaseRegistrationCommit | undefined;
       let openingResult: Result<OpenClawAgentDatabase, unknown>;
@@ -311,24 +308,24 @@ function openAgentDatabaseBackend(
       throw new Error("Agent execution lost its retained native database");
     }
     if (refreshSchema && !validation) {
-      validation = refreshOpenClawAgentDatabaseSchema(
-        database,
-        admitOpen,
-        !startup?.startupIntegrityRequired,
-      );
+      validation = refreshOpenClawAgentDatabaseSchema(database, admitOpen);
     }
-    requestSqliteWorkerOperationAdmission({
-      stage: "prepare",
-      facts: {
-        identity,
-        validation,
-        ...(startup?.startupJournal ? { agentDeletionJournalPresent: readDeletionJournal() } : {}),
-      },
-    });
+    if (!transactionAdmissionFollows || validation !== undefined) {
+      requestSqliteWorkerOperationAdmission({
+        stage: "prepare",
+        facts: {
+          identity,
+          validation,
+          ...(startup?.startupJournal
+            ? { agentDeletionJournalPresent: readDeletionJournal() }
+            : {}),
+        },
+      });
+    }
     return database;
   }
-  const openClaimedWriter = (refreshSchema = false) => {
-    const steps = openClaimedWriterSteps(refreshSchema);
+  const openClaimedWriter = (refreshSchema = false, transactionAdmissionFollows = false) => {
+    const steps = openClaimedWriterSteps(refreshSchema, transactionAdmissionFollows);
     let step = steps.next();
     while (!step.done) {
       try {
@@ -367,12 +364,12 @@ function openAgentDatabaseBackend(
       startup = undefined;
     }
   };
-  const openWriter = (refreshSchema = false) =>
+  const openWriter = (refreshSchema = false, transactionAdmissionFollows = false) =>
     input.creationClaim
       ? withAgentCreationClaimWitness(input.creationClaim, admitOpen, () =>
-          openClaimedWriter(refreshSchema),
+          openClaimedWriter(refreshSchema, transactionAdmissionFollows),
         )
-      : openClaimedWriter(refreshSchema);
+      : openClaimedWriter(refreshSchema, transactionAdmissionFollows);
   const admit = (
     stage: "prepare" | "transaction" | "commit",
     publication?: unknown,
@@ -406,14 +403,14 @@ function openAgentDatabaseBackend(
     diagnosticContext?: SqliteTransactionOptions["diagnosticContext"],
     singleStatement = false,
   ): T => {
-    const opened = openWriter();
+    const opened = openWriter(false, !singleStatement);
+    if (!singleStatement) {
+      admit("transaction");
+    }
     return runOpenClawAgentWriteTransaction(
       (current) => {
         if (current.db !== opened.db) {
           throw new Error(`${owner} lost its canonical database owner`);
-        }
-        if (!singleStatement) {
-          admit("transaction");
         }
         return write(current);
       },
@@ -503,18 +500,6 @@ function openAgentDatabaseBackend(
     }
     if (command.type === "database.prepareWrite") {
       openWriter(true);
-      return undefined;
-    }
-    if (command.type === "database.integrityVerified") {
-      const opened = openWriter();
-      admit("commit");
-      recordSqliteDatabaseIntegrity(sqlPublicationAnchor(opened.db), command.input.verifiedAt);
-      const validation = getOpenClawAgentDatabaseValidation(opened);
-      if (validation) {
-        validation.integrityVerifiedAt = command.input.verifiedAt;
-      }
-      publishOpenClawAgentDatabaseSchema(opened);
-      requestSqliteWorkerOperationAdmission({ stage: "prepare", facts: { identity, validation } });
       return undefined;
     }
     if (command.type === "database.walMaintenance") {

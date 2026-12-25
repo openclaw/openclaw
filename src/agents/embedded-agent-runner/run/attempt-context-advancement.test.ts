@@ -194,7 +194,7 @@ describe("context advancement through embedded attempt guards", () => {
         getPrePromptMessageCount: () => history.length,
         getPromptCache: () => ({ retention: "none" }),
         getPromptCacheRetention: () => "none",
-        getServerToolClearingEnabled: () => false,
+        getSkipsClientPruning: () => false,
         toolResultPromptProjectionState: createToolResultPromptProjectionState(),
         getSystemPrompt: () => "system boundary text ".repeat(64),
         isOpenAIResponsesApi: false,
@@ -313,7 +313,6 @@ describe("context advancement through embedded attempt guards", () => {
           toolResultMaxChars: promptContext.promptToolResultMaxChars,
           toolResultPromptProjectionState: sessionPromptState.toolResults,
           trajectoryRecorder: null,
-          transcriptLeafId: null,
           transcriptPrompt: promptContext.promptForSession,
         });
         expect(modelRequests).toHaveLength(3);

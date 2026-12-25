@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { API } from "typescript/sync";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   countTestTimeoutRaceReferences,
   main,
@@ -14,7 +14,11 @@ import { createNestedGitEnv } from "../helpers/temp-repo.js";
 import { fixtureFiles } from "./script-fixture-files.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => vi.restoreAllMocks());
+beforeEach(() => vi.stubEnv("GITHUB_ACTIONS", ""));
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
 
 function git(cwd: string, args: string[]) {
   const gitArgs = ["-c", "user.email=test@example.com", "-c", "user.name=Test", ...args];

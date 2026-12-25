@@ -221,6 +221,24 @@ describe("bundled plugin build entries", () => {
     expect(sourceEntry).toMatchObject({ isolated: true, runtimeExtension: ".js" });
   });
 
+  it("checks required manifest IDs after source and Docker filtering", () => {
+    const cwd = tempDirs.make("openclaw-plugin-requirements-");
+    write(cwd, "package.json", { files: ["!dist/extensions/viewer-source/**"] });
+    write(cwd, "extensions/languages/openclaw.plugin.json", {
+      id: "languages",
+      requiresPlugins: ["Viewer"],
+    });
+    write(cwd, "extensions/viewer-source/openclaw.plugin.json", { id: "viewer" });
+    const selected = (env: NodeJS.ProcessEnv) =>
+      collectSourceCheckoutPluginBuildEntries({ cwd, env }).map(({ id }) => id);
+    const both = ["languages", "viewer-source"];
+    expect(selected({})).toEqual(both);
+    for (const key of ["OPENCLAW_BUNDLED_PLUGIN_BUILD_IDS", DOCKER_SELECTED_PLUGIN_BUILD_IDS_ENV]) {
+      expect(() => selected({ [key]: "languages" })).toThrow("languages requires plugin Viewer");
+      expect(selected({ [key]: both.join(",") })).toEqual(both);
+    }
+  });
+
   it("rejects unknown bounded bundled plugin build ids", () => {
     expect(() =>
       collectBundledPluginBuildEntries({

@@ -116,7 +116,7 @@ async function runHistoryMessage(event: SlackMessageEvent) {
 
 describe("Slack native history sender policy through monitor dispatch", () => {
   it.each(["", "Please review this forwarded message."])(
-    "delivers forwarded root text on the first mentioned reply with note %j",
+    "attributes the forwarded quote on the first mentioned reply with note %j",
     async (note) => {
       historyConfig();
       const threadTs = "1796643000.000001";
@@ -141,7 +141,7 @@ describe("Slack native history sender policy through monitor dispatch", () => {
                   },
                 ]
               : undefined,
-            attachments: [{ is_share: true, text: quote }],
+            attachments: [{ is_share: true, author_name: "Bob", text: quote }],
           },
         ],
         response_metadata: { next_cursor: "" },
@@ -152,14 +152,14 @@ describe("Slack native history sender policy through monitor dispatch", () => {
       }>();
       await runHistoryMessage(
         makeSlackMessageEvent({
-          text: "<@bot-user> what was the launch phrase?",
+          text: "<@bot-user> who wrote the forwarded statement?",
           ts: "1796643002.000001",
           thread_ts: threadTs,
         }),
       );
       expect(captured).toHaveLength(1);
       for (const body of [captured[0]?.ThreadStarterBody, captured[0]?.ThreadHistoryBody]) {
-        expect(body).toContain(quote);
+        expect.soft(body).toContain(`[Forwarded message from Bob]\n${quote}`);
         if (note) {
           expect(body).toContain(richNote);
         }

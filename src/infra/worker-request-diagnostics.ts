@@ -6,10 +6,19 @@ import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { hasInternalDiagnosticEventInterest } from "./diagnostic-event-listener-presence.js";
 import {
   areDiagnosticsEnabledForProcess,
-  emitTrustedDiagnosticEvent,
+  emitWorkerRequestDiagnosticEvent,
 } from "./diagnostic-events.js";
 import { isDiagnosticFlagEnabled } from "./diagnostic-flags.js";
-import type { DiagnosticWorkerRequestFields } from "./diagnostic-process-types.js";
+import type {
+  DiagnosticWorkerRequestFields,
+  PostgresStatementBatch,
+} from "./diagnostic-process-types.js";
+import {
+  getActiveDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
+} from "./diagnostic-trace-context.js";
+import { capturePostgresTrace, type PostgresTrace } from "./diagnostic-trace-propagation.js";
+import { readProcessTimeMs } from "./process-clock.js";
 import { normalizeWorkerRequestClass } from "./sqlite-worker-request-class.js";
 import { workerScriptName } from "./worker-diagnostic-script.js";
 import type { WorkerRequestKind } from "./worker-request-kind.js";
@@ -29,10 +38,13 @@ export function captureWorkerStartObserver(url: URL): (() => void) | undefined {
 }
 
 export type WorkerRequestObservation = {
+  postgresTrace?: PostgresTrace;
+  postgresStatements?: PostgresStatementBatch;
   requestClass?: string;
   threadId?: number;
   startedAt?: number;
   timing?: DiagnosticWorkerRequestFields["timing"];
+  lockHolderOperation?: string;
   recordTransactions?(count: number): void;
   started(
     this: void,
@@ -98,7 +110,8 @@ export function trackWorkerRequest(
 ): WorkerRequestObservation {
   const label = normalizeWorkerRequestClass(requestClass);
   const reservation = kind === "sqlite_writer" ? reservations.getStore() : undefined;
-  const enqueuedAt = performance.now();
+  const enqueuedAt = readProcessTimeMs();
+  const trace = getActiveDiagnosticTraceContext();
   const timing: DiagnosticWorkerRequestFields["timing"] =
     kind === "sqlite_writer" &&
     (detailedTiming ||
@@ -119,6 +132,7 @@ export function trackWorkerRequest(
     phase: DiagnosticWorkerRequestFields["phase"],
     queueWaitMs?: number,
     durationMs?: number,
+    lockHolderOperation?: string,
   ) => {
     if (!areDiagnosticsEnabledForProcess()) {
       return;
@@ -133,7 +147,7 @@ export function trackWorkerRequest(
     if (!hasInternalDiagnosticEventInterest("worker.request", true)) {
       return;
     }
-    emitTrustedDiagnosticEvent({
+    const event = {
       type: "worker.request",
       kind,
       requestClass: label,
@@ -142,12 +156,22 @@ export function trackWorkerRequest(
       ...(queueWaitMs === undefined ? {} : { queueWaitMs }),
       ...(durationMs === undefined ? {} : { durationMs }),
       ...(completedTiming ? { timing: completedTiming } : {}),
-    });
+      ...(lockHolderOperation ? { lockHolderOperation } : {}),
+    } satisfies DiagnosticWorkerRequestFields;
+    const postgres =
+      phase === "completed" && observation.postgresTrace && observation.postgresStatements
+        ? {
+            ...observation.postgresStatements,
+            traceparent: observation.postgresTrace.traceparent,
+          }
+        : undefined;
+    runWithDiagnosticTraceContext(trace, () => emitWorkerRequestDiagnosticEvent(event, postgres));
   };
   const dequeue = () => queued.set(kind, (queued.get(kind) ?? 0) - 1);
   queued.set(kind, (queued.get(kind) ?? 0) + 1);
   emit("queued");
   const observation: WorkerRequestObservation = {
+    postgresTrace: trace && timing ? capturePostgresTrace(trace) : undefined,
     requestClass: label,
     timing,
     ...(reservation
@@ -161,7 +185,7 @@ export function trackWorkerRequest(
       if (completed || startedAt !== undefined) {
         return;
       }
-      startedAt = performance.now();
+      startedAt = readProcessTimeMs();
       if (timing && workerPerformance) {
         workerLoop = {
           performance: workerPerformance,
@@ -170,7 +194,7 @@ export function trackWorkerRequest(
         };
       }
       if (reservation) {
-        observation.startedAt = startedAt;
+        observation.startedAt = performance.now();
         observation.threadId = workerThreadId;
         reservation.active = observation;
         reservation.operations.add(
@@ -212,6 +236,9 @@ export function trackWorkerRequest(
           threadId: workerLoop.threadId,
           deliveryMs: Math.round(timing.received - timing.posted),
           executeMs: Math.round(executeMs),
+          ...(timing.walCheckpointOverlapMs !== undefined
+            ? { walCheckpointOverlapMs: timing.walCheckpointOverlapMs }
+            : {}),
           workerActiveMs: Math.round(loop.active),
           workerIdleMs: Math.round(loop.idle),
           workerActiveOutsideExecuteMs: Math.round(Math.max(0, loop.active - executeMs)),
@@ -225,7 +252,8 @@ export function trackWorkerRequest(
       emit(
         "completed",
         undefined,
-        startedAt === undefined ? undefined : performance.now() - startedAt,
+        startedAt === undefined ? undefined : readProcessTimeMs() - startedAt,
+        observation.lockHolderOperation,
       );
     },
   };

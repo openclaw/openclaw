@@ -6,10 +6,7 @@ import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { FastMode } from "../../../shared/fast-mode.js";
 import type { ResolvedAgentConfig } from "../../agent-scope-config.js";
 import { splitTrailingAuthProfile } from "../../model-ref-profile.js";
-import {
-  modelFallbackOverrideFromAvailability,
-  resolveModelFallbackAvailability,
-} from "../../model-selection-config.js";
+import { resolveAutomaticSpawnFallbacks } from "../../model-selection-config.js";
 import {
   type ModelRef,
   resolveSubagentConfiguredModelSelection,
@@ -67,7 +64,7 @@ export async function resolveSubagentModelAndThinkingPlan(params: {
       modelOverride: params.modelOverride,
       inheritedModel: params.inheritedModel,
     });
-  const { model: requestedModel, profile: authProfileId } =
+  const { model: requestedModel, profile: requestedProfileId } =
     splitTrailingAuthProfile(rawResolvedModel);
 
   const thinkingPlan = resolveSubagentThinkingOverride(params);
@@ -98,15 +95,7 @@ export async function resolveSubagentModelAndThinkingPlan(params: {
       ...(inheritedModel ? { resolvedRef: inheritedModel } : {}),
       ...(modelOverrideSource === "auto"
         ? {
-            fallbacks: modelFallbackOverrideFromAvailability(
-              resolveModelFallbackAvailability({
-                cfg: params.cfg,
-                agentId: params.targetAgentId,
-                hasSessionModelOverride: true,
-                modelOverrideSource: "auto",
-                subagentSpawnLineage: true,
-              }),
-            ),
+            fallbacks: resolveAutomaticSpawnFallbacks(params.cfg, params.targetAgentId),
           }
         : {}),
     });
@@ -124,6 +113,7 @@ export async function resolveSubagentModelAndThinkingPlan(params: {
       error: `sessions_spawn model "${requestedModel}" is not usable: ${choice.error}`,
     };
   }
+  const authProfileId = choice.fallbackProfileId ?? requestedProfileId;
   const resolvedModel = `${choice.ref.provider}/${choice.ref.model}`;
   if (params.requiresTools && choice.kind === "resolved" && !supportsModelTools(choice.model)) {
     return {
@@ -163,10 +153,10 @@ export async function resolveSubagentModelAndThinkingPlan(params: {
           }
         : {}),
       ...(authProfileId
-        ? {
+        ? ({
             authProfileOverride: authProfileId,
-            authProfileOverrideSource: "user" as const,
-          }
+            authProfileOverrideSource: choice.fallbackProfileId ? "auto" : "user",
+          } as const)
         : {}),
       ...thinkingPlan.initialSessionPatch,
       ...(params.fastMode !== undefined ? { fastMode: params.fastMode } : {}),

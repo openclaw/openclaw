@@ -5,6 +5,7 @@ import {
   remainingMonotonicMs,
 } from "../../../../src/shared/monotonic-time.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { classifyControlUiErrorOutcome } from "../../app/interaction-timing.ts";
 import { canSubscribeSessionApprovals } from "../../app/session-approval-access.ts";
 import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../../lib/format-error.ts";
@@ -98,6 +99,7 @@ export function disposeSelectedSessionMessageSubscription(state: ChatState): voi
   delete requests.subscriptionRetry;
   setChatHistoryRetrying(state, "subscription", false);
   requests.subscriptionReady = Promise.resolve(false);
+  delete requests.resumeOutboxOnSubscription;
   delete requests.openingSubscription;
   delete requests.initialHistory;
   const subscription = state.chatSessionMessageSubscription;
@@ -160,6 +162,9 @@ export function syncSelectedSessionMessageSubscription(
       state.chatSessionMessageSubscription != null,
   );
   requests.subscriptionReady = ready;
+  const resume = requests.resumeOutboxOnSubscription;
+  delete requests.resumeOutboxOnSubscription;
+  resume?.();
   if (recoverLiveToolOutput) {
     void ready.then((admitted) => {
       if (admitted && requests.subscriptionReady === ready) {
@@ -222,14 +227,14 @@ async function synchronizeSelectedSessionMessageSubscription(
     state.sessions === sessions &&
     isCurrentSelectedSessionMessageSubscriptionSync(state, scope, generation);
   const clearRecoveredError = () => {
-    const message = paneRequests.subscriptionError;
-    if (!message) {
+    const recovered = paneRequests.subscriptionError;
+    if (!recovered) {
       return;
     }
     paneRequests.subscriptionError = undefined;
     if (
       paneRequests.historyLoad.phase === "failed" &&
-      paneRequests.historyLoad.message === message
+      paneRequests.historyLoad.message === recovered.message
     ) {
       setChatHistoryLoad(state, { phase: "idle" });
     }
@@ -238,7 +243,8 @@ async function synchronizeSelectedSessionMessageSubscription(
     const message = isChatSubscriptionTargetChanged(error)
       ? t("chat.historySessionChanged")
       : formatChatHistoryLoadError(error);
-    paneRequests.subscriptionError = message;
+    const failure = { message, outcome: classifyControlUiErrorOutcome(error) };
+    paneRequests.subscriptionError = failure;
     const load = paneRequests.historyLoad;
     setChatHistoryLoad(state, {
       phase: "failed",
@@ -248,7 +254,7 @@ async function synchronizeSelectedSessionMessageSubscription(
         : undefined,
       startup:
         load.phase !== "idle" && "startup" in load ? load.startup : !paneRequests.acceptedHistory,
-      message,
+      ...failure,
       retryable: isRetryableChatReadError(error, "sessions.messages.subscribe"),
     });
   };

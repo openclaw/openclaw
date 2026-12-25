@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { Session, type HeapProfiler } from "node:inspector/promises";
+import { Session } from "node:inspector/promises";
 import { registerHooks } from "node:module";
 import { loadavg } from "node:os";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import type { SubagentSessionListReadView } from "../../src/agents/subagents/registry/subagent-registry-state.js";
 import type { InternalSessionEntry as SessionEntry } from "../../src/config/sessions/types.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -151,9 +151,7 @@ try {
   let bytes: number | undefined;
   if (values.allocation) {
     const { profile } = await inspector.post("HeapProfiler.stopSampling");
-    const sum = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-      node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-    bytes = sum(profile.head);
+    bytes = sumSampledHeapBytes(profile.head);
     inspector.disconnect();
   }
   console.log(

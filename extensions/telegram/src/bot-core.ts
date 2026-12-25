@@ -72,7 +72,7 @@ import { prepareTelegramWidgetQueryContextAsync } from "./widgets/widget-query-c
 
 export async function createTelegramBotCore(
   opts: TelegramBotOptions,
-): Promise<InstanceType<typeof Bot>> {
+): Promise<InstanceType<typeof Bot> & { nativeCommandNames?: ReadonlyMap<string, string> }> {
   const runtime: RuntimeEnv = opts.runtime ?? createNonExitingRuntime();
   const cfg = opts.config ?? getRuntimeConfig();
   const account = resolveTelegramAccount({
@@ -124,6 +124,7 @@ export async function createTelegramBotCore(
       accountThrottler.chatActions.sendChatAction(chatId, action, threadParams, () =>
         bot.api.sendChatAction(chatId, action, threadParams),
       ),
+    getNextAllowedDelayMs: accountThrottler.chatActions.getNextAllowedDelayMs,
     isSuspended: accountThrottler.chatActions.isSuspended,
     reset: accountThrottler.chatActions.reset,
   };
@@ -409,5 +410,5 @@ export async function createTelegramBotCore(
     registerSessionBindingAdapterV2(disabledBindingAdapter);
   }
 
-  return bot;
+  return Object.assign(bot, { nativeCommandNames });
 }

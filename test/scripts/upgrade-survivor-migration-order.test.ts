@@ -20,6 +20,7 @@ import { listDirectoryTreeStrictSync } from "../../src/infra/directory-walk.js";
 import { packToArchive } from "../../src/plugins/test-helpers/archive-fixtures.js";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { readJson, writeJson } from "./upgrade-survivor-io.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const testNodeExecPath = resolveTestNodeExecPath();
@@ -100,7 +101,7 @@ trap 'case "$BASH_COMMAND" in "phase "*) install_fixture_phases ;; esac' DEBUG
     result,
     events: readFileSync(join(home, "events"), "utf8").trim().split("\n"),
     migrated: existsSync(join(home, "migrated")),
-    summary: JSON.parse(readFileSync(summary, "utf8")),
+    summary: readJson(summary),
   };
 }
 
@@ -218,14 +219,10 @@ async function workshopFixture(): Promise<WorkshopFixture> {
     mkdirSync(directory, { recursive: true });
   }
   for (const directory of [packageRoot, candidateRoot]) {
-    writeFileSync(
-      join(directory, "package.json"),
-      JSON.stringify({ name: "openclaw", version: "2026.9.4" }),
-    );
-    writeFileSync(
-      join(directory, "dist", "build-info.json"),
-      JSON.stringify({ buildId: directory === packageRoot ? "baseline" : "candidate" }),
-    );
+    writeJson(join(directory, "package.json"), { name: "openclaw", version: "2026.9.4" });
+    writeJson(join(directory, "dist", "build-info.json"), {
+      buildId: directory === packageRoot ? "baseline" : "candidate",
+    });
   }
   const baseline = captureWorkshopBaseline(packageRoot, artifacts);
   const tarball = join(root, "candidate.tgz");
@@ -237,16 +234,13 @@ async function workshopFixture(): Promise<WorkshopFixture> {
     CREATE TABLE unrelated_records (value TEXT); INSERT INTO unrelated_records VALUES ('preserved');`);
   initial.close();
   const seeded = seedWorkshopIndex(state, artifacts, "baseline");
-  writeFileSync(
-    join(artifacts, "update.json"),
-    JSON.stringify({
-      ok: false,
-      error: {
-        type: "cli_error",
-        message: `SQLite integrity_check failed: Page ${seeded.rootpage}: never used`,
-      },
-    }),
-  );
+  writeJson(join(artifacts, "update.json"), {
+    ok: false,
+    error: {
+      type: "cli_error",
+      message: `SQLite integrity_check failed: Page ${seeded.rootpage}: never used`,
+    },
+  });
   return { state, artifacts, packageRoot, candidateRoot, baseline, candidate, filename };
 }
 
@@ -269,7 +263,6 @@ function recordProcess(
   malformedAtStart: boolean,
   updateInProgress: boolean,
   exitCode: number,
-  nativeReceipt = true,
   legacyAtStart?: WorkshopState,
   duringProcess?: () => WorkshopState,
   doctorWarnings?: string[],
@@ -284,29 +277,21 @@ function recordProcess(
     parentPid: 100,
     ...(legacyAtStart ? { legacyAtStart } : {}),
   };
-  writeFileSync(join(observations, `workshop-process-${pid}.json`), JSON.stringify(witness));
+  writeJson(join(observations, `workshop-process-${pid}.json`), witness);
   const legacyAtExit = duringProcess?.();
-  writeFileSync(
-    join(observations, `workshop-process-${pid}.json`),
-    JSON.stringify({
-      ...witness,
-      exitCode,
-      ...(legacyAtExit ? { legacyAtExit } : {}),
-      ...(doctorWarnings ? { doctorResultAtExit: { status: "ok", warnings: doctorWarnings } } : {}),
-    }),
-  );
-  if (nativeReceipt) {
-    writeFileSync(
-      join(observations, "diagnostics", `process-${pid}-exited.json`),
-      JSON.stringify({
-        role,
-        packageVersion: identity.version,
-        pid,
-        parentPid: witness.parentPid,
-        exitCode,
-      }),
-    );
-  }
+  writeJson(join(observations, `workshop-process-${pid}.json`), {
+    ...witness,
+    exitCode,
+    ...(legacyAtExit ? { legacyAtExit } : {}),
+    ...(doctorWarnings ? { doctorResultAtExit: { status: "ok", warnings: doctorWarnings } } : {}),
+  });
+  writeJson(join(observations, "diagnostics", `process-${pid}-exited.json`), {
+    role,
+    packageVersion: identity.version,
+    pid,
+    parentPid: witness.parentPid,
+    exitCode,
+  });
 }
 
 function simulateWorkshopRepair(filename: string) {
@@ -371,17 +356,7 @@ describe("Workshop Doctor recovery evidence", () => {
       ]);
       cpSync(fixture.candidateRoot, fixture.packageRoot, { recursive: true });
       const upgraded = join(fixture.artifacts, "recovered-upgrade");
-      recordProcess(
-        upgraded,
-        103,
-        "update",
-        fixture.baseline,
-        false,
-        false,
-        0,
-        true,
-        seeded.before,
-      );
+      recordProcess(upgraded, 103, "update", fixture.baseline, false, false, 0, seeded.before);
       if (outcome === "baseline-consumed") {
         simulateWorkshopRetirement(fixture, seeded);
       }
@@ -393,7 +368,6 @@ describe("Workshop Doctor recovery evidence", () => {
         false,
         true,
         0,
-        true,
         captureWorkshopLegacyState(fixture.state, seeded),
         () => {
           if (outcome === "baseline-consumed") {
@@ -433,7 +407,6 @@ describe("Workshop Doctor recovery evidence", () => {
         true,
         false,
         0,
-        true,
         undefined,
         () => {
           simulateWorkshopRepair(fixture.filename);

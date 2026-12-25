@@ -2,6 +2,10 @@ import crypto from "node:crypto";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
 import {
+  readCallOwnerCeiling,
+  readCallToolPolicyCeilingSessionKey,
+} from "../call-tool-policy-ceiling.js";
+import {
   resolveVoiceCallEffectiveConfig,
   resolveVoiceCallNumberRouteKeyForCall,
   resolveVoiceCallSessionKey,
@@ -82,6 +86,10 @@ export async function initiateCall(
   const mode = opts.mode ?? ctx.config.outbound.defaultMode;
   const dtmfSequence = opts.dtmfSequence;
   const requesterSessionKey = opts.requesterSessionKey?.trim();
+  const placingCall = opts.placingCallId ? ctx.activeCalls.get(opts.placingCallId) : undefined;
+  const originRequesterSessionKey = placingCall
+    ? readCallToolPolicyCeilingSessionKey(placingCall)
+    : undefined;
   const agentId = normalizeAgentId(opts.agentId ?? ctx.config.agentId);
   const brief = opts.brief;
   if (dtmfSequence) {
@@ -151,6 +159,11 @@ export async function initiateCall(
         ? { voicemailManagedByHost: true }
         : {}),
       ...(requesterSessionKey ? { requesterSessionKey } : {}),
+      ...(originRequesterSessionKey ? { originRequesterSessionKey } : {}),
+      ...(opts.senderIsOwner === false ||
+      (placingCall && readCallOwnerCeiling(placingCall) === false)
+        ? { senderIsOwner: false }
+        : {}),
       ...(opts.sessionCreation ? { sessionCreation: opts.sessionCreation } : {}),
       ...(brief ? { brief } : {}),
       ...(brief?.maxDurationSeconds
@@ -161,6 +174,17 @@ export async function initiateCall(
 
   ctx.pendingCallAdmissions.add(callId);
   try {
+    const hasOpening = Boolean(initialMessage?.trim());
+    if (
+      mode === "conversation" &&
+      ctx.getRealtimeConversationUnavailableReason &&
+      (hasOpening || ctx.config.realtime?.consultPolicy === "always")
+    ) {
+      const error = await ctx.getRealtimeConversationUnavailableReason(agentId, hasOpening);
+      if (error) {
+        return { callId: "", success: false, error };
+      }
+    }
     await ctx.mutationQueue.enqueue("state", async () => {
       await persistCallRecord(ctx.storePath, callRecord, ctx.stateRuntime);
       ctx.activeCalls.set(callId, callRecord);

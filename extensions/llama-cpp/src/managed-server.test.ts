@@ -542,21 +542,52 @@ it("bounds Hugging Face manifest metadata while preserving a legitimate response
   );
 });
 
-it("keeps a verified custom Hugging Face artifact available while refreshing its preset", async () => {
+it.each(["hf:", "huggingface://"])(
+  "keeps a verified %s artifact available while refreshing its preset",
+  async (scheme) => {
+    await withHuggingFaceMetadataFixture(
+      { cacheDir: tempDirs.make("llama-cpp-hf-file-"), servers },
+      "file",
+      async ({ cacheDir, setMetadataAvailable, source }) => {
+        const presetPath = path.join(cacheDir, "models.ini");
+        const model = chatModel("custom-chat", source, 8192, 1024);
+        const provider = chatProvider(cacheDir, [model]);
+
+        await ensureManagedLlamaServerForChat({ provider, model });
+        setMetadataAvailable(false);
+        model.maxTokens = 2048;
+        await ensureManagedLlamaServerForChat({ provider, model });
+
+        expect(await fs.readFile(presetPath, "utf8")).toContain("n-predict = 2048");
+      },
+      `${scheme}owner/repo/model.gguf`,
+    );
+  },
+);
+
+it("follows a Hugging Face file that changes while keeping the last verified digest", async () => {
   await withHuggingFaceMetadataFixture(
-    { cacheDir: tempDirs.make("llama-cpp-hf-file-"), servers },
+    { cacheDir: tempDirs.make("llama-cpp-hf-update-"), servers },
     "file",
-    async ({ cacheDir, setMetadataAvailable, source }) => {
-      const presetPath = path.join(cacheDir, "models.ini");
-      const model = chatModel("custom-chat", source, 8192, 1024);
-      const provider = chatProvider(cacheDir, [model]);
+    async ({ cacheDir, pathInfoBodies, setContents, setMetadataAvailable, source }) => {
+      const load = (refreshChanged = true) =>
+        ensureLlamaCppModel({ source, cacheDir, download: true, refreshChanged });
+      const file = await load();
 
-      await ensureManagedLlamaServerForChat({ provider, model });
+      await fs.rm(file);
       setMetadataAvailable(false);
-      model.maxTokens = 2048;
-      await ensureManagedLlamaServerForChat({ provider, model });
+      await expect(load()).rejects.toThrow("download failed");
+      await fs.writeFile(file, "GGUF");
+      await expect(load()).resolves.toBe(file);
 
-      expect(await fs.readFile(presetPath, "utf8")).toContain("n-predict = 2048");
+      setMetadataAvailable(true);
+      setContents("GGUF-updated");
+      await fs.writeFile(file, "GGUF-updated");
+      const lookups = pathInfoBodies.length;
+      await expect(load(false)).rejects.toThrow("download failed");
+      expect(pathInfoBodies).toHaveLength(lookups);
+      await expect(Promise.all([load(), load()])).resolves.toEqual([file, file]);
+      expect(pathInfoBodies).toHaveLength(lookups + 1);
     },
     "hf:owner/repo/model.gguf",
   );

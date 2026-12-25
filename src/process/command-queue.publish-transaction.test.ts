@@ -31,7 +31,7 @@ function clearGroups() {
   }
 }
 
-function park(lane: string, onStart?: () => void, onFinish?: () => void, priority?: "background") {
+function park(lane: string, onStart?: () => void, priority?: "background") {
   const gate = createDeferred();
   const cancellation = new AbortController();
   const run = enqueueCommandInLane(
@@ -39,7 +39,6 @@ function park(lane: string, onStart?: () => void, onFinish?: () => void, priorit
     async () => {
       onStart?.();
       await gate.promise;
-      onFinish?.();
     },
     { priority, abortSignal: cancellation.signal },
   );
@@ -75,19 +74,13 @@ describe("publishLaneConfiguration", () => {
     const publishedStarts = createDeferred();
     const tasks = [CRON, HOOK].flatMap((lane, index) =>
       Array.from({ length: index === 0 ? 12 : 6 }, () =>
-        park(
-          lane,
-          () => {
-            active += 1;
-            peak = Math.max(peak, active);
-            if (active >= 8) {
-              publishedStarts.resolve();
-            }
-          },
-          () => {
-            active -= 1;
-          },
-        ),
+        park(lane, () => {
+          active += 1;
+          peak = Math.max(peak, active);
+          if (active >= 8) {
+            publishedStarts.resolve();
+          }
+        }),
       ),
     );
     expect(active).toBe(0);
@@ -117,7 +110,6 @@ describe("publishLaneConfiguration", () => {
           starts.push(lane);
           signal.resolve();
         },
-        undefined,
         "background",
       );
     const cron = start(CRON, cronStarted);
@@ -199,7 +191,6 @@ describe("publishLaneConfiguration", () => {
 
   test("publication wakes members when a replacement frees capacity", async () => {
     setCommandLaneConcurrency(CRON, 8);
-    setCommandLaneConcurrency(HOOK, 1);
     publish(2);
     const tasks = Array.from({ length: 5 }, () => park(CRON));
     expect(getCommandLaneSnapshot(CRON)).toMatchObject({ activeCount: 2, queuedCount: 3 });

@@ -1,7 +1,11 @@
 import { expect, it } from "vitest";
 import { readPresenceEntries } from "../app/user-profile.ts";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
-import { installMockGateway, pauseVirtualClock } from "../test-helpers/control-ui-e2e.ts";
+import {
+  installMockGateway,
+  pauseVirtualClock,
+  waitForControlUiRoute,
+} from "../test-helpers/control-ui-e2e.ts";
 import { navigationDrawerToggle } from "../test-helpers/control-ui-navigation.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { sessionsListResponse } from "./session-management.test-support.ts";
@@ -117,6 +121,7 @@ suite.define(() => {
         await installMockGateway(page, peopleGatewayOptions());
         await page.goto(suite.server.baseUrl + "chat");
         await page.locator('[data-navigation-view="online"]').click();
+        await waitForControlUiRoute(page, { pathname: "/activity", routeId: "activity" });
         const person = (id: string) => page.locator(`[data-online-user-id="${id}"]`);
         const card = page.locator('.person-activity-hovercard[data-open="true"]');
         const cardText = async () => (await card.textContent()) ?? "";

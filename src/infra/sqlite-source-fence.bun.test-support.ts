@@ -4,6 +4,7 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { setEnvironmentData } from "node:worker_threads";
 import { openNodeSqliteDatabase } from "./node-sqlite.js";
+import { readProcessClockNs } from "./process-clock.js";
 import { createSqliteSourceFenceAdmission } from "./sqlite-source-fence-admission.js";
 import {
   FENCE_FIXTURE_ENV,
@@ -58,7 +59,7 @@ try {
     destination: owner(destination.identity),
     sources: [owner(source.identity)],
     signal: controller.signal,
-    deadlineNs: process.hrtime.bigint() + 200_000_000n,
+    deadlineNs: readProcessClockNs() + 200_000_000n,
   });
   const operation = broker.runOperation(
     store,

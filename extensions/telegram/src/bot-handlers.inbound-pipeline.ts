@@ -44,7 +44,6 @@ import {
 import { resolveMedia } from "./bot/delivery.resolve-media.js";
 import {
   buildTelegramGroupPeerId,
-  getTelegramTextParts,
   resolveTelegramBotHasTopicsEnabled,
   resolveTelegramForumFlag,
   resolveTelegramPrimaryMedia,
@@ -52,7 +51,12 @@ import {
   TelegramPairingStoreReadError,
 } from "./bot/helpers.js";
 import type { TelegramGetChat } from "./bot/types.js";
-import { resolveTelegramCommandIngressAuthorization } from "./ingress.js";
+import { isTelegramForumTopicTitleUpdate } from "./forum-service-message.js";
+import {
+  resolveTelegramCommandIngressAuthorization,
+  resolveTelegramCommandText,
+} from "./ingress.js";
+import { isTelegramLinkStart } from "./link-code.js";
 import { emitTelegramLiveLocationMessageHook } from "./location-message-hook.js";
 import { isTelegramControlLaneText } from "./sequential-key.js";
 import { prepareTelegramAuthorizedIngress } from "./telegram-ingress-preparation.js";
@@ -165,7 +169,7 @@ export function createTelegramInboundPipeline({
         requireConfiguredGroup: isChannelPost,
         dmAccess: "challenge",
       });
-      if (!gate.allowed) {
+      if (!gate.allowed || (!isGroup && isTelegramLinkStart(normalizedMsg.text))) {
         return { kind: "ignored" };
       }
       const { effectiveDmAllow } = gate;
@@ -183,7 +187,11 @@ export function createTelegramInboundPipeline({
         chatId,
         isGroup,
         threadSpec,
-        botHasTopicsEnabled: resolveTelegramBotHasTopicsEnabled(syntheticContext.me),
+        botHasTopicsEnabled:
+          (threadSpec.scope === "dm" &&
+            (normalizedMsg.is_topic_message === true ||
+              isTelegramForumTopicTitleUpdate(normalizedMsg))) ||
+          resolveTelegramBotHasTopicsEnabled(syntheticContext.me),
         senderId,
         runtimeCfg: gate.context.cfg,
       });
@@ -220,7 +228,16 @@ export function createTelegramInboundPipeline({
         syntheticContext = buildSyntheticContext(ctx, normalizedMsg);
       }
       await recordMessageForReplyChain(normalizedMsg, gate.context.threadSpec, botUserId);
+      const commandContext = {
+        agentId: sessionState.agentId,
+        skillContext: {
+          sessionKey: sessionState.sessionKey,
+          storePath: sessionState.storePath,
+          ...(sessionState.route ? { route: sessionState.route } : {}),
+        },
+      };
       const mediaInput = {
+        commandContext,
         authorizationCfg: gate.context.cfg,
         ctx: syntheticContext,
         msg: normalizedMsg,
@@ -241,12 +258,22 @@ export function createTelegramInboundPipeline({
           ? threadSpec.id
           : undefined;
 
-      const messageText = getTelegramTextParts(normalizedMsg).text;
       const botUsername = syntheticContext.me?.username;
+      // Forwarded text is someone else's: it never stops, steers or jumps the sender's queue.
+      const messageText = normalizedMsg.forward_origin
+        ? ""
+        : resolveTelegramCommandText({
+            msg: normalizedMsg,
+            botUsername,
+            nativeCommandNames: handlerParams.nativeCommandNames,
+          });
       const isAbortControlMessage = isAbortRequestText(messageText, { botUsername });
+      const rawText = normalizedMsg.forward_origin
+        ? undefined
+        : (normalizedMsg.text ?? normalizedMsg.caption);
       const bypassTextBuffer =
-        isTelegramControlLaneText({ rawText: messageText, botUsername }) ||
-        isBtwRequestText(messageText, { botUsername });
+        isTelegramControlLaneText({ rawText, botUsername }) ||
+        isBtwRequestText(rawText, { botUsername });
       const abortControlAuthorized =
         isAbortControlMessage && senderId
           ? resolveTelegramCommandIngressAuthorization({
@@ -397,6 +424,7 @@ export function createTelegramInboundPipeline({
           })
         : null;
       const createDebounceEntry = (allMedia: TelegramMediaRef[]): TelegramDebounceEntry => ({
+        commandContext,
         ctx: syntheticContext,
         msg: normalizedMsg,
         allMedia,
@@ -419,7 +447,8 @@ export function createTelegramInboundPipeline({
       ) {
         debounceEntry.hydrateMedia = hydrateMedia;
       } else {
-        const hydration = await hydrateMedia(resolveMediaRuntime());
+        using mediaRuntime = resolveMediaRuntime();
+        const hydration = await hydrateMedia(mediaRuntime);
         if (hydration.kind === "retry") {
           recordTelegramMessageProcessingResult({
             kind: "failed-retryable",
@@ -508,7 +537,7 @@ export function createTelegramInboundPipeline({
       ) {
         normalizedMsg = withResolvedTelegramForumFlag(ctx.editedMessage!, isForum);
       }
-      await recordMessageForReplyChain(normalizedMsg, gate.context.threadSpec, botUserId);
+      await recordMessageForReplyChain(normalizedMsg, gate.context.threadSpec, botUserId, updateId);
       if (typeof updateId === "number") {
         emitTelegramLiveLocationMessageHook({
           accountId,

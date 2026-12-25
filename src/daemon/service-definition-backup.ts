@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import { resolveStateDir } from "../config/paths.js";
 import { sha256Hex } from "../infra/crypto-digest.js";
 import { createNullWriter } from "../shared/null-writer.js";
+import { resolveLegacyGatewayProfileUnit } from "./constants.js";
 import { resolveLaunchAgentLabel } from "./launchd-label.js";
 import { probeLaunchAgentState, resolveLaunchAgentGuiDomain } from "./launchd-runtime.js";
 import {
@@ -25,6 +26,7 @@ import {
   matchesServiceFileState,
   publishServiceFile,
   readServiceFileState,
+  resolveServiceInputPath,
   type GatewayServiceDefinitionBackupReceipt,
   type GatewayServiceDefinitionTransactionHooks,
 } from "./service-stage.js";
@@ -64,6 +66,20 @@ async function checkpointReceipt(params: Context, receipt: GatewayServiceDefinit
     mode: 0o600,
     assertCurrent: params.assertCurrent,
   });
+}
+
+function selectedDefinition<T extends Context>(params: T): T {
+  const { env, command } = params;
+  if (process.platform === "linux" && !env.OPENCLAW_SYSTEMD_UNIT?.trim()) {
+    const legacy = resolveLegacyGatewayProfileUnit(env.OPENCLAW_PROFILE);
+    if (legacy) {
+      const selected = { ...env, OPENCLAW_SYSTEMD_UNIT: legacy };
+      if (command.sourcePath === resolveSystemdUnitPath(selected)) {
+        return { ...params, env: selected };
+      }
+    }
+  }
+  return params;
 }
 
 function definitionFiles({ env, command }: Omit<Context, "assertCurrent">): string[] {
@@ -191,7 +207,7 @@ function mutationHooks(
       file.after = current;
     }
     for (const guard of receipt.guards) {
-      const current = await readServiceFileState(guard.sourcePath);
+      const current = await readServiceFileState(await resolveServiceInputPath(guard.sourcePath));
       if (!matchesServiceFileState(current, guard.after)) {
         throw new Error(
           `SERVICE_DEFINITION_UNKNOWN: Service definition changed: ${guard.sourcePath}`,
@@ -221,6 +237,13 @@ function mutationHooks(
     assertCurrent();
   };
   return {
+    systemdUserUnit:
+      process.platform === "linux" && params.command.sourcePath
+        ? {
+            unitName: path.basename(params.command.sourcePath),
+            savedUnit: params.command.environment?.OPENCLAW_SYSTEMD_UNIT,
+          }
+        : undefined,
     assertCurrent,
     beforeWrite,
     filePrepared: async (sourcePath, temporaryPath) => {
@@ -274,8 +297,9 @@ function mutationHooks(
 }
 
 export async function captureGatewayServiceDefinitionBackup(
-  params: Context & { inspect?: () => Promise<void> },
+  input: Context & { inspect?: (env: GatewayServiceEnv) => Promise<void> },
 ) {
+  const params = selectedDefinition(input);
   params.assertCurrent();
   const paths = definitionFiles(params);
   const receipt: GatewayServiceDefinitionBackupReceipt = {
@@ -289,7 +313,10 @@ export async function captureGatewayServiceDefinitionBackup(
     guards: await Promise.all(
       [...new Set(params.command.definitionPaths ?? [])]
         .filter((file) => !paths.includes(file))
-        .map(async (sourcePath) => ({ sourcePath, after: await readServiceFileState(sourcePath) })),
+        .map(async (sourcePath) => ({
+          sourcePath,
+          after: await readServiceFileState(await resolveServiceInputPath(sourcePath)),
+        })),
     ),
   };
   if (!receipt.files[0]?.before) {
@@ -316,7 +343,7 @@ export async function captureGatewayServiceDefinitionBackup(
     };
   }
   const hooks = mutationHooks(params, receipt);
-  await params.inspect?.();
+  await params.inspect?.(params.env);
   await hooks.beforeWrite();
   const backupPaths = await Promise.all(
     originals.map(async ({ sourcePath, contents }) => {
@@ -390,15 +417,16 @@ async function prepareGatewayServiceDefinitionRestore(
 export async function verifyGatewayServiceDefinitionBackup(
   params: Context & { receipt: GatewayServiceDefinitionBackupReceipt },
 ): Promise<void> {
-  await prepareGatewayServiceDefinitionRestore(params);
+  await prepareGatewayServiceDefinitionRestore(selectedDefinition(params));
 }
 
 export async function restoreGatewayServiceDefinitionBackup(
   params: Context & { receipt: GatewayServiceDefinitionBackupReceipt },
 ): Promise<void> {
+  const selected = selectedDefinition(params);
   await restorePreparedGatewayServiceDefinitionBackup(
-    params,
-    await prepareGatewayServiceDefinitionRestore(params),
+    selected,
+    await prepareGatewayServiceDefinitionRestore(selected),
   );
 }
 

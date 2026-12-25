@@ -59,9 +59,9 @@ import type { CustodianMessage } from "./transcript.ts";
 
 registerPluginManagementEnglish();
 
-function toCustodianMessageGroup(message: CustodianMessage): MessageGroupData {
+function toCustodianMessageGroup(message: CustodianMessage, text: string): MessageGroupData {
   const key = `msg-${message.id}`;
-  const rawMessage = { role: message.role, content: message.text };
+  const rawMessage = { role: message.role, content: text };
   const normalized = normalizeMessage(rawMessage);
   const visibleContent = resolveMessageVisibleContent(rawMessage, normalized);
   return {
@@ -92,11 +92,25 @@ function TranscriptEntry(props: {
 }) {
   const question = () => props.message.question;
   const questionKey = () => `${props.message.id}:${question()?.id}`;
+  const dismissed = () => props.store().dismissedQuestions.has(questionKey());
+  const text = () => {
+    const approval = question()?.id === "operation-approval" ? question()?.question : undefined;
+    if (!approval) {
+      return props.message.text;
+    }
+    if (props.message.text === approval) {
+      return "";
+    }
+    const suffix = `\n\n${approval}`;
+    return props.message.text.endsWith(suffix)
+      ? props.message.text.slice(0, -suffix.length)
+      : props.message.text;
+  };
   return (
     <>
-      <Show when={props.message.text}>
+      <Show when={text()}>
         <MessageGroup
-          group={toCustodianMessageGroup(props.message)}
+          group={toCustodianMessageGroup(props.message, text())}
           options={{
             showReasoning: false,
             showToolCalls: false,
@@ -115,7 +129,7 @@ function TranscriptEntry(props: {
           }}
         />
       </Show>
-      <Show when={question() && !props.store().dismissedQuestions.has(questionKey())}>
+      <Show when={question() && (question()?.id === "operation-approval" || !dismissed())}>
         <div class="custodian__option-card">
           <OptionCard
             props={{
@@ -130,6 +144,7 @@ function TranscriptEntry(props: {
               disabled:
                 props.actions.sending ||
                 !props.store().canSend ||
+                dismissed() ||
                 props.store().answeredQuestions.has(questionKey()),
               onSelect: (label: string) => props.actions.answerQuestion(props.message, label),
               onSkip: () => props.onSkip(props.message),
@@ -396,13 +411,14 @@ function CustodianSurfaceView(props: CustodianSurfaceProps, host: CustodianSurfa
                 <button
                   class="btn primary"
                   type="button"
-                  onClick={() => store().exitSetup("model-setup")}
+                  onClick={() => void store().exitSetup("model-setup")}
                 >
                   {t("modelSetup.required.action")}
                 </button>
               </div>
             </div>
           </Show>
+          {props.historyContent}
         </section>
       }
     >

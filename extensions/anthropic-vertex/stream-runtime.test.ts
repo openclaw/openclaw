@@ -129,12 +129,52 @@ describe("createAnthropicVertexStreamFn", () => {
       await import("./stream-runtime.js"));
   });
 
+  it("uses resolver defaults only when no environment override is supplied", () => {
+    vi.stubEnv("ANTHROPIC_VERTEX_PROJECT_ID", "default-project");
+    vi.stubEnv("GOOGLE_CLOUD_LOCATION", "us-east5");
+    const { deps, anthropicVertexCtorMock, googleAuthClient, buildLastClient } = createStreamDeps();
+    const model = makeModel({ id: "claude-sonnet-5" });
+    void createAnthropicVertexStreamFnForModel({}, undefined, deps)(model, { messages: [] }, {});
+    buildLastClient();
+    void createAnthropicVertexStreamFnForModel(
+      {},
+      { GOOGLE_CLOUD_PROJECT: "explicit-project", CLOUD_ML_REGION: "global" },
+      deps,
+    )(model, { messages: [] }, {});
+    buildLastClient();
+    expect(anthropicVertexCtorMock.mock.calls).toEqual([
+      [
+        {
+          googleAuth: googleAuthClient,
+          maxRetries: 0,
+          projectId: "default-project",
+          region: "us-east5",
+        },
+      ],
+      [
+        {
+          googleAuth: googleAuthClient,
+          maxRetries: 0,
+          projectId: "explicit-project",
+          region: "global",
+        },
+      ],
+    ]);
+  });
+
   it("omits projectId when ADC credentials are used without an explicit project", () => {
-    const { deps, anthropicVertexCtorMock, googleAuthClient } = createStreamDeps();
-    createAnthropicVertexStreamFn(undefined, "global", undefined, deps);
+    const { deps, anthropicVertexCtorMock, googleAuthClient, buildLastClient } = createStreamDeps();
+    void createAnthropicVertexStreamFn(
+      undefined,
+      "global",
+      undefined,
+      deps,
+    )(makeModel({ id: "claude-sonnet-5" }), { messages: [] }, {});
+    buildLastClient();
 
     expect(anthropicVertexCtorMock).toHaveBeenCalledWith({
       googleAuth: googleAuthClient,
+      maxRetries: 0,
       region: "global",
     });
   });
@@ -174,11 +214,17 @@ describe("createAnthropicVertexStreamFn", () => {
   });
 
   it("uses provider-local proxy-aware fetch without mutating the global window", async () => {
-    const { deps, anthropicVertexCtorMock, googleAuthCtorMock, googleAuthClient } =
+    const { deps, anthropicVertexCtorMock, googleAuthCtorMock, googleAuthClient, buildLastClient } =
       createStreamDeps();
     const windowDescriptor = Object.getOwnPropertyDescriptor(globalThis, "window");
 
-    createAnthropicVertexStreamFn("vertex-project", "us-east5", undefined, deps);
+    void createAnthropicVertexStreamFn(
+      "vertex-project",
+      "us-east5",
+      undefined,
+      deps,
+    )(makeModel({ id: "claude-sonnet-5" }), { messages: [] }, {});
+    buildLastClient();
 
     expect(googleAuthCtorMock).toHaveBeenCalledWith({
       scopes: ["https://www.googleapis.com/auth/cloud-platform"],
@@ -233,10 +279,30 @@ describe("createAnthropicVertexStreamFn", () => {
     }
     expect(anthropicVertexCtorMock).toHaveBeenCalledWith({
       googleAuth: googleAuthClient,
+      maxRetries: 0,
       projectId: "vertex-project",
       region: "us-east5",
     });
     expect(Object.getOwnPropertyDescriptor(globalThis, "window")).toEqual(windowDescriptor);
+  });
+
+  it("builds the Vertex SDK client on the fetch core passes to createClient", () => {
+    const { deps, anthropicVertexCtorMock, googleAuthClient, buildLastClient } = createStreamDeps();
+    const modelFetch = vi.fn<typeof fetch>();
+    void createAnthropicVertexStreamFn(
+      "vertex-project",
+      "us-east5",
+      undefined,
+      deps,
+    )(makeModel({ id: "claude-sonnet-4-6" }), { messages: [] }, {});
+    buildLastClient({ baseURL: "https://ignored.invalid", fetch: modelFetch, maxRetries: 0 });
+    expect(anthropicVertexCtorMock).toHaveBeenCalledWith({
+      googleAuth: googleAuthClient,
+      fetch: modelFetch,
+      maxRetries: 0,
+      projectId: "vertex-project",
+      region: "us-east5",
+    });
   });
 
   it("restores the canonical API before calling the shared Anthropic transport", () => {
@@ -288,6 +354,16 @@ describe("createAnthropicVertexStreamFn", () => {
       effort: "medium",
     },
     { id: "claude-mythos-5", effort: "high" },
+    { id: "claude-opus-5", effort: "high" },
+    { id: "claude-opus-5-5", effort: "medium" },
+    { id: "claude-opus-5-6", effort: "medium" },
+    { id: "claude-sonnet-5-6", effort: "medium" },
+    {
+      id: "production-opus",
+      params: { canonicalModelId: "claude-opus-5.5" },
+      reasoning: false,
+      effort: "medium",
+    },
   ])("sends the shared Vertex default for $id", async ({ effort, ...modelOptions }) => {
     const payload = await capturePayload(
       { ...modelOptions, maxTokens: 128000 },
@@ -323,6 +399,17 @@ describe("createAnthropicVertexStreamFn", () => {
       }
     },
   );
+
+  it("preserves explicit Opus 5.5 effort on Vertex", async () => {
+    const payload = await capturePayload(
+      { id: "production-opus", params: { canonicalModelId: "claude-opus-5-5" } },
+      { reasoning: "xhigh" },
+    );
+    expect(payload).toMatchObject({
+      thinking: { type: "adaptive" },
+      output_config: { effort: "xhigh" },
+    });
+  });
 
   it("uses canonical Claude policy for Vertex deployment aliases", async () => {
     const payload = await capturePayload(
@@ -414,6 +501,32 @@ describe("createAnthropicVertexStreamFn", () => {
     expect(payload).not.toHaveProperty("output_config");
   });
 
+  it.each([
+    ["claude-sonnet-5", undefined],
+    ["claude-opus-5", undefined],
+    ["production-claude", "claude-opus-5.5"],
+  ] as const)(
+    "reserves a manual budget for %s when effort is omitted",
+    async (id, canonicalModelId) => {
+      const payload = await capturePayload(
+        {
+          id,
+          maxTokens: 128_000,
+          params: {
+            ...(canonicalModelId ? { canonicalModelId } : {}),
+            claudeCapabilities: { adaptiveThinking: false },
+          },
+        },
+        { maxTokens: 1024 },
+      );
+      expect(payload).toMatchObject({
+        thinking: { type: "enabled", budget_tokens: 16_384 },
+        max_tokens: 17_408,
+      });
+      expect(payload).not.toHaveProperty("output_config");
+    },
+  );
+
   it("honors explicit max opt-outs for Vertex aliases", async () => {
     const payload = await capturePayload(
       {
@@ -427,6 +540,88 @@ describe("createAnthropicVertexStreamFn", () => {
     expect(payload).toHaveProperty("output_config.effort", "high");
     expect(payload).not.toHaveProperty("temperature");
   });
+
+  it.each([
+    ["aiplatform.googleapis.com", "global", undefined, undefined, "short"],
+    ["aiplatform.googleapis.com", "global", "long", undefined, "long"],
+    ["aiplatform.us.rep.googleapis.com", "us", "none", undefined, "none"],
+    ["aiplatform.eu.rep.googleapis.com", "eu", "long", undefined, "long"],
+    ["europe-west4-aiplatform.googleapis.com", "europe-west4", "long", undefined, "long"],
+    ["us-east5-aiplatform.googleapis.com", "us-east5", "long", "none", "none"],
+    ["us-east5-aiplatform.googleapis.com", "us-east5", "none", "short", "short"],
+    ["us-east5-aiplatform.googleapis.com", "us-east5", "short", "long", "long"],
+    ["proxy.example.test/custom-root", "global", "long", undefined, "short"],
+    ["proxy.example.test", "global", "none", undefined, "short", "aiplatform.googleapis.com"],
+  ] as const)(
+    "checks %s (%s) with profile %s and explicit retention %s",
+    async (host, region, cacheRetentionDefault, cacheRetention, expected, callHost?: string) => {
+      vi.stubEnv("OPENCLAW_CACHE_RETENTION", undefined);
+      const { deps } = createStreamDeps();
+      const baseUrl = `https://${host}`;
+      const model = {
+        ...makeModel({ id: "claude-sonnet-4-6" }),
+        baseUrl: `https://${callHost ?? host}`,
+      };
+      const streamAnthropic = vi.fn(streamModel);
+      const streamFn = createAnthropicVertexStreamFnForModel(
+        { baseUrl },
+        { GOOGLE_CLOUD_PROJECT_ID: "vertex-project", HOME: import.meta.dirname },
+        {
+          ...deps,
+          AnthropicVertex: class {
+            readonly region: string;
+            readonly baseURL?: string;
+
+            constructor(options: { region: string; baseURL?: string }) {
+              this.region = options.region;
+              this.baseURL = options.baseURL;
+            }
+          },
+          streamAnthropic,
+        },
+      );
+      const onPayload = vi.fn((_payload: unknown) => {
+        throw new Error("stop before network");
+      });
+      const stream = await streamFn(
+        model,
+        { messages: [{ role: "user", content: "hello", timestamp: 0 }] },
+        {
+          ...(cacheRetentionDefault !== undefined ? { cacheRetentionDefault } : {}),
+          cacheRetention,
+          onPayload,
+          sessionId: "vertex-session",
+        },
+      );
+      const result = await stream.result();
+      expect(onPayload, result.errorMessage).toHaveBeenCalledOnce();
+      const options = streamTransportOptions(streamAnthropic);
+      const createClient = options.createClient as (options: { maxRetries: 0 }) => unknown;
+      expect(createClient({ maxRetries: 0 })).toMatchObject({ region, baseURL: `${baseUrl}/v1` });
+      expect(options).not.toHaveProperty("client");
+      expect(options).toMatchObject({
+        sessionId: "vertex-session",
+        cacheRetention,
+      });
+      if (cacheRetentionDefault === undefined) {
+        expect(options).not.toHaveProperty("cacheRetentionDefault");
+      } else {
+        expect(options.cacheRetentionDefault).toBe(cacheRetentionDefault);
+      }
+      const payload = onPayload.mock.calls[0]?.[0];
+      expect(payload).toHaveProperty("messages[0].role", "user");
+      expect(payload).not.toHaveProperty("cacheRetentionDefault");
+      const marker = "messages[0].content[0].cache_control";
+      if (expected === "none") {
+        expect(payload).not.toHaveProperty(marker);
+      } else {
+        expect(payload).toHaveProperty(marker, {
+          type: "ephemeral",
+          ...(expected === "long" ? { ttl: "1h" } : {}),
+        });
+      }
+    },
+  );
 
   it("forwards the private acceptance observer to the shared Anthropic transport", async () => {
     const acceptanceObserver = vi.fn();
@@ -482,15 +677,17 @@ describe("createAnthropicVertexStreamFnForModel", () => {
       "https://proxy.example.test/custom-root/v1",
     ],
   ])("derives the SDK region and versioned endpoint from %s", (baseUrl, region, expected) => {
-    const { deps, anthropicVertexCtorMock, googleAuthClient } = createStreamDeps();
+    const { deps, anthropicVertexCtorMock, googleAuthClient, buildLastClient } = createStreamDeps();
     const streamFn = createAnthropicVertexStreamFnForModel(
       { baseUrl },
       { GOOGLE_CLOUD_PROJECT_ID: "vertex-project" },
       deps,
     );
     void streamFn(makeModel({ id: "claude-sonnet-5", maxTokens: 128_000 }), { messages: [] }, {});
+    buildLastClient();
     expect(anthropicVertexCtorMock).toHaveBeenCalledWith({
       googleAuth: googleAuthClient,
+      maxRetries: 0,
       projectId: "vertex-project",
       region,
       baseURL: expected,

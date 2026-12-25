@@ -5,8 +5,10 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import { resolveLegacyInheritedAuthAgentId } from "../agents/legacy-inherited-auth-dir.js";
+import { configFor, modelDefinition } from "../agents/model-auth.fixtures.test-support.js";
 import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../config/config.js";
 import type { OpenClawConfig } from "../config/config.js";
+import { applyModelDefaults } from "../config/defaults.js";
 import { retainLegacyDefaultAgentId } from "../config/legacy.default-agent-owner.js";
 import type { InternalSessionEntry, SessionEntry } from "../config/sessions.js";
 import { contextBudgetStatusFixture } from "../config/sessions/context-budget.test-support.js";
@@ -18,6 +20,7 @@ import {
 } from "../config/sessions/session-accessor.js";
 import { resolveSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
 import { SESSION_TOTAL_TOKENS_VERSION } from "../config/sessions/types.js";
+import { validateConfigObjectRaw } from "../config/validation-core.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
@@ -1464,6 +1467,53 @@ describe("resolveGatewayModelSupportsImages", () => {
       },
       modes: [true],
     },
+    ...[
+      catalogModel("microsoft-foundry", "deployment-gpt5", { name: "gpt-5.4" }),
+      catalogModel("claude-cli", "claude-sonnet-4-6"),
+    ].map((entry) => ({
+      name: `honors text-only input over ${entry.provider} vision fallback`,
+      provider: entry.provider === "claude-cli" ? null : entry.provider,
+      model: entry.id,
+      facts: {
+        config: configFor(entry.provider, baseUrl, { models: [modelDefinition(entry.id)] }),
+        entries: [textOnly(entry)],
+      },
+      modes: [true],
+    })),
+    {
+      name: "honors text-only input when queried through a provider-owned catalog alias",
+      model: "gpt-5.4-codex",
+      facts: {
+        config: configFor("openai", baseUrl, { models: [modelDefinition(vision.id)] }),
+        entries: [vision],
+      },
+      modes: [true],
+    },
+    {
+      name: "honors text-only input configured under a provider-owned catalog alias",
+      model: vision.id,
+      facts: {
+        config: configFor("openai", baseUrl, { models: [modelDefinition("gpt-5.4-codex")] }),
+        entries: [textOnly({ ...vision, baseUrl })],
+        staticEntries: [{ ...vision, baseUrl }],
+      },
+      modes: [true],
+    },
+    {
+      name: "prefers exact configured model identity over case-insensitive text-only match",
+      model: "mixedcase",
+      facts: {
+        config: configFor("openai", baseUrl, {
+          models: [
+            modelDefinition("MixedCase", { input: ["text"] }),
+            modelDefinition("mixedcase", { input: ["text", "image"] }),
+          ],
+        }),
+        entries: [catalogModel("openai", "mixedcase", { input: ["text", "image"] })],
+      },
+      expected: true,
+      modes: [true],
+    },
     {
       name: "does not borrow static vision across the agent owner",
       facts: { agentId: "other", staticEntries: [vision] },
@@ -1571,5 +1621,75 @@ describe("resolveGatewayModelSupportsImages", () => {
         loadGatewayModelCatalog: async () => [entry],
       }),
     ).resolves.toBe(true);
+  });
+
+  test("preserves legacy vision fallback when runtime text input came from defaults", async () => {
+    const parsed = validateConfigObjectRaw({
+      models: {
+        providers: {
+          "microsoft-foundry": {
+            baseUrl,
+            models: [{ id: "deployment-gpt5", name: "gpt-5.4" }],
+          },
+        },
+      },
+    });
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) {
+      throw new Error("expected raw config");
+    }
+    const runtimeConfig = applyModelDefaults(parsed.config);
+    setRuntimeConfigSnapshot(runtimeConfig, parsed.config);
+    onTestFinished(() => resetConfigRuntimeState());
+    const foundry = catalogModel("microsoft-foundry", "deployment-gpt5", { name: "gpt-5.4" });
+    await expect(
+      resolveGatewayModelSupportsImages({
+        agentId: "qa",
+        provider: "microsoft-foundry",
+        model: "deployment-gpt5",
+        loadGatewayModelCatalog: async () => [],
+        loadGatewayModelCatalogSnapshot: async () =>
+          snapshot({ config: runtimeConfig, entries: [textOnly(foundry)] }),
+      }),
+    ).resolves.toBe(true);
+  });
+
+  test("honors authored text-only alias after runtime canonical-ID normalization", async () => {
+    const parsed = validateConfigObjectRaw({
+      models: {
+        providers: {
+          anthropic: {
+            baseUrl: "https://api.anthropic.com",
+            models: [{ id: "sonnet-4.6", name: "Sonnet 4.6", input: ["text"] }],
+          },
+        },
+      },
+    });
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) {
+      throw new Error("expected raw config");
+    }
+    const runtimeConfig = applyModelDefaults(parsed.config);
+    setRuntimeConfigSnapshot(runtimeConfig, parsed.config);
+    onTestFinished(() => resetConfigRuntimeState());
+    const canonical = catalogModel("anthropic", "claude-sonnet-4-6", {
+      name: "Claude Sonnet 4.6",
+      baseUrl: "https://api.anthropic.com",
+      input: ["text", "image"],
+    });
+    await expect(
+      resolveGatewayModelSupportsImages({
+        agentId: "qa",
+        provider: "anthropic",
+        model: "claude-sonnet-4-6",
+        loadGatewayModelCatalog: async () => [],
+        loadGatewayModelCatalogSnapshot: async () =>
+          snapshot({
+            config: runtimeConfig,
+            entries: [textOnly(canonical)],
+            staticEntries: [canonical],
+          }),
+      }),
+    ).resolves.toBe(false);
   });
 });

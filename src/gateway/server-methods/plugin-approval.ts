@@ -29,9 +29,9 @@ import {
   truncatePluginApprovalDetail,
 } from "../../infra/plugin-approvals.js";
 import type { ExecApprovalManager } from "../exec-approval-manager.js";
+import { requestParticipantToolAccess } from "../participant-access-approval.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import { resolveStoredSessionKeyForAgentStore } from "../session-store-key.js";
-import { approvalReaderSessionPolicy } from "./approval-record-lookup.js";
 import {
   captureApprovalWorkerOwner,
   registerPendingApprovalRecord,
@@ -45,8 +45,7 @@ import {
   bindApprovalRequesterMetadata,
   bindApprovalReviewerDeviceIds,
   handleApprovalResolve,
-  handleApprovalWaitDecision,
-  listVisiblePendingApprovalRequests,
+  createApprovalReadHandlers,
   resolveApprovalDecisionParams,
 } from "./approval-shared.js";
 import type { GatewayRequestContext, GatewayRequestHandlers } from "./types.js";
@@ -62,20 +61,9 @@ export function createPluginApprovalHandlers(
   manager: ExecApprovalManager<PluginApprovalRequestPayload>,
   opts?: { forwarder?: ExecApprovalForwarder; iosPushDelivery?: PluginApprovalIosPushDelivery },
 ): GatewayRequestHandlers {
+  const read = createApprovalReadHandlers("plugin", manager);
   return {
-    "plugin.approval.list": async (options) => {
-      using authority = createApprovalRequestAuthority(options);
-      const { respond, client, context } = options;
-      const approvals = await listVisiblePendingApprovalRequests({
-        authority,
-        manager,
-        client,
-        approvalKind: "plugin",
-        ...approvalReaderSessionPolicy(client, context.getRuntimeConfig),
-      });
-      authority.assertCurrent();
-      respond(true, approvals, undefined);
-    },
+    "plugin.approval.list": read.list,
     "plugin.approval.request": defineValidatedGatewayHandler(
       "plugin.approval.request",
       validatePluginApprovalRequestParams,
@@ -107,6 +95,25 @@ export function createPluginApprovalHandlers(
           return;
         }
 
+        if (
+          trustedAgentRuntime &&
+          !trustedAgentRuntime.approvalOwnerPluginId &&
+          !hostApprovalOwnerId &&
+          (await requestParticipantToolAccess({
+            manager,
+            runtime: trustedAgentRuntime,
+            toolName: p.toolName,
+            toolCallId: p.toolCallId,
+            detail: p.detail,
+            reviewEvidence: p.reviewEvidence,
+            timeoutMs,
+            client,
+            context,
+            respond,
+          }))
+        ) {
+          return;
+        }
         const workerOwner = captureApprovalWorkerOwner(trustedAgentRuntime);
         const bindAudit = captureApprovalAuditBinding(trustedAgentRuntime);
         if (trustedAgentRuntime && !trustedAgentRuntime.approvalOwnerPluginId) {
@@ -259,18 +266,7 @@ export function createPluginApprovalHandlers(
       },
     ),
 
-    "plugin.approval.waitDecision": async (options) => {
-      using authority = createApprovalRequestAuthority(options);
-      const { params, respond, client, context } = options;
-      await handleApprovalWaitDecision({
-        authority,
-        manager,
-        inputId: params.id,
-        client,
-        ...approvalReaderSessionPolicy(client, context.getRuntimeConfig),
-        respond,
-      });
-    },
+    "plugin.approval.waitDecision": read.waitDecision,
 
     "plugin.approval.resolve": async (options) => {
       using authority = createApprovalRequestAuthority(options);

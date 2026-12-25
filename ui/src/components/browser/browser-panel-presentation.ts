@@ -188,7 +188,15 @@ export function createBrowserPanelPresentation(
     browser.input.paintOverlay();
     notifyPanelHostedTabsChanged(element, [
       browser.activeTargetId,
-      browser.tabs.map((tab) => [tab.id, tab.kind, tab.title, tab.url, tab.favicon]),
+      browser.tabs.map((tab) => [
+        tab.id,
+        tab.kind,
+        tab.title,
+        tab.url,
+        tab.favicon,
+        tab.muted,
+        tab.audible,
+      ]),
     ]);
   }
 
@@ -231,6 +239,7 @@ export function createBrowserPanelPresentation(
       !browserPanelIsOpen() ||
       !element.available ||
       !element.client ||
+      browser.login ||
       !preferred ||
       !revision ||
       revision === consumedPreferredRevision
@@ -295,6 +304,9 @@ export function createBrowserPanelPresentation(
       shouldRefresh = !dockLayout.open;
       dockLayout.setOpen(true);
     }
+    if (detail?.open && browser.login && !detail.newTab && !normalizedRequestedUrl) {
+      browser.checkLogin(true);
+    }
     if (normalizedRequestedUrl) {
       void browser.openUrl(normalizedRequestedUrl, {
         newTab: true,
@@ -322,7 +334,12 @@ export function createBrowserPanelPresentation(
     selectHostedTab: (id: string) => void browser.selectTab(id),
     closeHostedTab: (id: string) => browser.closeTab(id),
     get hostedTabs() {
-      return browserPanelHostedTabs(browser.tabs, element.ownerDocument);
+      return browserPanelHostedTabs(
+        browser.tabs,
+        element.ownerDocument,
+        (id) => void browser.selectTab(id, undefined, { focusBrowserTab: true }),
+        browser.muteTab,
+      );
     },
     get activeHostedTabId() {
       return browser.activeTargetId;

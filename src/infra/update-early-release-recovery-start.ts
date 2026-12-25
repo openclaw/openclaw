@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { resolveSystemdUserUnitDir } from "../../node-runtime-env.mjs";
 import { resolveStateDir } from "../config/paths.js";
 import {
   GATEWAY_SERVICE_SELECTOR_ENV_KEYS,
@@ -206,7 +207,7 @@ async function resolveSupervisor(
     return {
       supervisor: "systemd",
       unit: `openclaw-update-recovery${resolveGatewayProfileSuffix(env.OPENCLAW_PROFILE)}`,
-      serviceDir: path.join(env.XDG_CONFIG_HOME || path.join(home, ".config"), "systemd", "user"),
+      serviceDir: resolveSystemdUserUnitDir(home, env.XDG_CONFIG_HOME),
     };
   }
   if (deps.platform === "darwin") {

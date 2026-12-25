@@ -32,6 +32,7 @@ import {
   readTranscriptMessagesByIdentity,
 } from "./sqlite-session.test-helpers.js";
 import { isCodexTurnContextHandoff } from "./test-support.js";
+import { attachCodexMirrorIdentity } from "./upstream-prompt-provenance.js";
 
 setupRunAttemptTestHooks();
 
@@ -511,6 +512,158 @@ it.each(["thread_bootstrap", "per_turn"] as const)(
     ).toEqual(before?.contextEngine?.projection);
   },
 );
+
+function hostSeedParams() {
+  const { params } = seedParams();
+  delete params.contextEngine;
+  delete params.authoredContextTokenCap;
+  params.agentDir = path.join(tempDir, "agent");
+  params.config = {
+    ...params.config,
+    agents: { defaults: { compaction: { maxActiveTranscriptBytes: "2mb" } } },
+  };
+  const prepareBoundedSeed = vi.fn(async () => [userMessage("BOUNDED_SELECTED_HISTORY", 1)]);
+  params.hostCapabilities = {
+    ...params.hostCapabilities,
+    prepareBoundedSeed,
+    prepareContextMedia: async () => ({ images: [] }),
+  };
+  const transcript = openFileBackedSessionManagerForTest(params.sessionFile, {
+    sessionId: params.sessionId,
+  });
+  const previous = (text: string, timestamp: number) => ({
+    ...assistantMessage(text, timestamp),
+    provider: "mock",
+    model: "previous",
+  });
+  return { params, prepareBoundedSeed, transcript, previous };
+}
+
+it("delivers turns another model answered to a reused host-seeded thread", async () => {
+  const { params, transcript, previous } = hostSeedParams();
+  const harness = selectedHarness();
+  await runTurn(params, harness, "codex-first");
+  const later = Date.now() + 60_000;
+  await transcript.appendMessageAsync(userMessage("OFF_THREAD_QUESTION", later));
+  await transcript.appendMessageAsync(previous("OFF_THREAD_ANSWER", later + 1));
+  const resumed = await runTurn(params, harness, "codex-after-switch");
+  expect(resumed.some(({ method }) => method === "thread/start")).toBe(false);
+  const delivered = JSON.stringify(selectedItems(resumed));
+  expect(delivered).toContain("OFF_THREAD_QUESTION");
+  expect(delivered.split("OFF_THREAD_ANSWER")).toHaveLength(2);
+});
+
+it("fails a resume whose missed turns fit in no form instead of dropping them", async () => {
+  const { params, transcript, previous } = hostSeedParams();
+  const harness = selectedHarness();
+  await runTurn(params, harness, "codex-first");
+  const later = Date.now() + 60_000;
+  await transcript.appendMessageAsync(userMessage("OFF_THREAD_QUESTION", later));
+  await transcript.appendMessageAsync(previous(`LONG_ANSWER ${"a".repeat(40_000)}`, later + 1));
+  params.contextTokenBudget = 2_000;
+  await expect(runTurn(params, harness, "codex-resume")).rejects.toThrow(
+    "exceed their rendered allowance",
+  );
+});
+
+it("delivers a missed tool result with its call to a reused host-seeded thread", async () => {
+  const { params, transcript, previous } = hostSeedParams();
+  const harness = selectedHarness();
+  await runTurn(params, harness, "codex-first");
+  const later = Date.now() + 60_000;
+  await transcript.appendMessageAsync(userMessage("OFF_THREAD_QUESTION", later));
+  // Two calls are recorded before their results.
+  for (const [id, offset] of [
+    ["missed-call", 1],
+    ["second-call", 2],
+  ] as const) {
+    await transcript.appendMessageAsync({
+      ...previous("", later + offset),
+      content: [{ type: "toolCall", id, name: "read", arguments: { path: `${id}.txt` } }],
+      stopReason: "toolUse",
+    });
+  }
+  for (const [id, text, offset] of [
+    ["missed-call", "MISSED_RESULT_CODE", 2.1],
+    ["second-call", "SECOND_RESULT_CODE", 2.2],
+  ] as const) {
+    await transcript.appendMessageAsync({
+      role: "toolResult",
+      toolCallId: id,
+      toolName: "read",
+      content: [{ type: "text", text }],
+      isError: false,
+      timestamp: later + offset,
+    });
+  }
+  await transcript.appendMessageAsync(previous("OFF_THREAD_ANSWER", later + 3));
+  // The thread's own later call reuses the id; its result is already in the thread.
+  await transcript.appendMessageAsync(
+    attachCodexMirrorIdentity(
+      {
+        ...assistantMessage("", later + 4),
+        content: [{ type: "toolCall", id: "missed-call", name: "read", arguments: {} }],
+        stopReason: "toolUse",
+      },
+      "codex-app-server:thread-selected-1:native-call",
+    ),
+  );
+  await transcript.appendMessageAsync({
+    role: "toolResult",
+    toolCallId: "missed-call",
+    toolName: "read",
+    content: [{ type: "text", text: "NATIVE_RESULT_CODE" }],
+    isError: false,
+    timestamp: later + 5,
+  });
+  const delivered = JSON.stringify(selectedItems(await runTurn(params, harness, "codex-resume")));
+  expect(delivered).toContain("OFF_THREAD_ANSWER");
+  expect(delivered).toContain("MISSED_RESULT_CODE");
+  expect(delivered).toContain("SECOND_RESULT_CODE");
+  expect(delivered).not.toContain("NATIVE_RESULT_CODE");
+});
+
+it("delivers missed turns as text when their restored media cannot fit", async () => {
+  const { params, transcript, previous } = hostSeedParams();
+  const harness = selectedHarness();
+  await runTurn(params, harness, "codex-first");
+  params.hostCapabilities = {
+    ...params.hostCapabilities,
+    prepareContextMedia: async ({ message }) => ({
+      images: JSON.stringify(message).includes("SCREENSHOT_QUESTION")
+        ? [{ type: "image" as const, mimeType: "image/png", data: "A".repeat(8_000_000) }]
+        : [],
+    }),
+  };
+  const later = Date.now() + 60_000;
+  await transcript.appendMessageAsync(userMessage("SCREENSHOT_QUESTION", later));
+  await transcript.appendMessageAsync(previous("SCREENSHOT_ANSWER", later + 1));
+  const delivered = JSON.stringify(selectedItems(await runTurn(params, harness, "codex-resume")));
+  expect(delivered).toContain("SCREENSHOT_QUESTION");
+  expect(delivered).toContain("SCREENSHOT_ANSWER");
+});
+
+it("seeds the host history when restored media outgrows the switch allowance", async () => {
+  const { params, prepareBoundedSeed, transcript, previous } = hostSeedParams();
+  params.contextTokenBudget = 300_000;
+  params.hostCapabilities = {
+    ...params.hostCapabilities,
+    prepareContextMedia: async ({ message }) => ({
+      images: JSON.stringify(message).includes("LATEST_REQUEST")
+        ? [{ type: "image" as const, mimeType: "image/png", data: "A".repeat(150_000) }]
+        : [],
+    }),
+  };
+  await transcript.appendMessageAsync(userMessage("ORIGINAL_GOAL", 1));
+  await transcript.appendMessageAsync(previous("first answer", 2));
+  await transcript.appendMessageAsync(userMessage("界".repeat(30_000), 3));
+  await transcript.appendMessageAsync(previous("second answer", 4));
+  await transcript.appendMessageAsync(userMessage("LATEST_REQUEST", 5));
+  await transcript.appendMessageAsync(previous("LATEST_REPLY", 6));
+  const requests = await runTurn(params, selectedHarness(), "switch-with-media");
+  expect(prepareBoundedSeed).toHaveBeenCalledOnce();
+  expect(JSON.stringify(selectedItems(requests))).toContain("BOUNDED_SELECTED_HISTORY");
+});
 
 it("resumes acknowledged history after a cold restart without reinjecting user items", async () => {
   const { params } = seedParams();

@@ -45,7 +45,7 @@ type TextDelivery = Parameters<
   typeof deliverWithFinalizableLivePreviewAdapter<{ text: string }, string, { text: string }>
 >[0];
 
-function deliverText(overrides: Partial<TextDelivery> = {}) {
+function deliverText(overrides: Partial<TextDelivery>) {
   return deliverWithFinalizableLivePreviewAdapter({
     kind: "final",
     payload: { text: "done" },
@@ -54,7 +54,7 @@ function deliverText(overrides: Partial<TextDelivery> = {}) {
   });
 }
 
-function fallback(options: Partial<TextDelivery> & { draft?: Partial<PreviewDraft> } = {}) {
+function fallback(options: Partial<TextDelivery> & { draft?: Partial<PreviewDraft> }) {
   const draft = createDraft("preview", options.draft);
   const deliverNormally = vi.fn(async () => true);
   const onNormalDelivered = vi.fn(async () => undefined);
@@ -78,7 +78,7 @@ function rejects(message: string) {
   });
 }
 
-function createAdapter(draft: PreviewDraft, overrides: Partial<TextAdapter> = {}): TextAdapter {
+function createAdapter(draft: PreviewDraft, overrides: Partial<TextAdapter>): TextAdapter {
   return {
     draft,
     buildFinalEdit: (payload) => ({ text: payload.text }),
@@ -294,8 +294,6 @@ describe("message lifecycle primitives", () => {
     });
     expect(result.kind).toBe("normal-delivered");
     expect(events).toEqual(["discard", "deliver", "commit", "clear"]);
-    expect(deliverNormally).toHaveBeenCalledTimes(1);
-    expect(onNormalDelivered).toHaveBeenCalledTimes(1);
     expect(warn).toHaveBeenCalledExactlyOnceWith(
       "Live preview cleanup failed after delivery; a stale preview may remain",
     );

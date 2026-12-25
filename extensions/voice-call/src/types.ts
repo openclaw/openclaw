@@ -63,6 +63,7 @@ export type NormalizedEvent = {
   | { type: "call.amd"; answeredBy: string }
   | { type: "call.ended"; reason: EndReason }
   | { type: "call.error"; error: string; retryable?: boolean | undefined }
+  | { type: "call.media-failed"; error: string }
 );
 
 const CallDirectionSchema = z.enum(["outbound", "inbound"]);
@@ -154,8 +155,7 @@ export type HangupCallInput = CallControlInput & {
 };
 
 export type AnswerCallInput = CallControlInput & {
-  streamUrl?: string;
-  streamAuthToken?: string;
+  issueStream?: () => { streamUrl: string; streamAuthToken: string } | undefined;
 };
 
 export type PlayTtsInput = CallControlInput & {
@@ -192,6 +192,10 @@ export type OutboundCallOptions = {
   mode?: CallMode;
   dtmfSequence?: string;
   requesterSessionKey?: string;
+  /** The live call whose agent turn is placing this call. */
+  placingCallId?: string;
+  /** Trusted placing turn; only an explicit non-owner restriction carries forward. */
+  senderIsOwner?: boolean;
   agentId?: string;
   sessionCreation?: CallSessionCreation;
 };

@@ -8,23 +8,16 @@ title: "FAQ: first-run setup"
 sidebarTitle: "First-run FAQ"
 ---
 
-Quick-start and first-run Q&A. For everyday operations, models, auth, sessions,
-and troubleshooting see the main [FAQ](/help/faq).
-
-This page is an index. The first-run Q&A is documented on two pages, one per
-reader job. Open the page that matches your task.
+First-run questions and answers are on two pages. For everyday operations, sessions, and troubleshooting, see the main [FAQ](/help/faq).
 
 | Page                                                                          | Read it when                                                                       |
 | ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
 | [Quick start and first-run setup](/help/faq-first-run/quick-start)            | You are installing, onboarding, or hitting an error on the first run.              |
 | [Providers, hardware, and hosting](/help/faq-first-run/providers-and-hosting) | You are picking provider auth or a model, or deciding what machine to run this on. |
 
-## Where each section moved
+<a id="where-each-section-moved" />
 
-Every anchor from the previous single-page version keeps its target here, so an
-existing link such as
-`/help/faq-first-run#why-am-i-seeing-http-429-ratelimiterror-from-anthropic`
-still resolves. Each entry points at the page that now holds the content.
+## All questions
 
 - <a id="quick-start-and-first-run-setup" />[Quick start and first-run setup](/help/faq-first-run/quick-start#quick-start-and-first-run-setup)
 - <a id="i-am-stuck" />[I am stuck](/help/faq-first-run/quick-start#i-am-stuck)
@@ -33,7 +26,7 @@ still resolves. Each entry points at the page that now holds the content.
 - <a id="i-am-stuck-fastest-way-to-get-unstuck" />[I am stuck, fastest way to get unstuck](/help/faq-first-run/quick-start#i-am-stuck-fastest-way-to-get-unstuck)
 - <a id="how-do-i-open-the-dashboard-after-onboarding" />[How do I open the dashboard after onboarding?](/help/faq-first-run/quick-start#how-do-i-open-the-dashboard-after-onboarding)
 - <a id="how-do-i-authenticate-the-dashboard-on-localhost-vs-remote" />[How do I authenticate the dashboard on localhost vs remote?](/help/faq-first-run/quick-start#how-do-i-authenticate-the-dashboard-on-localhost-vs-remote)
-- <a id="heartbeat-keeps-skipping-what-do-the-skip-reasons-mean" />[Heartbeat keeps skipping. What do the skip reasons mean?](/help/faq-first-run/quick-start#heartbeat-keeps-skipping-what-do-the-skip-reasons-mean)
+- <a id="heartbeat-keeps-skipping-what-do-the-skip-reasons-mean" />[Heartbeat checks stopped or keep skipping. What should I check?](/help/faq-first-run/quick-start#heartbeat-keeps-skipping-what-do-the-skip-reasons-mean)
 - <a id="why-are-there-two-exec-approval-configs-for-chat-approvals" />[Why are there two exec approval configs for chat approvals?](/help/faq-first-run/quick-start#why-are-there-two-exec-approval-configs-for-chat-approvals)
 - <a id="what-runtime-do-i-need" />[What runtime do I need?](/help/faq-first-run/quick-start#what-runtime-do-i-need)
 - <a id="does-it-run-on-raspberry-pi" />[Does it run on Raspberry Pi?](/help/faq-first-run/quick-start#does-it-run-on-raspberry-pi)

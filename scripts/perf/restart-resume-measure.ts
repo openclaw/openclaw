@@ -11,7 +11,7 @@ import { parseArgs } from "node:util";
 import type { SubagentRunRecord } from "../../src/agents/subagents/registry/subagent-registry.types.js";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 import { createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
-import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
+import { startConnectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -741,11 +741,7 @@ try {
         }
         global.gc();
         if (values.allocation) {
-          await inspector.post("HeapProfiler.startSampling", {
-            samplingInterval: 4096,
-            includeObjectsCollectedByMajorGC: true,
-            includeObjectsCollectedByMinorGC: true,
-          });
+          await startConnectedHeapSampling(inspector, 4096);
         }
         const tasksBefore = completedHistoryTasks;
         const processCpu = process.cpuUsage();

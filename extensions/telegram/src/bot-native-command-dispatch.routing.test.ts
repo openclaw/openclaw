@@ -28,6 +28,7 @@ import {
   createBot,
   from,
   harness,
+  publishTelegramTestConfig,
   settleMenuSyncs,
 } from "./bot.create-telegram-bot.native-pipeline.test-support.js";
 import { beginTelegramPollRegistration } from "./poll-answer-context.js";
@@ -93,18 +94,91 @@ describe("registered native command routing through the message pipeline", () =>
     const bot = await createBot(true, true, cfg);
     await settleMenuSyncs();
     const commands = menus().find((menu) => !menu.language_code)?.commands ?? [];
-    expect(commands.length).toBeGreaterThan(0);
-    expect(commands.length).toBeLessThan(100);
-    expect
-      .soft(commands.filter(({ description }) => description === "Collision probe"))
-      .toEqual([{ command: "export_session_2", description: "Collision probe" }]);
-    expect.soft(commands.filter(({ command }) => command === "export_session")).toHaveLength(1);
+    expect(commands.map(({ command }) => command)).toEqual([
+      "new",
+      "stop",
+      "status",
+      "model",
+      "skill",
+      "commands",
+      "help",
+    ]);
     await bot.handleUpdate({ update_id: 1001, message: commandMessage("/export_session") });
     expect(harness.replySpy).toHaveBeenCalledOnce();
     expect(harness.replySpy.mock.calls[0]?.[0]).toMatchObject({
       CommandSource: "native",
       CommandBody: "/export-session",
       RawBody: "/export_session",
+    });
+    harness.replySpy.mockClear();
+    await bot.handleUpdate({ update_id: 1002, message: commandMessage("/export_session_2") });
+    expect(harness.replySpy).toHaveBeenCalledOnce();
+    expect(harness.replySpy.mock.calls[0]?.[0]).toMatchObject({
+      CommandSource: "native",
+      CommandBody: "/export_session_2",
+    });
+  });
+
+  it("pages an old skill list with the topic's new agent", async () => {
+    const topics = { "42": { agentId: "alpha" } };
+    const cfg: OpenClawConfig = {
+      commands: { native: true },
+      agents: { entries: { alpha: {}, beta: {} } },
+      bindings: [{ agentId: "alpha", match: { channel: "telegram", accountId: "default" } }],
+      channels: {
+        telegram: {
+          groupPolicy: "open",
+          groupAllowFrom: [String(from.id)],
+          groups: { "-42001": { requireMention: false, topics } },
+          streaming: { mode: "off" },
+        },
+      },
+    };
+    harness.prepareSkillCommandsForAgents.mockImplementation(async ({ agentIds }) =>
+      Array.from({ length: 9 }, (_, index) => ({
+        name: `${agentIds?.[0]}_${index + 1}`,
+        skillName: `${agentIds?.[0]}-${index + 1}`,
+        description: "Demo",
+      })),
+    );
+    const bot = await createBot(true, true, cfg);
+    const press = async (updateId: number, data: string) => {
+      apiCalls.mockClear();
+      await bot.handleUpdate({
+        update_id: updateId,
+        callback_query: {
+          id: String(updateId),
+          from,
+          chat_instance: "topic",
+          data,
+          message: {
+            message_id: 500,
+            date: 1736380800,
+            chat: groupChat,
+            from: { id: bot.botInfo.id, is_bot: true, first_name: "OpenClaw" },
+            text: "Skills",
+            message_thread_id: 42,
+            is_topic_message: true,
+            reply_markup: { inline_keyboard: [[{ text: "Button", callback_data: data }]] },
+          },
+        },
+      });
+      return JSON.stringify(apiCalls.mock.calls.filter(([method]) => method === "editMessageText"));
+    };
+    expect(await press(1001, "skills_page_2:alpha")).toContain("tgcmd:/skill alpha_9");
+
+    topics["42"].agentId = "beta";
+    publishTelegramTestConfig(cfg);
+    const page = await press(1002, "skills_page_2:alpha");
+    expect(page).toContain("tgcmd:/skill beta_9");
+    expect(page).not.toContain("alpha");
+
+    harness.replySpy.mockClear();
+    await press(1003, "tgcmd:/skill beta_9");
+    expect(harness.replySpy).toHaveBeenCalledOnce();
+    expect(harness.replySpy.mock.calls[0]?.[0]).toMatchObject({
+      CommandBody: "/skill beta_9",
+      SessionKey: "agent:beta:telegram:group:-42001:topic:42",
     });
   });
 
@@ -351,18 +425,14 @@ describe("registered native command routing through the message pipeline", () =>
           dmPolicy: "open",
           allowFrom: ["*"],
           streaming: { mode: "off" },
-          accounts: { "bot-a": {}, "bot-b": {} },
+          accounts: {
+            "bot-a": { botToken: "424242:native-test-token" },
+            "bot-b": { botToken: "424243:native-test-token" },
+          },
         },
       },
     };
-    harness.prepareSkillCommandsForAgents.mockImplementation(async (params) => {
-      const commands = await prepareSkillCommandsForAgents(params);
-      const beta = commands.find(({ skillName }) => skillName === "beta-skill");
-      if (beta) {
-        beta.descriptionLocalizations = { ko: "베타 스킬" };
-      }
-      return commands;
-    });
+    harness.prepareSkillCommandsForAgents.mockImplementation(prepareSkillCommandsForAgents);
     const publishMenu = async (config: OpenClawConfig, accountId: string) => {
       apiCalls.mockClear();
       const bot = await createBot(true, true, config, false, accountId);
@@ -370,24 +440,33 @@ describe("registered native command routing through the message pipeline", () =>
       const published = menus();
       return {
         bot,
-        menus: published,
         commands:
           published.find((menu) => !menu.language_code)?.commands.map(({ command }) => command) ??
           [],
       };
     };
     const bound = await publishMenu(cfg, "bot-a");
-    expect(bound.commands).toContain("beta_skill");
-    expect(bound.commands).not.toContain("alpha_skill");
-    expect(bound.menus).toContainEqual(
-      expect.objectContaining({
-        language_code: "ko",
-        commands: expect.arrayContaining([{ command: "beta_skill", description: "베타 스킬" }]),
-      }),
-    );
     const fallback = await publishMenu(cfg, "bot-b");
-    expect(fallback.commands).toContain("alpha_skill");
-    expect(fallback.commands).not.toContain("beta_skill");
+    const nativeTurns = async (bot: typeof bound.bot, updateId: number, text: string) => {
+      harness.replySpy.mockClear();
+      await bot.handleUpdate({ update_id: updateId, message: commandMessage(text) });
+      return harness.replySpy.mock.calls
+        .map(([ctx]) => ctx)
+        .filter(({ CommandSource }) => CommandSource === "native");
+    };
+    for (const { commands } of [bound, fallback]) {
+      expect(commands).toContain("skill");
+      expect(commands).not.toContain("alpha_skill");
+      expect(commands).not.toContain("beta_skill");
+    }
+    expect(await nativeTurns(bound.bot, 15590, "/beta_skill run")).toEqual([
+      expect.objectContaining({ SessionKey: "agent:beta:main" }),
+    ]);
+    expect(await nativeTurns(bound.bot, 15591, "/alpha_skill run")).toEqual([]);
+    expect(await nativeTurns(fallback.bot, 15592, "/alpha_skill run")).toEqual([
+      expect.objectContaining({ SessionKey: `agent:alpha:telegram:bot-b:direct:${from.id}` }),
+    ]);
+    expect(await nativeTurns(fallback.bot, 15593, "/beta_skill run")).toEqual([]);
     const pressure = await publishMenu(
       {
         ...cfg,
@@ -406,6 +485,14 @@ describe("registered native command routing through the message pipeline", () =>
     expect(pressure.commands).toHaveLength(100);
     expect(pressure.commands).toContain("custom_0");
     expect(pressure.commands).not.toContain("beta_skill");
+    expect(pressure.commands).not.toContain("skill");
+    expect(await nativeTurns(pressure.bot, 15598, "/skill beta-skill run")).toEqual([
+      expect.objectContaining({
+        CommandBody: "/skill beta-skill run",
+        SessionKey: "agent:beta:main",
+      }),
+    ]);
+    harness.replySpy.mockClear();
     harness.replySpy.mockResolvedValue({ text: "Hidden skill reached the agent." });
     await pressure.bot.handleUpdate({
       update_id: 15599,

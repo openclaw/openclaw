@@ -1,5 +1,5 @@
 ---
-summary: "Mantis captures visual end-to-end evidence for live transport comparisons and focused candidate-only browser proofs, then attaches the artifacts to PRs."
+summary: "Run live QA scenarios for OpenClaw and post screenshots and video on a pull request."
 title: "Mantis"
 read_when:
   - Building or running live visual QA for OpenClaw bugs
@@ -9,27 +9,25 @@ read_when:
   - Debugging QA runs that need screenshots, browser automation, or VNC access
 ---
 
-Mantis publishes visual CI evidence and a PR comment for OpenClaw behavior.
-Live transport scenarios compare a known-bad baseline with a candidate ref;
-focused browser lanes may instead prove one candidate against a fixed-response
-mocked transport. Discord shipped first with real bot auth, guild channels, reactions, threads,
-and a browser witness. Slack and focused Control UI chat lanes exist too;
-WhatsApp and Matrix are unimplemented.
+Mantis is a QA tool for OpenClaw contributors and maintainers. It runs a scenario,
+captures screenshots and video, and posts them on a pull request.
+
+Discord scenarios compare a known-bad version with a candidate. Slack and Control UI
+scenarios check one candidate. WhatsApp and Matrix are not supported.
 
 ## Ownership
 
-- OpenClaw (`extensions/qa-lab/src/mantis/*`): scenario runtime, `pnpm openclaw qa mantis <command>` CLI, evidence schema.
-- QA Lab (`extensions/qa-lab/src/live-transports/*`): live transport harness, driver/SUT bots, report/evidence writers.
-- Crabbox (`openclaw/crabbox`): warmed Linux machines, leases, VNC, `crabbox media preview`.
-- GitHub Actions (`.github/workflows/mantis-*.yml`): remote entrypoints, artifact retention.
-- ClawSweeper: independently reviews proof and owns review/readiness policy. Mantis workflow dispatch and evidence publication are separate from ordinary review publication; a Mantis result does not itself grant readiness or merge permission.
+- `extensions/qa-lab/src/mantis/*`: scenarios, CLI, and evidence format.
+- `extensions/qa-lab/src/live-transports/*`: test bots and report writers.
+- `openclaw/crabbox`: Linux test machines with VNC.
+- `.github/workflows/mantis-*.yml`: GitHub workflows.
+- ClawSweeper: reviews the evidence. A Mantis result alone does not approve a PR.
 
 ## CLI commands
 
-All commands are `pnpm openclaw qa mantis <command>`, defined in
-`extensions/qa-lab/src/mantis/cli.ts`. Requires `OPENCLAW_ENABLE_PRIVATE_QA_CLI=1`
-at build/run time (bundled workflows set `OPENCLAW_BUILD_PRIVATE_QA=1` and
-`OPENCLAW_ENABLE_PRIVATE_QA_CLI=1` before building).
+All commands are `pnpm openclaw qa mantis <command>`. Set
+`OPENCLAW_BUILD_PRIVATE_QA=1` and `OPENCLAW_ENABLE_PRIVATE_QA_CLI=1` before you build,
+and keep `OPENCLAW_ENABLE_PRIVATE_QA_CLI=1` set when you run them.
 
 | Command                         | Purpose                                                                                                                                                   |
 | ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -52,12 +50,9 @@ pnpm openclaw qa mantis discord-smoke \
   --output-dir .artifacts/qa-e2e/mantis/discord-smoke
 ```
 
-Calls the Discord REST API (`https://discord.com/api/v10`) to fetch the bot
-user, the guild, the guild's channels, and the target channel, asserts the
-channel belongs to the guild, then (unless `--skip-post`) posts a message and
-adds a `👀` reaction. Writes `mantis-discord-smoke-summary.json` and
-`mantis-discord-smoke-report.md`. If the reaction fails after a successful post,
-the smoke fails but the artifacts still record the posted message.
+Checks that the bot can see the guild and channel. Unless you add `--skip-post`, it also
+posts a message and adds a `👀` reaction. Writes `mantis-discord-smoke-summary.json` and
+`mantis-discord-smoke-report.md`.
 
 Token resolution order: `--token-file` value, then `OPENCLAW_QA_DISCORD_MANTIS_BOT_TOKEN`
 (override with `--token-env`), then a file named by `OPENCLAW_QA_DISCORD_MANTIS_BOT_TOKEN_FILE`
@@ -78,9 +73,7 @@ pnpm openclaw qa mantis run \
   --output-dir .artifacts/qa-e2e/mantis/local-discord-status-reactions
 ```
 
-`--transport` currently only accepts `discord`. `--scenario` is one of two
-built-in ids, each with its own default baseline ref and expected before/after
-labels (`extensions/qa-lab/src/mantis/run.runtime.ts`):
+`--transport` accepts only `discord`. `--scenario` is one of:
 
 | Scenario                                   | Default baseline                           | Baseline expects                         | Candidate expects            |
 | ------------------------------------------ | ------------------------------------------ | ---------------------------------------- | ---------------------------- |
@@ -91,35 +84,12 @@ labels (`extensions/qa-lab/src/mantis/run.runtime.ts`):
 (default `convex`), `--credential-role` (default `ci`), `--provider-mode`
 (default `live-frontier`), `--fast` (default on), `--skip-install`, `--skip-build`.
 
-The runner treats `--output-dir` as a stable container. It must name a relative
-child directory inside the repository; the repository root (`.`), absolute
-paths, and paths that escape the repository are rejected. Detached `git
-worktree` checkouts live under `<output-dir>.worktrees/`. Each checkout has a
-unique `<lane>-<run-id>` name, so an interrupted run cannot collide with a
-later baseline or candidate. The runner runs `pnpm install`/`pnpm build` in
-each checkout (unless skipped), then runs
-`pnpm openclaw qa discord --scenario <id> --model openai/gpt-5.4 --alt-model openai/gpt-5.4 --allow-failures`
-against each worktree. Each lane writes `discord-qa-reaction-timelines.json`
-plus a `<scenario-id>-timeline.html`/`.png` pair. Before asking Git to remove
-the checkout, the runner copies the lane evidence into a private staging
-directory under `<output-dir>`.
+`--output-dir` must be a relative folder inside the repository. Use a different folder
+for each command that runs at the same time. For each version, the runner makes a
+checkout under `<output-dir>.worktrees/`, installs, builds, and runs the scenario. The
+command exits nonzero unless the baseline fails and the candidate passes.
 
-After both lanes and their cleanup finish, the runner adds `comparison.json`,
-`mantis-report.md`, and `mantis-evidence.json` to the staged set, then replaces
-the five stable entries together with rollback on publication failure. A failed
-attempt preserves the preceding complete evidence set and writes `error.txt`;
-a successful attempt removes an older `error.txt`. Existing automation
-continues reading the stable paths directly. Use a distinct output directory
-for each concurrently running command; publication to one shared output
-directory is not serialized. Existing unrelated top-level files are preserved.
-The command exits nonzero if the comparison did not pass (baseline `fail` and
-candidate `pass`).
-
-The second Discord scenario (`discord-thread-reply-filepath-attachment`) posts
-a parent message with the driver bot, creates a real thread, calls the SUT's
-`message.thread-reply` action with a repo-local `filePath`, then polls the
-thread for the reply and the attachment filename. It expects an attachment
-named `mantis-thread-report.md`.
+If a run fails, it writes `error.txt` and keeps the previous results.
 
 ### `desktop-browser-smoke`
 
@@ -128,11 +98,9 @@ pnpm openclaw qa mantis desktop-browser-smoke \
   --output-dir .artifacts/qa-e2e/mantis/desktop-browser
 ```
 
-Leases or reuses a Crabbox desktop, launches a browser inside the VNC session
-pointed at `--browser-url` (default `https://openclaw.ai`) or a rendered
-`--html-file`, waits, screenshots with `scrot`, optionally records an MP4 with
-`ffmpeg`, and rsyncs `desktop-browser-smoke.png` / `.mp4` / `remote-metadata.json`
-back to `--output-dir`.
+Opens `--browser-url` (default `https://openclaw.ai`) or `--html-file` in a browser on a
+Crabbox desktop, and saves `desktop-browser-smoke.png`, `desktop-browser-smoke.mp4`, and
+`remote-metadata.json` to `--output-dir`.
 
 Flags:
 
@@ -142,19 +110,13 @@ Flags:
 - `--video-duration <seconds>` controls MP4 capture length (default 10s).
 - `--keep-lease` (or `OPENCLAW_MANTIS_KEEP_VM=1`) keeps a lease this run created open for VNC inspection; failed runs that created a lease also keep it by default.
 
-For Discord Web evidence, Mantis uses a dedicated viewer account, not a bot
-token. The Discord REST oracle (via `qa discord`) remains authoritative; when
-`OPENCLAW_QA_DISCORD_CAPTURE_UI_METADATA=1` is set, the scenario also writes a
-Discord Web URL artifact, and `OPENCLAW_QA_DISCORD_KEEP_THREADS=1` leaves the
-thread open long enough for the browser to open it.
+For Discord Web screenshots, use a dedicated viewer account, not a bot token.
+`OPENCLAW_QA_DISCORD_CAPTURE_UI_METADATA=1` also saves the Discord Web URL, and
+`OPENCLAW_QA_DISCORD_KEEP_THREADS=1` keeps the thread open for the browser.
 
-The GitHub workflow prefers a persistent viewer profile via
-`MANTIS_DISCORD_VIEWER_CHROME_PROFILE_DIR` (full profile archives can outgrow
-GitHub's secret size limit); for small/bootstrap profiles it can restore a
-base64 `.tgz` from `MANTIS_DISCORD_VIEWER_CHROME_PROFILE_TGZ_B64` instead. With
-neither source configured, the workflow still publishes the generated
-baseline/candidate screenshots and logs that the logged-in witness was
-skipped.
+In GitHub, set `MANTIS_DISCORD_VIEWER_CHROME_PROFILE_DIR` to a signed-in profile, or
+`MANTIS_DISCORD_VIEWER_CHROME_PROFILE_TGZ_B64` for a small one. Without either, the
+workflow skips the Discord Web screenshot.
 
 ### `slack-desktop-smoke`
 
@@ -166,18 +128,12 @@ pnpm openclaw qa mantis slack-desktop-smoke \
   --keep-lease
 ```
 
-Leases or reuses a Crabbox desktop, syncs the checkout into the VM, runs
-`pnpm openclaw qa slack` inside it, opens Slack Web in the VNC browser,
-captures the desktop, and copies both the Slack QA artifacts (`slack-qa/`) and
-the VNC screenshot/video back locally. This is the only Mantis shape where the
-SUT gateway and the browser both run inside the same VM.
+Copies your checkout to a Crabbox desktop, runs Slack QA there, opens Slack Web, and
+copies the results and recording back. See the
+[Mantis Slack desktop runbook](/concepts/mantis-slack-desktop-runbook).
 
-With `--gateway-setup`, the command creates a persistent disposable OpenClaw
-home at `$HOME/.openclaw-mantis/slack-openclaw` in the VM, patches Slack
-Socket Mode config for the target channel, starts
-`openclaw gateway run --dev --allow-unconfigured --port 38973`, and leaves
-Chrome running in the VNC session; omitting `--gateway-setup` runs the normal
-bot-to-bot Slack QA lane instead.
+With `--gateway-setup`, the command starts a disposable OpenClaw Gateway in the VM on
+port 38973 and leaves Chrome running. Without it, two test bots talk to each other.
 
 Required env for `--credential-source env` (local default is `env`; role
 default is `maintainer`):
@@ -186,37 +142,27 @@ default is `maintainer`):
 - `OPENCLAW_QA_SLACK_DRIVER_BOT_TOKEN`
 - `OPENCLAW_QA_SLACK_SUT_BOT_TOKEN`
 - `OPENCLAW_QA_SLACK_SUT_APP_TOKEN`
-- `OPENCLAW_LIVE_OPENAI_KEY` for the remote model lane (if only `OPENAI_API_KEY`
-  is set locally, Mantis copies it to `OPENCLAW_LIVE_OPENAI_KEY` before
-  invoking Crabbox)
+- `OPENCLAW_LIVE_OPENAI_KEY`, or `OPENAI_API_KEY`
 
-With `--credential-source convex`, Mantis leases the Slack SUT credential from
-the shared pool before creating the VM and forwards channel id, app token, and
-bot token into the VM as `OPENCLAW_MANTIS_SLACK_*` env vars, so GitHub
-workflows only need the Convex broker secret, not raw Slack tokens.
+With `--credential-source convex`, Mantis borrows Slack credentials from the shared
+pool, so you need only the Convex broker secret.
 
-Other flags: `--slack-url <url>` opens a specific URL (otherwise Mantis derives
-`https://app.slack.com/client/<team>/<channel>` from `auth.test`);
-`--slack-channel-id <id>` sets the gateway allowlist channel;
-`OPENCLAW_MANTIS_SLACK_BROWSER_PROFILE_DIR` controls the persistent Chrome
-profile inside the VM (default `$HOME/.config/openclaw-mantis/slack-chrome-profile`);
-`--approval-checkpoints` runs the native Slack approval scenarios
-(`slack-approval-exec-native`, `slack-approval-plugin-native`) and renders
-pending/resolved checkpoint screenshots instead of gateway setup (mutually
-exclusive with `--gateway-setup`); `--hydrate-mode source|prehydrated`,
-`--provider-mode`, `--model`, `--alt-model`, and `--fast` pass through to the
-Slack live lane.
+| Flag or variable                                      | Meaning                                                                                           |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `--slack-url <url>`                                   | Page to open. Default: the test channel.                                                          |
+| `--slack-channel-id <id>`                             | Channel that the Gateway accepts messages from.                                                   |
+| `--approval-checkpoints`                              | Tests the Slack approval buttons instead of Gateway setup. Cannot be used with `--gateway-setup`. |
+| `--hydrate-mode source\|prehydrated`                  | [Hydrate mode](/concepts/mantis-slack-desktop-runbook#hydrate-modes).                             |
+| `--provider-mode`, `--model`, `--alt-model`, `--fast` | Passed to Slack QA.                                                                               |
+| `OPENCLAW_MANTIS_SLACK_BROWSER_PROFILE_DIR`           | Chrome profile in the VM. Default: `$HOME/.config/openclaw-mantis/slack-chrome-profile`.          |
 
-Approval checkpoint screenshots are rendered from the Slack API message the
-scenario observed, not the live Slack UI; `slack-desktop-smoke.png` is only
-proof of Slack Web itself when the lease's browser profile was already logged
-in.
+Approval screenshots are drawn from the Slack API message, not from Slack Web.
+`slack-desktop-smoke.png` shows Slack Web only if the browser was already signed in.
 
 ## Evidence manifest
 
-The publisher requires schema version 2 of `mantis-evidence.json` next to
-the report. Each included lane must declare `expectationMet`; the publisher
-downgrades a claimed pass when a lane's expectation was not met. For example:
+The publisher needs a version 2 `mantis-evidence.json` next to the report. Each version
+must set `expectationMet`:
 
 ```json
 {
@@ -255,29 +201,21 @@ downgrades a claimed pass when a lane's expectation was not met. For example:
 }
 ```
 
-This manifest is a presentation contract, not an authenticated proof receipt.
-It does not independently establish repository/PR ownership, current-head
-freshness, execution authority, or the truth of an assertion. A video, process
-exit code, or declared expectation alone is not sufficient behavioral proof.
-Review the underlying observations and execution provenance before relying on
-the result. Infrastructure failures and missing observations are inconclusive,
-not evidence that the baseline reproduced the bug.
+The manifest describes the evidence; it does not prove anything by itself. Look at the
+screenshots and logs before you rely on a result. A setup failure or a missing
+observation is inconclusive.
 
-The local `qa mantis run` producer still emits schema version 1, which the
-publisher rejects. Do not relabel that output as version 2 without deriving
-its lane expectations from observations; the workflow producers emit version 2.
+A local `qa mantis run` writes version 1, which the publisher rejects.
 
-Artifact `path` is relative to the manifest's directory; `targetPath` is
-relative to the configured R2/S3 artifact prefix. `scripts/mantis/publish-pr-evidence.mjs`
-rejects path traversal and skips entries with `"required": false` when the
-file is missing.
+`path` is relative to the manifest. `targetPath` is relative to the upload folder. A
+missing file is skipped only if its entry has `"required": false`.
 
 Artifact kinds: `timeline` (generated before/after comparison screenshot),
 `desktopScreenshot` (VNC/browser screenshot), `motionPreview` (inline animated
 GIF from the recording), `motionClip` (motion-trimmed MP4), `fullVideo` (full
 recording), `metadata` (JSON/log sidecar), `report` (Markdown report).
 
-For `qa mantis run`, the stable output container has this layout:
+`qa mantis run` writes:
 
 ```text
 .artifacts/qa-e2e/mantis/<run-id>/
@@ -287,49 +225,21 @@ For `qa mantis run`, the stable output container has this layout:
   baseline/
   candidate/
   comparison.json
-.artifacts/qa-e2e/mantis/<run-id>.worktrees/
-  baseline-<pid>-<uuid>/
-  candidate-<pid>-<uuid>/
 ```
 
-The worktree root is normally empty after a completed run. Lane directories
-appear while active or when cleanup deliberately preserves one for diagnosis.
-On interruption, command settlement and artifact staging consume the same
-cleanup budget as Git removal. If that budget expires, or command descendants
-cannot be confirmed stopped, Mantis retains the worktree for inspection.
-The default local command runner requires Linux or macOS process-tree ownership.
-It refuses Windows stages before spawning a command because descendant
-extinction cannot currently be verified there; any prepared directory is retained.
-If `git worktree add` fails before registration, Mantis can leave its empty,
-uniquely named prepared directory instead of deleting through a pathname that
-could have been replaced.
+This command needs Linux or macOS. If cleanup fails, the checkout stays under
+`<output-dir>.worktrees/`. Read `error.txt`, then remove the checkout with Git.
 
-Each failed attempt writes `<output-dir>/error.txt`. The thrown error, or the
-concise stderr diagnostic for an expected CLI interrupt, reports that exact
-path. Mantis does not recursively delete a worktree after Git no longer owns
-its registration: if cleanup fails, inspect the retained unique directory
-under `<output-dir>.worktrees/` together with the reported `error.txt`, then
-remove it through Git after resolving the failure. If an owned path disappears
-while its Git registration remains, cleanup stops instead of recreating
-the path. At startup, Mantis also checks the exact historical
-`<output-dir>/worktrees/baseline` and `<output-dir>/worktrees/candidate` paths
-and removes them through Git when they are still registered and present. Other
-registered or unregistered entries in that legacy directory are left
-untouched.
-
-Screenshots are evidence, not secrets, but still need redaction discipline:
-private channel names, usernames, or message content may appear. Set
-`OPENCLAW_QA_REDACT_PUBLIC_METADATA=1` for public artifact uploads; it is
-enabled by default in the Discord and Slack GitHub workflows.
+<Warning>
+Screenshots can show private channel names, usernames, or messages. Set
+`OPENCLAW_QA_REDACT_PUBLIC_METADATA=1` before you upload them publicly. The Discord and
+Slack workflows set it by default.
+</Warning>
 
 ## GitHub automation
 
-`scripts/mantis/publish-pr-evidence.mjs` is the reusable publisher. Workflows
-call it with the manifest, target PR, artifact target root, comment marker,
-artifact URL, run URL, and request source. It uploads declared artifacts to
-the Mantis R2 bucket, builds a summary-first PR comment with inline
-images/previews and linked videos, then updates the existing marker comment or
-creates a new one. Required env:
+`scripts/mantis/publish-pr-evidence.mjs` uploads the files to the Mantis R2 bucket and
+creates or updates one PR comment. It needs:
 
 - `MANTIS_ARTIFACT_R2_ACCESS_KEY_ID`
 - `MANTIS_ARTIFACT_R2_SECRET_ACCESS_KEY`
@@ -338,39 +248,22 @@ creates a new one. Required env:
 - `MANTIS_ARTIFACT_R2_REGION` (workflows set `auto`)
 - `MANTIS_ARTIFACT_R2_PUBLIC_BASE_URL` (workflows set `https://artifacts.openclaw.ai`)
 
-Comments post through the Mantis GitHub App (`MANTIS_GITHUB_APP_ID` /
-`MANTIS_GITHUB_APP_PRIVATE_KEY`), not `github-actions[bot]`, using a hidden
-marker comment as the upsert key.
+Comments come from the Mantis GitHub App (`MANTIS_GITHUB_APP_ID` and
+`MANTIS_GITHUB_APP_PRIVATE_KEY`). You start these workflows by hand:
 
-| Workflow                          | Trigger         | What it does                                                                                                                                                                                                                                                                           |
-| --------------------------------- | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Mantis Discord Smoke`            | manual dispatch | Runs `discord-smoke` against a chosen ref.                                                                                                                                                                                                                                             |
-| `Mantis Discord Status Reactions` | manual dispatch | Builds separate baseline/candidate worktrees, runs `discord-status-reactions-tool-only` on each, renders each lane's timeline in a Crabbox desktop browser, generates motion-trimmed GIF/MP4 previews with `crabbox media preview`, uploads artifacts, posts inline PR evidence.       |
-| `Mantis Scenario`                 | manual dispatch | Generic dispatcher: takes `scenario_id` (`discord-status-reactions-tool-only`, `discord-thread-reply-filepath-attachment`, `slack-desktop-smoke`, `web-ui-chat-proof`), `baseline_ref`, `candidate_ref`, `pr_number`, and forwards to the matching scenario workflow.                  |
-| `Mantis Slack Desktop Smoke`      | manual dispatch | Leases a Crabbox Linux desktop (defaults to `aws`, choice of `hetzner`), runs `slack-desktop-smoke --gateway-setup` against the candidate, records the desktop, generates a motion preview, uploads artifacts, posts PR evidence when a PR number is given.                            |
-| `Mantis Web UI Chat Proof`        | manual dispatch | Runs the focused OpenClaw Control UI chat Playwright proof against the candidate, verifies the browser sends through the mocked Gateway, captures screenshot/video artifacts, and posts PR evidence. This lane is web chat proof only, not WinUI/native-app or arbitrary visual proof. |
+| Workflow                          | What it does                                                                                                                                                                                                     |
+| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Mantis Discord Smoke`            | Runs `discord-smoke` on a ref.                                                                                                                                                                                   |
+| `Mantis Discord Status Reactions` | Compares `baseline_ref` and `candidate_ref` with `discord-status-reactions-tool-only`. Refs must be on `origin/main`, a release tag (`v*`), or the head of an open PR.                                           |
+| `Mantis Scenario`                 | Starts any scenario: `scenario_id` (`discord-status-reactions-tool-only`, `discord-thread-reply-filepath-attachment`, `slack-desktop-smoke`, `web-ui-chat-proof`), `baseline_ref`, `candidate_ref`, `pr_number`. |
+| `Mantis Slack Desktop Smoke`      | Runs `slack-desktop-smoke --gateway-setup` on `aws` (default) or `hetzner`.                                                                                                                                      |
+| `Mantis Web UI Chat Proof`        | Tests Control UI chat against a mocked Gateway. It does not test native apps.                                                                                                                                    |
 
-`Mantis Discord Status Reactions` accepts `baseline_ref`/`candidate_ref` and
-validates that the resolved SHA is either an
-ancestor of `origin/main`, a release tag (`v*`), or the head of an open PR
-before running with secret-bearing credentials.
+<a id="selected-proof-inside-a-clawsweeper-review" />
 
-The legacy scenario workflows above remain available through manual Actions dispatch.
+### Ask for proof in a review
 
-Do not rely on the former `@clawsweeper mantis ...` example as a dedicated
-dispatch command. ClawSweeper's current command parser routes an unrecognized
-mention to general assistance, not a typed Mantis dispatch.
-
-The request-bound integration between ClawSweeper and OpenClaw lets the
-reviewer select relevant proof before completing its original review. It does
-not restore automatic post-review recording or require every check on every PR.
-Hosted execution requires trusted producer workflows on the `main` branch of
-`openclaw/openclaw` and the matching ClawSweeper Worker/runtime deployment.
-Merging docs does not activate either side. The integration reuses the existing
-Convex credential service and its APIs without a Convex schema change or deployment.
-
-Once that integration is deployed, a human maintainer can request a review with
-proof available, without supplying a SHA:
+Maintainers can ask ClawSweeper to include proof in a pull request review:
 
 ```text
 @clawsweeper proof
@@ -379,116 +272,39 @@ proof available, without supplying a SHA:
 @clawsweeper proof web-ui-chat-proof,telegram-bot-e2e-proof
 ```
 
-The bare command lets the reviewer select useful checks; explicit selections
-request each named check. The review resolves the current PR head. Control UI
-supports the fixed chat smoke against a mocked Gateway; Telegram supports a
-bounded, data-only Test Server plan. The legacy Crabline recipe is not a third
-inline tool. Missing, late, or incomplete observations remain inconclusive.
-The reviewer assesses results in the same review; successful execution alone
-does not clear proof, other readiness blockers, or merge requirements.
+Without a name, the reviewer picks the checks. ClawSweeper tests the current PR head.
+This works only where the ClawSweeper proof integration is deployed.
 
-Selected checks share a 20-minute proof ceiling, further bounded by the original
-review's remaining time minus its final-decision reserve. With the default
-20-minute review timeout and 90-second reserve, that is at most 18m30s if invoked
-immediately, less after analysis. This is a ceiling, not a fixed wait or a fresh
-budget per check. A consumer timeout does not itself cancel a dispatched producer;
-producer cleanup and credential/lease limits remain separate.
+- `web-ui-chat-proof` runs the fixed Control UI chat test against a mocked Gateway.
+- `telegram-bot-e2e-proof` sends test messages and button clicks on Telegram's Test
+  Server. It does not cover groups, media, or live Telegram.
 
-### Telegram proof is a separate QA entrypoint
+The checks share at most 20 minutes. A missing or late result is inconclusive. A
+successful run does not approve the PR; the reviewer still judges the result.
 
-Telegram is not an option in `mantis-scenario.yml` or `qa mantis run`.
-`pnpm openclaw qa telegram` uses the QA Lab Telegram adapter and the repository
-skill at `.agents/skills/telegram-e2e-userbot/SKILL.md`. The skill also supports
-focused real-user recordings through its own runner.
+<a id="telegram-proof-is-a-separate-qa-entrypoint" />
 
-The skill uses TDLib against Telegram's Test Server, with an exclusively leased
-Convex QA credential, a fresh Gateway, and an independent user observer.
-Prerequisites include a dependency-ready exact-ref runtime, the pinned TDLib
-setup, authenticated broker access, and distinct unused Gateway/provider ports.
-Its doctor acquires a lease and contacts Telegram: it is a live operation, not
-an offline readiness check. Do not run it without authorization for test-account
-activity.
+### Telegram
 
-The recorder can observe messages, edits, deletions, reactions, and typing.
-Judge events after the recorded stimulus from the selected SUT, correlate
-message IDs and expected provider requests, and verify cleanup. The QA adapter's
-current driver exposes a narrower message/edit stream; choose the entrypoint
-whose observations actually cover the claim. A generic successful reply does
-not prove formatting, reaction, lifecycle, or threading behavior.
+Telegram has no `qa mantis` command. Use `pnpm openclaw qa telegram`, or the skill at
+`.agents/skills/telegram-e2e-userbot/SKILL.md` to record a real test user. The skill
+can also check edits, deletions, reactions, and typing.
 
-Read the skill and its feature verification map before a Telegram exercise.
-The credential lease is not a scenario sandbox: custom command actions can use
-the leased test identity. Keep credential handling and execution in an explicitly
-authorized, isolated worker, never an ordinary read-only review.
-
-### Selected proof inside a ClawSweeper review
-
-The request-bound proof integration lets ClawSweeper choose a relevant check
-before finishing its current review. It does not run every check on every PR.
-The exact PR head is resolved by the review, not typed by the maintainer.
-`@clawsweeper proof` requests one review with proof available as a manual override;
-the result is evaluated in that review rather than generating a second review.
-
-The automatic surfaces are:
-
-- Telegram Test Server: a bounded, data-only plan of tester messages and button
-  clicks, fixed model replies, streaming/native-command settings, and
-  the behavior the reviewer needs to observe. This can cover more than a generic
-  greeting, including selected formatting or command behavior.
-- Control UI: the existing fixed chat smoke recipe against a mocked Gateway.
-  This is not an arbitrary browser-task runner or proof of all UI behavior.
-
-The separate fixed Crabline recipe remains a producer entrypoint; it is not a
-third automatic tool or a mandatory three-check batch.
-
-A trusted external controller owns the Telegram userbot and real bot token.
-The candidate receives a disposable token alias and a restricted DM API proxy,
-not the QA lease, Telegram session, GitHub token, or deployment credentials.
-The candidate runs in a disposable Crabbox local-container on an internal
-network without a Docker socket. Deployment requires a Linux/Podman environment
-where this isolated Crabbox SSH lifecycle has been verified; a generic Docker
-smoke run does not establish that compatibility.
-
-The controller reuses the existing Convex acquire, heartbeat, payload, and
-release APIs. No Convex schema update, quarantine endpoint, or broker deployment
-is required. Review ownership and one-run authorization are checked by the
-ClawSweeper service using the trusted workflow's GitHub Actions OIDC identity.
-Expired or revoked authority stops privileged sends and proxy forwarding.
-A recorder parent-death guard stops the recorder if its controller exits.
-These safeguards do not claim that native TDLib background traffic is zero.
-
-The Telegram artifact contains the bounded complete timeline, provider requests,
-formatting entities, and button labels with known private values redacted.
-Oversized or incomplete observations are rejected. Its assertion outcome stays
-`inconclusive`: the original reviewer must assess the observations against the
-claim. A green process exit, canned reply, or video does not automatically clear
-proof or other readiness blockers. Bot registration/webhook operations are
-simulated; live production Telegram, groups, media, and unrestricted agent
-commands are outside this bounded plan.
-Transport profile display names are synthetic, while routing IDs and the selected
-bot username are retained where required. Message text is not rewritten by this
-projection. Tests of real profile names or username-based tester routing are
-outside this proof surface.
+<Warning>
+The skill's doctor contacts Telegram and borrows a shared test account. Do not run it
+without permission to use that account.
+</Warning>
 
 ## Machines and secrets
 
-Local CLI Crabbox defaults are `--provider hetzner --class beast`, except
-`desktop-browser-smoke` uses `--class tiny` for its browser capture workload.
-Override with `--provider`, `--class`/`--machine-class`, or
-`OPENCLAW_MANTIS_CRABBOX_PROVIDER` / `OPENCLAW_MANTIS_CRABBOX_CLASS`. GitHub
-workflows commonly override both (for example `--class standard`, and the
-Slack workflow's `aws`/`hetzner` provider choice input). Fresh AWS Linux leases for
-Slack's `--hydrate-mode source` build request at least 16 GiB; a higher configured
-minimum is preserved. Prehydrated runs and lease reuse keep their existing sizing.
-If a provider is too slow or unavailable, add it behind the same Crabbox
-interface rather than hardcoding a fallback.
+Set the default machine with `OPENCLAW_MANTIS_CRABBOX_PROVIDER` and
+`OPENCLAW_MANTIS_CRABBOX_CLASS`, or with `--provider` and `--class`. New AWS machines
+for `slack-desktop-smoke --hydrate-mode source` get at least 16 GiB of memory.
 
-VM baseline: Linux with a desktop-capable Chrome/Chromium, CDP access, VNC/
-noVNC, Node 24.22.1+ or 26.12.1+ and pnpm, an OpenClaw checkout, and
-outbound access to the target transport, GitHub, model providers, and the
-credential broker.
+The machine needs Linux with a desktop, Chrome or Chromium, VNC, a
+[supported Node version](/install/node-compatibility), pnpm, and outbound network access.
 
-Credential and environment names used across Mantis commands and workflows:
+Environment variables:
 
 - `OPENCLAW_QA_DISCORD_MANTIS_BOT_TOKEN`
 - `OPENCLAW_QA_DISCORD_GUILD_ID`
@@ -496,8 +312,7 @@ Credential and environment names used across Mantis commands and workflows:
 - Local `qa mantis run --credential-source env` also requires
   `OPENCLAW_QA_DISCORD_DRIVER_BOT_TOKEN`, `OPENCLAW_QA_DISCORD_SUT_BOT_TOKEN`,
   and `OPENCLAW_QA_DISCORD_SUT_APPLICATION_ID`. GitHub workflows normally use
-  `--credential-source convex` and the broker credentials below instead of raw
-  Discord bot tokens.
+  `--credential-source convex` with the variables below.
 - `OPENCLAW_QA_REDACT_PUBLIC_METADATA=1` for public artifact uploads
 - `OPENCLAW_QA_CONVEX_SITE_URL`, `OPENCLAW_QA_CONVEX_SECRET_CI`
 - `OPENAI_API_KEY`
@@ -507,50 +322,26 @@ Credential and environment names used across Mantis commands and workflows:
 - `CRABBOX_ACCESS_CLIENT_ID`, `CRABBOX_ACCESS_CLIENT_SECRET`
 - `MANTIS_GITHUB_APP_ID`, `MANTIS_GITHUB_APP_PRIVATE_KEY`
 
-The Mantis runner must never print Discord or Slack bot tokens,
-provider API keys, browser cookies, auth profile contents, VNC passwords, or
-raw credential payloads. If a token leaks into an issue, PR, chat, or log,
-rotate it after the replacement secret is stored.
+Never print tokens, cookies, or VNC passwords in output. If a token appears in an issue, PR, chat, or log, replace it.
 
 ## Run outcomes
 
-Before/after transport scenarios distinguish these outcomes so a flaky
-environment does not read as a product regression:
-
-- **Bug reproduced**: baseline failed the way the scenario expects.
-- **Harness failure**: environment setup, credentials, transport API, browser,
-  or provider failed before the oracle was meaningful.
-
-Candidate-only browser proof reports whether the candidate passed the mocked
-Gateway and visible UI assertions; it does not claim baseline reproduction.
+- **Bug reproduced**: the baseline failed as expected.
+- **Harness failure**: setup, credentials, the browser, or a provider failed, so the
+  run says nothing about the bug.
 
 ## Adding a scenario
 
-Live transport scenarios are TypeScript-defined per transport (see
-`MANTIS_SCENARIO_CONFIGS` in `extensions/qa-lab/src/mantis/run.runtime.ts` for
-the Discord before/after shape), not a standalone declarative file format.
-Each scenario needs: id and title, transport, required credentials, baseline
-ref policy, candidate ref policy, OpenClaw config patch, setup/stimulus steps,
-expected baseline and candidate oracle, visual capture targets, timeout
-budget, and cleanup steps.
+Add Discord comparisons to `MANTIS_SCENARIO_CONFIGS` in
+`extensions/qa-lab/src/mantis/run.runtime.ts`. To test only one version in a browser,
+add an E2E test and a workflow that writes the same evidence manifest.
 
-Focused candidate-only browser proof can use a dedicated repeatable E2E test
-and workflow. Keep its scope explicit, validate the candidate ref before
-execution, isolate secret-backed publishing, and emit the same evidence
-manifest contract.
+Check a result through the platform's API where you can, such as reaction state or a
+thread ID. Use screenshots only when the UI is the only thing to check.
 
-Prefer small, typed oracles over vision checks: Discord reaction state or
-message references, Slack thread `ts`/reaction API state, email message ids
-and headers. Use browser screenshots when UI is the only reliable observable,
-and keep vision checks additive to a platform-API oracle where one exists.
+<a id="open-questions" />
 
-After Discord and Slack, the same runner shape extends to WhatsApp (QR login,
-re-identification, delivery, media, reactions) and Matrix (encrypted rooms,
-thread/reply relations, restart resume); neither is implemented yet.
+## Related
 
-## Open questions
-
-- Which Discord bot should be the driver vs. the SUT when the existing Mantis
-  bot is reused?
-- How long should GitHub retain Mantis artifacts for PRs?
-- Should screenshots be redacted or cropped before upload for public PRs?
+- [Mantis Slack desktop runbook](/concepts/mantis-slack-desktop-runbook)
+- [QA overview](/concepts/qa-e2e-automation)

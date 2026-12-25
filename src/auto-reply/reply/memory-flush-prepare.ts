@@ -1,3 +1,4 @@
+import { iterateSessionContextMessages } from "../../../packages/agent-core/src/harness/session/session.js";
 import { prepareSystemAgentRunAdmission } from "../../agents/admitted-run-context.js";
 import { resolveDefaultAgentId } from "../../agents/agent-scope-config.js";
 import type { MemoryFlushToolRunContext } from "../../agents/agent-tools.memory-flush.types.js";
@@ -6,6 +7,7 @@ import { prepareConversationCapabilityProfile } from "../../agents/conversation-
 import { projectConversationToolNames } from "../../agents/conversation-tool-policy-pipeline.js";
 import type { SandboxToolPolicy } from "../../agents/sandbox/types.js";
 import { createSessionMaintenanceFollowup } from "../../agents/session-maintenance/run.js";
+import { sessionManagerReadTranscriptBranch } from "../../agents/sessions/session-manager-view-types.js";
 import { captureUserMessageExcerptResolver } from "../../agents/tools/user-message-excerpt.js";
 import { resolveSessionStorePathForScope } from "../../config/sessions/session-store-path.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
@@ -25,13 +27,14 @@ import {
   type MemoryFlushPlanForRunResolution,
 } from "./memory-flush-plan.js";
 import {
+  assertMemoryFlushTargetPath,
   deriveMemoryFlushId,
-  ensureMemoryFlushTargetFile,
   prepareMemoryFlushSession,
 } from "./memory-flush-session.js";
 import type { FollowupRun } from "./queue.js";
 
 const log = createSubsystemLogger("auto-reply/memory-flush");
+const MEMORY_FLUSH_FILE_WRITE_TOOLS = ["write"] as const;
 
 export async function prepareMemoryFlushAttempt(params: {
   cfg: OpenClawConfig;
@@ -73,23 +76,26 @@ export async function prepareMemoryFlushAttempt(params: {
   if (params.recoveryContextTokenBudget !== undefined) {
     maintenanceRun.sessionUserProfileId = undefined;
   }
-  if (isToolsMemoryFlushPlan(plan)) {
-    const context = buildEmbeddedRunContext({
-      run: maintenanceRun,
-      sessionCtx: {},
-      hasRepliedRef: undefined,
-    });
-    const capabilityProfile = await prepareConversationCapabilityProfile({
-      ...context,
+  const context = buildEmbeddedRunContext({
+    run: maintenanceRun,
+    sessionCtx: {},
+    hasRepliedRef: undefined,
+  });
+  const capabilityProfile = await prepareConversationCapabilityProfile({
+    ...context,
+    config: params.cfg,
+    sessionKey: sourcePolicySessionKey,
+    modelProvider: selection.provider,
+    modelId: selection.model,
+    sandboxToolPolicy: params.sandboxToolPolicy,
+    operatorAuthority: followupRun.operatorAuthority,
+    pluginExecutionAuthority: followupRun.operatorAuthority,
+    pluginMetadataSnapshot: await resolvePluginMetadataSnapshotAsync({
       config: params.cfg,
-      sessionKey: sourcePolicySessionKey,
-      sandboxToolPolicy: params.sandboxToolPolicy,
-      operatorAuthority: followupRun.operatorAuthority,
-      pluginMetadataSnapshot: await resolvePluginMetadataSnapshotAsync({
-        config: params.cfg,
-        workspaceDir: maintenanceRun.workspaceDir,
-      }),
-    });
+      workspaceDir: maintenanceRun.workspaceDir,
+    }),
+  });
+  if (isToolsMemoryFlushPlan(plan)) {
     const permitted = projectConversationToolNames({
       capabilityProfile,
       toolNames: filterToolsByMessageProvider(
@@ -102,6 +108,20 @@ export async function prepareMemoryFlushAttempt(params: {
     if (!permitted.some((name) => name !== "read")) {
       log.debug("memory flush skipped: no declared persistence tool survived policy", {
         event: "memory_flush_tools_unavailable",
+        sourceSessionKey: sessionKey,
+        pluginId: resolution.pluginId,
+      });
+      return null;
+    }
+  } else {
+    const permittedFileWriters = projectConversationToolNames({
+      capabilityProfile,
+      toolNames: MEMORY_FLUSH_FILE_WRITE_TOOLS,
+      warn: () => {},
+    });
+    if (permittedFileWriters.length === 0) {
+      log.debug("memory flush skipped: no file-write tool survived policy", {
+        event: "memory_flush_file_tools_unavailable",
         sourceSessionKey: sessionKey,
         pluginId: resolution.pluginId,
       });
@@ -160,10 +180,9 @@ export async function prepareMemoryFlushAttempt(params: {
       signal: params.abortSignal,
     });
     if (!isToolsMemoryFlushPlan(plan)) {
-      await ensureMemoryFlushTargetFile({
+      assertMemoryFlushTargetPath({
         workspaceDir: followupRun.run.workspaceDir,
         relativePath: plan.relativePath,
-        assertCurrent: params.assertCurrent,
       });
     }
     const systemPrompt = [followupRun.run.extraSystemPrompt, plan.systemPrompt]
@@ -189,7 +208,11 @@ export async function prepareMemoryFlushAttempt(params: {
             compactionCount: sessionEntry.compactionCount ?? 0,
           }),
           resolveUserMessageExcerpt: captureUserMessageExcerptResolver(
-            memorySession.sessionManager.buildSessionContext().messages,
+            Array.from(
+              iterateSessionContextMessages(
+                memorySession.sessionManager[sessionManagerReadTranscriptBranch](),
+              ),
+            ),
           ),
           ownerPluginId: resolution.pluginId,
           persistenceToolNames: plan.persistenceToolNames,

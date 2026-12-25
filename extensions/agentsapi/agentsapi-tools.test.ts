@@ -55,6 +55,8 @@ it("omits both tool-call hooks for a pure gate", async () => {
     copyAgentToolMetadata(source, gateAgentToolExecution(source, reason)),
   );
   await withFixtureTool(tool, async (surface) => {
+    expect(surface.declarations.map((entry) => entry.name)).toEqual([tool.name]);
+    expect(surface.callableToolNames).toEqual([]);
     expect(await execute(surface, tool.name, "pure-gate", {})).toEqual({
       success: false,
       error: reason,
@@ -91,6 +93,7 @@ it("keeps both tool-call hooks for scoped reads and management refusals", async 
   }).tools;
   assert(tool);
   await withFixtureTool(tool, async (surface) => {
+    expect(surface.callableToolNames).toEqual([tool.name]);
     expect(await execute(surface, tool.name, "scoped-list", { action: "list" })).toEqual({
       success: true,
       output: "scoped read",
@@ -336,6 +339,29 @@ describe("a delivered send to a configured delivery target", () => {
       );
     },
   );
+});
+
+it("continues after a delivered send that does not answer the current message", async () => {
+  const tool: AnyAgentTool = {
+    name: "message",
+    label: "Fixture message",
+    description: "Fixture message tool",
+    parameters: Type.Object({}, { additionalProperties: true }),
+    execute: async () => ({
+      content: [{ type: "text", text: '{"ok":true}' }],
+      details: {
+        ok: true,
+        receipt: { replyToId: "steered-message" },
+        messageDelivery: { status: "settled", partialDelivery: false, createdThreadIds: [] },
+      },
+    }),
+  };
+  await withFixtureTool(tool, async (surface) => {
+    const args = { action: "send", message: "quoted answer", replyTo: "steered-message" };
+    const result = await execute(surface, "message", "quote-call", args);
+    expect(result.terminate).toBeUndefined();
+    expect(surface.delivery.sourceReplyDelivered).toBeUndefined();
+  });
 });
 
 async function withFixtureTool(

@@ -126,18 +126,18 @@ function makeClient(params: {
 const defaultClient = makeClient({ connId: "conn-test", deviceId: "device-test" });
 
 function makeContext(sessions: Map<string, SystemAgentChatSession>): GatewayRequestContext {
-  return { systemAgentSessions: sessions } as unknown as GatewayRequestContext;
+  return {
+    getRuntimeConfig: () => ({}),
+    systemAgentSessions: sessions,
+  } as unknown as GatewayRequestContext;
 }
 
-function seededSession(params?: {
-  engine?: FakeEngine;
-  ownerKey?: string;
-}): SystemAgentChatSession {
+function seededSession(engine: FakeEngine): SystemAgentChatSession {
   return {
-    engine: params?.engine ?? makeEngine(),
+    engine,
     welcome: "welcome text",
     lastUsedAt: 1,
-    ownerKey: params?.ownerKey ?? "device:device-test",
+    ownerKey: "device:device-test",
   } as unknown as SystemAgentChatSession;
 }
 
@@ -247,7 +247,7 @@ describe("openclaw.chat session ownership", () => {
 
   it("preserves the live session and pending approval when reset persistence fails", async () => {
     const engine = makeEngine();
-    const session = seededSession({ engine });
+    const session = seededSession(engine);
     session.pendingApproval = {
       id: "approval-1",
       proposalHash: "proposal-1",
@@ -305,7 +305,9 @@ describe("openclaw.chat session ownership", () => {
 
     expect(sessions.get("github-rename")?.ownerKey).toBe("user:profile-account-a");
     expect(resumed.ok).toBe(true);
-    expect(handle).toHaveBeenCalledWith("continue");
+    expect(handle).toHaveBeenCalledWith("continue", {
+      assertCurrent: expect.any(Function),
+    });
   });
 
   it("rejects pending GitHub ownership and binds only the attached canonical profile", async () => {
@@ -388,9 +390,7 @@ describe("openclaw.chat session ownership", () => {
 
   it("rejects delegated reuse of a non-delegated session", async () => {
     const engine = makeEngine();
-    const sessions = new Map<string, SystemAgentChatSession>([
-      ["shared", seededSession({ engine })],
-    ]);
+    const sessions = new Map<string, SystemAgentChatSession>([["shared", seededSession(engine)]]);
 
     const delegated = await callChat(makeContext(sessions), {
       sessionId: "shared",
@@ -438,7 +438,7 @@ describe("openclaw.chat session responses", () => {
 
   it("rejects a structured answer when the active session has no hosted wizard", async () => {
     const engine = makeEngine();
-    const sessions = new Map<string, SystemAgentChatSession>([["s1", seededSession({ engine })]]);
+    const sessions = new Map<string, SystemAgentChatSession>([["s1", seededSession(engine)]]);
 
     const call = await callChat(makeContext(sessions), {
       sessionId: "s1",
@@ -456,7 +456,7 @@ describe("openclaw.chat session responses", () => {
       action: "none",
       sensitive: true,
     });
-    const sessions = new Map<string, SystemAgentChatSession>([["s1", seededSession({ engine })]]);
+    const sessions = new Map<string, SystemAgentChatSession>([["s1", seededSession(engine)]]);
 
     const call = await callChat(makeContext(sessions), { sessionId: "s1", message: "yes" });
 

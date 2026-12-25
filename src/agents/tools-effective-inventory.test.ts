@@ -3,6 +3,7 @@ import type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.typ
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
 import { setPluginToolMeta } from "../plugins/tool-metadata.js";
+import { expectPartialCall } from "../test-utils/expect-partial-call.js";
 import {
   gateAgentToolExecution,
   markAgentToolExecutionUnavailable,
@@ -85,18 +86,16 @@ function expectNormalizedModel(api: string, model: Record<string, unknown>) {
 }
 
 function expectTransportContext(api: string, baseUrl: string | undefined) {
-  expect(effectiveInventoryState.normalizeTransportMock).toHaveBeenCalledWith(
-    expect.objectContaining({
+  expectPartialCall(effectiveInventoryState.normalizeTransportMock, {
+    workspaceDir: "/tmp/workspace-main",
+    context: expect.objectContaining({
+      config: expect.any(Object),
       workspaceDir: "/tmp/workspace-main",
-      context: expect.objectContaining({
-        config: expect.any(Object),
-        workspaceDir: "/tmp/workspace-main",
-        provider: "openai",
-        api,
-        baseUrl,
-      }),
+      provider: "openai",
+      api,
+      baseUrl,
     }),
-  );
+  });
 }
 
 const effectiveInventoryState = vi.hoisted(() => ({
@@ -182,6 +181,26 @@ async function inventoryFor(options: Parameters<typeof loadHarness>[0]) {
 beforeEach(async () => {
   await loadHarness();
   setActivePluginRegistry(createEmptyPluginRegistry());
+});
+
+it("skips tool construction when the prepared model excludes tools", async () => {
+  await loadHarness({ tools: [pluginTool("lookup", "Lookup", "Search docs", "docs")] });
+  const model = makeProviderModelFixture({
+    provider: "fixture",
+    id: "model",
+    api: "openai-responses",
+    baseUrl: "https://catalog.example/v1",
+    compat: { supportsTools: false },
+  });
+  const result = await resolveEffectiveToolInventory({
+    cfg: {},
+    modelProvider: model.provider,
+    modelId: model.id,
+    runtimeModel: model,
+  });
+  expect(result.groups).toEqual([]);
+  expect(effectiveInventoryState.createToolsMock).not.toHaveBeenCalled();
+  expect(result.notices?.map((n) => n.id)).toEqual(["model-tools-unavailable"]);
 });
 
 it("does not report retained refused tools as effective access", async () => {
@@ -435,18 +454,16 @@ it("uses prepared model context before quarantining runtime-normalized tools", a
     pluginId: "normalized-plugin",
   });
   expect(result.notices).toBeUndefined();
-  expect(normalizeToolsMock).toHaveBeenCalledWith(
-    expect.objectContaining({
+  expectPartialCall(normalizeToolsMock, {
+    provider: "openai",
+    modelId: "chat-latest",
+    modelApi: "openai-responses",
+    model: expect.objectContaining({
+      id: "chat-latest",
+      api: "openai-responses",
       provider: "openai",
-      modelId: "chat-latest",
-      modelApi: "openai-responses",
-      model: expect.objectContaining({
-        id: "chat-latest",
-        api: "openai-responses",
-        provider: "openai",
-      }),
     }),
-  );
+  });
 });
 
 it("falls back to a sanitized summary for multi-line raw descriptions", async () => {

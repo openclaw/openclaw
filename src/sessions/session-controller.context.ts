@@ -147,13 +147,34 @@ export function hasSessionControllerQueuedTurn(
   agentId?: string,
   isTurn?: (input: SessionControllerInput) => boolean,
 ): boolean {
-  return hasQueuedInput(
-    scope,
-    identities,
-    agentId,
-    (input) => input.source !== undefined || input.task === undefined || isTurn?.(input) === true,
+  return hasQueuedInput(scope, identities, agentId, (input) => {
+    if (input.source || isTurn?.(input)) {
+      return true;
+    }
+    return input.phase !== "replying" && !input.resolvingControl && input.taskTurnKind !== "direct";
+  });
+}
+
+export function hasSessionControllerRestartTurn(
+  scope: string,
+  identities: Iterable<string | undefined>,
+  agentId?: string,
+): boolean {
+  return matchingEntries(targetFrom({ scope, identities, agentId })).some((entry) =>
+    entry.mailbox?.entries.some((input) => {
+      const provenance = input.source?.run.inputProvenance;
+      return (
+        provenance?.kind === "internal_system" &&
+        provenance.sourceTool === "restart" &&
+        input.phase !== "consumed" &&
+        !input.retirementRequested &&
+        !input.abortSignal.aborted &&
+        !input.claim?.operation?.abortSignal.aborted
+      );
+    }),
   );
 }
+
 export function isCompetingSessionControllerWorkActive(
   scope: string,
   identities: Iterable<string | undefined>,

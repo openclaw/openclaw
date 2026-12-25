@@ -102,11 +102,16 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
   let installationReplacement: GatewayInstallationReplacement | undefined;
   let pendingRestartCompletion: GatewayBootLifecycleCompletion | undefined;
   let bootCompletion: Promise<void> | undefined;
+  let shutdownReason: GatewayDrainReason | undefined;
   const completeBoot = (completion: GatewayBootLifecycleCompletion) => {
     pendingRestartCompletion = undefined;
     bootCompletion = Promise.resolve(
       params.completeBoot?.(
-        loopCompletion.formatBootCompletionContext(completion, installationReplacement?.reason),
+        loopCompletion.formatBootCompletionContext(
+          completion,
+          installationReplacement?.reason,
+          completion.outcome === "forced_stop" ? (hostExitReason ?? shutdownReason) : undefined,
+        ),
       ),
     );
     cleanup.retain(bootCompletion);
@@ -739,10 +744,14 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
         const updateRunId = managedUpdateOwner
           ? managedUpdateOwner.updateRunId
           : activeRestartRequest?.restartIntent?.updateRunId;
-        if (isRestart && updateRunId) {
+        const localUpdate =
+          !managedUpdateOwner &&
+          updateRunId === undefined &&
+          activeRestartRequest?.restartReason === "update.run";
+        if (isRestart && updateRunId !== null && (updateRunId || localUpdate)) {
           await eagerLifecycleRuntime.recordUpdateRestartFence(
             updateRunId,
-            performance.timeOrigin + acceptedRequest.acceptedAtMs,
+            Date.now() - (performance.now() - acceptedRequest.acceptedAtMs),
           );
         }
         await runWithProcessCleanupBudget(
@@ -936,6 +945,7 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
         acceptedRequest,
       );
       if (upgradedRequest) {
+        shutdownReason = loopCompletion.formatShutdownReason(upgradedRequest);
         if (pendingStartupRequest) {
           pendingStartupRequest = upgradedRequest;
         } else {
@@ -948,8 +958,8 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
       if (action === "stop" && pendingStartupRequest && !server) {
         gatewayLog.info(`received ${trigger}; overriding pending startup restart with shutdown`);
         clearPendingStartupRequest();
-        const drainReason = loopCompletion.formatShutdownReason(acceptedRequest);
-        eagerLifecycleRuntime.markGatewayDraining(drainReason);
+        shutdownReason = loopCompletion.formatShutdownReason(acceptedRequest);
+        eagerLifecycleRuntime.markGatewayDraining(shutdownReason);
         runAcceptedRequest(acceptedRequest);
         return;
       }
@@ -982,6 +992,10 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
       retainHostRetirement();
     }
     const drainReason = loopCompletion.formatShutdownReason(acceptedRequest);
+    shutdownReason =
+      installationReplacement && restartReason === installationReplacement.reason
+        ? loopCompletion.formatShutdownReason({ action, signal })
+        : drainReason;
     if (action !== "restart" || !signalContext?.deferRestartDrain || (server && restartResolver)) {
       eagerLifecycleRuntime.markGatewayDraining(drainReason);
     }

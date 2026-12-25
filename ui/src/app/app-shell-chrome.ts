@@ -1,4 +1,4 @@
-import { isSettingsTakeover } from "../app-navigation.ts";
+import { DEFAULT_SETTINGS_ROUTE, isSettingsTakeover } from "../app-navigation.ts";
 import { isSessionRouteId, routeIdFromPath } from "../app-route-paths.ts";
 import {
   applyCommandPaletteTargetEvent,
@@ -87,7 +87,6 @@ import {
   type ShellNavigationSurfaces,
 } from "./navigation-surface.ts";
 import { isCustodianPanelAvailable, isHomePanelAvailable } from "./panel-availability.ts";
-import { NAV_WIDTH_MAX, NAV_WIDTH_MIN } from "./settings.ts";
 import { retryStaleChunkReloadWhenReachable } from "./stale-chunk-reload.ts";
 
 let nativeCommandsOwner: (() => void)[] | undefined;
@@ -339,22 +338,6 @@ export class ShellChromeOwner {
     return this.contentWidth - railWidth - context.navigation.snapshot.navWidth;
   }
 
-  readonly resizeNavigation = (splitRatio: number): void => {
-    const host = this.host;
-    const shell = host.shellElement;
-    const context = host.context;
-    if (!shell || !context) {
-      return;
-    }
-    const railWidth = shell.classList.contains("shell--navigation-rail")
-      ? NAVIGATION_RAIL_WIDTH
-      : 0;
-    const navWidth = Math.round(
-      Math.min(NAV_WIDTH_MAX, Math.max(NAV_WIDTH_MIN, splitRatio * shell.clientWidth - railWidth)),
-    );
-    context.navigation.update({ navWidth });
-  };
-
   readonly handleNativeToggleSearch = (event: Event): void => {
     event.preventDefault();
     this.togglePalette();
@@ -365,7 +348,8 @@ export class ShellChromeOwner {
   };
 
   readonly handleNativeNavigate = (event: Event): void => {
-    const detail = (event as CustomEvent<{ path?: unknown; search?: unknown }>).detail;
+    const detail = (event as CustomEvent<{ path?: unknown; search?: unknown; hash?: unknown }>)
+      .detail;
     const path = detail?.path;
     const schemeCandidate = typeof path === "string" ? path.slice(1) : "";
     if (
@@ -386,6 +370,9 @@ export class ShellChromeOwner {
     const search = detail?.search;
     if (typeof search === "string" && search.startsWith("?") && !search.includes("#")) {
       options.search = search;
+    }
+    if (typeof detail.hash === "string" && detail.hash.startsWith("#")) {
+      options.hash = detail.hash;
     }
     this.host.shellNavigation.navigate(routeId, options);
   };
@@ -543,7 +530,7 @@ export class ShellChromeOwner {
     }
     if (matchesShortcutCombo(KEYBOARD_SHORTCUT_COMBOS.appearanceSettings, event)) {
       event.preventDefault();
-      host.shellNavigation.navigate("appearance");
+      host.shellNavigation.navigate(DEFAULT_SETTINGS_ROUTE);
       return;
     }
     if (matchesShortcutCombo(KEYBOARD_SHORTCUT_COMBOS.toggleSidebar, event)) {

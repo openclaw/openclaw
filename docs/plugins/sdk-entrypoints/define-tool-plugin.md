@@ -7,18 +7,16 @@ read_when:
   - You need the defineToolPlugin signature and its manifest output
 ---
 
-The entry helper for plugins that only add agent tools. Part of the
-[Plugin entry points](/plugins/sdk-entrypoints) reference.
+Part of the [Plugin entry points](/plugins/sdk-entrypoints) reference.
 
 ## `defineToolPlugin`
 
 **Import:** `openclaw/plugin-sdk/tool-plugin`
 
-For plugins that only add agent tools. Keeps the source small, infers config
-and tool-parameter types from TypeBox schemas, wraps plain return values in
-the OpenClaw tool-result format, and exposes static metadata that
-`openclaw plugins build` writes into the plugin manifest (`contracts.tools`,
-`configSchema`).
+For plugins that only add agent tools. It infers config and parameter types from
+TypeBox schemas and wraps plain return values as tool results.
+`openclaw plugins build` writes the tool names and config schema into the plugin
+manifest (`contracts.tools`, `configSchema`).
 
 ```typescript
 import { defineToolPlugin } from "openclaw/plugin-sdk/tool-plugin";
@@ -52,22 +50,19 @@ export default defineToolPlugin({
 });
 ```
 
-- `configSchema` is optional; omitting it uses a strict empty object schema
-  (the generated manifest still includes `configSchema`).
-- `execute` returns a plain string or JSON-serializable value; the helper
-  wraps it as a text tool result with `details` set to the original
-  (unstringified) return value.
-- `outputSchema` optionally describes that original `details` value for Code
-  Mode and Tool Search. Catalog calls reject an invalid schema before execution
-  and validate the final value before returning it.
+- `configSchema` is optional. Without it, the plugin uses a strict empty object
+  schema.
+- `execute` returns a string or a JSON-serializable value. The helper sends it as
+  text and keeps the original value in `details`.
+- `outputSchema` optionally describes that `details` value for Code Mode and Tool
+  Search. Catalog calls reject an invalid schema before execution and validate
+  the final value before returning it.
 - For custom tool results, `openclaw/plugin-sdk/tool-results` exports
-  `textResult` and `jsonResult`. `jsonResult` sends the payload to the model
-  as compact JSON text and keeps it unchanged as `details`.
-- Tool names are static, so `openclaw plugins build` derives
-  `contracts.tools` from the declared tools without hand-duplicated names.
-- Runtime loading stays strict: installed plugins still need
-  `openclaw.plugin.json` and `package.json` `openclaw.extensions`. OpenClaw
-  never executes plugin code to infer missing manifest data.
+  `textResult` and `jsonResult`. `jsonResult` sends compact JSON text to the
+  model and keeps the payload unchanged as `details`.
+- Installed plugins still need `openclaw.plugin.json` and `package.json`
+  `openclaw.extensions`. OpenClaw never runs plugin code to infer missing
+  manifest data.
 
 ## Dictionary schemas and preparation validation
 
@@ -83,10 +78,9 @@ for provider differences, diagnostic surfaces, and examples.
 
 ## Input-dependent output schemas
 
-The existing `outputSchema` field supports action-specific Code Mode results
-through the versioned `x-openclaw-input-discriminator` JSON Schema annotation.
-Construct the union and mapping from the same local variants using standard
-TypeBox APIs:
+`outputSchema` supports action-specific Code Mode results through the versioned
+`x-openclaw-input-discriminator` annotation. Build the union and mapping from the
+same variants:
 
 ```typescript
 const variants = Object.entries({
@@ -106,10 +100,6 @@ const outputSchema = Type.Union(
 ```
 
 Use the result as `outputSchema` in `defineToolPlugin` or `api.registerTool`.
-Include success and non-throwing failure outcomes in each variant. Static metadata
-preserves the annotation. Code Mode infers the selected return type; Tool Search
-validates the actual and originally advertised operation results. Missing or
-broad selectors retain a sound union. Reference-bearing schemas and declarations
-that exceed existing bounds use the conservative umbrella contract. See
+Include success and non-throwing failure outcomes in each variant. See
 [Input-dependent outputs](/tools/code-mode/output#input-dependent-outputs) for
 version, hook, and validation behavior.

@@ -88,7 +88,7 @@ async function claimEvent(
   };
 }
 
-async function fixture(overrides: Partial<CronServiceDeps> = {}) {
+async function fixture(overrides: Partial<CronServiceDeps> = {}, owner?: CronJobCreate["owner"]) {
   const { storePath } = await makeStorePath();
   const runIsolatedAgentJob = vi.fn<CronServiceDeps["runIsolatedAgentJob"]>(async () => ({
     status: "ok",
@@ -114,6 +114,7 @@ async function fixture(overrides: Partial<CronServiceDeps> = {}) {
   await cron.start();
   const input: CronJobCreate = cronTestInput({
     name: "event handler",
+    owner,
     schedule: {
       kind: "event",
       source: "mcp-events",
@@ -335,6 +336,29 @@ describe("event automation durable admission", () => {
     }
   });
 
+  it("clears a broken check when a later event verifies recovery", async () => {
+    const runCronFailureRepair = vi.fn(async () => {});
+    const f = await fixture(
+      { runCronFailureRepair },
+      { agentId: "main", sessionKey: "agent:main:owner" },
+    );
+    f.runIsolatedAgentJob
+      .mockResolvedValueOnce({
+        status: "ok",
+        delivered: true,
+        checks: [{ id: "replies", requestRepair: "Reader stopped" }],
+      })
+      .mockResolvedValueOnce({
+        status: "ok",
+        delivered: true,
+        checks: [{ id: "replies", verified: true }],
+      });
+    await f.finish((await f.claim("broken")).options);
+    expect(runCronFailureRepair).toHaveBeenCalledOnce();
+    await f.finish((await f.claim("recovered")).options);
+    expect(f.cron.getJob(f.job.id)?.state.checkFailures).toBeUndefined();
+  });
+
   it("parks the transferred event and resumes its original payload and receipt", async () => {
     mockCronAvailableMemory(1024 ** 3);
     const finish = createDeferredCore();
@@ -432,6 +456,7 @@ describe("event automation durable admission", () => {
       input: {
         storeKey: cronStoreKey(f.storePath),
         nowMs: Date.now(),
+        monotonicMs: performance.now(),
         requests: getCronRunQueueRequests(f.state),
       },
     });

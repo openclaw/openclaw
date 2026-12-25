@@ -99,6 +99,74 @@ describe("buildEmbeddedRunPayloads tool-error silence", () => {
 });
 
 describe("buildEmbeddedRunPayloads", () => {
+  it.each([
+    { message: "429 Too Many Requests", retryAfterMs: 30_000, reason: "rate_limit", wait: 30_000 },
+    { message: "429 Too Many Requests", reason: "rate_limit" },
+    { message: "429 Too Many Requests; retry after 2s", retryAfterMs: null, reason: "rate_limit" },
+    { message: "429 Too Many Requests", retryAfterMs: 9e15, reason: "rate_limit" },
+    { message: "402 account balance exhausted", retryAfterMs: 30_000, reason: "billing" },
+    { message: "401 invalid token", reason: "auth" },
+    { message: "403 account has been deactivated", reason: "auth_permanent" },
+  ])(
+    "opts the selected terminal assistant into provider failure: $message ($retryAfterMs)",
+    ({ message, retryAfterMs, reason, wait }) => {
+      const nowMs = Date.parse("2026-12-03T12:00:00Z");
+      const clock = vi.spyOn(Date, "now").mockReturnValue(nowMs);
+      onTestFinished(() => clock.mockRestore());
+      const payloads = buildPayloads({
+        lastAssistant: makeAssistant({ content: [], errorMessage: message, retryAfterMs }),
+        provider: "fixture",
+        model: "requested-model",
+      });
+      expect(payloads).toHaveLength(1);
+      expect(payloads[0]?.isError).toBe(true);
+      expect(payloads[0]?.failure).toStrictEqual({
+        provider: "fixture",
+        model: "requested-model",
+        failoverReason: reason,
+        ...(wait === undefined ? {} : { rateLimitResetAt: nowMs + wait }),
+      });
+    },
+  );
+
+  it.each([
+    { message: "401 Unauthorized", errorCode: "api_key_expired", text: "Your API key has expired" },
+    { message: '401 {"error":{"code":"invalid_api_key","message":"Incorrect API key"}}' },
+    {
+      message: '403 {"error":{"type":"FreeTierError","message":"Free tier restriction"}}',
+      text: "free tier only in the model provider’s own app",
+    },
+    { message: "529 Overloaded" },
+  ])(
+    "keeps an ineligible provider error on the existing path: $message",
+    ({ message, errorCode, text }) => {
+      const payloads = buildPayloads({
+        lastAssistant: makeAssistant({ content: [], errorMessage: message, errorCode }),
+        provider: "fixture",
+      });
+      expect(payloads).toHaveLength(1);
+      expect(payloads[0]?.failure).toBeUndefined();
+      if (text) {
+        expect(payloads[0]?.text).toContain(text);
+      }
+    },
+  );
+
+  it("does not activate an aborted, unselected or delivery-suppressed provider error", () => {
+    const lastAssistant = makeAssistant({ content: [], errorMessage: "429 Too Many Requests" });
+    for (const input of [
+      { runAborted: true },
+      { currentAssistant: null },
+      { sourceReplyDeliveryState: "delivered" as const },
+      { sourceReplyDeliveryState: "pending" as const },
+      { didSendDeterministicApprovalPrompt: true },
+    ]) {
+      expect(buildPayloads({ lastAssistant, ...input }).every((payload) => !payload.failure)).toBe(
+        true,
+      );
+    }
+  });
+
   it.each(["selected", "earlier", "aborted"] as const)(
     "binds provider-error observations only to the selected assistant (%s)",
     (source) => {
@@ -127,7 +195,7 @@ describe("buildEmbeddedRunPayloads", () => {
   );
 
   const OVERLOADED_FALLBACK_TEXT =
-    "The AI service is temporarily overloaded. Please try again in a moment.";
+    "The AI service is temporarily overloaded. Please try again in a moment.\n\nError details: Overloaded";
   const REDACTED_TEST_MODEL_FAILURE_TEXT =
     "⚠️ OpenClaw couldn't finish this reply. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow` in your terminal.";
   const errorJson =
@@ -202,7 +270,7 @@ describe("buildEmbeddedRunPayloads", () => {
         text:
           agentId === "worker"
             ? expect.stringContaining('Tool "browser" blocked by sandbox tool policy')
-            : REDACTED_TEST_MODEL_FAILURE_TEXT,
+            : `${REDACTED_TEST_MODEL_FAILURE_TEXT}\n\nError details: unknown tool: browser`,
         isError: true,
       },
     ]);
@@ -277,14 +345,14 @@ describe("buildEmbeddedRunPayloads", () => {
       absent: ["request ID", "req_synthetic_provider_request_001"],
     },
     {
-      name: "suppresses raw assistant error messages in user-facing reply payloads",
+      name: "shows the provider's reason for unclassified assistant errors",
       lastAssistant: makeAssistant({
         stopReason: "error",
         errorMessage: "SECRET_CANARY_69737",
         content: [],
       }),
-      text: REDACTED_TEST_MODEL_FAILURE_TEXT,
-      absent: ["SECRET_CANARY_69737"],
+      text: `${REDACTED_TEST_MODEL_FAILURE_TEXT}\n\nError details: SECRET_CANARY_69737`,
+      absent: [],
     },
     {
       name: "suppresses streamed assistant text and reasoning when the assistant errored",
@@ -298,7 +366,7 @@ describe("buildEmbeddedRunPayloads", () => {
         ],
       }),
       reasoningLevel: "on",
-      text: REDACTED_TEST_MODEL_FAILURE_TEXT,
+      text: `${REDACTED_TEST_MODEL_FAILURE_TEXT}\n\nError details: provider failed`,
       absent: ["provider error details", "partial hidden reasoning"],
     },
     {
@@ -374,7 +442,7 @@ describe("buildEmbeddedRunPayloads", () => {
         errorMessage: "Selected model is at capacity. Please try a different model.",
         content: [],
       }),
-      text: "⚠️ Selected model is at capacity. Try a different model, or wait and retry.",
+      text: "⚠️ Selected model is at capacity. Try a different model, or wait and retry.\n\nError details: Selected model is at capacity. Please try a different model.",
       absent: [],
     },
     {
@@ -393,11 +461,11 @@ describe("buildEmbeddedRunPayloads", () => {
           },
         ],
       }),
-      text: "LLM request timed out.",
+      text: "LLM request timed out.\n\nError details: Timeout stage and duration were not reported.",
       absent: ["Need answer concise", "[[reply_to_current]]"],
     },
     {
-      name: "suppresses raw aborted assistant error messages in user-facing reply payloads",
+      name: "shows the provider's reason for aborted assistant errors",
       runAborted: true,
       assistantTexts: [],
       lastAssistant: makeAssistant({
@@ -405,8 +473,8 @@ describe("buildEmbeddedRunPayloads", () => {
         errorMessage: "SECRET_CANARY_69737",
         content: [],
       }),
-      text: REDACTED_TEST_MODEL_FAILURE_TEXT,
-      absent: ["SECRET_CANARY_69737"],
+      text: `${REDACTED_TEST_MODEL_FAILURE_TEXT}\n\nError details: SECRET_CANARY_69737`,
+      absent: [],
     },
     {
       name: "suppresses aborted assistant reasoning text as well as partial answer text",
@@ -421,7 +489,7 @@ describe("buildEmbeddedRunPayloads", () => {
         ],
       }),
       reasoningLevel: "on",
-      text: "LLM request timed out.",
+      text: "LLM request timed out.\n\nError details: Timeout stage and duration were not reported.",
       absent: ["partial hidden reasoning", "partial answer that should not leak"],
     },
   ])("$name", ({ name: _name, text, absent, ...params }) => {
@@ -448,7 +516,7 @@ describe("buildEmbeddedRunPayloads", () => {
     });
 
     expectSinglePayloadSummary(payloads, {
-      text: REDACTED_TEST_MODEL_FAILURE_TEXT,
+      text: `${REDACTED_TEST_MODEL_FAILURE_TEXT}\n\nError details: SECRET_PROGRESS_FAILURE`,
       isError: true,
     });
     const payload = payloads[0];
@@ -458,7 +526,6 @@ describe("buildEmbeddedRunPayloads", () => {
     expect(getReplyPayloadMetadata(payload)).toMatchObject({
       deliverDespiteSourceReplySuppression: true,
     });
-    expectNoPayloadTextContaining(payloads, "SECRET_PROGRESS_FAILURE");
   });
 
   it.each(
@@ -537,7 +604,12 @@ describe("buildEmbeddedRunPayloads", () => {
           ? [expect.objectContaining({ text: "Completed answer." })]
           : []),
         ...(currentDelivery === "missing"
-          ? [expect.objectContaining({ text: REDACTED_TEST_MODEL_FAILURE_TEXT, isError: true })]
+          ? [
+              expect.objectContaining({
+                text: `${REDACTED_TEST_MODEL_FAILURE_TEXT}\n\nError details: Current input failed.`,
+                isError: true,
+              }),
+            ]
           : []),
       ]);
     },
@@ -636,7 +708,7 @@ describe("buildEmbeddedRunPayloads", () => {
     });
 
     expectSinglePayloadSummary(payloads, {
-      text: formatBillingErrorMessage("Anthropic", "claude-3-5-sonnet"),
+      text: `${formatBillingErrorMessage("Anthropic", "claude-3-5-sonnet")}\n\nError details: insufficient credits`,
       isError: true,
     });
   });

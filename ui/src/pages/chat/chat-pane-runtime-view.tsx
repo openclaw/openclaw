@@ -31,6 +31,7 @@ import { projectOwner, projectSource } from "../../lib/reactive/projection.ts";
 import { projectTheme } from "../../lib/reactive/theme.ts";
 import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
 import { parseAgentSessionKey } from "../../lib/sessions/session-key.ts";
+import { readFailedReply } from "./chat-failed-reply-loader.ts";
 import { projectChatFields } from "./chat-field-projection.ts";
 import { chatGoalOperations } from "./chat-goals.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
@@ -43,15 +44,13 @@ import { chatPanePropertyKeys } from "./chat-pane-inputs.ts";
 import { PaneLayout } from "./chat-pane-layout-view.tsx";
 import type { ChatPaneRuntime } from "./chat-pane-render.ts";
 import type { ChatProviderReviewOwner } from "./chat-provider-review-controller.tsx";
-import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
+import { selectedChatSessionRow } from "./chat-state-route.ts";
 import { createComposerQuestions } from "./components/chat-composer-questions.ts";
 import { ChatLazyBoundary } from "./components/chat-lazy-boundary.tsx";
 import { installChatComposerPickerDismissal } from "./components/chat-picker-overlay.ts";
-import { createChatRetryTimer } from "./components/chat-scheduled-retry.tsx";
 import { sessionWorkspaceForHost } from "./components/chat-session-workspace-state.ts";
 import { activeQueuedMessageEdit, subscribeQueuedMessageEdit } from "./queued-message-edit.ts";
 import { notifyRenderLifecycleForTest } from "./render-lifecycle.ts";
-import { hasDirectSessionRun } from "./run-lifecycle.ts";
 import { readChatSessionSnapshot } from "./session-message-cache.ts";
 import { resolveChatSnapshotKey } from "./session-snapshot-key.ts";
 import { waitForPrewarmedChatSnapshot } from "./session-snapshot-store.ts";
@@ -90,7 +89,7 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
     "composerCapabilities",
     "paneWidth",
     "desktopFocus",
-    "deferredSessionHydration",
+    "sessionHydration",
     "dashboardControls",
     "replyNavigationSessionKey",
     "replyNavigationId",
@@ -210,20 +209,26 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
         sessionKey: initialState.sessionKey,
       }),
     );
+    const bootComposer = bootComposerElement();
     const splitColdBoot =
       !initialCachedSession &&
       !document.documentElement.hasAttribute("data-openclaw-warm-frame") &&
-      bootComposerElement() &&
+      bootComposer &&
       splitChatConstruction;
     if (runtime.ownsRouteComposer && !initialCachedSession) {
       finishBootFrame();
     }
-    if (
-      !splitColdBoot &&
-      (!initialCachedSession || i18n.getLocale() !== "en") &&
-      bootComposerElement()
-    ) {
+    if (!splitColdBoot && (!initialCachedSession || i18n.getLocale() !== "en") && bootComposer) {
       pendingLayout = yieldAfterLayout(runtime);
+    }
+    const draft = runtime.chatState.composerPersistence.initialRead;
+    if (
+      draft &&
+      runtime.ownsRouteComposer &&
+      bootComposer?.value === "" &&
+      !initialState?.chatMessage
+    ) {
+      pendingLayout = pendingLayout ? Promise.all([pendingLayout, draft]).then(() => {}) : draft;
     }
     if (!pendingLayout) {
       return <PreparedFrame />;
@@ -317,6 +322,7 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
         },
         {
           equals: (a, b) =>
+            a.deferred === b.deferred &&
             a.store === b.store &&
             a.client === b.client &&
             a.hello === b.hello &&
@@ -355,45 +361,24 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
         runtime.questionPromptState,
         state && chatGoalOperations(state),
         runtime.activeSessionResources,
-        runtime.sessionCompanionThreads,
         nativeGatewaysCapability(),
       ].map((source) => source && projectOwner(source, (capability) => capability));
-      const retry = createChatRetryTimer(
-        () => {
-          const draft = composerDraft.read();
-          const current = runtime.state;
-          if (!current) {
-            return undefined;
-          }
-          return {
-            connected: current.connected,
-            sessionKey: current.sessionKey,
-            currentSessionId: current.currentSessionId,
-            currentAgentId: resolveChatAgentId(current),
-            draft: draft.draft,
+      const retry = createMemo(() =>
+        readFailedReply()?.createChatPaneRetryTimer(
+          state,
+          () => runtime.state,
+          () => ({
+            draft: composerDraft.read().draft,
             draftRevision: runtime.chatState.composerPersistence.draftRevision,
             ownsComposer: runtime.active && runtime.presented,
-            modelSwitching: Boolean(current.chatModelSwitchPromises[current.sessionKey]),
-            selectedSession: selectedChatSessionRow(current),
-            runActive: hasDirectSessionRun(current),
-            sending: current.chatSending || runtime.collaboration.addOperation !== undefined,
-            runError: current.chatRunError,
-          };
-        },
-        () => {
-          const current = gateway.read();
-          return `${current.connectionRevision}:${current.snapshot.phase}:${current.snapshot.client?.connectionGeneration}`;
-        },
+            addingCollaborator: runtime.collaboration.addOperation !== undefined,
+          }),
+          () => {
+            const current = gateway.read();
+            return `${current.connectionRevision}:${current.snapshot.phase}:${current.snapshot.client?.connectionGeneration}`;
+          },
+        ),
       );
-      onSettled(() => {
-        if (!state) {
-          return undefined;
-        }
-        state.cancelScheduledRetry = retry.cancel;
-        return () => {
-          state.cancelScheduledRetry = undefined;
-        };
-      });
       onSettled(() => installChatComposerPickerDismissal(runtime.element.ownerDocument));
       const [relativeTime, setRelativeTime] = createSignal(Date.now());
       const minutePoll = useVisiblePoll(60_000, () => setRelativeTime(Date.now()));
@@ -422,7 +407,7 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
           sources.forEach((source) => source?.read());
           composerCapabilities()?.read();
           prepareRender();
-          return runtime.render(providerReview, readRealtimeTalkConversation, retry.retryTimer);
+          return runtime.render(providerReview, readRealtimeTalkConversation, retry()?.retryTimer);
         },
         () => runtime.presented && runtime.presentation.documentVisible,
       );

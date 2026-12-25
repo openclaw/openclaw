@@ -1,5 +1,5 @@
 ---
-summary: "Step-by-step behavior for openclaw onboard: what each step does, config it writes, and internals"
+summary: "What each openclaw onboard step does, the auth options, and the config it writes"
 doc-schema-version: 1
 read_when:
   - You need detailed behavior for a specific openclaw onboard step
@@ -8,31 +8,15 @@ title: "CLI setup reference"
 sidebarTitle: "CLI reference"
 ---
 
-This page covers step-by-step onboarding behavior, outputs, and internals.
-For a walkthrough, see [Onboarding (CLI)](/start/wizard). For the full CLI flag
+This page covers what each onboarding step does and what it writes.
+For a walkthrough, see [Onboarding](/start/onboarding#cli-onboarding). For the full CLI flag
 reference (every `--flag`, non-interactive examples, provider-specific
 commands), see [`openclaw onboard`](/cli/onboard).
 
 ## What the wizard does
 
-Fresh local guided onboarding shows a one-line pointer to the
-[security guide](/gateway/security) and one choice: **Quick start** or
-**Custom setup**. Quick start records the security acknowledgment; Custom setup
-shows the full security note and asks for confirmation. Quick start reuses
-detected AI access, verifies it, offers to keep OpenClaw running in the
-background (default yes), saves config, and opens the web dashboard. It uses agent name
-`main` and full access, leaves telemetry consent unset, and skips route
-confirmation, memory import, and app recommendations. If you decline the
-background service, the Gateway runs in the foreground: **Ctrl+C** stops it
-without removing config, and `openclaw gateway install` enables background
-operation later.
-
-Custom setup keeps the full guided prompts and asks the same background-service
-question before installing the Gateway service. If Quick start finds no usable
-route, it continues with manual provider setup and the remaining guided steps,
-including Gateway service installation. The Quick start defaults for agent name
-(`main`), access mode (full access), and telemetry (consent unset) stay.
-See [Guided default](/start/wizard#guided-default).
+`openclaw onboard` on a fresh system offers **Quick start** or **Custom setup**. See
+[Guided default](/start/onboarding#guided-default) for both.
 
 The classic wizard (`openclaw onboard --classic`) in local mode walks you through:
 
@@ -60,26 +44,17 @@ described [above](/start/wizard-cli-reference#what-the-wizard-does).
     - With a configured default model, **Keep existing model config** appears
       first and becomes the default, followed by **QuickStart (recommended)**
       and **Manual setup**.
-      An explicit non-`skip` `--auth-choice` or a single provider credential
-      flag still configures that provider without changing the existing default
-      model, unless the provider requires you to select a model. Multiple
-      provider flags require an explicit `--auth-choice`.
+      `--auth-choice` or a provider key flag adds that provider and normally
+      keeps your default model. With several provider flags, also pass
+      `--auth-choice`.
     - When a migration provider is available, **Import from another agent**
-      appears after those setup choices. Selecting it opens a provider list
-      with entries such as **Import from Claude**, **Import from Codex**, and
-      **Import from Hermes**. Detected sources appear first with their paths;
-      other available providers ask for a source path. Explicit import flags
-      dispatch the import directly and skip this menu. Use Back from the
-      provider list to return to **Setup mode** before an import begins.
+      lists sources such as Claude, Codex, and Hermes. Import flags skip this
+      menu.
     - Re-running the wizard does not wipe anything unless you pass `--reset`.
-      Reset is a command flag, not a setup-mode choice.
     - `--reset-scope` accepts `config` (config only),
       `config+creds+sessions` (default), or `full` (also removes the workspace).
-      Before moving state to Trash, the command
-      validates TTY availability and rejectable CLI options. Non-interactive
-      setup also requires `--accept-risk` before reset. Interactive classic
-      setup performs reset before showing its risk acknowledgement; declining
-      that prompt does not undo the reset.
+      Reset moves state to Trash before the risk prompt appears. Declining that
+      prompt does not undo it.
     - Migration import options (`--flow import`, `--import-from`,
       `--import-source`, and `--import-secrets`) cannot be combined with
       `--reset`; run the import without `--reset`.
@@ -94,22 +69,15 @@ described [above](/start/wizard-cli-reference#what-the-wizard-does).
     - Interactive runs show a confirmation prompt; declining cancels setup.
     - `--non-interactive` requires `--accept-risk` and exits with an error when
       the flag is missing.
-    - Interactive classic setup performs `--reset` before this prompt. Declining
-      after a reset does not restore state already moved to Trash.
 
   </Step>
   <Step title="Workspace">
     - Default `~/.openclaw/workspace` (configurable).
-    - The prompt and `--workspace` reject files, non-directory ancestors,
-      dangling symbolic links, and symlink loops at the workspace path or any
-      ancestor, identifying the failing path. Other inspection failures, such
-      as permission errors, are reported, not treated as missing directories.
-      Missing directories and symbolic links to existing directories are
-      allowed.
+    - The path must be a directory, a link to one, or a path that does not exist
+      yet. Files and broken links are rejected.
     - Seeds workspace files needed for first-run bootstrap.
-    - On rerun, an existing agent roster keeps its fleet-wide workspace unless
-      you explicitly confirm the move. Non-interactive reruns warn and preserve
-      the current value.
+    - On rerun with existing agents, the workspace moves only if you confirm it.
+      Non-interactive reruns keep the current value and warn.
     - Workspace layout: [Agent workspace](/concepts/agent-workspace).
 
   </Step>
@@ -119,19 +87,14 @@ described [above](/start/wizard-cli-reference#what-the-wizard-does).
   </Step>
   <Step title="Gateway">
     - Prompts for port, bind, secret storage, and Tailscale exposure.
-    - Generates a Gateway secret by default in token mode, without asking you
-      to choose token or password. Existing password-mode configs are preserved.
-      Use `--gateway-auth password` or `--gateway-password <value>` to choose
-      a password explicitly. Tailscale Funnel still requires password mode.
-    - Keep shared-secret auth enabled even for loopback so local WS clients must authenticate.
+    - Generates a token by default. Existing password setups are kept. Use
+      `--gateway-auth password` or `--gateway-password <value>` to choose a
+      password. Tailscale Funnel requires password mode.
     - For the generated secret, interactive setup offers:
       - **Generate/store plaintext secret** (default)
       - **Use SecretRef** (opt-in)
-      - Classic QuickStart reuses an existing `gateway.auth.token` SecretRef from an
-        `env`, `file`, `exec`, or `store` provider for its check and dashboard
-        handoff. An unresolved configured ref stops onboarding with remediation
-        guidance instead of silently weakening Gateway auth.
-    - Explicit or existing password mode also supports plaintext or SecretRef storage.
+    - Classic QuickStart reuses an existing `gateway.auth.token` SecretRef. If it
+      cannot be resolved, onboarding stops and explains the fix.
     - Non-interactive token SecretRef path: `--gateway-token-ref-env <ENV_VAR>`.
       - Requires a non-empty env var in the onboarding process environment.
       - Cannot be combined with `--gateway-token`.
@@ -149,10 +112,9 @@ described [above](/start/wizard-cli-reference#what-the-wizard-does).
     - [iMessage](/channels/imessage): `imsg` CLI path + Messages DB access; use an SSH wrapper when the Gateway runs off-Mac
     - Other bundled or separately installed channel plugins can add their own
       onboarding steps. See the complete [channel catalog](/channels).
-    - New or changed SecretRef-supported channel credentials entered directly
-      (including with `--secret-input-mode plaintext`) are saved in the
-      [shared secret store](/gateway/secrets/secret-store-and-egress), and
-      `openclaw.json` keeps a `store` SecretRef, as with `openclaw channels add`.
+    - Channel credentials you enter are saved in the
+      [shared secret store](/gateway/secrets/secret-store-and-egress) when the
+      channel supports it, and `openclaw.json` keeps a reference.
     - DM security: default is pairing. First DM sends a code; approve via
       `openclaw pairing approve <channel> <code>` or use allowlists.
   </Step>
@@ -166,32 +128,22 @@ described [above](/start/wizard-cli-reference#what-the-wizard-does).
   <Step title="Skills">
     - Reads available skills and checks requirements.
     - Lets you choose node manager: npm, pnpm, or bun.
-    - Installs optional dependencies for trusted bundled skills when the required
-      installer is available.
-    - Skips unavailable Homebrew, uv, and Go installers, then groups the affected
-      skills with manual setup guidance. Run `openclaw doctor` after installing
-      the missing prerequisites.
+    - Installs optional dependencies for bundled skills. If Homebrew, uv, or Go is
+      missing, it lists the affected skills. Install the missing tool, then run
+      `openclaw doctor`.
 
   </Step>
   <Step title="Daemon install">
     - macOS: LaunchAgent
       - Requires logged-in user session; for headless, use a custom LaunchDaemon (not shipped).
     - Linux and Windows via WSL2: systemd user unit
-      - Wizard attempts `loginctl enable-linger <user>` so gateway stays up after logout.
-      - May prompt for sudo (writes `/var/lib/systemd/linger`); it tries without sudo first.
+      - The wizard runs `loginctl enable-linger <user>` so the Gateway stays up after logout. It may ask for sudo.
     - Native Windows: Scheduled Task first
-      - If task creation is denied, OpenClaw falls back to a per-user Startup-folder login item and starts the gateway immediately.
-      - Scheduled Tasks remain preferred because they provide better supervisor status.
-    - Runtime selection: Node is the primary, default, and recommended runtime. Bun 1.4.4+ with WAL-reset-safe `node:sqlite` is available as an explicit opt-in.
-      QuickStart reports the runtime selected by the install plan, including Bun when no supported Node is available on a Bun-only first install.
-    - A SecretRef-managed `gateway.auth.token` is validated without copying its
-      resolved plaintext value into supervisor service metadata. An unresolved
-      token ref blocks daemon installation with remediation guidance.
-    - If both `gateway.auth.token` and `gateway.auth.password` exist while
-      `gateway.auth.mode` is unset, daemon installation blocks until you choose
-      a mode explicitly.
-    - If restarting an installed service fails, setup reports the failure reason
-      and recovery commands instead of claiming the service restarted.
+      - If task creation is denied, OpenClaw uses a per-user Startup-folder login item.
+    - Runtime: Node is the default and recommended. You can choose [Bun](/install/bun) 1.4.4+ instead.
+    - Installation stops if a SecretRef for `gateway.auth.token` cannot be
+      resolved, or if both `gateway.auth.token` and `gateway.auth.password` exist
+      without `gateway.auth.mode`.
 
   </Step>
   <Step title="Health check">
@@ -207,7 +159,7 @@ described [above](/start/wizard-cli-reference#what-the-wizard-does).
 
 <Note>
 If no GUI is detected, the wizard prints SSH port-forward instructions for the Control UI instead of opening a browser.
-If Control UI assets are missing, the wizard attempts to build them; fallback is `pnpm ui:build` (auto-installs UI deps).
+If Control UI assets are missing in a source checkout, run `pnpm ui:build`.
 </Note>
 
 ## Remote mode details
@@ -238,12 +190,9 @@ What you set:
       `ws://127.0.0.1:18789`.
   </Step>
   <Step title="Auth">
-    Enter the configured token or password in **Gateway secret**. The Gateway
-    accepts either wire field; interactive setup stores the secret as
-    `gateway.remote.token`, optionally as a SecretRef instead of plaintext.
-    To connect without a shared secret, leave it blank, decline keeping an
-    existing credential if offered, and confirm **Continue without a Gateway secret?**.
-    Reference storage offers that confirmation before asking for the reference.
+    Enter the token or password in **Gateway secret**. Setup stores either one as
+    `gateway.remote.token`, in plaintext or as a SecretRef. To connect without a
+    shared secret, leave it blank and confirm **Continue without a Gateway secret?**.
   </Step>
 </Steps>
 
@@ -254,13 +203,9 @@ Plaintext `ws://` is accepted for loopback, private IP literals, `.local`, and T
 
 ## Auth and model options
 
-If a provider setup step fails in interactive onboarding (for example a CLI reuse option
-without a local sign-in), the wizard shows the error and returns to the provider picker
-instead of exiting. Explicit `--auth-choice` runs still fail fast for automation.
-
-The model defaults and provider support statements below describe v2026.9.3. Model
-defaults move with the product baseline, so check [Models](/concepts/models) if you are
-on a different release.
+If a provider step fails, the wizard shows the error and returns to the provider picker.
+Runs with `--auth-choice` exit instead. Model defaults can change between releases; see
+[Models](/concepts/models).
 
 <AccordionGroup>
   <Accordion title="Anthropic API key">
@@ -287,20 +232,14 @@ on a different release.
     Uses `OPENAI_API_KEY` if present or prompts for a key, then stores the credential in auth profiles.
 
     On a fresh setup with no primary model, sets `agents.defaults.model` to
-    `openai/gpt-6-astra`. The bare direct-API `openai/gpt-5.6` alias remains
-    supported and resolves to the same tier.
-
-    Adding or reauthenticating OpenAI preserves an existing explicit primary
-    model, including `openai/gpt-5.5`. If the account does not expose GPT-5.6,
-    select `openai/gpt-5.5` explicitly; OpenClaw does not silently downgrade it.
+    `openai/gpt-6-astra`. An existing primary model is kept. If your account does
+    not have the default model, select another one yourself.
 
   </Accordion>
   <Accordion title="xAI (Grok) OAuth">
-    Device-code sign-in for eligible SuperGrok or X Premium accounts: enter a
-    short code in any browser, with no localhost callback, so it also works from
-    SSH, Docker, or VPS hosts. This is the recommended xAI path for most users.
-    OpenClaw stores the resulting auth profile for Grok models, Grok
-    `web_search`, `x_search`, and `code_execution`.
+    Recommended for eligible SuperGrok or X Premium accounts. Enter a short code
+    in any browser, so it also works from SSH, Docker, or VPS hosts. It covers
+    Grok models, Grok `web_search`, `x_search`, and `code_execution`.
   </Accordion>
   <Accordion title="xAI (Grok) API key">
     Prompts for `XAI_API_KEY` and configures xAI as a model provider. Use this
@@ -350,13 +289,7 @@ on a different release.
     Works with OpenAI-compatible, OpenAI Responses-compatible, and Anthropic-compatible endpoints.
     The API base URL must use `http://` or `https://`; other URL schemes are rejected before verification.
 
-    Interactive onboarding supports the same API key storage choices as other provider API key flows:
-    - **Paste API key now** (plaintext)
-    - **Use secret reference** (env ref or configured provider ref, with preflight validation)
-
-    For OpenAI-compatible and OpenAI Responses-compatible endpoints, setup queries the base URL's `/models` endpoint (usually `/v1/models`) with the supplied API key. Pick a discovered model or enter a model ID manually. The selected model is saved. If discovery fails, times out, or returns no usable models, setup falls back to manual entry.
-
-    Onboarding infers image support for common vision model IDs (GPT-4o/4.1/5.x, Claude 3/4, Gemini, Qwen-VL, LLaVA, Pixtral, and similar) and only asks when the model name is unknown.
+    For OpenAI-compatible and OpenAI Responses-compatible endpoints, setup lists models from the endpoint's `/models` path. Pick one or enter a model ID. Onboarding recognizes common vision models and asks about image support only when the model name is unknown.
 
     Non-interactive flags:
     - `--auth-choice custom-api-key`
@@ -367,9 +300,7 @@ on a different release.
     - `--custom-compatibility <openai|openai-responses|anthropic>` (optional; default `openai`)
     - `--custom-image-input` / `--custom-text-input` (optional; override inferred model input capability)
 
-    Without `--custom-model-id`, non-interactive OpenAI-compatible setup saves the discovered list and selects its first model as the default. An explicit ID skips discovery. If discovery fails or returns no usable models, rerun with an explicit ID.
-
-    When reusing a provider ID and endpoint, discovery can use the provider's configured API key, environment-variable marker, or secret reference without changing how it is stored. The provider's saved `auth: none` policy also applies to discovery unless you supply a replacement key. Reset rejects discovery when its only credential would be removed with the old configuration: supply `--custom-api-key` or `CUSTOM_API_KEY`, or rerun without `--reset`.
+    Without `--custom-model-id`, non-interactive OpenAI-compatible setup saves the discovered models and uses the first as the default. If discovery fails, rerun with an explicit ID. With `--reset`, also pass `--custom-api-key` or set `CUSTOM_API_KEY`, because the saved key is removed.
 
   </Accordion>
   <Accordion title="Skip">
@@ -380,23 +311,16 @@ on a different release.
 Model behavior:
 
 - Pick default model from detected options, or enter provider and model manually.
-- When onboarding starts from a provider auth choice, the model picker prefers
-  that provider automatically. For Volcengine and BytePlus, the same preference
-  also matches their coding-plan variants (`volcengine-plan/*`,
-  `byteplus-plan/*`).
-- If that preferred-provider filter would be empty, the picker falls back to
-  the full catalog instead of showing no models.
+- After you choose a provider's sign-in, the model picker shows that provider first.
 - Wizard runs a model check and warns if the configured model is unknown or missing auth.
 
-When replacing an existing sign-in, setup verifies it before asking you to activate it.
-Activation preserves your provider models and plugin settings. If another edit changes
-the same connection during setup, review the newer settings before retrying.
+When you replace a sign-in, setup verifies the new one before asking you to activate it.
 
 Credential and profile paths:
 
 - Agent-local auth profiles (API keys, tokens, and OAuth): `~/.openclaw/agents/<agentId>/agent/openclaw-agent.sqlite` (`auth_profile_store`).
-- Shared auth profiles: `~/.openclaw/state/openclaw.sqlite`; agent-local profiles override this read-through base. Older installs keep the shared store in the main agent's database until `openclaw doctor --fix` relocates it.
-- Legacy import only: `auth-profiles.json`, per-agent `auth.json`, and `~/.openclaw/credentials/oauth.json`. Run `openclaw doctor --fix` to import them into SQLite; new logins do not write these files.
+- Shared auth profiles: `~/.openclaw/state/openclaw.sqlite`. Agent-local profiles override them.
+- Older installs: run `openclaw doctor --fix` to import `auth-profiles.json`, per-agent `auth.json`, and `~/.openclaw/credentials/oauth.json`, and to move a shared store out of the main agent's database.
 
 Paths respect `$OPENCLAW_STATE_DIR`. See [Auth credential semantics](/auth-credential-semantics#agent-copy-portability) for shared-store and agent-local behavior.
 
@@ -407,25 +331,12 @@ Credential storage mode:
   In interactive setup, you can choose either:
   - environment variable ref (for example `keyRef: { source: "env", provider: "default", id: "OPENAI_API_KEY" }`)
   - configured provider ref (`file` or `exec`) with provider alias + id
-- Interactive reference mode runs a fast preflight validation before saving.
-  - Env refs: validates variable name + non-empty value in the current onboarding environment.
-  - Provider refs: validates provider config and resolves the requested id.
-  - If preflight fails, onboarding shows the error and lets you retry.
-- In non-interactive mode, `--secret-input-mode ref` creates only env-backed references for new credentials.
-  - Set the provider env var in the onboarding process environment when adding a new credential.
-  - Inline key flags (for example `--openai-api-key`) require that env var to be set; otherwise onboarding fails fast.
-  - Existing resolvable named auth profiles are reused unchanged, including existing `env`, `file`, `exec`, and `store` references; no new `apiKey` or `keyRef` is written and no additional provider env var is required.
-  - For new custom-provider credentials, non-interactive `ref` mode stores `models.providers.<id>.apiKey` as `{ source: "env", provider: "default", id: "CUSTOM_API_KEY" }`.
-  - In that custom-provider case, `--custom-api-key` requires `CUSTOM_API_KEY` to be set; otherwise onboarding fails fast.
-  - Existing plaintext profile credentials remain unchanged; reference mode does not migrate them. Run `openclaw secrets configure --apply`, then `openclaw secrets audit --check`. See [Secrets management](/gateway/secrets).
-- Gateway setup generates a secret in token mode by default. Interactive storage
-  choices are **Generate/store plaintext secret** (default) or **Use SecretRef**.
-  Existing password mode, `--gateway-auth password`, or `--gateway-password <value>`
-  uses password storage, with plaintext or SecretRef support.
-- Non-interactive token SecretRef path: `--gateway-token-ref-env <ENV_VAR>`.
-- The named environment variable must be non-empty in the onboarding process.
-  `--gateway-token` and `--gateway-token-ref-env` are mutually exclusive.
-- Existing plaintext setups continue to work unchanged.
+- Interactive reference mode checks that the reference resolves before saving.
+- In non-interactive mode, `--secret-input-mode ref` creates only env-backed references.
+  - Set the provider env var first. Inline key flags such as `--openai-api-key` also need it; otherwise onboarding fails.
+  - Custom providers store `models.providers.<id>.apiKey` as `{ source: "env", provider: "default", id: "CUSTOM_API_KEY" }`, so set `CUSTOM_API_KEY`.
+  - Existing references are reused. Existing plaintext is not migrated: run `openclaw secrets configure --apply`, then `openclaw secrets audit --check`. See [Secrets management](/gateway/secrets).
+- For a Gateway token reference in scripts, use `--gateway-token-ref-env <ENV_VAR>`. See the [Gateway step](#local-flow-details).
 
 ## Headless and server setup
 
@@ -437,11 +348,9 @@ openclaw configure --section model
 ```
 
 Choose your provider's supported auth method. For a browser OAuth flow, open the
-displayed URL in your local browser and paste the redirect URL or authorization
-code back into the terminal on the Gateway host when prompted. If the provider
-offers device-code login, complete the displayed URL/code in your local browser
-while the Gateway host's login process waits. The completed login persists the
-credential on that host in SQLite; no credential file handoff is needed.
+displayed URL in your local browser and paste the redirect URL or code back into
+the terminal when prompted. For device-code login, enter the displayed code in
+your local browser.
 
 For a specific agent, run `openclaw models auth login --provider <id> --agent <agentId>`
 on the Gateway host. See [Models CLI](/cli/models#auth-profiles) and
@@ -454,9 +363,8 @@ the Gateway service as well as the onboarding process. See
 [Authentication](/gateway/authentication).
 
 Verify the result on the Gateway host with `openclaw models status` (add
-`--agent <agentId>` for a specific agent). Remote-client onboarding only configures
-the local client connection; it does not set up provider credentials on the server.
-Do not copy `auth-profiles.json` or replace a SQLite database to transfer a login.
+`--agent <agentId>` for a specific agent). Onboarding a remote client does not set up
+provider credentials on the server. Do not copy `auth-profiles.json` or replace a SQLite database to transfer a login.
 
 ## Outputs and internals
 
@@ -465,30 +373,22 @@ Typical fields in `~/.openclaw/openclaw.json`:
 - `agents.defaults.workspace`
 - `agents.defaults.skipBootstrap` when `--skip-bootstrap` is passed
 - `agents.defaults.model` and provider config when the selected provider needs it
-- `tools.profile` (local onboarding selects `"full"` when unset, including on a rerun; explicit profiles and other tool policies are preserved). Full tool selection is not Full Access execution permissions. See [Tool profiles](/gateway/config-tools/tool-policy#tool-profiles).
+- `tools.profile` (set to `"full"` when unset; an existing profile is kept). This does not grant execution permissions. See [Tool profiles](/gateway/config-tools/tool-policy#tool-profiles).
 - `gateway.*` (mode, bind, auth, tailscale)
-- `session.dmScope` (onboarding preserves explicit values and otherwise leaves it unset, so the `main` default keeps all direct messages across channels in the agent's rolling main session—the personal-agent default. For shared or multi-user inboxes, use `per-channel-peer`; `openclaw security audit` recommends isolation when it detects multi-user DM traffic)
+- `session.dmScope` is left unset, so all direct messages share the agent's main session. If several people message the agent, set `per-channel-peer`.
 - `channels.telegram.botToken`, `channels.discord.token`, `channels.matrix.*`, `channels.signal.*`, `channels.imessage.*`
 - Channel allowlists when you opt in during prompts. Discord, Matrix,
   Microsoft Teams, and Slack resolve names to IDs when possible; other channels
   accept their native IDs directly.
 - `skills.install.nodeManager`
-  - The `setup --node-manager` flag accepts `npm`, `pnpm`, or `bun`.
-  - Manual config can still set `skills.install.nodeManager: "yarn"` later.
-- `wizard.lastRunAt`
-- `wizard.lastRunVersion`
-- `wizard.lastRunCommit`
-- `wizard.lastRunCommand`
-- `wizard.lastRunMode`
-- `wizard.securityAcknowledgedAt`
+  - The `--node-manager` flag accepts `npm`, `pnpm`, or `bun`. You can set `"yarn"` in config.
+- `wizard.lastRunAt`, `wizard.lastRunVersion`, `wizard.lastRunCommit`, `wizard.lastRunCommand`, `wizard.lastRunMode`, `wizard.securityAcknowledgedAt`
 
 `openclaw agents add` writes `agents.entries.*` and optional `bindings`.
 
 WhatsApp credentials go under `~/.openclaw/credentials/whatsapp/<accountId>/`.
-Active sessions and transcripts are stored in
-`~/.openclaw/agents/<agentId>/agent/openclaw-agent.sqlite`. The
-`~/.openclaw/agents/<agentId>/sessions/` directory is used for legacy migration
-inputs and archive/support artifacts.
+Sessions and transcripts are stored in
+`~/.openclaw/agents/<agentId>/agent/openclaw-agent.sqlite`.
 
 <Note>
 Some channels are delivered as plugins. When selected during setup, the wizard
@@ -497,9 +397,9 @@ prompts to install the plugin (npm or local path) before channel configuration.
 
 ### Installed app recommendations
 
-After the model access check succeeds, classic interactive onboarding on macOS scans application names and bundle IDs without requesting macOS privacy permissions. It searches the official plugin catalogs and ClawHub, then asks the configured model to reject false name matches and recommend relevant plugins or skills. Only recommended matches from official plugin catalogs are selected by default; optional matches and all ClawHub skills require an explicit selection.
+On macOS, interactive onboarding can suggest plugins and skills that match your installed apps. It searches ClawHub by app name and sends app names and bundle IDs to your configured model. Only recommended official plugins are selected by default; you choose any others.
 
-The results screen lists the detected applications and shows: "App names were matched using your configured model and ClawHub search." Set `wizard.appRecommendations` to `false` to disable both this onboarding step and Gateway access to node app inventories. The scan is not used in Quick start, classic QuickStart, or non-macOS onboarding.
+Set `wizard.appRecommendations` to `false` to turn this off. That also blocks Gateway access to app lists on nodes. Quick start, classic QuickStart, and other platforms do not use the scan.
 
 ## Non-interactive setup
 
@@ -519,48 +419,30 @@ in [CLI automation](/start/wizard-cli-automation).
 
 ## Gateway wizard RPC
 
+Clients such as the macOS app and Control UI use these methods to show the wizard steps:
+
 - `wizard.start`
 - `wizard.next`
 - `wizard.cancel`
 - `wizard.status`
 
-Clients (macOS app and Control UI) can render steps without re-implementing onboarding logic.
+`wizard.start` accepts `flow: "setup"` for full onboarding and `flow: "channels"` for channel setup.
 
-Guided channel setup (`wizard.start` with `flow: "channels"`) closes its input
-when the starting client disconnects, including when the first reply was lost.
-Pending writes and cleanup must finish before another setup can begin; there is
-no additional idle-expiry wait. Completed changes are retained. Reconnect and
-start channel setup again to continue. Full onboarding (`flow: "setup"`) remains
-reconnectable through its existing session ID.
-
-When setup admission is busy, `wizard.start` and the model setup start/activation
-methods return `UNAVAILABLE` with `details.code: "SETUP_ADMISSION_BUSY"`. This
-means that the requested operation did not begin: clients can retire that attempt
-and allow an explicit retry after the competing setup finishes. A terminal wizard
-`error` also ends that operation, but does not imply that earlier writes were
-rolled back. Generic request failures, timeouts, disconnects, and a missing wizard
-do not establish whether setup ran; clients must preserve that uncertainty rather
-than automatically retrying or claiming successful activation.
-
-If a Gateway restart loses the in-memory model setup wizard, the Control UI
-refreshes the saved model and provider state. A configured model is offered for
-explicit verification and continuation; if none is configured, provider choices
-become available again without waiting for the old wizard deadline. Failed
-refreshes retain the recovery guard and can be retried with **Check again**.
-Recovery never replays the previous sign-in or answer, treats a saved model as a
-successful verification, or requires deleting setup state. Model settings that
-support config hot reload apply without restarting the Gateway.
+- A `setup` wizard survives a client disconnect. Reconnect with its session ID.
+- A `channels` wizard ends when the client that started it disconnects. Completed changes are kept. Start channel setup again to continue.
+- `UNAVAILABLE` with `details.code: "SETUP_ADMISSION_BUSY"` means another setup is running and yours did not start. Retry after it finishes.
+- A wizard `error` ends the operation. Earlier writes are not rolled back.
+- After a timeout, a disconnect, or a missing wizard, setup may or may not have run. Read the current model and provider state before you retry.
 
 ## Signal setup behavior
 
-- Downloads the appropriate release asset from the official `signal-cli` GitHub releases (native build, Linux x86-64 only)
-- On other platforms (macOS, non-x64 Linux), installs via Homebrew instead
-- Stores the release-asset install under `~/.openclaw/tools/signal-cli/<version>/`
+- Linux x86-64: downloads the official `signal-cli` release to `~/.openclaw/tools/signal-cli/<version>/`
+- macOS and other Linux: installs `signal-cli` with Homebrew
+- Native Windows: not supported; run onboarding inside WSL2
 - Writes `channels.signal.transport.cliPath` with `kind: "managed-native"` in config
-- Native Windows is not supported yet; run onboarding inside WSL2 to get the Linux install path
 
 ## Related docs
 
-- Onboarding hub: [Onboarding (CLI)](/start/wizard)
+- Onboarding hub: [Onboarding](/start/onboarding#cli-onboarding)
 - Automation and scripts: [CLI Automation](/start/wizard-cli-automation)
 - Command reference: [`openclaw onboard`](/cli/onboard)

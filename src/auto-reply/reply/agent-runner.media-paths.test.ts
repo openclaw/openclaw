@@ -1,9 +1,11 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished } from "vitest";
 import type { runEmbeddedAgent } from "../../agents/embedded-agent.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import { createReplyOperation as createRegisteredReplyOperation } from "../../sessions/session-controller.operation.js";
+import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
+import { formatAudioTranscriptForAgent } from "../../shared/audio-transcript.js";
 import type { TemplateContext } from "../templating.js";
 import type { AgentTurnParams } from "./agent-runner-execution.types.js";
 import {
@@ -23,6 +25,7 @@ import {
   cleanupAgentRunnerMediaTestState,
 } from "./agent-runner.media-paths.test-harness.js";
 import type { FollowupRun } from "./queue.js";
+import type { InternalFollowupRun } from "./queue/types.js";
 import { prepareReplyToolAuthority } from "./reply-tool-authority.js";
 import { createMockTypingController } from "./test-helpers.js";
 import { createTypingSignaler } from "./typing-mode.js";
@@ -30,6 +33,45 @@ import { createTypingSignaler } from "./typing-mode.js";
 describe("runReplyAgent media path normalization", () => {
   beforeEach(resetAgentRunnerMediaTestState);
   afterEach(cleanupAgentRunnerMediaTestState);
+
+  it("sends the accepted voice instruction to the model instead of the new transcription", async () => {
+    const voiceTranscript = "Cancel the booking";
+    const transcriptPrompt = "Transcript:\nCancel the booking";
+    const prompt = formatAudioTranscriptForAgent(voiceTranscript);
+    const recorder = createUserTurnTranscriptRecorder({
+      input: { text: transcriptPrompt },
+      target: () => undefined,
+    });
+    recorder.stageApproved = async ({ voiceRedelivery }) => {
+      voiceRedelivery?.restore("Check the booking");
+      return true;
+    };
+    const replyOperation = createRegisteredReplyOperation({
+      sessionKey: "main",
+      sessionId: "session",
+      resetTriggered: false,
+    });
+    onTestFinished(() => replyOperation.complete());
+    const params = await makeReplyParams({
+      prompt,
+      transcriptCommandBody: transcriptPrompt,
+      replyOperation,
+    });
+    const queued: InternalFollowupRun = params.followupRun;
+    queued.voiceTranscript = voiceTranscript;
+    queued.transcriptPrompt = transcriptPrompt;
+    queued.userTurnTranscriptRecorder = recorder;
+    setRuntimeConfigSnapshot(queued.run.config);
+    runEmbeddedAgentMock.mockResolvedValue({
+      payloads: [{ text: "ok" }],
+      meta: { agentMeta: { sessionId: "session", provider: "anthropic", model: "claude" } },
+    });
+    await runReplyAgent(params);
+    expect(nativeCall()).toMatchObject({
+      prompt: formatAudioTranscriptForAgent("Check the booking"),
+      transcriptPrompt: "Transcript:\nCheck the booking",
+    });
+  });
 
   it.each(["device-a", "device-b"])(
     "steers active non-streaming prompts from reviewer %s in steer queue mode",

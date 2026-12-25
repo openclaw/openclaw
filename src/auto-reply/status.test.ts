@@ -16,7 +16,6 @@ import {
 import { SESSION_TOTAL_TOKENS_VERSION } from "../config/sessions/types.js";
 import { readRecentSessionUsageFromTranscriptAsync } from "../gateway/session-transcript-usage.js";
 import { resolveAgentIdFromSessionKey } from "../routing/session-key.js";
-import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
 import { createSuccessfulImageMediaDecision } from "./media-understanding.test-fixtures.js";
 import {
   buildCommandsMessage,
@@ -36,7 +35,7 @@ import {
 
 const { listPluginCommands } = vi.hoisted(() => ({
   listPluginCommands: vi.fn(
-    (): Array<{ name: string; description: string; pluginId: string }> => [],
+    (_channel?: string): Array<{ name: string; description: string; pluginId: string }> => [],
   ),
 }));
 
@@ -166,22 +165,12 @@ it.each([undefined, "MiniMax-M2.7"])(
   (modelOverride) => {
     const normalized = normalizedStatus({
       ...modelArgs("minimax-portal", "MiniMax-M2.7"),
-      config: {
-        ...providerModels(
-          ["minimax-portal", "MiniMax-M2.7", { contextWindow: 200_000 }],
-          ["anthropic", "claude-opus-4-6", { contextWindow: 1_048_576 }],
-        ),
-        channels: {
-          modelByChannel: {
-            discord: {
-              "123": "minimax-portal/MiniMax-M2.7",
-            },
-          },
-        },
-      } as unknown as OpenClawConfig,
+      config: providerModels(
+        ["minimax-portal", "MiniMax-M2.7", { contextWindow: 200_000 }],
+        ["anthropic", "claude-opus-4-6", { contextWindow: 1_048_576 }],
+      ),
+      channelModelSelected: modelOverride === undefined,
       sessionEntry: {
-        delivery: normalizeSessionDeliveryState({ context: { channel: "discord" } }),
-        groupId: "123",
         ...freshUsage(49_000),
         contextTokens: 1_048_576,
         modelOverride,
@@ -202,7 +191,7 @@ it.each<[number | null, number, number | undefined, string]>([
   [200_000, 123_456, undefined, "49k/123k"],
 ])("renders fallback limits %j/%j/%j as %s", (window, session, runtime, context) => {
   const text = normalizedStatus(fallbackContext(window, session, runtime));
-  expect(text).toContain("Fallback: target/small");
+  expect(text).toContain("Last reply: target/small");
   expect(text).toContain(`Context: ${context}`);
   expect(text).not.toContain("Context: 49k/1.0m");
   expect(text.includes("Context: 49k/200k")).toBe(context === "49k/200k");
@@ -261,7 +250,7 @@ it.each<[StatusTestArgs, string[], string[]]>([
   expect(text).toContain("Model: anthropic/claude-opus-4-7");
   expect(text).toContain("oauth (anthropic:claude-cli)");
   present.forEach((snippet) => expect(text).toContain(snippet));
-  expect(text).not.toContain("Fallback: claude-cli/claude-opus-4-7");
+  expect(text).not.toContain("Last reply: claude-cli/claude-opus-4-7");
   absent.forEach((snippet) => expect(text).not.toContain(snippet));
 });
 
@@ -327,8 +316,10 @@ it.each([false, true])("renders configured fallbacks with a pinned model=%s", (p
         }
       : undefined,
   });
-  expect(text).toContain(pinned ? "Model: google/small" : "Fallbacks: google/small, openai/other");
-  expect(text.includes("Fallbacks:")).toBe(!pinned);
+  expect(text).toContain(
+    pinned ? "Model: google/small" : "Fallback chain: google/small, openai/other",
+  );
+  expect(text.includes("Fallback chain:")).toBe(!pinned);
 });
 
 it("lists commands with aliases and hints", () => {
@@ -338,8 +329,8 @@ it("lists commands with aliases and hints", () => {
   expect(text).toContain("ℹ️ Slash commands");
   expect(text).toContain("Status");
   expect(text).toContain("/demo_skill - Demo skill");
-  expect(text).toContain("/commands - List all slash commands.");
-  expect(text).toContain("/skill - Run a skill by name.");
+  expect(text).toContain("/commands - List or search all commands.");
+  expect(text).toContain("/skill - List or run skills.");
   expect(text).toContain("/think (/thinking, /t) - Set thinking level.");
   expect(text).toContain("/compact - Compact the session context.");
   expect(text).toMatch(/\/models - \S/);
@@ -365,6 +356,20 @@ it("includes plugin commands in the paginated list", () => {
   const pluginPage = pages.find((page) => page.text.includes("/plugin_cmd (demo-plugin)"));
   expect(pluginPage?.text).toContain("Plugins");
   expect(pluginPage?.text).toContain("/plugin_cmd (demo-plugin) - Plugin command");
+});
+
+it("searches commands by every word and says when nothing matches", () => {
+  listPluginCommands.mockReturnValue([
+    { name: "plugin_cmd", description: "Plugin command", pluginId: "demo-plugin" },
+  ]);
+  const search = (query: string) =>
+    buildCommandsMessagePaginated(commandConfig, undefined, { surface: "telegram", query });
+  const found = search("Plugin CMD");
+  expect(listPluginCommands).toHaveBeenLastCalledWith("telegram");
+  expect(found.text).toContain("Commands matching “Plugin CMD” (1)");
+  expect(found.text).toContain("/plugin_cmd (demo-plugin) - Plugin command");
+  expect(found.text).not.toContain("/stop");
+  expect(search("nothing-like-this").text).toContain("No commands match “nothing-like-this”");
 });
 
 const tool = (id: string, label: string, description: string, pluginId?: string) => ({
@@ -626,7 +631,7 @@ describe("status transcript usage and model context", () => {
         },
       });
       if (fallback) {
-        expect(normalized).toContain("Fallback: target/small");
+        expect(normalized).toContain("Last reply: target/small");
       }
       expect(normalized).toContain("Context: 49k/777k");
       expect(normalized).not.toContain("Context: 49k/200k");

@@ -8,7 +8,6 @@ import {
 } from "./config-cli.integration.test-harness.js";
 
 const configRuntime = await import("../config/config.js");
-const { clearConfigCache } = configRuntime;
 const { REDACTED_SENTINEL } = await import("../config/redact-snapshot.js");
 const runtimeSchema = await import("../config/runtime-schema.js");
 const { runConfigGet, runConfigSet } = await import("./config-cli.js");
@@ -489,7 +488,6 @@ describe("config cli integration", () => {
         const includePath = path.join(tempDir, "gateway.json5");
         const concurrentRaw = '{ port: 19002, bind: "loopback" }\n';
         fs.writeFileSync(includePath, "{ port: 18789 }\n", "utf8");
-        clearConfigCache();
         const output = configWriter();
 
         await expect(

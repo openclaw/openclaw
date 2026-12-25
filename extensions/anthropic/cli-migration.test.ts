@@ -44,6 +44,10 @@ describe("anthropic Claude model refs", () => {
     expect(resolveKnownAnthropicModelRef(ref)).toBe(ref);
   });
   it.each([
+    ["opus", "claude-opus-5-6"],
+    ["sonnet@anthropic:work", "claude-sonnet-5-6@anthropic:work"],
+    ["opus-5.5", "claude-opus-5-5"],
+    ["sonnet-5.5", "claude-sonnet-5-5"],
     ["claude-opus-4-5", "claude-opus-5-5"],
     ["claude-opus-4-5@anthropic:work", "claude-opus-5-5@anthropic:work"],
     ["claude-sonnet-4-20250514", "claude-sonnet-4-6"],
@@ -147,7 +151,7 @@ describe("anthropic cli migration", () => {
   it("does not treat bare non-Claude model refs as Anthropic", () => {
     const result = migrate({ primary: "gpt-5.2" }, { "openai/gpt-5.2": {} });
 
-    expect(result.defaultModel).toBe("anthropic/claude-opus-5-5");
+    expect(result.defaultModel).toBe("anthropic/claude-opus-5-6");
     expect(result.configPatch?.agents?.defaults?.model).toBeUndefined();
     expect(result.configPatch?.agents?.defaults?.models?.["anthropic/gpt-5.2"]).toBeUndefined();
   });
@@ -227,7 +231,7 @@ describe("anthropic cli migration", () => {
       const expectedModel = {
         primary: "anthropic/claude-opus-5@anthropic:work",
         ...(shape !== "string"
-          ? { fallbacks: ["anthropic/claude-opus-4-8", "team/fast", "anthropic/claude-sonnet-5-5"] }
+          ? { fallbacks: ["anthropic/claude-opus-4-8", "team/fast", "anthropic/claude-sonnet-5-6"] }
           : {}),
       };
       expect(
@@ -312,7 +316,7 @@ describe("anthropic cli migration", () => {
 
     expect((await runNonInteractive())?.agents?.defaults?.models).toEqual({
       "anthropic/*": cliModel(),
-      "anthropic/claude-opus-5-5": cliModel(),
+      "anthropic/claude-opus-5-6": cliModel(),
     });
 
     const existing = await runNonInteractive(

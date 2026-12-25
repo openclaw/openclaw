@@ -1,6 +1,7 @@
 import type { MessageReactionSummary } from "../../../../../packages/gateway-protocol/src/index.js";
 import type { ChatPendingInputsPage } from "../../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { ThemeBranding } from "../../../../../packages/gateway-protocol/src/theme.ts";
+import type { RunFailureNotice } from "../../../../../src/shared/run-failure-notice.js";
 import type { GatewayBrowserClient } from "../../../api/gateway.ts";
 import type {
   GatewaySessionRow,
@@ -27,9 +28,11 @@ import type {
   ChatSelectionSource,
   ChatStreamSegment,
   MessageGroup,
+  ChatRunError,
 } from "../../../lib/chat/chat-types.ts";
 import type { PresentationValue } from "../../../lib/presentation.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
+import type { ModelProviderSettingsAction } from "../../model-providers/settings-action.ts";
 import type { InlineCommandPresentation } from "../chat-inline-command-presentation.ts";
 import type { ChatToolMessageSource } from "../chat-run-presentation.ts";
 import type { SubagentRoster } from "../chat-spawned-subagent.ts";
@@ -39,7 +42,11 @@ import { resetChatThreadState } from "../chat-thread.ts";
 import type { ChatTranscriptMetadata } from "../chat-transcript-metadata.ts";
 import type { ChatTypingActorView, ChatTypingOverflow } from "../chat-typing-presence.ts";
 import type { RealtimeTalkConversationEntry } from "../talk/conversation-state.ts";
-import type { CompactionStatus, RunOutputUsage } from "../tool-stream-contract.ts";
+import type {
+  ChatContextHandoff,
+  CompactionStatus,
+  RunOutputUsage,
+} from "../tool-stream-contract.ts";
 import type { createAsyncQuestionPresentation } from "./chat-async-question.ts";
 import type { ChatCommentPinsHandle } from "./chat-comment-pins.tsx";
 import { resolveChatContextCopy, usesNativeContextMenu } from "./chat-context-copy.ts";
@@ -162,6 +169,7 @@ export type ChatThreadProps = Omit<
     toolMessages: unknown[];
     toolMessageSource?: ChatToolMessageSource;
     guardianNotices?: ChatGuardianNotice[];
+    contextHandoff?: ChatContextHandoff | null;
     historyState?: ChatState;
     streamSegments: ChatStreamSegment[];
     reasoning?: import("../tool-stream-contract.ts").ChatReasoning | null;
@@ -180,16 +188,35 @@ export type ChatThreadProps = Omit<
     persistCommentary?: boolean;
     runWorking?: boolean;
     runFinalizing?: boolean;
+    runFinishing?: boolean;
     startupLabel?: string;
+    fallbackModel?: string;
+    fallbackWaiting?: boolean;
     retryAt?: number;
     onRetryRun?: (runId: string) => void;
     retryTimer?: {
       runId?: string;
-      schedule: (runId: string, resetAt: number, retry: () => void) => void;
+      prepare: (
+        runId: string,
+        resetAt: number,
+        retry: () => void,
+        automatic?: boolean,
+      ) => (() => void) | undefined;
       cancel: () => void;
     };
-    onStartNewSession?: (runId: string, summary: string) => void;
+    onChooseRunFailureModel?: (runId: string) => void;
+    providerFailureContinue?: (notice: RunFailureNotice) => (() => void) | undefined;
+    onStartNewSession?: (runId: string, harnessUpdateSummary?: string) => void;
+    runFailureModelsAction?: (
+      runId: string,
+      provider: string,
+    ) => ModelProviderSettingsAction | undefined;
+    onRefreshRunFailure?: (runId: string) => void;
+    onRefresh?: () => void | Promise<unknown>;
+    fallbackRunError?: ChatRunError;
+    readUsageLimitDetails?: (runId: string | undefined) => (() => void) | undefined;
     failureActionsRunId?: string;
+    failureRetirement?: (runId: string) => "inline" | "hidden" | undefined;
     onDismissPendingInput?: (inputId: string) => void;
     waitingApproval?: boolean;
     questionPrompts?: readonly QuestionPrompt[];
@@ -249,6 +276,7 @@ type TranscriptInteractionProps = Pick<
   | "onForkMessage"
   | "onFocusComposer"
   | "onAddToChat"
+  | "applicationContext"
   | "resolveHomeAgentSelection"
   | "onCompanionSelection"
   | "onNewSessionSelection"
@@ -488,11 +516,13 @@ export function handleTranscriptPointerUp(
     return;
   }
   const sourceNode = event.currentTarget instanceof Node ? event.currentTarget : null;
+  const dockedHome = props.resolveHomeAgentSelection?.(sourceNode);
   handleChatSelectionPointerUp(event, {
     paneId: props.paneId,
     onAddToChat: props.onAddToChat,
-    onAddToHomeAgent: props.resolveHomeAgentSelection?.(sourceNode),
-    onAskSideChat: (selection, anchorRect) => props.onCompanionSelection?.(selection, anchorRect),
+    onAddToHomeAgent: dockedHome,
+    applicationContext: props.applicationContext,
+    onAskSideChat: dockedHome ? undefined : props.onCompanionSelection,
     onAskNewSession: (selection) => props.onNewSessionSelection?.(selection),
   });
 }

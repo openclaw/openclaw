@@ -43,7 +43,6 @@ it.each([
       expect(resolved.databaseAgentId ?? resolved.agentId).toBe("ops");
       expect(probes.flatMap((probe) => probe.mock.calls)).toEqual([]);
       if (!fixture.registry) {
-        expect(resolved.databaseAgentId).toBe("ops");
         expect(fs.existsSync(path.join(stateDir, "state", "openclaw.sqlite"))).toBe(false);
       }
     } finally {

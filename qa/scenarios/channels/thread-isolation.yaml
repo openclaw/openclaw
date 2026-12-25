@@ -13,7 +13,7 @@ scenario:
     - A later top-level prompt receives a top-level reply.
     - The top-level marker never appears in the earlier thread.
   docsRefs:
-    - docs/channels/qa-channel.md
+    - contributing/channels/qa-channel.md
     - docs/concepts/qa-e2e-automation.md
   codeRefs:
     - extensions/qa-lab/src/qa-transport.ts

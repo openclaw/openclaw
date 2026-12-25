@@ -396,8 +396,8 @@ it.each([false, true])(
 );
 
 const capacityFailure = { capacity: { reason: "snapshot-capacity-insufficient" } };
-async function capacityFixture(mebibytes: number | null, worker = false) {
-  const f = await fixture(8, ["main", "second"], worker);
+async function capacityFixture(mebibytes: number | null) {
+  const f = await fixture(8, ["main", "second"]);
   capacity(() => (mebibytes === null ? null : mebibytes * 1024 ** 2));
   const hashes = async () =>
     (await readFiles(f.files)).map((bytes) => createHash("sha256").update(bytes).digest("hex"));
@@ -448,7 +448,7 @@ it("preflights the pre-migration image without refusing or changing anything", a
 });
 
 it("copies and verifies both databases within capacity despite a sub-floor caller timeout", async () => {
-  const f = await capacityFixture(100, true);
+  const f = await capacityFixture(100);
   let copiedState = "";
   await withRehearsal(f.prepare({ timeoutMs: 1 }), async (rehearsal) => {
     copiedState = rehearsal.stateDir;
@@ -466,7 +466,7 @@ it("copies and verifies both databases within capacity despite a sub-floor calle
 });
 
 it("keeps the larger allowance when the candidate omits the copy capability", async () => {
-  const f = await capacityFixture(100, true);
+  const f = await capacityFixture(100);
   const worker = path.join(f.root, "dist", "infra", "update-candidate-state.worker.js");
   const run = exec.runUtf8CommandWithTimeout;
   vi.spyOn(exec, "runUtf8CommandWithTimeout").mockImplementation((argv, options) => {
@@ -495,7 +495,7 @@ it("keeps the larger allowance when the candidate omits the copy capability", as
 it.each(["global", "mixed-workboard", "global with SQLite built-in overrides"] as const)(
   "keeps the larger allowance for %s PostgreSQL portable exports",
   async (selection) => {
-    const f = await capacityFixture(100, true);
+    const f = await capacityFixture(100);
     const database: OpenClawConfig["database"] =
       selection === "mixed-workboard"
         ? { families: { workboard: { engine: "postgres" } } }

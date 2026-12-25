@@ -116,6 +116,7 @@ struct OpenClawChatSwarmGroup: Identifiable, Equatable, Sendable {
     let id: String
     let label: String
     let running: Int
+    let queued: Int
     let done: Int
     let failed: Int
     let narrator: String?
@@ -124,6 +125,7 @@ struct OpenClawChatSwarmGroup: Identifiable, Equatable, Sendable {
 
 func buildOpenClawChatSwarmGroups(
     sessions: [OpenClawChatSessionEntry],
+    phaseLimit: Int = maxRenderedSwarmDotsPerPhase,
     matchesParent: (String) -> Bool) -> [OpenClawChatSwarmGroup]
 {
     struct Entry {
@@ -154,13 +156,13 @@ func buildOpenClawChatSwarmGroups(
         }
         let phases = phaseBuckets.map { key, bucket -> OpenClawChatSwarmPhase in
             var visible: [Entry] = []
-            if bucket.entries.count > maxRenderedSwarmDotsPerPhase {
+            if bucket.entries.count > phaseLimit {
                 for status in OpenClawChatSwarmDotStatus.allCases {
                     for entry in bucket.entries where entry.status == status {
                         visible.append(entry)
-                        if visible.count == maxRenderedSwarmDotsPerPhase { break }
+                        if visible.count == phaseLimit { break }
                     }
-                    if visible.count == maxRenderedSwarmDotsPerPhase { break }
+                    if visible.count == phaseLimit { break }
                 }
             } else {
                 visible = bucket.entries
@@ -176,7 +178,7 @@ func buildOpenClawChatSwarmGroups(
                 id: key,
                 title: bucket.title,
                 dots: dots,
-                hidden: max(0, bucket.entries.count - maxRenderedSwarmDotsPerPhase))
+                hidden: max(0, bucket.entries.count - phaseLimit))
         }.sorted { lhs, rhs in
             let leftRank = phaseBuckets[lhs.id]?.rank ?? .max
             let rightRank = phaseBuckets[rhs.id]?.rank ?? .max
@@ -187,8 +189,9 @@ func buildOpenClawChatSwarmGroups(
         }
         return OpenClawChatSwarmGroup(
             id: groupID,
-            label: groupID.split(separator: ":").last.map(String.init) ?? groupID,
+            label: SelfContainedSwarmHelpers.groupLabel(groupID, workers: phases.flatMap(\.dots)),
             running: entries.count { $0.status == .running },
+            queued: entries.count { $0.status == .queued },
             done: entries.count { $0.status == .done },
             failed: entries.count { $0.status == .failed },
             narrator: entries.lazy.compactMap {
@@ -199,6 +202,14 @@ func buildOpenClawChatSwarmGroups(
 }
 
 enum SelfContainedSwarmHelpers {
+    static func groupLabel(_ groupID: String, workers: [OpenClawChatSwarmDot]) -> String {
+        guard self.generatedGroupParent(groupID) != nil else {
+            return groupID.split(separator: ":").last.map(String.init) ?? groupID
+        }
+        guard workers.count == 1 else { return String(localized: "Parallel tasks") }
+        return workers[0].label == workers[0].id ? String(localized: "Swarm") : workers[0].label
+    }
+
     static func status(_ row: OpenClawChatSessionEntry) -> OpenClawChatSwarmDotStatus? {
         if row.status == "queued" {
             return .queued
@@ -255,9 +266,13 @@ enum SelfContainedSwarmHelpers {
         _ groupID: String,
         matchesParent: (String) -> Bool) -> Bool
     {
+        self.generatedGroupParent(groupID).map(matchesParent) ?? false
+    }
+
+    private static func generatedGroupParent(_ groupID: String) -> String? {
         let parts = groupID.split(separator: ":", omittingEmptySubsequences: false)
-        guard parts.first == "swarm", parts.count > 2 else { return false }
-        return matchesParent(parts.dropFirst().dropLast().joined(separator: ":"))
+        guard parts.first == "swarm", parts.count > 2 else { return nil }
+        return parts.dropFirst().dropLast().joined(separator: ":")
     }
 }
 
@@ -322,7 +337,8 @@ extension OpenClawChatViewModel {
                 self.updateSwarmProjection()
             }
             let rosterRead = self.sidebarData?.beginRead()
-            let result = try await routeLease.listChildSessions(session.key)
+            let parentKey = self.currentModelPatchTarget().canonicalSessionKey
+            let result = try await routeLease.listChildSessions(parentKey)
             guard isCurrent() else { return }
             // iOS and macOS Swarm keep showing partial rows; only sidebar hydration uses completeness for retry UI.
             let rows = result.rows
@@ -416,6 +432,7 @@ private struct OpenClawChatSwarmGroupView: View {
                     .font(OpenClawChatTypography.caption2)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .layoutPriority(1)
                 Spacer(minLength: 0)
             }
             if let narrator = self.group.narrator, !narrator.isEmpty {
