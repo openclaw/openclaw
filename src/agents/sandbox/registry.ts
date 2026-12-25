@@ -112,7 +112,7 @@ type WorkspaceFilesTarget = Pick<SharedWorkspaceFilesMigration, "key" | "rootDir
 export async function readSharedWorkspaceFilesMigration(
   target: WorkspaceFilesTarget,
   migrations?: readonly SharedWorkspaceFilesMigration[],
-  checkLegacyRuntimes = false,
+  checkPendingRetirements = false,
 ): Promise<SharedWorkspaceFilesMigration | undefined> {
   const reply = migrations
     ? {
@@ -124,16 +124,13 @@ export async function readSharedWorkspaceFilesMigration(
         {},
         {
           type: "sandboxRegistry.workspaceFilesMigrated",
-          input: { key: target.key, checkLegacyRuntimes },
+          input: { key: target.key, checkPendingRetirements },
         },
-        { context: captureOpenClawStateReadWorkerContext(), current: checkLegacyRuntimes },
+        { context: captureOpenClawStateReadWorkerContext(), current: checkPendingRetirements },
       );
   if (reply?.legacyRoots.length) {
     const readIdentity = createSandboxHostPathIdentityReader();
     for (const root of reply.legacyRoots) {
-      if (root === null) {
-        return undefined;
-      }
       const canonical = resolveSandboxHostPathViaExistingAncestor(root);
       if (
         (await isSandboxHostPathInside(target.rootDir, canonical, undefined, readIdentity)) ||
@@ -198,14 +195,19 @@ export async function readSharedWorkspaceMigrations(
 }
 
 export async function readRegistry(
-  options: { path?: string; env?: NodeJS.ProcessEnv; workspaceDir?: string } = {},
+  options: {
+    path?: string;
+    env?: NodeJS.ProcessEnv;
+    workspaceDir?: string;
+    current?: boolean;
+  } = {},
 ): Promise<SandboxRegistry> {
   const context = captureOpenClawStateReadWorkerContext(options);
   const install = captureSandboxRegistryFacts(context);
   const reply = await executeExistingOpenClawStateRead(
     options,
     { type: "sandboxRegistry.list", input: { workspaceDir: options.workspaceDir } },
-    { context },
+    { context, current: options.current },
   );
   if (!reply) {
     return { entries: [] };

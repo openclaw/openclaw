@@ -29,6 +29,7 @@ import {
   sameSandboxHostPath,
 } from "./host-paths.js";
 import { bindPodmanSandboxEngine, resolvePodmanSandboxRuntimeInfo } from "./podman-runtime.js";
+import { captureSandboxWorkspaceRuntimeAdmission } from "./registry-currentness.js";
 import {
   readBrowserRegistry,
   readRegistry,
@@ -244,6 +245,20 @@ export async function assertLegacySharedWorkspaceRetired(
   const requestedWorkspace = resolveSandboxHostPathViaExistingAncestor(
     params.workspaceDir ?? params.rootDir,
   );
+  const fileAdmission =
+    params.config &&
+    params.scopeKey === "shared" &&
+    params.cfg.workspaceAccess === "none" &&
+    params.workspaceDir &&
+    !params.pruneRuntime
+      ? captureSandboxWorkspaceRuntimeAdmission({
+          config: params.config,
+          cfg: params.cfg,
+          rootDir: canonicalRoot,
+          workspaceDir: requestedWorkspace,
+        })
+      : undefined;
+  fileAdmission?.clear();
   const ownerWorkspaceDir = params.ownerWorkspaceDir ?? params.workspaceDir;
   const ownerWorkspace =
     ownerWorkspaceDir === undefined
@@ -256,13 +271,18 @@ export async function assertLegacySharedWorkspaceRetired(
     (migration.kind === selectedRuntime.kind &&
       migration.containerName === selectedRuntime.entry.containerName &&
       migration.createdAtMs === selectedRuntime.entry.createdAtMs);
-  const pending = (await readSharedWorkspaceMigrations()).filter(isSelectedMigration);
-  const retained = (await readSharedWorkspaceMigrations(undefined, true)).filter(
+  const pending = (await readSharedWorkspaceMigrations(undefined, false, { current: true })).filter(
+    isSelectedMigration,
+  );
+  const retained = (await readSharedWorkspaceMigrations(undefined, true, { current: true })).filter(
     isSelectedMigration,
   );
   const registered: SharedWorkspaceRuntime[] = selectedRuntime
     ? [selectedRuntime]
-    : await Promise.all([readRegistry(), readBrowserRegistry()]).then(([containers, browsers]) => [
+    : await Promise.all([
+        readRegistry({ current: true }),
+        readBrowserRegistry({ current: true }),
+      ]).then(([containers, browsers]) => [
         ...containers.entries.map((entry) => ({ kind: "container" as const, entry })),
         ...browsers.entries.map((entry) => ({ kind: "browser" as const, entry })),
       ]);
@@ -305,6 +325,7 @@ export async function assertLegacySharedWorkspaceRetired(
         : bindPodmanSandboxEngine(await currentTarget("podman"));
     if ((await inventory.list(engine, probeSignal())).every(({ cutover }) => cutover)) {
       params.assertCurrent();
+      fileAdmission?.record();
       return undefined;
     }
   }
@@ -1032,5 +1053,6 @@ export async function assertLegacySharedWorkspaceRetired(
       new Error("The original runtime identity is unconfirmed."),
     );
   }
+  fileAdmission?.record();
   return selectedRuntimeId;
 }
