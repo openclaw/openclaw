@@ -494,7 +494,8 @@ export function ToolCardRow(props: ToolCardProps & { displayCard?: ToolCard }) {
         {
           "chat-tool-row--running": running(),
           "chat-tool-row--command": view().kind === "command",
-          "chat-tool-row--delivery": isDeliveryTool(display().name),
+          "chat-tool-row--delivery":
+            isDeliveryTool(display().name) || Boolean(operation()?.delivery),
           [`chat-tool-row--${linkedRow()}`]: Boolean(linkedRow()),
         },
       ]}
