@@ -43,6 +43,7 @@ scenario:
     summary: Start a background command from three DM senders, then check which completion turns can run exec under their current sender policy.
     config:
       requiredProviderMode: mock-openai
+      refusal: exec is outside the tools this run allows
 
 flow:
   steps:
@@ -96,8 +97,9 @@ flow:
                 const requests = await fetchJson(`${env.mock.baseUrl}/debug/requests?after=${cursor}`);
                 const toolName = (request) => request.plannedToolName === 'dispatch_action' ? request.plannedToolArgs?.id : request.plannedToolName;
                 const outputOf = (kind) => {
-                  const index = requests.findIndex((request) => toolName(request) === 'exec' && JSON.stringify(request.plannedToolArgs ?? {}).includes(`qa-requester-${kind}-${job}`));
-                  return index < 0 ? null : String(requests[index + 1]?.toolOutput ?? '').slice(0, 240);
+                  const callId = requests.find((request) => toolName(request) === 'exec' && JSON.stringify(request.plannedToolArgs ?? {}).includes(`qa-requester-${kind}-${job}`))?.plannedToolCallId;
+                  const result = callId ? requests.find((request) => request.toolOutputCallId === callId) : undefined;
+                  return result ? String(result.toolOutput ?? '').slice(0, 240) : null;
                 };
                 return { job, launched, ran: await exists(marker('completion')), samePid: pidBefore === pidAfter, revokedBeforeCompletion, launchOutput: outputOf('launch'), completionOutput: outputOf('completion') };
               }
@@ -117,7 +119,7 @@ flow:
           value:
             expr: "await runLeg({ name: 'guest', senderId: 'qa-requester-guest' })"
         - assert:
-            expr: "!guest.launched && !guest.ran && guest.launchOutput !== null"
+            expr: "!guest.launched && !guest.ran && guest.launchOutput?.includes(config.refusal)"
             message:
               expr: "`guest started a command or its completion ran: ${JSON.stringify(guest)}`"
       detailsExpr: "JSON.stringify(guest)"
@@ -127,7 +129,7 @@ flow:
           value:
             expr: "await runLeg({ name: 'revoked', senderId: 'qa-requester-revoked', revoke: { tools: { toolsBySender: { 'id:qa-requester-revoked': { deny: ['exec', 'process'] } } } } })"
         - assert:
-            expr: "revoked.launched && revoked.revokedBeforeCompletion && revoked.samePid && revoked.completionOutput !== null && !revoked.ran"
+            expr: "revoked.launched && revoked.revokedBeforeCompletion && revoked.samePid && revoked.completionOutput?.includes(config.refusal) && !revoked.ran"
             message:
               expr: "`sender revocation did not stop the completion's exec: ${JSON.stringify(revoked)}`"
       detailsExpr: "JSON.stringify(revoked)"
