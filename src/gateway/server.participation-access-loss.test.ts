@@ -976,9 +976,12 @@ it("stops a worker, a woken turn and an automation running with a lowered person
   );
 });
 
-it.skipIf(process.platform === "win32")(
-  "says that a waiting command result was held back when its requester loses access",
-  async ({ signal }) => {
+it.skipIf(process.platform === "win32").for([
+  { moment: "right after the command finished", queued: false },
+  { moment: "while the result waits in a busy chat", queued: true },
+])(
+  "says that a waiting command result was held back when its requester loses access $moment",
+  async ({ queued }, { signal }) => {
     await withInvitedGuestGateway(
       signal,
       async (fixture) => {
@@ -1028,7 +1031,15 @@ it.skipIf(process.platform === "win32")(
           ).items.map(({ state, endCause }) => ({ state, endCause }));
         try {
           writeFileSync(release, "");
-          await until(() => getFollowupQueueDepth(sessionKey) === 1, "the result to wait");
+          if (queued) {
+            await until(() => getFollowupQueueDepth(sessionKey) === 1, "the result to wait");
+          } else {
+            await vi.waitFor(
+              async () =>
+                expect(await results()).toEqual([{ state: "queued", endCause: undefined }]),
+              { timeout: 10_000, interval: 10 },
+            );
+          }
           await fixture.sender.request(
             "users.setRole",
             { profileId: fixture.carol.id, role: "guest" },

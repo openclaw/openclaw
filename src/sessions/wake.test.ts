@@ -253,15 +253,24 @@ test("Stop finds a waiting result whose process record is gone", async () => {
 test.each([
   { first: "a Stop", reasons: [undefined, "authority-revoked"], cause: "user-stop" },
   { first: "lost access", reasons: ["authority-revoked", undefined], cause: "revoked" },
-] as const)("$first decides why a result ends when both come together", async (stop) => {
+  {
+    first: "lost access, with its notice taken back,",
+    reasons: ["authority-revoked", undefined],
+    cause: "revoked",
+    takenBack: true,
+  },
+])("$first decides why a result ends when both come together", async (stop) => {
   const request = createExecRequestOwner({ runId: "first", agentId: "main", sessionKey });
   const result = owed("a", { request });
   const stops = stop.reasons.map((reason) => ({
-    reason: reason && createAgentRunDirectAbortError(reason),
+    reason: reason ? createAgentRunDirectAbortError("authority-revoked") : undefined,
     commands: captureExecRequestCancellation({ agentId: "main", sessionKey }),
   }));
   for (const { reason, commands } of stops) {
     commands.cancel(undefined, reason);
+  }
+  if (stop.takenBack) {
+    expect(result.withdraw()).toBe(true);
   }
   await Promise.all(stops.map(({ commands }) => commands.settle()));
   await vi.advanceTimersByTimeAsync(2_000);

@@ -421,7 +421,7 @@ function withdraw(waiting: Waiting[], part: Part): boolean {
   if (item.taken) {
     return item.cancelTurn?.() ?? true;
   }
-  void end(waiting, item, "user-stop").catch((error: unknown) => {
+  void end(waiting, item, stopCause(ownersOf(item))).catch((error: unknown) => {
     log.warn(`result ${item.owed.id} could not be withdrawn yet (${formatErrorMessage(error)})`);
   });
   return true;
