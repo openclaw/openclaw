@@ -798,6 +798,45 @@ struct TalkModeManagerTests {
         #expect(manager.watchPresentation == .phase)
     }
 
+    @Test func `realtime status waits for an audio interruption to end`() {
+        let manager = TalkModeManager(allowSimulatorCapture: true)
+        manager._test_handleRealtimeRelayStatus("Thinking…")
+
+        manager.handleRealtimeRelayInterruption(true)
+        manager._test_handleRealtimeRelayStatus("Realtime provider error.", interrupted: true)
+        manager._test_handleRealtimeRelayStatus("Listening (Realtime)", interrupted: true)
+        #expect(manager.phase == .connecting)
+        #expect(!manager.isListening)
+
+        manager.handleRealtimeRelayInterruption(false)
+        #expect(manager.phase == .listening)
+        #expect(manager.isListening)
+    }
+
+    @Test func `reply playback state survives an audio interruption`() {
+        let manager = TalkModeManager(allowSimulatorCapture: true)
+        manager._test_handleRealtimeRelayStatus("Thinking…")
+
+        manager.handleRealtimeRelayInterruption(true)
+        manager.handleRealtimeRelaySpeaking(true, interrupted: true)
+        #expect(manager.phase == .connecting)
+        #expect(!manager.isSpeaking)
+
+        manager.handleRealtimeRelayInterruption(false)
+        #expect(manager.phase == .speaking)
+        #expect(manager.isSpeaking)
+
+        manager._test_handleRealtimeRelayStatus("Listening (Realtime)")
+        manager.handleRealtimeRelayInterruption(true)
+        #expect(!manager.isSpeaking)
+        manager.handleRealtimeRelayInterruption(false)
+        #expect(manager.phase == .listening)
+        #expect(manager.isSpeaking)
+
+        manager.handleRealtimeRelaySpeaking(false, interrupted: false)
+        #expect(!manager.isSpeaking)
+    }
+
     @Test func `realtime input loss notices keep the call listening`() {
         let manager = TalkModeManager(allowSimulatorCapture: true)
 
