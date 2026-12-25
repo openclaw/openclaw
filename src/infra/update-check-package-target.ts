@@ -91,16 +91,13 @@ async function resolveLauncherNpmCli(
       killProcessTree: true,
     }).catch(() => undefined);
     if (
-      !result ||
-      result.killed ||
-      Boolean(result.signal) ||
-      result.termination === "timeout" ||
-      result.termination === "no-output-timeout" ||
-      result.termination === "signal"
+      result?.code === 0 &&
+      !result.killed &&
+      !result.signal &&
+      result.termination !== "timeout" &&
+      result.termination !== "no-output-timeout" &&
+      result.termination !== "signal"
     ) {
-      return undefined;
-    }
-    if (result.code === 0) {
       const prefix = result.stdout
         .split(/\r?\n/u)
         .map((line) => line.trim())
@@ -115,6 +112,14 @@ async function resolveLauncherNpmCli(
   }
   const cli = path.join(cliDir, "npm-cli.js");
   return fs.existsSync(cli) ? cli : undefined;
+}
+
+function isStockNpmLauncher(npmCommand: string): boolean {
+  try {
+    return fs.readFileSync(npmCommand, "utf8").toLowerCase().includes("npm-prefix.js");
+  } catch {
+    return false;
+  }
 }
 
 function resolveLauncherNode(node: string, npmCommand: string): string {
@@ -134,7 +139,7 @@ async function resolveDirectNpmCommand(
   if (basename === "npm-cli.js") {
     return fs.existsSync(npmCommand) ? [node, npmCommand] : undefined;
   }
-  if (basename !== "npm.cmd") {
+  if (basename !== "npm.cmd" || !isStockNpmLauncher(npmCommand)) {
     return undefined;
   }
   const launcherNode = resolveLauncherNode(node, npmCommand);

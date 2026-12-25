@@ -35,6 +35,9 @@ const extendedStable = (
   options: Partial<Parameters<typeof resolveExtendedStablePackage>[0]> = {},
 ) => resolveExtendedStablePackage({ installKind: "package", timeoutMs: 1000, ...options });
 const commandResult = (value: unknown) => ({ stdout: JSON.stringify(value), stderr: "", code: 0 });
+const nodeRunnerFixtureUnsupported = process.platform !== "win32" || Boolean(process.versions.bun);
+const STOCK_NPM_CMD =
+  '@ECHO OFF\r\nSET "NPM_PREFIX_JS=%~dp0\\node_modules\\npm\\bin\\npm-prefix.js"\r\n"%NODE_EXE%" "%NPM_CLI_JS%" %*\r\n';
 const legacySchemaVersions = { state: 1, agent: 1 };
 const packageMetadata = (version: string, node = ">=22.19.0") => ({
   version,
@@ -443,33 +446,36 @@ it("forwards the caller signal to the npm metadata command", async () => {
   expect(signals).toEqual([controller.signal]);
 });
 
-it("uses the npm executable beside Node when PATH omits its directory", async () => {
-  await withTestDir({ prefix: "openclaw-update-check-node-npm-" }, async (root) => {
-    const nodeDir = path.join(root, "node");
-    const node = path.join(nodeDir, process.platform === "win32" ? "node.exe" : "node");
-    const npmName = process.platform === "win32" ? "npm.cmd" : "npm";
-    await fs.mkdir(nodeDir);
-    await fs.writeFile(node, "");
-    await fs.writeFile(path.join(nodeDir, npmName), "", { mode: 0o755 });
-    const calls: string[][] = [];
-    vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (argv) => {
-      calls.push(argv);
-      return { stdout: JSON.stringify({ version: "2026.12.21" }), stderr: "", code: 0 } as never;
+it.skipIf(Boolean(process.versions.bun))(
+  "uses the npm executable beside Node when PATH omits its directory",
+  async () => {
+    await withTestDir({ prefix: "openclaw-update-check-node-npm-" }, async (root) => {
+      const nodeDir = path.join(root, "node");
+      const node = path.join(nodeDir, process.platform === "win32" ? "node.exe" : "node");
+      const npmName = process.platform === "win32" ? "npm.cmd" : "npm";
+      await fs.mkdir(nodeDir);
+      await fs.writeFile(node, "");
+      await fs.writeFile(path.join(nodeDir, npmName), "", { mode: 0o755 });
+      const calls: string[][] = [];
+      vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (argv) => {
+        calls.push(argv);
+        return { stdout: JSON.stringify({ version: "2026.12.21" }), stderr: "", code: 0 } as never;
+      });
+
+      const runner = createNpmMetadataCommandRunner({
+        node,
+        env: { PATH: path.join(root, "empty"), PATHEXT: ".CMD" },
+      });
+
+      expect(runner).toBeTypeOf("function");
+      assert(runner);
+      await runner(["npm", "view", "openclaw@latest"], { timeoutMs: 1000 });
+      expect(calls[0]?.[0]).toBe(path.join(nodeDir, npmName));
     });
+  },
+);
 
-    const runner = createNpmMetadataCommandRunner({
-      node,
-      env: { PATH: path.join(root, "empty"), PATHEXT: ".CMD" },
-    });
-
-    expect(runner).toBeTypeOf("function");
-    assert(runner);
-    await runner(["npm", "view", "openclaw@latest"], { timeoutMs: 1000 });
-    expect(calls[0]?.[0]).toBe(path.join(nodeDir, npmName));
-  });
-});
-
-it.skipIf(process.platform !== "win32")(
+it.skipIf(nodeRunnerFixtureUnsupported)(
   "finds npm in a quoted Windows PATH entry for discovery",
   async () => {
     await withTestDir({ prefix: "openclaw-update-check-npm-quoted-" }, async (root) => {
@@ -499,7 +505,7 @@ it.skipIf(process.platform !== "win32")(
   },
 );
 
-it.skipIf(process.platform !== "win32")(
+it.skipIf(nodeRunnerFixtureUnsupported)(
   "uses the npm CLI selected by the Windows npm.cmd prefix launcher",
   async () => {
     await withTestDir({ prefix: "openclaw-update-check-npm-prefix-" }, async (root) => {
@@ -515,7 +521,7 @@ it.skipIf(process.platform !== "win32")(
       await fs.mkdir(path.dirname(adjacentCli), { recursive: true });
       await fs.mkdir(path.dirname(prefixCli), { recursive: true });
       await fs.writeFile(node, "");
-      await fs.writeFile(npmCmd, "");
+      await fs.writeFile(npmCmd, STOCK_NPM_CMD);
       await fs.writeFile(
         prefixScript,
         `process.stdout.write(${JSON.stringify(prefix)} + "\\n");\n`,
@@ -557,7 +563,7 @@ it.skipIf(process.platform !== "win32")(
   },
 );
 
-it.skipIf(process.platform !== "win32")(
+it.skipIf(nodeRunnerFixtureUnsupported)(
   "uses the Node executable beside a selected Windows npm.cmd",
   async () => {
     await withTestDir({ prefix: "openclaw-update-check-npm-launcher-node-" }, async (root) => {
@@ -574,7 +580,7 @@ it.skipIf(process.platform !== "win32")(
       await fs.mkdir(path.dirname(prefixCli), { recursive: true });
       await fs.writeFile(gatewayNode, "");
       await fs.writeFile(launcherNode, "");
-      await fs.writeFile(npmCmd, "");
+      await fs.writeFile(npmCmd, STOCK_NPM_CMD);
       await fs.writeFile(prefixScript, "");
       await fs.writeFile(prefixCli, "");
       const calls: string[][] = [];
@@ -606,8 +612,8 @@ it.skipIf(process.platform !== "win32")(
   },
 );
 
-it.skipIf(process.platform !== "win32")(
-  "falls back to the npm.cmd launcher when the prefix probe times out",
+it.skipIf(nodeRunnerFixtureUnsupported)(
+  "keeps the stock npm.cmd launcher on its direct Node CLI when the prefix probe times out",
   async () => {
     await withTestDir({ prefix: "openclaw-update-check-npm-probe-timeout-" }, async (root) => {
       const npmDir = path.join(root, "stock npm");
@@ -617,7 +623,7 @@ it.skipIf(process.platform !== "win32")(
       const prefixScript = path.join(npmDir, "node_modules", "npm", "bin", "npm-prefix.js");
       await fs.mkdir(path.dirname(prefixScript), { recursive: true });
       await fs.writeFile(launcherNode, "");
-      await fs.writeFile(npmCmd, "");
+      await fs.writeFile(npmCmd, STOCK_NPM_CMD);
       await fs.writeFile(prefixScript, "");
       await fs.writeFile(adjacentCli, "");
       const calls: string[][] = [];
@@ -644,13 +650,62 @@ it.skipIf(process.platform !== "win32")(
       await runner(["npm", "view", "openclaw@latest"], { timeoutMs: 1000 });
       expect(calls).toEqual([
         [launcherNode, prefixScript],
-        [npmCmd, "view", "openclaw@latest"],
+        [launcherNode, adjacentCli, "view", "openclaw@latest"],
       ]);
     });
   },
 );
 
-it.skipIf(process.platform !== "win32")(
+it.skipIf(nodeRunnerFixtureUnsupported)(
+  "keeps a generated Windows npm.cmd shim on its own selected CLI",
+  async () => {
+    await withTestDir({ prefix: "openclaw-update-check-npm-shim-" }, async (root) => {
+      const nodeDir = path.join(root, "node");
+      const node = path.join(nodeDir, "node.exe");
+      const shimDir = path.join(root, "prefix A");
+      const npmCmd = path.join(shimDir, "npm.cmd");
+      const shimCli = path.join(shimDir, "node_modules", "npm", "bin", "npm-cli.js");
+      const prefixScript = path.join(shimDir, "node_modules", "npm", "bin", "npm-prefix.js");
+      const prefix = path.join(root, "prefix B");
+      const prefixCli = path.join(prefix, "node_modules", "npm", "bin", "npm-cli.js");
+      const generatedShim =
+        '@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n"%dp0%\\node.exe" "%dp0%\\node_modules\\npm\\bin\\npm-cli.js" %*\r\n';
+      await fs.mkdir(nodeDir, { recursive: true });
+      await fs.mkdir(path.dirname(shimCli), { recursive: true });
+      await fs.mkdir(path.dirname(prefixCli), { recursive: true });
+      await fs.writeFile(node, "");
+      await fs.writeFile(npmCmd, generatedShim);
+      await fs.writeFile(shimCli, "");
+      await fs.writeFile(
+        prefixScript,
+        `process.stdout.write(${JSON.stringify(prefix)} + "\\n");\n`,
+      );
+      await fs.writeFile(prefixCli, "");
+      const probeCalls: string[][] = [];
+      const viewCalls: string[][] = [];
+      vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (argv) => {
+        if (argv[1] === prefixScript) {
+          probeCalls.push(argv);
+          return { stdout: `${prefix}\n`, stderr: "", code: 0 } as never;
+        }
+        viewCalls.push(argv);
+        return { stdout: JSON.stringify({ version: "2026.12.21" }), stderr: "", code: 0 } as never;
+      });
+
+      const runner = createNpmMetadataCommandRunner({
+        node,
+        env: { PATH: shimDir, PATHEXT: ".EXE;.CMD" },
+      });
+
+      assert(runner);
+      await runner(["npm", "view", "openclaw@latest"], { timeoutMs: 1000 });
+      expect(probeCalls).toEqual([]);
+      expect(viewCalls).toEqual([[npmCmd, "view", "openclaw@latest"]]);
+    });
+  },
+);
+
+it.skipIf(nodeRunnerFixtureUnsupported)(
   "keeps the selected PATH npm executable when Node also bundles an npm CLI",
   async () => {
     await withTestDir({ prefix: "openclaw-update-check-npm-exe-" }, async (root) => {
@@ -682,7 +737,7 @@ it.skipIf(process.platform !== "win32")(
   },
 );
 
-it.skipIf(process.platform !== "win32")(
+it.skipIf(nodeRunnerFixtureUnsupported)(
   "probes the Windows npm launcher once through the caller's command budget",
   async () => {
     await withTestDir({ prefix: "openclaw-update-check-npm-prefix-budget-" }, async (root) => {
@@ -697,7 +752,7 @@ it.skipIf(process.platform !== "win32")(
       await fs.mkdir(path.dirname(prefixScript), { recursive: true });
       await fs.mkdir(path.dirname(prefixCli), { recursive: true });
       await fs.writeFile(node, "");
-      await fs.writeFile(npmCmd, "");
+      await fs.writeFile(npmCmd, STOCK_NPM_CMD);
       await fs.writeFile(prefixScript, "");
       await fs.writeFile(prefixCli, "");
       const probeOptions: Array<Record<string, unknown>> = [];
@@ -751,7 +806,7 @@ it.skipIf(process.platform !== "win32")(
   },
 );
 
-it.skipIf(process.platform !== "win32")(
+it.skipIf(nodeRunnerFixtureUnsupported)(
   "launches npm through the selected Node when the install path has a shell metacharacter",
   async () => {
     await withTestDir({ prefix: "openclaw-update-check-npm-ampersand-" }, async (root) => {
@@ -761,7 +816,7 @@ it.skipIf(process.platform !== "win32")(
       const cli = path.join(nodeDir, "node_modules", "npm", "bin", "npm-cli.js");
       await fs.mkdir(path.dirname(cli), { recursive: true });
       await fs.writeFile(node, "");
-      await fs.writeFile(npmCmd, "");
+      await fs.writeFile(npmCmd, STOCK_NPM_CMD);
       await fs.writeFile(cli, "");
       const calls: string[][] = [];
       vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (argv) => {
