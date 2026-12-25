@@ -123,7 +123,7 @@ openclaw models list --agent <agentId> --refresh
 
 The command reads the catalog of the running local Gateway or the selected remote Gateway. If no local Gateway is running, it says so and shows the local cached catalog. If the selected Gateway rejects the connection or cannot be reached, the command fails with that error and shows no cached models. If the Gateway does not support `published-model-catalog`, update or restart it.
 
-Without `--refresh` you see saved results, which the Gateway refreshes in the background when they expire. If a refresh fails, the saved models stay listed and the command warns you.
+Without `--refresh` you see saved results, which the Gateway refreshes in the background when they expire. With `--refresh`, the command waits for providers to answer, for up to 210 seconds. If a refresh fails or takes longer, the command warns you and lists the saved models. If the Gateway cannot return those either, the command fails with the refresh error.
 
 Before you use a new model with `openclaw agent --local`, run `openclaw models list --refresh --provider <id>`.
 
@@ -198,11 +198,11 @@ A scan with live checks writes config, even without `--set-default` and even wit
 
 ```bash
 openclaw models aliases list [--json] [--plain]
-openclaw models aliases add <alias> <model-or-alias>
-openclaw models aliases remove <alias>
+openclaw models aliases add <alias> <model-or-alias> [--json]
+openclaw models aliases remove <alias> [--json]
 ```
 
-Aliases are stored as `agents.defaults.models.<key>.alias`. Each model has one alias; adding another replaces it. Aliases do not restrict or allow models.
+Each model has one alias at `agents.defaults.models.<key>.alias`. Adding another replaces it. Aliases do not control model access.
 
 ## Fallbacks
 

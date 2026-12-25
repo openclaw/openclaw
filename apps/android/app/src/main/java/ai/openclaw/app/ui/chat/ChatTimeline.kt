@@ -624,7 +624,7 @@ private fun projectTranscriptToolActivity(messages: List<ChatMessage>): List<Tra
       calls.clear()
       turnRunId = null
     }
-    if (message.transcriptMarker == null && message.role.equals("user", ignoreCase = true)) {
+    if (message.transcriptMarker == null && message.startsUserTurn()) {
       val continuesRun = turnRunId != null && message.steerTargetRunId == turnRunId
       if (!continuesRun) {
         // Known runs can finish after a newer prompt. Only unattributed calls are
@@ -715,7 +715,11 @@ private fun coalesceToolActivity(
   return merged.values.toList()
 }
 
-private fun ChatMessage.startsToolScope(): Boolean = role.equals("user", ignoreCase = true) || turnBoundary || isForwardedBoundary() || transcriptMarker != null
+private fun ChatMessage.startsUserTurn(): Boolean =
+  role.equals("user", ignoreCase = true) &&
+    (content.isEmpty() || content.any { it.toolActivity == null || !it.type.equals("toolResult", ignoreCase = true) })
+
+private fun ChatMessage.startsToolScope(): Boolean = startsUserTurn() || turnBoundary || isForwardedBoundary() || transcriptMarker != null
 
 internal fun ChatMessage.toolScopeKey(): String = idempotencyKey ?: entryId ?: id
 

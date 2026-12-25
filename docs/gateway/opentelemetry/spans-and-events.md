@@ -18,11 +18,12 @@ Attributes marked "optional" are missing when unknown. Content attributes appear
   - `openclaw.gateway.rpc.method`, `openclaw.gateway.rpc.phase`, `openclaw.gateway.rpc.outcome`
   - Handler spans add `openclaw.gateway.rpc.admission_ms`. Dispatch spans add `openclaw.gateway.rpc.response`.
   - `chat.history` handler spans add optional `openclaw.gateway.rpc.reply_type` (`page`, `delta`, `reset` or `error`) and `openclaw.gateway.rpc.reply_bytes`
-  - The dispatch span covers the whole request and is the parent of its phase and SQLite spans.
+  - The dispatch span covers the whole request and is the parent of its phase and database spans.
 - `openclaw.diagnostic.phase`
   - `openclaw.phase` (for example `chat.send.persist`), optional `openclaw.phase.cpu_*`, and `openclaw.phase.detail.*`
   - `chat.send` phases carry `openclaw.phase.detail.stage`: `request`, `startup`, `steer` or `queued`. The last three belong to the run's trace.
-  - `session.history.wait_before`, `session.history.read` and `session.history.wait_after` split a traced history read into the wait for the worker, the worker's own time and the wait for the Gateway to pick up the result. `openclaw.phase.detail.read` is `rpc` (a page), `delta` (changes since the last read) or `transcript-binding` (the ownership check before an older page). `openclaw.phase.detail.outcome` is `ok`, `error` or `unanswered`; an unanswered read has only the `wait_before` span.
+  - `session.history.wait_before`, `session.history.read` and `session.history.wait_after` split a traced history read into the wait for the worker, the worker's own time and the wait for the Gateway to pick up the result. `openclaw.phase.detail.read` identifies the read, for example `rpc` (a page), `delta` (changes since the last read) or `transcript-binding` (the ownership check before an older page). `openclaw.phase.detail.outcome` is `ok`, `error` or `unanswered`; an unanswered read has only the `wait_before` span.
+  - For a persisted `progressCard.get` read, `openclaw.phase.detail.read` is `session-progress-card`. For `chat.history`, `pending-input` identifies the pending list and `pending-input-receipts` identifies the separate receipt lookup when the client sends `inputRunIds`.
   - `openclaw.phase.detail.intervalsTruncated=true` marks one total span for a phase that ran too many times to export each
   - `gateway.startup`: one per Gateway start, with `openclaw.phase.detail.restartKind` (`first_start`, `crash`, `update`, `config` or `manual`), `previousExit` and `restartReason` (same prefix). The Gateway log has the same facts in `gateway boot: kind=… previousExit=… reason=…`.
   - `gateway.plugin_reload`: one per plugin hot reload, with `trigger`, `outcome`, `pluginIds`, `generation` and `interruptedCalls` under the same prefix. `gateway.plugin_reload.interrupted_call` marks a plugin call that the reload stopped.
@@ -31,6 +32,22 @@ Attributes marked "optional" are missing when unknown. Content attributes appear
   - Times in milliseconds: `openclaw.sqlite.queue_wait_ms`, `delivery_ms`, `admission_wait_ms`, `lock_wait_ms`, `execute_ms`, `commit_ms`, `native_commit_ms`, `wal_checkpoint_ms`, `wal_checkpoint_overlap_ms`
   - `openclaw.sqlite.lock_holder_operation` names the operation this request waited for
   - Requests shorter than 1 ms are not exported. SQL text is never exported.
+- `openclaw.postgresql.request`
+  - `db.system.name` is `postgresql`. The same `openclaw.sqlite.*` attributes describe the shared store worker. Requests with traced queries include sub-millisecond calls. A failed request has error status even if the connection failed before the first query. A successful retry keeps the failed attempt on its own statement span. Session database reads use the `history-page` request class. To identify the operation, find the `openclaw.diagnostic.phase` span with `openclaw.phase=session.history.read` in the same trace. That span carries `openclaw.phase.detail.read`, not the PostgreSQL request span. When callers share a queued read, only the first sampled caller gets its query spans. Shared-state reads, such as `voicewake.get`, use the `state-read` request class and `state.read` phase.
+  - Each store query has a client span with `db.system.name`, `db.operation.name` and `db.query.summary`. The summary combines the operation and store family, for example `SELECT agent`. For a batch, durations measure the intervals between command completions reaching the client, not server execution time. Neither SQL text nor parameter values are exported, even with content capture on. A worker request keeps up to 1,024 queries. The diagnostics queue and open RPCs share a limit of 8,192 pending queries so the exporter can send the RPC span first. A request with no queries uses one slot. If a batch does not fit, the queue keeps only its counts and failure status for the RPC. `openclaw.postgresql.statements_dropped` on a database request counts queries omitted by the worker. On the RPC, it counts queries from entire batches that did not fit, including their worker omissions. The RPC also counts omitted requests in `openclaw.postgresql.requests_dropped` and the failed subset in `openclaw.postgresql.failed_requests_dropped`, even if no query ran. These counts exclude losses inside the OpenTelemetry SDK.
+
+To match a slow query to a trace, set `diagnostics.otel.postgresTraceComment: true`. Sampled store queries then start with a `traceparent` comment identifying the enclosing RPC or run span. The comment exposes trace identifiers to database readers and bypasses prepared statement reuse for these queries. Leave it off (the default) to keep reuse.
+
+While a query is running, read the [store session name](/gateway/postgresql#observe-database-work) and trace ID together without returning the SQL text:
+
+```sql
+SELECT pid, application_name,
+       substring(query FROM '^/[*]traceparent=''00-([0-9a-f]{32})-') AS trace_id
+FROM pg_stat_activity
+WHERE state = 'active' AND query LIKE '/*traceparent=%';
+```
+
+`pid` identifies the PostgreSQL backend. In a default name such as `openclaw:agent:4242`, `4242` is the Gateway process ID. Search your trace viewer for `trace_id` to find the request. For completed queries, use PostgreSQL statement logs. `pg_stat_statements` groups executions by query shape, so its representative text is not a per-execution record.
 
 ### Agent and model spans
 

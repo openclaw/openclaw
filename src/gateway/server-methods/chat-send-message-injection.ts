@@ -100,6 +100,7 @@ export async function prepareChatSendSteerDocumentContext(input: {
 
 export function createChatSendMessageInjectionStarter(params: {
   target: ReplyMessageInjectionTarget | undefined;
+  finishDecision?: () => void;
   sourceRef: RpcSourceRef;
   abortSignal: AbortSignal;
   request: Pick<
@@ -158,7 +159,14 @@ export function createChatSendMessageInjectionStarter(params: {
       return followup ? start(assertCurrent, target, followup) : undefined;
     },
   };
-  return start;
+  const { finishDecision } = params;
+  return finishDecision
+    ? () => {
+        const starting = start();
+        void starting.then((attempt) => attempt?.acceptance).then(finishDecision, finishDecision);
+        return starting;
+      }
+    : start;
 
   function start(
     assertRetryCurrent: () => void,

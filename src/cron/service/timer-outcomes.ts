@@ -91,7 +91,10 @@ export function applyJobResult(
   state: CronJobPolicyContext,
   job: CronStoredJob,
   result: CronJobRunResult &
-    Pick<CronRunFinalizationOutcome, "errorReason" | "hasNoticeOverflow" | "onceDisarmBlocked">,
+    Pick<
+      CronRunFinalizationOutcome,
+      "errorReason" | "hasNoticeOverflow" | "onceDisarmBlocked" | "triggerEval"
+    >,
   opts: {
     eventPlan?: CronRunEventPlan;
     primaryDelivery?: CronFailureNotificationDelivery;
@@ -219,7 +222,12 @@ export function applyJobResult(
       return undefined;
     }
   };
-  const alertConfig = resolveFailureAlert(state, job, result.delivery?.resolved);
+  const alertConfig = resolveFailureAlert(
+    state,
+    job,
+    result.delivery?.resolved,
+    result.triggerEval?.fired !== false,
+  );
   if (result.status === "error") {
     if (runFailed) {
       job.state.consecutiveErrors = previousConsecutiveErrors + 1;

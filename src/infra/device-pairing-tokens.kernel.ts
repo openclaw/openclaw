@@ -94,6 +94,7 @@ export function ensureDeviceTokenInWorker(params: {
       return { value: reusable };
     }
     if (existing?.person && params.person?.authPolicy.authMethod === "trusted-proxy") {
+      const { generation, authMethod, grantGeneration } = params.person.authPolicy;
       const renewed: DeviceAuthToken = {
         ...existing,
         issuer: params.issuer,
@@ -101,7 +102,11 @@ export function ensureDeviceTokenInWorker(params: {
           ...existing.person,
           authPolicy: {
             ...existing.person.authPolicy,
-            generation: params.person.authPolicy.generation,
+            generation,
+            ...(existing.person.authPolicy.authMethod === "bootstrap-token" && {
+              authMethod,
+              grantGeneration,
+            }),
           },
         },
       };

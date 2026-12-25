@@ -450,7 +450,7 @@ try {
                 sandbox,
                 sessionAgentId: "main",
                 includeCodeModeSkills: true,
-                applySkillEnvironment: false,
+                resolveSkillEnvironment: false,
               }),
             );
             skillsSnapshot = skills.skillsSnapshotForRun;
@@ -549,7 +549,6 @@ try {
         await bundle?.bundleMcpRuntime?.dispose();
         await bundle?.bundleLspRuntime?.dispose();
         await base?.releaseTools("complete");
-        skills?.restoreSkillEnv();
         admission.close();
         clearAgentRunContext(runId);
         replyOperation.complete();

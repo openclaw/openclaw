@@ -629,6 +629,7 @@ describe("Slack live QA runtime helpers", () => {
 function nativeDataRun(kind: "chart" | "table") {
   const run = replyRun(`slack-${kind}-presentation-native`, "U_SUT");
   assert(run.captureBeforeReply, `missing Slack native ${kind} scenario verifier`);
+  expect(run.input).toContain('"final":false');
   const summary = run.input.match(
     new RegExp(`SLACK_QA_${kind.toUpperCase()}_SUMMARY_[A-Z0-9]+`, "u"),
   )?.[0];

@@ -16,7 +16,7 @@ Each agent has its own:
 
 - **Workspace**: files, `AGENTS.md`/`SOUL.md`/`USER.md`, and local notes.
 - **State directory** (`agentDir`): accounts (auth profiles) and models.
-- **Sessions**: chat history in `<agentDir>/openclaw-agent.sqlite`.
+- **Sessions**: chat history in `~/.openclaw/agents/<agentId>/agent/openclaw-agent.sqlite`. A custom `agentDir` does not move it.
 
 <Warning>
 - Never share an `agentDir` between agents. Their accounts and sessions collide.
@@ -38,7 +38,7 @@ Each agent has its own:
 | Default agent's workspace        | `<stateDir>/workspace` (`~/.openclaw-<profile>/workspace` for a named profile)         | `agents.entries.*.workspace`, then `agents.defaults.workspace`, or `OPENCLAW_WORKSPACE_DIR` |
 | Other agents' workspace          | `<stateDir>/workspace-<agentId>` (or `<agents.defaults.workspace>/<agentId>` when set) | `agents.entries.*.workspace`                                                                |
 | Agent dir                        | `~/.openclaw/agents/<agentId>/agent`                                                   | `agents.entries.*.agentDir`                                                                 |
-| Sessions and transcripts         | `<agentDir>/openclaw-agent.sqlite`                                                     | `agents.entries.*.agentDir`                                                                 |
+| Sessions and transcripts         | `~/.openclaw/agents/<agentId>/agent/openclaw-agent.sqlite`                             | `session.store`                                                                             |
 | Legacy/archive session artifacts | `~/.openclaw/agents/<agentId>/sessions`                                                | —                                                                                           |
 
 ### Single-agent mode (default)

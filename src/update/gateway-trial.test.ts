@@ -3,18 +3,27 @@ import { once } from "node:events";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   GatewayProtocolRequestError,
   retainGatewayResponsePayload,
 } from "../../packages/gateway-client/src/protocol-request.js";
 import { PLUGIN_CAPABILITY_CONSENT_REQUIRED } from "../../packages/gateway-protocol/src/capability-consent-error-details.js";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  nextEventLoopTurn,
+  withinTest,
+} from "../../test/helpers/promise.js";
 import type * as PluginLifecycleClient from "../cli/plugins-lifecycle-client.js";
 import { resolvePluginBatchReload } from "../cli/plugins-lifecycle-client.js";
 import { collectPluginReloadTargets } from "../cli/update-cli/update-command-plugin-records.js";
 import { createPostCorePluginUpdateResult } from "../cli/update-cli/update-command-plugins-internals.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/config.js";
+import {
+  loadTranscriptEvents,
+  upsertSessionEntryCore,
+} from "../config/sessions/session-accessor.js";
 import { GATEWAY_SERVICE_SELECTOR_ENV_KEYS } from "../daemon/constants.js";
 import * as daemonService from "../daemon/service.js";
 import { createMockGatewayService } from "../daemon/service.test-helpers.js";
@@ -22,12 +31,13 @@ import {
   createGatewayReadyAnnouncer,
   logGatewayReady,
 } from "../gateway/server-startup-readiness.js";
+import { createReadinessChecker } from "../gateway/server/readiness.js";
 import { createPreparedReadinessFixture } from "../gateway/server/readiness.test-support.js";
 import {
   checkGatewayInstallationReplacement,
   registerGatewayInstallationReplacementHandler,
 } from "../gateway/stale-install.js";
-import type * as UpdateNotices from "../gateway/update-run-notice.runtime.js";
+import * as UpdateNotices from "../gateway/update-run-notice.runtime.js";
 import * as watcherModule from "../gateway/update-run-watcher.js";
 import * as windowsBoot from "../gateway/windows-boot-plugin-command.js";
 import * as resourceProfile from "../infra/gateway-resource-profile.js";
@@ -85,6 +95,15 @@ import {
 const notices = vi.hoisted(() => [] as Array<{ runId: string; kind: string; status: string }>);
 const backgroundWork = vi.hoisted(() => [] as Promise<void>[]);
 const maintenanceWarning = vi.hoisted(() => vi.fn<(message: string) => void>());
+const installGatewayTerminalCli = vi.hoisted(() =>
+  vi.fn<typeof import("../daemon/terminal-cli.js").installGatewayTerminalCli>(async () => {}),
+);
+
+// mock-isolation: Readiness fixtures must not publish host launchers or change host PATH.
+vi.mock("../daemon/terminal-cli.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../daemon/terminal-cli.js")>()),
+  installGatewayTerminalCli,
+}));
 
 // mock-isolation: Boot maintenance must not initialize the Git checkout preparation path.
 vi.mock("./prepare-git.js", () => {
@@ -224,10 +243,10 @@ afterEach(async () => {
   }
 });
 
-async function bootReady(): Promise<void> {
+async function bootReady(getReadiness = createPreparedReadinessFixture()): Promise<void> {
   const dispose = registerGatewayInstallationReplacementHandler(() => {});
   await logGatewayReady({
-    getReadiness: createPreparedReadinessFixture(),
+    getReadiness,
     log: { info: vi.fn() },
   }).finally(dispose);
 }
@@ -622,15 +641,28 @@ it("lets a launcher child exit naturally while its IPC peer remains connected", 
   }
 }, 15_000);
 
-it.each([
+it.for([
   ["succeeded", undefined],
   ["rolled-back", undefined],
   ["rolled-back", false],
   ["rolled-back", true],
 ] as const)(
   "settles a %s activation run at readiness (already settled: %s)",
-  async (status, reported) => {
+  async ([status, reported], { signal }) => {
     await useState("openclaw-trial-");
+    const serviceCommand = {
+      programArguments: [
+        process.execPath,
+        path.join(resolvePrefix(), "openclaw-launcher.mjs"),
+        "gateway",
+      ],
+      environment: { OPENCLAW_PROFILE: "work" },
+    };
+    if (process.platform === "win32") {
+      vi.spyOn(daemonService, "resolveGatewayService").mockReturnValue(
+        createMockGatewayService({ readCommand: vi.fn(async () => serviceCommand) }),
+      );
+    }
     const options = { env: process.env };
     openOpenClawStateDatabase(options);
     const releaseAdmission: NonNullable<UpdateRunRecord["origin"]["releaseAdmission"]> = {
@@ -660,10 +692,48 @@ it.each([
     const historical = reported === undefined ? undefined : await settleTrialHistory(trial);
     await seedDeadPreparationLock(run.runId);
     const work = new AsyncWorkScope();
-    await work.run(bootReady);
-    expect(await readUpdateLock()).toBeNull();
-    await Promise.all(backgroundWork);
-    await work.drain();
+    const terminalPending = process.platform === "win32" && status === "succeeded";
+    const terminalStarted = Promise.withResolvers<void>();
+    const terminalRelease = Promise.withResolvers<void>();
+    if (terminalPending) {
+      installGatewayTerminalCli.mockImplementationOnce(async () => {
+        terminalStarted.resolve();
+        await terminalRelease.promise;
+      });
+    }
+    const getReadiness = createReadinessChecker({
+      startedAt: Date.now(),
+      channelManager: {
+        getRuntimeSnapshot: () => ({ channels: {}, channelAccounts: {} }),
+        getAutostartSuppression: () => null,
+        isAmbientAutostartSuppressed: () => false,
+      },
+    });
+    const ready = work.run(() => bootReady(getReadiness));
+    try {
+      if (terminalPending) {
+        await withinTest(
+          awaitGateBeforeSettlement(terminalStarted.promise, ready, "PATH setup was skipped"),
+          signal,
+        );
+        await nextEventLoopTurn();
+        expect(getReadiness()).toMatchObject({ ready: true, coreReady: true, failing: [] });
+        expect(await readTrial()).toMatchObject({ reported: true });
+        expect(await getUpdateRunAsync(run.runId, options)).toMatchObject({
+          status: "succeeded",
+          phase: "finished",
+          verification: { coreReady: true },
+        });
+      } else {
+        await withinTest(ready, signal);
+      }
+      expect(await readUpdateLock()).toBeNull();
+    } finally {
+      terminalRelease.resolve();
+      await ready;
+      await Promise.all(backgroundWork);
+      await work.drain();
+    }
     const finished = await getUpdateRunAsync(run.runId, options);
     if (historical) {
       expect(historical.verification.coreReady).toBeUndefined();
@@ -681,6 +751,7 @@ it.each([
         status: "completed",
       });
       expect(finished).toMatchObject({
+        confirmedAtMs: trial.outcome?.at,
         after: { version: VERSION },
         verification: {
           runningVersion: VERSION,
@@ -701,6 +772,7 @@ it.each([
         coreReady: true,
         rollbackOutcome: { status: "succeeded", reason: "new build failed to start" },
       });
+      expect(finished?.confirmedAtMs).toBeNull();
       expect(finished?.steps.some((step) => step.step === "outcome")).toBe(false);
       expect(finished?.steps.find((step) => step.step === "restarting")).toMatchObject({
         status: "failed",
@@ -712,7 +784,17 @@ it.each([
       expect(startup?.stderrTail).toContain("failed with token");
     }
     expect(await readTrial(resolvePrefix())).toMatchObject({ reported: true });
+    const terminalPublications = process.platform === "win32" && status === "succeeded" ? 1 : 0;
+    expect(installGatewayTerminalCli).toHaveBeenCalledTimes(terminalPublications);
+    if (terminalPublications) {
+      expect(installGatewayTerminalCli).toHaveBeenCalledWith({
+        env: process.env,
+        command: serviceCommand,
+        warn: expect.any(Function),
+      });
+    }
     await announceReady(null);
+    expect(installGatewayTerminalCli).toHaveBeenCalledTimes(terminalPublications);
     expect((await getUpdateRunAsync(run.runId, options))?.finishedAtMs).toBe(
       finished?.finishedAtMs,
     );
@@ -971,11 +1053,24 @@ it.for([{ overlap: true }, { overlap: false }])(
 it.each([true, false])(
   "sends the outcome to a requester that received the start notice (acknowledged=%s)",
   async (acknowledged) => {
-    await useState("openclaw-trial-");
+    const state = await useState("openclaw-trial-");
     const options = { env: process.env };
     openOpenClawStateDatabase(options);
+    const target = {
+      agentId: "main",
+      sessionKey: "agent:main:main",
+      sessionId: "update-session",
+      storePath: path.join(state, "agents", "main", "sessions", "sessions.json"),
+    };
+    await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
+    const actual = await vi.importActual<typeof UpdateNotices>(
+      "../gateway/update-run-notice.runtime.js",
+    );
+    const notify = vi
+      .spyOn(UpdateNotices, "notifyUpdateRunPhase")
+      .mockImplementation(actual.notifyUpdateRunPhase);
     const run = await writes.createUpdateRunAsync(
-      { trigger: "chat", origin: { sessionKey: "agent:main:telegram:dm:1" } },
+      { trigger: "chat", origin: { sessionKey: target.sessionKey } },
       options,
     );
     if (acknowledged) {
@@ -1014,7 +1109,13 @@ it.each([true, false])(
       await settled.promise;
       await vi.dynamicImportSettled();
       if (acknowledged) {
-        await vi.waitFor(() => expect(notices).toHaveLength(1));
+        await vi.waitFor(() => expect(notify).toHaveBeenCalled());
+        await notify.mock.results[0]!.value;
+        expect((await getUpdateRunAsync(run.runId))?.verification.noticeDelivered).toBe(true);
+        const attempts = notify.mock.calls.length;
+        watcherModule.wakeUpdateRunWatcher(run.runId);
+        await vi.waitFor(() => expect(notify.mock.calls.length).toBeGreaterThan(attempts));
+        await notify.mock.results[attempts]!.value;
       }
     } finally {
       await watcher.stop();
@@ -1022,9 +1123,28 @@ it.each([true, false])(
       await scheduler.stop();
       clearRuntimeConfigSnapshot();
     }
-    expect(notices).toEqual(
-      acknowledged ? [{ runId: run.runId, kind: "finished", status: "failed" }] : [],
+    const messages = (await loadTranscriptEvents(target)).filter(
+      (event) => asOptionalRecord(event)?.type === "message",
     );
+    expect(messages).toMatchObject(
+      acknowledged
+        ? [
+            {
+              message: {
+                role: "assistant",
+                content: [{ type: "text", text: expect.stringContaining("The update failed") }],
+              },
+            },
+          ]
+        : [],
+    );
+    if (acknowledged) {
+      expect(notify).toHaveBeenCalledWith(
+        expect.objectContaining({ runId: run.runId, phase: "finished", status: "failed" }),
+      );
+    } else {
+      expect(notify).not.toHaveBeenCalled();
+    }
   },
 );
 
@@ -1376,8 +1496,16 @@ spawn(process.execPath, ["-e", ${JSON.stringify(installer)}], { stdio: "inherit"
   openOpenClawStateDatabase({ env: process.env });
   const run = await writes.createUpdateRunAsync({ trigger: "control-ui" });
   const ready = fs.watch(release, { signal })[Symbol.asyncIterator]();
-  const entered = ready.next();
+  const entered = (async () => {
+    for (;;) {
+      const event = await ready.next();
+      if (event.done || event.value.filename === "maintenance-ready") {
+        return event;
+      }
+    }
+  })();
   try {
+    await fs.utimes(path.join(release, "openclaw.mjs"), new Date(1000), new Date(1000));
     await writeTrial({
       ...trialFor(run.runId, "committed"),
       outcome: { status: "succeeded", at: Date.now() },

@@ -50,6 +50,7 @@ import type {
   DiagnosticAsyncQueueDroppedFields,
   DiagnosticRuntimeMeasurementFields,
   DiagnosticWorkerRequestFields,
+  PostgresStatementBatch,
 } from "./diagnostic-process-types.js";
 import type { DiagnosticGatewayFields } from "./diagnostic-rpc-types.js";
 import type {
@@ -776,6 +777,12 @@ export type DiagnosticEventPrivateData = Readonly<{
   harnessContent?: { userPrompt?: string; finalResponse?: string };
 }>;
 
+export type DiagnosticExporterPrivateData = DiagnosticEventPrivateData &
+  Readonly<{
+    postgres?: PostgresStatementBatch & { traceparent: string; omitted?: true };
+    retainPostgres?: () => () => void;
+  }>;
+
 type DiagnosticEventListener = (
   evt: PublicDiagnosticEventPayload,
   metadata: DiagnosticEventMetadata,
@@ -799,7 +806,7 @@ type TrustedDiagnosticEventInterest = InternalDiagnosticEventInterest<
 > &
   TrustedDiagnosticEventListenerOptions;
 
-const EMPTY_DIAGNOSTIC_PRIVATE_DATA: DiagnosticEventPrivateData = Object.freeze({});
+const EMPTY_DIAGNOSTIC_PRIVATE_DATA: DiagnosticExporterPrivateData = Object.freeze({});
 
 export type TrustedToolExecutionEvent = Extract<
   DiagnosticEventPayload,
@@ -814,10 +821,35 @@ export type TrustedToolExecutionEvent = Extract<
 
 type TrustedToolExecutionEventListener = (event: TrustedToolExecutionEvent) => void;
 
+const MAX_PENDING_POSTGRES_STATEMENTS = 8192;
+type PostgresReservation = { retain: () => () => void; release: () => void };
+
+function reservePostgres(budget: { used: number }, slots: number): PostgresReservation | undefined {
+  if (budget.used + slots > MAX_PENDING_POSTGRES_STATEMENTS) {
+    return undefined;
+  }
+  budget.used += slots;
+  let references = 1;
+  const release = () => {
+    if (--references === 0) {
+      budget.used -= slots;
+    }
+  };
+  return {
+    retain() {
+      references++;
+      return release;
+    },
+    release,
+  };
+}
+
 type QueuedDiagnosticEvent = {
   event: DiagnosticEventPayload;
   metadata: DiagnosticEventMetadata;
-  privateData?: DiagnosticEventPrivateData;
+  privateData?: DiagnosticExporterPrivateData;
+  hostPostgres?: true;
+  postgresReservation?: PostgresReservation;
   hostPluginId?: string;
   trustedListenersOnly?: boolean;
   otelListenersOnly?: boolean;
@@ -836,6 +868,7 @@ type DiagnosticEventsGlobalState = {
   toolExecutionSeq: number;
   dispatchDepth: number;
   asyncQueue: QueuedDiagnosticEvent[];
+  postgresBudget: { used: number };
   asyncDrainScheduled: boolean;
   asyncDroppedEvents: number;
   asyncDroppedTrustedEvents: number;
@@ -865,6 +898,7 @@ const diagnosticEventsState = resolveGlobalSingleton<DiagnosticEventsGlobalState
     toolExecutionSeq: 0,
     dispatchDepth: 0,
     asyncQueue: [],
+    postgresBudget: { used: 0 },
     asyncDrainScheduled: false,
     asyncDroppedEvents: 0,
     asyncDroppedTrustedEvents: 0,
@@ -889,9 +923,11 @@ function dispatchDiagnosticEvent(
   state: DiagnosticEventsGlobalState,
   enriched: DiagnosticEventPayload,
   metadata: DiagnosticEventMetadata,
-  privateData?: DiagnosticEventPrivateData,
+  privateData?: DiagnosticExporterPrivateData,
   options: {
     hostPluginId?: string;
+    hostPostgres?: true;
+    postgresReservation?: PostgresReservation;
     trustedListenersOnly?: boolean;
     otelListenersOnly?: boolean;
   } = {},
@@ -943,6 +979,16 @@ function dispatchDiagnosticEvent(
         let privateValue = EMPTY_DIAGNOSTIC_PRIVATE_DATA;
         if (interest?.includePrivateData !== false) {
           privateValue = privateValues?.() ?? EMPTY_DIAGNOSTIC_PRIVATE_DATA;
+          if (otel && options.postgresReservation && privateValue.postgres) {
+            privateValue = Object.freeze({
+              ...privateValue,
+              retainPostgres: options.postgresReservation.retain,
+            });
+          } else if ((!otel || !options.hostPostgres) && Object.hasOwn(privateValue, "postgres")) {
+            const other = { ...privateValue };
+            delete other.postgres;
+            privateValue = Object.freeze(other);
+          }
           if (otel && (options.hostPluginId || Object.hasOwn(privateValue, "hostPluginId"))) {
             const attributed = { ...privateValue, hostPluginId: options.hostPluginId };
             if (!options.hostPluginId) {
@@ -972,6 +1018,7 @@ function noteAsyncDiagnosticDrop(
   state: DiagnosticEventsGlobalState,
   entry: QueuedDiagnosticEvent,
 ): void {
+  entry.postgresReservation?.release();
   state.asyncDroppedEvents += 1;
   if (entry.metadata.trusted) {
     state.asyncDroppedTrustedEvents += 1;
@@ -1004,7 +1051,11 @@ function scheduleAsyncDiagnosticDrain(state: DiagnosticEventsGlobalState): void 
     state.asyncDrainScheduled = false;
     const batch = state.asyncQueue.splice(0, MAX_ASYNC_DIAGNOSTIC_EVENTS_PER_TURN);
     for (const entry of batch) {
-      dispatchDiagnosticEvent(state, entry.event, entry.metadata, entry.privateData, entry);
+      try {
+        dispatchDiagnosticEvent(state, entry.event, entry.metadata, entry.privateData, entry);
+      } finally {
+        entry.postgresReservation?.release();
+      }
     }
     if (state.asyncQueue.length > 0) {
       scheduleAsyncDiagnosticDrain(state);
@@ -1057,6 +1108,7 @@ type EmitDiagnosticEventOptions = {
   allowSecurityEvent?: boolean;
   coreModelRequestLifecycle?: CoreModelRequestLifecycleProvenance;
   coreSemanticRunProgress?: CoreSemanticRunProgressProvenance;
+  hostPostgres?: DiagnosticExporterPrivateData["postgres"];
   hostPluginId?: string;
   internal?: boolean;
   privateData?: DiagnosticEventPrivateData;
@@ -1163,14 +1215,38 @@ function emitDiagnosticEventWithTrust(
         noteAsyncDiagnosticDrop(state, droppedEntry);
       }
     }
-    const entry = {
+    const entry: QueuedDiagnosticEvent = {
       event: enriched,
       metadata,
       privateData,
       hostPluginId,
       ...(options.otelListenersOnly ? { otelListenersOnly: true } : {}),
     };
-    if (!captureQueuedDiagnosticEvent(entry, state.trustedListeners.values())) {
+    const postgres = options.hostPostgres;
+    if (postgres) {
+      const slots = Math.max(1, postgres.statements.length);
+      const reservation = reservePostgres(state.postgresBudget, slots);
+      entry.hostPostgres = true;
+      entry.postgresReservation = reservation;
+      entry.privateData = {
+        postgres: reservation
+          ? postgres
+          : {
+              traceparent: postgres.traceparent,
+              failed: postgres.failed,
+              dropped: postgres.dropped + postgres.statements.length,
+              statements: [],
+              omitted: true,
+            },
+      };
+    }
+    const captured = captureQueuedDiagnosticEvent(entry, state.trustedListeners.values());
+    if (entry.postgresReservation && !entry.privateData) {
+      entry.postgresReservation.release();
+      entry.postgresReservation = undefined;
+    }
+    if (!captured) {
+      entry.postgresReservation?.release();
       return;
     }
     enriched = entry.event;
@@ -1271,6 +1347,13 @@ export function emitTrustedDiagnosticEvent(event: DiagnosticEventInput) {
   });
 }
 
+export function emitWorkerRequestDiagnosticEvent(
+  event: DiagnosticWorkerRequestFields,
+  hostPostgres?: DiagnosticExporterPrivateData["postgres"],
+) {
+  emitDiagnosticEventWithTrust(event, true, { hostPostgres });
+}
+
 export function createQueuedDiagnosticPhaseEmitter() {
   const state = diagnosticEventsState;
   const interested = (traceInterval: boolean) => {
@@ -1291,7 +1374,7 @@ export function createQueuedDiagnosticPhaseEmitter() {
     return undefined;
   }
   const trace = getActiveDiagnosticTraceContext();
-  return (phase: DiagnosticPhaseSnapshot) => {
+  return (phase: DiagnosticPhaseSnapshot, postgres?: DiagnosticExporterPrivateData["postgres"]) => {
     const traceInterval = phase.details?.interval === true;
     if (!interested(traceInterval)) {
       return;
@@ -1304,7 +1387,10 @@ export function createQueuedDiagnosticPhaseEmitter() {
         details: phase.details,
       },
       true,
-      { queuedPhase: true, ...(traceInterval ? { otelListenersOnly: true } : {}) },
+      {
+        queuedPhase: true,
+        ...(traceInterval ? { otelListenersOnly: true, hostPostgres: postgres } : {}),
+      },
     );
   };
 }
@@ -1341,9 +1427,13 @@ export function emitTrustedDiagnosticEventWithPrivateData(
 ) {
   const coreModelRequestLifecycle = consumeCoreModelRequestLifecycleDiagnosticEvent(event);
   let sanitized = privateData;
-  if (privateData && Object.hasOwn(privateData, "hostPluginId")) {
+  if (
+    privateData &&
+    (Object.hasOwn(privateData, "hostPluginId") || Object.hasOwn(privateData, "postgres"))
+  ) {
     sanitized = { ...privateData };
     Reflect.deleteProperty(sanitized, "hostPluginId");
+    Reflect.deleteProperty(sanitized, "postgres");
   }
   emitDiagnosticEventWithTrust(event, true, { coreModelRequestLifecycle, privateData: sanitized });
 }
@@ -1502,6 +1592,7 @@ export function resetDiagnosticEventsForTest(): void {
   state.toolExecutionSeq = 0;
   state.dispatchDepth = 0;
   state.asyncQueue = [];
+  state.postgresBudget = { used: 0 };
   state.asyncDrainScheduled = false;
   state.asyncDroppedEvents = 0;
   state.asyncDroppedTrustedEvents = 0;

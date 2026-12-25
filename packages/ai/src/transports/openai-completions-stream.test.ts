@@ -467,6 +467,111 @@ describe("openai completions stream", () => {
       expect.objectContaining({ type: "text", text: "Working on it." }),
     ]);
   });
+
+  it("treats a tool call that opens with null arguments as a missing value", async () => {
+    const { output, run } = streamFixture();
+
+    await run([
+      makeCompletionsChunk({
+        tool_calls: [
+          { index: 0, id: "call_1", type: "function", function: { name: "ls", arguments: null } },
+        ],
+      }),
+      makeCompletionsChunk({
+        tool_calls: [{ index: 0, function: { arguments: '{"path":"."}' } }],
+      }),
+      makeCompletionsChunk({}, "tool_calls" as const),
+    ]);
+
+    expect(output.stopReason).toBe("toolUse");
+    expect(output.content).toEqual([expectedToolCall("call_1", "ls", { path: "." })]);
+  });
+
+  it("keeps a tool call that arrives with its finish reason when it started as null", async () => {
+    const { output, run } = streamFixture();
+
+    await run([
+      makeCompletionsChunk({
+        tool_calls: [
+          { index: 0, id: "call_1", type: "function", function: { name: "ls", arguments: null } },
+        ],
+      }),
+      makeCompletionsChunk(
+        { tool_calls: [{ index: 0, function: { arguments: '{"path":"."}' } }] },
+        "tool_calls" as const,
+      ),
+    ]);
+
+    expect(output.stopReason).toBe("toolUse");
+    expect(output.content).toEqual([expectedToolCall("call_1", "ls", { path: "." })]);
+  });
+
+  it("counts an object continuation after null as received arguments", async () => {
+    const { output, run } = streamFixture();
+
+    await run([
+      makeCompletionsChunk({
+        tool_calls: [
+          { index: 0, id: "call_1", type: "function", function: { name: "ls", arguments: null } },
+        ],
+      }),
+      makeCompletionsChunk({
+        tool_calls: [{ index: 0, function: { arguments: { path: "." } } }],
+      }),
+      makeCompletionsChunk({}, "tool_calls" as const),
+    ]);
+
+    expect(output.stopReason).toBe("toolUse");
+    expect(output.content).toEqual([expectedToolCall("call_1", "ls", { path: "." })]);
+  });
+
+  it("counts an empty object continuation after null as received arguments", async () => {
+    const { output, run } = streamFixture();
+
+    await run([
+      makeCompletionsChunk({
+        tool_calls: [
+          { index: 0, id: "call_1", type: "function", function: { name: "ls", arguments: null } },
+        ],
+      }),
+      makeCompletionsChunk({
+        tool_calls: [{ index: 0, function: { arguments: {} } }],
+      }),
+      makeCompletionsChunk({}, "tool_calls" as const),
+    ]);
+
+    expect(output.stopReason).toBe("toolUse");
+    expect(output.content).toEqual([expectedToolCall("call_1", "ls", {})]);
+  });
+
+  it("rejects a tool call that settles with null arguments on a clean stream end", async () => {
+    const { run } = streamFixture();
+
+    await expect(
+      run([
+        makeCompletionsChunk({
+          tool_calls: [
+            { index: 0, id: "call_1", type: "function", function: { name: "ls", arguments: null } },
+          ],
+        }),
+      ]),
+    ).rejects.toThrow("malformed JSON arguments");
+  });
+
+  it("rejects a tool call that settles with null arguments", async () => {
+    const { run } = streamFixture();
+
+    await expect(
+      run([
+        makeCompletionsChunk({
+          tool_calls: [
+            { index: 0, id: "call_1", type: "function", function: { name: "ls", arguments: null } },
+          ],
+        }),
+        makeCompletionsChunk({}, "tool_calls" as const),
+      ]),
+    ).rejects.toThrow("malformed JSON arguments");
+  });
 });
 
 function usageChunk(completionTokens: number, reasoningTokens?: number) {
