@@ -28,7 +28,7 @@ import {
   resolveHostToolConstructionPlan,
 } from "../agents/embedded-agent-runner/run/attempt-tool-grant.js";
 import { runAgentCleanupStep } from "../agents/run-cleanup-timeout.js";
-import { loadAgentRuntimePluginRegistryHandle } from "../agents/runtime-plugins.js";
+import { loadAgentRuntimePluginRegistryHandleAsync } from "../agents/runtime-plugins.js";
 import { resolveSandboxContext } from "../agents/sandbox/context.js";
 import {
   resolveScheduledToolPolicyContext,
@@ -154,7 +154,7 @@ type LoadTriggerPluginRegistry = (input: {
   config: OpenClawConfig;
   workspaceDir: string;
   allowGatewaySubagentBinding: boolean;
-}) => PluginRegistry;
+}) => PluginRegistry | Promise<PluginRegistry>;
 
 type CronTriggerEvaluatorDeps = {
   config?: OpenClawConfig;
@@ -182,7 +182,7 @@ function resolveTriggerAgentId(config: OpenClawConfig, agentId?: string): string
 
 async function prepareTriggerRuntime(
   params: Parameters<PrepareTriggerRuntime>[0],
-  loadPluginRegistry: LoadTriggerPluginRegistry = loadAgentRuntimePluginRegistryHandle,
+  loadPluginRegistry: LoadTriggerPluginRegistry = loadAgentRuntimePluginRegistryHandleAsync,
 ): Promise<PreparedTriggerRuntime> {
   const { signal: preparationSignal } = params;
   preparationSignal?.throwIfAborted();
@@ -211,11 +211,12 @@ async function prepareTriggerRuntime(
   });
   preparationSignal?.throwIfAborted();
   const workspaceDir = workspace.dir;
-  const pluginRegistry = loadPluginRegistry({
+  const pluginRegistry = await loadPluginRegistry({
     config,
     workspaceDir,
     allowGatewaySubagentBinding: true,
   });
+  preparationSignal?.throwIfAborted();
 
   const prepare = async (): Promise<PreparedTriggerRuntime> => {
     const rawSessionKey = `cron:${params.jobId}:trigger`;

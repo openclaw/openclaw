@@ -531,16 +531,19 @@ export async function gatherDispatchRequest(
   const pluginRegistry =
     preparedReplyDispatchRuntime?.inboundPluginRegistry ??
     (await traceReplyPhase("reply.load_runtime_plugin_registry_handle", async () => {
-      const { loadAgentRuntimePluginRegistryHandle } = await traceReplyPhase(
+      const { loadAgentRuntimePluginRegistryHandleAsync } = await traceReplyPhase(
         "reply.load_runtime_plugins",
         loadRuntimePlugins,
       );
-      return loadAgentRuntimePluginRegistryHandle({
+      return loadAgentRuntimePluginRegistryHandleAsync({
         config: cfg,
         workspaceDir,
         allowGatewaySubagentBinding: true,
       });
     }));
+  if (params.replyOptions?.abortSignal?.aborted) {
+    return finishReplyOperationAborted();
+  }
   const hookRunner = getGlobalHookRunner();
   const timestamp =
     ctx.Timestamp !== undefined && Number.isFinite(ctx.Timestamp) ? ctx.Timestamp : undefined;

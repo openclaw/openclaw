@@ -81,8 +81,8 @@ it.each(["spawned", "legacy", "configured", "removed", "reassigned", "reopened"]
         setActivePluginRegistry(registry.registry);
         initializeGlobalHookRunner(registry.registry);
         const pluginRegistry = vi
-          .spyOn(runtimePlugins, "loadAgentRuntimePluginRegistryHandle")
-          .mockReturnValue(registry.registry);
+          .spyOn(runtimePlugins, "loadAgentRuntimePluginRegistryHandleAsync")
+          .mockResolvedValue(registry.registry);
         let afterRuntimePrepared: (() => void) | undefined;
         const publishedRuntime = vi
           .spyOn(preparedRuntime, "loadPublishedGatewayReplyDispatchRuntime")

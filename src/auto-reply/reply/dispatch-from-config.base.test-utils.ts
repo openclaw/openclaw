@@ -210,6 +210,35 @@ describe("dispatchReplyFromConfig", () => {
     expect(replyResolver.mock.calls[0]?.[3]).toBeUndefined();
   });
 
+  it("skips the reply when its run is aborted while the fallback registry loads", async () => {
+    const dispatcher = createDispatcher();
+    const replyResolver = vi.fn(async () => ({ text: "hi" }) satisfies ReplyPayload);
+    const abort = new AbortController();
+    const preparedRuntime = await import("../../agents/prepared-model-runtime.js");
+    const preparedLookup = vi
+      .spyOn(preparedRuntime, "loadPublishedGatewayReplyDispatchRuntime")
+      .mockResolvedValue(undefined);
+    runtimePluginMocks.loadAgentRuntimePluginRegistryHandle.mockImplementationOnce(async () => {
+      abort.abort();
+      return runtimePluginMocks.pluginRegistry;
+    });
+    try {
+      const result = await dispatchTestReply(
+        buildTestCtx({ SessionKey: "agent:main:main" }),
+        emptyConfig,
+        dispatcher,
+        replyResolver,
+        { abortSignal: abort.signal },
+      );
+      expect(result.queuedFinal).toBe(false);
+    } finally {
+      preparedLookup.mockRestore();
+    }
+    expect(abort.signal.aborted).toBe(true);
+    expect(replyResolver).not.toHaveBeenCalled();
+    expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
+  });
+
   it("returns session metadata changes marked during reply resolution", async () => {
     const sessionKey = "agent:main:main";
     const dispatcher = createDispatcher();
