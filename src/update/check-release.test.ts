@@ -12,11 +12,14 @@ import {
   OPENCLAW_STATE_SCHEMA_VERSION,
 } from "../state/openclaw-schema-versions.js";
 import { createWebFetchTestProvider } from "../test-utils/web-provider-runtime.test-helpers.js";
+import * as version from "../version.js";
 import { checkRelease } from "./check-release.js";
 
 vi.mock("../version.js", async (original) => ({
   ...(await original<typeof import("../version.js")>()),
-  VERSION: "2026.12.17",
+  get VERSION() {
+    return "2026.12.17";
+  },
 }));
 
 let root: string;
@@ -159,6 +162,8 @@ it.each([
   ["2026.12.18", true],
   ["2026.12.20", false],
   ["2026.12.20", true],
+  ["2026.12.21", false],
+  ["2026.12.21", true],
 ] as const)(
   "keeps %s history uncompleted and only blocks a current fetch source (keyed: %s)",
   async (lastTouchedVersion, keyed) => {
@@ -289,15 +294,22 @@ it.each([
   },
 );
 
-it.each([undefined, "missing-reader"])(
-  "refuses an unproved equal writer build with saved provider %s",
-  async (saved) => {
+it.each([
+  ["2026.12.17", undefined, false],
+  ["2026.12.17", "missing-reader", false],
+  ["2026.12.21", undefined, true],
+] as const)(
+  "refuses an unproved equal writer %s with saved provider %s (config stamped: %s)",
+  async (writer, saved, stamped) => {
+    const build = vi.spyOn(version, "VERSION", "get").mockReturnValue(writer);
+    onTestFinished(() => build.mockRestore());
     const { openOpenClawStateDatabase } = await import("../state/openclaw-state-db.js");
     const { closeOpenClawStateDatabaseAsync } = await import("../state/openclaw-state-db-cache.js");
     const db = openOpenClawStateDatabase({ env: process.env }).db;
-    db.prepare("UPDATE schema_meta SET app_version=? WHERE meta_key='primary'").run("2026.12.17");
+    db.prepare("UPDATE schema_meta SET app_version=? WHERE meta_key='primary'").run(writer);
     await closeOpenClawStateDatabaseAsync();
     const raw = JSON.stringify({
+      ...(stamped ? { meta: { lastTouchedVersion: writer } } : {}),
       gateway: { mode: "local" },
       ...(saved ? { tools: { web: { fetch: { provider: saved } } } } : {}),
     });
@@ -325,7 +337,7 @@ it.each([undefined, "missing-reader"])(
       const previous = JSON.parse(raw);
       const unrelated = stampConfigWriteMetadata(
         { ...previous, tools: { web: { fetch: { provider: saved, maxChars: 4321 } } } },
-        "2026.12.17",
+        writer,
         previous,
       );
       expect(unrelated.meta?.migrations?.webFetchProvider).toBeUndefined();

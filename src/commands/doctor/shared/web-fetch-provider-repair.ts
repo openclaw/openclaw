@@ -22,7 +22,7 @@ import type { LegacyConfigUpdatePlan } from "../legacy-config-repair.js";
 import { classifyConfigPathMigrationOwnership } from "./include-migration-ownership.js";
 
 type Decision = { warning: string; advisoryOnly: boolean } | "complete" | undefined;
-const LAST_CREDENTIAL_ORDERED_FETCH_RELEASE = "2026.12.20";
+const LAST_CREDENTIAL_ORDERED_FETCH_RELEASE = "2026.12.21";
 const isLegacy = (version: string | null | undefined) =>
   (compareOpenClawVersions(version, LAST_CREDENTIAL_ORDERED_FETCH_RELEASE) ?? 1) <= 0;
 

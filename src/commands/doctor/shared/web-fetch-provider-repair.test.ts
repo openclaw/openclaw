@@ -54,6 +54,21 @@ describe("legacy fetch choices", () => {
       );
     },
   );
+  it.each([
+    ["config", { meta: { lastTouchedVersion: "2026.12.21" } }, null],
+    ["state", {}, "2026.12.21"],
+  ] as const)(
+    "recognizes the released .21 %s writer on a later build",
+    async (_source, cfg, writer) => {
+      const plan = await preserveLegacyWebFetchProvider(cfg, env, writer);
+      expect(plan.config).toBe(cfg);
+      expect(plan.changes).toEqual([]);
+      expect(plan.warnings?.[0]).toMatch(/cannot verify.*config set.*config unset/is);
+      expect(await webFetchRepairRefusal(cfg, env, writer, vi.fn())).toContain(
+        "config set tools.web.fetch.provider early",
+      );
+    },
+  );
   it.each(["", "  "])(
     "does not upgrade a blank selection into permission for a new recipient (%j)",
     async (provider) => {
@@ -183,7 +198,8 @@ describe("legacy fetch choices", () => {
 
   it.each([
     {},
-    { meta: { lastTouchedVersion: "2026.12.21" } },
+    { meta: { lastTouchedVersion: "2026.12.22" } },
+    { meta: { lastTouchedVersion: "not-a-version" } },
     { meta: { lastTouchedVersion: "2099.1.1" } },
     stampConfigWriteMetadata({}, VERSION, null),
     { ...legacy, tools: { web: { fetch: { enabled: false } } } },
