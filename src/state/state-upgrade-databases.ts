@@ -13,8 +13,8 @@ import { resolveAgentSessionDirs } from "../agents/session-dirs.js";
 import { listUnreferencedJsonlFiles } from "../commands/doctor-session-sqlite-discovery.js";
 import { createConfigRuntimeEnv } from "../config/config-env-vars.js";
 import { resolveOAuthDir, resolveStateDir } from "../config/paths.js";
+import { createAgentDatabaseClaimantLookup } from "../config/sessions/agent-folder-ownership.js";
 import {
-  createConfiguredAgentDatabaseClaimLookup,
   resolveConfiguredAgentDatabaseTargets,
   resolveConfiguredSessionStoreTargets,
   selectConfiguredAgentDatabaseOwner,
@@ -73,6 +73,7 @@ import {
   readPluginMetadataStateRowsInDatabase,
   type PluginMetadataStateRow,
 } from "../plugins/plugin-metadata-state.kernel.js";
+import { normalizeAgentId } from "../routing/session-key.js";
 import { inspectPostgresUpgrade, preflightPostgresUpgrade } from "../snapshot/database-backup.js";
 import {
   AgentDatabaseAdmissionError,
@@ -103,6 +104,7 @@ export type DatabaseTarget = {
   version: number;
   minReader: number;
   engine: "sqlite" | "postgres";
+  ownershipRefusal?: string;
 };
 
 export type StateUpgradeInventory = {
@@ -149,11 +151,12 @@ export async function discoverDatabases(
   let stateAppVersion: string | undefined;
   let retainedAgentIds = new Set<string>();
   let registeredAgents: Array<{ agentId: string; path: string }> = [];
+  const claimantsOf = createAgentDatabaseClaimantLookup(config, env);
   const add = async (
     kind: DatabaseTarget["kind"],
     inputPath: string,
     agentId?: string,
-    configuredClaims?: ReturnType<typeof createConfiguredAgentDatabaseClaimLookup>,
+    inferredFromFolder = false,
   ) => {
     const pathname = path.resolve(inputPath);
     if (
@@ -274,24 +277,33 @@ export async function discoverDatabases(
     }
     const { version, minReader } = physical ?? image;
     let owner = agentId;
-    if (configuredClaims) {
-      const conflicting = [...(configuredClaims(pathname) ?? [])].find(
-        (claimant) => claimant !== image.storedOwner,
-      );
-      owner = conflicting ?? image.storedOwner ?? agentId;
+    let ownershipRefusal: string | undefined;
+    if (kind === "agent" && image.storedOwner) {
+      const storedOwner = normalizeAgentId(image.storedOwner);
+      const conflicting = claimantsOf(pathname).find((claimant) => claimant !== storedOwner);
+      if (conflicting) {
+        owner = conflicting;
+        ownershipRefusal = `Refused agent ${conflicting}: database ${pathname} belongs to agent ${storedOwner}; requested agent ${conflicting}. The database was not changed. In the config, let only agent ${storedOwner} use this folder (agentDir and session.store), or give agent ${conflicting} a different folder, then retry.`;
+      } else if (inferredFromFolder) {
+        owner = storedOwner;
+      }
     }
     if (owner && retainedAgentIds.has(owner)) {
       return;
     }
     const target = { kind, agentId: owner, path: pathname, engine: anchor.engine };
-    targets.push({ ...target, version, minReader });
+    targets.push({
+      ...target,
+      version,
+      minReader,
+      ...(ownershipRefusal ? { ownershipRefusal } : {}),
+    });
   };
   await add("state", path.join(stateDir, "state", "openclaw.sqlite"));
   const configuredAgents = resolveConfiguredAgentDatabaseTargets(config, {
     env,
     registeredDatabases: registeredAgents,
   });
-  const configuredClaims = createConfiguredAgentDatabaseClaimLookup(config, env);
   let agents: string[] = [];
   try {
     agents = fs.readdirSync(path.join(stateDir, "agents"));
@@ -304,7 +316,7 @@ export async function discoverDatabases(
       "agent",
       path.join(stateDir, "agents", agentId, "agent", "openclaw-agent.sqlite"),
       agentId,
-      configuredClaims,
+      true,
     );
   }
   for (const target of [...registeredAgents, ...configuredAgents]) {
@@ -493,6 +505,10 @@ export async function hasLegacyStateSources(
 export const expectedVersion = (target: Pick<DatabaseTarget, "kind">) =>
   target.kind === "state" ? OPENCLAW_STATE_SCHEMA_VERSION : OPENCLAW_AGENT_SCHEMA_VERSION;
 
+export function databaseOwnershipRefusal(targets: readonly DatabaseTarget[]): string | undefined {
+  return outdatedDatabases(targets).find((target) => target.ownershipRefusal)?.ownershipRefusal;
+}
+
 export function outdatedDatabases(targets: readonly DatabaseTarget[]): DatabaseTarget[] {
   return targets.filter((target) => target.version > 0 && target.version < expectedVersion(target));
 }
@@ -540,7 +556,8 @@ export async function preflightStateUpgrade(
       );
     }
   }
-  const refusal = stateUpgradeRefusal(inventory, stateDir);
+  const refusal =
+    databaseOwnershipRefusal(inventory.targets) ?? stateUpgradeRefusal(inventory, stateDir);
   if (refusal) {
     throw new Error(refusal);
   }

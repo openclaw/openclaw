@@ -164,6 +164,36 @@ it("reports a broken agent folder instead of hiding every other folder", () => {
   expect(() => resolveAllAgentSessionStoreCandidateTargetsSync(config({}), { env })).toThrow(
     "ENOTDIR",
   );
+
+  const onUnreadableTarget = vi.fn();
+  const targets = resolveAllAgentSessionStoreTargetsSync(config({}), { env, onUnreadableTarget });
+  expect(onUnreadableTarget).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ agentId: "broken" }),
+    expect.objectContaining({ code: "ENOTDIR" }),
+  );
+  expect(targets.map(({ agentId }) => agentId)).toEqual(["healthy"]);
+});
+
+it.each(["database", "folder"])("does not read an owner through a linked %s", async (linked) => {
+  const outside = await formerFolder();
+  const stateDir = fs.realpathSync.native(tempDirs.make("openclaw-former-folder-"));
+  const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
+  const agent = path.join(stateDir, "agents", "local");
+  const sessions = path.join(agent, "sessions");
+  fs.mkdirSync(sessions, { recursive: true });
+  fs.writeFileSync(path.join(sessions, "sessions.json"), "{}");
+  if (linked === "folder") {
+    fs.symlinkSync(outside.folder, path.join(agent, "agent"), "junction");
+  } else {
+    fs.mkdirSync(path.join(agent, "agent"));
+    fs.symlinkSync(outside.database, path.join(agent, "agent", "openclaw-agent.sqlite"));
+  }
+  const onForeignTarget = vi.fn();
+
+  const targets = resolveAllAgentSessionStoreTargetsSync(config({}), { env, onForeignTarget });
+
+  expect(onForeignTarget).not.toHaveBeenCalled();
+  expect(targets.map(({ agentId }) => agentId)).toEqual(["local"]);
 });
 
 it("checks a folder that is set again once, as its owner, when Doctor finishes", async () => {

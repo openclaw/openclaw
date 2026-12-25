@@ -182,60 +182,94 @@ it("upgrades an older agent store in another folder for the agent it belongs to"
     return file;
   });
   const { targets } = await discoverDatabases(root, {}, { OPENCLAW_STATE_DIR: root });
-  expect(targets.filter(({ kind }) => kind === "agent")).toEqual([
-    expect.objectContaining({ path: files[0], agentId: "scribe" }),
-    expect.objectContaining({ path: files[1], agentId: "unnamed" }),
-  ]);
-});
-
-it("keeps the configured agent for an older store that belongs to another agent", async () => {
-  const root = dirs.make("state-boundary-claimed-owner-");
-  const files = ["auxiliary", "shared"].map((folder) => {
-    const file = path.join(root, "agents", folder, "agent", "openclaw-agent.sqlite");
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    using db = new DatabaseSync(file);
-    seedLegacyAgentFixture(db, "main");
-    return file;
-  });
-  const { targets } = await discoverDatabases(
-    root,
-    {
-      agents: {
-        entries: { main: {}, auxiliary: {}, writer: { agentDir: path.dirname(files[1]!) } },
-      },
-    },
-    { OPENCLAW_STATE_DIR: root },
+  expect(new Map(targets.map((target) => [target.path, target.agentId]))).toEqual(
+    new Map([
+      [files[0], "scribe"],
+      [files[1], "unnamed"],
+    ]),
   );
-  expect(targets.filter(({ kind }) => kind === "agent")).toEqual([
-    expect.objectContaining({ path: files[0], agentId: "auxiliary" }),
-    expect.objectContaining({ path: files[1], agentId: "writer" }),
-  ]);
 });
 
-it.each([
-  { claim: "two agents use it", stored: "scribe", shared: true },
-  { claim: "two agents use it", stored: "former", shared: true },
-  { claim: "session.store points to it", stored: "scribe", shared: false },
+type FolderConfig = (folder: string, root: string) => OpenClawConfig;
+const agents = (entries: NonNullable<OpenClawConfig["agents"]>["entries"]): OpenClawConfig => ({
+  agents: { entries },
+});
+
+it.each<{ used: string; stored: string; config: FolderConfig; refused?: string; error?: string }>([
+  { used: "by nobody", stored: "scribe", config: () => agents({ main: {} }) },
+  { used: "by the agent of that name", stored: "former", config: () => agents({ former: {} }) },
+  {
+    used: "by its owner",
+    stored: "scribe",
+    config: (folder) => agents({ main: {}, scribe: { agentDir: folder } }),
+  },
+  {
+    used: "by its owner through a link",
+    stored: "scribe",
+    config: (folder, root) => {
+      const link = path.join(root, "linked");
+      fs.symlinkSync(folder, link, "junction");
+      return agents({ main: {}, scribe: { agentDir: link } });
+    },
+    error: "Replace symlinked or separately mounted directories",
+  },
+  {
+    used: "by another agent of that name",
+    stored: "scribe",
+    config: () => agents({ former: {} }),
+    refused: "former",
+  },
+  {
+    used: "by another agent",
+    stored: "scribe",
+    config: (folder) => agents({ main: {}, writer: { agentDir: folder } }),
+    refused: "writer",
+  },
+  {
+    used: "by two other agents",
+    stored: "scribe",
+    config: (folder) => agents({ former: {}, writer: { agentDir: folder } }),
+    refused: "former",
+  },
+  {
+    used: "by its owner and another agent",
+    stored: "former",
+    config: (folder) => agents({ former: {}, writer: { agentDir: folder } }),
+    refused: "writer",
+  },
+  {
+    used: "through session.store",
+    stored: "scribe",
+    config: (folder) => ({
+      ...agents({ main: {} }),
+      session: { store: path.resolve(folder, "../sessions/sessions.json") },
+    }),
+    refused: "former",
+  },
 ])(
-  "refuses to upgrade an older store of $stored as its own when $claim",
-  async ({ stored, shared }) => {
-    const root = dirs.make("state-boundary-competing-owner-");
+  "handles an older $stored store in a folder that is used $used",
+  async ({ stored, config, refused, error }) => {
+    const root = fs.realpathSync.native(dirs.make("state-boundary-folder-owner-"));
     const file = path.join(root, "agents", "former", "agent", "openclaw-agent.sqlite");
     fs.mkdirSync(path.dirname(file), { recursive: true });
     {
       using db = new DatabaseSync(file);
       seedLegacyAgentFixture(db, stored);
     }
-    const config: OpenClawConfig = shared
-      ? { agents: { entries: { former: {}, writer: { agentDir: path.dirname(file) } } } }
-      : {
-          agents: { entries: { main: {} } },
-          session: { store: path.join(root, "agents", "former", "sessions", "sessions.json") },
-        };
-    const { targets } = await discoverDatabases(root, config, { OPENCLAW_STATE_DIR: root });
-    const target = targets.find(({ path: pathname }) => pathname === file);
-    expect(target?.agentId).toBeDefined();
-    expect(target?.agentId).not.toBe(stored);
+    const bytes = fs.readFileSync(file);
+    const env = { OPENCLAW_STATE_DIR: root };
+    const cfg = config(path.dirname(file), root);
+
+    const { targets } = await discoverDatabases(root, cfg, env);
+    expect(targets.find((target) => target.path === file)?.agentId).toBe(refused ?? stored);
+    const failure = refused ? `belongs to agent ${stored}; requested agent ${refused}` : error;
+    const preflight = preflightStateUpgrade(env, cfg);
+    if (failure) {
+      await expect(preflight).rejects.toThrow(failure);
+    } else {
+      await preflight;
+    }
+    expect(fs.readFileSync(file)).toEqual(bytes);
   },
 );
 

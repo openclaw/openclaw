@@ -2,21 +2,17 @@ import fsSync from "node:fs";
 import path from "node:path";
 import { listGatewayOwnedAgentIds } from "../../agents/agent-roster.js";
 import {
-  resolveAgentDir,
   resolveConfiguredAgentId,
   resolveDefaultAgentId,
 } from "../../agents/agent-scope-config.js";
 import { resolveAgentSessionDirsFromAgentsDirSync } from "../../agents/session-dirs.js";
-import { hasErrnoCode } from "../../infra/errno.js";
 import {
   isValidAgentId,
   normalizeAgentId,
   normalizeAgentIdSelectorStrict,
   normalizeAgentIdStrict,
 } from "../../routing/session-key.js";
-import { agentEngineInput } from "../../state/openclaw-agent-db-engine.js";
 import {
-  createOpenClawAgentDatabasePathMatcher,
   includesOpenClawAgentDatabasePath,
   isSameOpenClawAgentDatabasePath,
 } from "../../state/openclaw-agent-db.paths.js";
@@ -26,13 +22,14 @@ import {
 } from "../legacy.default-agent-owner.js";
 import { resolveStateDir } from "../paths.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
+import {
+  createAgentFolderClassifier,
+  nativeAgentDatabasePath,
+  resolveConfiguredAgentDatabaseOwners,
+} from "./agent-folder-ownership.js";
 import { resolveAgentsDirFromSessionStorePath, resolveSessionStorePathCore } from "./paths.js";
+import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "./session-sqlite-target-paths.js";
 import {
-  listSqliteTargetCandidatePathsForSessionStorePath,
-  resolveUnsuffixedSqliteTargetFromSessionStorePath,
-} from "./session-sqlite-target-paths.js";
-import {
-  resolveDatabaseOwner,
   resolveSqliteTargetFromSessionStorePath,
   type SessionStoreRegistryRead,
 } from "./session-sqlite-target.js";
@@ -220,8 +217,7 @@ function resolveAllAgentSessionStoreTargets(
     });
     return validatedStorePath ? [{ ...target, storePath: validatedStorePath }] : [];
   });
-  let nativeOwners: ReadonlyMap<string, string | undefined> | undefined;
-  let configuredPathFor: ((pathname: string) => string | undefined) | undefined;
+  const folders = createAgentFolderClassifier(cfg, env);
   const discoveredTargets = agentsRoots.flatMap((agentsDir) => {
     try {
       const realAgentsRoot = getRealAgentsRoot(agentsDir);
@@ -250,40 +246,36 @@ function resolveAllAgentSessionStoreTargets(
         if (!valid) {
           return [];
         }
-        nativeOwners ??= resolveConfiguredAgentDatabaseOwners(cfg, env, false);
-        const database = resolveUnsuffixedSqliteTargetFromSessionStorePath(discovered.storePath);
-        let exists = false;
-        try {
-          fsSync.statSync(database.path);
-          exists = true;
-        } catch (error) {
-          if (params.onUnreadableTarget && !hasErrnoCode(error, "ENOENT")) {
-            params.onUnreadableTarget(discovered, error);
-            return [];
-          }
+        const { path: databasePath } = resolveUnsuffixedSqliteTargetFromSessionStorePath(
+          discovered.storePath,
+        );
+        const folder = folders.classify(databasePath, {
+          agentId: discovered.agentId,
+          agentsRoot: agentsDir,
+          realAgentsRoot,
+          readCandidates: params.readCandidates,
+        });
+        if (folder.kind === "broken" && params.onUnreadableTarget) {
+          params.onUnreadableTarget(discovered, folder.error);
+          return [];
         }
-        let configuredPath = nativeOwners.has(database.path) ? database.path : undefined;
-        if (!configuredPath && exists) {
-          configuredPathFor ??= createConfiguredPathLookup(nativeOwners.keys());
-          configuredPath = configuredPathFor(database.path);
+        if (folder.kind === "parked") {
+          const directory = path.dirname(databasePath);
+          params.onForeignTarget?.(
+            discovered,
+            `Agent folder ${directory} belongs to agent "${folder.owner}", but no configured agent uses it, so OpenClaw skips it. Any chats in it are kept but hidden, and new messages are not saved there. Older chat files in ${sessionsDir}, if any, are not imported and are kept. Don't set agentDir to this folder to get the chats back: after one new message in such a chat, the Gateway may no longer start. Deleting agent "${folder.owner}" can also remove the chats in ${directory}.`,
+          );
+          return [];
         }
-        const configured = configuredPath !== undefined;
-        const owner =
-          configuredPath !== undefined || agentEngineInput() || !exists
-            ? nativeOwners.get(configuredPath ?? database.path)
-            : resolveDatabaseOwner(database.path, params.readCandidates);
-        if (!owner || owner === discovered.agentId || (configured && recoveryCandidates)) {
+        if (
+          recoveryCandidates ||
+          folder.kind !== "configured" ||
+          !folder.owner ||
+          folder.owner === discovered.agentId
+        ) {
           return [discovered];
         }
-        if (configured) {
-          params.onLegacyOnlyTarget?.(discovered);
-        } else if (params.onForeignTarget) {
-          const folder = path.dirname(database.path);
-          params.onForeignTarget(
-            discovered,
-            `Agent folder ${folder} belongs to agent "${owner}", but no configured agent uses it, so OpenClaw skips it. Any chats in it are kept but hidden, and new messages are not saved there. Older chat files in ${sessionsDir}, if any, are not imported and are kept. Don't set agentDir to this folder to get the chats back: after one new message in such a chat, the Gateway may no longer start. Deleting agent "${owner}" can also remove the chats in ${folder}.`,
-          );
-        }
+        params.onLegacyOnlyTarget?.(discovered);
         return [];
       });
     } catch (err) {
@@ -303,17 +295,6 @@ function resolveAllAgentSessionStoreTargets(
       readCandidates: params.readCandidates,
     },
   );
-}
-
-function createConfiguredPathLookup(configuredPaths: Iterable<string>) {
-  const identity = createOpenClawAgentDatabasePathMatcher().createIndex();
-  const paths = new Map<string, string>();
-  for (const pathname of configuredPaths) {
-    if (fsSync.existsSync(pathname)) {
-      paths.set(identity(pathname), pathname);
-    }
-  }
-  return (pathname: string) => paths.get(identity(pathname));
 }
 
 export type ExistingAgentSessionStoreTargetResolver = (
@@ -450,58 +431,6 @@ export function resolveConfiguredAgentDatabaseCandidates(
   };
 }
 
-function resolveConfiguredAgentDatabaseOwners(
-  cfg: OpenClawConfig,
-  env: NodeJS.ProcessEnv,
-  includeSiblings: boolean,
-) {
-  const sessionAgentIds = listConfiguredSessionStoreAgentIds(cfg);
-  const nativeAgentDatabaseOwners = new Map<string, string | undefined>();
-  for (const agentId of sessionAgentIds) {
-    const storePath = resolveSessionStorePathCore(cfg.session?.store, { agentId, env });
-    const candidates = includeSiblings
-      ? listSqliteTargetCandidatePathsForSessionStorePath(storePath, agentId)
-      : [resolveUnsuffixedSqliteTargetFromSessionStorePath(storePath).path];
-    for (const pathname of candidates) {
-      nativeAgentDatabaseOwners.set(pathname, undefined);
-    }
-  }
-  for (const agentId of new Set([...sessionAgentIds, ...listGatewayOwnedAgentIds(cfg)])) {
-    const pathname = nativeAgentDatabasePath(cfg, agentId, env);
-    nativeAgentDatabaseOwners.set(
-      pathname,
-      nativeAgentDatabaseOwners.has(pathname) ? undefined : agentId,
-    );
-  }
-  return nativeAgentDatabaseOwners;
-}
-
-export function createConfiguredAgentDatabaseClaimLookup(
-  cfg: OpenClawConfig,
-  env: NodeJS.ProcessEnv,
-): (pathname: string) => ReadonlySet<string> | undefined {
-  const identity = createOpenClawAgentDatabasePathMatcher().createIndex();
-  const claims = new Map<string, Set<string>>();
-  const add = (pathname: string, agentId: string | undefined) => {
-    if (!agentId || !fsSync.existsSync(pathname)) {
-      return;
-    }
-    const key = identity(pathname);
-    claims.set(key, (claims.get(key) ?? new Set()).add(agentId));
-  };
-  const sessionAgentIds = listConfiguredSessionStoreAgentIds(cfg);
-  for (const agentId of sessionAgentIds) {
-    const target = resolveUnsuffixedSqliteTargetFromSessionStorePath(
-      resolveSessionStorePathCore(cfg.session?.store, { agentId, env }),
-    );
-    add(target.path, target.agentId);
-  }
-  for (const agentId of new Set([...sessionAgentIds, ...listGatewayOwnedAgentIds(cfg)])) {
-    add(nativeAgentDatabasePath(cfg, agentId, env), agentId);
-  }
-  return (pathname) => claims.get(identity(pathname));
-}
-
 export function selectConfiguredAgentDatabaseOwner(
   targets: readonly { agentId: string; path: string }[],
   pathname: string,
@@ -521,10 +450,6 @@ export function selectConfiguredAgentDatabaseOwner(
     !targets.some((target) => target.agentId === registeredAgentId)
     ? registeredAgentId
     : undefined;
-}
-
-function nativeAgentDatabasePath(cfg: OpenClawConfig, agentId: string, env: NodeJS.ProcessEnv) {
-  return path.join(resolveAgentDir(cfg, agentId, env), "openclaw-agent.sqlite");
 }
 
 export function assertAgentDatabaseConfiguration(
