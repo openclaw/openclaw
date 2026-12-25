@@ -267,7 +267,7 @@ export function planRemember(
     attribution: string;
     excerpt?: string;
     resolved?: readonly (ClaimFields | undefined)[];
-    fallbackHints?: readonly (string | undefined)[];
+    hints?: readonly (string | undefined)[];
   },
   withdrawn: Set<string>,
 ): PlannedItem[] {
@@ -277,7 +277,7 @@ export function planRemember(
   for (const [index, item] of input.items.entries()) {
     const resolution = resolveRememberSubject(data, item, withdrawn);
     const resolved = input.resolved?.[index];
-    const hint = resolved?.subject_hint ?? input.fallbackHints?.[index];
+    const hint = resolved?.subject_hint ?? input.hints?.[index];
     const entities = resolved
       ? (resolved.entities ?? [])
       : resolution.subjectId
@@ -360,7 +360,7 @@ export function planRemember(
         passage,
         dependencies,
         required,
-        resolved?.subject_hint,
+        hint,
       ]),
       earlier = keys.indexOf(key);
     keys.push(existing || (partialDate && passage === undefined) ? undefined : key);

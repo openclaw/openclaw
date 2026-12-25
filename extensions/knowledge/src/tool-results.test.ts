@@ -857,9 +857,12 @@ it.each(["decision", "event"] as const)(
       "saved-hints",
       "ordinary-hint",
       "saved-ordinary-hint",
+      "saved-independent-hint",
     ] as const) {
       const originals = [];
-      const ordinaryHint = scenario === "ordinary-hint" || scenario === "saved-ordinary-hint";
+      const independentHint = scenario === "saved-independent-hint";
+      const ordinaryHint =
+        scenario === "ordinary-hint" || scenario === "saved-ordinary-hint" || independentHint;
       const links: string[] =
         scenario === "saved-hints" || ordinaryHint ? [s.project.id] : [s.project.id, s.person.id];
       const hinted = scenario === "hints" || scenario === "saved-hints" || ordinaryHint;
@@ -882,14 +885,14 @@ it.each(["decision", "event"] as const)(
         );
       }
       const existing =
-        scenario === "saved-hints" || scenario === "saved-ordinary-hint"
+        scenario === "saved-hints" || scenario === "saved-ordinary-hint" || independentHint
           ? await s.saveClaim({
               title: "Entrance signs outcome",
               body: text,
               claim_kind: kind,
               entities: links,
               dependencies: links,
-              subject_hint: "Entrance signs",
+              subject_hint: independentHint ? "Exit signs" : "Entrance signs",
             })
           : undefined;
       const hits = (await s.tool("knowledge_grep", { query: "option B", kind: "claim" })).hits;
@@ -897,8 +900,10 @@ it.each(["decision", "event"] as const)(
         sessionKey: "agent:main:" + scenario,
         through: 2000,
         lessons: [
-          ...(existing ? [{ kind, text, subject: "Garden Pilot", excerpt: text }] : []),
-          ...(ordinaryHint
+          ...(existing && !independentHint
+            ? [{ kind, text, subject: "Garden Pilot", excerpt: text }]
+            : []),
+          ...(ordinaryHint || scenario === "hints"
             ? [{ kind, text, subject: "Garden Pilot", about: "Exit signs", excerpt: text }]
             : []),
           ...originals.map((original, index) => ({
@@ -932,6 +937,11 @@ it.each(["decision", "event"] as const)(
           "Entrance signs",
           "Exit signs",
         ]);
+        if (independentHint) {
+          expect(matching.find((record) => record.metadata.subject_hint === "Exit signs")?.id).toBe(
+            existing!.id,
+          );
+        }
         expect(matching.every((record) => record.lifecycle === "active")).toBe(true);
         expect(
           await s.tool("knowledge_plan_conversations", {
@@ -958,7 +968,7 @@ it.each(["decision", "event"] as const)(
               : undefined,
         );
         if (existing) {
-          if (index) {
+          if (index || independentHint) {
             expect(successor.id).not.toBe(existing.id);
           } else {
             expect(successor.id).toBe(existing.id);
@@ -972,7 +982,7 @@ it.each(["decision", "event"] as const)(
         expect(await s.detail(existing.id)).toMatchObject({
           revision: existing.revision,
           hash: existing.hash,
-          metadata: { subject_hint: "Entrance signs" },
+          metadata: { subject_hint: independentHint ? "Exit signs" : "Entrance signs" },
         });
       }
     }

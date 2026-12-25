@@ -468,8 +468,9 @@ export class StorageConversations extends StorageIngestion {
               {
                 items: resolved.map(({ lesson }) => lesson),
                 resolved: resolved.map(({ lesson, fields }) =>
-                  lesson.replaces?.length || lesson.about ? fields : undefined,
+                  lesson.replaces?.length ? fields : undefined,
                 ),
+                hints: resolved.map(({ fields }) => fields.subject_hint),
                 attribution,
               },
               withdrawn,
@@ -482,19 +483,18 @@ export class StorageConversations extends StorageIngestion {
             }
             const group = submitted[n]!.sameAs ?? n;
             const candidates = targets
-              .filter((entry) => entry.group === group)
+              .filter(
+                (entry) =>
+                  entry.group === group &&
+                  (item.fields.subject_hint === undefined ||
+                    item.fields.subject_hint === resolved[entry.n]!.fields.subject_hint),
+              )
               .map((entry) => entry.n);
             const outcomes = new Set(
               candidates.map((index) => plan[index]!.duplicateOf ?? plan[index]!.sameAs ?? index),
             );
             if (outcomes.size === 1) {
               const selected = candidates[0]!;
-              if (
-                item.fields.subject_hint !== undefined &&
-                item.fields.subject_hint !== resolved[selected]!.fields.subject_hint
-              ) {
-                continue;
-              }
               const outcome = plan[selected]!;
               resolved[n] = resolved[selected]!;
               plan[n] = {
@@ -511,7 +511,7 @@ export class StorageConversations extends StorageIngestion {
               {
                 items: input.lessons,
                 attribution,
-                fallbackHints: resolved.map(({ lesson, fields }) =>
+                hints: resolved.map(({ lesson, fields }) =>
                   lesson.replaces?.length ? fields.subject_hint : undefined,
                 ),
               },
