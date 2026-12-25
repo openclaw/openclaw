@@ -186,6 +186,8 @@ const NODE_SCRIPT_FLAGS = new Set([
   ...V8_BOOLEAN_FLAGS.flatMap((flag) => [flag, "--no-" + flag.slice(2), "--no" + flag.slice(2)]),
   "--enable-source-maps",
   "--pending-deprecation",
+  "--permission",
+  "--no-permission",
   "--no-deprecation",
   "--throw-deprecation",
   "--preserve-symlinks",

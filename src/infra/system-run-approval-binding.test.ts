@@ -1465,14 +1465,22 @@ describe("mutable file operand binding", () => {
         await fsp.writeFile(file, "original");
         await fsp.writeFile(file + "_blue", "neighbor");
         const command = (text: string) => ({ kind: "argv" as const, argv: [launcher, "-S", text] });
+        const env = { PATH: cwd };
+        const plain = command("node ./job.mjs blue");
+        await expect(
+          prepareSystemRunMutableFileBinding({ command: plain, cwd, env }),
+        ).resolves.toMatchObject(unresolved);
+        await fsp.symlink("/usr/bin/env", path.join(cwd, launcher));
         await expect(
           prepareSystemRunMutableFileBinding({
             cwd,
+            env,
             command: command("node ./job.mjs\\_blue"),
           }),
         ).resolves.toMatchObject({ ok: false });
-        const binding = await bind(command("node ./job.mjs blue"), cwd);
+        const binding = await bind(plain, cwd, env);
         expect(scriptPaths(binding)).toEqual([file]);
+        await expectRevalidation(binding, cwd);
         await fsp.writeFile(file, "changed");
         await expectRevalidation(binding, cwd, false);
       });
@@ -1764,6 +1772,7 @@ describe("mutable file operand binding", () => {
         ],
         ["--permission", "--allow-fs-read=./one.test.mjs", "--allow-fs-write", "./out"],
         ["--permission", "--allow-fs-write=./out", "--allow-fs-read", "./other.mjs"],
+        ["--no-permission"],
         ["--trace-opt", "--trace-deopt", "--trace-file-names"],
         ["--trace_opt_verbose", "--trace-deopt-verbose"],
         ["--trace-opt", "--no-trace-opt", "--no-trace-deopt"],

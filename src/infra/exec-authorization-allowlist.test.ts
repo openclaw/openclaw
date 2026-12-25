@@ -132,6 +132,7 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
 
   it("inspects the physical shell behind a positional alias without granting it", async () => {
     const cwd = makeExecApprovalsTempDir();
+    fs.symlinkSync(makeExecutable(cwd, "python3.12"), path.join(cwd, "python3"));
     fs.symlinkSync("/bin/bash", path.join(cwd, "runner"));
     fs.symlinkSync("/bin/echo", path.join(cwd, "ordinary"));
     const forward = `sh -c '"$0" "$@"'`;
@@ -142,7 +143,7 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     };
     for (const receiver of ["./runner", "runner", "env ./runner", forward + " ./runner"]) {
       expect(await inspect(`${forward} ${receiver} -c 'python3 -c pass'`)).toMatchObject({
-        normalizedExecutable: "python3",
+        normalizedExecutable: "python3.12",
         flag: "-c",
       });
     }
@@ -219,8 +220,9 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     expect(await inspect("/bin/bash -c " + child)).toBeNull();
     expect(await inspect("/bin/bash -kc '/usr/bin/env /bin/echo blue PATH=sub'")).toBeNull();
     const quoted = `-c "'./run''ner' -p 42"`;
-    expect(await inspect("/bin/zsh -f -o RC_QUOTES " + quoted)).toBeTruthy();
-    expect(await inspect("/bin/zsh -f " + quoted)).toBeNull();
+    makeExecutable(cwd, "zsh");
+    expect(await inspect("./zsh -f -o RC_QUOTES " + quoted)).toBeTruthy();
+    expect(await inspect("./zsh -f " + quoted)).toBeNull();
   });
 
   it("uses the shell's assignment and expansion rules before inspecting a child", async () => {
@@ -241,7 +243,8 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     expect(await inspect("/bin/bash", child)).toBeNull();
     expect(await inspect("/bin/bash -k", "/bin/sh 'MODE=blue' -c 'node -p 42'")).toBeNull();
     expect(await inspect("/bin/bash -k", "/bin/sh MODE\\=blue -c 'node -p 42'")).toBeNull();
-    const zsh = "/bin/zsh -f -o EXTENDED_GLOB";
+    makeExecutable(cwd, "zsh");
+    const zsh = "./zsh -f -o EXTENDED_GLOB";
     expect(await inspect(zsh, "./run# -p 42")).toBeTruthy();
     expect(await inspect(zsh, "'./run#' -p 42")).toBeNull();
     expect(await inspect(zsh, "./run\\# -p 42")).toBeNull();
@@ -257,12 +260,12 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     });
     expect(await inspect("/bin/bash", "'MODE=blue/plain' -p 42")).toBeNull();
     fs.symlinkSync("/bin/echo", path.join(cwd, "=run"));
-    expect(await inspect("/bin/zsh -f", "=run -p 42")).toBeTruthy();
-    expect(await inspect("/bin/zsh -f -o EQUALS", "=run -p 42")).toBeTruthy();
-    expect(await inspect("/bin/zsh -f", "'=run' -p 42")).toBeNull();
-    expect(await inspect("/bin/zsh -f", "\\=run -p 42")).toBeNull();
-    expect(await inspect("/bin/zsh -f +o EQUALS", "=run -p 42")).toBeNull();
-    expect(await inspect("/bin/zsh -f -o MAGIC_EQUAL_SUBST -o NO_EQUALS", "=run -p 42")).toBeNull();
+    expect(await inspect("./zsh -f", "=run -p 42")).toBeTruthy();
+    expect(await inspect("./zsh -f -o EQUALS", "=run -p 42")).toBeTruthy();
+    expect(await inspect("./zsh -f", "'=run' -p 42")).toBeNull();
+    expect(await inspect("./zsh -f", "\\=run -p 42")).toBeNull();
+    expect(await inspect("./zsh -f +o EQUALS", "=run -p 42")).toBeNull();
+    expect(await inspect("./zsh -f -o MAGIC_EQUAL_SUBST -o NO_EQUALS", "=run -p 42")).toBeNull();
   });
 
   it("checks the physical child of transparent dispatchers", async () => {
