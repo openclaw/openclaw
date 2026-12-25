@@ -7529,9 +7529,9 @@ class ChatController internal constructor(
           val owner = liveRunOwner(runId)
           if (sessionTool && (owner == null || !ownsSessionToolRun(owner, payload))) return
           val key = owner to toolCallId
-          val call =
-            turnToolCallsById[key]
-              ?: ChatPendingToolCall(toolCallId, name, startedAtMs = ts, presentationId = "${owner?.runId.orEmpty()}:$toolCallId")
+          val existing = turnToolCallsById[key]
+          if (existing == null && phase == "result" && (runId == null || owner == null)) return
+          val call = existing ?: ChatPendingToolCall(toolCallId, name, startedAtMs = ts, presentationId = "${owner?.runId.orEmpty()}:$toolCallId")
           val args = data["args"].asObjectOrNull()
           val updated =
             when (phase) {

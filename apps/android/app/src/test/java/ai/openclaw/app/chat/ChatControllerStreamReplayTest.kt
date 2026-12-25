@@ -1050,6 +1050,26 @@ class ChatControllerStreamReplayTest {
     }
 
   @Test
+  fun unidentifiedToolResultOnlySettlesAnExistingLegacyCall() =
+    runTest {
+      val start = """{"stream":"tool","data":{"phase":"start","name":"exec","toolCallId":"legacy"}}"""
+      val result = """{"stream":"tool","data":{"phase":"result","name":"exec","toolCallId":"legacy","result":"finished"}}"""
+      for (pending in listOf(false, true)) {
+        withPendingRunReplay {
+          if (pending) assertTrue(send("local"))
+          controller.handleGatewayEvent("agent", result)
+          assertTrue(controller.toolActivities.value.isEmpty())
+
+          controller.handleGatewayEvent("agent", start)
+          val started = controller.pendingToolCalls.value.single()
+          controller.handleGatewayEvent("agent", result)
+          assertTrue(controller.pendingToolCalls.value.isEmpty())
+          assertEquals(started.copy(isComplete = true, result = "finished"), controller.toolActivities.value.single())
+        }
+      }
+    }
+
+  @Test
   fun subscribedToolResultsRequireTheActiveRunOfTheSelectedSessionWithoutALocalSend() =
     runTest {
       val controller = loadController(ScriptedGateway(json))
