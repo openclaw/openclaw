@@ -11,6 +11,7 @@ import {
 } from "../test-utils/openclaw-test-state.js";
 import { authorizeControlUiReadHttpGatewayConnect } from "./auth.js";
 import { prepareGatewayIngressAttribution } from "./ingress-attribution.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import type { GatewayControlUiIngressHost } from "./remote-control-ui-ingress-host.js";
 import { createGatewayControlUiIngressFactory } from "./remote-control-ui-ingress.js";
 import { MAX_PREAUTH_PAYLOAD_BYTES } from "./server-constants.js";
@@ -213,12 +214,7 @@ describe("remote Control UI handle", () => {
     const { host, open } = fixture();
     const handle = await open();
     host.getRuntimeConfig = () => ({
-      gateway: {
-        roles: {
-          default: "denied",
-          definitions: { denied: { agents: [], scopes: [], sessions: { others: "none" } } },
-        },
-      },
+      gateway: gatewayWithRole("denied", { agents: [], scopes: [], sessions: { others: "none" } }),
     });
     await expect(open()).rejects.toMatchObject({
       code: "unsupported-auth",

@@ -655,13 +655,14 @@ describe("sessions view", () => {
     expect(query(".sessions-search")).not.toBeNull();
   });
 
-  it("filters by group and person and counts active filters on the trigger", async () => {
+  it("filters by group, person and device and counts active filters on the trigger", async () => {
     const onFiltersChange = vi.fn();
     const filters = {
       activeMinutes: "",
       limit: "50",
       includeGlobal: true,
       includeUnknown: false,
+      deviceFilter: null,
       groupFilter: null,
       ownerFilter: null,
     };
@@ -673,12 +674,22 @@ describe("sessions view", () => {
     });
     const trigger = expectDefined(getButton(".sessions-filter-popover__trigger"), "filters");
     expect(trigger.textContent?.trim()).toBe("Filters");
-    const [group, person] = [...queryAll<HTMLSelectElement>("#sessions-filter-popover select")];
+    const [group, person, device] = [
+      ...queryAll<HTMLSelectElement>("#sessions-filter-popover select"),
+    ];
     expect([...group!.options].map((option) => option.textContent)).toEqual([
       "All groups",
       "Research",
       "Release",
     ]);
+    expect(device!.labels?.[0]?.textContent).toBe("Device");
+    expect([...device!.options].map((option) => option.textContent)).toEqual([
+      "All devices",
+      "Gateway",
+      "No device",
+    ]);
+    choose(device!, "gateway");
+    expect(onFiltersChange).toHaveBeenLastCalledWith({ ...filters, deviceFilter: "gateway" });
     choose(group!, "Research");
     expect(onFiltersChange).toHaveBeenLastCalledWith({ ...filters, groupFilter: "Research" });
     choose(person!, "profile-ada");
@@ -687,11 +698,13 @@ describe("sessions view", () => {
     await renderSettled([], {
       ...filters,
       groupFilter: "Research",
+      deviceFilter: "node:removed",
       ownerFilter: "profile-ada",
       ownerOptions: [{ type: "human", id: "profile-ada", label: "Ada" }],
     });
-    expect(text(".sessions-filter-popover__count")).toBe("2");
-    expect(trigger.getAttribute("aria-label")).toBe("Filters, 2 active");
+    expect(device!.value).toBe("node:removed");
+    expect(text(".sessions-filter-popover__count")).toBe("3");
+    expect(trigger.getAttribute("aria-label")).toBe("Filters, 3 active");
     expect(query(".sessions-empty")?.textContent).toContain("No sessions match your filters.");
   });
 

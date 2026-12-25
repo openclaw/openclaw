@@ -64,7 +64,7 @@ function withPrivateLineage(context: AgentRuntimeSessionSpawnContext) {
   });
 }
 
-function useTempHome(): string {
+function useTempHome(): void {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-agent-runtime-"));
   tempHomes.push(home);
   setTestEnvValue("HOME", home);
@@ -72,7 +72,6 @@ function useTempHome(): string {
   setTestEnvValue("OPENCLAW_STATE_DIR", path.join(home, ".openclaw"));
   closeOpenClawStateDatabaseForTest();
   execApprovalsStoreTesting.reset();
-  return home;
 }
 
 function readSocketToken(): string | undefined {
@@ -376,7 +375,11 @@ it.each(["run-1", "run-other"])(
       completionOwnerSessionKey: "agent:main:discord:direct:alice",
       createdIndependently: true,
       resolvedModel: { provider: "custom", model: "custom/model" },
-      spawnModelAutoSelection: { model: "custom/custom/model", hasFallbackOrigin: true },
+      spawnModelAutoSelection: {
+        model: "custom/custom/model@custom:backup",
+        hasFallbackOrigin: true,
+        authProfileOverrideSource: "auto",
+      },
     };
     let token = "";
     const permissionModes =

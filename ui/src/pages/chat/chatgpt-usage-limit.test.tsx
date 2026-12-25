@@ -25,7 +25,7 @@ it("copies the partner-guideline admin request only when clicked and offers a ma
     .mockReturnValueOnce(firstWrite.promise)
     .mockReturnValueOnce(retryWrite.promise);
   vi.stubGlobal("navigator", { clipboard: { writeText } });
-  const view = mountSolid(() => <ChatGPTUsageLimit kind="business" presented />);
+  const view = mountSolid(() => <ChatGPTUsageLimit kind="business" open onClose={vi.fn()} />);
   flush();
   expect(writeText).not.toHaveBeenCalled();
   const copy = view.getByRole("button", { name: "Copy request for admin" });
@@ -56,7 +56,7 @@ it("copies the partner-guideline admin request only when clicked and offers a ma
 });
 
 it("directs consumers to ChatGPT usage settings without an admin request", () => {
-  const view = mountSolid(() => <ChatGPTUsageLimit kind="consumer" presented />);
+  const view = mountSolid(() => <ChatGPTUsageLimit kind="consumer" open onClose={vi.fn()} />);
   flush();
   const link = view.getByRole("link", { name: "Manage usage" });
   expect(link.getAttribute("href")).toBe("https://chatgpt.com/settings/usage");
@@ -65,33 +65,20 @@ it("directs consumers to ChatGPT usage settings without an admin request", () =>
   expect(view.queryByRole("button", { name: "Copy request for admin" })).toBeNull();
 });
 
-it.each(["business", "consumer"] as const)(
-  "parks the %s modal and preserves dismissal until explicitly reopened",
-  (kind) => {
-    const [presented, setPresented] = createSignal(false);
-    const view = mountSolid(() => <ChatGPTUsageLimit kind={kind} presented={presented()} />);
-    flush();
-    const dialog = view.container.querySelector("dialog")!;
-    expect(dialog.open).toBe(false);
-    setPresented(true);
-    flush();
-    expect(dialog.open).toBe(true);
-    setPresented(false);
-    flush();
-    expect(dialog.open).toBe(false);
-    setPresented(true);
-    flush();
-    expect(dialog.open).toBe(true);
-    view.getByRole("button", { name: "Close" }).click();
-    flush();
-    expect(dialog.open).toBe(false);
-    setPresented(false);
-    flush();
-    setPresented(true);
-    flush();
-    expect(dialog.open).toBe(false);
-    view.getByRole("button", { name: "Details" }).click();
-    flush();
-    expect(dialog.open).toBe(true);
-  },
-);
+it("follows its owner's visibility and reports dismissal", () => {
+  const [open, setOpen] = createSignal(false);
+  const close = vi.fn(() => setOpen(false));
+  const view = mountSolid(() => (
+    <ChatGPTUsageLimit kind="business" open={open()} onClose={close} />
+  ));
+  flush();
+  const dialog = view.container.querySelector("dialog")!;
+  expect(dialog.open).toBe(false);
+  setOpen(true);
+  flush();
+  expect(dialog.open).toBe(true);
+  view.getByRole("button", { name: "Close" }).click();
+  flush();
+  expect(close).toHaveBeenCalledOnce();
+  expect(dialog.open).toBe(false);
+});

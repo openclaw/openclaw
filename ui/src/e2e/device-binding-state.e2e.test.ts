@@ -231,7 +231,7 @@ suite.define(() => {
           })
           .toContain("Apply changes");
         await expect(
-          section.getByText("No devices can run commands yet.", { exact: true }),
+          section.getByText("No paired devices can run commands yet.", { exact: true }),
         ).toBeVisible();
         if (artifacts) {
           await page.screenshot({ path: path.join(artifacts, "unavailable-cleared.png") });

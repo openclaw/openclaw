@@ -67,7 +67,10 @@ export async function persistAgentSession(
           buildNextEntry: ({ currentEntry }) => {
             const entry = buildEntry(currentEntry);
             if (!entry) {
-              throw createSessionWorkStartChangedError(params.sessionKey);
+              throw createSessionWorkStartChangedError(
+                params.sessionKey,
+                currentEntry ? "session replaced" : "session removed",
+              );
             }
             return entry;
           },

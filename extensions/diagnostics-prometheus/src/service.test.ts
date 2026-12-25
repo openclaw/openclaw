@@ -880,6 +880,13 @@ describe("RPC attribution", () => {
     using metrics = createMetricsHarness();
     for (const query of [
       { shape: "cursor", limitBucket: "<=20", outcome: "delta", source: "wire" },
+      {
+        shape: "receipt",
+        limitBucket: "<=200",
+        outcome: "reset",
+        resetReason: "transcript-edit",
+        source: "wire",
+      },
     ] as const) {
       const event = {
         type: "gateway.rpc",
@@ -900,7 +907,10 @@ describe("RPC attribution", () => {
       );
     }
     expect(metrics.render()).toContain(
-      'openclaw_gateway_rpc_response_bytes_sum{method="chat.history"} 1276\n',
+      'openclaw_gateway_rpc_response_bytes_sum{method="chat.history"} 2552\n',
+    );
+    expect(metrics.render()).toContain(
+      'openclaw_chat_history_resets_total{reason="transcript-edit",shape="receipt"} 1\n',
     );
   });
 });

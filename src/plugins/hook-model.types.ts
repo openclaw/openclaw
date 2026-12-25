@@ -1,7 +1,7 @@
 import type { PluginHookAgentContext } from "./hook-agent-context.types.js";
 import type { AsyncPluginHook } from "./hook-handler.types.js";
 
-export type PluginHookModelRequestKind = "turn" | "compaction" | "side_question";
+export type PluginHookModelRequestKind = "turn" | "compaction" | "side_question" | "background";
 
 export type PluginHookBeforeModelRequestEvent = {
   runtime: "embedded" | "cli";

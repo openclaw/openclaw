@@ -370,7 +370,9 @@ export function createExecRequestPreparation(params: {
     isResolveExecEnvPrepared: (args: ExecToolArgs) => resolvedExecEnvPreparedStates.has(args),
     prepareScratchEnv: (host: ExecHost) =>
       host === "gateway" && params.defaults?.cwd
-        ? prepareAgentExecScratch(params.defaults.scratchRoot ?? params.defaults.cwd)
+        ? prepareAgentExecScratch(params.defaults.scratchRoot ?? params.defaults.cwd, {
+            allowMissingWorkspace: true,
+          })
         : undefined,
     getExecHookContext: (args: ExecToolArgs) => execHookContexts.get(args),
     getResolvedExecWorkdirPreparedState: (args: ExecToolArgs) =>
@@ -511,7 +513,8 @@ export function resolvePreparedExecEnvironment(params: {
   const env =
     params.sandbox && params.host === "sandbox"
       ? buildSandboxEnv({
-          defaultPath: DEFAULT_PATH,
+          // A placed node keeps its own PATH; it receives only the configured prefixes.
+          defaultPath: params.sandbox.placementNodeId ? "" : DEFAULT_PATH,
           paramsEnv: untrustedExecutionEnv,
           sandboxEnv: params.sandbox.env,
           containerWorkdir: params.sandbox.containerWorkdir,
@@ -533,7 +536,13 @@ export function resolvePreparedExecEnvironment(params: {
       params.warnings.push(EXEC_NODE_PATH_PREPEND_WARNING);
     }
   } else {
-    applyPathPrepend(env, params.defaultPathPrepend);
+    // A placed node never receives the Gateway's own agent-cli/agent-git directories.
+    applyPathPrepend(
+      env,
+      params.sandbox?.placementNodeId
+        ? omitGatewayAgentCliPath(params.defaultPathPrepend)
+        : params.defaultPathPrepend,
+    );
   }
 
   if (params.host === "gateway" && params.managedLocalIdentity === false) {

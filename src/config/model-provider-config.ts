@@ -1,7 +1,9 @@
+import { THINKING_PROFILE_COMPAT_FIELDS } from "@openclaw/model-catalog-core/model-catalog-types";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { stripSelfProviderModelPrefix } from "@openclaw/model-catalog-core/provider-model-id-normalization";
 import { asOptionalRecord as readRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ProviderRouteOverridePresence } from "../plugin-sdk/provider-model-types.js";
+import { mergeProviderModelRows } from "./model-provider-rows.js";
 import type { ModelDefinitionConfig, ModelProviderConfig } from "./types.models.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
 
@@ -34,7 +36,11 @@ export function resolveMergedModelProviderModels<T extends { id: string }>(param
       continue;
     }
     const existing = models.get(modelId);
-    models.set(modelId, existing ? { ...model, ...existing } : model);
+    if (!existing) {
+      models.set(modelId, model);
+      continue;
+    }
+    models.set(modelId, mergeProviderModelRows(existing, model));
   }
   return models;
 }
@@ -103,8 +109,13 @@ function hasNonEmptyRecord(value: unknown): boolean {
   return record !== undefined && Object.keys(record).length > 0;
 }
 
+const thinkingProfileFields = new Set<string>(THINKING_PROFILE_COMPAT_FIELDS);
+
 function hasRequestCompatOverrides(compat: ModelDefinitionConfig["compat"]): boolean {
   return Object.entries(compat ?? {}).some(([key, value]) => {
+    if (thinkingProfileFields.has(key)) {
+      return false;
+    }
     if (key === "supportsReasoningEffort") {
       return value !== true;
     }

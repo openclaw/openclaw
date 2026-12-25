@@ -3,9 +3,11 @@ import { resolveConfigPathCandidate } from "../config/paths.js";
 import { sha256Hex } from "../infra/crypto-digest.js";
 import type { DatabaseEngineId } from "../infra/database-engine/types.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
+import { pathEntryExists } from "../infra/path-existence.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { resolveNodeServiceIdentityEnvironment } from "./constants.js";
 import { resolveLaunchAgentLabel } from "./launchd-label.js";
+import { resolveDaemonRuntimePinStorePath } from "./runtime-pin-paths.js";
 import {
   completeUnshippedDaemonRuntimePinMigration,
   daemonRuntimePinMigrationSourcesMatch,
@@ -121,6 +123,16 @@ export function readDaemonRuntimePin(
     );
   }
   return { ...snapshot, pin: record.pin };
+}
+
+export async function readDaemonRuntimePinForUninstall(scope: PinScope) {
+  if (
+    !(await pathEntryExists(resolveDaemonRuntimePinStorePath(scope.env))) &&
+    !(await pathEntryExists(resolveOpenClawStateSqlitePath(scope.env)))
+  ) {
+    return undefined;
+  }
+  return withDaemonRuntimePinMigration(scope.env, () => readDaemonRuntimePin(scope, null));
 }
 
 export function readDaemonRuntimePinForInstall(

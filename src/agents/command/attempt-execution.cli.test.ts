@@ -55,7 +55,7 @@ import { runEmbeddedAgentEntry } from "../embedded-agent-runner/run-entry.js";
 import type { RunEmbeddedAgentInternalParams } from "../embedded-agent-runner/run/internal-params.js";
 import type { EmbeddedAgentRunResult } from "../embedded-agent.js";
 import { FailoverError } from "../failover-error.js";
-import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../failover/user-copy.js";
+import { LEGACY_EXTERNAL_RUN_FAILURE_TEXT } from "../failover/user-copy.js";
 import { LiveSessionModelSwitchError } from "../live-model-switch-error.js";
 import { resetGeneratedMediaTaskActivityForTests } from "../media-generation-activity.test-support.js";
 import { prepareCandidateModelProfile } from "../model-profile-selection.js";
@@ -918,8 +918,8 @@ describe("CLI attempt execution", () => {
           await finishFirst.promise;
           const result = makeCliResult("parent completed");
           if (!accepted) {
-            result.payloads = [{ text: GENERIC_EXTERNAL_RUN_FAILURE_TEXT }];
-            result.meta.finalAssistantVisibleText = GENERIC_EXTERNAL_RUN_FAILURE_TEXT;
+            result.payloads = [{ text: LEGACY_EXTERNAL_RUN_FAILURE_TEXT }];
+            result.meta.finalAssistantVisibleText = LEGACY_EXTERNAL_RUN_FAILURE_TEXT;
           }
           if (outcome === "rejected-clear") {
             result.meta.agentMeta!.clearCliSessionBinding = true;
@@ -983,7 +983,7 @@ describe("CLI attempt execution", () => {
     );
     const runId = "cli-settlement-owner-loss-run";
     const output = {
-      text: GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
+      text: LEGACY_EXTERNAL_RUN_FAILURE_TEXT,
       rawText: "Captured raw action result",
       sessionId: "captured-native-session",
       usage: { input: 71, output: 9, total: 80 },
@@ -1733,9 +1733,10 @@ describe("CLI attempt execution", () => {
     const sessionKey = "agent:main:direct:acp-media-only";
     const sessionEntry = makeSessionEntry("session-acp-media-only");
     const sessionStore = await seedSessionStore(sessionKey, sessionEntry);
+    const body = "[media attached: media://inbound/image-1]";
 
     await persistAcpTurnTranscript({
-      body: "[media attached: media://inbound/image-1]",
+      body,
       terminalOutcome: { reason: "completed", status: "ok" },
       transcriptBody: "",
       userInput: {
@@ -1752,6 +1753,7 @@ describe("CLI attempt execution", () => {
         role: "user",
         content: "",
         __openclaw: {
+          modelPromptProjection: { version: 1, text: body },
           media: [
             expect.objectContaining({
               path: "/media/inbound/image-1.png",

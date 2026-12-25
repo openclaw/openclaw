@@ -1,6 +1,11 @@
 import type { PairingChannel } from "../../pairing/pairing-store.types.js";
 import type { ResolveChannelMessageIngressParams } from "./runtime-types.js";
 
+async function readDefaultStore(provider: PairingChannel, accountId: string) {
+  const { readChannelAllowFromStore } = await import("../../pairing/pairing-store.read.js");
+  return readChannelAllowFromStore(provider, process.env, accountId);
+}
+
 export async function readChannelIngressStoreAllowFromForDmPolicy(params: {
   provider: PairingChannel;
   accountId: string;
@@ -15,18 +20,13 @@ export async function readChannelIngressStoreAllowFromForDmPolicy(params: {
   ) {
     return [];
   }
-  const readStore =
-    params.readStore ??
-    (async (provider: PairingChannel, accountId: string) => {
-      const { readChannelAllowFromStore } = await import("../../pairing/pairing-store.read.js");
-      return await readChannelAllowFromStore(provider, process.env, accountId);
-    });
+  const readStore = params.readStore ?? readDefaultStore;
   return await readStore(params.provider, params.accountId).catch(() => []);
 }
 
 export async function readChannelIngressStoreAllowFrom(
   params: ResolveChannelMessageIngressParams,
-): Promise<Array<string | number>> {
+): Promise<readonly (string | number)[]> {
   if (
     params.conversation.kind !== "direct" ||
     params.policy.dmPolicy === "allowlist" ||
@@ -34,20 +34,13 @@ export async function readChannelIngressStoreAllowFrom(
   ) {
     return [];
   }
-  const entries = params.readStoreAllowFrom
-    ? await params
-        .readStoreAllowFrom({
-          channelId: params.channelId,
-          accountId: params.accountId,
-          dmPolicy: params.policy.dmPolicy,
-        })
-        .catch(() => [])
-    : params.useDefaultPairingStore
-      ? await readChannelIngressStoreAllowFromForDmPolicy({
-          provider: params.channelId,
-          accountId: params.accountId,
-          dmPolicy: params.policy.dmPolicy,
-        })
-      : [];
-  return [...(entries ?? [])];
+  if (params.readStoreAllowFrom) {
+    const entries = await params.readStoreAllowFrom({
+      channelId: params.channelId,
+      accountId: params.accountId,
+      dmPolicy: params.policy.dmPolicy,
+    });
+    return entries ?? [];
+  }
+  return params.useDefaultPairingStore ? readDefaultStore(params.channelId, params.accountId) : [];
 }

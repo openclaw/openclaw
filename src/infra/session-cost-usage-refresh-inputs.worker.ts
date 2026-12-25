@@ -8,7 +8,7 @@ import {
   assertCanonicalSqliteSessionKeysCurrent,
   readWithCanonicalSessionAdmission,
 } from "../config/sessions/session-canonical-key.js";
-import { transcriptEventReadBytesSql } from "../config/sessions/session-transcript-read-bytes.js";
+import { transcriptEventHeaderReadBytesSql } from "../config/sessions/session-transcript-read-bytes.js";
 import { resolveAgentIdFromSessionKey } from "../routing/session-key.js";
 import type { OpenClawAgentDatabaseReadOnlyResult } from "../state/openclaw-agent-db-readonly-open.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
@@ -37,11 +37,15 @@ import type {
 } from "./session-cost-usage-worker.types.js";
 import { readSqliteDatabaseScopedWriteTokenForPath } from "./sqlite-database-admission.js";
 
-type TranscriptStats = SessionTranscriptStats & { generation: string | null; cold: boolean };
+type TranscriptStats = SessionTranscriptStats & {
+  generation: string | null;
+  cold: boolean;
+  rewriteUpdatedAtMs?: number;
+};
 type StatsCheckpoint = Pick<
   UsageCostSqliteCheckpoint,
-  "eventCount" | "maxSeq" | "size" | "mtimeMs" | "generation"
->;
+  "eventCount" | "maxSeq" | "size" | "mtimeMs" | "generation" | "rewriteUpdatedAtMs"
+> & { appliedSeq?: number };
 type RollupInput = {
   row: SessionCostUsageRollupRow;
   body?: {
@@ -57,6 +61,7 @@ type CachedTranscriptStats = {
   sizeBytes: number;
   mtimeMs: number;
   generation: string | null;
+  rewriteUpdatedAtMs?: number;
   cold: boolean;
 };
 
@@ -72,7 +77,7 @@ const rollups = new LruCache<{ receipt: string; value: RollupInput }>(64, {
       0,
     ) ?? 0),
 });
-const transcriptStatsCache = new LruCache<CachedTranscriptStats>(2_048);
+const transcriptStatsCache = new LruCache<CachedTranscriptStats>(8_192);
 
 const transcriptStatsQueries = createSqliteQueryCache((database) => ({
   header: prepareSqliteQueryTakeFirstSync<
@@ -80,6 +85,7 @@ const transcriptStatsQueries = createSqliteQueryCache((database) => ({
     {
       maxSeq: number | null;
       generation: string | null;
+      rewriteUpdatedAtMs: number | null;
       mtimeMs: number | null;
       coldCount: number | null;
       coldBytes: number | null;
@@ -97,6 +103,7 @@ const transcriptStatsQueries = createSqliteQueryCache((database) => ({
       .leftJoin("session_transcript_cold_archives as cold", "cold.session_id", "window.session_id")
       .select([
         "rewrite.generation",
+        "rewrite.updated_at as rewriteUpdatedAtMs",
         "window.transcript_updated_at as mtimeMs",
         "cold.event_count as coldCount",
         "cold.raw_bytes as coldBytes",
@@ -122,7 +129,7 @@ const transcriptStatsQueries = createSqliteQueryCache((database) => ({
     // Sequence numbers can have large gaps. Bound the aggregate by stored rows.
     const page = db
       .selectFrom("transcript_events")
-      .select(["seq", transcriptEventReadBytesSql().as("event_bytes")])
+      .select(["seq", transcriptEventHeaderReadBytesSql().as("event_bytes")])
       .where(
         "session_id",
         "=",
@@ -177,6 +184,37 @@ export function matchesUsageCostSqliteMutation(
   );
 }
 
+type TranscriptRewrite = {
+  generation: string | null;
+  rewriteUpdatedAtMs?: number | null;
+};
+
+function sameTranscriptRewrite(previous: TranscriptRewrite, current: TranscriptRewrite): boolean {
+  return (
+    previous.generation === current.generation &&
+    previous.rewriteUpdatedAtMs === current.rewriteUpdatedAtMs
+  );
+}
+
+export function sameUsageCostSqliteRewrite(
+  checkpoint: { kind: string; generation?: string | null; rewriteUpdatedAtMs?: number } | undefined,
+  file: { kind: string; generation?: string | null; rewriteUpdatedAtMs?: number },
+): boolean {
+  if (!checkpoint || checkpoint.kind !== "sqlite" || file.kind !== "sqlite") {
+    return true;
+  }
+  return sameTranscriptRewrite(
+    {
+      generation: checkpoint.generation ?? null,
+      rewriteUpdatedAtMs: checkpoint.rewriteUpdatedAtMs,
+    },
+    {
+      generation: file.generation ?? null,
+      rewriteUpdatedAtMs: file.rewriteUpdatedAtMs,
+    },
+  );
+}
+
 export function createUsageCostCollectionAccess(params: {
   input: UsageCostWorkerInput;
   target: (agentId: string, storePath: string) => UsageCostWorkerDatabase;
@@ -202,6 +240,117 @@ export function createUsageCostCollectionAccess(params: {
   const transcriptKey = (marker: SqliteSessionFileMarker) => {
     const database = target(marker.agentId, marker.storePath);
     return JSON.stringify([database.path, database.agentId, marker.sessionId]);
+  };
+  const scanTranscriptStats = async (
+    marker: SqliteSessionFileMarker,
+    checkpoint?: StatsCheckpoint,
+    cached?: CachedTranscriptStats,
+  ) => {
+    const database = target(marker.agentId, marker.storePath);
+    const read = async <T>(query: (queries: ReturnType<typeof transcriptStatsQueries>) => T) =>
+      readStore(marker.agentId, marker.storePath, () => {
+        const opened = withOpenClawAgentDatabaseReadOnly(
+          ({ db }) => [query(transcriptStatsQueries(db))],
+          { ...database, env },
+        );
+        return sourceRows(opened)[0];
+      });
+    const readHeader = () => read((queries) => queries.header(marker.sessionId));
+    let header = await readHeader();
+    if (!header) {
+      return undefined;
+    }
+    type AppendPrefixCandidate = {
+      eventCount: number;
+      maxSeq: number;
+      sizeBytes: number;
+      generation: string | null;
+      rewriteUpdatedAtMs?: number;
+      appliedSeq?: number;
+      cold?: boolean;
+    };
+    const isValidAppendPrefix = (
+      currentHeader: NonNullable<typeof header>,
+      candidate: AppendPrefixCandidate | undefined,
+    ): candidate is AppendPrefixCandidate =>
+      Boolean(
+        candidate &&
+        candidate.eventCount > 0 &&
+        !candidate.cold &&
+        currentHeader.generation !== null &&
+        Number.isSafeInteger(candidate.rewriteUpdatedAtMs) &&
+        sameTranscriptRewrite(candidate, currentHeader) &&
+        currentHeader.maxSeq !== null &&
+        (candidate.appliedSeq ?? candidate.maxSeq) <= currentHeader.maxSeq &&
+        candidate.maxSeq < currentHeader.maxSeq,
+      );
+    // When a persisted checkpoint already exists for a live (non-cold) transcript, skip
+    // pageSummary recounting: freshness and append-vs-replay are decided from header facts,
+    // and scanSqliteUsageRollup computes exact eventCount and sizeBytes from the rows it reads.
+    if (header.coldCount === null && checkpoint !== undefined) {
+      const empty = header.maxSeq === null;
+      return {
+        eventCount: empty ? 0 : Math.max(1, checkpoint.eventCount),
+        sizeBytes: empty ? 0 : checkpoint.size,
+        maxSeq: header.maxSeq ?? 0,
+        lastMutationAtMs: header.mtimeMs ?? 0,
+        generation: header.generation,
+        rewriteUpdatedAtMs: header.rewriteUpdatedAtMs ?? undefined,
+        cold: false,
+      };
+    }
+    // A rewrite or archival can invalidate pages between reads. Restart only this transcript once.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const currentHeader = header;
+      const cold = currentHeader.coldCount !== null;
+      let prefix: AppendPrefixCandidate | undefined;
+      if (attempt === 0 && !cold && isValidAppendPrefix(currentHeader, cached)) {
+        prefix = cached;
+      }
+      let eventCount = cold ? header.coldCount! : (prefix?.eventCount ?? 0);
+      let sizeBytes = cold ? header.coldBytes! : (prefix?.sizeBytes ?? 0);
+      let afterSeq = prefix?.maxSeq ?? -1;
+      const maxSeq = (cold ? header.coldLastSeq : header.maxSeq) ?? 0;
+      if (!cold && header.maxSeq !== null) {
+        while (afterSeq < maxSeq) {
+          const startedAt = performance.now();
+          const page = await read((queries) =>
+            queries.pageSummary({ sessionId: marker.sessionId, afterSeq, maxSeq }),
+          );
+          if (!page || page.count === 0 || page.lastSeq === null || page.lastSeq <= afterSeq) {
+            break;
+          }
+          sizeBytes += page.bytes + page.count - (eventCount === 0 ? 1 : 0);
+          eventCount += page.count;
+          afterSeq = page.lastSeq;
+          await params.yieldRead(page.count * 4096, startedAt, "stats");
+        }
+      }
+      if (!cold) {
+        const latest = await readHeader();
+        if (!latest) {
+          break;
+        }
+        if (
+          (header.maxSeq !== null && afterSeq < maxSeq) ||
+          !sameTranscriptRewrite(header, latest) ||
+          latest.coldCount !== null
+        ) {
+          header = latest;
+          continue;
+        }
+      }
+      return {
+        eventCount,
+        sizeBytes,
+        maxSeq,
+        lastMutationAtMs: header.mtimeMs ?? 0,
+        generation: header.generation,
+        rewriteUpdatedAtMs: header.rewriteUpdatedAtMs ?? undefined,
+        cold,
+      };
+    }
+    throw new Error("Chat history changed while reading usage statistics");
   };
   const access: UsageCostCollectionAccess = {
     env,
@@ -282,11 +431,17 @@ export function createUsageCostCollectionAccess(params: {
         const cached = cachedEntries[index];
         const mutation = mutations[index];
         const key = transcriptKey(marker);
-        if (checkpoint && mutation && matchesUsageCostSqliteMutation(checkpoint, mutation)) {
+        if (
+          checkpoint &&
+          mutation &&
+          (checkpoint.appliedSeq ?? checkpoint.maxSeq) === checkpoint.maxSeq &&
+          matchesUsageCostSqliteMutation(checkpoint, mutation)
+        ) {
           const facts: TranscriptStats = {
             eventCount: checkpoint.eventCount,
             maxSeq: checkpoint.maxSeq,
             sizeBytes: checkpoint.size,
+            rewriteUpdatedAtMs: checkpoint.rewriteUpdatedAtMs,
             lastMutationAtMs: mutation.mtimeMs,
             generation: mutation.generation,
             cold: mutation.cold,
@@ -296,6 +451,7 @@ export function createUsageCostCollectionAccess(params: {
               eventCount: facts.eventCount,
               maxSeq: facts.maxSeq,
               sizeBytes: facts.sizeBytes,
+              rewriteUpdatedAtMs: facts.rewriteUpdatedAtMs,
               mtimeMs: mutation.mtimeMs,
               generation: facts.generation,
               cold: facts.cold,
@@ -315,6 +471,7 @@ export function createUsageCostCollectionAccess(params: {
             eventCount: cached.eventCount,
             maxSeq: cached.maxSeq,
             sizeBytes: cached.sizeBytes,
+            rewriteUpdatedAtMs: cached.rewriteUpdatedAtMs,
             lastMutationAtMs: mutation.mtimeMs,
             generation: mutation.generation,
             cold: mutation.cold,
@@ -329,72 +486,22 @@ export function createUsageCostCollectionAccess(params: {
           result[index] = previous;
           continue;
         }
-        const database = target(marker.agentId, marker.storePath);
-        const read = async <T>(query: (queries: ReturnType<typeof transcriptStatsQueries>) => T) =>
-          readStore(marker.agentId, marker.storePath, () => {
-            const opened = withOpenClawAgentDatabaseReadOnly(
-              ({ db }) => [query(transcriptStatsQueries(db))],
-              { ...database, env },
-            );
-            return sourceRows(opened)[0];
-          });
         try {
-          const header = await read((queries) => queries.header(marker.sessionId));
-          if (!header) {
+          const facts = await scanTranscriptStats(marker, checkpoint, cached);
+          if (!facts) {
             continue;
           }
-          const cold = header.coldCount !== null;
-          const prefix =
-            !cold &&
-            checkpoint?.eventCount &&
-            (checkpoint.generation ?? null) === header.generation &&
-            header.maxSeq !== null &&
-            checkpoint.maxSeq < header.maxSeq
-              ? checkpoint
-              : undefined;
-          let eventCount = cold ? header.coldCount! : (prefix?.eventCount ?? 0);
-          let sizeBytes = cold ? header.coldBytes! : (prefix?.size ?? 0);
-          let afterSeq = prefix?.maxSeq ?? -1;
-          const maxSeq = (cold ? header.coldLastSeq : header.maxSeq) ?? 0;
-          if (!cold && header.maxSeq !== null) {
-            while (afterSeq < maxSeq) {
-              const startedAt = performance.now();
-              const page = await read((queries) =>
-                queries.pageSummary({ sessionId: marker.sessionId, afterSeq, maxSeq }),
-              );
-              if (!page || page.count === 0 || page.lastSeq === null || page.lastSeq <= afterSeq) {
-                throw new Error("Chat history changed while reading usage statistics");
-              }
-              sizeBytes += page.bytes + page.count - (eventCount === 0 ? 1 : 0);
-              eventCount += page.count;
-              afterSeq = page.lastSeq;
-              await params.yieldRead(page.count * 4096, startedAt, "stats");
-            }
-          }
-          if (!cold) {
-            const latest = await read((queries) => queries.header(marker.sessionId));
-            if (!latest || latest.generation !== header.generation || latest.coldCount !== null) {
-              throw new Error("Chat history changed while reading usage statistics");
-            }
-          }
-          const facts = {
-            eventCount,
-            sizeBytes,
-            maxSeq,
-            lastMutationAtMs: header.mtimeMs ?? 0,
-            generation: header.generation,
-            cold,
-          };
           scanned.set(key, facts);
           transcriptFacts.set(key, facts);
-          if (header.mtimeMs !== null && header.mtimeMs > 0) {
+          if (facts.lastMutationAtMs > 0 && (facts.cold || checkpoint === undefined)) {
             transcriptStatsCache.set(key, {
-              eventCount,
-              maxSeq,
-              sizeBytes,
-              mtimeMs: header.mtimeMs,
-              generation: header.generation,
-              cold,
+              eventCount: facts.eventCount,
+              maxSeq: facts.maxSeq,
+              sizeBytes: facts.sizeBytes,
+              mtimeMs: facts.lastMutationAtMs,
+              generation: facts.generation,
+              rewriteUpdatedAtMs: facts.rewriteUpdatedAtMs,
+              cold: facts.cold,
             });
           }
           result[index] = facts;

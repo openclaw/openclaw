@@ -55,42 +55,29 @@ Register each capability inside `register(api)` alongside your existing
     });
     ```
 
-    Use `assertOkOrThrowProviderError(...)` for provider HTTP failures so
-    plugins share capped error-body reads, JSON error parsing, and
-    request-id suffixes. Pass `{ requestHeaders: headers }` as its third
-    argument when requests carry credentials: this redacts reflected header
-    values before error details and metadata are retained. Pass the same
-    option to `readProviderJsonResponse(...)` to omit unsafe parser excerpts.
-    For provider-specific failure payloads, use
-    `redactProviderResponseErrorText(text, headers)` or the bounded
-    `readProviderResponseErrorText(response, limitBytes, headers)` helper
-    from the same SDK entrypoint.
+    Use `assertOkOrThrowProviderError(...)` for HTTP failures. When requests carry credentials, pass
+    `{ requestHeaders: headers }` as its third argument to redact reflected header values, and pass the same option to
+    `readProviderJsonResponse(...)`. For provider-specific error payloads, use
+    `redactProviderResponseErrorText(text, headers)` or
+    `readProviderResponseErrorText(response, limitBytes, headers)`. All come from
+    `openclaw/plugin-sdk/provider-http`.
 
   </Tab>
   <Tab title="Realtime transcription">
-    Consumers can pass candidate provider IDs as the optional second argument
-    to `listRealtimeTranscriptionProviders(cfg, providerIds)`. This discovers
-    providers named in plugin-local config without broadening the active
-    registry or bypassing plugin enablement and allow/deny policy.
+    | Registration hint      | Effect                                                                                                                          |
+    | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+    | `local`                | `true` for transcription on the Gateway host, `false` for a cloud service. Shows a **Local** or **Cloud** badge in Settings → Talk. Omit it if unknown. |
+    | `apiKeyRequired: true` | The provider needs an API key.                                                                                                  |
 
-    Set `local: true` for transcription on the Gateway host or `local: false`
-    for a cloud service. Omit `local` if the location varies or is unknown.
-    Settings → Talk shows a **Local** or **Cloud** badge only for a declared
-    location. Set `apiKeyRequired: true` if the provider requires an API key.
-    These hints do not change routing or readiness. Listing an alternative in
-    Settings does not set `selectedExplicitly` on its `isConfiguredAsync` check.
-    Providers that only check saved keys for explicit selections can show setup
-    guidance until the user selects them and the Gateway checks that route.
+    Hints do not change routing or readiness. If a saved key is checked only after selection, `isConfiguredAsync` should
+    check it only when `selectedExplicitly` is set; users then see setup guidance until they select the provider.
+    Transcription and voice readiness checks can run at the same time, so share one client initialization.
 
-    Talk can check dictation and realtime voice readiness at the same time,
-    even when one plugin provides both. Do not rely on either check running
-    first. If both checks initialize the same client, share the in-flight
-    initialization promise so they do not start it twice.
+    `listRealtimeTranscriptionProviders(cfg, providerIds)` finds candidates named in plugin config, within plugin
+    allow/deny policy.
 
-    Prefer `createRealtimeTranscriptionWebSocketSession(...)` - the shared
-    helper handles proxy capture, reconnect backoff, close flushing, ready
-    handshakes, audio queueing, and close-event diagnostics. Your plugin
-    only maps upstream events.
+    Prefer `createRealtimeTranscriptionWebSocketSession(...)`. It handles proxies, reconnects, queueing, and close
+    flushing; your plugin only maps upstream events.
 
     ```typescript
     api.registerRealtimeTranscriptionProvider({
@@ -128,75 +115,35 @@ Register each capability inside `register(api)` alongside your existing
     });
     ```
 
-    Forward the optional synchronous `assertCurrent` callback with the other
-    request callbacks. It checks the caller's current authority, not just the
-    authority held when audio was queued. The WebSocket session helper checks
-    it before opening a connection, sending frames, and graceful finalization.
-    If it throws, the helper discards queued audio and aborts without calling
-    `onClose`. Custom transports must enforce the same checks at their I/O
-    boundaries, including reconnects. Callers that omit the callback retain
-    the existing session behavior.
+    Forward the optional synchronous `assertCurrent` callback. The helper checks it before connecting, sending, and
+    finalizing; if it throws, queued audio is discarded without calling `onClose`. Custom transports must do the same, including on reconnect.
 
-    Batch STT providers that POST multipart audio should use
-    `buildAudioTranscriptionFormData(...)` from
-    `openclaw/plugin-sdk/provider-http`. The helper normalizes upload
-    filenames, including AAC uploads that need an M4A-style filename for
-    compatible transcription APIs.
+    Batch STT helpers:
 
-    `requireTranscriptionText(value, message)` validates the response transcript
-    and trims whitespace. An empty string represents audio without detected
-    speech and is returned unchanged; the media runner records a nonfatal skip.
-    Missing or non-string values still throw with the supplied message.
-
-    Official plugins can use the private `blob-runtime` helper
-    `bufferToBlobPart(buffer)` for other multipart uploads. Pass it directly to
-    `new Blob(...)` to preserve the Buffer range without an intermediate copy;
-    shared backing is copied when needed. Construct the Blob before awaiting
-    other work so it snapshots the bytes immediately.
+    - `buildAudioTranscriptionFormData(...)` from `openclaw/plugin-sdk/provider-http` builds multipart uploads and fixes
+      filenames, such as AAC uploads that need an M4A-style name.
+    - `requireTranscriptionText(value, message)` trims the transcript. An empty string means no speech; missing or
+      non-string values throw.
+    - `bufferToBlobPart(buffer)` (official plugins, private `blob-runtime`) goes directly to `new Blob(...)`. Construct the
+      Blob before awaiting other work.
 
   </Tab>
   <Tab title="Realtime voice">
-    Consumers can pass candidate provider IDs as the optional second argument
-    to `listRealtimeVoiceProviders(cfg, providerIds)`. Omit the argument for
-    ordinary catalog discovery; per-call candidates do not change that catalog.
-    Automatic realtime voice and Voice Call transcription selection uses declared alias config as
-    defaults, with earlier aliases preferred and primary-provider values taking precedence.
-    An explicitly selected alias still overrides primary-provider config without inheriting
-    settings from other aliases.
+    `resolveConfig` receives `cfg`, `rawConfig`, and optional `agentId`, `surface` (`browser-session`, `gateway-relay`, or
+    `bridge`, the default), `autoRespondToAudio`, and `requiredCapabilities.supportsVideoFrames`. Use them to choose
+    compatible defaults, and preserve explicit models. For example, OpenAI selects GPT-Live by account unless the caller
+    needs video or manual responses.
 
-    `resolveConfig` receives optional host context alongside `cfg` and `rawConfig`:
-    `agentId`, `surface` (`browser-session`, `gateway-relay`, or `bridge`),
-    `autoRespondToAudio`, and `requiredCapabilities.supportsVideoFrames`. Use this
-    context to choose account- and session-compatible defaults while preserving
-    explicit models. An omitted surface retains bridge behavior. Browser session
-    creation supplies `supportsVideoFrames: true` for camera-capable callers and
-    `false` for audio-only callers; catalog discovery leaves the requirement
-    unspecified. OpenAI selects GPT-Live by account unless the caller requires
-    video or manual responses. Talk sets `autoRespondToAudio: false`
-    when Gateway relay policy controls responses. `talk.catalog` resolves the
-    provider's discovery default for the configured Talk agent and provider
-    settings, excluding an explicit model; readiness and capabilities use the
-    effective model overrides. Within one catalog request, the selected realtime
-    provider's resolved configuration, readiness, and capabilities are reused for
-    its catalog entry. Each new request checks availability again.
-    Consumers adding a new transport without changing existing model defaults
-    can pass `useProviderDefaultModel: true` to
-    `resolveConfiguredRealtimeVoiceProvider(...)`. This fills an absent model
-    from the selected provider's `defaultModel` before surface-specific
-    resolution; explicit configured models and request overrides still win.
-    Optional `talk.catalog` inputs `provider` and `model` resolve capabilities
-    for a specific realtime launch without changing saved configuration.
-    Gateway audio consumers select the `gateway-relay` surface and use the
-    `capabilities` returned by `resolveConfiguredRealtimeVoiceProvider(...)`.
-    That result binds configuration, authentication readiness, and capabilities
-    to the same provider-normalized model. Browser callers also pass their
-    negotiated `clientControl` to resolution. Carry the resolved capabilities
-    into `resolveRealtimeVoiceSessionPolicy(...)` and the shared bridge/session
-    harness instead of reading the provider's static capability defaults.
-    Catalogs can still use `resolveRealtimeVoiceProviderCapabilities(...)`
-    when inspecting a candidate without creating a session. For example,
-    GPT-Live owns agent delegation and interruption but does not support
-    host-enforced wake-name gating, even though GA OpenAI Realtime does.
+    Consumer helpers:
+
+    - `listRealtimeVoiceProviders(cfg, providerIds)` optionally adds candidates for one call. Declared aliases supply
+      defaults, earlier ones first; primary-provider values win. An explicitly selected alias overrides primary config.
+    - `resolveConfiguredRealtimeVoiceProvider(...)` returns configuration, readiness, and `capabilities` for one model.
+      Pass `useProviderDefaultModel: true` to fill an absent model from `defaultModel`. Browser callers also pass
+      `clientControl`.
+    - `resolveRealtimeVoiceSessionPolicy(...)` takes those resolved capabilities. Do not use the provider's static defaults.
+    - `resolveRealtimeVoiceProviderCapabilities(...)` inspects a candidate without a session.
+    - `talk.catalog` accepts `provider` and `model` to resolve capabilities for a specific launch.
 
     ```typescript
     api.registerRealtimeVoiceProvider({
@@ -228,319 +175,86 @@ Register each capability inside `register(api)` alongside your existing
     });
     ```
 
-    Declare `capabilities` so `talk.catalog` can expose valid modes,
-    transports, audio formats, and feature flags to browser and native Talk
-    clients. Implement `handleBargeIn` when a transport can detect that a
-    human is interrupting assistant playback and the provider supports
-    truncating or clearing the active audio response.
-    Set `bridge.outputAudioMode: "continuous"` for streams without response
-    boundaries, such as GPT-Live. Hosts then play short audio immediately,
-    accept new audio after a provider clear, and leave interruption to the
-    provider. Omit `handleBargeIn` and report `supportsBargeIn: false` for this
-    mode; incoming audio already drives native interruption. Omission of
-    `outputAudioMode`, or `"response"`, retains response-based playback.
-    The shared session and harness reject host interruption for continuous
-    streams or `supportsBargeIn: false`, including fallback output clears.
-    Explicit session stop remains a separate operation. Transports must keep
-    participant audio available to the provider; microphone input that includes
-    injected assistant output must be isolated before enabling this behavior.
-    Shared browser-meeting adapters capture remote playback separately from
-    native virtual-microphone injection for that purpose.
+    Declare `capabilities` so `talk.catalog` can expose valid modes, transports, audio formats, and features to clients.
 
-    Set `bridge.announcesResponseStart: false` when a response-based provider
-    never sends `response.created`, such as Google Live. The Gateway relay then
-    lets the first output or tool call after a finished response start the next
-    one, even without participant input in between. Output of a cancelled
-    response stays suppressed until the provider reports its end.
+    #### Interruption and playback
 
-    Set `bridge.pacesInputAudio: true` when the provider buffers incoming PCM
-    at its sample rate and supplies silence between microphone writes. This
-    prevents transports such as Discord from appending an extra silence burst
-    at each capture boundary. GPT-Live Gateway WebRTC and WebSocket PCM bridges
-    share that input clock; closing the bridge stops it. Public GPT-Live
-    WebSocket input in mono G.711 mu-law at 8 kHz instead follows the carrier's
-    cadence. It drains retained capture at session readiness and forwards later
-    frames without an additional clock or injected silence.
-    When native audio events identify an item, pass that identity alongside
-    PCM as `req.onAudio(audio, { itemId })`; omit
-    metadata for transports without native item IDs. If supplied,
-    `req.getPlaybackState()` returns retained items in playback order with
-    cumulative, item-relative `audioEndMs`; queued items have zero duration.
-    Snapshot these offsets before clearing output and synchronize discarded
-    output using the provider's native cancellation and truncation semantics.
-    An empty snapshot means no retained audio, even if a new response is
-    generating. Hosts without playback measurements omit the callback and
-    keep the existing media-timestamp and playback-mark contract.
+    | Setting                                     | Contract                                                                                                                                                                                                                              |
+    | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+    | `handleBargeIn`                             | Implement when the transport detects interruption and the provider can truncate or clear the active response.                                                                                                                         |
+    | `handlesInputAudioBargeIn`                  | Set when the provider owns interruption from incoming audio. Forward buffer clears through `onClearAudio("barge-in")`. Without it, OpenClaw detects input audio locally.                                                              |
+    | `bridge.outputAudioMode: "continuous"`      | For streams without response boundaries, such as GPT-Live. Omit `handleBargeIn` and report `supportsBargeIn: false`; host interruption is rejected. Isolate microphone input from injected assistant audio. Default: `"response"`. |
+    | `bridge.outputAudioTargetMs`                | Browser Talk and Voice Call compact excess digital silence past this playout target, preserving voiced audio and playback marks.                                                                                                       |
+    | `bridge.announcesResponseStart: false`      | The provider never sends `response.created`, such as Google Live. The first output after a finished response starts the next one.                                                                                                      |
+    | `bridge.pacesInputAudio: true`              | The provider buffers PCM at its sample rate and supplies silence between writes, so transports add none.                                                                                                                              |
 
-    After emitting PCM, providers can call `req.onMark?.(name, acknowledge)`
-    with an acknowledgment callback bound to that exact provider connection.
-    The callback must reject replaced connections and retired marks, while
-    remaining valid if a newer response starts before older playback drains.
-    Transports invoke scoped callbacks in order after consuming the associated
-    PCM, not when receiving or encoding it. Cancellation and failure retire
-    provider mark ownership separately; discarded PCM is never reported as played.
-    The existing `onMark(name)` and `bridge.acknowledgeMark(name)` contract
-    remains available to remote transports and installed providers. Discord
-    retains immediate acknowledgments for those legacy unscoped marks.
-    `onEvent` observes diagnostic events. OpenAI and xAI report outbound
-    frames after submitting them to the local socket; the callback neither
-    acknowledges remote receipt nor vetoes the frame. Control requested
-    inside an observer runs after that frame.
-    `submitToolResult` may return `void` for synchronous submission, or a
-    `Promise<void>` for an asynchronous completion boundary the provider
-    bridge can expose. Gateway relay sessions wait for that promise before
-    confirming a final result or clearing the linked run; reject it when
-    submission fails.
-    `close` may return `void` for synchronous disposal or a `Promise<void>`
-    that settles after provider finalization and resource cleanup. Stop audio,
-    tool, and delegation admission immediately. Final transcript callbacks may
-    drain until completion; consumers must await it before sealing transcript
-    queues or reporting logical session closure. Report the provider's terminal
-    reason through `onClose`, and reject the promise on cleanup failure. The
-    session facade preserves synchronous disposal. Once the provider returns
-    a promise, repeated closes return the same pending completion. Reentrant
-    close calls during the provider invocation are no-ops; terminal callbacks
-    must not wait for their own disposal.
+    #### Audio items and marks
 
-    Continuous mono PCM16/24 kHz bridges may implement
-    `setAudioOutputPort(output)` to bind a worker-owned playback sink before
-    connecting. `RealtimeVoiceAudioOutputPort` carries a transferable Node
-    `MessagePort` and a shared close fence: its first `Int32` is `0` while
-    open and permanently `1` after revocation. With this sink bound, send
-    PCM and clear events through the port instead of `onAudio` and
-    `onClearAudio`; keep transcripts, delegation, and lifecycle callbacks on
-    the host. `createRealtimeVoiceAudioPortSender` provides a bounded queue,
-    copied buffer ownership, one outstanding audio message, and ordered
-    clears. A receiver may send `{ type: "flush", marker }`; the sender replies
-    with `{ type: "flushed", marker }` only after its queued and outstanding
-    PCM has been acknowledged, including when there was no audio. A newer flush
-    marker supersedes an older pending marker. This is local sink admission,
-    not proof of audible playback or future provider silence. Consumers use it
-    to order control-plane completion behind already-submitted media.
-    The receiver acknowledges audio with `{ type: "ack" }`, checks
-    the fence before accepting audio, and closes its playback resources when
-    the port closes. Do not use this path to bypass host response or
-    wake-name admission. The sink owner revokes the fence before asynchronous
-    teardown so queued audio cannot enter a replacement call.
+    - Pass native item identity with `req.onAudio(audio, { itemId })`; omit it without native IDs.
+    - `req.getPlaybackState()`, if supplied, returns retained items in playback order with cumulative `audioEndMs`. Read it
+      before clearing output. Without it, use media timestamps and marks.
+    - `req.onMark?.(name, acknowledge)` takes a callback bound to that provider connection. Reject replaced connections and
+      retired marks. Transports call it after consuming the PCM. `onMark(name)` with `bridge.acknowledgeMark(name)` also
+      works.
+    - For cumulative provisional transcripts, pass `{ textMode: "snapshot" }` as the fourth `onTranscript` argument. Send one
+      final per utterance, at the real completion boundary.
+    - `onEvent` observes diagnostics. It does not confirm receipt.
 
-    Bundled lazy providers use `createLazyRealtimeVoiceBridgeLifecycle` from
-    the private-local `openclaw/plugin-sdk/realtime-voice-provider` surface
-    to own loading, callback fencing, and awaited disposal. It claims a
-    generation before calling the provider factory, so synchronous callbacks
-    can close or replace a bridge before the factory returns it. Provider
-    modules retain their input queues, readiness policy, authentication, and
-    reconnect behavior; module caching stays with the lazy-runtime helpers.
+    #### Tool results and close
 
-    WebSocket voice bridges can use `RealtimeVoiceWebSocketTransport` from
-    that same private-local surface. It shares socket startup, capture, sends,
-    reconnect scheduling, and terminal cleanup over a supplied
-    `RealtimeVoiceSessionLifecycle`. Providers retain credentials, socket
-    construction, session initialization, event handling, and replay policy.
+    - `submitToolResult` may return `void` or a `Promise<void>` that the relay awaits before confirming a final result. Reject
+      it when submission fails.
+    - Set `supportsToolResultSuppression: false` when you cannot honor `options.suppressResponse`.
+    - `sendUserMessage(text, { toolChoice })` can force one named function for one idle response.
+    - `onToolCall` consumers may return a promise; errors go to `onError`.
+    - `close` may return `void` or a `Promise<void>` that settles after cleanup. Stop audio, tool, and delegation admission
+      immediately. Final transcripts may arrive until it settles. Report the reason through `onClose`, and do not wait for
+      your own disposal in a terminal callback.
 
-    That private-local surface also exports the host's internal browser-session
-    request, capability, and provider API types. Official plugins should import
-    those types instead of redeclaring the process-private hook contract. These
-    type-only imports do not load the host's session or provider registry runtime.
+    #### Worker-owned audio output
 
-    Set `supportsToolResultSuppression: false` when the provider cannot
-    honor `options.suppressResponse`. OpenClaw then avoids suppression for
-    internal forced-consult and cancellation results, and rejects direct
-    suppressed-result requests instead of silently starting a response.
-    Consumers of `createRealtimeVoiceBridgeSession` may likewise return a
-    promise from `onToolCall`; synchronous throws and rejections are routed
-    to the session's `onError` callback.
-    The host may pass `sendUserMessage(text, { toolChoice })` while the
-    response state is idle to force one named function for that response;
-    later responses return to the session's configured tool choice.
-    Set `handlesInputAudioBargeIn` when the provider owns interruption from
-    incoming audio. Forward provider buffer-clear events through
-    `onClearAudio("barge-in")` when available; continuous providers can stop
-    speaking without a separate clear event. Hosts must not invent a local
-    interruption for those providers. Response-based providers that omit the
-    flag use OpenClaw's local input-audio fallback detection.
+    Continuous mono PCM16/24 kHz bridges may implement `setAudioOutputPort(output)`, called before connecting.
+    `RealtimeVoiceAudioOutputPort` carries a transferable Node `MessagePort` and a shared close fence. The fence's first
+    `Int32` is `0` while open and permanently `1` after revocation. Send PCM and clear events through the port instead of
+    `onAudio` and `onClearAudio`; keep other callbacks on the host.
 
-    A browser-session request's `clientControl: { owner: "gateway" }`
-    records explicitly negotiated server-owned control. The request type
-    requires `gatewayControl.bindControl` with that claim; requests without
-    it retain the legacy callback shape. The presence of
-    `gatewayControl` callbacks alone is not that negotiation: native
-    delegation can also use them for lifecycle handling while the browser
-    retains its data channel and transcript reporting.
+    `createRealtimeVoiceAudioPortSender` provides a bounded, ordered queue. The receiver replies `{ type: "ack" }`, and can
+    send `{ type: "flush", marker }` to get `{ type: "flushed", marker }` once queued PCM is acknowledged. That does not prove
+    audible playback. Revoke the fence before teardown. Host response and wake-name checks still apply to this path.
 
-    For negotiated control, keep vendor authentication and signaling
-    private, bind supported `submitToolResult` and `sendUserMessage`
-    commands with `gatewayControl.bindControl(...)`, and forward provider
-    readiness, transcripts, and terminal events through the supplied
-    callbacks. Bind instance methods to their receiver. A sideband does not
-    need to invent media methods or create another audio peer.
-    `bindBridge(fullBridge)` remains available for the stable 2026.8.1 SDK
-    contract and is removed only with a versioned SDK break. The Gateway
-    remains the owner of tool policy and run lifecycle; never infer control
-    ownership from a model name or duplicate client-owned transcript writes.
+    #### Gateway-owned control
 
-    Bridge requests and negotiated browser `gatewayControl` may provide
-    `handleDelegationInput(rawText, respond): "control" | "consult"`.
-    Invoke this synchronous, side-effectful admission hook on native delegation
-    input before consuming transcript context, replacing pending work, or
-    aborting an active consultation. Only `consult` permits task fallthrough.
-    A `control` result consumes the request, including refusal or failure; do
-    not launch a task or send a task receipt. Status and cancellation are
-    controls even while idle; redirects and follow-ups require call-owned work.
-    Ordinary idle requests still fall through to consultation.
+    A browser-session request with `clientControl: { owner: "gateway" }` asks for server-owned control. Rely on that field,
+    not on the presence of `gatewayControl` callbacks or a model name. Keep vendor authentication private, bind
+    `submitToolResult` and `sendUserMessage` with `gatewayControl.bindControl(...)`, and forward readiness, transcripts, and
+    terminal events through the supplied callbacks. `bindBridge(fullBridge)` remains for the 2026.8.1 SDK contract and is
+    removed only with a versioned SDK break.
 
-    The host prepares delegation ownership from the resolved
-    `handlesAgentConsult` capability, not `supportsToolCalls: false` or callback
-    presence. In this mode, finalized transcripts only update history and
-    observability. Tool-capable, unspecified, and tool-less nondelegating
-    providers retain their existing transcript behavior. Without the hook,
-    retain the existing delegation and acknowledgment policy.
+    #### Delegation
 
-    `createRealtimeVoiceBridgeSession` forwards a host `runAgentConsult` to
-    provider-owned delegation bridges and binds it to the admitted provider
-    connection. The caller supplies its existing identity and tool-policy
-    owner; Discord uses the originating speaker's normal agent route and
-    permissions. Closure or connection replacement retires that callback's
-    authority rather than transferring it to the next speaker or connection.
+    Bridge requests and `gatewayControl` may provide
+    `handleDelegationInput(rawText, respond): "control" | "consult"`. Call it on native delegation input before consuming
+    transcript context, replacing pending work, or aborting a consultation.
 
-    The host binds steering authority to the actual admitted backend attempt
-    after harness policy preparation. Backing agent harnesses forward the
-    existing attempt fingerprint when registering their handle. Realtime voice
-    providers do not calculate authority or copy a target fingerprint into
-    incoming user input. Caller
-    policy is projected by the host against the exact live registration, and
-    closed or replaced owners refuse injection. Normal reply-owned attempts
-    retain their original authority snapshot and concrete model route. A
-    maintenance attempt that only borrows a reply operation for lifecycle
-    management receives authority from its own prepared execution instead.
-    Backend queues revalidate ownership after asynchronous input preparation,
-    immediately before inserting a message or answering a pending question.
+    - Only `consult` permits a task. `control` consumes the request, including refusal or failure.
+    - `respond(message)` belongs to that delegation and call. Submit at most once, never retry, and never deliver after close.
+    - Declare `handlesAgentConsult` for provider-owned delegation; finalized transcripts then only update history. The host
+      does not infer it from `supportsToolCalls: false`.
+    - `createRealtimeVoiceBridgeSession` forwards the host's `runAgentConsult`, bound to the current connection. A rejection
+      named `AbortError` is cancellation, not a failed task. `TimeoutError` is a failure.
 
-    Bind `respond(message)` to the incoming control delegation and exact
-    call/transport instance. Submit at most once, consuming the response before
-    the first send attempt; multiple wire chunks are one response. Do not retry
-    it on send failure, target a newer delegation/socket, or deliver after
-    close/detach. Cancellation may abort the backing task without invalidating
-    its control reply. Keep delegation IDs and wire encoding inside the provider;
-    independent host speech and task receipts use session context instead.
-    Submission does not establish completion or audible delivery.
+    Gateway-relay clients can pass `disposition` to `talk.session.close`: `"detach"` (the default) keeps accepted agent work,
+    and `"abort"` cancels it. Check the `talk-session-close-disposition` capability first; older Gateways reject the field and
+    always abort.
 
-    The session facade admits this hook after bridge adoption, including before
-    readiness, and fences actions and replies after closure. Callback failures
-    are contained without task fallthrough. `onTranscript` retains its `void`
-    callback contract, including assignable async handlers and close-time final
-    transcript flushing.
+    #### Private helpers for bundled providers
 
-    Providers with cumulative provisional transcripts can pass
-    `{ textMode: "snapshot" }` as the fourth `onTranscript` argument. The gateway
-    relay forwards it to the browser, which replaces the provisional text in place.
-    Omit this metadata for incremental fragments. Publish one final per utterance
-    at the provider's actual completion boundary, not for every provisional snapshot.
-
-    A host `runAgentConsult` rejection named `AbortError` represents
-    cancellation, even when the provider's own signal is still live. Do not
-    turn it into a failed-task or retry reply. `TimeoutError` remains a
-    failure. Closing a transport and canceling accepted host work are
-    separate lifecycle operations.
-
-    Gateway-relay clients express this choice with `talk.session.close`'s
-    optional `disposition`: `"detach"` (the default) preserves accepted agent
-    work when a transport closes, drops, or expires, while explicit `"abort"`
-    cancels it. Check the `talk-session-close-disposition` capability before
-    sending the field; older Gateways reject unknown fields and retain their
-    legacy aborting close when omitted.
-    On detachment, the original agent answers remain visible alongside any recorded
-    speech; speech alone cannot prove which overlapping consults were delivered.
-    Answers finishing after detachment are visible when first recorded. Already-hidden
-    answers receive a new visible transcript entry, excluded from model context;
-    closing Talk never rewrites the original transcript messages.
+    The private `openclaw/plugin-sdk/realtime-voice-provider` surface exports
+    `createLazyRealtimeVoiceBridgeLifecycle` (loading, callback fencing, disposal), `RealtimeVoiceWebSocketTransport` (socket
+    startup, sends, reconnects, and cleanup over a `RealtimeVoiceSessionLifecycle`), and browser-session types.
 
   </Tab>
   <Tab title="Media understanding">
-    Media registrations should declare static capability metadata, not capture
-    `api.config` to calculate capabilities. A provider can opt into
-    `inheritConfiguredImageCapability: true` to add image support when the
-    **current request's** configured provider models include an image input.
-    The host projects this onto a fresh per-request provider without changing
-    the registered object. Omission or `false` preserves existing behavior;
-    this does not add a provider-specific image executor or bypass request auth.
-
-    `sharedEntryCapabilities` optionally narrows inference for entries in
-    `tools.media.models` that omit capabilities. Omission infers the provider's
-    effective capabilities as before; `[]` infers none. A supplied list is
-    intersected with effective capabilities, so it cannot grant unsupported
-    capabilities. Explicit entry capabilities, CLI entries, and runtime
-    overrides retain their existing precedence. For example, an audio provider
-    with `inheritConfiguredImageCapability: true` and
-    `sharedEntryCapabilities: ["image"]` preserves configured shared image
-    entries without turning legacy shared chat entries into audio selection.
-
-    Audio providers with their own credential and endpoint contracts can
-    implement `transcribeAudioWithContext(request)`. The host calls it after
-    loading each audio file. The request includes the audio bytes, filename,
-    model, prompt, language, timeout, transport settings, configuration,
-    agent directory, and selected profile. Resolve credentials for that call;
-    do not retain credentials across attachment downloads. The host carries its
-    request authority through the provider callback and checks it again in the
-    guarded transport after DNS resolution and immediately before network dispatch.
-    Use the host guarded transport for uploads; plugins do not receive or manage
-    the admission callback.
-
-    Return `{ ok: true, value: { text, model } }` after transcription. Return
-    `{ ok: false, error }` only for authentication or configuration rejected
-    **before uploading audio**. The host records that error and automatic
-    selection may try the next provider or local backend. A `ProviderAuthError`
-    with code `missing-provider-auth` leaves any automatic candidate unavailable
-    without a failed-attempt record. Other returned errors are recorded as failed
-    attempts. Upload and HTTP failures must throw: automatic selection then
-    stops without sending the recording to another provider. Explicit model
-    lists retain their authored fallback order.
-
-    Return the model when known; otherwise the host retains the requested
-    model in its result. `transcribeAudio` remains available for providers
-    using host-owned API-key resolution and rotation.
-
-    Providers can implement optional `isAudioConfigured(context)` to report
-    audio readiness using their own credential and endpoint rules. It returns
-    a boolean or `Promise<boolean>`. The exported `AudioTranscriptionConfigContext`
-    includes configuration, profile selectors, model, agent/workspace directories,
-    and effective base URL, headers, and request overrides; it contains no audio.
-    Gateway Talk checks this hook before advertising or admitting file transcription.
-    Share credential preparation with transcription, but resolve credentials again
-    for the actual upload. Readiness does not authorize a later request.
-    Without this hook, context providers retain their existing readiness behavior;
-    providers using `transcribeAudio` retain host-owned credential checks.
-
-    Bundled media providers can use `openProviderWebSocket(...)` from the
-    private-local `openclaw/plugin-sdk/provider-http` entrypoint. Resolve
-    request settings with `resolveProviderHttpRequestConfigWithOriginTrust(...)`
-    first, then pass its `baseUrl`, `headers`, `dispatcherPolicy`,
-    `allowPrivateNetwork`, and `trustConfiguredBaseUrlOrigin` alongside the
-    WebSocket `url`.
-
-    Configured proxy routes retain resolved target-address checks.
-    Applicable ambient HTTP(S) proxies and OpenClaw-managed proxies retain
-    their existing DNS delegation; `NO_PROXY` bypasses and `ALL_PROXY` alone
-    do not disable target-address checks.
-
-    Proxy connections use the shared Proxyline-backed Node agent. Prepared
-    proxy DNS lookups and proxy TLS settings go through the `proxyConnect`
-    option on `createNodeProxyAgent(...)`; target TLS remains separate.
-    Proxyline owns pending proxy sockets, including cleanup before CONNECT
-    completes, so providers do not need a separate proxy-agent dependency.
-
-    - The promise resolves after network-policy and agent preparation,
-      while the returned socket is still connecting. Attach `error`,
-      `close`, and `open` handlers immediately; send frames after `open`.
-    - `timeoutMs` covers DNS preparation, proxy CONNECT, and the WebSocket
-      handshake as one connection deadline. The connection timer stops on
-      `open`; the provider owns the remaining transcription deadline.
-    - `signal` cancels preparation and remains active for the socket's
-      lifetime. Closing or terminating the socket also cancels a pending
-      proxy connection. Release the socket in the operation's cleanup path.
-    - `maxPayloadBytes` limits each incoming message and defaults to 16 MiB.
-      Compression is disabled. The provider owns audio buffering, frame
-      pacing, protocol parsing, and transcript-size limits.
-
     ```typescript
     api.registerMediaUnderstandingProvider({
       id: "acme-ai",
@@ -550,11 +264,23 @@ Register each capability inside `register(api)` alongside your existing
     });
     ```
 
-    Local or self-hosted media providers that intentionally do not require
-    credentials can expose `resolveAuth` and return `kind: "none"`.
-    OpenClaw still keeps the normal auth gate for providers that do not
-    explicitly opt in. Existing providers can keep reading `req.apiKey`;
-    new providers should prefer `req.auth`.
+    Declare capabilities statically; do not compute them from `api.config`.
+
+    | Member                                   | Contract                                                                                                                                                                                                                                                   |
+    | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+    | `inheritConfiguredImageCapability: true` | Adds image support when the current request's configured provider models accept images.                                                                                                                                                                     |
+    | `sharedEntryCapabilities`                | Narrows inference for `tools.media.models` entries that omit capabilities. `[]` infers none. It cannot grant unsupported capabilities, and explicit entry capabilities win.                                                                                |
+    | `transcribeAudio`                        | Audio transcription with host-owned API-key resolution and rotation.                                                                                                                                                                                       |
+    | `transcribeAudioWithContext(request)`    | Audio with your own credential and endpoint rules. The request has the audio bytes, filename, model, prompt, language, timeout, transport settings, configuration, agent directory, and selected profile. Resolve credentials per call and use the host guarded transport. |
+    | `isAudioConfigured(context)`             | Optional readiness check returning `boolean` or `Promise<boolean>`. `AudioTranscriptionConfigContext` contains no audio. Resolve credentials again for the upload.                                                                                        |
+
+    `transcribeAudioWithContext` returns `{ ok: true, value: { text, model } }`. Return `{ ok: false, error }` only for auth or
+    configuration rejected **before uploading audio**; automatic selection may then try the next provider. A
+    `ProviderAuthError` with code `missing-provider-auth` skips the candidate without recording a failure. Upload and HTTP
+    failures must throw, so the recording is not sent to another provider. Explicit model lists keep their fallback order.
+
+    Local providers that need no credentials can return `kind: "none"` from `resolveAuth`. New providers should read
+    `req.auth` instead of `req.apiKey`.
 
     ```typescript
     api.registerMediaUnderstandingProvider({
@@ -567,6 +293,17 @@ Register each capability inside `register(api)` alongside your existing
       transcribeAudio: async (req) => ({ text: "Transcript..." }),
     });
     ```
+
+    Bundled media providers can use `openProviderWebSocket(...)` from the private `openclaw/plugin-sdk/provider-http`
+    entrypoint. First call `resolveProviderHttpRequestConfigWithOriginTrust(...)`, then pass its `baseUrl`, `headers`,
+    `dispatcherPolicy`, `allowPrivateNetwork`, and `trustConfiguredBaseUrlOrigin` with the WebSocket `url`. Target-address
+    checks still apply with configured proxies, `NO_PROXY` bypasses, and `ALL_PROXY` alone.
+
+    - The promise resolves while the socket is still connecting. Attach `error`, `close`, and `open` handlers immediately, and
+      send after `open`.
+    - `timeoutMs` covers DNS, proxy CONNECT, and the handshake. You own the transcription deadline after `open`.
+    - `signal` stays active for the socket's lifetime. Release the socket in cleanup.
+    - `maxPayloadBytes` limits each incoming message (default 16 MiB). Compression is disabled.
 
   </Tab>
 </Tabs>

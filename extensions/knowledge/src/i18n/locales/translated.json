@@ -634,11 +634,11 @@
             "submit": "开始"
           },
           "memory": {
-            "blurb": "将 Memory 已有的内容（MEMORY.md、每日笔记及 Dreaming 提升的内容）一次性导入 Knowledge。Memory 本身保持不变。",
             "cadence": "仅一次",
             "start": "导入…",
             "dialogTitle": "从 Memory 导入",
-            "submit": "开始导入"
+            "submit": "开始导入",
+            "blurb": "将此智能体已保存的记忆和笔记复制到私人知识库。原始内容保持不变。"
           },
           "slack": {
             "blurb": "读取你的 Slack 机器人所在的 Slack 频道，并保存其中的决策、承诺和项目动态。你可以运行一次，也可以让它在新消息到达时持续学习。",
@@ -697,7 +697,22 @@
         "stopFailed": "无法停止导入。请重试或打开会话。",
         "importStore": "请检查 {agent} 使用的 Knowledge 存储，然后重试。",
         "importTools": "{agent} 无法读取或保存记忆。请联系管理员检查此智能体的工具，然后重试。",
-        "importIncomplete": "{agent} 未能完成记忆复制。请检查此智能体的模型和笔记，然后重试。"
+        "importIncomplete": "{agent} 未能完成记忆复制。请检查此智能体的模型和笔记，然后重试。",
+        "importStoreUnnamed": "请检查智能体的知识存储分配情况，然后重试。",
+        "importToolsUnnamed": "某个智能体无法读取或保存记忆。请让管理员检查智能体的工具，然后重试。",
+        "importIncompleteUnnamed": "某个智能体未能完成记忆复制。请检查智能体的模型和备注，然后重试。",
+        "importTitle": "记忆导入",
+        "importStatus": {
+          "pending": "{agent} 正在等待开始。",
+          "importing": "{agent} 正在复制记忆。",
+          "imported": "{agent} 已完成记忆复制。",
+          "failed": "{agent} 未能复制所有记忆。"
+        },
+        "retryImport": "重试",
+        "switchBack": "切换回 Memory Core",
+        "switchBackFailed": "无法确认是否已切换。请检查 Memory Core 是否已启用，然后重试。",
+        "checkImport": "无法确认导入状态。",
+        "refreshImport": "重新检查"
       },
       "scribeDialog": {
         "plugin": {
@@ -765,8 +780,6 @@
           "what": "要导入的内容",
           "daily": "每日笔记",
           "dailyHint": "memory/ 中的文件。",
-          "dreams": "梦境日记",
-          "dreamsHint": "DREAMS.md。主要是上述内容的摘要。",
           "datedHint": "memory/ 中带日期的笔记，包括通过 /new 或 /reset 保存的笔记。",
           "combined": "此智能体已保存的记忆和 MEMORY.md",
           "saved": "即使没有此文件，你也可以复制已保存的记忆。",
@@ -1736,11 +1749,11 @@
             "submit": "開始"
           },
           "memory": {
-            "blurb": "將 Memory 已知的內容（MEMORY.md、每日筆記及 Dreaming 提升的記憶）一次性匯入 Knowledge。Memory 本身保持不變。",
             "cadence": "單次",
             "start": "匯入…",
             "dialogTitle": "從 Memory 匯入",
-            "submit": "開始匯入"
+            "submit": "開始匯入",
+            "blurb": "將此代理程式儲存的記憶與筆記複製到私人 Knowledge。原始內容會保持不變。"
           },
           "slack": {
             "blurb": "讀取你的 Slack 機器人所在的 Slack 頻道，並儲存決策、承諾及專案最新消息。可執行一次，或隨著新訊息到來持續學習。",
@@ -1799,7 +1812,22 @@
         "stopFailed": "無法停止匯入。請再試一次或開啟工作階段。",
         "importStore": "請確認 {agent} 使用的是哪個知識儲存庫，然後再試一次。",
         "importTools": "{agent} 無法讀取或儲存記憶。請管理員檢查此代理的工具，然後再試一次。",
-        "importIncomplete": "{agent} 無法完成記憶複製。請檢查此代理的模型與筆記，然後再試一次。"
+        "importIncomplete": "{agent} 無法完成記憶複製。請檢查此代理的模型與筆記，然後再試一次。",
+        "importStoreUnnamed": "請檢查各個代理程式的知識儲存庫指派設定，然後再試一次。",
+        "importToolsUnnamed": "有代理程式無法讀取或儲存記憶。請管理員檢查各個代理程式的工具，然後再試一次。",
+        "importIncompleteUnnamed": "有代理程式無法完成記憶複製。請檢查各個代理程式的模型和筆記，然後再試一次。",
+        "importTitle": "匯入記憶",
+        "importStatus": {
+          "pending": "{agent} 正在等待開始。",
+          "importing": "{agent} 正在複製記憶。",
+          "imported": "{agent} 已完成複製記憶。",
+          "failed": "{agent} 無法複製所有記憶。"
+        },
+        "retryImport": "重試",
+        "switchBack": "切換回 Memory Core",
+        "switchBackFailed": "無法確認是否已切換。請確認 Memory Core 已啟用，然後再試一次。",
+        "checkImport": "無法確認匯入狀態。",
+        "refreshImport": "再次檢查"
       },
       "scribeDialog": {
         "plugin": {
@@ -1867,8 +1895,6 @@
           "what": "要匯入的內容",
           "daily": "每日筆記",
           "dailyHint": "memory/ 中的檔案。",
-          "dreams": "夢境日記",
-          "dreamsHint": "DREAMS.md。主要是上述內容的摘要。",
           "datedHint": "memory/ 中附有日期的筆記，包括透過 /new 或 /reset 儲存的筆記。",
           "combined": "此代理程式儲存的記憶與 MEMORY.md",
           "saved": "即使沒有此檔案，您仍可複製已儲存的記憶。",
@@ -2838,11 +2864,11 @@
             "submit": "Iniciar"
           },
           "memory": {
-            "blurb": "Traz o que o Memory já sabe (MEMORY.md, notas diárias e promoções do Dreaming) para o Knowledge, uma única vez. O Memory permanece como está.",
             "cadence": "Uma única vez",
             "start": "Importar…",
             "dialogTitle": "Importar do Memory",
-            "submit": "Iniciar importação"
+            "submit": "Iniciar importação",
+            "blurb": "Copie as memórias e notas salvas deste agente para o Knowledge privado. Os originais permanecem inalterados."
           },
           "slack": {
             "blurb": "Lê os canais do Slack dos quais seu bot do Slack participa e salva decisões, compromissos e novidades dos projetos. Execute uma vez ou deixe que continue aprendendo à medida que novas mensagens chegam.",
@@ -2901,7 +2927,22 @@
         "stopFailed": "Não foi possível interromper a importação. Tente novamente ou abra a sessão.",
         "importStore": "Verifique qual repositório do Knowledge {agent} usa e tente novamente.",
         "importTools": "{agent} não pode ler nem salvar memórias. Peça a um administrador para verificar as ferramentas deste agente e tente novamente.",
-        "importIncomplete": "{agent} não conseguiu concluir a cópia das memórias. Verifique o modelo e as notas deste agente e tente novamente."
+        "importIncomplete": "{agent} não conseguiu concluir a cópia das memórias. Verifique o modelo e as notas deste agente e tente novamente.",
+        "importStoreUnnamed": "Verifique as atribuições de repositórios de Conhecimento dos seus agentes e tente novamente.",
+        "importToolsUnnamed": "Um agente não consegue ler ou salvar memórias. Peça a um administrador para verificar as ferramentas dos seus agentes e tente novamente.",
+        "importIncompleteUnnamed": "Um agente não conseguiu concluir a cópia das memórias. Verifique os modelos e as notas dos seus agentes e tente novamente.",
+        "importTitle": "Importação de memórias",
+        "importStatus": {
+          "pending": "{agent} está aguardando para começar.",
+          "importing": "{agent} está copiando memórias.",
+          "imported": "{agent} terminou de copiar as memórias.",
+          "failed": "{agent} não conseguiu copiar todas as memórias."
+        },
+        "retryImport": "Tentar novamente",
+        "switchBack": "Voltar para o Memory Core",
+        "switchBackFailed": "Não foi possível confirmar a mudança. Verifique se o Memory Core está ativado e tente novamente.",
+        "checkImport": "Não foi possível confirmar o status da importação.",
+        "refreshImport": "Verificar novamente"
       },
       "scribeDialog": {
         "plugin": {
@@ -2969,8 +3010,6 @@
           "what": "O que importar",
           "daily": "Notas diárias",
           "dailyHint": "Arquivos em memory/.",
-          "dreams": "Diário de sonhos",
-          "dreamsHint": "DREAMS.md. Principalmente resumos das notas acima.",
           "datedHint": "Notas com data em memory/, incluindo notas salvas por /new ou /reset.",
           "combined": "Memórias salvas deste agente e MEMORY.md",
           "saved": "Você pode copiar as memórias salvas mesmo sem este arquivo.",
@@ -3940,11 +3979,11 @@
             "submit": "Starten"
           },
           "memory": {
-            "blurb": "Überträgt einmalig das vorhandene Wissen aus Memory (MEMORY.md, tägliche Notizen und durch Dreaming übernommene Inhalte) in Knowledge. Memory selbst bleibt unverändert.",
             "cadence": "Einmalig",
             "start": "Importieren…",
             "dialogTitle": "Aus Memory importieren",
-            "submit": "Import starten"
+            "submit": "Import starten",
+            "blurb": "Kopiere die gespeicherten Erinnerungen und Notizen dieses Agenten in den privaten Knowledge-Bereich. Die Originale bleiben unverändert."
           },
           "slack": {
             "blurb": "Liest die Slack-Kanäle, in denen der Slack-Bot Mitglied ist, und speichert Entscheidungen, Zusagen und Projektneuigkeiten. Einmalig ausführen oder bei neuen Nachrichten kontinuierlich weiterlernen lassen.",
@@ -4003,7 +4042,22 @@
         "stopFailed": "Der Import konnte nicht gestoppt werden. Versuchen Sie es erneut oder öffnen Sie die Sitzung.",
         "importStore": "Prüfen Sie, welchen Knowledge-Speicher {agent} verwendet, und versuchen Sie es dann erneut.",
         "importTools": "{agent} kann keine Erinnerungen lesen oder speichern. Bitten Sie einen Administrator, die Tools dieses Agenten zu prüfen, und versuchen Sie es dann erneut.",
-        "importIncomplete": "{agent} konnte das Kopieren der Erinnerungen nicht abschließen. Prüfen Sie das Modell und die Notizen dieses Agenten und versuchen Sie es dann erneut."
+        "importIncomplete": "{agent} konnte das Kopieren der Erinnerungen nicht abschließen. Prüfen Sie das Modell und die Notizen dieses Agenten und versuchen Sie es dann erneut.",
+        "importStoreUnnamed": "Prüfe die Wissensspeicher-Zuweisungen deiner Agenten und versuche es dann erneut.",
+        "importToolsUnnamed": "Ein Agent kann Erinnerungen nicht lesen oder speichern. Bitte einen Administrator, die Tools deiner Agenten zu prüfen, und versuche es dann erneut.",
+        "importIncompleteUnnamed": "Ein Agent konnte das Kopieren der Erinnerungen nicht abschließen. Prüfe die Modelle und Notizen deiner Agenten und versuche es dann erneut.",
+        "importTitle": "Erinnerungsimport",
+        "importStatus": {
+          "pending": "{agent} wartet auf den Start.",
+          "importing": "{agent} kopiert Erinnerungen.",
+          "imported": "{agent} hat das Kopieren der Erinnerungen abgeschlossen.",
+          "failed": "{agent} konnte nicht alle Erinnerungen kopieren."
+        },
+        "retryImport": "Erneut versuchen",
+        "switchBack": "Zurück zu Memory Core wechseln",
+        "switchBackFailed": "Der Wechsel konnte nicht bestätigt werden. Prüfen Sie, ob Memory Core aktiviert ist, und versuchen Sie es erneut.",
+        "checkImport": "Der Importstatus konnte nicht bestätigt werden.",
+        "refreshImport": "Erneut prüfen"
       },
       "scribeDialog": {
         "plugin": {
@@ -4071,8 +4125,6 @@
           "what": "Was übernommen werden soll",
           "daily": "Tägliche Notizen",
           "dailyHint": "Dateien in memory/.",
-          "dreams": "Traumtagebuch",
-          "dreamsHint": "DREAMS.md. Hauptsächlich Zusammenfassungen der oben genannten Inhalte.",
           "datedHint": "Datierte Notizen in memory/, einschließlich der mit /new oder /reset gespeicherten Notizen.",
           "combined": "Gespeicherte Erinnerungen dieses Agenten und MEMORY.md",
           "saved": "Sie können gespeicherte Erinnerungen auch ohne diese Datei kopieren.",
@@ -5042,11 +5094,11 @@
             "submit": "Iniciar"
           },
           "memory": {
-            "blurb": "Incorpora a Knowledge lo que Memory ya sabe (MEMORY.md, notas diarias e información consolidada por Dreaming), una sola vez. Memory permanece sin cambios.",
             "cadence": "Una sola vez",
             "start": "Importar…",
             "dialogTitle": "Importar desde Memory",
-            "submit": "Iniciar importación"
+            "submit": "Iniciar importación",
+            "blurb": "Copia los recuerdos y las notas guardados de este agente a Knowledge privado. Los originales no se modifican."
           },
           "slack": {
             "blurb": "Lee los canales de Slack en los que está tu bot de Slack y guarda decisiones, compromisos y novedades de los proyectos. Ejecútalo una vez o deja que siga aprendiendo a medida que llegan nuevos mensajes.",
@@ -5105,7 +5157,22 @@
         "stopFailed": "No se pudo detener la importación. Vuelve a intentarlo o abre la sesión.",
         "importStore": "Comprueba qué almacén de Knowledge usa {agent} y vuelve a intentarlo.",
         "importTools": "{agent} no puede leer ni guardar recuerdos. Pide a un administrador que revise las herramientas de este agente y vuelve a intentarlo.",
-        "importIncomplete": "{agent} no pudo terminar de copiar los recuerdos. Revisa el modelo y las notas de este agente y vuelve a intentarlo."
+        "importIncomplete": "{agent} no pudo terminar de copiar los recuerdos. Revisa el modelo y las notas de este agente y vuelve a intentarlo.",
+        "importStoreUnnamed": "Revisa los almacenes de conocimiento asignados a tus agentes y vuelve a intentarlo.",
+        "importToolsUnnamed": "Un agente no puede leer ni guardar recuerdos. Pide a un administrador que revise las herramientas de tus agentes y vuelve a intentarlo.",
+        "importIncompleteUnnamed": "Un agente no pudo terminar de copiar los recuerdos. Revisa los modelos y las notas de tus agentes y vuelve a intentarlo.",
+        "importTitle": "Importación de recuerdos",
+        "importStatus": {
+          "pending": "{agent} está esperando para empezar.",
+          "importing": "{agent} está copiando recuerdos.",
+          "imported": "{agent} terminó de copiar los recuerdos.",
+          "failed": "{agent} no pudo copiar todos los recuerdos."
+        },
+        "retryImport": "Reintentar",
+        "switchBack": "Volver a Memory Core",
+        "switchBackFailed": "No se pudo confirmar el cambio. Comprueba que Memory Core esté activado y vuelve a intentarlo.",
+        "checkImport": "No se pudo confirmar el estado de la importación.",
+        "refreshImport": "Comprobar de nuevo"
       },
       "scribeDialog": {
         "plugin": {
@@ -5173,8 +5240,6 @@
           "what": "Qué importar",
           "daily": "Notas diarias",
           "dailyHint": "Archivos en memory/.",
-          "dreams": "Diario de sueños",
-          "dreamsHint": "DREAMS.md. Principalmente resúmenes de lo anterior.",
           "datedHint": "Notas con fecha en memory/, incluidas las notas guardadas mediante /new o /reset.",
           "combined": "Recuerdos guardados de este agente y MEMORY.md",
           "saved": "Puedes copiar los recuerdos guardados incluso sin este archivo.",
@@ -6144,11 +6209,11 @@
             "submit": "開始"
           },
           "memory": {
-            "blurb": "Memory に蓄積された情報（MEMORY.md、日々のメモ、Dreaming によって昇格された情報）を、一度だけ Knowledge に取り込みます。Memory 自体は変更されません。",
             "cadence": "一度のみ",
             "start": "インポート…",
             "dialogTitle": "Memory からインポート",
-            "submit": "インポートを開始"
+            "submit": "インポートを開始",
+            "blurb": "このエージェントに保存された記憶とメモを非公開の Knowledge にコピーします。元の内容は変更されません。"
           },
           "slack": {
             "blurb": "Slack ボットが参加している Slack チャンネルを読み取り、決定事項、約束、プロジェクトの最新情報を保存します。一度だけ実行することも、新しいメッセージが届くたびに継続して学習させることもできます。",
@@ -6207,7 +6272,22 @@
         "stopFailed": "インポートを停止できませんでした。もう一度試すか、セッションを開いてください。",
         "importStore": "{agent} が使用している Knowledge ストアを確認してから、もう一度お試しください。",
         "importTools": "{agent} はメモリを読み取ったり保存したりできません。管理者にこのエージェントのツールを確認してもらってから、もう一度お試しください。",
-        "importIncomplete": "{agent} はメモリのコピーを完了できませんでした。このエージェントのモデルとノートを確認してから、もう一度お試しください。"
+        "importIncomplete": "{agent} はメモリのコピーを完了できませんでした。このエージェントのモデルとノートを確認してから、もう一度お試しください。",
+        "importStoreUnnamed": "エージェントへのナレッジストアの割り当てを確認してから、もう一度お試しください。",
+        "importToolsUnnamed": "メモリの読み取りまたは保存ができないエージェントがあります。管理者にエージェントのツールの確認を依頼してから、もう一度お試しください。",
+        "importIncompleteUnnamed": "メモリのコピーを完了できなかったエージェントがあります。エージェントのモデルとメモを確認してから、もう一度お試しください。",
+        "importTitle": "メモリのインポート",
+        "importStatus": {
+          "pending": "{agent}は開始を待っています。",
+          "importing": "{agent}がメモリをコピーしています。",
+          "imported": "{agent}がメモリのコピーを完了しました。",
+          "failed": "{agent}はすべてのメモリをコピーできませんでした。"
+        },
+        "retryImport": "再試行",
+        "switchBack": "Memory Coreに戻す",
+        "switchBackFailed": "切り替えを確認できませんでした。Memory Coreが有効になっていることを確認してから、もう一度お試しください。",
+        "checkImport": "インポート状況を確認できませんでした。",
+        "refreshImport": "もう一度確認"
       },
       "scribeDialog": {
         "plugin": {
@@ -6275,8 +6355,6 @@
           "what": "取り込む内容",
           "daily": "日次メモ",
           "dailyHint": "memory/内のファイル。",
-          "dreams": "夢日記",
-          "dreamsHint": "DREAMS.md。主に上記の内容の要約です。",
           "datedHint": "memory/ 内の日付付きメモ。/new または /reset で保存されたメモも含まれます。",
           "combined": "このエージェントの保存済みメモリと MEMORY.md",
           "saved": "このファイルがなくても、保存済みメモリをコピーできます。",
@@ -7246,11 +7324,11 @@
             "submit": "시작"
           },
           "memory": {
-            "blurb": "Memory에 이미 저장된 정보(MEMORY.md, 일일 노트, Dreaming에서 승격된 항목)를 Knowledge로 한 번 가져옵니다. Memory 자체는 변경되지 않습니다.",
             "cadence": "일회성 실행",
             "start": "가져오기…",
             "dialogTitle": "Memory에서 가져오기",
-            "submit": "가져오기 시작"
+            "submit": "가져오기 시작",
+            "blurb": "이 에이전트가 저장한 기억과 메모를 비공개 Knowledge로 복사합니다. 원본은 변경되지 않습니다."
           },
           "slack": {
             "blurb": "Slack 봇이 참여 중인 Slack 채널을 읽고 결정 사항, 약속, 프로젝트 소식을 저장합니다. 한 번만 실행하거나 새 메시지가 도착할 때마다 계속 학습하도록 설정할 수 있습니다.",
@@ -7309,7 +7387,22 @@
         "stopFailed": "가져오기를 중지할 수 없습니다. 다시 시도하거나 세션을 여세요.",
         "importStore": "{agent}이(가) 사용하는 Knowledge 저장소를 확인한 후 다시 시도하세요.",
         "importTools": "{agent}이(가) 기억을 읽거나 저장할 수 없습니다. 관리자에게 이 에이전트의 도구를 확인해 달라고 요청한 후 다시 시도하세요.",
-        "importIncomplete": "{agent}이(가) 기억 복사를 완료하지 못했습니다. 이 에이전트의 모델과 메모를 확인한 후 다시 시도하세요."
+        "importIncomplete": "{agent}이(가) 기억 복사를 완료하지 못했습니다. 이 에이전트의 모델과 메모를 확인한 후 다시 시도하세요.",
+        "importStoreUnnamed": "에이전트의 지식 저장소 할당을 확인한 후 다시 시도하세요.",
+        "importToolsUnnamed": "에이전트가 메모리를 읽거나 저장할 수 없습니다. 관리자에게 에이전트의 도구를 확인해 달라고 요청한 후 다시 시도하세요.",
+        "importIncompleteUnnamed": "에이전트가 메모리 복사를 완료하지 못했습니다. 에이전트의 모델과 메모를 확인한 후 다시 시도하세요.",
+        "importTitle": "메모리 가져오기",
+        "importStatus": {
+          "pending": "{agent}: 시작 대기 중입니다.",
+          "importing": "{agent}: 메모리를 복사하고 있습니다.",
+          "imported": "{agent}: 메모리 복사를 완료했습니다.",
+          "failed": "{agent}: 일부 메모리를 복사하지 못했습니다."
+        },
+        "retryImport": "다시 시도",
+        "switchBack": "Memory Core로 다시 전환",
+        "switchBackFailed": "전환 여부를 확인하지 못했습니다. Memory Core가 활성화되어 있는지 확인한 후 다시 시도하세요.",
+        "checkImport": "가져오기 상태를 확인하지 못했습니다.",
+        "refreshImport": "다시 확인"
       },
       "scribeDialog": {
         "plugin": {
@@ -7377,8 +7470,6 @@
           "what": "가져올 항목",
           "daily": "일일 노트",
           "dailyHint": "memory/에 있는 파일입니다.",
-          "dreams": "꿈 일기",
-          "dreamsHint": "DREAMS.md. 주로 위 내용의 요약입니다.",
           "datedHint": "memory/에 있는 날짜별 노트로, /new 또는 /reset으로 저장한 노트도 포함됩니다.",
           "combined": "이 에이전트의 저장된 메모리 및 MEMORY.md",
           "saved": "이 파일이 없어도 저장된 메모리를 복사할 수 있습니다.",
@@ -8348,11 +8439,11 @@
             "submit": "Démarrer"
           },
           "memory": {
-            "blurb": "Importe une seule fois dans Knowledge ce que Memory sait déjà (MEMORY.md, notes quotidiennes et éléments promus par Dreaming). Memory reste inchangé.",
             "cadence": "Une seule fois",
             "start": "Importer…",
             "dialogTitle": "Importer depuis Memory",
-            "submit": "Démarrer l’importation"
+            "submit": "Démarrer l’importation",
+            "blurb": "Copiez les souvenirs et les notes enregistrés de cet agent dans votre espace Knowledge privé. Les originaux restent inchangés."
           },
           "slack": {
             "blurb": "Lit les canaux Slack auxquels votre bot Slack participe et enregistre les décisions, les engagements et les actualités des projets. Exécutez-le une seule fois ou laissez-le continuer à apprendre au fil des nouveaux messages.",
@@ -8411,7 +8502,22 @@
         "stopFailed": "Impossible d’arrêter l’importation. Réessayez ou ouvrez la session.",
         "importStore": "Vérifiez quel espace de stockage Knowledge utilise {agent}, puis réessayez.",
         "importTools": "{agent} ne peut ni lire ni enregistrer de souvenirs. Demandez à un administrateur de vérifier les outils de cet agent, puis réessayez.",
-        "importIncomplete": "{agent} n’a pas pu terminer la copie des souvenirs. Vérifiez le modèle et les notes de cet agent, puis réessayez."
+        "importIncomplete": "{agent} n’a pas pu terminer la copie des souvenirs. Vérifiez le modèle et les notes de cet agent, puis réessayez.",
+        "importStoreUnnamed": "Vérifiez les attributions de bases de connaissances de vos agents, puis réessayez.",
+        "importToolsUnnamed": "Un agent ne peut pas lire ou enregistrer des souvenirs. Demandez à un administrateur de vérifier les outils de vos agents, puis réessayez.",
+        "importIncompleteUnnamed": "Un agent n’a pas pu terminer la copie des souvenirs. Vérifiez les modèles et les notes de vos agents, puis réessayez.",
+        "importTitle": "Importation de souvenirs",
+        "importStatus": {
+          "pending": "{agent} attend de démarrer.",
+          "importing": "{agent} copie les souvenirs.",
+          "imported": "{agent} a terminé la copie des souvenirs.",
+          "failed": "{agent} n’a pas pu copier tous les souvenirs."
+        },
+        "retryImport": "Réessayer",
+        "switchBack": "Revenir à Memory Core",
+        "switchBackFailed": "Impossible de confirmer le changement. Vérifiez que Memory Core est activé, puis réessayez.",
+        "checkImport": "Impossible de confirmer l’état de l’importation.",
+        "refreshImport": "Vérifier à nouveau"
       },
       "scribeDialog": {
         "plugin": {
@@ -8479,8 +8585,6 @@
           "what": "Éléments à importer",
           "daily": "Notes quotidiennes",
           "dailyHint": "Fichiers dans memory/.",
-          "dreams": "Journal des rêves",
-          "dreamsHint": "DREAMS.md. Principalement des résumés des éléments ci-dessus.",
           "datedHint": "Notes datées dans memory/, y compris celles enregistrées par /new ou /reset.",
           "combined": "Les souvenirs enregistrés de cet agent et MEMORY.md",
           "saved": "Vous pouvez copier les souvenirs enregistrés même sans ce fichier.",
@@ -9450,11 +9554,11 @@
             "submit": "शुरू करें"
           },
           "memory": {
-            "blurb": "Memory में पहले से मौजूद जानकारी (MEMORY.md, दैनिक नोट्स और Dreaming से आगे लाई गई जानकारी) को एक बार Knowledge में लाता है। Memory में कोई बदलाव नहीं होता।",
             "cadence": "एक बार",
             "start": "आयात करें…",
             "dialogTitle": "Memory से आयात करें",
-            "submit": "आयात शुरू करें"
+            "submit": "आयात शुरू करें",
+            "blurb": "इस एजेंट की सहेजी गई यादों और नोट्स को निजी Knowledge में कॉपी करें। मूल सामग्री अपरिवर्तित रहेगी।"
           },
           "slack": {
             "blurb": "उन Slack चैनलों को पढ़ता है जिनमें आपका Slack बॉट शामिल है और निर्णय, प्रतिबद्धताएँ और प्रोजेक्ट की नई जानकारी सहेजता है। इसे एक बार चलाएँ या नए संदेश आने पर इसे लगातार सीखने दें।",
@@ -9513,7 +9617,22 @@
         "stopFailed": "आयात रोका नहीं जा सका। फिर से कोशिश करें या सत्र खोलें।",
         "importStore": "जाँचें कि {agent} किस Knowledge स्टोर का उपयोग करता है, फिर दोबारा कोशिश करें।",
         "importTools": "{agent} यादें पढ़ या सहेज नहीं सकता। किसी एडमिन से इस एजेंट के टूल जाँचने को कहें, फिर दोबारा कोशिश करें।",
-        "importIncomplete": "{agent} यादें कॉपी करने की प्रक्रिया पूरी नहीं कर सका। इस एजेंट का मॉडल और नोट्स जाँचें, फिर दोबारा कोशिश करें।"
+        "importIncomplete": "{agent} यादें कॉपी करने की प्रक्रिया पूरी नहीं कर सका। इस एजेंट का मॉडल और नोट्स जाँचें, फिर दोबारा कोशिश करें।",
+        "importStoreUnnamed": "जाँचें कि आपके एजेंटों को कौन-से नॉलेज स्टोर असाइन किए गए हैं, फिर दोबारा कोशिश करें।",
+        "importToolsUnnamed": "एक एजेंट स्मृतियाँ पढ़ या सहेज नहीं सकता। किसी एडमिन से अपने एजेंटों के टूल जाँचने को कहें, फिर दोबारा कोशिश करें।",
+        "importIncompleteUnnamed": "एक एजेंट स्मृतियाँ कॉपी करने का काम पूरा नहीं कर सका। अपने एजेंटों के मॉडल और नोट्स जाँचें, फिर दोबारा कोशिश करें।",
+        "importTitle": "मेमोरी आयात",
+        "importStatus": {
+          "pending": "{agent} शुरू करने के लिए इंतज़ार कर रहा है।",
+          "importing": "{agent} मेमोरी कॉपी कर रहा है।",
+          "imported": "{agent} ने मेमोरी कॉपी कर ली हैं।",
+          "failed": "{agent} सभी मेमोरी कॉपी नहीं कर सका।"
+        },
+        "retryImport": "फिर से प्रयास करें",
+        "switchBack": "वापस Memory Core पर स्विच करें",
+        "switchBackFailed": "स्विच की पुष्टि नहीं हो सकी। जाँचें कि Memory Core सक्षम है, फिर दोबारा कोशिश करें।",
+        "checkImport": "आयात की स्थिति की पुष्टि नहीं हो सकी।",
+        "refreshImport": "फिर से जाँचें"
       },
       "scribeDialog": {
         "plugin": {
@@ -9581,8 +9700,6 @@
           "what": "क्या शामिल करें",
           "daily": "दैनिक नोट्स",
           "dailyHint": "memory/ में मौजूद फ़ाइलें।",
-          "dreams": "सपनों की डायरी",
-          "dreamsHint": "DREAMS.md। मुख्य रूप से ऊपर दिए गए नोट्स के सारांश।",
           "datedHint": "memory/ में तारीख वाले नोट्स, जिनमें /new या /reset से सहेजे गए नोट्स भी शामिल हैं।",
           "combined": "इस एजेंट की सहेजी गई यादें और MEMORY.md",
           "saved": "आप इस फ़ाइल के बिना भी सहेजी गई यादें कॉपी कर सकते हैं।",
@@ -10552,11 +10669,11 @@
             "submit": "بدء"
           },
           "memory": {
-            "blurb": "ينقل ما يعرفه Memory بالفعل (MEMORY.md والملاحظات اليومية والمعلومات التي رقّاها Dreaming) إلى Knowledge، مرة واحدة. ويترك Memory نفسه دون تغيير.",
             "cadence": "مرة واحدة",
             "start": "استيراد…",
             "dialogTitle": "الاستيراد من Memory",
-            "submit": "بدء الاستيراد"
+            "submit": "بدء الاستيراد",
+            "blurb": "انسخ الذكريات والملاحظات المحفوظة لهذا الوكيل إلى Knowledge الخاصة. ستبقى النسخ الأصلية دون تغيير."
           },
           "slack": {
             "blurb": "يقرأ قنوات Slack التي ينضم إليها روبوت Slack الخاص بك، ويحفظ القرارات والالتزامات ومستجدات المشاريع. شغّله مرة واحدة أو دعه يواصل التعلّم مع وصول رسائل جديدة.",
@@ -10615,7 +10732,22 @@
         "stopFailed": "تعذّر إيقاف الاستيراد. حاول مرة أخرى أو افتح الجلسة.",
         "importStore": "تحقق من مخزن المعرفة الذي يستخدمه {agent}، ثم حاول مرة أخرى.",
         "importTools": "لا يستطيع {agent} قراءة الذكريات أو حفظها. اطلب من أحد المسؤولين التحقق من أدوات هذا الوكيل، ثم حاول مرة أخرى.",
-        "importIncomplete": "تعذّر على {agent} إكمال نسخ الذكريات. تحقق من نموذج هذا الوكيل وملاحظاته، ثم حاول مرة أخرى."
+        "importIncomplete": "تعذّر على {agent} إكمال نسخ الذكريات. تحقق من نموذج هذا الوكيل وملاحظاته، ثم حاول مرة أخرى.",
+        "importStoreUnnamed": "تحقّق من مخازن المعرفة المعيّنة لوكلائك، ثم حاول مرة أخرى.",
+        "importToolsUnnamed": "يتعذّر على أحد الوكلاء قراءة الذكريات أو حفظها. اطلب من مسؤول التحقّق من أدوات وكلائك، ثم حاول مرة أخرى.",
+        "importIncompleteUnnamed": "لم يتمكّن أحد الوكلاء من إكمال نسخ الذكريات. تحقّق من نماذج وكلائك وملاحظاتهم، ثم حاول مرة أخرى.",
+        "importTitle": "استيراد الذاكرة",
+        "importStatus": {
+          "pending": "{agent} ينتظر البدء.",
+          "importing": "{agent} ينسخ الذكريات.",
+          "imported": "{agent} انتهى من نسخ الذكريات.",
+          "failed": "{agent} لم يتمكن من نسخ جميع الذكريات."
+        },
+        "retryImport": "إعادة المحاولة",
+        "switchBack": "العودة إلى Memory Core",
+        "switchBackFailed": "تعذّر تأكيد التبديل. تأكد من تفعيل Memory Core، ثم حاول مجددًا.",
+        "checkImport": "تعذّر تأكيد حالة الاستيراد.",
+        "refreshImport": "التحقق مجددًا"
       },
       "scribeDialog": {
         "plugin": {
@@ -10683,8 +10815,6 @@
           "what": "ما تريد استيراده",
           "daily": "الملاحظات اليومية",
           "dailyHint": "الملفات في memory/.",
-          "dreams": "يوميات الأحلام",
-          "dreamsHint": "DREAMS.md. يحتوي في معظمه على ملخصات لما سبق.",
           "datedHint": "ملاحظات مؤرخة في memory/، بما في ذلك الملاحظات المحفوظة بواسطة /new أو /reset.",
           "combined": "الذكريات المحفوظة لهذا الوكيل وملف MEMORY.md",
           "saved": "يمكنك نسخ الذكريات المحفوظة حتى بدون هذا الملف.",
@@ -11654,11 +11784,11 @@
             "submit": "Avvia"
           },
           "memory": {
-            "blurb": "Importa in Knowledge ciò che Memory già conosce (MEMORY.md, note giornaliere e informazioni consolidate da Dreaming), una sola volta. Memory rimane invariato.",
             "cadence": "Una sola volta",
             "start": "Importa…",
             "dialogTitle": "Importa da Memory",
-            "submit": "Avvia importazione"
+            "submit": "Avvia importazione",
+            "blurb": "Copia i ricordi e le note salvati di questo agente in Knowledge privato. Gli originali rimangono invariati."
           },
           "slack": {
             "blurb": "Legge i canali Slack a cui partecipa il tuo bot Slack e salva decisioni, impegni e novità sui progetti. Eseguilo una sola volta oppure lascia che continui ad apprendere man mano che arrivano nuovi messaggi.",
@@ -11717,7 +11847,22 @@
         "stopFailed": "Impossibile interrompere l’importazione. Riprova o apri la sessione.",
         "importStore": "Controlla quale archivio Knowledge usa {agent}, poi riprova.",
         "importTools": "{agent} non può leggere o salvare ricordi. Chiedi a un amministratore di controllare gli strumenti di questo agente, poi riprova.",
-        "importIncomplete": "{agent} non ha potuto completare la copia dei ricordi. Controlla il modello e le note di questo agente, poi riprova."
+        "importIncomplete": "{agent} non ha potuto completare la copia dei ricordi. Controlla il modello e le note di questo agente, poi riprova.",
+        "importStoreUnnamed": "Controlla le assegnazioni degli archivi Knowledge dei tuoi agenti, quindi riprova.",
+        "importToolsUnnamed": "Un agente non può leggere o salvare ricordi. Chiedi a un amministratore di controllare gli strumenti dei tuoi agenti, quindi riprova.",
+        "importIncompleteUnnamed": "Un agente non è riuscito a completare la copia dei ricordi. Controlla i modelli e le note dei tuoi agenti, quindi riprova.",
+        "importTitle": "Importazione delle memorie",
+        "importStatus": {
+          "pending": "{agent} è in attesa di iniziare.",
+          "importing": "{agent} sta copiando le memorie.",
+          "imported": "{agent} ha terminato la copia delle memorie.",
+          "failed": "{agent} non ha potuto copiare tutte le memorie."
+        },
+        "retryImport": "Riprova",
+        "switchBack": "Torna a Memory Core",
+        "switchBackFailed": "Impossibile confermare il passaggio. Verifica che Memory Core sia abilitato, poi riprova.",
+        "checkImport": "Impossibile confermare lo stato dell’importazione.",
+        "refreshImport": "Controlla di nuovo"
       },
       "scribeDialog": {
         "plugin": {
@@ -11785,8 +11930,6 @@
           "what": "Cosa importare",
           "daily": "Note giornaliere",
           "dailyHint": "File in memory/.",
-          "dreams": "Diario dei sogni",
-          "dreamsHint": "DREAMS.md. Principalmente riepiloghi delle note precedenti.",
           "datedHint": "Note datate in memory/, incluse quelle salvate da /new o /reset.",
           "combined": "Le memorie salvate di questo agente e MEMORY.md",
           "saved": "Puoi copiare le memorie salvate anche senza questo file.",
@@ -12756,11 +12899,11 @@
             "submit": "Başlat"
           },
           "memory": {
-            "blurb": "Memory'nin zaten bildiklerini (MEMORY.md, günlük notlar ve Dreaming ile kalıcı hâle getirilen bilgiler) bir defaya mahsus Knowledge'a aktarır. Memory'nin kendisi olduğu gibi kalır.",
             "cadence": "Bir defalık",
             "start": "İçe aktar…",
             "dialogTitle": "Memory'den içe aktar",
-            "submit": "İçe aktarmayı başlat"
+            "submit": "İçe aktarmayı başlat",
+            "blurb": "Bu ajanın kayıtlı anılarını ve notlarını özel Knowledge alanına kopyalayın. Orijinaller değişmeden kalır."
           },
           "slack": {
             "blurb": "Slack botunuzun bulunduğu Slack kanallarını okur ve kararları, taahhütleri ve proje haberlerini kaydeder. Bir kez çalıştırın ya da yeni mesajlar geldikçe öğrenmeye devam etmesini sağlayın.",
@@ -12819,7 +12962,22 @@
         "stopFailed": "İçe aktarma durdurulamadı. Tekrar deneyin veya oturumu açın.",
         "importStore": "{agent} adlı ajanın hangi Knowledge deposunu kullandığını kontrol edip tekrar deneyin.",
         "importTools": "{agent} adlı ajan anıları okuyamıyor veya kaydedemiyor. Bir yöneticiden bu ajanın araçlarını kontrol etmesini isteyip tekrar deneyin.",
-        "importIncomplete": "{agent} adlı ajan anıları kopyalamayı tamamlayamadı. Bu ajanın modelini ve notlarını kontrol edip tekrar deneyin."
+        "importIncomplete": "{agent} adlı ajan anıları kopyalamayı tamamlayamadı. Bu ajanın modelini ve notlarını kontrol edip tekrar deneyin.",
+        "importStoreUnnamed": "Ajanlarınızın Bilgi deposu atamalarını kontrol edip tekrar deneyin.",
+        "importToolsUnnamed": "Bir ajan anıları okuyamıyor veya kaydedemiyor. Bir yöneticiden ajanlarınızın araçlarını kontrol etmesini isteyip tekrar deneyin.",
+        "importIncompleteUnnamed": "Bir ajan anıları kopyalamayı tamamlayamadı. Ajanlarınızın modellerini ve notlarını kontrol edip tekrar deneyin.",
+        "importTitle": "Bellek içe aktarma",
+        "importStatus": {
+          "pending": "{agent} başlamak için bekliyor.",
+          "importing": "{agent} bellek kayıtlarını kopyalıyor.",
+          "imported": "{agent} bellek kayıtlarını kopyalamayı tamamladı.",
+          "failed": "{agent} tüm bellek kayıtlarını kopyalayamadı."
+        },
+        "retryImport": "Yeniden dene",
+        "switchBack": "Memory Core'a geri dön",
+        "switchBackFailed": "Geçiş doğrulanamadı. Memory Core'un etkin olduğundan emin olun ve tekrar deneyin.",
+        "checkImport": "İçe aktarma durumu doğrulanamadı.",
+        "refreshImport": "Tekrar kontrol et"
       },
       "scribeDialog": {
         "plugin": {
@@ -12887,8 +13045,6 @@
           "what": "İçe aktarılacaklar",
           "daily": "Günlük notlar",
           "dailyHint": "memory/ içindeki dosyalar.",
-          "dreams": "Rüya günlüğü",
-          "dreamsHint": "DREAMS.md. Çoğunlukla yukarıdakilerin özetlerini içerir.",
           "datedHint": "/new veya /reset ile kaydedilen notlar dahil, memory/ içindeki tarihli notlar.",
           "combined": "Bu ajanın kayıtlı anıları ve MEMORY.md dosyası",
           "saved": "Bu dosya olmadan da kayıtlı anıları kopyalayabilirsiniz.",
@@ -13858,11 +14014,11 @@
             "submit": "Почати"
           },
           "memory": {
-            "blurb": "Одноразово переносить те, що вже відомо Memory (MEMORY.md, щоденні нотатки та відомості, відібрані Dreaming для тривалого зберігання), до Knowledge. Сама Memory залишається без змін.",
             "cadence": "Одноразово",
             "start": "Імпортувати…",
             "dialogTitle": "Імпорт із Memory",
-            "submit": "Почати імпорт"
+            "submit": "Почати імпорт",
+            "blurb": "Скопіюйте збережені спогади та нотатки цього агента до приватного розділу Knowledge. Оригінали залишаться без змін."
           },
           "slack": {
             "blurb": "Читає канали Slack, до яких додано вашого бота Slack, і зберігає рішення, зобов’язання та новини проєктів. Запустіть одноразово або налаштуйте постійне навчання в міру надходження нових повідомлень.",
@@ -13921,7 +14077,22 @@
         "stopFailed": "Не вдалося зупинити імпортування. Спробуйте ще раз або відкрийте сеанс.",
         "importStore": "Перевірте, яке сховище Knowledge використовує {agent}, і спробуйте ще раз.",
         "importTools": "{agent} не може читати або зберігати спогади. Попросіть адміністратора перевірити інструменти цього агента й спробуйте ще раз.",
-        "importIncomplete": "{agent} не вдалося завершити копіювання спогадів. Перевірте модель і нотатки цього агента й спробуйте ще раз."
+        "importIncomplete": "{agent} не вдалося завершити копіювання спогадів. Перевірте модель і нотатки цього агента й спробуйте ще раз.",
+        "importStoreUnnamed": "Перевірте призначення сховищ знань для ваших агентів і спробуйте ще раз.",
+        "importToolsUnnamed": "Агент не може читати або зберігати спогади. Попросіть адміністратора перевірити інструменти ваших агентів і спробуйте ще раз.",
+        "importIncompleteUnnamed": "Агент не зміг завершити копіювання спогадів. Перевірте моделі та нотатки ваших агентів і спробуйте ще раз.",
+        "importTitle": "Імпорт пам’яті",
+        "importStatus": {
+          "pending": "{agent} очікує на початок.",
+          "importing": "{agent} копіює спогади.",
+          "imported": "{agent}: копіювання спогадів завершено.",
+          "failed": "{agent}: не вдалося скопіювати всі спогади."
+        },
+        "retryImport": "Повторити",
+        "switchBack": "Повернутися до Memory Core",
+        "switchBackFailed": "Не вдалося підтвердити перемикання. Перевірте, чи ввімкнено Memory Core, і спробуйте ще раз.",
+        "checkImport": "Не вдалося підтвердити стан імпорту.",
+        "refreshImport": "Перевірити ще раз"
       },
       "scribeDialog": {
         "plugin": {
@@ -13989,8 +14160,6 @@
           "what": "Що імпортувати",
           "daily": "Щоденні нотатки",
           "dailyHint": "Файли в memory/.",
-          "dreams": "Щоденник сновидінь",
-          "dreamsHint": "DREAMS.md. Переважно підсумки зазначеного вище.",
           "datedHint": "Нотатки з датами в memory/, зокрема нотатки, збережені за допомогою /new або /reset.",
           "combined": "Збережені спогади цього агента та MEMORY.md",
           "saved": "Ви можете скопіювати збережені спогади навіть без цього файлу.",
@@ -14960,11 +15129,11 @@
             "submit": "Mulai"
           },
           "memory": {
-            "blurb": "Mengimpor hal-hal yang sudah diketahui Memory (MEMORY.md, catatan harian, dan hasil promosi Dreaming) ke Knowledge, satu kali. Memory sendiri tetap tidak berubah.",
             "cadence": "Satu kali",
             "start": "Impor…",
             "dialogTitle": "Impor dari Memory",
-            "submit": "Mulai impor"
+            "submit": "Mulai impor",
+            "blurb": "Salin memori dan catatan tersimpan agen ini ke Knowledge pribadi. Versi aslinya tetap tidak berubah."
           },
           "slack": {
             "blurb": "Membaca kanal Slack yang diikuti bot Slack Anda dan menyimpan keputusan, komitmen, serta kabar proyek. Jalankan sekali atau biarkan terus belajar saat pesan baru masuk.",
@@ -15023,7 +15192,22 @@
         "stopFailed": "Tidak dapat menghentikan impor. Coba lagi atau buka sesi.",
         "importStore": "Periksa penyimpanan Knowledge yang digunakan {agent}, lalu coba lagi.",
         "importTools": "{agent} tidak dapat membaca atau menyimpan memori. Minta admin untuk memeriksa alat agen ini, lalu coba lagi.",
-        "importIncomplete": "{agent} tidak dapat menyelesaikan penyalinan memori. Periksa model dan catatan agen ini, lalu coba lagi."
+        "importIncomplete": "{agent} tidak dapat menyelesaikan penyalinan memori. Periksa model dan catatan agen ini, lalu coba lagi.",
+        "importStoreUnnamed": "Periksa penetapan penyimpanan Pengetahuan untuk agen Anda, lalu coba lagi.",
+        "importToolsUnnamed": "Ada agen yang tidak dapat membaca atau menyimpan memori. Minta admin untuk memeriksa alat agen Anda, lalu coba lagi.",
+        "importIncompleteUnnamed": "Ada agen yang tidak dapat menyelesaikan penyalinan memori. Periksa model dan catatan agen Anda, lalu coba lagi.",
+        "importTitle": "Impor memori",
+        "importStatus": {
+          "pending": "{agent} sedang menunggu untuk memulai.",
+          "importing": "{agent} sedang menyalin memori.",
+          "imported": "{agent} selesai menyalin memori.",
+          "failed": "{agent} tidak dapat menyalin semua memori."
+        },
+        "retryImport": "Coba lagi",
+        "switchBack": "Beralih kembali ke Memory Core",
+        "switchBackFailed": "Tidak dapat memastikan peralihan. Pastikan Memory Core diaktifkan, lalu coba lagi.",
+        "checkImport": "Tidak dapat memastikan status impor.",
+        "refreshImport": "Periksa lagi"
       },
       "scribeDialog": {
         "plugin": {
@@ -15091,8 +15275,6 @@
           "what": "Yang akan diimpor",
           "daily": "Catatan harian",
           "dailyHint": "File di memory/.",
-          "dreams": "Buku harian mimpi",
-          "dreamsHint": "DREAMS.md. Sebagian besar berisi ringkasan dari catatan di atas.",
           "datedHint": "Catatan bertanggal di memory/, termasuk catatan yang disimpan melalui /new atau /reset.",
           "combined": "Memori tersimpan agen ini dan MEMORY.md",
           "saved": "Anda dapat menyalin memori tersimpan meskipun tanpa file ini.",
@@ -16062,11 +16244,11 @@
             "submit": "Rozpocznij"
           },
           "memory": {
-            "blurb": "Jednorazowo przenosi to, co już wie Pamięć (MEMORY.md, codzienne notatki i informacje utrwalone przez Dreaming), do Wiedzy. Sama Pamięć pozostaje bez zmian.",
             "cadence": "Jednorazowo",
             "start": "Importuj…",
             "dialogTitle": "Importuj z Pamięci",
-            "submit": "Rozpocznij import"
+            "submit": "Rozpocznij import",
+            "blurb": "Skopiuj zapisane wspomnienia i notatki tego agenta do prywatnej przestrzeni Knowledge. Oryginały pozostaną bez zmian."
           },
           "slack": {
             "blurb": "Czyta kanały Slack, do których należy Twój bot Slack, i zapisuje decyzje, zobowiązania oraz nowości dotyczące projektów. Uruchom go jednorazowo lub pozwól mu uczyć się na bieżąco, gdy pojawiają się nowe wiadomości.",
@@ -16125,7 +16307,22 @@
         "stopFailed": "Nie udało się zatrzymać importu. Spróbuj ponownie lub otwórz sesję.",
         "importStore": "Sprawdź, z którego magazynu Knowledge korzysta {agent}, a następnie spróbuj ponownie.",
         "importTools": "Agent {agent} nie może odczytywać ani zapisywać wspomnień. Poproś administratora o sprawdzenie narzędzi tego agenta, a następnie spróbuj ponownie.",
-        "importIncomplete": "Agent {agent} nie zdołał ukończyć kopiowania wspomnień. Sprawdź model i notatki tego agenta, a następnie spróbuj ponownie."
+        "importIncomplete": "Agent {agent} nie zdołał ukończyć kopiowania wspomnień. Sprawdź model i notatki tego agenta, a następnie spróbuj ponownie.",
+        "importStoreUnnamed": "Sprawdź przypisania magazynów wiedzy do agentów, a następnie spróbuj ponownie.",
+        "importToolsUnnamed": "Agent nie może odczytywać ani zapisywać wspomnień. Poproś administratora o sprawdzenie narzędzi agentów, a następnie spróbuj ponownie.",
+        "importIncompleteUnnamed": "Agent nie mógł dokończyć kopiowania wspomnień. Sprawdź modele i notatki agentów, a następnie spróbuj ponownie.",
+        "importTitle": "Import pamięci",
+        "importStatus": {
+          "pending": "{agent} czeka na rozpoczęcie.",
+          "importing": "{agent} kopiuje wspomnienia.",
+          "imported": "{agent} — kopiowanie wspomnień zakończone.",
+          "failed": "{agent} — nie udało się skopiować wszystkich wspomnień."
+        },
+        "retryImport": "Spróbuj ponownie",
+        "switchBack": "Przełącz z powrotem na Memory Core",
+        "switchBackFailed": "Nie udało się potwierdzić przełączenia. Sprawdź, czy Memory Core jest włączone, a następnie spróbuj ponownie.",
+        "checkImport": "Nie udało się potwierdzić stanu importu.",
+        "refreshImport": "Sprawdź ponownie"
       },
       "scribeDialog": {
         "plugin": {
@@ -16193,8 +16390,6 @@
           "what": "Co zaimportować",
           "daily": "Notatki dzienne",
           "dailyHint": "Pliki w memory/.",
-          "dreams": "Dziennik snów",
-          "dreamsHint": "DREAMS.md. Głównie podsumowania powyższych notatek.",
           "datedHint": "Notatki z datą w memory/, w tym notatki zapisane przez /new lub /reset.",
           "combined": "Zapisane wspomnienia tego agenta i plik MEMORY.md",
           "saved": "Możesz skopiować zapisane wspomnienia nawet bez tego pliku.",
@@ -17164,11 +17359,11 @@
             "submit": "เริ่ม"
           },
           "memory": {
-            "blurb": "นำสิ่งที่ Memory รู้แล้ว (MEMORY.md, บันทึกประจำวัน และข้อมูลที่ Dreaming ยกระดับไว้) เข้าสู่ Knowledge เพียงครั้งเดียว โดยไม่เปลี่ยนแปลง Memory",
             "cadence": "ครั้งเดียว",
             "start": "นำเข้า…",
             "dialogTitle": "นำเข้าจาก Memory",
-            "submit": "เริ่มนำเข้า"
+            "submit": "เริ่มนำเข้า",
+            "blurb": "คัดลอกความทรงจำและบันทึกที่เอเจนต์นี้บันทึกไว้ไปยัง Knowledge ส่วนตัว โดยต้นฉบับจะไม่เปลี่ยนแปลง"
           },
           "slack": {
             "blurb": "อ่านช่อง Slack ที่บอต Slack ของคุณเข้าร่วม แล้วบันทึกการตัดสินใจ สิ่งที่ตกลงจะทำ และข่าวสารโครงการ คุณสามารถเรียกใช้ครั้งเดียว หรือให้เรียนรู้อย่างต่อเนื่องเมื่อมีข้อความใหม่เข้ามา",
@@ -17227,7 +17422,22 @@
         "stopFailed": "ไม่สามารถหยุดการนำเข้าได้ ลองอีกครั้งหรือเปิดเซสชัน",
         "importStore": "ตรวจสอบว่า {agent} ใช้คลัง Knowledge ใด แล้วลองอีกครั้ง",
         "importTools": "{agent} ไม่สามารถอ่านหรือบันทึกความทรงจำได้ ขอให้ผู้ดูแลระบบตรวจสอบเครื่องมือของเอเจนต์นี้ แล้วลองอีกครั้ง",
-        "importIncomplete": "{agent} คัดลอกความทรงจำไม่สำเร็จ ตรวจสอบโมเดลและบันทึกของเอเจนต์นี้ แล้วลองอีกครั้ง"
+        "importIncomplete": "{agent} คัดลอกความทรงจำไม่สำเร็จ ตรวจสอบโมเดลและบันทึกของเอเจนต์นี้ แล้วลองอีกครั้ง",
+        "importStoreUnnamed": "ตรวจสอบการกำหนดคลังความรู้ให้กับเอเจนต์ของคุณ แล้วลองอีกครั้ง",
+        "importToolsUnnamed": "เอเจนต์ไม่สามารถอ่านหรือบันทึกความทรงจำได้ โปรดขอให้ผู้ดูแลระบบตรวจสอบเครื่องมือของเอเจนต์ของคุณ แล้วลองอีกครั้ง",
+        "importIncompleteUnnamed": "เอเจนต์คัดลอกความทรงจำไม่สำเร็จ โปรดตรวจสอบโมเดลและบันทึกของเอเจนต์ของคุณ แล้วลองอีกครั้ง",
+        "importTitle": "การนำเข้าความทรงจำ",
+        "importStatus": {
+          "pending": "{agent} กำลังรอเริ่มต้น",
+          "importing": "{agent} กำลังคัดลอกความทรงจำ",
+          "imported": "{agent} คัดลอกความทรงจำเสร็จแล้ว",
+          "failed": "{agent} ไม่สามารถคัดลอกความทรงจำได้ทั้งหมด"
+        },
+        "retryImport": "ลองอีกครั้ง",
+        "switchBack": "สลับกลับไปใช้ Memory Core",
+        "switchBackFailed": "ไม่สามารถยืนยันการสลับได้ ตรวจสอบว่าเปิดใช้งาน Memory Core แล้ว จากนั้นลองอีกครั้ง",
+        "checkImport": "ไม่สามารถยืนยันสถานะการนำเข้าได้",
+        "refreshImport": "ตรวจสอบอีกครั้ง"
       },
       "scribeDialog": {
         "plugin": {
@@ -17295,8 +17505,6 @@
           "what": "สิ่งที่จะนำเข้า",
           "daily": "บันทึกประจำวัน",
           "dailyHint": "ไฟล์ใน memory/",
-          "dreams": "บันทึกความฝัน",
-          "dreamsHint": "DREAMS.md ส่วนใหญ่เป็นสรุปข้อมูลข้างต้น",
           "datedHint": "บันทึกที่ระบุวันที่ใน memory/ รวมถึงบันทึกที่บันทึกโดย /new หรือ /reset",
           "combined": "ความทรงจำที่เอเจนต์นี้บันทึกไว้และ MEMORY.md",
           "saved": "คุณสามารถคัดลอกความทรงจำที่บันทึกไว้ได้แม้ไม่มีไฟล์นี้",
@@ -18266,11 +18474,11 @@
             "submit": "Bắt đầu"
           },
           "memory": {
-            "blurb": "Đưa những gì Memory đã biết (MEMORY.md, ghi chú hằng ngày và các nội dung được Dreaming nâng cấp) vào Knowledge một lần. Bản thân Memory vẫn được giữ nguyên.",
             "cadence": "Một lần",
             "start": "Nhập…",
             "dialogTitle": "Nhập từ Memory",
-            "submit": "Bắt đầu nhập"
+            "submit": "Bắt đầu nhập",
+            "blurb": "Sao chép các ký ức và ghi chú đã lưu của tác nhân này vào Knowledge riêng tư. Các bản gốc vẫn giữ nguyên."
           },
           "slack": {
             "blurb": "Đọc các kênh Slack mà bot Slack của bạn tham gia và lưu lại các quyết định, cam kết cùng tin tức về dự án. Chạy một lần hoặc để công cụ tiếp tục học khi có tin nhắn mới.",
@@ -18329,7 +18537,22 @@
         "stopFailed": "Không thể dừng quá trình nhập. Hãy thử lại hoặc mở phiên.",
         "importStore": "Kiểm tra kho Kiến thức mà {agent} sử dụng, rồi thử lại.",
         "importTools": "{agent} không thể đọc hoặc lưu ký ức. Hãy nhờ quản trị viên kiểm tra các công cụ của tác nhân này, rồi thử lại.",
-        "importIncomplete": "{agent} không thể hoàn tất việc sao chép ký ức. Kiểm tra mô hình và ghi chú của tác nhân này, rồi thử lại."
+        "importIncomplete": "{agent} không thể hoàn tất việc sao chép ký ức. Kiểm tra mô hình và ghi chú của tác nhân này, rồi thử lại.",
+        "importStoreUnnamed": "Kiểm tra các kho kiến thức được gán cho tác nhân của bạn, rồi thử lại.",
+        "importToolsUnnamed": "Một tác nhân không thể đọc hoặc lưu bộ nhớ. Hãy nhờ quản trị viên kiểm tra các công cụ của tác nhân, rồi thử lại.",
+        "importIncompleteUnnamed": "Một tác nhân không thể hoàn tất việc sao chép bộ nhớ. Kiểm tra mô hình và ghi chú của các tác nhân, rồi thử lại.",
+        "importTitle": "Nhập bộ nhớ",
+        "importStatus": {
+          "pending": "{agent} đang chờ bắt đầu.",
+          "importing": "{agent} đang sao chép các mục bộ nhớ.",
+          "imported": "{agent} đã sao chép xong các mục bộ nhớ.",
+          "failed": "{agent} không thể sao chép tất cả các mục bộ nhớ."
+        },
+        "retryImport": "Thử lại",
+        "switchBack": "Chuyển lại sang Memory Core",
+        "switchBackFailed": "Không thể xác nhận việc chuyển đổi. Hãy kiểm tra xem Memory Core đã được bật chưa, rồi thử lại.",
+        "checkImport": "Không thể xác nhận trạng thái nhập.",
+        "refreshImport": "Kiểm tra lại"
       },
       "scribeDialog": {
         "plugin": {
@@ -18397,8 +18620,6 @@
           "what": "Nội dung cần nhập",
           "daily": "Ghi chú hằng ngày",
           "dailyHint": "Các tệp trong memory/.",
-          "dreams": "Nhật ký giấc mơ",
-          "dreamsHint": "DREAMS.md. Chủ yếu là các bản tóm tắt nội dung ở trên.",
           "datedHint": "Ghi chú có ngày tháng trong memory/, bao gồm ghi chú được lưu bằng /new hoặc /reset.",
           "combined": "Các ký ức đã lưu của tác nhân này và MEMORY.md",
           "saved": "Bạn có thể sao chép các ký ức đã lưu ngay cả khi không có tệp này.",
@@ -19368,11 +19589,11 @@
             "submit": "Starten"
           },
           "memory": {
-            "blurb": "Importeert wat Memory al weet (MEMORY.md, dagelijkse notities en door Dreaming gepromoveerde informatie) eenmalig in Knowledge. Memory zelf blijft ongewijzigd.",
             "cadence": "Eenmalig",
             "start": "Importeren…",
             "dialogTitle": "Importeren uit Memory",
-            "submit": "Import starten"
+            "submit": "Import starten",
+            "blurb": "Kopieer de opgeslagen herinneringen en notities van deze agent naar je privékennisbank. De originelen blijven ongewijzigd."
           },
           "slack": {
             "blurb": "Leest de Slack-kanalen waarvan je Slack-bot lid is en slaat besluiten, toezeggingen en projectnieuws op. Voer dit eenmalig uit of laat het blijven leren terwijl er nieuwe berichten binnenkomen.",
@@ -19431,7 +19652,22 @@
         "stopFailed": "Kon de import niet stoppen. Probeer het opnieuw of open de sessie.",
         "importStore": "Controleer welke Knowledge-opslag {agent} gebruikt en probeer het opnieuw.",
         "importTools": "{agent} kan geen herinneringen lezen of opslaan. Vraag een beheerder om de tools van deze agent te controleren en probeer het opnieuw.",
-        "importIncomplete": "{agent} kon het kopiëren van herinneringen niet voltooien. Controleer het model en de notities van deze agent en probeer het opnieuw."
+        "importIncomplete": "{agent} kon het kopiëren van herinneringen niet voltooien. Controleer het model en de notities van deze agent en probeer het opnieuw.",
+        "importStoreUnnamed": "Controleer aan welke kennisopslaglocaties je agents zijn toegewezen en probeer het opnieuw.",
+        "importToolsUnnamed": "Een agent kan geen herinneringen lezen of opslaan. Vraag een beheerder om de tools van je agents te controleren en probeer het opnieuw.",
+        "importIncompleteUnnamed": "Een agent kon het kopiëren van herinneringen niet voltooien. Controleer de modellen en notities van je agents en probeer het opnieuw.",
+        "importTitle": "Herinneringen importeren",
+        "importStatus": {
+          "pending": "{agent} wacht om te starten.",
+          "importing": "{agent} kopieert herinneringen.",
+          "imported": "{agent} is klaar met het kopiëren van herinneringen.",
+          "failed": "{agent} kon niet alle herinneringen kopiëren."
+        },
+        "retryImport": "Opnieuw proberen",
+        "switchBack": "Terugschakelen naar Memory Core",
+        "switchBackFailed": "De omschakeling kon niet worden bevestigd. Controleer of Memory Core is ingeschakeld en probeer het opnieuw.",
+        "checkImport": "De importstatus kon niet worden bevestigd.",
+        "refreshImport": "Opnieuw controleren"
       },
       "scribeDialog": {
         "plugin": {
@@ -19499,8 +19735,6 @@
           "what": "Wat wil je importeren?",
           "daily": "Dagelijkse notities",
           "dailyHint": "Bestanden in memory/.",
-          "dreams": "Droomdagboek",
-          "dreamsHint": "DREAMS.md. Voornamelijk samenvattingen van het bovenstaande.",
           "datedHint": "Gedateerde notities in memory/, inclusief notities die zijn opgeslagen via /new of /reset.",
           "combined": "De opgeslagen herinneringen en MEMORY.md van deze agent",
           "saved": "Je kunt opgeslagen herinneringen ook zonder dit bestand kopiëren.",
@@ -20470,11 +20704,11 @@
             "submit": "شروع"
           },
           "memory": {
-            "blurb": "آنچه را Memory از قبل می‌داند (MEMORY.md، یادداشت‌های روزانه و موارد ارتقایافتهٔ Dreaming)، یک بار به Knowledge منتقل می‌کند. خود Memory بدون تغییر باقی می‌ماند.",
             "cadence": "یک‌باره",
             "start": "درون‌ریزی…",
             "dialogTitle": "درون‌ریزی از Memory",
-            "submit": "شروع درون‌ریزی"
+            "submit": "شروع درون‌ریزی",
+            "blurb": "خاطرات و یادداشت‌های ذخیره‌شدهٔ این عامل را در Knowledge خصوصی کپی کنید. نسخه‌های اصلی بدون تغییر باقی می‌مانند."
           },
           "slack": {
             "blurb": "کانال‌های Slack را که ربات Slack شما در آن‌ها عضو است می‌خواند و تصمیم‌ها، تعهدات و اخبار پروژه‌ها را ذخیره می‌کند. آن را یک بار اجرا کنید یا بگذارید با رسیدن پیام‌های جدید به یادگیری ادامه دهد.",
@@ -20533,7 +20767,22 @@
         "stopFailed": "توقف عملیات وارد کردن ممکن نشد. دوباره تلاش کنید یا جلسه را باز کنید.",
         "importStore": "بررسی کنید {agent} از کدام مخزن دانش استفاده می‌کند، سپس دوباره تلاش کنید.",
         "importTools": "{agent} نمی‌تواند خاطرات را بخواند یا ذخیره کند. از یک مدیر بخواهید ابزارهای این عامل را بررسی کند، سپس دوباره تلاش کنید.",
-        "importIncomplete": "{agent} نتوانست کپی کردن خاطرات را به پایان برساند. مدل و یادداشت‌های این عامل را بررسی کنید، سپس دوباره تلاش کنید."
+        "importIncomplete": "{agent} نتوانست کپی کردن خاطرات را به پایان برساند. مدل و یادداشت‌های این عامل را بررسی کنید، سپس دوباره تلاش کنید.",
+        "importStoreUnnamed": "تنظیمات تخصیص مخزن دانش به عامل‌هایتان را بررسی کنید، سپس دوباره تلاش کنید.",
+        "importToolsUnnamed": "یکی از عامل‌ها نمی‌تواند خاطرات را بخواند یا ذخیره کند. از یک مدیر بخواهید ابزارهای عامل‌هایتان را بررسی کند، سپس دوباره تلاش کنید.",
+        "importIncompleteUnnamed": "یکی از عامل‌ها نتوانست کپی کردن خاطرات را به پایان برساند. مدل‌ها و یادداشت‌های عامل‌هایتان را بررسی کنید، سپس دوباره تلاش کنید.",
+        "importTitle": "درون‌ریزی حافظه",
+        "importStatus": {
+          "pending": "{agent} منتظر شروع است.",
+          "importing": "{agent} در حال کپی کردن خاطرات است.",
+          "imported": "{agent} کپی کردن خاطرات را به پایان رساند.",
+          "failed": "{agent} نتوانست همهٔ خاطرات را کپی کند."
+        },
+        "retryImport": "تلاش مجدد",
+        "switchBack": "بازگشت به Memory Core",
+        "switchBackFailed": "تأیید تغییر ممکن نشد. مطمئن شوید Memory Core فعال است، سپس دوباره تلاش کنید.",
+        "checkImport": "تأیید وضعیت درون‌ریزی ممکن نشد.",
+        "refreshImport": "بررسی دوباره"
       },
       "scribeDialog": {
         "plugin": {
@@ -20601,8 +20850,6 @@
           "what": "چه مواردی وارد شوند",
           "daily": "یادداشت‌های روزانه",
           "dailyHint": "فایل‌های موجود در memory/.",
-          "dreams": "دفتر رؤیاها",
-          "dreamsHint": "DREAMS.md. عمدتاً شامل خلاصه‌های موارد بالاست.",
           "datedHint": "یادداشت‌های تاریخ‌دار در memory/، از جمله یادداشت‌هایی که با /new یا /reset ذخیره شده‌اند.",
           "combined": "حافظه‌های ذخیره‌شدهٔ این عامل و MEMORY.md",
           "saved": "حتی بدون این فایل هم می‌توانید حافظه‌های ذخیره‌شده را کپی کنید.",
@@ -21572,11 +21819,11 @@
             "submit": "Начать"
           },
           "memory": {
-            "blurb": "Однократно переносит в Knowledge всё, что уже известно Memory (MEMORY.md, ежедневные заметки и сведения, закреплённые через Dreaming). Содержимое Memory остаётся без изменений.",
             "cadence": "Однократно",
             "start": "Импортировать…",
             "dialogTitle": "Импорт из Memory",
-            "submit": "Начать импорт"
+            "submit": "Начать импорт",
+            "blurb": "Скопируйте сохранённые воспоминания и заметки этого агента в личный раздел Knowledge. Оригиналы останутся без изменений."
           },
           "slack": {
             "blurb": "Читает каналы Slack, в которых состоит ваш бот Slack, и сохраняет решения, обязательства и новости проектов. Запустите один раз или настройте постоянное обучение по мере поступления новых сообщений.",
@@ -21635,7 +21882,22 @@
         "stopFailed": "Не удалось остановить импорт. Попробуйте ещё раз или откройте сеанс.",
         "importStore": "Проверьте, какое хранилище Knowledge использует {agent}, затем повторите попытку.",
         "importTools": "{agent} не может читать или сохранять воспоминания. Попросите администратора проверить инструменты этого агента, затем повторите попытку.",
-        "importIncomplete": "{agent} не удалось завершить копирование воспоминаний. Проверьте модель и заметки этого агента, затем повторите попытку."
+        "importIncomplete": "{agent} не удалось завершить копирование воспоминаний. Проверьте модель и заметки этого агента, затем повторите попытку.",
+        "importStoreUnnamed": "Проверьте, какие хранилища знаний назначены вашим агентам, затем повторите попытку.",
+        "importToolsUnnamed": "Один из агентов не может читать или сохранять воспоминания. Попросите администратора проверить инструменты ваших агентов, затем повторите попытку.",
+        "importIncompleteUnnamed": "Одному из агентов не удалось завершить копирование воспоминаний. Проверьте модели и заметки ваших агентов, затем повторите попытку.",
+        "importTitle": "Импорт воспоминаний",
+        "importStatus": {
+          "pending": "{agent} ожидает запуска.",
+          "importing": "{agent} копирует воспоминания.",
+          "imported": "{agent}: копирование воспоминаний завершено.",
+          "failed": "{agent}: не удалось скопировать все воспоминания."
+        },
+        "retryImport": "Повторить",
+        "switchBack": "Вернуться к Memory Core",
+        "switchBackFailed": "Не удалось подтвердить переключение. Убедитесь, что Memory Core включён, и повторите попытку.",
+        "checkImport": "Не удалось подтвердить статус импорта.",
+        "refreshImport": "Проверить снова"
       },
       "scribeDialog": {
         "plugin": {
@@ -21703,8 +21965,6 @@
           "what": "Что импортировать",
           "daily": "Ежедневные заметки",
           "dailyHint": "Файлы в memory/.",
-          "dreams": "Дневник сновидений",
-          "dreamsHint": "DREAMS.md. В основном краткие сводки материалов выше.",
           "datedHint": "Заметки с датами в memory/, включая заметки, сохранённые с помощью /new или /reset.",
           "combined": "Сохранённые воспоминания этого агента и MEMORY.md",
           "saved": "Вы можете скопировать сохранённые воспоминания даже без этого файла.",
@@ -22674,11 +22934,11 @@
             "submit": "Starta"
           },
           "memory": {
-            "blurb": "För över det som Memory redan vet (MEMORY.md, dagliga anteckningar och information som lyfts fram av Dreaming) till Knowledge vid ett enda tillfälle. Själva Memory lämnas oförändrat.",
             "cadence": "En gång",
             "start": "Importera…",
             "dialogTitle": "Importera från Memory",
-            "submit": "Starta import"
+            "submit": "Starta import",
+            "blurb": "Kopiera den här agentens sparade minnen och anteckningar till privata Knowledge. Originalen förblir oförändrade."
           },
           "slack": {
             "blurb": "Läser de Slack-kanaler som din Slack-bot är med i och sparar beslut, åtaganden och projektnyheter. Kör den en gång eller låt den fortsätta lära sig allt eftersom nya meddelanden kommer in.",
@@ -22737,7 +22997,22 @@
         "stopFailed": "Det gick inte att stoppa importen. Försök igen eller öppna sessionen.",
         "importStore": "Kontrollera vilket Knowledge-lager {agent} använder och försök sedan igen.",
         "importTools": "{agent} kan inte läsa eller spara minnen. Be en administratör att kontrollera agentens verktyg och försök sedan igen.",
-        "importIncomplete": "{agent} kunde inte slutföra kopieringen av minnen. Kontrollera agentens modell och anteckningar och försök sedan igen."
+        "importIncomplete": "{agent} kunde inte slutföra kopieringen av minnen. Kontrollera agentens modell och anteckningar och försök sedan igen.",
+        "importStoreUnnamed": "Kontrollera vilka kunskapslager dina agenter har tilldelats och försök sedan igen.",
+        "importToolsUnnamed": "En agent kan inte läsa eller spara minnen. Be en administratör kontrollera dina agenters verktyg och försök sedan igen.",
+        "importIncompleteUnnamed": "En agent kunde inte slutföra kopieringen av minnen. Kontrollera dina agenters modeller och anteckningar och försök sedan igen.",
+        "importTitle": "Minnesimport",
+        "importStatus": {
+          "pending": "{agent} väntar på att starta.",
+          "importing": "{agent} kopierar minnen.",
+          "imported": "{agent} har kopierat klart minnena.",
+          "failed": "{agent} kunde inte kopiera alla minnen."
+        },
+        "retryImport": "Försök igen",
+        "switchBack": "Byt tillbaka till Memory Core",
+        "switchBackFailed": "Det gick inte att bekräfta bytet. Kontrollera att Memory Core är aktiverat och försök sedan igen.",
+        "checkImport": "Det gick inte att bekräfta importstatusen.",
+        "refreshImport": "Kontrollera igen"
       },
       "scribeDialog": {
         "plugin": {
@@ -22805,8 +23080,6 @@
           "what": "Vad som ska importeras",
           "daily": "Dagliga anteckningar",
           "dailyHint": "Filer i memory/.",
-          "dreams": "Drömdagbok",
-          "dreamsHint": "DREAMS.md. Främst sammanfattningar av ovanstående.",
           "datedHint": "Daterade anteckningar i memory/, inklusive anteckningar som sparats med /new eller /reset.",
           "combined": "Den här agentens sparade minnen och MEMORY.md",
           "saved": "Du kan kopiera sparade minnen även utan den här filen.",
@@ -23776,11 +24049,11 @@
             "submit": "Inicia"
           },
           "memory": {
-            "blurb": "Incorpora a Knowledge el que Memory ja sap (MEMORY.md, notes diàries i informació promoguda per Dreaming), una sola vegada. Memory es manté sense canvis.",
             "cadence": "Una sola vegada",
             "start": "Importa…",
             "dialogTitle": "Importa de Memory",
-            "submit": "Inicia la importació"
+            "submit": "Inicia la importació",
+            "blurb": "Copia els records i les notes desats d’aquest agent a Knowledge privat. Els originals es mantenen sense canvis."
           },
           "slack": {
             "blurb": "Llegeix els canals de Slack on és present el teu bot de Slack i desa decisions, compromisos i novetats dels projectes. Executa'l una vegada o deixa que continuï aprenent a mesura que arribin missatges nous.",
@@ -23839,7 +24112,22 @@
         "stopFailed": "No s'ha pogut aturar la importació. Torneu-ho a provar o obriu la sessió.",
         "importStore": "Comprova quin magatzem de Knowledge utilitza {agent} i torna-ho a provar.",
         "importTools": "{agent} no pot llegir ni desar records. Demana a un administrador que comprovi les eines d’aquest agent i torna-ho a provar.",
-        "importIncomplete": "{agent} no ha pogut acabar de copiar els records. Comprova el model i les notes d’aquest agent i torna-ho a provar."
+        "importIncomplete": "{agent} no ha pogut acabar de copiar els records. Comprova el model i les notes d’aquest agent i torna-ho a provar.",
+        "importStoreUnnamed": "Comprova les assignacions dels magatzems de coneixement dels teus agents i torna-ho a provar.",
+        "importToolsUnnamed": "Un agent no pot llegir ni desar records. Demana a un administrador que comprovi les eines dels teus agents i torna-ho a provar.",
+        "importIncompleteUnnamed": "Un agent no ha pogut acabar de copiar els records. Comprova els models i les notes dels teus agents i torna-ho a provar.",
+        "importTitle": "Importació de memòries",
+        "importStatus": {
+          "pending": "{agent} està esperant per començar.",
+          "importing": "{agent} està copiant memòries.",
+          "imported": "{agent} ha acabat de copiar les memòries.",
+          "failed": "{agent} no ha pogut copiar totes les memòries."
+        },
+        "retryImport": "Torna-ho a provar",
+        "switchBack": "Torna a Memory Core",
+        "switchBackFailed": "No s’ha pogut confirmar el canvi. Comprova que Memory Core estigui activat i torna-ho a provar.",
+        "checkImport": "No s’ha pogut confirmar l’estat de la importació.",
+        "refreshImport": "Torna-ho a comprovar"
       },
       "scribeDialog": {
         "plugin": {
@@ -23907,8 +24195,6 @@
           "what": "Què s'ha d'importar",
           "daily": "Notes diàries",
           "dailyHint": "Fitxers a memory/.",
-          "dreams": "Diari de somnis",
-          "dreamsHint": "DREAMS.md. Principalment resums del contingut anterior.",
           "datedHint": "Notes amb data a memory/, incloses les notes desades amb /new o /reset.",
           "combined": "Els records desats d’aquest agent i MEMORY.md",
           "saved": "Podeu copiar els records desats fins i tot sense aquest fitxer.",

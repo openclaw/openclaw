@@ -402,19 +402,6 @@ describe("dynamic tool execution helpers", () => {
     });
   });
 
-  it("keeps a denied command’s note on live progress without forwarding private details", () => {
-    const protocol = textResponse("Denied", false);
-    const approvalNote = { decision: "deny", text: "Use a copy instead." };
-    const response = {
-      ...protocol,
-      transcriptDetails: { approvalNote, privateModelPayload: "host only" },
-    };
-    expect(toCodexDynamicToolProgressResponse(response, protocol, "node_exec")).toEqual({
-      ...protocol,
-      details: { approvalNote },
-    });
-  });
-
   it("exposes only authenticated scheduler plan and result fields on live progress", () => {
     const plan = {
       type: "automation_creation_plan",

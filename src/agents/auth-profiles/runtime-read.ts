@@ -2,6 +2,7 @@ import path from "node:path";
 import type { Result } from "@openclaw/normalization-core/result";
 import { cloneEnvWithPlatformSemantics } from "../../config/config-env-vars.js";
 import { resolveStateDir } from "../../config/paths.js";
+import { resolveSqliteInspectionSignal } from "../../infra/sqlite-readonly-worker-context.js";
 import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import {
@@ -301,6 +302,7 @@ export function createAuthProfileStoreRuntimeReader({
       databasePath: string,
       reader: AuthProfileRowsReader,
       requestOptions: LoadAuthProfileStoreOptions,
+      reuseInspection = false,
     ) => {
       const demand: (typeof readOwners)[number] = { databasePath, options: requestOptions };
       readOwners.push(demand);
@@ -318,7 +320,11 @@ export function createAuthProfileStoreRuntimeReader({
         throw capturedAuthority.error;
       }
       const credentialAuthority = capturedAuthority?.value;
-      const rows = rowsByPath.get(databasePath) ?? (await preparedReader.read());
+      const rows =
+        rowsByPath.get(databasePath) ??
+        (await (reuseInspection
+          ? preparedReader.read({ reuseInspection: true })
+          : preparedReader.read()));
       preparedReader.assertCurrent();
       const persisted = loadPersistedAuthProfileStoreFromRows(rows, databasePath);
       const hasCredentials = Object.keys(persisted?.profiles ?? {}).length > 0;
@@ -374,6 +380,7 @@ export function createAuthProfileStoreRuntimeReader({
       return store;
     };
     const assertCurrent = () => {
+      resolveSqliteInspectionSignal()?.throwIfAborted();
       if (!active) {
         throw new Error("Auth profile read scope is no longer active");
       }
@@ -454,7 +461,13 @@ export function createAuthProfileStoreRuntimeReader({
         throw new Error("Auth profile read requested an uncaptured database owner");
       }
       assertAccepting();
-      const store = await readOwner(directory, databasePath, reader, requestedOptions);
+      const store = await readOwner(
+        directory,
+        databasePath,
+        reader,
+        requestedOptions,
+        !directory || (directory === inheritedAuthDir && directory !== effectiveAgentDir),
+      );
       assertAccepting();
       assertCurrent();
       return store;
@@ -551,6 +564,7 @@ export function createAuthProfileStoreRuntimeReader({
                 }
               : agentReads.get(databasePath)!,
             capturedOptions,
+            databasePath === inheritedPath,
           );
         } catch (error) {
           if (databasePath === requestedPath) {
@@ -594,6 +608,8 @@ export function createAuthProfileStoreRuntimeReader({
                   env,
                   options: capturedOptions,
                   sharedPath,
+                  inheritedPath: async () =>
+                    inheritedAuthDir ? resolveAgentAuthPath(inheritedAuthDir) : sharedPath(),
                   runInCapturedScope: (operation) => {
                     if (!accepting) {
                       throw new Error("Auth profile read scope is no longer active");

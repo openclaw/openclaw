@@ -26,10 +26,8 @@ setup flow.
 openclaw onboard --auth-choice bifrost-api-key
 ```
 
-Enter the gateway URL, choose whether it needs a virtual key, and pick a model
-from `/models`. If discovery is unavailable, setup says what to do next and
-accepts a model ID manually. Discovered metadata, including the context window,
-is kept.
+Enter the gateway URL, choose whether it needs a virtual key, and pick a model.
+If discovery is unavailable, enter a model ID by hand.
 
 Non-interactive, with a Bifrost virtual key:
 
@@ -41,17 +39,13 @@ openclaw onboard --non-interactive --accept-risk \
   --custom-model-id ollama/qwen3:4b
 ```
 
-- Anonymous gateway: replace the key flag with `--custom-no-auth`. Setup stores
-  `auth: "none"`, creates no credential profile, and never falls back to an env
-  or saved-profile bearer credential.
+- Anonymous gateway: replace the key flag with `--custom-no-auth`.
 - Without `--custom-model-id`, setup selects the first discovered model. If none
   is found, pass a model ID or check the gateway.
-- The URL must be HTTP or HTTPS. A base ending in `/openai` is normalized to
-  `/openai/v1`. An invalid URL makes non-interactive setup exit with status 1
-  without saving anything.
-- Re-running setup replaces the auth settings, including earlier custom auth
-  headers; add advanced headers after setup. Authored models are kept when
-  reconnecting to the same endpoint.
+- The URL must be HTTP or HTTPS. A base ending in `/openai` becomes
+  `/openai/v1`.
+- Re-running setup replaces the auth settings, including custom auth
+  headers. Add advanced headers after setup.
 
 ## Model IDs
 
@@ -62,8 +56,6 @@ Keep Bifrost's provider-qualified IDs, including extra slashes: gateway model
 openclaw models list --provider bifrost --refresh --json
 openclaw models set bifrost/ollama/qwen3:4b
 ```
-
-`models.mode: "replace"` keeps the explicitly configured catalog.
 
 ## Authentication
 

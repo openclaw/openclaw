@@ -247,6 +247,8 @@ describe("Make reachable over a personal sign-in", () => {
     try {
       await click("Continue");
       await click("Print or save as PDF");
+      // The first toast loads its view before it can render the export error.
+      await vi.dynamicImportSettled();
       await vi.waitFor(() =>
         expect(messages().map((message) => message.textContent)).toEqual(
           expect.arrayContaining([
@@ -506,6 +508,7 @@ describe("Make reachable preparation", () => {
     try {
       await click("Continue");
       await click("Print or save as PDF");
+      await vi.dynamicImportSettled();
 
       const kit = document.querySelector("#openclaw-recovery-kit")!;
       expect(kit.querySelector<HTMLInputElement>('input[type="checkbox"]')?.checked).toBe(false);

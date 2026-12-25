@@ -92,6 +92,7 @@ export type ApplicationGatewayDeferredIntent = {
 export type ApplicationGateway = {
   readonly snapshot: ApplicationGatewaySnapshot;
   readonly readPresence?: () => readonly PresenceEntry[] | undefined;
+  readonly requestPresence?: () => void;
   readonly connection: ApplicationGatewayConnection;
   readonly connectionRevision: number;
   readonly eventLog: readonly EventLogEntry[];
@@ -108,6 +109,8 @@ export type ApplicationGateway = {
     options?: { includeMessageBodies?: boolean },
   ) => () => void;
   loadSelfProfile: () => Promise<UsersSelfProfile | null>;
+  readSelfProfile?: () => UsersSelfProfile | null;
+  invalidateSelfProfile?: () => void;
   updateSelfUser?: (patch: Partial<Omit<AuthenticatedUser, "id">>) => void;
   hasStoredDeviceToken?: () => boolean;
   forgetDeviceToken?: () => boolean;

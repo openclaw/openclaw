@@ -30,10 +30,17 @@ import { removeCronRunContinuationSessionIfIdle } from "../cron/run-continuation
 import { claimAgentRunContext, releaseAgentRunContext } from "../infra/agent-run-registry.js";
 import { withExecRequestTurn } from "../infra/exec-request-context.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
-import { peekSystemEventEntries, resetSystemEventsForTest } from "../infra/system-events.js";
+import {
+  consumeSelectedSystemEventEntries,
+  enqueueRequiredSystemEventEntry,
+  peekSystemEventEntries,
+  resetSystemEventsForTest,
+  type SystemEvent,
+} from "../infra/system-events.js";
 import { createTestPluginApi } from "../plugin-sdk/plugin-test-api.js";
 import type { OpenClawPluginDefinition } from "../plugins/plugin-definition.types.js";
 import type { OpenClawPluginToolFactory } from "../plugins/tool-types.js";
+import { chatRef } from "../sessions/chat-ref.js";
 import * as owedResults from "../sessions/owed.js";
 import { withSessionTurn } from "../sessions/session-controller.admission.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
@@ -48,13 +55,14 @@ import {
 import { readAdmittedRunOperatorAuthority } from "./admitted-run-context.js";
 import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
 import { captureExecRequestCancellation } from "./bash-process-control.js";
-import { getFinishedSession, getSession, waitForExecScope } from "./bash-process-registry.js";
-import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import {
-  awaitExecsForYield,
-  listYieldAwaitableExecs,
+  getFinishedSession,
+  getSession,
   openExecYieldResume,
-} from "./bash-tools.exec-notify.js";
+  waitForExecScope,
+} from "./bash-process-registry.js";
+import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
+import { awaitExecsForYield, listYieldAwaitableExecs } from "./bash-tools.exec-notify.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
 import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
 import {
@@ -643,7 +651,7 @@ test("starts and notifies when identity enrichment fails, then resolves child id
 
 function waitForRelease(release: string) {
   onTestFinished(() => fs.writeFile(release, "release").catch(() => {}));
-  return `const fs = require("node:fs"); const release = ${JSON.stringify(release)}; const done = () => { if (fs.existsSync(release)) { watcher.close(); process.stdout.write("WAITER_DONE"); } }; const watcher = fs.watch(${JSON.stringify(state.workspaceDir)}, done); done();`;
+  return `const fs = require("node:fs"); const release = ${JSON.stringify(release)}; const done = () => { if (fs.existsSync(release)) { clearInterval(poll); process.stdout.write("WAITER_DONE"); } }; const poll = setInterval(done, 50); done();`;
 }
 
 test.for(["launch", "later wait"])(
@@ -742,6 +750,53 @@ test("tells a woken conversation to end its wait and names its other running com
   }
 });
 
+function fillWakeQueue(sessionKey: string) {
+  return Array.from({ length: 20 }, (_, i) =>
+    expectDefined(enqueueRequiredSystemEventEntry(`other ${i}`, { sessionKey }), "queue slot"),
+  );
+}
+
+test("keeps a stored exit result through a full wake queue and delivers it once there is room", async ({
+  signal,
+}) => {
+  const sessionKey = "agent:main:dashboard:full-queue-exit";
+  await seedOrigin(sessionKey);
+  const chat = chatRef({
+    agentId: "main",
+    sessionKey,
+    storePath: resolveSessionStorePathCore(config.session?.store, { agentId: "main" }),
+  });
+  const stored = vi.spyOn(owedResults, "owe");
+  const withheld = vi.spyOn(owedResults, "withhold");
+  // Exits from earlier tests can settle late; only this conversation's row matters.
+  const ownCall = ([owed]: [owedResults.Owed, ...unknown[]]) => owed.to.sessionKey === sessionKey;
+  const release = path.join(state.workspaceDir, "release-full-queue-exit");
+  const others = fillWakeQueue(sessionKey);
+  try {
+    const exec = backgroundExec(sessionKey, { agentId: "main" });
+    runningSession((await exec("full-queue-exit", waitForRelease(release))).details);
+    await fs.writeFile(release, "release");
+    await vi.waitFor(() => expect(stored.mock.calls.some(ownCall)).toBe(true), WAKE_WAIT);
+    const ownWrite = stored.mock.results[stored.mock.calls.findIndex(ownCall)];
+    await withinTest(expectDefined(ownWrite, "owed write").value, signal);
+    // The refused admission settles within a few reads of the stored row.
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 1_500);
+    });
+    expect(withheld.mock.calls.filter(ownCall)).toEqual([]);
+    expect(await owedResults.shouldWake(chat)).toBe(true);
+  } finally {
+    consumeSelectedSystemEventEntries(sessionKey, others);
+  }
+  await completion(signal);
+  expect(vi.mocked(sessionEvents.enqueueSessionEventForHost).mock.calls.at(-1)?.[0]).toMatch(
+    /^Exec completed .*code 0, [^\n]+\nWAITER_DONE$/,
+  );
+  await vi.waitFor(async () => expect(await owedResults.shouldWake(chat)).toBe(false), WAKE_WAIT);
+  expect(withheld.mock.calls.filter(ownCall)).toEqual([]);
+  await withinTest(waitForExecScope(sessionKey), signal);
+});
+
 test("wakes a dashboard conversation on silent success, with exit, duration, a bounded tail and the output file", async ({
   signal,
 }) => {
@@ -749,8 +804,8 @@ test("wakes a dashboard conversation on silent success, with exit, duration, a b
   await seedOrigin(sessionKey);
   const exec = backgroundExec(sessionKey, { agentId: "main" });
   const wakes = vi.mocked(sessionEvents.enqueueSessionEventForHost);
-  const wake = async (script: string) => {
-    await exec("silent-waiter", script);
+  const wake = async (script: string, run = exec) => {
+    await run("silent-waiter", script);
     await withinTest(waitForExecScope(sessionKey), signal);
     await completion(signal);
     return String(wakes.mock.calls.at(-1)?.[0]);
@@ -768,6 +823,12 @@ test("wakes a dashboard conversation on silent success, with exit, duration, a b
   expect(await fs.readFile(expectDefined(shortPath, "path"), "utf8")).toBe(
     `${"x".repeat(3000)}TAIL_END`,
   );
+  const padded = await wake('process.stdout.write("Invoice 1 missing" + "\\n".repeat(2500))');
+  expect(padded).toContain("Invoice 1 missing");
+  expect(padded).toContain("Full output:");
+  const quiet = backgroundExec(sessionKey, { agentId: "main", notifyOnExitEmptySuccess: false });
+  const spilled = await wake('process.stdout.write("FIRST" + "\\n".repeat(250000))', quiet);
+  expect(spilled).toMatch(/Full output: \S+ \(250005 bytes\)/);
   const long = await wake('process.stdout.write("FIRST\\n" + "y".repeat(500000) + "LAST")');
   const [, longPath] = expectDefined(
     /\nFull output: (\S+) \(500010 bytes\)$/.exec(long),
@@ -822,32 +883,41 @@ test("wakes a reset conversation by its key", async ({ signal }) => {
   await vi.waitFor(() => expect(wakes.mock.calls.length).toBe(calls + 1), WAKE_WAIT);
 });
 
-test("notices a quiet background command once, and its exit still wakes the chat", async ({
-  signal,
-}) => {
-  const sessionKey = "agent:main:dashboard:quiet-waiter";
-  await seedOrigin(sessionKey);
-  const release = path.join(state.workspaceDir, "release-quiet-waiter");
+async function startQuietCommand(sessionKey: string, callId: string, script: string) {
   const timers = vi.spyOn(globalThis, "setTimeout");
-  let check: () => void;
-  let processId: string;
   try {
-    processId = runningSession(
-      (await backgroundExec(sessionKey, { agentId: "main" })("quiet", waitForRelease(release)))
+    const processId = runningSession(
+      (await backgroundExec(sessionKey, { agentId: "main", runId: "quiet-run" })(callId, script))
         .details,
     ).sessionId;
     const [handler] = expectDefined(
       timers.mock.calls.find(([, delay]) => delay === 15 * 60_000),
       "quiet-output deadline",
     );
-    check = handler as () => void;
+    return {
+      processId,
+      session: expectDefined(getSession(processId), "quiet process"),
+      check: handler as () => void,
+    };
   } finally {
     timers.mockRestore();
   }
+}
+
+test("notices a quiet background command once, and its exit still wakes the chat", async ({
+  signal,
+}) => {
+  const sessionKey = "agent:main:dashboard:quiet-waiter";
+  await seedOrigin(sessionKey);
+  const release = path.join(state.workspaceDir, "release-quiet-waiter");
+  const { processId, session, check } = await startQuietCommand(
+    sessionKey,
+    "quiet",
+    waitForRelease(release),
+  );
   const wakes = vi.mocked(sessionEvents.enqueueSessionEventForHost);
   const calls = wakes.mock.calls.length;
   const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 16 * 60_000);
-  const session = expectDefined(getSession(processId), "quiet process");
   const rescheduled = vi.spyOn(globalThis, "setTimeout");
   try {
     session.backgrounded = false;
@@ -875,6 +945,76 @@ test("notices a quiet background command once, and its exit still wakes the chat
   expect(String(wakes.mock.calls.at(-1)?.[0])).toMatch(/^Exec completed /);
 });
 
+test("a command exit reclaims its queued stall alert and preserves a quiet sibling", async ({
+  signal,
+}) => {
+  const sessionKey = "agent:main:dashboard:pending-stall";
+  await seedOrigin(sessionKey);
+  const release = path.join(state.workspaceDir, "release-pending-stall");
+  const siblingRelease = path.join(state.workspaceDir, "release-sibling-stall");
+  const first = await startQuietCommand(sessionKey, "first", waitForRelease(release));
+  const sibling = await startQuietCommand(sessionKey, "sibling", waitForRelease(siblingRelease));
+  const pending = () => peekSystemEventEntries(sessionKey).map((event) => event.text);
+  await withSessionTurn(
+    {
+      sessionKey,
+      sessionId: sessionKey.replaceAll(":", "-"),
+      agentId: "main",
+      storePath: resolveSessionStorePathCore(config.session?.store, { agentId: "main" }),
+    },
+    async () => {
+      const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 16 * 60_000);
+      try {
+        first.check();
+        sibling.check();
+      } finally {
+        clock.mockRestore();
+      }
+      await vi.waitFor(() => expect(receipts).toHaveLength(1), WAKE_WAIT);
+      const alert = expectDefined(receipts[0], "first quiet-command alert");
+      expect(await withinTest(alert.accepted, signal)).toEqual({ ok: true });
+      expect(model).not.toHaveBeenCalled();
+      expect(pending()).toEqual([
+        expect.stringContaining(first.processId),
+        expect.stringContaining(sibling.processId),
+      ]);
+      const others: SystemEvent[] = [];
+      try {
+        for (let i = 0; i < 18; i++) {
+          others.push(
+            expectDefined(
+              enqueueRequiredSystemEventEntry(`other ${i}`, { sessionKey }),
+              "queue slot",
+            ),
+          );
+        }
+        expect(peekSystemEventEntries(sessionKey)).toHaveLength(20);
+        await fs.writeFile(release, "release");
+        await vi.waitFor(() => {
+          expect(pending()).toEqual([
+            expect.stringContaining(sibling.processId),
+            ...others.map((event) => event.text),
+            expect.stringMatching(/^Exec completed /),
+          ]);
+        }, WAKE_WAIT);
+      } finally {
+        consumeSelectedSystemEventEntries(sessionKey, others);
+      }
+    },
+  );
+  await vi.waitFor(() => expect(receipts).toHaveLength(3), { timeout: 30_000 });
+  await completion(signal);
+  const prompts = model.mock.calls.map(([params]) => params.prompt);
+  expect(prompts).toEqual([
+    expect.stringContaining(sibling.processId),
+    expect.stringContaining("WAITER_DONE"),
+  ]);
+  expect(prompts[0]).not.toContain(first.processId);
+  await fs.writeFile(siblingRelease, "release");
+  await withinTest(waitForExecScope(sessionKey), signal);
+  await completion(signal);
+});
+
 test("keeps an emoji whole when the quiet-command notice caps its command and output", async ({
   signal,
 }) => {
@@ -882,27 +1022,11 @@ test("keeps an emoji whole when the quiet-command notice caps its command and ou
   await seedOrigin(sessionKey);
   const release = path.join(state.workspaceDir, "release-quiet-surrogate");
   const output = `z${"\u{1F9EA}".repeat(100)}`;
-  const timers = vi.spyOn(globalThis, "setTimeout");
-  let check: () => void;
-  let processId: string;
-  try {
-    processId = runningSession(
-      (
-        await backgroundExec(sessionKey, { agentId: "main" })(
-          "quiet-surrogate",
-          `process.stdout.write(${JSON.stringify(output)}); ${waitForRelease(release)}`,
-        )
-      ).details,
-    ).sessionId;
-    const [handler] = expectDefined(
-      timers.mock.calls.find(([, delay]) => delay === 15 * 60_000),
-      "quiet-output deadline",
-    );
-    check = handler as () => void;
-  } finally {
-    timers.mockRestore();
-  }
-  const session = expectDefined(getSession(processId), "quiet process");
+  const { session, check } = await startQuietCommand(
+    sessionKey,
+    "quiet-surrogate",
+    `process.stdout.write(${JSON.stringify(output)}); ${waitForRelease(release)}`,
+  );
   await vi.waitFor(() => expect(session.tail).toContain("\u{1F9EA}"));
   const wakes = vi.mocked(sessionEvents.enqueueSessionEventForHost);
   const calls = wakes.mock.calls.length;

@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { sha256Hex } from "../infra/crypto-digest.js";
 import { settleWithCleanup } from "../infra/error-graph-internal.js";
-import { readServiceFileState } from "./service-stage.js";
+import { readServiceFileState, resolveServiceInputPath } from "./service-stage.js";
 import type { GatewayServiceCommandConfig } from "./service-types.js";
 
 export type GatewayServiceRebindReceipt = {
@@ -34,7 +34,10 @@ export async function fingerprintGatewayServiceDefinition(
     ]),
   ].toSorted();
   const files = await Promise.all(
-    paths.map(async (file) => ({ path: file, state: await readServiceFileState(file) })),
+    paths.map(async (file) => ({
+      path: file,
+      state: await readServiceFileState(await resolveServiceInputPath(file)),
+    })),
   );
   if (files.some((file) => !file.state)) {
     throw new Error("Managed service definition disappeared.");

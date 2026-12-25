@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { requireDirectorySync, syncDirectory } from "../infra/directory-durability.js";
 import {
@@ -236,7 +237,7 @@ export async function retireOwnedSessionSqliteRecovery(
   authority.assertCurrent();
   if (
     report.stateDir !== params.preview.stateDir ||
-    JSON.stringify(report.artifacts) !== JSON.stringify(params.preview.artifacts)
+    !isDeepStrictEqual(report.artifacts, params.preview.artifacts)
   ) {
     throw new Error("Recovery selection changed; preview cleanup again.");
   }
@@ -363,8 +364,8 @@ export async function retireOwnedSessionSqliteRecovery(
   assertUnmanifestedSelectionCurrent(unmanifested, currentUnmanifested);
   if (
     rechecked.report.stateDir !== report.stateDir ||
-    JSON.stringify(rechecked.manifestPaths) !== JSON.stringify(manifestPaths) ||
-    JSON.stringify(rechecked.report.artifacts) !== JSON.stringify(params.preview.artifacts)
+    !isDeepStrictEqual(rechecked.manifestPaths, manifestPaths) ||
+    !isDeepStrictEqual(rechecked.report.artifacts, params.preview.artifacts)
   ) {
     throw new Error("Recovery selection changed during confirmation; preview again.");
   }
@@ -372,7 +373,7 @@ export async function retireOwnedSessionSqliteRecovery(
     new Map([...refs.values()].flat().map(({ run }) => [run.manifestPath, run.manifest]));
   const currentManifests = manifests(rechecked.references);
   for (const [manifestPath, manifest] of manifests(references)) {
-    if (JSON.stringify(currentManifests.get(manifestPath)) !== JSON.stringify(manifest)) {
+    if (!isDeepStrictEqual(currentManifests.get(manifestPath), manifest)) {
       throw new Error("Recovery manifest changed during confirmation; preview again.");
     }
   }

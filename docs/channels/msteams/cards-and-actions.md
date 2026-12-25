@@ -8,24 +8,13 @@ title: "Microsoft Teams cards and actions"
 sidebarTitle: "Cards and actions"
 ---
 
-The Adaptive Card surfaces OpenClaw sends to Teams, the Graph-backed roster lookup, and the target formats that address them.
-
 ## Member info action
 
-OpenClaw exposes a Graph-backed `member-info` action for Microsoft Teams so agents and automations can resolve verified roster details for a configured conversation.
+The `member-info` action looks up a person's name, email, and roles in a standard channel. In the current DM or group chat it returns only the sender's user ID. Private and shared channels, and other chats, are not supported.
 
-Requirements:
+It needs Graph credentials and the `ChannelSettings.Read.Group` and `TeamMember.Read.Group` RSC permissions, which are in the recommended manifest.
 
-- `ChannelSettings.Read.Group` and `TeamMember.Read.Group` RSC permissions (already in the recommended manifest).
-
-The action is available whenever Graph credentials are configured; there is no separate `channels.msteams.actions.memberInfo` toggle.
-Standard-channel lookups return the matching team-roster identity, display name, email, and roles.
-In the current DM or group chat, the action can return the trusted sender's stable user ID.
-Private/shared-channel and non-current chat member lookups require additional roster permissions
-and are rejected by the default permission baseline.
-
-For `member-info` and `search` in the message tool, use `channelId` to select the
-conversation. The Graph `<team-id>/<channel-id>` form identifies a Teams channel:
+Select a channel with `channelId` in the form `<team-id>/<channel-id>`:
 
 ```json5
 {
@@ -36,18 +25,14 @@ conversation. The Graph `<team-id>/<channel-id>` form identifies a Teams channel
 }
 ```
 
-`search` uses the same `channelId` filter with a `query` instead of `userId`.
-Omitting the filter uses the current conversation when its Graph route is
-available. For the current channel, its bare `19:...@thread.tacv2` ID and
-`conversation:19:...@thread.tacv2` form reuse that same Graph route. Use the full
-Graph form to select another channel. The selected conversation must still
-satisfy the configured access policy and the action's membership requirements.
+`search` takes the same `channelId` with a `query` instead of `userId`. Without
+`channelId`, both use the current conversation. [Access rules](/channels/msteams/access-control#access-control-dms-+-groups) apply.
 
 ## Native approval cards
 
-Microsoft Teams can deliver exec and plugin approval requests as Adaptive Cards in the originating conversation. Each card describes the requested command or plugin action and provides only the decisions allowed for that request, such as **Approve once**, **Always allow**, and **Deny**. After a decision or expiration, OpenClaw updates the original card with its final status.
+OpenClaw can post exec and plugin approval requests as cards in the conversation they came from. A card offers the allowed decisions, such as **Approve once**, **Always allow**, and **Deny**, and shows the result afterward.
 
-Enable the existing top-level approval forwarding settings for each approval type you want to receive:
+Turn on each approval type you want:
 
 ```json5
 {
@@ -63,30 +48,24 @@ Enable the existing top-level approval forwarding settings for each approval typ
 }
 ```
 
-`approvals.exec` and `approvals.plugin` are independent; enabling one does not enable the other. Native card delivery also requires a configured Teams bot and at least one approver resolved from the originating account's effective `allowFrom` or `defaultTo`. Approvers must be stable AAD object IDs; display names, email addresses, group entries, and conversation IDs do not grant approval access. OpenClaw checks both the originating account and the clicking user's AAD object ID before resolving the request, so a sibling bot cannot settle that account's approval.
+Approvers come from that account's `allowFrom` or `defaultTo` and must be AAD object IDs. Names, email addresses, groups, and conversation IDs do not count. At least one approver is required.
 
-No Teams-specific approval configuration is required. The existing `/approve <id> <decision>` command remains available as a text fallback when native delivery is unavailable. For forwarding modes and supported decisions, see [Approval forwarding to chat channels](/tools/exec-approvals#approval-forwarding-to-chat-channels).
+If a card cannot be sent, use `/approve <id> <decision>`. See [Approval forwarding to chat channels](/tools/exec-approvals#approval-forwarding-to-chat-channels) for modes and decisions.
 
 ## Polls (Adaptive Cards)
 
-OpenClaw sends Teams polls as Adaptive Cards (there is no native Teams poll API).
+```bash
+openclaw message poll --channel msteams --target conversation:<id> \
+  --poll-question "..." --poll-option "..." --poll-option "..."
+```
 
-- CLI: `openclaw message poll --channel msteams --target conversation:<id> --poll-question "..." --poll-option "..." --poll-option "..."`.
-- Votes are recorded by the gateway in OpenClaw plugin-state SQLite under `state/openclaw.sqlite`.
-- For existing `msteams-polls.json` files, run `openclaw doctor --fix` on 2026.9.5 before upgrading to latest. See [Upgrading very old versions](/install/updating#upgrading-very-old-versions).
-- The gateway must stay online to record votes.
-- Polls do not auto-post result summaries, and there is no poll-results CLI.
-
-Revoking a scheduled job's message permission stops a poll that has not yet been submitted.
-A poll already submitted to Teams retains its accepted ID and normal vote tracking while the run finishes.
+- The Gateway must be online to record votes.
+- Results are not posted automatically, and there is no CLI command to show them.
+- If you have an old `msteams-polls.json` file, run `openclaw doctor --fix` on 2026.9.5 before upgrading further. See [Upgrading very old versions](/install/updating#upgrading-very-old-versions).
 
 ## Presentation cards
 
-Send semantic presentation payloads to Teams users or conversations using the `message` tool, CLI, or normal reply delivery. OpenClaw renders them as Teams Adaptive Cards from the generic presentation contract.
-
-The `presentation` parameter accepts semantic blocks. When `presentation` is provided, the message text is optional. Buttons render as Adaptive Card submit or URL actions. Select menus are not native in the Teams renderer, so OpenClaw downgrades them to readable text before delivery.
-
-Pie and bar charts render natively in Teams Adaptive Cards. Bar charts with multiple series use grouped bars. Line and area charts render as readable text with the chart labels and values.
+The `presentation` parameter sends an Adaptive Card. Message text is then optional. Buttons, pie charts, and bar charts render in the card. Select menus and line and area charts are sent as text.
 
 **Agent tool:**
 
@@ -110,8 +89,6 @@ openclaw message send --channel msteams \
   --presentation '{"title":"Hello","blocks":[{"type":"text","text":"Hello!"}]}'
 ```
 
-For target format details, see [Target formats](#target-formats) below.
-
 ## Target formats
 
 MSTeams targets use prefixes to distinguish between users and conversations:
@@ -134,33 +111,6 @@ openclaw message send --channel msteams --target "user:John Smith" --message "He
 
 # Send to a group chat or channel
 openclaw message send --channel msteams --target "conversation:19:abc...@thread.tacv2" --message "Hello"
-
-# Send a presentation card to a conversation
-openclaw message send --channel msteams --target "conversation:19:abc...@thread.tacv2" \
-  --presentation '{"title":"Hello","blocks":[{"type":"text","text":"Hello"}]}'
-```
-
-**Agent tool examples:**
-
-```json5
-{
-  action: "send",
-  channel: "msteams",
-  target: "user:John Smith",
-  message: "Hello!",
-}
-```
-
-```json5
-{
-  action: "send",
-  channel: "msteams",
-  target: "conversation:19:abc...@thread.tacv2",
-  presentation: {
-    title: "Hello",
-    blocks: [{ type: "text", text: "Hello" }],
-  },
-}
 ```
 
 <Note>
@@ -169,6 +119,5 @@ Without the `user:` prefix, names default to group or team resolution. Always us
 
 ## Proactive messaging
 
-- Channel and group chat sends need a stored conversation reference, which OpenClaw saves when the bot receives a message there.
-- A DM to `user:<aad-object-id>` works once the user has the app installed: OpenClaw opens the personal chat on first send and stores it. Installing the app in personal scope also stores the reference.
-- See [/gateway/configuration](/gateway/configuration) for `dmPolicy` and allowlist gating.
+- The bot can post in a channel or group chat only after it has received a message there.
+- The bot can DM `user:<aad-object-id>` once that user has the app installed.

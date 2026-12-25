@@ -4,17 +4,21 @@ import {
   settleExecSessionFinalization,
   type ProcessSession,
 } from "./bash-process-registry.js";
+import { planExecOutputTrim } from "./bash-tools.exec-output-trim.js";
 import type { ExecProcessOutcome } from "./bash-tools.exec-output.js";
+import { recordShellProcessExit } from "./shell-call-receipt.js";
 
 export async function settleExecProcessExit({
   session,
   outcome,
+  observedExitCode,
   onSettledBeforeNotify,
   notifyOnExit,
   failureOutcome,
 }: {
   session: ProcessSession;
   outcome: ExecProcessOutcome;
+  observedExitCode?: number;
   onSettledBeforeNotify?: (outcome: ExecProcessOutcome) => void | Promise<void>;
   notifyOnExit: (session: ProcessSession, status: "completed" | "failed") => void | Promise<void>;
   failureOutcome: (error: unknown) => ExecProcessOutcome;
@@ -33,9 +37,22 @@ export async function settleExecProcessExit({
   if (file) {
     const visibleChars =
       session.backgrounded && session.notifyOnExit ? session.tail.length : session.output.length;
-    if (!(await file.close()) || session.totalOutputChars <= visibleChars) {
+    const retentionCapDropped = session.totalOutputChars > session.output.length;
+    const foregroundTrimPlan =
+      !session.backgrounded && !file.limitReached && finalOutcome.status === "completed"
+        ? planExecOutputTrim(session.aggregated, {
+            command: session.command,
+            retentionCapDropped,
+          })
+        : undefined;
+    if (
+      !(await file.close()) ||
+      (session.totalOutputChars <= visibleChars && !foregroundTrimPlan)
+    ) {
       session.outputFile = undefined;
       await file.remove();
+    } else if (foregroundTrimPlan) {
+      session.foregroundTrimPlan = foregroundTrimPlan;
     }
   }
   try {
@@ -77,7 +94,11 @@ export async function settleExecProcessExit({
           owner.cleanupUncertain = true;
         }
       }
-      settleExecSessionFinalization(session);
+      try {
+        await recordShellProcessExit(session, finalOutcome, observedExitCode);
+      } finally {
+        settleExecSessionFinalization(session);
+      }
     }
   }
   return finalOutcome;

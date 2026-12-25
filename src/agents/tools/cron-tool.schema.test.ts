@@ -26,6 +26,13 @@ const schemaTool = createCronTool();
 const schema = schemaTool.parameters;
 
 describe("cron model schema regressions", () => {
+  it("shows a working script reminder and warns about a bare string", () => {
+    expect(schemaTool.description).toContain('return {notify:"Time to stretch"}');
+    expect(schemaTool.description).toContain("A bare string fails");
+    expect(schemaTool.description).toContain("json()");
+    expect(schemaTool.description).toContain("nextCheck?, checks?");
+  });
+
   it("distinguishes the legacy job field from direct wake timing", () => {
     expect(propertyAt(schema, "job.wakeMode")).toMatchObject({
       deprecated: true,

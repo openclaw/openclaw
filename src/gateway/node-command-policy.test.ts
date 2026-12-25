@@ -18,6 +18,7 @@ import {
   normalizeDeclaredNodeCommands,
   resolveNodeCommandAllowlist,
   resolveNodePairingCommandAllowlist,
+  resolveSshNodeCommands,
   resolveRequiredNodeCommandAuthority,
 } from "./node-command-policy.js";
 import {
@@ -47,6 +48,15 @@ describe("gateway/node-command-policy", () => {
     });
     setActivePluginRegistry(registry);
   }
+
+  it("limits SSH nodes to commands and respects the Gateway deny list", () => {
+    expect(resolveSshNodeCommands({})).toEqual(["system.run"]);
+    expect(
+      resolveSshNodeCommands({
+        gateway: { nodes: { commands: { allow: ["system.run"], deny: ["system.run"] } } },
+      }),
+    ).toEqual([]);
+  });
 
   it("allows paired desktop streaming without a persistent allow and keeps deny-wins", () => {
     const node = {

@@ -115,6 +115,17 @@ function expectCall(target: typeof wizard, ...args: unknown[]) {
 
 beforeEach(() => vi.resetAllMocks());
 
+it.each([false, true])(
+  "rejects an invalid display bind before dispatch (json=%s)",
+  async (json) => {
+    await runCli(["--gateway-bind-display", "invalid", ...(json ? ["--json"] : [])]);
+    expectOptionFailure(
+      'Invalid --gateway-bind-display "invalid". Use "loopback", "tailnet", "lan", "auto", "custom".',
+      json,
+    );
+  },
+);
+
 it("passes a plugin's boolean consent flag without string coercion", async () => {
   await runCli(["--non-interactive", "--accept-risk", "--local-embedding-only"]);
   expect(wizard.mock.calls).toContainEqual([
@@ -151,8 +162,16 @@ it("inherits the parent agent instead of a leaf default", async () => {
 });
 
 it("resolves explicitly disabled daemon installation", async () => {
-  await runCli("--no-install-daemon");
-  expectCall(wizard, expect.objectContaining({ installDaemon: false }), runtime);
+  await runCli("--no-install-daemon --gateway-bind-display lan");
+  expectCall(
+    wizard,
+    expect.objectContaining({
+      installDaemon: false,
+      gatewayBind: undefined,
+      gatewayBindDisplay: "lan",
+    }),
+    runtime,
+  );
   expect(wizard.mock.calls[0]?.[0]).not.toHaveProperty("tailscaleResetOnExit");
 });
 
@@ -166,8 +185,14 @@ it.each([
   ],
   ["--json --modern --non-interactive", "explicit risk acknowledgement", true],
   ["--modern --no-install-daemon", "--modern cannot be combined with: --no-install-daemon.", false],
+  [["--modern", "--agent-name", ""], "Invalid --agent-name: Agent name is required.", false],
+  [
+    ["--modern", "--agent-name", " ", "--json"],
+    "Invalid --agent-name: Agent name is required.",
+    true,
+  ],
 ] as const)("rejects invalid options: %s", async (args, message, json) => {
-  await runCli(args);
+  await runCli(typeof args === "string" ? args : [...args]);
   expectOptionFailure(message, json);
 });
 
@@ -374,15 +399,27 @@ describe("setup routing", () => {
     expectWizard({ json: true });
   });
 
-  it("registers the hidden retired-name alias through lazy registration", async () => {
-    const program = new Command().name("openclaw");
+  it.each([
+    "crestodian --message status",
+    "setup --message status",
+    "setup --message status --gateway-bind-display lan",
+  ])("keeps setup request and flag boundaries: %s", async (args) => {
+    const program = new Command().name("openclaw").exitOverride();
     registerCoreCliCommands(program, createProgramContext(), ["node", "openclaw", "--help"]);
     expect(program.helpInformation()).not.toContain("crestodian");
-    await program.parseAsync(["crestodian", "--message", "status"], { from: "user" });
+    if (args.includes("--gateway-bind-display")) {
+      await expect(program.parseAsync(args.split(" "), { from: "user" })).rejects.toMatchObject({
+        code: "commander.unknownOption",
+      });
+      expectNoCalls(wizard, systemAgent);
+      return;
+    }
+    await program.parseAsync(args.split(" "), { from: "user" });
     expect(systemAgent).toHaveBeenCalledWith(
       { message: "status", yes: false, json: false },
       runtime,
     );
+    expect(wizard).not.toHaveBeenCalled();
   });
 
   it.each([

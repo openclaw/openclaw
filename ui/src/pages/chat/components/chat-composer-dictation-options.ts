@@ -1,5 +1,6 @@
 import { t } from "../../../i18n/index.ts";
 import { focusComposerInput, selectComposerInput } from "../../../lib/composer-input.ts";
+import type { ComposerDictationFailure } from "../composer-dictation.ts";
 import type { ComposerMicrophoneOwner } from "../composer-microphone-picker.ts";
 import { adjustTextareaHeight } from "./chat-composer-dom.ts";
 import { commitComposerDraft, composerDraftKey } from "./chat-composer-state.ts";
@@ -14,6 +15,7 @@ export function createComposerDictationOptions(
   return {
     client: props.gatewayClient ?? null,
     sessionKey: props.sessionKey,
+    ...(props.prepareDictationSession ? { prepareSession: props.prepareDictationSession } : {}),
     draftKey: composerDraftKey(props),
     connected: props.connected,
     enabled: true,
@@ -91,11 +93,8 @@ export function createComposerDictationOptions(
       });
       return true;
     },
-    onError: (
-      message: string,
-      failure: { kind: "interrupted" | "recovering" | "start" | "busy"; preservesText: boolean },
-    ) => {
-      if (failure.kind === "busy" || failure.kind === "recovering") {
+    onError: (message: string, failure: ComposerDictationFailure) => {
+      if (failure.kind !== "start" && failure.kind !== "interrupted") {
         setError(message);
         return;
       }

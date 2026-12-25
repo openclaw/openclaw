@@ -111,6 +111,12 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
 
     var onBackgroundSessionOpen: ((DashboardBackgroundSessionCompletion, URL) -> Void)?
     private let dashboardFrameAutosaveName: String
+    private var shownIssue: MacOpenClawIDConnectionIssue?
+    /// The OpenClaw ID issue the failure page explains, if it explains one.
+    var failureIssue: MacOpenClawIDConnectionIssue? {
+        self.isShowingFailurePage ? self.shownIssue : nil
+    }
+
     let updater: UpdaterProviding?
     private var updateBridgeEnabled: Bool
     private let requestBrowserProfileImportOffer:
@@ -153,6 +159,7 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
         websiteDataStore: WKWebsiteDataStore,
         isolatesReadingTabs: Bool = false,
         cookieRule: WKContentRuleList? = nil,
+        membershipSigner: DashboardMembershipSigner? = nil,
         updater: UpdaterProviding? = nil,
         updateBridgeEnabled: Bool = true,
         tlsParams: GatewayTLSParams? = nil,
@@ -175,6 +182,7 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
         self.messageHandler = messageHandler
         let openClawIDSignIn = DashboardOpenClawIDSignIn()
         self.openClawIDSignIn = openClawIDSignIn
+        let membershipHandler = membershipSigner.map { DashboardMembershipMessageHandler(url: url, sign: $0) }
         let appLinkMessageHandler = DashboardAppLinkMessageHandler()
         let deviceSettingsMessageHandler = DashboardDeviceSettingsMessageHandler()
         self.deviceSettingsMessageHandler = deviceSettingsMessageHandler
@@ -187,6 +195,10 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
             browserSessionLease: browserSessionLease)
         { controller in
             if let cookieRule { controller.add(cookieRule) }
+            if let membershipHandler, cookieRule != nil, auth.usesBrowserIdentity {
+                controller.addScriptMessageHandler(
+                    membershipHandler, contentWorld: .page, name: DashboardMembershipMessageHandler.name)
+            }
             for name in [
                 Self.linkMessageHandlerName,
                 Self.notificationsMessageHandlerName,
@@ -256,6 +268,7 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
         }
         messageHandler.owner = self
         openClawIDSignIn.owner = self
+        membershipHandler?.owner = self
         appLinkMessageHandler.owner = self
         deviceSettingsMessageHandler.owner = self
         browserMessageHandler.owner = self
@@ -844,6 +857,7 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
 
 extension DashboardWindowController {
     private func prepareForFailure(preservingPendingCommands: Bool = false) {
+        self.shownIssue = nil
         self.retiredDocumentURL = nil
         self.finishDocumentLoad(.failure(URLError(.cannotLoadFromNetwork)))
         self.deferredFinishSourceID = nil
@@ -868,7 +882,7 @@ extension DashboardWindowController {
         detail: String? = nil,
         present: Bool = true,
         preservingPendingCommands: Bool = false,
-        offersSignIn: Bool = false)
+        issue: MacOpenClawIDConnectionIssue? = nil)
     {
         self.signedOut = nil
         self.showFailureHTML(
@@ -877,9 +891,23 @@ extension DashboardWindowController {
                 message: message,
                 detail: detail,
                 url: nil,
-                primaryButton: offersSignIn ? DashboardFailurePage.openClawIDSignInAgainButton : nil),
+                primaryButton: issue.flatMap(DashboardFailurePage.buttons),
+                reloadLabel: issue?.label(.tryAgain),
+                offersSettings: issue?.secondaryAction == nil,
+                isNextStep: issue?.isNextStep == true),
             present: present,
             preservingPendingCommands: preservingPendingCommands)
+        self.shownIssue = issue
+    }
+
+    func showIssue(_ issue: MacOpenClawIDConnectionIssue) {
+        self.showFailure(
+            title: issue.title,
+            message: issue.message,
+            detail: issue.details.joined(separator: " ").nonEmpty,
+            present: false,
+            preservingPendingCommands: true,
+            issue: issue)
     }
 
     func showRemoval(_ removal: MacOpenClawIDRemoval, present: Bool = true) {
@@ -1096,7 +1124,7 @@ extension DashboardWindowController {
         ControlUIDocumentHost.isTrustedLinkSource(self.webView.url, dashboardURL: self.currentURL)
     }
 
-    fileprivate var canDispatchNativeCommands: Bool {
+    var canDispatchNativeCommands: Bool {
         self.documentHost.hasLiveContent && self.pendingGatewaySwitch == nil && self.isTrustedDashboardDocument &&
             self.nativeCommandsReady
     }
@@ -1635,6 +1663,8 @@ extension DashboardWindowController {
                     browserAttempt: progress?.canOpenBrowser == true ? self.reconnectTask?.id : nil,
                     error: progress?.error),
                 present: false)
+        } else if webView === self.webView, let issue = self.failureIssue {
+            self.showIssue(issue)
         } else if webView === self.webView {
             // A failure page instead of reload: a crash that recurs on load would loop.
             self.showDashboardFailure(

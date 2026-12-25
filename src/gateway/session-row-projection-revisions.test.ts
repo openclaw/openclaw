@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { create, type Row } from "./session-row-projection-record.js";
 import { createSessionRowProjectionRevisions } from "./session-row-projection-revisions.js";
 
@@ -10,10 +10,27 @@ function fixture(fields: Partial<NonNullable<Row["entry"]>> = {}) {
   };
   const entry = { sessionId: "example", updatedAt: 1, ...fields };
   const row = { ...create(target, entry), entry };
-  const revisions = createSessionRowProjectionRevisions(new Map(), new Map(), () => undefined);
+  const readSubagentRuns = vi.fn(() => undefined);
+  const revisions = createSessionRowProjectionRevisions(new Map(), new Map(), readSubagentRuns);
   revisions.replace(undefined, row);
-  return { row, revisions };
+  return { row, revisions, readSubagentRuns };
 }
+
+it("checks audience changes only while a disclosure revision can be reused", () => {
+  const { row, revisions, readSubagentRuns } = fixture();
+  const entry = { ...row.entry, parentSessionKey: "agent:main:parent" };
+  const child = { ...row, entry, storedEntry: entry, sharingEntry: entry };
+  revisions.replace(row, child);
+  expect(readSubagentRuns).not.toHaveBeenCalled();
+
+  const disclosure = revisions.disclosure();
+  revisions.replace(child, row);
+  expect(readSubagentRuns).toHaveBeenCalledOnce();
+
+  revisions.replace(row, child);
+  expect(readSubagentRuns).toHaveBeenCalledOnce();
+  expect(revisions.disclosure()).not.toBe(disclosure);
+});
 
 it("retires disclosure for a parents-only replacement without resetting selection", () => {
   const { row, revisions } = fixture();

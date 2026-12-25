@@ -5,6 +5,7 @@ import {
   type QaProviderMode,
   type QaProviderModeInput,
 } from "./model-selection.js";
+import { DEFAULT_QA_LIVE_PROVIDER_MODE } from "./providers/index.js";
 import { readQaScenarioPack, type QaSeedScenarioWithSource } from "./scenario-catalog.js";
 import { describeQaProviderLaneMismatches, resolveQaScenarioLaneChannel } from "./scenario-lane.js";
 import {
@@ -13,6 +14,10 @@ import {
   type QaScorecardTaxonomyReport,
   type QaScorecardChannelDriver,
 } from "./scorecard-taxonomy.js";
+
+export function defaultQaProfileProviderMode(channelDriver: QaScorecardChannelDriver) {
+  return channelDriver === "crabline" ? "mock-openai" : DEFAULT_QA_LIVE_PROVIDER_MODE;
+}
 
 function categoryMatchesRunProfile(
   category: QaScorecardCategoryCoverageReport,
@@ -98,6 +103,7 @@ export function resolveQaRunProfileMembership(
 }
 
 export function resolveQaRunProfileExecutionSelection(params: {
+  explicitScenarioSelection?: boolean;
   scenarios: readonly QaSeedScenarioWithSource[];
   providerMode: QaProviderMode;
   primaryModel: string;
@@ -112,6 +118,14 @@ export function resolveQaRunProfileExecutionSelection(params: {
   const excludedScenarios: Array<{ scenario: QaSeedScenarioWithSource; reasons: string[] }> = [];
   for (const scenario of params.scenarios) {
     const reasons: string[] = [];
+    if (
+      scenario.execution.kind === "script" &&
+      (scenario.execution.explicitOnly === true ||
+        scenario.execution.explicitOnly === params.providerMode) &&
+      !params.explicitScenarioSelection
+    ) {
+      reasons.push("requires explicit scenario selection");
+    }
     if (params.executionKind && scenario.execution.kind !== params.executionKind) {
       reasons.push(`execution.kind=${params.executionKind}`);
     }
@@ -209,6 +223,7 @@ export function resolveQaProfileScenarios(params: {
     reasons.push(
       ...resolveQaRunProfileExecutionSelection({
         scenarios: [scenario],
+        explicitScenarioSelection: Boolean(params.scenarioIds?.length),
         providerMode,
         primaryModel,
         channelDriver,

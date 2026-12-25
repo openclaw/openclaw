@@ -11,8 +11,12 @@ import {
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { withEnvAsync } from "openclaw/plugin-sdk/test-env";
 import { awaitGateBeforeSettlement, withinTest } from "openclaw/plugin-sdk/test-fixtures";
+import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
+import { WebSocketServer } from "openclaw/plugin-sdk/websocket-runtime";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
+import { fetchJson, withCdpSocket } from "../src/browser/cdp.helpers.js";
 import {
   chromeProductRoots,
   installChromeExtensionBootstrap,
@@ -20,6 +24,10 @@ import {
 } from "../src/browser/extension-install-fixture.test-support.js";
 import { generateChromeExtensionIdForPath } from "../src/browser/extension-install-layout.js";
 import { useNativeHostLaunchFixture } from "../src/browser/extension-install.test-support.js";
+import {
+  BROWSER_RELAY_DESCRIPTOR_PATH,
+  describeBrowserGatewayListener,
+} from "../src/browser/extension-pairing.js";
 import { getGatewayExtensionRelayModule } from "../src/browser/extension-relay.runtime.js";
 import { DEFAULT_UPLOAD_DIR } from "../src/browser/paths.js";
 import { getPageForTargetId } from "../src/browser/pw-session.js";
@@ -207,10 +215,11 @@ describe.runIf(runE2E)("Chrome native bootstrap Chromium E2E", () => {
       `${token}\n`,
       { mode: 0o600 },
     );
-    await writePrivateJson(configPath, {
-      gateway: { port: gatewayPort },
+    const config = {
+      gateway: { port: gatewayPort, auth: { mode: "token", token: "browser-e2e" } },
       browser: { profiles: { e2e: { driver: "extension", cdpPort: relayPort } } },
-    });
+    } as const;
+    await writePrivateJson(configPath, config);
     await withEnvAsync(
       {
         OPENCLAW_STATE_DIR: stateDir,
@@ -250,9 +259,62 @@ describe.runIf(runE2E)("Chrome native bootstrap Chromium E2E", () => {
           res.writeHead(426);
           res.end();
         });
+        const maxPayloadBytes = 1_000_000;
+        const rpc = new WebSocketServer({ noServer: true, maxPayload: maxPayloadBytes });
+        rpc.on("connection", (client) => {
+          client.send(
+            JSON.stringify({
+              type: "event",
+              event: "connect.challenge",
+              payload: { nonce: "browser-e2e", ts: Date.now() },
+            }),
+          );
+          client.on("message", (data) => {
+            const { id, method, params } = z
+              .object({
+                type: z.literal("req"),
+                id: z.string(),
+                method: z.enum(["connect", "status", "browser.request"]),
+                params: z.record(z.string(), z.unknown()).default({}),
+              })
+              .parse(JSON.parse(rawDataToString(data)));
+            const reply = (payload: unknown) =>
+              client.send(JSON.stringify({ type: "res", id, ok: true, payload }));
+            if (method === "connect") {
+              reply({
+                type: "hello-ok",
+                protocol: params.maxProtocol,
+                server: { version: "test", connId: "browser-e2e" },
+                features: { methods: ["status", "browser.request"], events: [] },
+                snapshot: {},
+                policy: {
+                  maxPayload: maxPayloadBytes,
+                  maxBufferedBytes: 1_000_000,
+                  tickIntervalMs: 30000,
+                },
+              });
+            } else if (method === "status") {
+              reply({});
+            } else {
+              const { query } = z
+                .object({
+                  method: z.literal("GET"),
+                  path: z.literal(BROWSER_RELAY_DESCRIPTOR_PATH),
+                  target: z.literal("host"),
+                  query: z.object({ profile: z.string().optional() }),
+                })
+                .parse(params);
+              reply(describeBrowserGatewayListener(config, query.profile));
+            }
+          });
+        });
         let extensionTransport: Duplex | undefined;
         let extensionConnections = 0;
         gatewayServer.on("upgrade", (req, socket, head) => {
+          if (req.url === "/") {
+            rpc.handleUpgrade(req, socket, head, (client) => rpc.emit("connection", client, req));
+            return;
+          }
           extensionTransport = socket;
           extensionConnections += 1;
           void handleGatewayExtensionUpgrade(req, socket, head);
@@ -263,6 +325,10 @@ describe.runIf(runE2E)("Chrome native bootstrap Chromium E2E", () => {
         cleanups.push(
           async () =>
             await new Promise<void>((resolve) => {
+              rpc.close();
+              for (const client of rpc.clients) {
+                client.terminate();
+              }
               gatewayServer.close(() => {
                 diagnostic.mark("http.closed", !gatewayServer.listening);
                 resolve();
@@ -807,7 +873,7 @@ describe.runIf(runE2E)("Chrome native bootstrap Chromium E2E", () => {
   async function withRelayProbe(
     topology: "owned" | "borrowed",
     use: (probe: {
-      page: Page;
+      evaluate: (expression: string) => Promise<unknown>;
       dispatch: (
         route: string,
         body?: BrowserDispatchRequest["body"],
@@ -877,8 +943,9 @@ describe.runIf(runE2E)("Chrome native bootstrap Chromium E2E", () => {
         },
         { timeout: 15_000 },
       );
+      const observer = required(browser, "Chromium browser connection unavailable");
       const context = required(
-        browser?.contexts()[0],
+        observer.contexts()[0],
         "Chromium did not expose its default context",
       );
       const extensionDir = path.dirname(fileURLToPath(import.meta.url));
@@ -899,10 +966,25 @@ describe.runIf(runE2E)("Chrome native bootstrap Chromium E2E", () => {
         `data:text/html,${encodeURIComponent('<title>Relay probe</title><input id="field">')}`,
       );
       await (await context.newPage()).bringToFront();
-      expect(await page.evaluate(() => document.visibilityState)).toBe("hidden");
-      expect(await page.evaluate(() => matchMedia("(prefers-color-scheme: dark)").matches)).toBe(
-        true,
+      const probeUrl = page.url();
+      const targets = await fetchJson<Array<{ url: string; webSocketDebuggerUrl?: string }>>(
+        `http://127.0.0.1:${cdpPort}/json/list`,
       );
+      const probeWsUrl = required(
+        targets.find((target) => target.url === probeUrl)?.webSocketDebuggerUrl,
+        "Chromium did not expose the probe target",
+      );
+      await observer.close();
+      const evaluate = (expression: string) =>
+        withCdpSocket(probeWsUrl, async (send) => {
+          const response = (await send("Runtime.evaluate", {
+            expression,
+            returnByValue: true,
+          })) as { result?: { value?: unknown } };
+          return response.result?.value;
+        });
+      expect(await evaluate("document.visibilityState")).toBe("hidden");
+      expect(await evaluate('matchMedia("(prefers-color-scheme: dark)").matches')).toBe(true);
       const dispatcher = createBrowserRouteDispatcher(
         createBrowserRouteContext({ getState: () => state, refreshConfigFromDisk: false }),
       );
@@ -915,14 +997,14 @@ describe.runIf(runE2E)("Chrome native bootstrap Chromium E2E", () => {
               path: "/tabs",
               query: { profile: "e2e" },
             });
-            targetId = responseTabs(tabs)?.find((tab) => tab.url === page.url())?.targetId;
+            targetId = responseTabs(tabs)?.find((tab) => tab.url === probeUrl)?.targetId;
             return targetId;
           },
           { timeout: 15_000 },
         )
         .toBeTruthy();
       await use({
-        page,
+        evaluate,
         dispatch: (route, body) =>
           dispatcher.dispatch({
             method: body === undefined ? "GET" : "POST",
@@ -937,11 +1019,9 @@ describe.runIf(runE2E)("Chrome native bootstrap Chromium E2E", () => {
   it.each(["owned", "borrowed"] as const)(
     "keeps the user's dark color scheme through the %s relay",
     async (topology) => {
-      await withRelayProbe(topology, async ({ page, dispatch }) => {
+      await withRelayProbe(topology, async ({ evaluate, dispatch }) => {
         expectSuccess(await dispatch("/snapshot"));
-        expect(await page.evaluate(() => matchMedia("(prefers-color-scheme: dark)").matches)).toBe(
-          true,
-        );
+        expect(await evaluate('matchMedia("(prefers-color-scheme: dark)").matches')).toBe(true);
       });
     },
     60_000,
@@ -950,9 +1030,9 @@ describe.runIf(runE2E)("Chrome native bootstrap Chromium E2E", () => {
   it.each(["owned", "borrowed"] as const)(
     "clicks in a background tab through the %s relay",
     async (topology) => {
-      await withRelayProbe(topology, async ({ page, dispatch }) => {
+      await withRelayProbe(topology, async ({ evaluate, dispatch }) => {
         expectSuccess(await dispatch("/act", { kind: "click", selector: "#field" }));
-        expect(await page.evaluate(() => document.activeElement?.id)).toBe("field");
+        expect(await evaluate("document.activeElement?.id")).toBe("field");
       });
     },
     60_000,

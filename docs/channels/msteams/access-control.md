@@ -8,7 +8,7 @@ title: "Microsoft Teams access control"
 sidebarTitle: "Access control"
 ---
 
-Who may talk to the Teams bot, which teams and channels it answers in, and where the IDs those rules use come from.
+Decide who can talk to the Teams bot and where it answers, and find the IDs you need.
 
 ## Config writes
 
@@ -25,24 +25,20 @@ Disable with:
 ## Access control (DMs + groups)
 
 Set shared policies under `channels.msteams`, or override them for one bot under
-`channels.msteams.accounts.<id>`. Policy changes made through the selected
-account stay scoped to that account; revoking a sender from one account does
-not change a sibling account.
+`channels.msteams.accounts.<id>`. Removing a sender from one account does not change
+the other accounts.
 
 **DM access**
 
 `channels.msteams.dmPolicy` (default `pairing`) and `channels.msteams.allowFrom` follow the shared [DM policies](/channels/pairing#dm-policies). Teams specifics:
 
-- Override either key for one bot at `channels.msteams.accounts.<id>.dmPolicy` or `.allowFrom`.
-- `allowFrom` should use stable AAD object IDs or static sender access groups such as `accessGroup:core-team`.
-- For `dmPolicy: "open"`, setup preserves the `"*"` wildcard while adding or removing account-specific entries.
-- UPN and display-name matching is off by default because they can change; opt in with `channels.msteams.dangerouslyAllowNameMatching: true`.
-- The wizard can resolve names to IDs via Microsoft Graph when credentials allow.
+- Use stable AAD object IDs or access groups such as `accessGroup:core-team` in `allowFrom`. The wizard can look up IDs by name when it has Microsoft Graph access.
+- UPNs and display names can change, so they match only with `channels.msteams.dangerouslyAllowNameMatching: true`.
 
 **Group access**
 
-- `channels.msteams.groupPolicy` follows the shared [group policy](/channels/groups#group-policy). Default `allowlist` (blocked unless you add `groupAllowFrom`). Override it at `channels.msteams.accounts.<id>.groupPolicy`; the root schema default takes precedence over `channels.defaults.groupPolicy`.
-- `channels.msteams.groupAllowFrom` controls which senders, static sender access groups, or group/channel conversation IDs can trigger in group chats/channels (falls back to `channels.msteams.allowFrom`). Set it at the root to share it, or override it at `channels.msteams.accounts.<id>.groupAllowFrom`. Conversation IDs can use `19:...@thread.tacv2`, `19:...@thread.v2`, or `19:...@thread.skype`; preserve the exact ID casing. OpenClaw ignores `;messageid=...` suffixes. Conversation IDs never grant personal-DM access.
+- `channels.msteams.groupPolicy` follows the shared [group policy](/channels/groups#group-policy). The default is `allowlist`, even when `channels.defaults.groupPolicy` is set. It blocks everyone until you allow senders.
+- `channels.msteams.groupAllowFrom` lists the senders, access groups, or conversation IDs that can trigger the bot in group chats and channels. It falls back to `channels.msteams.allowFrom`. Conversation IDs look like `19:...@thread.tacv2`, `19:...@thread.v2`, or `19:...@thread.skype`; keep the exact casing. They never grant DM access.
 
 Example:
 
@@ -59,22 +55,14 @@ Example:
 
 **Team + channel allowlist**
 
-- Scope group/channel replies for every account under `channels.msteams.teams`, or for one bot under `channels.msteams.accounts.<id>.teams`.
-- Use stable Teams conversation IDs from Teams links as keys, not mutable display names (see [Team and Channel IDs](#team-and-channel-ids-common-gotcha)).
-- When `groupPolicy="allowlist"` and a teams allowlist is present, only listed teams/channels are accepted (mention-gated).
-- `groupAllowFrom` authorizes group senders, not delegated Graph reads of other channels. If an existing configuration only sets `groupAllowFrom`, keep the default `groupPolicy: "allowlist"` and configure the target under `channels.msteams.teams.<team>.channels`.
-- Alternatively, deliberately set `groupPolicy: "open"` for broader delegated reads. This also admits **any group sender** (still mention-gated by default), so it is less restrictive than a scoped team/channel route.
-- Direct-operator reads and reads in the current conversation do not require an additional team/channel route.
-- The configure wizard accepts `Team/Channel` entries and stores them for you.
-- On startup, when Graph permissions allow, OpenClaw resolves team/channel allowlist names to IDs (and user allowlist names when `channels.msteams.dangerouslyAllowNameMatching: true` is set) and logs the mapping. Names that do not resolve stay in your config but are not used for routing. Editing these allowlists restarts the Teams channel under the default [hot reload](/gateway/configuration/hot-reload#reload-modes) mode; with `gateway.reload.mode: "off"`, edits wait for a manual restart.
+- List the teams and channels where the bot answers under `channels.msteams.teams`, or under `channels.msteams.accounts.<id>.teams` for one bot. With `groupPolicy: "allowlist"`, other teams and channels are then blocked.
+- Use IDs from Teams links as keys (see [Team and Channel IDs](#team-and-channel-ids-common-gotcha)). At startup OpenClaw also tries to look up names through Graph. Names it cannot find are not used.
 
-The `read`, `search`, `reactions`, `list-pins`, `member-info`, `channel-info`, and
-`channel-list` actions follow these access rules. With compatible core and Teams
-versions, reads from an installed plugin work for verified official npm and ClawHub
-installations. Listing a team's channels requires
-access to the whole team; access to one channel does not grant that permission.
-[Member lookups](/channels/msteams/cards-and-actions#member-info-action) are limited
-to standard channels and the current requester.
+**Reading other channels**
+
+The agent can always read the current conversation. To let it read, search, or look up another channel, add that channel under `channels.msteams.teams.<team>.channels`; `groupAllowFrom` alone is not enough. Listing a team's channels needs access to the whole team.
+
+`groupPolicy: "open"` also allows these reads, but it lets **anyone in a group** trigger the bot with a mention.
 
 Example:
 
@@ -100,13 +88,10 @@ Example:
 
 Set `requireMentionInBotThreads: false` to answer without an @mention in channel
 threads whose root message was sent by this bot. Set it to `true` to require a
-mention in those threads, including replies that would otherwise count as an
-implicit mention. Omit it to retain the existing mention behavior.
+mention in those threads. If you omit it, `requireMention` applies.
 
-The setting resolves from channel to team to `channels.msteams`, independently of
-`requireMention`. Parent-channel posts and other people's threads retain their
-usual mention rules. Group-chat quotes are not channel threads, and sender and
-team/channel allowlists still apply.
+You can set it on a channel, a team, or `channels.msteams`; the most specific value
+wins. Sender and team/channel allowlists still apply.
 
 ```json5
 {
@@ -119,10 +104,9 @@ team/channel allowlists still apply.
 }
 ```
 
-A thread counts as bot-created when its top-level post came from the current bot,
-including proactive messages, within the last 24 hours (the newest 1,000 posts,
-kept across restarts). Older threads retain the ordinary mention rules. Teams must grant `ChannelMessage.Read.Group` in the app manifest to deliver
-messages without an @mention; see [RSC permissions](/channels/msteams/manifest-and-permissions#current-teams-rsc-permissions-manifest).
+This covers threads from the last 24 hours, within the bot's newest 1,000 posts.
+To receive messages without an @mention, the app manifest needs
+`ChannelMessage.Read.Group`; see [RSC permissions](/channels/msteams/manifest-and-permissions#current-teams-rsc-permissions-manifest).
 
 ## Team and Channel IDs (Common Gotcha)
 
@@ -148,7 +132,6 @@ https://teams.microsoft.com/l/channel/19%3A15bc...%40thread.tacv2/ChannelName?gr
 
 - Team key = path segment after `/team/` (URL-decoded, e.g., `19:Bk4j...@thread.tacv2`; older tenants may show `@thread.skype`, which is also valid).
 - Channel key = path segment after `/channel/` (URL-decoded).
-- **Ignore** the `groupId` query parameter for OpenClaw routing. It is the Microsoft Entra group ID, not the Bot Framework conversation ID used in incoming Teams activities.
 
 ## Private channels
 

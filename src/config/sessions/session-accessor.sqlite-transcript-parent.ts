@@ -86,7 +86,9 @@ export function canRebasePreparedAssistantInTransaction(
   const actor = readSessionActorTransactionState(database, { sessionId });
   const admittedIsNewer = admitted !== undefined && admitted.seq > (preparedParent?.seq ?? -1);
   if (
-    actor?.transcript.complete &&
+    actor &&
+    (actor.transcript.complete ||
+      (preparedParentId !== null && actor.transcript.identities.has(preparedParentId))) &&
     ![...actor.transcript.identities.values()].some(
       (identity) => identity.event_type === "message" && identity.seq > (preparedParent?.seq ?? -1),
     )
