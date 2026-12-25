@@ -31,6 +31,7 @@ import {
   clearActiveEmbeddedRun,
   emitAgentEvent,
   emitAgentEventWithAssistantSourceIfCurrent,
+  onAgentEvent,
   formatErrorMessage,
   getAgentHarnessHookRunner,
   isSubagentSessionKey,
@@ -126,7 +127,29 @@ function mayBecomeAcpSilentText(text: string): boolean {
 }
 
 const log = createSubsystemLogger("acpx");
-const deferredHandoffs = new Map<string, { runId: string; record: ContextHandoffRecord }>();
+const deferredHandoffs = new Map<
+  string,
+  { runId: string; record: ContextHandoffRecord; release: () => void }
+>();
+
+function deferHandoff(sessionKey: string, runId: string, record: ContextHandoffRecord): void {
+  deferredHandoffs.get(sessionKey)?.release();
+  const unsubscribe = onAgentEvent((event) => {
+    const { phase } = event.data;
+    if (
+      event.runId === runId &&
+      event.stream === "lifecycle" &&
+      (phase === "end" || phase === "error")
+    ) {
+      release();
+    }
+  });
+  function release(): void {
+    unsubscribe();
+    deferredHandoffs.delete(sessionKey);
+  }
+  deferredHandoffs.set(sessionKey, { runId, record, release });
+}
 const LOOPBACK_TOOL_TITLE_PREFIXES = ["openclaw_", "mcp_openclaw_"];
 const ACP_ACTIVITY_GRACE_MS = 60_000;
 const ACP_QUIET_TOOL_MS = 15 * 60_000;
@@ -2318,7 +2341,7 @@ export async function runAcpHarnessAttempt(params: {
       handoffRecord ?? (deferred?.runId === input.runId ? deferred.record : undefined);
     if (beforeAgentFinalizeRevisionReason) {
       if (replyRecord) {
-        deferredHandoffs.set(sessionKey, { runId: input.runId, record: replyRecord });
+        deferHandoff(sessionKey, input.runId, replyRecord);
       }
     } else {
       if (finalizeHookRunner && answer !== SILENT_REPLY_TOKEN) {
@@ -2329,7 +2352,7 @@ export async function runAcpHarnessAttempt(params: {
         assistantItemId,
         "assistant",
       );
-      deferredHandoffs.delete(sessionKey);
+      deferred?.release();
       assistant = written.message;
       assistantIdempotencyKey = assistantItemId;
       terminalAnchor = written.anchor;

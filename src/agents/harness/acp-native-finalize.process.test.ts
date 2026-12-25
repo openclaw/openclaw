@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
@@ -46,7 +48,11 @@ type FinalizeRun = {
   agentEnd: ReturnType<typeof vi.fn>;
 };
 
-async function withFinalizeRun(reply: string, body: (run: FinalizeRun) => Promise<void>) {
+async function withFinalizeRun(
+  reply: string,
+  body: (run: FinalizeRun) => Promise<void>,
+  agentArgs: string[] = [],
+) {
   const work = withOpenClawTestState(
     { label: "acp-native-finalize", env: { OPENCLAW_SKIP_ACPX_RUNTIME_PROBE: "1" } },
     async (state: OpenClawTestState) => {
@@ -80,6 +86,7 @@ api.on("agent_end", () => globalThis.acpFinalizeProbe.agentEnd());`,
                       peerDirectory,
                       "--model-controls",
                       `--reply-base64=${Buffer.from(reply).toString("base64url")}`,
+                      ...agentArgs,
                     ],
                   },
                 },
@@ -138,7 +145,7 @@ api.on("agent_end", () => globalThis.acpFinalizeProbe.agentEnd());`,
           revise,
           agentEnd,
           run: async (params) => {
-            const runId = randomUUID();
+            const runId = params?.runId ?? randomUUID();
             const prompt = params?.prompt ?? "Summarize the work.";
             const admission = prepareSystemAgentRunAdmission(config, runId, "main", "acp-finalize");
             try {
@@ -299,3 +306,60 @@ it.each([
   },
   60_000,
 );
+
+it("releases the context handoff record when the revision pass fails", async () => {
+  let dropPrompts = false;
+  const gate = http.createServer((request, response) => {
+    if (dropPrompts) {
+      request.socket.destroy();
+    } else {
+      response.end();
+    }
+  });
+  await new Promise<void>((resolve) => {
+    gate.listen(0, "127.0.0.1", resolve);
+  });
+  const gateUrl = `http://127.0.0.1:${(gate.address() as AddressInfo).port}/`;
+  try {
+    await withFinalizeRun(
+      "REVISED_ANSWER",
+      async (finalize) => {
+        await finalize.appendHistory({ role: "user", content: "ORIGINAL_GOAL", timestamp: 1 });
+        await finalize.appendHistory(previousReply(`OLD_REPLY ${"x".repeat(100_000)}`, 2));
+        await finalize.appendHistory({ role: "user", content: "LATEST_REQUEST", timestamp: 3 });
+        await finalize.appendHistory(previousReply("LATEST_REPLY", 4));
+        finalize.revise.mockReset();
+        finalize.revise.mockImplementationOnce(async () => {
+          dropPrompts = true;
+          return { action: "revise", reason: "Add the tradeoff." };
+        });
+        const runId = randomUUID();
+
+        await finalize.run({ runId }).catch(() => undefined);
+        expect((await finalize.assistantRows()).at(-1)).toMatchObject({
+          content: [{ type: "text", text: "LATEST_REPLY" }],
+        });
+
+        dropPrompts = false;
+        await finalize.run({ runId, prompt: "Continue the work." });
+
+        const [prompts] = await finalize.peerPrompts();
+        assert(prompts);
+        const accepted = (await finalize.assistantRows()).at(-1);
+        expect(accepted).toMatchObject({ content: [{ type: "text", text: "REVISED_ANSWER" }] });
+        expect
+          .soft({
+            prompts: prompts.length,
+            viewSentByLaterRun: prompts.at(-1)?.includes("[OpenClaw context handoff]"),
+          })
+          .toEqual({ prompts: 3, viewSentByLaterRun: false });
+        expect.soft(accepted).not.toHaveProperty("__openclaw.contextHandoff");
+      },
+      [`--prompt-gate-url=${gateUrl}`],
+    );
+  } finally {
+    await new Promise<void>((resolve) => {
+      gate.close(() => resolve());
+    });
+  }
+}, 60_000);
