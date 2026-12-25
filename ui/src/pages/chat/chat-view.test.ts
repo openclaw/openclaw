@@ -1009,10 +1009,17 @@ describe("chat loading skeleton", () => {
     await waitForElement(container, ".agent-chat__voice-turn");
     const turns = [...container.querySelectorAll(".agent-chat__voice-turn")];
     expect(turns).toHaveLength(2);
-    expect(turns.map((turn) => turn.textContent?.replace(/\s+/g, " ").trim())).toEqual([
-      "You Repeated words",
-      "Val Still speaking",
-    ]);
+    expect(
+      turns.map((turn) =>
+        turn.querySelector(".agent-chat__voice-turn-speaker")?.textContent?.trim(),
+      ),
+    ).toEqual(["You", "Val"]);
+    expect(
+      turns.map((turn) => turn.querySelector(".agent-chat__voice-turn-text")?.textContent),
+    ).toEqual(["Repeated words", "Still speaking"]);
+    expect(turns[1]?.querySelector(".chat-spoken-response__label")?.textContent).toBe(
+      "Spoken response",
+    );
   });
 
   it("releases the embedded status when later work steals ownership from an unchanged reply", async () => {

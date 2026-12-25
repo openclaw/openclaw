@@ -4,11 +4,17 @@ import type { ChatSelectionSource } from "../../../lib/chat/chat-types.ts";
 // The spoken label is outside the transcript. Measure and restore quotes
 // against the same text so saved pins stay on the words the user selected.
 export function chatQuoteContent(bubble: HTMLElement) {
-  return bubble.classList.contains("chat-spoken-response")
-    ? (bubble.querySelector<HTMLElement>(
-        ":scope > .chat-text, :scope > .agent-chat__voice-turn-text",
-      ) ?? bubble)
-    : bubble;
+  if (bubble.classList.contains("chat-spoken-response")) {
+    for (const child of bubble.children) {
+      if (
+        child.classList.contains("chat-text") ||
+        child.classList.contains("agent-chat__voice-turn-text")
+      ) {
+        return child;
+      }
+    }
+  }
+  return bubble;
 }
 
 export function resolveChatCommentAnchor(

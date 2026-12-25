@@ -1,4 +1,4 @@
-import { merge } from "solid-js";
+import { createMemo, merge } from "solid-js";
 import { readModelFallbackNotice } from "../../../../../src/shared/model-fallback-notice.js";
 import { currentThemeBranding } from "../../../app/theme-branding.ts";
 import { i18n } from "../../../i18n/index.ts";
@@ -120,7 +120,11 @@ export function projectChatTranscript(
     !searchFiltering
       ? activeSession.yieldWaitReasons
       : undefined;
-  const talkHistory = placeTalkCaptions(props, state);
+  // Speech updates affect saved rows only when the order or answer placement changes.
+  const talkHistory = createMemo(() => placeTalkCaptions(props, state), {
+    equals: (left, right) =>
+      left.messages === right.messages && left.afterAnswers === right.afterAnswers,
+  })();
   const chatItemsInput = {
     paneId: props.paneId,
     sessionKey: props.sessionKey,
