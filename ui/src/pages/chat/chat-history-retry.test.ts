@@ -2137,6 +2137,7 @@ describe("shared chat history transient recovery", () => {
     ["before", "rewound without metadata", "committed"],
     ["before", "earlier turn", "committed"],
     ["before", "unchanged earlier turn", "committed"],
+    ["before", "earlier turn without run ID", "committed"],
     ["before", "omitted reply", "committed"],
     ["before", "other session", "idle"],
     ["before", "changed leaf", "idle"],
@@ -2155,14 +2156,15 @@ describe("shared chat history transient recovery", () => {
       content,
       __openclaw: { id: "prior", seq: 1 },
     });
-    const unchanged = kind === "unchanged earlier turn";
+    const noRunId = kind === "earlier turn without run ID";
+    const unchanged = kind === "unchanged earlier turn" || noRunId;
     const earlierTurn = kind === "earlier turn" || unchanged;
     const rewound = kind === "rewound" || kind === "rewound without metadata" || earlierTurn;
     const saved = {
       role: "assistant",
       content: "Saved",
       stopReason: "stop",
-      __openclaw: { id: "saved", seq: 2, runId: rewound ? "other" : "run" },
+      __openclaw: { id: "saved", seq: 2, ...(noRunId ? {} : { runId: rewound ? "other" : "run" }) },
     };
     state.chatMessages = [earlier("Old")];
     if (earlierTurn) {
@@ -2201,7 +2203,7 @@ describe("shared chat history transient recovery", () => {
           key: "main",
           sessionId: kind === "other session" ? "other" : "s",
           status: "done",
-          ...(kind === "rewound without metadata"
+          ...(noRunId || kind === "rewound without metadata"
             ? {}
             : { lastRunId: changedRun ? "other" : "run" }),
         },

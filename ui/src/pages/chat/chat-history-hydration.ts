@@ -99,12 +99,17 @@ function completedReply(messages: unknown[] | undefined, runId?: string, delta =
   const unwrap = (entry: unknown) => (delta ? asOptionalRecord(entry)?.message : entry);
   const message = unwrap(messages?.findLast((entry) => !isContextCompactionMessage(unwrap(entry))));
   const identity = readSessionMessageIdentity(message);
-  const target = runId ?? identity?.runId;
-  return identity?.role === "assistant" &&
-    !identity.isImported &&
-    target &&
-    (identity.runId === target || isLiveTerminalForRun(message, target)) &&
-    hasTerminalRunOutcome(message, target) &&
+  if (identity?.role !== "assistant" || identity.isImported) {
+    return undefined;
+  }
+  if (runId === undefined) {
+    return (identity.id || identity.sequence !== null) &&
+      assistantMessageCanOwnTurnActions(message, true)
+      ? message
+      : undefined;
+  }
+  return (identity.runId === runId || isLiveTerminalForRun(message, runId)) &&
+    hasTerminalRunOutcome(message, runId) &&
     assistantMessageCanOwnTurnActions(message)
     ? message
     : undefined;
