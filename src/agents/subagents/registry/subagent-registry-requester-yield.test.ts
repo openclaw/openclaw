@@ -1,6 +1,11 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { captureOperatorToolGatewayContinuationContext } from "../../../gateway/server-plugin-in-process-dispatch.js";
 import { getAgentEventLifecycleGeneration } from "../../../infra/agent-events.js";
+import {
+  clearAgentRunContext,
+  getAgentRunContext,
+  registerAgentRunContext,
+} from "../../../infra/agent-run-registry.js";
 import { withPluginRuntimeGatewayRequestScope } from "../../../plugins/runtime/gateway-request-scope.js";
 import * as stateWorker from "../../../state/openclaw-state-worker-store.js";
 import {
@@ -389,6 +394,128 @@ describe("adoptSubagentRunForRequesterTurnInRuns", () => {
 });
 
 describe("settleRequesterTurnAfterSessionSpawns", () => {
+  it.each([
+    {
+      name: "running helper",
+      child: () => runningRun("helper-running", { requesterTurnRunId: REQUESTER_TURN }),
+      marked: true,
+    },
+    {
+      name: "terminal helper with pending delivery",
+      child: () => {
+        const entry = makeRun("helper-pending", false);
+        return { ...entry, delivery: { status: "pending" as const } };
+      },
+      marked: true,
+    },
+    {
+      name: "terminal helper with delivery in progress",
+      child: () => {
+        const entry = makeRun("helper-delivering", false);
+        return { ...entry, delivery: { status: "in_progress" as const } };
+      },
+      marked: true,
+    },
+    {
+      name: "helper result already delivered before turn end",
+      child: () => makeRun("helper-delivered", false),
+      marked: false,
+    },
+    {
+      name: "running helper reporting to parent only",
+      child: () =>
+        runningRun("helper-parent-only", {
+          requesterTurnRunId: REQUESTER_TURN,
+          completionTarget: "parent",
+        }),
+      marked: false,
+    },
+    {
+      name: "discarded helper",
+      child: () => {
+        const entry = makeRun("helper-discarded", false);
+        return {
+          ...entry,
+          delivery: { status: "discarded" as const, discardReason: "expired" as const },
+        };
+      },
+      marked: false,
+    },
+    {
+      name: "cancelled helper",
+      child: () => ({
+        ...runningRun("helper-cancelled", {
+          requesterTurnRunId: REQUESTER_TURN,
+        }),
+        suppressCompletionDelivery: true as const,
+      }),
+      marked: false,
+    },
+  ])(
+    "marks a turn only while a helper's result is on its way ($name)",
+    async ({ child, marked }) => {
+      clearAgentRunContext(REQUESTER_TURN);
+      registerAgentRunContext(REQUESTER_TURN, { sessionKey: REQUESTER });
+      try {
+        const runs = runMap(child());
+        expect(await settleRuns([...runs.values()], { runs, requesterYielded: false })).toBe(true);
+        registerAgentRunContext(REQUESTER_TURN, {
+          sessionKey: REQUESTER,
+          isControlUiVisible: true,
+        });
+        expect(getAgentRunContext(REQUESTER_TURN)?.taskContinues).toBe(marked ? true : undefined);
+      } finally {
+        clearAgentRunContext(REQUESTER_TURN);
+      }
+    },
+  );
+
+  it("marks a turn when one of two parallel helpers still owes its result", async () => {
+    clearAgentRunContext(REQUESTER_TURN);
+    registerAgentRunContext(REQUESTER_TURN, { sessionKey: REQUESTER });
+    try {
+      const delivered = makeRun("parallel-delivered", false);
+      const running = runningRun("parallel-running", {
+        requesterTurnRunId: REQUESTER_TURN,
+      });
+      const runs = runMap(delivered, running);
+      expect(
+        await settleRuns([delivered, running], {
+          runs,
+          requesterYielded: false,
+          acceptedSessionSpawns: [accepted(delivered), accepted(running)],
+        }),
+      ).toBe(true);
+      expect(getAgentRunContext(REQUESTER_TURN)?.taskContinues).toBe(true);
+    } finally {
+      clearAgentRunContext(REQUESTER_TURN);
+    }
+  });
+
+  it("does not mark a turn when its helper transfer fails", async () => {
+    clearAgentRunContext(REQUESTER_TURN);
+    registerAgentRunContext(REQUESTER_TURN, { sessionKey: REQUESTER });
+    try {
+      const child = runningRun("helper-transfer-failure", {
+        requesterTurnRunId: REQUESTER_TURN,
+      });
+      const runs = runMap(child);
+      await expect(
+        settleRuns([child], {
+          runs,
+          requesterYielded: false,
+          beforeWrite: () => {
+            throw new Error("state write failed");
+          },
+        }),
+      ).rejects.toThrow("state write failed");
+      expect(getAgentRunContext(REQUESTER_TURN)?.taskContinues).toBeUndefined();
+      expect(runs.get(child.runId)?.requesterTurnRunId).toBe(REQUESTER_TURN);
+    } finally {
+      clearAgentRunContext(REQUESTER_TURN);
+    }
+  });
+
   it.each(["discarded", "delivered"] as const)(
     "transfers a reused-session cohort after committed %s children are cleaned",
     async (status) => {

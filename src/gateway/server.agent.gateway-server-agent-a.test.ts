@@ -8,7 +8,7 @@ import { resetPreparedModelCatalogStateForTest } from "../agents/prepared-model-
 import { callGatewayFromCliWithTransport } from "../cli/gateway-rpc.js";
 import { listSessionPendingInputs } from "../config/sessions/session-accessor.js";
 import { createAbortError, racePromiseWithAbortSignal } from "../infra/abort-signal.js";
-import { getAgentRunContext } from "../infra/agent-run-registry.js";
+import { clearAgentRunContext, getAgentRunContext } from "../infra/agent-run-registry.js";
 import { storeDeviceAuthToken } from "../infra/device-auth-store.js";
 import { getPairedDevice } from "../infra/device-pairing.js";
 import * as mediaStore from "../media/store.js";
@@ -23,6 +23,7 @@ import {
   waitForAgentCommandCall,
 } from "./agent-command.test-helpers.js";
 import { openTrackedWs, pairDeviceIdentity } from "./device-authz.test-helpers.js";
+import { captureNotificationRunFacts } from "./notification-run-facts.js";
 import { setRegistry } from "./server.agent.gateway-server-agent.mocks.js";
 import { createRegistry } from "./server.e2e-registry-helpers.js";
 import { loadSessionEntryAsync } from "./session-entry-load.test-support.js";
@@ -169,6 +170,41 @@ describe("gateway server agent", () => {
       sessionId: "sess-ops-global",
       sourceReplyDeliveryMode: "message_tool_only",
     });
+  });
+
+  test.each([
+    {
+      name: "internal helper on subagent lane",
+      fields: { lane: "subagent" },
+      taskContinues: true,
+    },
+    {
+      name: "ordinary agent without lane",
+      fields: {},
+      taskContinues: undefined,
+    },
+    {
+      name: "direct-delivery helper in its own thread",
+      fields: { lane: "subagent", deliver: true, bestEffortDeliver: true },
+      taskContinues: undefined,
+    },
+  ])("agent admission run context for $name", async ({ fields, taskContinues }) => {
+    const runId = `idem-admission-${fields.lane ? (fields.deliver ? "direct" : "helper") : "main"}`;
+    let admittedFactsTaskContinues: boolean | undefined;
+    let observedTaskContinues: boolean | undefined;
+    agentCommandMock.mockImplementationOnce(async () => {
+      const context = getAgentRunContext(runId);
+      observedTaskContinues = context?.taskContinues;
+      admittedFactsTaskContinues = captureNotificationRunFacts(runId)?.taskContinues;
+      return { payloads: [], meta: { durationMs: 0, terminalReply: { disposition: "empty" } } };
+    });
+    try {
+      await acceptedAgent(runId, { sessionKey: `agent:main:${runId}`, ...fields });
+      expect(observedTaskContinues).toBe(taskContinues);
+      expect(admittedFactsTaskContinues).toBe(taskContinues);
+    } finally {
+      clearAgentRunContext(runId);
+    }
   });
 
   test("agent rejects an ownerless bare key before session preparation", async () => {

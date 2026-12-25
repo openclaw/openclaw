@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { ProgressContinuationState } from "../../../channels/progress-continuation.js";
 import { getRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import { resolvePhysicalSessionStorePath } from "../../../config/sessions/session-store-path.js";
+import { getAgentRunContext } from "../../../infra/agent-run-registry.js";
 import { getSystemEventStorePath } from "../../../infra/system-event-ownership.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
@@ -486,6 +487,15 @@ export async function settleRequesterTurnAfterSessionSpawns(params: {
     return true;
   }
 
+  const resultOnItsWay = selectedEntries.some(
+    ({ completionTarget, execution, delivery }) =>
+      completionTarget !== "parent" &&
+      (execution.status !== "terminal" ||
+        delivery?.status === "pending" ||
+        delivery?.status === "in_progress"),
+  );
+  const lifecycleGenerationAtSettlement =
+    getAgentRunContext(requesterTurnRunId)?.lifecycleGeneration;
   const childRunIds = new Set(selectedEntries.map((entry) => entry.runId));
   let batchRunIds: string[];
   let rearmGeneration: number | undefined;
@@ -689,5 +699,11 @@ export async function settleRequesterTurnAfterSessionSpawns(params: {
       }
     },
   });
+  if (resultOnItsWay) {
+    const run = getAgentRunContext(requesterTurnRunId);
+    if (run && run.lifecycleGeneration === lifecycleGenerationAtSettlement) {
+      run.taskContinues = true;
+    }
+  }
   return true;
 }

@@ -113,6 +113,14 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it("keeps the native iOS completion path when taskContinues is set on run facts", async () => {
+  const { finish, send } = setup();
+  registerAgentRunContext("run", { taskContinues: true });
+  expect(captureNotificationRunFacts("run")?.taskContinues).toBe(true);
+  finish();
+  await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+});
+
 it("sends only one generic relay alert for the originating iPhone", async () => {
   const { finish, send } = setup();
   finish();

@@ -343,6 +343,9 @@ export async function prepareAgentRunDispatch(
           : {}),
         replyOwnedByPeerSession,
         lifecycleGeneration: params.lifecycleGeneration,
+        ...(params.request.lane?.trim() === AGENT_LANE_SUBAGENT && !params.request.deliver
+          ? { taskContinues: true }
+          : {}),
       });
       admittedRunContext = getAgentRunContext(params.runId);
     }

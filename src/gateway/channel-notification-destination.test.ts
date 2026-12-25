@@ -219,6 +219,18 @@ describe("channel notification destination", () => {
     }));
   });
 
+  it("holds back task-continuing completions on chat apps while keeping final replies", async () => {
+    link("alice", SLACK);
+    enable("alice", [[SLACK, { enabled: true, categories: agentFinishedOn }]]);
+
+    await deliver(finishedIntent({ taskContinues: true }));
+    await deliver(finishedIntent({ taskContinues: true, sessionScoped: true }));
+    expect(mocks.send).not.toHaveBeenCalled();
+
+    await deliver(finishedIntent());
+    expect(mocks.send).toHaveBeenCalledTimes(1);
+  });
+
   it("sends private copy only to switched-on accounts, as a direct message", async () => {
     link("alice", SLACK, TELEGRAM);
     enable("alice", [

@@ -163,6 +163,7 @@ export function registerAgentRunContext(
     "projectSessionMessages",
     "projectNodePermissionNotices",
     "replyOwnedByPeerSession",
+    "taskContinues",
   ] as const) {
     if (context[key] !== undefined) {
       existing[key] = context[key];
