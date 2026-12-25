@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { resolveStateDir } from "../config/state-dir.js";
+import { resolveStateDir, stateDirectoryEnvironmentKeys } from "../config/state-dir.js";
 import { resolveConfigDir } from "../infra/config-dir.js";
 import { resolveEnvironmentValue } from "../infra/process-env.js";
 import { formatRecoveryCommand } from "./command-format.js";
@@ -25,12 +25,14 @@ export function withDoctorRecoveryContext<T>(
   // CLI profile flags may have replaced inherited selectors or filled in defaults.
   // Only name overrides the invocation actually kept. Never print their values.
   const inheritedOverrides = [
-    "OPENCLAW_HOME",
-    "OPENCLAW_STATE_DIR",
+    ...stateDirectoryEnvironmentKeys,
     "OPENCLAW_CONFIG_PATH",
     "OPENCLAW_GATEWAY_PORT",
     "OPENCLAW_WORKSPACE_DIR",
   ].filter((key) => {
+    if (key === "OPENCLAW_PROFILE") {
+      return false;
+    }
     const inherited = resolveEnvironmentValue(shellEnv, key);
     return inherited !== undefined && inherited === process.env[key];
   });
