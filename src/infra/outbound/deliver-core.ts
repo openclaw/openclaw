@@ -38,6 +38,8 @@ import {
 } from "./deliver-types.js";
 import {
   createDeliveryPlacementEvidenceRecorder,
+  resolveTranscriptThreadId,
+  type DeliveryPlacementEvidence,
   isConcreteDeliveryMessageId,
 } from "./delivery-placement-evidence.js";
 import {
@@ -312,6 +314,8 @@ export async function deliverOutboundPayloadsCore(
     payload: ReplyPayload,
     payloadSummary: NormalizedOutboundPayload,
     payloadIndex: number,
+    replyToId: string | undefined,
+    placement: DeliveryPlacementEvidence,
   ): Promise<void> => {
     try {
       params.onDeliveredPayload?.(payloadSummary);
@@ -328,6 +332,8 @@ export async function deliverOutboundPayloadsCore(
       payloadIndex,
       deliveryId: transcriptDeliveryId,
       threadId: preparedTarget.threadId,
+      replyToId,
+      placement,
     });
   };
   const diagnosticSessionKey = params.session?.key ?? params.session?.policyKey;
@@ -533,15 +539,22 @@ export async function deliverOutboundPayloadsCore(
       const deliveredResults = results.slice(beforeCount);
       const incompleteReason = payloadEvidence.suppressionReason;
       if (deliveredResults.length > 0) {
+        const reportedPlacement = payloadEvidence.placement.snapshot(preparedTarget.threadId);
         recordPayloadOutcome({
           index: payloadIndex,
           status: "sent",
           results: deliveredResults,
           ...(incompleteReason ? { incompleteReason } : {}),
-          reportedPlacement: payloadEvidence.placement.snapshot(preparedTarget.threadId),
+          reportedPlacement,
         });
         if (!incompleteReason) {
-          await recordDeliveredPayload(deliveredPayload, deliveredSummary, payloadIndex);
+          await recordDeliveredPayload(
+            deliveredPayload,
+            deliveredSummary,
+            payloadIndex,
+            replyToResolution.replyToId,
+            reportedPlacement,
+          );
         }
       } else {
         recordSuppressedPayload(
@@ -639,6 +652,8 @@ async function recordConfirmedTranscript(input: {
   payloadIndex: number;
   deliveryId: string;
   threadId: string | number | null | undefined;
+  replyToId: string | undefined;
+  placement: DeliveryPlacementEvidence;
 }): Promise<void> {
   const { params } = input;
   const threadChanged =
@@ -646,13 +661,31 @@ async function recordConfirmedTranscript(input: {
     String(input.threadId) !== String(params.transcriptRoute?.threadId ?? params.threadId);
   let diagnostic: string | undefined;
   try {
+    const threadId = resolveTranscriptThreadId(
+      {
+        cfg: params.cfg,
+        channel: params.channel,
+        to: params.to,
+        accountId: params.accountId,
+        threadId: input.threadId,
+      },
+      input.replyToId,
+      input.placement,
+    );
+    if (threadId === null) {
+      throw new Error("Conflicting delivery placement");
+    }
+    const routeMismatch =
+      params.transcriptRoute != null &&
+      threadId != null &&
+      String(threadId) !== String(params.transcriptRoute.threadId);
     const result = await commitConfirmedVisibleMessage({
       config: params.cfg,
       channel: params.channel,
       to: params.to,
       accountId: params.accountId ?? undefined,
-      threadId: input.threadId ?? undefined,
-      route: threadChanged ? undefined : params.transcriptRoute,
+      threadId,
+      route: threadChanged || routeMismatch ? undefined : params.transcriptRoute,
       producer: params.session,
       payload: input.payload,
       deliveryId: input.deliveryId,

@@ -2,8 +2,14 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { commitConfirmedVisibleMessage } from "../../sessions/confirmed-visible-message.js";
 import type { DeliveryQueueStateContext } from "../delivery-queue-sqlite.js";
 import { formatErrorMessage } from "../errors.js";
+import type { OutboundDeliveryResult } from "./deliver-types.js";
+import {
+  captureDeliveryPlacementEvidence,
+  resolveTranscriptThreadId,
+} from "./delivery-placement-evidence.js";
 import type { QueuedDelivery } from "./delivery-queue-types.js";
 import { acceptedPreparedOutboundEntries } from "./prepared-batch.js";
+import { createReplyToDeliveryPolicy } from "./reply-policy.js";
 
 type RecoveryTranscriptOptions = {
   cfg: OpenClawConfig;
@@ -14,6 +20,7 @@ type RecoveryTranscriptOptions = {
 export async function commitRecoveredVisibleMessages(
   opts: RecoveryTranscriptOptions,
   stateContext: DeliveryQueueStateContext,
+  delivered?: OutboundDeliveryResult,
 ): Promise<void> {
   const { entry } = opts;
   const accepted = acceptedPreparedOutboundEntries(entry.preparedBatch);
@@ -38,12 +45,35 @@ export async function commitRecoveredVisibleMessages(
     return;
   }
   try {
+    const replyToId =
+      entry.effectiveReplyToId !== undefined
+        ? entry.effectiveReplyToId
+        : createReplyToDeliveryPolicy({ reply: entry.reply }).resolveCurrentReplyTo(
+            prepared.payload,
+          ).replyToId;
+    const threadId = resolveTranscriptThreadId(
+      {
+        cfg: opts.cfg,
+        channel: entry.channel,
+        to: entry.to,
+        accountId: entry.accountId,
+        threadId: entry.threadId,
+      },
+      replyToId,
+      delivered ? captureDeliveryPlacementEvidence(delivered, entry.channel) : undefined,
+    );
+    if (threadId === null) {
+      opts.log.warn(
+        `Delivery entry ${entry.id}: conflicting delivery threads; skipping transcript`,
+      );
+      return;
+    }
     const result = await commitConfirmedVisibleMessage({
       config: opts.cfg,
       channel: entry.channel,
       to: entry.to,
       accountId: entry.accountId,
-      threadId: entry.threadId,
+      threadId,
       producer: entry.session,
       provenance: entry.transcriptProvenance,
       expectedGeneration: entry.sessionGeneration

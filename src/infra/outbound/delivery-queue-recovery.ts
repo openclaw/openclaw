@@ -603,7 +603,7 @@ async function drainQueuedEntry(
           );
         }
         await owner.ack(proof ? { confirmedDelivery: proof } : undefined);
-        await commitRecoveredVisibleMessages(opts, stateContext);
+        await commitRecoveredVisibleMessages(opts, stateContext, result);
         emitRecoveredTerminalEvents(entry, { result });
         await runReconciledSentCommitHooks({
           entry,
