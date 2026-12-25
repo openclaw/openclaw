@@ -649,13 +649,13 @@ async function prepareContext(
   });
   assert(fork.status === "prepared");
   const tree = scanSessionTranscriptTree(fork.events);
-  const path = selectSessionTranscriptTreePathNodes(tree, tree.leafId);
+  const nodes = selectSessionTranscriptTreePathNodes(tree, tree.leafId);
   return {
     header: fork.events[0],
     leaf: tree.leafId,
-    path: path.map((node) => node.id),
+    path: nodes.map((node) => node.id),
     ids: fork.events.slice(1).map((entry) => (entry as { id: string }).id),
-    context: buildSessionContext(path.map((node) => node.entry).filter(isIndexedSessionEntry)),
+    context: buildSessionContext(nodes.map((node) => node.entry).filter(isIndexedSessionEntry)),
   };
 }
 
