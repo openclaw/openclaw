@@ -993,7 +993,7 @@ describe("session event target custody", () => {
       await replyOptions!.internalEventExecution!.prepareInput!(
         createUserTurnTranscriptRecorder({
           message: { role: "user", content: "Process completed", timestamp: 1 },
-          target: { agentId: "main", sessionId: "original-session", sessionKey },
+          target: () => undefined,
         }),
         AbortSignal.abort(createAgentRunDirectAbortError("reset")),
       );

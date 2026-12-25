@@ -495,3 +495,34 @@ it.skipIf(process.platform === "win32").each([
     }
   }),
 );
+
+it.skipIf(process.platform === "win32").each([
+  { name: "keeps the second result of a request when a refused reset stops", refused: true },
+  { name: "closes the second result of a request when a saved reset stops", refused: false },
+])("$name the turn for the first", { timeout: 300_000 }, ({ refused }) =>
+  withBackgroundCommands(`exec-wake-sibling-${refused}`, 2, async (chat) => {
+    chat.provider("hold");
+    chat.finish(1);
+    await eventually(() => expect(chat.wakes()).toHaveLength(1));
+    chat.finish(2);
+    await eventually(async () => expect(await chat.waiting()).toBe(1), 20_000);
+    if (refused) {
+      beforeResetSaved.run = async () => {
+        throw new Error("the reset was refused");
+      };
+      await expect(chat.startOver()).rejects.toThrow();
+      chat.provider("answer");
+      await eventually(() => expect(chat.seen(chat.wakes().at(-1))).toEqual([1, 1]));
+      expect(chat.seen(await chat.ask("Did the commands finish?"))).toEqual([1, 1]);
+      expect(await chat.waiting()).toBe(0);
+    } else {
+      await chat.startOver();
+      chat.provider("answer");
+      expect(await chat.results()).toContainEqual({ state: "cancelled", endCause: "reset" });
+      expect(await chat.waiting()).toBe(0);
+      expect(chat.seen(await chat.ask("Something new."))).toEqual([0, 0]);
+      await quiet(3_000);
+      expect(chat.wakes()).toHaveLength(1);
+    }
+  }),
+);
