@@ -3,7 +3,6 @@ import { pathForRoute } from "../../../app-route-paths.ts";
 import { HeaderSearchField, HeaderSearchToggle } from "../../../components/solid/header-search.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import type { MenuEntry, MenuItem } from "../../../components/solid/menu.tsx";
-import { registerLearnedSkillEnglish } from "../../../i18n/locales/en-learned-skill.ts";
 import { registerMcpEnglish } from "../../../i18n/locales/en-mcp.ts";
 import { getLocale, registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import {
@@ -40,7 +39,6 @@ import type {
   ChatComposerPlusMenuSubviewProps,
 } from "./chat-composer-plus-menu.types.ts";
 
-registerEnglishCatalog(registerLearnedSkillEnglish);
 registerEnglishCatalog(registerMcpEnglish);
 
 function libraryRows(menu: ChatComposerPlusMenuContentProps, query: string): MenuEntry[] {
@@ -103,6 +101,8 @@ function skillRows(
         ...(learnedNote
           ? {
               class: [row.class, "agent-chat__capability-menu-item--learned"],
+              focusableWhenDisabled: true,
+              attributes: { ...row.attributes, "aria-description": learnedNote },
               content: (
                 <span class="agent-chat__capability-menu-label">
                   <span>{skill.name}</span>
@@ -127,6 +127,28 @@ function skillRows(
       ];
 }
 
+function UnresolvedSkillStatus(props: { read: ChatComposerPlusMenuContentProps["skillsRead"] }) {
+  const skills = createMemo(() => props.read);
+  const failed = () => (
+    <div class="agent-chat__capability-menu-state" role="alert">
+      {t("chat.composer.menu.skillsLoadFailed")}
+    </div>
+  );
+  return (
+    <Errored fallback={failed}>
+      <Loading
+        fallback={
+          <div class="agent-chat__capability-menu-state" role="status">
+            {t("chat.composer.menu.loadingSkills")}
+          </div>
+        }
+      >
+        <Show when={skills() === null}>{failed()}</Show>
+      </Loading>
+    </Errored>
+  );
+}
+
 function sessionToolSettings(menu: ChatComposerPlusMenuContentProps): MenuEntry[] {
   const overrides = menu.toolOverrides;
   const state = (enabled: boolean) =>
@@ -143,8 +165,13 @@ function sessionToolSettings(menu: ChatComposerPlusMenuContentProps): MenuEntry[
       ),
     );
   }
-  for (const [key, enabled] of Object.entries(overrides?.skills ?? {})) {
-    const skill = menu.skills?.find((entry) => entry.key === key);
+  const savedSkills = Object.entries(overrides?.skills ?? {});
+  for (const [key, enabled] of savedSkills) {
+    if (menu.skills === null) {
+      settings.push(menuSection(`skill-setting:${key}`, key));
+      continue;
+    }
+    const skill = menu.skills.find((entry) => entry.key === key);
     if (skill?.learned) {
       settings.push(
         menuSection(`skill-setting:${key}`, skill.name),
@@ -161,6 +188,13 @@ function sessionToolSettings(menu: ChatComposerPlusMenuContentProps): MenuEntry[
           : state(enabled),
       ),
     );
+  }
+  if (savedSkills.length > 0 && menu.skills === null) {
+    settings.push({
+      kind: "content",
+      id: "skill-settings-status",
+      content: <UnresolvedSkillStatus read={menu.skillsRead} />,
+    });
   }
   for (const [name, enabled] of Object.entries(overrides?.mcpServers ?? {})) {
     settings.push(menuSection(`plugin-setting:${name}`, name, state(enabled)));

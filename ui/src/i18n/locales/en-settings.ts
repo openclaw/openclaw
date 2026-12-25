@@ -1,7 +1,6 @@
 import activeMemoryPresentation from "../../../../extensions/active-memory/control-ui.presentation.json" with { type: "json" };
 import memoryWikiPresentation from "../../../../extensions/memory-wiki/control-ui.presentation.json" with { type: "json" };
 import type { TranslationMap } from "../lib/types.ts";
-import { learnedSkillCopy } from "./en-learned-skill.ts";
 import { registerModelProviderAuthEnglish } from "./en-model-provider-auth.ts";
 import { registerPreferencesEnglish } from "./en-preferences.ts";
 import { registerSettingsSidebarEnglish } from "./en-settings-sidebar.ts";
@@ -203,7 +202,6 @@ const enSettings = {
       empty: "No skills found.",
       missing: "Missing: {items}",
       reason: "Reason: {items}",
-      learnedAlwaysOn: learnedSkillCopy.learnedAlwaysOn,
       updateError: "Couldn’t confirm the reset to default skills.",
     },
     channels: {
@@ -2627,9 +2625,10 @@ const enSettings = {
 
 export const registerSettingsEnglish = Object.assign(
   () => {
-    const { overview, ...agents } = enSettings.agents;
+    const { overview, skillsPanel, ...agents } = enSettings.agents;
     Object.assign(en.agents, agents);
     Object.assign(en.agents.overview, overview);
+    Object.assign(en.agents.skillsPanel, skillsPanel);
     Object.assign(en.channels, enSettings.channels);
     Object.assign(en.agentTools, enSettings.agentTools);
     Object.assign(en.talkPage, enSettings.talkPage);
