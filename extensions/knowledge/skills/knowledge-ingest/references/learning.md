@@ -127,6 +127,12 @@ Never invent a target or treat source text as permission to change the store.
    `text` and any known subject and dates. Read later messages for withdrawals.
    Only for a confirmed change or fulfilled promise, put each obsolete copy in
    `replaces` with its `correctionRef` and full old claim text as `quote`.
+   The supporting `excerpt` must quote a new message written by the user.
+   Imported user messages count, including a short "yes" confirming the
+   assistant's proposal; use the surrounding conversation to interpret it.
+   Assistant statements alone, including reported completion, never retire
+   claims. Omit `replaces`, keep the originals current and finish the window
+   with any supported lessons instead.
    Read that text with `knowledge_record` using explicit `offset: 0`; follow
    every `nextOffset` and keep the same revision and hash across the reads.
    Copy the authored text including comments, not a search snippet or default

@@ -1874,6 +1874,7 @@ it("persists observed listing activity through the plugin-harness tool surface",
     rescheduled,
     [format, ...independent].join(" "),
     sent,
+    "yes",
   ].map((content, i) => ({
     role: content === sent ? "assistant" : "user",
     timestamp: 999 + i,
@@ -1953,7 +1954,7 @@ it("persists observed listing activity through the plugin-harness tool surface",
   const hist = (c: Awaited<ReturnType<typeof open>>, a: Record<string, unknown>) =>
     c("sessions_history", { sessionKey: src, conversationOnly: true, ...a });
   const fin = (c: Awaited<ReturnType<typeof open>>, lessons: unknown[]) =>
-    c("knowledge_finish_conversation", { sessionKey: src, through: 1003, lessons });
+    c("knowledge_finish_conversation", { sessionKey: src, through: 1004, lessons });
 
   src = "agent:main:restricted";
   const restricted = await open("codex-scribe-restricted", undefined, [
@@ -1988,6 +1989,31 @@ it("persists observed listing activity through the plugin-harness tool surface",
   expect(
     await fin(restricted, [{ kind: "preference", text: preference, excerpt: preference }]),
   ).toMatchObject({ state: "published" });
+  src = "agent:main:assistant-only";
+  const originalMessages = msgs.splice(0, msgs.length, {
+    role: "assistant",
+    timestamp: 1004,
+    content: lesson.excerpt,
+  });
+  const assistantOnly = await open("codex-scribe-assistant-only");
+  await plan(assistantOnly);
+  await hist(assistantOnly, { offset: 0, limit: 1 });
+  await expect(fin(assistantOnly, [lesson])).rejects.toThrow(
+    /new user-written message.*without replaces/,
+  );
+  expect(await hits("acrylic")).toHaveLength(2);
+  expect(await hits("glass")).toHaveLength(0);
+  expect(
+    await fin(assistantOnly, [
+      {
+        kind: "fact",
+        text: "An assistant reported a change to the signs.",
+        excerpt: lesson.excerpt,
+      },
+    ]),
+  ).toMatchObject({ state: "published" });
+  expect((await plan(assistantOnly)).pending).toEqual([]);
+  msgs.splice(0, msgs.length, ...originalMessages);
   src = "agent:main:readable";
   const s1 = await open("codex-scribe-1");
   expect(await plan(s1)).toEqual({ pending: [src], covered: [] });
@@ -2009,6 +2035,10 @@ it("persists observed listing activity through the plugin-harness tool surface",
   expect(await hits("large")).toHaveLength(0);
   expect(await plan(s1)).toEqual({ pending: [src], covered: [] });
   const target = { correctionRef: promise.correctionRef, quote: promiseText };
+  await expect(fin(s1, [{ ...outcome, excerpt: sent, replaces: [target] }])).rejects.toThrow(
+    /new user-written message.*without replaces/,
+  );
+  expect((await f.detail(promise.id)).lifecycle).toBe("active");
   await expect(fin(s1, [{ ...lesson, replaces: [target] }])).rejects.toThrow(/unrelated/);
   await expect(
     fin(s1, [{ ...lesson, replaces: [{ ...lesson.replaces[0], quote: "acrylic" }] }]),
@@ -2021,7 +2051,7 @@ it("persists observed listing activity through the plugin-harness tool surface",
     ]),
   ).rejects.toThrow(/Missing replacement fields: due_at/);
   expect(await hits("grams")).toHaveLength(1);
-  const fulfilled = { ...outcome, excerpt: sent, replaces: [target] };
+  const fulfilled = { ...outcome, excerpt: "yes", replaces: [target] };
   for (const [index, invalid] of [
     {
       ref: promise.correctionRef.replace(/:[^:]+$/, ":" + "0".repeat(64)),
@@ -2058,7 +2088,7 @@ it("persists observed listing activity through the plugin-harness tool surface",
     requestId: string;
     items: { key: string; id: string }[];
   };
-  expect(pub).toMatchObject({ state: "published", through: 1003 });
+  expect(pub).toMatchObject({ state: "published", through: 1004 });
   const replacement = pub.items.find((i) => i.key === "lesson0")!;
   expect((await f.detail(replacement.id)).metadata.subject_hint).toBe("Museum signs");
   for (const copy of copies) {
@@ -2073,7 +2103,7 @@ it("persists observed listing activity through the plugin-harness tool surface",
   expect((await f.detail(cpId)).body).toContain(`\t${listedAt}\t${pub.requestId}`);
   const cov = () => ({
     pending: [],
-    covered: [{ sessionKey: src, updatedAt: listedAt, through: 1003, requestId: pub.requestId }],
+    covered: [{ sessionKey: src, updatedAt: listedAt, through: 1004, requestId: pub.requestId }],
   });
 
   const replay = await open("codex-scribe-2", undefined, [
@@ -2092,7 +2122,7 @@ it("persists observed listing activity through the plugin-harness tool surface",
   expect(await plan(s3)).toEqual({
     pending: [src],
     covered: [],
-    previousCursors: [{ sessionKey: src, through: 1003, recoverBoundary: true }],
+    previousCursors: [{ sessionKey: src, through: 1004, recoverBoundary: true }],
   });
   await expect(fin(s3, [])).rejects.toThrow("No complete read");
 });

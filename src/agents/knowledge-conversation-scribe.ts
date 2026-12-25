@@ -16,8 +16,11 @@ type ConversationWindow = {
   exhausted?: boolean;
   released?: boolean;
   hasMessages?: boolean;
-  sources?: string[];
+  sources?: { user: boolean; text: string }[];
 };
+
+const saveOnlyRetirement =
+  "Nothing was published by this attempt. Retry knowledge_finish_conversation for this same window without replaces to save supported new lessons and the checkpoint. Leave existing claims unchanged and report skipped retirement; this save-only path does not require a failed Scribe status.";
 
 function validActivity(updatedAt: number | undefined): updatedAt is number {
   return updatedAt !== undefined && Number.isSafeInteger(updatedAt) && updatedAt >= 0;
@@ -350,7 +353,7 @@ export class ConversationScribeWork {
           ) {
             const text = extractTextFromChatContent(row.content, { normalizeText: (s) => s });
             if (text) {
-              window.sources?.push(text);
+              window.sources?.push({ user: row.role === "user", text });
             }
           }
         }
@@ -542,9 +545,15 @@ export class ConversationScribeWork {
     if (corrections.length) {
       const messages = window.sources ?? [];
       for (const excerpt of corrections) {
-        if (!messages.some((text) => text.includes(excerpt))) {
+        if (!messages.some(({ text }) => text.includes(excerpt))) {
           throw new Error(
             "A correction needs an exact quote from the new messages. Nothing was published.",
+          );
+        }
+        if (!messages.some(({ user, text }) => user && text.includes(excerpt))) {
+          throw new Error(
+            "Claim retirement requires an exact quote from a new user-written message, including an imported user message. " +
+              saveOnlyRetirement,
           );
         }
       }
@@ -742,7 +751,8 @@ export function createConversationScribeToolBindings(
             throw error;
           }
           throw new Error(
-            "knowledge_supersede is not allowed by this conversation's tool policy. Nothing was published by this attempt. Retry knowledge_finish_conversation for this same window without replaces to save supported new lessons and the checkpoint. Leave existing claims unchanged and report skipped retirement; this save-only path does not require a failed Scribe status.",
+            "knowledge_supersede is not allowed by this conversation's tool policy. " +
+              saveOnlyRetirement,
             { cause: error },
           );
         }
