@@ -10,6 +10,7 @@ import {
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { normalizeAnyChannelId } from "../../channels/registry.js";
 import { resolveGroupSessionKey } from "../../config/sessions/group.js";
+import { resolveSessionLimitSource } from "../../config/sessions/session-entry-provenance.js";
 import {
   isTrustedMessageActionTurnIngress,
   mintMessageActionTurnCapability,
@@ -168,9 +169,9 @@ export const handleBtwCommand: CommandHandler = defineAuthorizedTextCommand(
           ...(groupChannel ? { groupChannel } : {}),
           ...(groupSpace ? { groupSpace } : {}),
           ...(params.ctx.MemberRoleIds ? { memberRoleIds: params.ctx.MemberRoleIds } : {}),
-          ...(targetSessionEntry.parentSessionKey
-            ? { spawnedBy: targetSessionEntry.parentSessionKey }
-            : {}),
+          spawnedBy:
+            targetSessionEntry.parentSessionKey ??
+            resolveSessionLimitSource(targetSessionEntry).sessionKey,
           ...(senderId ? { senderId } : {}),
           ...(params.ctx.SenderName ? { senderName: params.ctx.SenderName } : {}),
           ...(params.ctx.SenderUsername ? { senderUsername: params.ctx.SenderUsername } : {}),

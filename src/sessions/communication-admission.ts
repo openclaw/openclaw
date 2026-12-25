@@ -84,6 +84,7 @@ export function planSessionCommunication(params: {
       if (mode === "ask") {
         const automatic =
           endpoint === endpoints[0] &&
+          !endpoint.entry?.creatorSession &&
           resolveSessionFullAccessConsent(endpoint.entry) !== undefined &&
           (direction === "receive" || params.sourceFullAccessConsent === true);
         approvals.push({ direction, endpoint, ...(automatic ? { automatic: true } : {}) });

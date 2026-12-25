@@ -1,6 +1,7 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { SessionTranscriptRuntimeTarget } from "../../config/sessions/session-accessor.js";
 import { projectExecutionSessionEntry } from "../../config/sessions/session-entry-projection.js";
+import { resolveSessionLimitSource } from "../../config/sessions/session-entry-provenance.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import {
@@ -219,7 +220,9 @@ export async function compactQueuedEmbeddedAgentSession(
             sessionKey: runtimeTarget.sessionKey,
             sessionTarget: runtimeTarget,
             sessionFile: runtimeTarget.sessionKey,
-            spawnedBy: normalizeOptionalString(params.spawnedBy) ?? entry?.spawnedBy,
+            spawnedBy:
+              normalizeOptionalString(params.spawnedBy) ??
+              resolveSessionLimitSource(entry).sessionKey,
             contextEngineAgentId,
           };
           let activeParams = resolvedParams;

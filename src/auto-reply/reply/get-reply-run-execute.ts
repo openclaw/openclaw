@@ -22,6 +22,7 @@ import { copyChildSessionPublication } from "../../channels/message-access/child
 import type { OpenClawConfig } from "../../config/config.js";
 import { conversationIdentityFromMsgContext } from "../../config/sessions/conversation-identity-inbound.js";
 import { resolveGroupSessionKey } from "../../config/sessions/group.js";
+import { resolveSessionLimitSource } from "../../config/sessions/session-entry-provenance.js";
 import { getGatewayLocalUserIngress } from "../../gateway/local-user-ingress.js";
 import { resolveReportedTimeZone } from "../../infra/format-time/format-datetime.js";
 import { isSubagentSessionKey } from "../../routing/session-key.js";
@@ -265,13 +266,14 @@ export async function executePreparedReplyRun(
           : undefined,
       }
     : undefined;
+  const limitSourceKey = resolveSessionLimitSource(preparedSessionState.sessionEntry).sessionKey;
   const freshChannelCronAuthorityTurn = isFreshChannelCronAuthorityTurn({
     messageProvider,
     senderId: sessionCtx.SenderId,
     scheduledAutomation: Boolean(opts?.scheduledAutomation),
     isRoomEvent,
     inputProvenance,
-    spawnedBy: personalProfileId ? undefined : preparedSessionState.sessionEntry?.spawnedBy,
+    spawnedBy: personalProfileId ? undefined : limitSourceKey,
     suppressNextUserMessagePersistence: opts?.suppressNextUserMessagePersistence,
   });
   if (freshChannelCronAuthorityTurn && sessionKey) {
@@ -616,7 +618,7 @@ export async function executePreparedReplyRun(
         normalizeOptionalString(sessionCtx.GroupSubject),
       groupSpace: normalizeOptionalString(sessionCtx.GroupSpace),
       memberRoleIds: normalizeArrayBackedTrimmedStringList(sessionCtx.MemberRoleIds),
-      spawnedBy: normalizeOptionalString(preparedSessionState.sessionEntry?.spawnedBy),
+      spawnedBy: limitSourceKey,
       senderId: normalizeOptionalString(sessionCtx.SenderId),
       channelContext: ctx.ChannelContext ?? sessionCtx.ChannelContext,
       senderName: normalizeOptionalString(sessionCtx.SenderName),

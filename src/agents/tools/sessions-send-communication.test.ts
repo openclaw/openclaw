@@ -872,6 +872,78 @@ describe("sessions_send communication boundary", () => {
     },
   );
 
+  it.each([
+    ["the operator's own session", {}, []],
+    ["a child", { spawnedBy: "agent:main:open-parent", parentSessionId: "open-parent" }, []],
+    [
+      "an older independent session",
+      {
+        createdIndependently: true,
+        spawnedBy: "agent:main:open-parent",
+        parentSessionId: "open-parent",
+      },
+      [],
+    ],
+    [
+      "a session with a recorded creator",
+      {
+        createdIndependently: true,
+        creatorSession: {
+          sessionKey: "agent:main:creator",
+          sessionId: "creator",
+          requesterSenderIsOwner: true,
+          spawnDepth: 1,
+        },
+      },
+      ["send", "receive"],
+    ],
+  ] as const)(
+    "decides whether Full access answers its own approval for %s",
+    async (_name, origin, expected) => {
+      endpoint("open-parent");
+      const consented = (name: string, ask: Partial<SessionEntry>) =>
+        endpoint(name, {
+          ...ask,
+          ...origin,
+          permissionMode: "full",
+          fullAccessConsentSessionId: name,
+        });
+      const input = {
+        ...operation(consented("source", askSend), consented("target", askReceive)),
+        sourcePermissionPolicy: {
+          root: "/workspace",
+          mode: "full" as const,
+          fullAccessConsentSessionId: "source",
+        },
+      };
+      await delivered(input);
+      expect(state.approve.mock.calls.map(([request]) => request.approval.direction)).toEqual(
+        expected,
+      );
+    },
+  );
+
+  it.each(["send", "receive"] as const)(
+    "delivers nothing when a person refuses to %s",
+    async (d) => {
+      state.approve.mockRejectedValue(new Error("Denied by a person"));
+      const session = endpoint("created", {
+        communication: { [d]: "ask" },
+        createdIndependently: true,
+        creatorSession: {
+          sessionKey: "agent:main:creator",
+          sessionId: "creator",
+          requesterSenderIsOwner: true,
+          spawnDepth: 1,
+        },
+        permissionMode: "full",
+        fullAccessConsentSessionId: "created",
+      });
+      const input = d === "send" ? operation(session) : operation(undefined, session);
+      await denied(input, "Denied by a person");
+    },
+  );
+
   it("does not retain automatic recipient consent after its selection is withdrawn", async () => {
     const target = endpoint("target", {
       ...askReceive,

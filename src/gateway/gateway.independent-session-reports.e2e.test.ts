@@ -28,7 +28,10 @@ import {
   visibleAnswers,
   waitForProofRun,
 } from "./gateway.sessions-send-provenance.test-support.js";
+import * as cronAdmission from "./server-methods/cron-creator-authority-admission.js";
 import { initializeRepository } from "./server.sessions.create.projects.test-support.js";
+
+vi.mock("./server-methods/cron-creator-authority-admission.js", { spy: true });
 
 enableProofSessionOrchestrator("research");
 
@@ -892,4 +895,36 @@ it("creates from an older independent session whose creator is gone", async () =
     creatorSession: { sessionKey: creatorKey, spawnDepth: 2 },
     communication: { send: "never", receive: "never" },
   });
+}, 60_000);
+
+it("limits automations by the creator when a turn starts through the agent method", async () => {
+  const marker = "PROVENANCE_SOURCE_agent_scheduling";
+  const ordinary = "agent:main:dashboard:agent-scheduling";
+  let created: Record<string, unknown> | undefined;
+  registerProofModelScript(marker, ({ prompt, tools, result }) => {
+    if (!tools.length || !prompt.includes(`${marker}_CREATE`)) {
+      return { text: "Done" };
+    }
+    created = result;
+    return result ? { text: "Done" } : { tool: { name: "sessions_create", args: {} } };
+  });
+  await gateway.client.request("sessions.create", { key: ordinary, agentId: "main" });
+  await start(ordinary, `${marker}_CREATE`);
+  assert(typeof created?.sessionKey === "string", JSON.stringify(created));
+  const admission = vi.mocked(cronAdmission.prepareGatewayCronCreatorAuthorityAdmission);
+  const manages: Record<string, boolean> = {};
+  for (const sessionKey of [ordinary, created.sessionKey]) {
+    admission.mockClear();
+    const run = await gateway.client.request<{ runId: string }>("agent", {
+      sessionKey,
+      message: `${marker}_TURN`,
+      idempotencyKey: randomUUID(),
+    });
+    await waitForProofRun(run.runId);
+    await expectProofIdle();
+    const call = admission.mock.calls.findIndex(([params]) => params.runId === run.runId);
+    expect(call).toBeGreaterThanOrEqual(0);
+    manages[sessionKey] = Boolean(admission.mock.results[call]?.value?.managementEntitlement);
+  }
+  expect(manages).toEqual({ [ordinary]: true, [created.sessionKey]: false });
 }, 60_000);

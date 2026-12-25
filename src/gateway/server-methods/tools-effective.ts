@@ -39,6 +39,7 @@ import type {
 import { resolveSessionToolPreviewSandboxPolicy } from "../../agents/tools-effective-sandbox-policy.js";
 import { resolveReplyToMode } from "../../auto-reply/reply/reply-threading.js";
 import { resolveRuntimeConfigCacheKey } from "../../config/config.js";
+import { resolveSessionLimitSource } from "../../config/sessions/session-entry-provenance.js";
 import { captureSessionEntryMetadataRead } from "../../config/sessions/session-entry-source-authority.js";
 import { toErrorObject } from "../../infra/errors.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
@@ -553,7 +554,7 @@ async function resolveTrustedToolsEffectiveContext(
     groupId: loaded.entry.groupId,
     groupChannel: loaded.entry.groupChannel,
     groupSpace: loaded.entry.space,
-    spawnedBy: normalizeOptionalString(loaded.entry.spawnedBy),
+    spawnedBy: resolveSessionLimitSource(loaded.entry).sessionKey,
     agentHarnessId: normalizeOptionalString(loaded.entry.agentHarnessId),
     githubPublicationAvailable,
     sessionProjectMoveEligible: isSessionProjectMoveEligible(
