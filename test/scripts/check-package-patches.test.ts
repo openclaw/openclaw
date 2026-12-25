@@ -139,11 +139,16 @@ it("keeps Dependabot version updates off exactly the patched packages and their 
   const npm = readYaml(".github/dependabot.yml").updates.find(
     (update: { "package-ecosystem": string }) => update["package-ecosystem"] === "npm",
   );
+  const withExactPins = new Map([
+    ["playwright-core", ["playwright-core", "playwright"]],
+    ["vitest", ["vitest", "@vitest/*"]],
+  ]);
   const byName = (left: Record<string, unknown>, right: Record<string, unknown>) =>
     String(left["dependency-name"]).localeCompare(String(right["dependency-name"]));
 
   expect(npm.ignore.toSorted(byName)).toEqual(
-    [...patched, "playwright", "@vitest/*"]
+    patched
+      .flatMap((name) => withExactPins.get(name) ?? [name])
       .map((name) => ({
         "dependency-name": name,
         "update-types": [
