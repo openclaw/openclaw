@@ -732,8 +732,8 @@ it.each([
     });
     await bootReady();
     await Promise.all(backgroundWork);
-    expect(renderUpdateRunSummary((await getUpdateRunAsync(run.runId))!)).toContain(
-      "Run `openclaw plugins doctor` to see why my-plugin didn't load.",
+    expect(renderUpdateRunSummary((await getUpdateRunAsync(run.runId))!)).not.toContain(
+      "my-plugin",
     );
 
     const current = await writes.createUpdateRunAsync({ trigger: "cli" });
