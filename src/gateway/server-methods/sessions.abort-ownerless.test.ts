@@ -85,21 +85,25 @@ it("refuses a member's Stop on a bare reply operation, visibly and without annou
   expect(announced).toHaveLength(1);
 });
 
-it("lets the starter stop their own reserved run by runId", async () => {
+it.each([true, false])("lets the starter stop their reserved run (queued=%s)", async (queued) => {
   const { carol, context } = await sharedSession();
   carol.internal = { ...carol.internal, authenticatedOperator: true };
   const runId = "carol-reserved-run";
-  const reserved = createActiveRun(sessionKey, { queued: true, sessionId, agentId: "main", runId });
+  const reserved = createActiveRun(sessionKey, { queued, sessionId, agentId: "main", runId });
   const profileId = carol.authenticatedUserProfile!.profileId;
   reserved.adapter.initiatingPersonalOperator = createTestOperatorAuthority({
     profileId,
     scopes: [],
   });
+  const announcedAtAbort = vi.fn(() => announced.length);
+  const signal = reserved.input.claim?.operation?.abortSignal ?? reserved.input.abortSignal;
+  signal.addEventListener("abort", announcedAtAbort);
   const respond = await stop(carol, context, { runId });
   const [ok, result, error] = respond.mock.calls[0] ?? [];
   expect({ ok, result, error }).toMatchObject({ ok: true, result: { runIds: [runId] } });
   expect(error).toBeUndefined();
   expect(reserved.input.abortSignal.aborted).toBe(true);
+  expect(announcedAtAbort).toHaveReturnedWith(1);
   expect(announced).toEqual([
     { source: "client-run", sessions: [{ agentId: "main", sessionKey }], runIds: [runId] },
   ]);

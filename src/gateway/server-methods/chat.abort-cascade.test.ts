@@ -24,6 +24,7 @@ import { releaseSwarmRun } from "../../agents/subagents/swarm/swarm-scheduler.js
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { loadSessionEntry, loadTranscriptEvents } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
 import {
   captureExecRequestCustody,
   captureExecRequestOwners,
@@ -650,6 +651,30 @@ describe("descendant cascade ownership", () => {
       );
     },
   );
+
+  it("does not announce a Stop that only cancels the commands of an unfinished turn", async () => {
+    const identity = { ...mainIdentity, runId: "unfinished-turn" };
+    await writeSession(identity.sessionKey, identity.sessionId);
+    registerAgentRunContext(identity.runId, mainIdentity);
+    using announce = vi.spyOn(runStopped, "notifySessionRunStopped");
+    try {
+      const respond = await withExecRequestTurn({ identity }, () =>
+        stop({
+          context: createChatAbortContext(),
+          request: { sessionKey: identity.sessionKey, runId: identity.runId },
+          client: { connect: { scopes: ["operator.admin"] } },
+        }),
+      );
+      expect(requireLastRespondCall(respond)[1]).toEqual({
+        ok: true,
+        aborted: true,
+        runIds: [identity.runId],
+      });
+      expect(announce).not.toHaveBeenCalled();
+    } finally {
+      clearAgentRunContext(identity.runId);
+    }
+  });
 
   it("keeps foreign, protected, and side-run native work during session-wide Stop", async () => {
     const sessionKey = "agent:main:main";
