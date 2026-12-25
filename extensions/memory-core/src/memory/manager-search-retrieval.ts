@@ -19,6 +19,7 @@ import {
 } from "./manager-cpu-worker-runtime.js";
 import { createMemoryScopeMatcher } from "./manager-memory-scope.js";
 import { MemoryProviderLifecycle } from "./manager-provider-lifecycle.js";
+import { isScopeOnlyMismatch } from "./manager-reindex-state.js";
 import type { MemoryRecallData, MemoryRetrievalIndexState } from "./manager-retrieval-read.js";
 import { admitMemoryVectorIndex, searchMemoryVectorIndex } from "./manager-search-knn.js";
 import type {
@@ -154,12 +155,15 @@ export abstract class MemorySearchRetrieval extends MemoryProviderLifecycle {
         });
         return [];
       }
-      const inScope = await createMemoryScopeMatcher({
-        workspaceDir: this.workspaceDir,
-        settings: this.settings,
-        files: this.memoryFiles,
-      });
-      const rows = result.rows.filter((row) => inScope(row.path));
+      let rows = result.rows;
+      if (isScopeOnlyMismatch(this.indexIdentityState)) {
+        const inScope = await createMemoryScopeMatcher({
+          workspaceDir: this.workspaceDir,
+          settings: this.settings,
+          files: this.memoryFiles,
+        });
+        rows = rows.filter((row) => inScope(row.path));
+      }
       return rows.map((row): MemorySearchResult => {
         const candidate: MemorySearchResult = {
           path: row.path,
