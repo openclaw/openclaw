@@ -25,6 +25,7 @@ type GatewayModelCatalogReadParams = {
   authScope?: PreparedModelRuntimeAuthScope;
   readOnly?: boolean;
   refreshAuth?: boolean;
+  waitForCatalogRefresh?: true;
   refreshFullCatalog?: LoadPreparedModelCatalogParams["refreshFullCatalog"];
   providerDiscoveryProviderIds?: readonly string[];
   workspaceDir?: string;
@@ -67,7 +68,12 @@ export async function loadDeferredCatalog(
   agentId: string,
   options: Pick<
     GatewayModelCatalogReadParams,
-    "authScope" | "readOnly" | "refreshAuth" | "refreshFullCatalog" | "providerDiscoveryProviderIds"
+    | "authScope"
+    | "readOnly"
+    | "refreshAuth"
+    | "refreshFullCatalog"
+    | "waitForCatalogRefresh"
+    | "providerDiscoveryProviderIds"
   >,
 ): Promise<PreparedGatewayModelCatalogSnapshot> {
   return await requirePrivateAccess(context).loadDeferred({ agentId, ...options });

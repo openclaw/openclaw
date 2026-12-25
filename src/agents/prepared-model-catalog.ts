@@ -107,6 +107,7 @@ async function materializeRequestedModelCatalog(
   readOnly: boolean | undefined,
   refreshFullCatalog: LoadPreparedModelCatalogParams["refreshFullCatalog"],
   providerIds?: readonly string[],
+  waitForCatalogRefresh?: true,
 ): Promise<PreparedModelRuntimeSnapshot> {
   if (!snapshot.loadFullModelCatalog) {
     return snapshot;
@@ -116,6 +117,7 @@ async function materializeRequestedModelCatalog(
     refreshFullCatalog === true
       ? await refreshPreparedModelRuntimeCatalog(snapshot, {
           refresh: readOnly !== true,
+          ...(refreshFullCatalog && waitForCatalogRefresh ? { wait: true } : {}),
           ...(providerIds ? { providerIds } : {}),
         })
       : undefined;
@@ -125,6 +127,7 @@ async function materializeRequestedModelCatalog(
       ? snapshot.readFullModelCatalog?.()
       : await snapshot.loadFullModelCatalog({
           refresh: refreshFullCatalog === true,
+          ...(refreshFullCatalog && waitForCatalogRefresh ? { wait: true } : {}),
           ...(providerIds ? { providerIds } : {}),
         }));
   if (!modelCatalog) {
@@ -382,7 +385,7 @@ async function resolvePreparedModelCatalogOwnerSnapshotWithPolicy(
 }
 
 async function withPreparedModelCatalogOwnerPolicy<T>(
-  params: LoadPreparedModelCatalogParams,
+  params: LoadPreparedModelCatalogParams & { waitForCatalogRefresh?: true },
   configPolicy: PreparedModelCatalogConfigPolicy,
   read: (snapshot: PreparedModelRuntimeSnapshot) => T | Promise<T>,
   preparePublishedOwner = preparePublishedCatalogOwner,
@@ -424,6 +427,7 @@ async function withPreparedModelCatalogOwnerPolicy<T>(
             request.readOnly,
             request.refreshFullCatalog,
             request.providerDiscoveryProviderIds,
+            request.waitForCatalogRefresh,
           );
         try {
           owner = await materialize(snapshot);
@@ -702,7 +706,7 @@ export async function loadPreparedModelCatalogOwnerSnapshot(
 
 /** Resolves the currently published owner when Gateway config changes during the read. */
 export async function loadPublishedPreparedModelCatalogOwnerSnapshot(
-  params: LoadPreparedModelCatalogParams = {},
+  params: LoadPreparedModelCatalogParams & { waitForCatalogRefresh?: true } = {},
 ): Promise<PreparedModelRuntimeSnapshot> {
   return await withPreparedModelCatalogOwnerPolicy(
     params,

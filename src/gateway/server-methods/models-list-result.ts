@@ -136,6 +136,7 @@ export async function prepareModelsListResult({
     await loadDeferredCatalog(source.context, initialAgentId, {
       readOnly: false,
       refreshFullCatalog: true,
+      ...(params.waitForCatalogRefresh ? { waitForCatalogRefresh: true } : {}),
       ...(params.params.provider ? { providerDiscoveryProviderIds: [params.params.provider] } : {}),
     });
     await withCurrentReadAuthority(authority, () => {});

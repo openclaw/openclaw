@@ -165,6 +165,10 @@ Chat model menus, the Control UI, and `models list` display the catalog's refres
 warning. The CLI writes the warning to stderr, keeping JSON and plain stdout
 machine-readable.
 
+With `--refresh`, the CLI waits up to 210 seconds for discovery on a supporting Gateway.
+If the request fails, the CLI warns and shows the saved Gateway list. If that list
+is unavailable, the original refresh error is reported.
+
 Shared model-list HTTP requests honor `models.providers.<id>.timeoutSeconds`,
 including plugin providers using shared model discovery. The admitted catalog acquisition
 deadline remains the upper bound: a provider timeout cannot extend it. Unset

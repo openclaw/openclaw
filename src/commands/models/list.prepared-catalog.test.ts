@@ -213,6 +213,7 @@ describe("models list published transport", () => {
     expect(gateway.callGateway).toHaveBeenCalledWith(
       expect.objectContaining({
         requiredCapabilities: ["published-model-catalog"],
+        caps: ["model-catalog-refresh-wait"],
         localPortOverride: 19001,
         params: expect.objectContaining({
           agentId: "work",
@@ -235,13 +236,35 @@ describe("models list published transport", () => {
     );
   });
 
-  it("does not substitute local inventory after Gateway authorization fails", async () => {
-    const failure = new Error("Gateway rejected authorization");
-    vi.mocked(gateway.callGateway).mockRejectedValue(failure);
-    await expect(list({ all: true, json: true })).rejects.toBe(failure);
-    expect(catalog.withPreparedModelCatalogOwner).not.toHaveBeenCalled();
-    expect(runtime.writeJson).not.toHaveBeenCalled();
+  it("keeps the saved Gateway list when a refresh request fails", async () => {
+    vi.mocked(gateway.callGateway)
+      .mockRejectedValueOnce(new Error("synthetic-private-refresh-error"))
+      .mockResolvedValueOnce({ models: [model] });
+    await list({ provider: "catalog-provider", json: true, refresh: true });
+    expect(vi.mocked(gateway.callGateway).mock.calls[1]?.[0].params).toEqual({
+      provider: "catalog-provider",
+      view: "all",
+      includeDetails: true,
+      preparedOnly: true,
+    });
+    expectModelRows([{ key: "catalog-provider/Reader" }], { count: 1 });
+    expect(runtime.error.mock.calls).toEqual([
+      [
+        "Model discovery did not finish. This list may be incomplete. Run openclaw models list again in a moment.",
+      ],
+    ]);
   });
+
+  it.each([false, true])(
+    "does not substitute local inventory after Gateway authorization fails (refresh=%s)",
+    async (refresh) => {
+      const failure = new Error("Gateway rejected authorization");
+      vi.mocked(gateway.callGateway).mockRejectedValue(failure);
+      await expect(list({ all: true, json: true, refresh })).rejects.toBe(failure);
+      expect(catalog.withPreparedModelCatalogOwner).not.toHaveBeenCalled();
+      expect(runtime.writeJson).not.toHaveBeenCalled();
+    },
+  );
 
   it("treats an explicit Gateway port as a selected target even without a local lock", async () => {
     await withEnvAsync({ OPENCLAW_GATEWAY_PORT: "19002" }, () =>
@@ -275,6 +298,7 @@ describe("models list published transport", () => {
     ];
     vi.mocked(gateway.callGateway).mockResolvedValue({
       models: [model],
+      pendingProviders: ["slow-provider"],
       refreshFailed: true,
       providerOutcomes: providerOutcomes.map((outcome) => ({
         ...outcome,
@@ -282,7 +306,7 @@ describe("models list published transport", () => {
       })),
     });
 
-    await list({ json: true });
+    await list({ json: true, refresh: true });
 
     expectModelRows([{ key: "catalog-provider/Reader", available: true }], {
       count: 1,
@@ -292,6 +316,7 @@ describe("models list published transport", () => {
     expect(errors).toEqual(
       expect.arrayContaining([
         expect.stringContaining("could not refresh all providers"),
+        "Model discovery did not finish for slow-provider. This list may be incomplete. Run openclaw models list again in a moment.",
         "Model discovery authentication was rejected for xai (profile work\\nnext). Open Models in the Control UI to check sign-in and catalog access, then run openclaw models list --refresh.",
         "Model discovery is unavailable for offline. Run openclaw models list --refresh; if it still fails, check the provider in Models in the Control UI.",
       ]),

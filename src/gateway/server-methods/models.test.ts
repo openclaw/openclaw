@@ -679,6 +679,28 @@ describe("models.list", () => {
     },
   );
 
+  it.each([
+    { clientCaps: ["model-catalog-refresh-wait"], expected: true },
+    { clientCaps: [], expected: undefined },
+  ])("refreshes with completion mode $expected for caps $clientCaps", async (testCase) => {
+    const loadGatewayModelCatalog = catalogLoader([EXPECTED_DEMO_IDENTITY]);
+    await listModels({
+      view: "all",
+      refresh: true,
+      clientCaps: testCase.clientCaps,
+      loadGatewayModelCatalog,
+    });
+    expect(loadGatewayModelCatalog).toHaveBeenCalledWith(
+      expect.objectContaining({ refreshFullCatalog: true }),
+    );
+    const waiting = expect.objectContaining({ waitForCatalogRefresh: true });
+    if (testCase.expected) {
+      expect(loadGatewayModelCatalog).toHaveBeenCalledWith(waiting);
+    } else {
+      expect(loadGatewayModelCatalog).not.toHaveBeenCalledWith(waiting);
+    }
+  });
+
   it("does not advertise a subscription route after deferred auth observes logout", async () => {
     await withoutOpenAIEnvAuth(async () => {
       const runtimeConfig = configForProviders({

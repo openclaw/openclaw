@@ -31,6 +31,7 @@ type LoadPublishedPreparedModelCatalogOwnerSnapshot = (params: {
   agentDir?: string;
   config: GatewayModelCatalogConfig;
   readOnly?: boolean;
+  waitForCatalogRefresh?: true;
   refreshFullCatalog?: LoadPreparedModelCatalogParams["refreshFullCatalog"];
   providerDiscoveryProviderIds?: readonly string[];
   workspaceDir?: string;
@@ -41,6 +42,7 @@ type LoadGatewayModelCatalogParams = {
   getConfig?: () => GatewayModelCatalogConfig;
   loadPublishedPreparedModelCatalogOwnerSnapshot?: LoadPublishedPreparedModelCatalogOwnerSnapshot;
   readOnly?: boolean;
+  waitForCatalogRefresh?: true;
   refreshFullCatalog?: LoadPreparedModelCatalogParams["refreshFullCatalog"];
   providerDiscoveryProviderIds?: readonly string[];
   workspaceDir?: string;
@@ -70,6 +72,7 @@ async function loadGatewayModelCatalogOwnerSnapshot(
     ...(params?.agentDir ? { agentDir: params.agentDir } : {}),
     config: (params?.getConfig ?? getRuntimeConfig)(),
     readOnly: params?.readOnly !== false,
+    ...(params?.waitForCatalogRefresh ? { waitForCatalogRefresh: true } : {}),
     ...(params?.refreshFullCatalog !== undefined
       ? { refreshFullCatalog: params.refreshFullCatalog }
       : {}),

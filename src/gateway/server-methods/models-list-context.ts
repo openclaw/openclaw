@@ -39,6 +39,7 @@ export type BuildModelsListResultParams = {
     ChatMetadataReadParams,
     "isCurrent" | "assertCurrent" | "withCurrent" | "beforeRequest"
   >;
+  waitForCatalogRefresh?: true;
   preparationAuthority?: CurrentReadAuthority;
   params: ModelsListParams;
   includeManualSelection?: boolean;

@@ -250,6 +250,23 @@ describe("prepared model catalog access", () => {
     await loadOwner({ readOnly: false, refreshFullCatalog: true });
     expect(loadFullModelCatalog).toHaveBeenLastCalledWith({ refresh: true });
 
+    await loadPublishedOwner({
+      readOnly: false,
+      refreshFullCatalog: true,
+      waitForCatalogRefresh: true,
+      providerDiscoveryProviderIds: ["demo"],
+    });
+    expect(mocks.refreshStaleCatalog).toHaveBeenLastCalledWith(snapshot, {
+      refresh: true,
+      wait: true,
+      providerIds: ["demo"],
+    });
+    expect(loadFullModelCatalog).toHaveBeenLastCalledWith({
+      refresh: true,
+      wait: true,
+      providerIds: ["demo"],
+    });
+
     mocks.getSnapshot.mockReturnValue(snapshot);
     expect(getCatalog({ readOnly: true })).toBe(configuredCatalog);
     expect(getCatalog()).toBe(configuredCatalog);

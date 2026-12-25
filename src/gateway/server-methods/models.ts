@@ -150,6 +150,13 @@ export const modelsHandlers: GatewayRequestHandlers = {
               (await buildModelsListResult({
                 source: { kind: "gateway", context },
                 ...listParams(),
+                ...(params.refresh &&
+                hasGatewayClientCap(
+                  client?.connect.caps,
+                  GATEWAY_CLIENT_CAPS.MODEL_CATALOG_REFRESH_WAIT,
+                )
+                  ? { waitForCatalogRefresh: true }
+                  : {}),
                 publicationScope: preparedScope,
               }));
             const runtimeOwnership =
