@@ -38,7 +38,7 @@ export class SessionTranscriptExportChangedError extends Error {
 
 export function openTranscriptExportInSlices<
   Snapshot extends DeferredTranscriptRows & { events: TranscriptEvent[] },
->(params: TranscriptExportSliceParams<Snapshot>) {
+>(params: TranscriptExportSliceParams<Snapshot>, isUnchanged = isSameTranscriptHistory) {
   const { sessionId, transaction, batchHead, projectEvent } = params;
   const first = transaction((database) => {
     const snapshot =
@@ -77,7 +77,7 @@ export function openTranscriptExportInSlices<
         return;
       }
       const next = transaction((database) =>
-        isSameTranscriptHistory(
+        isUnchanged(
           readTranscriptContextVersionInTransaction(database, sessionId),
           deferred.version,
         )
@@ -110,7 +110,7 @@ export function readTranscriptExportInSlices<
   if (params.projection === "reset-boundary") {
     return readWhole();
   }
-  const opened = openTranscriptExportInSlices(params);
+  const opened = openTranscriptExportInSlices(params, isSameTranscriptContextVersion);
   if (!opened) {
     return undefined;
   }
