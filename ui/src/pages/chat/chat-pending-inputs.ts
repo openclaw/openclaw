@@ -10,6 +10,7 @@ import type {
 import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { findChatSubmissionMessage } from "../../lib/chat/history-message-identity.ts";
+import { isRealUserInput } from "../../lib/chat/message-normalizer.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { resolveUiSelectedSessionAgentId } from "../../lib/sessions/session-key.ts";
@@ -265,6 +266,10 @@ export function createPendingInputView(
   return view;
 }
 
+export function isRevokedUserInput(input: ChatPendingInputsPage["items"][number]): boolean {
+  return input.endCause === "revoked" && isRealUserInput(input.message);
+}
+
 export function applyChatPendingInputs(
   state: ChatState,
   page: ChatPendingInputsPage | undefined,
@@ -277,7 +282,7 @@ export function applyChatPendingInputs(
   const ids = options.queriedRunIds ?? [];
   const runtime = loadPendingInputRuntime.peek();
   const update =
-    view && !view.ownOnly && runtime && view.page.items.some((row) => row.endCause === "revoked")
+    view && !view.ownOnly && runtime && view.page.items.some(isRevokedUserInput)
       ? runtime.preparePendingInputPage(state, view, { page, receipts: options.receipts }, ids)
       : { page, receipts: options.receipts };
   if (!update) {
