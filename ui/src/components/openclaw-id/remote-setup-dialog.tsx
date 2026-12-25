@@ -116,6 +116,19 @@ function connecting({ status }: OpenClawIdStatusResult) {
   }
 }
 
+function progressKey({ upgrade, status, link, pendingSetup }: OpenClawIdStatusResult) {
+  return JSON.stringify([
+    upgrade?.state,
+    upgrade?.reason,
+    status.state,
+    status.reason,
+    status.tunnel?.state,
+    status.tunnel?.relayOnline,
+    link.linked,
+    pendingSetup?.bindingDigest,
+  ]);
+}
+
 function isPreparation(status: OpenClawIdStatusResult) {
   return status.upgrade?.state === "preparing" || status.upgrade?.state === "confirmed";
 }
@@ -295,6 +308,7 @@ export function showRemoteSetupDialog(options: Options) {
       let checks = 0;
       let checking = false;
       let actions = 0;
+      let lastProgress = "";
       const signInExpired = () => account.exp * 1000 <= Date.now() + 60_000;
       const kitDetails = createMemo(() => {
         const value = prepared();
@@ -409,6 +423,7 @@ export function showRemoteSetupDialog(options: Options) {
           await changes(next);
           return;
         }
+        lastProgress = progressKey(next);
         setStatus(next);
         setMessage(next.upgrade?.reason ?? "");
         const state = next.upgrade?.state;
@@ -515,6 +530,7 @@ export function showRemoteSetupDialog(options: Options) {
           } else if (step() === "people") {
             setMessage(t("openclawId.remoteDismissError"));
           } else if (switching || step() === "progress") {
+            lastProgress = "";
             setStalled(true);
             setStep("progress");
             setMessage(t("openclawId.remoteUnknown"));
@@ -909,10 +925,16 @@ export function showRemoteSetupDialog(options: Options) {
         checks++;
         const action = actions;
         const read = readStatus();
-        await read.catch(() => undefined);
+        const next = await read.catch(() => undefined);
         checking = false;
+        if (stalled()) {
+          if (!next || progressKey(next) === lastProgress) {
+            return;
+          }
+          checks = 0;
+        }
         if (action === actions && step() === "progress") {
-          await run(() => read.then((next) => reconcile(next, true)));
+          await run(() => read.then((latest) => reconcile(latest, true)));
         }
       };
       useVisiblePoll(PROGRESS_CHECK_MS, () => void checkProgress(), {
@@ -952,7 +974,6 @@ export function showRemoteSetupDialog(options: Options) {
         const events = gateway.subscribeEvents(onEvent);
         const stopFocus = listen(window, "focus", () => {
           if (!local()) {
-            checks = 0;
             update();
           }
         });

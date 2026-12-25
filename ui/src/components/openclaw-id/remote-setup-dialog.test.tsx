@@ -344,15 +344,18 @@ it("clears the interruption when the preparation is already gone", async () => {
 });
 it("explains a refused cancellation and follows the Gateway into switching", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-  const { request } = open(upgrade("preparing"), upgrade("switching"));
+  const { request, h } = open(upgrade("preparing"), upgrade("switching"));
   request
     .mockRejectedValueOnce(refusal("setup_refused"))
+    .mockResolvedValueOnce(upgrade("confirmed"))
     .mockResolvedValueOnce(upgrade("confirmed"));
   await click("Sign in to cancel");
   await shows("Cancel setup in the original tab");
   expect(document.body.textContent).not.toContain("Private server diagnostic");
+  h.emitEvent("openclawId.people.changed", {});
   await vi.advanceTimersByTimeAsync(4_000);
   await shows("Cancel setup in the original tab");
+  expect(request).toHaveBeenCalledTimes(3);
   request.mockRejectedValueOnce(refusal("setup_refused"));
   await click("Sign in to cancel");
   await shows("Switching remote access");
@@ -910,15 +913,18 @@ it("shows a start as progress and moves to ready by itself", async () => {
 
 it("offers Refresh once a start takes too long", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-  const { request } = open(startingStatus, startingStatus);
+  const remote = { ...startingStatus, channel: null, remoteAccessSetup: "personal_admin" } as const;
+  const { request } = open(remote, remote);
   await shows("Starting remote access");
   await vi.advanceTimersByTimeAsync(90_000);
   await waitForSolid(() =>
     expect(document.querySelector('[role="alert"]')?.textContent).toContain("isn’t ready yet"),
   );
   const reads = request.mock.calls.length;
+  window.dispatchEvent(new Event("focus"));
   await vi.advanceTimersByTimeAsync(10_000);
-  expect(request).toHaveBeenCalledTimes(reads);
+  expect(request).toHaveBeenCalledTimes(reads + 1);
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain("isn’t ready yet");
   await click("Refresh");
   await waitForSolid(() => expect(document.querySelector('[role="alert"]')).toBeNull());
   expect(refreshButton()).toBeUndefined();
