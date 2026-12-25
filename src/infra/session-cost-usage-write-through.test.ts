@@ -7,9 +7,13 @@ import {
 import { readTranscriptEventRows } from "../config/sessions/session-accessor.sqlite-read.js";
 import { replaceTranscriptSuffixEventsSync } from "../config/sessions/session-accessor.sqlite-transcript-suffix-write.js";
 import { rewriteTranscriptEventRowsExact } from "../config/sessions/session-accessor.sqlite-transcript-write.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { usageMessage } from "../gateway/server-methods/usage.test-support.js";
+import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db-lifecycle.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { refreshCostUsageCacheForAgent } from "./session-cost-usage-aggregation.js";
+import * as usageCache from "./session-cost-usage-cache.sqlite.js";
 import { discoverAllSessions, loadSessionCostSummary } from "./session-cost-usage.js";
 
 const SOURCE = `SELECT s.applied_seq,
@@ -29,15 +33,41 @@ const SOURCE = `SELECT s.applied_seq,
         ORDER BY quarter_time, provider, model)) AS models
   FROM session_usage_sources s WHERE s.session_id = ?`;
 
-async function withUsageSession(
-  run: (session: {
-    turn: (tokens: number, cost: number, status?: "partial" | "unavailable") => Promise<void>;
-    refresh: () => Promise<{ totalTokens: number; totalCost: number; latencyCount: number }>;
-    source: () => { applied_seq: number; max_seq: number; totals: Record<string, number> };
-    db: ReturnType<typeof openOpenClawAgentDatabase>["db"];
-    scope: { agentId: string; sessionKey: string; sessionId: string; storePath: string };
-  }) => Promise<void>,
-) {
+const model = (id: string, input: number, output: number) => ({
+  id,
+  name: id,
+  cost: { input, output, cacheRead: 0, cacheWrite: 0 },
+  reasoning: false,
+  input: ["text" as const],
+  maxTokens: 8192,
+});
+const config = {
+  models: {
+    providers: {
+      fixture: {
+        baseUrl: "https://pricing.invalid",
+        models: [model("priced", 1.1, 3.3), model("free", 0, 0)],
+      },
+    },
+  },
+} satisfies OpenClawConfig;
+
+type UsageSession = {
+  turn: (
+    tokens: number,
+    cost: number,
+    reply?: { status?: "partial" | "unavailable"; model?: string },
+  ) => Promise<void>;
+  refreshAgent: () => Promise<unknown>;
+  rows: () => unknown[];
+  recount: () => Promise<unknown[]>;
+  refresh: () => Promise<{ totalTokens: number; totalCost: number; latencyCount: number }>;
+  source: () => { applied_seq: number; max_seq: number; totals: Record<string, number> };
+  db: ReturnType<typeof openOpenClawAgentDatabase>["db"];
+  scope: { agentId: string; sessionKey: string; sessionId: string; storePath: string };
+};
+
+async function withUsageSession(run: (session: UsageSession) => Promise<void>) {
   await withOpenClawTestState({ label: "usage-write-through" }, async (state) => {
     const agentId = "main";
     const sessionId = "write-through";
@@ -47,13 +77,15 @@ async function withUsageSession(
       sessionId,
       storePath: path.join(state.sessionsDir(agentId), "sessions.json"),
     };
-    let now = Date.now() - 3_600_000;
+    const quarterMs = 15 * 60_000;
+    let now = Math.floor((Date.now() - 3_600_000) / quarterMs) * quarterMs;
     await upsertSessionEntryCore(scope, { sessionId, updatedAt: now });
-    const turn = async (tokens: number, cost: number, status?: "partial" | "unavailable") => {
+    const turn: UsageSession["turn"] = async (tokens, cost, options) => {
       now += 60_000;
       const reply = usageMessage(tokens, now + 1_500, cost, 2);
-      if (status) {
-        reply.usage.cost.status = status;
+      reply.model = options?.model ?? reply.model;
+      if (options?.status) {
+        reply.usage.cost.status = options.status;
       }
       await persistSessionTranscriptTurn(scope, {
         cwd: state.workspaceDir,
@@ -70,7 +102,7 @@ async function withUsageSession(
         agentId,
         sessionId,
         sessionFile: file!.sessionFile,
-        config: {},
+        config,
       });
       return {
         totalTokens: summary!.totalTokens,
@@ -87,7 +119,22 @@ async function withUsageSession(
       };
       return { ...row, totals: JSON.parse(row.totals) as Record<string, number> };
     };
-    await run({ turn, refresh, source, db, scope });
+    const refreshAgent = () => refreshCostUsageCacheForAgent({ config, agentId });
+    const rows = () =>
+      ["quarters", "models", "tools"].flatMap((table) =>
+        openOpenClawAgentDatabase({ agentId })
+          .db.prepare(`SELECT * FROM session_usage_${table} ORDER BY 1, 2, 3, 4`)
+          .all()
+          .map(({ latency_p95: _onlyScans, ...row }) => row),
+      );
+    const recount = async () => {
+      openOpenClawAgentDatabase({ agentId }).db.exec(
+        "UPDATE session_usage_sources SET applied_seq = NULL",
+      );
+      await refreshAgent();
+      return rows();
+    };
+    await run({ turn, refresh, refreshAgent, source, rows, recount, db, scope });
   });
 }
 
@@ -147,6 +194,152 @@ it("counts each turn once in its append transaction and keeps those rows through
       latencyCount: 3,
     });
     expect(source()).toEqual(written);
+  });
+});
+
+const priced = { model: "priced" };
+const free = { model: "free" };
+
+it.each<{ replies: string; turns: Array<Parameters<UsageSession["turn"]>>; reread?: true }>([
+  {
+    replies: "with recorded costs",
+    turns: [
+      [200, 0.02],
+      [300, 0.03],
+    ],
+  },
+  {
+    replies: "without recorded costs",
+    turns: [
+      [70_001, 0, priced],
+      [90_001, 0, priced],
+    ],
+  },
+  {
+    replies: "on a zero-priced model",
+    turns: [
+      [200, 0, free],
+      [300, 0, free],
+    ],
+  },
+  {
+    replies: "on a model without a price",
+    turns: [
+      [200, 0],
+      [300, 0],
+    ],
+  },
+  {
+    replies: "that start recording costs",
+    turns: [
+      [70_001, 0, priced],
+      [300, 0.03],
+    ],
+    reread: true,
+  },
+])("matches a full recount after new replies $replies", async ({ turns, reread }) => {
+  await withUsageSession(async ({ turn, refreshAgent, rows, recount, db, scope }) => {
+    await turn(100, 0.01);
+    await refreshAgent();
+    const [oldest] = readTranscriptEventRows({ db }, scope.sessionId);
+    const setOldest = (eventJson: string) =>
+      db
+        .prepare(
+          "UPDATE transcript_events SET event_json = ?, event_zstd = NULL WHERE session_id = ? AND seq = ?",
+        )
+        .run(eventJson, scope.sessionId, oldest!.seq);
+    const readGeneration = () =>
+      (
+        db
+          .prepare("SELECT generation FROM transcript_rewrite_watermarks WHERE session_id = ?")
+          .get(scope.sessionId) as { generation: string }
+      ).generation;
+    const facts = () => {
+      const { rollup_facts: stored } = db
+        .prepare("SELECT rollup_facts FROM session_usage_sources")
+        .get() as { rollup_facts: string };
+      const { checkpoint, lastUserTimestamp, pricingFingerprint } = JSON.parse(stored) as Record<
+        string,
+        unknown
+      >;
+      return { checkpoint, lastUserTimestamp, pricingFingerprint };
+    };
+    for (const [index, reply] of turns.entries()) {
+      await turn(...reply);
+      const prompt = readTranscriptEventRows({ db }, scope.sessionId).findLast(
+        (row) => JSON.parse(row.eventJson).message?.role === "user",
+      )!;
+      const event = JSON.parse(prompt.eventJson);
+      Object.assign(
+        event.message,
+        index === 0
+          ? { content: "prepared question" }
+          : { __openclaw: { steerTargetRunId: "run" } },
+      );
+      await rewriteTranscriptEventRowsExact(scope, {
+        expectedGeneration: readGeneration(),
+        rows: [{ event, expectedEventJson: prompt.eventJson, seq: prompt.seq }],
+      });
+    }
+    if (!reread) {
+      setOldest("unreadable");
+    }
+
+    await refreshAgent();
+
+    const [refreshed, resumed] = [rows(), facts()];
+    setOldest(oldest!.eventJson);
+    expect(refreshed).toEqual(await recount());
+    expect(resumed).toEqual(facts());
+  });
+});
+
+it("counts every reply once when another lands while a refresh is writing", async () => {
+  await withUsageSession(async ({ turn, refreshAgent, rows, recount }) => {
+    await turn(100, 0.01);
+    await refreshAgent();
+    await turn(70_001, 0, priced);
+    const prepare = usageCache.prepareSessionCostUsageRefreshLock;
+    const spy = vi
+      .spyOn(usageCache, "prepareSessionCostUsageRefreshLock")
+      .mockImplementationOnce(async (...args) => {
+        const lock = await prepare(...args);
+        return {
+          ...lock,
+          writeRollup: async (...write) => {
+            await turn(90_001, 0, priced);
+            return lock.writeRollup(...write);
+          },
+        };
+      });
+    try {
+      await refreshAgent();
+    } finally {
+      spy.mockRestore();
+    }
+    const refreshed = rows();
+    expect(refreshed).toEqual(await recount());
+  });
+});
+
+it("counts every reply once when a refresh stops partway and OpenClaw restarts", async () => {
+  await withUsageSession(async ({ turn, refreshAgent, rows, recount, db }) => {
+    await turn(100, 0.01);
+    await refreshAgent();
+    await turn(70_001, 0, priced);
+    const appended = rows();
+    db.exec(`CREATE TRIGGER usage_refresh_failure BEFORE INSERT ON session_usage_models
+      BEGIN SELECT RAISE(ABORT, 'usage test failure'); END`);
+    await expect(refreshAgent()).rejects.toThrow("usage test failure");
+    db.exec("DROP TRIGGER usage_refresh_failure");
+    expect(rows()).toEqual(appended);
+
+    await closeOpenClawAgentDatabasesAsync();
+    await turn(90_001, 0, priced);
+    await refreshAgent();
+    await refreshAgent();
+    const refreshed = rows();
+    expect(refreshed).toEqual(await recount());
   });
 });
 
@@ -252,7 +445,8 @@ it("keeps a source current across an in-place rewrite that leaves counted usage 
     await refresh();
     expect(source()).toEqual(carried);
 
-    const reply = readTranscriptEventRows({ db }, scope.sessionId).findLast(
+    await turn(400, 0.04);
+    const reply = readTranscriptEventRows({ db }, scope.sessionId).find(
       (row) => JSON.parse(row.eventJson).message?.role === "assistant",
     )!;
     const previous = sourceGeneration();
@@ -262,7 +456,7 @@ it("keeps a source current across an in-place rewrite that leaves counted usage 
     });
     expect(sourceGeneration()).toBe(previous);
     await refresh();
-    expect(source().totals).toMatchObject({ tokens: 601 });
+    expect(source().totals).toMatchObject({ tokens: 1_001 });
   });
 });
 
@@ -270,8 +464,8 @@ it("counts partial and unavailable turn costs as missing, exactly as a recount d
   await withUsageSession(async ({ turn, refresh, source, db, scope }) => {
     await turn(100, 0.01);
     await refresh();
-    await turn(200, 0.02, "partial");
-    await turn(300, 0, "unavailable");
+    await turn(200, 0.02, { status: "partial" });
+    await turn(300, 0, { status: "unavailable" });
     const written = source();
     expect(written.applied_seq).toBe(written.max_seq);
     expect(written.totals).toMatchObject({ tokens: 600, cost: 0.03, missing: 2 });

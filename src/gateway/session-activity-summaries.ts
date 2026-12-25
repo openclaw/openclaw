@@ -3,6 +3,7 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { SessionActivitySummary as ActivitySummaryView } from "../../packages/gateway-protocol/src/schema/sessions-activity-summary.js";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { isDefinitiveRunLifecycle } from "../agents/agent-run-terminal-outcome.js";
+import { resolveAgentEntry } from "../agents/agent-scope-config.js";
 import { resolveModelFallbackError } from "../agents/failover-error.js";
 import { findErrorProperty } from "../agents/failover/error.js";
 import {
@@ -81,7 +82,7 @@ const MAX_RETRIES = 3;
 const RETRY_BACKOFF = { initialMs: 30_000, maxMs: RETRY_MS, factor: 2, jitter: 0.2 };
 const MAX_CALLS_PER_HOUR = 40;
 const HOUR_MS = 3_600_000;
-const MODEL_TIMEOUT_MS = 20_000;
+const DEFAULT_RECAP_TIMEOUT_SECONDS = 20;
 const OMISSION_NOTICE = "(Some oversized messages were omitted.)";
 
 type RecapTarget = { agentId: string; sessionKey: string; sessionId: string; storePath: string };
@@ -402,9 +403,13 @@ export function createSessionActivitySummaries(deps: {
       };
       publish(state, "updating");
       if (work) {
+        const timeoutMs =
+          (resolveAgentEntry(cfg, state.agentId)?.activityRecapTimeoutSeconds ??
+            cfg.agents?.defaults?.activityRecapTimeoutSeconds ??
+            DEFAULT_RECAP_TIMEOUT_SECONDS) * 1_000;
         const timer = setTimeout(
           () => controller.abort(new Error("Activity recap timed out")),
-          MODEL_TIMEOUT_MS,
+          timeoutMs,
         );
         try {
           const assertRequestCurrent = () => {
@@ -450,7 +455,7 @@ export function createSessionActivitySummaries(deps: {
                 messages: notes,
                 omittedContent: omitted,
               }),
-              timeoutMs: MODEL_TIMEOUT_MS,
+              timeoutMs,
               abortSignal: controller.signal,
               assertCurrent: assertRequestCurrent,
               answerTokenBudget: 240,

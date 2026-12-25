@@ -97,9 +97,10 @@ export function registerSetupCommand(program: Command): void {
           new Set(["explainError", "json"]),
         );
         if (unsupported.length > 0) {
-          throw new Error(
-            "--explain-error cannot be combined with: " + unsupported.join(", ") + ".",
-          );
+          const { rejectOnboardingOption } = await import("../../commands/onboard-options.js");
+          const message = `--explain-error cannot be combined with: ${unsupported.join(", ")}.`;
+          rejectOnboardingOption({ json: options.json === true }, defaultRuntime, message);
+          return;
         }
         const { explainSystemAgentError } = await import("../../system-agent/error-explanation.js");
         const reply = explainSystemAgentError(options.explainError);

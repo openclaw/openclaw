@@ -6,6 +6,7 @@ import { buildCurrentInboundPrompt } from "../../agents/embedded-agent-runner/ru
 import * as gitCoauthorPrompt from "../../agents/git-coauthor-prompt.js";
 import { MESSAGE_TOOL_ONLY_DELIVERY_HINT } from "../../plugin-sdk/message-tool-delivery-hints.js";
 import * as userPreferences from "../../state/user-preferences.js";
+import { createChannelCommandSource, projectChannelCommandText } from "../command-source.js";
 import { bindRequesterProfile } from "../requester-profile.js";
 import { parseSoftResetCommand } from "./commands-reset-mode.js";
 import type { prepareReplyRunContext, PreparedReplyRunContext } from "./get-reply-run-context.js";
@@ -369,6 +370,53 @@ it.each(["message_tool_only", "automatic"] as const)(
   },
 );
 
+it.each([
+  ["<@U2> (Mira) are you there?", "<@U2> (Mira)"],
+  ["Hi @mira, are you there?", "@mira"],
+])("keeps the addressee in an observed room message: %s", async (text, mention) => {
+  const start = text.indexOf(mention);
+  const commandSource = createChannelCommandSource(text, [{ start, end: start + mention.length }]);
+  const ctx = context(text, {
+    ChatType: "group",
+    InboundEventKind: "room_event",
+    MessageSid: "12",
+    SenderName: "Pip",
+    RawBody: `${text}\n[Forwarded message]`,
+    CommandBody: projectChannelCommandText(commandSource).trim(),
+    ChannelContext: { chat: { commandSource } },
+  });
+  const line = `#12 Pip: ${text}`;
+  expect(await envelopeFor(ctx)).toMatchObject({
+    prefixedCommandBody: line,
+    queuedBody: line,
+    transcriptCommandBody: line,
+  });
+});
+
+it.each([
+  ["later group round", "Original question", "Lumi: Take the north path.", true],
+  ["mention-only caption", "@mira", "@mira\n\nFile: Take the north path.", false],
+] as const)("keeps the prepared room body for a %s", async (_, text, prepared, suppressed) => {
+  const commandSource = createChannelCommandSource(
+    text,
+    suppressed ? [] : [{ start: 0, end: text.length }],
+  );
+  const ctx = context(prepared, {
+    ChatType: "group",
+    InboundEventKind: "room_event",
+    BodyForAgent: prepared,
+    CommandInterpretationSuppressed: suppressed,
+    CommandBody: projectChannelCommandText(commandSource).trim(),
+    ChannelContext: { chat: { commandSource } },
+  });
+  expect(ctx.commandText).toBe("");
+  expect(await envelopeFor(ctx)).toMatchObject({
+    prefixedCommandBody: prepared,
+    queuedBody: prepared,
+    transcriptCommandBody: prepared,
+  });
+});
+
 it("keeps completed audio transcripts in room-event bodies", async () => {
   const transcript = "turn left at the next light";
   const agentText = `[Audio]\nTranscript:\n${transcript}`;
@@ -377,6 +425,7 @@ it("keeps completed audio transcripts in room-event bodies", async () => {
     BodyForAgent: agentText,
     RawBody: transportEnvelope,
     CommandBody: transportEnvelope,
+    ChannelContext: { chat: { commandSource: createChannelCommandSource("voice caption") } },
     Transcript: transcript,
     MediaUnderstanding: [
       {

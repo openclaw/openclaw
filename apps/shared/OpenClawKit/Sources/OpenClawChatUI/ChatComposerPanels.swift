@@ -14,9 +14,6 @@ struct ChatComposerPanelBridge: ViewModifier {
                 space.map { proxy.frame(in: .named($0)) }
             } action: { self.panels?.composerFrame = $0 }
             .onDisappear { self.panels?.composerFrame = nil }
-            .onChange(of: self.composer.focusedEditor) { _, editor in
-                if let editor { self.panels?.editor = editor }
-            }
             .onChange(of: self.composer.isFocused) { _, focused in
                 if focused { self.panels?.dismiss() }
             }
@@ -83,6 +80,13 @@ final class ChatComposerPanelController {
     /// The model sheet opens with Provider accounts pushed; it holds until the sheet is gone.
     private(set) var opensAccounts = false
     private var returnsFocus = false
+
+    func focusRestoredDraft() {
+        guard let editor, editor.isEditable, editor.becomeFirstResponder() else { return }
+        let end = editor.endOfDocument
+        editor.selectedTextRange = editor.textRange(from: end, to: end)
+        editor.scrollRangeToVisible(editor.selectedRange)
+    }
 
     func toggle(_ panel: ChatComposerPanel, composerFocused: Bool) {
         guard self.panel != panel else {
