@@ -322,6 +322,17 @@ function flushBootRecord(): void {
       removeOwnedBootRecord(record.scope, bootRecordOwner(record));
     } else if (storage) {
       storage.setItem(key, json);
+      const ordinaryKey = bootRecordKey(record.scope);
+      const earlier =
+        record.authMethod === "token"
+          ? parseBootRecord(storage.getItem(ordinaryKey), record.scope)
+          : null;
+      if (
+        earlier?.authMethod === "token" &&
+        !sameBootRecordOwner(bootRecordOwner(earlier), bootRecordOwner(record))
+      ) {
+        storage.removeItem(ordinaryKey);
+      }
       notifyBootRecordChange({ scope: record.scope, replacement: bootRecordOwner(record) });
     }
   } catch {
@@ -351,16 +362,15 @@ if (
       token ? -TOKEN_SIGN_IN_SUFFIX.length : undefined,
     );
     const previous = parseBootRecord(event.oldValue, scope);
-    const ownEarlierRecordEnded =
-      event.newValue === null
-        ? !previous || previous.authMethod === "token"
-        : previous?.authMethod === "token" &&
-          !getSafeLocalStorage()?.getItem(bootRecordKey(scope, "token"));
+    const ownEarlierRecordReplaced =
+      tabUsesToken &&
+      previous?.authMethod === "token" &&
+      !getSafeLocalStorage()?.getItem(bootRecordKey(scope, "token"));
     if (
-      token !== undefined &&
+      event.newValue !== null &&
       tabUsesToken !== undefined &&
       token !== tabUsesToken &&
-      !(tabUsesToken && ownEarlierRecordEnded)
+      !ownEarlierRecordReplaced
     ) {
       return;
     }
