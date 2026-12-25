@@ -545,11 +545,7 @@ export async function finalizeSessionEntryMaintenancePlansAfterWriterReleaseBest
       break;
     }
     let archivedTranscripts: SessionLifecycleArchivedTranscript[];
-    let removalOutcomes: Array<
-      Pick<SessionEntryMaintenancePlan["entryRemovals"][number], "sessionKey" | "maintenanceReason">
-    > = [];
-    let changedEntryRemovals: typeof removalOutcomes;
-    let committedEntryRemovals: typeof removalOutcomes;
+    let changedEntryRemovals: string[] = [];
     let mcp: ReturnType<typeof captureMaintenanceMcpRetirement>;
     try {
       const materializedPlans = await withSqliteTranscriptArchiveSession(
@@ -562,7 +558,7 @@ export async function finalizeSessionEntryMaintenancePlansAfterWriterReleaseBest
       if (!isCurrent()) {
         break;
       }
-      const result = await withSqliteSessionDeletions(
+      archivedTranscripts = await withSqliteSessionDeletions(
         scope,
         batch.entryRemovals.flatMap(({ expectedEntry: entry, sessionKey }) =>
           entry ? [{ entry, sessionKey }] : [],
@@ -575,7 +571,7 @@ export async function finalizeSessionEntryMaintenancePlansAfterWriterReleaseBest
               throw new Error("SQLite automatic maintenance owner retired");
             }
           };
-          removalOutcomes = batch.entryRemovals.map(({ sessionKey, maintenanceReason }) => ({
+          const removalOutcomes = batch.entryRemovals.map(({ sessionKey, maintenanceReason }) => ({
             sessionKey,
             maintenanceReason,
           }));
@@ -587,27 +583,40 @@ export async function finalizeSessionEntryMaintenancePlansAfterWriterReleaseBest
             entries: batch.entryRemovals,
             materializedPlans,
           });
-          return options.retainedExecution
-            ? finalizeSessionMaintenanceInWorker(
+          const result = options.retainedExecution
+            ? await finalizeSessionMaintenanceInWorker(
                 plan,
                 options.retainedExecution,
                 assertCommitAllowed,
                 options.readCustody,
                 mcp?.record,
               )
-            : runSqliteSessionReclamation({
+            : await runSqliteSessionReclamation({
                 diagnostics: { kind: "maintenance-finalize" },
                 onMaintenanceMcpCommit: mcp?.record,
                 assertCommitAllowed,
                 plan,
               });
+          const committedIndices = new Set(result.value.committedEntryIndices);
+          changedEntryRemovals = removalOutcomes.flatMap(({ sessionKey }, index) =>
+            committedIndices.has(index) ? [] : [sessionKey],
+          );
+          const committedEntryRemovals = result.value.committedEntryIndices.map((index) =>
+            expectDefined(removalOutcomes[index], "Missing committed maintenance entry"),
+          );
+          deletedEntries +=
+            batch.workItems - (batch.entryRemovals.length - committedEntryRemovals.length);
+          for (const removal of committedEntryRemovals) {
+            if (removal.maintenanceReason === "model-run-pruned") {
+              committedCounts.modelRunPruned += 1;
+            } else if (removal.maintenanceReason === "pruned") {
+              committedCounts.pruned += 1;
+            } else if (removal.maintenanceReason === "capped") {
+              committedCounts.capped += 1;
+            }
+          }
+          return result.value.archivedTranscripts;
         },
-      );
-      archivedTranscripts = result.value.archivedTranscripts;
-      const committedIndices = new Set(result.value.committedEntryIndices);
-      changedEntryRemovals = removalOutcomes.filter((_, index) => !committedIndices.has(index));
-      committedEntryRemovals = result.value.committedEntryIndices.map((index) =>
-        expectDefined(removalOutcomes[index], "Missing committed maintenance entry"),
       );
     } catch (error) {
       recordFailure("SQLite session maintenance cleanup failed", error, batch.stateDeletePlans);
@@ -626,20 +635,9 @@ export async function finalizeSessionEntryMaintenancePlansAfterWriterReleaseBest
         {
           agentId: scope.agentId,
           path: scope.path,
-          sessionKeys: changedEntryRemovals.map((removal) => removal.sessionKey),
+          sessionKeys: changedEntryRemovals,
         },
       );
-    }
-    deletedEntries +=
-      batch.workItems - (batch.entryRemovals.length - committedEntryRemovals.length);
-    for (const removal of committedEntryRemovals) {
-      if (removal.maintenanceReason === "model-run-pruned") {
-        committedCounts.modelRunPruned += 1;
-      } else if (removal.maintenanceReason === "pruned") {
-        committedCounts.pruned += 1;
-      } else if (removal.maintenanceReason === "capped") {
-        committedCounts.capped += 1;
-      }
     }
     try {
       publishedTranscripts.push(

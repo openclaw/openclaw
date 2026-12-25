@@ -8,6 +8,7 @@ import {
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
 import { beginSessionEffect } from "../../sessions/session-controller.lifecycle.js";
+import * as receipts from "../../state/github-personal-publication-lifecycle.js";
 import { registerOpenClawAgentDatabaseAsyncResource } from "../../state/openclaw-agent-db-resources.js";
 import {
   closeOpenClawAgentDatabasesAsync,
@@ -173,6 +174,24 @@ it.each(["age", "count"] as const)(
     });
   },
 );
+
+it("counts committed removals when receipt settlement fails", async () => {
+  await withOpenClawTestState({}, async (state) => {
+    const run = await configuredCleanup(state, { mode: "warn", pruneAfter: "30d" });
+    const scope = sessionScope(path.join(state.sessionsDir(), "sessions.json"), "hook:stale");
+    replaceSessionEntrySync(scope, { sessionId: "stale", updatedAt: Date.now() - 31 * 86400000 });
+    vi.spyOn(receipts, "preparePersonalGitHubSessionReceiptDeletion").mockResolvedValue(
+      async () => {
+        throw new Error("receipt write failed");
+      },
+    );
+    const result = await run();
+    expect(loadSessionEntry(scope)).toBeUndefined();
+    expect(result.failure?.message).toContain("receipt write failed");
+    expect(result.failure?.summary).toMatchObject({ beforeCount: 1, afterCount: 0, pruned: 1 });
+    expect(result.failure?.message).toContain("1 of 1");
+  });
+});
 
 it.each(["delete", "publish"] as const)(
   "reports the final outcome across maintenance batches after a %s failure",

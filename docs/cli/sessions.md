@@ -310,10 +310,11 @@ holds the state directory.
 
 Cleanup exits nonzero on failure. If cleanup fails during finalization, `--json`
 returns completed stores in `stores` and the cause in `partialError.message`.
-Read `partialError.summary` for the incomplete store's confirmed counts, including
-`pruned` and `capped`. It has no `applied` flag. A failure before the first store
-commits can exit without a cleanup summary. A successful run with nothing to
-remove still reports `applied: true`.
+Check for `partialError.summary` before reading `pruned` and `capped`. When
+available, it gives confirmed counts for the incomplete store without an `applied`
+flag. Some errors, including a failed artifact sweep, can leave that summary
+unavailable even after changes commit. An early failure can exit without a
+cleanup report. A successful run with nothing to remove still reports `applied: true`.
 
 If usage stays above the target after cleanup, check file permissions and retry.
 Files that could not be deleted are not counted as freed.
