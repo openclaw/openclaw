@@ -114,7 +114,7 @@ export async function capturePostgresBackupInWorker(params: {
   assertCurrent: () => void;
   gitIdentity?: GitBackupIdentity;
   carrier?: "postgres-schema";
-  prune?: { directoryPrefix: string; captureId: string };
+  prune?: Parameters<typeof capturePostgresSchema>[0]["prune"];
 }): Promise<PostgresExportEnvelope> {
   params.assertCurrent();
   await fs.mkdir(params.directory, { mode: 0o700 });

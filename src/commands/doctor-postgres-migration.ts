@@ -44,7 +44,7 @@ async function selectExpiredServerCaptures(params: {
   newest: string;
   config: Parameters<typeof verifyPostgresCaptureRows>[0];
   storeId: string;
-  retained: Map<string, string>;
+  retained: Map<string, { schema: string; update: boolean }>;
   retention: DoctorPostgresRetention;
   signal?: AbortSignal;
   warn: (target: string, error: unknown) => void;
@@ -63,7 +63,7 @@ async function selectExpiredServerCaptures(params: {
     if (
       original.schema !== first.schema ||
       original.source.storeId !== storeId ||
-      params.retained.get(first.directory) !== first.schema
+      params.retained.get(first.directory)?.schema !== first.schema
     ) {
       throw new Error("The protected original recovery capture changed.");
     }
@@ -76,6 +76,7 @@ async function selectExpiredServerCaptures(params: {
     const directory = path.join(folder, entry.name);
     if (
       protectedNames.has(entry.name) ||
+      params.retained.get(directory)?.update ||
       classifyDoctorMigrationBackupPath(sourcePath, directory) !== "postgres"
     ) {
       continue;
@@ -102,7 +103,7 @@ async function selectExpiredServerCaptures(params: {
       if (
         !verified.schema ||
         verified.source.storeId !== storeId ||
-        params.retained.get(directory) !== verified.schema
+        params.retained.get(directory)?.schema !== verified.schema
       ) {
         throw new Error(
           "The marked PostgreSQL recovery schema is missing or does not match this capture.",
@@ -216,7 +217,7 @@ export async function backupDoctorPostgresMigration(
   };
   const retained =
     retention && limits && (limits.maxEntries !== undefined || limits.maxAgeDays !== undefined)
-      ? new Map<string, string>()
+      ? new Map<string, { schema: string; update: boolean }>()
       : undefined;
   const prune = async (selected?: ReadonlyMap<string, string>) => {
     const protectedCopies = retention?.protectedCopies.get(anchor.storeId);
@@ -245,7 +246,10 @@ export async function backupDoctorPostgresMigration(
     directory,
     profile: "exact",
     ...(input.serverRecoveryCaptures
-      ? { carrier: "postgres-schema" as const, prune: { directoryPrefix: prefix, captureId } }
+      ? {
+          carrier: "postgres-schema" as const,
+          prune: { directoryPrefix: prefix, captureId, update },
+        }
       : {}),
     config,
     assertCurrent: () => maintenance.assertAdmission(),

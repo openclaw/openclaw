@@ -560,10 +560,11 @@ async function referenceCatalog(
   endpoint: Extract<Endpoint, { engine: "postgres" }>,
   descriptor: PortDescriptor,
   source?: Extract<Endpoint, { engine: "postgres" }>,
+  locked = false,
 ) {
   const sourcePostData = source && (await descriptor.postgresSourcePostData?.(source));
   const reference = { ...endpoint, namespace: `port_verify_${randomUUID().replaceAll("-", "")}` };
-  await endpoint.db.query("BEGIN");
+  await endpoint.db.query(locked ? "SAVEPOINT port_reference" : "BEGIN");
   try {
     await endpoint.db.query(
       `CREATE SCHEMA ${quote(reference.namespace)}; SET LOCAL search_path = ${quote(reference.namespace)}`,
@@ -584,7 +585,11 @@ async function referenceCatalog(
     }
     return { base, source: undefined };
   } finally {
-    await endpoint.db.query("ROLLBACK");
+    await endpoint.db.query(
+      locked
+        ? "ROLLBACK TO SAVEPOINT port_reference; RELEASE SAVEPOINT port_reference"
+        : "ROLLBACK",
+    );
   }
 }
 
@@ -614,16 +619,20 @@ export async function inspectDatabasePort(
   storeId?: string,
   verifyDefinitions = false,
   legacyDigest = false,
+  transaction?: "locked-postgres",
 ) {
+  const locked = source.engine === "postgres" && transaction === "locked-postgres";
   const descriptor = await admitDatabasePortDescriptor(source, baseDescriptor);
   let definitions: Awaited<ReturnType<typeof referenceCatalog>> | undefined;
   if (source.engine === "postgres") {
     await assertSourceIdentity(source, descriptor, storeId ?? "");
     definitions =
       verifyDefinitions || descriptor.postgresSourcePostData
-        ? await referenceCatalog(source, descriptor, source)
+        ? await referenceCatalog(source, descriptor, source, locked)
         : undefined;
-    await source.db.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    if (!locked) {
+      await source.db.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    }
   } else {
     source.db.exec("BEGIN");
   }
@@ -642,10 +651,10 @@ export async function inspectDatabasePort(
       allocations: await readDatabasePortAllocations(source, descriptor),
     };
   } finally {
-    if (source.engine === "postgres") {
-      await source.db.query("ROLLBACK");
-    } else {
+    if (source.engine === "sqlite") {
       source.db.exec("ROLLBACK");
+    } else if (!locked) {
+      await source.db.query("ROLLBACK");
     }
   }
 }

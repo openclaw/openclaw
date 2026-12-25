@@ -1026,6 +1026,35 @@ it
     }),
 );
 
+it.skipIf(!connection)(
+  "keeps a capture changed by a writer while retirement waits for its lock",
+  () =>
+    withSeededWorkboard(async (seeded) => {
+      const old = await captureDoctorServer(seeded);
+      await dateCapture(old.directory, "2000-01-01T00:00:00.000Z");
+      const staged = expectedRetirementPath(old.directory, old.schema);
+      const table = `"${old.schema}".workboard_cards`;
+      await seeded.client.query(`BEGIN; UPDATE ${table} SET title = 'Changed'`);
+      const run = () => withDoctorRetention({ maxAgeDays: 1 }, () => captureDoctorServer(seeded));
+      const saving = run();
+      try {
+        await expect
+          .poll(() => captureLockWaiters(seeded.client, table), { timeout: 15000 })
+          .toBe(1);
+      } finally {
+        await seeded.client.query("COMMIT");
+      }
+      const saved = await saving;
+      expect(await schemaExists(seeded.client, old.schema)).toBe(true);
+      expect(saved.cleanupWarnings).toEqual([expect.stringContaining(staged)]);
+      expect((await fs.readdir(staged)).toSorted()).toEqual(["anchor.sqlite", "manifest.json"]);
+      expect((await run()).cleanupWarnings).toEqual([expect.stringContaining(staged)]);
+      await seeded.client.query(`UPDATE ${table} SET title = 'Captured'`);
+      expect((await run()).cleanupWarnings).toEqual([]);
+      expect(await schemaExists(seeded.client, old.schema)).toBe(false);
+    }),
+);
+
 it.skipIf(!connection)("preserves explicit publication membership when retiring a capture", () =>
   withSeededWorkboard(async (seeded) => {
     const { client } = seeded;
@@ -1585,8 +1614,15 @@ it.skipIf(!connection).each(["supervised", "environment", "startup"])(
       for (const copy of [interrupted, marked, saved]) {
         expect(await schemaExists(seeded.client, copy.schema)).toBe(true);
       }
-      const retried = await withDoctorRetention({}, capture);
+      if (mode !== "startup") {
+        await dateCapture(saved.directory, "2000-01-01T00:00:00.000Z");
+      }
+      const retried = await withDoctorRetention(
+        mode === "startup" ? {} : { maxAgeDays: 1 },
+        capture,
+      );
       expect(retried.cleanupWarnings).toEqual([]);
+      expect(await present(saved.directory)).toBe(true);
       expect(await present(staged)).toBe(false);
       for (const copy of [interrupted, marked]) {
         expect(await schemaExists(seeded.client, copy.schema)).toBe(false);

@@ -467,7 +467,7 @@ With `database.postgres.recoveryCaptures: "server"`, the rows are copied into a 
 
 Only standalone Doctor starts or retries automatic cleanup, requiring two connections, directory sync and PostgreSQL `track_counts=on`. Startup can reclaim manually deleted copies without directory sync. Single-connection lock waits: one second.
 
-Set `recoveryCaptureRetention.maxEntries` (minimum 2), `maxAgeDays` or both. Each store’s first verified and latest copies per run count but survive both limits. Doctor warns and excludes unverifiable copies. Ownership or anchor changes stop cleanup.
+Set `recoveryCaptureRetention.maxEntries` (minimum 2), `maxAgeDays` or both. Each store’s first verified and latest copies per run count but survive both limits. Doctor warns and excludes unverifiable copies. New update-time Doctor copies are exempt. Older Doctor copies lack origin labels. Ownership or anchor changes stop cleanup.
 
 **Before downgrading**, stop all writers. An older Doctor can delete a recoverable schema after interrupted retirement.
 
