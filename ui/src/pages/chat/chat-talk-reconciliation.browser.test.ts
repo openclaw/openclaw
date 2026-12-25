@@ -690,3 +690,81 @@ it("keeps a spoken turn ahead of a reply to an earlier typed prompt", async () =
   await expect.poll(() => fixture!.querySelectorAll(".chat-text").length).toBe(4);
   expect(order()).toEqual([...expected, next]);
 });
+
+it.each(["Rewind to here", "Fork from here"])(
+  "previews the saved history cut for %s after a late save",
+  async (action) => {
+    await page.viewport(390, 820);
+    fixture = createComposerContainer();
+    fixture.style.cssText = "display:block;height:820px;width:100%";
+    document.body.append(fixture);
+    const paneId = "talk-cut-" + action;
+    const requests: string[] = [];
+    const props = createChatProps({
+      paneId,
+      transcript: createChatTranscript(() => paneId, { canFollowEnd: () => true }),
+      chatBubbleMode: true,
+      onRewindMessage: (id) => {
+        requests.push("rewind:" + id);
+        return true;
+      },
+      onForkMessage: (id) => {
+        requests.push("fork:" + id);
+      },
+      messages: [
+        { role: "assistant", content: "Earlier news.", __openclaw: { id: "news" } },
+        {
+          role: "assistant",
+          content: "Hidden activity",
+          __openclaw: { id: "quiet", silentTurnActivity: true },
+        },
+        { role: "user", content: "Add links.", __openclaw: { id: "links" } },
+        { role: "user", content: "Focus on Europe.", __openclaw: { id: "voice:call:1" } },
+      ],
+      readRealtimeTalkConversation: () => [
+        {
+          id: "rt-1",
+          role: "user",
+          text: "Focus on Europe.",
+          isStreaming: false,
+          transcriptId: "voice:call:1",
+          afterMessageId: "quiet",
+        },
+      ],
+    });
+    renderChatPropsInto(fixture, props);
+    const texts = () => [...fixture!.querySelectorAll(".chat-text")];
+    await expect
+      .poll(() => texts().map((e) => e.textContent?.trim()))
+      .toEqual(["Earlier news.", "Focus on Europe.", "Add links."]);
+    const target = texts().at(-1)!.closest<HTMLElement>(".chat-bubble")!;
+    target.dispatchEvent(
+      new MouseEvent("contextmenu", {
+        bubbles: true,
+        composed: true,
+        cancelable: true,
+        clientX: 150,
+        clientY: 300,
+      }),
+    );
+    const menuAction = () =>
+      [...document.querySelectorAll<HTMLButtonElement>(".chat-reply-context-menu button")].find(
+        (e) => e.textContent?.trim() === action,
+      );
+    await expect.poll(menuAction).toBeTruthy();
+    menuAction()!.click();
+    expect(requests).toEqual([]);
+    const dialog = document.querySelector<HTMLElement>(".chat-confirm-popover")!;
+    expect(dialog.textContent).not.toContain("Hidden activity");
+    expect(dialog.textContent).toContain("Earlier news.");
+    expect(dialog.querySelector<HTMLElement>('[role="region"]')?.tabIndex).toBe(0);
+    expect(dialog.textContent).toContain("Focus on Europe.");
+    expect(dialog.textContent).toContain("Add links.");
+    expect(dialog.querySelector("input")).toBeNull();
+    dialog.querySelector<HTMLButtonElement>(".chat-confirm-popover__cancel")!.click();
+    expect(requests).toEqual([]);
+    menuAction()!.click();
+    document.querySelector<HTMLButtonElement>(".chat-confirm-popover__yes")!.click();
+    expect(requests).toEqual([action.startsWith("Fork") ? "fork:links" : "rewind:links"]);
+  },
+);
