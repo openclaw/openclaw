@@ -133,7 +133,6 @@ describe("memory index schema admission", () => {
         provider: vectorEnabled ? "openai" : "none",
         vectorEnabled,
       });
-      // Agent boot admission is separate from the memory manager's runtime admission.
       openOpenClawAgentDatabase(main);
       let publishedAdmitted = false;
       using observed = observeSql((sql) =>
@@ -144,7 +143,6 @@ describe("memory index schema admission", () => {
       const schemaSql = observed.queries;
       const manager = await fixture.getFreshManager(cfg, "cli");
       expect.soft(schemaSql.splice(0), "published admission").toEqual([]);
-      // Initial reader ownership admission is cold; indexing must not repeat any schema checks.
       publishedAdmitted = true;
       await manager.sync({ reason: "test", force: true });
       expect.soft(schemaSql.splice(0), "shadow admission").toEqual([]);
@@ -166,7 +164,6 @@ describe("memory index schema admission", () => {
 
   it("retains admission when the publication owner creates vectors on an admitted agent", async () => {
     const database = openOpenClawAgentDatabase(main);
-    // Retain quarantine admission too: the observer includes its checks during writer reopen.
     const quarantinePath = path.join(fixture.paths.stateDir, "state", "openclaw-quarantine.sqlite");
     expect(readSqliteDatabaseWriteTokenForPath(quarantinePath)).toBeDefined();
     using quarantine = openNodeSqliteDatabase(quarantinePath, { readOnly: true });
@@ -205,9 +202,7 @@ describe("memory index schema admission", () => {
         }),
       ).toMatchObject({ ok: true, facts: { hasVectorTable: true } });
       using observed = observeSql((sql) => schemaRead.test(sql));
-      // The existing reader must receive the catalog before any opener can re-admit it.
       expect(tableExists(readerDb, vectorTable)).toBe(true);
-      // A cached open skips admission; retire the writer to exercise receipt adoption.
       database.db.close();
       expect(tableExists(openOpenClawAgentDatabase(main).db, vectorTable)).toBe(true);
       expect(observed.queries).toEqual([]);

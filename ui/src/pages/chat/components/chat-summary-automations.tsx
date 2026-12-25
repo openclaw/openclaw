@@ -12,312 +12,34 @@ import {
 } from "solid-js";
 import type { CronCompactJob } from "../../../api/types.ts";
 import { pathForRoute } from "../../../app-route-paths.ts";
-import { gatewayPresentationScope } from "../../../app/gateway-presentation-scope.ts";
-import type { ApplicationGateway } from "../../../app/gateway.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
+import { Tooltip } from "../../../components/solid/tooltip.tsx";
+import { registerChatSessionOptionalEnglish } from "../../../i18n/locales/en-chat-session-optional.ts";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
-import { isCronInventoryInvalidation } from "../../../lib/cron/inventory-connection.ts";
-import { loadCompactCronJobsPage, retireCronJobsRequest } from "../../../lib/cron/jobs.ts";
-import { createInitialCronState } from "../../../lib/cron/state.ts";
-import { createGatewayConnectionLifecycle } from "../../../lib/gateway-connection-lifecycle.ts";
-import { canCallGatewayMethod, canPresentGatewayMethod } from "../../../lib/gateway-methods.ts";
-import { createGatewayRetryOwner } from "../../../lib/gateway-retry.ts";
+import { createSessionAutomationSchedule } from "../../../lib/cron/session-automation-schedule-loader.ts";
+import { sessionAutomationNextRun } from "../../../lib/cron/session-automation-schedule-non-cron.ts";
 import { shouldHandleNavigationClick } from "../../../lib/navigation-click.ts";
 import { useOptionalApplication } from "../../../lib/reactive/context.ts";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
-import { listen } from "../../../lib/reactive/listener.ts";
-import { resolveUiConversationIdentity } from "../../../lib/sessions/session-key.ts";
-import { HoverMarquee } from "../../../lib/solid/hover-marquee.tsx";
 import "../../../styles/chat/summary-automations.css";
+import { HoverMarquee } from "../../../lib/solid/hover-marquee.tsx";
 import type { DetailsAutomation, DetailsSnapshotPatch } from "../chat-details-snapshot.ts";
 import type { ChatDetailsSnapshot } from "../session-details-snapshot-schema.ts";
+import { ReportDesktopDetailsContent } from "./chat-details-content-presence.ts";
 import { ChatDetailsDesktopSection } from "./chat-details-desktop-section.tsx";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
-import { createSessionAutomationSchedule } from "./session-automation-schedule-loader.ts";
+import {
+  AutomationReadError,
+  createSessionAutomationInventory,
+  readCachedSessionAutomations,
+  type SessionAutomationInventory,
+  type SessionAutomationInventoryProps,
+} from "./session-automation-inventory.tsx";
 
 registerEnglishCatalog(registerChatSessionEnglish);
+registerEnglishCatalog(registerChatSessionOptionalEnglish);
 
-class AutomationReadError extends Error {
-  constructor(
-    message: string,
-    readonly readDenied: boolean,
-  ) {
-    super(message);
-  }
-}
-
-export type SessionAutomationInventoryProps = {
-  gateway: ApplicationGateway | undefined;
-  sessionKey: string;
-  presented: boolean;
-};
-
-/** Create once in the session owner; desktop and mobile consume this same inventory. */
-export function createSessionAutomationInventory(
-  props: SessionAutomationInventoryProps,
-  host: () => HTMLElement | undefined,
-) {
-  // Unrelated parent prop replacements must not reset inventory or presentation.
-  const gateway = createMemo(() => props.gateway);
-  const sessionKey = createMemo(() => props.sessionKey);
-  const presented = createMemo(() => props.presented);
-  const binding = createMemo(() => ({ source: gateway(), key: sessionKey() }));
-  let loadedBinding: ReturnType<typeof binding> | undefined;
-  const [revision, setRevision] = createSignal(0);
-  const publish = () => setRevision((value) => value + 1);
-  // The loader owns synchronous request state; Solid only observes its revision.
-  let cron = createInitialCronState<CronCompactJob>();
-  const [receipt, setReceipt] = createSignal<{
-    state: typeof cron;
-    result: Promise<void>;
-  }>();
-  let readAccess = false;
-  let dirty = true;
-  let retryPending = false;
-  const retry = createGatewayRetryOwner();
-  let active = true;
-  let presentationScope = 0;
-  const visible = (isPresented = presented()) =>
-    active &&
-    host()?.isConnected === true &&
-    isPresented &&
-    host()?.ownerDocument.visibilityState !== "hidden";
-  const state = () => {
-    revision();
-    return cron;
-  };
-  const scope = createMemo(state);
-  // Observe the admitted read, including its trailing refresh. Consumers never send an RPC.
-  // Throw the settled failure in the readiness slot so pending probes can retain the retry UI.
-  const read = createMemo<AutomationReadError | undefined>(() => {
-    const current = scope();
-    const admitted = receipt();
-    return admitted?.state === current
-      ? admitted.result.then(() => {
-          if (current.cronJobsError) {
-            return new AutomationReadError(
-              current.cronJobsError,
-              current.cronJobsReadDenied === true,
-            );
-          }
-          return undefined;
-        })
-      : Promise.resolve(undefined);
-  });
-
-  const readable = () => {
-    revision();
-    return readAccess;
-  };
-
-  function reset(source: ApplicationGateway | undefined, key: string, retain = false) {
-    loadedBinding = binding();
-    retry.reset();
-    retryPending = false;
-    retireCronJobsRequest(cron);
-    readAccess = canPresentGatewayMethod(source?.snapshot, "cron.list", "operator.read", {
-      requireAdvertisement: false,
-    });
-    const next = createInitialCronState<CronCompactJob>({
-      client: source?.snapshot.client ?? null,
-      connected: source?.snapshot.phase === "connected",
-    });
-    const identity = resolveUiConversationIdentity(source?.snapshot ?? {}, key);
-    next.cronSessionFilter =
-      identity.sessionKey && identity.agentId
-        ? { sessionKey: identity.sessionKey, sessionAgentId: identity.agentId }
-        : undefined;
-    next.cronJobsSortBy = "name";
-    next.canRefresh = () =>
-      cron === next &&
-      visible() &&
-      Boolean(next.cronSessionFilter) &&
-      canCallGatewayMethod(source?.snapshot, "cron.list", "operator.read", {
-        requireAdvertisement: false,
-      });
-    const nextPresentationScope = source ? gatewayPresentationScope(source).key : 0;
-    if (
-      retain &&
-      readAccess &&
-      nextPresentationScope !== 0 &&
-      nextPresentationScope === presentationScope
-    ) {
-      next.cronJobs = cron.cronJobs;
-      next.cronJobsSnapshotRevision = cron.cronJobsSnapshotRevision;
-      next.cronJobsTotal = cron.cronJobsTotal;
-      next.cronJobsHasMore = cron.cronJobsHasMore;
-      next.cronJobsNextOffset = cron.cronJobsNextOffset;
-    }
-    presentationScope = nextPresentationScope;
-    cron = next;
-    dirty = true;
-    publish();
-  }
-
-  async function load({
-    append = false,
-    isPresented = presented(),
-    event,
-    refresh = false,
-  }: {
-    append?: boolean;
-    isPresented?: boolean;
-    event?: unknown;
-    refresh?: boolean;
-  } = {}) {
-    const current = cron;
-    if (
-      !readAccess ||
-      !visible(isPresented) ||
-      !current.connected ||
-      !current.cronSessionFilter ||
-      ((current.cronLoading || current.cronJobsLoadingMore) && !dirty)
-    ) {
-      return;
-    }
-    retry.cancel();
-    retryPending = false;
-    dirty = false;
-    const alreadyLoading = current.cronLoading || current.cronJobsLoadingMore;
-    const pending = loadCompactCronJobsPage(current, { append, event, refresh });
-    // Coalesced events return early; retain the active read's completion receipt.
-    if (!alreadyLoading && (current.cronLoading || current.cronJobsLoadingMore)) {
-      setReceipt({ state: current, result: pending });
-    }
-    publish();
-    await pending;
-    if (cron !== current || !active || !host()?.isConnected) {
-      return;
-    }
-    // The loader pauses trailing reads while hidden; retain one visible catch-up.
-    const failed = current.cronJobsError !== null;
-    dirty ||= !visible() || failed;
-    if (failed && visible() && !current.cronJobsReadDenied) {
-      retryPending = true;
-      retry.schedule(() => {
-        retryPending = false;
-        if (cron === current) {
-          void load();
-        }
-      });
-    } else if (!failed || current.cronJobsReadDenied) {
-      retry.reset();
-    }
-    publish();
-  }
-
-  // Mount this outlet once in the session owner; consumers share its retained inventory.
-  const lifecycle = (
-    <Show when={binding()} keyed>
-      {({ source, key }) => {
-        onSettled(() => {
-          reset(source, key);
-          if (!source) {
-            return undefined;
-          }
-          const connection = createGatewayConnectionLifecycle(source.snapshot);
-          let identity = JSON.stringify(resolveUiConversationIdentity(source.snapshot, key));
-          // Reject obsolete event delivery before queued binding cleanup runs.
-          const current = () => props.gateway === source && props.sessionKey === key;
-          // Connection publications retire request scopes before the next cron event is delivered.
-          const unsubscribe = source.subscribe((snapshot) => {
-            if (!current()) {
-              return;
-            }
-            const nextIdentity = JSON.stringify(resolveUiConversationIdentity(snapshot, key));
-            const changed = connection.transition(snapshot);
-            const nextReadAccess = canPresentGatewayMethod(snapshot, "cron.list", "operator.read", {
-              requireAdvertisement: false,
-            });
-            if (changed || identity !== nextIdentity || readAccess !== nextReadAccess) {
-              reset(source, key, identity === nextIdentity && readAccess === nextReadAccess);
-              identity = nextIdentity;
-            }
-            if (dirty && !retryPending && !cron.cronJobsReadDenied) {
-              void load();
-            }
-          });
-          const unsubscribeEvents = source.subscribeEvents((event) => {
-            if (
-              current() &&
-              (event.event === "cron" || isCronInventoryInvalidation(event, source.snapshot))
-            ) {
-              dirty = true;
-              void load({ event: event.event === "cron" ? event.payload : undefined });
-            }
-          });
-          void load();
-          return () => {
-            unsubscribe();
-            unsubscribeEvents();
-            connection.dispose();
-            retry.reset();
-            retryPending = false;
-            retireCronJobsRequest(cron);
-          };
-        });
-        return (
-          <For each={[presented()]}>
-            {(shown) => {
-              onSettled(() => {
-                if (shown && !cron.cronJobsReadDenied) {
-                  void load({ isPresented: true });
-                }
-                return () => {
-                  retry.cancel();
-                  retryPending = false;
-                  dirty = true;
-                };
-              });
-              return null;
-            }}
-          </For>
-        );
-      }}
-    </Show>
-  );
-  onSettled(() => {
-    const activate = () => {
-      if (!visible()) {
-        retry.cancel();
-        retryPending = false;
-      } else if (dirty && !cron.cronJobsReadDenied) {
-        void load();
-      }
-    };
-    const stopVisibility = listen(host()!.ownerDocument, "visibilitychange", activate);
-    const stopFocus = listen(globalThis, "focus", activate);
-    activate();
-    return () => {
-      active = false;
-      retry.reset();
-      stopVisibility();
-      stopFocus();
-    };
-  });
-
-  return {
-    lifecycle,
-    jobs: (): readonly CronCompactJob[] => state().cronJobs,
-    total: () => state().cronJobsTotal,
-    hasMore: () => state().cronJobsHasMore,
-    loading: () => state().cronLoading || state().cronJobsLoadingMore,
-    loaded: () => state().cronJobsSnapshotRevision !== null && binding() === loadedBinding,
-    connected: () => scope().connected,
-    available: () => readable() && Boolean(state().cronSessionFilter),
-    readable,
-    denied: () => state().cronJobsReadDenied === true,
-    error: () => state().cronJobsError !== null,
-    read,
-    refresh: () => load({ refresh: true }),
-    loadMore: () => load({ append: true }),
-  };
-}
-
-export type SessionAutomationInventory = ReturnType<typeof createSessionAutomationInventory>;
-
-/** Readiness is separate from rows so refresh errors retain their DOM and focus. */
 export function SessionAutomationRead(props: {
   inventory: SessionAutomationInventory;
   loading?: JSX.Element;
@@ -346,12 +68,59 @@ export function SessionAutomationRead(props: {
   );
 }
 
-export type ChatSummaryAutomationsProps = SessionAutomationInventoryProps & {
+export function SessionAutomationActions(props: { inventory: SessionAutomationInventory }) {
+  const pending = () => props.inventory.pendingAction();
+  const button = (action: "pause" | "resume") => {
+    const resume = action === "resume";
+    return (
+      <Show when={pending() === action || props.inventory.canChange(action)}>
+        <button
+          type="button"
+          class="chat-summary__automation-pause-all"
+          disabled={Boolean(pending()) || props.inventory.loading()}
+          aria-label={t(
+            resume ? "chat.sessionAutomation.resumeLabel" : "chat.sessionAutomation.pauseAllLabel",
+          )}
+          onClick={(event) => {
+            event.stopPropagation();
+            event.preventDefault();
+            void props.inventory.changeEnabled(action);
+          }}
+        >
+          {pending() === action
+            ? t(resume ? "chat.sessionAutomation.resuming" : "chat.sessionAutomation.pausing")
+            : t(resume ? "chat.sessionAutomation.resume" : "chat.sessionAutomation.pauseAll")}
+        </button>
+      </Show>
+    );
+  };
+  return (
+    <>
+      {button("resume")}
+      {button("pause")}
+    </>
+  );
+}
+
+export function SessionAutomationError(props: { inventory: SessionAutomationInventory }) {
+  return (
+    <Show when={props.inventory.failedAction()}>
+      <div class="chat-summary__automation-error" role="alert">
+        {t(
+          props.inventory.failedAction() === "resume"
+            ? "chat.sessionAutomation.resumeFailed"
+            : "chat.sessionAutomation.pauseFailed",
+        )}
+      </div>
+    </Show>
+  );
+}
+
+type ChatSummaryAutomationsProps = SessionAutomationInventoryProps & {
+  inventory?: SessionAutomationInventory;
   cached?: ChatDetailsSnapshot["automations"];
   onDetailsSnapshot?: (patch: DetailsSnapshotPatch) => void;
-  /** Reset local reveal/focus intent without retiring the logical inventory. */
   presentationIdentity?: object;
-  /** Supplied only by the native desktop Details composition. */
   desktop?: { expanded: boolean; onExpandedChange: (expanded: boolean) => void };
   onNavigate?: (jobId: string) => void;
 };
@@ -368,11 +137,12 @@ export function ChatSummaryAutomations(props: ChatSummaryAutomationsProps) {
       }
     };
   };
-  const inventory = createSessionAutomationInventory(props, () => host);
+  let localInventory: SessionAutomationInventory | undefined;
+  const inventory =
+    props.inventory ?? (localInventory = createSessionAutomationInventory(props, () => host));
   const presented = createMemo(() => props.presented);
   const sessionKey = createMemo(() => props.sessionKey);
   const presentation = createMemo(() => props.presentationIdentity);
-  // Reopening or replacing the presentation resets only the local reveal count.
   const [shown, setShown] = createSignal(() => {
     presentation();
     presented();
@@ -380,14 +150,8 @@ export function ChatSummaryAutomations(props: ChatSummaryAutomationsProps) {
     return 10;
   });
   const formatSchedule = createSessionAutomationSchedule();
-  const cached = () =>
-    !inventory.loaded() &&
-    !inventory.denied() &&
-    (!props.gateway?.snapshot.hello || inventory.readable())
-      ? props.cached
-      : undefined;
+  const cached = () => readCachedSessionAutomations(inventory, props.gateway, props.cached);
   const pending = () => (cached() ? inventory.loading() : isPending(inventory.read));
-  // Closing the row DOM must not erase the bounded offline preview.
   const jobs = createMemo<DetailsAutomation[]>(() =>
     inventory.loaded()
       ? inventory
@@ -403,7 +167,7 @@ export function ChatSummaryAutomations(props: ChatSummaryAutomationsProps) {
                 ? undefined
                 : (inventory.connected() && job.enabled && !job.autoDisabled) || undefined,
             state: jobState(job),
-            timezone: job.schedule?.kind === "cron" ? job.schedule.tz : undefined,
+            nextRunAtMs: job.enabled && !job.autoDisabled ? job.nextRunAtMs : null,
           }))
       : (cached()?.rows ?? []),
   );
@@ -424,12 +188,11 @@ export function ChatSummaryAutomations(props: ChatSummaryAutomationsProps) {
   );
 
   async function reveal(button: HTMLButtonElement) {
-    const key = props.sessionKey;
+    const key = sessionKey();
     const presentationIdentity = props.presentationIdentity;
     const source = props.gateway;
     const first = jobs().length;
     const count = shown() + 10;
-    // Revealing retained rows needs no network request, even during a failed refresh.
     if (!hasCachedRows()) {
       if (unavailable() || !inventory.hasMore()) {
         return;
@@ -439,10 +202,9 @@ export function ChatSummaryAutomations(props: ChatSummaryAutomationsProps) {
         return;
       }
     }
-    // Cancel the old presentation before reading props held by an async frame.
     if (
       latest(() => props.presentationIdentity) !== presentationIdentity ||
-      props.sessionKey !== key ||
+      sessionKey() !== key ||
       props.gateway !== source ||
       !props.presented ||
       !host.isConnected
@@ -457,7 +219,7 @@ export function ChatSummaryAutomations(props: ChatSummaryAutomationsProps) {
         const activeElement = host.ownerDocument.activeElement;
         if (
           latest(() => props.presentationIdentity) === presentationIdentity &&
-          props.sessionKey === key &&
+          sessionKey() === key &&
           props.gateway === source &&
           props.presented &&
           host.isConnected &&
@@ -471,14 +233,14 @@ export function ChatSummaryAutomations(props: ChatSummaryAutomationsProps) {
   }
 
   async function retry(button: HTMLButtonElement) {
-    const key = props.sessionKey;
+    const key = sessionKey();
     const presentationIdentity = props.presentationIdentity;
     const source = props.gateway;
     const focused = host.ownerDocument.activeElement === button;
     await inventory.refresh();
     if (
       latest(() => props.presentationIdentity) !== presentationIdentity ||
-      props.sessionKey !== key ||
+      sessionKey() !== key ||
       props.gateway !== source ||
       inventory.error() ||
       !props.presented ||
@@ -486,13 +248,12 @@ export function ChatSummaryAutomations(props: ChatSummaryAutomationsProps) {
     ) {
       return;
     }
-    // Only move focus when the successful retry removed the focused control.
     if (focused) {
       onSettled(() => {
         const target = jobLinks.get(inventory.jobs()[0]?.id ?? "");
         if (
           latest(() => props.presentationIdentity) === presentationIdentity &&
-          props.sessionKey === key &&
+          sessionKey() === key &&
           props.gateway === source &&
           props.presented &&
           host.isConnected &&
@@ -520,6 +281,7 @@ export function ChatSummaryAutomations(props: ChatSummaryAutomationsProps) {
   const errorNotice = () =>
     inventory.connected() && (
       <div class="chat-summary__automation-error">
+        <ReportDesktopDetailsContent />
         <span role="status">
           {t(
             inventory.loaded()
@@ -539,50 +301,49 @@ export function ChatSummaryAutomations(props: ChatSummaryAutomationsProps) {
     );
   const content = () => (
     <div class="chat-summary__automations" aria-busy={pending() ? "true" : "false"}>
+      <SessionAutomationError inventory={inventory} />
       <For each={props.desktop && !props.desktop.expanded ? [] : jobs()} keyed={(job) => job.id}>
         {(job) => {
           let row: HTMLAnchorElement | undefined;
           const search = () => `?${new URLSearchParams({ job: job().id })}`;
           const running = () => job().running;
           const state = () => job().state;
-          const metadataTitle = () => {
-            const value = job();
-            const timezone = value.timezone;
-            return timezone ? `${state()} (${timezone})` : props.desktop ? undefined : state();
+          const nextRun = () => {
+            const at = job().nextRunAtMs;
+            return at === undefined ? undefined : sessionAutomationNextRun(at);
           };
           return (
-            <a
-              ref={[
-                (element) => {
-                  row = element;
-                },
-                elementRef(registerJobLink(job().id)),
-              ]}
-              class="chat-summary__automation"
-              href={`${pathForRoute("cron", context?.basePath ?? "")}${search()}`}
-              title={props.desktop ? undefined : job().name.trim() || job().id}
-              onClick={(event) => {
-                if (shouldHandleNavigationClick(event) && (props.onNavigate || context)) {
-                  event.preventDefault();
-                  if (props.onNavigate) {
-                    props.onNavigate(job().id);
-                  } else {
-                    context?.navigate("cron", { search: search() });
+            <Tooltip content={nextRun()} disabled={nextRun() === undefined}>
+              <a
+                ref={[
+                  (element) => {
+                    row = element;
+                  },
+                  elementRef(registerJobLink(job().id)),
+                ]}
+                class="chat-summary__automation"
+                href={`${pathForRoute("cron", context?.basePath ?? "")}${search()}`}
+                onClick={(event) => {
+                  if (shouldHandleNavigationClick(event) && (props.onNavigate || context)) {
+                    event.preventDefault();
+                    if (props.onNavigate) {
+                      props.onNavigate(job().id);
+                    } else {
+                      context?.navigate("cron", { search: search() });
+                    }
                   }
-                }
-              }}
-            >
-              <span class="chat-summary__automation-icon" aria-hidden="true">
-                <Icon name="clock" />
-                {job().disabled && !job().autoDisabled && (
-                  <span class="chat-summary__automation-paused">
-                    <Icon name="pause" />
-                  </span>
-                )}
-                {job().autoDisabled && <span class="chat-summary__automation-attention" />}
-              </span>
-              <span class="chat-summary__automation-copy">
-                <span class="chat-summary__automation-heading">
+                }}
+              >
+                <span class="chat-summary__automation-icon" aria-hidden="true">
+                  <Icon name="clock" />
+                  {job().disabled && !job().autoDisabled && (
+                    <span class="chat-summary__automation-paused">
+                      <Icon name="pause" />
+                    </span>
+                  )}
+                  {job().autoDisabled && <span class="chat-summary__automation-attention" />}
+                </span>
+                <span class="chat-summary__automation-copy">
                   <HoverMarquee
                     class="chat-summary__automation-title"
                     content={job().name.trim() || job().id}
@@ -594,7 +355,6 @@ export function ChatSummaryAutomations(props: ChatSummaryAutomationsProps) {
                         "chat-summary__automation-state",
                         { "is-attention": Boolean(job().autoDisabled) },
                       ]}
-                      title={metadataTitle()}
                     >
                       {running() ? (
                         <>
@@ -611,8 +371,8 @@ export function ChatSummaryAutomations(props: ChatSummaryAutomationsProps) {
                     </span>
                   )}
                 </span>
-              </span>
-            </a>
+              </a>
+            </Tooltip>
           );
         }}
       </For>
@@ -630,8 +390,8 @@ export function ChatSummaryAutomations(props: ChatSummaryAutomationsProps) {
   );
   return (
     <openclaw-chat-summary-automations ref={(element) => (host = element)}>
-      {inventory.lifecycle}
-      <ChatLazyBoundary>
+      {localInventory?.lifecycle}
+      <ChatLazyBoundary errorContent={<ReportDesktopDetailsContent />}>
         <Show when={receipt()} keyed>
           {(value) => {
             onSettled(() => value.write({ automations: value.automations }));
@@ -647,6 +407,7 @@ export function ChatSummaryAutomations(props: ChatSummaryAutomationsProps) {
                   <summary class="chat-details__caption">
                     {t("chat.sessionDetails.automations")}
                     <Icon name="chevronDown" />
+                    <SessionAutomationActions inventory={inventory} />
                   </summary>
                   {content()}
                 </details>
@@ -656,6 +417,9 @@ export function ChatSummaryAutomations(props: ChatSummaryAutomationsProps) {
                 <ChatDetailsDesktopSection
                   section="automations"
                   title={t("chat.sessionDetails.automations")}
+                  metadata={
+                    desktop().expanded && <SessionAutomationActions inventory={inventory} />
+                  }
                   expanded={desktop().expanded}
                   presented={props.presented}
                   onExpandedChange={(expanded) => desktop().onExpandedChange(expanded)}

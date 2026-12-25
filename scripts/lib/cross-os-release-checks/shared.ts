@@ -41,7 +41,6 @@ function formatErrorHeadline(error: unknown): string {
 
 export function formatError(error: unknown): string {
   if (error instanceof AggregateError) {
-    // Summaries keep only 600 characters, so name every inner failure before any stack.
     return [
       formatErrorHeadline(error),
       ...error.errors.map((inner, index) => `[${index + 1}] ${formatError(inner)}`),

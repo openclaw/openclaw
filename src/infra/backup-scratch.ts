@@ -5,9 +5,11 @@ import os from "node:os";
 import path from "node:path";
 import { sameFileIdentity } from "@openclaw/fs-safe/advanced";
 import { getChildLogger } from "../logging/logger.js";
+import { listDirectoryTreeStrict } from "./directory-walk.js";
 import { ignoreMissingPath, isMissingPathError } from "./errno.js";
 import { formatErrorMessage, hasErrnoCode } from "./errors.js";
 import { root as createRoot, type Root } from "./fs-safe.js";
+import { retireSqliteDatabaseAdmissionForPath } from "./sqlite-database-admission.js";
 import { isSqliteLockError } from "./sqlite-error-diagnostics.js";
 import { createPrivateSqliteTempDirectory } from "./sqlite-private-directory.js";
 import {
@@ -33,6 +35,17 @@ export type BackupScratchReport = {
 };
 
 export async function createBackupScratchDirectory(root: string): Promise<BackupScratch> {
+  try {
+    return await claimBackupScratchDirectory(root);
+  } catch (error) {
+    if (!isSqliteLockError(error) && !(error instanceof SqliteStagingRetiredError)) {
+      throw error;
+    }
+    return await claimBackupScratchDirectory(root);
+  }
+}
+
+async function claimBackupScratchDirectory(root: string): Promise<BackupScratch> {
   const directory = await createPrivateSqliteTempDirectory(root, ownedPrefix);
   let boundary: Root | undefined;
   try {
@@ -46,9 +59,12 @@ export async function createBackupScratchDirectory(root: string): Promise<Backup
     ) {
       throw new Error("Backup scratch directory identity changed");
     }
-    return { directory, boundary, release: acquireSqliteStagingToken(directory, "create") };
+    return {
+      directory,
+      boundary,
+      release: acquireSqliteStagingToken(directory, "create", { exclusiveCreate: true }),
+    };
   } catch (error) {
-    // Busy or retired tokens belong to reclamation; leave that owner's cleanup intact.
     if (isSqliteLockError(error) || error instanceof SqliteStagingRetiredError) {
       throw error;
     }
@@ -67,14 +83,10 @@ function reportScratchMessage(
       log(message);
       return;
     }
-  } catch {
-    // A caller's output failure must not replace the backup's own outcome.
-  }
+  } catch {}
   try {
     getChildLogger({ subsystem: "infra/backup" })[level](message);
-  } catch {
-    // The caller also retains the warning in its structured result.
-  }
+  } catch {}
 }
 
 async function wasScratchReclaimed(directory: string): Promise<boolean> {
@@ -96,8 +108,6 @@ async function inspectScratchPayload(
     if (process.getuid && item.uid !== process.getuid()) {
       throw new Error(`Scratch file ownership is unknown: ${location}`);
     }
-    // The verifier materializes normalized archive paths beneath payload, but
-    // only regular owned files and directories belong to its reclaimable spool.
     if (layout === "payload" || (layout === "root" && name === "payload")) {
       if (item.isDirectory()) {
         await inspectScratchPayload(location, "payload");
@@ -142,6 +152,21 @@ async function inspectScratchPayload(
   }
 }
 
+async function retireBackupScratchDatabaseAdmissions(directory: string): Promise<void> {
+  const limit = Number.MAX_SAFE_INTEGER;
+  for (const { relativePath, dirent } of await listDirectoryTreeStrict(directory, {
+    maxDepth: limit,
+    maxEntries: limit,
+  })) {
+    if (
+      dirent.isFile() &&
+      !SQLITE_STAGING_TOKEN_FILES.some((control) => control === relativePath)
+    ) {
+      retireSqliteDatabaseAdmissionForPath(path.join(directory, relativePath));
+    }
+  }
+}
+
 async function removeBackupScratchPayload(boundary: Root): Promise<void> {
   for await (const entry of boundary.entries(".")) {
     if (!SQLITE_STAGING_TOKEN_FILES.some((control) => control === entry.name)) {
@@ -180,8 +205,6 @@ async function cleanupBackupScratchDirectory(
           : await createPrivateSqliteTempDirectory(parent.rootReal, retiredPrefix);
       const reservation =
         process.platform === "win32" ? undefined : await fs.lstat(retiredPath, { bigint: true });
-      // Windows cannot rename onto a directory; fs-safe's native no-replace move
-      // claims the absent name atomically. POSIX retains its owned reservation.
       await parent.move(path.basename(directory), path.basename(retiredPath), {
         overwrite: reservation !== undefined,
         mutationSymlinks: "reject",
@@ -205,15 +228,12 @@ async function cleanupBackupScratchDirectory(
         throw new Error("Retired backup scratch directory identity changed");
       }
     }
-    // Payload was removed under the exclusive token before committing retirement.
-    // Only the controls and empty directory remain after the handles close.
     if (boundary) {
       for (const control of SQLITE_STAGING_TOKEN_FILES) {
         await boundary.remove(control, { force: true, mutationSymlinks: "reject" });
       }
       await boundary.stat(".");
     }
-    // rmdir never follows a substituted final symlink or removes new payloads.
     await fs.rmdir(directory);
     return { status: "reclaimed" };
   } catch (error) {
@@ -233,8 +253,7 @@ export async function finishBackupScratch(
   let retirementFailure: unknown;
   try {
     scratch.release = scratch.release.beginRetirement();
-    // The exclusive token excludes readers while payload deletion makes space
-    // for SQLite's retirement page/journal without a filesystem-specific reserve.
+    await retireBackupScratchDatabaseAdmissions(scratch.directory);
     await removeBackupScratchPayload(scratch.boundary);
     scratch.release(true);
   } catch (error) {
@@ -257,7 +276,6 @@ export async function finishBackupScratch(
   return cleanup.status === "failed" ? cleanup.warning : undefined;
 }
 
-/** The transaction, not age or a successful archive record, fences live scratch. */
 export async function maintainBackupScratch(params: {
   roots?: readonly string[];
   repair: boolean;
@@ -308,8 +326,6 @@ export async function maintainBackupScratch(params: {
             .lstat(path.join(directory, SQLITE_STAGING_TOKEN_FILES[0]))
             .catch(ignoreMissingPath);
           const owned = entry.name.startsWith(ownedPrefix);
-          // Live snapshots can remove journals while inspection awaits lstat.
-          // Token-backed and newly owned repair inspect after exclusive admission below.
           if (!params.repair || (!token && !owned)) {
             await inspectScratchPayload(directory);
           }
@@ -324,7 +340,6 @@ export async function maintainBackupScratch(params: {
             continue;
           }
           if (token || owned) {
-            // New creators and reclaimers arbitrate the same token before payload admission.
             release = acquireSqliteStagingToken(directory, "reclaim", { allowMissing: owned });
           }
           const boundary = await createRoot(directory);

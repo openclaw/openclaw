@@ -4,16 +4,20 @@ import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { cleanupSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createConfigRouteContext, mountConfigPage } from "./config-page.test-support.ts";
+import { configRouteData } from "./route-data.ts";
 
 const formModule = vi.hoisted(() => ({
   requested: vi.fn(),
   ready: Promise.withResolvers<void>(),
+  loaded: Promise.withResolvers<void>(),
 }));
 
 vi.mock("../../components/config-form.render.tsx", async (importOriginal) => {
   formModule.requested();
   await formModule.ready.promise;
-  return importOriginal<typeof import("../../components/config-form.render.tsx")>();
+  const original = await importOriginal<typeof import("../../components/config-form.render.tsx")>();
+  formModule.loaded.resolve();
+  return original;
 });
 
 // mock-isolation: exercise a rejected lazy module import before any real exports are available.
@@ -56,7 +60,7 @@ it("keeps Appearance usable without loading the schema editor and loads it on se
   );
 
   formModule.ready.resolve();
-  await vi.dynamicImportSettled();
+  await formModule.loaded.promise;
   view.update({ pageId: "infrastructure" });
   await waitForSolid(() =>
     expect(view.page.querySelector<HTMLInputElement>('input[type="number"]')?.value).toBe("18789"),
@@ -106,20 +110,45 @@ it("progressively opens Advanced after visiting Infrastructure", async () => {
   });
   const view = mountConfigPage(context, { pageId: "infrastructure" });
   formModule.ready.resolve();
-  await vi.dynamicImportSettled();
+  await formModule.loaded.promise;
   await waitForSolid(() =>
     expect(view.page.querySelector<HTMLInputElement>('input[type="number"]')?.value).toBe("18789"),
   );
 
   view.update({ pageId: "advanced" });
   await waitForSolid(() => {
-    expect(view.page.querySelectorAll('[id^="config-section-part"]')).toHaveLength(1);
+    expect(view.page.querySelectorAll('[id^="config-section-part"]')).toHaveLength(0);
     expect(view.page.querySelector('[aria-busy="true"]')).not.toBeNull();
   });
 
   nextTask.resolve();
   await waitForSolid(() => {
     expect(view.page.querySelectorAll('[id^="config-section-part"]')).toHaveLength(8);
+    expect(view.page.querySelector('[aria-busy="true"]')).toBeNull();
+  });
+
+  const retained = view.page.querySelector("#config-section-part7");
+  view.update({
+    routeData: configRouteData({
+      pathname: "/settings/advanced",
+      search: "",
+      hash: "#config-section-part7",
+    }),
+  });
+  await waitForSolid(() => expect(view.page.querySelector("#config-section-part7")).toBe(retained));
+
+  view.update({ pageId: "infrastructure" });
+  vi.stubGlobal("scheduler", { yield: () => new Promise<void>(() => {}) });
+  view.update({
+    pageId: "advanced",
+    routeData: configRouteData({
+      pathname: "/settings/advanced",
+      search: "",
+      hash: "#config-section-part7",
+    }),
+  });
+  await waitForSolid(() => {
+    expect(view.page.querySelector("#config-section-part7")).not.toBeNull();
     expect(view.page.querySelector('[aria-busy="true"]')).toBeNull();
   });
 });

@@ -1,5 +1,4 @@
 import path from "node:path";
-// Session snapshot tests cover runtime skill state captured for agent sessions.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../../config/config.js";
@@ -10,7 +9,6 @@ import type { SkillSnapshot } from "../types.js";
 import { resolveReusableWorkspaceSkillSnapshot } from "./session-snapshot.js";
 import { resolveSkillSnapshotExecutionFileHost } from "./skill-snapshot-provenance.js";
 
-// Start the suite cold so these hoisted mocks also apply after another file loaded the owner.
 vi.hoisted(() => vi.resetModules());
 
 let workspaceSequence = 0;
@@ -69,8 +67,6 @@ vi.mock("./refresh-state.js", () => ({
 
 describe("resolveReusableWorkspaceSkillSnapshot", () => {
   beforeEach(() => {
-    // Both owner caches key on workspaceDir; keep reuse within a case without sharing its state.
-    // Loading and watching are mocked, so this identity needs no real directory.
     workspaceDir = path.resolve(`/tmp/session-snapshot-${++workspaceSequence}`);
     vi.clearAllMocks();
     buildWorkspaceSkillSnapshotMock.mockReturnValue({ prompt: "", skills: [], resolvedSkills: [] });
@@ -104,15 +100,24 @@ describe("resolveReusableWorkspaceSkillSnapshot", () => {
     );
     const second = await resolveReusableWorkspaceSkillSnapshot(params);
 
-    expect(second.snapshot).toEqual(first.snapshot);
+    expect(second.snapshot).toBe(first.snapshot);
     expect(second.snapshot.prompt).toBe("cached skills prompt");
     expect(second.snapshot.skills).toEqual([{ name: "cached-skill" }]);
     expect(second.snapshot.resolvedSkills).toEqual([{ name: "cached-skill" }]);
     expect(buildWorkspaceSkillSnapshotMock).toHaveBeenCalledTimes(2);
 
+    buildWorkspaceSkillSnapshotMock.mockReturnValue({
+      prompt: "",
+      skills: [],
+      resolvedSkills: [],
+    });
+    const changed = await resolveReusableWorkspaceSkillSnapshot(params);
+    expect(changed.snapshot.skills).toEqual([]);
+    expect(changed.snapshot).not.toBe(first.snapshot);
+
     getSkillsSnapshotVersionMock.mockReturnValue(2);
     await resolveReusableWorkspaceSkillSnapshot(params);
-    expect(buildWorkspaceSkillSnapshotMock).toHaveBeenCalledTimes(3);
+    expect(buildWorkspaceSkillSnapshotMock).toHaveBeenCalledTimes(4);
   });
 
   it("keeps concurrent builds separate by source host", async () => {

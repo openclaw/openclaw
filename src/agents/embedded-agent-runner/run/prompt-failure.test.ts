@@ -1,9 +1,10 @@
-import { CompactionReplayRefreshRequiredError } from "@openclaw/ai/transports";
+import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
+import { APIError } from "openai";
 import { describe, expect, it, vi } from "vitest";
 import {
   buildExternalRunFailureReply,
   buildKnownAgentRunFailureReplyPayload,
-  resolveAgentRunFailureText,
+  resolveAgentRunFailure,
 } from "../../../auto-reply/reply/agent-runner-failure-reply.js";
 import { assertCurrentSessionTranscriptHeader } from "../../../config/sessions/session-entry-codec.js";
 import { createPluginMetadataSnapshotFixture } from "../../../plugins/plugin-metadata.test-support.js";
@@ -26,10 +27,10 @@ type Params = Parameters<typeof handleEmbeddedPromptFailure>[0];
 
 type FixtureOptions = Partial<
   Params["terminal"] &
-    Pick<Params["runtime"], "pluginHarnessOwnsTransport" | "thinkLevel"> &
+    Pick<Params["runtime"], "pluginHarnessOwnsTransport" | "thinkLevel" | "attemptedThinking"> &
     Pick<
       Params["preparedRuntime"],
-      "provider" | "modelId" | "maybeRefreshRuntimeAuthForAuthError" | "attemptedThinking"
+      "provider" | "modelId" | "maybeRefreshRuntimeAuthForAuthError"
     > &
     Pick<Params["runInput"], "fallbackConfigured"> &
     Pick<Params["normalizedAttempt"], "activeErrorContext">
@@ -73,9 +74,9 @@ function makeParams(overrides: FixtureOptions = {}): Params {
       attemptAuthProfileStore: { version: 1, profiles: {} },
       maybeRefreshRuntimeAuthForAuthError:
         overrides.maybeRefreshRuntimeAuthForAuthError ?? vi.fn(async () => false),
-      attemptedThinking: overrides.attemptedThinking ?? new Set(),
     },
     runtime: {
+      attemptedThinking: overrides.attemptedThinking ?? new Set(),
       lastProfileId: "openai:p1",
       thinkLevel: overrides.thinkLevel ?? "low",
       pluginHarnessOwnsTransport: overrides.pluginHarnessOwnsTransport ?? false,
@@ -164,7 +165,6 @@ describe("handleEmbeddedPromptFailure", () => {
     expect(() => guard?.()).toThrow("not advertised");
   });
   it("keeps a stale session Access choice out of shared credential health", async () => {
-    // The same guard runs again before a request, after initial preparation.
     const attempt = {
       provider: "openai",
       modelId: "gpt-5",
@@ -255,6 +255,19 @@ describe("handleEmbeddedPromptFailure", () => {
     });
   });
 
+  it("identifies the attempted account when a one-shot check rotates after a rate limit", async () => {
+    const params = makeParams();
+    params.runInput.runParams.modelRun = true;
+    await handleEmbeddedPromptFailure(params);
+    expect(params.traceAttempts).toMatchObject([
+      {
+        result: "rotate_profile",
+        reason: "rate_limit",
+        authProfileIdHash: redactIdentifier("openai:p1"),
+      },
+    ]);
+  });
+
   it("records local profile absence without an HTTP status in the fallback trace", async () => {
     const code = "selected_auth_profile_unavailable";
     const message = 'Selected auth profile "openai:work" was not found in OpenClaw.';
@@ -277,6 +290,172 @@ describe("handleEmbeddedPromptFailure", () => {
     expect(params.traceAttempts[0]).not.toHaveProperty("status");
   });
 
+  it("keeps the newly committed effort after a prompt auth refresh", async () => {
+    const input = makeParams({
+      promptError: new Error("401 invalid API key"),
+      maybeRefreshRuntimeAuthForAuthError: vi.fn(async () => true),
+    });
+    input.runtime.thinkLevel = "high";
+    input.getThinkLevel = () => "low";
+    expect(await handleEmbeddedPromptFailure(input)).toMatchObject({
+      action: "retry",
+      authRetryPending: true,
+      thinkLevel: "low",
+    });
+  });
+
+  it.each(["direct", "direct-with-type", "body", "response.body", "response.data"] as const)(
+    "keeps a thrown summary rejection out of effort recovery (%s)",
+    async (shape) => {
+      const error = { message: "Reasoning is required.", param: "reasoning.summary" };
+      const message = "400 " + error.message;
+      const fields = {
+        direct: { param: error.param },
+        "direct-with-type": {
+          param: error.param,
+          body: { type: "invalid_request_error", message: error.message },
+        },
+        body: { body: { error } },
+        "response.body": { response: { status: 400, body: JSON.stringify({ error }) } },
+        "response.data": { response: { status: 400, data: { error } } },
+      }[shape];
+      const input = makeParams({
+        promptError: Object.assign(new Error(message), fields),
+        attemptedThinking: new Set(["high"]),
+        failover: { advanceAuthProfile: vi.fn(async () => false) },
+      });
+      await expect(handleEmbeddedPromptFailure(input)).rejects.toMatchObject({ message });
+    },
+  );
+
+  it.each([{ code: "server_error" }, { type: "overloaded_error" }])(
+    "pairs a matching field and transient label in either SDK location (%j)",
+    async (labels) => {
+      const message = "Reasoning is required.";
+      const param = "reasoning.effort";
+      for (const fields of [
+        { ...labels, body: { error: { message, param } } },
+        { param, response: { data: { error: { message, ...labels } } } },
+      ]) {
+        const input = makeParams({
+          promptError: Object.assign(new Error(message), fields),
+          attemptedThinking: new Set(["high"]),
+          failover: { advanceAuthProfile: vi.fn(async () => false) },
+        });
+        await expect(handleEmbeddedPromptFailure(input)).rejects.toMatchObject({ message });
+      }
+    },
+  );
+
+  it.each([429, 503])(
+    "respects a thrown HTTP %s with a separate validation label",
+    async (status) => {
+      const message = "Unsupported reasoning effort. Supported values are: low.";
+      const input = makeParams({
+        promptError: Object.assign(new Error(message), {
+          status,
+          code: "invalid_value",
+          param: "reasoning.effort",
+        }),
+        attemptedThinking: new Set(["high"]),
+        failover: { advanceAuthProfile: vi.fn(async () => false) },
+      });
+      await expect(handleEmbeddedPromptFailure(input)).rejects.toMatchObject({ message });
+    },
+  );
+
+  it.each([400, 429])(
+    "checks the complete SDK proxy offer before its clipped preview (%s)",
+    async (status) => {
+      const detail = {
+        message: "Unsupported value. Supported values are: low.",
+        param: "reasoning.effort",
+        description: "x".repeat(570),
+      };
+      const error = new APIError(
+        400,
+        {
+          message: "Proxy rejected request.",
+          attempts: [{ status, details: { error: detail } }],
+        },
+        undefined,
+        new Headers(),
+      );
+      const input = makeParams({
+        promptError: error,
+        attemptedThinking: new Set(["high"]),
+        failover: { advanceAuthProfile: vi.fn(async () => false) },
+      });
+      const decision = handleEmbeddedPromptFailure(input);
+      if (status === 400) {
+        await expect(decision).resolves.toMatchObject({ action: "retry", thinkLevel: "low" });
+      } else {
+        await expect(decision).rejects.toMatchObject({ message: error.message });
+      }
+    },
+  );
+
+  it("honors the selected proxy status when a thrown message lacks the HTTP prefix", async () => {
+    const message = "Unsupported reasoning_effort. Supported values are: low.";
+    const error = {
+      message,
+      trace: "x".repeat(600),
+      attempts: [{ status: 503, details: { message: "Invalid reasoning_effort" } }],
+    };
+    const input = makeParams({
+      promptError: Object.assign(new Error(message), {
+        response: { status: 400, data: { error } },
+      }),
+      attemptedThinking: new Set(["high"]),
+      failover: { advanceAuthProfile: vi.fn(async () => false) },
+    });
+    await expect(handleEmbeddedPromptFailure(input)).rejects.toMatchObject({ message });
+  });
+
+  it("recovers an admitted effort from a matching SDK response body", async () => {
+    const error = {
+      message: "Unsupported value. Supported values are: low.",
+      param: "reasoning.effort",
+    };
+    const input = makeParams({
+      promptError: Object.assign(new Error(error.message), {
+        response: { status: 400, data: { error } },
+      }),
+      attemptedThinking: new Set(["high"]),
+    });
+    await expect(handleEmbeddedPromptFailure(input)).resolves.toMatchObject({
+      action: "retry",
+      thinkLevel: "low",
+    });
+  });
+
+  it("skips a disallowed effort suggested by a prompt failure", async () => {
+    const input = makeParams({
+      promptError: new Error(
+        'Unsupported reasoning_effort. Supported values are: "high", "medium"',
+      ),
+      attemptedThinking: new Set(["low"]),
+    });
+    input.runtime.canRetryThinkingLevel = (level) => level !== "high";
+    expect(await handleEmbeddedPromptFailure(input)).toMatchObject({
+      action: "retry",
+      thinkLevel: "medium",
+    });
+  });
+
+  it.each([{ code: "server_error" }, { type: "overloaded_error" }])(
+    "preserves normal failover for a transient prompt offer (%j)",
+    async (labels) => {
+      const message = "400 Unsupported reasoning_effort. Supported values are: low.";
+      const input = makeParams({
+        promptError: Object.assign(new Error(message), labels),
+        attemptedThinking: new Set(["high"]),
+        failover: { advanceAuthProfile: vi.fn(async () => false) },
+      });
+      await expect(handleEmbeddedPromptFailure(input)).rejects.toMatchObject({ message });
+    },
+  );
+
   it.each(["401 invalid API key", "Reasoning is mandatory for this endpoint"])(
     "does not recover a recorded terminal failure despite provider-shaped text: %s",
     async (message) => {
@@ -291,7 +470,7 @@ describe("handleEmbeddedPromptFailure", () => {
       expect(params.runInput.suspendForFailure).not.toHaveBeenCalled();
       expect(params.failover.advanceAuthProfile).not.toHaveBeenCalled();
       expect(params.failover.maybeMarkAuthProfileFailure).not.toHaveBeenCalled();
-      expect(params.preparedRuntime.attemptedThinking).toEqual(new Set());
+      expect(params.runtime.attemptedThinking).toEqual(new Set());
       expect(params.traceAttempts).toEqual([]);
     },
   );
@@ -411,91 +590,7 @@ describe("handleEmbeddedPromptFailure", () => {
     },
   );
 
-  it.each([false, true])(
-    "surfaces trusted checkpoint recovery without provider failover (altered message: %s)",
-    async (alteredMessage) => {
-      const promptError = new CompactionReplayRefreshRequiredError();
-      const recoveryText = promptError.message;
-      if (alteredMessage) {
-        promptError.message = "untrusted provider detail: rate limit exceeded";
-      }
-      const params = makeParams({ promptError, promptErrorSource: "precheck" });
-
-      const outcome = await handleEmbeddedPromptFailure(params);
-
-      expect(outcome).toMatchObject({
-        action: "complete",
-        result: {
-          payloads: [{ text: recoveryText, isError: true }],
-          meta: {
-            finalAssistantVisibleText: recoveryText,
-            finalAssistantRawText: recoveryText,
-            livenessState: "blocked",
-            error: { kind: "compaction_replay_refresh_required", message: recoveryText },
-          },
-        },
-      });
-      expect(recoveryText).toContain("/compact");
-      // oxlint-disable-next-line unicorn/prefer-structured-clone -- Verify JSON transport serialization, not an in-memory clone.
-      expect(JSON.parse(JSON.stringify(outcome))).toMatchObject({
-        result: { payloads: [{ text: recoveryText, isError: true }] },
-      });
-      expect(JSON.stringify(outcome)).not.toContain("untrusted provider detail");
-      expect(params.normalizedAttempt.setTerminalLifecycleMeta).toHaveBeenCalledWith({
-        replayInvalid: false,
-        livenessState: "blocked",
-      });
-      for (const callback of [
-        params.preparedRuntime.maybeRefreshRuntimeAuthForAuthError,
-        params.runInput.suspendForFailure,
-        params.failover.resolveAuthProfileFailureReason,
-        params.failover.advanceAuthProfile,
-        params.failover.maybeMarkAuthProfileFailure,
-      ]) {
-        expect(callback).not.toHaveBeenCalled();
-      }
-      expect(params.traceAttempts).toEqual([]);
-    },
-  );
-
-  it.each([
-    ["plain error", new Error(new CompactionReplayRefreshRequiredError().message), "precheck"],
-    [
-      "spoofed error name",
-      Object.assign(new Error(new CompactionReplayRefreshRequiredError().message), {
-        name: "CompactionReplayRefreshRequiredError",
-      }),
-      "precheck",
-    ],
-    [
-      "serialized error",
-      {
-        name: "CompactionReplayRefreshRequiredError",
-        message: new CompactionReplayRefreshRequiredError().message,
-      },
-      "precheck",
-    ],
-    ["provider error", new CompactionReplayRefreshRequiredError(), "prompt"],
-  ] satisfies Array<[string, unknown, Params["terminal"]["promptErrorSource"]]>)(
-    "does not trust %s as local checkpoint recovery",
-    async (_label, promptError, promptErrorSource) => {
-      const params = makeParams({
-        promptError,
-        promptErrorSource,
-        failover: { resolveAuthProfileFailureReason: vi.fn(() => null) },
-      });
-
-      await expect(handleEmbeddedPromptFailure(params)).rejects.toBeInstanceOf(Error);
-
-      expect(params.normalizedAttempt.setTerminalLifecycleMeta).not.toHaveBeenCalled();
-      expect(params.preparedRuntime.maybeRefreshRuntimeAuthForAuthError).toHaveBeenCalledOnce();
-    },
-  );
-
   it("never refreshes auth or retries a recorded CLI terminal stop, even with an auth-shaped reason", async () => {
-    // The stop message repeats the backend's own terminal_reason; a value like
-    // `unauthorized` reads as an auth failure to text classifiers, and a retry
-    // would replay tool effects the terminal-stop policy exists to protect.
     const promptError = new FailoverError(
       "Claude CLI ended the turn without a reply (terminal_reason: unauthorized, stop_reason: end_turn). " +
         "Tool actions may already have run; verify their effects before retrying.",
@@ -529,6 +624,7 @@ describe("handleEmbeddedPromptFailure", () => {
 
   it("returns the profile-rotation retry before failure marking finishes", async () => {
     const events: string[] = [];
+    const rawError = "429 Workspace rate limit reached.";
     const { promise: markCanFinish, resolve: releaseMark } = createDeferredCore();
     const maybeMarkAuthProfileFailure = vi.fn(async () => {
       events.push("mark-start");
@@ -539,6 +635,7 @@ describe("handleEmbeddedPromptFailure", () => {
     try {
       const outcome = await handleEmbeddedPromptFailure(
         makeParams({
+          promptError: new FailoverError("Retry-After: 30", { reason: "rate_limit", rawError }),
           failover: {
             advanceAuthProfile: vi.fn(async () => {
               events.push("advance");
@@ -560,6 +657,8 @@ describe("handleEmbeddedPromptFailure", () => {
         profileId: "openai:p1",
         reason: "rate_limit",
         modelId: "gpt-5",
+        message: rawError,
+        retryAfterMs: 30_000,
       });
     } finally {
       releaseMark?.();
@@ -626,12 +725,12 @@ describe("handleEmbeddedPromptFailure", () => {
       });
       const reply = buildExternalRunFailureReply({ message: String(error), error });
       expect(
-        resolveAgentRunFailureText({
+        resolveAgentRunFailure({
           ...reply,
           replyExpectation: "optional",
           visibleReplyDelivered: false,
         }),
-      ).toBe(reply.text);
+      ).toEqual({ text: reply.text });
     },
   );
 });

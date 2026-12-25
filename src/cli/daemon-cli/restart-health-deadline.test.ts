@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { gatewayHealthResponse } from "../../gateway/health-response.test-support.js";
+import { withCommandProcessScope } from "../../process/exec-spawn.js";
+import { restoreTimersAndMocks } from "../../test-utils/mock-cleanup.js";
 import {
   createGatewayRestartDeadline,
   GatewayRestartDeadlineError,
@@ -10,6 +13,7 @@ import {
   inspectPortUsage,
   makeGatewayService,
   monotonicClock,
+  portUsage,
   readActiveGatewayLockIdentity,
   readBestEffortConfig,
   readGatewayOwnerLease,
@@ -58,51 +62,35 @@ describe("shared restart observation deadline", () => {
     "port-inspection",
     "startup-health",
     "gateway-health",
-    "legacy-owner",
+    "state-owner",
   ])("bounds a stalled %s read and stops its late continuation", async (phase) => {
-    const entered = createDeferred();
-    const released = createDeferred();
-    const stall = async () => {
-      entered.resolve();
-      await released.promise;
-    };
+    const enteredGate = createEnteredGate();
+    const stall = enteredGate.wait;
+    const stalled =
+      <T>(value: T) =>
+      () =>
+        stall().then(() => value);
     const service = makeGatewayService({ status: "running", pid: 8000 });
     switch (phase) {
       case "probe-context":
-        readBestEffortConfig.mockImplementation(async () => {
-          await stall();
-          return { gateway: { auth: { mode: "none" } } };
-        });
+        readBestEffortConfig.mockImplementation(stalled({ gateway: { auth: { mode: "none" } } }));
         break;
       case "service-command":
-        vi.mocked(service.readCommand).mockImplementation(async () => {
-          await stall();
-          return null;
-        });
+        vi.mocked(service.readCommand).mockImplementation(stalled(null));
         break;
       case "probe-hosts":
-        resolveGatewayServiceProbeHosts.mockImplementation(async () => {
-          await stall();
-          return ["127.0.0.1"];
-        });
+        resolveGatewayServiceProbeHosts.mockImplementation(stalled(["127.0.0.1"]));
         break;
       case "service-runtime":
-        vi.mocked(service.readRuntime).mockImplementation(async () => {
-          await stall();
-          return { status: "running", pid: 8000 };
-        });
+        vi.mocked(service.readRuntime).mockImplementation(
+          stalled({ status: "running", pid: 8000 }),
+        );
         break;
       case "port-inspection":
-        inspectPortUsage.mockImplementation(async () => {
-          await stall();
-          return { port: 18789, status: "busy", listeners: [{ pid: 8000 }], hints: [] };
-        });
+        inspectPortUsage.mockImplementation(stalled(portUsage([{ pid: 8000 }])));
         break;
       case "startup-health":
-        requestStartupProbe.mockImplementation(async () => {
-          await stall();
-          return null;
-        });
+        requestStartupProbe.mockImplementation(stalled(null));
         break;
       case "gateway-health":
         callGateway.mockImplementation(async (options) => {
@@ -110,18 +98,10 @@ describe("shared restart observation deadline", () => {
           return gatewayHealthResponse()(options);
         });
         break;
-      case "legacy-owner":
+      case "state-owner":
         vi.mocked(service.readRuntime).mockResolvedValue({ status: "stopped", missingUnit: true });
-        inspectPortUsage.mockResolvedValue({
-          port: 18789,
-          status: "free",
-          listeners: [],
-          hints: [],
-        });
-        readActiveGatewayLockIdentity.mockImplementation(async () => {
-          await stall();
-          return undefined;
-        });
+        inspectPortUsage.mockResolvedValue(portUsage());
+        readActiveGatewayLockIdentity.mockImplementation(stalled(undefined));
         break;
     }
     const deadline = createGatewayRestartDeadline({ timeoutMs: 1_000 });
@@ -130,10 +110,10 @@ describe("shared restart observation deadline", () => {
         service,
         port: 18789,
         deadline,
-        requirePluginHealth: false,
-        waitForMissingService: phase === "legacy-owner" ? false : undefined,
+        requireOwnedListener: true,
+        waitForMissingService: phase === "state-owner" ? false : undefined,
       }).catch((error: unknown) => error);
-      await entered.promise;
+      await enteredGate.entered;
       monotonicClock.nowMs = 1_000;
       await vi.advanceTimersByTimeAsync(1_000);
       expect(await observed).toBeInstanceOf(GatewayRestartDeadlineError);
@@ -150,13 +130,29 @@ describe("shared restart observation deadline", () => {
         readGatewayOwnerLease.mock.calls.length,
       ];
       const atExpiry = readCounts();
-      released.resolve();
+      enteredGate.release();
       await vi.advanceTimersByTimeAsync(0);
       expect(readCounts()).toEqual(atExpiry);
     } finally {
-      released.resolve();
+      enteredGate.release();
       deadline.dispose();
     }
+  });
+
+  it("stops polling a healthy Gateway once its command scope is cancelled", async () => {
+    const service = makeGatewayService({ status: "unknown" });
+    await expect(
+      withCommandProcessScope((onObservation) =>
+        waitForGatewayHealthyRestart({
+          service,
+          port: 18789,
+          attempts: 99,
+          requireRunningService: true,
+          onObservation,
+        }),
+      ),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(service.readRuntime).toHaveBeenCalledOnce();
   });
 
   it("spends the remaining allowance on reconciliation after managed readiness", async () => {
@@ -167,7 +163,7 @@ describe("shared restart observation deadline", () => {
         service,
         port: 18789,
         deadline,
-        requirePluginHealth: false,
+        requireOwnedListener: true,
       });
       expect(settled).toMatchObject({ healthy: true, waitOutcome: "healthy", elapsedMs: 0 });
       const entered = createDeferred();
@@ -233,7 +229,7 @@ describe("shared restart observation deadline", () => {
             deadlineOutcome: "snapshot",
             probeTimeoutMs: 5_000,
             requireRunningService: true,
-            requirePluginHealth: false,
+            requireOwnedListener: true,
           });
         } else {
           const observed = await observeUpdateGatewayReadiness({
@@ -309,4 +305,34 @@ describe("shared restart observation deadline", () => {
       }
     },
   );
+});
+
+describe("work excluded from the deadline", () => {
+  afterEach(restoreTimersAndMocks);
+
+  it("does not spend the budget on excluded work, then keeps counting", async () => {
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const deadline = createGatewayRestartDeadline({ timeoutMs: 1_000 });
+    try {
+      now = 400;
+      const result = await deadline.exclude(async () => {
+        now = 5_400;
+        await vi.advanceTimersByTimeAsync(5_000);
+        return "copied";
+      });
+      expect(result).toBe("copied");
+      expect(deadline.signal.aborted).toBe(false);
+      expect(deadline.remainingMs()).toBe(600);
+      now = 6_000;
+      await vi.advanceTimersByTimeAsync(600);
+      expect(deadline.signal.aborted).toBe(true);
+      const late = vi.fn(async () => "late");
+      await expect(deadline.exclude(late)).rejects.toBeInstanceOf(GatewayRestartDeadlineError);
+      expect(late).not.toHaveBeenCalled();
+    } finally {
+      deadline.dispose();
+    }
+  });
 });

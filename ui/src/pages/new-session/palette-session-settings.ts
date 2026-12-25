@@ -44,9 +44,8 @@ export function resolvePaletteSessionSettings(options: SettingsOptions, search: 
   const projectState = resolveProjectChip({
     folder: place.folder,
     workspace: place.workspacePath(),
-    projectId: draft.browser.projectId,
+    selectedProject: draft.browser.listedProject,
     selectedRemoteProject: draft.browser.remoteProject,
-    projects: draft.browser.projects,
     recents: [],
     projectQuery: "",
     freshWorkspace: place.freshWorkspace,
@@ -55,7 +54,7 @@ export function resolvePaletteSessionSettings(options: SettingsOptions, search: 
     id: string;
     label: string;
     remote: boolean;
-    hosted?: boolean;
+    singleChoice?: string;
     selected: boolean;
     disabledReason?: string;
     select: () => void;
@@ -63,7 +62,7 @@ export function resolvePaletteSessionSettings(options: SettingsOptions, search: 
     ...place.modelControl.hostedEnvironments().map((environment) => ({
       id: "runtime:" + environment.id,
       label: environment.label,
-      hosted: true,
+      singleChoice: t("newSession.hostedWorkspace"),
       remote: false,
       selected: where.hostedRuntimeId === environment.id,
       disabledReason: environment.disabledReason,
@@ -73,7 +72,7 @@ export function resolvePaletteSessionSettings(options: SettingsOptions, search: 
       id: "local",
       label: gateway.gatewayName || t("newSession.local"),
       remote: false,
-      selected: !place.hostedEnvironment && !place.remotePlacement,
+      selected: where.kind === "local",
       disabledReason: place.modelControl.hostEnvironmentDisabledReason(),
       select: () => place.selectDevice(""),
     },
@@ -110,15 +109,13 @@ export function resolvePaletteSessionSettings(options: SettingsOptions, search: 
   const groups = machines
     .map((machine) => ({
       machine,
-      choices: (machine.disabledReason || machine.hosted
+      choices: (machine.disabledReason || machine.singleChoice
         ? [
             {
               id: "",
-              label: t(
-                machine.disabledReason
-                  ? "newSession.environmentUnavailable"
-                  : "newSession.hostedWorkspace",
-              ),
+              label: machine.disabledReason
+                ? t("newSession.environmentUnavailable")
+                : (machine.singleChoice ?? ""),
             },
           ]
         : [

@@ -8,10 +8,13 @@ import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contra
 import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
+  runOpenClawStateWriteTransaction,
 } from "../state/openclaw-state-db.js";
+import type { WorkerWriteOperationContext } from "../state/worker-operation-registry.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
   createDurableProcessStore,
+  durableProcessOperations,
   type DurableProcessRecord,
 } from "./bash-durable-process-store.js";
 
@@ -20,7 +23,6 @@ const record: DurableProcessRecord = {
   id: "opaque-process-id",
   agentId: "main",
   sessionKey: "agent:main:test",
-  sessionId: "owning-session-id",
   unitName: "openclaw-proc-0123456789abcdef.service",
   command: "exec",
   cwd: "/workspace",
@@ -40,7 +42,6 @@ void test("upgrades an existing database on first use and reopens registry facts
       const absent = createDurableProcessStore({ env });
       assert.deepEqual(await absent.list(), []);
       assert.equal(fs.existsSync(`${env.OPENCLAW_STATE_DIR}/state/openclaw.sqlite`), false);
-      // The manual published-driver cell supplies a closed candidate-Doctor database.
       const upgradeDatabase = process.argv[2];
       if (upgradeDatabase) {
         assert.equal(fs.existsSync(`${upgradeDatabase}-wal`), false);
@@ -67,7 +68,6 @@ void test("upgrades an existing database on first use and reopens registry facts
         endedAt: 200,
         result: { reason: "exit", exitCode: 7, exitSignal: null, durationMs: 100 },
       };
-      // Warm registry operations must stay in the workers, including retained prepared statements.
       const refuseHostSql = () => {
         throw new Error("Durable process persistence executed host SQL");
       };
@@ -114,6 +114,84 @@ void test("upgrades an existing database on first use and reopens registry facts
       assert.deepEqual(await restored.list(), [finished]);
       await restored.remove(record.id);
       assert.deepEqual(await restored.list(), []);
+    },
+  );
+});
+
+void test("retries one busy BEGIN for a restart record without replaying a mutation", async () => {
+  await withOpenClawTestState(
+    { scenario: "empty", label: "busy-process-store" },
+    async ({ env }) => {
+      const database = openOpenClawStateDatabase({ env });
+      using other = new DatabaseSync(database.path);
+      const timeouts: (number | undefined)[] = [];
+      const write = durableProcessOperations["durableProcess.write"];
+      const input = { id: record.id, recordJson: JSON.stringify(record) };
+      const context: WorkerWriteOperationContext = {
+        open: () => database,
+        stateOptions: () => ({ env, path: database.path }),
+        write: () => assert.fail("expected an admitted write"),
+        writeAdmitted(operation, options) {
+          timeouts.push(options?.busyTimeoutMs);
+          if (timeouts.length === 1) {
+            other.exec("BEGIN IMMEDIATE");
+          }
+          try {
+            return runOpenClawStateWriteTransaction(
+              operation,
+              { env, database },
+              {
+                ...options,
+                busyTimeoutMs: options?.busyTimeoutMs ?? 0,
+              },
+            );
+          } finally {
+            if (other.isTransaction) {
+              other.exec("ROLLBACK");
+            }
+          }
+        },
+      };
+      write(input, context);
+      assert.deepEqual(timeouts, [undefined, 250]);
+      assert.equal(
+        database.db.prepare("SELECT record_json FROM durable_background_processes").get()
+          ?.record_json,
+        input.recordJson,
+      );
+
+      for (const [code, entered, expected] of [
+        [5, false, 2],
+        [5, true, 1],
+        [517, false, 1],
+      ] as const) {
+        let calls = 0;
+        const error = Object.assign(new Error("busy"), { errcode: code });
+        assert.throws(
+          () =>
+            write(
+              { id: record.id },
+              {
+                ...context,
+                writeAdmitted(operation) {
+                  calls++;
+                  if (entered) {
+                    runOpenClawStateWriteTransaction(
+                      (active) => {
+                        operation(active);
+                        throw error;
+                      },
+                      { env, database },
+                    );
+                  }
+                  throw error;
+                },
+              },
+            ),
+          (err) => err === error,
+        );
+        assert.equal(calls, expected);
+      }
     },
   );
 });

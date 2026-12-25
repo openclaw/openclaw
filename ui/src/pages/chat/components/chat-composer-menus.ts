@@ -21,6 +21,9 @@ export function resolveChatSlashCommandArgOptions(
   command: SlashCommandDef,
   props: ChatComposerProps,
 ): string[] {
+  if (command.key === "usage") {
+    return ["", ...(command.argOptions ?? [])];
+  }
   if (command.key !== "think") {
     return command.argOptions ?? [];
   }
@@ -34,7 +37,6 @@ export function resolveChatSlashCommandArgOptions(
   );
 }
 
-/** Hosts own admission; both editors expose the same active suggestion to assistive technology. */
 export function resolveComposerMenus(
   paneId: string,
   commandsVisible: boolean,

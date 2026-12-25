@@ -10,7 +10,11 @@ export type BunGlobalInstallOwner = {
   bunInstall?: string;
 };
 
-/** Resolves Bun's global project from its installed owner rather than unrelated caller settings. */
+export function resolveBunGlobalInstallOwner(): BunGlobalInstallOwner;
+export function resolveBunGlobalInstallOwner(
+  pkgRoot?: string | null,
+  env?: NodeJS.ProcessEnv,
+): BunGlobalInstallOwner | null;
 export function resolveBunGlobalInstallOwner(
   pkgRoot?: string | null,
   env: NodeJS.ProcessEnv = process.env,
@@ -82,7 +86,6 @@ async function isPnpmOwnedPackageRoot(root: string): Promise<boolean> {
   return nodeModulesRoot !== null && (await canAccess(path.join(nodeModulesRoot, ".modules.yaml")));
 }
 
-/** Detects the package manager that owns a package root from manifests, locks, and install layout. */
 export async function detectPackageManager(root: string): Promise<"pnpm" | "bun" | "npm" | null> {
   const pm = (await readPackageManagerSpec(root))?.split("@")[0]?.trim();
   const files = await fs.readdir(root).catch((): string[] => []);
@@ -90,8 +93,6 @@ export async function detectPackageManager(root: string): Promise<"pnpm" | "bun"
   const hasPnpmLock = files.includes("pnpm-lock.yaml");
   const hasBunLock = files.includes("bun.lock") || files.includes("bun.lockb");
 
-  // Published packages retain source pnpm metadata, and modern releases omit
-  // shrinkwrap; detect Bun by its install root before checking older npm locks.
   if (resolveBunGlobalInstallOwner(root)) {
     return "bun";
   }

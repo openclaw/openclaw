@@ -17,7 +17,6 @@ import {
   createEmbeddedRunHandle,
 } from "../agents/embedded-agent-runner/runs.test-support.js";
 import { WORKTREE_MUTATION_LEASE_SCOPE } from "../agents/worktrees/capacity-contract.js";
-import { updateRegistryWorktree } from "../agents/worktrees/registry.js";
 import { getRegistryWorktree } from "../agents/worktrees/registry.test-support.js";
 import { acquireWorktreeRunLease } from "../agents/worktrees/run-lease.js";
 import {
@@ -25,6 +24,7 @@ import {
   ManagedWorktreeService,
   WorktreeSnapshotError,
 } from "../agents/worktrees/service.js";
+import { expireRemovedWorktree } from "../agents/worktrees/service.test-support.js";
 import {
   applySessionEntryLifecycleMutation,
   loadSessionEntry,
@@ -33,12 +33,16 @@ import {
 import { recordSessionParticipant } from "../config/sessions/session-accessor.sqlite-participants.native.js";
 import * as workerAdmission from "../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../infra/sqlite-worker-owner-probe.test-support.js";
+import { applySessionEntryPatch } from "../plugin-sdk/session-store-runtime.js";
 import * as sessionLifecycle from "../sessions/session-controller.lifecycle.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withOpenClawStateLease } from "../state/openclaw-state-lease.js";
 import { observeMainThreadReads } from "../test-utils/main-thread-sql-spies.test-support.js";
 import { flushPendingSessionsChangedEvents } from "./server-methods/session-change-event.js";
+import * as archiveTransitions from "./server-methods/sessions-patch-archive.js";
+import type { GatewayClient } from "./server-methods/types.js";
 import { worktreesHandlers } from "./server-methods/worktrees.js";
+import { gatewayConnect, gatewayProfile } from "./server/client-fixtures.test-support.js";
 import { isSessionPermissionChangePending } from "./session-permission-change.js";
 import { SessionMutationAuthorizationChangedError } from "./session-sharing.js";
 import { embeddedRunMock } from "./test-helpers.runtime-state.js";
@@ -200,6 +204,169 @@ test("patchMany releases unrelated writes while restore waits for allocation", a
   await fixture.expectFile("draft.txt", "preserved work\n");
 });
 
+test("explicit Archive Undo preserves a retired checkout while ordinary Restore recovers it", async () => {
+  const f = await archiveFixture();
+  const connId = "worktree-undo";
+  const client: GatewayClient = {
+    connId,
+    connect: {
+      ...gatewayConnect(["operator.read", "operator.write"]),
+      caps: ["personal-session-pins"],
+    },
+    authenticatedUserProfile: gatewayProfile("worktree-undo-person"),
+  };
+  const context = {
+    isConnectionActive: (key: string, expected?: GatewayClient) =>
+      key === connId && expected === client,
+  };
+  const archive = async () => {
+    const result = await directSessionReq<{ archiveUndoToken: string }>(
+      "sessions.patch",
+      { ...f.target, archived: true, requestArchiveUndo: true },
+      { client, context },
+    );
+    expect(result).toMatchObject({ ok: true, payload: { archiveUndoToken: expect.any(String) } });
+    return result.payload!.archiveUndoToken;
+  };
+  const undo = (token: string) =>
+    f.patch({ archived: false, archiveUndoToken: token }, { client, context });
+  const sharedPin = (pinnedAt: number | undefined) =>
+    applySessionEntryPatch({
+      ...f.scope,
+      agentId: "main",
+      expected: { sessionId: f.sessionId },
+      patch: { pinnedAt },
+      preserveActivity: true,
+      skipMaintenance: true,
+    });
+  const transcript = await f.transcript();
+  await f.write("draft.txt", "preserved work\n");
+  await expect(sharedPin(731)).resolves.toMatchObject({ pinnedAt: 731 });
+  expect(await undo(await archive())).toMatchObject({ ok: true });
+  expect(f.entry()?.archivedAt).toBeUndefined();
+  expect(f.entry()?.pinnedAt).toBeGreaterThan(731);
+  await f.expectFile("draft.txt", "preserved work\n");
+
+  const token = await archive();
+  await f.cleanupWorktrees();
+  await f.expectSnapshot();
+  const retired = f.registry();
+  const archived = f.entry();
+  const refused = {
+    ok: false,
+    error: {
+      code: "INVALID_REQUEST",
+      message: expect.stringContaining("Use Restore"),
+      details: {
+        reason: "ARCHIVE_UNDO_REQUIRES_RESTORE",
+        archivedAt: archived!.archivedAt,
+        lifecycleRevision: archived!.lifecycleRevision,
+      },
+    },
+  };
+  expect(await undo(token)).toMatchObject(refused);
+  expect(f.entry()).toEqual(archived);
+  expect(f.registry()).toEqual(retired);
+  await expect(fs.stat(f.worktree.path)).rejects.toMatchObject({ code: "ENOENT" });
+
+  const transition = archiveTransitions.prepareTargetArchiveTransition;
+  let acceptedClear = false;
+  using _ = vi
+    .spyOn(archiveTransitions, "prepareTargetArchiveTransition")
+    .mockImplementationOnce(async (params) => {
+      await expect(sharedPin(913)).resolves.toMatchObject({
+        pinnedAt: 913,
+        archivedAt: archived!.archivedAt,
+      });
+      const cleared = await sharedPin(undefined);
+      expect(cleared).toMatchObject({ sessionId: f.sessionId, archivedAt: archived!.archivedAt });
+      expect(cleared?.pinnedAt).toBeUndefined();
+      acceptedClear = true;
+      return await transition(params);
+    });
+  expect((await undo(token)).ok).toBe(false);
+  expect(acceptedClear).toBe(true);
+  expect(f.entry()).toEqual(archived);
+  expect(f.registry()).toEqual(retired);
+  await expect(fs.stat(f.worktree.path)).rejects.toMatchObject({ code: "ENOENT" });
+  await expect(f.transcript()).resolves.toEqual(transcript);
+  expect(await undo(token)).toMatchObject({
+    ok: false,
+    error: { message: expect.stringContaining("no longer current") },
+  });
+  const restore = {
+    archived: false,
+    expectedArchivedAt: archived!.archivedAt,
+    expectedLifecycleRevision: archived!.lifecycleRevision,
+  };
+  for (const stale of [
+    { expectedArchivedAt: archived!.archivedAt! - 1 },
+    { expectedSessionId: "replaced" },
+    { expectedLifecycleRevision: "replaced" },
+  ]) {
+    expect(await f.patch({ ...restore, ...stale }, { client, context })).toMatchObject({
+      ok: false,
+    });
+    await f.expectSnapshot();
+  }
+  expect(await f.patch(restore, { client, context })).toMatchObject({ ok: true });
+  expect(f.entry()?.archivedAt).toBeUndefined();
+  expect(f.entry()?.pinnedAt).toBeUndefined();
+  expect(f.registry()?.removedAt).toBeUndefined();
+  await f.expectFile("draft.txt", "preserved work\n");
+});
+
+async function commitWork(fixture: Awaited<ReturnType<typeof archiveFixture>>, text: string) {
+  await fixture.write("work.txt", text);
+  await fixture.git("add", "work.txt");
+  await fixture.git(
+    "-c",
+    "user.name=OpenClaw Test",
+    "-c",
+    "user.email=openclaw-test@example.invalid",
+    "commit",
+    "-m",
+    "session work",
+  );
+  return (await fixture.git("rev-parse", "HEAD")).trim();
+}
+
+test("archive snapshots a renamed branch and restores the recorded branch at its HEAD", async () => {
+  const fixture = await archiveFixture();
+  await fixture.git("branch", "-m", `${fixture.worktree.branch}-continued`);
+  const head = await commitWork(fixture, "committed after rename\n");
+  await fixture.archive(true);
+  await fixture.cleanupWorktrees();
+  await fixture.expectSnapshot();
+  await fixture.archive(false);
+  expect((await fixture.git("symbolic-ref", "HEAD")).trim()).toBe(
+    `refs/heads/${fixture.worktree.branch}`,
+  );
+  expect((await fixture.git("rev-parse", "HEAD")).trim()).toBe(head);
+  await fixture.expectFile("work.txt", "committed after rename\n");
+});
+
+test("deleting a session snapshots and removes a detached checkout", async () => {
+  const fixture = await archiveFixture();
+  await fixture.git("checkout", "--detach");
+  const head = await commitWork(fixture, "committed while detached\n");
+  const { repoRoot } = fixture.registry()!;
+  const deleted = await directSessionReq("sessions.delete", fixture.target);
+  expect(deleted).toMatchObject({ ok: true, payload: { deleted: true } });
+  expect(deleted.payload).not.toHaveProperty("worktreePreserved");
+  await expect(fs.access(fixture.worktree.path)).rejects.toThrow();
+  const { snapshotRef } = fixture.registry()!;
+  await execFileAsync("git", ["-C", repoRoot, "merge-base", "--is-ancestor", head, snapshotRef!]);
+  const branches = await execFileAsync("git", [
+    "-C",
+    repoRoot,
+    "branch",
+    "--list",
+    fixture.worktree.branch,
+  ]);
+  expect(branches.stdout).toBe("");
+});
+
 test("unarchive before cleanup preserves the live checkout", async () => {
   const fixture = await archiveFixture();
   const { cleanupWorktrees } = fixture;
@@ -311,7 +478,6 @@ test.each(["identity", "label-owner", "participants", "removed"] as const)(
       .spyOn(ManagedWorktreeService.prototype, "restore")
       .mockImplementationOnce(async function (this: ManagedWorktreeService, params) {
         const restored = await originalRestore(this, params);
-        // Another supported owner can act after allocation/Git completes, before metadata commits.
         if (change === "identity") {
           await patchSessionEntryCore(scope, () => ({ sessionId: "replacement-session" }), {
             skipMaintenance: true,
@@ -359,7 +525,6 @@ test.each(["identity", "label-owner", "participants", "removed"] as const)(
       expect(fixture.entry(peer.key)?.label).toBe("Requested label");
     }
     if (change === "removed") {
-      // Manual checkout removal deliberately leaves conversation metadata and binding intact.
       expect(entry?.worktree?.id).toBe(worktree.id);
       expect(fixture.registry()).toMatchObject({
         removedAt: expect.any(Number),
@@ -417,7 +582,6 @@ test.each(["accepted", "revoked", "replacement"] as const)(
       { archived: false, permissionMode: "read-only" },
       [earlier.target, fixture.target],
       {
-        // Exercise the handler's supplied live-authority contract independently of row equality.
         sessionMutationAuthorization: {
           assertCurrent() {},
           assertTargetCurrent({ sessionKey }) {
@@ -534,7 +698,6 @@ test.each(["ready", "cleared-selection"] as const)(
     await expect(fixture.transcript()).resolves.toEqual(transcript);
 
     if (catalogMode === "cleared-selection") {
-      // Model changes preserve thinking; a stored context window still needs catalog validation.
       await patchSessionEntryCore(fixture.scope, () => ({
         thinkingLevel: "off",
         contextWindow: "128k",
@@ -685,7 +848,7 @@ test.each([
 
 test("automatic archive snapshots the checkout and restores its conversation", async () => {
   const fixture = await archiveFixture();
-  const { storePath, worktree, cleanupWorktrees } = fixture;
+  const { storePath, worktree } = fixture;
   await fixture.age();
   const transcript = await fixture.transcript();
   await fixture.write("draft.txt", "automatic archive keeps work\n");
@@ -744,7 +907,7 @@ test("automatic archive snapshots the checkout and restores its conversation", a
 
   expect(result.archived).toBe(1);
   await fs.access(worktree.path);
-  await cleanupWorktrees();
+  await fixture.tickWorktreeMaintenance();
   const cleanupGrants = grants;
   expect(cleanupGrants).toBeGreaterThan(0);
   await fixture.expectSnapshot();
@@ -791,8 +954,8 @@ test("automatic archive preserves a checkout rearchived during cleanup", async (
   await expect(fixture.transcript()).resolves.toEqual(transcript);
 });
 
-test.each(["expired", "source-missing"] as const)(
-  "patch preserves an archived conversation on %s restore failure",
+test.each(["expired", "source-missing", "expired-source-missing"] as const)(
+  "unarchive handles a removed worktree (%s)",
   async (failure) => {
     const fixture = await archiveFixture();
     const { worktree, workspace } = fixture;
@@ -801,22 +964,27 @@ test.each(["expired", "source-missing"] as const)(
     await patchSessionEntryCore(fixture.scope, (entry) => ({ ...entry!, archivedAt: 1 }), {
       skipMaintenance: true,
     });
-    if (failure === "expired") {
-      await updateRegistryWorktree(process.env, worktree.id, {
-        removedAt: Date.now() - 31 * 24 * 60 * 60 * 1000 - 1,
-      });
-      await new ManagedWorktreeService().gc();
-    } else if (failure === "source-missing") {
+    if (failure !== "source-missing") {
+      await expireRemovedWorktree(worktree);
+      expect(fixture.registry()).toBeUndefined();
+    }
+    if (failure !== "expired") {
       await fs.rename(workspace, `${workspace}-offline`);
     }
     const restored = await fixture.patch({ archived: false });
+    if (failure === "expired") {
+      expect(restored).toMatchObject({ ok: true });
+      expect(fixture.entry()?.archivedAt).toBeUndefined();
+      expect(fixture.registry()).toBeUndefined();
+      await expect(fixture.transcript()).resolves.toEqual(transcript);
+      await expect(fs.access(worktree.path)).rejects.toThrow();
+      return;
+    }
     expect(restored).toMatchObject({ ok: false, error: { code: "UNAVAILABLE", retryable: true } });
     expect(restored.error?.message).toContain("worktree");
     expect(restored.error?.message).not.toMatch(/worktree slot/i);
     expect(restored.error?.message).toContain("new worktree task");
-    expect(restored.error?.message).toContain(
-      failure === "expired" ? "expired" : "source repository is missing",
-    );
+    expect(restored.error?.message).toContain("source repository is missing");
     await expect(fixture.transcript()).resolves.toEqual(transcript);
     expect(fixture.entry()?.archivedAt).toBe(1);
     await expect(fs.access(worktree.path)).rejects.toThrow();

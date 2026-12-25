@@ -1,13 +1,9 @@
-// Diagnostic only: the benchmark driver supplies generated synthetic state.
-// team-shape-stress.ts --gateway-preload scripts/perf/sqlite-reply-census-preload.mjs
-// writes sqlite-census.sqlite-replies.json and bounded sample replies in the run output.
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { deserialize } from "node:v8";
 import { isMainThread, Worker } from "node:worker_threads";
 
 if (isMainThread) {
-  // Capture before the profile preload replaces the live ESM deserialize binding.
   const decodeCommand = deserialize;
   const requests = new WeakMap();
   const captures = new Map();
@@ -67,7 +63,6 @@ if (isMainThread) {
   const emit = Worker.prototype.emit;
   Worker.prototype.postMessage = function (message, ...args) {
     if (typeof message?.actor === "number" && typeof message.id === "number") {
-      // The SQLite broker owns one in-flight request per worker, including frames.
       if (requests.get(this)?.id !== message.id) {
         let label = message.type;
         if (message.type === "execute" && message.input instanceof Uint8Array) {

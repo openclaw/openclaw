@@ -25,7 +25,6 @@ enum DeviceIdentitySQLiteStore {
         }
     }
 
-    /// Reads retained inputs; the local receipt is the only consumed-source record.
     static func prepareLegacy(
         owner: OpenClawClientCredentialStore,
         root: URL,
@@ -39,7 +38,6 @@ enum DeviceIdentitySQLiteStore {
         var digest = SHA256()
         var auth: DeviceAuthStoreFile?
         for source in sources {
-            // Historical interrupted claims are readable inputs, never renamed or removed here.
             if FileManager.default.fileExists(atPath: source.identityURL.path + ".doctor-importing") {
                 throw DeviceIdentityStore
                     .storageError("Device identity Doctor import is pending; run openclaw doctor --fix")

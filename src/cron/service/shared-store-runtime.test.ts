@@ -27,7 +27,6 @@ const serviceUrl = resolveRuntimeWorkerUrl(cronOwnerHardeningEntrypoints.service
 const schedulerClockUrl = resolveRuntimeWorkerUrl(cronOwnerHardeningEntrypoints.schedulerClock);
 const children = new Set<ChildProcess>();
 
-// Join children before the earlier store-cleanup hook releases their state.
 afterEach(async () => {
   await Promise.all([...children].map((child) => stopChildProcess(child, 1_000)));
   children.clear();

@@ -57,11 +57,11 @@ export function makeAssistantFailureInput(
       provider,
       modelId: model,
       model: { id: model },
-      attemptedThinking: new Set(["high"]),
       attemptAuthProfileStore: { version: 1, profiles: {} },
       maybeRefreshRuntimeAuthForAuthError: vi.fn(async () => false),
     },
     runtime: {
+      attemptedThinking: new Set(["high"]),
       thinkLevel: "high",
       lastProfileId: options.profileId,
       pluginHarnessOwnsTransport: false,

@@ -1,5 +1,5 @@
-// Keep both files in the shared runner's existing child: the regression is the
-// lifetime mismatch between a retired source generation and the native document.
+import path from "node:path";
+
 export const domResourceFixtureFiles: Record<string, string> = {
   "dependency/node_modules/persistent-dom.cjs": `
 exports.install = () => {
@@ -15,8 +15,7 @@ exports.install = () => {
   "11-dom-a-producer.test.ts": `
 /* @vitest-environment jsdom */
 import { createRequire } from "node:module";
-import { setImmediate } from "node:timers/promises";
-import { queryObjects } from "node:v8";
+import { expectCollected } from ${JSON.stringify(path.resolve(import.meta.dirname, "../src/test-utils/retention.ts"))};
 import { expect, it, vi } from "vitest";
 it("registers live source and external dependency DOM resources", async () => {
   createRequire(import.meta.url)("./dependency/node_modules/persistent-dom.cjs").install();
@@ -32,6 +31,8 @@ it("registers live source and external dependency DOM resources", async () => {
   window.addEventListener("repo-event", listener, true);
   vi.unstubAllGlobals();
   const observer = new MutationObserver(() => document.body.dataset.repoMutation = "observed");
+  observer.observe(document, { childList: true });
+  observer.disconnect();
   observer.observe(document, { childList: true, subtree: true });
   document.dispatchEvent(new Event("repo-event"));
   document.body.append(document.createElement("div"));
@@ -47,10 +48,14 @@ it("registers live source and external dependency DOM resources", async () => {
     document.removeEventListener("removed-event", callback, true);
     return new WeakRef(payload);
   }
-  const removed = registerAndRemove();
-  await setImmediate();
-  expect(queryObjects(RemovedPayload)).toBe(0);
-  expect(removed.deref()).toBeUndefined();
+  function observeAndDisconnect() {
+    const payload = new RemovedPayload();
+    const temporary = new MutationObserver(() => document.body.dataset.removedMutation = payload.value);
+    temporary.observe(document, { childList: true });
+    temporary.disconnect();
+    return new WeakRef(payload);
+  }
+  await expectCollected(registerAndRemove(), observeAndDisconnect());
   document.dispatchEvent(new Event("removed-event"));
   expect(document.body.dataset.removedEvent).toBeUndefined();
   document.body.dataset.repoEvent = "";

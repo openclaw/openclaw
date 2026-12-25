@@ -70,7 +70,6 @@ suite.define(() =>
               (p) => p.key === sessionKey && p.snoozedUntil === value.timestamp,
             );
           expect(await field.inputValue()).toBe("2030-06-01T06:00");
-          // Real native editing: Tab must visit the day, year, hour, and minute segments.
           for (let segment = 0; segment < 5; segment += 1) {
             await page.keyboard.press("ArrowUp");
             if (segment < 4) {

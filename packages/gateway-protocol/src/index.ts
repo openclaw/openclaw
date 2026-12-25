@@ -1,4 +1,8 @@
 export * from "./error-details.js";
+export {
+  validateDiagnosticsCpuProfileParams,
+  type DiagnosticsCpuProfileParams,
+} from "./schema/diagnostics.js";
 export * from "./node-permissions.js";
 export * from "./github-publication-api.js";
 export * from "./session-agent-status.js";
@@ -7,6 +11,7 @@ export type {
   ModelCatalogScope,
   ModelCatalogTarget,
   ModelsSnapshotEvent,
+  NegotiatedModelsSnapshotEvent,
 } from "./model-catalog-publication.js";
 export * from "./terminal-validators.js";
 export {
@@ -77,6 +82,7 @@ export type * from "./public-session-catalog.js";
 export * from "./validator-registry.js";
 export type {
   SecretStoreEntry,
+  SecretsStoreAllowedHostsParams,
   SecretsStoreDeleteParams,
   SecretsStoreListResult,
   SecretsStoreMutationResult,

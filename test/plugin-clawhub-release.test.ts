@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { gzipSync } from "node:zlib";
-import { Header } from "tar";
+import { Header } from "tar/raw";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   buildOpenClawReleaseClawHubPlan,
@@ -445,8 +445,6 @@ describe("plugin-clawhub-publish.sh", () => {
       const markerPath = join(repoDir, "clawhub-invoked");
       const outputDir = join(repoDir, "clawhub-artifacts");
       writeClawHubPackStub(binDir, markerPath);
-      // Release jobs run trusted tooling from an older candidate; its tsconfig
-      // paths must not redirect tooling workspace imports to candidate source.
       writeFileSync(join(repoDir, "stale-record-coerce.ts"), "export {};\n");
       writeJsonFile(join(repoDir, "tsconfig.json"), {
         compilerOptions: {
@@ -528,6 +526,7 @@ exit 99
         writeFileSync(join(runtimeDir, "index.js"), "export {};\n");
       }
       const attemptsPath = join(repoDir, "publish-attempts");
+      const receiptPath = join(repoDir, "receipt.json");
       const sleepsPath = join(repoDir, "sleeps");
       writeFileSync(sleepsPath, "");
       writeFileSync(
@@ -560,6 +559,8 @@ if ((attempts <= TEST_FAILURES)); then
   printf '%s\\n' "$TEST_ERROR" >&2
   exit "$TEST_EXIT_CODE"
 fi
+echo "submitted" >&2
+if [[ " $* " == *" --json "* ]]; then printf '{"attemptId":"attempt_demo"}\\n'; fi
 `,
         { mode: 0o755 },
       );
@@ -574,6 +575,7 @@ fi
           ...env,
           OPENCLAW_CLAWHUB_PACKAGE_FAMILY: "code-plugin",
           OPENCLAW_CLAWHUB_PUBLISH_ATTEMPTS: "8",
+          OPENCLAW_CLAWHUB_PUBLISH_RECEIPT: receiptPath,
           OPENCLAW_CLAWHUB_PUBLISH_RETRY_DELAY_SECONDS: "60",
           OPENCLAW_PLUGIN_NPM_RUNTIME_BUILD: "0",
           TEST_ATTEMPTS: attemptsPath,
@@ -593,6 +595,9 @@ fi
       expect(readFileSync(attemptsPath, "utf8"), publishOutput).toBe(String(attempts));
       expect(readFileSync(sleepsPath, "utf8")).toBe(sleeps.map((delay) => `${delay}\n`).join(""));
       expect(result.status === 0).toBe(attempts > 1 && !mutate);
+      expect(readFileSync(receiptPath, "utf8")).toBe(
+        result.status === 0 ? '{"attemptId":"attempt_demo"}\n' : "",
+      );
       if (sourceMode) {
         expect(result.stderr).toContain("no caller-bound artifact identity");
       }
@@ -690,7 +695,6 @@ function createClawHubPlanFetch(
         body: { trustedPublisher: state === "available" ? trustedPublisher : null },
       });
     }
-    // The legacy probe stays absent even when publication detail says pending/failed.
     routes.set(`${resource}/versions/2026.4.1`, { status: 404 });
     routes.set(
       `${resource}/versions/2026.4.1/publication`,

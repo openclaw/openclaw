@@ -1,0 +1,219 @@
+import Foundation
+import OpenClawChatUI
+import OpenClawProtocol
+import Testing
+@testable import OpenClaw
+@testable import OpenClawKit
+
+@MainActor
+struct RootEventSubscriptionTests {
+    @Test func `log verbosity changes keep model catalogs`() throws {
+        let cases: [(String, Bool)] = [
+            (#"{"changedPaths":["logging.level"]}"#, false),
+            (#"{"changedPaths":["logging.consoleLevel"]}"#, false),
+            (#"{"changedPaths":["logging.level","logging.consoleLevel"]}"#, false),
+            (#"{"changedPaths":["models.providers","auth.profiles"]}"#, true),
+            (#"{"changedPaths":["logging.level","models.providers"]}"#, true),
+            (#"{"changedPaths":["logging"]}"#, true),
+            (#"{"changedPaths":[]}"#, true),
+            (#"{"changedPaths":["logging.level",42]}"#, true),
+            (#"{}"#, true),
+            ("null", true),
+        ]
+        for (payload, shouldRefresh) in cases {
+            let json = #"{"type":"event","event":"config.changed","payload":\#(payload)}"#
+            let frame = try JSONDecoder().decode(EventFrame.self, from: Data(json.utf8))
+            let event = OpenClawChatGatewayPayloadCodec.event(from: frame)
+            if shouldRefresh {
+                guard case .modelSelectionChanged = event else {
+                    Issue.record("Expected model refresh for \(payload)")
+                    continue
+                }
+                #expect(event?.refreshesModelCatalog(forAgentID: nil) == true)
+            } else {
+                #expect(event == nil, "Unexpected model refresh for \(payload)")
+            }
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func `Talk keeps its own state when another device reports a different one`(localTalk: Bool) async {
+        let model = NodeAppModel(talkMode: TalkModeManager(allowSimulatorCapture: true))
+        defer { model.setTalkEnabled(false) }
+        model.setTalkEnabled(localTalk)
+
+        await model.handleOperatorGatewayServerEvent(EventFrame(
+            type: "event", event: "talk.mode", payload: AnyCodable(["enabled": !localTalk])))
+
+        #expect(model.talkMode.isEnabled == localTalk)
+    }
+
+    @Test(arguments: [false, true])
+    func `root event subscriptions keep owner events through unrelated chat bursts`(operatorEvents: Bool) async {
+        let gateway = GatewayNodeSession()
+        let subscription = if operatorEvents {
+            await NodeAppModel.makeOperatorEventSubscription(gateway: gateway)
+        } else {
+            await RootSidebarModel.makeSessionEventSubscription(gateway: gateway)
+        }
+        let expectedEvents = operatorEvents
+            ? [
+                "ui.command", "config.changed", "users.prefs.changed", "voicewake.changed",
+                "exec.approval.requested", "plugin.approval.requested", "openclaw.approval.requested",
+                "exec.approval.resolved", "plugin.approval.resolved", "openclaw.approval.resolved",
+            ]
+            : ["sessions.changed", "session.observer", "seqGap"]
+        for event in expectedEvents {
+            await gateway._test_broadcastServerEvent(EventFrame(type: "event", event: event))
+        }
+        // Exceed the production 200-frame buffer before consuming. The former
+        // all-event subscription evicts every owner event and retains only noise.
+        let unrelatedPayload = AnyCodable(["text": String(repeating: "x", count: 65536)])
+        let unrelatedEvents = ["chat", "session.message", "agent", "progressCard.changed", "tick", "talk.mode"]
+        for index in 0..<500 {
+            await gateway._test_broadcastServerEvent(EventFrame(
+                type: "event",
+                event: unrelatedEvents[index % unrelatedEvents.count],
+                payload: unrelatedPayload))
+        }
+        // Other root owners must not compete for this consumer's buffer either.
+        await gateway._test_broadcastServerEvent(EventFrame(
+            type: "event", event: operatorEvents ? "sessions.changed" : "voicewake.changed"))
+        subscription.cancel()
+
+        var receivedEvents: [String] = []
+        for await frame in subscription.events {
+            receivedEvents.append(frame.event)
+        }
+        #expect(receivedEvents == expectedEvents)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func `desktop commands arrive before the operator branding response`() async throws {
+        let isolation = await GatewayRegistryTestIsolation()
+        defer { isolation.restore() }
+        let state = try TemporaryOpenClawState(instanceID: "early-desktop-\(UUID().uuidString)")
+        defer { state.restore() }
+        let server = try await NativeGatewayWebSocketFixture.start(issuedDeviceTokens: [], tls: true)
+        defer { server.stop() }
+        server.acceptedOperatorScopes = ["operator.read", "operator.write"]
+        server.requestHandler = { role, method, _ in
+            role == "operator" && method == "config.get" ? ["config": [String: String]()] : nil
+        }
+        server.eventsBeforeResponse = { method in
+            guard method == "config.get" else { return [] }
+            return [["type": "event", "event": "ui.command", "payload": [
+                "sessionKey": "agent:main:early", "agentId": "main",
+                "command": ["kind": "panel", "panel": "desktop", "open": true, "environmentId": "early-screen"],
+            ]]]
+        }
+        let stableID = "manual|127.0.0.1|\(server.port)"
+        let previousFocus = GatewaySettingsStore.loadGatewayFocusedChatSessionKey(stableID: stableID)
+        defer { GatewaySettingsStore.saveGatewayFocusedChatSessionKey(stableID: stableID, sessionKey: previousFocus) }
+        try await withUserDefaults(["gateway.autoconnect": false]) {
+            let model = NodeAppModel()
+            await model.prepareClientDatabases()
+            model.applyGatewayConnectConfig(GatewayConnectConfig(
+                url: server.url(), stableID: stableID,
+                tls: GatewayTLSParams(
+                    required: true,
+                    expectedFingerprint: server.fingerprint,
+                    allowTOFU: false,
+                    storeKey: nil),
+                token: "early-desktop-test", bootstrapToken: nil, password: nil,
+                nodeOptions: GatewayConnectOptions(
+                    role: "node", scopes: [], caps: [], commands: [], permissions: [:], clientId: "openclaw-ios",
+                    clientMode: "node", clientDisplayName: "Phone", includeDeviceIdentity: false,
+                    allowStoredDeviceAuth: false, deviceAuthGatewayID: stableID)))
+            do {
+                model.focusChatSession("agent:main:early")
+                model.chatPresentation.sync(appModel: model)
+                let chat = try #require(model.chatPresentation.viewModel)
+                defer { chat.detachTransport() }
+                try await TestWait.observed("early desktop command") { model.pendingDesktopCommand != nil }
+                #expect(model.pendingDesktopCommand?.sourceID == "early-screen")
+            } catch {
+                model.disconnectGateway()
+                await model.waitForGatewaySessionResetIfNeeded()
+                throw error
+            }
+            model.disconnectGateway()
+            await model.waitForGatewaySessionResetIfNeeded()
+        }
+    }
+
+    @Test func `preference changes only read affected state`() async throws {
+        let model = NodeAppModel()
+        let gatewayID = "manual|preferences-test.invalid|80"
+        model.connectedGatewayID = gatewayID
+        let socket = GatewayTestWebSocketTask(sendHook: { socket, message, index in
+            guard index > 0 else { return }
+            let method = try #require(GatewayWebSocketTestSupport.requestMethod(from: message))
+            let id = try #require(GatewayWebSocketTestSupport.requestID(from: message))
+            let data: Data = switch message {
+            case let .data(data): data
+            case let .string(string): Data(string.utf8)
+            @unknown default: throw URLError(.cannotParseResponse)
+            }
+            let frame = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let params = frame["params"] as? [String: Any]
+            let keys = params?["keys"] as? [String]
+            let payload = switch (method, keys?.first) {
+            case ("config.get", _): ##"{"config":{"ui":{"seamColor":"#123456"}}}"##
+            case ("users.prefs.get", "ui.accent"): ##"{"status":"ok","entries":{"ui.accent":"#445566"}}"##
+            case ("users.prefs.get", IOSSidebarPins.preferenceKey):
+                #"{"status":"ok","entries":{"ui.railShortcuts":["session:agent:main:pinned"]}}"#
+            default:
+                "{}"
+            }
+            socket.emitReceiveSuccess(.data(GatewayWebSocketTestSupport.okResponseData(id: id, payload: payload)))
+        })
+        var options = GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions
+        options.allowStoredDeviceAuth = false
+        options.deviceAuthGatewayID = gatewayID
+        try await model.operatorSession.connect(
+            url: #require(URL(string: "ws://preferences-test.invalid")),
+            credentials: .init(),
+            connectOptions: options,
+            sessionBox: WebSocketSessionBox(session: GatewayTestWebSocketSession(taskFactory: { socket })),
+            onConnected: {},
+            onDisconnected: { _ in },
+            onInvoke: { BridgeInvokeResponse(id: $0.id, ok: true) })
+
+        for (keys, expectedReads) in [
+            (["ui.theme"], 0),
+            ([IOSSidebarPins.preferenceKey], 1),
+            (["ui.accent"], 2),
+            ([IOSSidebarPins.preferenceKey, "ui.accent"], 3),
+        ] {
+            let before = socket.snapshotSendCount()
+            await model.handleOperatorGatewayServerEvent(EventFrame(
+                type: "event", event: "users.prefs.changed", payload: AnyCodable(["keys": keys])))
+            #expect(socket.snapshotSendCount() - before == expectedReads, "Changed keys: \(keys)")
+        }
+        #expect(model.personalSidebarPins.orderedKeys == ["agent:main:pinned"])
+        #expect(model.gatewayAccentColorHex == "#445566")
+
+        for (paths, expectedReads) in [
+            (["logging.level", "logging.consoleLevel"], 0),
+            (["logging.level", "ui.seamColor"], 2),
+            (["ui.prefs"], 2), (["session.scope"], 2), (["env"], 2), ([], 2),
+        ] {
+            let before = socket.snapshotSendCount()
+            model.gatewayAccentColorHex = "#112233"
+            await model.handleOperatorGatewayServerEvent(EventFrame(
+                type: "event", event: "config.changed", payload: AnyCodable(["changedPaths": paths])))
+            #expect(socket.snapshotSendCount() - before == expectedReads, "Changed paths: \(paths)")
+            #expect(model.gatewayAccentColorHex == (expectedReads == 0 ? "#112233" : "#445566"))
+        }
+
+        for event in ["config.changed", "users.prefs.changed"] {
+            let before = socket.snapshotSendCount()
+            model.gatewayAccentColorHex = nil
+            await model.handleOperatorGatewayServerEvent(EventFrame(
+                type: "event", event: event, payload: AnyCodable([:] as [String: String])))
+            #expect(socket.snapshotSendCount() - before == 2)
+            #expect(model.gatewayAccentColorHex == "#445566")
+        }
+        await model.operatorSession.disconnect()
+    }
+}

@@ -33,7 +33,6 @@ export function resolveActiveMemoryAgentId(params: SharedMemoryCaller): string |
   return resolveDefaultAgentId(params.appConfig);
 }
 
-/** Reports whether the slot owner serves this query natively; legacy owners keep their manager path. */
 export async function usesNativeMemoryProvider(params: SharedMemoryCaller): Promise<boolean> {
   const agentId = resolveActiveMemoryAgentId(params);
   if (!params.appConfig || !agentId) {
@@ -42,12 +41,10 @@ export async function usesNativeMemoryProvider(params: SharedMemoryCaller): Prom
   try {
     return await isActiveMemoryProviderNative({ cfg: params.appConfig, agentId });
   } catch {
-    // An owner that cannot be resolved leaves Wiki results wiki-only, as the manager path does.
     return false;
   }
 }
 
-/** Opens one query-bound memory provider and closes it before returning. */
 export async function withActiveMemoryProvider<T>(
   params: SharedMemoryCaller,
   action: (result: ActiveMemoryProviderResult) => Promise<T>,
@@ -55,7 +52,6 @@ export async function withActiveMemoryProvider<T>(
   const agentId = resolveActiveMemoryAgentId(params);
   let active = true;
   const caller = params.memoryContext;
-  // Legacy library/CLI calls are host operations, never session-owner or operator authority.
   const context: MemoryCallerContext = {
     authority: caller?.authority ?? { kind: "host", operation: "memory-wiki.query" },
     signal: caller?.signal,
@@ -75,7 +71,6 @@ export async function withActiveMemoryProvider<T>(
       try {
         result = await getActiveMemoryProvider({ cfg: params.appConfig, agentId, context });
       } catch {
-        // An unavailable provider leaves Wiki results wiki-only; a lapsed caller still fails.
         context.assertCurrent();
       }
     }
@@ -85,7 +80,6 @@ export async function withActiveMemoryProvider<T>(
     active = false;
     await result.provider?.close();
   }
-  // Lease cleanup can yield after selection; the caller still controls release.
   caller?.assertCurrent();
   caller?.signal?.throwIfAborted();
   return value;

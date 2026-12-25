@@ -1,36 +1,35 @@
+import { prepareThinkingPolicy, type ThinkingCatalogResolver } from "../auto-reply/thinking.js";
 import {
-  resolveThinkingDefaultForModel,
-  resolveThinkingSelectionForModel,
-  type ThinkingCatalogResolver,
-} from "../auto-reply/thinking.js";
-import { normalizeThinkLevel, type ThinkLevel } from "../auto-reply/thinking.shared.js";
+  normalizeThinkLevel,
+  type ThinkLevel,
+  type ThinkingCatalogEntry,
+} from "../auto-reply/thinking.shared.js";
 import { MODEL_APIS } from "../config/model-config-vocabulary.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { mergeProfileDefaultOrigin } from "../plugins/provider-manifest-defaults.js";
 import type { ProviderThinkingPolicySource } from "../plugins/provider-thinking.types.js";
 import { resolveAgentEntry } from "./agent-scope-config.js";
 import { createBundledStaticCatalogModelResolver } from "./embedded-agent-runner/model.static-catalog.js";
 import { mergeConfiguredThinkingLevelMap } from "./model-catalog-metadata.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
-import { withoutOverriddenThinkingProfile } from "./model-compat-catalog.js";
 import { resolveModelExtraParamSources } from "./model-extra-params.js";
+import type { PreparedCandidateModelProfile } from "./model-profile.types.js";
 import { buildConfiguredModelCatalog } from "./model-selection-shared.js";
+import { withoutOverriddenThinkingProfile } from "./model-thinking-compat.js";
 
 type ThinkingDefaultParams = {
   cfg: OpenClawConfig;
   provider: string;
   model: string;
-  catalog?: ModelCatalogEntry[];
+  catalog?: ThinkingCatalogEntry[];
   agentRuntime?: string | null;
+  preparedModelProfile?: PreparedCandidateModelProfile;
   agentId?: string;
+  withoutAgentThinkingDefault?: boolean;
   providerPolicySource?: ProviderThinkingPolicySource;
   catalogResolver?: ThinkingCatalogResolver;
 };
 
-/**
- * Catalog for callers that pass none: configured rows, with the selected model's bundled row
- * supplying thinking facts. A listed model keeps every value config states and only gains the
- * facts it omits; an unlisted model gets the bundled row itself.
- */
 export function buildThinkingCatalog(params: {
   cfg: OpenClawConfig;
   provider?: string | null;
@@ -41,8 +40,6 @@ export function buildThinkingCatalog(params: {
   if (!provider || !model) {
     return configured;
   }
-  // Thinking facts describe the model, so a configured endpoint override (a proxy base URL)
-  // does not hide the provider's bundled row here.
   const row = createBundledStaticCatalogModelResolver({ includeRuntimeDiscovery: true })({
     provider,
     modelId: model,
@@ -56,7 +53,11 @@ export function buildThinkingCatalog(params: {
     return configured.with(index, {
       ...listed,
       thinkingLevelMap: mergeConfiguredThinkingLevelMap(row, listed),
-      compat: { ...withoutOverriddenThinkingProfile(row.compat, listed.compat), ...listed.compat },
+      compat: mergeProfileDefaultOrigin(
+        { ...withoutOverriddenThinkingProfile(row.compat, listed.compat), ...listed.compat },
+        row.compat,
+        listed.compat,
+      ),
     });
   }
   const entry: ModelCatalogEntry = {
@@ -77,10 +78,12 @@ export function resolveConfiguredThinkingDefaultCore(params: {
   provider: string;
   model: string;
   agentId?: string;
+  withoutAgentThinkingDefault?: boolean;
 }): ThinkLevel | undefined {
-  const agentThinking = params.agentId
-    ? resolveAgentEntry(params.cfg, params.agentId)?.thinkingDefault
-    : undefined;
+  const agentThinking =
+    params.agentId && !params.withoutAgentThinkingDefault
+      ? resolveAgentEntry(params.cfg, params.agentId)?.thinkingDefault
+      : undefined;
   if (agentThinking) {
     return agentThinking;
   }
@@ -100,24 +103,23 @@ export function resolveConfiguredThinkingDefaultCore(params: {
   );
 }
 
-export function resolveThinkingDefaultCore(params: ThinkingDefaultParams): ThinkLevel {
-  const configured = resolveConfiguredThinkingDefaultCore(params);
-  if (configured) {
-    return configured;
-  }
-  return resolveThinkingDefaultForModel({
+export function prepareModelThinkingPolicy(params: ThinkingDefaultParams) {
+  return prepareThinkingPolicy({
     ...params,
     catalog: params.catalog ?? buildThinkingCatalog(params),
   });
 }
 
-/** Resolves configured intent and its execution level for the caller-selected runtime. */
+export function resolveThinkingDefaultCore(params: ThinkingDefaultParams): ThinkLevel {
+  return (
+    resolveConfiguredThinkingDefaultCore(params) ??
+    prepareModelThinkingPolicy(params).select().requestedLevel
+  );
+}
+
 export function resolveThinkingSelectionCore(
   params: ThinkingDefaultParams & { level?: ThinkLevel; agentRuntime: string | null | undefined },
 ) {
-  return resolveThinkingSelectionForModel({
-    ...params,
-    level: params.level ?? resolveConfiguredThinkingDefaultCore(params),
-    catalog: params.catalog ?? buildThinkingCatalog(params),
-  });
+  const level = params.level ?? resolveConfiguredThinkingDefaultCore(params);
+  return prepareModelThinkingPolicy(params).select(level);
 }

@@ -76,14 +76,11 @@ function lazyDeletion(prepare: () => Promise<void>) {
   return { deletion, getGatewayMethodRegistry: () => registry };
 }
 
-// This fixture opens no browser; browser ownership has its own lifecycle tests.
 vi.mock("../../browser-lifecycle-cleanup.js", () => ({
   cleanupBrowserSessionsForLifecycleEnd: async () => {},
 }));
 
 beforeAll(async () => {
-  // Prepare the real lazy cleanup graph outside request deadlines. Vitest source
-  // transformation is not part of the running Gateway's ten-second RPC budget.
   await Promise.all([
     import("../../gateway/server-methods/sessions-delete.js"),
     import("../../gateway/server-methods/sessions.runtime.js"),
@@ -156,7 +153,6 @@ function createCleanupFixture(cfg: OpenClawConfig) {
   const socket = vi
     .spyOn(gatewayCall, "callGateway")
     .mockRejectedValue(new Error("Raw WebSocket transport is unavailable"));
-  // Only deadline scenarios advance the RPC clock; filesystem work must not consume it.
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   return {
     cfg,
@@ -229,7 +225,9 @@ describe("failed ACP provisional cleanup", () => {
               agentId,
               sessionKey: "agent:main:main",
               operationalRunInstance: { instanceId: "parent-instance", runId: "parent-run" },
-              receiptAuthority: () => false,
+              receiptAuthority: () => {
+                throw new Error("agent tool caller authority is no longer active");
+              },
               gatewayContextResolver: resolveGatewayContext,
             },
             async () => {

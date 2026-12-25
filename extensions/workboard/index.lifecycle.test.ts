@@ -75,7 +75,10 @@ function registerGeneration(
   };
   const start = async () => {
     for (const [service] of registerService.mock.calls) {
-      assert(service.apiVersion !== 2, "Workboard uses v1 services without a host scheduler");
+      assert(
+        service.apiVersion !== 2 && service.apiVersion !== 3,
+        "Workboard uses v1 services without a host scheduler",
+      );
       await service.start(serviceContext);
     }
     void gatewayStart({ port: 0 }, {});
@@ -243,7 +246,6 @@ it.each([
           );
         }
       };
-      // Attempt hooks and retryable failures cannot settle the logical run.
       await generation.agentEnd({ messages: [], success: false }, { sessionKey, runId: "current" });
       await emit({ phase: "error" });
       await emit({
@@ -255,7 +257,6 @@ it.each([
       });
       await emit({ phase: "end", executionSettled: true }, "old");
       expect((await store.get(card.id))?.status).toBe("running");
-      // No session read or elapsed-time window: the owner publishes the final fact.
       await emit({ phase, executionSettled: true, ...extra });
       expect((await store.get(card.id))?.status).toBe(expected);
       expect(generation.warn).not.toHaveBeenCalled();

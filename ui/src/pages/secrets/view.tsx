@@ -1,9 +1,12 @@
 import { createMemo, For, Loading, Show } from "solid-js";
 import type { SecretStoreEntry } from "../../../../packages/gateway-protocol/src/index.js";
+import { Checkbox } from "../../components/solid/checkbox.tsx";
 import { DialogHeader } from "../../components/solid/dialog-header.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
+import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { Menu } from "../../components/solid/menu.tsx";
 import "../../components/modal-dialog.tsx";
+import { Radio } from "../../components/solid/radio.tsx";
 import {
   DocsLink,
   SettingsEmpty,
@@ -16,8 +19,8 @@ import {
 import { formatRelativeTimestamp } from "../../lib/reactive/format.ts";
 import { getLocale, t } from "../../lib/reactive/i18n.ts";
 import type { SecretsStoreState } from "../../lib/secrets-store/index.ts";
-import type { JSX as SolidJSX } from "../../types/solid-elements.d.ts";
 import "../../styles/secrets-store.css";
+import type { JSX as SolidJSX } from "../../types/solid-elements.d.ts";
 import type { SecretsPageState } from "./state.ts";
 
 type SecretsStoreViewProps = {
@@ -95,9 +98,11 @@ function updatedLabel(entry: SecretStoreEntry): string {
 }
 
 function EntryMenu(props: { view: SecretsStoreViewProps; entry: SecretStoreEntry }) {
+  const hostsAction = () => props.entry.kind === "secret" && props.view.state.canEditAllowedHosts();
   return (
     <Show
       when={
+        hostsAction() ||
         props.view.state.canCall("secrets.store.set") ||
         props.view.state.canCall("secrets.store.delete")
       }
@@ -116,13 +121,16 @@ function EntryMenu(props: { view: SecretsStoreViewProps; entry: SecretStoreEntry
           ...(props.view.state.canCall("secrets.store.set")
             ? [{ id: "edit", label: t("secretsStore.edit") }]
             : []),
+          ...(hostsAction() ? [{ id: "hosts", label: t("secretsStore.editAllowedHosts") }] : []),
           ...(props.view.state.canCall("secrets.store.delete")
             ? [{ id: "delete", label: t("common.delete"), variant: "danger" as const }]
             : []),
         ]}
         onSelect={(item) => {
-          if (item.id === "edit" && props.view.state.canCall("secrets.store.set")) {
-            const entry = props.entry;
+          const entry = props.entry;
+          if (item.id === "hosts" && entry.kind === "secret") {
+            props.view.state.act((state) => state.openAllowedHosts(entry));
+          } else if (item.id === "edit" && props.view.state.canCall("secrets.store.set")) {
             props.view.state.act((state) => state.openEntry(entry));
           } else if (item.id === "delete" && props.view.state.canCall("secrets.store.delete")) {
             props.view.onRemove(props.entry);
@@ -136,7 +144,6 @@ function EntryMenu(props: { view: SecretsStoreViewProps; entry: SecretStoreEntry
 function SecretsTable(props: SecretsStoreViewProps) {
   const timestamp = createMemo(
     () => {
-      // Refresh the system timezone with the inventory.
       props.read();
       return new Intl.DateTimeFormat(getLocale(), { dateStyle: "medium", timeStyle: "short" });
     },
@@ -151,13 +158,15 @@ function SecretsTable(props: SecretsStoreViewProps) {
         <Show
           when={props.read().length > 0}
           fallback={
-            <SettingsEmpty
-              message={
-                <>
-                  {t("secretsStore.empty")} <DocsLink url={DOCS_URL}>{t("common.docs")}</DocsLink>
-                </>
-              }
-            />
+            <Show when={props.state.store.loaded}>
+              <SettingsEmpty
+                message={
+                  <>
+                    {t("secretsStore.empty")} <DocsLink url={DOCS_URL}>{t("common.docs")}</DocsLink>
+                  </>
+                }
+              />
+            </Show>
           }
         >
           <div class="secrets-store__list" role="list">
@@ -168,21 +177,38 @@ function SecretsTable(props: SecretsStoreViewProps) {
                   const item = entry();
                   return item.kind === "env" ? item.value : item.allowedHosts?.join(", ");
                 };
+                const nameEnd = () => {
+                  const name = entry().name,
+                    underscore = name.lastIndexOf("_");
+                  return underscore > 0 && name.length - underscore <= 16
+                    ? underscore
+                    : Math.max(0, name.length - 10);
+                };
                 return (
                   <div
                     class="settings-row secrets-store__row"
+                    id={`secretsPage.entries.${entry().name}`}
                     role="listitem"
                     aria-label={entry().name}
                   >
                     <div class="settings-row__text">
                       <code class="settings-row__title secrets-store__name" title={entry().name}>
-                        {entry().name}
+                        <Show when={!secret()} fallback={entry().name}>
+                          <span class="secrets-store__env-name">
+                            <span>{entry().name.slice(0, nameEnd())}</span>
+                            <span>{entry().name.slice(nameEnd())}</span>
+                          </span>
+                        </Show>
                       </code>
-                      <span
+                      <div
                         class={[
                           "settings-row__desc",
                           "secrets-store__meta",
-                          { "secrets-store__meta--flow": secret() },
+                          {
+                            "secrets-store__meta--flow": secret(),
+                            "secrets-store__meta--attributed":
+                              !secret() && Boolean(entry().updatedBy),
+                          },
                         ]}
                       >
                         <Show when={detail()}>
@@ -203,14 +229,30 @@ function SecretsTable(props: SecretsStoreViewProps) {
                             </>
                           )}
                         </Show>
-                        <time
-                          class="secrets-store__updated"
-                          datetime={new Date(entry().updatedAtMs).toISOString()}
-                          title={timestamp().format(entry().updatedAtMs)}
+                        <Show
+                          when={!secret() && entry().updatedBy}
+                          fallback={
+                            <time
+                              class="secrets-store__updated"
+                              datetime={new Date(entry().updatedAtMs).toISOString()}
+                              title={timestamp().format(entry().updatedAtMs)}
+                            >
+                              {updatedLabel(entry())}
+                            </time>
+                          }
                         >
-                          {updatedLabel(entry())}
-                        </time>
-                      </span>
+                          <details class="secrets-store__updated secrets-store__attribution">
+                            <summary title={updatedLabel(entry())}>
+                              <time datetime={new Date(entry().updatedAtMs).toISOString()}>
+                                {updatedLabel(entry())}
+                              </time>
+                            </summary>
+                            <span>
+                              {entry().updatedBy} · {timestamp().format(entry().updatedAtMs)}
+                            </span>
+                          </details>
+                        </Show>
+                      </div>
                     </div>
                     <div class="settings-row__control">
                       <SettingsStatus
@@ -235,6 +277,7 @@ function SecretsTable(props: SecretsStoreViewProps) {
 function SecretDialog(props: {
   view: SecretsStoreViewProps;
   bulk?: boolean;
+  hosts?: boolean;
   initialFocus: () => HTMLElement;
   children: SolidJSX.Element;
 }) {
@@ -242,10 +285,16 @@ function SecretDialog(props: {
     t(
       props.bulk
         ? "secretsStore.bulk"
-        : props.view.state.dialogMode === "edit"
-          ? "secretsStore.editDialogTitle"
-          : "secretsStore.addDialogTitle",
+        : props.hosts
+          ? "secretsStore.editAllowedHosts"
+          : props.view.state.dialogMode === "edit"
+            ? "secretsStore.editDialogTitle"
+            : "secretsStore.addDialogTitle",
     );
+  const showHostsRecovery = () =>
+    props.hosts &&
+    !props.view.busy &&
+    (props.view.state.formError || !props.view.state.hostsEditCurrent);
   const close = () => {
     const bulk = props.bulk;
     props.view.state.act((state) => state.closeDialog(bulk));
@@ -254,7 +303,11 @@ function SecretDialog(props: {
     <openclaw-modal-dialog
       prop:initialFocus={props.initialFocus}
       label={title()}
-      description={props.bulk ? undefined : t("secretsStore.hint")}
+      description={
+        props.bulk
+          ? undefined
+          : t(props.hosts ? "secretsStore.allowedHostsEditHint" : "secretsStore.hint")
+      }
       onModal-cancel={close}
     >
       <form
@@ -268,10 +321,25 @@ function SecretDialog(props: {
         <DialogHeader title={title()} closeDisabled={props.view.busy} onClose={close} />
         <div class="oc-dialog__body">
           {props.children}
-          <Show when={props.view.state.formError}>
-            <div class="callout danger" role="alert">
+          <Show when={props.view.state.formError || showHostsRecovery()}>
+            <InlineAlert tone="danger" role="alert">
               {props.view.state.formError}
-            </div>
+              <Show when={showHostsRecovery()}>
+                {" "}
+                <Show
+                  when={props.view.state.hostsInventoryReady}
+                  fallback={<AllowedHostsReadRecovery state={props.view.state} />}
+                >
+                  {t(
+                    props.view.state.hostsEditCurrent
+                      ? "secretsStore.allowedHostsUnchanged"
+                      : props.view.state.hostsEditEntry
+                        ? "secretsStore.allowedHostsStale"
+                        : "secretsStore.allowedHostsGone",
+                  )}
+                </Show>
+              </Show>
+            </InlineAlert>
           </Show>
         </div>
         <openclaw-modal-actions class="oc-dialog__footer">
@@ -283,6 +351,8 @@ function SecretDialog(props: {
             type="submit"
             disabled={
               props.view.busy ||
+              (props.hosts &&
+                (!props.view.state.canEditAllowedHosts() || !props.view.state.hostsEditCurrent)) ||
               Boolean(
                 props.bulk &&
                 (!props.view.bulkEntryCount || props.view.bulkInvalidNames.length > 0),
@@ -300,7 +370,7 @@ function SecretDialog(props: {
 function EntryDialog(props: SecretsStoreViewProps) {
   let nameInput!: HTMLInputElement;
   return (
-    <Show when={props.state.dialogMode}>
+    <Show when={props.state.dialogMode === "add" || props.state.dialogMode === "edit"}>
       <SecretDialog view={props} initialFocus={() => nameInput}>
         <label class="secrets-store-field">
           <span>{t("secretsStore.name")}</span>
@@ -326,7 +396,7 @@ function EntryDialog(props: SecretsStoreViewProps) {
           <legend>{t("secretsStore.accessMode")}</legend>
           <For each={["secret", "env"] as const} keyed={false}>
             {(kind) => (
-              <label
+              <Radio
                 class={[
                   "secrets-store-mode",
                   {
@@ -335,18 +405,15 @@ function EntryDialog(props: SecretsStoreViewProps) {
                       props.state.draft.kind === kind() && kind() === "env",
                   },
                 ]}
+                name="access-mode"
+                value={kind()}
+                checked={props.state.draft.kind === kind()}
+                disabled={props.busy}
+                onChange={() => {
+                  const selectedKind = kind();
+                  props.state.act((state) => state.patchDraft({ kind: selectedKind }));
+                }}
               >
-                <input
-                  type="radio"
-                  name="access-mode"
-                  value={kind()}
-                  checked={props.state.draft.kind === kind()}
-                  disabled={props.busy}
-                  onChange={() => {
-                    const selectedKind = kind();
-                    props.state.act((state) => state.patchDraft({ kind: selectedKind }));
-                  }}
-                />
                 <span>
                   <strong>
                     {t(
@@ -363,7 +430,7 @@ function EntryDialog(props: SecretsStoreViewProps) {
                     )}
                   </small>
                 </span>
-              </label>
+              </Radio>
             )}
           </For>
         </fieldset>
@@ -372,6 +439,46 @@ function EntryDialog(props: SecretsStoreViewProps) {
         </Show>
       </SecretDialog>
     </Show>
+  );
+}
+
+function AllowedHostsDialog(props: SecretsStoreViewProps) {
+  let hostsInput!: HTMLTextAreaElement;
+  return (
+    <Show when={props.state.dialogMode === "hosts"}>
+      <SecretDialog view={props} hosts initialFocus={() => hostsInput}>
+        <p>
+          <code>{props.state.hostsEdit?.name}</code>
+          {" · "}
+          {t("secretsStore.protectedSecret")}
+        </p>
+        <TextAreaField
+          view={props}
+          field="hosts"
+          onInputRef={(element) => {
+            hostsInput = element;
+          }}
+        />
+      </SecretDialog>
+    </Show>
+  );
+}
+
+function AllowedHostsReadRecovery(props: { state: SecretsPageState }) {
+  return (
+    <>
+      <span>{t("secretsStore.allowedHostsNeedsInventory")}</span>{" "}
+      <Show when={props.state.canCall("secrets.store.list")}>
+        <button
+          class="btn btn--sm"
+          type="button"
+          disabled={props.state.store.loading || props.state.store.busy}
+          onClick={() => props.state.reload()}
+        >
+          {t("secretsStore.retryInventory")}
+        </button>
+      </Show>
+    </>
   );
 }
 
@@ -393,8 +500,7 @@ function BulkDialog(props: SecretsStoreViewProps) {
           })}
         </div>
         <label class="secrets-store-checkbox">
-          <input
-            type="checkbox"
+          <Checkbox
             checked={props.state.bulkAutoDetect}
             disabled={props.busy}
             onChange={(event) =>
@@ -409,9 +515,9 @@ function BulkDialog(props: SecretsStoreViewProps) {
           </span>
         </label>
         <Show when={props.bulkInvalidNames.length > 0}>
-          <div class="callout danger" role="alert">
+          <InlineAlert tone="danger" role="alert">
             {t("secretsStore.badName")} {props.bulkInvalidNames.join(", ")}
-          </div>
+          </InlineAlert>
         </Show>
       </SecretDialog>
     </Show>
@@ -423,7 +529,7 @@ export function SecretsStore(props: SecretsStoreViewProps) {
     <>
       <SettingsPage wide>
         <Show when={props.state.store.error}>
-          <div class="callout danger secrets-store__message" role="alert">
+          <InlineAlert tone="danger" class="secrets-store__message" role="alert">
             <span>{props.state.store.error}</span>
             <Show when={props.state.canCall("secrets.store.list")}>
               <button
@@ -438,12 +544,17 @@ export function SecretsStore(props: SecretsStoreViewProps) {
                 {t("common.retry")}
               </button>
             </Show>
-          </div>
+          </InlineAlert>
         </Show>
         <Show when={props.state.notice}>
-          <div class="callout success secrets-store__message" role="status" aria-live="polite">
+          <InlineAlert
+            tone="success"
+            class="secrets-store__message"
+            role="status"
+            aria-live="polite"
+          >
             {props.state.notice}
-          </div>
+          </InlineAlert>
         </Show>
         <SettingsSection
           actions={
@@ -473,6 +584,7 @@ export function SecretsStore(props: SecretsStoreViewProps) {
         </SettingsSection>
       </SettingsPage>
       <EntryDialog {...props} />
+      <AllowedHostsDialog {...props} />
       <BulkDialog {...props} />
     </>
   );

@@ -1,9 +1,11 @@
+import { formatCliCommand } from "../cli/command-format.js";
 import type { DaemonStatus } from "../cli/daemon-cli/status.gather.js";
 import { formatCliJsonFailure } from "../cli/failure-output.js";
 import { promptYesNo } from "../cli/prompt.js";
 import { readConfigFileSnapshot } from "../config/config.js";
 import { openUrlPrivately } from "../infra/browser-handoff.js";
 import { copyToClipboard } from "../infra/clipboard.js";
+import { resolveControlUiBrowser } from "../infra/control-ui-browser.js";
 import { isRemoteEnvironment } from "../infra/remote-env.js";
 import { defaultRuntime, ExitError, type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
@@ -25,11 +27,15 @@ const quietRuntime: RuntimeEnv = {
 
 const gatewayPasswordJsonKey = ["gateway", "Password"].join("");
 
+function cli(command: string) {
+  return `\`${formatCliCommand(command)}\``;
+}
+
 async function resolveDashboardTarget() {
   const snapshot = await readConfigFileSnapshot();
   if (snapshot.exists && !snapshot.valid) {
     throw new Error(
-      `OpenClaw config is invalid: ${snapshot.path}. Run \`openclaw doctor --fix\` or \`openclaw config validate\`.`,
+      `OpenClaw config is invalid: ${snapshot.path}. Run ${cli("openclaw doctor --fix")} or ${cli("openclaw config validate")}.`,
     );
   }
   return await resolveControlUiHandoffTarget({
@@ -56,8 +62,6 @@ function activeProbePortStatus(status: DaemonStatus): DaemonStatus["port"] {
 }
 
 function gatewayIsReady(status: DaemonStatus): boolean {
-  // A busy port alone is not enough: pair it with probe evidence so another
-  // local service on the same port cannot satisfy gateway readiness.
   return (
     status.rpc?.ok === true ||
     (activeProbePortStatus(status)?.status === "busy" &&
@@ -107,15 +111,15 @@ function printGatewayNotReadyHints(
   canStartService = true,
 ): void {
   runtime.log(reason);
-  runtime.log("Run `openclaw gateway status --deep` for details.");
+  runtime.log(`Run ${cli("openclaw gateway status --deep")} for details.`);
   if (!canStartService) {
     runtime.log(
       "Use the owning environment or supervisor to start or repair the selected Gateway.",
     );
     return;
   }
-  runtime.log("Run `openclaw gateway start` to start a managed gateway.");
-  runtime.log("Run `openclaw gateway run` for a foreground gateway.");
+  runtime.log(`Run ${cli("openclaw gateway start")} to start a managed gateway.`);
+  runtime.log(`Run ${cli("openclaw gateway run")} for a foreground gateway.`);
 }
 
 async function ensureDashboardTargetReady(params: {
@@ -125,11 +129,11 @@ async function ensureDashboardTargetReady(params: {
   allowRecovery?: boolean;
 }) {
   const { runtime, yes, allowRecovery } = params;
-  const probeUrl = params.target.probeUrl;
   const gatherStatus = async () => {
     const { gatherDaemonStatus } = await import("../cli/daemon-cli/status.gather.js");
     return gatherDaemonStatus({
-      rpc: probeUrl ? { url: probeUrl } : {},
+      rpc: {},
+      dashboardTarget: { port: params.target.port, probeUrl: params.target.probeUrl },
       probe: true,
       requireRpc: false,
       deep: false,
@@ -191,7 +195,7 @@ function dashboardJsonFailure(runtime: RuntimeEnv, reason: string): void {
   const failure = formatCliJsonFailure(reason);
   writeRuntimeJson(runtime, { ...failure, reason }, 0);
   runtime.error(
-    `${failure.error.message}\nRun \`openclaw gateway status --deep\` for details, then retry \`openclaw dashboard --json\`.`,
+    `${failure.error.message}\nRun ${cli("openclaw gateway status --deep")} for details, then retry ${cli("openclaw dashboard --json --browser-only")}.`,
   );
   runtime.exit(1);
 }
@@ -200,10 +204,16 @@ export async function dashboardCommand(
   runtime: RuntimeEnv = defaultRuntime,
   options: {
     json?: boolean;
+    browserOnly?: boolean;
     noOpen?: boolean;
     yes?: boolean;
   } = {},
 ) {
+  if (options.browserOnly && !options.json) {
+    runtime.error("--browser-only requires --json.");
+    runtime.exit(1);
+    return;
+  }
   if (options.json) {
     try {
       const target = await resolveDashboardTarget();
@@ -244,14 +254,14 @@ export async function dashboardCommand(
         runtime,
         {
           ok: true,
-          url: target.dashboardUrl,
+          url: options.browserOnly ? target.links.httpUrl : target.dashboardUrl,
           httpUrl: target.links.httpUrl,
           wsUrl: target.links.wsUrl,
           port: target.port,
-          tokenIncluded: target.includeTokenInUrl,
+          tokenIncluded: !options.browserOnly && target.includeTokenInUrl,
           browserUrl: browserHandoff.browserUrl,
           browserBootstrapExpiresAtMs: browserHandoff.expiresAtMs,
-          ...(target.gatewayAuthHandoff
+          ...(!options.browserOnly && target.gatewayAuthHandoff
             ? { [gatewayPasswordJsonKey]: target.gatewayAuthHandoff }
             : {}),
           ...(document.tlsFingerprint ? { tlsFingerprint: document.tlsFingerprint } : {}),
@@ -291,8 +301,6 @@ export async function dashboardCommand(
   const target = readiness.recovered ? await resolveDashboardTarget() : initialTarget;
   const recoveryChangedProbe = target.probeUrl !== initialTarget.probeUrl;
   if (readiness.recovered && recoveryChangedProbe) {
-    // Recovery may install or start against a changed config. Prove the final
-    // endpoint without triggering a second lifecycle action before URL delivery.
     const finalReadiness = await ensureDashboardTargetReady({
       target,
       runtime,
@@ -307,7 +315,9 @@ export async function dashboardCommand(
     runtime.error(
       "Dashboard loopback listener could not be verified as the configured Gateway; refusing to copy or open an authenticated URL.",
     );
-    runtime.log("Restart the Gateway, then run `openclaw gateway status --deep` for details.");
+    runtime.log(
+      `Restart the Gateway, then run ${cli("openclaw gateway status --deep")} for details.`,
+    );
     runtime.exit(1);
     return;
   }
@@ -323,7 +333,7 @@ export async function dashboardCommand(
   }
   if (!document.ready) {
     runtime.error(document.reason);
-    runtime.log("Run `openclaw gateway status --deep` for details.");
+    runtime.log(`Run ${cli("openclaw gateway status --deep")} for details.`);
     runtime.exit(1);
     return;
   }
@@ -334,62 +344,67 @@ export async function dashboardCommand(
     runtime.error(
       `Could not create a one-time browser pairing link: ${error instanceof Error ? error.message : String(error)}`,
     );
-    runtime.log("Run `openclaw doctor`, then retry `openclaw dashboard`.");
+    runtime.log(`Run ${cli("openclaw doctor")}, then retry ${cli("openclaw dashboard")}.`);
     runtime.exit(1);
     return;
   }
-  const { port, basePath, links, includeTokenInUrl, tlsConfig } = target;
+  const { port, basePath, links, tlsConfig } = target;
 
   runtime.log(`Dashboard URL: ${links.httpUrl}`);
-  runtime.log("One-time browser pairing included in browser/clipboard URL.");
 
   const copied = await copyToClipboard(browserUrl).catch(() => false);
-  runtime.log(copied ? "Copied to clipboard." : "Copy to clipboard unavailable.");
+  runtime.log(
+    copied ? "One-time browser pairing URL copied to clipboard." : "Copy to clipboard unavailable.",
+  );
 
   let opened = false;
   let hint: string | undefined;
   if (!options.noOpen) {
     const browserSupport = await detectBrowserOpenSupport();
-    if (browserSupport.ok) {
-      // The handoff URL carries the one-time pairing credential in its
-      // fragment. Open it through a private file handoff so the credential
-      // never appears in a browser-opener process argument, where another
-      // OS user could read it from /proc on default procfs hosts.
-      opened = await openUrlPrivately(browserUrl);
+    const browser = browserSupport.ok ? await resolveControlUiBrowser() : { canOpen: false };
+    if (browser.notice) {
+      runtime.log(browser.notice);
     }
-    if (!browserSupport.ok || (!opened && !copied && isRemoteEnvironment())) {
+    if (browserSupport.ok && browser.canOpen) {
+      opened = browser.openOptions
+        ? await openUrlPrivately(browserUrl, browser.openOptions)
+        : await openUrlPrivately(browserUrl);
+    }
+    if (!browserSupport.ok || (!opened && (!copied || !browser.canOpen) && isRemoteEnvironment())) {
       hint = formatControlUiSshHint({
         port,
         basePath,
         tlsEnabled: tlsConfig?.enabled === true,
       });
+    } else if (!browser.canOpen) {
+      hint = copied
+        ? "Automatic browser opening skipped. Open the copied one-time pairing URL in a compatible browser."
+        : `Automatic browser opening skipped. Run ${cli("openclaw dashboard --json --browser-only")} for a fresh one-time pairing URL, or use ${cli("openclaw tui")}.`;
     } else {
       hint = opened
         ? undefined
         : copied
           ? "Browser launch failed. Open the one-time pairing URL copied to clipboard."
-          : "Browser launch failed. Open the Dashboard URL above manually.";
+          : "Browser launch failed.";
     }
   } else {
-    hint = copied
-      ? "Browser launch disabled (--no-open). One-time browser pairing URL copied to clipboard."
-      : "Browser launch disabled (--no-open). Use the URL above.";
+    hint = "Browser launch disabled (--no-open).";
   }
 
   const handoffDeliveryFailed = !copied && !opened;
-  const suppressNoOpenHint = options.noOpen === true && handoffDeliveryFailed;
 
   if (opened) {
-    runtime.log("Opened in your browser. Keep that tab to control OpenClaw.");
-  } else if (hint && !suppressNoOpenHint) {
+    runtime.log(
+      "Opened the one-time browser pairing URL in your browser. Keep that tab to control OpenClaw.",
+    );
+  } else if (hint) {
     runtime.log(hint);
   }
 
   if (handoffDeliveryFailed) {
     runtime.log(
-      includeTokenInUrl
-        ? "Token auto-auth not delivered. Append your gateway token (from OPENCLAW_GATEWAY_TOKEN or gateway.auth.token) as a URL fragment with key `token` to authenticate."
-        : "One-time pairing URL not delivered. Run `openclaw dashboard --json` and open its `browserUrl` within ten minutes.",
+      `One-time pairing URL not delivered. Run ${cli("openclaw dashboard --json --browser-only")} and open its \`browserUrl\` within ten minutes.`,
     );
+    runtime.log("Treat `browserUrl` as a credential; do not share it in logs or support requests.");
   }
 }

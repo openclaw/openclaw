@@ -1,17 +1,21 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
   performClientCredentialOperation,
   type ClientIdentityRecord,
 } from "./client-credential-operations.js";
 import { resolveClientCredentialStorePath } from "./client-credential-paths.js";
-import { writeClientCredentialReceipt } from "./client-credential-readiness.js";
+import {
+  readClientCredentialReceipt,
+  writeClientCredentialReceipt,
+} from "./client-credential-readiness.js";
 import {
   emptyClientCredentialReceipt,
   readClientCredentialFileIdentity,
+  type ClientCredentialFileIdentity,
 } from "./client-credential-receipt.js";
 import {
   openClientCredentialCustody,
@@ -27,6 +31,7 @@ import {
 } from "./device-identity-material.js";
 import { openNodeSqliteDatabase } from "./node-sqlite.js";
 import { thrownBy } from "./sqlite-maintenance-fixture.test-support.js";
+import { transactionLog } from "./sqlite-transaction-diagnostics.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 function fixture() {
@@ -331,6 +336,41 @@ it("does not create a read-only store and refuses writes through retained read-o
   });
 });
 
+it("identifies slow credential writes and reads without logging the path or receipt", () => {
+  const { root, env } = fixture();
+  using now = vi.spyOn(Date, "now").mockReturnValue(0);
+  using warn = vi.spyOn(transactionLog, "warn").mockImplementation(() => {});
+  const beforeCommit = () => {
+    now.mockReturnValue(Date.now() + 1_500);
+  };
+
+  runClientCredentialOperation(env, { kind: "token.replace", key: token, token }, { beforeCommit });
+  const read = runClientCredentialOperation(
+    env,
+    { kind: "token.read", key: token },
+    { inspect: true, beforeCommit },
+  );
+  expect(read).toMatchObject({ kind: "token", token: { token: token.token } });
+
+  const holds = warn.mock.calls.filter(([message]) => message === "slow SQLite transaction hold");
+  expect(holds.map(([, data]) => data)).toMatchObject([
+    {
+      database: "client-credentials",
+      operation: "client.credentials.token.replace",
+      mode: "immediate",
+    },
+    {
+      database: "client-credentials",
+      operation: "client.credentials.token.read",
+      mode: "deferred",
+    },
+  ]);
+  const logged = JSON.stringify(warn.mock.calls);
+  for (const value of [root, token.token, token.device_id, token.role]) {
+    expect(logged).not.toContain(value);
+  }
+});
+
 it("rolls back a cancelled operation before publishing new credential material", () => {
   const { env, run } = fixture();
   expect(() =>
@@ -369,5 +409,75 @@ it.runIf(process.platform !== "win32")(
       kind: "identity",
       identity,
     });
+  },
+);
+
+function bindRecordedSharedFile(
+  root: string,
+  env: NodeJS.ProcessEnv,
+  shift: "dev" | "ino",
+): { current: ClientCredentialFileIdentity; recorded: ClientCredentialFileIdentity } {
+  const shared = path.join(root, "state", "openclaw.sqlite");
+  fs.mkdirSync(path.dirname(shared));
+  fs.writeFileSync(shared, "");
+  const current = readClientCredentialFileIdentity(shared)!;
+  const recorded = { ...current, [shift]: String(BigInt(current[shift]) + 1n) };
+  withClientCredentialStore(env, true, (db) =>
+    writeClientCredentialReceipt(
+      db,
+      {
+        ...emptyClientCredentialReceipt(recorded),
+        source: {
+          kind: "canonical",
+          engine: "sqlite",
+          identity: `${recorded.path}:17`,
+          generation: "bootstrap:17",
+          sha256: "0".repeat(64),
+          destinationVersion: 1,
+        },
+      },
+      "complete",
+    ),
+  );
+  return { current, recorded };
+}
+
+function recordedSharedFile(env: NodeJS.ProcessEnv) {
+  return withClientCredentialStore(
+    env,
+    false,
+    (db) => readClientCredentialReceipt(db)?.receipt.sharedFile,
+  );
+}
+
+it.each([false, true])(
+  "admits a renumbered shared device with the same path and inode (readOnly: %s)",
+  (readOnly) => {
+    const { root, env } = fixture();
+    const { current, recorded } = bindRecordedSharedFile(root, env, "dev");
+    expect(
+      runClientCredentialOperation(
+        env,
+        { kind: "identity.read", identity_key: "primary" },
+        { readOnly },
+      ),
+    ).toEqual({ kind: "identity", identity: null });
+    expect(recordedSharedFile(env)).toEqual(readOnly ? recorded : current);
+  },
+);
+
+it.each([false, true])(
+  "still refuses a shared file whose inode changed (readOnly: %s)",
+  (readOnly) => {
+    const { root, env } = fixture();
+    const { recorded } = bindRecordedSharedFile(root, env, "ino");
+    expect(() =>
+      runClientCredentialOperation(
+        env,
+        { kind: "identity.read", identity_key: "primary" },
+        { readOnly },
+      ),
+    ).toThrow("run openclaw doctor --fix");
+    expect(recordedSharedFile(env)).toEqual(recorded);
   },
 );

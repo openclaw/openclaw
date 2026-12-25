@@ -6,9 +6,8 @@ read_when:
 title: "FaceTime recovery and removal"
 ---
 
-This procedure removes the FaceTime plugin's native artifacts and describes
-the separate operator actions needed to restore the Mac's standard security
-posture. OpenClaw never changes SIP automatically.
+Remove the FaceTime plugin's driver and helper, then restore the Mac's standard
+security settings. OpenClaw never changes SIP automatically.
 
 ## Remove driver and helper artifacts
 
@@ -19,14 +18,10 @@ openclaw gateway call facetime.uninstall --json
 openclaw plugins disable facetime
 ```
 
-The uninstall removes the HAL driver, cached driver output, staged and
-timestamped helper dylibs for FaceTime and earlier Phone injections, the helper
-key, and the staged helper build stamp. It does not kill unrelated processes.
+The uninstall removes the audio driver, the helper, and its key.
 
-Quit and reopen FaceTime. If an earlier version injected Phone, quit and reopen
-Phone as well so it releases the old helper.
-If an app will not quit normally, terminate only that exact app from Activity
-Monitor and reopen it. Do not use broad process-name kill commands.
+Quit and reopen FaceTime. If you used an earlier version with Phone, quit and
+reopen Phone too. If an app will not quit, stop it from Activity Monitor.
 
 Verify that `OpenClaw-Mic` and `OpenClaw-Feed` no longer appear:
 
@@ -49,17 +44,13 @@ Do not modify SIP merely to diagnose a driver or configuration problem.
 
 ## Recover a failed driver update
 
-Driver replacement is transactional. A failed staged or post-swap verification
-restores the previous driver and does not restart Core Audio. If status remains
+If a driver update fails, the previous driver is restored. If status remains
 `invalid` or `outdated`, rerun `facetime.updateDriver` from an interactive admin
 session and inspect its exact error. Never copy an unverified driver into
 `/Library/Audio/Plug-Ins/HAL` manually.
 
-The installer intentionally rejects Xcode that is not installed directly at `/Applications/Xcode.app`, Apple-signed,
-root-owned, or free of group/world-writable content. Reinstall Xcode from Apple
-into `/Applications` using an administrator-managed installation. If the error
-names a writable path component, an administrator must remove group/world write
-access from that component, including `/Applications`, according to the Mac's
-software-management policy. Do not work around the check by changing the
-plugin, supplying another compiler path, or copying a locally built driver into
-the HAL directory.
+The installer accepts only an Apple-signed Xcode at `/Applications/Xcode.app` that is
+owned by root and has no group- or world-writable content. If the check fails,
+reinstall Xcode from Apple into `/Applications`. If the error names a writable path,
+an administrator must remove group and world write access from it, including
+`/Applications` itself.

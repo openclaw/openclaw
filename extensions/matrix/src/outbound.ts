@@ -13,13 +13,13 @@ import {
   renderMessagePresentationFallbackText,
   type MessagePresentation,
 } from "openclaw/plugin-sdk/interactive-runtime";
+import { chunkMarkdownTextWithMode } from "openclaw/plugin-sdk/reply-chunking";
 import {
   resolveSendableOutboundReplyParts,
   sendPayloadMediaSequence,
 } from "openclaw/plugin-sdk/reply-payload";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { chunkTextForOutbound } from "openclaw/plugin-sdk/text-chunking";
 import { sendMessageMatrix, sendPollMatrix } from "./matrix/send.js";
 import type { MatrixExtraContentFields } from "./matrix/send/types.js";
 import { matrixPresentationCapabilities } from "./presentation-capabilities.js";
@@ -105,7 +105,6 @@ function resolveMatrixPayloadText(payload: ReplyPayload): string {
   return MATRIX_EMPTY_PRESENTATION_FALLBACK_TEXT;
 }
 
-/** Matrix event fields a reply carries beyond its body, currently its presentation. */
 export function resolveMatrixExtraContent(
   payload: ReplyPayload,
 ): MatrixExtraContentFields | undefined {
@@ -154,7 +153,7 @@ async function sendMatrixOutbound(
 
 export const matrixOutbound: ChannelOutboundAdapter = {
   deliveryMode: "direct",
-  chunker: chunkTextForOutbound,
+  chunker: (text, limit) => chunkMarkdownTextWithMode(text, limit, "length"),
   chunkerMode: "markdown",
   textChunkLimit: 4000,
   presentationCapabilities: matrixPresentationCapabilities,
@@ -223,9 +222,7 @@ export const matrixOutbound: ChannelOutboundAdapter = {
           sentResults.push(result);
         },
       });
-      // URLs are already normalized; a successful sequence always has a last result.
       const lastResult = sentResults.at(-1)!;
-      // One payload owns one receipt; keep every attachment and its original reply metadata.
       const receipt = createMessageReceiptFromOutboundResults({ results: sentResults });
       receipt.parts = receipt.parts.map((part, index) => ({ ...part, index }));
       return attachChannelToResult(

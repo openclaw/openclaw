@@ -1,6 +1,8 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { stampConfigWriteMetadata } from "../../../config/io.meta.js";
 import type { OpenClawConfigWithLegacyRoster } from "../../../config/legacy.roster.js";
+import { VERSION } from "../../../version.js";
 import { maybeRunConfiguredPluginInstallReleaseStep } from "./release-configured-plugin-installs.js";
 
 const mocks = vi.hoisted(() => ({
@@ -93,6 +95,25 @@ describe("configured plugin install release step", () => {
       expect(mocks.repairMissingPluginInstallsForIds).not.toHaveBeenCalled();
       expect(result.completed).toBe(expected);
     }
+  });
+
+  it("keeps Doctor's explicit completion stamp for a plugin-only config without repeating release backfill", async () => {
+    const cfg = { plugins: { entries: { lobster: { enabled: true } } } };
+    const first = await run({ cfg, currentVersion: VERSION, touchedVersion: undefined });
+    expect(first.touchedConfig).toBe(true);
+    const stamped = stampConfigWriteMetadata(
+      { ...cfg, meta: { lastTouchedVersion: VERSION } },
+      VERSION,
+      cfg,
+    );
+    expect(stamped.agents?.defaults?.model).toBeUndefined();
+    expect(stamped.meta?.lastTouchedVersion).toBe(VERSION);
+    const second = await run({
+      cfg: stamped,
+      currentVersion: VERSION,
+      touchedVersion: stamped.meta?.lastTouchedVersion,
+    });
+    expect(second.touchedConfig).toBe(false);
   });
 
   it("collects used plugin ids without treating allow-only entries as usage", async () => {

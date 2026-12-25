@@ -15,7 +15,6 @@ import {
   getGatewayContextResolver,
 } from "./runtime/gateway-request-scope.js";
 
-/** Bind remote ingress to the admitted service, never the calling tool's authority. */
 export function createPluginServiceControlUiIngress(options: {
   registry: PluginRegistry;
   record: PluginRecord;
@@ -77,6 +76,9 @@ export function createPluginServiceControlUiIngress(options: {
       capabilityVersion: 2,
       open: async (input) => (await hostFactory()).open(input),
       bindPrincipal: async (input) => (await hostFactory()).bindPrincipal(input),
+      registerPrincipalRecovery: async (resume) => {
+        await (await hostFactory()).registerPrincipalRecovery?.(resume);
+      },
     },
   };
 }

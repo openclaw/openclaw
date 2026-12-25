@@ -27,7 +27,6 @@ export function pickGatewaySelfPresence(presence: unknown): GatewaySelfPresence 
   const entries = presence as Array<Record<string, unknown>>;
   const self =
     entries.find((e) => e.mode === "gateway" && e.reason === "self") ??
-    // Back-compat: older presence payloads only included a `text` line.
     entries.find((e) => typeof e.text === "string" && e.text.startsWith("Gateway:")) ??
     null;
   if (!self) {

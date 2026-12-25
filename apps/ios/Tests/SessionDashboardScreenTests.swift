@@ -6,25 +6,27 @@ import Testing
 
 @MainActor
 struct SessionDashboardScreenTests {
-    @Test func `session roster preserves the dashboard face`() throws {
-        let data = Data(
-            #"{"key":"agent:main:dashboard:cleanup","displayName":"Nightly Disk Cleanup","boardFace":"dashboard","agentId":"main"}"#
-                .utf8)
-
-        let session = try JSONDecoder().decode(OpenClawChatSessionEntry.self, from: data)
-
-        #expect(session.boardFace == "dashboard")
-        #expect(session.agentId == "main")
+    @Test func `session roster distinguishes a dashboard from the preferred face`() throws {
+        let chat = try JSONDecoder().decode(OpenClawChatSessionEntry.self, from: Data(
+            #"{"key":"agent:main:notes","hasBoard":true,"boardFace":"chat"}"#.utf8))
+        let empty = try JSONDecoder().decode(OpenClawChatSessionEntry.self, from: Data(
+            #"{"key":"agent:main:notes","hasBoard":false,"boardFace":"dashboard","agentId":"main"}"#.utf8))
+        #expect(chat.hasBoard == true)
+        #expect(empty.hasBoard == false)
+        #expect(empty.boardFace == "dashboard")
+        #expect(empty.agentId == "main")
+        #expect(chat.offersDashboardShortcut)
+        #expect(!empty.offersDashboardShortcut)
     }
 
-    @Test func `sidebar sends dashboard sessions to the dashboard and ordinary sessions to chat`() throws {
-        let dashboard = try Self.session(boardFace: "dashboard")
-        let chat = try Self.session(boardFace: "chat")
-        let legacyChat = try Self.session(boardFace: nil)
-
-        #expect(RootTabs.sidebarPresentation(for: dashboard) == .dashboard)
-        #expect(RootTabs.sidebarPresentation(for: chat) == .chat)
-        #expect(RootTabs.sidebarPresentation(for: legacyChat) == .chat)
+    @Test func `legacy sessions retain only the dashboard shortcut they already offered`() throws {
+        let dashboard = try JSONDecoder().decode(OpenClawChatSessionEntry.self, from: Data(
+            #"{"key":"agent:main:notes","boardFace":"dashboard"}"#.utf8))
+        let chat = try JSONDecoder().decode(OpenClawChatSessionEntry.self, from: Data(
+            #"{"key":"agent:main:notes","boardFace":"chat"}"#.utf8))
+        #expect(dashboard.hasBoard == nil)
+        #expect(dashboard.offersDashboardShortcut)
+        #expect(!chat.offersDashboardShortcut)
     }
 
     @Test func `dashboard URL opens the exact session in the shell-free focus document`() throws {
@@ -112,6 +114,35 @@ struct SessionDashboardScreenTests {
         #expect(script?.contains("__OPENCLAW_NATIVE_WEB_CHROME__") == true)
     }
 
+    @Test @MainActor func `tailscale sign-in keeps the shared token and password out of the dashboard`() throws {
+        var config = try GatewayConnectConfig(
+            url: #require(URL(string: "wss://gateway.tail1.ts.net")),
+            stableID: "manual|gateway.tail1.ts.net|443",
+            tls: nil,
+            token: "secret-token",
+            bootstrapToken: nil,
+            password: "secret-password",
+            nodeOptions: GatewayConnectOptions(
+                role: "node",
+                scopes: [],
+                caps: [],
+                commands: [],
+                permissions: [:],
+                clientId: "ios",
+                clientMode: "node",
+                clientDisplayName: "Phone"))
+        let url = try #require(SessionDashboardScreen.dashboardURL(config: config, sessionKey: "agent:main:main"))
+        let sharedScript = AuthenticatedControlUI.authUserScript(
+            config: config, pageURL: url, storedOperatorToken: nil)
+        #expect(sharedScript?.contains("secret-token") == true)
+
+        config.personalTailscaleAuthentication = true
+        let personalScript = AuthenticatedControlUI.authUserScript(
+            config: config, pageURL: url, storedOperatorToken: nil)
+        #expect(personalScript == nil)
+        #expect(config.operatorCredentials == GatewayNodeSessionCredentials())
+    }
+
     @Test func `dashboard URL routes a global session through its roster agent`() throws {
         let config = try GatewayConnectConfig(
             url: #require(URL(string: "wss://gateway.example.com/openclaw")),
@@ -138,6 +169,43 @@ struct SessionDashboardScreenTests {
         #expect(url?.absoluteString == "https://gateway.example.com/openclaw/focus/dashboard/work")
     }
 
+    @Test func `dashboard URL mounts under the advertised Control UI base path unless the URL has one`() throws {
+        let config = try GatewayConnectConfig(
+            url: #require(URL(string: "ws://gateway.example.com:18789")),
+            stableID: "manual|gateway.example.com|18789",
+            tls: nil,
+            token: "secret-token",
+            bootstrapToken: nil,
+            password: nil,
+            nodeOptions: GatewayConnectOptions(
+                role: "node",
+                scopes: [],
+                caps: [],
+                commands: [],
+                permissions: [:],
+                clientId: "ios",
+                clientMode: "node",
+                clientDisplayName: "Phone"),
+            controlUiBasePath: "/gateway")
+
+        #expect(
+            SessionDashboardScreen.dashboardURL(config: config, sessionKey: "agent:main:main")?.absoluteString ==
+                "http://gateway.example.com:18789/gateway/focus/dashboard/main/~key/main")
+
+        let pathConfig = try GatewayConnectConfig(
+            url: #require(URL(string: "ws://gateway.example.com:18789/openclaw")),
+            stableID: config.stableID,
+            tls: nil,
+            token: config.token,
+            bootstrapToken: nil,
+            password: nil,
+            nodeOptions: config.nodeOptions,
+            controlUiBasePath: "/gateway")
+        #expect(
+            SessionDashboardScreen.dashboardURL(config: pathConfig, sessionKey: "agent:main:main")?.absoluteString ==
+                "http://gateway.example.com:18789/openclaw/focus/dashboard/main/~key/main")
+    }
+
     @Test func `dashboard URL rejects an unscoped session key without a roster agent`() throws {
         let config = try GatewayConnectConfig(
             url: #require(URL(string: "wss://gateway.example.com")),
@@ -157,15 +225,5 @@ struct SessionDashboardScreenTests {
                 clientDisplayName: "Phone"))
 
         #expect(SessionDashboardScreen.dashboardURL(config: config, sessionKey: "main") == nil)
-    }
-
-    private static func session(boardFace: String?) throws -> OpenClawChatSessionEntry {
-        var object: [String: String] = [
-            "key": "agent:main:dashboard:cleanup",
-            "displayName": "Nightly Disk Cleanup",
-        ]
-        object["boardFace"] = boardFace
-        let data = try JSONSerialization.data(withJSONObject: object)
-        return try JSONDecoder().decode(OpenClawChatSessionEntry.self, from: data)
     }
 }

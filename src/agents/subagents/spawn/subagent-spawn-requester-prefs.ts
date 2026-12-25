@@ -3,6 +3,7 @@ import type { CyberAccessProgram } from "../../../../packages/gateway-protocol/s
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { FastMode } from "../../../shared/fast-mode.js";
+import { DEFAULT_PROVIDER } from "../../defaults.js";
 import { resolveFastModeState } from "../../fast-mode.js";
 import {
   type ModelRef,
@@ -14,6 +15,7 @@ import {
   resolveConfiguredThinkingDefault,
   resolveThinkingDefault,
 } from "../../model-thinking-default.js";
+import { resolveSessionSpeedModelRef } from "../../session-model-ref.js";
 
 type RequesterPreferencesContext = {
   cfg: OpenClawConfig;
@@ -36,7 +38,7 @@ function resolveRequesterModel(params: RequesterPreferencesContext) {
     routeResolution: entry.modelOverrideRouteResolution,
   });
   const selectedModel = resolvePersistedSelectedModelRef({
-    defaultProvider: defaultModel.provider,
+    defaultProvider: defaultModel?.provider ?? DEFAULT_PROVIDER,
     runtimeProvider: entry.modelProvider,
     runtimeModel: entry.model,
     overrideProvider: normalizedOverride.providerOverride,
@@ -50,6 +52,9 @@ export function resolveRequesterPreferences(params: RequesterPreferencesContext)
   const entry = params.requesterEntry;
   const { defaultModel, selectedModel } = resolveRequesterModel(params);
   const model = selectedModel ?? defaultModel;
+  if (!model) {
+    return { model: undefined, thinkingLevel: undefined, thinkingExplicit: false };
+  }
   const thinkingParams = {
     cfg: params.cfg,
     agentId: params.requesterAgentId,
@@ -66,12 +71,6 @@ export function resolveRequesterPreferences(params: RequesterPreferencesContext)
   };
 }
 
-/**
- * Explicit child Access wins. Otherwise a same-agent child on the requester's
- * model keeps the requester's saved session Access; a different agent or model
- * starts at its own default because programs are advertised per account and model.
- * The child's runtime still checks the program before every model request.
- */
 export function resolveSubagentCyberAccessProgram(
   params: RequesterPreferencesContext & {
     requested?: CyberAccessProgram;
@@ -92,7 +91,7 @@ export function resolveSubagentCyberAccessProgram(
     const { defaultModel, selectedModel } = resolveRequesterModel(params);
     model = selectedModel ?? defaultModel;
   }
-  return params.childModel === `${model.provider}/${model.model}` ? inherited : undefined;
+  return model && params.childModel === `${model.provider}/${model.model}` ? inherited : undefined;
 }
 
 export function resolveRequesterFastMode(
@@ -104,7 +103,7 @@ export function resolveRequesterFastMode(
     const { defaultModel, selectedModel } = resolveRequesterModel(params);
     model = selectedModel ?? defaultModel;
   }
-  if (params.childModel !== `${model.provider}/${model.model}`) {
+  if (!model || params.childModel !== `${model.provider}/${model.model}`) {
     return undefined;
   }
   return resolveFastModeState({
@@ -113,5 +112,6 @@ export function resolveRequesterFastMode(
     model: model.model,
     agentId: params.requesterAgentId,
     sessionEntry: entry,
+    sessionModel: resolveSessionSpeedModelRef(params.cfg, entry, params.requesterAgentId),
   }).requestMode;
 }

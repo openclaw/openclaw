@@ -1,4 +1,3 @@
-// Voice Call tests cover twilio plugin behavior.
 import { createHmac } from "node:crypto";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -97,11 +96,9 @@ function expectStreamingTwiml(body: string) {
   expect(body).toContain("<Connect>");
 }
 
-function expectQueueTwiml(body: string) {
-  expect(body).toContain("Please hold while we connect you.");
-  expect(body).toContain("<Enqueue");
-  expect(body).toContain("hold-queue");
-  expect(body).toContain('waitUrl="/voice/hold-music"');
+function expectBusyTwiml(body: string) {
+  expect(body).toContain('<Reject reason="busy"/>');
+  expect(body).not.toContain("<Enqueue");
 }
 
 function requireResponseBody(body: string | undefined): string {
@@ -458,7 +455,7 @@ describe("TwilioProvider", () => {
     );
   });
 
-  it("returns queue TwiML for second inbound call when first call is active", () => {
+  it("rejects a second inbound call as busy while the first call is streaming", () => {
     const provider = createProvider();
     const firstInbound = createContext("CallStatus=ringing&Direction=inbound&CallSid=CA111");
     const secondInbound = createContext("CallStatus=ringing&Direction=inbound&CallSid=CA222");
@@ -468,7 +465,7 @@ describe("TwilioProvider", () => {
     const secondResult = provider.parseWebhookEvent(secondInbound);
 
     expectStreamingTwiml(requireResponseBody(firstResult.providerResponseBody));
-    expectQueueTwiml(requireResponseBody(secondResult.providerResponseBody));
+    expectBusyTwiml(requireResponseBody(secondResult.providerResponseBody));
   });
 
   it("connects next inbound call after unregisterCallStream cleanup", () => {
@@ -483,7 +480,7 @@ describe("TwilioProvider", () => {
 
     const secondBody = requireResponseBody(secondResult.providerResponseBody);
     expectStreamingTwiml(secondBody);
-    expect(secondBody).not.toContain("hold-queue");
+    expect(secondBody).not.toContain("<Reject");
   });
 
   it.each([
@@ -511,7 +508,7 @@ describe("TwilioProvider", () => {
 
       const nextBody = requireResponseBody(nextResult.providerResponseBody);
       expectStreamingTwiml(nextBody);
-      expect(nextBody).not.toContain("hold-queue");
+      expect(nextBody).not.toContain("<Reject");
     },
   );
 
@@ -602,16 +599,13 @@ describe("TwilioProvider", () => {
     const firstInbound = createContext("CallStatus=ringing&Direction=inbound&CallSid=CA711");
     const secondInbound = createContext("CallStatus=ringing&Direction=inbound&CallSid=CA722");
 
-    // First call gets streaming TwiML but never connects a media stream
-    // (no registerCallStream ever fires for CA711)
     provider.parseWebhookEvent(firstInbound);
 
-    // Second inbound call should NOT be queued — no active stream is registered
     const secondResult = provider.parseWebhookEvent(secondInbound);
 
     const secondBody = requireResponseBody(secondResult.providerResponseBody);
     expectStreamingTwiml(secondBody);
-    expect(secondBody).not.toContain("hold-queue");
+    expect(secondBody).not.toContain("<Reject");
   });
 
   it("records the webhook URL needed to control an inbound call", async () => {
@@ -634,6 +628,74 @@ describe("TwilioProvider", () => {
     expect(expectDefined(apiRequest.mock.calls[0], "Twilio API call")[1]).toMatchObject({
       Twiml: expect.stringContaining('action="https://example.ngrok.app/voice/twilio"'),
     });
+  });
+
+  it("keeps direct Say playback separate from conversation silence recovery", async () => {
+    const provider = new TwilioProvider({ accountSid: "AC123", authToken: "secret" });
+    guardedJsonApiRequestMock.mockResolvedValue({ sid: "CA-direct", status: "queued" });
+    await provider.initiateCall({
+      callId: "direct",
+      from: "+15550000000",
+      to: "+15550000001",
+      webhookUrl: "https://example.test/voice",
+    });
+    await provider.playTts({
+      callId: "direct",
+      providerCallId: "CA-direct",
+      text: "A&B",
+      voice: "alice",
+    });
+    const request = guardedJsonApiRequestMock.mock.calls.at(-1)?.[0];
+    expect(request.body.get("Twiml")).toBe(`<?xml version="1.0" encoding="UTF-8"?>
+<Response>
+  <Say voice="Polly.Joanna" language="en-US">A&amp;B</Say>
+  <Gather input="speech" speechTimeout="auto" action="https://example.test/voice?callId=direct" method="POST">
+    <Say>.</Say>
+  </Gather>
+</Response>`);
+  });
+
+  it("renews explicit listening with its language and turn token", async () => {
+    const provider = new TwilioProvider({ accountSid: "AC123", authToken: "secret" });
+    guardedJsonApiRequestMock.mockResolvedValue({ sid: "CA-listen", status: "queued" });
+    await provider.initiateCall({
+      callId: "listen",
+      from: "+15550000000",
+      to: "+15550000001",
+      webhookUrl: "https://example.test/voice",
+    });
+    await provider.startListening({
+      callId: "listen",
+      providerCallId: "CA-listen",
+      language: "es-ES",
+      turnToken: "turn-1",
+    });
+    const request = guardedJsonApiRequestMock.mock.calls.at(-1)?.[0];
+    const twiml = request.body.get("Twiml");
+    expect(twiml).toContain('timeout="120"');
+    expect(twiml).toContain('language="es-ES"');
+    expect(twiml).toContain("turnToken=turn-1");
+    const redirect = twiml.match(/<Redirect method="POST">([^<]+)<\/Redirect>/)?.[1];
+    expect(redirect).toBeDefined();
+    const url = new URL(String(redirect).replaceAll("&amp;", "&"));
+    const result = provider.parseWebhookEvent({
+      ...createContext("CallSid=CA-listen&CallStatus=in-progress&Direction=outbound-api"),
+      url: url.toString(),
+      query: Object.fromEntries(url.searchParams),
+    });
+    expect(result.events).toEqual([]);
+    expect(result.providerResponseBody).toContain('timeout="120"');
+    expect(result.providerResponseBody).toContain('language="es-ES"');
+    expect(result.providerResponseBody).toContain("turnToken=turn-1");
+    expect(result.providerResponseBody).not.toContain("<Pause");
+    for (const status of ["completed", "in-progress"]) {
+      const ended = provider.parseWebhookEvent({
+        ...createContext(`CallSid=CA-listen&CallStatus=${status}&Direction=outbound-api`),
+        url: url.toString(),
+        query: Object.fromEntries(url.searchParams),
+      });
+      expect(ended.providerResponseBody).not.toContain("<Gather");
+    }
   });
 
   it("uses a stable fallback dedupeKey for identical request payloads", () => {

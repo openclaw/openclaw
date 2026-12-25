@@ -109,6 +109,7 @@ suite.define(() => {
           source: "skill",
           scope: "both",
           acceptsArgs: true,
+          skillReferenceable: true,
           skillModelVisible: true,
           textAliases: [`/${alice.entry.name}`],
         },
@@ -140,12 +141,19 @@ suite.define(() => {
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
       await gateway.waitForRequest("sessions.messages.subscribe", { match: { key: sessionKey } });
       const composer = page.locator(".agent-chat__composer-combobox textarea");
-      await composer.fill("Use $release");
+      const editor = page.locator(
+        ".agent-chat__composer-combobox textarea:visible, .agent-chat__composer-combobox [data-composer-editor]",
+      );
+      await editor.fill("Use $release");
       const references = page.getByRole("listbox", { name: "Skill references" });
       await references.getByRole("option").filter({ hasText: "Alice" }).waitFor();
-      await composer.press("Enter");
+      await editor.press("Enter");
       await expect.poll(() => composer.inputValue()).toBe(`Use $${alice.entry.name} `);
-      await composer.fill("");
+      const richEditor = editor.and(page.locator("[data-composer-editor]:focus"));
+      await richEditor.waitFor({ state: "visible" });
+      await page.keyboard.press("ControlOrMeta+A");
+      await page.keyboard.press("Backspace");
+      await expect.poll(() => composer.inputValue()).toBe("");
 
       let menu = await openSkills(page);
       const item = (name: string | RegExp, exact = true) =>
@@ -166,7 +174,6 @@ suite.define(() => {
       ).toBe(0);
       const attachables = menu.locator('.oc-menu-item[data-value^="library-attach:"]');
       const menuPanel = menu.locator(".oc-menu");
-      // Visible content can still share the dropdown's opening scale animation.
       await waitForControlUiProofSurface(menuPanel, [bobAttach, attachables.last()]);
       expect(
         await attachables.evaluateAll((items) =>
@@ -220,6 +227,27 @@ suite.define(() => {
       expect(await page.getByRole("button", { name: "Save skill", exact: true }).count()).toBe(0);
       expect(await page.getByLabel("Retained revision", { exact: true }).count()).toBe(0);
       const panel = page.locator(".skill-library-dialog");
+      const details = panel.locator("details");
+      const summary = details.locator("summary");
+      await summary.scrollIntoViewIfNeeded();
+      const chevronIcon = summary.locator("svg");
+      await waitForControlUiProofSurface(chevronIcon, []);
+      const chevron = await chevronIcon.boundingBox();
+      expect(chevron?.width).toBe(15);
+      expect(chevron?.height).toBe(15);
+      expect((await summary.boundingBox())?.height).toBe(48);
+      await summary.focus();
+      await page.keyboard.press("Enter");
+      await expect.poll(() => details.getAttribute("open")).not.toBeNull();
+      expect(await details.getByText(alice.entry.skillId, { exact: true }).isVisible()).toBe(true);
+      await page.keyboard.press("Space");
+      await expect.poll(() => details.getAttribute("open")).toBeNull();
+      await page.emulateMedia({ forcedColors: "active" });
+      expect(await summary.evaluate((node) => getComputedStyle(node).outlineStyle)).toBe("solid");
+      expect(await summary.evaluate((node) => getComputedStyle(node).outlineColor)).not.toBe(
+        "rgba(0, 0, 0, 0)",
+      );
+      await page.emulateMedia({ forcedColors: "none" });
       expect(
         await panel.evaluate(
           (node) => node.clientWidth > 0 && node.scrollWidth <= node.clientWidth + 1,

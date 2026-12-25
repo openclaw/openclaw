@@ -10,7 +10,7 @@ import {
 afterEach(() => resetComposerFixture());
 
 type Banner = NonNullable<Parameters<typeof renderComposerFixture>[0]>["disabledBanner"];
-function drawBanner(overrides: Partial<NonNullable<Banner>> = {}) {
+function drawBanner(overrides: Partial<NonNullable<Banner>>) {
   const view = renderComposerFixture({
     canSend: false,
     disabledBanner: {
@@ -22,6 +22,7 @@ function drawBanner(overrides: Partial<NonNullable<Banner>> = {}) {
     },
   });
   const banner = view.container.querySelector(".agent-chat__disabled-banner")!;
+  expect(banner).not.toBeNull();
   const update = (disabledBanner: Banner) =>
     renderComposerInto(view.container, { ...view.props, disabledBanner });
   return { ...view, update, banner, action: banner.querySelector<HTMLButtonElement>("button")! };

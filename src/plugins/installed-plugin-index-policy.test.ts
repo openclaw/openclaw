@@ -1,4 +1,3 @@
-// Covers policy-hash invalidation inputs for the persisted installed-plugin index.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -14,8 +13,6 @@ describe("resolveInstalledPluginIndexPolicyHash", () => {
     clearBundledDiscoveryModeMemo();
   });
 
-  // Real machine state in isolated roots: module mocks would evict this file
-  // from the unit-fast lane and leak across isolate=false workers.
   const makeStateRoot = async (mode?: "compat" | "allowlist"): Promise<string> => {
     const stateDir = await fs.realpath(
       await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-index-policy-")),
@@ -38,9 +35,6 @@ describe("resolveInstalledPluginIndexPolicyHash", () => {
   });
 
   it("changes when the machine-state bundled discovery mode changes", async () => {
-    // Regression for #123297's upgrade path: doctor migrates the mode into
-    // machine state without touching openclaw.json, so the mode must be a
-    // policy-hash input or persisted enabled values stay stale after --fix.
     const config = { plugins: { allow: ["rollover"] } };
     const unsetRoot = await makeStateRoot();
     const compatRoot = await makeStateRoot("compat");
@@ -61,8 +55,6 @@ describe("resolveInstalledPluginIndexPolicyHash", () => {
   });
 
   it("hashes the caller-scoped env's mode, not the process root's", async () => {
-    // Two-root regression (#123416): explicit-env snapshot checks must hash
-    // that env's mode or persisted indexes leak decisions across roots.
     const compatRoot = await makeStateRoot("compat");
     const plainRoot = await makeStateRoot();
     const envSnapshot = captureEnv(["OPENCLAW_STATE_DIR"]);
@@ -73,7 +65,6 @@ describe("resolveInstalledPluginIndexPolicyHash", () => {
       expect(resolveInstalledPluginIndexPolicyHash(config, envForRoot(compatRoot))).not.toBe(
         resolveInstalledPluginIndexPolicyHash(config),
       );
-      // Same root through either spelling hashes identically.
       expect(resolveInstalledPluginIndexPolicyHash(config, envForRoot(plainRoot))).toBe(
         resolveInstalledPluginIndexPolicyHash(config),
       );

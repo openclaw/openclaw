@@ -1,4 +1,10 @@
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { isRuntimeContextCarrier } from "../../../packages/agent-core/src/harness/messages.js";
 import { buildSessionContext as buildCoreSessionContext } from "../../../packages/agent-core/src/harness/session/session.js";
+import { getOpenClawSystemUpdateKind } from "../../../packages/agent-core/src/operator-messages.js";
+import { isIndexedSessionEntry } from "../../config/sessions/session-entry-codec.js";
+import { cloneTranscriptView } from "../../config/sessions/transcript-snapshot.js";
 import { sameSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import {
   getOwnedSessionTranscriptActor,
@@ -12,6 +18,7 @@ import {
   sessionManagerAppendPromptContext,
   type PrepareModelPromptProjection,
 } from "./model-prompt-projection-append.js";
+import { createSessionCompactionEntry } from "./session-compaction-persistence.js";
 import { withSessionManagerAppend } from "./session-manager-append-admission.js";
 import { SessionManagerAppend } from "./session-manager-append.js";
 import { generateSessionEntryId } from "./session-manager-id.js";
@@ -30,6 +37,10 @@ import type {
   SessionInfoEntry,
   SessionLeafControl,
 } from "./session-manager-types.js";
+import {
+  sessionManagerReadTranscriptBranch,
+  sessionManagerReadToolResultProjectionEntries,
+} from "./session-manager-view-types.js";
 import { withSessionManagerWrite } from "./session-manager-write-admission.js";
 
 type LeafControlSelection = {
@@ -38,7 +49,15 @@ type LeafControlSelection = {
   appendMode?: "side";
 };
 
+type CustomMessageWriteFilter = (message: CustomMessage) => CustomMessage | undefined;
+
+export const sessionManagerCaptureCustomMessageWrite = Symbol(
+  "sessionManagerCaptureCustomMessageWrite",
+);
+
 export class SessionManagerEntries extends SessionManagerAppend {
+  [sessionManagerCaptureCustomMessageWrite]?: () => CustomMessageWriteFilter | undefined;
+
   private createEntry<T extends { type: SessionEntry["type"] }>(data: T, timestamp = Date.now()) {
     return {
       ...data,
@@ -56,17 +75,19 @@ export class SessionManagerEntries extends SessionManagerAppend {
     fromHook?: boolean,
     metadata?: CompactionEntry["__openclaw"],
     tokensAfter?: number,
+    entryId?: string,
   ): Promise<string> {
-    const entry: CompactionEntry = this.createEntry({
-      type: "compaction",
+    const entry = createSessionCompactionEntry(
+      this.appendParentId,
       summary,
       firstKeptEntryId,
       tokensBefore,
-      ...(tokensAfter !== undefined ? { tokensAfter } : {}),
       details,
       fromHook,
-      ...(metadata?.runId || metadata?.itemId ? { __openclaw: metadata } : {}),
-    });
+      metadata,
+      tokensAfter,
+      entryId,
+    );
     await this.appendEntryAsync(entry, {
       invalidateSerializedPrefixCache: fromHook === true || details !== undefined,
     });
@@ -84,16 +105,16 @@ export class SessionManagerEntries extends SessionManagerAppend {
     tokensAfter?: number,
   ): string {
     prepareSessionManagerSync("appendCompaction", this.persistenceTarget, this);
-    const entry: CompactionEntry = this.createEntry({
-      type: "compaction",
+    const entry = createSessionCompactionEntry(
+      this.appendParentId,
       summary,
       firstKeptEntryId,
       tokensBefore,
-      ...(tokensAfter !== undefined ? { tokensAfter } : {}),
       details,
       fromHook,
-      ...(metadata?.runId || metadata?.itemId ? { __openclaw: metadata } : {}),
-    });
+      metadata,
+      tokensAfter,
+    );
     this.appendEntry(entry, {
       invalidateSerializedPrefixCache: fromHook === true || details !== undefined,
     });
@@ -173,11 +194,13 @@ export class SessionManagerEntries extends SessionManagerAppend {
     details?: unknown,
     timestamp?: number,
   ): Promise<string> {
-    // Runtime context replays as user input, including its original timestamp.
-    const entry: CustomMessageEntry = this.createEntry(
-      { type: "custom_message", customType, content, display, details },
-      timestamp,
+    const entry = this.createCustomMessageEntry(
+      { role: "custom", customType, content, display, details, timestamp: timestamp ?? Date.now() },
+      this[sessionManagerCaptureCustomMessageWrite]?.(),
     );
+    if (!entry) {
+      return "";
+    }
     await this.appendEntryAsync(entry, { invalidateSerializedPrefixCache: true });
     return entry.id;
   }
@@ -186,23 +209,24 @@ export class SessionManagerEntries extends SessionManagerAppend {
     message: CustomMessage,
     prepare: PrepareModelPromptProjection,
   ): Promise<string> {
-    const target = this.getSessionTarget();
-    const actor = target ? getOwnedSessionTranscriptActor(target)?.actor : undefined;
-    // Join user admission before entering the manager's append queue.
-    const projection =
-      actor && actor.target.database.kind !== "memory" ? await prepare() : undefined;
-    const { customType, content, display, details, timestamp } = message;
-    const entry: CustomMessageEntry = this.createEntry(
-      { type: "custom_message", customType, content, display, details },
-      timestamp,
-    );
-    await this.appendEntryAsync(
-      entry,
-      { invalidateSerializedPrefixCache: true },
-      false,
-      projection,
-    );
-    return entry.id;
+    const filter = this[sessionManagerCaptureCustomMessageWrite]?.();
+    return withSessionManagerAppend(this, async () => {
+      const target = this.getSessionTarget();
+      const actor = target ? getOwnedSessionTranscriptActor(target)?.actor : undefined;
+      const projection =
+        actor && actor.target.database.kind !== "memory" ? await prepare() : undefined;
+      const entry = this.createCustomMessageEntry(message, filter);
+      if (!entry) {
+        return "";
+      }
+      await this.appendEntryAsync(
+        entry,
+        { invalidateSerializedPrefixCache: true },
+        false,
+        projection,
+      );
+      return entry.id;
+    });
   }
 
   /** @deprecated Await appendCustomMessageEntryAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
@@ -214,12 +238,83 @@ export class SessionManagerEntries extends SessionManagerAppend {
     timestamp?: number,
   ): string {
     prepareSessionManagerSync("appendCustomMessageEntry", this.persistenceTarget, this);
-    const entry: CustomMessageEntry = this.createEntry(
+    const entry = this.createCustomMessageEntry(
+      { role: "custom", customType, content, display, details, timestamp: timestamp ?? Date.now() },
+      this[sessionManagerCaptureCustomMessageWrite]?.(),
+    );
+    if (!entry) {
+      return "";
+    }
+    this.appendEntry(entry, { invalidateSerializedPrefixCache: true });
+    return entry.id;
+  }
+
+  private createCustomMessageEntry(
+    message: CustomMessage,
+    filter: CustomMessageWriteFilter | undefined,
+  ): CustomMessageEntry | undefined {
+    this.assertTranscriptWriteActive();
+    const { customType, content, display, details, timestamp } = message;
+    const entry = this.createEntry(
       { type: "custom_message", customType, content, display, details },
       timestamp,
     );
-    this.appendEntry(entry, { invalidateSerializedPrefixCache: true });
-    return entry.id;
+    if (!filter) {
+      return entry;
+    }
+    const copy = safeParseJsonRecord(JSON.stringify(entry));
+    if (!isIndexedSessionEntry(copy) || copy.type !== "custom_message") {
+      throw new Error("Invalid session transcript entry: custom_message");
+    }
+    const input: CustomMessage = {
+      role: "custom",
+      customType: copy.customType,
+      content: copy.content,
+      display: copy.display,
+      details: copy.details,
+      timestamp,
+    };
+    const originalDetails = asOptionalRecord(input.details);
+    const kind = getOpenClawSystemUpdateKind(input);
+    const operationalDetails = kind
+      ? {
+          kind,
+          turnScoped:
+            typeof originalDetails?.turnScoped === "boolean"
+              ? originalDetails.turnScoped
+              : undefined,
+          replay: originalDetails?.replay === "append" ? "append" : undefined,
+        }
+      : isRuntimeContextCarrier(input)
+        ? {
+            source: originalDetails?.source,
+            runtimeContextCarrier:
+              typeof originalDetails?.runtimeContextCarrier === "boolean"
+                ? originalDetails.runtimeContextCarrier
+                : undefined,
+            beforeUserIdempotencyKey:
+              typeof originalDetails?.beforeUserIdempotencyKey === "string"
+                ? originalDetails.beforeUserIdempotencyKey
+                : undefined,
+          }
+        : undefined;
+    const prepared = filter(input);
+    if (!prepared) {
+      return undefined;
+    }
+    const preparedDetails = operationalDetails
+      ? safeParseJsonRecord(JSON.stringify({ details: prepared.details }))?.details
+      : prepared.details;
+    return {
+      ...copy,
+      customType: operationalDetails ? copy.customType : prepared.customType,
+      content: prepared.content,
+      display: prepared.display,
+      details: operationalDetails
+        ? { ...asOptionalRecord(preparedDetails), ...operationalDetails }
+        : preparedDetails,
+      timestamp: new Date(prepared.timestamp).toISOString(),
+    };
   }
 
   async appendLeafControlAsync(params: LeafControlSelection): Promise<SessionLeafControl> {
@@ -233,7 +328,6 @@ export class SessionManagerEntries extends SessionManagerAppend {
       const entry = this.createSelectedLeafControl(captured);
       const target = this.getSessionTarget();
       const assertNavigation = this.captureTranscriptNavigationAssertion();
-      // This control selects the loaded tree; retrying could hide a newer user turn.
       const committed = await this.persistWorkerRecord(
         entry,
         undefined,
@@ -325,7 +419,7 @@ export class SessionManagerEntries extends SessionManagerAppend {
     this.appendMode = params.appendMode;
     this.pendingDeliberateAppend = false;
     this.cacheTtlProjectionPrefixes = this.cacheTtlProjectionPrefixes?.filter(
-      (prefix) => prefix.anchorIds.length > 0,
+      (prefix) => prefix.anchorIds.length,
     );
   }
 
@@ -359,9 +453,22 @@ export class SessionManagerEntries extends SessionManagerAppend {
     return buildCoreSessionContext(this.getBranch() as CoreSessionTreeEntry[]) as SessionContext;
   }
 
-  /** Omitted projection metadata follows its retained branch anchors, outside model history. */
   getToolResultProjectionEntries() {
-    let entries: (SessionEntry | Record<string, unknown>)[] = this.getBranch();
+    this.getBranch();
+    this.cacheTtlProjectionPrefixes = this.cacheTtlProjectionPrefixes?.map((prefix) =>
+      Object.isFrozen(prefix.entries)
+        ? {
+            ...prefix,
+            entries: cloneTranscriptView(prefix.entries, { shareImmutablePayloads: false }),
+          }
+        : prefix,
+    );
+    return this[sessionManagerReadToolResultProjectionEntries]();
+  }
+
+  [sessionManagerReadToolResultProjectionEntries]() {
+    let entries: (SessionEntry | Record<string, unknown>)[] =
+      this[sessionManagerReadTranscriptBranch]();
     for (const prefix of this.cacheTtlProjectionPrefixes ?? []) {
       const anchor = prefix.anchorIds.length
         ? entries.findIndex((entry) => prefix.anchorIds.some((id) => id === entry.id))

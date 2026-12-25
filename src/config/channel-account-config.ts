@@ -12,7 +12,6 @@ type AccountMergeOptions = {
   preserveRootAllowFrom?: boolean;
 };
 
-/** Merge authored account overrides over channel defaults, with owner-selected collection rules. */
 export function mergeAccountConfig<TConfig extends Record<string, unknown>>(
   params: AccountMergeOptions & {
     channelConfig: TConfig | undefined;
@@ -42,8 +41,6 @@ export function mergeAccountConfig<TConfig extends Record<string, unknown>>(
       mergedFields[key] = { ...baseValue, ...accountValue };
     }
   }
-  // A restrictive root allowlist is a security boundary for owners opting into
-  // this rule: an account wildcard cannot silently widen it to every sender.
   if (
     params.preserveRootAllowFrom &&
     Array.isArray(base.allowFrom) &&
@@ -61,7 +58,6 @@ export function mergeAccountConfig<TConfig extends Record<string, unknown>>(
   return merged;
 }
 
-/** Resolve a named account before applying the shared channel inheritance rules. */
 export function resolveMergedAccountConfig<TConfig extends Record<string, unknown>>(
   params: AccountMergeOptions & {
     channelConfig: TConfig | undefined;

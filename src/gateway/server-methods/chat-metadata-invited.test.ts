@@ -1,10 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import {
@@ -16,6 +12,7 @@ import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { prepareGatewayRecipientProfile } from "../expected-profile.js";
+import { gatewayWithRole } from "../operator-role.test-support.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { sharingPolicyClient } from "../session-sharing.test-utils.js";
 import { createWorkerSessionPlacementStore } from "../worker-environments/placement-store.js";
@@ -37,19 +34,11 @@ async function withInvitedMetadata(
 async function metadataFixture() {
   const cfg: OpenClawConfig = {
     agents: { entries: { main: {} } },
-    gateway: {
-      roles: {
-        default: "guest",
-        definitions: {
-          guest: {
-            agents: "*",
-            scopes: ["operator.sessions.read"],
-            // @ts-expect-error Runtime invitation policy precedes config enum activation in step 13.
-            sessions: { others: "invited" },
-          },
-        },
-      },
-    },
+    gateway: gatewayWithRole("guest", {
+      agents: "*",
+      scopes: ["operator.sessions.read"],
+      sessions: { others: "invited" },
+    }),
   };
   setRuntimeConfigSnapshot(cfg);
   const owner = ensureProfileForEmail("metadata-owner@invited.test");
@@ -127,70 +116,54 @@ it("chat.metadata rechecks membership after asynchronous placement preparation",
   withInvitedMetadata(async (fixture) => {
     const placement = createWorkerSessionPlacementStore();
     fixture.context.workerSessionPlacementService = placement;
-    const entered = createDeferred();
-    const release = createDeferred();
+    const gate = createEnteredGate();
     const getMany = placement.getManyAsync.bind(placement);
     vi.spyOn(placement, "getManyAsync").mockImplementationOnce(async (ids) => {
       const result = await getMany(ids);
-      entered.resolve();
-      await release.promise;
+      await gate.hold();
       return result;
     });
     const request = fixture.dispatch(fixture.client, signal);
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(
-          entered.promise,
-          request.pending,
-          "metadata did not reach placement preparation",
-        ),
+      await gate.waitForEntry(
+        request.pending,
+        "metadata did not reach placement preparation",
         signal,
       );
       await fixture.revoke();
     } finally {
-      release.resolve();
+      gate.release();
       await request.pending;
     }
     expectHidden(request.respond);
     expect(fixture.readChatMetadata).not.toHaveBeenCalled();
   }));
 
-it.for(["publication", "provider dispatch"] as const)(
+it.for(["publication", "guard consumption"] as const)(
   "chat.metadata rechecks membership before %s after preparation yields",
   async (boundary, { signal }) =>
     withInvitedMetadata(async (fixture) => {
-      const entered = createDeferred();
-      const release = createDeferred();
-      const inferenceIo = vi.fn();
-      // The metadata service is the handler dependency; its I/O fixture consumes the
-      // real handler-owned synchronous dispatch guard, never a mocked auth result.
+      const gate = createEnteredGate();
+      const consume = vi.fn();
       fixture.readChatMetadata.mockImplementationOnce(async (scope) => {
-        entered.resolve();
-        await release.promise;
-        if (boundary === "provider dispatch") {
+        await gate.hold();
+        if (boundary === "guard consumption") {
           expectDefined(scope.beforeRequest, "saved-session dispatch authority")();
-          inferenceIo();
+          consume();
         }
         return fixture.metadata;
       });
       const request = fixture.dispatch(fixture.client, signal);
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(
-            entered.promise,
-            request.pending,
-            "metadata service was not entered",
-          ),
-          signal,
-        );
+        await gate.waitForEntry(request.pending, "metadata service was not entered", signal);
         await fixture.revoke();
       } finally {
-        release.resolve();
+        gate.release();
         await request.pending;
       }
       expectHidden(request.respond);
-      if (boundary === "provider dispatch") {
-        expect(inferenceIo).not.toHaveBeenCalled();
+      if (boundary === "guard consumption") {
+        expect(consume).not.toHaveBeenCalled();
       }
     }),
 );

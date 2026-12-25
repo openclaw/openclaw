@@ -483,7 +483,6 @@ it.each(["sessions.send", "sessions.create", "generated-create", "custom-store-s
       });
       expect(captured.error).toBeNull();
       const authorization = captured.authorization!;
-      // Created-session sharing facts stay retained until the request authorization releases.
       onTestFinished(() => authorization.release?.());
       const notify = vi.fn<NonNullable<Creation["onCreatedSessionCommitted"]>>((created) => {
         expect(loadSessionEntry(scopeOf(created))).toMatchObject({

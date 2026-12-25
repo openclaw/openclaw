@@ -1,10 +1,8 @@
-// Plugin SDK tests cover vendor token-limit field mapping in live discovery.
 import { describe, expect, it } from "vitest";
 import { model as makeCatalogModel } from "../agents/model-catalog-fixtures.test-support.js";
 import { buildOpenAICompatibleLiveModels } from "./provider-catalog-live-normalize.internal.js";
 import type { ModelProviderConfig } from "./provider-model-shared.js";
 
-/** Seed with no context/output hints so resolution comes from the row alone. */
 const fallback = {
   baseUrl: "https://api.example.com",
   api: "anthropic-messages",
@@ -12,11 +10,69 @@ const fallback = {
 } as unknown as ModelProviderConfig;
 
 function firstModel(row: Record<string, unknown>) {
-  const [model] = buildOpenAICompatibleLiveModels([{ object: "model", ...row }], fallback);
+  const [model] = buildOpenAICompatibleLiveModels(
+    [{ object: "model", capabilities: { chat: true }, ...row }],
+    fallback,
+  );
   return model;
 }
 
 describe("live discovery vendor token-limit fields", () => {
+  it("keeps the last equally ranked chat metadata and reconciles audio across duplicates", () => {
+    const id = "duplicated";
+    const rows = [
+      { id, mode: "chat", display_name: "First", input_modalities: ["text"] },
+      { id, mode: "embedding", display_name: "Embedding" },
+      { id, mode: "chat", display_name: "Last", input_modalities: ["text", "audio"] },
+      { id, display_name: "Unspecified" },
+    ];
+    const models = buildOpenAICompatibleLiveModels(rows, {
+      ...fallback,
+      api: "openai-completions",
+    });
+    expect(models).toMatchObject([
+      { id, name: "Last", inference: { chat: true, audioInput: false } },
+    ]);
+    expect(models[0]?.input).not.toContain("audio");
+  });
+
+  it.each([false, true])(
+    "selects the same eligible deployment for reversed account duplicates %s",
+    (reverse) => {
+      const id = "routed";
+      const rows = [
+        {
+          id,
+          mode: "chat",
+          max_input_tokens: 8192,
+          max_completion_tokens: 4096,
+          parameterCount: 7_000_000_000,
+        },
+        {
+          id,
+          mode: "chat",
+          max_input_tokens: 8192,
+          model_info: { max_output_tokens: 2048 },
+          parameterCount: 14_000_000_000,
+        },
+        { id, mode: "chat", max_input_tokens: 16384, model_info: { max_output_tokens: 1024 } },
+        { id, mode: "embedding", max_input_tokens: 256, max_output_tokens: 64 },
+        { id, mode: "chat", max_input_tokens: 128, max_output_tokens: 32, enabled: false },
+      ];
+      const models = buildOpenAICompatibleLiveModels(
+        reverse ? rows.toReversed() : rows,
+        fallback,
+        undefined,
+        undefined,
+        "account",
+      );
+      expect(models).toHaveLength(1);
+      expect(models[0]).toMatchObject({ id, contextWindow: 8192, maxTokens: 1024 });
+      expect(models[0]?.inference?.chat).not.toBe(false);
+      expect(models[0]).not.toHaveProperty("parameterCount");
+    },
+  );
+
   it("fills an omitted seed window from the matching live row", () => {
     const [model] = buildOpenAICompatibleLiveModels(
       [{ id: "transport-only", object: "model", context_window: 262_144 }],
@@ -30,8 +86,6 @@ describe("live discovery vendor token-limit fields", () => {
   });
 
   it("reads Anthropic's max_input_tokens and max_tokens", () => {
-    // Anthropic names the context window by its input side and the output cap
-    // as max_tokens; before this mapping both fell back to generic defaults.
     const model = firstModel({
       id: "claude-future-1",
       max_input_tokens: 1_000_000,
@@ -62,9 +116,15 @@ describe("live discovery vendor token-limit fields", () => {
     expect(model?.maxTokens).toBe(32_000);
   });
 
-  it("keeps the previous defaults when a row advertises no limits", () => {
+  it("uses the shared output default when a row advertises no limits", () => {
     const model = firstModel({ id: "bare-model" });
     expect(model?.contextWindow).toBe(128_000);
-    expect(model?.maxTokens).toBe(8192);
+    expect(model?.maxTokens).toBe(32_768);
+  });
+
+  it("keeps half of a small advertised window for input", () => {
+    const model = firstModel({ id: "small-model", context_length: 32_768 });
+    expect(model?.contextWindow).toBe(32_768);
+    expect(model?.maxTokens).toBe(16_384);
   });
 });

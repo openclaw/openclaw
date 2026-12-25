@@ -1,6 +1,10 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { buildFallbackSlashCommands, replaceSlashCommands } from "../../lib/chat/commands.ts";
 import type { HumanMentionInput } from "../../lib/chat/human-mentions.ts";
-import { refreshSlashCommands } from "../../lib/chat/slash-command-catalog.ts";
+import {
+  invalidateSessionSlashCommands,
+  refreshSlashCommands,
+} from "../../lib/chat/slash-command-catalog.ts";
 import {
   disconnectTextareaOverflowObserver,
   observeTextareaOverflow,
@@ -15,10 +19,8 @@ import { createDirectDictationTextarea } from "../chat/composer-direct-dictation
 
 export type NewSessionComposerTextarea = ReturnType<typeof createNewSessionComposerTextarea>;
 
-/** Agent, draft route, and selected project that own one New session command catalog. */
 type SkillCommandScope = { agentId: string; draftOwnerKey: string; commandProjectId?: string };
 
-/** Caret and menu mutations stay synchronous for dictation and keyboard handlers. */
 export function createNewSessionComposerTextarea() {
   let textarea: HTMLTextAreaElement | null = null;
   let skillCommandClient: GatewayBrowserClient | null = null;
@@ -27,7 +29,6 @@ export function createNewSessionComposerTextarea() {
   let skillCommandProjectId = "";
   const control = {
     ...createDirectDictationTextarea(() => textarea),
-    // An opening gets one cast; typing and async picker updates never reroll it.
     critterVisit: Math.random(),
     skillMenu: createSkillMenu(),
     slashMenu: createSlashMenu(),
@@ -51,7 +52,6 @@ export function createNewSessionComposerTextarea() {
       }
     },
     syncDraft(message: string) {
-      // Programmatic restores need a measurement after the controlled value commits.
       if (textarea?.isConnected && textarea.value !== message) {
         scheduleTextareaHeightAdjustment(textarea);
       }
@@ -61,12 +61,21 @@ export function createNewSessionComposerTextarea() {
       if (control.ownsSkillCommands(client, scope)) {
         return;
       }
-      // Route, agent, project, or Gateway replacement retires prior async menu results,
-      // including a pending slash refresh that would otherwise suppress the new scope's.
+      if (
+        client &&
+        (skillCommandClient !== client ||
+          skillCommandAgentId !== scope.agentId.trim() ||
+          skillCommandDraftOwnerKey !== scope.draftOwnerKey)
+      ) {
+        invalidateSessionSlashCommands(client, { agentId: scope.agentId.trim() || undefined });
+      }
       skillCommandClient = client;
       skillCommandAgentId = scope.agentId.trim();
       skillCommandDraftOwnerKey = scope.draftOwnerKey;
       skillCommandProjectId = scope.commandProjectId?.trim() ?? "";
+      if (client) {
+        replaceSlashCommands(buildFallbackSlashCommands());
+      }
       control.emojiMenu.close();
       control.skillMenu.reset();
       control.slashMenu.dispose();
@@ -80,10 +89,6 @@ export function createNewSessionComposerTextarea() {
         skillCommandProjectId === (scope.commandProjectId?.trim() ?? "")
       );
     },
-    /**
-     * Loads the currently owned scope's catalog. Menu hosts may be captured by an older
-     * render, so the request reads this owner rather than the caller's options.
-     */
     refreshSkillCommands(client: GatewayBrowserClient) {
       const scope = {
         agentId: skillCommandAgentId,
@@ -94,6 +99,7 @@ export function createNewSessionComposerTextarea() {
         client,
         agentId: scope.agentId,
         projectId: scope.commandProjectId,
+        sessionSkillScope: scope.draftOwnerKey,
         shouldApply: () => control.ownsSkillCommands(client, scope),
       });
     },

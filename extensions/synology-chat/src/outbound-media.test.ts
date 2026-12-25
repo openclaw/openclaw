@@ -36,7 +36,6 @@ const testStateDirs = useAutoCleanupTempDirTracker((cleanup) => {
     cleanup();
   });
 });
-// Each test gets clean SQLite state; reopen cases retain it within that test.
 const testStateDir = testStateDirs.make(
   "openclaw-synology-media-",
   resolvePreferredOpenClawTmpDir(),
@@ -167,8 +166,16 @@ describe("Synology Chat hosted outbound media", () => {
   });
 
   afterEach(() => {
-    // Native worker drains use setImmediate after exit, including during afterAll cleanup.
     vi.useRealTimers();
+  });
+
+  it("rejects long interior slash runs before serving hosted media promptly", async () => {
+    const started = performance.now();
+    const response = await get(
+      `/internal${"/".repeat(100_000)}synology?__openclaw_synology_media_token_${"a".repeat(24)}=wrong`,
+    );
+    expect(performance.now() - started).toBeLessThan(1_000);
+    expect(response.statusCode).toBe(404);
   });
 
   it("requires an exact public HTTPS callback before preparing media", async () => {

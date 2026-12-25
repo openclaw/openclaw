@@ -1,6 +1,5 @@
 import Foundation
 
-/// Frozen conversation surface contract; its wire version remains 1 while unreleased.
 public enum NativeConversationContract {
     public static let handlerName = "openclawConversation"
     public static let hostScript = """
@@ -111,7 +110,6 @@ public struct NativeConversationCommand: Codable, Equatable, Sendable {
 
     public func javaScript() throws -> String {
         let json = try String(bytes: JSONEncoder().encode(self), encoding: .utf8)!
-        // A replacement can commit after native queues evaluation.
         return """
         (() => {
           const command = \(json);
@@ -143,7 +141,6 @@ public struct NativeConversationState: Codable, Equatable, Sendable {
     public let connection: Connection
 }
 
-/// A complete, bounded projection of the current web sidebar's composer badges.
 public struct NativeConversationSessionFacts: Codable, Equatable, Sendable {
     public static let maximumBytes = 65536
     public struct Session: Codable, Equatable, Sendable {
@@ -158,7 +155,6 @@ public struct NativeConversationSessionFacts: Codable, Equatable, Sendable {
     }
 
     public let revision: UInt64
-    /// Nil means unavailable; an empty array is a known empty projection.
     public let sessions: [Session]?
     private enum CodingKeys: String, CodingKey { case revision, sessions }
 

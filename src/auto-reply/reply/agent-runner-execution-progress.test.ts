@@ -6,6 +6,7 @@ import {
   resetDiagnosticRunActivityForTest,
 } from "../../logging/diagnostic-run-activity.js";
 import { markDiagnosticModelStartedForTest } from "../../logging/diagnostic-run-activity.test-support.js";
+import { POSSIBLE_TOOL_SIDE_EFFECTS_NOTE } from "../../shared/assistant-error-format.js";
 import type { PartialReplyPayload } from "../get-reply-options.types.js";
 import type { GetReplyOptions } from "../types.js";
 import {
@@ -320,6 +321,55 @@ describe("executeAgentTurn: lifecycle progress", () => {
     }
   });
 
+  it("keeps an answer preview behind tool notices waiting to enter delivery", async () => {
+    const firstNotice = "First tool notice";
+    const secondNotice = "Second tool notice";
+    const answerPreview = "Answer preview";
+    const firstNoticeWaiting = Promise.withResolvers<void>();
+    const releaseFirstNotice = Promise.withResolvers<void>();
+    const visible: string[] = [];
+    let visibleWhileNoticeWasWaiting: string[] | undefined;
+    const typingSignals = createMockTypingSignaler();
+    vi.mocked(typingSignals.signalTextDelta).mockImplementation(async (text) => {
+      if (text === firstNotice) {
+        firstNoticeWaiting.resolve();
+        await releaseFirstNotice.promise;
+      }
+    });
+
+    state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
+      const onToolResult = expectDefined(params.onToolResult, "tool result callback");
+      const onPartialReply = expectDefined(params.onPartialReply, "partial reply callback");
+      const notices = [onToolResult({ text: firstNotice }), onToolResult({ text: secondNotice })];
+      await firstNoticeWaiting.promise;
+      const preview = onPartialReply({ text: answerPreview });
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+      visibleWhileNoticeWasWaiting = [...visible];
+      releaseFirstNotice.resolve();
+      await Promise.all([...notices, preview]);
+      return finalResult();
+    });
+
+    const result = await executeTestTurn({
+      typingSignals,
+      opts: {
+        preserveProgressCallbackStartOrder: true,
+        onToolResult: ({ text }) => {
+          visible.push(text ?? "");
+        },
+        onPartialReply: ({ text }) => {
+          visible.push(text ?? "");
+        },
+      },
+    });
+
+    expect(result.kind).toBe("success");
+    expect(visibleWhileNoticeWasWaiting).toEqual([]);
+    expect(visible).toEqual([firstNotice, secondNotice, answerPreview]);
+  });
+
   it("starts typing when a presentation callback throws inline", async () => {
     state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
       await expect(params.onPartialReply?.({ text: "before failure" })).rejects.toThrow(
@@ -431,6 +481,46 @@ describe("executeAgentTurn: lifecycle progress", () => {
     expect(typeof lifecycleData.endedAt).toBe("number");
   });
 
+  it.each([false, true])("keeps the settled refusal warning (deferred=%s)", async (deferred) => {
+    const refusal =
+      "The provider refused this request (category: reasoning_extraction). Revise the request and try again.";
+    const settled = `${refusal} ${POSSIBLE_TOOL_SIDE_EFFECTS_NOTE}`;
+    state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
+      await sendEvents(params, [
+        lifecycle({ phase: "start" }),
+        ...(deferred ? [lifecycle({ phase: "finishing", error: refusal })] : []),
+      ]);
+      return {
+        payloads: [{ text: refusal, isError: true }],
+        meta: {
+          error: { kind: "incomplete_turn", message: settled, fallbackSafe: false },
+          stopReason: "error",
+        },
+      };
+    });
+    await executeTestTurn({ opts: { runId: "run-settled-refusal" } });
+    expectRecordFields(terminalData("run-settled-refusal"), { phase: "error", error: settled });
+  });
+
+  it("preserves the selected fallback without a lifecycle callback", async () => {
+    const text = "No tool ran for that call. Check the request and try again.";
+    const refusal =
+      "The provider refused this request (category: reasoning_extraction). Revise the request and try again.";
+    state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
+      await sendEvents(params, [lifecycle({ phase: "start" })]);
+      return {
+        payloads: [{ text, isError: true }],
+        meta: {
+          error: { kind: "incomplete_turn", message: refusal, fallbackSafe: false },
+          stopReason: "error",
+        },
+      };
+    });
+    const result = await executeTestTurn({ opts: { runId: "run-selected-payload" } });
+    expect(result).toMatchObject({ runResult: { payloads: [{ text, isError: true }] } });
+    expectRecordFields(terminalData("run-selected-payload"), { phase: "error", error: text });
+  });
+
   it("preserves explicit deferred guidance over distinct timeout metadata and payload errors", async () => {
     const deferredError = "Reconnect the selected provider, then try again.";
     state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
@@ -459,6 +549,71 @@ describe("executeAgentTurn: lifecycle progress", () => {
     });
     expect(JSON.stringify(lifecycleEvent)).not.toContain("Internal provider diagnostic.");
     expect(JSON.stringify(lifecycleEvent)).not.toContain("Rendered payload diagnostic.");
+  });
+
+  it("keeps the request limit visible in both chat history and the channel reply", async () => {
+    const runId = "run-provider-request-ceiling";
+    const text =
+      "This request needs 12,444 tokens. Your limit is 8,000. Try another model or provider.";
+    state.isContextOverflowErrorMock.mockReturnValue(true);
+    state.runEmbeddedAgentMock.mockResolvedValueOnce({
+      payloads: [{ text, isError: true }],
+      meta: {
+        error: {
+          kind: "context_overflow",
+          message: "413 Request too large on tokens per minute (TPM): Limit 8000, Requested 12444",
+        },
+      },
+    });
+
+    expect(await executeTestTurn({ opts: { runId } })).toMatchObject({
+      kind: "final",
+      payload: { text },
+    });
+    expect(terminalData(runId)).toMatchObject({ errorNotice: text, summaryAsTitle: true });
+  });
+
+  it.each([false, true])("keeps the recovery notice (overflow: %s)", async (overflow) => {
+    state.isContextOverflowErrorMock.mockReturnValue(overflow);
+    const recoveryText = overflow
+      ? "Auto-compaction failed after the provider rejected the prompt, so this conversation no longer fits. Use /reset (or /new) to start a fresh session, or use a larger-context model."
+      : "Auto-compaction could not reach the model provider before the next model request. Try again or run /compact.";
+    state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
+      await sendEvents(params, [
+        lifecycle({ phase: "start" }),
+        lifecycle({
+          phase: "finishing",
+          error:
+            "Context overflow: prompt too large for the model. Try /reset (or /new) to start a fresh session, or use a larger-context model.",
+        }),
+      ]);
+      return {
+        payloads: [{ text: recoveryText, isError: true }],
+        meta: {
+          finalAssistantVisibleText: recoveryText,
+          error: {
+            kind: "compaction_failure",
+            message: overflow
+              ? "Summarization failed: request exceeds the maximum size"
+              : "Auto-compaction failed: 502",
+          },
+        },
+      };
+    });
+
+    expect(
+      await executeTestTurn({ opts: { runId: "run-compaction-recovery-failure" } }),
+    ).toMatchObject({
+      runResult: { payloads: [{ text: recoveryText, isError: true }] },
+    });
+
+    const terminalEvents = terminalEventsForRun("run-compaction-recovery-failure");
+    expect(terminalEvents).toHaveLength(1);
+    expectRecordFields(expectDefined(terminalEvents[0], "terminal lifecycle event").data, {
+      phase: "error",
+      error: recoveryText,
+      errorNotice: recoveryText,
+    });
   });
 
   it("does not turn a tool error into terminal failure for a successful run", async () => {

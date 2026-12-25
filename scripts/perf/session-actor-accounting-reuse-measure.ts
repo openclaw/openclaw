@@ -1,15 +1,3 @@
-/**
- * Actor hydration after entry-only invalidation, on synthetic SQLite history.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-actor-accounting-reuse-measure.ts \
- *   --output .local/actor-accounting-base --iterations 1000 [--baseline-dir <overlay>]
- * Repeat alternating base/candidate, then separately with --mode allocation.
- * Overlay the original hydration and context-stats worker modules at their source paths.
- * Measures the real hydration owner with an unchanged transcript and previously owned
- * totals; the actor boundary regression separately proves invalidation and append behavior.
- * Acceptance: identical hydrated facts, no repeated unchanged transcript-window load,
- * lower CPU/allocation, no material GC increase. Fresh/changed histories still load.
- * Setup and cleanup are excluded. Each run deletes its synthetic state; keeps result.json.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync, rmSync } from "node:fs";
@@ -18,14 +6,17 @@ import { loadavg } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { GCProfiler } from "node:v8";
+import { activateBenchmarkBaseline } from "../lib/benchmark-baseline.ts";
 import { createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
-import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
     output: { type: "string" },
     "baseline-dir": { type: "string" },
     iterations: { type: "string", default: "1000" },
+    events: { type: "string", default: "1024" },
+    readmission: { type: "boolean" },
     mode: { type: "string", default: "timing" },
   },
 });
@@ -33,6 +24,8 @@ assert(values.output && typeof globalThis.gc === "function");
 assert(values.mode === "timing" || values.mode === "allocation");
 const iterations = Number(values.iterations);
 assert(Number.isSafeInteger(iterations) && iterations > 0);
+const eventCount = Number(values.events);
+assert(Number.isSafeInteger(eventCount) && eventCount > 0);
 const output = path.resolve(values.output);
 mkdirSync(output);
 const root = path.join(output, "state");
@@ -44,10 +37,7 @@ process.env = {
   OPENCLAW_STATE_DIR: root,
 };
 writeFileSync(path.join(root, "config.json"), JSON.stringify({ plugins: { enabled: false } }));
-if (values["baseline-dir"]) {
-  process.env.OPENCLAW_BENCH_BASELINE_DIR = path.resolve(values["baseline-dir"]);
-  await import("./worker-retained-heap-preload.ts");
-}
+await activateBenchmarkBaseline(values["baseline-dir"]);
 const {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
@@ -72,7 +62,7 @@ try {
     sessionId: "synthetic-accounting",
     storePath: database.path,
   };
-  const events = Array.from({ length: 1024 }, (_, index) => ({
+  const events = Array.from({ length: eventCount }, (_, index) => ({
     type: "message",
     id: `event-${index}`,
     parentId: index ? `event-${index - 1}` : null,
@@ -102,7 +92,14 @@ try {
   };
   const version = { epoch: "synthetic", sequence: 0 };
   const previous = hydrateSessionActorState(database, target, version, "synthetic");
-  const hydrate = () => hydrateSessionActorState(database, target, version, "synthetic", previous);
+  const hydrate = () =>
+    hydrateSessionActorState(
+      database,
+      target,
+      version,
+      "synthetic",
+      values.readmission ? undefined : previous,
+    );
   assert.deepEqual(hydrate(), previous);
   assert(previous.transcript.contextStats);
   assert.equal(previous.transcript.contextStats?.eventCount, events.length);
@@ -115,12 +112,7 @@ try {
   }
   globalThis.gc();
   if (values.mode === "allocation") {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 32768,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 32768);
   }
   const gc = new GCProfiler();
   gc.start();
@@ -138,6 +130,7 @@ try {
     values.mode === "allocation" ? await inspector.post("HeapProfiler.stopSampling") : undefined;
   const result = {
     mode: values.mode,
+    readmission: Boolean(values.readmission),
     iterations,
     historyEvents: events.length,
     historyBytes: previous.transcript.contextStats.sizeBytes,
