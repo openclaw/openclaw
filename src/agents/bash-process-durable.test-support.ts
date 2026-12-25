@@ -34,6 +34,8 @@ import {
   clearSecretEgressProxy,
   publishSecretEgressProxy,
 } from "../secrets/egress-proxy/registry.js";
+import { chatRef } from "../sessions/chat-ref.js";
+import { readPendingOwed } from "../sessions/owed.js";
 import { beginSessionEffect } from "../sessions/session-controller.lifecycle.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
@@ -315,11 +317,16 @@ for (const [exitTick, expectedReads] of [
         assert.equal(read.mock.callCount(), expectedReads);
         await waitForExecSession(session);
         assert.equal(session.exitCode, 0);
-        const wakes = peekSystemEventEntries(sessionKey).filter(
-          (event) => event.contextKey === `exec:${processSessionInstanceId(session)}`,
-        );
-        assert.equal(wakes.length, 1);
-        consumeSelectedSystemEventEntries(sessionKey, wakes);
+        // The wake itself waits for results that finish close together; the saved row is the promise.
+        const storePath = session.notifySessionTarget?.storePath;
+        assert.ok(storePath);
+        const owed = await readPendingOwed({
+          id: `exec:${processSessionInstanceId(session)}`,
+          to: chatRef({ agentId: "main", sessionKey, storePath }),
+          kind: "exec",
+          text: "",
+        });
+        assert.match(owed?.text ?? "", /Exec completed/);
       } finally {
         t.mock.timers.reset();
         t.mock.restoreAll();
