@@ -77,14 +77,6 @@ beforeEach(() => {
 });
 afterEach(resetProcessRegistryForTests);
 
-function completedReceipt(cancel = vi.fn(() => true)) {
-  return {
-    id: "exec-event",
-    cancel,
-    settled: Promise.resolve({ status: "completed", executionStarted: true, delivered: false }),
-  };
-}
-
 function runTestExecProcess(params: Partial<Parameters<typeof runExecProcess>[0]>) {
   return runExecFixture({ command: "sandbox-fixture", ...params });
 }
