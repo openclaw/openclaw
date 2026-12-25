@@ -35,6 +35,26 @@ function setupGatewayPlugin(
   );
 }
 
+function terminalReplyInput(
+  resolveAgentRuntimeIdentityToken: NonNullable<
+    OutboundMessageGatewayOptionsInput["resolveAgentRuntimeIdentityToken"]
+  >,
+) {
+  return {
+    cfg: createEnabledMessageActionConfig("gatewaychat"),
+    action: "send",
+    params: { channel: "gatewaychat", target: "user-123", message: "terminal answer" },
+    sourceReplyFinal: true,
+    sourceReplyToolCallId: "message-call-1",
+    gateway: {
+      resolveAgentRuntimeIdentityToken,
+      clientName: GATEWAY_CLIENT_NAMES.GATEWAY_CLIENT,
+      mode: GATEWAY_CLIENT_MODES.BACKEND,
+    },
+    dryRun: false,
+  } satisfies Parameters<typeof runMessageAction>[0];
+}
+
 describe("runMessageAction plugin dispatch", () => {
   beforeEach(() => {
     resetMessageActionRunnerMocks();
@@ -45,19 +65,7 @@ describe("runMessageAction plugin dispatch", () => {
       setupGatewayPlugin("Gateway Chat remote source reply test plugin.");
       mocks.callGatewayLeastPrivilege.mockResolvedValue({ ok: true, messageId: "gw-send-1" });
       const resolveAgentRuntimeIdentityToken = vi.fn(async () => undefined);
-      await runMessageAction({
-        cfg: createEnabledMessageActionConfig("gatewaychat"),
-        action: "send",
-        params: { channel: "gatewaychat", target: "user-123", message: "terminal answer" },
-        sourceReplyFinal: true,
-        sourceReplyToolCallId: "message-call-1",
-        gateway: {
-          resolveAgentRuntimeIdentityToken,
-          clientName: GATEWAY_CLIENT_NAMES.GATEWAY_CLIENT,
-          mode: GATEWAY_CLIENT_MODES.BACKEND,
-        },
-        dryRun: false,
-      });
+      await runMessageAction(terminalReplyInput(resolveAgentRuntimeIdentityToken));
       expect(resolveAgentRuntimeIdentityToken).toHaveBeenCalledWith({
         sourceReplyFinal: true,
         sourceReplyToolCallId: "message-call-1",
@@ -70,25 +78,15 @@ describe("runMessageAction plugin dispatch", () => {
       let actionCurrent = true;
       await expect(
         runMessageAction({
-          cfg: createEnabledMessageActionConfig("gatewaychat"),
-          action: "send",
-          params: { channel: "gatewaychat", target: "user-123", message: "terminal answer" },
-          sourceReplyFinal: true,
-          sourceReplyToolCallId: "message-call-1",
-          gateway: {
-            resolveAgentRuntimeIdentityToken: async () => {
-              actionCurrent = false;
-              return undefined;
-            },
-            clientName: GATEWAY_CLIENT_NAMES.GATEWAY_CLIENT,
-            mode: GATEWAY_CLIENT_MODES.BACKEND,
-          },
+          ...terminalReplyInput(async () => {
+            actionCurrent = false;
+            return undefined;
+          }),
           assertDirectAdapterHandoff: () => {
             if (!actionCurrent) {
               throw Object.assign(new Error("current action canceled"), { name: "AbortError" });
             }
           },
-          dryRun: false,
         }),
       ).rejects.toMatchObject({ name: "PlatformMessageNotDispatchedError" });
       expect(mocks.callGatewayLeastPrivilege).not.toHaveBeenCalled();
@@ -98,21 +96,11 @@ describe("runMessageAction plugin dispatch", () => {
       setupGatewayPlugin("Gateway Chat identity preflight test plugin.");
       const rejection = new Error("terminal source reply requires an active turn capability");
       await expect(
-        runMessageAction({
-          cfg: createEnabledMessageActionConfig("gatewaychat"),
-          action: "send",
-          params: { channel: "gatewaychat", target: "user-123", message: "terminal answer" },
-          sourceReplyFinal: true,
-          sourceReplyToolCallId: "message-call-1",
-          gateway: {
-            resolveAgentRuntimeIdentityToken: async () => {
-              throw rejection;
-            },
-            clientName: GATEWAY_CLIENT_NAMES.GATEWAY_CLIENT,
-            mode: GATEWAY_CLIENT_MODES.BACKEND,
-          },
-          dryRun: false,
-        }),
+        runMessageAction(
+          terminalReplyInput(async () => {
+            throw rejection;
+          }),
+        ),
       ).rejects.toBe(rejection);
       expect(mocks.callGatewayLeastPrivilege).not.toHaveBeenCalled();
     });
@@ -161,7 +149,6 @@ describe("runMessageAction plugin dispatch", () => {
         timeoutMs: null,
         signal: expect.any(AbortSignal),
       });
-      expect(secondCall.signal).toBeInstanceOf(AbortSignal);
       expect(secondCall.signal).not.toBe(firstCall.signal);
       const gatewayParams = readRecordField(firstCall, "params", "gateway call params");
       expectRecordFields(

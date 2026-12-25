@@ -14,7 +14,6 @@ import type {
 } from "./session-cost-usage-overview-sql.worker.js";
 import type { SessionUsageRowsWrite } from "./session-cost-usage-partitions.worker.js";
 import type { UsageCostQuarterBackfillRow } from "./session-cost-usage-quarters.worker.js";
-import type { SessionUsageRows } from "./session-cost-usage-rows.js";
 import type {
   CostUsageSummary,
   SessionCostSummary,
@@ -192,7 +191,10 @@ type UsageCostPreparedRollup = {
   partitions?: import("./session-cost-usage-partitions.js").UsageCostPartition[];
   removedDates?: string[];
   replacePartitions?: boolean;
-  usage?: { pricingFingerprint: string; facts: string; untimestamped: SessionUsageRows };
+  usage?: Pick<
+    SessionUsageRowsWrite,
+    "pricingFingerprint" | "facts" | "untimestamped" | "tailCosts"
+  >;
   recount?: true;
 };
 

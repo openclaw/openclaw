@@ -1,3 +1,4 @@
+import type { IsolatedCompletionPurpose } from "../agents/isolated-completion-purpose.js";
 import type { DiagnosticBaseEvent } from "./diagnostic-event-snapshot.js";
 import type { DiagnosticMemoryUsage } from "./diagnostic-process-types.js";
 import type { DiagnosticRunScopeFields } from "./diagnostic-run-types.js";
@@ -44,6 +45,7 @@ type DiagnosticModelCallBaseEvent = DiagnosticBaseEvent &
     api?: string;
     transport?: string;
     observationUnit?: "request" | "turn";
+    purpose?: IsolatedCompletionPurpose;
     contextTokenBudget?: number;
     contextWindowSource?: "model" | "modelsConfig" | "agentContextTokens" | "default";
     contextWindowReferenceTokens?: number;

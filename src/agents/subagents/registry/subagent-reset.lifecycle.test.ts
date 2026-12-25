@@ -22,6 +22,10 @@ import {
 import { createChatAbortContext } from "../../../gateway/server-methods/chat.abort.test-helpers.js";
 import { sessionMutationHandlers } from "../../../gateway/server-methods/sessions-mutations.js";
 import { registerInternalHook, unregisterInternalHook } from "../../../hooks/internal-hooks.js";
+import {
+  captureExecRequestOwners,
+  withExecRequestTurn,
+} from "../../../infra/exec-request-context.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../../infra/sqlite-worker-owner-probe.test-support.js";
 import { beginSessionEffect } from "../../../sessions/session-controller.lifecycle.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
@@ -32,6 +36,7 @@ import { getSession, listRunningSessions } from "../../bash-process-registry.js"
 import { createExecTool } from "../../bash-tools.exec-run.js";
 import { isSubagentRegistryWriteCommand } from "../../subagent-test-fixtures.test-helpers.js";
 import { killAllControlledSubagentRuns, killSessionSubagentRuns } from "./subagent-control-kill.js";
+import * as killSession from "./subagent-control-session.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
 import { markSubagentRunPausedAfterYield } from "./subagent-registry-run-pause.js";
@@ -231,6 +236,96 @@ const pauseRun = (id: string) =>
   updateRun(id, (entry) => {
     expect(markSubagentRunPausedAfterYield({ entry })).toBe(true);
   });
+
+it("resets overlapping terminal cycles in linear work without missing the live child", async () => {
+  const storePath = await writeSession(parentKey, "scale-parent", "before-reset");
+  const { read } = sessions(storePath);
+  const live = "scale-live";
+  await writeSession(childKey(live), live);
+  await registerChild(live, read(childKey(live)), { queued: true });
+  const history = 2048;
+  let visits = 0;
+  let measuring = false;
+  let slice: Promise<number> | undefined;
+  for (let i = 0; i < history; i++) {
+    const runId = "history-" + i;
+    subagentRuns.set(runId, {
+      runId,
+      childSessionKey: childKey(runId),
+      requesterSessionKey: parentKey,
+      controllerSessionKey: childKey("history-" + (i % 64 === 0 ? i + 63 : i - 1)),
+      requesterAgentId: "main",
+      requesterDisplayKey: parentKey,
+      task: runId,
+      cleanup: "keep",
+      createdAt: 1,
+      cleanupCompletedAt: 2,
+      execution: {
+        status: "terminal",
+        get endedAt() {
+          visits++;
+          if (measuring && !slice) {
+            const start = performance.now();
+            slice = new Promise((resolve) => {
+              setImmediate(() => resolve(performance.now() - start));
+            });
+          }
+          return 2;
+        },
+      },
+    });
+  }
+  visits = 0;
+  measuring = true;
+  const start = performance.now();
+  expect((await resetChat()).resetTriggered).toBe(true);
+  const elapsed = performance.now() - start;
+  const sliceMs = await slice;
+  expect(displayStatus(live)).toBe("killed");
+  expect(read(parentKey)?.lifecycleRevision).not.toBe("before-reset");
+  expect(subagentRuns.get("history-0")?.killIntent).toBeUndefined();
+  console.info({ visits, sliceMs, elapsed });
+  expect.soft(visits).toBeGreaterThanOrEqual(history);
+  expect.soft(visits).toBeLessThanOrEqual(history * 4);
+  expect(sliceMs).toBeLessThan(250);
+}, 120_000);
+
+it("does not abort a new turn on the same child key during /reset", async () => {
+  const storePath = await writeSession(parentKey, "rotating-parent");
+  const id = "rotation-child";
+  const key = childKey(id);
+  await writeSession(key, "old-session", "old-revision");
+  await registerChild(id, sessions(storePath).read(key), { expectsCompletionMessage: false });
+  await updateRun(id, (row) => {
+    row.execution = { status: "terminal", endedAt: Date.now(), outcome: { status: "ok" } };
+  });
+  const identity = { runId: id, sessionKey: key, sessionId: "old-session", agentId: "main" };
+  const replacement = { ...identity, sessionId: "new-session" };
+  const finish = createDeferredCore();
+  let newer: Promise<void> | undefined;
+  let newSignal: AbortSignal | undefined;
+  const prepare = killSession.prepareSubagentKillSession;
+  using _ = vi
+    .spyOn(killSession, "prepareSubagentKillSession")
+    .mockImplementationOnce(async (...args) => {
+      newer = withExecRequestTurn({ identity: replacement }, async () => {
+        newSignal = captureExecRequestOwners(replacement)?.[0]?.signal;
+        await finish.promise;
+      });
+      return prepare(...args);
+    });
+  try {
+    await withExecRequestTurn({ identity }, async () => {
+      const oldSignal = captureExecRequestOwners(identity)?.[0]?.signal;
+      expect((await resetChat()).resetTriggered).toBe(true);
+      expect(oldSignal?.aborted).toBe(true);
+      expect(newSignal?.aborted).toBe(false);
+    });
+  } finally {
+    finish.resolve();
+    await newer;
+  }
+});
 
 it("RPC reset cancels live descendants beneath a completed child", async () => {
   const storePath = await writeSession(parentKey, "parent", "before-reset");

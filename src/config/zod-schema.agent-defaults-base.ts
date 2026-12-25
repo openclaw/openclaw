@@ -2,6 +2,7 @@ import { z } from "zod";
 import { ALL_THINKING_LEVELS } from "../auto-reply/thinking.shared.js";
 import { isValidNonNegativeByteSizeString } from "./byte-size.js";
 import {
+  ActivityRecapTimeoutSecondsSchema,
   AgentModelMapSchema,
   AgentModelProfileSchema,
   AgentModelPolicySchema,
@@ -49,6 +50,7 @@ export const AgentDefaultsBaseSchema = z.strictObject({
   modelProfile: AgentModelProfileSchema.optional(),
   modelSelectionScope: z.enum(["session", "agent", "global"]).optional(),
   utilityModel: AgentModelSchema.optional(),
+  activityRecapTimeoutSeconds: ActivityRecapTimeoutSecondsSchema.optional(),
   decisionModel: DecisionModelSchema.optional(),
   imageModel: AgentToolModelSchema.optional(),
   mediaModels: z
@@ -112,6 +114,7 @@ export const AgentDefaultsBaseSchema = z.strictObject({
           deny: z.array(z.string()).optional(),
         })
         .optional(),
+      anthropicToolClearing: z.boolean().optional(),
       hardClear: z
         .strictObject({
           enabled: z.boolean().optional(),

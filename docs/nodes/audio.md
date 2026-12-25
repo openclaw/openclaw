@@ -9,7 +9,9 @@ This page covers transcription of inbound voice notes. For audio and video playe
 
 ## What it does
 
-When audio understanding is on, OpenClaw transcribes the first audio attachment. It tries the configured models in order until one works. The agent then receives an `[Audio]` block with the transcript, and `{{Transcript}}` is set. Slash commands spoken in a voice note also work.
+When audio understanding is on, OpenClaw transcribes the first audio attachment. It tries the configured models in order until one works. The agent then receives an `[Audio]` block with the transcript, and `{{Transcript}}` is set. You can speak slash commands such as `/help` in a voice note.
+
+**Type session reset commands.** If you say `/new`, `/reset`, or `/reset soft` in a voice note, OpenClaw treats the words as speech and keeps the current session.
 
 For plugin callers, file transcription returns `decision.attachmentProcessing`, keyed by attachment index. The value is `"completed"`, even when the transcript is empty, or `"omitted"`.
 
