@@ -88,6 +88,12 @@
               "thinkingRequired": true,
               "thinkingLevels": ["low", "high", "max"],
               "supportsTemperature": false
+            },
+            "cost": {
+              "input": 0.21,
+              "output": 0.6,
+              "cacheRead": 0.025,
+              "cacheWrite": 0
             }
           },
           {
@@ -111,6 +117,12 @@
               "thinkingRequired": true,
               "thinkingLevels": ["low", "high", "max"],
               "supportsTemperature": false
+            },
+            "cost": {
+              "input": 0.21,
+              "output": 0.6,
+              "cacheRead": 0.025,
+              "cacheWrite": 0
             }
           },
           {
@@ -134,6 +146,12 @@
               "thinkingRequired": true,
               "thinkingLevels": ["low", "high", "max"],
               "supportsTemperature": false
+            },
+            "cost": {
+              "input": 0.105,
+              "output": 0.3,
+              "cacheRead": 0.0125,
+              "cacheWrite": 0
             }
           },
           {
@@ -157,6 +175,12 @@
               "thinkingRequired": true,
               "thinkingLevels": ["low", "high", "max"],
               "supportsTemperature": false
+            },
+            "cost": {
+              "input": 0.105,
+              "output": 0.3,
+              "cacheRead": 0.0125,
+              "cacheWrite": 0
             }
           },
           {
