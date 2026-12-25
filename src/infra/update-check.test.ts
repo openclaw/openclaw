@@ -797,6 +797,87 @@ it.skipIf(nodeRunnerFixtureUnsupported)(
 );
 
 it.skipIf(nodeRunnerFixtureUnsupported)(
+  "runs a generated Windows npm.cmd launcher that sets its own registry as the selected launcher",
+  async () => {
+    await withTestDir({ prefix: "openclaw-update-check-npm-launcher-env-" }, async (root) => {
+      const nodeDir = path.join(root, "node");
+      const node = path.join(nodeDir, "node.exe");
+      const launcherDir = path.join(root, "mirror launcher");
+      const npmCmd = path.join(launcherDir, "npm.cmd");
+      const cli = path.join(launcherDir, "node_modules", "npm", "bin", "npm-cli.js");
+      await fs.mkdir(nodeDir, { recursive: true });
+      await fs.mkdir(path.dirname(cli), { recursive: true });
+      await fs.writeFile(node, "");
+      await fs.writeFile(
+        npmCmd,
+        '@ECHO off\r\nSET "npm_config_registry=http://127.0.0.1:4873/"\r\n"%dp0%\\node.exe" "%dp0%\\node_modules\\npm\\bin\\npm-cli.js" %*\r\n',
+      );
+      await fs.writeFile(cli, "");
+      const calls: string[][] = [];
+      vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (argv) => {
+        calls.push(argv);
+        return { stdout: JSON.stringify({ version: "2026.12.21" }), stderr: "", code: 0 } as never;
+      });
+
+      const runner = createNpmMetadataCommandRunner({
+        node,
+        env: { PATH: launcherDir, PATHEXT: ".EXE;.CMD" },
+      });
+
+      assert(runner);
+      await runner(["npm", "view", "openclaw@latest"], { timeoutMs: 1000 });
+      expect(calls).toEqual([[npmCmd, "view", "openclaw@latest"]]);
+    });
+  },
+);
+
+it("runs npm metadata with a disposable cache and log workspace", async () => {
+  await withTestDir({ prefix: "openclaw-update-check-npm-cache-" }, async (root) => {
+    const home = path.join(root, "home");
+    const npmDir = path.join(root, "npm");
+    const npmCommand = path.join(npmDir, process.platform === "win32" ? "npm.cmd" : "npm");
+    await fs.mkdir(home, { recursive: true });
+    await fs.mkdir(npmDir, { recursive: true });
+    await fs.writeFile(npmCommand, "");
+    const cacheDirs: string[] = [];
+    vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (_argv, options) => {
+      const env = typeof options === "object" && options ? options.env : undefined;
+      expect(env?.npm_config_update_notifier).toBe("false");
+      const cache = env?.npm_config_cache;
+      expect(typeof cache).toBe("string");
+      const cacheDir = String(cache);
+      expect(cacheDir.startsWith(home)).toBe(false);
+      expect(
+        await fs.stat(cacheDir).then(
+          () => true,
+          () => false,
+        ),
+      ).toBe(true);
+      await fs.writeFile(path.join(cacheDir, "npm-debug.log"), "{}");
+      cacheDirs.push(cacheDir);
+      return { stdout: JSON.stringify({ version: "2026.12.21" }), stderr: "", code: 0 } as never;
+    });
+
+    const runner = createNpmMetadataCommandRunner({
+      npm: { command: npmCommand, node: process.execPath },
+      env: { PATH: "", HOME: home, PATHEXT: ".EXE;.CMD" },
+    });
+
+    assert(runner);
+    const result = await runner(["npm", "view", "openclaw@latest"], { timeoutMs: 1000 });
+    expect(result.code).toBe(0);
+    expect(cacheDirs).toHaveLength(1);
+    expect(await fs.readdir(home)).toEqual([]);
+    expect(
+      await fs.stat(cacheDirs[0]!).then(
+        () => true,
+        () => false,
+      ),
+    ).toBe(false);
+  });
+});
+
+it.skipIf(nodeRunnerFixtureUnsupported)(
   "keeps the selected PATH npm executable when Node also bundles an npm CLI",
   async () => {
     await withTestDir({ prefix: "openclaw-update-check-npm-exe-" }, async (root) => {

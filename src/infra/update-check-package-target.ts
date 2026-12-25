@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { withTempWorkspace } from "@openclaw/fs-safe/temp";
 import { asNullableRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeNullableString as toOptionalTrimmedString } from "@openclaw/normalization-core/string-coerce";
 import { withNodeRuntimePath } from "../../node-runtime-env.mjs";
@@ -15,6 +16,7 @@ import { cancelUnreadResponseBody } from "./http-body.js";
 import { tryReadJson } from "./json-files.js";
 import { resolveNodeNpm, type NodeNpm } from "./node-npm.js";
 import { resolveNpmCommand } from "./npm-command.js";
+import { resolvePreferredOpenClawTmpDir } from "./tmp-openclaw-dir.js";
 import { UPDATE_NETWORK_TIMEOUT_MS } from "./update-network-budget.js";
 
 type NpmPackageTargetStatus = {
@@ -71,7 +73,32 @@ type DirectNpmCommandOptions = {
   signal?: AbortSignal;
 };
 
-const GENERATED_SHIM_CLI_RE = /"(?:%dp0%|%~dp0)\\([^"\r\n]+\.(?:js|cjs|mjs))"/giu;
+const GENERATED_SHIM_INVOCATION_RE =
+  /^(?:endlocal\s*&\s*goto\s+#_undefined_#\s+2>nul\s*\|\|\s*title\s+%comspec%\s*&\s+)?(?:"(?:%_prog%|%dp0%\\node\.exe|%~dp0\\node\.exe)"|node)\s+"(?:%dp0%|%~dp0)\\([^"\r\n]+\.(?:js|cjs|mjs))"\s+%\*$/iu;
+
+const GENERATED_SHIM_PLUMBING_LINES = new Set([
+  "",
+  "@echo off",
+  "echo off",
+  "goto start",
+  ":start",
+  ":find_dp0",
+  "set dp0=%~dp0",
+  "exit /b",
+  "call :find_dp0",
+  "@setlocal",
+  "setlocal",
+  'if exist "%dp0%\\node.exe" (',
+  'if exist "%~dp0\\node.exe" (',
+  '@if exist "%~dp0\\node.exe" (',
+  'set "_prog=%dp0%\\node.exe"',
+  'set "_prog=%~dp0\\node.exe"',
+  ") else (",
+  'set "_prog=node"',
+  "set pathext=%pathext:;.js;=;%",
+  "@set pathext=%pathext:;.js;=;%",
+  ")",
+]);
 
 function isStockNpmLauncher(npmCommand: string): boolean {
   try {
@@ -86,6 +113,22 @@ function resolveLauncherNode(node: string, npmCommand: string): string {
   return fs.existsSync(sibling) ? sibling : node;
 }
 
+function resolvePlainGeneratedNpmShimCli(source: string): string | undefined {
+  let cli: string | undefined;
+  for (const rawLine of source.split(/\r?\n/u)) {
+    const line = rawLine.trim();
+    if (GENERATED_SHIM_PLUMBING_LINES.has(line.toLowerCase())) {
+      continue;
+    }
+    const invocation = GENERATED_SHIM_INVOCATION_RE.exec(line);
+    if (!invocation?.[1] || cli) {
+      return undefined;
+    }
+    cli = invocation[1];
+  }
+  return cli;
+}
+
 function resolveGeneratedNpmShimCommand(node: string, npmCommand: string): string[] | undefined {
   let source: string;
   try {
@@ -93,13 +136,12 @@ function resolveGeneratedNpmShimCommand(node: string, npmCommand: string): strin
   } catch {
     return undefined;
   }
-  let cli: string | undefined;
-  for (const match of source.matchAll(GENERATED_SHIM_CLI_RE)) {
-    if (match[1]) {
-      cli = path.resolve(path.dirname(npmCommand), match[1]);
-    }
+  const target = resolvePlainGeneratedNpmShimCli(source);
+  if (!target) {
+    return undefined;
   }
-  if (!cli || !fs.existsSync(cli)) {
+  const cli = path.resolve(path.dirname(npmCommand), target);
+  if (!fs.existsSync(cli)) {
     return undefined;
   }
   return [resolveLauncherNode(node, npmCommand), cli];
@@ -212,12 +254,20 @@ export function createNpmMetadataCommandRunner(
       return { stdout: "", stderr: "", code: null, killed: true, termination: "timeout" };
     }
     const command = direct ?? [npmCommand!];
-    const timeoutMs = Math.max(1, options.timeoutMs - (Date.now() - startedAt));
-    return runCommandWithTimeout([...command, ...argv.slice(1)], {
-      ...options,
-      timeoutMs,
-      baseEnv,
-    });
+    return await withTempWorkspace(
+      { rootDir: resolvePreferredOpenClawTmpDir(), prefix: "openclaw-npm-metadata-" },
+      async ({ dir }) =>
+        await runCommandWithTimeout([...command, ...argv.slice(1)], {
+          ...options,
+          env: {
+            ...options.env,
+            npm_config_cache: dir,
+            npm_config_update_notifier: "false",
+          },
+          timeoutMs: Math.max(1, options.timeoutMs - (Date.now() - startedAt)),
+          baseEnv,
+        }),
+    );
   };
 }
 

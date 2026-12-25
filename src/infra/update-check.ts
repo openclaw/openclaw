@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { withTempWorkspace } from "@openclaw/fs-safe/temp";
 import type { UpdateImmutableInstall } from "../../packages/gateway-protocol/src/schema/config.js";
 import { CommandProcessCleanupError } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
@@ -12,6 +13,7 @@ import { readInstallOwner, type InstallOwner } from "./install-owner.js";
 import { isExactRegistryVersion } from "./npm-registry-spec.js";
 import { readPackageName } from "./package-json.js";
 import { canAccess } from "./path-existence.js";
+import { resolvePreferredOpenClawTmpDir } from "./tmp-openclaw-dir.js";
 import {
   channelToNpmTag,
   DEV_BRANCH,
@@ -696,13 +698,22 @@ export async function checkUpdateStatus(params: {
   if (isGit) {
     packageManager = (await detectPackageManager(root)) ?? "unknown";
   } else {
-    const runCommand: CommandRunner = (argv, options) => {
+    const runCommand: CommandRunner = async (argv, options) => {
       params.signal?.throwIfAborted();
-      return runCommandWithTimeout(argv, {
-        ...options,
-        signal: params.signal,
-        killProcessTree: true,
-      });
+      return await withTempWorkspace(
+        { rootDir: resolvePreferredOpenClawTmpDir(), prefix: "openclaw-update-probe-" },
+        async ({ dir }) =>
+          await runCommandWithTimeout(argv, {
+            ...options,
+            env: {
+              ...options.env,
+              npm_config_cache: dir,
+              npm_config_update_notifier: "false",
+            },
+            signal: params.signal,
+            killProcessTree: true,
+          }),
+      );
     };
     const servingFrontend = await resolveServingPackageFrontend(root, timeoutMs, runCommand).catch(
       () => {

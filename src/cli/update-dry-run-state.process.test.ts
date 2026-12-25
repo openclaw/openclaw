@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs/promises";
+import http from "node:http";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
@@ -185,25 +186,49 @@ describe("update process state", () => {
 
   it("keeps registry timeout status byte-identical, including file logs", async () => {
     const { root } = await createStateFixture("openclaw-status-timeout-");
-    const preload = path.join(root, "registry.mjs");
-    await fs.writeFile(
-      preload,
-      `globalThis.fetch = async (_input, { signal }) => {
-  return new Promise((_resolve, reject) => {
-    signal.throwIfAborted();
-    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
-  });
-};
+    const requests: string[] = [];
+    const held = new Set<http.ServerResponse>();
+    const mirror = http.createServer((req, res) => {
+      requests.push(req.url ?? "");
+      held.add(res);
+      res.on("close", () => held.delete(res));
+    });
+    await new Promise<void>((resolve) => {
+      mirror.listen(0, "127.0.0.1", resolve);
+    });
+    const address = mirror.address();
+    const port = typeof address === "object" && address ? address.port : 0;
+    try {
+      const appData = path.join(root, "appdata");
+      const cache = path.join(root, "cache");
+      await fs.mkdir(appData, { recursive: true });
+      await fs.mkdir(cache, { recursive: true });
+      await fs.writeFile(
+        path.join(root, ".npmrc"),
+        `registry=http://127.0.0.1:${port}/
 `,
-    );
-    const args = ["update", "status", "--timeout", "1", "--json"];
-    const before = await snapshotTree(root, true);
-    const status = await runUpdateProcess(root, args, {}, preload);
-    expect(status.code, status.stderr).toBe(0);
-    const { activeRun, lastRun, update } = JSON.parse(status.stdout);
-    expect([activeRun, lastRun]).toEqual([undefined, undefined]);
-    expect(update.registry.error).toContain("TimeoutError: request timed out");
-    expect(await snapshotTree(root, true)).toEqual(before);
+      );
+      const args = ["update", "status", "--timeout", "4", "--json"];
+      const before = await snapshotTree(root, true);
+      const status = await runUpdateProcess(root, args, {
+        LOCALAPPDATA: appData,
+        XDG_CACHE_HOME: cache,
+      });
+      expect(status.code, status.stderr).toBe(0);
+      const { activeRun, lastRun, update } = JSON.parse(status.stdout);
+      expect([activeRun, lastRun]).toEqual([undefined, undefined]);
+      expect(update.registry.error).toContain("TimeoutError: request timed out");
+      expect(requests.length).toBeGreaterThan(0);
+      expect(await snapshotTree(root, true)).toEqual(before);
+    } finally {
+      for (const res of held) {
+        res.destroy();
+      }
+      mirror.closeAllConnections?.();
+      await new Promise<void>((resolve) => {
+        mirror.close(() => resolve());
+      });
+    }
   });
 
   it("allows cleanup after an admitted updater dies without finishing its ledger", async () => {
