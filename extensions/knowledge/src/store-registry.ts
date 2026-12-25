@@ -175,7 +175,7 @@ export class StoreRegistry {
       );
     }
   }
-  store(vaultId: string): StoreRow | undefined {
+  private store(vaultId: string): StoreRow | undefined {
     const row = this.db.prepare("SELECT * FROM stores WHERE vault_id=?").get(vaultId);
     return (
       row && {

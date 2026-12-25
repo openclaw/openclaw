@@ -1,5 +1,4 @@
 import type { Generated } from "openclaw/plugin-sdk/sqlite-worker-runtime";
-import { digest } from "./scan-primitives.js";
 
 export type StorageTables = {
   attachment_uploads: { scope: string; request: string };
@@ -91,14 +90,3 @@ export type StorageTables = {
     title: string | null;
   };
 };
-
-export function keywordTables(binding: string) {
-  const suffix = digest(binding);
-  return {
-    suffix,
-    records: `keyword_fts_v2_${suffix}`,
-    recordRows: `keyword_rows_v2_${suffix}`,
-    history: `keyword_history_fts_v2_${suffix}`,
-    historyRows: `keyword_history_rows_v2_${suffix}`,
-  };
-}

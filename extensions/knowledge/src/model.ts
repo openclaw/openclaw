@@ -323,12 +323,3 @@ export type LoadedRecord = RecordSummary & {
   hash: string;
   redirected?: Record<string, string>;
 };
-
-export const MAX_MERGE_HOPS = 8;
-export function referenceIds(m: Envelope): string[] {
-  return [
-    ...(m.dependencies ?? []),
-    ...(m.entities ?? []),
-    ...[m.from, m.to, m.owner].filter((reference): reference is string => Boolean(reference)),
-  ];
-}

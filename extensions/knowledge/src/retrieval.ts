@@ -16,8 +16,8 @@ import {
   COMPACT_SNIPPET_LEAD_IN,
   SEARCH_HIGHLIGHT_MAX_BYTES,
 } from "./limits.js";
-import { effectiveRecord, mergeRedirects } from "./merge.js";
-import { referenceIds, type LoadedRecord } from "./model.js";
+import { effectiveRecord, mergeRedirects, referenceIds } from "./merge.js";
+import type { LoadedRecord } from "./model.js";
 import { expandTypes } from "./ontology.js";
 import { queryFreshness } from "./query-freshness.js";
 import { KEYWORD_STOPWORDS } from "./recall-keyword.js";
@@ -30,7 +30,7 @@ import {
 } from "./retrieval-contract.js";
 import { digest } from "./scan-primitives.js";
 import type { ScanResult } from "./scan-result.js";
-import { keywordTables, type StorageTables } from "./storage-tables.js";
+import type { StorageTables } from "./storage-tables.js";
 import { temporalPredicate } from "./temporal-query.js";
 import { activeNow } from "./temporal.js";
 import { snippetBounds } from "./text-window.js";
@@ -348,47 +348,6 @@ function keywordCorpora(data: Snapshot, withdrawn: Set<string>) {
   return { active, historical, targets, history: historical.filter((r) => targets.has(r.id)) };
 }
 
-function insertFts(db: DatabaseSync, table: string, rows: string, records: Iterable<LoadedRecord>) {
-  const insert = db.prepare(`INSERT INTO ${table}(id,title,aliases,body) VALUES (?,?,?,?)`),
-    track = db.prepare(`INSERT INTO ${rows} VALUES (?,?,?)`);
-  for (const r of records) {
-    track.run(
-      r.id,
-      r.hash,
-      insert.run(r.id, r.title, (r.metadata.aliases ?? []).join("\n"), r.body).lastInsertRowid,
-    );
-  }
-}
-
-export function refreshKeywordRecords(
-  db: DatabaseSync,
-  binding: string,
-  changed: readonly LoadedRecord[],
-  rejected: readonly LoadedRecord[],
-) {
-  const { records: table, recordRows: rows } = keywordTables(binding);
-  if (!(changed.length || rejected.length) || !tableExists(db, rows) || !tableExists(db, table)) {
-    return;
-  }
-  const tracked = db.prepare(`DELETE FROM ${rows} WHERE id=? RETURNING fts_rowid`),
-    remove = db.prepare(`DELETE FROM ${table} WHERE rowid=?`);
-  let stale = false;
-  for (const { id } of [...changed, ...rejected]) {
-    const row = tracked.get(id);
-    if (row) {
-      remove.run(row.fts_rowid!);
-      stale = true;
-    }
-  }
-  const added = changed.filter(
-    (r) => r.valid && r.metadata.record_class !== "fixture" && activeNow(r.metadata),
-  );
-  insertFts(db, table, rows, added);
-  if (stale || added.length) {
-    db.prepare("DELETE FROM keyword_state_v1 WHERE binding=?").run(binding);
-  }
-}
-
 function syncFts(db: DatabaseSync, table: string, rows: string, records: LoadedRecord[]) {
   const wanted = new Map(records.map((r) => [r.id, r]));
   const remove = db.prepare(`DELETE FROM ${table} WHERE rowid=?`),
@@ -402,7 +361,15 @@ function syncFts(db: DatabaseSync, table: string, rows: string, records: LoadedR
     remove.run(row.fts_rowid!);
     untrack.run(row.id!);
   }
-  insertFts(db, table, rows, wanted.values());
+  const insert = db.prepare(`INSERT INTO ${table}(id,title,aliases,body) VALUES (?,?,?,?)`),
+    track = db.prepare(`INSERT INTO ${rows} VALUES (?,?,?)`);
+  for (const r of wanted.values()) {
+    track.run(
+      r.id,
+      r.hash,
+      insert.run(r.id, r.title, (r.metadata.aliases ?? []).join("\n"), r.body).lastInsertRowid,
+    );
+  }
 }
 
 function reconcileKeywordIndex(
@@ -413,10 +380,14 @@ function reconcileKeywordIndex(
   binding: string,
   generation: string,
 ) {
-  const names = keywordTables(binding);
+  const suffix = digest(binding);
   const tables = [
-    { table: names.records, rows: names.recordRows, records },
-    { table: names.history, rows: names.historyRows, records: history },
+    { table: `keyword_fts_v2_${suffix}`, rows: `keyword_rows_v2_${suffix}`, records },
+    {
+      table: `keyword_history_fts_v2_${suffix}`,
+      rows: `keyword_history_rows_v2_${suffix}`,
+      records: history,
+    },
   ] as const;
   const snapshot = digest(
     JSON.stringify([
@@ -437,7 +408,7 @@ function reconcileKeywordIndex(
       db,
       () => {
         for (const prefix of LEGACY_TABLES) {
-          db.exec(`DROP TABLE IF EXISTS ${prefix}${names.suffix}`);
+          db.exec(`DROP TABLE IF EXISTS ${prefix}${suffix}`);
         }
         for (const entry of tables) {
           const { table, rows, records: wanted } = entry;

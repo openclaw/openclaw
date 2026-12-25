@@ -53,7 +53,12 @@ export type Opened =
     });
 type Host = Pick<OpenClawPluginApi, "runtime">;
 const NO_GRANTS: ConversationGrants = Object.freeze({});
-type RecallOperation = "memoryCandidates" | "gateIndex" | "gateCandidates" | "search";
+type RecallOperation =
+  | "memoryCandidates"
+  | "memoryIndex"
+  | "gateIndex"
+  | "gateCandidates"
+  | "search";
 type RecallInput<Op extends RecallOperation> = Parameters<StorageOperations[Op]>[2];
 
 export class Stores {
@@ -183,6 +188,15 @@ export class Stores {
     return this.registry.current!;
   }
 
+  hasCurrentRegistry(): boolean {
+    const snapshot = this.registry.current;
+    return Boolean(
+      snapshot &&
+      !this.activeChange &&
+      !snapshot.pending &&
+      snapshot.reconciled?.revision === storesRevision(readStoresSection(this.hostConfig())),
+    );
+  }
   private async reconcile(raw: unknown, revision: string) {
     const pending = this.registry.current!.pending;
     if (pending) {
@@ -293,10 +307,16 @@ export class Stores {
 
   async open(
     resolvePrincipal: () => Principal,
-    options: { provision: boolean },
+    options: { provision: boolean; cacheOnly?: boolean },
     epoch = this.epoch,
   ): Promise<Opened> {
-    await this.ensure();
+    if (options.cacheOnly) {
+      if (!this.hasCurrentRegistry()) {
+        throw new Error("Knowledge registry requires reconciliation.");
+      }
+    } else {
+      await this.ensure();
+    }
     this.assertLive(epoch);
     const pinned = pinPrincipal(resolvePrincipal),
       agentId = pinned.principal.agentId;
@@ -320,6 +340,7 @@ export class Stores {
     if (
       (state === "unprovisioned" || state === "initializing") &&
       options.provision &&
+      !options.cacheOnly &&
       this.agents().includes(agentId)
     ) {
       snapshot = await this.provision(binding);
@@ -425,7 +446,7 @@ export class Stores {
           },
           ...input,
         ),
-      { signal: caller.signal },
+      { signal: caller.signal, finishInFlight: op === "memoryIndex" },
     );
   }
   private provision(binding: string): Promise<RegistrySnapshot> {

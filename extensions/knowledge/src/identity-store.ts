@@ -143,8 +143,6 @@ const admitted = new Set<string>();
 
 export class SqliteIdentityStore implements IdentityStore {
   private readonly keepOpenMs: number;
-  private readonly readOnly: boolean;
-  private readonly busyTimeoutMs: number;
   private retained?: {
     db: DatabaseSync;
     dev: number;
@@ -154,11 +152,9 @@ export class SqliteIdentityStore implements IdentityStore {
   private activeDepth = 0;
   constructor(
     private readonly filename: string,
-    options?: { keepOpenMs?: number; readOnly?: boolean; busyTimeoutMs?: number },
+    options?: { keepOpenMs?: number },
   ) {
     this.keepOpenMs = Math.max(0, options?.keepOpenMs ?? 0);
-    this.readOnly = options?.readOnly ?? false;
-    this.busyTimeoutMs = options?.busyTimeoutMs ?? BUSY_TIMEOUT_MS;
   }
   close(): void {
     const retained = this.retained;
@@ -237,31 +233,26 @@ export class SqliteIdentityStore implements IdentityStore {
       this.close();
     }
     let created = false;
-    if (!this.readOnly) {
-      try {
-        const fd = openSync(
-          this.filename,
-          constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW,
-          0o600,
-        );
-        closeSync(fd);
-        created = true;
-      } catch (e) {
-        // SAFETY: Node filesystem calls reject with errno exceptions.
-        if ((e as NodeJS.ErrnoException).code !== "EEXIST") {
-          throw unavailable();
-        }
+    try {
+      const fd = openSync(
+        this.filename,
+        constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW,
+        0o600,
+      );
+      closeSync(fd);
+      created = true;
+    } catch (e) {
+      // SAFETY: Node filesystem calls reject with errno exceptions.
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") {
+        throw unavailable();
       }
     }
-    const before = lstatSync(this.filename, { throwIfNoEntry: false });
-    if (!before?.isFile() || before.isSymbolicLink() || before.nlink !== 1) {
+    const before = lstatSync(this.filename);
+    if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1) {
       throw unavailable();
     }
     const db = observeSqliteConnection(
-      openNodeSqliteDatabase(this.filename, {
-        timeout: this.busyTimeoutMs,
-        readOnly: this.readOnly,
-      }),
+      openNodeSqliteDatabase(this.filename, { timeout: BUSY_TIMEOUT_MS }),
     );
     let verifiedIdentity: { dev: number; ino: number } | undefined;
     this.activeDepth += 1;
@@ -272,11 +263,7 @@ export class SqliteIdentityStore implements IdentityStore {
         throw unavailable();
       }
       const physical = `${after.dev}:${after.ino}`;
-      if (this.readOnly) {
-        if (!current) {
-          throw unavailable();
-        }
-      } else if (created || !admitted.has(physical) || !current) {
+      if (created || !admitted.has(physical) || !current) {
         this.admit(db, created, after.size === 0);
         admitted.add(physical);
       }

@@ -1,8 +1,6 @@
 import { lstat } from "node:fs/promises";
-import { setTimeout } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
-import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import { Check } from "typebox/value";
 import { memoryPrincipal } from "./access.js";
 import { parseKeywordQuery } from "./keyword-query.js";
@@ -19,7 +17,7 @@ export type HookContext = {
   sandboxed?: boolean;
   memoryAudience?: SessionAuthority["audience"];
   assertMemoryAudienceCurrent?: () => void;
-  hookInvocation?: Readonly<{ assertActive(): void; signal?: AbortSignal }>;
+  hookInvocation?: Readonly<{ assertActive(): void; cacheOnly?: boolean; signal?: AbortSignal }>;
 };
 
 export function memoryIndexCutoff(messages: readonly unknown[], now: number): number {
@@ -33,6 +31,18 @@ export function memoryIndexCutoff(messages: readonly unknown[], now: number): nu
         ? Date.parse(first.timestamp)
         : Number.NaN;
   return Number.isFinite(at) ? Math.min(at, now) : now;
+}
+
+class IndexNotPinnedError extends Error {}
+
+const MAX_PINNED_INDEXES = 512;
+const pinnedIndexes = new Map<string, string>();
+
+function pinIndex(key: string, text: string): void {
+  pinnedIndexes.set(key, text);
+  if (pinnedIndexes.size > MAX_PINNED_INDEXES) {
+    pinnedIndexes.delete(pinnedIndexes.keys().next().value!);
+  }
 }
 
 function callerContext(ctx: HookContext, signal?: AbortSignal): MemoryCallerContext | undefined {
@@ -65,12 +75,19 @@ export async function openPrivatePartition(
   if (!context || !ctx.agentId) {
     return undefined;
   }
-  await stores.ensure(signal);
+  const cacheOnly = ctx.hookInvocation?.cacheOnly;
+  if (cacheOnly) {
+    if (!stores.hasCurrentRegistry()) {
+      return undefined;
+    }
+  } else {
+    await stores.ensure(signal);
+  }
   const principal = memoryPrincipal(context, ctx.agentId, false, "default", stores.grantFor);
   if (!principal().sessionPrivate) {
     return undefined;
   }
-  const opened = await stores.open(principal, { provision: false });
+  const opened = await stores.open(principal, { provision: false, cacheOnly });
   if (opened.kind !== "ready") {
     return undefined;
   }
@@ -80,52 +97,39 @@ export async function openPrivatePartition(
   return { ...opened, access: { ...opened.access, signal } };
 }
 
-const READ_ATTEMPTS = 4;
-const READ_RETRY_MS = 40;
-
-class StoreIndexError extends Error {
-  constructor(
-    readonly vaultId: string,
-    cause: unknown,
-  ) {
-    super(cause instanceof Error ? cause.message : String(cause), { cause });
-  }
-}
-
 export async function readMemoryIndex(
   stores: Stores,
   ctx: HookContext,
   asOf: number,
-  attempts: (vaultId: string) => number = () => READ_ATTEMPTS,
-): Promise<{ vaultId: string; text: string } | undefined> {
+): Promise<string> {
   const opened = await openPrivatePartition(stores, ctx);
   if (!opened) {
-    return undefined;
+    return "";
   }
-  const { runtime, access } = opened;
-  let text: string | undefined;
-  for (let attempt = 1; text === undefined; attempt++) {
-    try {
-      text = await racePromiseWithAbortSignal(
-        stores.registry.call("recentIndex", runtime.vaultId, runtime.config.writesEnabled, asOf),
-        access.signal,
-        (aborted) => aborted.reason,
-      );
-    } catch (error) {
-      access.assertCurrent();
-      access.signal?.throwIfAborted();
-      if (attempt >= attempts(runtime.vaultId)) {
-        throw new StoreIndexError(runtime.vaultId, error);
-      }
-      await setTimeout(READ_RETRY_MS, undefined, { signal: access.signal });
-    }
+  const { runtime, access, binding } = opened;
+  const key = JSON.stringify([
+    ctx.agentId,
+    ctx.sessionKey,
+    ctx.sessionId ?? null,
+    binding,
+    runtime.vaultId,
+    asOf,
+  ]);
+  const pinned = pinnedIndexes.get(key);
+  if (pinned !== undefined) {
+    access.assertCurrent();
+    return pinned;
   }
+  if (ctx.hookInvocation?.cacheOnly) {
+    throw new IndexNotPinnedError("project memory budget exhausted; no pinned Knowledge index");
+  }
+  const result = await stores.recallRead(runtime.vaultId, "memoryIndex", access, { asOf });
   access.assertCurrent();
-  return { vaultId: runtime.vaultId, text };
+  pinIndex(key, result.text);
+  return result.text;
 }
 
 export function registerMemoryIndexHook(api: OpenClawPluginApi, stores: Stores): void {
-  const blockedStores = new Set<string>();
   api.on(
     "before_prompt_build",
     async (event, ctx) => {
@@ -228,26 +232,17 @@ export function registerMemoryIndexHook(api: OpenClawPluginApi, stores: Stores):
     "before_prompt_build",
     async (event, ctx) => {
       try {
-        const index = await readMemoryIndex(
+        const text = await readMemoryIndex(
           stores,
           ctx,
           memoryIndexCutoff(event.messages, Date.now()),
-          (vaultId) => (blockedStores.has(vaultId) ? 1 : READ_ATTEMPTS),
         );
-        if (!index) {
-          return undefined;
-        }
-        blockedStores.delete(index.vaultId);
-        return index.text ? { appendSystemContext: index.text } : undefined;
+        return text ? { appendSystemContext: text } : undefined;
       } catch (error) {
-        if (!(error instanceof StoreIndexError)) {
-          api.logger?.debug?.(`knowledge index omitted: ${String(error)}`);
-        } else if (!blockedStores.has(error.vaultId)) {
-          blockedStores.add(error.vaultId);
-          api.logger?.warn?.(
-            `Knowledge index is missing from prompts for store ${error.vaultId}: ${error.message}. This is logged once until the store can be read again.`,
-          );
+        if (ctx.hookInvocation?.cacheOnly && !(error instanceof IndexNotPinnedError)) {
+          throw error;
         }
+        api.logger?.debug?.(`knowledge index omitted: ${String(error)}`);
         return undefined;
       }
     },

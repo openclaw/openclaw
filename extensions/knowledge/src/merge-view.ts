@@ -1,5 +1,5 @@
-import { mergeRedirects } from "./merge.js";
-import { referenceIds, type LoadedRecord } from "./model.js";
+import { mergeRedirects, referenceIds } from "./merge.js";
+import type { LoadedRecord } from "./model.js";
 import { recordSummary } from "./record-summary.js";
 
 export function mergeDetail(

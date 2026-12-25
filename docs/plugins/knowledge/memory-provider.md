@@ -67,27 +67,23 @@ nor guarantees that the preference loads in future turns.
 ## Knowledge index
 
 Owner sessions, and conversations an owner granted read access, get a short
-`## Knowledge Index` at the end of the system prompt. It tells the agent what was
-saved recently. No setting controls it.
+`## Knowledge Index` at the end of the system prompt. It tells the agent what the
+vault holds. No setting controls it.
 
-- It lists labels only: page type, title, and one alias for up to 12 recent
-  pages, and up to 12 recent claims. Bodies, evidence, and `source` and
+- It lists labels only: page type, title, and one alias for up to 12 recently
+  saved pages, and up to 12 recent claims. Bodies, evidence, and `source` and
   `artifact` pages are never listed.
-- It is a recent list of at most 4,000 characters, not a summary of the whole
-  vault. The agent uses `knowledge_grep` to search everything.
-- Knowledge checks each listed record on every turn. Withdrawn, superseded, or
-  expired records, and records whose file or evidence changed or is missing, are
-  left out. One check reads at most 4 MB of evidence; records beyond that are
-  left out too, but search still finds them.
-- It lists only records that the search index has confirmed as valid and unique. A
-  store that was never searched has no index until its first Knowledge search.
+- It is at most 4,000 characters.
+- Knowledge builds this list from records it has already checked, without reading
+  the whole vault. When it cannot be sure that the list is current, it reads the
+  whole vault instead. This happens before the first Knowledge search, with
+  `writesEnabled: false`, while an interrupted edit waits, and after files were
+  added, removed, or changed outside Knowledge. The index then also shows the most
+  connected pages, totals, and unlisted pages by type.
 - A title that reads like an instruction or contains markup is shown as its
   record ID.
 - It refreshes after a new session or compaction. Records saved during a session
-  appear after the next refresh. Files edited outside Knowledge appear after the
-  next Knowledge search or read.
-- If a store cannot be read, for example while an interrupted save needs review, its
-  chats run without the index and the Gateway logs one warning for that store.
+  appear after the next refresh.
 - Conversations without a grant and sandboxed sessions get no index. Granting or
   revoking read access takes effect on the next turn.
 

@@ -3,8 +3,8 @@ import { Check } from "typebox/value";
 import { parseDocument } from "yaml";
 import { hashMatches } from "./hash-fence.js";
 import { RECORD_MAX_BYTES } from "./limits.js";
-import { mergeRedirects } from "./merge.js";
-import { Envelope, referenceIds, type LoadedRecord } from "./model.js";
+import { mergeRedirects, referenceIds } from "./merge.js";
+import { Envelope, type LoadedRecord } from "./model.js";
 import type { WithdrawInput } from "./mutation-contract.js";
 import { digest } from "./scan-primitives.js";
 

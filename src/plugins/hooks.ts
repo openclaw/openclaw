@@ -85,6 +85,7 @@ import {
 } from "./plugin-instance-scope.js";
 import {
   formatKnowledgeHookTiming,
+  KNOWLEDGE_INDEX_REGISTRATION_ID,
   PROJECT_MEMORY_BUDGET_MS,
   ProjectMemoryBudget,
 } from "./project-memory-budget.js";
@@ -524,7 +525,7 @@ export function createHookRunner(
         registration = undefined;
         assertActive();
         const budget = current.pluginId === "knowledge" ? policy.projectMemoryBudget : undefined;
-        if (budget?.exhausted(current.registrationId)) {
+        if (budget?.exhausted && current.registrationId !== KNOWLEDGE_INDEX_REGISTRATION_ID) {
           logger?.debug?.(
             `[hooks] ${hookName} handler from ${current.pluginId} skipped: project memory budget exhausted (${PROJECT_MEMORY_BUDGET_MS}ms)`,
           );
@@ -545,35 +546,40 @@ export function createHookRunner(
               ? cloneHookIsolationValue(hookName, dispatchEvent)
               : dispatchEvent;
           const invocation = hookName === "before_prompt_build" ? new AbortController() : undefined;
-          const handlerContext = invocation
-            ? {
-                ...ctx,
-                hookInvocation: Object.freeze({
-                  signal: invocation.signal,
-                  assertActive() {
-                    invocation.signal.throwIfAborted();
-                  },
-                }),
-              }
-            : ctx;
+          const handlerContext = (cacheOnly = false) =>
+            invocation
+              ? {
+                  ...ctx,
+                  hookInvocation: Object.freeze({
+                    ...(cacheOnly ? { cacheOnly } : {}),
+                    signal: invocation.signal,
+                    assertActive() {
+                      invocation.signal.throwIfAborted();
+                    },
+                  }),
+                }
+              : ctx;
           let outcome: HookResult<K> | typeof HOOK_REPLACED | undefined;
           try {
-            const invoke = () =>
+            const invoke = (cacheOnly = false) =>
               selection.invoke(current, () =>
                 (current.handler as (event: unknown, ctx: unknown) => Promise<HookResult<K>>)(
                   handlerEvent,
-                  projectHookTurnTaint(hookName, handlerContext),
+                  projectHookTurnTaint(hookName, handlerContext(cacheOnly)),
                 ),
               );
             outcome = budget
               ? await budget.run(async (remainingMs, startedAt) => {
                   memoryStartedAt = startedAt;
+                  if (!remainingMs) {
+                    return await withHookTimeout(invoke(true), 1);
+                  }
                   const timeoutMs = Math.min(
                     remainingMs,
                     clampPositiveTimerTimeoutMs(current.timeoutMs) ?? remainingMs,
                   );
                   return await withHookTimeout(invoke(), timeoutMs);
-                }, current.registrationId)
+                })
               : await awaitHook(current, invoke(), modifyingHookTimeoutMsByHook[hookName]);
           } finally {
             invocation?.abort(new Error("prompt hook invocation is no longer active"));

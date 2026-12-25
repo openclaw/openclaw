@@ -9,11 +9,7 @@ import type { PluginHookAgentContext } from "./hook-types.js";
 import { createHookRunner } from "./hooks.js";
 import { createMockPluginRegistry, TEST_PLUGIN_AGENT_CTX } from "./hooks.test-fixtures.js";
 import { getPluginInstance } from "./plugin-instance-scope.js";
-import {
-  KNOWLEDGE_INDEX_RESERVE_MS,
-  KNOWLEDGE_INDEX_REGISTRATION_ID,
-  ProjectMemoryBudget,
-} from "./project-memory-budget.js";
+import { KNOWLEDGE_INDEX_REGISTRATION_ID, ProjectMemoryBudget } from "./project-memory-budget.js";
 import { createTestPluginRegistry } from "./registry-runtime.test-helpers.js";
 import { createEmptyPluginRegistry } from "./registry.js";
 import { createPluginRecord } from "./status.test-helpers.js";
@@ -697,19 +693,18 @@ describe("before_prompt_build dispatch", () => {
     const error = vi.fn();
     const lateContext = createDeferred();
     const skipped = vi.fn();
-    let indexMs = 400;
-    let indexCalls = 0;
     const runner = promptRunner(
       [
         {
           pluginId: "knowledge",
           registrationId: KNOWLEDGE_INDEX_REGISTRATION_ID,
-          handler: async () => {
-            indexCalls++;
-            await new Promise<void>((resolve) => {
-              setTimeout(resolve, indexMs);
-            });
-            return { appendSystemContext: "Recent index" };
+          handler: async (_event, ctx) => {
+            if (!ctx.hookInvocation?.cacheOnly) {
+              await new Promise<void>((resolve) => {
+                setTimeout(resolve, 400);
+              });
+            }
+            return { appendSystemContext: "Pinned index" };
           },
         },
         {
@@ -741,7 +736,7 @@ describe("before_prompt_build dispatch", () => {
       await recall;
       const index = runner.runBeforePromptBuild(phaseEvent, {}, budget);
       await vi.advanceTimersByTimeAsync(400);
-      await expect(index).resolves.toMatchObject({ appendSystemContext: "Recent index" });
+      await expect(index).resolves.toMatchObject({ appendSystemContext: "Pinned index" });
 
       await vi.advanceTimersByTimeAsync(500);
       const authorized = runner.runAuthorizedPromptBuild(
@@ -752,23 +747,15 @@ describe("before_prompt_build dispatch", () => {
           projectMemoryBudget: budget,
         },
       );
-      await vi.advanceTimersByTimeAsync(200);
+      await vi.advanceTimersByTimeAsync(300);
       await expect(authorized).resolves.toEqual({ appendContext: "Other context" });
       expect(error).toHaveBeenCalledExactlyOnceWith(
-        "[hooks] before_prompt_build handler from knowledge failed: timed out after 200ms (operation=claim-search elapsedMs=200)",
+        "[hooks] before_prompt_build handler from knowledge failed: timed out after 300ms (operation=claim-search elapsedMs=300)",
       );
       expect(skipped).not.toHaveBeenCalled();
-      indexMs = KNOWLEDGE_INDEX_RESERVE_MS - 1;
-      const late = runner.runBeforePromptBuild(phaseEvent, {}, budget);
-      await vi.advanceTimersByTimeAsync(indexMs);
-      await expect(late).resolves.toMatchObject({ appendSystemContext: "Recent index" });
-      indexMs = 5;
-      const started = indexCalls;
-      const last = runner.runBeforePromptBuild(phaseEvent, {}, budget);
-      await vi.advanceTimersByTimeAsync(5);
-      await expect(last).resolves.toBeUndefined();
-      await expect(runner.runBeforePromptBuild(phaseEvent, {}, budget)).resolves.toBeUndefined();
-      expect(indexCalls).toBe(started + 1);
+      await expect(runner.runBeforePromptBuild(phaseEvent, {}, budget)).resolves.toMatchObject({
+        appendSystemContext: "Pinned index",
+      });
     } finally {
       lateContext.resolve();
       vi.useRealTimers();

@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Worker } from "node:worker_threads";
-import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
+import { createDeferred, runInDetachedAsyncContext } from "openclaw/plugin-sdk/concurrency-runtime";
 import type { StoreConfig } from "./real-vault.js";
 import { KnowledgeRestartError } from "./restart-error.js";
 import { StorageClient } from "./storage-client.js";
@@ -16,6 +16,7 @@ type LaneEntry = {
   settled: Promise<unknown>;
 };
 type LaneOptions = { signal?: AbortSignal; background?: boolean };
+type ReadOptions = { signal?: AbortSignal; finishInFlight?: boolean };
 type ReadWaiter = {
   check: () => void;
   resolve: (value: unknown) => void;
@@ -24,6 +25,7 @@ type ReadWaiter = {
 type QueuedRead = {
   waiters: Set<ReadWaiter>;
   controller: AbortController;
+  started: boolean;
 };
 
 export class StoreRuntime {
@@ -99,14 +101,14 @@ export class StoreRuntime {
   read<T>(
     key: string,
     check: () => void,
-    operation: (checkWaiters: () => void, seal: () => void) => Promise<T>,
-    options?: { signal?: AbortSignal },
+    operation: (checkWaiters: () => void, seal?: () => void) => Promise<T>,
+    options?: ReadOptions,
   ): Promise<T>;
   async read(
     key: string,
     check: () => void,
-    operation: (checkWaiters: () => void, seal: () => void) => Promise<unknown>,
-    { signal }: { signal?: AbortSignal } = {},
+    operation: (checkWaiters: () => void, seal?: () => void) => Promise<unknown>,
+    { signal, finishInFlight }: ReadOptions = {},
   ): Promise<unknown> {
     signal?.throwIfAborted();
     check();
@@ -114,7 +116,7 @@ export class StoreRuntime {
     if (!read || read.controller.signal.aborted) {
       const waiters = new Set<ReadWaiter>();
       const controller = new AbortController();
-      const pending = { waiters, controller };
+      const pending = { waiters, controller, started: false };
       const unlist = () => {
         if (this.reads.get(key)?.controller === controller) {
           this.reads.delete(key);
@@ -142,22 +144,34 @@ export class StoreRuntime {
           }
         }
       };
-      void this.schedule(checkWaiters, () => operation(checkWaiters, unlist), {
-        signal: controller.signal,
-      }).then(
-        (value) => settle((waiter) => waiter.resolve(value)),
-        (error: unknown) => settle((waiter) => waiter.reject(error)),
-      );
+      const start = () =>
+        this.schedule(
+          checkWaiters,
+          () => {
+            pending.started = true;
+            return operation(checkWaiters, finishInFlight ? undefined : unlist);
+          },
+          { signal: controller.signal },
+        ).then(
+          (value) => settle((waiter) => waiter.resolve(value)),
+          (error: unknown) => settle((waiter) => waiter.reject(error)),
+        );
+      if (finishInFlight) {
+        void runInDetachedAsyncContext(start);
+      } else {
+        void start();
+      }
       read = pending;
       this.reads.set(key, read);
     }
-    const { waiters, controller } = read;
+    const pending = read;
+    const { waiters, controller } = pending;
     const current = AsyncLocalStorage.snapshot();
     const { promise, resolve, reject } = createDeferred<unknown>();
-    const leave = () => {
+    const leave = (finish = false) => {
       signal?.removeEventListener("abort", abort);
       waiters.delete(waiter);
-      if (!waiters.size) {
+      if (!waiters.size && !finish) {
         controller.abort(new Error("Knowledge read has no active callers."));
       }
     };
@@ -173,7 +187,7 @@ export class StoreRuntime {
       },
     };
     const abort = () => {
-      leave();
+      leave(finishInFlight && pending.started);
       reject(signal?.reason);
     };
     waiters.add(waiter);

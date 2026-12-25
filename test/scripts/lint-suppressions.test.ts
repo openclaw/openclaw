@@ -134,7 +134,7 @@ describe("production lint suppressions", () => {
         "extensions/diffs/src/viewer-client.ts|eslint/no-underscore-dangle|1",
         "extensions/discord/src/markdown.ts|unicorn/no-array-sort|2",
         "extensions/discord/src/outbound-adapter.test-harness.ts|typescript/no-unnecessary-type-parameters|1",
-        "extensions/knowledge/src/memory-index.ts|unicorn/no-array-sort|1",
+        "extensions/knowledge/src/memory-index.ts|unicorn/no-array-sort|6",
         "extensions/memory-core/src/memory/hybrid.ts|unicorn/no-array-sort|2",
         "extensions/memory-core/src/memory/manager-embedding-ops.ts|unicorn/no-array-fill-with-reference-type|1",
         "extensions/qa-lab/src/gateway-child-setup.ts|preserve-caught-error|1",

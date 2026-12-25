@@ -384,10 +384,9 @@ it("injects nothing and never throws on runtime errors or timeouts", async () =>
 });
 
 it("keeps the standing index in the system prompt and out of the gate", async () => {
-  const { f, run, runHooks } = await setup(gate({ mode: "live", ...MODEL }), {
+  const { run, runHooks } = await setup(gate({ mode: "live", ...MODEL }), {
     relevant: { Nova: 0.99 },
   });
-  await (await f.open()).provider.search({ query: "anything" });
   const index = (await runHooks("x")).find((result) => result?.appendSystemContext);
   expect(index?.appendSystemContext).toContain("## Knowledge Index");
   const text: string = (await run("Is Nova due for her shots?")).prependContext;

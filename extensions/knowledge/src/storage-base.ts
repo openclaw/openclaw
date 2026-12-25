@@ -8,6 +8,7 @@ import {
   runSqliteImmediateTransactionSync,
   sqliteStringSet,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
+import { Check } from "typebox/value";
 import type { VaultAccess } from "./access.js";
 import { annotationEvidence } from "./annotations.js";
 import { EvidenceInspector, settledStamp } from "./evidence-files.js";
@@ -26,7 +27,7 @@ import type { LoadedRecord } from "./model.js";
 import type { Receipt } from "./mutation-contract.js";
 import { PublicationFiles } from "./publication-files.js";
 import { RealVault, type StoreConfig } from "./real-vault.js";
-import { observeWithdrawals, refreshKeywordRecords } from "./retrieval.js";
+import { observeWithdrawals } from "./retrieval.js";
 import type { ScanDirectories } from "./scan-primitives.js";
 import { readSourceDescriptor, recordSourceDependencies } from "./source-records.js";
 import type { StorageTables } from "./storage-tables.js";
@@ -34,16 +35,13 @@ import {
   decodeClaimPlan,
   canonical,
   scopeKey,
+  blocked,
+  isSingleRecordUpdate,
+  type JournalPlan,
   type Row,
   type PublicationHook,
 } from "./storage-types.js";
-import {
-  assertNoPendingPublication,
-  assertPublishedReadable,
-  assertStoreIdentity,
-  publicationBlocked,
-} from "./store-admission.js";
-import { checkpointKey, type Manifest } from "./store-manifest.js";
+import { Manifest, checkpointKey } from "./store-manifest.js";
 import { digest, type SampleVault, type ScanCache } from "./vault.js";
 export class StorageBase {
   protected readonly real: RealVault;
@@ -65,7 +63,7 @@ export class StorageBase {
   }
   async run<T>(access: VaultAccess, operation: (vault: SampleVault) => Promise<T>): Promise<T> {
     access.assertCurrent();
-    this.store.withDatabase((db) => assertPublishedReadable(db, this.config));
+    this.store.withDatabase((db) => this.assertPublishedReadable(db));
     return this.real.run(access, operation, true);
   }
   protected retrievalBinding(access: VaultAccess) {
@@ -83,7 +81,20 @@ export class StorageBase {
     allowed?: Manifest,
     fallback?: string | null,
   ) {
-    return assertStoreIdentity(db, files, this.config, allowed, fallback);
+    const manifest = JSON.parse(files.read("vault.json") ?? fallback ?? "null");
+    const checkpoint = db
+      .prepare("SELECT manifest FROM identities WHERE agent_key=?")
+      .get(checkpointKey(this.config.vaultId));
+    if (
+      !Check(Manifest, manifest) ||
+      manifest.vaultId !== this.config.vaultId ||
+      !checkpoint ||
+      (canonical(manifest) !== canonical(JSON.parse(String(checkpoint.manifest))) &&
+        canonical(manifest) !== canonical(allowed))
+    ) {
+      throw new Error("Knowledge vault identity mismatch; recovery review required.");
+    }
+    return manifest;
   }
   protected assertCheckpoint(db: DatabaseSync, expected: Manifest) {
     const row = executeSqliteQueryTakeFirstSync(
@@ -101,7 +112,79 @@ export class StorageBase {
     this.store.withDatabase((db) => this.assertNoPendingPublication(db));
   }
   protected assertNoPendingPublication(db: DatabaseSync) {
-    assertNoPendingPublication(db, this.config);
+    if (db.prepare("SELECT 1 FROM mutations WHERE state!='published' LIMIT 1").get()) {
+      throw db.isTransaction ? blocked() : this.publicationBlocked(db);
+    }
+  }
+  private publicationBlocked(db: DatabaseSync): Error {
+    return this.publisherRootChanged(db)
+      ? new Error(
+          "Knowledge publication blocked because the vault root identity changed. Ask the store owner to review recovery before retrying. No partial catalog returned.",
+        )
+      : blocked();
+  }
+  protected assertPublishedReadable(db: DatabaseSync): boolean {
+    const pending = executeSqliteQuerySync(
+      db,
+      getNodeSqliteKysely<StorageTables>(db)
+        .selectFrom("mutations")
+        .select(["state", "plan", "receipt"])
+        .where("state", "!=", "published")
+        .limit(2),
+    ).rows;
+    if (
+      pending.length &&
+      (pending.length > 1 ||
+        !this.config.writesEnabled ||
+        !this.recordUpdateNotStarted(pending[0]!))
+    ) {
+      this.assertNoPendingPublication(db);
+    }
+    return pending.length > 0;
+  }
+  private recordUpdateNotStarted(
+    row: Pick<StorageTables["mutations"], "state" | "plan" | "receipt">,
+  ): boolean {
+    if (row.state !== "accepted") {
+      return false;
+    }
+    try {
+      const plan: JournalPlan = JSON.parse(row.plan);
+      if (
+        !isSingleRecordUpdate(plan, JSON.parse(row.receipt)) ||
+        plan.record.lifecycle !== "active"
+      ) {
+        return false;
+      }
+      const files = new PublicationFiles(this.config.root);
+      return plan.changes.every((change) => files.isUntouchedUpdate(change));
+    } catch {
+      return false;
+    }
+  }
+  private publisherRootChanged(db: DatabaseSync): boolean {
+    try {
+      const pending = executeSqliteQueryTakeFirstSync(
+        db,
+        getNodeSqliteKysely<StorageTables>(db)
+          .selectFrom("mutations")
+          .select((eb) =>
+            eb
+              .fn<string | null>("json_extract", [eb.ref("plan"), eb.val("$.rootIdentity")])
+              .as("root"),
+          )
+          .where("state", "!=", "published")
+          .where("state", "in", ["accepted", "bulk"])
+          .limit(1),
+      );
+      return (
+        typeof pending?.root === "string" &&
+        /^\d+:\d+$/.test(pending.root) &&
+        pending.root !== new PublicationFiles(this.config.root).identity()
+      );
+    } catch {
+      return false;
+    }
   }
   protected row(db: DatabaseSync, scope: string, request: string): Row | undefined {
     // SAFETY: mutation rows are written only by this storage layer, with Receipt states.
@@ -412,7 +495,6 @@ export class StorageBase {
           ),
       );
     }
-    refreshKeywordRecords(db, `${this.config.vaultId}:${scope}`, records, []);
   }
   private observe(
     records: LoadedRecord[],
@@ -429,7 +511,7 @@ export class StorageBase {
       if (canonical(before) !== canonical(manifest)) {
         throw new Error("Knowledge vault identity changed during scan; retry the read.");
       }
-      assertPublishedReadable(db, this.config);
+      this.assertPublishedReadable(db);
       const key = scopeKey(scope);
       let changes: GitChange[] = [];
       const changedSources = new Set<string>();
@@ -605,7 +687,7 @@ export class StorageBase {
         db,
         () => {
           this.assertCheckpoint(db, before);
-          const editWaiting = assertPublishedReadable(db, this.config);
+          const editWaiting = this.assertPublishedReadable(db);
           const recorded = rowsChanged.get()!.n;
           observeWithdrawals(db, records, this.retrievalBinding(access));
           this.enqueueGit(db, key, changes, "external observation");
@@ -694,10 +776,8 @@ export class StorageBase {
                 (r) => changedSources.has(r.id) && observations.get(r.id)?.hash === r.hash,
               ))
           ) {
-            throw publicationBlocked(db, this.config);
+            throw this.publicationBlocked(db);
           }
-          const rejected = records.filter((r) => !r.valid || idCounts.get(r.id) !== 1);
-          refreshKeywordRecords(db, this.retrievalBinding(access), [], rejected);
           return editWaiting;
         },
         { operationLabel: "knowledge.observe" },

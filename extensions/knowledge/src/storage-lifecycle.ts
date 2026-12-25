@@ -5,8 +5,8 @@ import { inspectEvidence } from "./evidence-files.js";
 import { hashMatches } from "./hash-fence.js";
 import { lifecycleRecord, assertLifecycleTarget } from "./lifecycle.js";
 import { planMerge, planUnmerge } from "./merge-write.js";
-import { mergeRedirects } from "./merge.js";
-import { referenceIds, type LoadedRecord } from "./model.js";
+import { mergeRedirects, referenceIds } from "./merge.js";
+import type { LoadedRecord } from "./model.js";
 import {
   CorrectInput,
   correctInputErrors,
