@@ -130,6 +130,10 @@ for version in "${SOURCE_VERSIONS[@]}"; do
     source_metadata="$FIXTURE_ROOT/source-metadata-$version"
     node "$FIXTURE_HELPER" source "$original_package" \
       "$source_package" "$version" "$source_metadata" >"$lane_artifact_dir/source.json"
+    if [ -n "$version" ]; then
+      mv "$source_package" "$source_metadata/source.tgz"
+      source_package="$source_metadata/source.tgz"
+    fi
     source_plan="$(node -e '
       const source = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
       process.stdout.write(`${source.bridgeFreeFirstHop}:${source.expectedMissingChunk ?? ""}`);
@@ -160,6 +164,11 @@ for version in "${SOURCE_VERSIONS[@]}"; do
       printf '\nfuture_build_info=' && cat "$FIXTURE_ROOT/future-build-info.json"
     } >"$lane_artifact_dir/inputs.txt"
   fi
+  if [ -n "$version" ]; then
+    source_mount="$(docker_e2e_abs_path "$source_metadata"):/tmp/openclaw-first-hop-recorded:ro"
+  else
+    source_mount="$(docker_e2e_abs_path "$source_package"):/tmp/openclaw-update-first-hop-source.tgz:ro"
+  fi
   chmod a+rwx "$lane_artifact_dir"
 
   echo "Running packaged updater first-hop compatibility Docker E2E (${version:-explicit source})..."
@@ -174,7 +183,7 @@ for version in "${SOURCE_VERSIONS[@]}"; do
     -e OPENCLAW_UPDATE_FIRST_HOP_ORIGINAL_VERSION="$original_version" \
     -e OPENCLAW_UPDATE_FIRST_HOP_SCENARIO="$SCENARIO" \
     -v "$lane_artifact_dir:/tmp/openclaw-update-first-hop-artifacts" \
-    -v "$(docker_e2e_abs_path "$source_package"):/tmp/openclaw-update-first-hop-source.tgz:ro" \
+    -v "$source_mount" \
     "${DOCKER_E2E_PACKAGE_ARGS[@]}" \
     -v "$PACKAGE_TGZ:/tmp/openclaw-update-first-hop-original.tgz:ro" \
     -v "$negative_tgz:/tmp/openclaw-update-first-hop-negative.tgz:ro" \

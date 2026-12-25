@@ -80,11 +80,20 @@ afterAll(async () => {
   const { drainAgentDatabaseResources } = await vi.importActual<
     typeof import("../src/state/openclaw-agent-db-resources.js")
   >("../src/state/openclaw-agent-db-resources.js");
-  await drainAgentDatabaseResources({}, async () => {
-    const { drainGlobalSingletonLifecycleState } = await vi.importActual<
-      typeof import("../src/shared/global-singleton.js")
-    >("../src/shared/global-singleton.js");
-    await drainGlobalSingletonLifecycleState();
-    testEnv.cleanup();
-  });
+  try {
+    await drainAgentDatabaseResources({}, async () => {
+      const { closeOpenClawAgentDatabasesAsync } = await vi.importActual<
+        typeof import("../src/state/openclaw-agent-db-lifecycle.js")
+      >("../src/state/openclaw-agent-db-lifecycle.js");
+      await closeOpenClawAgentDatabasesAsync();
+      const { drainGlobalSingletonLifecycleState } = await vi.importActual<
+        typeof import("../src/shared/global-singleton.js")
+      >("../src/shared/global-singleton.js");
+      await drainGlobalSingletonLifecycleState();
+      testEnv.cleanup();
+    });
+  } catch (error) {
+    testEnv.cleanup({ preserveHome: true });
+    throw error;
+  }
 });

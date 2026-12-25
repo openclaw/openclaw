@@ -910,6 +910,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/hooks/hooks-install.test.ts",
   "src/infra/state-migrations.audit-logs.windows.test.ts",
   "src/infra/state-migrations.cold-navigation.test.ts",
+  "src/infra/state-migrations.media-persistence.compression.test.ts",
   "src/infra/state-migrations.workspace-setup.windows.test.ts",
   "src/skills/library/service.test.ts",
   "src/skills/library/selection-authority.test.ts",

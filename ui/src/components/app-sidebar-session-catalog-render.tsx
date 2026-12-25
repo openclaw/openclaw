@@ -37,11 +37,7 @@ import { hasProviderBrandIcon } from "./provider-icon-data.ts";
 import { Icon } from "./solid/icon.tsx";
 import { renderNewSessionLink as NewSessionLink } from "./solid/new-session-link.tsx";
 import { ProviderBrandIcon } from "./solid/provider-icon.tsx";
-import {
-  SessionGlyph,
-  SessionRowBadges,
-  sessionRunVisibility,
-} from "./solid/session-presentation.tsx";
+import { SessionGlyph, SessionRowBadges } from "./solid/session-presentation.tsx";
 export { applySessionCatalogPage } from "./app-sidebar-session-catalog-pages.ts";
 export {
   memoizedSidebarCatalogRows,
@@ -233,13 +229,7 @@ function renderCatalogHostGroup(
             }
           >
             <span class="sidebar-session-indicator">
-              {running() ? (
-                <SessionGlyph
-                  content={undefined}
-                  running={running()}
-                  runVisibility={sessionRunVisibility}
-                />
-              ) : undefined}
+              {running() ? <SessionGlyph content={undefined} running={running()} /> : undefined}
             </span>
             <span class="sidebar-recent-session__text">
               <span class="sidebar-recent-session__title-row"> {marqueeLabel} </span>

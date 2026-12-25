@@ -192,6 +192,43 @@ it.each(["proxy", "block"] as const)(
 );
 
 it.each([
+  [{ OPENCLAW_PROFILE: "default" }, "--profile default"],
+  [{ OPENCLAW_PROFILE: "work" }, "--profile work"],
+  [{ OPENCLAW_PROFILE: "dev" }, "--profile dev"],
+  [{ OPENCLAW_CONTAINER_HINT: "demo" }, "--container demo"],
+])(
+  "keeps the selected CLI context in managed proxy recovery commands for %j",
+  async (contextEnv, selector) => {
+    vi.mocked(fetchWithRuntimeDispatcher).mockRejectedValue(new Error("connect failed"));
+    const diagnostic = await diagnoseManaged({
+      cfg: { proxy: { proxyUrl: managedProxyUrl }, tools: webFetchDisabled },
+      env: { OPENCLAW_PROXY_URL: managedProxyUrl, ...contextEnv },
+    });
+    for (const command of [
+      "config get proxy",
+      "config set proxy.enabled false",
+      "gateway restart",
+    ]) {
+      expect(diagnostic).toContain(`openclaw ${selector} ${command}`);
+    }
+  },
+);
+
+it.each([
+  [{ OPENCLAW_PROFILE: "default" }, "--profile default"],
+  [{ OPENCLAW_PROFILE: "work" }, "--profile work"],
+  [{ OPENCLAW_CONTAINER_HINT: "demo" }, "--container demo"],
+])(
+  "keeps the selected CLI context in the trusted env proxy opt-in command for %j",
+  async (contextEnv, selector) => {
+    const diagnostic = await diagnose({ env: { ...proxyEnv, ...contextEnv } });
+    expect(diagnostic).toContain(
+      `openclaw ${selector} config set tools.web.fetch.useTrustedEnvProxy true`,
+    );
+  },
+);
+
+it.each([
   { proxy: { enabled: false, proxyUrl: managedProxyUrl } },
   { proxy: { proxyUrl: managedProxyUrl }, gateway: { mode: "remote" as const } },
 ])("does not probe disabled managed routing or a remote Gateway", async (cfg) => {

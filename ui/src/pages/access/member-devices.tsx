@@ -1,6 +1,6 @@
 import { createMemo, createSignal, For, latest, Show } from "solid-js";
 import { registerOpenClawIdDialogsEnglish } from "../../i18n/locales/en-openclaw-id-dialogs.ts";
-import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { getLocale, registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { roleText } from "./access-text.ts";
 import {
   countDevices,
@@ -48,7 +48,9 @@ function DeviceRow(props: MemberDevicesProps & { device: MemberDevice }) {
           {props.device.current
             ? roleText("currentDevice")
             : props.device.enrolledAtMs
-              ? roleText("enrolled", { date: new Date(props.device.enrolledAtMs).toLocaleString() })
+              ? roleText("enrolled", {
+                  date: new Date(props.device.enrolledAtMs).toLocaleString(getLocale()),
+                })
               : deviceApprover(props.device, props.devices, props.ownerDevices)}
         </p>
         <Show

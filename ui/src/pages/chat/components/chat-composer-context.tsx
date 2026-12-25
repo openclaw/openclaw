@@ -1,4 +1,4 @@
-import { Show, createMemo, createSignal } from "solid-js";
+import { Show, createMemo, createSignal, lazy } from "solid-js";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import { formatCompactTokenCount } from "../../../lib/format.ts";
 import { isMonitoredAuthProvider, providerUsageForAccount } from "../../../lib/model-auth.ts";
@@ -11,10 +11,14 @@ import {
   getContextNoticeViewModel,
   type ContextNoticeProps,
 } from "./chat-composer-context-model.ts";
-import { ChatComposerContextPanel } from "./chat-composer-context-panel.tsx";
+import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { createChatPickerOverlay } from "./chat-picker-overlay.ts";
 
 registerEnglishCatalog(registerChatComposerEnglish);
+
+export const ChatComposerContextPanel = lazy(() => import("./chat-composer-context-panel.tsx"), {
+  export: "ChatComposerContextPanel",
+});
 
 const RING_RADIUS = 6.5;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
@@ -174,15 +178,28 @@ export function ContextNotice(props: ContextNoticeProps) {
                 popover="manual"
               >
                 <Show when={visited()}>
-                  <ChatComposerContextPanel
-                    {...props}
-                    model={model()}
-                    currentGroup={currentGroup()}
-                    quotaUnknown={quota().status === "unknown"}
-                    hasSubscription={hasSubscription()}
-                    open={open()}
-                    onOpenContext={props.onOpenContext ? openContext : undefined}
-                  />
+                  <section
+                    class="context-usage__popover"
+                    aria-label={t("chat.composer.contextUsage.title")}
+                  >
+                    <ChatLazyBoundary
+                      fallback={
+                        <p class="context-usage__stats" role="status">
+                          {t("common.loading")}
+                        </p>
+                      }
+                    >
+                      <ChatComposerContextPanel
+                        {...props}
+                        model={model()}
+                        currentGroup={currentGroup()}
+                        quotaUnknown={quota().status === "unknown"}
+                        hasSubscription={hasSubscription()}
+                        open={open()}
+                        onOpenContext={props.onOpenContext ? openContext : undefined}
+                      />
+                    </ChatLazyBoundary>
+                  </section>
                 </Show>
               </div>
             </details>
