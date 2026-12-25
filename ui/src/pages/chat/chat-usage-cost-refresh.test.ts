@@ -3,8 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { t } from "../../i18n/index.ts";
 import { formatCost } from "../../lib/format.ts";
+import { refreshUsageCostCard } from "./chat-command-executor.ts";
 import type { ChatCommandHost } from "./chat-commands.ts";
-import { runUsageCostCardRefresh } from "./chat-usage-cost-refresh.ts";
+import { runUsageCostCardRefresh, startUsageCommitWatch } from "./chat-usage-cost-refresh.ts";
 import { publishChatSessionProjectionMessages } from "./history-merge.ts";
 
 vi.mock("./history-merge.ts", () => ({
@@ -128,6 +129,7 @@ describe("runUsageCostCardRefresh", () => {
       sessionKey: "agent:main:main",
       agentId: "main",
       cardMessageId: "card-1",
+      refreshCard: refreshUsageCostCard,
       isCurrent: () => true,
     });
     dispatch(usagePublication("main", 1));
@@ -148,6 +150,7 @@ describe("runUsageCostCardRefresh", () => {
       sessionKey: "agent:main:main",
       agentId: "main",
       cardMessageId: "card-1",
+      refreshCard: refreshUsageCostCard,
       isCurrent: () => true,
     });
     dispatch(usagePublication("main", 1));
@@ -173,6 +176,7 @@ describe("runUsageCostCardRefresh", () => {
       sessionKey: "agent:main:main",
       agentId: "main",
       cardMessageId: "card-1",
+      refreshCard: refreshUsageCostCard,
       isCurrent: () => true,
     });
     dispatch(usagePublication("main", 1));
@@ -192,6 +196,7 @@ describe("runUsageCostCardRefresh", () => {
       sessionKey: "agent:main:main",
       agentId: "main",
       cardMessageId: "card-1",
+      refreshCard: refreshUsageCostCard,
       isCurrent: () => false,
     });
     dispatch(usagePublication("main", 1));
@@ -210,6 +215,7 @@ describe("runUsageCostCardRefresh", () => {
       sessionKey: "agent:main:main",
       agentId: "main",
       cardMessageId: "card-1",
+      refreshCard: refreshUsageCostCard,
       isCurrent: () => true,
     });
     dispatch(usagePublication("proof-other", 1));
@@ -232,6 +238,7 @@ describe("runUsageCostCardRefresh", () => {
       sessionKey: "agent:main:main",
       agentId: "main",
       cardMessageId: "card-1",
+      refreshCard: refreshUsageCostCard,
       isCurrent: () => true,
     });
     dispatch(usagePublication("main", 5));
@@ -255,6 +262,7 @@ describe("runUsageCostCardRefresh", () => {
       sessionKey: "agent:main:main",
       agentId: "main",
       cardMessageId: "card-1",
+      refreshCard: refreshUsageCostCard,
       isCurrent: () => true,
     });
     dispatch({
@@ -281,6 +289,7 @@ describe("runUsageCostCardRefresh", () => {
       sessionKey: "agent:main:main",
       agentId: "main",
       cardMessageId: "card-1",
+      refreshCard: refreshUsageCostCard,
       isCurrent: () => true,
     });
     await vi.advanceTimersByTimeAsync(16_000);
@@ -326,6 +335,7 @@ describe("runUsageCostCardRefresh", () => {
       sessionKey: "agent:main:main",
       agentId: "main",
       cardMessageId: "card-1",
+      refreshCard: refreshUsageCostCard,
       isCurrent: () => true,
     });
     await vi.advanceTimersByTimeAsync(14_000);
@@ -340,5 +350,94 @@ describe("runUsageCostCardRefresh", () => {
     await vi.advanceTimersByTimeAsync(100);
     await pending;
     expect(publishChatSessionProjectionMessages).not.toHaveBeenCalled();
+  });
+
+  it("aborts the paired usage read when one refresh request fails", async () => {
+    let windowSignal: AbortSignal | undefined;
+    const listeners = new Set<(event: GatewayEventStub) => void>();
+    const request = vi.fn(
+      (method: string, params?: { range?: string }, options?: { signal?: AbortSignal }) => {
+        if (method !== "sessions.usage") {
+          throw new Error(`unexpected method: ${method}`);
+        }
+        if (params?.range === "all") {
+          return Promise.reject(new Error("lifetime read failed"));
+        }
+        windowSignal = options?.signal;
+        return new Promise(() => {});
+      },
+    );
+    const addEventListener = (listener: (event: GatewayEventStub) => void) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    };
+    const client = { request, addEventListener } as unknown as GatewayBrowserClient;
+    const pending = runUsageCostCardRefresh({
+      host: cardHost("card-1"),
+      client,
+      sessionKey: "agent:main:main",
+      agentId: "main",
+      cardMessageId: "card-1",
+      refreshCard: refreshUsageCostCard,
+      isCurrent: () => true,
+    });
+    for (const listener of listeners) {
+      listener(usagePublication("main", 1));
+    }
+    await vi.advanceTimersByTimeAsync(1_000);
+    await pending;
+    expect(windowSignal?.aborted).toBe(true);
+    expect(publishChatSessionProjectionMessages).not.toHaveBeenCalled();
+  });
+
+  it("reads immediately when a usage commit arrived during the initial reads", async () => {
+    const { client, request } = makeClient(() => usageWindow(freshCacheStatus));
+    const pending = runUsageCostCardRefresh({
+      host: cardHost("card-1"),
+      client,
+      sessionKey: "agent:main:main",
+      agentId: "main",
+      cardMessageId: "card-1",
+      refreshCard: refreshUsageCostCard,
+      commitRevision: 7,
+      isCurrent: () => true,
+    });
+    await vi.advanceTimersByTimeAsync(1_000);
+    await pending;
+    expect(windowReadCount(request)).toBe(1);
+    expect(publishChatSessionProjectionMessages).toHaveBeenCalledTimes(1);
+    expect(refreshedCard("card-1")?.content).toContain(formatCost(0.05));
+  });
+
+  it("captures committed usage revisions and ignores failed publications", () => {
+    const listeners = new Set<(event: GatewayEventStub) => void>();
+    const client = {
+      addEventListener: (listener: (event: GatewayEventStub) => void) => {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      },
+    } as unknown as GatewayBrowserClient;
+    const watch = startUsageCommitWatch(client);
+    const failedPublication: GatewayEventStub = {
+      event: "chat.metadata.changed",
+      payload: { agentId: "main", usageUpdatedAt: 9, usageRefreshFailed: true },
+    };
+    for (const listener of listeners) {
+      listener(usagePublication("main", 3));
+      listener(usagePublication("proof-other", 5));
+      listener(failedPublication);
+    }
+    expect(watch.revisionFor("main")).toBe(3);
+    expect(watch.revisionFor("proof-other")).toBe(5);
+    expect(watch.revisionFor("nobody")).toBe(0);
+    watch.stop();
+    for (const listener of listeners) {
+      listener(usagePublication("main", 11));
+    }
+    expect(watch.revisionFor("main")).toBe(3);
   });
 });

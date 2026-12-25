@@ -53,7 +53,7 @@ import {
   chatOfflineQueueStorageError,
   surfaceChatDeliveryFailure,
 } from "./chat-send-support.ts";
-import { runUsageCostCardRefresh } from "./chat-usage-cost-refresh.ts";
+import { runUsageCostCardRefresh, type UsageCostCardRefresher } from "./chat-usage-cost-refresh.ts";
 import { admitChatSubmission, publishChatSessionProjectionMessages } from "./history-merge.ts";
 import { scheduleChatScroll } from "./scroll.ts";
 import { buildLocalUserMessage } from "./user-message-content.ts";
@@ -166,11 +166,12 @@ export async function dispatchCapturedChatSlashCommand(
 
   const targetIsCurrent = () => !request?.signal.aborted && isCurrent();
   const submittedAt = Date.now();
+  let refreshCard: UsageCostCardRefresher | undefined;
   let result: Awaited<ReturnType<typeof executeSlashCommand>>;
   try {
-    const { executeSlashCommand } = await retryControlUiImport(
-      () => import("./chat-command-executor.ts"),
-    );
+    const executorModule = await retryControlUiImport(() => import("./chat-command-executor.ts"));
+    const { executeSlashCommand } = executorModule;
+    refreshCard = executorModule.refreshUsageCostCard;
     if (!targetIsCurrent()) {
       return "failed";
     }
@@ -263,6 +264,8 @@ export async function dispatchCapturedChatSlashCommand(
       sessionKey: target.sessionKey,
       agentId: result.usageCostRefresh?.agentId,
       cardMessageId: usageCostCardMessageId,
+      refreshCard,
+      commitRevision: result.usageCostRefresh?.commitRevision,
       isCurrent: targetIsCurrent,
     });
   }

@@ -56,6 +56,7 @@ import {
   patchChatCommandSessionSettings,
   selectedGlobalScope,
 } from "./chat-settings-patches.ts";
+import { startUsageCommitWatch } from "./chat-usage-cost-refresh.ts";
 
 registerChatCommandResultsEnglish();
 
@@ -65,7 +66,7 @@ type SlashCommandResult = {
   trackRunId?: string;
   pendingInputRunId?: string;
   failed?: boolean;
-  usageCostRefresh?: { agentId?: string };
+  usageCostRefresh?: { agentId?: string; commitRevision?: number };
 };
 
 type SlashCommandContext = {
@@ -649,13 +650,20 @@ async function executeUsageCost(
     assertCurrentSlashCommand(context);
     const agentId = resolveSelectedAgentId(sessionKey, context);
     const agentQuery = agentId ? { agentId } : {};
-    const [lifetime, usageWindow] = await requestUsageCostReads(client, sessionKey, agentQuery);
-    assertCurrentSlashCommand(context);
-    const cacheFresh = !usageWindow.cacheStatus || usageWindow.cacheStatus.status === "fresh";
-    return {
-      content: renderUsageCostCard(lifetime, usageWindow, sessionKey),
-      usageCostRefresh: cacheFresh ? undefined : { agentId },
-    };
+    const commitWatch = startUsageCommitWatch(client);
+    try {
+      const [lifetime, usageWindow] = await requestUsageCostReads(client, sessionKey, agentQuery);
+      assertCurrentSlashCommand(context);
+      const cacheFresh = !usageWindow.cacheStatus || usageWindow.cacheStatus.status === "fresh";
+      return {
+        content: renderUsageCostCard(lifetime, usageWindow, sessionKey),
+        usageCostRefresh: cacheFresh
+          ? undefined
+          : { agentId, commitRevision: commitWatch.revisionFor(agentId ?? "") },
+      };
+    } finally {
+      commitWatch.stop();
+    }
   } catch (err) {
     return commandFailure("chat.commandResults.usage.failed", err);
   }
