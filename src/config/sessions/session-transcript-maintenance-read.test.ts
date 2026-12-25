@@ -485,3 +485,80 @@ it("reads only append work and rejects later checkpoints across branches and adm
       reads.restore();
     }
   }));
+
+it("restores Code Mode values without a checkpoint by reading only custom entries", () =>
+  withSessionState("maintenance-indexed-replay", async ({ scope }) => {
+    const entry = (id: string, parentId: string, type: string, value: string) => ({
+      type: "custom",
+      id,
+      parentId,
+      timestamp: "2026-01-01T00:00:00.000Z",
+      customType: type,
+      data: storeWrite(value),
+    });
+    const messages = Array.from({ length: 600 }, (_, index) =>
+      messageEvent(`message-${index}`, index === 0 ? null : `message-${index - 1}`, {
+        role: "user",
+        content: `Synthetic turn ${index} `.repeat(index % 2 ? 128 : 1),
+      }),
+    );
+    const events = [
+      { type: "session", id: scope.sessionId, version: 3 },
+      ...messages.slice(0, 300),
+      entry("sibling", "message-299", customType, "sibling"),
+      entry("kept", "message-299", customType, "kept".repeat(1024)),
+      entry("later-sibling", "kept", customType, "sibling"),
+      entry("other", "kept", "unrelated", "other".repeat(1024)),
+      { ...messages[300], parentId: "other" },
+      ...messages.slice(301),
+      entry("abandoned", "message-10", customType, "abandoned"),
+      { type: "leaf", id: "back", parentId: "abandoned", targetId: "message-599" },
+    ];
+    await replaceTranscriptEvents(scope, events);
+    const database = openOpenClawAgentDatabase({ agentId: scope.agentId, path: scope.storePath });
+    const read = (leafEntryId: string) =>
+      readSessionTranscriptMaintenance(database, scope, {
+        operation: "code-mode-store",
+        leafEntryId,
+      })
+        .store?.writes.get(null)
+        ?.get("key");
+    const reads = trackSqliteStatementExecutions(
+      requireNativeSqliteDatabase(database.db),
+      ["transcript"],
+      (sql) => (/\btranscript_events\b/i.test(sql) ? "transcript" : null),
+    );
+    try {
+      expect(read("message-599")).toEqual({ value: "kept".repeat(1024), networkContent: true });
+      expect(reads.rowCounts.transcript).toBeLessThan(10);
+      expect(read("message-200")).toBeUndefined();
+      expect(read("abandoned")).toEqual({ value: "abandoned", networkContent: true });
+      const db = getSessionKysely(database.db);
+      const kept = db
+        .selectFrom("transcript_event_identities")
+        .select("seq")
+        .where("session_id", "=", scope.sessionId)
+        .where("event_id", "=", "kept");
+      for (const damage of [
+        db
+          .deleteFrom("session_transcript_active_event_facts")
+          .where("session_id", "=", scope.sessionId)
+          .where("seq", "=", kept),
+        db
+          .deleteFrom("session_transcript_active_events")
+          .where("session_id", "=", scope.sessionId)
+          .where("event_seq", "=", kept),
+        db
+          .updateTable("transcript_event_identities")
+          .set({ event_type: null })
+          .where("session_id", "=", scope.sessionId)
+          .where("event_id", "=", "kept"),
+      ]) {
+        await replaceTranscriptEvents(scope, events);
+        executeSqliteQuerySync(database.db, damage);
+        expect(read("message-599")).toEqual({ value: "kept".repeat(1024), networkContent: true });
+      }
+    } finally {
+      reads.restore();
+    }
+  }));

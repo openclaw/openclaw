@@ -34,6 +34,7 @@ import type {
 import { selectTranscriptMaintenanceSuffix } from "./session-transcript-maintenance-suffix.js";
 import { resolveSqliteSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import {
+  readIndexedCustomBranchSequences,
   readTranscriptReportEvent,
   readTranscriptReportEvents,
   readTranscriptReportNavigation,
@@ -91,6 +92,16 @@ export function readSessionTranscriptMaintenance(
           );
         }
         const incremental = events !== undefined;
+        if (!events && request.operation === "code-mode-store" && request.leafEntryId !== null) {
+          const sequences = readIndexedCustomBranchSequences(database, target.sessionId, {
+            leafEntryId: request.leafEntryId,
+            customType,
+            beforeEventSeq: fence?.beforeRawSeq,
+          });
+          if (sequences) {
+            events = readTranscriptReportEvents(database, target.sessionId, sequences);
+          }
+        }
         if (!events) {
           const candidates = new Set<number>();
           const readNavigation = () =>

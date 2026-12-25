@@ -33,6 +33,14 @@ import { transcriptEventJsonSql } from "./transcript-payload.js";
 
 type CustomTranscriptSelection = { type: string; candidates: Set<number> };
 
+function selectUntypedIdentity(database: Pick<OpenClawAgentDatabase, "db">, sessionId: string) {
+  return getSessionKysely(database.db)
+    .selectFrom("transcript_event_identities")
+    .select("seq")
+    .where("session_id", "=", sessionId)
+    .where("event_type", "is", null);
+}
+
 export function readIndexedTranscriptReport(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
@@ -44,17 +52,14 @@ export function readIndexedTranscriptReport(
   }
   const db = getSessionKysely(database.db);
   const events = db.selectFrom("transcript_events").where("session_id", "=", sessionId);
-  const untypedIdentity = db
-    .selectFrom("transcript_event_identities")
-    .select("seq")
-    .where("session_id", "=", sessionId)
-    .where("event_type", "is", null);
   const index = executeSqliteQueryTakeFirstSync(
     database.db,
     selectSessionTranscriptIndexStatus(database.db, sessionId)
       .select("state.leaf_event_id")
       .select(events.select("event_json").orderBy("seq", "asc").limit(1).as("header_json"))
-      .select((eb) => eb.exists(untypedIdentity).as("has_untyped_identity")),
+      .select((eb) =>
+        eb.exists(selectUntypedIdentity(database, sessionId)).as("has_untyped_identity"),
+      ),
   );
   if (
     !index ||
@@ -122,6 +127,68 @@ export function readIndexedTranscriptReport(
       ),
   );
   return branch ? { ...prepared, latest: match.report } : undefined;
+}
+
+export function readIndexedCustomBranchSequences(
+  database: Pick<OpenClawAgentDatabase, "db">,
+  sessionId: string,
+  selection: { leafEntryId: string; customType: string; beforeEventSeq?: number },
+): number[] | undefined {
+  if (isPostgresSqlConnection(database.db)) {
+    return undefined;
+  }
+  const status = executeSqliteQueryTakeFirstSync(
+    database.db,
+    selectSessionTranscriptIndexStatus(database.db, sessionId, { checkPositions: true }).select(
+      (eb) => eb.exists(selectUntypedIdentity(database, sessionId)).as("has_untyped_identity"),
+    ),
+  );
+  if (!status || status.needs_reconcile || status.has_untyped_identity) {
+    return undefined;
+  }
+  const active = getSessionKysely(database.db)
+    .selectFrom("transcript_event_identities as identity")
+    .innerJoin("session_transcript_active_events as active", (join) =>
+      join
+        .onRef("active.session_id", "=", "identity.session_id")
+        .onRef("active.event_seq", "=", "identity.seq"),
+    )
+    .where("identity.session_id", "=", sessionId);
+  const leaf = executeSqliteQueryTakeFirstSync(
+    database.db,
+    active
+      .select(["identity.seq", "active.active_position"])
+      .where("identity.event_id", "=", selection.leafEntryId),
+  );
+  if (!leaf || (selection.beforeEventSeq !== undefined && leaf.seq >= selection.beforeEventSeq)) {
+    return undefined;
+  }
+  const rows = iterateSqliteQuerySync(
+    database.db,
+    active
+      .leftJoin("session_transcript_active_event_facts as facts", (join) =>
+        join
+          .onRef("facts.session_id", "=", "identity.session_id")
+          .onRef("facts.seq", "=", "identity.seq"),
+      )
+      .select(["identity.seq", "active.active_position", "facts.dependency_navigation_json"])
+      .where("identity.event_type", "=", "custom"),
+  );
+  const matches: { seq: number; position: number }[] = [];
+  for (const row of rows) {
+    if (row.active_position > leaf.active_position) {
+      continue;
+    }
+    if (row.dependency_navigation_json === null) {
+      return undefined;
+    }
+    const identity: unknown = JSON.parse(row.dependency_navigation_json);
+    const type = asOptionalRecord(identity)?.customType;
+    if (typeof type !== "string" || type === selection.customType) {
+      matches.push({ seq: row.seq, position: row.active_position });
+    }
+  }
+  return matches.toSorted((left, right) => left.position - right.position).map(({ seq }) => seq);
 }
 
 export function readTranscriptReportNavigation(
