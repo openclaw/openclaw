@@ -32,6 +32,15 @@ export function hasDirectAccountRecovery(profile: ModelAuthStatusProfile): boole
   );
 }
 
+export function hasMissingApiKey(profiles: readonly ModelAuthStatusProfile[]): boolean {
+  return profiles.some(
+    (profile) =>
+      profile.type === "api_key" &&
+      profile.status === "missing" &&
+      profile.reasonCode !== "setup_inactive",
+  );
+}
+
 export function hasRoutineOAuthExpiry(
   status: "expired" | "expiring",
   profiles: readonly ModelAuthStatusProfile[],

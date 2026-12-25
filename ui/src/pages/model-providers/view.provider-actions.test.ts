@@ -4,6 +4,7 @@ import { createComponent, createSignal, flush } from "solid-js";
 import { expect, it, vi } from "vitest";
 import { i18n } from "../../i18n/index.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
+import { buildModelProviderCards } from "./data.ts";
 import { ProviderCatalog } from "./provider-catalog.tsx";
 import { card, mount, props, text } from "./view.test-support.tsx";
 
@@ -188,42 +189,52 @@ it("opens the matching saved member of a grouped provider from search", async ()
   expect(onCatalogConnect).not.toHaveBeenCalled();
 });
 
-it("keeps a usable regional model manageable when its sibling needs another key", async () => {
-  await i18n.setLocale("en");
-  const onManageProvider = vi.fn();
-  const container = mount(
-    props({
-      cards: [
-        card({
-          id: "minimax",
-          credentialProviderIds: ["minimax"],
-          catalogProviderIds: ["minimax-cn"],
-          auth: { kind: "missing" },
-          profiles: [{ profileId: "minimax:key", type: "api_key", status: "missing" }],
-          profileProviderIds: { "minimax:key": "minimax" },
+it.each(["ok", "expired"] as const)(
+  "keeps a usable regional model manageable with a rejected sibling and %s status",
+  async (status) => {
+    await i18n.setLocale("en");
+    const onManageProvider = vi.fn();
+    const container = mount(
+      props({
+        cards: buildModelProviderCards({
+          providerUsage: null,
+          models: [{ id: "ready", provider: "minimax-cn", name: "Regional", available: true }],
+          authStatus: {
+            ts: 1,
+            providers: [
+              {
+                provider: "minimax",
+                displayName: "MiniMax",
+                status: "missing",
+                authProvider: "shared-sign-in",
+                profiles: [{ profileId: "shared-sign-in:key", type: "api_key", status: "missing" }],
+              },
+              { provider: "minimax-cn", displayName: "MiniMax CN", status, profiles: [] },
+            ],
+          },
         }),
-      ],
-      catalogProviders: ["minimax", "minimax-cn"].map((id) => ({
-        id,
-        label: id,
-        choices: [],
-        authProviders: [id],
-        apiKeyProviders: [id],
-      })),
-      onManageProvider,
-      renderCatalog: (catalog) =>
-        createComponent(ProviderCatalog, { ...catalog, renderLocal: () => undefined }),
-    }),
-  );
-  const action = (id: string) =>
-    container.querySelector<HTMLButtonElement>(
-      '[data-models-catalog-provider="' + id + '"] button',
-    )!;
-  expect(text(action("minimax"))).toBe("Connect");
-  expect(text(action("minimax-cn"))).toBe("Manage");
-  action("minimax-cn").click();
-  expect(onManageProvider).toHaveBeenCalledExactlyOnceWith("minimax");
-});
+        catalogProviders: ["minimax", "minimax-cn"].map((id) => ({
+          id,
+          label: id,
+          choices: [],
+          authProviders: [id],
+          apiKeyProviders: [id],
+        })),
+        onManageProvider,
+        renderCatalog: (catalog) =>
+          createComponent(ProviderCatalog, { ...catalog, renderLocal: () => undefined }),
+      }),
+    );
+    const action = (id: string) =>
+      container.querySelector<HTMLButtonElement>(
+        '[data-models-catalog-provider="' + id + '"] button',
+      )!;
+    expect(text(action("minimax"))).toBe("Connect");
+    expect(text(action("minimax-cn"))).toBe("Manage");
+    action("minimax-cn").click();
+    expect(onManageProvider).toHaveBeenCalledExactlyOnceWith("minimax");
+  },
+);
 
 it("names connected and unconnected provider actions with their displayed provider", () => {
   const container = mount(props({ cards: providerCards, canConnect: () => true }));

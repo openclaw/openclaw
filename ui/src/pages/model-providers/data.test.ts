@@ -94,6 +94,19 @@ const outcome = (
   ...(profileId ? { profileId } : {}),
 });
 
+it("retains a missing key's provider and declared owner before combining regional status", () => {
+  const [regional] = build([
+    provider("minimax", { status: "expired", profiles: [profile("minimax:old", "expired")] }),
+    provider("minimax-cn", {
+      authProvider: "regional-sign-in",
+      status: "missing",
+      profiles: [{ profileId: "regional-sign-in:key", type: "api_key", status: "missing" }],
+    }),
+  ]);
+  expect(regional?.auth?.kind).toBe("expired");
+  expect(regional?.rejectedKeyProviders).toEqual(["minimax-cn", "regional-sign-in"]);
+});
+
 it("retains model-service environment auth but excludes tool-only credentials", () => {
   const cards = build(
     [

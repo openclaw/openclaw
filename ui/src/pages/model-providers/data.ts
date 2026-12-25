@@ -33,6 +33,7 @@ import {
 import { createAgentConfigEntryLookup } from "../../lib/config/config-state-model.ts";
 import {
   canonicalModelAuthProviderId,
+  hasMissingApiKey,
   isMonitoredAuthProvider,
   listEffectiveModelAuthProviders,
 } from "../../lib/model-auth.ts";
@@ -76,6 +77,7 @@ export type ModelProviderCard = ProviderPresentation & {
   apiKeySupported?: boolean;
   credentialProviderIds: string[];
   catalogProviderIds?: string[];
+  rejectedKeyProviders?: string[];
   logoutTargets: ModelProviderLogoutTarget[];
   displayName: string;
   auth?: {
@@ -327,6 +329,13 @@ export function buildModelProviderCards(input: ModelProviderCardsInput): ModelPr
     }
     if (provider.apiKey || provider.profiles.length > 0) {
       addProviderId(draft.card.credentialProviderIds, provider.provider);
+      const rejected = (draft.card.rejectedKeyProviders ??= []);
+      if (provider.status === "missing" && hasMissingApiKey(provider.profiles)) {
+        addProviderId(rejected, provider.provider);
+        if (provider.authProvider) {
+          addProviderId(rejected, provider.authProvider);
+        }
+      }
     }
     addLogoutTarget(
       draft.card.logoutTargets,
