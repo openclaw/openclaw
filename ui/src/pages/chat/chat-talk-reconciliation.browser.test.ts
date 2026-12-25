@@ -569,8 +569,14 @@ it("keeps an unsaved voice caption above unrelated agent output saved after it",
   ]);
 });
 
-it.each([{}, { idle: true }, { runId: "run-1", itemId: "compact-1" }])(
-  "keeps a question after a saved compaction and before the next message through save (%j)",
+it.each([
+  { kind: "reset" },
+  { kind: "notice" },
+  { kind: "compaction" },
+  { kind: "compaction", idle: true },
+  { kind: "compaction", runId: "run-1", itemId: "compact-1" },
+])(
+  "keeps a question after a saved boundary and before the next message through save (%j)",
   async (operation) => {
     fixture = createComposerContainer();
     fixture.style.cssText = "display:block;height:900px;width:100%";
@@ -580,7 +586,11 @@ it.each([{}, { idle: true }, { runId: "run-1", itemId: "compact-1" }])(
       transcript: createChatTranscript(() => "compacted-talk", { canFollowEnd: () => true }),
       realtimeTalkActive: true,
       messages: [
-        { role: "system", __openclaw: { kind: "compaction", id: "boundary", ...operation } },
+        {
+          role: "system",
+          content: "Updated settings",
+          __openclaw: { id: "boundary", ...operation },
+        },
       ],
       readRealtimeTalkConversation: () => [
         {
@@ -596,15 +606,15 @@ it.each([{}, { idle: true }, { runId: "run-1", itemId: "compact-1" }])(
     const order = () =>
       [
         ...fixture!.querySelectorAll(
-          ".chat-compaction-activity, .chat-notice, .chat-text, .agent-chat__voice-turn-text",
+          ".chat-compaction-activity, .chat-notice, .chat-divider, .chat-text:not(.chat-notice__body), .agent-chat__voice-turn-text",
         ),
       ].map((el) =>
-        el.matches(".chat-compaction-activity, .chat-notice")
-          ? "Compaction"
+        el.matches(".chat-compaction-activity, .chat-notice, .chat-divider")
+          ? "Boundary"
           : el.textContent?.trim(),
       );
     renderChatPropsInto(fixture, props);
-    await expect.poll(order).toEqual(["Compaction", "Which story?"]);
+    await expect.poll(order).toEqual(["Boundary", "Which story?"]);
     const later =
       "runId" in operation
         ? {
@@ -623,9 +633,67 @@ it.each([{}, { idle: true }, { runId: "run-1", itemId: "compact-1" }])(
       { role: "user", content: "Which story?", __openclaw: { id: "voice:call:1" } },
     ];
     renderChatPropsInto(fixture, props);
-    await expect.poll(() => fixture!.querySelectorAll(".chat-text").length).toBe(2);
+    await expect
+      .poll(() => fixture!.querySelectorAll(".chat-text:not(.chat-notice__body)").length)
+      .toBe(2);
     expect(order()).toEqual(live);
-    expect(live).toEqual(["Compaction", "Which story?", later.content]);
+    expect(live).toEqual(["Boundary", "Which story?", later.content]);
+  },
+);
+
+it.each(["silent", "heartbeat", "first"])(
+  "keeps the question above later messages when the last history entry is hidden (%s)",
+  async (kind) => {
+    fixture = createComposerContainer();
+    fixture.style.cssText = "display:block;height:820px;width:100%";
+    document.body.append(fixture);
+    const earlier = kind === "first" ? [] : ["Earlier news."];
+    const props = createChatProps({
+      paneId: "quiet-talk",
+      transcript: createChatTranscript(() => "quiet-talk", { canFollowEnd: () => true }),
+      realtimeTalkActive: true,
+      messages: [
+        ...earlier.map((content) => ({ role: "assistant", content, __openclaw: { id: "news" } })),
+        {
+          role: "assistant",
+          content: kind === "heartbeat" ? "HEARTBEAT_OK" : "Hidden activity",
+          __openclaw: { id: "quiet", silentTurnActivity: kind !== "heartbeat" },
+        },
+      ],
+      readRealtimeTalkConversation: () => [
+        {
+          id: "rt-1",
+          role: "user",
+          text: "Focus on Europe.",
+          isStreaming: false,
+          transcriptId: "voice:call:1",
+          afterMessageId: "quiet",
+        },
+      ],
+    });
+    const order = () =>
+      [...fixture!.querySelectorAll(".chat-text, .agent-chat__voice-turn-text")].map((el) =>
+        el.textContent?.trim(),
+      );
+    renderChatPropsInto(fixture, props);
+    await expect.poll(order).toEqual([...earlier, "Focus on Europe."]);
+    props.messages = [
+      ...props.messages,
+      { role: "user", content: "Add links.", __openclaw: { id: "links" } },
+    ];
+    renderChatPropsInto(fixture, props);
+    await expect.poll(() => order().length).toBe(earlier.length + 2);
+    const live = order();
+    props.messages = [
+      ...props.messages,
+      { role: "user", content: "Focus on Europe.", __openclaw: { id: "voice:call:1" } },
+    ];
+    renderChatPropsInto(fixture, props);
+    await expect
+      .poll(() => fixture!.querySelectorAll(".chat-text").length)
+      .toBe(earlier.length + 2);
+    expect(order()).toEqual(live);
+    expect(live).toEqual([...earlier, "Focus on Europe.", "Add links."]);
   },
 );
 

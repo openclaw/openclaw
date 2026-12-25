@@ -7,12 +7,13 @@ import {
 import { createParkedProjection } from "../../../lib/reactive/parked-projection.ts";
 import { projectPresentation } from "../../../lib/reactive/presentation.ts";
 import type { ChatAvatarProps } from "../chat-avatar-view.tsx";
+import { isChatHistoryEntryVisible } from "../chat-thread-facts.ts";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
 import type { ChatThreadProps, ChatThreadState } from "./chat-thread-interactions.ts";
 import type { TranscriptRow } from "./chat-transcript-layout.ts";
 import { createTranscriptMemo, transcriptArraysEqual } from "./chat-transcript-memo.ts";
 
-const persistedMessageIds = createTranscriptMemo<Set<string | null>>();
+const historyAnchors = createTranscriptMemo<Map<string, string | null>>();
 const visibleSuccessors = createTranscriptMemo<Map<string | null, string>>();
 
 const orderedTalkHistory = createTranscriptMemo<{
@@ -52,8 +53,33 @@ function beforeTypedFollowUp(
   return to > 0 || anchor === null ? to : from;
 }
 
-function savedMessageIds(messages: readonly unknown[]) {
-  return persistedMessageIds(messages, [], () => new Set(messages.map(persistedMessageEntryId)));
+function savedMessageAnchors(messages: readonly unknown[]) {
+  return historyAnchors(messages, [], () => {
+    // Keep the saved ID for reconciliation, but place live speech at the
+    // preceding visible entry when Chat filters that ID out of history.
+    const anchors = new Map<string, string | null>();
+    let previous: string | null = null;
+    for (const [index, id] of messages.map(persistedMessageEntryId).entries()) {
+      if (id) {
+        if (isChatHistoryEntryVisible(messages[index])) {
+          previous = id;
+        }
+        anchors.set(id, previous);
+      }
+    }
+    return anchors;
+  });
+}
+
+function visibleTalkAnchor(
+  messages: readonly unknown[],
+  anchor: string,
+  displayedTails?: ReadonlyMap<string, string>,
+) {
+  const visible = savedMessageAnchors(messages);
+  const start = visible.get(anchor);
+  const tail = start && displayedTails?.get(start);
+  return tail ? visible.get(tail) : start === undefined ? anchor : start;
 }
 
 export function placeTalkCaptions(
@@ -63,7 +89,7 @@ export function placeTalkCaptions(
   const { messages } = props;
   // Keep placements only while the saved row or the live caption is present.
   if (state.talkCaptionAnchors?.size) {
-    const saved = savedMessageIds(messages);
+    const saved = savedMessageAnchors(messages);
     for (const id of state.talkCaptionAnchors.keys()) {
       if (!saved.has(id)) {
         state.talkCaptionAnchors.delete(id);
@@ -129,7 +155,7 @@ export function projectRealtimeTalkConversation(
 ) {
   const presentation = createMemo(() => projectPresentation(props.transcriptVisible ?? true));
   const presented = () => presentation().read();
-  const savedIds = () => savedMessageIds(props.messages);
+  const savedIds = () => savedMessageAnchors(props.messages);
   const captions = createParkedProjection(() => {
     const replaced = new Set<string>();
     const turns = (props.readRealtimeTalkConversation?.() ?? []).map((entry) => {
@@ -151,8 +177,11 @@ export function projectRealtimeTalkConversation(
     pendingAnchors: createMemo(
       () =>
         captions().turns.flatMap(({ entry, replacement }) => {
-          const anchor = entry.afterMessageId;
-          return !replacement && anchor ? [displayedTails?.get(anchor) ?? anchor] : [];
+          const anchor =
+            !replacement &&
+            entry.afterMessageId &&
+            visibleTalkAnchor(props.messages, entry.afterMessageId, displayedTails);
+          return anchor ? [anchor] : [];
         }),
       { equals: transcriptArraysEqual },
     ),
@@ -191,7 +220,7 @@ export function projectRealtimeTalkConversation(
           // pending speech past an intervening typed message.
           let anchor = entry.afterMessageId;
           if (anchor) {
-            anchor = displayedTails?.get(anchor) ?? anchor;
+            anchor = visibleTalkAnchor(props.messages, anchor, displayedTails);
           }
           if (anchor !== undefined && saved.size) {
             const next = successors();

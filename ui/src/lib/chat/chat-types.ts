@@ -307,6 +307,7 @@ export type ChatItem =
   | {
       kind: "divider";
       key: string;
+      entryId?: string;
       fallback?: { phase: "active" | "restored"; source: unknown };
       systemEvent?: "info";
       label: string;
