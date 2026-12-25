@@ -5,6 +5,7 @@ import {
   setupCronRegressionFixtures,
 } from "../../../test/helpers/cron/service-regression-fixtures.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { emitAgentEvent } from "../../infra/agent-events.js";
 import { AsyncWorkScope, trackAsyncWork } from "../../shared/async-work-scope.js";
 import {
   clearCronJobActive,
@@ -12,7 +13,6 @@ import {
   requestActiveCronJobCancellation,
 } from "../active-jobs.js";
 import { resolveCronRecoveryFailureDetail } from "../isolated-agent/run-finalize.js";
-import { emitAgentEvent } from "../../infra/agent-events.js";
 import { readCronRunRecordsForTests } from "../run-history.test-support.js";
 import { saveCronStore } from "../store.js";
 import { inspectActiveCronRunReceipt } from "../store/run-receipt-store.test-support.js";
