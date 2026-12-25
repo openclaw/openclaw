@@ -143,8 +143,7 @@ allowlist (`agents.defaults.skills` or `agents.entries.*.skills`) includes it.
 The prompt points the agent to the local docs, and to the docs and source on GitHub at the
 commit of the running build, so an agent on a release reads the docs of that release. If that
 commit was never published, or the build records no commit, the agent uses
-[https://docs.openclaw.ai](https://docs.openclaw.ai). The prompt labels that site as the
-development branch, because it can describe settings that the running build does not have. The
+[https://docs.openclaw.ai](https://docs.openclaw.ai), which describes the development branch. The
 agent is told to use these docs for questions about OpenClaw, and to check
 [`session_status`](/concepts/session-tool#status-and-orchestration-helpers) with
 `capabilities: true` before it says that something is not possible.

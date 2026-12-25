@@ -77,7 +77,7 @@ Pick at most one up front; never invent names or paths. Batch external writes sa
 - "team-release"
 </available_skills>
 ## Documentation
-Docs: /repo/docs (online: https://docs.openclaw.ai (dev branch))
+Docs: /repo/docs (mirror: https://docs.openclaw.ai)
 Source: /repo
 Support: https://community.openclaw.ai/ (docs, Discord chat, GitHub bugs, and security reports are separate).
 OpenClaw behavior: read docs first (`read` or local search). AGENTS.md, workspace files, and memory are not product truth. Read source when docs are silent or stale.

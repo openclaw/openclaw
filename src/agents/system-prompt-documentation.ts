@@ -29,7 +29,7 @@ export function buildDocumentationSection(params: {
     : undefined;
   const onlineDocs = buildDocsUrl
     ? `${buildDocsUrl} (if missing: ${DEVELOPMENT_DOCS_URL}, dev branch)`
-    : `${DEVELOPMENT_DOCS_URL} (dev branch)`;
+    : DEVELOPMENT_DOCS_URL;
   const onlineSource = buildCommit
     ? `${SOURCE_REPOSITORY_URL}/tree/${buildCommit} (if missing: ${SOURCE_REPOSITORY_URL})`
     : SOURCE_REPOSITORY_URL;
@@ -51,14 +51,16 @@ export function buildDocumentationSection(params: {
   ].filter((check): check is string => check !== undefined);
   return [
     "## Documentation",
-    docsPath ? `Docs: ${docsPath} (online: ${onlineDocs})` : `Docs: ${onlineDocs}`,
+    docsPath
+      ? `Docs: ${docsPath} (${buildDocsUrl ? "online" : "mirror"}: ${onlineDocs})`
+      : `Docs: ${onlineDocs}`,
     `Source: ${sourcePath ?? onlineSource}`,
     "Support: https://community.openclaw.ai/ (docs, Discord chat, GitHub bugs, and security reports are separate).",
     docsPath
       ? `OpenClaw behavior: read docs first${params.readToolName ? ` (\`${params.readToolName}\` or local search)` : ""}. AGENTS.md, workspace files, and memory are not product truth.${sourcePath ? " Read source when docs are silent or stale." : ""}`
       : docsUnavailable
         ? "OpenClaw behavior: say the docs could not be checked and mark recall as unverified. AGENTS.md, workspace files, and memory are not product truth."
-        : "OpenClaw behavior: read the Docs URL first when a web tool exists, then the Source when docs are silent or stale. AGENTS.md, workspace files, and memory are not product truth.",
+        : "OpenClaw behavior: read the docs mirror first when a web tool exists, then the GitHub source when docs are silent or stale. AGENTS.md, workspace files, and memory are not product truth.",
     params.availableTools.has("gateway")
       ? "Config fields: `gateway(config.schema.lookup)` when exposed, otherwise docs/gateway/configuration(-reference).md."
       : "Config docs: docs/gateway/configuration(-reference).md.",

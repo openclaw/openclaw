@@ -32,17 +32,6 @@ describe("buildDocumentationSection", () => {
     expect(section).not.toContain("llms.txt");
   });
 
-  it("does not call the development site a mirror when the build commit is unknown", () => {
-    const section = buildDocumentationSection({
-      docsPath: "/opt/openclaw/docs",
-      availableTools: new Set(["web_fetch"]),
-      sandboxed: false,
-      buildCommit: null,
-    }).join("\n");
-
-    expect(section).not.toContain("mirror: https://docs.openclaw.ai");
-  });
-
   it("keeps public docs and source reachable for a local build in the native harness prompt", () => {
     const prompt = buildAgentHarnessBasePrompt({ toolNames: ["web_fetch"] });
 
