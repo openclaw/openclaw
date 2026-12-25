@@ -219,8 +219,20 @@ export function applyChatPendingInputs(
     options.queriedRunIds,
     merge,
   );
-  if (merge && !page && queuedInputs.length === (view?.queuedInputs.length ?? 0)) {
-    return;
+  if (merge && !page) {
+    const unchanged = queuedInputs.length === (view?.queuedInputs.length ?? 0);
+    if (view?.request?.kind === "refresh" && receipts?.length) {
+      const runIds = view.request.settled?.runIds ?? new Set<string>();
+      for (const receipt of receipts) {
+        if (receipt.state === "consumed") {
+          runIds.add(receipt.runId);
+        }
+      }
+      view.request.settled = { queuedInputs: unchanged ? view.queuedInputs : queuedInputs, runIds };
+    }
+    if (unchanged) {
+      return;
+    }
   }
   if (!view) {
     view = {
@@ -238,15 +250,6 @@ export function applyChatPendingInputs(
     };
     state.chatPendingInputs = view;
   } else if (merge) {
-    if (view.request?.kind === "refresh" && !page && receipts?.length) {
-      const runIds = view.request.settled?.runIds ?? new Set<string>();
-      for (const receipt of receipts) {
-        if (receipt.state === "consumed") {
-          runIds.add(receipt.runId);
-        }
-      }
-      view.request.settled = { queuedInputs, runIds };
-    }
     view.queuedCount = Math.max(
       queuedInputs.length,
       page?.queuedCount ?? view.queuedCount - view.queuedInputs.length + queuedInputs.length,

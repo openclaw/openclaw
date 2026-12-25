@@ -261,6 +261,11 @@ function applyPageGatewayEvent(
           }
           const shouldRefreshPullRequests = finalAssistantReplyHasPullRequestLink(state, payload);
           const activeRunId = state.chatRunId;
+          const priorFinals =
+            recoveryRunId && recoveryScope && activeRunId === recoveryRunId
+              ? getChatSessionProjection(state, recoveryScope).runs[recoveryRunId]
+                  ?.acceptedFinalMessageIdentities
+              : undefined;
           if (handleChatGatewayEvent(state, payload, event.seq) === "injected") {
             chatRunPresentation(state).publish();
             return;
@@ -283,14 +288,14 @@ function applyPageGatewayEvent(
             } else if (run?.status === "completed") {
               const message = asNullableRecord(payload?.message);
               const display = message && projectAssistantDisplayContent(message);
-              const accepted =
-                display === run.message && run.acceptedFinalMessageIdentities?.length;
-              if (accepted && activeRunId === recoveryRunId) {
+              const finals = run.acceptedFinalMessageIdentities;
+              if (activeRunId === recoveryRunId && finals?.length && finals !== priorFinals) {
                 completedRunId = recoveryRunId;
               }
               shouldRecoverMissingTerminal = !display
-                ? payload === incoming || !run.acceptedFinalMessageIdentities?.length
-                : !accepted && !readSessionProjectionFinalMessageIdentity(display);
+                ? payload === incoming || !finals?.length
+                : !(display === run.message && finals?.length) &&
+                  !readSessionProjectionFinalMessageIdentity(display);
             }
           }
           if (
@@ -299,7 +304,7 @@ function applyPageGatewayEvent(
             claimTerminalRecovery(state, recoveryRunId)
           ) {
             state.pendingSessionMessageReloadSessionKey = null;
-            refreshChatEventHistory(state, isPresented(), true);
+            refreshChatEventHistory(state, isPresented(), true, completedRunId);
           } else {
             replayPendingSessionMessageReload(state, payload, isPresented, completedRunId);
           }

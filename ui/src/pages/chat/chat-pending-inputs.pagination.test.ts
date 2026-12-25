@@ -1018,8 +1018,17 @@ describe("server-owned pending input pagination", () => {
     },
   );
 
-  it.each(["failed", "stale", "unflagged", "updated", "late", "live"] as const)(
-    "settles a separate consumed input during a steer refresh (%s)",
+  it.each([
+    "failed",
+    "stale",
+    "unflagged",
+    "updated",
+    "late",
+    "live",
+    "outbox",
+    "outbox navigation",
+  ] as const)(
+    "settles a separate consumed input during a steer refresh without restoring its chip (%s)",
     async (outcome) => {
       const late = outcome === "late" || outcome === "live";
       if (late) {
@@ -1036,7 +1045,10 @@ describe("server-owned pending input pagination", () => {
         queued: undefined,
         steerNow: { status: "available" as const, tools: [] },
       };
-      const initial = { items: [first, later], total: 2, queuedCount: 1 };
+      const outbox = outcome === "outbox" || outcome === "outbox navigation";
+      const initial = outbox
+        ? { items: [later], total: 1, queuedCount: 0 }
+        : { items: [first, later], total: 2, queuedCount: 1 };
       const read = vi.fn().mockReturnValue(history.promise);
       if (late) {
         read.mockRejectedValueOnce(
@@ -1052,12 +1064,28 @@ describe("server-owned pending input pagination", () => {
         currentSessionId: sessionId,
         chatRunId: late ? "run" : null,
         requestHandlers: {
-          "chat.history": (query: { limit: number }) =>
-            query.limit === 20 ? refresh.promise : read(),
+          "chat.history": (query: { limit: number; pendingBefore?: number }) => {
+            if (query.pendingBefore === 21) {
+              return {
+                sessionId,
+                pendingInputs: { items: [queuedInput("third", 3)], total: 21, queuedCount: 1 },
+              };
+            }
+            return query.limit === 20 ? refresh.promise : read();
+          },
           "chat.steerNow": { status: "interrupted", tools: [] },
         },
       });
       applyChatPendingInputs(host, initial);
+      if (outbox) {
+        expect(
+          admitQueuedMessageForSession(
+            host,
+            captureChatOutboxAdmission(host, sessionKey),
+            retainedSource("first"),
+          ),
+        ).toBe(true);
+      }
       const loading = loadChatHistory(host, { deferBranches: true });
       if (late) {
         await vi.advanceTimersByTimeAsync(60_000);
@@ -1110,6 +1138,20 @@ describe("server-owned pending input pagination", () => {
       const fresh = { items: [queuedInput("third", 3)], total: 1, queuedCount: 1 };
       if (outcome === "failed" || late) {
         refresh.reject(new Error("Refresh failed"));
+      } else if (outbox) {
+        expect(host.chatQueue).toEqual([]);
+        expect(host.request.mock.calls.at(-1)?.[1]).toMatchObject({
+          inputRunIds: ["first"],
+          limit: 20,
+        });
+        if (outcome === "outbox navigation") {
+          await loadChatPendingInputs(host, 21);
+        }
+        refresh.resolve({
+          sessionId,
+          pendingInputs: { items: [first, later], total: 2, queuedCount: 1 },
+          inputReceipts: [{ runId: "first", state: "pending", queued: true }],
+        });
       } else if (outcome === "unflagged") {
         refresh.resolve({
           sessionId,
@@ -1123,8 +1165,17 @@ describe("server-owned pending input pagination", () => {
         refresh.resolve({ sessionId, pendingInputs: outcome === "stale" ? initial : fresh });
       }
       await steering;
+      if (outcome === "outbox navigation") {
+        expectPage(host, { ...fresh, total: 21 }, 21);
+        expect(readChatInputRunIds(host)).toEqual(["third"]);
+        expect(host.request).toHaveBeenCalledTimes(4);
+        return;
+      }
+      if (outbox) {
+        expect(getChatPendingInputs(host)?.queuedInputs).toEqual([]);
+      }
       const added = outcome === "updated" || outcome === "unflagged";
-      if (outcome === "stale") {
+      if (outcome === "stale" || outbox) {
         expectPage(host, { items: [later], total: 1, queuedCount: 0 });
       } else if (added) {
         expectPage(host, fresh);

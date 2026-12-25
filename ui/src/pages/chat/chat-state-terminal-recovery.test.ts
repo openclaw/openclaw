@@ -19,7 +19,7 @@ import {
   emitGatewayEvent,
   renderedTranscript,
 } from "./chat-state.test-support.ts";
-import { reduceChatSessionProjection } from "./history-merge.ts";
+import { getChatSessionProjection, reduceChatSessionProjection } from "./history-merge.ts";
 import {
   cacheChatSessionSnapshot,
   readChatMessagesFromCache,
@@ -104,6 +104,9 @@ describe("terminal reply recovery", () => {
 
   it.each([
     "final",
+    "thinking final",
+    "thinking denied",
+    "thinking reset",
     "queued",
     "ordinary",
     "denied",
@@ -124,7 +127,10 @@ describe("terminal reply recovery", () => {
           request.mockReturnValueOnce(prior.promise);
           void loadChatHistory(state, { deferBranches: true });
         }
-        if (kind === "reset") {
+        const reset = kind === "reset" || kind === "thinking reset";
+        const denied = kind === "denied" || kind === "thinking denied";
+        const thinking = kind.startsWith("thinking");
+        if (reset) {
           setChatHistoryCursor(state, "prior");
           request.mockResolvedValueOnce({ kind: "reset" });
         }
@@ -150,6 +156,17 @@ describe("terminal reply recovery", () => {
           expect(state.pendingSessionMessageReloadSessionKey).toBe(state.sessionKey);
         }
         expect(request).toHaveBeenCalledTimes(kind === "queued" ? 1 : 0);
+        if (thinking) {
+          emitGatewayEvent(state, "agent", {
+            sessionKey: state.sessionKey,
+            runId,
+            seq: 1,
+            ts: 1,
+            stream: "thinking",
+            data: { itemId: "thinking-1", text: "Checking" },
+          });
+          expect(state.chatReasoning?.runId).toBe(runId);
+        }
         event(
           state,
           {
@@ -167,6 +184,17 @@ describe("terminal reply recovery", () => {
         }
         expect(state.chatRunId).toBeNull();
         expect(state.pendingSessionMessageReloadSessionKey).toBeNull();
+        if (thinking) {
+          const run = getChatSessionProjection(state).runs[runId];
+          expect(run?.status).toBe("completed");
+          expect(run?.acceptedFinalMessageIdentities).toHaveLength(1);
+          expect(run?.message).toMatchObject({
+            content: [
+              { type: "thinking", thinking: "Checking" },
+              { type: "text", text: "Done" },
+            ],
+          });
+        }
         await vi.advanceTimersByTimeAsync(59_999);
         expect(getChatHistoryLoadState(state).phase).toBe("in-flight");
         if (kind === "new turn") {
@@ -175,14 +203,15 @@ describe("terminal reply recovery", () => {
         }
         await vi.advanceTimersByTimeAsync(1);
         expect(request.mock.calls.map(([method]) => method)).toEqual(
-          Array(kind === "queued" || kind === "reset" ? 3 : 2).fill("chat.history"),
+          Array(kind === "queued" || reset ? 3 : 2).fill("chat.history"),
         );
         if (kind !== "aborted" && kind !== "empty") {
           expect(renderedTranscript(state)).toContainEqual({ role: "assistant", text: "Done" });
         }
-        const suppressed = kind === "final" || kind === "denied" || kind === "queued";
+        const suppressed =
+          kind === "final" || kind === "thinking final" || denied || kind === "queued";
         expect(getChatHistoryLoadState(state).phase).toBe(suppressed ? "idle" : "failed");
-        if (kind === "denied") {
+        if (denied) {
           held.reject(new GatewayRequestError({ code: "FORBIDDEN", message: "History denied" }));
           await vi.advanceTimersByTimeAsync(0);
           expect(getChatHistoryLoadState(state)).toMatchObject({
