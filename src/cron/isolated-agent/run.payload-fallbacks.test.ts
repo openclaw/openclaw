@@ -137,9 +137,14 @@ describe("runCronIsolatedAgentTurn — payload.fallbacks", () => {
     },
   );
 
-  it.each([0, 1])(
-    "settles a replacement command across a cron yield (exit %i)",
-    async (exitCode) => {
+  it.each([
+    { exitCode: 0, yielded: true },
+    { exitCode: 1, yielded: true },
+    { exitCode: 0, yielded: false },
+    { exitCode: 1, yielded: false },
+  ])(
+    "settles a background replacement before cron completes (exit $exitCode, yielded=$yielded)",
+    async ({ exitCode, yielded }) => {
       harness.mockRunCronFallbackPassthrough();
       const session = createProcessSessionFixture({
         id: `cron-recovery-${exitCode}`,
@@ -161,7 +166,10 @@ describe("runCronIsolatedAgentTurn — payload.fallbacks", () => {
             outcome: "success",
             result: { details: { status: "running", sessionId: session.id } },
           });
-          await awaitExecsForYield([session]);
+          session.notifyOnExit = yielded;
+          if (yielded) {
+            await awaitExecsForYield([session]);
+          }
           await settleExecProcessExit({
             session,
             outcome: {
@@ -179,7 +187,7 @@ describe("runCronIsolatedAgentTurn — payload.fallbacks", () => {
             },
           });
           expect(session.sessionKey).toBeUndefined();
-          return { payloads: [], meta: { yielded: true, agentMeta: {} } };
+          return { payloads: yielded ? [] : [{ text: "done" }], meta: { yielded, agentMeta: {} } };
         },
       );
       harness.runEmbeddedAgentMock.mockResolvedValueOnce({
@@ -188,7 +196,7 @@ describe("runCronIsolatedAgentTurn — payload.fallbacks", () => {
       });
       try {
         const result = await runJob({});
-        expect(harness.runEmbeddedAgentMock).toHaveBeenCalledTimes(2);
+        expect(harness.runEmbeddedAgentMock).toHaveBeenCalledTimes(yielded ? 2 : 1);
         expect(result.status).toBe(exitCode === 0 ? "ok" : "error");
         if (exitCode !== 0) {
           expect(result.error).toContain("allowlist miss");
