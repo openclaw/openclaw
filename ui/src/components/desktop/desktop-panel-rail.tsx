@@ -46,6 +46,12 @@ function DesktopIcon(props: { name: keyof typeof paths }) {
   );
 }
 
+export type DesktopSandboxChoice = {
+  available: boolean;
+  shown: boolean;
+  onToggle: () => void;
+};
+
 export type DesktopConnectionControls = {
   state: DesktopPanelState;
   controlling: boolean;
@@ -53,6 +59,7 @@ export type DesktopConnectionControls = {
   launchingApp: WorkerDesktopAppId | null;
   showApps: boolean;
   sizing: DesktopSizingOptions;
+  sandboxChoice: DesktopSandboxChoice | null;
   onDisconnect: () => void;
   onLaunch: (app: WorkerDesktopAppId) => void;
   onTakeControl: () => void;
@@ -95,6 +102,42 @@ export function DesktopOpenWindow(props: { href: string; inline?: boolean }) {
   return (
     <Show when={props.inline} fallback={<div class="session-panel-rail__group">{link()}</div>}>
       {link()}
+    </Show>
+  );
+}
+
+/** Keeps its place in the controls until a sandbox browser is found, so nothing moves. */
+export function DesktopSandboxToggle(props: {
+  choice: DesktopSandboxChoice | null;
+  class: string;
+  pill?: boolean;
+}) {
+  return (
+    <Show when={props.choice}>
+      {(choice) => (
+        <span
+          class={[
+            "desktop-sandbox-toggle",
+            {
+              "desktop-rail__pill": props.pill,
+              "desktop-sandbox-toggle--reserved": !choice().available,
+            },
+          ]}
+        >
+          <button
+            type="button"
+            class={props.class}
+            title={t("desktop.sandboxBrowser")}
+            aria-label={t("desktop.sandboxBrowser")}
+            aria-pressed={choice().shown ? "true" : "false"}
+            disabled={!choice().available}
+            onClick={() => choice().onToggle()}
+          >
+            <Icon name="globe" />
+            <span class="desktop-sandbox-toggle__label">{t("desktop.sandboxBrowser")}</span>
+          </button>
+        </span>
+      )}
     </Show>
   );
 }
@@ -148,6 +191,9 @@ export function DesktopConnectionRail(
         {t(props.options.fullscreen ? "desktop.exitFullscreen" : "desktop.enterFullscreen")}
       </span>
     </button>
+  );
+  const sandboxToggle = () => (
+    <DesktopSandboxToggle choice={props.sandboxChoice} class="desktop-toolbar-action" pill />
   );
   const expandControl = () =>
     !mobile() &&
@@ -314,6 +360,7 @@ export function DesktopConnectionRail(
         when={!props.recovery || mobile()}
         fallback={
           <div class="desktop-rail__actions">
+            {sandboxToggle()}
             {props.options.fullscreen && fullscreenControl()}
             {props.options.openWindowHref && (
               <DesktopOpenWindow href={props.options.openWindowHref} />
@@ -322,6 +369,7 @@ export function DesktopConnectionRail(
         }
       >
         <div class="desktop-rail__actions">
+          {sandboxToggle()}
           <div class="desktop-rail__pill">
             <button
               type="button"

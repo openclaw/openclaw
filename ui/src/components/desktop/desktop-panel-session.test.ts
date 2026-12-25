@@ -262,13 +262,15 @@ describe("session desktop connection", () => {
       requestedSource: { sessionKey, sessionId: "current-session" },
       onFocusTargetChange,
     });
-    const choose = (label: string) =>
-      [...panel.querySelectorAll("button")].find((entry) => entry.textContent === label)?.click();
+    const sandboxToggle = () =>
+      panel.querySelector<HTMLButtonElement>('button[aria-label="Sandbox browser"]');
     await waitForSolid(() => expect(connect).toHaveBeenCalledOnce());
     expect(rpcCalls(request, "desktop.observe")).toEqual([
       ["desktop.observe", { source: { kind: "host" }, control: false }],
     ]);
-    expect(panel.textContent).not.toContain("Sandbox browser");
+    // The controls keep a place for the choice, so a late answer moves nothing.
+    const reserved = sandboxToggle();
+    expect(reserved?.disabled).toBe(true);
     lookup.resolve({
       attachment: null,
       sandboxBrowser: {
@@ -276,9 +278,10 @@ describe("session desktop connection", () => {
         environment: { id, type: "local", status: "available", desktop: true },
       },
     });
-    await waitForSolid(() => expect(panel.textContent).toContain("Sandbox browser"));
-    choose("This computer");
-    choose("Sandbox browser");
+    await waitForSolid(() => expect(sandboxToggle()?.disabled).toBe(false));
+    expect(sandboxToggle()).toBe(reserved);
+    expect(sandboxToggle()?.getAttribute("aria-pressed")).toBe("false");
+    sandboxToggle()?.click();
     await waitForSolid(() => expect(connect).toHaveBeenCalledTimes(2));
     expect(request).toHaveBeenLastCalledWith("desktop.observe", {
       source: { kind: "sandbox", sessionKey },
@@ -296,7 +299,8 @@ describe("session desktop connection", () => {
     });
     await waitForSolid(() => expect(panel.textContent).toContain("The conversation was reset"));
     expect(panel.textContent).not.toContain("authority_revoked");
-    choose("This computer");
+    expect(sandboxToggle()?.getAttribute("aria-pressed")).toBe("true");
+    sandboxToggle()?.click();
     await waitForSolid(() => expect(connect).toHaveBeenCalledTimes(3));
     expect(request).toHaveBeenLastCalledWith("desktop.observe", {
       source: { kind: "host" },
@@ -343,7 +347,11 @@ describe("session desktop connection", () => {
       source: { kind: "host" },
       control: false,
     });
-    expect(panel.textContent).toContain("Sandbox browser");
+    await waitForSolid(() =>
+      expect(
+        panel.querySelector<HTMLButtonElement>('button[aria-label="Sandbox browser"]')?.disabled,
+      ).toBe(false),
+    );
 
     hostDesktop = false;
     gateway.emit("sessions.changed", { sessionKey, reason: "placement" });

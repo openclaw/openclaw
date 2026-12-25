@@ -82,7 +82,25 @@ export function projectDesktopPanelView(facts: DesktopViewFacts, actions: Deskto
   const automaticPicker = automaticSource && host.embedded && host.sessionKey !== null;
   const unresolvedSource = automaticPicker && !currentId && !hostSetup;
   const checkingSource = unresolvedSource && (phase === "picker" || phase === "inventory-error");
+  const sandboxShown = currentId !== null && sandboxDesktopSource(currentId) !== undefined;
+  const otherSource =
+    currentId === null
+      ? undefined
+      : environments.find(
+          (entry) => (sandboxDesktopSource(entry.id) !== undefined) !== sandboxShown,
+        );
+  const sessionScoped =
+    host.sessionKey !== null ||
+    (host.requestedSource !== null && typeof host.requestedSource !== "string");
   return {
+    // Any session can get a sandbox browser, so its controls keep a place from the first frame.
+    sandboxChoice: sessionScoped
+      ? {
+          available: otherSource !== undefined,
+          shown: sandboxShown,
+          onToggle: () => otherSource && actions.onConnect(otherSource.id),
+        }
+      : null,
     clipboardText: facts.clipboardText,
     documentMode: host.documentMode,
     embedded: host.embedded,
@@ -105,14 +123,6 @@ export function projectDesktopPanelView(facts: DesktopViewFacts, actions: Deskto
         controlTakeoverRecoveryUsed && (phase === "connecting" || phase === "connected")
           ? noticeText
           : null,
-      sources: {
-        environments:
-          currentId && environments.some((entry) => sandboxDesktopSource(entry.id))
-            ? environments
-            : [],
-        currentId,
-        onConnect: actions.onConnect,
-      },
       transition: connectionTransition,
       availability: sessionSource.desktopAvailability,
       picker: {

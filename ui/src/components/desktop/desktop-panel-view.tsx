@@ -17,9 +17,11 @@ import { desktopSourceForEnvironment } from "./desktop-inventory.ts";
 import {
   DesktopConnectionRail,
   DesktopOpenWindow,
+  DesktopSandboxToggle,
   DesktopSizing,
   type DesktopConnectionControls,
   type DesktopConnectionRailOptions,
+  type DesktopSandboxChoice,
 } from "./desktop-panel-rail.tsx";
 import type { DesktopPanelState } from "./desktop-panel-state.ts";
 import {
@@ -58,15 +60,23 @@ export function DesktopPanelView(props: {
   content: Omit<Parameters<typeof DesktopPanelContent>[0], "connection">;
   connection: Omit<Parameters<typeof DesktopConnection>[0], "state">;
 }) {
+  const sandboxRow = () =>
+    props.connection.sandboxChoice && (
+      <div class="desktop-sandbox-row">
+        <DesktopSandboxToggle choice={props.connection.sandboxChoice} class="desktop-button" />
+      </div>
+    );
   const statusRail = () =>
     props.connection.rail &&
-    (props.connection.rail.machine || props.connection.rail.openWindowHref) && (
+    (props.connection.rail.machine || props.connection.rail.openWindowHref) ? (
       <DesktopConnectionRail
         {...props.connection}
         recovery
         state={props.content.state}
         options={props.connection.rail}
       />
+    ) : (
+      sandboxRow()
     );
   return (
     <section
@@ -130,7 +140,7 @@ export function DesktopPanelView(props: {
         {...props.content}
         credentials={() => (
           <>
-            {props.desktopPresentation && statusRail()}
+            {props.desktopPresentation ? statusRail() : !props.mobilePresentation && sandboxRow()}
             {props.content.credentials()}
           </>
         )}
@@ -371,6 +381,7 @@ export function DesktopCredentials(props: {
   onSubmit: (event: SubmitEvent) => void;
   presentation?: "desktop" | "mobile";
   machineName?: string;
+  sandboxChoice: DesktopSandboxChoice | null;
   onBack?: () => void;
 }) {
   return (
@@ -387,6 +398,8 @@ export function DesktopCredentials(props: {
             />
           )}
           <span title={props.machineName}>{props.machineName}</span>
+          <span class="desktop-toolbar__spacer" />
+          <DesktopSandboxToggle choice={props.sandboxChoice} class="desktop-toolbar-action" />
         </div>
       )}
       <div class="desktop-status">
@@ -479,6 +492,7 @@ function DesktopConnection(
               </For>
             </div>
           )}
+          <DesktopSandboxToggle choice={props.sandboxChoice} class="desktop-button" />
           <span class="desktop-toolbar__spacer" />
           {props.controlling ? (
             <button
@@ -565,38 +579,6 @@ function DesktopConnection(
           ))}
       </div>
     </>
-  );
-}
-
-export function DesktopSourceSwitch(props: {
-  environments: EnvironmentSummary[];
-  currentId: string | null;
-  onConnect: (environmentId: string) => void;
-}) {
-  return (
-    <Show when={props.environments.length > 1}>
-      <div class="desktop-toolbar" role="group" aria-label={t("desktop.pickerTitle")}>
-        <For each={props.environments} keyed={(environment) => environment.id}>
-          {(environment) => {
-            const current = () => environment().id === props.currentId;
-            return (
-              <button
-                class={["desktop-button", { "desktop-button--primary": current() }]}
-                type="button"
-                aria-pressed={current() ? "true" : "false"}
-                onClick={() => !current() && props.onConnect(environment().id)}
-              >
-                {t(
-                  desktopSourceForEnvironment(environment()).kind === "host"
-                    ? "desktop.thisMachine"
-                    : "desktop.sandboxBrowser",
-                )}
-              </button>
-            );
-          }}
-        </For>
-      </div>
-    </Show>
   );
 }
 

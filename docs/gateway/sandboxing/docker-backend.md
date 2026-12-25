@@ -157,10 +157,10 @@ are under `agents.defaults.sandbox.browser`:
 | `allowedControlUrls`, `allowedControlHosts`, `allowedControlPorts` | none                       | Limit what `target: "custom"` can reach.                                                                                               |
 
 To watch a running browser, open **Desktop** in its session. If [Host Desktop](/gateway/config-browser-ui-desktop)
-is on, it opens first, and **Sandbox browser** is a choice at the top of the pane. Otherwise the pane
-opens the sandbox browser. An attached worker's own desktop always comes first. The browser opens
-view-only. Choose **Take control** to use the keyboard and pointer. This needs `operator.admin`,
-`headless: false`, and `noVncEnabled: true`.
+is on, it opens first, and a **Sandbox browser** button in the controls switches between the two.
+Otherwise the pane opens the sandbox browser. An attached worker's own desktop always comes first.
+The browser opens view-only. Choose **Take control** to use the keyboard and pointer. This needs
+`operator.admin`, `headless: false`, and `noVncEnabled: true`.
 
 - Opening Desktop does not start a browser. Let the agent open a page first, then open or reopen
   Desktop.
