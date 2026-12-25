@@ -286,7 +286,7 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
 
   it("keeps full native tools while disabling inherited scheduled app access", async () => {
     const params = createMcpParams(["*"]);
-    params.pluginHarnessToolPolicySafeDeniedTools = ["codex_apps"];
+    params.pluginHarnessToolPolicySafeDeniedTools = ["_openclaw_scheduled_hosted_apps"];
     const { harness, finish } = await startMcpAttempt(params);
     try {
       expect(

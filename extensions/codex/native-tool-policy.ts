@@ -7,6 +7,8 @@ export const CODEX_NATIVE_TOOL_REQUIREMENTS = [
   "apply_patch",
 ] as const;
 
+const SCHEDULED_HOSTED_APPS_DENY = "_openclaw_scheduled_hosted_apps";
+
 const CODEX_NATIVE_GOAL_DENY_NAMES = ["get_goal", "create_goal", "update_goal"] as const;
 
 const CODEX_SAFE_DENY_NATIVE_FEATURES: ReadonlyMap<string, readonly string[]> = new Map<
@@ -27,7 +29,7 @@ export function deniesCodexHostedApps(params: {
 }): boolean {
   return (
     (params.trigger === "cron" && !params.scheduledRuntimeAuthority) ||
-    params.pluginHarnessToolPolicySafeDeniedTools?.includes("codex_apps") === true
+    params.pluginHarnessToolPolicySafeDeniedTools?.includes(SCHEDULED_HOSTED_APPS_DENY) === true
   );
 }
 
@@ -73,7 +75,7 @@ export function collectCodexSafeDenyRequiredDisabledFeatures(
 }
 
 export const CODEX_TOOL_POLICY_SAFE_DENY_NAMES = [
-  "codex_apps",
+  SCHEDULED_HOSTED_APPS_DENY,
   "web_search",
   "web_fetch",
   "x_search",

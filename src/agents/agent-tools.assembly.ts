@@ -51,7 +51,7 @@ import { pinExecToolTarget } from "./exec-tool-target-pinning.js";
 import { resolveGatewayExecAuthority } from "./execution-authority.js";
 import { applyGatewayToolPolicy } from "./gateway-tool-policy.js";
 import { buildHarnessHostRequester } from "./harness/host-requester.js";
-import { SCHEDULED_CODEX_APPS_DENY } from "./inherited-tool-deny.js";
+import { SCHEDULED_HOSTED_APPS_DENY } from "./inherited-tool-deny.js";
 import {
   bindMemoryImportWorkspace,
   isWorkspaceReadTool,
@@ -340,8 +340,8 @@ export function* assembleOpenClawCodingTools(
   const inheritedAuthorityDeny =
     options?.trigger === "cron" ||
     options?.scheduledToolPolicy ||
-    capabilityProfile.policy.scheduledCodexAppsDenied
-      ? [...ownerOnlyCoreToolDenylist, SCHEDULED_CODEX_APPS_DENY]
+    capabilityProfile.policy.scheduledHostedAppsDenied
+      ? [...ownerOnlyCoreToolDenylist, SCHEDULED_HOSTED_APPS_DENY]
       : ownerOnlyCoreToolDenylist;
   const requesterToolDenylist = capabilityProfile.policy.explicitToolDenylist.concat(
     capabilityProfile.policy.inheritedToolPolicy?.deny ?? [],

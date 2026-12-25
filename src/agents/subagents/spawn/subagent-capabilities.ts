@@ -22,7 +22,7 @@ import { readDelegatedToolPolicy, type DelegatedToolPolicy } from "../../delegat
 import {
   normalizeInheritedToolAllowlist,
   normalizeInheritedToolDenylist,
-  SCHEDULED_CODEX_APPS_DENY,
+  SCHEDULED_HOSTED_APPS_DENY,
 } from "../../inherited-tool-deny.js";
 import { matchesSubagentChildSessionIdentity } from "../registry/subagent-child-owner-match.js";
 import { getSubagentDepthFromSessionStore } from "./subagent-depth.js";
@@ -49,7 +49,7 @@ type PersistedSubagentToolPolicyEnvelope = {
   completionOwnerSessionKey?: string;
   inheritedToolAllow: string[];
   inheritedToolDeny: string[];
-  scheduledCodexAppsDenied?: true;
+  scheduledHostedAppsDenied?: true;
   inheritedToolPolicySource?: "sender";
   delegatedToolPolicy?: DelegatedToolPolicy;
 };
@@ -379,21 +379,21 @@ export function resolvePersistedSubagentToolPolicyEnvelope(
     }
   }
   const inheritedToolDeny = normalizeInheritedToolDenylist(entry.inheritedToolDeny);
-  const scheduledCodexAppsDenied =
-    inheritedToolDeny.includes(SCHEDULED_CODEX_APPS_DENY) ||
-    delegatedToolPolicy?.deny.includes(SCHEDULED_CODEX_APPS_DENY) === true ||
-    delegatedToolPolicy?.requesterDeny.includes(SCHEDULED_CODEX_APPS_DENY) === true;
+  const scheduledHostedAppsDenied =
+    inheritedToolDeny.includes(SCHEDULED_HOSTED_APPS_DENY) ||
+    delegatedToolPolicy?.deny.includes(SCHEDULED_HOSTED_APPS_DENY) === true ||
+    delegatedToolPolicy?.requesterDeny.includes(SCHEDULED_HOSTED_APPS_DENY) === true;
   const hostToolDenies = (names: string[]) =>
-    names.filter((name) => name !== SCHEDULED_CODEX_APPS_DENY);
+    names.filter((name) => name !== SCHEDULED_HOSTED_APPS_DENY);
   return {
     sessionKey: normalizedSessionKey,
     spawnedBy,
     ...(completionOwnerSessionKey ? { completionOwnerSessionKey } : {}),
     inheritedToolAllow: normalizeInheritedToolAllowlist(entry.inheritedToolAllow),
     inheritedToolDeny: hostToolDenies(inheritedToolDeny),
-    ...(scheduledCodexAppsDenied ? { scheduledCodexAppsDenied: true } : {}),
+    ...(scheduledHostedAppsDenied ? { scheduledHostedAppsDenied: true } : {}),
     delegatedToolPolicy:
-      scheduledCodexAppsDenied && delegatedToolPolicy
+      scheduledHostedAppsDenied && delegatedToolPolicy
         ? {
             ...delegatedToolPolicy,
             deny: hostToolDenies(delegatedToolPolicy.deny),
@@ -471,7 +471,7 @@ export function resolveStoredSubagentInheritedToolDenylist(
 ): string[] {
   return normalizeInheritedToolDenylist(
     resolveStoredSubagentToolPolicy(sessionKey, opts)?.entry?.inheritedToolDeny,
-  ).filter((name) => name !== SCHEDULED_CODEX_APPS_DENY);
+  ).filter((name) => name !== SCHEDULED_HOSTED_APPS_DENY);
 }
 
 export function resolveStoredSubagentInheritedToolAllowlist(

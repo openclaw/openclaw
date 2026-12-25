@@ -9,7 +9,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { setCurrentPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata.test-support.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
-import { SCHEDULED_CODEX_APPS_DENY } from "../inherited-tool-deny.js";
+import { SCHEDULED_HOSTED_APPS_DENY } from "../inherited-tool-deny.js";
 import { isToolAllowedByPolicies } from "../tool-policy-match.js";
 import { preparePluginHarnessToolPolicies } from "./execution-environment.js";
 
@@ -318,13 +318,13 @@ describe("Codex subagent native tool policy", () => {
         spawnDepth: 1,
         spawnedBy: "agent:main:main",
         inheritedToolPolicyVersion: 1,
-        inheritedToolDeny: [SCHEDULED_CODEX_APPS_DENY],
+        inheritedToolDeny: [SCHEDULED_HOSTED_APPS_DENY],
       },
     );
     const context = { sessionKey, sessionId: "scheduled-child", config: { session: { store } } };
     const policy = await prepare(context);
     expect(policy.toolPolicyRestricted).toBe(false);
-    expect(policy.safeDeniedToolNames).toContain("codex_apps");
+    expect(policy.safeDeniedToolNames).toContain(SCHEDULED_HOSTED_APPS_DENY);
     expect(threadConfig(policy)).toMatchObject({
       "features.apps": false,
       "features.code_mode": true,

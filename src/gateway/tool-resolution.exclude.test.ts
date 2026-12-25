@@ -123,7 +123,9 @@ describe("resolveGatewayScopedTools excludeToolNames", () => {
   it("carries scheduled app restrictions through loopback child creation", async () => {
     mockTools("sessions_spawn");
     await resolveTools({ trigger: "cron", senderIsOwner: true });
-    expect(readCreateToolsArgs().inheritedToolDenylist).toContain("_openclaw_scheduled_codex_apps");
+    expect(readCreateToolsArgs().inheritedToolDenylist).toContain(
+      "_openclaw_scheduled_hosted_apps",
+    );
   });
 
   it("rejects loopback tool construction after the scheduled owner account is removed", async () => {

@@ -227,7 +227,7 @@ export function resolveConversationCapabilityPolicy(params: ConversationCapabili
     inheritedToolPolicySource: requesterPolicies.inheritedToolPolicySource,
     delegated: requesterPolicies.delegated,
     requesterPolicySource: requesterPolicies.requesterPolicySource,
-    scheduledCodexAppsDenied: requesterPolicies.scheduledCodexAppsDenied,
+    scheduledHostedAppsDenied: requesterPolicies.scheduledHostedAppsDenied,
     runtimeToolPolicyForInheritance,
     inheritancePolicies,
     explicitToolAllowlist: collectExplicitAllowlist(explicitToolAllowlistPolicies),

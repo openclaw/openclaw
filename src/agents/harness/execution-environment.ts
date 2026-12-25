@@ -27,6 +27,7 @@ import { isHostScopedAgentToolActive } from "../agent-tools.ring-zero-context.js
 import { resolveConversationCapabilityProfile } from "../conversation-capability-profile.js";
 import type { EmbeddedRunAttemptParams } from "../embedded-agent-runner/run/types.js";
 import { resolveExecConfigState } from "../exec-defaults.js";
+import { SCHEDULED_HOSTED_APPS_DENY } from "../inherited-tool-deny.js";
 import { NO_REQUESTER_SENDER } from "../requester-origin.js";
 import { resolveRequesterConversationToolPolicy } from "../requester-tool-policy.js";
 import {
@@ -740,15 +741,15 @@ export function resolvePluginHarnessToolPolicies(
     groupPolicyParams,
     policy.groupPolicy,
   );
-  const scheduledCodexAppsDenied =
-    policy.scheduledCodexAppsDenied && safeDenyToolNames?.includes("codex_apps");
+  const scheduledHostedAppsDenied =
+    policy.scheduledHostedAppsDenied && safeDenyToolNames?.includes(SCHEDULED_HOSTED_APPS_DENY);
   return {
     toolPolicyScope: classifyToolPolicyScope({
       disableTools: params.disableTools,
       requestedToolPolicy,
       exemptRequestedToolPolicy: systemAgentOnlyAllowlist,
       scheduledPolicyRestricts:
-        scheduledCodexAppsDenied ||
+        scheduledHostedAppsDenied ||
         (params.scheduledToolPolicy?.mode === "account" &&
           (explicitPolicies.some(toolPolicyRestrictsTools) ||
             profilePolicies.some(toolPolicyRestrictsTools))),
@@ -785,7 +786,7 @@ export function resolvePluginHarnessToolPolicies(
     ],
     safeDeniedToolNames: [
       ...collectHarnessSafeDeniedToolNames(explicitPolicies, safeDenyToolNameSet),
-      ...(scheduledCodexAppsDenied ? ["codex_apps"] : []),
+      ...(scheduledHostedAppsDenied ? [SCHEDULED_HOSTED_APPS_DENY] : []),
     ],
     requiresLiveToolAuthority: Boolean(policy.delegatedToolPolicy),
     toolPolicyRestricted:
