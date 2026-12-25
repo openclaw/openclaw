@@ -868,6 +868,12 @@ Other: reply with your own answer.`,
       "pack, forecast",
       ["pack", "forecast"],
     ],
+    [
+      "the recommended option is named without its suffix",
+      { options: [{ label: "Unit (Recommended)" }, { label: "Lint" }] },
+      "unit, Lint",
+      ["Unit (Recommended)", "Lint"],
+    ],
     ["no options are listed", { options: [] }, "Lisbon, Porto", ["Lisbon", "Porto"]],
   ])("reads typed multi-select text when %s", (_name, overrides, text, expected) => {
     const lists = question("lists", {

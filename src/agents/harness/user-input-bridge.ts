@@ -331,16 +331,17 @@ function normalizeAgentHarnessUserInputOption(
   question: AgentHarnessUserInputQuestion,
 ): string | undefined {
   const trimmed = answer.trim();
+  const typed = trimmed.toLowerCase();
   const options = question.options ?? [];
   const optionIndex = /^\d+$/.test(trimmed) ? Number(trimmed) - 1 : -1;
   const indexed = optionIndex >= 0 ? options[optionIndex] : undefined;
+  const labelled = options.filter((option) => !question.isOther || option.value === undefined);
   const selected =
     indexed ||
-    options.find(
-      (option) =>
-        option.value === answer ||
-        ((!question.isOther || option.value === undefined) &&
-          option.label.toLowerCase() === trimmed.toLowerCase()),
+    options.find((option) => option.value === answer) ||
+    labelled.find((option) => option.label.toLowerCase() === typed) ||
+    labelled.find(
+      (option) => option.label.toLowerCase().replace(/\s*\(recommended\)$/u, "") === typed,
     );
   return selected ? (selected.value ?? selected.label) : undefined;
 }
