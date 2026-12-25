@@ -2116,7 +2116,10 @@ describe("killSubagentRunAdmin", () => {
     );
   });
 
-  it("drops a result that finishes after Stop cleared the waiting ones", async () => {
+  it.each([
+    ["drops a result that finishes after Stop cleared the waiting ones", true],
+    ["leaves a result that finishes after Stop lost its access", false],
+  ])("%s", async (_name, keepsAccess) => {
     const inputs = [
       runFixture("finished-first", { ...adminOwner, ...pendingCompletion(Date.now() - 1_000) }),
       runFixture("finishes-late", { ...adminOwner }),
@@ -2132,6 +2135,7 @@ describe("killSubagentRunAdmin", () => {
     );
     const waiting = await addRun(inputs[0]);
     const running = await addRun(inputs[1]);
+    let allowed = true;
     const settleSaves = vi
       .spyOn(completionAdmission, "waitForSubagentHistorySaves")
       .mockImplementationOnce(async () => {
@@ -2148,13 +2152,25 @@ describe("killSubagentRunAdmin", () => {
             outcome: { status: "ok" },
           },
         }));
+        allowed = keepsAccess;
       });
     onTestFinished(() => settleSaves.mockRestore());
-    const result = await killSessionSubagentRuns({
+    const stopping = killSessionSubagentRuns({
       cfg: cfgWithSessionStore(storePath),
       sessionKey: waiting.requesterSessionKey,
       agentId: "main",
+      assertCurrent: () => {
+        if (!allowed) {
+          throw new Error("Stop lost its access");
+        }
+      },
     });
+    if (!keepsAccess) {
+      await expect(stopping).rejects.toThrow("Stop lost its access");
+      expect(subagentRuns.get(running.runId)?.delivery?.status).toBe("pending");
+      return;
+    }
+    const result = await stopping;
     expect(result).toMatchObject({ status: "ok", killed: 0, unaddedResults: 2 });
     expect(subagentRuns.get(running.runId)).toMatchObject({
       delivery: { status: "not_required" },

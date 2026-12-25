@@ -634,6 +634,7 @@ async function killSelectedSubagentRuns(params: SelectedKill) {
       const next = await killSubagentRunsOnce(
         {
           cfg: params.cfg,
+          assertCurrent: params.assertCurrent,
           includeInteractive: params.includeInteractive,
           exactRunSelection: params.exactRunSelection,
           suppressTaskDelivery: true,
