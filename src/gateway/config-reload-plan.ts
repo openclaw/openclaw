@@ -569,10 +569,10 @@ export function resolvePluginInstallReloadMetadata(prevConfig: unknown, nextConf
   return { noopPaths, forceChangedPaths };
 }
 
-function extractAccountIdFromPath(channel: ChannelId, path: string): string | null {
+function extractAccountIdsFromPath(channel: ChannelId, path: string): string[] {
   const prefix = `channels.${channel}.accounts.`;
   const id = path.startsWith(prefix) ? path.slice(prefix.length).split(".", 1)[0] : undefined;
-  return id && id !== DEFAULT_ACCOUNT_ID ? id : null;
+  return id && id !== DEFAULT_ACCOUNT_ID ? [id] : [];
 }
 
 function resolveChangedAccountIds(params: {
@@ -715,16 +715,17 @@ export function buildGatewayReloadPlan(
       }
     }
     for (const plugin of rule?.channels ?? []) {
-      const accountId = rule?.accountScoped ? extractAccountIdFromPath(plugin.id, path) : null;
-      let accountIds = accountId ? [accountId] : [];
-      if (accountId && options.candidateConfig) {
-        accountIds = resolveChangedAccountIds({
-          plugin,
-          path,
-          config: options.candidateConfig,
-          compareConfig: options.candidateCompareConfig ?? options.candidateConfig,
-          previousCompareConfig: options.previousCompareConfig ?? options.previousConfig,
-        });
+      let accountIds: string[] = [];
+      if (rule?.accountScoped) {
+        accountIds = options.candidateConfig
+          ? resolveChangedAccountIds({
+              plugin,
+              path,
+              config: options.candidateConfig,
+              compareConfig: options.candidateCompareConfig ?? options.candidateConfig,
+              previousCompareConfig: options.previousCompareConfig ?? options.previousConfig,
+            })
+          : extractAccountIdsFromPath(plugin.id, path);
       }
       if (accountIds.length === 0) {
         plan.restartChannels.add(plugin.id);

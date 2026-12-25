@@ -590,6 +590,17 @@ describe("buildGatewayReloadPlan", () => {
   });
 
   it.each([
+    ["alpha", ["alpha"]],
+    ["default", []],
+  ])("plans accounts.%s without a config as %s", (account, accounts) => {
+    const plan = buildGatewayReloadPlan([`channels.mattermost.accounts.${account}.botToken`]);
+    expect(plan.restartChannels).toEqual(new Set(accounts.length ? [] : ["mattermost"]));
+    expect(plan.restartChannelAccounts).toEqual(
+      new Map(accounts.length ? [["mattermost", new Set(accounts)]] : []),
+    );
+  });
+
+  it.each([
     { saved: ["My Team", "ops"], edited: ["My Team"], accounts: ["My Team"], rawIds: true },
     { saved: ["My Team", "ops"], edited: ["My Team"], accounts: ["my-team"] },
     { saved: ["ops", "ops.EU"], edited: ["ops"], accounts: ["ops"] },
@@ -601,6 +612,8 @@ describe("buildGatewayReloadPlan", () => {
     { saved: ["ops", "ops.EU"], edited: ["ops"], removed: "ops.EU", accounts: [] },
     { saved: ["My Team", "my-team"], removed: "My Team", accounts: [], rawIds: true },
     { saved: ["Default", "ops"], edited: ["Default"], accounts: [] },
+    { saved: ["default.EU", "ops"], edited: ["default.EU"], accounts: ["default-eu"] },
+    { saved: ["default", "default.EU"], edited: ["default"], accounts: [] },
   ])(
     "restarts $accounts of $saved (edited: $edited, removed: $removed, same value: $setting)",
     ({ saved, edited = [], removed, setting, accounts, rawIds }) => {
