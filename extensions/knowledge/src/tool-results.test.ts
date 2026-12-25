@@ -810,7 +810,10 @@ it.each(["decision", "event"] as const)(
       kind === "event",
     );
     const [hit] = (await s.tool("knowledge_grep", { query: "option B", kind: "claim" })).hits;
-    const quote = (await s.detail(hit.id)).body;
+    const { record: target } = await s.tool("knowledge_record", { id: hit.id, offset: 0 });
+    const quote = target.text;
+    expect(target.hash).toBe(s.claim.hash);
+    expect(quote).toBe("Alex chose option B. <!-- project: path:/tmp/garden -->");
     const confirmed = "I approved option C instead of option B.";
     const lesson = { kind, text: "The team chose option C.", subject: "Garden Pilot" };
     s.context.toolBindings = {
@@ -846,9 +849,16 @@ it.each(["decision", "event"] as const)(
         occurred_at: "2026-09-23",
       });
     }
-    for (const scenario of ["requirements", "reordered", "shared"] as const) {
+    for (const scenario of [
+      "requirements",
+      "reordered",
+      "shared",
+      "hints",
+      "saved-hints",
+    ] as const) {
       const originals = [];
       const links: string[] = [s.project.id, s.person.id];
+      const hinted = scenario === "hints" || scenario === "saved-hints";
       const text = "The team chose the " + scenario + " plan.";
       for (const index of [0, 1]) {
         const ordered = index && scenario !== "requirements" ? links.toReversed() : links;
@@ -863,9 +873,21 @@ it.each(["decision", "event"] as const)(
                 ? { subject_hint: "Garden plan" }
                 : {}
               : { dependencies: ordered }),
+            ...(hinted ? { subject_hint: index ? "Exit signs" : "Entrance signs" } : {}),
           }),
         );
       }
+      const existing =
+        scenario === "saved-hints"
+          ? await s.saveClaim({
+              title: "Entrance signs outcome",
+              body: text,
+              claim_kind: kind,
+              entities: links,
+              dependencies: links,
+              subject_hint: "Entrance signs",
+            })
+          : undefined;
       const hits = (await s.tool("knowledge_grep", { query: "option B", kind: "claim" })).hits;
       const grouped = await s.tool("knowledge_finish_conversation", {
         sessionKey: "agent:main:" + scenario,
@@ -873,7 +895,7 @@ it.each(["decision", "event"] as const)(
         lessons: originals.map((original, index) => ({
           kind,
           text,
-          subject: index && scenario !== "shared" ? "Alex Rivera" : "Garden Pilot",
+          subject: index && scenario !== "shared" && !hinted ? "Alex Rivera" : "Garden Pilot",
           excerpt: "I approved the " + scenario + " plan instead of option B.",
           replaces: [
             {
@@ -886,7 +908,7 @@ it.each(["decision", "event"] as const)(
       });
       expect(
         grouped.items.filter((item: { key: string }) => item.key !== "checkpoint"),
-      ).toHaveLength(scenario === "requirements" ? 2 : 1);
+      ).toHaveLength(scenario === "requirements" || scenario === "hints" ? 2 : 1);
       for (const [index, original] of originals.entries()) {
         const retired = await s.detail(original.id);
         expect(retired.lifecycle).toBe("superseded");
@@ -894,8 +916,21 @@ it.each(["decision", "event"] as const)(
         expect(successor.body).toBe(text);
         expect(successor.metadata.entities.toSorted()).toEqual(links.toSorted());
         expect(successor.metadata.subject_hint).toBe(
-          scenario === "requirements" && index ? "Garden plan" : undefined,
+          hinted
+            ? index
+              ? "Exit signs"
+              : "Entrance signs"
+            : scenario === "requirements" && index
+              ? "Garden plan"
+              : undefined,
         );
+        if (existing) {
+          if (index) {
+            expect(successor.id).not.toBe(existing.id);
+          } else {
+            expect(successor.id).toBe(existing.id);
+          }
+        }
         if (scenario !== "requirements") {
           expect(successor.metadata.dependencies.toSorted()).toEqual(links.toSorted());
         }
@@ -1104,6 +1139,12 @@ it("keeps a promise linked through owner merging, rescheduling and delivery", as
     "missing dependency links",
   );
   expect((await s.detail(singleSubject.id)).lifecycle).toBe("active");
+  const otherHint = await s.saveClaim({
+    ...outcome,
+    title: "Another drawings delivered",
+    dependencies: [s.meeting.id],
+    subject_hint: "Another delivery",
+  });
   const missingHint = await s.saveClaim({
     ...outcome,
     title: "A drawings delivered",
@@ -1122,6 +1163,7 @@ it("keeps a promise linked through owner merging, rescheduling and delivery", as
   expect((await s.detail(completeOutcome.id)).metadata.dependencies).toEqual([s.meeting.id]);
   expect((await s.detail(completeOutcome.id)).metadata.subject_hint).toBe("Drawing delivery");
   expect((await s.detail(missingHint.id)).metadata.subject_hint).toBeUndefined();
+  expect((await s.detail(otherHint.id)).metadata.subject_hint).toBe("Another delivery");
 
   const otherOwner = await s.page("Bea Chen", "person");
   const assignments: { owner: string; dependencies: string[] }[] = [

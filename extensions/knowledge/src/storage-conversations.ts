@@ -499,7 +499,18 @@ export class StorageConversations extends StorageIngestion {
           }
         }
         const fallback = targets.some(({ n }) => !plan[n]!.duplicateOf)
-          ? planRemember(data, current, { items: input.lessons, attribution }, withdrawn)
+          ? planRemember(
+              data,
+              current,
+              {
+                items: input.lessons,
+                attribution,
+                fallbackHints: resolved.map(({ lesson, fields }) =>
+                  lesson.replaces?.length ? fields.subject_hint : undefined,
+                ),
+              },
+              withdrawn,
+            )
           : [];
         const destinations = plan.map((item, n) => {
           const group = item.sameAs ?? n;

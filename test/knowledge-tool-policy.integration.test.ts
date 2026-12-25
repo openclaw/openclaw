@@ -1978,9 +1978,14 @@ it("persists observed listing activity through the plugin-harness tool surface",
     await expect(fin(s1, [])).rejects.toThrow("No complete read");
   }
   await hist(s1, { offset: 1, limit: msgs.length - 1 });
-  await expect(fin(s1, [{ ...lesson, excerpt: "We chose glass for clarity." }])).rejects.toThrow(
-    /exact quote/,
-  );
+  await expect(
+    fin(s1, [
+      { ...lesson, excerpt: "We chose glass for clarity." },
+      { kind: "preference", text: preference, excerpt: preference },
+    ]),
+  ).rejects.toThrow(/exact quote/);
+  expect(await hits("grams")).toHaveLength(0);
+  expect(await plan(s1)).toEqual({ pending: [src], covered: [] });
   const target = { correctionRef: promise.correctionRef, quote: promiseText };
   await expect(fin(s1, [{ ...lesson, replaces: [target] }])).rejects.toThrow(/unrelated/);
   await expect(
