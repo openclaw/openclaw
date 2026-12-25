@@ -969,6 +969,36 @@ describe("active-memory plugin", () => {
     expectRecallContains(secondResult, "lemon pepper wings");
   });
 
+  it("reopens memory search after releasing it on a recall timeout", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    configureRecallTimeout(250);
+    const started = createDeferred<void>();
+    mockRun(async (params) => {
+      started.resolve();
+      return await waitForAbort(params.abortSignal);
+    });
+    const result = runPromptBuild(
+      { prompt: "what wings should i order?" },
+      { runId: "run-timeout-reopen", sessionKey: "agent:main:timeout-reopen" },
+    );
+    await started.promise;
+    hoisted.getActiveMemorySearchManager.mockClear();
+    await vi.advanceTimersByTimeAsync(250);
+    await expect(result).resolves.toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+
+    await vi.waitFor(() =>
+      expect(hoisted.getActiveMemorySearchManager).toHaveBeenCalledWith(
+        expect.objectContaining({ agentId: "main" }),
+      ),
+    );
+    const closed =
+      hoisted.closeActiveMemorySearchManager.mock.invocationCallOrder.at(-1) ?? Infinity;
+    expect(hoisted.getActiveMemorySearchManager.mock.invocationCallOrder.at(-1)).toBeGreaterThan(
+      closed,
+    );
+  });
+
   it("waits for timeout cleanup before replacing a recall in the same run", async () => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     configureRecallTimeout(250);

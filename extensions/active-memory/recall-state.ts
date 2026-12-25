@@ -1,7 +1,10 @@
 import crypto from "node:crypto";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import { closeActiveMemorySearchManager } from "openclaw/plugin-sdk/memory-host-search";
+import {
+  closeActiveMemorySearchManager,
+  getActiveMemorySearchManager,
+} from "openclaw/plugin-sdk/memory-host-search";
 import type {
   OpenClawPluginApi,
   OpenClawPluginToolContext,
@@ -79,6 +82,18 @@ export function scheduleMemorySearchCleanupAfterTimeout(
       void closeActiveMemorySearchManager({ cfg, agentId })
         .then(() => {
           api.logger.debug?.(`${logPrefix} released memory search managers after timeout`);
+          void getActiveMemorySearchManager({ cfg, agentId }).then(
+            ({ error }) => {
+              if (error) {
+                api.logger.warn?.(`${logPrefix} failed to reopen memory search: ${error}`);
+              }
+            },
+            (error: unknown) => {
+              api.logger.warn?.(
+                `${logPrefix} failed to reopen memory search: ${toSingleLineErrorMessage(error)}`,
+              );
+            },
+          );
         })
         .catch((error: unknown) => {
           const message = toSingleLineErrorMessage(error);

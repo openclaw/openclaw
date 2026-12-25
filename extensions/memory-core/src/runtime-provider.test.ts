@@ -17,12 +17,10 @@ const getMemorySearchManagerMock = vi.hoisted(() =>
 );
 const filterMemorySearchHitsBySessionVisibilityMock = vi.hoisted(() => vi.fn());
 const configureMemoryCoreStateMock = vi.hoisted(() => vi.fn());
-const liveIndexingAgents = vi.hoisted(() => new Set<string>());
-const closeMemorySearchManagerMock = vi.hoisted(() => vi.fn(async () => {}));
 
 vi.mock("./memory/index.js", () => ({
   closeAllMemorySearchManagers: vi.fn(async () => {}),
-  closeMemorySearchManager: closeMemorySearchManagerMock,
+  closeMemorySearchManager: vi.fn(async () => {}),
   getMemorySearchManager: getMemorySearchManagerMock,
 }));
 
@@ -33,11 +31,6 @@ vi.mock("./session-search-visibility.js", () => ({
 vi.mock("./memory-core-state.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./memory-core-state.js")>()),
   configureMemoryCoreState: configureMemoryCoreStateMock,
-}));
-
-vi.mock("./memory/lifecycle.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./memory/lifecycle.js")>()),
-  isMemoryIndexingLive: (agentId: string) => liveIndexingAgents.has(agentId),
 }));
 
 import { runInMemoryTestBackgroundContext } from "./memory/background-context.test-support.js";
@@ -122,25 +115,6 @@ describe("memoryRuntime", () => {
     });
 
     expect(configureMemoryCoreStateMock).toHaveBeenCalledWith(openKeyedStore);
-  });
-
-  it("reopens chat indexing after closing the managers of an agent whose index is live", async () => {
-    const cfg = {} as OpenClawConfig;
-    liveIndexingAgents.add("main");
-    getMemorySearchManagerMock.mockClear();
-
-    await memoryRuntime.closeMemorySearchManager({ cfg, agentId: "Main" });
-    await memoryRuntime.closeMemorySearchManager({ cfg, agentId: "other" });
-
-    expect(closeMemorySearchManagerMock).toHaveBeenCalledTimes(2);
-    await vi.waitFor(() =>
-      expect(getMemorySearchManagerMock).toHaveBeenCalledWith({
-        cfg,
-        agentId: "main",
-        runInBackgroundContext: runInMemoryTestBackgroundContext,
-      }),
-    );
-    expect(getMemorySearchManagerMock).toHaveBeenCalledTimes(1);
   });
 
   it("delegates raw-hit authorization to the canonical session visibility filter", async () => {

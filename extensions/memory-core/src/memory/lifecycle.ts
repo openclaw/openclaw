@@ -33,10 +33,6 @@ export function markMemoryIndexingLive(agentId: string): void {
   liveIndexing.add(agentId);
 }
 
-export function isMemoryIndexingLive(agentId: string): boolean {
-  return liveIndexing.has(agentId);
-}
-
 export function retainMemoryIndexingAgents(configuredAgentIds: readonly string[]): string[] {
   const configured = new Set(configuredAgentIds);
   for (const agentId of liveIndexing) {
