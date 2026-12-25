@@ -223,12 +223,18 @@ function captureInputs(state: ChatHistoryHost, fallbackRevision?: number) {
           view?.page === request.accepted.page &&
           view.queuedInputs === request.accepted.queuedInputs));
   };
+  const current = snapshot();
   let issued: ReturnType<typeof snapshot> = () => false;
   return {
     view,
     request,
-    fallbackRevision,
-    current: snapshot(),
+    current,
+    ownsFallback: () =>
+      view?.ownOnly &&
+      view.revision === fallbackRevision &&
+      !view.request &&
+      !view.dismissing?.size &&
+      current(),
     issue: () => {
       issued = snapshot(true);
     },
@@ -580,7 +586,7 @@ export async function hydrateChatHistory(
       dispatchedAt !== undefined &&
       inputSnapshot.view &&
       inputSnapshot.view.revision > dispatchedAt &&
-      inputSnapshot.view.revision !== inputSnapshot.fallbackRevision &&
+      !inputSnapshot.ownsFallback() &&
       !inputSnapshot.issued();
     if (previousSessionId === nextSessionId && (!inputSnapshot.current() || newerInputs)) {
       const { preparePartialInputs } =
@@ -930,7 +936,12 @@ export async function hydrateChatHistory(
             } else if (page && !requiredReset) {
               const { view } = inputSnapshot;
               const hasRows = page.pendingInputs?.items.length;
-              if (hasRows || page.inputReceipts?.length) {
+              if (page.pendingInputs && inputSnapshot.ownsFallback()) {
+                applyChatPendingInputs(state, page.pendingInputs, {
+                  receipts: page.inputReceipts,
+                  queriedRunIds: inputRunIds,
+                });
+              } else if (hasRows || page.inputReceipts?.length) {
                 if (
                   hasRows ||
                   view?.request ||
