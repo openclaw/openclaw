@@ -67,7 +67,7 @@
     "@vitest/browser": "5.1.2",
     "@vitest/browser-playwright": "5.1.2",
     "fake-indexeddb": "6.2.8",
-    "jsdom": "30.1.3",
+    "jsdom": "31.0.1",
     "libdeflate": "0.1.0",
     "openclaw": "workspace:*",
     "pako": "3.0.3",

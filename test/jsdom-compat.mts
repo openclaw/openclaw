@@ -80,7 +80,6 @@ function bindings() {
       value: Document,
     ): {
       _lastFocusedElement: object | null;
-      _clearDOMSelector(): void;
     };
   } = require("jsdom/lib/generated/idl/Document.js");
   return { utils, eventTarget, blob, formData, registry, document };
@@ -90,10 +89,9 @@ export function clearJsdomViewportFocus(document: Document): void {
   const impl = bindings().document.convert(globalThis, document);
   // oxlint-disable-next-line eslint/no-underscore-dangle -- jsdom owns this implementation member name.
   if (impl._lastFocusedElement === impl) {
+    // The jsdom 31 setter invalidates selector state when focus changes.
     // oxlint-disable-next-line eslint/no-underscore-dangle -- jsdom owns this implementation member name.
     impl._lastFocusedElement = null;
-    // oxlint-disable-next-line eslint/no-underscore-dangle -- jsdom owns this implementation member name.
-    impl._clearDOMSelector();
   }
 }
 
