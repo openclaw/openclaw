@@ -243,7 +243,7 @@ See Anthropic's [adaptive thinking](https://platform.claude.com/docs/en/build-wi
 - **Forced tools:** Opus and Sonnet 5.5/5.6 and Fable 5.1 reject forced calls; OpenClaw sends `auto` instead. Say in the prompt when a particular tool must run.
 - **Progress updates:** Opus and Sonnet 5.5/5.6, Fable, and Mythos send [short notes between tool calls](https://platform.claude.com/docs/en/build-with-claude/thinking#progress-updates), shown as normal replies.
 - **Continuity:** Fable and Opus or Sonnet 5.5/5.6 bind thinking to the exact conversation. Changing model, `/think` level, provider, transport, or account, or compacting, drops earlier thinking. Switching back cannot restore it. See [Session prefix stability](/reference/prompt-caching#session-prefix-stability).
-- **Pruning:** with `contextPruning.mode: "cache-ttl"`, direct API-key requests use [server-side tool-result clearing](/concepts/session-pruning#direct-anthropic-api-key-requests), which keeps thinking.
+- **Pruning:** with `contextPruning.mode: "cache-ttl"`, direct API-key requests keep tool results until compaction. [Server-side tool-result clearing](/concepts/session-pruning#direct-anthropic-api-key-requests) is optional.
 
 ## Live model discovery
 
