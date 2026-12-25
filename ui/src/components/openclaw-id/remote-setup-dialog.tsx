@@ -26,6 +26,7 @@ import {
 import type { OpenClawIdSignedIn, OpenClawIdStatusResult } from "../../lib/openclaw-id/types.ts";
 import { openClawIdErrorCode } from "../../lib/openclaw-id/ui-error.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { listen } from "../../lib/reactive/listener.ts";
 import { showToast } from "../../lib/toast.ts";
 import { hasPausedAutomations } from "../automation-reset-review.tsx";
 import { showConfirmDialog } from "../confirm-dialog.ts";
@@ -831,6 +832,14 @@ export function showRemoteSetupDialog(options: Options) {
           }
         }
       };
+      const update = () => {
+        if (step() === "people") {
+          void updatePeople();
+        }
+        if (step() === "progress" && !running) {
+          void run(refresh);
+        }
+      };
       onSettled(() => {
         const stop = gateway.subscribe(() => {
           if (!current()) {
@@ -841,22 +850,22 @@ export function showRemoteSetupDialog(options: Options) {
           if (asNullableRecord(payload)?.activityOnly === true) {
             return;
           }
-          if (event !== "openclawId.people.changed") {
-            return;
-          }
-          if (step() === "people") {
-            void updatePeople();
-          }
-          if (step() === "progress" && !running) {
-            void run(refresh);
+          if (event === "openclawId.people.changed") {
+            update();
           }
         };
         const events = gateway.subscribeEvents(onEvent);
+        const stopFocus = listen(window, "focus", () => {
+          if (!local()) {
+            update();
+          }
+        });
         void run(() => reconcile(options.status, options.interrupted));
         return () => {
           dialogLifetime.abort();
           stop();
           events();
+          stopFocus();
         };
       });
       const stage = () => {

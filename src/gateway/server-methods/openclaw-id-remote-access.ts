@@ -40,7 +40,7 @@ export function resolveRemoteAccessSetupRoute(
 }
 
 export async function prepareRemoteAccessSetup(
-  opts: Pick<GatewayRequestHandlerOptions, "client" | "context" | "signal">,
+  opts: GatewayRequestHandlerOptions,
 ): Promise<RemoteAccessSetup | AuthorityRefusal> {
   const route = resolveRemoteAccessSetupRoute(opts.client);
   if (route === "local") {

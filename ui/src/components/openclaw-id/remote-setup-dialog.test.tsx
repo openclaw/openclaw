@@ -265,6 +265,10 @@ function open(
       people = value;
       h.emitEvent("openclawId.people.changed", {});
     },
+    returnWith: (value: setup.FormerPeople) => {
+      people = value;
+      window.dispatchEvent(new Event("focus"));
+    },
     pendingDevice: (value: unknown) => {
       pending = value;
       h.emitEvent("openclawId.people.changed", {});
@@ -1318,12 +1322,13 @@ it("sends a remote admin to the claw's address instead of offering approvals", a
     accountSignIn: "device",
     remoteAccessSetup: "personal_admin",
   } as const;
-  const { request } = open(remote, remote, {
+  const people: setup.FormerPeople = {
     ownerDevices: [{ label: "Phone", state: "waiting" }],
     members: [{ label: "Sam", role: "reader", accountId: "sam", state: "not_invited" }],
     nodes: [{ name: "Studio", state: "waiting" }],
     pendingInvites: 0,
-  });
+  };
+  const { request, returnWith } = open(remote, remote, people);
   await shows("To approve people, the claw’s owner connects with their recovery kit.");
   const link = [...document.querySelectorAll("a")].find(
     (item) => item.textContent === "Open your address",
@@ -1336,6 +1341,9 @@ it("sends a remote admin to the claw's address instead of offering approvals", a
   const methods = request.mock.calls.map(([method]) => method);
   expect(methods).not.toContain("openclawId.membership");
   expect(methods).not.toContain("openclawId.enrollment.pending");
+  expect(document.body.textContent).not.toContain("Reconnected");
+  returnWith({ ...people, ownerDevices: [{ label: "Phone", state: "reconnected" }] });
+  await shows("Reconnected");
 });
 
 it.each([

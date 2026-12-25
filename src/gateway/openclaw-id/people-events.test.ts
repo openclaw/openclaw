@@ -20,7 +20,6 @@ import { retireSessionControllerInput } from "../../sessions/session-controller.
 import { registerRpcSource } from "../../sessions/session-controller.rpc-sources.js";
 import { markReplyOperationExecutionStarted } from "../../sessions/session-controller.state.js";
 import { createDeferredCore } from "../../shared/deferred.js";
-import type { GatewayRequestContext } from "../server-methods/types.js";
 import { GatewayClientRegistry } from "../server/client-registry.js";
 import type { GatewayWsClient } from "../server/ws-types.js";
 import { applyMailboxMessage } from "./mailbox-reader.js";
@@ -50,7 +49,6 @@ async function fixture() {
   const events = startOpenClawIdPeopleEvents({
     clients,
     service,
-    context: {} as GatewayRequestContext,
     broadcastToConnIds: broadcast,
     log,
   });
