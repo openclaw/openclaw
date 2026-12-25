@@ -250,3 +250,40 @@ it("keeps the context handoff record on the reply accepted after a revision", as
     expect.soft(restarted[0]).toContain("[OpenClaw context handoff]");
   });
 }, 60_000);
+
+it.each([
+  {
+    name: "a quiet parent settle wake keeps its silent end without a revision pass",
+    params: {
+      prompt: "Subagent results are in.",
+      inputProvenance: { kind: "inter_session" as const, sourceTool: "subagent_settle" },
+    },
+    prompts: 1,
+    visible: false,
+  },
+  {
+    name: "a user turn with the same reply still runs the revision pass",
+    params: {},
+    prompts: 2,
+    visible: true,
+  },
+])(
+  "$name",
+  async (testCase) => {
+    await withFinalizeRun("Work finished.\nNO_REPLY", async (finalize) => {
+      const result = await finalize.run(testCase.params);
+
+      const [prompts] = await finalize.peerPrompts();
+      assert(prompts);
+      expect.soft(finalize.revise).toHaveBeenCalled();
+      expect.soft(prompts).toHaveLength(testCase.prompts);
+      expect.soft(finalize.agentEnd).toHaveBeenCalledTimes(1);
+      expect.soft(await finalize.assistantRows()).toHaveLength(1);
+      const texts = (result.payloads ?? []).map((payload) => payload.text).filter(Boolean);
+      expect
+        .soft(texts)
+        .toEqual(testCase.visible ? [expect.stringContaining("Work finished.")] : []);
+    });
+  },
+  60_000,
+);

@@ -2287,9 +2287,16 @@ export async function runAcpHarnessAttempt(params: {
         }
         return run < 0;
       });
+      const quietSettleWake =
+        input.inputProvenance?.kind === "inter_session" &&
+        input.inputProvenance.sourceTool === "subagent_settle" &&
+        !isSubagentSessionKey(sessionKey) &&
+        input.terminalReplyExpectation === "optional" &&
+        isSilentReplyText(answer.trimEnd().split("\n").at(-1));
       if (finalizeOutcome.action !== "revise") {
         finalPresentation = finalizeOutcome.finalPresentation;
       } else if (
+        !quietSettleWake &&
         !toolFacts?.didSendViaMessagingTool &&
         !toolFacts?.acceptedSessionSpawns.length &&
         !toolFacts?.successfulCronAdds &&
