@@ -88,7 +88,7 @@ type WorkspacePreparation = Parameters<typeof migrateSharedWorkspaceFiles>[0] & 
 async function protectSandboxWorkspaceRoots(
   params: Omit<
     Parameters<typeof prepareSharedWorkspaceFilesProtection>[0],
-    "rootDir" | "workspaceDir" | "canonicalProtectedPaths" | "privateRoots"
+    "rootDir" | "workspaceDir" | "readProtectedPaths"
   > & {
     configurations: SandboxConfig[];
     config?: OpenClawConfig;
@@ -96,29 +96,41 @@ async function protectSandboxWorkspaceRoots(
     limit?: number;
   },
 ) {
-  const privateRoots = new Set<string>();
-  const recordedPaths = params.workspaces.flatMap(({ sessionKey, workspaceDir }) => {
-    if (!workspaceDir) {
-      return [];
+  let protectedWorkspacePaths:
+    | { canonicalProtectedPaths: string[]; privateRoots: ReadonlySet<string> }
+    | undefined;
+  const readProtectedPaths = () => {
+    if (protectedWorkspacePaths) {
+      return protectedWorkspacePaths;
     }
-    const canonical = resolveSandboxHostPathViaExistingAncestor(workspaceDir);
-    if (sessionKey !== "shared") {
-      privateRoots.add(canonical);
-    }
-    return [canonical];
-  });
-  const configuredPaths = params.config
-    ? listAgentIds(params.config).flatMap((agentId) => [
-        resolveAgentWorkspaceDir(params.config!, agentId),
-        sharedWorkspaceRepair(resolveSandboxConfigForAgent(params.config, agentId)).rootDir,
-      ])
-    : [];
-  const canonicalProtectedPaths = [
-    ...new Set([
-      ...recordedPaths,
-      ...configuredPaths.map(resolveSandboxHostPathViaExistingAncestor),
-    ]),
-  ];
+    const privateRoots = new Set<string>();
+    const recordedPaths = params.workspaces.flatMap(({ sessionKey, workspaceDir }) => {
+      if (!workspaceDir) {
+        return [];
+      }
+      const canonical = resolveSandboxHostPathViaExistingAncestor(workspaceDir);
+      if (sessionKey !== "shared") {
+        privateRoots.add(canonical);
+      }
+      return [canonical];
+    });
+    const configuredPaths = params.config
+      ? listAgentIds(params.config).flatMap((agentId) => [
+          resolveAgentWorkspaceDir(params.config!, agentId),
+          sharedWorkspaceRepair(resolveSandboxConfigForAgent(params.config, agentId)).rootDir,
+        ])
+      : [];
+    protectedWorkspacePaths = {
+      canonicalProtectedPaths: [
+        ...new Set([
+          ...recordedPaths,
+          ...configuredPaths.map(resolveSandboxHostPathViaExistingAncestor),
+        ]),
+      ],
+      privateRoots,
+    };
+    return protectedWorkspacePaths;
+  };
   const roots = new Map(
     params.configurations.map((cfg) => {
       const repair = sharedWorkspaceRepair(cfg);
@@ -131,8 +143,7 @@ async function protectSandboxWorkspaceRoots(
       const protect = await prepareSharedWorkspaceFilesProtection({
         ...params,
         ...repair,
-        canonicalProtectedPaths,
-        privateRoots,
+        readProtectedPaths,
       });
       if (!protect) {
         continue;
