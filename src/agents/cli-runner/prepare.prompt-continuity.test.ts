@@ -4,6 +4,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
+import type { HookRunner } from "../../plugins/hooks.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import {
   createOperationalRunInstanceRef,
@@ -65,7 +66,9 @@ function installAuthorizedHook(prependContext: string) {
   const hookRunner = {
     hasHooks: vi.fn((hookName: string) => hookName === "before_prompt_build"),
     runBeforePromptBuild: vi.fn(async () => undefined),
-    runAuthorizedPromptBuild: vi.fn(async () => ({ prependContext })),
+    runAuthorizedPromptBuild: vi.fn<HookRunner["runAuthorizedPromptBuild"]>(async () => ({
+      prependContext,
+    })),
   };
   vi.mocked(getGlobalHookRunner).mockReturnValue(hookRunner as never);
   return hookRunner;
@@ -114,7 +117,7 @@ it("applies turn-authorized prompt enrichment after CLI tool preparation", async
   );
 });
 
-it("passes the Claude CLI cache epoch to both prompt build hooks", async () => {
+it("passes the Claude CLI cache epoch only to the ordinary prompt build hook", async () => {
   const hookRunner = installAuthorizedHook("authorized memory context");
 
   await prepareAuthorized({
@@ -129,18 +132,14 @@ it("passes the Claude CLI cache epoch to both prompt build hooks", async () => {
     },
   });
 
-  const event = expect.objectContaining({
-    promptCacheEpoch: "claude-cli:lifecycle-rev:2:trim-rev",
-  });
   expect(hookRunner.runBeforePromptBuild).toHaveBeenCalledWith(
-    event,
+    expect.objectContaining({ promptCacheEpoch: "claude-cli:lifecycle-rev:2:trim-rev" }),
     expect.any(Object),
     expect.any(Object),
   );
-  expect(hookRunner.runAuthorizedPromptBuild).toHaveBeenCalledWith(
-    event,
-    expect.any(Object),
-    expect.any(Object),
+  expect(hookRunner.runAuthorizedPromptBuild).toHaveBeenCalledOnce();
+  expect(hookRunner.runAuthorizedPromptBuild.mock.calls[0]?.[0]).not.toHaveProperty(
+    "promptCacheEpoch",
   );
 });
 

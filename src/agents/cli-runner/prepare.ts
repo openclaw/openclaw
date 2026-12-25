@@ -1626,7 +1626,6 @@ async function prepareCliRunContextWithinReadFence(
       admitted: historyParams,
       toolAuthorityFingerprint,
       hookCtx: promptBuildHookContext,
-      promptCacheEpoch,
       projectMemoryBudget,
       messages: async () =>
         (openClawHistoryMessages ??= await loadCliSessionHistoryMessages(params)),

@@ -87,7 +87,6 @@ export async function runCliAuthorizedPromptBuild(params: {
   admitted: Awaited<ReturnType<typeof admitCliRunParams>>;
   toolAuthorityFingerprint: string | undefined;
   hookCtx: PluginHookAgentContext;
-  promptCacheEpoch?: string;
   projectMemoryBudget?: ProjectMemoryBudget;
   messages: () => Promise<unknown[]>;
   activeToolNames: readonly string[];
@@ -119,7 +118,6 @@ export async function runCliAuthorizedPromptBuild(params: {
       {
         prompt: admitted.prompt,
         messages,
-        ...(params.promptCacheEpoch ? { promptCacheEpoch: params.promptCacheEpoch } : {}),
         continuity: {
           state: invalidatedReason ? "invalidated" : params.nativeSessionId ? "resumed" : "fresh",
           ...(invalidatedReason ? { invalidatedReason } : {}),
