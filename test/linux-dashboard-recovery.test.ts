@@ -17,8 +17,7 @@ const settle = (pending: Promise<unknown>) => pending.then(yieldToDashboard);
 
 function fakeElement() {
   const classes = new Set(["hidden"]);
-  const listeners = new Map<string, (event: { preventDefault(): void }) => unknown>();
-  const children: { click(): unknown }[] = [];
+  const listeners = new Map<string, () => unknown>();
   return {
     className: "",
     classList: {
@@ -31,26 +30,17 @@ function fakeElement() {
     disabled: false,
     textContent: "",
     value: "stable",
-    addEventListener(event: string, listener: (event: { preventDefault(): void }) => unknown) {
+    addEventListener(event: string, listener: () => unknown) {
       listeners.set(event, listener);
     },
     click() {
-      return this.dispatch("click");
-    },
-    dispatch(event: string) {
-      const listener = listeners.get(event);
+      const listener = listeners.get("click");
       assert.ok(listener);
-      return listener({ preventDefault() {} });
+      return listener();
     },
-    children,
-    focus() {},
-    append(...nodes: typeof children) {
-      children.push(...nodes);
-    },
+    append() {},
     removeAttribute() {},
-    replaceChildren() {
-      children.length = 0;
-    },
+    replaceChildren() {},
     setAttribute() {},
   };
 }
@@ -119,29 +109,54 @@ async function mountDashboard(
 }
 
 test.each(["", "?mode=connectionSettings"])(
-  "nearby Gateway selection fills the remote form until submitted (%s)",
+  "nearby Gateway selection clears URL errors and waits for explicit submit (%s)",
   async (search) => {
-    const h = await mountDashboard(search, undefined, undefined, async (command) => {
+    const { JSDOM } = await import("jsdom");
+    const html = readFileSync(new URL("../apps/linux/ui/index.html", import.meta.url), "utf8");
+    const { window } = new JSDOM(html, { url: `https://desktop.example/${search}` });
+    const { document } = window;
+    const connections: { command: string; args?: Payload }[] = [];
+    async function invoke(command: string, args?: Payload) {
       if (command === "discover_gateways") {
         return [{ name: "Office", host: "office.example.", port: 18789, tls: true }];
       }
+      if (command === "connect_remote_gateway" || command === "connect_discovered_gateway") {
+        connections.push({ command, args });
+      }
       return { phase: "unconfigured", setupError: "Local setup unavailable" };
-    });
-    if (!search) {
-      h.click("#connection-remote");
     }
-    h.element("#remote-port").value = "18789";
-    const [card] = h.element("#gateway-list").children;
-    assert.ok(card);
-    card.click();
-    assert.equal(h.element("#remote-url").value, "https://office.example:18789");
-    assert.equal(h.called("connect_remote_gateway"), false);
-    assert.equal(h.called("connect_discovered_gateway"), false);
-
-    h.element("#remote-details").dispatch("submit");
-    const connections = h.callsFor("connect_remote_gateway");
-    assert.equal(connections.length, 1);
-    assert.equal(connections[0]?.args?.url, "https://office.example:18789");
+    try {
+      Object.assign(window, { __TAURI__: { core: { invoke }, event: { listen: async () => {} } } });
+      await vm.runInNewContext(`(async () => { ${dashboardSource} })()`, {
+        document,
+        URLSearchParams,
+        window,
+      });
+      if (!search) {
+        document.getElementById("connection-remote")?.click();
+      }
+      const url = document.querySelector<HTMLInputElement>("#remote-url");
+      const submit = document.getElementById("remote-connect");
+      const card = document.querySelector<HTMLButtonElement>(".gateway-card");
+      assert.ok(url && submit && card);
+      submit.click();
+      assert.equal(url.getAttribute("aria-invalid"), "true");
+      card.focus();
+      card.click();
+      assert.equal(url.hasAttribute("aria-invalid"), false);
+      assert.equal(document.activeElement === url, true);
+      assert.equal(url.value, "https://office.example:18789");
+      assert.equal(connections.length, 0);
+      url.value = "https://edited.example:18789";
+      url.dispatchEvent(new window.Event("input"));
+      assert.equal(connections.length, 0);
+      submit.click();
+      assert.equal(connections.length, 1);
+      assert.equal(connections[0]?.command, "connect_remote_gateway");
+      assert.equal(connections[0]?.args?.url, url.value);
+    } finally {
+      window.close();
+    }
   },
 );
 

@@ -258,6 +258,7 @@ function renderGateways(gateways) {
         const urlHost = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
         selectRemoteTransport("direct");
         elements.remoteUrl.value = `${gateway.tls ? "https" : "http"}://${urlHost}:${gateway.port}`;
+        elements.remoteUrl.removeAttribute("aria-invalid");
         elements.remoteUrl.focus();
         return;
       }
