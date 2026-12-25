@@ -3,6 +3,13 @@ import { isBlockedObjectKey } from "../infra/prototype-keys.js";
 import { parseConfigPathArrayIndex } from "../shared/path-array-index.js";
 import type { ConfigUiHints } from "./schema.hints.js";
 import {
+  createLookupVariantReader,
+  createLookupRefReader,
+  followLookupRef,
+  keepLookupRefs,
+  type LookupRefReader,
+} from "./schema.lookup-refs.js";
+import {
   asSchemaObject,
   findWildcardHintMatch,
   schemaHasChildren,
@@ -85,14 +92,10 @@ function resolveItemsSchema(schema: JsonSchemaObject, index?: number): JsonSchem
   return schema.items && typeof schema.items === "object" ? schema.items : null;
 }
 
-export function resolveLookupChildSchema(
+function resolveDeclaredLookupChild(
   schema: JsonSchemaObject,
   segment: string,
-): JsonSchemaObject | null {
-  if (isBlockedObjectKey(segment)) {
-    return null;
-  }
-
+): JsonSchemaObject | null | undefined {
   const properties = schema.properties;
   if (properties && Object.hasOwn(properties, segment)) {
     return asSchemaObject(properties[segment]);
@@ -109,8 +112,20 @@ export function resolveLookupChildSchema(
 
   const itemIndex = parseConfigPathArrayIndex(segment);
   const items = resolveItemsSchema(schema, itemIndex);
-  if ((segment === "*" || itemIndex !== undefined) && items) {
-    return items;
+  return (segment === "*" || itemIndex !== undefined) && items ? items : undefined;
+}
+
+export function resolveLookupChildSchema(
+  schema: JsonSchemaObject,
+  segment: string,
+): JsonSchemaObject | null {
+  if (isBlockedObjectKey(segment)) {
+    return null;
+  }
+
+  const declared = resolveDeclaredLookupChild(schema, segment);
+  if (declared !== undefined) {
+    return declared;
   }
 
   for (const key of LOOKUP_SCHEMA_COMPOSITION_KEYS) {
@@ -146,6 +161,79 @@ function resolveLookupSchema(
     current = resolveLookupChildSchema(current, segment);
   }
   return current;
+}
+
+function listReferencedLookupChildren(
+  schema: JsonSchemaObject,
+  segment: string,
+  root: JsonSchemaObject,
+): JsonSchemaObject[] {
+  if (isBlockedObjectKey(segment)) {
+    return [];
+  }
+  const variantReader = createLookupVariantReader(root);
+  const declared = new Set<JsonSchemaObject>();
+  const catchAlls = new Set<JsonSchemaObject>();
+  const visit = (node: JsonSchemaObject): void => {
+    const child = resolveDeclaredLookupChild(node, segment);
+    if (child === null) {
+      return;
+    }
+    if (child) {
+      declared.add(child);
+    }
+    for (const key of LOOKUP_SCHEMA_COMPOSITION_KEYS) {
+      const variants: unknown = node[key];
+      for (const variant of Array.isArray(variants) ? variants : []) {
+        const variantNode = asSchemaObject(variant);
+        const variantSchema = variantNode && variantReader.read(variantNode);
+        if (variantSchema) {
+          visit(variantSchema);
+        }
+      }
+    }
+    const catchAll = child ? null : asSchemaObject(node.additionalProperties);
+    if (catchAll) {
+      catchAlls.add(catchAll);
+    }
+  };
+  visit(schema);
+
+  const direct = resolveLookupChildSchema(schema, segment);
+  if (!variantReader.followedRef()) {
+    return direct ? [direct] : [];
+  }
+  const first = direct ? [direct] : [];
+  return direct && declared.has(direct)
+    ? [...new Set([...first, ...declared, ...catchAlls])]
+    : [...new Set([...declared, ...first, ...catchAlls])];
+}
+
+function resolveReferencedLookupSchema(
+  root: JsonSchemaObject,
+  parts: readonly string[],
+): JsonSchemaObject | null {
+  const unresolved = parts.map(() => new Set<unknown>());
+  const resolveFrom = (current: JsonSchemaObject, index: number): JsonSchemaObject | null => {
+    const segment = parts[index];
+    if (segment === undefined) {
+      return current;
+    }
+    for (const child of listReferencedLookupChildren(current, segment, root)) {
+      const target = followLookupRef(child, root);
+      const identity = target === child ? child : child.$ref;
+      if (unresolved[index]?.has(identity)) {
+        continue;
+      }
+      const resolved = resolveFrom(target, index + 1);
+      if (resolved) {
+        return resolved;
+      }
+      unresolved[index]?.add(identity);
+    }
+    return null;
+  };
+  return resolveFrom(root, 0);
 }
 
 type ConfigSchemaPathSegmentKind = "property" | "record-key" | "array-index" | "invalid-record-key";
@@ -260,8 +348,16 @@ export function classifyConfigSchemaPathSegment(
   return current ? classifyLookupChildSchema(current, segment) : null;
 }
 
-function stripSchemaForLookup(schema: JsonSchemaObject, nestedFormDepth = 0): JsonSchemaNode {
+function stripSchemaForLookup(
+  schema: JsonSchemaObject,
+  nestedFormDepth = 0,
+  readRef: LookupRefReader = keepLookupRefs,
+): JsonSchemaNode {
   const next: JsonSchemaNode = {};
+  const stripChild = (child: JsonSchemaObject): JsonSchemaNode => {
+    const read = readRef(child, nestedFormDepth + 1);
+    return stripSchemaForLookup(read.schema, nestedFormDepth + 1, read.readRef);
+  };
 
   for (const [key, value] of Object.entries(schema)) {
     if (LOOKUP_SCHEMA_STRING_KEYS.has(key) && typeof value === "string") {
@@ -314,30 +410,24 @@ function stripSchemaForLookup(schema: JsonSchemaObject, nestedFormDepth = 0): Js
       (schema.additionalProperties && typeof schema.additionalProperties === "object"))
   ) {
     next.properties = Object.fromEntries(
-      Object.entries(schema.properties).map(([key, child]) => [
-        key,
-        stripSchemaForLookup(child, nestedFormDepth + 1),
-      ]),
+      Object.entries(schema.properties).map(([key, child]) => [key, stripChild(child)]),
     );
   }
   if (schema.additionalProperties && typeof schema.additionalProperties === "object") {
-    next.additionalProperties = stripSchemaForLookup(
-      schema.additionalProperties,
-      nestedFormDepth + 1,
-    );
+    next.additionalProperties = stripChild(schema.additionalProperties);
   }
   if (schema.patternProperties) {
     next.patternProperties = Object.fromEntries(
       Object.entries(schema.patternProperties).map(([pattern, child]) => [
         pattern,
-        stripSchemaForLookup(child, nestedFormDepth + 1),
+        stripChild(child),
       ]),
     );
   }
   if (Array.isArray(schema.items)) {
-    next.items = schema.items.map((item) => stripSchemaForLookup(item, nestedFormDepth + 1));
+    next.items = schema.items.map(stripChild);
   } else if (schema.items && typeof schema.items === "object") {
-    next.items = stripSchemaForLookup(schema.items, nestedFormDepth + 1);
+    next.items = stripChild(schema.items);
   }
   if (nestedFormDepth <= LOOKUP_SCHEMA_NESTED_FORM_DEPTH) {
     for (const key of LOOKUP_SCHEMA_COMPOSITION_KEYS) {
@@ -347,7 +437,7 @@ function stripSchemaForLookup(schema: JsonSchemaObject, nestedFormDepth = 0): Js
       }
       next[key] = variants
         .filter((variant) => variant && typeof variant === "object")
-        .map((variant) => stripSchemaForLookup(variant, nestedFormDepth + 1));
+        .map(stripChild);
     }
   }
 
@@ -511,6 +601,7 @@ export function isConfigSchemaPureRecordPath(
 
 function buildLookupChildren(
   schema: JsonSchemaObject,
+  root: JsonSchemaObject,
   path: string,
   uiHints: ConfigUiHints,
   splitPath: (path: string) => string[],
@@ -519,7 +610,8 @@ function buildLookupChildren(
   const children: ConfigSchemaLookupChild[] = [];
   const required = new Set(schema.required ?? []);
 
-  const pushChild = (key: string, childSchema: JsonSchemaObject, isRequired: boolean) => {
+  const pushChild = (key: string, child: JsonSchemaObject, isRequired: boolean) => {
+    const childSchema = followLookupRef(child, root);
     const childPath = path ? `${path}.${key}` : key;
     const resolvedHint = findWildcardHintMatch({ uiHints, path: childPath, splitPath });
     const reloadMetadata = resolveReloadMetadata?.(childPath);
@@ -528,7 +620,7 @@ function buildLookupChildren(
       path: childPath,
       type: childSchema.type,
       required: isRequired,
-      hasChildren: schemaHasChildren(childSchema),
+      hasChildren: schemaHasChildren(childSchema, createLookupVariantReader(root).read),
       reloadKind: reloadMetadata?.kind,
       hint: resolvedHint?.hint,
       hintPath: resolvedHint?.path,
@@ -567,7 +659,8 @@ export function lookupConfigSchema(
     return null;
   }
 
-  const current = resolveLookupSchema(response, parts);
+  const root = asSchemaObject(response.schema);
+  const current = root && resolveReferencedLookupSchema(root, parts);
   if (!current) {
     return null;
   }
@@ -591,12 +684,13 @@ export function lookupConfigSchema(
   const reloadMetadata = resolveReloadMetadata?.(normalizedPath);
   return {
     path: wantsRoot ? "." : normalizedPath,
-    schema: stripSchemaForLookup(current),
+    schema: stripSchemaForLookup(current, 0, createLookupRefReader(root, stripSchemaForLookup)),
     reloadKind: reloadMetadata?.kind,
     hint: resolvedHint?.hint,
     hintPath: resolvedHint?.path,
     children: buildLookupChildren(
       current,
+      root,
       wantsRoot ? "" : normalizedPath,
       response.uiHints,
       splitHintPath,
