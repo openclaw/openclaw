@@ -4,6 +4,7 @@ import {
   createSqliteWalReclamationResult,
   type SqliteWalReclamationResult,
 } from "../../infra/sqlite-wal-reclamation.js";
+import { runWalTick } from "../../infra/sqlite-wal-tick.js";
 import {
   assertExistingDatabaseIdentity,
   readDatabasePathIdentity,
@@ -11,6 +12,7 @@ import {
   type DatabasePathIdentity,
 } from "../../infra/sqlite-worker-identity.js";
 import type { SqliteWorkerStore } from "../../infra/sqlite-worker-store.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { OpenClawAgentDatabaseOptions } from "../../state/openclaw-agent-db.js";
 import type {
   AgentDatabaseExecutionFileIdentity,
@@ -116,6 +118,8 @@ export async function readSqliteSessionArchivePruning(
   });
 }
 
+const log = createSubsystemLogger("sessions/history-eviction");
+
 export async function withSqliteSessionPageReclamation<T>(
   input: OpenClawAgentDatabaseOptions,
   run: (
@@ -123,7 +127,7 @@ export async function withSqliteSessionPageReclamation<T>(
     assertCurrent: () => void,
     databaseOptions: ReclamationDatabaseOptions,
     archives: SessionArchivePruningOperations,
-    databaseIdentity: DatabasePathIdentity,
+    copyLog: () => Promise<void>,
   ) => Promise<T>,
   assertCallerCurrent?: () => void,
   capturedSource?: SessionArchivePruningSource,
@@ -152,6 +156,15 @@ export async function withSqliteSessionPageReclamation<T>(
     const assertCurrent = () => {
       lifetime.assertCurrent();
       assertCallerCurrent?.();
+    };
+    const copyLog = (identity: DatabasePathIdentity) => async () => {
+      await runWalTick(signal, () => {
+        assertCurrent();
+        return { identity };
+      }).catch((error: unknown) => {
+        assertCurrent();
+        log.warn("SQLite log copy before page cleanup failed", { error });
+      });
     };
     const withArchiveWriter = <Value>(
       databaseOptions: ReclamationDatabaseOptions,
@@ -276,7 +289,7 @@ export async function withSqliteSessionPageReclamation<T>(
               assertNativeCurrent,
             ),
         },
-        nativePhysical,
+        copyLog(nativePhysical),
       );
     }
     const execution = await captureOpenClawAgentDatabaseExecutionAsync(
@@ -443,7 +456,7 @@ export async function withSqliteSessionPageReclamation<T>(
                   "session.history.archive-prune",
                 ),
             },
-            physical,
+            copyLog(physical),
           );
         },
         sessionStoreLane,

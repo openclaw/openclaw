@@ -101,8 +101,8 @@ function interceptArchives(
       const [input, run] = args;
       return withPages(
         input,
-        (reclaim, assertCurrent, options, archives, identity) =>
-          run(reclaim, assertCurrent, options, wrap(archives, options), identity),
+        (reclaim, assertCurrent, options, archives, copyLog) =>
+          run(reclaim, assertCurrent, options, wrap(archives, options), copyLog),
         args[2],
         args[3],
       );
@@ -536,22 +536,30 @@ it("admits queued foreground writes before the next archive page reclaim pass", 
   );
 });
 
-it("copies the log into the database before page cleanup takes the writer or starts its time limit", async () => {
+function databaseWithLargeLog() {
   const options = { agentId: "main", env: state.env };
   const database = openOpenClawAgentDatabase(options);
   expect(database.walMaintenance.checkpoint()).toBe(true);
   database.db.exec("PRAGMA wal_autocheckpoint = 0");
   const bytes = 8 * 1024 * 1024;
-  const fileBefore = fs.statSync(database.path).size;
+  const fileBytes = fs.statSync(database.path).size;
   database.db
     .prepare(
       "INSERT INTO cache_entries(scope, key, blob, updated_at) VALUES ('copy', 'padding', zeroblob(?), 1)",
     )
     .run(bytes);
   expect(fs.statSync(`${database.path}-wal`).size).toBeGreaterThan(bytes);
+  return { options, copied: () => fs.statSync(database.path).size > fileBytes + bytes };
+}
+
+it("copies the log into the database without the writer before page cleanup starts its time limit", async () => {
+  const { options, copied } = databaseWithLargeLog();
+  const order: string[] = [];
+  let save: (() => Promise<void>) | undefined;
   let copiedAt = Infinity;
   const runWalTick = walTick.runWalTick;
   vi.spyOn(walTick, "runWalTick").mockImplementationOnce(async (...args) => {
+    await save?.();
     const result = await runWalTick(...args);
     copiedAt = performance.now();
     return result;
@@ -562,23 +570,64 @@ it("copies the log into the database before page cleanup takes the writer or sta
     own(
       pageReclamation.withSqliteSessionPageReclamation(
         options,
-        (reclaim, assertCurrent, prepared, _archives, identity) =>
-          reclaimSqliteFreePages(prepared, undefined, {
+        (reclaim, assertCurrent, databaseOptions, _archives, copyLog) => {
+          save = () =>
+            runExclusiveSqliteSessionWrite(
+              databaseOptions,
+              async () => {
+                order.push("save");
+              },
+              "session.transcript.batch",
+            );
+          return reclaimSqliteFreePages(databaseOptions, undefined, {
             reclaimPages: async (maxPages, deadline) => {
               if (deadlines.length === 0) {
-                expect(fs.statSync(database.path).size).toBeGreaterThan(fileBefore + bytes);
+                order.push(copied() ? "cleanup after copy" : "cleanup before copy");
               }
               deadlines.push(deadline);
               return reclaim(maxPages, deadline);
             },
-            databaseIdentity: identity,
+            copyLog,
             assertCurrent,
             maxElapsedMs,
-          }),
+          });
+        },
       ),
     ),
   ).resolves.toBe(true);
+  expect(order).toEqual(["save", "cleanup after copy"]);
   expect(deadlines[0]! - maxElapsedMs).toBeGreaterThanOrEqual(copiedAt);
+});
+
+it("drops a queued log copy whose page cleanup owner stopped", async () => {
+  const { options, copied } = databaseWithLargeLog();
+  let stopped = false;
+  const runWalTick = walTick.runWalTick;
+  vi.spyOn(walTick, "runWalTick").mockImplementationOnce(async (...args) => {
+    stopped = true;
+    return runWalTick(...args);
+  });
+  const reclaimPages = vi.fn();
+  await expect(
+    own(
+      pageReclamation.withSqliteSessionPageReclamation(
+        options,
+        (_reclaim, assertCurrent, databaseOptions, _archives, copyLog) =>
+          reclaimSqliteFreePages(databaseOptions, undefined, {
+            reclaimPages,
+            copyLog,
+            assertCurrent,
+          }),
+        () => {
+          if (stopped) {
+            throw new Error("page cleanup owner stopped");
+          }
+        },
+      ),
+    ),
+  ).rejects.toThrow("page cleanup owner stopped");
+  expect(copied()).toBe(false);
+  expect(reclaimPages).not.toHaveBeenCalled();
 });
 
 it("bounds broker page reclamation and stops when its owner is revoked between units", async () => {

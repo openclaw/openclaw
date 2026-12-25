@@ -165,7 +165,7 @@ it.runIf(process.platform !== "win32").each(["alias", "canonical"])(
         <T>(...args: Parameters<typeof withPages<T>>) =>
           withPages(
             args[0],
-            (reclaim, assertCurrent, prepared, archives, identity) =>
+            (reclaim, assertCurrent, prepared, archives, copyLog) =>
               args[1](
                 reclaim,
                 assertCurrent,
@@ -185,7 +185,7 @@ it.runIf(process.platform !== "win32").each(["alias", "canonical"])(
                     return row;
                   },
                 },
-                identity,
+                copyLog,
               ),
             args[2],
             args[3],

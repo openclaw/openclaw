@@ -133,8 +133,8 @@ function interceptArchives(
       const [input, run, assertCallerCurrent] = args;
       return withPages(
         input,
-        (reclaim, assertCurrent, prepared, archives, identity) =>
-          run(reclaim, assertCurrent, prepared, { ...archives, ...wrap(archives) }, identity),
+        (reclaim, assertCurrent, prepared, archives, copyLog) =>
+          run(reclaim, assertCurrent, prepared, { ...archives, ...wrap(archives) }, copyLog),
         assertCallerCurrent,
         args[3],
       );
