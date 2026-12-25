@@ -196,6 +196,16 @@ it("compares unchanged history once and only confirms fields received", () => {
 
   expect(reconcile(incoming)).toBe(current);
   expect(observe).toHaveBeenCalledTimes(1);
+
+  const projected = (row: GatewaySessionRow) =>
+    reconcileSessionRow(row, existing, {}, { project: (accepted) => ({ ...accepted }), observe });
+  expect(projected({ ...incoming, snapshotAt: 2 }).admittedRow).toMatchObject({
+    derivedTitle: "Title",
+    snapshotAt: 2,
+  });
+  expect(observe).toHaveBeenCalledTimes(1);
+  expect(projected({ ...incoming, derivedTitle: "Title" }).admittedRow).toBe(existing);
+  expect(observe).toHaveBeenCalledTimes(2);
 });
 
 it("replaces an unknown owner without donating another owner's presentation", () => {
