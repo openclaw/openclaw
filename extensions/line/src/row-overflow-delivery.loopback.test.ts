@@ -523,6 +523,22 @@ it("keeps rendered-code quick replies on final media on the actual LINE HTTP wir
   ]);
 });
 
+it("does not push a placeholder when the rejected card had no usable buttons", async () => {
+  await expect(
+    sendPayload("UtestAutoReplyRecovery", "", {
+      channelData: {
+        line: {
+          flexMessage: { altText: "Card", contents: { type: "bubble" } },
+          quickReplies: [" "],
+        },
+      },
+    }),
+  ).rejects.toMatchObject({ name: "PlatformMessageNotDispatchedError", retryable: false });
+  expect(requests).toHaveLength(1);
+  expect(requests[0]?.body.messages).toMatchObject([{ type: "flex" }]);
+  expect(requests[0]?.body.messages[0]).not.toHaveProperty("quickReply");
+});
+
 it.each(["direct push", "auto-reply"] as const)(
   "recovers quick replies from a rejected final Markdown card on %s",
   async (route) => {

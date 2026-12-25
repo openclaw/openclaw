@@ -5,6 +5,7 @@ import {
   isChannelPartialDeliveryError,
   type ChannelPartialDeliveryError,
 } from "openclaw/plugin-sdk/channel-inbound";
+import { normalizeLineMessage } from "./actions.js";
 import { buildLineQuickReplyFallbackText } from "./quick-reply-fallback.js";
 import { withoutLineQuoteTokens } from "./quote-tokens.js";
 import { isDefinitiveLineBadRequest } from "./send-retry.js";
@@ -17,7 +18,8 @@ export function getLineRecoveryText(
   quickReplyLabels: readonly string[],
 ): messagingApi.TextMessage[] {
   const texts = candidates.filter((message) => message.type === "text");
-  const quickReply = candidates.find((message) => message.quickReply)?.quickReply;
+  const carrier = candidates.find((message) => message.quickReply);
+  const quickReply = carrier && normalizeLineMessage(carrier).quickReply;
   if (quickReply) {
     const last = texts.at(-1);
     if (last) {
