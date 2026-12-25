@@ -11,13 +11,12 @@ import { EvidenceInspector } from "./evidence-files.js";
 import { EXTERNAL_OBSERVATION, type GitBatch } from "./git-history.js";
 import { EXCLUDED_PAGE_TYPES, renderRecentIndex } from "./memory-index.js";
 import { MAX_MERGE_HOPS, referenceIds } from "./merge.js";
-import type { LoadedRecord, Scope } from "./model.js";
+import { scopeKey, type LoadedRecord, type Scope } from "./model.js";
 import type { PublicationFiles } from "./publication-files.js";
 import { parseRecord } from "./record-parse.js";
 import { digest } from "./scan-primitives.js";
 import { readSourceDescriptor } from "./source-records.js";
 import type { StorageTables } from "./storage-tables.js";
-import { scopeKey } from "./storage-types.js";
 import { activeNow } from "./temporal.js";
 
 const HISTORY_ROWS = 1_000;

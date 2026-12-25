@@ -12,8 +12,7 @@ export const canonical = (x: unknown): string =>
       ? Object.fromEntries(Object.entries(v).toSorted(([a], [b]) => a.localeCompare(b)))
       : v,
   );
-export const scopeKey = (scope: Scope) =>
-  scope.visibility === "conversation" ? `conversations/${scope.sessionId}` : "private";
+export { scopeKey } from "./model.js";
 export const blocked = () =>
   new Error(
     "Knowledge publication pending or conflicted; inspect mutation history and retry the original request. No partial catalog returned.",

@@ -1,9 +1,8 @@
 import { Compile } from "typebox/compile";
 import { parseYaml } from "./files.js";
-import { Envelope, type LoadedRecord, type Scope } from "./model.js";
+import { Envelope, scopeKey, type LoadedRecord, type Scope } from "./model.js";
 import { digest } from "./scan-primitives.js";
 import { hydrateMetadata } from "./source-records.js";
-import { scopeKey } from "./storage-types.js";
 
 const compileScope = () => Compile(Envelope.properties.scope);
 let scopeValidator: ReturnType<typeof compileScope> | undefined;
