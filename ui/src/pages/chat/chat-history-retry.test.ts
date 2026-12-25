@@ -1264,6 +1264,31 @@ describe("shared chat history transient recovery", () => {
     },
   );
 
+  async function confirmSelectedPage(
+    history: Awaited<ReturnType<typeof connectHistoryClient>>["reads"],
+    previous: ReturnType<typeof history>,
+    runIds: string[],
+    items: ReturnType<typeof queuedPair>["first"][],
+  ) {
+    expect(history()).toEqual([
+      ...previous,
+      expect.objectContaining({
+        method: "chat.history",
+        params: expect.objectContaining({ pendingBefore: 21, limit: 20, inputRunIds: runIds }),
+      }),
+    ]);
+    const refresh = history().at(-1)!;
+    getLatestWebSocket().emitMessage(
+      gatewaySuccessFrame(refresh.id, {
+        sessionId: "s",
+        pendingInputs: { items, total: 22, queuedCount: runIds.length },
+        inputReceipts: runIds.map((runId) => ({ runId, state: "pending", queued: true })),
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(history()).toHaveLength(previous.length + 1);
+  }
+
   async function activeHistory() {
     const { client, socket, reads, reply } = await connectHistoryClient();
     const state = makeChatHost({
@@ -1355,6 +1380,8 @@ describe("shared chat history transient recovery", () => {
       }
     }
     const consumed = kind === "consumed" || kind === "live consumed";
+    const beforeResponse = history();
+    expect(history()).toHaveLength(3);
     socket.emitMessage(
       gatewaySuccessFrame(wire[1].id, {
         sessionInfo: { key: "main", sessionId: "s", status: "done", lastRunId: "run" },
@@ -1399,7 +1426,15 @@ describe("shared chat history transient recovery", () => {
     expect(view.queuedInputs.map((item) => item.runId)).toEqual(expected);
     expect(view.queuedCount).toBe(expected.length);
     expect(readChatHistoryState(state, "next")?.stateRevision.pendingInputs).toBeUndefined();
-    expect(history()).toHaveLength(3);
+    if (kind === "foreground") {
+      await confirmSelectedPage(history, beforeResponse, ["added", "first"], [first]);
+      expect(view.before).toBe(21);
+      expect(view.queuedInputs.map((item) => item.runId)).toEqual(expected);
+      expect(view.queuedCount).toBe(expected.length);
+    } else {
+      expect(history()).toEqual(beforeResponse);
+      expect(history()).toHaveLength(3);
+    }
     expect(reads().some(({ method }) => method === "chat.send")).toBe(false);
   });
 
@@ -2110,6 +2145,10 @@ describe("shared chat history transient recovery", () => {
     );
     const inFlight = alreadySettled ? loadChatPendingInputs(state) : undefined;
     await vi.dynamicImportSettled();
+    const beforeResponse = history();
+    if (!inFlight) {
+      expect(history().at(-1)).toEqual(page);
+    }
     const inputReceipts =
       kind === "unknown"
         ? []
@@ -2159,8 +2198,22 @@ describe("shared chat history transient recovery", () => {
     const cache = readChatHistoryState(state, "next");
     expect(cache?.stateRevision.pendingInputs).toBeUndefined();
     expect(cache?.pendingInputs).toBeUndefined();
-    if (!inFlight) {
-      expect(history().at(-1)).toEqual(page);
+    if (kind === "foreground" || kind === "unknown" || kind === "pending" || kind === "foreign") {
+      const expected = consumed ? ["later"] : ["first", "later"];
+      await confirmSelectedPage(
+        history,
+        beforeResponse,
+        expected,
+        consumed ? [later] : [first, later],
+      );
+      expect(view.queuedInputs.map((item) => item.runId)).toEqual(expected);
+      expect(view.before).toBe(21);
+      expect(view.queuedCount).toBe(expected.length);
+    } else {
+      expect(history()).toEqual(beforeResponse);
+      if (!inFlight) {
+        expect(history().at(-1)).toEqual(page);
+      }
     }
     if (consumed) {
       const navigation = inFlight ?? loadChatPendingInputs(state);

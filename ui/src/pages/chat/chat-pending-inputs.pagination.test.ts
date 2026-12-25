@@ -28,6 +28,7 @@ import {
   clearChatPendingInputs,
   getChatPendingInputs,
   loadChatPendingInputs,
+  loadOwnCancelledInputs,
   readChatInputRunIds,
 } from "./chat-pending-inputs.ts";
 import { retireDeliveredQueuedUserTurn } from "./chat-send-support.ts";
@@ -300,21 +301,28 @@ describe("server-owned pending input pagination", () => {
         items: [queuedInput("newer-input", input.acceptedAt, undefined, "newer-run")],
       };
       const during = order === "navigation-during-refresh";
+      const pending = { ...input, state: "queued" as const };
+      const olderQueued = queuedInput("older-queued", 2);
       const olderPage: ChatPendingInputsPage = {
-        items: during ? [input, queuedInput("older-queued", 2)] : [input],
+        items: during ? [pending, olderQueued] : [pending],
         total: 21,
       };
       const refreshedOlderPage: ChatPendingInputsPage = {
-        items: [{ ...input, state: "cancelled" }],
+        items: during ? [input, olderQueued] : [input],
         total: 21,
+        queuedCount: 1,
       };
       let olderReads = 0;
+      const reread = createDeferred<unknown>();
       let refreshFinished = false;
       const host = makeChatPageHost({
         sessionKey,
         currentSessionId: sessionId,
         chatRunId: "active-run",
         chatStream: "Live output",
+        chatQueueModeOverride: "interrupt",
+        chatEffectiveQueueMode: "interrupt",
+        chatMessage: "Unsent draft",
         chatMessages: [canonical],
         chatHistoryPagination: { hasMore: false, completeSnapshot: true },
         requestHandlers: {
@@ -322,7 +330,7 @@ describe("server-owned pending input pagination", () => {
             params.pendingBefore === 21
               ? ++olderReads === 1
                 ? navigation.promise
-                : { sessionId, pendingInputs: refreshedOlderPage }
+                : reread.promise
               : refreshFinished
                 ? { sessionId, pendingInputs: refreshedLatestPage }
                 : refresh.promise,
@@ -384,6 +392,7 @@ describe("server-owned pending input pagination", () => {
         );
         navigation.resolve({ sessionId, pendingInputs: olderPage });
         await paging;
+        expectPage(host, olderPage, 21);
         expect(readChatInputRunIds(host)).toContain("latest-run");
         await vi.dynamicImportSettled();
         expect(host.request.mock.calls.some(([method]) => method === "chat.send")).toBe(false);
@@ -392,7 +401,14 @@ describe("server-owned pending input pagination", () => {
         ...(delivery === "delta"
           ? { kind: "delta", deltaCursor: "next", messages: [] }
           : { sessionId, messages: [canonical] }),
-        sessionInfo: { key: sessionKey, sessionId, hasActiveRun: true, status: "running" },
+        sessionInfo: {
+          key: sessionKey,
+          sessionId,
+          hasActiveRun: true,
+          status: "running",
+          queueMode: "followup",
+          effectiveQueueMode: "followup",
+        },
         pendingInputs: refreshedLatestPage,
         inputReceipts: [
           { runId: "consumed-source", state: "consumed", consumedByEventId: "aggregate" },
@@ -406,12 +422,27 @@ describe("server-owned pending input pagination", () => {
         await paging;
       }
 
-      await vi.waitFor(() => {
-        expect(getChatPendingInputs(host)?.before).toBe(21);
-        expect(getChatPendingInputs(host)?.page).toEqual(
-          order === "pagination-first" ? refreshedOlderPage : olderPage,
-        );
-      });
+      expectPage(host, olderPage, 21);
+      expect.soft(host.chatQueueModeOverride).toBe("followup");
+      expect.soft(host.chatEffectiveQueueMode).toBe("followup");
+      expect(host.chatMessage).toBe("Unsent draft");
+      await vi.dynamicImportSettled();
+      expect(olderReads).toBe(order === "refresh-first" ? 1 : 2);
+      if (order !== "refresh-first") {
+        const queuedRun = during ? "older-queued" : "newer-run";
+        expect(host.request.mock.calls.at(-1)?.[1]).toMatchObject({
+          pendingBefore: 21,
+          limit: 20,
+          inputRunIds: [queuedRun],
+        });
+        reread.resolve({
+          sessionId,
+          pendingInputs: refreshedOlderPage,
+          inputReceipts: [{ runId: queuedRun, state: "pending", queued: true }],
+        });
+        await vi.waitFor(() => expectPage(host, refreshedOlderPage, 21));
+        expect(olderReads).toBe(2);
+      }
       expect(host.chatMessages).toEqual([canonical]);
       expect(host.chatQueue).toEqual([]);
       expect(listStoredChatOutboxes(host)).toEqual([]);
@@ -425,6 +456,123 @@ describe("server-owned pending input pagination", () => {
       expect(getChatPendingInputs(host)?.before).toBeUndefined();
       expect(getChatPendingInputs(host)?.page).toEqual(refreshedLatestPage);
       expect(host.request.mock.calls.some(([method]) => method === "chat.send")).toBe(false);
+    },
+  );
+
+  it.each(["page", "delta"] as const)(
+    "refreshes only the selected cursor without a usable queue payload (%s)",
+    async (delivery) => {
+      const refresh = createDeferred<unknown>();
+      const pending = { ...input, state: "queued" as const };
+      const selected = { items: [pending], total: 21 };
+      const cancelled = { items: [input], total: 21 };
+      let olderReads = 0;
+      const host = makeHost(
+        (params: { pendingBefore?: number }) =>
+          params.pendingBefore === 21
+            ? { sessionId, pendingInputs: ++olderReads === 1 ? selected : cancelled }
+            : refresh.promise,
+        {
+          chatRunId: "active-run",
+          chatQueueModeOverride: "interrupt",
+          chatEffectiveQueueMode: "interrupt",
+          chatMessage: "Keep drafting",
+          chatMessagesBySession: new Map(),
+        },
+      );
+      applyChatPendingInputs(host, { items: [], total: 21, nextBefore: 21 });
+      if (delivery === "delta") {
+        setChatHistoryCursor(host, "previous");
+      }
+      const loading = loadChatHistory(host, { deferBranches: true });
+      expect(host.request.mock.calls[0]?.[1]).toMatchObject({
+        ...(delivery === "delta" ? { cursor: "previous" } : {}),
+        limit: 80,
+      });
+      await loadChatPendingInputs(host, 21);
+      expectPage(host, selected, 21);
+      refresh.resolve({
+        ...(delivery === "delta" ? { kind: "delta", deltaCursor: "next" } : { sessionId }),
+        messages: [],
+        sessionInfo: {
+          key: sessionKey,
+          sessionId,
+          hasActiveRun: true,
+          status: "running",
+          effectiveQueueMode: "followup",
+        },
+        inputReceipts: [],
+      });
+      await loading;
+      await vi.dynamicImportSettled();
+      expect.soft(host.chatQueueModeOverride).toBeUndefined();
+      expect.soft(host.chatEffectiveQueueMode).toBe("followup");
+      expect(olderReads).toBe(2);
+      expectPage(host, cancelled, 21);
+      expect(host.request.mock.calls.map(([method]) => method)).toEqual([
+        "chat.history",
+        "chat.history",
+        "chat.history",
+      ]);
+      expect(host.request.mock.calls.at(-1)?.[1]).toMatchObject({ limit: 20, pendingBefore: 21 });
+      expect(host.chatMessage).toBe("Keep drafting");
+    },
+  );
+
+  it.each(["connection", "owner", "own-only"] as const)(
+    "does not refresh a selected cursor outside the original page owner (%s)",
+    async (kind) => {
+      const response = createDeferred<unknown>();
+      const own = kind === "own-only";
+      const selected = { items: [{ ...input, endCause: "revoked" as const }], total: 21 };
+      const host = makeChatPageHost({
+        sessionKey,
+        currentSessionId: sessionId,
+        chatQueueModeOverride: "interrupt",
+        chatEffectiveQueueMode: "interrupt",
+        requestHandlers: {
+          "chat.history": (params: { pendingBefore?: number }) =>
+            params.pendingBefore === 21 ? { sessionId, pendingInputs: selected } : response.promise,
+          "chat.pendingInputs.own": { sessionId, pendingInputs: selected },
+        },
+      });
+      if (own) {
+        await loadOwnCancelledInputs(host);
+      } else {
+        applyChatPendingInputs(host, page);
+      }
+      const loading = loadChatHistory(host, { deferBranches: true });
+      if (kind === "owner") {
+        clearChatPendingInputs(host);
+        applyChatPendingInputs(host, page);
+      }
+      await loadChatPendingInputs(host, 21);
+      expectPage(host, selected, 21);
+      const calls = host.request.mock.calls.length;
+      if (kind === "connection") {
+        host.connectionEpoch++;
+      }
+      response.resolve({
+        sessionId,
+        sessionInfo: {
+          key: sessionKey,
+          sessionId,
+          queueMode: "followup",
+          effectiveQueueMode: "followup",
+        },
+        messages: [],
+        pendingInputs: { items: [queuedInput("stale", 3)], queuedCount: 1, total: 1 },
+      });
+      await loading;
+      await vi.dynamicImportSettled();
+      expect(host.request).toHaveBeenCalledTimes(calls);
+      expectPage(host, selected, 21);
+      expect(getChatPendingInputs(host)?.queuedInputs).toEqual([]);
+      expect(getChatPendingInputs(host)?.ownOnly).toBe(own ? true : undefined);
+      if (kind === "connection") {
+        expect(host.chatQueueModeOverride).toBe("interrupt");
+        expect(host.chatEffectiveQueueMode).toBe("interrupt");
+      }
     },
   );
 

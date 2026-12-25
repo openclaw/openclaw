@@ -67,6 +67,7 @@ import {
   loadOwnCancelledInputs,
   mayRestoreOwnCancelledInputs,
   readChatInputRunIds,
+  requestPendingInputPage,
 } from "./chat-pending-inputs.ts";
 import { isContextCompactionMessage } from "./chat-progress.ts";
 import { observeReconnectHistoryIdentity } from "./chat-reconnect-reply.ts";
@@ -159,9 +160,15 @@ function captureInputs(state: ChatHistoryHost) {
         : undefined;
       return {
         receipts,
-        apply() {
-          const page = issued?.() && !view?.ownOnly ? result.pendingInputs : undefined;
+        apply(refreshSelected = false) {
+          if (!owned() || view?.ownOnly) {
+            return;
+          }
+          const page = issued?.() ? result.pendingInputs : undefined;
           const items = page?.items.filter((input) => input.queued);
+          if (refreshSelected && view?.before !== undefined) {
+            void requestPendingInputPage(state, view.before, "refresh");
+          }
           applyChatPendingInputs(state, page && items?.length ? { ...page, items } : undefined, {
             receipts,
             merge: true,
@@ -571,8 +578,10 @@ export async function hydrateChatHistory(
       state.currentSessionId = sessionId;
     };
     const applyInputs = () => {
+      state.chatQueueModeOverride = response.sessionInfo?.queueMode;
+      state.chatEffectiveQueueMode = response.sessionInfo?.effectiveQueueMode;
       if (partial) {
-        return partial.apply();
+        return partial.apply(!recovered);
       }
       applyChatPendingInputs(state, response.pendingInputs, {
         queriedRunIds: inputRunIds,
@@ -581,8 +590,6 @@ export async function hydrateChatHistory(
             ? response.inputReceipts
             : undefined,
       });
-      state.chatQueueModeOverride = response.sessionInfo?.queueMode;
-      state.chatEffectiveQueueMode = response.sessionInfo?.effectiveQueueMode;
     };
     if (previousSessionId && nextSessionId && previousSessionId !== nextSessionId) {
       const retained = state.toolStreamOrder.filter(
