@@ -18,6 +18,7 @@ function needsTerminalSelection(env: NodeJS.ProcessEnv) {
     env.STY !== undefined ||
     env.ZELLIJ !== undefined ||
     env.ZELLIJ_SESSION_NAME !== undefined ||
+    term.startsWith("dvtm") ||
     term.startsWith("tmux") ||
     term.startsWith("screen") ||
     program === "tmux" ||

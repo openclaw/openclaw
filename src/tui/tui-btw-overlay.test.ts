@@ -50,6 +50,7 @@ describe("side question presentation", () => {
     ["ZELLIJ_SESSION_NAME", "work", false],
     ["TERM", "screen-256color", false],
     ["TERM", "tmux-256color", false],
+    ["TERM", "dvtm-256color", false],
     ["TERM_PROGRAM", "tmux", false],
   ] as const)("offers host copy only in a direct terminal (%s=%s)", async (key, value, local) => {
     for (const name of [
