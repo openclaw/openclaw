@@ -60,7 +60,10 @@ export function resolveAvatarInitials(
   input: IdentityAvatarInput,
 ): Extract<ResolvedIdentityAvatar, { kind: "initials" }> {
   const id = input.id?.trim();
-  const label = formatSenderLabel(input) ?? "?";
+  const label =
+    input.identity?.type === "observation" && input.identity.pluginId === "reef"
+      ? input.identity.id
+      : (formatSenderLabel(input) ?? "?");
   const words = label.trim().split(/\s+/u).filter(Boolean).slice(0, 2);
   const initials = words.map((word) => takeGraphemes(word, 1)).join("");
   return {
