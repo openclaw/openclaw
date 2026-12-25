@@ -86,17 +86,6 @@ export async function listCanonicalUserChannelIdentities(
   return unwrapIdentityResult(reply.result, profileId);
 }
 
-export async function listCanonicalLoginIdentities(
-  profileId: string,
-  options: IdentityOptions = {},
-): Promise<string[]> {
-  const reply = await executeExistingOpenClawStateRead(options, {
-    type: "userProfiles.loginIdentities.list",
-    profileId,
-  });
-  return reply?.logins ?? [];
-}
-
 type IdentityChange =
   UserChannelIdentityWorkerOperations["userProfiles.channelIdentity.change"]["input"];
 

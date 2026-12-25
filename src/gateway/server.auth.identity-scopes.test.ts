@@ -1118,13 +1118,9 @@ test("saves an automation from a browser paired with a one-time link over Tailsc
   });
 });
 
-test.each([
-  { method: "trusted-proxy", approved: READ_WRITE, keepsAdmin: false },
-  { method: "tailscale", approved: READ_WRITE, keepsAdmin: false },
-  { method: "trusted-proxy", approved: UPGRADE_SCOPES, keepsAdmin: true },
-])(
-  "limits a $method person's automation after their admin entry is removed (device $approved)",
-  async ({ method, approved, keepsAdmin }) => {
+test.each(["trusted-proxy", "tailscale"])(
+  "keeps the saved level of a %s person's automation after their admin entry is removed",
+  async (method) => {
     const email = "saved-admin@example.test";
     const identityScopes = { [email]: ["operator.admin" as const] };
     if (method === "tailscale") {
@@ -1136,7 +1132,7 @@ test.each([
     await withIdentityServer(async ({ connect, tailscale }) => {
       const identityPath = deviceIdentityPath("saved-admin");
       const signIn = (prePairDevice: boolean) => {
-        const options = { scopes: approved, prePairDevice, deviceIdentityPath: identityPath };
+        const options = { scopes: READ_WRITE, prePairDevice, deviceIdentityPath: identityPath };
         return method === "tailscale"
           ? tailscale(email, options)
           : connect(options, { ...TRUSTED_PROXY_HEADERS, "x-forwarded-user": email });
@@ -1169,16 +1165,8 @@ test.each([
         return await admitScheduledRequesterGrant(config, "main", requester);
       };
       expect((await admit(identityScopes))?.grant.owner).toBe(true);
-      const withoutAdmin: Record<string, OperatorScope[]>[] = [
-        { [email]: READ_WRITE },
-        { "other@example.test": READ_WRITE },
-      ];
-      for (const scopes of withoutAdmin) {
-        const admitted = await admit(scopes);
-        expect(admitted?.grant.owner).toBe(keepsAdmin);
-        if (!keepsAdmin) {
-          expect(admitted?.ceiling?.scopes).toEqual(expect.arrayContaining(READ_WRITE));
-        }
+      for (const scopes of [{ [email]: READ_WRITE }, { "other@example.test": READ_WRITE }, undefined]) {
+        expect((await admit(scopes))?.grant.owner).toBe(true);
       }
     });
   },

@@ -349,49 +349,6 @@ export function listUserChannelIdentitiesInDatabase(
   });
 }
 
-function selectProfileLogins(db: EngineConnection, profileId: string) {
-  const emails = selectUserProfileEmails(db, profileId);
-  const loginEmails = emails.filter((email) => {
-    const login = classifyTailscaleLogin(email);
-    return login.kind !== "provider" || login.provider !== "github";
-  });
-  const providerIdentities = executeSqliteQuerySync(
-    db,
-    userProfilesDb(db)
-      .selectFrom("user_profile_identities")
-      .select(["provider", "subject"])
-      .where("profile_id", "=", profileId)
-      .where("canonical_login", "is", null),
-  ).rows;
-  const providerLogins = providerIdentities
-    .filter(
-      (row) =>
-        row.provider !== "github" &&
-        row.provider !== "github-attribution" &&
-        !row.provider.includes("."),
-    )
-    .map((row) => `${row.subject}@${row.provider}`);
-  const githubIdentity = selectStoredGitHubIdentities(db, [profileId]).get(profileId);
-  const githubLogins =
-    githubIdentity?.accounts?.map((account) => `${account.login.toLowerCase()}@github`) ?? [];
-  return {
-    emails,
-    githubIdentity,
-    openclawIdAccountIds: providerIdentities
-      .filter((row) => row.provider === openClawIdProfileProvider)
-      .map((row) => row.subject),
-    loginIdentities: [...new Set([...loginEmails, ...providerLogins, ...githubLogins])].toSorted(),
-  };
-}
-
-export function listLoginIdentitiesInDatabase(db: EngineConnection, profileId: string): string[] {
-  return runSqliteReadSnapshotSync(db, () =>
-    hasIdentityTables(db)
-      ? selectProfileLogins(db, requirePerson(db, profileId).id).loginIdentities
-      : [],
-  );
-}
-
 export function resolveUserChannelIdentityInDatabase(
   db: EngineConnection,
   identity: UserChannelIdentitySelector,
@@ -422,11 +379,35 @@ export function resolveUserChannelIdentityInDatabase(
       if (!profile || profile.id === GATEWAY_OWNER_PROFILE_ID) {
         return undefined;
       }
-      const { emails, githubIdentity, loginIdentities, openclawIdAccountIds } = selectProfileLogins(
+      const kysely = userProfilesDb(db);
+      const emails = selectUserProfileEmails(db, profile.id);
+      const loginEmails = emails.filter((email) => {
+        const login = classifyTailscaleLogin(email);
+        return login.kind !== "provider" || login.provider !== "github";
+      });
+      const providerIdentities = executeSqliteQuerySync(
         db,
-        profile.id,
-      );
+        kysely
+          .selectFrom("user_profile_identities")
+          .select(["provider", "subject"])
+          .where("profile_id", "=", profile.id)
+          .where("canonical_login", "is", null),
+      ).rows;
+      const openclawIdAccountIds = providerIdentities
+        .filter((row) => row.provider === openClawIdProfileProvider)
+        .map((row) => row.subject);
+      const providerLogins = providerIdentities
+        .filter(
+          (row) =>
+            row.provider !== "github" &&
+            row.provider !== "github-attribution" &&
+            !row.provider.includes("."),
+        )
+        .map((row) => `${row.subject}@${row.provider}`);
+      const githubIdentity = selectStoredGitHubIdentities(db, [profile.id]).get(profile.id);
       const githubAccounts = githubIdentity?.accounts;
+      const githubLogins =
+        githubAccounts?.map((account) => `${account.login.toLowerCase()}@github`) ?? [];
       return {
         identity: nativeIdentity,
         ...(authorization ? { authorization } : {}),
@@ -439,7 +420,9 @@ export function resolveUserChannelIdentityInDatabase(
           ? { githubAccountIds: githubAccounts.map(({ accountId }) => accountId) }
           : {}),
         ...(githubIdentity?.primary ? { githubLogin: githubIdentity.primary.login } : {}),
-        loginIdentities,
+        loginIdentities: [
+          ...new Set([...loginEmails, ...providerLogins, ...githubLogins]),
+        ].toSorted(),
       };
     },
     { operationLabel: "user-channel-identities.resolve" },

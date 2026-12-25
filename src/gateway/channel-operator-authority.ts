@@ -139,11 +139,6 @@ function resolveChannelOperatorIdentityFacts(
   };
 }
 
-function resolveLoginOperatorScopes(cfg: OpenClawConfig, logins: readonly string[]) {
-  const configured = cfg.gateway?.auth?.identityScopes;
-  return [...new Set(logins.flatMap((login) => resolveIdentityOperatorScopes(login, configured)))];
-}
-
 function resolveLinkedOperatorPolicy(
   cfg: OpenClawConfig,
   linked: UserChannelIdentityAuthorityFacts,
@@ -155,7 +150,13 @@ function resolveLinkedOperatorPolicy(
     linked.githubLogin ?? null,
     operatorRoleSubject(linked),
   );
-  const identity = resolveLoginOperatorScopes(cfg, linked.loginIdentities);
+  const identity = [
+    ...new Set(
+      linked.loginIdentities.flatMap((login) =>
+        resolveIdentityOperatorScopes(login, cfg.gateway?.auth?.identityScopes),
+      ),
+    ),
+  ];
   return {
     role,
     scopes: identity.length

@@ -10,7 +10,6 @@ import { getRuntimeConfig } from "../config/config.js";
 import type { GatewayAuthConfig } from "../config/types.gateway.js";
 import { resolveScheduledRequester } from "../cron/execution-context.js";
 import { loadCronJobsStore, resolveCronJobsStorePathAsync } from "../cron/store.js";
-import { listDevicePairing } from "../infra/device-pairing.js";
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
 import { gitHubPublicApi } from "./github-public-api.js";
 import { admitScheduledRequesterGrant } from "./operator-admission.js";
@@ -40,6 +39,7 @@ afterEach(() => {
 
 const ADMIN: OperatorScope[] = ["operator.admin"];
 const READ: OperatorScope[] = ["operator.read"];
+const LIMITED: OperatorScope[] = ["operator.read", "operator.cron"];
 const CLI_CLIENT = {
   id: GATEWAY_CLIENT_NAMES.CLI,
   version: "1.0.0",
@@ -58,7 +58,6 @@ type SignIn = {
   client?: typeof CLI_CLIENT;
   device?: OperatorScope[] | "auto" | "none";
   secret?: { token?: string; password?: string };
-  accessOnlyWhileConnected?: true;
 };
 
 const SIGN_INS: SignIn[] = [
@@ -89,14 +88,12 @@ const SIGN_INS: SignIn[] = [
   },
   {
     name: "trusted proxy, command line",
-    accessOnlyWhileConnected: true,
     via: "proxy",
     client: CLI_CLIENT,
     device: ADMIN,
   },
   {
     name: "trusted proxy, command line limited to its device",
-    accessOnlyWhileConnected: true,
     via: "proxy",
     client: CLI_CLIENT,
     device: ADMIN,
@@ -121,7 +118,6 @@ const SIGN_INS: SignIn[] = [
   },
   {
     name: "Tailscale, command line",
-    accessOnlyWhileConnected: true,
     via: "tailscale",
     client: CLI_CLIENT,
     device: ADMIN,
@@ -150,7 +146,6 @@ const SIGN_INS: SignIn[] = [
   },
   {
     name: "delegated browser",
-    accessOnlyWhileConnected: true,
     via: "delegated",
     user: DELEGATED_USER,
     device: "none",
@@ -194,11 +189,10 @@ async function admitSaved(id: string) {
   if (requester.kind !== "profile") {
     throw new Error(`unexpected requester ${requester.kind}`);
   }
-  const admitted = await admitScheduledRequesterGrant(getRuntimeConfig(), "main", requester);
-  return admitted?.grant.owner;
+  return await admitScheduledRequesterGrant(getRuntimeConfig(), "main", requester);
 }
 
-test.each(SIGN_INS)("checks an automation saved through $name", async (signIn) => {
+test.each(SIGN_INS)("runs an automation saved through $name", async (signIn) => {
   const user = signIn.user ?? "person@example.test";
   const identityScopes = signIn.entry ?? OTHERS_ENTRY;
   const credentialFile = path.join(tempDirs.make("scheduled-sign-in-"), "key");
@@ -272,45 +266,44 @@ test.each(SIGN_INS)("checks an automation saved through $name", async (signIn) =
     expect((connected.payload as HelloOk).auth?.scopes).toContain("operator.admin");
     const id = await saveAutomation(ws);
     ws.close();
-    if (signIn.accessOnlyWhileConnected) {
-      await expect(admitSaved(id)).rejects.toMatchObject({ refusal: "requester-access-ended" });
-    } else {
-      expect(await admitSaved(id)).toBe(true);
-    }
+    expect((await admitSaved(id))?.grant.owner).toBe(true);
   });
 });
 
-test("keeps admin automations when the same person also has a limited device", async () => {
+test("keeps each automation at the access of the sign-in that saved it", async () => {
   const user = "person@example.test";
-  await configureBrowserAuth(browserProxyAuth());
-  const deviceIdentityPath = (label: string) =>
-    path.join(tempDirs.make("scheduled-device-"), label, "client", "credentials.sqlite");
+  await configureBrowserAuth(browserProxyAuth({ identityScopes: { [user]: ADMIN } }));
   const { origin: _origin, ...proxyHeaders } = TRUSTED_BROWSER_HEADERS as Record<string, string>;
   const headers = { ...proxyHeaders, "x-forwarded-user": user };
   await withGatewayServer(async ({ port }) => {
-    const phone = await openWs(port, { ...headers, origin: BROWSER_ORIGIN });
-    const limited = await connectReq(phone, {
-      skipDefaultAuth: true,
-      client: CONTROL_UI_CLIENT,
-      browserOrigin: BROWSER_ORIGIN,
-      scopes: READ,
-      prePairDevice: true,
-      deviceIdentityPath: deviceIdentityPath("phone"),
-    });
-    expect((limited.payload as HelloOk).auth?.scopes).toEqual(READ);
-    const laptop = await openWs(port, headers);
-    const admin = await connectReq(laptop, {
-      skipDefaultAuth: true,
-      client: CLI_CLIENT,
-      scopes: ADMIN,
-      prePairDevice: true,
-      deviceIdentityPath: deviceIdentityPath("laptop"),
-    });
-    expect((admin.payload as HelloOk).auth?.scopes).toEqual(ADMIN);
-    expect(await admitSaved(await saveAutomation(laptop))).toBe(true);
-    const { paired } = await listDevicePairing();
-    expect(paired.flatMap(({ tokens }) => tokens?.operator?.person?.deviceScopes ?? [])).toEqual(
-      READ,
-    );
+    const signIn = async (cap?: string) => {
+      const ws = await openWs(port, {
+        ...headers,
+        origin: BROWSER_ORIGIN,
+        ...(cap ? { "x-openclaw-scopes": cap } : {}),
+      });
+      const connected = await connectReq(ws, {
+        skipDefaultAuth: true,
+        client: CONTROL_UI_CLIENT,
+        browserOrigin: BROWSER_ORIGIN,
+        scopes: LIMITED,
+        prePairDevice: true,
+        deviceIdentityPath: path.join(
+          tempDirs.make("scheduled-device-"),
+          "client",
+          "credentials.sqlite",
+        ),
+      });
+      expect(connected.ok, JSON.stringify(connected.error)).toBe(true);
+      return { ws, scopes: (connected.payload as HelloOk).auth?.scopes };
+    };
+    const capped = await signIn(LIMITED.join(","));
+    expect(capped.scopes?.toSorted()).toEqual(LIMITED.toSorted());
+    const full = await signIn();
+    expect(full.scopes).toContain("operator.admin");
+    const limited = await admitSaved(await saveAutomation(capped.ws));
+    expect(limited?.grant.owner).toBe(false);
+    expect(limited?.ceiling?.scopes.toSorted()).toEqual(LIMITED.toSorted());
+    expect((await admitSaved(await saveAutomation(full.ws)))?.grant.owner).toBe(true);
   });
 });
