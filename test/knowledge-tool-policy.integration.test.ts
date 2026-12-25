@@ -1981,10 +1981,10 @@ it("persists observed listing activity through the plugin-harness tool surface",
   await expect(
     fin(s1, [
       { ...lesson, excerpt: "We chose glass for clarity." },
-      { kind: "preference", text: preference, excerpt: preference },
+      { kind: "preference", text: independent[0], excerpt: independent[0] },
     ]),
   ).rejects.toThrow(/exact quote/);
-  expect(await hits("grams")).toHaveLength(0);
+  expect(await hits("large")).toHaveLength(0);
   expect(await plan(s1)).toEqual({ pending: [src], covered: [] });
   const target = { correctionRef: promise.correctionRef, quote: promiseText };
   await expect(fin(s1, [{ ...lesson, replaces: [target] }])).rejects.toThrow(/unrelated/);
