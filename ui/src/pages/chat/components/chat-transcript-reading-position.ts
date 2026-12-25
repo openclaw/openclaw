@@ -18,7 +18,10 @@ type ReadingPositionHost = {
   readonly layout: TranscriptLayoutOwner;
   readonly offsetState: TranscriptOffsetState;
   measureMountedRows(): void;
-  readonly renderer: Pick<ChatTranscriptRenderer, "columnElement" | "queueAfterCommit">;
+  readonly renderer: Pick<
+    ChatTranscriptRenderer,
+    "columnElement" | "layerElement" | "queueAfterCommit"
+  >;
   readonly messageElements: {
     readonly elements: ReadonlyMap<string, HTMLElement>;
     readonly workingIndicators: ReadonlySet<HTMLElement>;
@@ -264,6 +267,11 @@ export class TranscriptReadingPosition {
     this.reconcile();
   };
 
+  holdEnd(): void {
+    this.commitRange();
+    this.scrollTo("end");
+  }
+
   private growth?: Animation;
   private reveals: Animation[] = [];
   private readonly tails = new WeakMap<HTMLElement, HTMLElement | undefined>();
@@ -356,7 +364,7 @@ export class TranscriptReadingPosition {
     if (!element?.clientHeight || (this.anchor?.pinned && this.ownsReader)) {
       return;
     }
-    const top = transcriptViewportTop(element);
+    const top = transcriptViewportTop(element, this.host.renderer);
     const bottom = top + element.clientHeight;
     const { virtualizer } = this.host;
     const current = this.anchor?.rowKey
@@ -411,7 +419,7 @@ export class TranscriptReadingPosition {
     if (!element || !mounted(row)) {
       return;
     }
-    const top = transcriptViewportTop(element);
+    const top = transcriptViewportTop(element, this.host.renderer);
     const rect = target.getBoundingClientRect();
     if (!rect.height || rect.bottom <= top || rect.top >= top + element.clientHeight) {
       return;
@@ -537,7 +545,7 @@ export class TranscriptReadingPosition {
       return;
     }
     this.host.measureMountedRows();
-    stickTranscriptBlock(element);
+    stickTranscriptBlock(element, this.host.renderer);
     if (!this.ownsReader) {
       if (!this.anchor?.pinned) {
         this.capture();
@@ -565,7 +573,7 @@ export class TranscriptReadingPosition {
       }
     }
     anchor.pinned = false;
-    const top = transcriptViewportTop(element);
+    const top = transcriptViewportTop(element, this.host.renderer);
     const expected = () => top + anchor.top - (this.logicalOffset(element) - anchor.logical);
     const measure = () => actual - expected();
     if (!pinned && Math.min(actual, expected()) - anchor.rowOffset >= top + element.clientHeight) {
@@ -735,10 +743,15 @@ export class TranscriptReadingPosition {
   }
 
   private syncColumn(): void {
-    const column = this.host.renderer.columnElement;
+    const { columnElement: column } = this.host.renderer;
     const margin = this.columnShift ? `${-this.columnShift}px` : "";
-    if (column && column.style.marginTop !== margin) {
-      column.style.marginTop = margin;
+    if (!column || column.style.marginTop === margin) {
+      return;
+    }
+    column.style.marginTop = margin;
+    column.style.setProperty("--chat-virtual-held-shift", `${this.columnShift}px`);
+    if (this.host.scrollElement) {
+      stickTranscriptBlock(this.host.scrollElement, this.host.renderer);
     }
   }
 

@@ -43,6 +43,7 @@ function readingPosition(offset: number, presented = () => true) {
     offsetState: new TranscriptOffsetState(),
     renderer: {
       columnElement: column,
+      layerElement: undefined,
       queueAfterCommit: (effect) => presented() && queued.push(effect),
     },
     messageElements: { elements, workingIndicators: new Set() },

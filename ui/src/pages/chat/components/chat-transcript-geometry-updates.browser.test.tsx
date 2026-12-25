@@ -351,6 +351,35 @@ it("clears an immediate correction's row shift when the pane disconnects before 
   expect(virtualizer.options.scrollMargin).toBe(margin);
 });
 
+it("keeps the last message whole while a touch holds growth above it", async () => {
+  const { host, viewport } = await mountPane(true, 120);
+  const last = requireElement(host, '.chat-virtual-row[data-index="99"]');
+  const range = viewport.scrollHeight;
+  const touch = new Touch({ identifier: 1, target: viewport, clientY: 100 });
+  viewport.dispatchEvent(
+    new TouchEvent("touchstart", { touches: [touch], changedTouches: [touch], bubbles: true }),
+  );
+  scrollReader(viewport, viewport.scrollTop - 30);
+  const top = last.getBoundingClientRect().top;
+  const style = document.createElement("style");
+  style.textContent =
+    '.geometry-transcript-fixture .chat-virtual-row[data-index="94"] { height: 220px; }';
+  host.append(style);
+  await settleLayout();
+  const box = last.getBoundingClientRect();
+  expect(box.top).toBeCloseTo(top, 0);
+  for (const y of [box.top + 5, box.top + 45]) {
+    expect(last.contains(document.elementFromPoint(box.left + box.width / 2, y))).toBe(true);
+  }
+  expect(viewport.scrollHeight).toBeLessThanOrEqual(range + 100);
+
+  viewport.dispatchEvent(
+    new TouchEvent("touchend", { touches: [], changedTouches: [touch], bubbles: true }),
+  );
+  await settleLayout();
+  expect(last.getBoundingClientRect().top).toBeCloseTo(top, 0);
+});
+
 it("settles a correction held by a stationary touch when the finger lifts", async () => {
   const { host, session, viewport } = await mountPane(false, 120, undefined, 600);
   const rows = [...host.querySelectorAll<HTMLElement>(".chat-virtual-row")];
@@ -380,6 +409,32 @@ it("settles a correction held by a stationary touch when the finger lifts", asyn
   });
   expect(viewport.scrollTop).toBe(645);
   expect(Math.abs(reader.getBoundingClientRect().top - top)).toBeLessThanOrEqual(1);
+});
+
+it("opens at the end without moving the last message while earlier rows mount", async () => {
+  const tops = new Set<number>();
+  const rows = new Set<number>();
+  let frame = 0;
+  const { port1, port2 } = new MessageChannel();
+  port1.addEventListener("message", () => {
+    const last = document.querySelector<HTMLElement>('.chat-virtual-row[data-index="99"]');
+    if (last && getComputedStyle(last).visibility === "visible") {
+      tops.add(Math.round(last.getBoundingClientRect().top));
+      rows.add(document.querySelectorAll(".chat-virtual-row").length);
+    }
+    frame = requestAnimationFrame(() => port2.postMessage(0));
+  });
+  port1.start();
+  port2.postMessage(0);
+  onTestFinished(() => {
+    cancelAnimationFrame(frame);
+    port1.close();
+  });
+  await mountPane(true, 128);
+  await settleLayout();
+  await settleLayout();
+  expect(rows.size).toBeGreaterThan(1);
+  expect([...tops]).toHaveLength(1);
 });
 
 it.each([

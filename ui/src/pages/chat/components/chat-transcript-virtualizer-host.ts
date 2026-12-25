@@ -95,7 +95,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     }
   };
   readonly #scrollRestoreHost: TranscriptScrollRestoreHost;
-  readonly #messageReveal = new ChatMessageReveal(this.messageElements.elements);
+  readonly #messageReveal = new ChatMessageReveal(this.messageElements.elements, this.renderer);
   get scrollElement(): HTMLDivElement | null {
     const parent = this.#threadInnerElement?.parentElement;
     const viewport = parent?.classList.contains("chat-thread-content")
@@ -418,6 +418,8 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
       }
     }
     if (measurements.length) {
+      const visibleStart = virtualizer.range?.startIndex ?? 0;
+      const holdsEnd = this.followsEnd && measurements.every(({ index }) => index < visibleStart);
       this.#measuringRows = true;
       for (const { index, height } of measurements) {
         virtualizer.resizeItem(index, height);
@@ -425,6 +427,9 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
       this.#measuringRows = false;
       virtualizer.options.onChange(virtualizer, false);
       this.#renderPreviousRows?.();
+      if (holdsEnd) {
+        this.#position.holdEnd();
+      }
     }
   }
 
@@ -582,7 +587,10 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
       () =>
         leavingTranscriptMcpAppRows(this.#threadInnerElement, () =>
           rowModelChanged
-            ? previewTranscriptRowKeys(this.virtualizer, rows, this.#position.focusedRowKey)
+            ? previewTranscriptRowKeys(this.virtualizer, rows, [
+                this.#position.focusedRowKey,
+                ...this.initialRange.retainedRowKeys,
+              ])
             : new Set(nextRowKeys),
         ),
       {

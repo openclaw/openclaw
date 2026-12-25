@@ -34,6 +34,10 @@ export class TranscriptInitialRange {
     return !this.pending && !this.viewportOnly;
   }
 
+  get retainedRowKeys(): readonly string[] {
+    return this.pending ? [] : this.mountedKeys;
+  }
+
   constructor(
     initialOffset: number | null,
     private readonly virtualizer: () => Virtualizer<HTMLDivElement, HTMLElement>,
@@ -147,7 +151,14 @@ export class TranscriptInitialRange {
 
   private queueBuffer(): void {
     const { range } = this.virtualizer();
-    if (this.cancelBuffer || !range || this.pending || !this.rows.length || !this.canPrepare()) {
+    if (
+      this.cancelBuffer ||
+      !range ||
+      this.pending ||
+      this.preparingEnd ||
+      !this.rows.length ||
+      !this.canPrepare()
+    ) {
       return;
     }
     const target = this.bufferTarget(range);
@@ -170,7 +181,7 @@ export class TranscriptInitialRange {
 
   private growBuffer(): void {
     const { range } = this.virtualizer();
-    if (!range || this.pending || !this.rows.length || !this.canPrepare()) {
+    if (!range || this.pending || this.preparingEnd || !this.rows.length || !this.canPrepare()) {
       return;
     }
     const target = this.bufferTarget(range);

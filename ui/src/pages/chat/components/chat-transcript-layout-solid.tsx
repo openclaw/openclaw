@@ -86,6 +86,7 @@ function TranscriptRows(props: {
   snapshot: TranscriptLayoutProps;
   measureRowRefFor: TranscriptLayoutProps["measureRowRefFor"];
   columnRef: (element: HTMLDivElement) => void;
+  layerRef: (element: HTMLDivElement) => void;
 }) {
   const virtualRows = createMemo(() => {
     return props.snapshot.virtualizer.getVirtualItems();
@@ -123,12 +124,14 @@ function TranscriptRows(props: {
       </div>
       <div
         class="chat-virtual-sizer"
-        style={{ height: `calc(100% - ${props.snapshot.headerHeight}px)` }}
+        style={{
+          height: `calc(100% - ${props.snapshot.headerHeight}px + var(--chat-virtual-held-shift, 0px))`,
+        }}
         ref={(element) => props.columnRef(element)}
       >
         <div class="chat-virtual-clip">
           <div class="chat-virtual-track">
-            <div class="chat-virtual-layer">
+            <div class="chat-virtual-layer" ref={(element) => props.layerRef(element)}>
               <div
                 class="chat-virtual-block"
                 style={{
@@ -195,6 +198,7 @@ export class ChatTranscriptRenderer {
   private prewarming?: ReturnType<PrewarmModule["createTranscriptRowPrewarmer"]>;
   private element?: HTMLDivElement;
   private column?: HTMLDivElement;
+  private layer?: HTMLDivElement;
   private accepted?: TranscriptLayoutProps;
   private committed?: TranscriptLayoutProps;
   private lifecycle?: SolidRenderLifecycle<TranscriptLayoutProps>;
@@ -237,6 +241,10 @@ export class ChatTranscriptRenderer {
 
   get columnElement(): HTMLDivElement | undefined {
     return this.column;
+  }
+
+  get layerElement(): HTMLDivElement | undefined {
+    return this.layer;
   }
 
   subscribe(listener: () => void): () => void {
@@ -393,6 +401,9 @@ export class ChatTranscriptRenderer {
                     columnRef={(column) => {
                       this.column = column;
                     }}
+                    layerRef={(layer) => {
+                      this.layer = layer;
+                    }}
                   />
                 </ContentPresentation>
               </TranscriptMediaDisconnect>
@@ -438,5 +449,6 @@ export class ChatTranscriptRenderer {
     this.layoutEffects.clear();
     this.element = undefined;
     this.column = undefined;
+    this.layer = undefined;
   }
 }

@@ -1,6 +1,9 @@
 import type { Virtualizer } from "@tanstack/virtual-core";
 import { resolveScrollBehavior } from "../../../lib/scroll-behavior.ts";
-import { transcriptViewportTop } from "./chat-transcript-geometry.ts";
+import {
+  transcriptViewportTop,
+  type TranscriptStickyElements,
+} from "./chat-transcript-geometry.ts";
 import type { TranscriptOffsetState } from "./chat-transcript-offset-observer.ts";
 import type { TranscriptMessageTarget } from "./chat-transcript-session.ts";
 
@@ -14,7 +17,10 @@ export class ChatMessageReveal {
   committed = emptyRows;
   private highlight: { elements: HTMLElement[]; timer: number } | null = null;
 
-  constructor(private readonly messageElements: ReadonlyMap<string, HTMLElement>) {}
+  constructor(
+    private readonly messageElements: ReadonlyMap<string, HTMLElement>,
+    private readonly stickyElements: TranscriptStickyElements,
+  ) {}
 
   resetRows() {
     this.committed = this.candidate = emptyRows;
@@ -83,7 +89,7 @@ export class ChatMessageReveal {
     const offset =
       element.scrollTop +
       rect.top -
-      transcriptViewportTop(element) -
+      transcriptViewportTop(element, this.stickyElements) -
       element.clientTop +
       (rect.height - element.clientHeight) / 2;
     const messageKey = bubble.dataset.messageId;
