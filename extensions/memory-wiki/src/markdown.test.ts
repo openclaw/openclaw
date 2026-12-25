@@ -209,6 +209,27 @@ it.each(["Plain", "[x]", "[x", "]", "a\\", "`C:\\x[y]`", "*raw* _text_ &amp; <ta
   },
 );
 
+it.each(["index.md", "concepts/guide.md", "concepts\\guide.md"])(
+  "resolves root-relative Markdown destinations from %s",
+  (source) => {
+    const markdown =
+      "[Alpha](/entities/alpha.md) ![Diagram](/assets/diagram.png) " +
+      "[ViaParent](/concepts/../entities/alpha.md) [Escape](/../outside.md) " +
+      "[A](/alpha.md) [Dir](/alpha/) [Up](/..) [UpDir](/../) " +
+      "[Root](/) [Top](/#top) [Query](/?a=1) [Dot](/./) [Back](/a/..) [BackDir](/a/../)";
+    expect(extractWikiLinks(markdown, source)).toEqual([
+      "entities/alpha.md",
+      "assets/diagram.png",
+      "entities/alpha.md",
+      "../outside.md",
+      "/alpha.md",
+      "/alpha",
+      "/..",
+      "/..",
+    ]);
+  },
+);
+
 it("keeps external Markdown links and images out of vault targets", () => {
   const markdown = [
     "![Logo](//cdn.example.org/logo.svg)",

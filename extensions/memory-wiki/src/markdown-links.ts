@@ -10,10 +10,6 @@ const RELATED_BLOCK_PATTERN = new RegExp(
   "g",
 );
 
-function normalizeMarkdownLinkTarget(sourceRelativePath: string, target: string): string {
-  return path.posix.normalize(path.posix.join(path.posix.dirname(sourceRelativePath), target));
-}
-
 function decodeMarkdownLinkPath(value: string): string {
   try {
     return decodeURIComponent(value);
@@ -118,8 +114,14 @@ export function extractWikiLinks(markdown: string, sourceRelativePath: string): 
         const target = decodeMarkdownLinkPath(rawTarget.split("#")[0]?.split("?")[0] ?? "")
           .replace(/\\/g, "/")
           .trim();
-        if (target) {
-          links.push(normalizeMarkdownLinkTarget(sourceRelativePath, target));
+        if (rawTarget.startsWith("/")) {
+          const normalized = path.posix.normalize(target.replace(/^\/+/, ""));
+          if (normalized !== "." && normalized !== "./") {
+            const trimmed = normalized.replace(/\/+$/, "");
+            links.push(trimmed.includes("/") ? normalized : `/${trimmed}`);
+          }
+        } else if (target) {
+          links.push(path.posix.join(path.posix.dirname(sourceRelativePath), target));
         }
       }
     }

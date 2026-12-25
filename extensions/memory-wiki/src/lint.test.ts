@@ -161,6 +161,33 @@ describe("lintMemoryWikiVault", () => {
     ).toEqual(broken.map((target) => `Broken wikilink target \`${target}\`.`));
   });
 
+  it("keeps explicit vault-root links distinct from basenames and aliases", async () => {
+    const { config, page, read } = await createLintVault();
+    await page("entities/alpha.md", { pageType: "entity", id: "entity.alpha", title: "Page" });
+    await page("sources/alpha.md", {
+      pageType: "source",
+      id: "source.alpha",
+      title: "/alpha",
+      bridgeRelativePath: "notes/alpha.md",
+    });
+    await page("entities/beta.md", { pageType: "entity", id: "entity.beta", title: "Beta" });
+    await page(
+      "concepts/guide.md",
+      { pageType: "concept", id: "concept.guide", title: "Guide" },
+      "# Guide\n\n[Beta](/entities/beta.md) [[/notes/alpha.md]] [Root](/) [Top](/#top) [Dot](/./) " +
+        "[Alpha](/alpha.md) [Escape](/../outside.md) [Up](/..)",
+    );
+    const { issues } = await lintMemoryWikiVault(config);
+    expect(issues.filter((issue) => issue.code === "broken-wikilink")).toMatchObject([
+      { message: "Broken wikilink target `/alpha.md`." },
+      { message: "Broken wikilink target `../outside.md`." },
+      { message: "Broken wikilink target `/..`." },
+    ]);
+    expect(await read("entities/beta.md")).toContain("[Guide](../concepts/guide.md)");
+    expect(await read("entities/alpha.md")).not.toContain("guide.md");
+    expect(await read("sources/alpha.md")).not.toContain("guide.md");
+  });
+
   it("resolves CommonMark and percent-encoded destinations for lint and backlinks", async () => {
     const { config, page, rootDir } = await createLintVault();
     const targets = ["plan.md", "plan(v2).md", "plan notes.md", "encoded notes.md"];

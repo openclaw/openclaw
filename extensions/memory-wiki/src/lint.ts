@@ -62,6 +62,7 @@ type LintMemoryWikiResult = {
 };
 
 type WikiLinkTargetIndex = {
+  exactPathTargets: Set<string>;
   pathTargets: Set<string>;
   aliasTargets: Set<string>;
 };
@@ -108,10 +109,12 @@ function addPathSuffixTargets(index: WikiLinkTargetIndex, raw: string | undefine
 
 function buildWikiLinkTargetIndex(pages: WikiPageSummary[]): WikiLinkTargetIndex {
   const index: WikiLinkTargetIndex = {
+    exactPathTargets: new Set(),
     pathTargets: new Set(),
     aliasTargets: new Set(),
   };
   for (const page of pages) {
+    index.exactPathTargets.add(normalizeLintTarget(page.relativePath));
     addPathTarget(index, page.relativePath);
     const title = normalizeLowercaseStringOrEmpty(normalizeLintTarget(page.title, false));
     if (title) {
@@ -132,6 +135,9 @@ function hasValidWikiLinkTarget(index: WikiLinkTargetIndex, rawTarget: string): 
   }
   const withoutFragment = rawTarget.trim().replace(/\\/g, "/").split("#")[0] ?? "";
   const withoutQuery = withoutFragment.split("?")[0] ?? "";
+  if (withoutQuery.startsWith("/") && !pathTarget.includes("/")) {
+    return index.exactPathTargets.has(pathTarget);
+  }
   const pathStyle = withoutQuery.includes("/") || /\.md$/i.test(withoutQuery);
   if (index.pathTargets.has(pathTarget) && (!withoutFragment.includes("?") || pathStyle)) {
     return true;

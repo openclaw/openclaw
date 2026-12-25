@@ -11,6 +11,7 @@ export type RelatedPageIndex = {
   positionsBySourceId: Map<string, number[]>;
   sourceIdOccurrences: Map<string, number>;
   positionsByLinkTarget: Map<string, number[]>;
+  positionsByRootPath: Map<string, number[]>;
 };
 
 function normalizeComparableTarget(value: string): string {
@@ -64,6 +65,7 @@ export function buildRelatedPageIndex(allPages: WikiPageSummary[]): RelatedPageI
   const positionsBySourceId = new Map<string, number[]>();
   const sourceIdOccurrences = new Map<string, number>();
   const positionsByLinkTarget = new Map<string, number[]>();
+  const positionsByRootPath = new Map<string, number[]>();
   candidatePages.forEach((candidate, position) => {
     if (candidate.id) {
       pagesById.set(candidate.id, candidate);
@@ -73,11 +75,12 @@ export function buildRelatedPageIndex(allPages: WikiPageSummary[]): RelatedPageI
       sourceIdOccurrences.set(sourceId, (sourceIdOccurrences.get(sourceId) ?? 0) + 1);
     }
     for (const target of candidate.linkTargets) {
-      pushPosition(
-        positionsByLinkTarget,
-        normalizeComparableTarget(target.split("#")[0] ?? ""),
-        position,
-      );
+      const normalized = normalizeComparableTarget(target.split("#")[0] ?? "");
+      if (normalized.startsWith("/")) {
+        pushPosition(positionsByRootPath, normalized.replace(/^\/+/, "/"), position);
+      } else {
+        pushPosition(positionsByLinkTarget, normalized, position);
+      }
     }
   });
   return {
@@ -86,6 +89,7 @@ export function buildRelatedPageIndex(allPages: WikiPageSummary[]): RelatedPageI
     positionsBySourceId,
     sourceIdOccurrences,
     positionsByLinkTarget,
+    positionsByRootPath,
   };
 }
 
@@ -114,10 +118,12 @@ export function selectRelatedPages(
       return sourcePage ? [sourcePage] : [];
     }),
   );
+  const normalizedPath = normalizeComparableTarget(page.relativePath);
   const backlinkKeys = buildPageLookupKeys(page);
   const backlinks = uniquePages(
     collectCandidatePositions([
       positionsBySourceId.get(page.id ?? ""),
+      index.positionsByRootPath.get(`/${normalizedPath.replace(/^\/+/, "")}`),
       ...[...backlinkKeys].map((key) => index.positionsByLinkTarget.get(key)),
     ]).flatMap((position) => {
       const candidate = candidatePages[position]!;
