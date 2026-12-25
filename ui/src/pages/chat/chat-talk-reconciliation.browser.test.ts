@@ -1020,6 +1020,54 @@ it("keeps an unsaved voice caption above unrelated agent output saved after it",
   ]);
 });
 
+it("keeps a voice question between reports from one forwarded session through save", async () => {
+  fixture = createComposerContainer();
+  fixture.style.cssText = "display:block;height:900px;width:100%";
+  document.body.append(fixture);
+  const report = (id: string, content: string) => ({
+    role: "assistant",
+    content,
+    timestamp: 1,
+    senderLabel: "Forwarded from main",
+    senderSession: { sessionKey: "agent:main:main", agentId: "main" },
+    __openclaw: { id },
+  });
+  const props = createChatProps({
+    paneId: "forwarded-talk",
+    transcript: createChatTranscript(() => "forwarded-talk", { canFollowEnd: () => true }),
+    realtimeTalkActive: true,
+    messages: [report("first", "First report")],
+    readRealtimeTalkConversation: () => [
+      {
+        id: "rt-1",
+        role: "user",
+        text: "Which story?",
+        isStreaming: false,
+        afterMessageId: "first",
+        transcriptId: "voice:call:1",
+      },
+    ],
+  });
+  const order = () =>
+    [...fixture!.querySelectorAll(".chat-text, .agent-chat__voice-turn-text")].map((el) =>
+      el.textContent?.trim(),
+    );
+  renderChatPropsInto(fixture, props);
+  await expect.poll(order).toEqual(["First report", "Which story?"]);
+  props.messages = [...props.messages, report("second", "Second report")];
+  renderChatPropsInto(fixture, props);
+  await expect.poll(() => order().length).toBe(3);
+  const live = order();
+  props.messages = [
+    ...props.messages,
+    { role: "user", content: "Which story?", __openclaw: { id: "voice:call:1" } },
+  ];
+  renderChatPropsInto(fixture, props);
+  await expect.poll(() => fixture!.querySelectorAll(".chat-text").length).toBe(3);
+  expect(order()).toEqual(live);
+  expect(live).toEqual(["First report", "Which story?", "Second report"]);
+});
+
 it("keeps an unsaved voice caption above messages typed after it", async () => {
   await page.viewport(1440, 900);
   fixture = createComposerContainer();

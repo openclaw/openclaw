@@ -215,6 +215,24 @@ function hasCaptionText(entry: RealtimeTalkConversationEntry) {
   return entry.text.trim().length > 0;
 }
 
+// Group history before resolving the live stream. Only saved rows can be
+// split around a pending caption. The live stream is already a separate row.
+export function pendingTalkAnchors(
+  props: Pick<ChatThreadProps, "messages" | "readRealtimeTalkConversation">,
+  displayedTails?: ReadonlyMap<string, string>,
+) {
+  return createMemo(
+    () =>
+      resolveTalkTurns(props.readRealtimeTalkConversation?.() ?? [], props.messages).turns.flatMap(
+        ({ entry, replacement }) => {
+          const anchor = entry.afterMessageId;
+          return !replacement && anchor ? [displayedTails?.get(anchor) ?? anchor] : [];
+        },
+      ),
+    { equals: transcriptArraysEqual },
+  )();
+}
+
 export function projectRealtimeTalkConversation(
   props: Pick<
     ChatThreadProps,

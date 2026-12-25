@@ -32,7 +32,11 @@ import { userMessageDelivery } from "./chat-message-group-frame.ts";
 import type { NativeMessageGroupOptions } from "./chat-message-group-options.ts";
 import { assistantMediaPolicyKey } from "./chat-message-media.ts";
 import type { StreamGroupOptions } from "./chat-message-stream-view.tsx";
-import { placeTalkCaptions, projectRealtimeTalkConversation } from "./chat-realtime-controls.ts";
+import {
+  pendingTalkAnchors,
+  placeTalkCaptions,
+  projectRealtimeTalkConversation,
+} from "./chat-realtime-controls.ts";
 import { createReplyPreviewResolver } from "./chat-reply-preview.ts";
 import {
   getTranscriptState,
@@ -134,6 +138,7 @@ export function projectChatTranscript(
     compactionStatus: props.compactionStatus,
     locale,
     messages: talkHistory.messages,
+    breakAfterMessageIds: pendingTalkAnchors(props, talkHistory.displayedTails),
     toolMessages: props.toolMessages,
     projectAutomations,
     guardianNotices: props.guardianNotices,
