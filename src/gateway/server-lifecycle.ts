@@ -57,12 +57,6 @@ import { disposeGatewayDelegationCredentials } from "./trusted-proxy-delegation.
 type GatewayRuntimePreparation = Awaited<ReturnType<typeof prepareGatewayKernelState>>;
 type GatewayLogger = ReturnType<typeof createSubsystemLogger>;
 
-// ATL-3029: bound the Talk persistence drain so a sealed state-DB read admission
-// cannot fail the gateway close prelude, while still letting Talk cleanup settle.
-const TALK_CLOSE_DRAIN_TIMEOUT_MS = 15_000;
-const describeCloseError = (error: unknown): string =>
-  error instanceof Error ? error.message : String(error);
-
 export async function prepareGatewayLifecycle(params: {
   runtime: GatewayRuntimePreparation;
   sdkResourceHost: LegacyPluginSdkResourceHost;
@@ -444,21 +438,6 @@ export async function prepareGatewayLifecycle(params: {
     (configReloaderStopPromise ??= runtimeState.configReloader.stop());
   const step = <T>(name: string, run: () => T | Promise<T>) =>
     measureGatewayCloseStep(`restart.close.${name}`, run);
-  // ATL-3029: start the Talk drain while state-DB read admission is still open.
-  // prepareGatewayClose releases session admissions, after which Talk persistence
-  // reads are sealed and an unsettled drain would fail the close prelude.
-  const drainTalkPersistenceEarly = async () => {
-    try {
-      await Promise.race([
-        talkClose.drain().catch((error: unknown) => {
-          log.warn(`talk persistence drain (early) failed: ${describeCloseError(error)}`);
-        }),
-        new Promise<void>((resolve) => setTimeout(resolve, TALK_CLOSE_DRAIN_TIMEOUT_MS)),
-      ]);
-    } catch (error) {
-      log.warn(`talk persistence drain (early) could not start: ${describeCloseError(error)}`);
-    }
-  };
   const drainClosePersistence = () =>
     Promise.all([
       step("auth-profile-usage", () => closeAuthProfileUsage(params.sdkResourceHost)),
@@ -486,14 +465,7 @@ export async function prepareGatewayLifecycle(params: {
   const runClosePrelude = async () => {
     await beginClosePrelude();
     try {
-      await step("talk-persistence", () =>
-        Promise.race([
-          talkClose.drain(),
-          new Promise<void>((resolve) => setTimeout(resolve, TALK_CLOSE_DRAIN_TIMEOUT_MS)),
-        ]).catch((error: unknown) => {
-          log.warn(`talk-persistence did not settle: ${describeCloseError(error)}`);
-        }),
-      );
+      await step("talk-persistence", () => talkClose.drain());
     } finally {
       stopNodeConnectionNotifications?.();
       await watchNodeHttpRuntime.close();
@@ -559,7 +531,9 @@ export async function prepareGatewayLifecycle(params: {
     runtime.scheduler.fence();
     runtime.resolvePluginGatewayContext()?.scopeUpgradeCoordinator?.beginClose();
     cronReconciliation.invalidate();
-    await drainTalkPersistenceEarly();
+    // ATL-3029: start Talk provider cleanup while state-DB read admission is still open.
+    // Non-blocking and idempotent; the join stays in the close prelude's talk-persistence step.
+    talkClose.beginClose();
     const preparation = await shutdownRuntime.prepareGatewayClose(
       {
         resolveGatewayContext: runtime.resolvePluginGatewayContext,

@@ -59,9 +59,7 @@ export type {
 } from "./plugin-replacement-operation.js";
 export { readPluginReplacementOperation } from "./plugin-replacement-operation.js";
 
-// ATL-2970: per-plugin disposals wait on consumers released later in the shutdown
-// sequence; a 5s cap aborts work that settles inside the overall close budget.
-const SHUTDOWN_TIMEOUT_MS = 15_000;
+const SHUTDOWN_TIMEOUT_MS = 5_000;
 const log = createSubsystemLogger("plugins/cleanup");
 
 const callTraces = new WeakMap<object, DiagnosticTraceContext>();
