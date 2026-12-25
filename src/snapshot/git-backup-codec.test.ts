@@ -155,14 +155,12 @@ it("disables trusted schema on the staging connection before applying schema", a
   const open = vi.spyOn(nodeSqlite, "openNodeSqliteDatabase").mockImplementation((...args) => {
     const database = openDatabase(...args);
     if (path.basename(path.dirname(args[0])).startsWith(".git-backup-restore-")) {
-      const exec = database.exec.bind(database);
-      vi.spyOn(database, "exec").mockImplementation((sql) => {
+      const prepare = database.prepare.bind(database);
+      vi.spyOn(database, "prepare").mockImplementation((sql) => {
         if (trustedSchemaAtFirstTable === undefined && /^CREATE\s+TABLE\b/iu.test(sql)) {
-          trustedSchemaAtFirstTable = database
-            .prepare("PRAGMA trusted_schema")
-            .get()?.trusted_schema;
+          trustedSchemaAtFirstTable = prepare("PRAGMA trusted_schema").get()?.trusted_schema;
         }
-        exec(sql);
+        return prepare(sql);
       });
     }
     return database;

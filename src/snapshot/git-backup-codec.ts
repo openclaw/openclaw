@@ -17,7 +17,6 @@ import {
   quoteSqliteIdentifier as quoteIdentifier,
 } from "../infra/sqlite-schema-sql.js";
 import { publishVerifiedSqliteFile } from "../infra/sqlite-snapshot.js";
-import { configureSqliteSnapshotPragmas } from "../infra/sqlite-wal.js";
 import { decodeUtf8Chunks } from "../infra/utf8-input.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { defaultRuntime } from "../runtime.js";
@@ -620,7 +619,9 @@ export async function restoreGitBackupDirectory(params: {
     await stagedHandle.close();
     database = openNodeSqliteDatabase(stagedPath);
     // Caller-supplied schema must not run with trusted functions enabled.
-    database.exec("PRAGMA foreign_keys = OFF; PRAGMA trusted_schema = OFF; PRAGMA journal_mode = DELETE;");
+    database.exec(
+      "PRAGMA foreign_keys = OFF; PRAGMA trusted_schema = OFF; PRAGMA journal_mode = DELETE;",
+    );
     execSchemaStatements(database, [...plainTables, ...indexes]);
     for (const [table, expected] of Object.entries(manifest.tables)) {
       requireSafeTableName(table);
