@@ -170,7 +170,7 @@ as a routing header for a gateway you control.
 - Values are plain strings with `${VAR}` substitution. SecretRef values are not
   accepted. Use `$${VAR}` for a literal `${VAR}`.
 - Headers apply only to the direct request. Provider fallbacks such as
-  [Firecrawl](/tools/firecrawl) never receive them. An empty successful response made with custom headers stays empty and includes guidance rather than being replaced by a provider’s copy.
+  [Firecrawl](/tools/firecrawl) never receive them. If a request with custom headers succeeds but returns a text or HTML response with an empty or whitespace-only body, `web_fetch` keeps the direct result and includes guidance rather than replacing it with a provider’s copy.
 - Invalid entries are dropped and logged by name; the rest still apply. You cannot
   set `Accept`, `Accept-Language`, `User-Agent` (use `tools.web.fetch.userAgent`), or
   connection headers such as `Content-Length`, `Transfer-Encoding`, `Connection`,

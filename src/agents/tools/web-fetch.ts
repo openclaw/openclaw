@@ -994,7 +994,10 @@ export function createWebFetchTool(options?: {
               if (extractMode === "text") {
                 text = markdownToText(body);
               }
-            } else if (["text/html", "application/xhtml+xml"].includes(normalizedContentType)) {
+            } else if (
+              ["text/html", "application/xhtml+xml"].includes(normalizedContentType) &&
+              (!headers || body.trim())
+            ) {
               if (!readabilityEnabled) {
                 const payload = await fetchProviderPayload(finalUrl);
                 if (payload) {

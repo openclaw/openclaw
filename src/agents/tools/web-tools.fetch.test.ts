@@ -441,13 +441,17 @@ describe("web_fetch extraction fallbacks", () => {
     );
 
     it.each([
-      ["text/html", SPA_SHELL, "readability", "appears to need JavaScript"],
-      ["text/plain", "", "raw", "no readable text"],
+      ["text/html", "readability", SPA_SHELL, "appears to need JavaScript"],
+      ["text/plain", "raw", "", "no readable text"],
+      ["text/html", "raw", "", "no readable text"],
+      ["application/xhtml+xml", "raw", "  ", "no readable text"],
     ])(
-      "keeps the header-routed %s representation",
-      async (contentType, body, extractor, warning) => {
+      "keeps the header-routed %s representation with the %s extractor",
+      async (contentType, extractor, body, warning) => {
         installResponse(body, contentType);
-        mockReadability("Loading...");
+        if (body === SPA_SHELL) {
+          mockReadability("Loading...");
+        }
         const providerExecute = vi.fn(async () => ({ text: ARTICLE }));
         mockProvider(providerExecute);
 
