@@ -33,55 +33,65 @@ it("recreates a directory link outside the plugin as a junction", () => {
   expect(fs.realpathSync(link)).toBe(fs.realpathSync(host));
 });
 
-it("tries block sharing once, then copies each file with its mode and no later metadata change", () => {
-  const root = fs.realpathSync(temp.make("plugin-recovery-copy-files-"));
-  const boundary = path.join(root, "plugin");
-  const files: Array<[string, number]> = [
-    ["index.js", 0o600],
-    ["bin/run.js", 0o700],
-  ];
-  fs.mkdirSync(path.join(boundary, "bin"), { recursive: true });
-  for (const [name, mode] of files) {
-    fs.writeFileSync(path.join(boundary, name), name);
-    fs.chmodSync(path.join(boundary, name), mode);
-  }
-  const fchmod = vi.spyOn(fs, "fchmodSync");
-  const clone = vi.spyOn(fs, "copyFileSync").mockImplementation(() => {
-    throw Object.assign(new Error("operation not supported"), { code: "ENOTSUP" });
-  });
-  const destination = path.join(root, "copy");
-  const steps = copyPluginRecoveryFiles(
-    { rootDir: boundary, boundaryRoot: boundary, measureBytes: false },
-    destination,
-  );
-  const leftToTreeCopy: string[] = [];
-  for (let step = steps.next(); !step.done; step = steps.next()) {
-    const [from, to, options] = step.value;
-    fs.cpSync(from, to, {
-      ...options,
-      filter: (source, target) => {
-        const accepted = options!.filter!(source, target);
-        if (accepted) {
-          leftToTreeCopy.push(path.relative(boundary, source));
-        }
-        return accepted;
-      },
-    });
-  }
-
-  expect(leftToTreeCopy.toSorted()).toEqual(["", "bin"]);
-  expect(clone).toHaveBeenCalledTimes(1);
-  if (process.platform !== "win32") {
-    expect(fchmod).not.toHaveBeenCalled();
-  }
-  for (const [name, mode] of files) {
-    const copy = path.join(destination, name);
-    expect(fs.readFileSync(copy, "utf8")).toBe(name);
-    if (process.platform !== "win32") {
-      expect(fs.statSync(copy).mode & 0o777).toBe(mode);
+it.each([0, 1])(
+  "copies each file with its mode when block sharing stops after %i files",
+  (shared) => {
+    const root = fs.realpathSync(temp.make("plugin-recovery-copy-files-"));
+    const boundary = path.join(root, "plugin");
+    const files: Array<[string, number]> = [
+      ["index.js", 0o600],
+      ["bin/run.js", 0o700],
+      ["bin/tool.js", 0o600],
+    ];
+    fs.mkdirSync(path.join(boundary, "bin"), { recursive: true });
+    for (const [name, mode] of files) {
+      fs.writeFileSync(path.join(boundary, name), name);
+      fs.chmodSync(path.join(boundary, name), mode);
     }
-  }
-});
+    const fchmod = vi.spyOn(fs, "fchmodSync");
+    const copyFile = fs.copyFileSync;
+    const clone = vi.spyOn(fs, "copyFileSync").mockImplementation((from, to) => {
+      if (clone.mock.calls.length > shared) {
+        throw Object.assign(new Error("operation not supported"), { code: "ENOTSUP" });
+      }
+      copyFile(from, to, fs.constants.COPYFILE_EXCL);
+    });
+    const destination = path.join(root, "copy");
+    const steps = copyPluginRecoveryFiles(
+      { rootDir: boundary, boundaryRoot: boundary, measureBytes: false },
+      destination,
+    );
+    const leftToTreeCopy: string[] = [];
+    for (let step = steps.next(); !step.done; step = steps.next()) {
+      const [from, to, options] = step.value;
+      fs.cpSync(from, to, {
+        ...options,
+        filter: (source, target) => {
+          const accepted = options!.filter!(source, target);
+          if (accepted) {
+            leftToTreeCopy.push(path.relative(boundary, source));
+          }
+          return accepted;
+        },
+      });
+    }
+
+    expect(leftToTreeCopy.toSorted()).toEqual(["", "bin"]);
+    expect(clone).toHaveBeenCalledTimes(shared + 1);
+    expect(fs.readdirSync(destination).toSorted()).toEqual(["bin", "index.js"]);
+    expect(fs.readdirSync(path.join(destination, "bin")).toSorted()).toEqual(["run.js", "tool.js"]);
+    if (process.platform !== "win32") {
+      expect(fchmod).not.toHaveBeenCalled();
+    }
+    for (const [name, mode] of files) {
+      const copy = path.join(destination, name);
+      expect(fs.readFileSync(copy, "utf8")).toBe(name);
+      if (process.platform !== "win32") {
+        expect(fs.statSync(copy).mode & 0o777).toBe(mode);
+      }
+    }
+  },
+);
 
 it.runIf(process.platform !== "win32")(
   "admits only handoff copies whose bytes still match the recorded hash",
