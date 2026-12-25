@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ResolvedGoogleChatAccount } from "./accounts.js";
 import type { GoogleChatCoreRuntime, GoogleChatRuntimeEnv } from "./monitor-types.js";
-import "./monitor.js";
+import { routing } from "./monitor.reply-delivery.test-support.js";
 import type { GoogleChatEvent } from "./types.js";
 
 const apiMocks = vi.hoisted(() => ({
@@ -11,42 +11,8 @@ const apiMocks = vi.hoisted(() => ({
   updateGoogleChatMessage: vi.fn(),
 }));
 
-const accessMocks = vi.hoisted(() => ({
-  applyGoogleChatInboundAccessPolicy: vi.fn(),
-}));
-
-type EventProcessor = (event: GoogleChatEvent, target: Record<string, unknown>) => Promise<void>;
-const routingMocks = vi.hoisted(() => ({ processEvent: undefined as EventProcessor | undefined }));
-
-const inboundMocks = vi.hoisted(() => ({
-  resolveAgentRoute: vi.fn(),
-}));
-
-vi.mock("openclaw/plugin-sdk/channel-inbound", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("openclaw/plugin-sdk/channel-inbound")>()),
-  createChannelInboundEnvelopeBuilderAsync:
-    async () =>
-    ({ body }: { body: string }) =>
-      body,
-}));
-
-vi.mock("openclaw/plugin-sdk/routing", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("openclaw/plugin-sdk/routing")>()),
-  resolveAgentRoute: inboundMocks.resolveAgentRoute,
-}));
-
 // mock-isolation: capture delivery without issuing Google Chat API requests.
 vi.mock("./api.js", () => apiMocks);
-// mock-isolation: this routing fixture supplies its admitted access result.
-vi.mock("./monitor-access.js", () => accessMocks);
-
-// mock-isolation: capture the event processor without registering shared webhook state.
-vi.mock("./monitor-routing.js", () => ({
-  registerGoogleChatWebhookTarget: vi.fn(),
-  setGoogleChatWebhookEventProcessor: (eventProcessor: EventProcessor) => {
-    routingMocks.processEvent = eventProcessor;
-  },
-}));
 
 type GoogleChatTestReplyPayload = { text: string; replyToId?: string };
 type GoogleChatTestDelivery = {
@@ -59,14 +25,6 @@ beforeEach(() => {
   apiMocks.downloadGoogleChatMedia.mockReset();
   apiMocks.sendGoogleChatMessage.mockReset().mockResolvedValue(null);
   apiMocks.updateGoogleChatMessage.mockReset().mockResolvedValue({});
-  accessMocks.applyGoogleChatInboundAccessPolicy.mockReset().mockResolvedValue({
-    ok: true,
-  });
-  inboundMocks.resolveAgentRoute.mockReset().mockReturnValue({
-    agentId: "agent-1",
-    accountId: "work",
-    sessionKey: "session-1",
-  });
 });
 
 function createEvent(params?: {
@@ -103,7 +61,7 @@ async function processEvent(params: {
   event?: GoogleChatEvent;
   runtime?: GoogleChatRuntimeEnv;
 }) {
-  if (!routingMocks.processEvent) {
+  if (!routing.processEvent) {
     throw new Error("Expected Google Chat webhook event processor registration");
   }
   const core = {
@@ -121,11 +79,12 @@ async function processEvent(params: {
       },
     },
   } as unknown as GoogleChatCoreRuntime;
-  await routingMocks.processEvent(params.event ?? createEvent(), {
+  await routing.processEvent(params.event ?? createEvent(), {
     account: params.account,
     config: {},
     runtime: params.runtime ?? { error: vi.fn(), log: vi.fn() },
     core,
+    ingress: { receive: vi.fn() },
     mediaMaxMb: 10,
     path: "/googlechat",
   });
