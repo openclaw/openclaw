@@ -208,10 +208,15 @@ export function mergeCommandPaletteItems(
 ) {
   const sessions = (category: CommandPaletteItem["category"]) =>
     sessionItems.filter((item) => item.category === category);
+  const installable = (item: CommandPaletteItem) =>
+    item.category === "plugins" && item.action === "nav:plugins";
   return [
-    ...commands.named,
+    ...commands.named.filter((item) => !installable(item)),
     ...sessions("chats"),
     ...sessions("archived"),
+    ...commands.named
+      .filter(installable)
+      .map((item): CommandPaletteItem => ({ ...item, category: "more" })),
     ...commands.more,
     ...sessions("messages"),
   ];

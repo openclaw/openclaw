@@ -82,6 +82,41 @@ it("lists named commands, sessions, archived sessions, loose matches, then messa
   ]);
 });
 
+it("lists chats before plugins that are not installed yet", () => {
+  const plugin = (label: string, installed: boolean): CommandPaletteItem => ({
+    id: `plugin-${label}`,
+    label,
+    icon: "plug",
+    category: "plugins",
+    action: installed ? "nav:plugin-settings" : "nav:plugins",
+  });
+  const commands = filterCommandPaletteItems({
+    query: "photo",
+    includeSlashCommands: false,
+    catalogItems: [plugin("Photo tools", true), plugin("PhotoRoom", false)],
+    desktopAvailable: false,
+    custodianAvailable: false,
+  });
+  const items = mergeCommandPaletteItems(commands, [
+    {
+      id: "session-photo",
+      label: "Photo backup check",
+      icon: "messageSquare",
+      category: "chats",
+      action: "session:photo",
+      session: { key: "photo", kind: "direct", updatedAt: 1 },
+    },
+  ]);
+  const grouped = [...Map.groupBy(items, (item) => item.category)].flatMap(
+    ([, entries]) => entries,
+  );
+  expect(grouped.map((item) => `${item.category}:${item.label}`)).toEqual([
+    "plugins:Photo tools",
+    "chats:Photo backup check",
+    "more:PhotoRoom",
+  ]);
+});
+
 it("keeps a named setting before the catalog cap excludes loose matches", () => {
   const catalogItems: CommandPaletteItem[] = Array.from({ length: 10 }, (_, index) => ({
     id: `loose-${index}`,
