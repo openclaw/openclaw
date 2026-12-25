@@ -202,7 +202,7 @@ openclaw models aliases add <alias> <model-or-alias> [--json]
 openclaw models aliases remove <alias> [--json]
 ```
 
-Aliases are stored as `agents.defaults.models.<key>.alias`. Each model has one alias; adding another replaces it. Aliases do not restrict or allow models.
+Each model has one alias at `agents.defaults.models.<key>.alias`. Adding another replaces it. Aliases do not control model access.
 
 ## Fallbacks
 
