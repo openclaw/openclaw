@@ -27,9 +27,8 @@ export type TelegramMediaRef = {
   fileUniqueId?: string;
   stickerMetadata?: StickerMetadata;
   sourceMessageId?: string;
-  unavailable?:
-    | { reason: "oversize"; limit: string; detail?: string }
-    | { reason: "download-failed" };
+  downloadNotice?: { text: string; replyToId: string };
+  unavailable?: { reason: "oversize"; limit: string } | { reason: "download-failed" };
 };
 
 export type TelegramChannelIngressResolver = (

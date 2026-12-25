@@ -299,4 +299,4 @@ openclaw message poll --channel telegram --target -1001234567890:topic:42 \
 
 ### Inbound attachments that fail to download
 
-A message's attachments share two minutes for lookup and download, and replied-to media gets two more. If a download fails, the agent still receives the message and any other photos in the album. OpenClaw warns the chat only if the agent sends no visible reply. Send the failed attachment again to retry.
+A message's attachments share two minutes for lookup and download, and replied-to media gets two more. If a download fails, the agent still sees `[media unavailable: download failed]` and receives the other photos in the album. OpenClaw warns the chat only when you addressed the bot and no answer reached the chat. Send the failed attachment again to retry.

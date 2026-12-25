@@ -10,7 +10,7 @@ import {
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import type { dispatchReplyWithBufferedBlockDispatcher } from "openclaw/plugin-sdk/reply-dispatch-runtime";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
-import { deliverFallback } from "./bot-message-dispatch-delivery.js";
+import { deliverFallback, withMediaDownloadNotice } from "./bot-message-dispatch-delivery.js";
 import {
   enqueueDraftEvent,
   prepareAnswerLaneForToolProgress,
@@ -168,6 +168,9 @@ export async function settleTelegramReplyNotice(
     : hasTelegramNetworkErrorCode(turn.finalDeliveryError)
       ? "I couldn't deliver my reply because of a network problem. Please ask again."
       : "I couldn't deliver my reply. Please ask again.";
+  const notice = resumesAfterRestart
+    ? { text, isStatusNotice: true }
+    : withMediaDownloadNotice(turn, { text, isError: true });
   const stream = turn.answerLane.stream;
   const messageId = stream?.messageId();
   if (
@@ -177,11 +180,7 @@ export async function settleTelegramReplyNotice(
     !Number.isFinite(messageId) ||
     turn.answerLane.finalized
   ) {
-    await deliverFallback(
-      turn,
-      resumesAfterRestart ? { text, isStatusNotice: true } : { text, isError: true },
-      turn.telegramCfg.silentErrorReplies === true,
-    );
+    await deliverFallback(turn, notice, turn.telegramCfg.silentErrorReplies === true);
     return;
   }
   try {
@@ -189,7 +188,7 @@ export async function settleTelegramReplyNotice(
     if (turn.isSuperseded()) {
       return;
     }
-    await editMessageTelegram(turn.context.chatId, messageId, text, {
+    await editMessageTelegram(turn.context.chatId, messageId, notice.text ?? text, {
       api: turn.bot.api,
       cfg: turn.cfg,
       accountId: turn.context.route.accountId,
@@ -201,7 +200,7 @@ export async function settleTelegramReplyNotice(
       {
         visibleReplySent: true,
         receipt: createPreviewMessageReceipt({ id: messageId }),
-        content: text,
+        content: notice.text ?? text,
       },
       { isError: true },
     );

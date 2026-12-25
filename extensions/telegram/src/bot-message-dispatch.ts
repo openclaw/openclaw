@@ -23,6 +23,7 @@ import {
   createDeliveryState,
   deliverFallback,
   finalizePendingAnswerBlockDraft,
+  withMediaDownloadNotice,
 } from "./bot-message-dispatch-delivery.js";
 import { cleanupDrafts, createDraftState } from "./bot-message-dispatch-draft.js";
 import { createProgressState, settleTelegramReplyNotice } from "./bot-message-dispatch-progress.js";
@@ -412,8 +413,9 @@ export const dispatchTelegramMessage = async (
     await settleTelegramReplyNotice(turn, false);
     deliverySummary = turn.deliveryState.snapshot();
   }
-  const { mediaDownloadNotice } = dispatchContext;
   let sentFallback = false;
+  const mediaNotice =
+    !isRoomEvent && !turn.deferredToActiveRun && dispatchContext.mediaDownloadNotice;
   const terminalFailure = turn.dispatchError || turn.agentRunFailed;
   const shouldSendFailureFallback =
     !isRoomEvent &&
@@ -423,7 +425,7 @@ export const dispatchTelegramMessage = async (
     (!suppressFailureFallback || turn.agentRunFailed) &&
     !turn.previewLifecycle.finalDelivered &&
     (terminalFailure ||
-      (!mediaDownloadNotice &&
+      (!mediaNotice &&
         turn.finalHandoff === undefined &&
         (deliverySummary.failedNonSilent > 0 ||
           (deliverySummary.skippedNonSilent > 0 && !turn.suppressSilentReplyFallback))));
@@ -433,7 +435,7 @@ export const dispatchTelegramMessage = async (
       : EMPTY_RESPONSE_FALLBACK;
     const result = await deliverFallback(
       turn,
-      { text: fallbackText },
+      withMediaDownloadNotice(turn, { text: fallbackText }),
       telegramCfg.silentErrorReplies === true &&
         Boolean(terminalFailure || turn.hadErrorReplyFailureOrSkip),
     );
@@ -441,7 +443,7 @@ export const dispatchTelegramMessage = async (
   }
 
   if (
-    !mediaDownloadNotice &&
+    !mediaNotice &&
     !sentFallback &&
     !turn.previewLifecycle.finalSuppressed &&
     !turn.sendPolicyDenied &&
@@ -492,34 +494,26 @@ export const dispatchTelegramMessage = async (
     !turn.finalDispatchClaimed &&
     ((turn.dispatchError != null && !hasFinalResponse) ||
       (turn.dispatchError == null && deliveryFailureWithoutFinalResponse && !hasVisibleResponse));
-  if (retryableDispatchFailure && shouldReturnRetryableDispatchFailure) {
-    if (statusReactionController && !hasVisibleResponse && !intentionalNoResponse) {
-      finalizeStatusInBackground("error", "error finalize");
-    }
-    return { kind: "failed-retryable", error: retryableDispatchFailure };
-  }
   if (
-    mediaDownloadNotice &&
+    mediaNotice &&
     !hasVisibleResponse &&
-    !isRoomEvent &&
+    !shouldReturnRetryableDispatchFailure &&
     !turn.sendPolicyDenied &&
     !turn.finalDispatchClaimed &&
     turn.finalHandoff === undefined &&
-    !turn.deferredToActiveRun &&
     !isDispatchSuperseded()
   ) {
-    const reply = {
-      text: mediaDownloadNotice,
-      replyToId: String(dispatchContext.msg.message_id),
-      replyToCurrent: true,
-    };
-    sentFallback = (await deliverFallback(turn, reply, false)).delivered;
+    sentFallback = (await deliverFallback(turn, { ...mediaNotice, replyToCurrent: true }, false))
+      .delivered;
     hasVisibleResponse = sentFallback;
   }
+  if (statusReactionController && !hasVisibleResponse && !intentionalNoResponse) {
+    finalizeStatusInBackground("error", "error finalize");
+  }
+  if (retryableDispatchFailure && shouldReturnRetryableDispatchFailure) {
+    return { kind: "failed-retryable", error: retryableDispatchFailure };
+  }
   if (!hasVisibleResponse && !intentionalNoResponse) {
-    if (statusReactionController) {
-      finalizeStatusInBackground("error", "error finalize");
-    }
     return { kind: "completed" };
   }
 

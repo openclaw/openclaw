@@ -312,6 +312,7 @@ export function createTelegramInboundPipeline({
       ): Promise<TelegramInboundMediaHydration> => {
         let media: Awaited<ReturnType<typeof resolveMedia>> = null;
         let unavailable: TelegramMediaRef["unavailable"];
+        let warning: string | undefined;
         const mediaLimit = mediaRuntime.resolveLimit();
         try {
           media = await resolveMedia({
@@ -352,15 +353,12 @@ export function createTelegramInboundPipeline({
                 fractionDigits: (value) => (Number.isInteger(value) ? 0 : 2),
               },
             );
-            unavailable = {
-              reason: "oversize",
-              limit,
-              detail: isChannelPost
-                ? undefined
-                : botApiRefusal
-                  ? `${botApiRefusal.message}${mediaLimit.maxBytes < botApiRefusal.limitMb * 1024 * 1024 ? `; the current limit is ${limit}` : ""}. Send a smaller file or share it another way.`
-                  : `File is ${formatChannelMediaLimitExceeded(mediaLimit)}.`,
-            };
+            unavailable = { reason: "oversize", limit };
+            if (!isChannelPost && mediaDisposition !== "silent-ingest") {
+              warning = botApiRefusal
+                ? `⚠️ ${botApiRefusal.message}${mediaLimit.maxBytes < botApiRefusal.limitMb * 1024 * 1024 ? `; the current limit is ${limit}` : ""}. Send a smaller file or share it another way.`
+                : `⚠️ File is ${formatChannelMediaLimitExceeded(mediaLimit)}.`;
+            }
             mediaLog.warn(
               `${isChannelPost ? "channel post media exceeds size limit" : "media exceeds size limit"}: ${String(mediaErr)}`,
               { chatId },
@@ -368,6 +366,9 @@ export function createTelegramInboundPipeline({
           } else {
             mediaLog.warn(`media fetch failed: ${String(mediaErr)}`, { chatId });
             unavailable = { reason: "download-failed" };
+            if (mediaDisposition !== "silent-ingest") {
+              warning = "⚠️ Failed to download media. Please try again.";
+            }
           }
         }
         const allMedia: TelegramMediaRef[] = nativeMedia
@@ -381,7 +382,13 @@ export function createTelegramInboundPipeline({
                     fileUniqueId: media.fileUniqueId,
                     stickerMetadata: media.stickerMetadata,
                   }
-                : { kind: nativeMedia.kind, unavailable },
+                : {
+                    kind: nativeMedia.kind,
+                    unavailable,
+                    downloadNotice: warning
+                      ? { text: warning, replyToId: String(normalizedMsg.message_id) }
+                      : undefined,
+                  },
             ]
           : [];
         return { kind: "ready", allMedia };

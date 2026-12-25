@@ -11,7 +11,6 @@ import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { normalizeMessagePresentation } from "openclaw/plugin-sdk/interactive-runtime";
 import type { dispatchReplyWithBufferedBlockDispatcher } from "openclaw/plugin-sdk/reply-dispatch-runtime";
 import {
-  copyReplyPayloadMetadata,
   hasOutboundReplyContent,
   isFastModeAutoProgressPayload,
   isReplyPayloadNonTerminalToolErrorWarning,
@@ -29,6 +28,7 @@ import {
   observeFinalDelivery,
   registerTelegramQuestionDeliveryForMessage,
   sendPayload,
+  withMediaDownloadNotice,
 } from "./bot-message-dispatch-delivery.js";
 import {
   dropQueuedAnswerBlockRotation,
@@ -371,16 +371,9 @@ async function deliverReplyWithNormalization(
   }
   if (info.kind === "final" && effectivePayload.isStatusNotice === true) {
     await turn.materializeAnswerLaneBeforeRotation();
-    const { mediaDownloadNotice, msg } = turn.context;
-    const notice =
-      effectivePayload.isError === true && mediaDownloadNotice
-        ? copyReplyPayloadMetadata(effectivePayload, {
-            ...effectivePayload,
-            text: [mediaDownloadNotice, effectivePayload.text].filter(Boolean).join("\n\n"),
-            replyToId: String(msg.message_id),
-            replyToCurrent: true,
-          })
-        : effectivePayload;
+    const notice = effectivePayload.isError
+      ? withMediaDownloadNotice(turn, effectivePayload)
+      : effectivePayload;
     const result = await sendPayload(turn, notice, {
       durable: true,
       onPlatformSendDispatch: info.onPlatformSendDispatch,

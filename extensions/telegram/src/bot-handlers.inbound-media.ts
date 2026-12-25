@@ -47,7 +47,7 @@ import {
   MEDIA_GROUP_TIMEOUT_MS,
   type MediaGroupEntry,
 } from "./bot-updates.js";
-import { projectTelegramCommandText } from "./bot/body-helpers.js";
+import { projectTelegramCommandText, type TelegramMediaKind } from "./bot/body-helpers.js";
 import { resolveMedia } from "./bot/delivery.resolve-media.js";
 import {
   buildTelegramGroupPeerId,
@@ -95,6 +95,22 @@ type BufferedMediaGroupEntry = MediaGroupEntry &
   };
 
 type TelegramGroupMediaDisposition = "process" | "skip" | "silent-ingest";
+
+const ALBUM_MEDIA_NOUNS: Record<TelegramMediaKind, string> = {
+  image: "images",
+  video: "videos",
+  audio: "audio",
+  document: "files",
+  sticker: "stickers",
+};
+
+function resolveAlbumMediaNoun(kinds: ReadonlySet<TelegramMediaKind>): string {
+  if (kinds.size !== 1) {
+    return "attachments";
+  }
+  const [kind] = kinds;
+  return kind ? ALBUM_MEDIA_NOUNS[kind] : "attachments";
+}
 
 export function createTelegramInboundMedia({
   params,
@@ -369,9 +385,12 @@ export function createTelegramInboundMedia({
       const mediaRuntime = resolveMediaRuntime(
         ...entry.spooledReplayParticipants.map((participant) => participant.abortSignal),
       );
+      let skippedCount = 0;
+      const albumMediaKinds = new Set<TelegramMediaKind>();
       for (const { ctx, msg } of entry.messages) {
         const sourceMessageId = String(msg.message_id);
         const nativeKind = resolveTelegramPrimaryMedia(msg)?.kind ?? "document";
+        albumMediaKinds.add(nativeKind);
         let media;
         try {
           media = await resolveMedia({
@@ -406,7 +425,16 @@ export function createTelegramInboundMedia({
             unavailable: { reason: "download-failed" },
           });
           selection.set(sourceMessageId, "exclude");
+          skippedCount++;
         }
+      }
+      const failed = allMedia.find((media) => media.unavailable);
+      if (failed && mediaDisposition !== "silent-ingest") {
+        const verb = skippedCount === 1 ? "was" : "were";
+        failed.downloadNotice = {
+          replyToId: String(primary.msg.message_id),
+          text: `⚠️ Received ${allMedia.length - skippedCount} of ${entry.messages.length} ${resolveAlbumMediaNoun(albumMediaKinds)} — ${skippedCount} could not be fetched and ${verb} skipped.`,
+        };
       }
       const result = await processMessageWithReplyChain({
         ctx: primary.ctx,

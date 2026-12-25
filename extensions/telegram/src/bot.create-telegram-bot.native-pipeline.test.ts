@@ -22,6 +22,7 @@ import {
   admitSpooledUpdates,
   commandMessage,
   harness,
+  http,
   chat,
   from,
   photo,
@@ -107,27 +108,91 @@ it.each(["/exec security=full ask=off run the report", "/status", "/status@other
   },
 );
 
-it("combines the document limit and missing answer in one reply to the original message", async () => {
-  const bot = await configuredBot({ ...openUnstreamed, mediaMaxMb: 8 });
-  const messageId = nextTelegramTestMessageId();
-  harness.saveRemoteMedia.mockRejectedValueOnce(new MediaFetchError("max_bytes", "file too large"));
-  harness.replySpy.mockResolvedValueOnce(undefined);
-  await handleMessage(bot, nextTelegramTestMessageId(), {
-    ...messageBase,
-    message_id: messageId,
-    caption: "Review this document",
-    document: { file_id: "report", file_unique_id: "report-id", file_name: "report.pdf" },
+describe("oversized Telegram attachments", () => {
+  const document = { file_id: "report", file_unique_id: "report-id", file_name: "report.pdf" };
+  const setup = async () => {
+    const bot = await configuredBot(
+      {
+        ...openUnstreamed,
+        mediaMaxMb: 8,
+        groupPolicy: "open",
+        groups: { [groupChat.id]: { requireMention: false } },
+      },
+      { messages: { groupChat: { unmentionedInbound: "room_event" } } },
+    );
+    harness.saveRemoteMedia.mockRejectedValueOnce(
+      new MediaFetchError("max_bytes", "file too large"),
+    );
+    harness.replySpy.mockResolvedValue(undefined);
+    return bot;
+  };
+
+  it("keeps an unaddressed file in the agent input without warning the group", async () => {
+    const bot = await setup();
+    await handleMessage(bot, nextTelegramTestMessageId(), {
+      ...messageBase,
+      chat: groupChat,
+      message_id: nextTelegramTestMessageId(),
+      document,
+      caption: "For Ada",
+    });
+    expect(harness.replySpy.mock.calls[0]?.[0]).toMatchObject({
+      InboundEventKind: "room_event",
+      BodyForAgent: expect.stringContaining("[media unavailable: file exceeds 8MB limit]"),
+    });
+    expect(apiPayloads("sendMessage")).toEqual([]);
   });
-  expect(harness.replySpy).toHaveBeenCalledOnce();
-  expect(apiPayloads("sendMessage")).toEqual([
-    expect.objectContaining({
-      chat_id: String(chat.id),
-      reply_to_message_id: messageId,
-      text: expect.stringMatching(
-        /8MB limit.*\n\nNo answer was returned\. Ask again if you still need one\./u,
-      ),
-    }),
-  ]);
+
+  it("replies to the failed file rather than the first forward when the agent returns no answer", async () => {
+    const bot = await setup();
+    const first = nextTelegramTestMessageId();
+    const second = nextTelegramTestMessageId();
+    const forward_origin = { type: "hidden_user", date: 1736380700, sender_user_name: "Ada" };
+    await admitSpooledUpdates(
+      bot,
+      [
+        { message_id: first, text: "Review this" },
+        { message_id: second, document },
+      ].map((part) => ({
+        update_id: nextTelegramTestMessageId(),
+        message: { ...messageBase, forward_origin, ...part },
+      })),
+    );
+    expect(harness.replySpy).toHaveBeenCalledOnce();
+    expect(harness.replySpy.mock.calls[0]?.[0].BodyForAgent).toContain("Review this");
+    expect(apiPayloads("sendMessage")).toEqual([
+      expect.objectContaining({
+        reply_to_message_id: second,
+        text: expect.stringMatching(
+          /8MB limit.*\n\nNo answer was returned\. Ask again if you still need one\./u,
+        ),
+      }),
+    ]);
+  });
+
+  it("combines the file limit and delivery error when Telegram rejects the answer", async () => {
+    const bot = await setup();
+    const message_id = nextTelegramTestMessageId();
+    harness.replySpy.mockResolvedValueOnce({ text: "The answer" });
+    http.handleRequest = (method, fields) => {
+      if (method === "sendMessage" && fields.text === "The answer") {
+        http.rejections.push("Bad Request: reply rejected");
+      }
+      return false;
+    };
+    await handleMessage(bot, nextTelegramTestMessageId(), {
+      ...messageBase,
+      message_id,
+      document,
+      caption: "Review this",
+    });
+    expect(apiPayloads("sendMessage")).toEqual([
+      expect.objectContaining({
+        reply_to_message_id: message_id,
+        text: expect.stringMatching(/8MB limit.*\n\nI couldn't deliver my reply/u),
+      }),
+    ]);
+  });
 });
 
 it("still runs a directive the sender types", async () => {

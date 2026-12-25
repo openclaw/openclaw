@@ -53,7 +53,7 @@ vi.mock("openclaw/plugin-sdk/media-runtime", async (importOriginal) => ({
   saveRemoteMedia,
   transcribeFirstAudio,
 }));
-const http = useTelegramHttpFixture();
+export const http = useTelegramHttpFixture();
 
 type ReplyResolver = NonNullable<Parameters<typeof dispatchInboundMessage>[0]["replyResolver"]>;
 const replySpy = vi.fn<ReplyResolver>();
