@@ -161,7 +161,6 @@ describe("installed plugin index persistence", () => {
     await withLease({ env: f.env }, async (lease) => {
       await f.write(createIndex({ policyHash: "previous" }));
       const previous = requirePersisted(await f.read());
-      // A future persisted revision exercises collision fencing across worker clocks.
       const futureRevision = Date.now() + 60_000;
       f.sql(
         `UPDATE config_machine_state

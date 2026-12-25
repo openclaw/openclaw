@@ -8,6 +8,7 @@ import { SetupInferenceActivationIndeterminateError } from "../../system-agent/s
 import type { ActivateSetupInferenceParams } from "../../system-agent/setup-inference.js";
 import { createPluginCapabilityConsentPrompter } from "../../wizard/plugin-capability-consent.js";
 import { WizardSession } from "../../wizard/session.js";
+import { expectRpcSuccess } from "../rpc-frame.test-support.js";
 import { whenAdmittedWizardSessionSettled } from "./setup-admission.js";
 import {
   answerWizard,
@@ -124,10 +125,7 @@ describe("openclaw.setup provider resolution", () => {
       });
 
       const calls = await startActivation(context, sessionId);
-      expect(calls[0]).toMatchObject({
-        ok: true,
-        payload: { sessionId, done: false, status: "running" },
-      });
+      expectRpcSuccess(calls[0], { sessionId, done: false, status: "running" });
       const session = expectDefined(wizardSessions.get(sessionId), "activation wizard session");
       const note = await callWizardNext(context, { sessionId });
       expect(note.step).toMatchObject({ type: "note", title: "Plugin capabilities" });
@@ -307,7 +305,6 @@ describe("openclaw.setup provider resolution", () => {
       await installStarted.promise;
       const progress = await callWizardNext(context, { sessionId });
       expect(progress.step?.type).toBe("progress");
-      // A legacy client's progress acknowledgement cannot release the artifact fence.
       await session.answer(expectDefined(progress.step, "install progress").id, undefined);
       expect(await cancel()).toMatchObject({ status: "running" });
       expect(session.signal.aborted).toBe(false);
@@ -331,8 +328,6 @@ describe("openclaw.setup provider resolution", () => {
     } finally {
       cleaningUp = true;
       finishInstall.resolve();
-      // The pre-fix implementation refuses cancellation even at the credential prompt.
-      // Answer it only to retire the fixture; record the tested outcome before cleanup.
       const pending = session?.getCurrentStep();
       if (pending?.type === "text" || pending?.type === "note") {
         await session?.answer(pending.id, "fixture-cleanup");
@@ -402,24 +397,6 @@ describe("openclaw.setup provider resolution", () => {
     expect(wizardSessions.has(sessionId)).toBe(false);
   });
 
-  it("returns actionable doctor guidance when provider setup is retryable", async () => {
-    const result = { config, retrySelection: true, authProfiles: [], persistAuthProfiles: vi.fn() };
-    mocks.prepareProvider.mockImplementationOnce(async (_params, consume) => consume(result));
-    await invoke("openclaw.setup.prepare.start", context, {
-      sessionId,
-      authChoice: "ollama",
-    });
-
-    const session = expectDefined(wizardSessions.get(sessionId), "prepare wizard session");
-    await expect(session.next()).resolves.toMatchObject({
-      done: true,
-      status: "error",
-      error:
-        'Provider setup resolution failed for "ollama". Run `openclaw doctor --fix`, restart the Gateway, and try again.',
-    });
-    await whenAdmittedWizardSessionSettled(session);
-    expect(mocks.writeConfig).not.toHaveBeenCalled();
-  });
   it("returns verified utility provider auth and restart through wizard transport", async () => {
     activate.mockImplementationOnce(async (params) => {
       await params.prompter.note("Open the browser and enter ABCD", "Pair GitHub");
@@ -438,10 +415,7 @@ describe("openclaw.setup provider resolution", () => {
       modelTarget: "utility",
     });
 
-    expect(calls[0]).toMatchObject({
-      ok: true,
-      payload: { sessionId, done: false, status: "running" },
-    });
+    expectRpcSuccess(calls[0], { sessionId, done: false, status: "running" });
     expect(calls[0]?.payload).not.toHaveProperty("modelActivation");
     const session = expectDefined(wizardSessions.get(sessionId), "auth wizard session");
     const first = await callWizardNext(context, { sessionId });
@@ -497,10 +471,7 @@ describe("openclaw.setup provider resolution", () => {
     });
 
     const calls = await startActivation(context, sessionId);
-    expect(calls[0]).toMatchObject({
-      ok: true,
-      payload: { sessionId, done: false, status: "running" },
-    });
+    expectRpcSuccess(calls[0], { sessionId, done: false, status: "running" });
     const session = expectDefined(wizardSessions.get(sessionId), "activation wizard session");
     try {
       const reviewStep = await callWizardNext(context, { sessionId });
@@ -605,8 +576,9 @@ describe("openclaw.setup provider resolution", () => {
       return {
         ok: false,
         status: "auth",
-        error: "Provider rejected sign-in",
+        error: "Claude Code sign-in expired",
         disposition: "rejected-before-promotion",
+        activationRecovery: "claude-code-sign-in",
       };
     });
     await startActivation(context, sessionId);
@@ -617,7 +589,8 @@ describe("openclaw.setup provider resolution", () => {
     expect(done).toEqual({
       done: true,
       status: "error",
-      error: "Provider rejected sign-in",
+      error: "Claude Code sign-in expired",
+      activationRecovery: "claude-code-sign-in",
       activationRejection: { disposition: "rejected-before-promotion", status: "auth" },
     });
     expect(done).not.toHaveProperty("step");

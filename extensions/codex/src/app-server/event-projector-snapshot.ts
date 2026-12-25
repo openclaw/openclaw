@@ -1,17 +1,15 @@
-import type {
-  AgentMessage,
-  EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
-} from "openclaw/plugin-sdk/agent-harness-runtime";
+import type { AgentMessage } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { projectAgentHarnessTranscriptMessageForDisplay } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
 import { asDateTimestampMs } from "openclaw/plugin-sdk/number-runtime";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import type { CodexAssistantProjection } from "./event-projector-assistant.js";
 import { applyCodexTranscriptTaint } from "./transcript-mirror-attestation.js";
 import { attachCodexMirrorIdentity } from "./upstream-prompt-provenance.js";
 import { promptSnapshot } from "./user-prompt-message.js";
 
 export function buildCodexMessagesSnapshot(params: {
-  runParams: EmbeddedRunAttemptParams;
+  runParams: CodexRunAttemptParams;
   turnId: string;
   upstreamUserText: string | undefined;
   reasoningMessages: readonly AssistantMessage[];
@@ -57,6 +55,7 @@ export function buildCodexMessagesSnapshot(params: {
   return messages.map((message) =>
     projectAgentHarnessTranscriptMessageForDisplay({
       hidden: params.runParams.privateCompletion === true || params.runParams.trigger === "memory",
+      privateCompletion: params.runParams.privateCompletion,
       inputProvenance: params.runParams.inputProvenance,
       message: applyCodexTranscriptTaint(message, taint),
     }),
@@ -64,7 +63,7 @@ export function buildCodexMessagesSnapshot(params: {
 }
 
 export function buildCodexSteeringMessagesSnapshot(params: {
-  runParams: EmbeddedRunAttemptParams;
+  runParams: CodexRunAttemptParams;
   turnId: string;
   upstreamUserText: string | undefined;
   completedItemIds: ReadonlySet<string>;

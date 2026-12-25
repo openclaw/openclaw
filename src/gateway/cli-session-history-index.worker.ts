@@ -10,6 +10,7 @@ import {
 } from "../infra/kysely-sync.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
+import { ChatTurnVisibility } from "./chat-turn-visibility.js";
 import {
   orderCliHistoryRows,
   createCliHistoryRow,
@@ -52,7 +53,6 @@ type HistoryDatabase = {
   coverage_segments: { import_id: number; turn: number };
 };
 
-/** Reconstructible display index; canonical transcript bytes are never changed. */
 export class CliSessionHistoryIndex {
   private readonly database;
   private readonly db;
@@ -65,6 +65,8 @@ export class CliSessionHistoryIndex {
   private readonly advanceOrderFloor;
   private readonly pendingImports: HistoryRow[] = [];
   private pendingImportBytes = 0;
+  private readonly nativeTurns = new ChatTurnVisibility();
+  private readonly localRuns = new ChatTurnVisibility();
   private nextLocal = 0;
   private nextImport = 0;
   private expanded = false;
@@ -76,7 +78,6 @@ export class CliSessionHistoryIndex {
   constructor() {
     this.database = openNodeSqliteDatabase("");
     this.db = getNodeSqliteKysely<HistoryDatabase>(this.database);
-    // Only imported bodies live here; local rows retain their canonical sequence.
     const columns = `id INTEGER PRIMARY KEY, local_seq INTEGER, import_ref INTEGER, message_id TEXT, payload TEXT, bytes INTEGER NOT NULL, role TEXT,
       text TEXT, drift_text TEXT, timestamp REAL, external_key TEXT, media_key TEXT,
       media_prompt INTEGER NOT NULL, metadata TEXT, consumed INTEGER NOT NULL,
@@ -211,10 +212,10 @@ export class CliSessionHistoryIndex {
       const rows = messages
         .slice(offset, offset + INDEX_INSERT_BATCH_ROWS)
         .map(({ message, seq }) => {
+          this.localRuns.observeRun(message);
           const id = seq - 1;
           this.nextLocal = Math.max(this.nextLocal, id + 1);
           const row = createCliHistoryRow(message, id, seq);
-          // Native text cannot replace an attachment-owning canonical row.
           if (
             isCliAssistantAggregateMessage(message, row.role ?? undefined) &&
             !cliAssistantAggregateOwnsCanonicalAttachments(message)
@@ -238,6 +239,7 @@ export class CliSessionHistoryIndex {
   }
 
   appendImported(message: unknown): void {
+    this.nativeTurns.observeNative(message);
     const row = createCliHistoryRow(message, this.nextImport++);
     this.nativeToolResultImports[row.id] = isNativeToolResultMessage(message);
     if (this.pendingImportBytes + row.bytes > INDEX_INSERT_BATCH_BYTES) {
@@ -286,9 +288,8 @@ export class CliSessionHistoryIndex {
     this.pendingImportBytes = 0;
   }
 
-  finish(): void {
+  finish(covered?: ReadonlyMap<number, number>): void {
     this.flushImports();
-    // Reserve every existing external identity before text matching can consume it.
     executeSqliteQuerySync(
       this.database,
       this.db
@@ -314,7 +315,6 @@ export class CliSessionHistoryIndex {
     if (this.hasAggregates) {
       this.coverage.setLocalUsers(readCliHistoryCoverageUsers(this.database));
     }
-    // Reserve only correlated uploads; unmarked native histories still use the text fallback.
     executeSqliteQuerySync(
       this.database,
       this.db
@@ -328,7 +328,7 @@ export class CliSessionHistoryIndex {
         ),
     );
     const candidates = () =>
-      this.db.selectFrom("messages").select(["id", "text", "metadata", "role"]);
+      this.db.selectFrom("messages").select(["id", "text", "metadata", "role", "external_key"]);
     const matchExternal = prepareSqliteQueryTakeFirstSync<string, HistoryMatch>(
       this.database,
       (parameter) =>
@@ -420,6 +420,8 @@ export class CliSessionHistoryIndex {
           ),
     );
     const store: CliHistoryMergeStore = {
+      nativeTurns: this.nativeTurns,
+      localRuns: this.localRuns,
       matchExternal,
       matchMedia,
       matchers,
@@ -462,7 +464,7 @@ export class CliSessionHistoryIndex {
       ).rows;
       runSqliteImmediateTransactionSync(this.database, () => {
         for (const imported of batch) {
-          if (!mergeCliHistoryRow(imported, store)) {
+          if (!mergeCliHistoryRow(imported, store, covered?.get(imported.id))) {
             if (this.hasAggregates) {
               this.noteImportedCoverage(imported);
             }
@@ -479,7 +481,6 @@ export class CliSessionHistoryIndex {
       });
     }
     this.coverage.release();
-    // Local rows keep transcript order. Unmatched imports splice in by timestamp.
     let selected = executeSqliteQuerySync(
       this.database,
       this.db.selectFrom("messages").select(["id", "local_seq", "timestamp"]).orderBy("id"),

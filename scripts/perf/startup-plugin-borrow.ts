@@ -1,12 +1,3 @@
-// Forty real no-op plugins: global Gateway startup followed by first-workspace preparation.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/startup-plugin-borrow.ts timing 5000
-// Repeat with allocation in separate processes, alternating base/candidate. --owner-module
-// selects a saved inbound-registry owner with relative imports resolved to this checkout.
-// Root metadata belongs to the first workspace, while the root load has no workspace, as at
-// Gateway startup. Use the production lifecycle-batch loader, including its identity cache.
-// Initial preparation and 100-warmup/5000-call acquisition are separate; warm calls may be
-// neutral. Sampled allocation includes collected main-isolate objects;
-// worker allocation and whole-Gateway peak RSS/readiness require the startup measurement.
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import { Session } from "node:inspector/promises";
@@ -18,7 +9,7 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 import type { PluginRegistry } from "../../src/plugins/registry-types.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumHeapSamples } from "../lib/heap-sampling.ts";
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -81,7 +72,6 @@ const config: OpenClawConfig = {
 };
 await fs.writeFile(configPath, JSON.stringify(config));
 
-// Import runtime owners after installing the isolated environment.
 const { loadAndActivateRootPluginRegistry } = await import("../../src/plugins/loader.js");
 const { createPluginCache, withPluginCache } = await import("../../src/plugins/plugin-cache.js");
 const { loadPluginMetadataSnapshot } =
@@ -109,7 +99,7 @@ function checkRegistry(registry: PluginRegistry) {
   );
 }
 
-async function measure(count: number, acquire: () => PluginRegistry) {
+async function measure(count: number, acquire: () => Promise<PluginRegistry>) {
   const inspector = new Session();
   const gcDurations: number[] = [];
   const observer = new PerformanceObserver((list) => {
@@ -131,7 +121,7 @@ async function measure(count: number, acquire: () => PluginRegistry) {
     const start = performance.now();
     let registry: PluginRegistry | undefined;
     for (let call = 0; call < count; call++) {
-      registry = acquire();
+      registry = await acquire();
     }
     const wallMs = performance.now() - start;
     const threadUsed = process.threadCpuUsage(threadCpu);
@@ -139,8 +129,7 @@ async function measure(count: number, acquire: () => PluginRegistry) {
     const after = process.memoryUsage();
     let sampledBytes: number | undefined;
     if (mode === "allocation") {
-      const { profile } = await inspector.post("HeapProfiler.stopSampling");
-      sampledBytes = profile.samples.reduce((sum, sample) => sum + sample.size, 0);
+      sampledBytes = sumHeapSamples(await inspector.post("HeapProfiler.stopSampling"));
     }
     await nextTurn();
     await nextTurn();
@@ -193,7 +182,9 @@ try {
       const input = { config, workspaceDir, allowGatewaySubagentBinding: true };
       await withPluginRuntimeRegistryScope(root, async () => {
         const loadInbound = createPreparedInboundRegistryLoader();
-        const acquire = () => (prepared = loadInbound(input, metadata, []));
+        const getConfiguredHarnessRuntimes = () => [];
+        const acquire = async () =>
+          (prepared = await loadInbound(input, metadata, getConfiguredHarnessRuntimes));
         global.gc!();
         await nextTurn();
         const initial = await measure(1, acquire);
@@ -203,7 +194,7 @@ try {
           root.plugins.includes(plugin),
         ).length;
         for (let call = 0; call < 100; call++) {
-          acquire();
+          await acquire();
         }
         global.gc!();
         await nextTurn();

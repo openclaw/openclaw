@@ -44,6 +44,9 @@ export function PickerOptionContent<Option extends PickerOption>(props: {
           <span class="picker-select__description">{props.row.option().description}</span>
         </Show>
       </span>
+      <Show when={props.row.option().badgeText}>
+        {(badge) => <span class="picker-select__badge">{badge()}</span>}
+      </Show>
       <span class="picker-select__check" aria-hidden="true">
         <Show when={props.row.option().value === props.params.value}>
           <Icon name="check" />
@@ -54,12 +57,13 @@ export function PickerOptionContent<Option extends PickerOption>(props: {
 }
 
 export function PickerTriggerContent<Option extends PickerOption>(props: {
+  triggerRef: (element: HTMLButtonElement) => void;
   attributes: Accessor<JSX.ButtonHTMLAttributes<HTMLButtonElement>>;
   selected: Accessor<Option | undefined>;
   params: PickerParams<Option>;
 }) {
   return (
-    <button {...props.attributes()}>
+    <button ref={props.triggerRef} {...props.attributes()}>
       <Show when={props.params.variant === "submenu"}>
         <span class="picker-select__name">{props.params.label}</span>
       </Show>
@@ -75,6 +79,9 @@ export function PickerTriggerContent<Option extends PickerOption>(props: {
           <span class="picker-select__description">{props.selected()?.description}</span>
         </Show>
       </span>
+      <Show when={props.selected()?.badgeText}>
+        {(badge) => <span class="picker-select__badge">{badge()}</span>}
+      </Show>
       <span class="picker-select__chevron" aria-hidden="true">
         <Icon
           name={

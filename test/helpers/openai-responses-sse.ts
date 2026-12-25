@@ -64,3 +64,12 @@ export function writeOpenAiResponsesText(
   ];
   writeOpenAiResponsesSse(response, events);
 }
+
+export function isCompletionCheckRequest(body: string): boolean {
+  const parsed: unknown = JSON.parse(body);
+  const input =
+    parsed && typeof parsed === "object" && "input" in parsed && Array.isArray(parsed.input)
+      ? (parsed.input as unknown[])
+      : [];
+  return JSON.stringify(input.at(-1)).includes("saved plan still has unfinished steps");
+}

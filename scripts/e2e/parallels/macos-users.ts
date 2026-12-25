@@ -1,4 +1,3 @@
-// macOS user helpers support Parallels guest fallback discovery.
 export function parseMacosDsclUserHomeLine(line: string): { user: string; home: string } | null {
   const match = /^(\S+)\s+(.+?)\s*$/u.exec(line.replaceAll("\r", ""));
   if (!match) {

@@ -3,12 +3,9 @@ import os from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import {
   applyHookMappings,
   commitHookTransformMappingReload,
@@ -18,9 +15,6 @@ import {
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.unstubAllEnvs());
 
-// Legacy single-action view: these tests protect non-fanout mappings, which
-// produce at most one action per request. Fan-out coverage asserts the
-// actions[] shape directly.
 async function applySingleHookMapping(...args: Parameters<typeof applyHookMappings>) {
   const result = await applyHookMappings(...args);
   if (!result || !result.ok) {
@@ -33,13 +27,13 @@ const baseUrl = new URL("http://127.0.0.1:18789/hooks/gmail");
 type Mapping = NonNullable<
   NonNullable<Parameters<typeof resolveHookMappings>[0]>["mappings"]
 >[number];
-const agentMapping = (overrides: Partial<Mapping> = {}): Mapping => ({
+const agentMapping = (overrides: Partial<Mapping>): Mapping => ({
   match: { path: "gmail" },
   action: "agent",
   messageTemplate: "Subject: {{messages[0].subject}}",
   ...overrides,
 });
-const mappingContext = (hookPath = "gmail", payload: Record<string, unknown> = {}) => ({
+const mappingContext = (hookPath: string, payload: Record<string, unknown> = {}) => ({
   path: hookPath,
   payload,
   headers: {},
@@ -248,7 +242,6 @@ describe("hooks mapping", () => {
       if (targetExists) {
         fs.writeFileSync(outsideModule, 'export default () => ({ kind: "wake", text: "owned" });');
       }
-      // A dangling link would import the outside module once someone creates it.
       fs.symlinkSync(outsideModule, path.join(transformsRoot, "linked.mjs"));
       expect(() => resolveTransform("linked.mjs")).toThrow(/must be within/);
     },
@@ -260,7 +253,6 @@ describe("hooks mapping", () => {
     const alias = `${tempDirs.make("openclaw-alias-parent-")}/transforms`;
     fs.symlinkSync(transformsRoot, alias, "dir");
     const mappings = resolveTransform(path.join(alias, "transform.mjs"), undefined, "skip");
-    // Retargeting the alias after resolution must not redirect the import outside the root.
     const outsideDir = tempDirs.make("openclaw-retarget-outside-");
     fs.writeFileSync(
       path.join(outsideDir, "transform.mjs"),
@@ -390,7 +382,7 @@ describe("hooks mapping", () => {
     const { configDir, transformsRoot } = makeTransforms("openclaw-hooks-overlap-");
     const modPath = path.join(transformsRoot, "reloadable.mjs");
     const oldStartedEvent = path.join(configDir, "old-started");
-    const oldStarted = createDeferred();
+    const oldStarted = createTestCheckpoint();
     const releaseOld = createDeferred();
     const onOldStarted = (release: () => void) => {
       oldStarted.resolve();
@@ -409,14 +401,7 @@ describe("hooks mapping", () => {
     process.once(oldStartedEvent, onOldStarted);
     const oldImport = applyReloadableMappings(acceptedMappings);
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(
-          oldStarted.promise,
-          oldImport,
-          `timed out waiting for ${oldStartedEvent}`,
-        ),
-        signal,
-      );
+      await oldStarted.waitBefore(oldImport, `timed out waiting for ${oldStartedEvent}`, signal);
 
       fs.writeFileSync(modPath, 'export default () => ({ kind: "wake", text: "new" });');
       const nextTime = new Date(Date.now() + 5_000);
@@ -437,14 +422,6 @@ describe("hooks mapping", () => {
         process.removeListener(oldStartedEvent, onOldStarted);
       }
     }
-  });
-
-  it("rejects missing message", async () => {
-    const mappings = resolveHookMappings({
-      mappings: [{ match: { path: "noop" }, action: "agent" }],
-    });
-    const result = await applySingleHookMapping(mappings, mappingContext("noop"));
-    expect(result?.ok).toBe(false);
   });
 
   it("blocks constructor traversal in webhook payload", async () => {

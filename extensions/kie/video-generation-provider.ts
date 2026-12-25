@@ -73,7 +73,6 @@ const SEEDANCE: ModelInput = {
   minPromptLength: 3,
 };
 
-// Each family owns both routing and the input contract used for capability discovery.
 const KIE_VIDEO_FAMILIES: readonly ModelFamily[] = [
   {
     textModel: "kling-2.6/text-to-video",
@@ -126,15 +125,17 @@ const KIE_VIDEO_FAMILIES: readonly ModelFamily[] = [
 ];
 
 const DEFAULT_KIE_VIDEO_MODEL = "kling-2.6/text-to-video";
+const GENERIC_INPUT: ModelInput = { maxPromptLength: Number.POSITIVE_INFINITY };
 
 function findKieVideoFamily(model: string): ModelFamily {
-  const family = KIE_VIDEO_FAMILIES.find(
-    (entry) => entry.textModel === model || entry.imageModel === model,
+  return (
+    KIE_VIDEO_FAMILIES.find((entry) => entry.textModel === model || entry.imageModel === model) ?? {
+      textModel: model,
+      imageModel: model,
+      text: GENERIC_INPUT,
+      image: { ...GENERIC_INPUT, imageField: "image_urls" },
+    }
   );
-  if (!family) {
-    throw new Error(`Kie AI video generation does not support model ${model}.`);
-  }
-  return family;
 }
 
 function modeCapabilities(input?: ModelInput): VideoGenerationModeCapabilities {
@@ -144,6 +145,7 @@ function modeCapabilities(input?: ModelInput): VideoGenerationModeCapabilities {
     supportedDurationSeconds: input?.durations ?? [],
     aspectRatios: input?.aspectRatios ?? [],
     resolutions: input?.resolutions ?? [],
+    supportsDuration: Boolean(input?.durations?.length),
     supportsAspectRatio: Boolean(input?.aspectRatios),
     supportsResolution: Boolean(input?.resolutions),
     supportsAudio: Boolean(input?.audioField),
@@ -156,13 +158,17 @@ function modeCapabilities(input?: ModelInput): VideoGenerationModeCapabilities {
 function kieVideoCapabilities(family: ModelFamily): VideoGenerationProviderCapabilities {
   return {
     generate: modeCapabilities(family.text),
-    imageToVideo: { ...modeCapabilities(family.image), enabled: true, maxInputImages: 1 },
+    imageToVideo: {
+      ...modeCapabilities(family.image),
+      enabled: true,
+      maxInputImages: 1,
+      supportedImageRoles: ["first_frame"],
+    },
     videoToVideo: { enabled: false },
   };
 }
 
 const BASE_URL = "https://api.kie.ai";
-// The File Upload quickstart documents a separate host from Market jobs.
 const UPLOAD_BASE_URL = "https://kieai.redpandaai.co";
 const DEFAULT_TIMEOUT_MS = 600_000;
 const POLL_INTERVAL_MS = 5_000;

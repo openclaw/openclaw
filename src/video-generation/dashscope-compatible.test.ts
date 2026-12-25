@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { clearAndRestoreTimers } from "../test-utils/mock-cleanup.js";
 import {
   buildDashscopeVideoGenerationInput as buildInput,
   buildDashscopeVideoGenerationParameters as buildParameters,
@@ -55,7 +56,6 @@ function streamFixture(
     requests.push({ signal: init?.signal, aborted: init?.signal?.aborted });
     return response;
   });
-  // An unread debug clone holds the tee; never await its cancellation.
   const release = () => void (captured ?? response).body?.cancel().catch(() => undefined);
   return { response, fetchFn, requests, release };
 }
@@ -126,28 +126,32 @@ it.each<[string, Partial<VideoRequest>, Record<string, unknown>]>([
 ])("builds %s parameters", (model, req, expected) => {
   expect(buildParameters(videoRequest({ model, ...req }))).toEqual(expected);
 });
+describe("videos above the configured media cap", () => {
+  const generateOversized = (video_url: string) => {
+    const { fetchFn, calls } = taskFetch({
+      poll: Response.json({ output: { task_status: "SUCCEEDED", video_url } }),
+      download: videoResponse("too-large"),
+    });
+    const cfg = { agents: { defaults: { mediaMaxMb: 0.000001 } } };
+    return { calls, result: runTask(fetchFn, { req: videoRequest({ cfg }) }) };
+  };
+
+  it("returns the signed hosted link without submitting again", async () => {
+    const url = "https://results.example/video.mp4?Expires=1&OSSAccessKeyId=id&Signature=example";
+    const { calls, result } = generateOversized(url);
+    expect((await result).videos).toEqual([
+      { url, mimeType: "video/mp4", fileName: "video-1.mp4", metadata: { sourceUrl: url } },
+    ]);
+    expect(calls).toHaveLength(3);
+  });
+
+  it("withholds a link that carries a key", async () => {
+    const { result } = generateOversized("https://results.example/video.mp4?api_key=private");
+    await expect(result).rejects.toThrow("Qwen generated video download exceeds 1 bytes");
+  });
+});
 it("rejects an empty video body", async () => {
   await expect(downloadVideo(vi.fn(async () => videoResponse("")))).rejects.toThrow(malformed);
-});
-it.each([
-  [" UNKNOWN ", undefined],
-  ["UNKNOWN", "task was deleted"],
-])("rejects %s tasks immediately", async (task_status, message) => {
-  const taskId = "missing-task";
-  const fetchFn = vi.fn(async () => Response.json({ output: { task_status, message } }));
-  await expect(
-    pollTask({
-      providerLabel: "Qwen",
-      taskId,
-      headers: new Headers(),
-      timeoutMs: 80,
-      fetchFn,
-      baseUrl: "https://example.com",
-    }),
-  ).rejects.toThrow(
-    `Qwen video generation task ${taskId} is unknown or expired${message ? `: ${message}` : ""}`,
-  );
-  expect(fetchFn).toHaveBeenCalledOnce();
 });
 
 async function rejectsInput(patch: Partial<VideoRequest>, error: RegExp) {
@@ -187,9 +191,27 @@ describe("DashScope operation deadlines", () => {
   beforeEach(() => {
     vi.useFakeTimers();
   });
-  afterEach(() => {
-    vi.clearAllTimers();
-    vi.useRealTimers();
+  afterEach(clearAndRestoreTimers);
+
+  it.each([
+    [" UNKNOWN ", undefined],
+    ["UNKNOWN", "task was deleted"],
+  ])("rejects %s tasks immediately", async (task_status, message) => {
+    const taskId = "missing-task";
+    const fetchFn = vi.fn(async () => Response.json({ output: { task_status, message } }));
+    await expect(
+      pollTask({
+        providerLabel: "Qwen",
+        taskId,
+        headers: new Headers(),
+        timeoutMs: 80,
+        fetchFn,
+        baseUrl: "https://example.com",
+      }),
+    ).rejects.toThrow(
+      `Qwen video generation task ${taskId} is unknown or expired${message ? `: ${message}` : ""}`,
+    );
+    expect(fetchFn).toHaveBeenCalledOnce();
   });
 
   const timeoutPattern = /timed out|budget exhausted/;

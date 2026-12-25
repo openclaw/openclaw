@@ -33,7 +33,7 @@ it.each(["unchanged", "published", "unknown", "missing", "receipt", "unknown-fac
     const assertCurrent = vi.fn();
     const prepared = await prepareSessionBindingSelection([conversation], {
       resolveAdapterForChannelAccount: () => adapter,
-      assertAdapterSelectionCurrent: assertCurrent,
+      assertAdapterRegistrationCurrent: assertCurrent,
       isAsyncAdapter: (value): value is SessionBindingAdapterV2 =>
         "version" in value && value.version === 2,
       availableBindingInspection: (_conversation, binding) => ({ status: "available", binding }),
@@ -47,7 +47,6 @@ it.each(["unchanged", "published", "unknown", "missing", "receipt", "unknown-fac
       notify({ kind: "pending", identity, operation: second });
       notify({ kind: "settled", identity, operation: first, outcome: "unchanged" });
       expect(() => prepared.inspect()).toThrow("ownership changed");
-      // An unrelated settlement cannot clear the second operation's ownership fence.
       notify({ kind: "settled", identity, operation: {}, outcome: "unchanged" });
       expect(() => prepared.inspect()).toThrow("ownership changed");
       if (outcome === "receipt") {

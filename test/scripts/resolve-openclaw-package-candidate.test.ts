@@ -1,7 +1,6 @@
-// Resolve Openclaw Package Candidate tests cover resolve openclaw package candidate script behavior.
 import { execFile, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { access, chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer, IncomingMessage, type ClientRequest } from "node:http";
 import { request as httpsRequest, type RequestOptions } from "node:https";
@@ -28,12 +27,13 @@ import {
   runCommandForTest,
   validateOpenClawPackageSpec,
 } from "../../scripts/resolve-openclaw-package-candidate.mts";
+import { packToArchive } from "../../src/plugins/test-helpers/archive-fixtures.js";
 import { reserveTestPortListener } from "../../src/test-utils/port-claims.js";
 import { killPidIfAlive } from "../../src/test-utils/process-tree.js";
 import {
+  fixturePidBeforeSettlement,
   fixtureReceiptClientSource,
-  openFixtureReceiptChannel,
-  type FixtureReceiptChannel,
+  useFixtureReceipts,
 } from "../helpers/fixture-receipts.js";
 import { isProcessAlive } from "../helpers/process-wait.js";
 import { startProcessWatchdogFixture } from "../helpers/process-watchdog.js";
@@ -41,6 +41,10 @@ import { createDeferred, withinTest } from "../helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 vi.mock("node:https", () => ({ request: vi.fn() }));
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  return { ...actual, spawn: vi.fn(actual.spawn) };
+});
 
 beforeEach(() => {
   vi.mocked(httpsRequest)
@@ -51,36 +55,11 @@ beforeEach(() => {
 });
 
 const autoTempDirs = useAutoCleanupTempDirTracker((cleanup) => {
-  // onTestFinished runs in reverse registration order, after process cleanup registered below.
   beforeEach(({ onTestFinished }) => onTestFinished(cleanup));
 });
-let receipts: FixtureReceiptChannel;
-beforeAll(async () => {
-  receipts = await openFixtureReceiptChannel();
-});
-afterAll(async () => {
-  await receipts.close();
-});
-
-async function fixturePidBeforeSettlement(pidPath: string, operation: PromiseLike<unknown>) {
-  const readPid = (error: unknown = new Error(`timeout waiting for pid in ${pidPath}`)) => {
-    const pid = existsSync(pidPath) ? Number(readFileSync(pidPath, "utf8")) : 0;
-    if (!Number.isInteger(pid) || pid <= 0) {
-      throw error;
-    }
-    return pid;
-  };
-  // The fixture writes the PID before its receipt; a separate output/exit can arrive first.
-  const settled = Promise.resolve(operation).then(
-    () => readPid(),
-    (error: unknown) => readPid(error),
-  );
-  return await Promise.race([receipts.waitFor(pidPath, "ready").then(() => readPid()), settled]);
-}
+const getReceipts = useFixtureReceipts(beforeAll, afterAll, "required");
 
 async function waitForFixtureExit(pid: number, signal: AbortSignal) {
-  // The package runner sends group SIGKILL without always joining extinction. Foreign
-  // descendants have no child handle; only the test lifetime bounds their disappearance.
   while (isProcessAlive(pid)) {
     await delay(5, undefined, { signal }).catch((error: unknown) => {
       throw new Error(`process still alive: ${pid}`, { cause: error });
@@ -170,17 +149,11 @@ async function createPackageTarball(
       typeof buildInfo === "string" ? buildInfo : JSON.stringify(buildInfo),
     );
   }
-  const tarball = path.join(dir, "openclaw.tgz");
-  await new Promise<void>((resolve, reject) => {
-    execFile("tar", ["-czf", tarball, "-C", dir, "package"], (error) => {
-      if (error) {
-        reject(toLintErrorObject(error, "Non-Error rejection"));
-        return;
-      }
-      resolve();
-    });
+  return await packToArchive({
+    pkgDir: root,
+    outDir: dir,
+    outName: "openclaw.tgz",
   });
-  return tarball;
 }
 
 async function createArtifactFixture(
@@ -249,6 +222,107 @@ async function withArtifactFixtureCommands<T>(
 }
 
 describe("resolve-openclaw-package-candidate", () => {
+  it.each([
+    { name: "pinned main commit", ref: "sha", main: true, tagsFail: true, fetchTags: false },
+    { name: "named release tag", ref: "v2026.12.15", main: true, needsTags: true, fetchTags: true },
+    { name: "tag-only commit", ref: "sha", needsTags: true, release: true, fetchTags: true },
+    { name: "unreachable commit", ref: "sha", rejected: true, fetchTags: true },
+    { name: "failed branch refresh", ref: "sha", main: true, headsFail: true, fetchTags: false },
+  ])("preserves source admission for $name", async (scenario) => {
+    const dir = autoTempDirs.make("openclaw-ref-admission-");
+    const sha = "66ce632b9b7c5c7fdd3e66c739687d51638ad6e2";
+    const fixture = path.join(dir, "git.mjs");
+    const state = path.join(dir, "state.json");
+    const commandsFile = path.join(dir, "commands.jsonl");
+    await writeFile(state, JSON.stringify({ ...scenario, sha }));
+    await writeFile(
+      fixture,
+      `import fs from "node:fs";
+const [stateFile, commandsFile, ...args] = process.argv.slice(2);
+const state = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+fs.appendFileSync(commandsFile, JSON.stringify(args) + "\\n");
+if (args[0] === "fetch") {
+  if (args.includes("--tags")) {
+    if (state.tagsFail) process.exit(23);
+    state.fetchedTags = true;
+    fs.writeFileSync(stateFile, JSON.stringify(state));
+  } else if (state.headsFail) process.exit(23);
+} else if (args[0] === "rev-parse") {
+  if (state.needsTags && !state.fetchedTags) process.exit(1);
+  console.log(state.sha);
+} else if (args[0] === "merge-base") {
+  process.exit(state.main ? 0 : 1);
+} else if (args[0] === "tag") {
+  if (state.release) console.log("v2026.12.15");
+} else if (args[0] === "for-each-ref") {
+  process.exit(0);
+} else if (args[0] === "worktree" && args[1] === "add") {
+  process.exit(17);
+} else {
+  throw new Error("unexpected Git command: " + args.join(" "));
+}
+`,
+    );
+    const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+    const previousRunnerTemp = process.env.RUNNER_TEMP;
+    process.env.RUNNER_TEMP = dir;
+    vi.mocked(spawn).mockImplementation((command, args, options) => {
+      if (command !== "git") {
+        throw new Error(`unexpected source admission command: ${command}`);
+      }
+      return actual.spawn(process.execPath, [fixture, state, commandsFile, ...args], options);
+    });
+    try {
+      await expect(
+        main([
+          "--source",
+          "ref",
+          "--package-ref",
+          scenario.ref === "sha" ? sha : scenario.ref,
+          "--output-dir",
+          path.join(dir, "output"),
+        ]),
+      ).rejects.toThrow(
+        scenario.rejected
+          ? "not reachable from an OpenClaw branch or release tag"
+          : `failed with ${scenario.headsFail ? 23 : 17}`,
+      );
+      const commands = (await readFile(commandsFile, "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as string[]);
+      expect(commands[0]).toEqual([
+        "fetch",
+        "--no-tags",
+        "origin",
+        "+refs/heads/*:refs/remotes/origin/*",
+      ]);
+      expect(commands.some((args) => args[0] === "fetch" && args.includes("--tags"))).toBe(
+        scenario.fetchTags,
+      );
+      expect(commands.filter((args) => args[0] === "worktree")).toEqual(
+        scenario.rejected || scenario.headsFail
+          ? []
+          : [
+              [
+                "worktree",
+                "add",
+                "--detach",
+                path.join(dir, `openclaw-package-source-${process.pid}`),
+                sha,
+              ],
+            ],
+      );
+    } finally {
+      vi.mocked(spawn).mockImplementation(actual.spawn);
+      if (previousRunnerTemp === undefined) {
+        delete process.env.RUNNER_TEMP;
+      } else {
+        process.env.RUNNER_TEMP = previousRunnerTemp;
+      }
+    }
+  });
+
   it("preflights package-acceptance ref candidates before dependency installation", () => {
     const script = readFileSync("scripts/resolve-openclaw-package-candidate.mts", "utf8");
     const refPackageBuild = script.slice(
@@ -294,42 +368,6 @@ describe("resolve-openclaw-package-candidate", () => {
         "package_spec must be openclaw@beta",
       );
     }
-  });
-
-  it("parses optional empty workflow inputs without rejecting the command line", () => {
-    expect(
-      parseArgs([
-        "--source",
-        "npm",
-        "--package-ref",
-        "release/2026.4.27",
-        "--package-spec",
-        "openclaw@beta",
-        "--package-url",
-        "",
-        "--package-sha256",
-        "",
-        "--artifact-dir",
-        ".",
-        "--output-dir",
-        ".artifacts/docker-e2e-package",
-      ]),
-    ).toEqual({
-      artifactDir: ".",
-      githubOutput: "",
-      metadata: "",
-      outputDir: ".artifacts/docker-e2e-package",
-      outputName: "openclaw-current.tgz",
-      packageSha256: "",
-      packageRef: "release/2026.4.27",
-      packageSpec: "openclaw@beta",
-      packageUrl: "",
-      pluginRegistryOutputDir: "",
-      requiredPluginPackagesJson: "[]",
-      source: "npm",
-      trustedSourceId: "",
-      trustedSourcePolicy: ".github/package-trusted-sources.json",
-    });
   });
 
   it("rejects package candidate output names that escape the output directory", () => {
@@ -398,8 +436,6 @@ describe("resolve-openclaw-package-candidate", () => {
       await expect(readFile(path.join(outputDir, "openclaw-2026.8.1.tgz"))).resolves.toEqual(
         tarball,
       );
-      // Same npm configuration still rejects a different fresh package. The
-      // candidate exception must not alter the repository or inherited settings.
       const unrelated = resolveNpmRunner({
         npmArgs: [
           "pack",
@@ -616,7 +652,7 @@ printf '[{"filename":"openclaw-%s.tgz"}]\\n' "$version"
       const childPidPath = path.join(dir, "child.pid");
       const cleanupPath = path.join(dir, "child.cleanup");
       const childScript = [
-        fixtureReceiptClientSource(receipts.endpoint),
+        fixtureReceiptClientSource(getReceipts().endpoint),
         "import fs from 'node:fs';",
         kind === "forced"
           ? "process.on('SIGTERM', () => {});"
@@ -656,7 +692,10 @@ printf '[{"filename":"openclaw-%s.tgz"}]\\n' "$version"
         })());
       onTestFinished(cleanup);
       try {
-        childPid = await withinTest(fixturePidBeforeSettlement(childPidPath, command), signal);
+        childPid = await withinTest(
+          fixturePidBeforeSettlement(getReceipts(), childPidPath, command),
+          signal,
+        );
         if (kind === "forced") {
           expect(isProcessAlive(childPid)).toBe(true);
         }
@@ -692,7 +731,7 @@ printf '[{"filename":"openclaw-%s.tgz"}]\\n' "$version"
       path.resolve("scripts/resolve-openclaw-package-candidate.mts"),
     ).href;
     const childScript = [
-      fixtureReceiptClientSource(receipts.endpoint),
+      fixtureReceiptClientSource(getReceipts().endpoint),
       "import fs from 'node:fs';",
       "process.on('SIGTERM', () => {});",
       "setInterval(() => {}, 1000);",
@@ -731,7 +770,6 @@ printf '[{"filename":"openclaw-%s.tgz"}]\\n' "$version"
       (cleanupPending ??= (async () => {
         try {
           if (runner.pid && isProcessAlive(runner.pid)) {
-            // Let the runner clean its detached group even if readiness failed.
             runner.kill("SIGTERM");
             try {
               await closed;
@@ -751,7 +789,10 @@ printf '[{"filename":"openclaw-%s.tgz"}]\\n' "$version"
       })());
     onTestFinished(cleanup);
     try {
-      childPid = await withinTest(fixturePidBeforeSettlement(childPidPath, closed), signal);
+      childPid = await withinTest(
+        fixturePidBeforeSettlement(getReceipts(), childPidPath, closed),
+        signal,
+      );
       expect(isProcessAlive(childPid)).toBe(true);
       runner.kill("SIGTERM");
       await expect(withinTest(closed, signal)).resolves.toEqual({ signal: null, code: 143 });

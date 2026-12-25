@@ -1,14 +1,15 @@
-// A raised reader floor needs an independent pre-image before in-place migration.
-// Build-named images remain readable by the launcher already installed on users' hosts.
 import fs from "node:fs";
 import path from "node:path";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { readBackupEngine } from "../infra/database-engine/physical-store.js";
+import { readBackupEngineImage } from "../infra/database-engine/physical-store-inspection.js";
+import { hasErrnoCode } from "../infra/errno.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import { parseOpenClawReleaseVersion } from "../infra/semver.js";
 import { retireSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-admission.js";
 import { copySqliteFile } from "../infra/sqlite-file-copy.js";
 import { truncateSqliteWal } from "../infra/sqlite-wal-checkpoint.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import { clonePostgresUpgrade, retirePostgresUpgrade } from "../snapshot/database-backup.js";
 import { readTrial, resolvePrefix, type Trial } from "../update/store.js";
 import { resolveRuntimeServiceBuildId, VERSION } from "../version.js";
@@ -27,7 +28,15 @@ export type StateUpgradeRestore = {
   generation: string;
   existing: RestoreManifest | undefined;
 };
+export type StateUpgradeRecoveryCleanup = (signal: AbortSignal) => Promise<void>;
 const COMPANIONS = ["-wal", "-shm", "-journal", ".seal"] as const;
+const RECOVERY_IMAGE =
+  /^(.+)\.pre-((\d{4}\.\d+\.\d+(?:-(?:alpha|beta)\.\d+|-\d+)?)(?:-release)?(?:-[0-9a-f]{12})?(?:-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d(?:\.\d{3})?Z)?(?:\.convergence)?(?:\.tmp-\d+)?)(-wal|-shm|-journal|\.seal)?$/u;
+function parseRecoveryImage(name: string) {
+  const match = RECOVERY_IMAGE.exec(name);
+  return match && parseOpenClawReleaseVersion(match[3]!) ? match : undefined;
+}
+const log = createSubsystemLogger("state/upgrade");
 
 function invalid(file: string, cause?: unknown): Error {
   return new Error(
@@ -82,18 +91,15 @@ function readManifest(file: string): RestoreManifest | undefined {
   return { v: 1, runId: value.runId, files };
 }
 
-/** The prepared release owns one immutable restore receipt, including across retry. */
 export async function beginStateUpgradeRestore(
   env: NodeJS.ProcessEnv,
   knownTrial?: Trial | null,
-): Promise<StateUpgradeRestore | undefined> {
+): Promise<(StateUpgradeRestore & { file: string }) | undefined> {
   const prefix = resolvePrefix(env);
   const trial = knownTrial === undefined ? await readTrial(prefix) : knownTrial;
   if (trial?.phase !== "trial") {
     return undefined;
   }
-  // The launcher selected this target before fork. Its prepared release owns the
-  // journal, including retries initiated by preparers that know no manifest.
   const file = path.join(path.dirname(path.resolve(prefix, trial.target)), ".restore");
   if (!trial.runId || /[\\/\0]/u.test(trial.runId)) {
     throw invalid(file);
@@ -181,13 +187,11 @@ function completeProspectiveFiles(
       ...manifest,
       files: manifest.files.filter((file) => !unused.has(file.live)),
     };
-    // Complete while boot still owns custody. Later runtime creations are not trial additions.
     writeLegacyAdditions(restore, narrowed.files);
     writeRestoreManifest(restore, narrowed);
   };
 }
 
-/** Publish before mutation; complete before normal runtime can create prospective stores. */
 export async function publishStateUpgradeRestore(
   restore: StateUpgradeRestore | undefined,
   plan: {
@@ -224,7 +228,6 @@ export async function publishStateUpgradeRestore(
     for (const target of plan.targets) {
       const family = prospective.get(target.path);
       if (!files.has(target.path) && family) {
-        // A successful boot narrowed unused additions; refresh only still-absent families.
         for (const live of family) {
           files.set(live, { live, preimage: null });
         }
@@ -244,7 +247,6 @@ export async function publishStateUpgradeRestore(
       writeLegacyAdditions(restore, refreshed.files);
       writeRestoreManifest(restore, refreshed);
     }
-    // Images stay immutable. An interrupted import retains its conservative original receipt.
     return completeProspectiveFiles(restore, restore.existing, prospective);
   }
   const files: RestoreFile[] = [];
@@ -259,9 +261,8 @@ export async function publishStateUpgradeRestore(
     }
     const preimage = `${live}.pre-${restore.generation}`;
     const temporary = `${preimage}.tmp-${process.pid}`;
+    const startedAt = performance.now();
     if (target.engine === "postgres") {
-      // The image anchor selects the preserved namespace. The live anchor and
-      // namespace stay where they are and migrate through the existing engine.
       await clonePostgresUpgrade(live, temporary, plan.config);
       if (fs.existsSync(preimage)) {
         await retirePostgresUpgrade(
@@ -276,8 +277,6 @@ export async function publishStateUpgradeRestore(
       }
       fs.rmSync(temporary, { force: true });
       try {
-        // Reuse #201716's native CoW/byte-copy primitive. A hard link cannot
-        // protect an inode that the migration will write in place.
         await copySqliteFile(live, temporary, fs.lstatSync(live, { bigint: true }));
       } catch (error) {
         fs.rmSync(temporary, { force: true });
@@ -288,6 +287,10 @@ export async function publishStateUpgradeRestore(
     fs.renameSync(temporary, preimage);
     fsyncPath(path.dirname(preimage), true);
     files.push({ live, preimage });
+    const size = fs.statSync(preimage).size;
+    log.info(
+      `Recovery image copied: ${live}, ${size} bytes, ${(performance.now() - startedAt).toFixed(1)}ms`,
+    );
     if (target.engine !== "file") {
       for (const suffix of COMPANIONS) {
         files.push({ live: `${live}${suffix}`, preimage: null });
@@ -308,7 +311,6 @@ function fsyncPath(pathname: string, directory = false): void {
     fd = fs.openSync(pathname, directory ? "r" : "r+");
     fs.fsyncSync(fd);
   } catch (error) {
-    // Windows cannot open directories for fsync.
     // SAFETY: node:fs reports filesystem failures as NodeJS.ErrnoException.
     const code = (error as NodeJS.ErrnoException).code;
     if (!(directory && (code === "EISDIR" || code === "EPERM" || code === "EACCES"))) {
@@ -321,69 +323,121 @@ function fsyncPath(pathname: string, directory = false): void {
   }
 }
 
-/** Existing generation retention: only inventoried images, never operator backups. */
 export async function pruneGenerations(
   root: string,
   keepVersion: string,
-  pinnedVersions: ReadonlySet<string>,
+  pinnedVersions: () => readonly string[],
   ownedFiles: ReadonlySet<string>,
-  postgres: { config: OpenClawConfig; activeAnchors: string[]; warn: (message: string) => void },
+  options: {
+    config: OpenClawConfig;
+    activeAnchors: string[];
+    warn: (message: string) => void;
+    defer?: (cleanup: StateUpgradeRecoveryCleanup) => boolean;
+    deferOnly?: boolean;
+  },
 ): Promise<string[]> {
-  const removed: string[] = [];
-  const keep = new Set([keepVersion, ...pinnedVersions]);
-  const databases = new Set(postgres.activeAnchors);
-  const generations: Array<{ absolute: string; retained: boolean; database: boolean }> = [];
+  const databases = new Set(options.activeAnchors);
+  if (options.deferOnly && databases.size > 0) {
+    return [];
+  }
+  let keep: Set<string> | undefined;
+  const generations: Array<{
+    absolute: string;
+    retained: boolean;
+    database: boolean;
+    identity: fs.Stats;
+  }> = [];
   for (const directory of new Set([...ownedFiles].map((file) => path.dirname(file)))) {
+    if (!fs.existsSync(directory)) {
+      continue;
+    }
     for (const name of fs.readdirSync(directory)) {
-      const match = /^(.*)\.pre-([^/]+)$/u.exec(name);
-      if (
-        !match ||
-        /\.pre-startup-migration-|\.scoped\.bak$|\.sqlite[^/]*\.bak$|^openclaw-media-persistence-recovery-/u.test(
-          name,
-        )
-      ) {
+      const match = parseRecoveryImage(name);
+      if (!match) {
         continue;
       }
-      const [, original, generation] = match;
+      const [, original, generation, , companion] = match;
       const absolute = path.join(directory, name);
-      if (ownedFiles.has(path.join(directory, original!)) && fs.lstatSync(absolute).isFile()) {
+      const live = path.join(directory, original!);
+      if (!ownedFiles.has(live)) {
+        continue;
+      }
+      const identity = fs.lstatSync(absolute);
+      if (identity.isFile()) {
+        keep ??= new Set([keepVersion, ...pinnedVersions()]);
         generations.push({
           absolute,
-          retained: keep.has(generation!),
-          database: databases.has(path.join(directory, original!)),
+          retained:
+            keep.has(generation!) ||
+            keep.has(path.join(directory, `${original}.pre-${generation}`)),
+          database: databases.has(live) && !companion && !/\.tmp-\d+$/u.test(generation!),
+          identity,
         });
       }
     }
   }
   const retainedAnchors = [
-    ...postgres.activeAnchors,
+    ...options.activeAnchors,
     ...generations
       .filter((entry) => entry.retained && entry.database)
       .map((entry) => entry.absolute),
   ].filter((file) => fs.existsSync(file));
   const protectedNamespaces = new Set(
     retainedAnchors.flatMap((file) => {
-      const engine = readBackupEngine(file);
+      const engine = readBackupEngineImage(file, file);
       return engine.engine === "postgres" ? [engine.namespace] : [];
     }),
   );
-  for (const { absolute, retained, database } of generations) {
-    if (retained) {
-      continue;
-    }
-    const engine = database ? readBackupEngine(absolute) : undefined;
-    if (engine?.engine === "postgres" && !protectedNamespaces.has(engine.namespace)) {
-      try {
-        await retirePostgresUpgrade(absolute, postgres.config, retainedAnchors);
-      } catch (error) {
-        postgres.warn(
-          `Previous PostgreSQL recovery data was kept because cleanup could not finish: ${formatErrorMessage(error)}. Run openclaw doctor to inspect retained recovery data.`,
-        );
-        continue;
+  const obsolete = generations.filter((entry) => !entry.retained);
+  const remove = async (signal?: AbortSignal) => {
+    const removed: string[] = [];
+    let freedBytes = 0;
+    for (const { absolute, database, identity } of obsolete) {
+      signal?.throwIfAborted();
+      const engine = database ? readBackupEngineImage(absolute, absolute) : undefined;
+      if (engine?.engine === "postgres" && !protectedNamespaces.has(engine.namespace)) {
+        try {
+          await retirePostgresUpgrade(absolute, options.config, retainedAnchors);
+        } catch (error) {
+          options.warn(
+            `Previous PostgreSQL recovery data was kept because cleanup could not finish: ${formatErrorMessage(error)}. Run openclaw doctor to inspect retained recovery data.`,
+          );
+          continue;
+        }
       }
+      if (signal) {
+        try {
+          const current = await fs.promises.lstat(absolute);
+          if (current.dev !== identity.dev || current.ino !== identity.ino) {
+            continue;
+          }
+          signal.throwIfAborted();
+          await fs.promises.unlink(absolute);
+        } catch (error) {
+          if (hasErrnoCode(error, "ENOENT")) {
+            continue;
+          }
+          throw error;
+        }
+      } else {
+        fs.rmSync(absolute);
+      }
+      freedBytes += identity.size;
+      removed.push(path.relative(root, absolute));
     }
-    fs.rmSync(absolute);
-    removed.push(path.relative(root, absolute));
+    if (removed.length > 0) {
+      log.info(`Recovery images removed: ${removed.length} files, ${freedBytes} bytes freed`);
+    }
+    return removed;
+  };
+  if (
+    obsolete.length > 0 &&
+    databases.size === 0 &&
+    options.defer?.(async (signal) => {
+      await remove(signal);
+    })
+  ) {
+    return [];
   }
-  return removed;
+  return options.deferOnly ? [] : await remove();
 }

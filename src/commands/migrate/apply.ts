@@ -15,7 +15,6 @@ import { buildMigrationProviderOptions } from "./providers.js";
 import { applyMigrationSelections } from "./selection.js";
 import type { MigrateApplyOptions } from "./types.js";
 
-/** Creates a verified pre-migration backup, treating absent local state as empty. */
 async function createPreMigrationBackup(
   output: string | undefined,
   preferHomeOutput: boolean | undefined,
@@ -86,8 +85,6 @@ export async function runMigrationApply(params: {
         }
         assertCurrent();
         const selectedPlan = applyMigrationSelections(preflightPlan, params.opts);
-        // Selection is applied before conflict checks so deselected conflicting items
-        // cannot block an otherwise safe migration.
         assertConflictFreePlan(selectedPlan, params.providerId);
         const stateDir = resolveStateDir();
         const reportDir = buildMigrationReportDir(params.providerId, stateDir);
@@ -138,8 +135,6 @@ export async function runMigrationApply(params: {
         try {
           assertApplySucceeded(withBackup);
         } catch (error) {
-          // The JSON result already describes partial failure; a generic error would
-          // append a second document and make stdout impossible to parse as JSON.
           if (params.opts.json) {
             exitCliAfterOutput(params.runtime, 1);
           }

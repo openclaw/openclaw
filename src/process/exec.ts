@@ -40,6 +40,7 @@ export { resolveCommandEnv, shouldSpawnWithShell, spawnCommand } from "./exec-sp
 const DEFAULT_EXEC_MAX_BUFFER_BYTES = 1024 * 1024;
 
 export type RunExecOptions = CommandInputOptions & {
+  joinBrokerCleanup?: true;
   timeoutMs?: number;
   maxBuffer?: number;
   logOutput?: boolean;
@@ -47,7 +48,6 @@ export type RunExecOptions = CommandInputOptions & {
   baseEnv?: NodeJS.ProcessEnv;
   env?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
-  /** Observe received bytes without changing buffering, completion or cancellation. */
   onOutputChunk?: (chunk: Buffer, stream: CommandOutputStream) => void;
 };
 
@@ -85,6 +85,7 @@ export async function runExec(
       executionTimeoutMs: timeout,
       env: resolvedOptions.env,
       forceKillAfterDelay: COMMAND_PROCESS_TREE_KILL_GRACE_MS,
+      joinBrokerCleanup: resolvedOptions.joinBrokerCleanup,
       input,
       maxBuffer,
       reject: true,
@@ -94,9 +95,9 @@ export async function runExec(
         (input === undefined && !stdinFile ? "ignore" : undefined),
       stripFinalNewline: false,
     });
-    // A file caller can release the pinned inode as soon as this operation returns.
     const startupCanceled =
       !stdinFile &&
+      !resolvedOptions.joinBrokerCleanup &&
       subprocess.nodeChildProcess instanceof BrokerChild &&
       subprocess.pid === undefined
         ? createDeferredCore<never>()
@@ -109,7 +110,6 @@ export async function runExec(
         return;
       }
       releaseCancellation();
-      // Caller abort is already bridged; the command deadline owns its stop request.
       if (reason === "timeout") {
         if (hasChildProcessExited(subprocess.nodeChildProcess)) {
           return;
@@ -117,7 +117,6 @@ export async function runExec(
         deadlineExpired = true;
         subprocess.kill();
       }
-      // After admission, await execa's output and cleanup before reporting the timeout.
       if (!awaitingStartup || !startupCanceled) {
         return;
       }
@@ -152,7 +151,6 @@ export async function runExec(
     if (signal?.aborted) {
       onAbort();
     }
-    // Keep draining and settling a late process after a local startup failure returns.
     const completion = (async () => {
       if (subprocess.pid === undefined) {
         await waitForCommandSpawn(subprocess);
@@ -164,7 +162,6 @@ export async function runExec(
         try {
           observer?.(chunk, stream);
         } catch {
-          // Diagnostic observers cannot replace the command's outcome.
           observer = undefined;
         }
       };
@@ -244,7 +241,6 @@ export async function runExec(
       }
     }
     if (resolvedOptions.logOutput !== false) {
-      // Logging imports must not replace the original command failure.
       const logging = await Promise.all([import("../globals.js"), import("../logger.js")]).catch(
         () => undefined,
       );
@@ -271,7 +267,6 @@ export type BufferedCommandOptions = {
   input?: string | Uint8Array;
   baseEnv?: NodeJS.ProcessEnv;
   env?: NodeJS.ProcessEnv;
-  /** Operation-owned output of resolveCommandEnv. */
   preparedEnv?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
   maxOutputBytes?: number | { stdout?: number; stderr?: number };
@@ -295,7 +290,6 @@ export type BufferedCommandResult = {
   error?: Error;
 };
 
-/** Run a one-shot command with raw, independently capped stdout and stderr buffers. */
 export async function runCommandBuffered(
   argv: string[],
   options: BufferedCommandOptions = {},
@@ -336,7 +330,15 @@ export async function runCommandBuffered(
     }
     return true;
   };
-  const capturedOutput = ({ chunks, bytes }: CapturedBytes) => Buffer.concat(chunks, bytes);
+  const capturedOutput = ({ chunks, bytes }: CapturedBytes) => {
+    if (bytes === 0) {
+      return Buffer.alloc(0);
+    }
+    const first = chunks[0];
+    return first?.byteLength === bytes && first.buffer.byteLength === bytes
+      ? first
+      : Buffer.concat(chunks, bytes);
+  };
 
   try {
     const result = await runCommandWithTimeout(argv, {

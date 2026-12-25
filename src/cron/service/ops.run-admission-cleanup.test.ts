@@ -5,7 +5,7 @@ import {
   createDueIsolatedJob,
   setupCronRegressionFixtures,
 } from "../../../test/helpers/cron/service-regression-fixtures.js";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { loadCronStore, saveCronStore } from "../store.js";
 import { locked } from "./locked.js";
@@ -81,13 +81,9 @@ describe("cron service run admission cleanup", () => {
     const onEvent = vi.fn();
     const { store, state, runIsolatedAgentJob } = await fixture(job, { onEvent });
     const before = await loadCronStore(store.storePath);
-    const lockEntered = createDeferred();
-    const releaseLock = createDeferred();
-    const blocker = locked(state, async () => {
-      lockEntered.resolve();
-      await releaseLock.promise;
-    });
-    await lockEntered.promise;
+    const lockEnteredGate = createEnteredGate();
+    const blocker = locked(state, lockEnteredGate.wait);
+    await lockEnteredGate.entered;
     let authorityActive = true;
     const operation = enqueueRun(state, job.id, "force", {
       commitGuard: () => {
@@ -97,7 +93,7 @@ describe("cron service run admission cleanup", () => {
       },
     });
     authorityActive = false;
-    releaseLock.resolve();
+    lockEnteredGate.release();
     await blocker;
     try {
       await expect.soft(operation).rejects.toThrow("authority closed");
@@ -271,7 +267,6 @@ describe("cron service run admission cleanup", () => {
         ).rejects.toThrow(errorText);
         expect(failureInjected).toBe(true);
         expect(activationPersisted).toBe(terminal);
-        // The stop observer runs before launch registration; join the later cleanup too.
         await state.schedulerDrain;
         await waitForCronRunQueue(state);
       } finally {

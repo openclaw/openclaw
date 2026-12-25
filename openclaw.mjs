@@ -43,7 +43,7 @@ const RECOMMENDED_NODE_MAJOR = 26;
 const SUPPORTED_NODE_RANGE = SUPPORTED_NODE_VERSION_RANGE.replace(" || ", ", or ");
 const COMPILE_CACHE_DISABLED_RESPAWNED_ENV = "OPENCLAW_COMPILE_CACHE_DISABLED_RESPAWNED";
 
-const ensureSupportedRuntimeVersion = async () => {
+const ensureSupportedRuntimeVersion = async (foregroundGateway, compileCacheDirectory) => {
   if (process.versions.bun) {
     // Bun >=1.4 (Rust rewrite) ships node:sqlite; feature-probe instead of
     // rejecting Bun outright so capable Bun builds can run OpenClaw.
@@ -65,13 +65,24 @@ const ensureSupportedRuntimeVersion = async () => {
   }
   const probe = await detectCurrentSqliteCapabilities();
   const failure = nodeRuntimeFailure(process.versions.node, probe);
+  if (!failure && (!import.meta.main || process.connected)) {
+    return false;
+  }
+  const env =
+    process.env.NODE_COMPILE_CACHE && foregroundGateway
+      ? resolveOpenClawCompileCacheRespawnEnv({
+          directory: compileCacheDirectory,
+          foregroundGateway,
+          replacingRuntime: true,
+        })
+      : undefined;
   if (!failure) {
-    return await recoverNodeRuntime();
+    return await recoverNodeRuntime({ env });
   }
   const unsupportedCommand = classifyUnsupportedNodeCommand(process.argv);
   const canRunDiagnostics = canRunOpenClawNodeDiagnostics(process.versions.node, probe.available);
   const diagnosticExemption = unsupportedCommand === "diagnostic" && canRunDiagnostics;
-  if (await recoverNodeRuntime({ allowInstall: !diagnosticExemption })) {
+  if (await recoverNodeRuntime({ env, allowInstall: !diagnosticExemption })) {
     return true;
   }
   if (!diagnosticExemption) {
@@ -98,7 +109,7 @@ const ensureSupportedRuntimeVersion = async () => {
 const isNodeCompileCacheDisabled = () => process.env.NODE_DISABLE_COMPILE_CACHE !== undefined;
 const isNodeCompileCacheRequested = () =>
   Boolean(process.env.NODE_COMPILE_CACHE) && !isNodeCompileCacheDisabled();
-const resolveCompileCacheRespawnLauncher = () => {
+const resolveLauncherEntry = () => {
   const moduleLauncher = fileURLToPath(import.meta.url);
   const invokedLauncher = process.argv[1];
   if (invokedLauncher) {
@@ -133,7 +144,7 @@ const respawnWithoutCompileCacheIfNeeded = () => {
   delete env.NODE_COMPILE_CACHE;
   return runRespawnedChild(
     resolveOpenClawCliRespawn({
-      entryPath: resolveCompileCacheRespawnLauncher(),
+      entryPath: resolveLauncherEntry(),
       env,
     }),
   );
@@ -146,14 +157,14 @@ const respawnWithPackagedCompileCacheIfNeeded = (directory) => {
     return false;
   }
   const { command, args } = resolveOpenClawCliInvocation({
-    entryPath: resolveCompileCacheRespawnLauncher(),
+    entryPath: resolveLauncherEntry(),
   });
   if (foregroundGateway && process.platform !== "win32" && process.execve) {
     process.execve(command, [command, ...args], env);
   }
   return runRespawnedChild(
     resolveOpenClawCliRespawn({
-      entryPath: resolveCompileCacheRespawnLauncher(),
+      entryPath: resolveLauncherEntry(),
       env,
     }),
   );
@@ -645,7 +656,19 @@ if (isBrowserNativeHostInvocation) {
 
 async function runLauncher() {
   // Resolve Node before loading pending package lifecycle code or any built runtime modules.
-  const waitingForNodeUpdateRespawn = await ensureSupportedRuntimeVersion();
+  const foregroundGateway = isForegroundGatewayRunArgv(process.argv);
+  const compileCacheDirectory =
+    foregroundGateway || !isSourceCheckoutLauncher()
+      ? resolveOpenClawCompileCacheDirectory({
+          installRoot: fileURLToPath(new URL(".", import.meta.url)),
+          foregroundGateway,
+        })
+      : undefined;
+
+  const waitingForNodeUpdateRespawn = await ensureSupportedRuntimeVersion(
+    foregroundGateway,
+    compileCacheDirectory,
+  );
   if (waitingForNodeUpdateRespawn) {
     return;
   }
@@ -695,20 +718,13 @@ async function runLauncher() {
     }
   }
 
-  const foregroundGateway = isForegroundGatewayRunArgv(process.argv);
-  const compileCacheDirectory =
-    !waitingForNodeUpdateRespawn && (foregroundGateway || !isSourceCheckoutLauncher())
-      ? resolveOpenClawCompileCacheDirectory({
-          installRoot: fileURLToPath(new URL(".", import.meta.url)),
-          foregroundGateway,
-        })
-      : undefined;
-
   // Codex owns the relay timeout by PID. Keep the launcher as that exact process
   // so a timeout cannot strand a compile-cache respawn child.
   const waitingForCompileCacheRespawn =
     waitingForNodeUpdateRespawn ||
-    (!isNodeHostLauncherChild() &&
+    (!process.connected &&
+      (!foregroundGateway || import.meta.main) &&
+      !isNodeHostLauncherChild() &&
       !isForegroundGmailRunInvocation(process.argv) &&
       !(process.platform !== "win32" && isNativeHookRelayInvocation(process.argv)) &&
       ((await respawnWithoutCompileCacheIfNeeded()) ||
@@ -732,6 +748,14 @@ async function runLauncher() {
         emitNodeSecurityWarning(process.versions.node);
       }
     } else {
+      if (
+        !process.versions.bun &&
+        !currentNodeRuntimeFailure &&
+        !import.meta.main &&
+        resolveLauncherEntry() !== process.argv[1]
+      ) {
+        emitNodeSecurityWarning(process.versions.node);
+      }
       await installProcessWarningFilter();
       if (await tryImport("./dist/entry.js")) {
         // OK

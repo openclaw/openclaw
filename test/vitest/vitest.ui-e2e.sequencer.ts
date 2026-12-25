@@ -1,25 +1,10 @@
-// Duration-weighted sharding keeps serial Control UI E2E runners from
-// clustering the slowest browser suites behind Vitest's equal-file-count hash.
 import { statSync } from "node:fs";
-import { basename, relative } from "node:path";
+import { basename, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BaseSequencer, type TestSpecification } from "vitest/node";
 import { readUiE2eFileTimings } from "../../scripts/lib/ci-test-timings.mts";
 import { selectWeightedShard } from "./vitest.weighted-sharding.ts";
 
-// Cold-start fallback when committed measurements are missing. Refresh
-// config/ci-test-timings.json with `pnpm ci:timings:refit`, not these literals.
-//
-// Only the slow tail is listed here, deliberately: cross-validated over CI runs
-// 33116963478, 33117411412, and 33117811987 (weights fit on two, shards scored
-// on the held-out third), a full 286-file table beat this one by ~13s on the
-// tallest shard at 11 shards and ~0-7s at 13-14, because per-file run-to-run
-// noise (p50 16%, p90 40%) swamps the remaining prediction error. That same
-// noise is why the refit keeps a weight until the new median moves >15%.
-// Dropping the hints entirely does cost real time -- bytes alone correlate at
-// r=0.79, mispredict by up to 3.6x, and push the tallest shard from ~222s to
-// ~259s at 11 shards. The tallest shard is bounded by shard count and the
-// ~116s per-shard job floor, not by this map; see docs/ci.md.
 const UI_E2E_FILE_SECONDS_HINTS = new Map<string, number>([
   ["agent-file-lifecycle.e2e.test.ts", 35],
   ["appearance-settings-defaults.e2e.test.ts", 19],
@@ -98,13 +83,12 @@ const UI_E2E_FILE_SECONDS_HINTS = new Map<string, number>([
   ["update-lifecycle.e2e.test.ts", 20],
 ]);
 
-// Median seconds per KB across all 247 measured suites. Unlisted files -- new
-// tests included -- keep rebalancing automatically off their source size.
 const UI_E2E_FALLBACK_SECONDS_PER_KB = 0.38;
 const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
-// These source fixtures borrow one invocation's compiled subprocess generation.
-// New borrowers may add preparation elsewhere until this measured group is refreshed.
 const UI_E2E_SHARED_WORKER_FILES = new Set([
+  "extensions/team-reports/browser/avatar.e2e.test.ts",
+  "extensions/team-reports/browser/navigation.e2e.test.ts",
+  "ui/src/e2e/chat-cli-history-redaction.e2e.test.ts",
   "ui/src/e2e/guest-person-identities.e2e.test.ts",
   "ui/src/e2e/model-providers-profile-outcomes.e2e.test.ts",
   "ui/src/e2e/plugin-panel-icons.e2e.test.ts",
@@ -112,6 +96,7 @@ const UI_E2E_SHARED_WORKER_FILES = new Set([
   "ui/src/e2e/question-guest.e2e.test.ts",
   "ui/src/e2e/route-asset-requests.e2e.test.ts",
   "ui/src/e2e/screen-requester-routing.e2e.test.ts",
+  "ui/src/e2e/sidebar-publication-tasks.e2e.test.ts",
   "ui/src/e2e/team-scale-cold-load.e2e.test.ts",
 ]);
 
@@ -125,6 +110,11 @@ function estimateFileSeconds(moduleId: string): number {
   return seconds + perFileOverheadSeconds;
 }
 
+const FRV_UI_OVERFLOW = new Set([
+  "ui/src/e2e/chat-widget-sandbox.real-gateway.e2e.test.ts",
+  "ui/src/e2e/required-human-action.real-gateway.e2e.test.ts",
+]);
+
 export class UiE2eSequencer extends BaseSequencer {
   override async sort(files: TestSpecification[]): Promise<TestSpecification[]> {
     // eslint-disable-next-line unicorn/no-array-sort -- BaseSequencer.sort is Vitest's ordering API.
@@ -133,7 +123,6 @@ export class UiE2eSequencer extends BaseSequencer {
       [0, 2].includes(file.project.config.sequence.groupOrder),
     );
     if (parallel.some((file) => this.ctx.cache.getTestSpecificationResult(file))) {
-      // Keep native failed-first and observed-duration ordering on warm reruns.
       return ordered;
     }
     const seconds = new Map(parallel.map((file) => [file, estimateFileSeconds(file.moduleId)]));
@@ -143,7 +132,6 @@ export class UiE2eSequencer extends BaseSequencer {
       if (groupOrder || !seconds.has(left)) {
         return groupOrder;
       }
-      // Start expensive fixtures first within each parallel phase, including real Gateways.
       return (
         seconds.get(right)! - seconds.get(left)! ||
         left.moduleId.localeCompare(right.moduleId) ||
@@ -153,22 +141,50 @@ export class UiE2eSequencer extends BaseSequencer {
   }
 
   override async shard(files: TestSpecification[]): Promise<TestSpecification[]> {
-    // Vitest invokes shard() only when config.shard is present.
-    return selectWeightedShard(
-      files,
-      this.ctx.config.shard!,
-      (file) => estimateFileSeconds(file.moduleId) / effectiveProjectWorkers(file),
-      (file) =>
-        UI_E2E_SHARED_WORKER_FILES.has(relative(repoRoot, file.moduleId).replaceAll("\\", "/"))
-          ? "compiled-workers"
-          : undefined,
+    const shard = this.ctx.config.shard!;
+    const overflow = process.env.OPENCLAW_FRV_UI_E2E_OVERFLOW === "1";
+    const isOverflow = (file: TestSpecification) =>
+      file.project.config.sequence.groupOrder === 1 &&
+      FRV_UI_OVERFLOW.has(relative(repoRoot, file.moduleId).replaceAll("\\", "/"));
+    if (overflow && shard.index === 5 && shard.count === 5) {
+      return files.filter(isOverflow);
+    }
+    const webkitFiles = new Set(
+      (process.env.OPENCLAW_UI_E2E_WEBKIT_FILES ?? "")
+        .split("\n")
+        .filter(Boolean)
+        .map((file) => resolve(file)),
     );
+    const weights = new Map<TestSpecification, number>();
+    let totalWeight = 0;
+    let webkitWeight = 0;
+    for (const file of files) {
+      const weight = estimateFileSeconds(file.moduleId) / effectiveProjectWorkers(file);
+      weights.set(file, weight);
+      totalWeight += weight;
+      if (webkitFiles.has(file.moduleId)) {
+        webkitWeight += weight;
+      }
+    }
+    const groupWebkit = webkitWeight <= totalWeight / shard.count;
+    const stock = selectWeightedShard(
+      files,
+      shard,
+      (file) => weights.get(file)!,
+      (file) => {
+        if (
+          UI_E2E_SHARED_WORKER_FILES.has(relative(repoRoot, file.moduleId).replaceAll("\\", "/"))
+        ) {
+          return "compiled-workers";
+        }
+        return groupWebkit && webkitFiles.has(file.moduleId) ? "webkit" : undefined;
+      },
+    );
+    return overflow && shard.count === 4 ? stock.filter((file) => !isOverflow(file)) : stock;
   }
 }
 
 function effectiveProjectWorkers(file: TestSpecification): number {
-  // Mirror Vitest's project-first, root-second worker resolution. The UI config
-  // pins both sources, so an implicit host-sized fallback would hide drift.
   const workers = file.project.config.maxWorkers ?? file.project.vitest.config.maxWorkers;
   if (typeof workers !== "number" || !Number.isInteger(workers) || workers < 1) {
     throw new Error(`Control UI E2E project ${file.project.name} needs an explicit worker count`);

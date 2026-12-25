@@ -129,7 +129,7 @@ function detectTranscriptFailure(transcript: string): string | undefined {
     ],
     [/\buse \/new to start a fresh session\b/i, "generic request failure leaked into transcript"],
     [
-      /\bmodel did not produce a response before the LLM idle timeout\b/i,
+      /\bAI model stopped responding, so check any completed work\b/i,
       "LLM timeout leaked into transcript",
     ],
     [/\btool failed\b/i, "tool failure leaked into transcript"],
@@ -284,8 +284,6 @@ export async function runQaCharacterEval(params: QaCharacterEvalParams) {
         });
         const transcript = extractTranscript(result);
         const stats = collectTranscriptStats(transcript);
-        // Character capture tolerates missed turns, so a passing scenario alone
-        // cannot prove this candidate ever delivered an assistant reply.
         const transcriptFailure =
           detectTranscriptFailure(transcript) ??
           (stats.assistantTurns === 0

@@ -1,7 +1,9 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { FailoverError } from "../agents/failover/error.js";
 import { createConfigReadError, createInvalidConfigError } from "../config/io.invalid-config.js";
 import { GatewayCredentialsRequiredError, GatewayTransportError } from "../gateway/call.js";
 import {
+  StateDatabaseAdmissionPendingError,
   StateDatabaseMaintenanceScopeError,
   StateDatabaseOfflineMaintenanceError,
 } from "../infra/gateway-state-owner-record.js";
@@ -10,6 +12,7 @@ import { ExpectedCliError } from "./expected-cli-error.js";
 import {
   formatCliFailureLines,
   formatCliJsonFailure,
+  formatCliOperatorError,
   toPluginCommandFailure,
 } from "./failure-output.js";
 
@@ -40,26 +43,101 @@ it.each([
   },
 );
 
-it.each([false, true])(
-  "keeps connection diagnostics out of normal output (sent=%s)",
-  (requestDispatched) => {
+it.each<{
+  requestDispatched: boolean;
+  kind: "closed" | "timeout";
+  socketCode?: string;
+  url: string;
+  urlSource: string;
+  startHint: boolean;
+}>([
+  {
+    requestDispatched: false,
+    kind: "closed",
+    socketCode: "ECONNREFUSED",
+    url: "ws://127.0.0.1:18789",
+    urlSource: "local loopback",
+    startHint: true,
+  },
+  {
+    requestDispatched: true,
+    kind: "closed",
+    socketCode: "ECONNREFUSED",
+    url: "ws://127.0.0.1:18789",
+    urlSource: "local loopback",
+    startHint: false,
+  },
+  {
+    requestDispatched: false,
+    kind: "closed",
+    socketCode: "ECONNREFUSED",
+    url: "ws://gateway.example.com:18789",
+    urlSource: "config gateway.remote.url",
+    startHint: false,
+  },
+  {
+    requestDispatched: false,
+    kind: "timeout",
+    url: "ws://127.0.0.1:18789",
+    urlSource: "local loopback",
+    startHint: false,
+  },
+  {
+    requestDispatched: false,
+    kind: "closed",
+    url: "ws://127.0.0.1:18789",
+    urlSource: "local loopback",
+    startHint: false,
+  },
+  {
+    requestDispatched: false,
+    kind: "closed",
+    socketCode: "ECONNREFUSED",
+    url: "ws://127.0.0.1:18789",
+    urlSource: "config gateway.remote.url",
+    startHint: false,
+  },
+  {
+    requestDispatched: false,
+    kind: "closed",
+    socketCode: "ECONNRESET",
+    url: "ws://127.0.0.1:18789",
+    urlSource: "local loopback",
+    startHint: false,
+  },
+])(
+  "keeps connection diagnostics out of normal output (sent=$requestDispatched kind=$kind socket=$socketCode url=$url source=$urlSource)",
+  ({ requestDispatched, kind, socketCode, url, urlSource, startHint }) => {
     const diagnostic = "gateway closed (1006): PRIVATE_CANARY\nConfig: /state/openclaw.json";
     const error = new GatewayTransportError({
-      kind: "closed",
+      kind,
       message: diagnostic,
       requestDispatched,
-      connectionDetails: {
-        url: "ws://127.0.0.1:18789",
-        urlSource: "local loopback",
-        message: diagnostic,
-      },
+      ...(socketCode ? { socketCode } : {}),
+      matchesLocalGatewayConfig: urlSource === "local loopback",
+      connectionDetails: { url, urlSource, message: diagnostic },
     });
-    const output = failure(error).join("\n");
+    const output = failure(error, ["agent"]).join("\n");
     expect(output).toContain("openclaw gateway status");
     expect(output).not.toMatch(/PRIVATE_CANARY|\/state\//u);
     expect(output.includes("may have completed")).toBe(requestDispatched);
+    expect(output.includes("openclaw gateway run")).toBe(startHint);
+    expect(output.includes("openclaw gateway start")).toBe(startHint);
     expect(formatCliJsonFailure(error, { env: {} }).error.message).toBe(diagnostic);
-    expect(failure(error, undefined, true).join("\n")).toBe(diagnostic);
+    const debug = failure(error, ["agent"], true).join("\n");
+    expect(debug).toContain(diagnostic);
+    expect(debug.includes("openclaw gateway run")).toBe(startHint);
+    if (startHint) {
+      expect(failure(error, ["gateway", "call", "health"], true).join("\n")).toBe(diagnostic);
+      expect(failure(error, ["gateway", "call", "health"]).join("\n")).not.toContain("Start it");
+      const profiled = formatCliFailureLines({
+        title: "The CLI command failed.",
+        error,
+        argv: ["node", "openclaw", "--profile", "work", "gateway", "health"],
+        env: { OPENCLAW_PROFILE: "work" },
+      }).join("\n");
+      expect(profiled).toContain("openclaw --profile work gateway run");
+    }
   },
 );
 
@@ -93,6 +171,33 @@ it("preserves the typed schema refusal when a runner migration fails before Doct
   });
 });
 
+it("shows provider-authored recovery copy while retaining diagnostics for debug", () => {
+  const copy = "Run the provider's recovery command. api_key=sk-fixture1234567890abcdefghijklmnop";
+  const error = new FailoverError("404 PRIVATE_PROVIDER_BODY", {
+    reason: "model_not_found",
+    userMessage: copy,
+    providerAuthoredUserMessage: true,
+  });
+  const message = formatCliOperatorError(error, { argv: [], env: {} });
+  expect(message).toContain("Run the provider's recovery command.");
+  expect(message).not.toMatch(/PRIVATE_PROVIDER_BODY|sk-fixture/);
+  expect(formatCliJsonFailure(error, { argv: [], env: {} }).error.message).toBe(message);
+  expect(formatCliOperatorError(error, { argv: [], env: { OPENCLAW_DEBUG: "1" } })).toBe(
+    "404 PRIVATE_PROVIDER_BODY",
+  );
+  expect(error.message).toBe("404 PRIVATE_PROVIDER_BODY");
+});
+
+it.each([
+  new FailoverError("original failure", { reason: "unknown", userMessage: "unmarked copy" }),
+  Object.assign(new Error("original failure"), {
+    userMessage: "untyped copy",
+    providerAuthoredUserMessage: true,
+  }),
+])("keeps other failures on the existing CLI path: %s", (error) => {
+  expect(formatCliOperatorError(error, { argv: [], env: {} })).toBe("original failure");
+});
+
 it("uses the canonical typed envelope and redacts the message", () => {
   const token = "sk-abcdefghijklmnopqrstuv";
   const payload = formatCliJsonFailure(new Error(`Authorization: Bearer ${token}`));
@@ -119,7 +224,7 @@ it("keeps nested causes behind the debug gate", () => {
   );
 });
 
-it.each(["gateway", "gateway run", "node run"])(
+it.each(["gateway", "gateway run", "gateway start", "daemon start", "node run"])(
   "prints the redacted service startup reason without debug: %s",
   (args) => {
     const token = "sk-abcdefghijklmnopqrstuv";
@@ -143,6 +248,16 @@ it.each(["Error", "GatewayClientRequestError"])("shows Gateway refusal reasons: 
   ]);
 });
 
+it("keeps an agents add owner refusal on one terminal line and preserves its JSON message", () => {
+  const message = 'Invalid --workspace: "file\nname"';
+  const error = Object.assign(new Error(message), {
+    name: "LocalStateOwnerError",
+    code: "OWNER_REFUSED",
+  });
+  expect(failure(error, ["agents", "add"])).toEqual(['Invalid --workspace: "file\\nname"']);
+  expect(formatCliJsonFailure(error).error.message).toBe(message);
+});
+
 it("emits expected guidance only when not already written even with debug output", () => {
   const options = {
     message: "bad input",
@@ -160,6 +275,11 @@ it("emits expected guidance only when not already written even with debug output
 });
 
 it.each([
+  [
+    new StateDatabaseAdmissionPendingError("/fixture/state.sqlite", "waiting for a schema lock"),
+    "waiting for a schema lock",
+    false,
+  ],
   [
     new StateDatabaseOfflineMaintenanceError(
       "/tmp/openclaw.sqlite",

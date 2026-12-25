@@ -10,7 +10,6 @@ vi.mock("../../scripts/lib/managed-child-process.mts", async (importOriginal) =>
 }));
 vi.mock("../../scripts/lib/managed-cleanup-handoff.mts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../scripts/lib/managed-cleanup-handoff.mts")>()),
-  // No OS process is created. Keep injected uncertainty out of the runner's claim.
   claimManagedCleanup: async () => false,
   failManagedCleanup: vi.fn(),
 }));

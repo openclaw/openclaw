@@ -21,6 +21,7 @@ import {
 } from "./api.js";
 import { VOICE_CALL_CLI_DESCRIPTOR } from "./cli-output-mode.js";
 import { createVoiceCallRuntime, type VoiceCallRuntime } from "./runtime-entry.js";
+import { resolveCallSessionCreation } from "./src/call-session-creation.js";
 import {
   createVoiceCallCommandService,
   VoiceCallCommandInputError,
@@ -139,6 +140,18 @@ export default definePluginEntry({
     const continueCoreConfig = api.config;
     const ensureRuntime = () => (runtimeCoordinator.current ?? runtimeRegistration).ensureRuntime();
     const commands = createVoiceCallCommandService(ensureRuntime);
+    const resolveCreation = (params: {
+      client?: GatewayRequestHandlerOptions["client"];
+      requesterSessionKey?: string;
+      agentId?: string;
+    }) =>
+      resolveCallSessionCreation({
+        cfg: api.runtime.config.current({ clone: true }),
+        agentRuntime: api.runtime.agent,
+        agentId: params.agentId ?? normalizeAgentId(config.agentId),
+        client: params.client ?? undefined,
+        requesterSessionKey: params.requesterSessionKey,
+      });
     const registerGatewayCommand = (
       method: string,
       handler: (options: GatewayRequestHandlerOptions) => unknown,
@@ -163,18 +176,20 @@ export default definePluginEntry({
 
     registerGatewayCommand(
       "voicecall.initiate",
-      async ({ params }) => {
+      async ({ params, client }) => {
         const message = normalizeOptionalString(params?.message);
         if (!message) {
           throw new VoiceCallCommandInputError("message required");
         }
+        const requesterSessionKey = normalizeOptionalString(params?.requesterSessionKey);
         return await commands.initiate({
           to: normalizeOptionalString(params?.to),
           message,
           mode:
             params?.mode === "notify" || params?.mode === "conversation" ? params.mode : undefined,
           sessionKey: normalizeOptionalString(params?.sessionKey),
-          requesterSessionKey: normalizeOptionalString(params?.requesterSessionKey),
+          requesterSessionKey,
+          sessionCreation: await resolveCreation({ client, requesterSessionKey }),
           brief: params?.brief,
         });
       },
@@ -239,7 +254,6 @@ export default definePluginEntry({
           pollTimeoutMs,
         };
         continueOperations.set(operationId, operation);
-        // Speech/TTS/transcript work continues while the caller polls this registration.
         void request
           .run()
           .then((result) => {
@@ -337,6 +351,7 @@ export default definePluginEntry({
         if (!to) {
           throw new VoiceCallCommandInputError("to required");
         }
+        const requesterSessionKey = normalizeOptionalString(params?.requesterSessionKey);
         return await commands.initiate({
           to,
           message: normalizeOptionalString(params?.message),
@@ -344,7 +359,12 @@ export default definePluginEntry({
             params?.mode === "notify" || params?.mode === "conversation" ? params.mode : undefined,
           dtmfSequence: normalizeOptionalString(params?.dtmfSequence),
           sessionKey: normalizeOptionalString(params?.sessionKey),
-          requesterSessionKey: normalizeOptionalString(params?.requesterSessionKey),
+          requesterSessionKey,
+          sessionCreation: await resolveCreation({
+            client,
+            requesterSessionKey,
+            agentId: normalizedAgentId,
+          }),
           brief: params?.brief,
           agentId: normalizedAgentId,
         });
@@ -378,14 +398,11 @@ export default definePluginEntry({
         async execute(_toolCallId, params, signal) {
           const rawParams = asParamRecord(params);
           const requesterSessionKey = normalizeOptionalString(toolContext.sessionKey);
-          // Agent ownership and requester lineage come from trusted tool context.
-          // Some harnesses omit agentId but retain its canonical session key.
           const contextAgentId =
             normalizeOptionalString(toolContext.agentId) ??
             parseAgentSessionKey(requesterSessionKey)?.agentId;
           const agentId = contextAgentId ? normalizeAgentId(contextAgentId) : undefined;
           try {
-            // Preserve tool error precedence: runtime availability is checked before model input.
             const rt = await ensureRuntime();
             const callScope = await (async () => {
               const binding = toolContext.toolBindings?.voice_call;
@@ -405,8 +422,6 @@ export default definePluginEntry({
                   `This realtime consult is bound to call ${callId}.`,
                 );
               }
-              // Admit call control before awaiting lookup. The service owns accepted actions;
-              // cancelling the consult must not interrupt their delivery or settlement.
               assertActiveCallAuthority();
               signal?.throwIfAborted();
               const activeCall = await rt.manager.getCallForStream(callId);
@@ -420,15 +435,25 @@ export default definePluginEntry({
                 execution: { runtime: rt, assertAuthority: assertActiveCallAuthority },
               };
             })();
+            const callTurnBinding = asOptionalRecord(toolContext.toolBindings?.voice_call);
+            const placingCallId =
+              callTurnBinding?.kind === "call-turn"
+                ? normalizeOptionalString(callTurnBinding.callId)
+                : undefined;
             const initiateParams = {
               to: normalizeOptionalString(rawParams.to),
               message: normalizeOptionalString(rawParams.message),
               dtmfSequence: normalizeOptionalString(rawParams.dtmfSequence),
-              sessionKey: normalizeOptionalString(rawParams.sessionKey),
               agentId,
               requesterSessionKey,
+              placingCallId,
+              senderIsOwner: toolContext.senderIsOwner,
               brief: rawParams.brief,
             };
+            const placeCall = async () => ({
+              ...initiateParams,
+              sessionCreation: await resolveCreation({ requesterSessionKey, agentId }),
+            });
             if (typeof rawParams.action === "string") {
               switch (rawParams.action) {
                 case "initiate_call": {
@@ -438,7 +463,7 @@ export default definePluginEntry({
                   }
                   return json(
                     await commands.initiate({
-                      ...initiateParams,
+                      ...(await placeCall()),
                       mode:
                         rawParams.mode === "notify" || rawParams.mode === "conversation"
                           ? rawParams.mode
@@ -513,7 +538,7 @@ export default definePluginEntry({
               return json(await commands.status(sid));
             }
 
-            return json(await commands.initiate(initiateParams, "to required for call"));
+            return json(await commands.initiate(await placeCall(), "to required for call"));
           } catch (err) {
             return json({
               error: formatErrorMessage(err),

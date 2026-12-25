@@ -32,7 +32,7 @@ describe("runDoctorSessionSqlite", () => {
       duplicate.manifest.completedAt = manifest.completedAt;
       writeSessionSqliteMigrationManifest(duplicate);
       const original = fs.readFileSync(archivePath);
-      using reads = vi.spyOn(fs, "readFileSync");
+      using reads = vi.spyOn(fs, "openSync");
       const cleanup = retire(store, async () => {
         if (changed) {
           duplicate.manifest.startedAt = "2026-01-01T00:00:00.000Z";
@@ -50,7 +50,6 @@ describe("runDoctorSessionSqlite", () => {
         expect(result.totals.removedFiles).toBe(2);
         expect(fs.existsSync(archivePath)).toBe(false);
         expect(result.artifacts.filter((item) => item.outcome === "protected")).toHaveLength(2);
-        // The post-confirmation inventory supplies each manifest's only read.
         for (const file of [manifestPath, duplicate.manifestPath]) {
           expect(reads.mock.calls.filter(([input]) => input === file)).toHaveLength(1);
         }
@@ -213,7 +212,9 @@ describe("runDoctorSessionSqlite", () => {
         return true;
       });
       if (phase === "confirmation") {
-        await expect(cleanup).rejects.toThrow(/destination/i);
+        await expect(cleanup).rejects.toThrow(
+          change === "WAL commit" ? /selection changed/i : /destination/i,
+        );
       } else {
         const result = await cleanup;
         expect(result.status).toBe("blocked");

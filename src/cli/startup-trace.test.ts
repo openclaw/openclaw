@@ -14,7 +14,6 @@ import {
   measureGatewayBootstrapStep,
 } from "./startup-trace.js";
 
-// The formatter runs in the Gateway main isolate; Vitest runs tests in a worker.
 vi.mock("node:worker_threads", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:worker_threads")>()),
   isMainThread: true,
@@ -58,6 +57,73 @@ it.each(["gateway", "status"])("foreground progress: %s", async (command) => {
   }
 });
 
+it.each(["resolve", "reject"] as const)(
+  "reports slow state upgrade until it settles: %s",
+  async (outcome) => {
+    vi.useFakeTimers();
+    vi.spyOn(process, "argv", "get").mockReturnValue(["node", "openclaw", "gateway", "run"]);
+    const entered = createDeferredCore();
+    const done = createDeferredCore<string>();
+    const result = measureGatewayBootstrapStep("cli.bootstrap.state-upgrade", () => {
+      entered.resolve();
+      return done.promise;
+    });
+    const observed = result.catch((error: unknown) => error);
+    await entered.promise;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(messages().filter((line) => line.includes("state upgrade still running:"))).toHaveLength(
+      1,
+    );
+    if (outcome === "resolve") {
+      done.resolve("ready");
+      await expect(observed).resolves.toBe("ready");
+    } else {
+      const failure = new Error("stopped");
+      done.reject(failure);
+      await expect(observed).resolves.toBe(failure);
+    }
+    const lines = messages().length;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(messages()).toHaveLength(lines);
+  },
+);
+
+it.each(["0", "1"])(
+  "reports pending parallel bootstrap steps only when traced (trace=%s)",
+  async (enabled) => {
+    vi.stubEnv("OPENCLAW_GATEWAY_STARTUP_TRACE", enabled);
+    vi.spyOn(process, "argv", "get").mockReturnValue(["node", "openclaw", "gateway", "run"]);
+    const start = (name: string) => {
+      const entered = createDeferredCore<boolean>();
+      const done = createDeferredCore<string>();
+      const result = measureGatewayBootstrapStep(name, () => {
+        entered.resolve(
+          messages().some((line) => line.includes(`startup trace: ${name} starting total=`)),
+        );
+        return done.promise;
+      });
+      return { entered: entered.promise, done, result };
+    };
+    const catalog = start("gateway.catalog-startup-snapshot");
+    const model = start("gateway.model-runtime-import");
+    const traced = enabled === "1";
+    expect(await Promise.all([catalog.entered, model.entered])).toEqual([traced, traced]);
+    expect(messages()).toHaveLength(traced ? 2 : 0);
+
+    catalog.done.resolve("snapshot");
+    await expect(catalog.result).resolves.toBe("snapshot");
+    if (traced) {
+      expect(messages().at(-1)).toMatch(
+        /startup trace: gateway\.catalog-startup-snapshot \d+\.\dms total=/u,
+      );
+    }
+    const failure = new Error("model unavailable");
+    model.done.reject(failure);
+    await expect(model.result).rejects.toBe(failure);
+    expect(messages()).toHaveLength(traced ? 3 : 0);
+  },
+);
+
 it.each(["0", "1"])(
   "captures phase memory before buffered logs flush (trace=%s)",
   async (enabled) => {
@@ -72,11 +138,9 @@ it.each(["0", "1"])(
     await measureGatewayBootstrapStep(
       "cli.bootstrap.admission.database-readiness",
       () => {},
-      () => ({ stateIntegrityCheckCount: 1, stateIntegrityReason: "schema-mismatch" }),
+      () => ({ schemaProcessCount: 1 }),
     );
-    expect(messages().at(-1)).toContain(
-      "stateIntegrityCheckCount=1 stateIntegrityReason=schema-mismatch",
-    );
+    expect(messages().at(-1)).toContain("schemaProcessCount=1");
     expect(messages().at(-1)).toMatch(/ rssMb=256\.0 heapUsedMb=\d+\.\d workers=0 /);
   },
 );
@@ -216,7 +280,6 @@ it.each(["timeline", ""])(
       vi.setSystemTime(origin + now);
       return "loaded";
     });
-    // Activation awaits must not move the earlier mark or backdate the operation's start.
     now = 300;
     vi.setSystemTime(origin + now);
     await expect(loading).resolves.toBe("loaded");
@@ -235,7 +298,6 @@ it.each(["timeline", ""])(
     now = 1_100;
     trace.mark("configured");
     now = 2_000;
-    // A wall-clock adjustment during the queued write must not change its observed time.
     vi.setSystemTime(origin - 60_000);
     await trace.configureDiagnosticsTimeline({ diagnostics: { flags: ["timeline"] } });
     flushDiagnosticsTimeline();

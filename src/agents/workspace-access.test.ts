@@ -7,9 +7,11 @@ import type { UserTurnInput } from "../sessions/user-turn-input.types.js";
 import { buildPersistedUserTurnMessage } from "../sessions/user-turn-transcript.message.js";
 import type { UserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.types.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import {
   declareAgentWorkspaceAccess,
   getAgentWorkspaceAccess,
+  getAgentWorkspaceMemoryResource,
   isWorkspaceAccessUnavailableError,
   WorkspaceAccessUnavailableError,
   registerAgentWorkspaceAccess,
@@ -34,6 +36,26 @@ const expectStopped = (result: Promise<unknown>) => expect(result).rejects.toThr
 const workspace = () => getAgentWorkspaceAccess(root)!;
 const expectUnavailable = (capability?: Parameters<typeof getAgentWorkspaceAccess>[1]) =>
   expect(() => getAgentWorkspaceAccess(root, capability)).toThrow(WorkspaceAccessUnavailableError);
+
+it("shares explicit memory mappings across later workspace aliases", () => {
+  const id = randomUUID();
+  const first = path.join(root, "first");
+  const alias = path.join(root, "alias");
+  const original = path.join(root, "original");
+  const replacement = path.join(root, "replacement");
+  declareAgentWorkspaceAccess(first, { version: 1, id, hostRoot: original });
+  declareAgentWorkspaceAccess(alias, { version: 1, id });
+  declareAgentWorkspaceAccess(first, { version: 1, id, hostRoot: replacement });
+  const stop = registerAgentWorkspaceAccess(alias, provider());
+  try {
+    expect(getAgentWorkspaceMemoryResource(first)?.hostRoot).toBe(replacement);
+    expect(getAgentWorkspaceMemoryResource(alias)?.hostRoot).toBe(replacement);
+    declareAgentWorkspaceAccess(first, { version: 1, id, hostRoot: null });
+    expect(getAgentWorkspaceMemoryResource(alias)?.hostRoot).toBeNull();
+  } finally {
+    stop();
+  }
+});
 
 function callerLifetime() {
   const controller = new AbortController();
@@ -261,10 +283,7 @@ describe("host-owned workspace access", () => {
 
 describe("workspace attachment preparation", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-  });
+  afterEach(restoreMocksAndEnvs);
 
   it.each([false, true])("finishes short reads (close failure: %s)", async (closeFailure) => {
     const stateDir = tempDirs.make("openclaw-attachment-prefix-");
@@ -333,6 +352,32 @@ describe("workspace attachment preparation", () => {
           : "Workspace access changed",
     );
   });
+
+  it.each([false, true])(
+    "keeps native audio out of workspace file transfers (required: %s)",
+    async (requirePreparation) => {
+      const prepare = vi.fn<NonNullable<AgentWorkspaceAccess["prepareTurnAttachments"]>>(
+        async () => "[media attached: /remote/report.pdf]",
+      );
+      bindWorkspace({ prepareTurnAttachments: prepare });
+      const clip = {
+        url: "media://inbound/voice.wav",
+        contentType: "audio/wav",
+        nativeAudio: true as const,
+        audioCaption: "display only",
+      };
+      await expect(
+        prepareAttachments({ turn: { ...turn, media: [clip] }, requirePreparation }),
+      ).resolves.toBeUndefined();
+      expect(prepare).not.toHaveBeenCalled();
+      const recorder = createDeferredRecorder({ text: "Check this", media: [clip, ...turn.media] });
+      await expect(
+        prepareAttachments({ turn: { ...turn, ...deferredTurn(recorder) }, requirePreparation }),
+      ).resolves.toBe("[media attached: /remote/report.pdf]");
+      expect(prepare).toHaveBeenCalledOnce();
+      expect(prepare.mock.calls[0]?.[0].media).toMatchObject(turn.media);
+    },
+  );
 
   it("does not substitute local preparation for a registered remote owner", async () => {
     const prepare = vi.fn(async () => "remote note");

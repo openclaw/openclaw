@@ -1,4 +1,3 @@
-// Owns installed plugin host links and standalone build identity admission.
 import { lstatSync, statSync } from "node:fs";
 import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
@@ -9,13 +8,21 @@ import {
   readStandaloneRuntimeManifestForRoot,
 } from "../../cli-invocation.mjs";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
-import { resolveServingGitReleasePrefix } from "../infra/git-release-paths.js";
+import {
+  resolveAppRuntimeGitReleasePrefix,
+  resolveServingGitReleasePrefix,
+} from "../infra/git-release-paths.js";
 import { resolveUserPath } from "../infra/home-dir.js";
 import { resolveOpenClawPackageRootSync } from "../infra/openclaw-root.js";
 import { sameFsObject } from "../infra/path-case.js";
 import { isPathInside } from "../infra/path-guards.js";
-import { resolvePluginInstallDir, resolveRegisteredGitCheckout } from "./install-paths.js";
+import {
+  resolveDefaultPluginNpmDir,
+  resolvePluginInstallDir,
+  resolveRegisteredGitCheckout,
+} from "./install-paths.js";
 import type { InstalledPluginIndexStoreOptions } from "./installed-plugin-index-store-path.js";
+import { listManagedPluginNpmRootsForInstallRecords } from "./installed-plugin-npm-roots.js";
 import { listNpmPackageDirs } from "./npm-package-dirs.js";
 import { safeRealpathSync } from "./path-safety.js";
 import {
@@ -24,10 +31,6 @@ import {
   safeRealpath,
   type PluginPeerLinkLogger,
 } from "./plugin-peer-link-target.js";
-import {
-  loadPluginCohortProtectedArtifacts,
-  type PluginCohortProtectedArtifacts,
-} from "./update-cohort-protected-artifacts.js";
 
 type RelinkManagedNpmRootResult = {
   repaired: number;
@@ -53,7 +56,6 @@ type RegisteredOpenClawHostLinkResult = {
   issues: OpenClawPeerLinkAuditIssue[];
 };
 
-/** Resolve the host declaration consistently for peer, direct, and optional dependencies. */
 export function resolveOpenClawHostDependency(manifest: {
   dependencies?: unknown;
   optionalDependencies?: unknown;
@@ -114,7 +116,6 @@ function resolveOpenClawHostRoot(): string | null {
       });
 }
 
-/** Loose installs select a path; relocated standalone copies select the same immutable build. */
 export function openClawHostRootsMatch(currentRoot: string, expectedRoot: string): boolean {
   const current = safeRealpathSync(currentRoot);
   const expected = safeRealpathSync(expectedRoot);
@@ -125,8 +126,6 @@ export function openClawHostRootsMatch(currentRoot: string, expectedRoot: string
     return true;
   }
   try {
-    // Windows realpath keeps each junction's or launcher's spelling of one directory.
-    // Number inodes round on Windows, and libuv reports 0 when it cannot open a path.
     const currentIdentity = statSync(current, { bigint: true });
     if (
       currentIdentity.ino !== 0n &&
@@ -136,7 +135,6 @@ export function openClawHostRootsMatch(currentRoot: string, expectedRoot: string
     }
     const left = readStandaloneRuntimeManifestForRoot(current);
     const right = readStandaloneRuntimeManifestForRoot(expected);
-    // Version alone also matches upgrades; require the packaged code and sidecar identities.
     return Boolean(
       left?.openclaw.commit &&
       left.executable.sha256 &&
@@ -148,7 +146,6 @@ export function openClawHostRootsMatch(currentRoot: string, expectedRoot: string
       left.runtime.sha256 === right.runtime.sha256,
     );
   } catch {
-    // Invalid or absent peer identity never widens the existing path admission.
     return false;
   }
 }
@@ -225,7 +222,6 @@ export async function auditOpenClawPeerDependencyLink(
   return auditOpenClawPeerDependencyLinkSync(params);
 }
 
-/** Audit the installed host only when the package actually declares an OpenClaw dependency. */
 export async function auditDeclaredOpenClawHostDependency(params: {
   packageDir: string;
   packageName?: string;
@@ -237,16 +233,10 @@ export async function auditDeclaredOpenClawHostDependency(params: {
   return await auditOpenClawPeerDependencyLink(params);
 }
 
-/**
- * Symlink the host openclaw package for plugins that declare it as a dependency.
- * Plugin package managers still own third-party dependencies; this only wires
- * the host SDK package into the plugin-local Node graph.
- */
 export async function linkOpenClawPeerDependencies(params: {
   installedDir: string;
   peerDependencies: Record<string, string>;
   logger: PluginPeerLinkLogger;
-  /** Explicit source setup uses its selected checkout instead of the running host. */
   hostRoot?: string;
   beforePersistentApply?: () => void;
   beforePersistentEffect?: () => void | Promise<void>;
@@ -267,30 +257,22 @@ export async function linkOpenClawPeerDependencies(params: {
   return { repaired: result === "linked" ? 1 : 0, skipped: result === "skipped" ? 1 : 0 };
 }
 
-/**
- * Repair registered package installs named by the authoritative install ledger.
- * Local/path installs and symlink escapes remain developer-owned and are never mutated.
- */
 export async function reconcileRegisteredOpenClawHostLinks(
   params: InstalledPluginIndexStoreOptions & {
     installRecords: Record<string, PluginInstallRecord>;
     extensionsDir: string;
     mode: "audit" | "repair";
+    /**
+     * Set only by Gateway startup: an OpenClaw.app build is the host only when it serves.
+     * The app's terminal command can run a newer build than an older pinned service.
+     * Startup preflight has already refused a live Gateway owner (admission.live-owner).
+     */
+    gatewayStart?: boolean;
     logger?: PluginPeerLinkLogger;
     onPackageReadError?: (error: unknown, packageDir: string) => void;
     beforePersistentApply?: () => void;
     beforePersistentEffect?: () => void | Promise<void>;
   },
-): Promise<RegisteredOpenClawHostLinkResult> {
-  return await reconcileRegisteredHostLinks(
-    params,
-    params.mode === "repair" ? await loadPluginCohortProtectedArtifacts(params) : undefined,
-  );
-}
-
-async function reconcileRegisteredHostLinks(
-  params: Parameters<typeof reconcileRegisteredOpenClawHostLinks>[0],
-  protectedArtifacts: PluginCohortProtectedArtifacts | undefined,
 ): Promise<RegisteredOpenClawHostLinkResult> {
   const extensionsRoot = path.resolve(params.extensionsDir);
   const extensionsRootRealPath = await safeRealpath(extensionsRoot);
@@ -318,12 +300,15 @@ async function reconcileRegisteredHostLinks(
       if (issue) {
         issues.push(issue);
       }
-      if (params.mode !== "repair" || protectedArtifacts?.includesPackageDir(checkout)) {
+      if (params.mode !== "repair") {
         continue;
       }
       const host = resolveOpenClawHostRoot();
       const hostRoot = host ? await safeRealpath(host) : null;
-      const gitReleasePrefix = hostRoot ? resolveServingGitReleasePrefix(hostRoot) : null;
+      const gitReleasePrefix = hostRoot
+        ? (resolveServingGitReleasePrefix(hostRoot) ??
+          (params.gatewayStart ? resolveAppRuntimeGitReleasePrefix(hostRoot) : null))
+        : null;
       if (!hostRoot || !gitReleasePrefix) {
         continue;
       }
@@ -352,9 +337,9 @@ async function reconcileRegisteredHostLinks(
       packageDir = path.resolve(resolveUserPath(record.installPath, params.env));
       expectedPackageDir = path.resolve(resolvePluginInstallDir(pluginId, extensionsRoot));
     } catch {
-      continue;
-    }
-    if (packageDir !== expectedPackageDir) {
+      params.logger?.warn?.(
+        `Skipped registered plugin ${pluginId}: invalid install path or plugin ID.`,
+      );
       continue;
     }
 
@@ -363,12 +348,26 @@ async function reconcileRegisteredHostLinks(
       extensionsRootRealPath,
       path.relative(extensionsRoot, expectedPackageDir),
     );
-    // Ledger paths cannot alias an outside directory or another developer-owned plugin in this root.
-    if (
-      !packageRealPath ||
-      !isPathInside(extensionsRootRealPath, packageRealPath) ||
-      packageRealPath !== expectedPackageRealPath
-    ) {
+    if (!packageRealPath) {
+      continue;
+    }
+    if (!isPathInside(extensionsRootRealPath, packageRealPath)) {
+      if (
+        params.logger?.warn &&
+        listManagedPluginNpmRootsForInstallRecords({
+          npmRoot: params.stateDir
+            ? path.join(params.stateDir, "npm")
+            : resolveDefaultPluginNpmDir(params.env),
+          installRecords: { [pluginId]: record },
+          env: params.env,
+        }).length === 0
+      ) {
+        params.logger.warn(`Skipped registered plugin ${pluginId}: outside the extensions root.`);
+      }
+      continue;
+    }
+    if (packageRealPath !== expectedPackageRealPath) {
+      params.logger?.warn?.(`Skipped registered plugin ${pluginId}: resolves to another plugin.`);
       continue;
     }
 
@@ -389,9 +388,6 @@ async function reconcileRegisteredHostLinks(
     if (params.mode !== "repair") {
       continue;
     }
-    if (record.source === "npm" && protectedArtifacts?.includesPackageDir(packageDir)) {
-      continue;
-    }
 
     const result = await linkOpenClawPeerDependencies({
       installedDir: packageDir,
@@ -405,13 +401,12 @@ async function reconcileRegisteredHostLinks(
   return { repaired, issues };
 }
 
-// Admitted repairs must settle before rejection; siblings must not keep
-// mutating after their lifecycle owner has reported failure.
 export async function repairInstalledOpenClawHostLinks(
   params: InstalledPluginIndexStoreOptions & {
     managedNpmRoots: string[];
     installRecords: Record<string, PluginInstallRecord>;
     extensionsDir: string;
+    gatewayStart?: boolean;
     logger: PluginPeerLinkLogger;
     onPackageReadError?: (
       error: unknown,
@@ -422,20 +417,16 @@ export async function repairInstalledOpenClawHostLinks(
     beforePersistentEffect?: () => void | Promise<void>;
   },
 ): Promise<{ managedRepaired: number; registeredRepaired: number }> {
-  const protectedArtifacts = await loadPluginCohortProtectedArtifacts(params);
   const onPackageReadError = params.onPackageReadError;
   const results = await Promise.allSettled(
     params.managedNpmRoots.map((npmRoot) =>
-      relinkManagedNpmRoot(
-        {
-          ...params,
-          npmRoot,
-          onPackageReadError: onPackageReadError
-            ? (error, packageDir) => onPackageReadError(error, packageDir, "managed npm")
-            : undefined,
-        },
-        protectedArtifacts,
-      ),
+      relinkManagedNpmRoot({
+        ...params,
+        npmRoot,
+        onPackageReadError: onPackageReadError
+          ? (error, packageDir) => onPackageReadError(error, packageDir, "managed npm")
+          : undefined,
+      }),
     ),
   );
   let managedRepaired = 0;
@@ -445,16 +436,13 @@ export async function repairInstalledOpenClawHostLinks(
     }
     managedRepaired += result.value.repaired;
   }
-  const registered = await reconcileRegisteredHostLinks(
-    {
-      ...params,
-      mode: "repair",
-      onPackageReadError: onPackageReadError
-        ? (error, packageDir) => onPackageReadError(error, packageDir, "registered")
-        : undefined,
-    },
-    protectedArtifacts,
-  );
+  const registered = await reconcileRegisteredOpenClawHostLinks({
+    ...params,
+    mode: "repair",
+    onPackageReadError: onPackageReadError
+      ? (error, packageDir) => onPackageReadError(error, packageDir, "registered")
+      : undefined,
+  });
   return { managedRepaired, registeredRepaired: registered.repaired };
 }
 
@@ -467,16 +455,12 @@ export async function relinkOpenClawPeerDependenciesInManagedNpmRoot(
     beforePersistentEffect?: () => void | Promise<void>;
   },
 ): Promise<RelinkManagedNpmRootResult> {
-  return await relinkManagedNpmRoot(params, await loadPluginCohortProtectedArtifacts(params));
+  return await relinkManagedNpmRoot(params);
 }
 
 async function relinkManagedNpmRoot(
   params: Parameters<typeof relinkOpenClawPeerDependenciesInManagedNpmRoot>[0],
-  protectedArtifacts: PluginCohortProtectedArtifacts,
 ): Promise<RelinkManagedNpmRootResult> {
-  if (protectedArtifacts.includesNpmRoot(params.npmRoot)) {
-    return { repaired: 0 };
-  }
   let repaired = 0;
   for (const packageDir of await listManagedNpmRootPackageDirs(params.npmRoot)) {
     const openClawLinkDependencies = await readPackageOpenClawLinkDependencies(

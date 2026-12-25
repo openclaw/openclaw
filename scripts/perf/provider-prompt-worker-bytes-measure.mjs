@@ -1,8 +1,3 @@
-// node --expose-gc scripts/perf/provider-prompt-worker-bytes-measure.mjs OWNER.ts timing|allocation
-// Save both revisions' owners and run five alternating AB/BA pairs per mode.
-// Each arm warms 300 calls, then measures 3,000 on 512 messages + 40 tool schemas.
-// Accept identical byte estimates/eligibility and lower CPU or allocation without
-// a controlled regression. This isolates admission scanning, not whole Gateway turns.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -13,17 +8,16 @@ import { performance, PerformanceObserver } from "node:perf_hooks";
 import { setImmediate } from "node:timers/promises";
 import { isProxy } from "node:util/types";
 import { compileFunction } from "node:vm";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const [file, mode] = process.argv.slice(2);
 assert(file && ["timing", "allocation"].includes(mode));
 assert(global.gc, "Use --expose-gc");
 const source = readFileSync(file, "utf8");
-const start = source.indexOf("function providerPromptWorkerBytes(");
-const end = source.indexOf("/** Captures the final provider request identity", start);
-assert(start >= 0 && end > start, "Locate the private admission scanner");
-// Compile the exact private owner in this realm, preserving prototype checks.
+const scanner = source.match(/^function providerPromptWorkerBytes\([\s\S]*?^\}$/mu)?.[0];
+assert(scanner, "Locate the private admission scanner");
 const scan = compileFunction(
-  `${stripTypeScriptTypes(source.slice(start, end))}\nreturn providerPromptWorkerBytes;`,
+  `${stripTypeScriptTypes(scanner)}\nreturn providerPromptWorkerBytes;`,
   ["isProxy"],
 )(isProxy);
 const payload = {
@@ -62,12 +56,7 @@ const observer = new PerformanceObserver((list) => {
 observer.observe({ entryTypes: ["gc"] });
 const session = mode === "allocation" ? new Session() : undefined;
 if (session) {
-  session.connect();
-  await session.post("HeapProfiler.startSampling", {
-    samplingInterval: 32768,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(session, 32768);
 }
 const hostLoadBefore = loadavg();
 const cpuStart = process.threadCpuUsage();
@@ -81,8 +70,7 @@ const cpu = process.threadCpuUsage(cpuStart);
 let allocatedBytes;
 if (session) {
   const { profile } = await session.post("HeapProfiler.stopSampling");
-  const sum = (node) => node.selfSize + node.children.reduce((n, child) => n + sum(child), 0);
-  allocatedBytes = sum(profile.head);
+  allocatedBytes = sumSampledHeapBytes(profile.head);
   session.disconnect();
 }
 await setImmediate();

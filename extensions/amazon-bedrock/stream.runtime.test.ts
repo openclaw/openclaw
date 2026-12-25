@@ -48,8 +48,13 @@ async function collectEvents(events: unknown[], model = bedrockModel(), context 
   return collectStream(streamSimpleBedrock(model, context));
 }
 const adaptiveFields = (effort: string) => ({
-  thinking: { type: "adaptive", display: "summarized" },
+  thinking: {
+    type: "adaptive",
+    display: "summarized",
+    block_binding: { prefix_mismatch_behavior: "drop_block" },
+  },
   output_config: { effort },
+  anthropic_beta: ["thinking-binding-controls-2026-08-01"],
 });
 
 const claudeModel = (id: string, overrides: Parameters<typeof bedrockModel>[0] = {}) =>
@@ -67,6 +72,28 @@ afterEach(() => {
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
+it.each([
+  ["off", "low"],
+  ["minimal", "low"],
+  ["medium", "medium"],
+  ["high", "high"],
+  ["xhigh", "xhigh"],
+  ["max", "max"],
+] as const)("sends Ergo %s as native Converse effort %s", async (reasoning, expected) => {
+  const model = bedrockModel({ id: "us.amazon.ergo-1.0" });
+  const payload = await capturePayload(model, userContext(), { reasoning });
+  expect(payload.additionalModelRequestFields).toEqual({ reasoning_config: expected });
+});
+
+it("omits Ergo effort on a bare request, including an opaque deployment", async () => {
+  const model = bedrockModel({
+    id: opaqueProfile,
+    params: { canonicalModelId: "amazon.ergo-1.0" },
+  });
+  const payload = await capturePayload(model, userContext());
+  expect(payload.additionalModelRequestFields).toBeUndefined();
+});
+
 it("destroys the client after an aborted Bedrock request", async () => {
   const controller = new AbortController();
   const send = vi.spyOn(BedrockRuntimeClient.prototype, "send").mockImplementation(() => {
@@ -236,7 +263,10 @@ it("reports truncated text streams without a terminal messageStop", async () => 
 });
 describe("Bedrock thinking request composition", () => {
   const context = userContext("Think carefully.");
-  const profile = claudeModel(opaqueProfile, { name: "US Claude Fable 5.1" });
+  const profile = claudeModel(opaqueProfile, {
+    name: "US production",
+    params: { canonicalModelId: "claude-fable-5-1" },
+  });
   const opus = claudeModel("global.anthropic.claude-opus-5", {
     thinkingLevelMap: { xhigh: "xhigh", max: "max" },
   });
@@ -245,7 +275,11 @@ describe("Bedrock thinking request composition", () => {
   });
   const legacy = claudeModel("anthropic.claude-haiku-4-5-v1:0", { maxTokens: 1024 });
   const adaptive = claudeModel("us.anthropic.claude-opus-4-8");
-  const named = bedrockModel({ id: opaqueProfile, name: "Claude Production Opus 4.8" });
+  const named = bedrockModel({
+    id: opaqueProfile,
+    name: "Production",
+    params: { canonicalModelId: "claude-opus-4-8" },
+  });
   const alias = (canonicalModelId: string, enabled: boolean) =>
     bedrockModel({
       id: "production-claude",
@@ -260,6 +294,8 @@ describe("Bedrock thinking request composition", () => {
   it.each([
     ["profile default", profile, {}, 128_000, "medium"],
     ["Opus 5 default", opus, {}, 128_000, "high"],
+    ["Opus 5.6", claudeModel("global.anthropic.claude-opus-5-6"), {}, 128_000, "medium"],
+    ["Sonnet 5.6", claudeModel("global.anthropic.claude-sonnet-5-6"), {}, 128_000, "medium"],
     ["Sonnet 5 explicit off", sonnet, { reasoning: "off" }, 128_000, "low"],
     ["legacy budget exhausted", legacy, { reasoning: "minimal" }, 1024, undefined],
     ["explicit request cap", adaptive, { reasoning: "high", maxTokens: 32_000 }, 32_000, "high"],
@@ -283,6 +319,25 @@ describe("Bedrock thinking request composition", () => {
       );
     },
   );
+
+  it.each([
+    [
+      "GovCloud adaptive",
+      claudeModel("us-gov.anthropic.claude-sonnet-5-5"),
+      { thinking: { type: "adaptive" }, output_config: { effort: "high" } },
+    ],
+    [
+      "budget",
+      claudeModel("anthropic.claude-haiku-4-5-v1:0"),
+      {
+        thinking: { type: "enabled", budget_tokens: 16384, display: "summarized" },
+        anthropic_beta: ["interleaved-thinking-2025-05-14"],
+      },
+    ],
+  ] as const)("sends %s thinking without binding controls", async (_name, model, fields) => {
+    const input = await capturePayload(model, context, { reasoning: "high" });
+    expect(input.additionalModelRequestFields).toEqual(fields);
+  });
 });
 
 describe("Bedrock Fable contract", () => {
@@ -308,6 +363,13 @@ describe("Bedrock Fable contract", () => {
       additionalModelRequestFields: adaptiveFields("high"),
       additionalModelResponseFieldPaths: ["/stop_details"],
     });
+  });
+
+  it("requests stop details for Claude 5 contract models the plugin does not name", async () => {
+    const input = await capturePayload(claudeModel("us.anthropic.claude-haiku-5-5"), context(), {
+      reasoning: "high",
+    });
+    expect(input.additionalModelResponseFieldPaths).toEqual(["/stop_details"]);
   });
 
   it("quarantines partial output when Mythos 5 returns a terminal refusal", async () => {
@@ -518,6 +580,80 @@ describe("Bedrock prompt cache ownership", () => {
     }
   });
 
+  it.each([
+    [undefined, undefined, undefined, "short"],
+    ["long", undefined, undefined, "long"],
+    ["none", undefined, undefined, "none"],
+    ["none", "long", undefined, "long"],
+    ["long", "long", "none", "none"],
+    ["none", "long", "short", "short"],
+    ["none", undefined, "long", "long"],
+  ] as const)(
+    "builds Claude checkpoints for profile=%s env=%s explicit=%s",
+    async (selected, env, explicit, expected) => {
+      vi.stubEnv("OPENCLAW_CACHE_RETENTION", env);
+      const target = claudeModel("us.anthropic.claude-opus-4-6-v1:0");
+      const payload = await capturePayload(target, cacheContext(), {
+        ...(selected && { cacheRetentionDefault: selected }),
+        ...(explicit && { cacheRetention: explicit }),
+      });
+      const point = expected === "long" ? longPoint : checkpoint;
+      expect(payload.system).toEqual(
+        expected === "none"
+          ? [wireText("Stable workspace\nToday: Monday")]
+          : [wireText("Stable workspace"), point, wireText("\nToday: Monday")],
+      );
+      expect(payload.messages?.[0]?.content).toEqual(
+        expected === "none" ? [wireText("Hello")] : [wireText("Hello"), point],
+      );
+      expect(payload).not.toHaveProperty("cacheRetentionDefault");
+    },
+  );
+
+  it.each([
+    { id: "anthropic.claude-3-7-sonnet-20250219-v1:0" },
+    { id: "deployment", name: "Claude Sonnet 5" },
+    { id: opaqueProfile, params: { canonicalModelId: "claude-sonnet-5" } },
+    { id: "anthropic.claude-sonnet-5", provider: "amazon-bedrock-custom" },
+    { id: "anthropic.claude-sonnet-5", params: { canonicalModelId: "claude-3-7-sonnet" } },
+  ])("keeps existing short checkpoints outside the native class %j", async (overrides) => {
+    vi.stubEnv("OPENCLAW_CACHE_RETENTION", undefined);
+    const payload = await capturePayload(bedrockModel(overrides), cacheContext(), {
+      cacheRetentionDefault: "none",
+    });
+    expect(payload.messages?.[0]?.content).toEqual([wireText("Hello"), checkpoint]);
+  });
+
+  it.each([
+    "apac.anthropic.claude-sonnet-4-5-20250929-v1:0",
+    "us-gov.anthropic.claude-sonnet-5-5",
+    "global.anthropic.claude-opus-5",
+    "global.anthropic.claude-opus-5-6",
+    "global.anthropic.claude-sonnet-5-6",
+    "us.anthropic.claude-opus-4.8-v1:0",
+  ])("keeps the regional wire ID and native long checkpoints for %s", async (id) => {
+    vi.stubEnv("OPENCLAW_CACHE_RETENTION", undefined);
+    const payload = await capturePayload(claudeModel(id), cacheContext(), {
+      cacheRetentionDefault: "long",
+    });
+    expect(payload.modelId).toBe(id);
+    expect(payload.system).toEqual([
+      wireText("Stable workspace"),
+      longPoint,
+      wireText("\nToday: Monday"),
+    ]);
+    expect(payload.messages?.[0]?.content).toEqual([wireText("Hello"), longPoint]);
+    expect(payload).not.toHaveProperty("cacheRetentionDefault");
+  });
+
+  it("keeps Nova opt-in even with a prepared default", async () => {
+    const payload = await capturePayload(bedrockModel({ id: nova }), cacheContext(), {
+      cacheRetentionDefault: "long",
+    });
+    expect(payload.system).toEqual([wireText("Stable workspace\nToday: Monday")]);
+    expect(payload.messages?.[0]?.content).toEqual([wireText("Hello")]);
+  });
+
   it("advances the retained-carrier checkpoint through a tool loop", async () => {
     const model = bedrockModel({
       id: "anthropic.claude-fable-5-1-v1:0",
@@ -669,7 +805,7 @@ it.each([
   },
 );
 
-it("lifts tool images into user content for OpenAI while preserving result associations", async () => {
+it("lifts non-Claude tool images into user content, keeping result associations", async () => {
   const image = { type: "image" as const, mimeType: "image/png", data: png };
   const context = {
     messages: [
@@ -681,7 +817,7 @@ it("lifts tool images into user content for OpenAI while preserving result assoc
   };
   const before = structuredClone(context);
   const input = await capturePayload(
-    bedrockModel({ id: "us.openai.gpt-5.6-sol", input: ["text", "image"] }),
+    bedrockModel({ id: opaqueProfile, input: ["text", "image"] }),
     context,
   );
   const expectedImage = {
@@ -704,19 +840,19 @@ it("lifts tool images into user content for OpenAI while preserving result assoc
   ]);
   expect(context).toEqual(before);
 
-  const unaffected = await capturePayload(bedrockModel({ input: ["text", "image"] }), context);
+  const claude = claudeModel("global.anthropic.claude-sonnet-5", { input: ["text", "image"] });
+  const unaffected = await capturePayload(claude, context);
   expect(unaffected.messages).toEqual([
     wireUser(
       wireToolResult("call_first", [{ text: "first result" }, expectedImage, expectedImage]),
       wireToolResult("call_second", [expectedImage], "error"),
       wireToolResult("call_text", [{ text: "plain result" }]),
+      checkpoint,
     ),
   ]);
 });
 
 function bedrockEvent(type: string, payload: unknown): Buffer {
-  // Amazon event-stream frames carry string headers and CRCs over the prelude
-  // and full message. Exercise the SDK decoder instead of mocking its output.
   const headers = Buffer.concat(
     Object.entries({
       ":message-type": "event",
@@ -846,7 +982,6 @@ it.for([false, true])(
           parsedChars += text.length;
         }
       }
-      // Do not retain every historical argument prefix in the measuring spy.
       probe.mockClear();
     };
     const gates = deltas.map(() => createDeferred<void>());

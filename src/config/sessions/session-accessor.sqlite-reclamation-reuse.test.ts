@@ -5,10 +5,7 @@ import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import type { Worker, WorkerOptions } from "node:worker_threads";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import * as databaseProcessRole from "../../infra/database-engine/admission-scope.js";
-import {
-  readSqliteDatabaseIntegrityVerification,
-  readSqliteDatabaseCleanClose,
-} from "../../infra/sqlite-database-admission.js";
+import { readSqliteDatabaseIntegrityVerification } from "../../infra/sqlite-database-admission.js";
 import { SQLITE_IDLE_HANDLE_TTL_MS } from "../../infra/sqlite-handle-lifecycle.js";
 import { readDatabasePathIdentitySync } from "../../infra/sqlite-worker-identity.js";
 import {
@@ -38,7 +35,6 @@ import {
   getOpenClawAgentDatabaseIfOpen,
   openOpenClawAgentDatabase,
 } from "../../state/openclaw-agent-db.js";
-import { removeAgentIntegrityMetadataForTest } from "../../state/openclaw-agent-db.test-support.js";
 import { captureOpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution.js";
 import { runOpenClawAgentWriteAdmission } from "../../state/openclaw-agent-write-admission.js";
 import {
@@ -169,7 +165,6 @@ test.each(["two-leases-missing", "revoked-after-open"] as const)(
         const before = readSqliteDatabaseIntegrityVerification(database.path);
         peerLease = claimOpenClawAgentDatabaseLease({ ...options, path: database.path });
         expect(readSqliteDatabaseIntegrityVerification(database.path)).toEqual(before);
-        removeAgentIntegrityMetadataForTest(database.path);
       }
       expect(getOpenClawAgentDatabaseIfOpen(options)).toBeUndefined();
       const transferred = getOpenClawAgentDatabaseValidationForTransfer(database);
@@ -205,7 +200,6 @@ test("warm Worker results cannot revive proof invalidated after a competing pare
     worker.prependListener("message", (message: SqliteReclamationWorkerMessage) => {
       if (message.type === "reclaimed" && message.operationId === 1) {
         observed.worker = message.validation;
-        // A concurrent canonical opener can finish before the first Worker result is adopted.
         observed.parent = setOpenClawAgentDatabaseValidation(database);
       }
     });
@@ -277,7 +271,6 @@ test.each([
       }
       expect(reclamationLeaseId).not.toBe(admittedLeaseId);
       const held = leasesFor(fixture);
-      // Cold preparation owns only the reclaimer; it does not open a foreground actor.
       expect(held).toHaveLength(cold ? 1 : 2);
       expect(new Set(held.map((row) => row.lease_id))).toEqual(
         new Set(cold ? [reclamationLeaseId] : [admittedLeaseId, reclamationLeaseId]),
@@ -655,15 +648,12 @@ test.each(["idle", "active"] as const)(
     } else {
       markGatewayRestartDraining("restart (SIGTERM)");
     }
-    // Join the real native retirement without a timer or a whole-Gateway close.
     expect(close).toHaveBeenCalledOnce();
     expect(nativeCloses).toHaveLength(0);
     await Promise.all([close.mock.results[0]?.value, ...nativeCloses]);
     expect(spawned[0]?.threadId).toBe(-1);
     expect(leasesFor(fixture)).toHaveLength(0);
-    expect(readSqliteDatabaseCleanClose(fixture.database.path)).toBe(false);
     if (timing === "active") {
-      // A reader during native retirement can block its nonwaiting checkpoint.
       expect(loadSessionEntryReadOnly(fixture.scopes[1]!)).toBeUndefined();
     }
     resetGatewayWorkAdmission();
@@ -784,7 +774,6 @@ test("retains a crashed Worker's mismatched lease and retries only its restored 
     await expect(closeAttempts[0]).rejects.toThrow("receipt no longer matches");
     memoryPressure.publish(undefined);
     expect(closeAttempts).toHaveLength(1);
-    // The first failed close may schedule another beforeExit event; it must not retry itself.
     emitBeforeExit();
     await expect(closeAttempts[1]).rejects.toThrow("receipt no longer matches");
     emitBeforeExit();
@@ -806,7 +795,6 @@ test("retains a crashed Worker's mismatched lease and retries only its restored 
       .prepare("UPDATE agent_database_leases SET owner_pid = ? WHERE lease_id = ?")
       .run(retainedReceipt.ownerPid, retainedReceipt.leaseId);
     try {
-      // A live snapshot can still own this connection during native Worker retirement.
       const hostWrites = vi.spyOn(state, "exec").mockImplementation(() => {
         throw new Error("Reclamation cleanup accessed the live snapshot connection");
       });

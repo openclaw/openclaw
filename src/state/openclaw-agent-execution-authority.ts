@@ -5,7 +5,6 @@ const CLOSING = 1;
 const REVOKED = 2;
 const RETIRED = 3;
 
-/** Each logical owner, native generation and borrower keeps its original cell. */
 export class AgentDatabaseExecutionLifetime {
   readonly state = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
 
@@ -18,7 +17,6 @@ export class AgentDatabaseExecutionLifetime {
   }
 
   reopen(): void {
-    // Only failed logical cleanup can reopen; explicit revocation is permanent.
     Atomics.compareExchange(this.state, 0, CLOSING, OPEN);
   }
 

@@ -1,12 +1,12 @@
 import { createHook } from "node:async_hooks";
 import type { AssistantMessageEvent } from "@openclaw/llm-core";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { createDeferred } from "../../../../test/helpers/promise.js";
 import { createOwnedInstance } from "../../../plugins/plugin-instance.test-support.js";
 import {
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayRequestScope,
 } from "../../../plugins/runtime/gateway-request-scope.js";
+import { createEnteredGate } from "../../entered-gate.test-support.js";
 import type { MutableAssistantMessageEventStream } from "../../stream-compat.js";
 import { makeAssistantMessageFixture } from "../../test-helpers/assistant-message-fixtures.js";
 import { wrapStreamObjectEvents } from "./stream-wrapper.js";
@@ -67,7 +67,6 @@ describe.each(["native", "plugin"] as const)("%s stream event transforms", (kind
       expect(await pending).toBe(result);
     }
     expect(calls).toEqual(Array.from({ length: 16 }, () => [0, 1, 2]).flat());
-    // Source + shared transform; plugins also retain source and decorator admissions.
     if (!process.versions.bun) {
       expect(promises).toBe(kind === "plugin" ? 64 : 32);
     }
@@ -75,24 +74,22 @@ describe.each(["native", "plugin"] as const)("%s stream event transforms", (kind
 
   it("awaits asynchronous transforms in registration order before exposing the event", async () => {
     const stream = createStream();
-    const entered = createDeferred();
-    const release = createDeferred();
+    const gate = createEnteredGate();
     const calls: string[] = [];
     wrapStreamObjectEvents(stream, () => {
       calls.push("first");
     });
     wrapStreamObjectEvents(stream, async () => {
-      entered.resolve();
-      await release.promise;
+      await gate.hold();
       calls.push("second");
     });
     wrapStreamObjectEvents(stream, () => {
       calls.push("third");
     });
     const next = stream[Symbol.asyncIterator]().next();
-    await entered.promise;
+    await gate.entered;
     expect(calls).toEqual(["first"]);
-    release.resolve();
+    gate.release();
     expect(await next).toMatchObject({ done: false, value: { type: "start" } });
     expect(calls).toEqual(["first", "second", "third"]);
   });

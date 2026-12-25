@@ -2,10 +2,16 @@
   "id": "radius",
   "name": "Radius",
   "description": "Radius model gateway provider.",
+  "homepage": "https://radius.earendil.com/",
+  "privacyPolicyUrl": "https://radius.earendil.com/privacy",
+  "termsOfServiceUrl": "https://radius.earendil.com/terms",
   "categories": ["models"],
   "activation": { "onStartup": false },
   "enabledByDefault": true,
   "providers": ["radius"],
+  "providerNames": {
+    "radius": "Radius"
+  },
   "modelCatalog": { "discovery": { "radius": "refreshable" } },
   "setup": { "providers": [{ "id": "radius", "envVars": ["RADIUS_API_KEY"] }] },
   "providerAuthChoices": [

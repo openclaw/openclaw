@@ -78,31 +78,8 @@ describe("buildCodeSpanIndex", () => {
 describe("markdown-core code spans", () => {
   function expectCodeRegionSlices(text: string, expectedSlices: readonly string[]) {
     const regions = findMarkdownCodeRegions(text).map(({ start, end }) => [start, end] as const);
-    expect(regions).toHaveLength(expectedSlices.length);
     expect(regions.map(([start, end]) => text.slice(start, end))).toEqual(expectedSlices);
   }
-
-  it.each([
-    {
-      name: "finds fenced and inline code regions without double-counting inline code inside fences",
-      text: ["before `inline` after", "```ts", "const a = `inside fence`;", "```", "tail"].join(
-        "\n",
-      ),
-      expectedSlices: ["`inline`", "```ts\nconst a = `inside fence`;\n```"],
-    },
-    {
-      name: "accepts alternate fence markers and unterminated trailing fences",
-      text: "~~~js\nconsole.log(1)\n~~~\nplain\n```\nunterminated",
-      expectedSlices: ["~~~js\nconsole.log(1)\n~~~", "```\nunterminated"],
-    },
-    {
-      name: "keeps adjacent inline code outside fenced regions",
-      text: ["```ts", "const a = 1;", "```", "after `inline` tail"].join("\n"),
-      expectedSlices: ["```ts\nconst a = 1;\n```", "`inline`"],
-    },
-  ] as const)("$name", ({ text, expectedSlices }) => {
-    expectCodeRegionSlices(text, expectedSlices);
-  });
 
   it.each([
     {

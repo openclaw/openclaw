@@ -313,6 +313,16 @@
       "file": "fragment-web_push_approval_deliveries.postgres.sql"
     },
     {
+      "id": "web_push_subscription_openclaw_id_grants",
+      "tables": [
+        "web_push_subscription_openclaw_id_grants"
+      ],
+      "indexes": [],
+      "dependencies": [],
+      "activation": "first-use",
+      "file": "fragment-web_push_subscription_openclaw_id_grants.postgres.sql"
+    },
+    {
       "id": "execution_decision_facts",
       "tables": [
         "execution_decision_facts"
@@ -491,6 +501,28 @@
       "dependencies": [],
       "activation": "version-additive",
       "file": "fragment-skill_workshop_changes.postgres.sql"
+    },
+    {
+      "id": "skill_workshop_activity",
+      "tables": [
+        "skill_workshop_activity"
+      ],
+      "indexes": [],
+      "dependencies": [],
+      "activation": "version-additive",
+      "file": "fragment-skill_workshop_activity.postgres.sql"
+    },
+    {
+      "id": "session_inbox",
+      "tables": [
+        "session_inbox"
+      ],
+      "indexes": [
+        "idx_session_inbox_open"
+      ],
+      "dependencies": [],
+      "activation": "version-additive",
+      "file": "fragment-session_inbox.postgres.sql"
     },
     {
       "id": "worker_environment_ssh_fallback_ports",

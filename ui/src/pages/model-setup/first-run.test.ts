@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { createPluginLanding } from "../../app/bootstrap-location.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import {
@@ -123,7 +124,7 @@ describe("model setup first-run redirect", () => {
         history: { location: () => location, replace: vi.fn() },
         initialLocationReady: Promise.resolve(location),
       });
-      expect(replace).toHaveBeenCalledWith("model-setup", { search: "?firstRun=1" });
+      expect(replace).toHaveBeenCalledWith("model-providers", { search: "?firstRun=1" });
       dispose();
     },
   );
@@ -167,22 +168,60 @@ describe("model setup first-run redirect", () => {
     expect(onInitialDecision).toHaveBeenCalledOnce();
     expect(replace).toHaveBeenCalledTimes(shouldRedirect ? 1 : 0);
     if (shouldRedirect) {
-      expect(replace).toHaveBeenCalledWith("model-setup", { search: "?firstRun=1" });
+      expect(replace).toHaveBeenCalledWith("model-providers", { search: "?firstRun=1" });
     }
     dispose();
   });
 
-  it("restores unfinished onboarding after its activation already configured the model", async () => {
-    const { context, replace } = createConnectedContext({ modelConfigured: true });
-    persistFirstRunActivationReceipt(context, candidate);
-
-    const decision = createDeferred();
-    const dispose = await startRedirect(context, decision.resolve);
-
-    await decision.promise;
-    expect(replace).toHaveBeenCalledWith("model-setup", { search: "?firstRun=1" });
-    dispose();
-  });
+  it.each(["/", "/chat/main"])(
+    "restores unfinished onboarding before a saved plugin page can replace %s",
+    async (pathname) => {
+      const { context, replace } = createConnectedContext({ modelConfigured: true });
+      persistFirstRunActivationReceipt(context, candidate);
+      const decision = createDeferred();
+      const initial = { ...defaultLanding, pathname };
+      let location = initial;
+      const history = {
+        location: () => location,
+        listen: () => () => {},
+        replace: (next: typeof initial) => {
+          location = next;
+        },
+      };
+      const app = new AbortController();
+      const landing = createPluginLanding({
+        basePath: "",
+        startup: { ...initial, pathname: "/" },
+        history,
+        initialRoutingLocation: initial,
+        setupDecision: decision.promise,
+        resolveInitialLocation: async () => defaultLanding,
+        signal: app.signal,
+        replace,
+      });
+      replace.mockImplementation((route: string, params: { search: string }) => {
+        history.replace({ pathname: `/settings/${route}`, search: params.search, hash: "" });
+      });
+      const pending = landing!.offer({
+        route: "plugin",
+        pathname: "/plugin",
+        search: "?plugin=review&id=page",
+        signal: app.signal,
+      });
+      const dispose = await startModelSetupFirstRunRedirectAfterLocation({
+        context,
+        enabled: true,
+        history,
+        initialLocationReady: Promise.resolve(initial),
+        onInitialDecision: decision.resolve,
+      });
+      await pending;
+      expect(location.search).toBe("?firstRun=1");
+      expect(replace).toHaveBeenCalledExactlyOnceWith("model-providers", { search: "?firstRun=1" });
+      dispose();
+      app.abort();
+    },
+  );
 });
 
 function tamperReceipt(patch: object) {

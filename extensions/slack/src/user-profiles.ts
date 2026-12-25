@@ -1,10 +1,11 @@
 import type { WebClient } from "@slack/web-api";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
-import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { createSlackTokenCacheKey } from "./client.js";
 import { readLruMapEntry, writeLruMapEntry } from "./monitor/lru-map-cache.js";
 
 export type SlackUserProfile = {
+  inactive?: true;
   displayName?: string;
   realName?: string;
   handle?: string;
@@ -18,7 +19,6 @@ export type SlackMessageUserProfile = {
 };
 
 const SLACK_USER_PROFILE_CACHE_MAX_ENTRIES = 2048;
-// One bounded cache per account, shared by the monitor and message reads.
 const profileCaches = new Map<string, Map<string, SlackUserProfile>>();
 
 function accountCache(accountId: string): Map<string, SlackUserProfile> {
@@ -32,11 +32,9 @@ function accountCache(accountId: string): Map<string, SlackUserProfile> {
 
 type SlackUserProfileScope = { accountId: string; teamId?: string; token?: string };
 
-// A token belongs to one workspace, so the token and team together name the directory answering.
 const cacheKey = (scope: SlackUserProfileScope, userId: string) =>
   `${scope.token ? createSlackTokenCacheKey(scope.token) : "client"}\0${scope.teamId ?? ""}\0${userId}`;
 
-/** Starts an empty cache for the account, so a monitor start reads current names. */
 export function resetSlackUserProfileCache(accountId: string): void {
   profileCaches.set(accountId, new Map());
 }
@@ -48,18 +46,20 @@ export function readCachedSlackUserProfile(
   return readLruMapEntry(accountCache(scope.accountId), cacheKey(scope, userId));
 }
 
-/** Returns the cached profile or calls users.info; failures throw and are not cached. */
 export async function resolveSlackUserProfile(
-  params: SlackUserProfileScope & { userId: string; client: WebClient },
+  params: SlackUserProfileScope & { userId: string; client: WebClient; refresh?: boolean },
 ): Promise<SlackUserProfile> {
-  const cached = readCachedSlackUserProfile(params, params.userId);
+  const cached = params.refresh ? undefined : readCachedSlackUserProfile(params, params.userId);
   if (cached) {
     return cached;
   }
-  const { user } = await params.client.users.info({
+  const { ok, user } = await params.client.users.info({
     ...(params.token ? { token: params.token } : {}),
     user: params.userId,
   });
+  if (params.refresh && (!ok || user?.id !== params.userId || user.deleted === true)) {
+    return { inactive: true };
+  }
   const profile = user?.profile;
   const entry: SlackUserProfile = {
     displayName: normalizeOptionalString(profile?.display_name),
@@ -79,18 +79,45 @@ export async function resolveSlackUserProfile(
   return entry;
 }
 
-/** Adds `user_profile` names to messages, looking up each uncached author once in parallel. */
-export async function addSlackAuthorProfiles<
-  T extends { user?: string; user_profile?: SlackMessageUserProfile },
->(params: SlackUserProfileScope & { client: WebClient; messages: T[] }): Promise<T[]> {
-  const userIds = new Set(
-    params.messages.flatMap((message) =>
-      message.user && !message.user_profile ? [message.user] : [],
-    ),
+const MENTION_PATTERN = /<@([UW][A-Z0-9]+)(?:\|[^>]*)?>/g;
+
+function blockMentions(node: unknown, ids: Set<string>) {
+  if (Array.isArray(node)) {
+    node.forEach((child) => blockMentions(child, ids));
+  } else if (isRecord(node)) {
+    if (node.type === "user" && typeof node.user_id === "string") {
+      ids.add(node.user_id);
+    }
+    Object.values(node).forEach((child) => blockMentions(child, ids));
+  }
+}
+
+function mentionedUsers(message: { text?: string; blocks?: unknown[] }) {
+  const ids = new Set<string>();
+  for (const match of message.text?.matchAll(MENTION_PATTERN) ?? []) {
+    ids.add(match[1]!);
+  }
+  blockMentions(message.blocks, ids);
+  return ids;
+}
+
+export async function addSlackUserProfiles<
+  T extends {
+    user?: string;
+    user_profile?: SlackMessageUserProfile;
+    text?: string;
+    blocks?: unknown[];
+  },
+>(
+  params: SlackUserProfileScope & { client: WebClient; messages: T[] },
+): Promise<{ messages: T[]; mentioned: Record<string, SlackMessageUserProfile> }> {
+  const authors = params.messages.flatMap((message) =>
+    message.user && !message.user_profile ? [message.user] : [],
   );
+  const mentions = new Set(params.messages.flatMap((message) => [...mentionedUsers(message)]));
   const profiles = new Map(
     await Promise.all(
-      [...userIds].map(async (userId) => {
+      [...new Set([...authors, ...mentions])].map(async (userId) => {
         try {
           const { displayName, realName, handle } = await resolveSlackUserProfile({
             ...params,
@@ -106,8 +133,19 @@ export async function addSlackAuthorProfiles<
       }),
     ),
   );
-  return params.messages.map((message) => {
-    const profile = message.user && !message.user_profile ? profiles.get(message.user) : undefined;
-    return profile ? { ...message, user_profile: profile } : message;
-  });
+  const mentioned: Record<string, SlackMessageUserProfile> = {};
+  for (const userId of mentions) {
+    const profile = profiles.get(userId);
+    if (profile) {
+      mentioned[userId] = profile;
+    }
+  }
+  return {
+    messages: params.messages.map((message) => {
+      const profile =
+        message.user && !message.user_profile ? profiles.get(message.user) : undefined;
+      return profile ? { ...message, user_profile: profile } : message;
+    }),
+    mentioned,
+  };
 }

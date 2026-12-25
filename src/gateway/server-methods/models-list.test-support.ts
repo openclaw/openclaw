@@ -1,5 +1,10 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { vi } from "vitest";
+import {
+  GATEWAY_CLIENT_MODES,
+  GATEWAY_CLIENT_NAMES,
+} from "../../../packages/gateway-protocol/src/client-info.js";
+import { PROTOCOL_VERSION } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveAgentDir, resolveDefaultAgentId } from "../../agents/agent-scope.js";
 import {
   getPreparedRuntimeAuthProfileStoreSnapshot,
@@ -9,6 +14,7 @@ import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import type { PreparedModelRuntimeAuth } from "../../agents/prepared-model-runtime-auth.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { loadManifestMetadataSnapshot } from "../../plugins/manifest-contract-eligibility.js";
+import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import {
   type PreparedGatewayModelCatalogSnapshot,
   registerGatewayModelCatalogPrivateAccess,
@@ -22,17 +28,19 @@ export function requestModelsList(params: {
   sessionKey?: string;
   agentId?: string;
   runtimeConfig?: OpenClawConfig;
+  metadataSnapshot?: PluginMetadataSnapshot;
   loadGatewayModelCatalog: (params?: {
     agentId?: string;
     agentDir?: string;
     readOnly?: boolean;
+    refreshFullCatalog?: boolean | "wait";
     workspaceDir?: string;
   }) => Promise<Array<Record<string, unknown>>>;
-  reqId?: string;
   includeDefaultModels?: boolean;
   includeProviderCapabilities?: boolean;
   deferredAuth?: Promise<PreparedModelRuntimeAuth>;
   refresh?: boolean;
+  clientCaps?: string[];
   publishedCatalog?: ModelCatalogEntry[];
   catalogComplete?: boolean;
   preparedAuthModes?: PreparedModelRuntimeAuth["authModes"];
@@ -56,7 +64,8 @@ export function requestModelsList(params: {
       authStore:
         getPreparedRuntimeAuthProfileStoreSnapshot(agentDir) ??
         loadAuthProfileStoreWithoutExternalProfiles(agentDir, { allowKeychainPrompt: false }),
-      metadataSnapshot: loadManifestMetadataSnapshot({ config, env: process.env }),
+      metadataSnapshot:
+        params.metadataSnapshot ?? loadManifestMetadataSnapshot({ config, env: process.env }),
       ...(params.pluginRegistry ? { pluginRegistry: params.pluginRegistry } : {}),
     };
   };
@@ -119,13 +128,29 @@ export function requestModelsList(params: {
   )({
     req: {
       type: "req",
-      id: params.reqId ?? `req-models-list-${params.view}`,
+      id: `req-models-list-${params.view}`,
       method: "models.list",
       params: requestParams,
     },
     params: requestParams,
     respond: respond as RespondFn,
-    client: null,
+    client: params.clientCaps
+      ? {
+          connect: {
+            minProtocol: PROTOCOL_VERSION,
+            maxProtocol: PROTOCOL_VERSION,
+            role: "operator",
+            scopes: ["operator.admin"],
+            client: {
+              id: GATEWAY_CLIENT_NAMES.TEST,
+              version: "test",
+              platform: "test",
+              mode: GATEWAY_CLIENT_MODES.CLI,
+            },
+            caps: params.clientCaps,
+          },
+        }
+      : null,
     isWebchatConnect: () => false,
     context: {
       getRuntimeConfig,
@@ -144,4 +169,17 @@ export async function listModels(params: Parameters<typeof requestModelsList>[0]
   const { request, respond } = requestModelsList(params);
   await request;
   return respond;
+}
+
+export function catalogLoader(entries: Array<Record<string, unknown>>) {
+  return vi.fn(async () => entries);
+}
+
+export function createModelsListClient(metadataSnapshot: PluginMetadataSnapshot) {
+  return {
+    requestModelsList: (params: Parameters<typeof requestModelsList>[0]) =>
+      requestModelsList({ ...params, metadataSnapshot }),
+    listModels: (params: Parameters<typeof listModels>[0]) =>
+      listModels({ ...params, metadataSnapshot }),
+  };
 }

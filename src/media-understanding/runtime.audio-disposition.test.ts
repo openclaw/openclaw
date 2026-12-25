@@ -11,19 +11,17 @@ vi.mock("../process/exec.js", () => ({ runExec: cli }));
 
 describe("audio processing disposition", () => {
   it.each([
-    { name: "empty API", entries: ["api"], text: "", handled: true },
-    { name: "omitted API then empty CLI", entries: ["omitted", "cli"], text: "", handled: true },
-    { name: "empty CLI then omitted API", entries: ["cli", "omitted"], text: "", handled: true },
+    { name: "empty API", entries: ["api"], text: "" },
+    { name: "omitted API then empty CLI", entries: ["omitted", "cli"], text: "" },
+    { name: "empty CLI then omitted API", entries: ["cli", "omitted"], text: "" },
     {
       name: "omitted API then successful fallback",
       entries: ["omitted", "api"],
       text: "whole input",
-      handled: true,
     },
-  ])("records completed processing for $name", async ({ name, entries, text, handled }) => {
+  ])("records completed processing for $name", async ({ name, entries, text }) => {
     cli.mockReset().mockResolvedValue({ stdout: text, stderr: "" });
     const api = vi.fn(async () => ({ text }));
-    // File APIs enumerate metadata before dispatch, so the fixture must own both views.
     const metadataSnapshot = createPluginMetadataSnapshotFixture({
       plugins: [
         {
@@ -82,7 +80,7 @@ describe("audio processing disposition", () => {
         0: { kind: text ? "handled" : "failed" },
       });
       expect(result.decision?.attachmentProcessing).toEqual({
-        0: handled ? "completed" : "omitted",
+        0: "completed",
       });
     });
   });

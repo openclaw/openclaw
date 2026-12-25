@@ -1,13 +1,10 @@
 "use strict";
-// usage: node seed.cjs <sessionsDir> <sessionKey> <targetMB> <cwd> [activeMB]
-// [activeMB] (adaptation): after <targetMB> of history, append a compaction entry and <activeMB> more of turns, so the history before it is an obsolete archive.
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const [dir, key, mbS, cwd, activeS] = process.argv.slice(2);
 const target = Number(mbS) * 1048576;
 fs.mkdirSync(dir, { recursive: true });
-// Deterministic content; only the session header cwd is fixture-local.
 let ctr = 0;
 const seedKey = process.env.SEED || key + ":" + mbS + ":" + (activeS || "");
 const prng = (n) => {

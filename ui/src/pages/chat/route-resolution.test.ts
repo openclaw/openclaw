@@ -12,6 +12,7 @@ import {
   SESSION_FACE_PREFERENCE_PARAM,
   sessionNavigationTarget,
 } from "../../lib/sessions/route-navigation.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { loadChatRoute } from "./route-loader.ts";
 import { loadRoute, routeLocation as locationFor } from "./route-loading.test-support.ts";
@@ -21,6 +22,7 @@ import {
   installShortSessionResolver as installShortResolver,
   sessionRouteLocation as targetLocation,
   sessionRouteKey as sessionKey,
+  sessionRouteListResult,
   sessionRouteUuid as uuid,
 } from "./route-resolution.test-support.ts";
 
@@ -48,8 +50,45 @@ function pendingContext() {
   return { ...fixture, pending };
 }
 describe("gateway-backed session route resolution", () => {
-  it.each(["none", "view"] as const)(
-    "revalidates a warm Home after %s authentication arrives",
+  it("waits for hello before mounting a warm Home saved by a restricted account", async () => {
+    const { context, request, publishGateway } = contextFor({ ok: false });
+    context.gateway.snapshot.phase = "connecting";
+    Object.defineProperty(context, "offlineSessionDefaults", {
+      value: { mainKey: "main", scope: "per-sender", homeRequiresConfirmation: true },
+    });
+    const router = createApplicationRouter();
+    onTestFinished(() => router.stop());
+    context.router = router;
+    vi.spyOn(router.getRoute("chat")!, "component").mockResolvedValue({
+      renderSolid: () => null,
+    });
+    const location = locationFor("/chat/roboclaw");
+    const started = startApplicationRouter(
+      router,
+      { location: () => location, push: () => {}, replace: () => {}, listen: () => () => {} },
+      "",
+      context,
+    );
+    await vi.dynamicImportSettled();
+    expect(router.getState().matches[0]?.data).toBeUndefined();
+
+    const hello = gatewayHelloForMethods(["sessions.resolve"], ["operator.sessions.write"]);
+    hello.auth!.sessionCap = "invited";
+    publishGateway({ phase: "connected", hello });
+    await started;
+    expect(router.getState().matches[0]?.data).toMatchObject({
+      kind: "unavailable-home",
+      agentId: "roboclaw",
+    });
+    expect(
+      request.mock.calls
+        .filter(([, params]) => JSON.stringify(params ?? {}).includes("agent:roboclaw:main"))
+        .map(([method]) => method),
+    ).toEqual(["sessions.resolve"]);
+  });
+
+  it.each(["none", "invited", "view"] as const)(
+    "revalidates a warm Home after %s authentication and restores access on reconnect",
     async (sessionCap) => {
       const { context, request, publishGateway } = contextFor({ ok: false });
       context.gateway.snapshot.phase = "connecting";
@@ -89,6 +128,28 @@ describe("gateway-backed session route resolution", () => {
           { key: "agent:roboclaw:main", agentId: "roboclaw", allowMissing: true },
         ],
       ]);
+
+      publishGateway({ phase: "reconnecting", hello: null });
+      const key = context.gateway.snapshot.sessionKey;
+      request.mockImplementation(async (method) => {
+        if (method === "sessions.list") {
+          return sessionRouteListResult([]);
+        }
+        if (method === "sessions.resolve") {
+          return { ok: true, key, agentId: context.agentSelection.state.selectedId };
+        }
+        throw new Error(`Unexpected gateway request: ${method}`);
+      });
+      const restored = gatewayHelloForMethods(["sessions.resolve"], ["operator.sessions.write"]);
+      restored.auth!.sessionCap = "view";
+      publishGateway({ phase: "connected", hello: restored });
+      await vi.dynamicImportSettled();
+      expect(router.getState().matches[0]?.data).toMatchObject({
+        kind: "session",
+        sessionKey: key,
+      });
+      const lookups = request.mock.calls.filter(([method]) => method === "sessions.resolve");
+      expect(lookups).toHaveLength(2);
     },
   );
 
@@ -96,10 +157,7 @@ describe("gateway-backed session route resolution", () => {
     "recovers an inaccessible %s Home without mounting chat",
     async (agentId) => {
       const { context, request } = contextFor(
-        new GatewayRequestError({
-          code: "INVALID_REQUEST",
-          message: "No session found",
-        }),
+        gatewayRequestError("INVALID_REQUEST", "No session found"),
       );
       const hello = gatewayHelloForMethods(["sessions.resolve"], ["operator.sessions.write"]);
       hello.auth!.sessionCap = "none";
@@ -272,10 +330,10 @@ describe("gateway-backed session route resolution", () => {
   it.each([
     [
       "deploy-monitor-12345678",
-      new GatewayRequestError({
-        code: "INVALID_REQUEST",
-        message: "invalid sessions.resolve params: at root: unexpected property 'shortId'",
-      }),
+      gatewayRequestError(
+        "INVALID_REQUEST",
+        "invalid sessions.resolve params: at root: unexpected property 'shortId'",
+      ),
     ],
     ["existing-literal", new Error("lookup unavailable")],
   ] as const)("surfaces current authoritative lookup errors for %s", async (reference, error) => {

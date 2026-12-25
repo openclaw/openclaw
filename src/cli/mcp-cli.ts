@@ -393,8 +393,6 @@ async function buildMcpStatusEntries(
         asRecord(server.oauth)?.identity !== "per-requester"
       ) {
         const identity = operatorMcpOAuthIdentity(name, resolved.url);
-        // Documented `mcp status --json` contract: the six legacy authStatus
-        // booleans stay for existing scripts; `state` is the additive shape.
         const store = await readMcpOAuthStoreReadOnly(identity.storeKey);
         entry.authStatus = {
           hasTokens: Boolean(store.tokens),
@@ -575,8 +573,6 @@ export function registerMcpCli(program: Command) {
               opts.json,
             );
           }
-          // Empty and disabled-only registries have no live probe rows to print.
-          // Explain the intentional non-outcome; JSON keeps its existing empty envelope.
           if (!opts.json && Object.values(servers).every((server) => server.enabled === false)) {
             defaultRuntime.log(
               terminalText`No enabled MCP servers in ${loaded.path}. Add one with ${formatCliCommand("openclaw mcp add <name> --command <command>")} or enable one with ${formatCliCommand("openclaw mcp configure <name> --enable")}.`,
@@ -640,8 +636,6 @@ export function registerMcpCli(program: Command) {
               issues,
             };
           });
-        // A probe can start one process or connection per server. Keep large
-        // registries from fanning out every transport at once.
         const {
           results: servers,
           firstError,
@@ -770,7 +764,6 @@ export function registerMcpCli(program: Command) {
           }
           return setMcpServer({ name, server, createOnly: true });
         };
-        // Probes launch the server under offline custody; unprobed saves use the running Gateway.
         const result = probing
           ? await offlineMcpAction("add", save, PROBE_ONLINE_ALTERNATIVE)()
           : await save();
@@ -816,12 +809,11 @@ export function registerMcpCli(program: Command) {
       }
       const result = await updateMcpTools({
         name,
-        tools: opts.clear
-          ? null
-          : {
-              include: parseCsvList(opts.include),
-              exclude: parseCsvList(opts.exclude),
-            },
+        replace: opts.clear,
+        tools: {
+          include: parseCsvList(opts.include),
+          exclude: parseCsvList(opts.exclude),
+        },
       });
       if (!result.ok) {
         fail(result.error);
@@ -880,7 +872,6 @@ export function registerMcpCli(program: Command) {
             });
           }
           if (opts.enable && Object.keys(next).length === 0) {
-            // Removing an emptied override only applies to the definition read above.
             const result = await unsetMcpServer({ name, expectedServer: current });
             if (!result.ok) {
               fail(result.error);
@@ -890,8 +881,6 @@ export function registerMcpCli(program: Command) {
             );
             return;
           }
-          // Apply flags to the definition the write is bound to, so an edit that landed after
-          // the read above is kept rather than overwritten.
           const result = await configureMcpServer({
             name,
             update: (server) => applyMcpConfigureControls(server, opts, fail),
@@ -904,7 +893,6 @@ export function registerMcpCli(program: Command) {
           }
           defaultRuntime.log(terminalText`Updated MCP server "${name}" in ${result.path}.`);
         };
-        // Probes launch the server under offline custody; unprobed saves use the running Gateway.
         await (opts.probe
           ? offlineMcpAction("configure", apply, PROBE_ONLINE_ALTERNATIVE)()
           : apply());
@@ -930,17 +918,21 @@ export function registerMcpCli(program: Command) {
     .command("unset")
     .description("Remove one OpenClaw-managed MCP server")
     .argument("<name>", "MCP server name")
-    .action(async (name: string) => {
+    .option("--json", "Print JSON", false)
+    .action(async (name: string, opts: { json?: boolean }) => {
       const result = await unsetMcpServer({ name });
       if (!result.ok) {
-        fail(result.error);
+        fail(result.error, opts.json);
       }
       if (!result.removed) {
-        failUnknownMcpServer(name, result.path);
+        failUnknownMcpServer(name, result.path, opts);
+      }
+      if (opts.json) {
+        defaultRuntime.writeJson({ ok: true, name: name.trim(), path: result.path, removed: true });
+        return;
       }
       defaultRuntime.log(terminalText`Removed MCP server "${name}" from ${result.path}.`);
     });
 
   applyParentDefaultHelpAction(mcp);
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

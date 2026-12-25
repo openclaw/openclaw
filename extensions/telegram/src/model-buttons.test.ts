@@ -17,6 +17,13 @@ function keyboard(
   return buildModelsKeyboard({ provider, models, currentPage: 1, totalPages: 1, ...options });
 }
 
+it("labels provider buttons with the provider name and keeps the id in the callback", () => {
+  const [button] =
+    buildProviderKeyboard([{ id: "openrouter", name: "OpenRouter", count: 3 }])[0] ?? [];
+  expect(button?.text).toBe("OpenRouter (3)");
+  expect(button?.callback_data).toContain("openrouter");
+});
+
 describe("model buttons", () => {
   it("returns null for unsupported callback variants", () => {
     const invalid = [
@@ -69,7 +76,6 @@ describe("model buttons", () => {
         modelNames: model === longLabel ? undefined : new Map([[`test/${model}`, longLabel]]),
       });
       expect(result[0]?.[0]?.text, model).toBe(`…${"b".repeat(36)}`);
-      expect(result[0]?.[0]?.text.length, model).toBeLessThanOrEqual(38);
       expect(result[1]?.[0]?.text, model).toBe(untruncated);
     }
   });

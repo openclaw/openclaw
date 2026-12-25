@@ -2,6 +2,8 @@
   "id": "mcp-relay",
   "name": "MCP Relay",
   "description": "Connect remote MCP clients to your OpenClaw Gateway",
+  "homepage": "https://mcp.openclaw.ai/",
+  "privacyPolicyUrl": "https://mcp.openclaw.ai/privacy",
   "categories": [
     "infrastructure"
   ],
@@ -40,8 +42,8 @@
       "help": "HTTPS relay origin. HTTP is supported only for localhost and 127.0.0.1 development."
     },
     "agentId": {
-      "label": "Default Agent",
-      "help": "Optional agent for new conversations; otherwise use the Gateway default."
+      "label": "Default agent",
+      "help": "The agent for new sessions from connected apps. Leave blank to use the Gateway default."
     }
   },
   "controlUi": {

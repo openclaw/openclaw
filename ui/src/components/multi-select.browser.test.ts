@@ -202,7 +202,9 @@ it("preserves explicitly confirmed alias bindings on Enter", async () => {
   });
   await typeText(element, `backup, ${target}`);
   await pressKey(element, "Enter");
-  expect(props.onChange).toHaveBeenCalledExactlyOnceWith(["backup", target]);
+  await waitForSolid(() =>
+    expect(props.onChange).toHaveBeenCalledExactlyOnceWith(["backup", target]),
+  );
 });
 it("keeps a bare fallback separate from a real alternate model", async () => {
   const existing = "gpt-5.4-mini";
@@ -246,7 +248,9 @@ it("finds and selects a model by its displayed description", async () => {
     "Cafe\u0301 endpoint",
   );
   await pressKey(element, "Enter");
-  expect(props.onChange).toHaveBeenCalledExactlyOnceWith(["fixture/backup"]);
+  await waitForSolid(() =>
+    expect(props.onChange).toHaveBeenCalledExactlyOnceWith(["fixture/backup"]),
+  );
 });
 it("leaves composing input untouched until the operator confirms the completed value", async () => {
   const { element, props } = await createMultiSelect();
@@ -263,7 +267,9 @@ it("leaves composing input untouched until the operator confirms the completed v
   expect(props.onChange).not.toHaveBeenCalled();
   expect(input(element).value).toBe("local/模型");
   await pressKey(element, "Enter");
-  expect(props.onChange).toHaveBeenCalledExactlyOnceWith([sonnet, "local/模型"]);
+  await waitForSolid(() =>
+    expect(props.onChange).toHaveBeenCalledExactlyOnceWith([sonnet, "local/模型"]),
+  );
 });
 it("stays inert while disabled", async () => {
   const { element, props } = await createMultiSelect({ disabled: true });
@@ -274,7 +280,6 @@ it("stays inert while disabled", async () => {
   expect(props.onOpen).not.toHaveBeenCalled();
 });
 
-// Geometry assertions measure the settled list, not the Select entry scale.
 document.documentElement.style.setProperty("--select-enter-duration", "0s");
 
 it("keeps the scroll position when the pointer highlights a clipped edge row", async () => {
@@ -293,11 +298,9 @@ it("keeps the scroll position when the pointer highlights a clipped edge row", a
   const list = element.querySelector<HTMLElement>(".multi-select__menu")!;
   await waitForSolid(() => expect(list.scrollHeight).toBeGreaterThan(list.clientHeight));
   const rows = [...element.querySelectorAll<HTMLElement>(".multi-select__option")];
-  // Opening reveals the initial highlight; finish that scroll before simulating a wheel scroll.
   await waitForSolid(() => expect(rows[0]!.getAttribute("aria-selected")).toBe("true"));
   const bounds = list.getBoundingClientRect();
   const rowHeight = rows[1]!.offsetTop - rows[0]!.offsetTop;
-  // Leave half a row clipped at the bottom edge, as a wheel or trackpad scroll does.
   const edgeRow = rows.find((row) => row.offsetTop + rowHeight > list.clientHeight * 3)!;
   list.scrollTop = edgeRow.offsetTop + rowHeight / 2 - list.clientHeight;
   await settle();
@@ -305,15 +308,15 @@ it("keeps the scroll position when the pointer highlights a clipped edge row", a
   const rect = edgeRow.getBoundingClientRect();
   expect(rect.top).toBeLessThan(bounds.bottom);
   expect(rect.bottom).toBeGreaterThan(bounds.bottom);
-  // Hover the menu at the clipped row's visible sliver; hovering the row
-  // itself would let Playwright scroll it into view before moving.
+  using contains = vi.spyOn(list, "contains");
   await userEvent.hover(list, {
     position: { x: 24, y: Math.round((rect.top + bounds.bottom) / 2 - bounds.top) },
   });
   await waitForSolid(() => expect(edgeRow.hasAttribute("data-highlighted")).toBe(true));
   await settle();
   expect(list.scrollTop).toBe(top);
-  // Keyboard navigation after a pointer highlight still reveals the next row.
+  expect(document.activeElement).toBe(input(element));
+  expect(contains).not.toHaveBeenCalledWith(rows[0]);
   await pressKey(element, "ArrowDown");
   await waitForSolid(() => expect(list.scrollTop).toBeGreaterThan(top));
 });

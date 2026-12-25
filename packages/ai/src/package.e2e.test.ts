@@ -22,7 +22,7 @@ const names = (list: string) => list.trim().split(/\s+/u);
 const compatibility = {
   "@openclaw/ai/provider-types": {
     values: ["PROVIDER_CONTEXT_HANDOFF", "PROVIDER_MODEL_INPUT", "resolveProviderContext"],
-    types: names(`MediaContent ModelInputContent ProviderContext ProviderContextHandoff
+    types: names(`AudioContent MediaContent ModelInputContent ProviderContext ProviderContextHandoff
       ProviderMessage ProviderModel ProviderStreamFunction ProviderStreamOptions
       ProviderUserMessage VideoContent`),
   },
@@ -112,8 +112,6 @@ it("@openclaw/ai packed package installs externally with public exports and shar
   const writeJson = (name: string, value: unknown) =>
     fs.writeFile(path.join(tempDir, name), JSON.stringify(value));
 
-  // The E2E global setup owns the exact-head build. Rebuilding this shared
-  // package here can delete modules beneath concurrently running Gateways.
   const pack = await runNpmCommand(
     ["pack", "--ignore-scripts", "--json", "--pack-destination", tempDir],
     packageRoot,

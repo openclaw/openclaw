@@ -182,7 +182,7 @@ suite.define(() => {
         expect(await git(keys.frontend, 'pr[data-state="merged"]').count()).toBe(1);
         expect(await git(keys.frontend, "branch").count()).toBe(0);
         expect(
-          await openPr.evaluate((element) => element.closest("[data-activity-session]")),
+          await openPr.evaluate((element) => element.parentElement?.closest("a") ?? null),
         ).toBeNull();
 
         const draftPr = git(keys.review, 'pr[data-state="draft"]');
@@ -234,7 +234,7 @@ suite.define(() => {
         await reader.getByRole("heading", { name: reviewRequest.title, exact: true }).waitFor();
         expect(new URL(page.url()).pathname).toBe("/activity");
         const external = reader
-          .locator(".lr-toolbar")
+          .locator(".lr-document-header")
           .getByRole("link", { name: "Open on " + TEST_LINK_READER.label, exact: true });
         expect(await external.getAttribute("href")).toBe(reviewRequest.url);
         expect(await external.getAttribute("target")).toBe("_blank");
@@ -271,10 +271,16 @@ suite.define(() => {
         await originalLink?.dispose();
         await expectText(git(keys.frontend, "branch")).toContain(pullRequest.branch);
 
-        const sessionLink = row(keys.notes).locator("[data-activity-session]");
+        const sessionLink = row(keys.notes).locator(
+          "[data-activity-session] .activity-feed__session-title",
+        );
         const href = await sessionLink.getAttribute("href");
         expect(href).toBeTruthy();
         const destination = new URL(href!, page.url());
+        await page.mouse.move(1, 1);
+        await page.getByRole("tooltip").waitFor({ state: "hidden" });
+        await page.keyboard.press("Escape");
+        await expectCount(card).toBe(0);
         await sessionLink.click();
         await expect.poll(() => new URL(page.url()).pathname).toBe(destination.pathname);
         await expect.poll(() => new URL(page.url()).search).toBe(destination.search);

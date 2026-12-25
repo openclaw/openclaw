@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { getWorkerMessageMetrics } from "../../infra/worker-message-metrics.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
-import { createDeferredCore } from "../../shared/deferred.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import type { WorkerSessionPlacementRecord } from "./placement-record.js";
@@ -257,20 +257,18 @@ it.each(["unknown", "read", "write", "teardown"] as const)(
 it("retains queued changes across evidence reads", async () => {
   const placement = localPlacement("session-changing");
   const harness = createHarness([placement]);
-  const started = createDeferredCore();
-  const release = createDeferredCore();
+  const gate = createEnteredGate();
   harness.createSessionEvidenceResolver.mockImplementationOnce(async () => {
-    started.resolve();
-    await release.promise;
+    await gate.hold();
     return async () => "current";
   });
 
   const reconciling = harness.retirement.reconcile();
   try {
-    await started.promise;
+    await gate.entered;
     harness.retirement.markPending(placement.sessionId);
   } finally {
-    release.resolve();
+    gate.release();
     await reconciling;
   }
   await harness.retirement.reconcile();

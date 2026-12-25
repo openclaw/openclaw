@@ -82,7 +82,6 @@ it.each([
       reason: "deleted" as const,
       encoding: encoded.suffix ? ("zstd" as const) : ("identity" as const),
       archive_blob: encoded.bytes,
-      // Invalid encoded cases must hit metadata sizing before hash or JSON validation.
       archive_sha256:
         kind === "aggregate blobs"
           ? "0".repeat(64)

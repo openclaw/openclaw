@@ -9,7 +9,7 @@ import {
   retainCodexAppServerLiveThread,
 } from "./client-runtime.js";
 import { ownCodexInferenceClient } from "./inference-routing.js";
-import type { JsonObject } from "./protocol.js";
+import { isJsonObject, type JsonObject } from "./protocol.js";
 import { itemNotification } from "./protocol.test-helpers.js";
 import {
   answerCompleted,
@@ -27,6 +27,11 @@ import {
   tempDir,
   threadStartResult,
 } from "./run-attempt-test-harness.js";
+import {
+  readCodexAppServerBinding,
+  testCodexAppServerBindingStore,
+} from "./session-binding.test-helpers.js";
+import { withCodexSessionDescendantCancellation } from "./session-cancellation.js";
 import { isCodexTurnContextHandoff } from "./test-support.js";
 import { writeNativeCatalogFixture } from "./thread-lifecycle.test-fixtures.js";
 
@@ -37,7 +42,7 @@ const SECOND_CATALOG =
   "<available_skills><skill><name>weather</name><description>edited</description></skill></available_skills>";
 
 describe("Codex app-server skill catalog delivery", () => {
-  it("keeps managed catalogs fresh and parent-local without thread refreshes", async () => {
+  it("refreshes managed catalogs on the thread and relays the edit through compaction", async () => {
     const sessionKey = "agent:main:dashboard:incognito-managed-skills";
     await seedRunSessionOwnerForTest("session-1", sessionKey);
     const received: string[] = [];
@@ -53,11 +58,13 @@ describe("Codex app-server skill catalog delivery", () => {
         personalUser: true,
       });
     });
+    let turnStart: unknown;
     const harness = createStartedThreadHarness(async (method, request) => {
       if (method === "account/read") {
         return { account: { type: "apiKey" } };
       }
       if (method === "turn/start") {
+        turnStart = request;
         received.push(readManagedInstructions(harness.client, request));
       }
       return undefined;
@@ -78,27 +85,57 @@ describe("Codex app-server skill catalog delivery", () => {
         params.bootstrapContextMode = "lightweight";
         params.bootstrapContextRunKind = "cron";
       }
+      if (index === 3) {
+        params.timeoutMs = 60_000;
+      }
       const run = runCodexAppServerAttempt(params);
       await run.waitForTurnAccepted();
+      if (index === 3) {
+        await harness.notify(
+          itemNotification("item/started", { type: "contextCompaction", id: "compact-1" }),
+        );
+        await harness.notify(
+          itemNotification("item/completed", { type: "contextCompaction", id: "compact-1" }),
+        );
+        received.push(readManagedInstructions(harness.client, turnStart));
+      }
       await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
       const result = await run;
       if (index !== 2) {
-        expect(received[index]).toContain(personalUser);
+        expect(received[index]?.split(personalUser)).toHaveLength(2);
         expect(result.systemPromptReport?.injectedWorkspaceFiles).toContainEqual(
           expect.objectContaining({ path: personalPath, injectedChars: personalUser.length }),
         );
       }
     }
-    expect(received[0]).toContain(FIRST_CATALOG);
-    expect(received[1]).toContain(SECOND_CATALOG);
-    expect(received[1]).not.toContain(FIRST_CATALOG);
+    expect(received[0]).not.toContain("available_skills");
+    expect(received[2]).toContain("refreshable thread instructions are empty");
+    for (const text of [received[1], received[2], received[3], received[4]]) {
+      expect(text).not.toContain(FIRST_CATALOG);
+    }
+    for (const text of [received[1], received[3], received[4]]) {
+      expect(text).toContain(SECOND_CATALOG);
+    }
+    expect(received[4]?.split(personalUser)).toHaveLength(2);
     expect(received[2]).not.toContain("available_skills");
-    expect(received[3]).toContain(SECOND_CATALOG);
-    const nativeRequests = harness.requests.filter(({ method }) =>
-      ["thread/start", "thread/resume", "thread/inject_items"].includes(method),
+    const nativeRequests = harness.requests.filter(
+      ({ method, params }) =>
+        ["thread/start", "thread/resume", "thread/inject_items"].includes(method) &&
+        !isCodexTurnContextHandoff(params),
     );
-    expect(nativeRequests.map(({ method }) => method)).toEqual(["thread/start"]);
-    expect(JSON.stringify(nativeRequests)).not.toContain("available_skills");
+    expect(nativeRequests.map(({ method }) => method)).toEqual([
+      "thread/start",
+      "thread/inject_items",
+      "thread/inject_items",
+      "thread/inject_items",
+      "thread/inject_items",
+    ]);
+    const delivered = nativeRequests.map((request) => JSON.stringify(request));
+    expect(delivered[0]).toContain(FIRST_CATALOG);
+    expect(delivered[1]).toContain(SECOND_CATALOG);
+    expect(delivered[2]).not.toContain("available_skills");
+    expect(delivered[3]).toContain(SECOND_CATALOG);
+    expect(delivered[4]).toContain(SECOND_CATALOG);
     expect(JSON.stringify(harness.requests)).not.toContain(personalUser);
   });
 
@@ -126,7 +163,6 @@ describe("Codex app-server skill catalog delivery", () => {
       ).length;
     const runTurn = async (runId: string, catalog: string, options: { compact?: boolean } = {}) => {
       const params = createParams(sessionFile, workspaceDir, { sessionKey, runId });
-      // Allow the real before_compaction history worker to start.
       params.timeoutMs = 60_000;
       params.skillsSnapshot = { prompt: catalog, skills: [] };
       const run = runCodexAppServerAttempt(params);
@@ -147,8 +183,6 @@ describe("Codex app-server skill catalog delivery", () => {
     await runTurn("run-2", SECOND_CATALOG);
     expect(injectCount()).toBe(1);
 
-    // A failed restore leaves the thread on the creation-time catalog. Recording
-    // the refresh as still delivered would strand it there for the whole session.
     failNextInject = true;
     await runTurn("run-3", SECOND_CATALOG, { compact: true });
     expect(injectCount()).toBe(2);
@@ -242,8 +276,9 @@ it("delivers fresh prompt-hook parent context on the same protected thread", asy
     for (const [index, hookContext] of contexts.entries()) {
       expect(received[index]?.split(`${hookContext} clock`)).toHaveLength(2);
       expect(received[index]?.split(hookContext)).toHaveLength(3);
+      expect(received[index]).not.toContain("<available_skills>");
       expect(received[index]).toMatch(
-        /Native model-owned policy[\s\S]*<available_skills>[\s\S]*OpenClaw plugin-injected system context\./,
+        /Native model-owned policy[\s\S]*OpenClaw plugin-injected system context\./,
       );
     }
     expect(received[1]).not.toContain("Synthetic first-turn recall");
@@ -267,6 +302,101 @@ it("delivers fresh prompt-hook parent context on the same protected thread", asy
     harness.close();
   }
 });
+
+it.each([
+  ["managed relay", true],
+  ["appServer.command", false],
+] as const)(
+  "refreshes edited skills on a protected thread, then cold-resumes once it ends (%s)",
+  async (_route, relay) => {
+    const agentDir = path.join(tempDir, "protected-skills-agent");
+    const codexHome = resolveCodexAppServerHomeDir(agentDir);
+    const rolloutPath = path.join(codexHome, "sessions", "protected-skills.jsonl");
+    let nativeTools: unknown;
+    const source = new AbortController();
+    const command = runningCommand("background-listener", "synthetic-callback-listener", "12345");
+    let listenerRunning = true;
+    const harness = createStartedThreadHarness(
+      async (method, request) => {
+        if (method === "account/read") {
+          return { account: { type: "apiKey" } };
+        }
+        if (method === "thread/backgroundTerminals/list") {
+          const data = listenerRunning
+            ? [{ itemId: command.id, processId: command.processId }]
+            : [];
+          return { data, nextCursor: null };
+        }
+        if (method === "thread/start" || method === "thread/resume") {
+          nativeTools ??= isJsonObject(request) ? request.dynamicTools : undefined;
+          const result = threadStartResult();
+          return { ...result, thread: { ...result.thread, path: rolloutPath } };
+        }
+        if (method === "turn/start") {
+          await writeNativeCatalogFixture(rolloutPath, "thread-1", nativeTools);
+        }
+        return undefined;
+      },
+      { persistedThreads: [], codexHome },
+    );
+    if (relay) {
+      ownCodexInferenceClient(harness.client);
+    }
+    try {
+      for (const [index, catalog] of [FIRST_CATALOG, SECOND_CATALOG, SECOND_CATALOG].entries()) {
+        if (index === 2) {
+          listenerRunning = false;
+          await harness.notify(
+            itemNotification("item/completed", { ...command, status: "completed", exitCode: 0 }),
+          );
+          expect(isCodexAppServerLiveThreadProtected(harness.client, "thread-1")).toBe(false);
+        }
+        const params = Object.assign(
+          createParams(path.join(tempDir, "protected-skills.jsonl"), tempDir, {
+            runId: `run-${index}`,
+          }),
+          { agentDir },
+        );
+        params.skillsSnapshot = { prompt: catalog, skills: [] };
+        params.hostCapabilities = {
+          ...params.hostCapabilities,
+          retainSourceAuthority: retainSourceAuthority(source.signal),
+        };
+        const run = runCodexAppServerAttempt(params);
+        await Promise.race([run.waitForTurnAccepted(), run]);
+        if (index === 0) {
+          await harness.notify(itemNotification("item/started", command));
+        }
+        await harness.notify(answerCompleted("Ready."));
+        expect(readAttemptTerminal(await run).promptError).toBeNull();
+        expect(isCodexAppServerLiveThreadProtected(harness.client, "thread-1")).toBe(index < 2);
+      }
+      const threadRequests = harness.requests.filter(
+        ({ method, params }) =>
+          ["thread/start", "thread/resume", "thread/unsubscribe", "thread/inject_items"].includes(
+            method,
+          ) && !isCodexTurnContextHandoff(params),
+      );
+      expect(threadRequests.map(({ method }) => method)).toEqual([
+        "thread/start",
+        "thread/inject_items",
+        "thread/unsubscribe",
+        "thread/resume",
+        "thread/inject_items",
+      ]);
+      expect(JSON.stringify(threadRequests[0])).toContain(FIRST_CATALOG);
+      expect(JSON.stringify(threadRequests[1])).toContain(SECOND_CATALOG);
+      for (const request of threadRequests.slice(3)) {
+        expect(JSON.stringify(request)).toContain(SECOND_CATALOG);
+        expect(JSON.stringify(request)).not.toContain(FIRST_CATALOG);
+      }
+      expect(harness.requests.filter(({ method }) => method === "turn/start")).toHaveLength(3);
+    } finally {
+      source.abort(new Error("fixture cleanup"));
+      harness.close();
+    }
+  },
+);
 
 it.each([
   ["retained", "52627"],
@@ -384,5 +514,126 @@ it.each([
     abort.abort(new Error("fixture cleanup"));
     harness.close();
     await Promise.allSettled([run]);
+  }
+});
+
+it("session Stop ends a native command a finished turn left running so follow-ups continue", async () => {
+  const sessionFile = path.join(tempDir, "retained-command.jsonl");
+  const agentDir = path.join(tempDir, "wire-agent");
+  const codexHome = resolveCodexAppServerHomeDir(agentDir);
+  const rolloutPath = path.join(codexHome, "sessions", "retained-command.jsonl");
+  let nativeTools: unknown;
+  const source = new AbortController();
+  const requestCustody = Object.freeze({});
+  const command = runningCommand("socks-tunnel", "synthetic-never-exiting-tunnel", "49413");
+  let alive = true;
+  let confirmTermination = false;
+  const harness = createStartedThreadHarness(
+    async (method, request) => {
+      if (method === "account/read") {
+        return { account: { type: "apiKey" } };
+      }
+      if ((method === "thread/start" || method === "thread/resume") && isJsonObject(request)) {
+        nativeTools = request.dynamicTools ?? nativeTools;
+        const result = threadStartResult("thread-1");
+        return { ...result, thread: { ...result.thread, path: rolloutPath } };
+      }
+      if (method === "turn/start") {
+        await writeNativeCatalogFixture(rolloutPath, "thread-1", nativeTools);
+      }
+      if (method === "thread/backgroundTerminals/list") {
+        return {
+          data: alive ? [{ itemId: command.id, processId: command.processId }] : [],
+          nextCursor: null,
+        };
+      }
+      if (method === "thread/backgroundTerminals/terminate") {
+        expect(request).toEqual({ threadId: "thread-1", processId: "49413" });
+        if (!confirmTermination) {
+          return { terminated: false };
+        }
+        alive = false;
+        void harness.notify(
+          itemNotification("item/completed", { ...command, status: "failed", exitCode: 143 }),
+        );
+        return { terminated: true };
+      }
+      return undefined;
+    },
+    { persistedThreads: [], codexHome },
+  );
+  ownCodexInferenceClient(harness.client);
+  const paramsFor = (runId: string, extraSystemPrompt?: string) => {
+    const params = createParams(sessionFile, tempDir, { runId });
+    params.agentDir = agentDir;
+    params.extraSystemPrompt = extraSystemPrompt;
+    params.hostCapabilities = {
+      ...params.hostCapabilities,
+      captureRequestCustody: () => requestCustody,
+      retainSourceAuthority: retainSourceAuthority(source.signal),
+    };
+    return params;
+  };
+  const stop = (acceptsRequest: (custody: unknown) => boolean) =>
+    withCodexSessionDescendantCancellation(
+      testCodexAppServerBindingStore,
+      {
+        agentId: "main",
+        sessionKey: "agent:main:session-1",
+        sessionId: "session-1",
+        acceptsRequest,
+        assertCurrent: () => {},
+      },
+      (cancel) => cancel(),
+    );
+  try {
+    const first = runCodexAppServerAttempt(paramsFor("start-tunnel"));
+    await first.waitForTurnAccepted();
+    await harness.notify(itemNotification("item/started", command));
+    await harness.notify(answerCompleted("The tunnel is running."));
+    await first;
+    expect(isCodexAppServerLiveThreadProtected(harness.client, "thread-1")).toBe(true);
+
+    const refused = runCodexAppServerAttempt(paramsFor("follow-up", "Changed operator policy."));
+    await expect(refused).rejects.not.toHaveProperty("code", "NATIVE_THREAD_BUSY");
+    await expect(refused).rejects.toMatchObject({
+      name: "AgentHarnessPreflightError",
+      userMessage: expect.stringContaining("send /stop"),
+      summaryAsTitle: true,
+      message:
+        "Codex thread thread-1 still has background work after waiting for cleanup; stop its running work and retry.",
+    });
+
+    expect((await stop(() => false)).killed).toBe(0);
+    expect(alive).toBe(true);
+    const incomplete = await stop((custody) => custody === requestCustody);
+    expect(incomplete.killed).toBe(0);
+    expect(incomplete.errors).toEqual([
+      expect.objectContaining({
+        message: "Codex native command socks-tunnel termination was not confirmed",
+      }),
+    ]);
+    expect(alive).toBe(true);
+    expect(isCodexAppServerLiveThreadProtected(harness.client, "thread-1")).toBe(true);
+    await expect(
+      runCodexAppServerAttempt(paramsFor("still-refused", "Changed operator policy.")),
+    ).rejects.toMatchObject({
+      name: "AgentHarnessPreflightError",
+      message: expect.stringContaining("still has background work"),
+    });
+    confirmTermination = true;
+    expect((await stop((custody) => custody === requestCustody)).killed).toBe(1);
+    expect(alive).toBe(false);
+    expect(isCodexAppServerLiveThreadProtected(harness.client, "thread-1")).toBe(false);
+
+    const followUp = runCodexAppServerAttempt(paramsFor("follow-up-2", "Changed operator policy."));
+    await followUp.waitForTurnAccepted();
+    await harness.notify(answerCompleted("Continued."));
+    await followUp;
+    expect((await readCodexAppServerBinding(sessionFile))?.threadId).toBe("thread-1");
+    expect(harness.requests.filter(({ method }) => method === "turn/start")).toHaveLength(2);
+  } finally {
+    source.abort(new Error("fixture cleanup"));
+    harness.close();
   }
 });

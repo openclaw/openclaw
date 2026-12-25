@@ -1,6 +1,7 @@
 import type http2 from "node:http2";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { restoreTimersAndEnvs } from "../test-utils/mock-cleanup.js";
 import {
   registerActiveManagedProxyUrl,
   stopActiveManagedProxyRegistration,
@@ -94,7 +95,7 @@ vi.mock("@openclaw/proxyline", () => ({
   openProxyConnectTunnel: tunnelSpy,
 }));
 
-function connect(overrides: Partial<Parameters<typeof connectApnsHttp2Session>[0]> = {}) {
+function connect(overrides: Partial<Parameters<typeof connectApnsHttp2Session>[0]>) {
   return connectApnsHttp2Session({
     authority: "https://api.push.apple.com",
     timeoutMs: 10_000,
@@ -102,7 +103,7 @@ function connect(overrides: Partial<Parameters<typeof connectApnsHttp2Session>[0
   });
 }
 
-function probe(overrides: Partial<Parameters<typeof probeApnsHttp2ReachabilityViaProxy>[0]> = {}) {
+function probe(overrides: Partial<Parameters<typeof probeApnsHttp2ReachabilityViaProxy>[0]>) {
   return probeApnsHttp2ReachabilityViaProxy({
     authority: "https://api.sandbox.push.apple.com",
     proxyUrl: "http://proxy.example:8080",
@@ -129,10 +130,7 @@ describe("connectApnsHttp2Session", () => {
     fakeTlsSocket.alpnProtocol = "h2";
   });
 
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.unstubAllEnvs();
-  });
+  afterEach(restoreTimersAndEnvs);
 
   it("rejects an already invalidated direct APNs setup before opening a session", async () => {
     const controller = new AbortController();

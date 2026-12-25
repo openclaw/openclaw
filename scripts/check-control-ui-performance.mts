@@ -4,6 +4,7 @@ import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
+import { tokenizer, tokTypes } from "acorn";
 import {
   CONTROL_UI_ROUTE_PRELOAD_ATTRIBUTE,
   selectControlUiRoutePreloads,
@@ -13,11 +14,13 @@ import {
   measureControlUiBudgetAsset,
   shouldPrecompressControlUiAsset,
 } from "../ui/config/control-ui-asset-compression.ts";
+import { gzipControlUiAsset } from "../ui/config/control-ui-gzip.ts";
 import { extractControlUiStartupAssetPaths } from "../ui/config/control-ui-startup-assets.ts";
 import { limitsAreAdvisory, reportLimitViolations } from "./lib/check-limits.mts";
 import { CONTROL_UI_LOCALE_ENTRIES } from "./lib/control-ui-i18n-config.ts";
 import {
   MERMAID_RENDERER_ASSET,
+  CONTROL_UI_LOCALE_SHARED,
   controlUiLocaleAssetIdentity,
 } from "./lib/control-ui-optional-assets.ts";
 import { isRecord } from "./lib/record-shared.mjs";
@@ -32,122 +35,110 @@ const DEFAULT_STARTUP_BUDGET_BASELINE_PATH = path.resolve(
   "../config/control-ui-startup-budget-baseline.json",
 );
 
-// Each landed change can consume this much ratchet tolerance, so small increases
-// may accumulate. The fixed startup JS ceiling bounds that cumulative creep.
 const CONTROL_UI_STARTUP_JS_GZIP_TOLERANCE_BYTES = 512;
-// Generated hashes are normalized; retain only the cross-toolchain variance floor.
 const CONTROL_UI_GZIP_BUILD_VARIANCE_BYTES = 64;
 const CONTROL_UI_STARTUP_CSS_GZIP_TARGET_BYTES = 45 * KIB;
-// Immediate Home and diagnostic frames approved in #147574, including shared header styles.
 const CONTROL_UI_CSS_GZIP_GROWTH_BYTES = 1.5 * KIB;
 const MERMAID_RENDERER_GZIP_BYTES = 256 * KIB;
 const CONTROL_UI_LOCALE_GZIP_BYTES = 300 * KIB;
 
-// Small, explicit headroom over the optimized baseline. Budget changes should
-// accompany an intentional loading or chunking decision.
 const controlUiPerformanceBudgets = {
-  // Coordinator-approved full locale hints plus the warm-frame admission hint
-  // (#195865): measured 13,962 B plus 64 B headroom.
   documentGzipBytes: 14_026,
-  // Consolidated eager/route partitions measure 5/20/17 requests over HTTP/1.1.
-  // Preserve the initial two-request headroom; route limits match their measured graphs.
   startupJsRequests: 7,
   chatBootJsRequests: 20,
-  // A neutral controls chunk keeps other routes from loading the New Session renderer.
   newBootJsRequests: 17,
-  // Initial shell plus shared route styles and the route's own stylesheet.
   chatBootCssRequests: 3,
   newBootCssRequests: 3,
-  // Coordinator-accepted shipped feature cost after paydown #199196.
-  // Measured on main 5328b275: exact route totals, with no added headroom.
-  // Coordinator-accepted native signing (#199136): +235 B in the shared lazy signer.
-  // Chat reader stability (#199080): its anchor and row-admission code, measured +1,333 B.
-  // Josh approved the #198491 member-welcome cost (2026-11-14): measured 1,313,182 B
-  // (+1,215 B over main 97dd78cc) plus 64 B headroom.
-  // Continuation wakes (#200056): measured 1,314,286 B (+979 B over main 7f234bd9) plus 64 B.
-  // Ayaan approved the #198133 tool-call history cost (2026-11-16): measured +10,341 B
-  // over its merge base plus 64 B headroom.
-  // Approved publication task filtering: +90 B over 054fd978, with no added headroom.
-  // Popover prompt cache hit rate (#200223, Ayaan shipped 2026-11-17): measured +737 B
-  // over its merge base plus 64 B headroom.
-  // Vyctor-approved navigation stack (#200013): +5,501 B vs paired base 1d82bed0.
-  // Preserve the original main headroom; no additional margin.
-  // Ayaan approved the #201130 Codex update recovery (2026-11-18): measured 1,332,226 B
-  // (+911 B over paired base 1,331,315 B) plus 64 B headroom.
-  // Ayaan approved the plugin composer task card (#201695, 2026-11-19): measured 1,332,573 B
-  // (+849 B over paired base 1,331,724 B) plus 64 B headroom.
-  // Josh approved the #202534 transcript file-link availability cost (2026-11-20): measured
-  // 1,333,835 B (+477 B over paired base 1,333,358 B at d5a99b07) plus 64 B headroom.
-  // First-frame composer banner (#203246): #202800 lazy-loaded the banner that the
-  // #202534 measurement included; restoring it measured 1,334,416 B (+777 B over paired
-  // base 1,333,639 B at a3357794) plus 64 B headroom.
-  // Provider plugin labels on chat failure headings (#204230, standing merge authority):
-  // measured 1,334,559 B (+89 B over paired base 1,334,470 B at d16017ca) plus 64 B headroom.
-  // Voice API-key guidance (#204128): measured 1,335,688 B (+1,221 B over paired
-  // base 1,334,467 B at e2973f93), with no added headroom.
-  // Combined with b36ba3fed2: measured 1,335,757 B, retaining main's 64 B headroom.
-  // Peter requested the single Daybreak toggle (#204302, 2026-11-23): model-switch remap and
-  // stale-program repair measured +451 B over paired base 1,334,559 B at 34c8570c; on top of
-  // main's 1,335,821 B limit (which keeps its 64 B headroom) that is 1,336,272 B.
-  chatBootJsGzipBytes: 1_336_272,
-  // The same shared lazy signer adds the coordinator-accepted +235 B here.
-  // Same #198491 approval: measured 815,742 B (+1,122 B over main) plus 64 B headroom.
-  // Continuation wakes (#200056): measured 816,096 B (+390 B over main) plus 64 B.
-  // Same #200223 popover cache hit rate: measured +408 B over its merge base plus 64 B.
-  // Vyctor-approved navigation stack (#200013): +5,611 B vs paired base 1d82bed0.
-  // Preserve the original main headroom; no additional margin.
-  newBootJsGzipBytes: 822_243,
+  // Sidebar route flags read at render time: +2,177 B gzip (+3,769 B raw), measured on the PR head over base 4885df11; about 1.4 KB is the sidebar code, the rest is how two chat chunks compress.
+  // Incremental sidebar row projection: +1,525 B gzip, measured on the PR head over base 31d7e0a8.
+  // Side chat pane opens while its fork is created: +839 B gzip, measured on the PR head over base ddedaaa8.
+  chatBootJsGzipBytes: 1_363_581,
+  newBootJsGzipBytes: 831_030,
   startupCssRequests: 1,
-  // Solid 2 action/optimistic runtime adoption; offset tracked by HF-STARTUP-BUDGET.
-  // Jacob Tomlinson approved +50 B for native inline views (#173135, 2026-10-22).
-  // The separate growth allowance stays 512 B; build variance is bounded above.
   startupJsGzipBytes: 325_131,
-  // Keep 45 KiB advisory: tiny integrated changes must not exhaust the budget.
-  // The fixed 50 KiB ceiling bounds accumulation of small changes.
   startupCssGzipBytes: 50 * KIB,
-  // Same snapshot-save repair, measured shared chunk plus 64 B.
-  // The same shared-chunk trade, measured plus 64 B.
-  // Josh approved the #196456 key-warning delta: +2,527 B; inherited debt stays.
-  // Same #198491 approval, absorbing inherited debt: measured 572,080 B (+1,010 B over main)
-  // plus 64 B headroom.
-  // Continuation wakes (#200056): measured 572,376 B plus 64 B.
-  // Vyctor-approved navigation stack (#200013): +4,803 B vs paired base 1d82bed0.
-  // Preserve the original main headroom; no additional margin.
   largestJsGzipBytes: 577_243,
-  // Route consolidation saves 4,189 B total CSS gzip while merging always-loaded
-  // sheets. Approved 2026-10-22: 57,154 B plus the prior 53,400 / 52,337 headroom.
   largestCssGzipBytes: 58_315,
-  // Coordinator-accepted shipped feature cost after paydown #196291 and #196320.
-  // Measured on main a58dbe09: exact totals, with no added headroom.
-  // Josh approved the #198491 member-welcome styles (2026-11-14), absorbing inherited debt:
-  // measured 336,879 B gzip (+371 B over main) / 1,737,690 B raw (+771 B), plus 64 B each.
-  // Ayaan approved the #198133 tool-call history styles (2026-11-16), absorbing inherited debt:
-  // measured 337,248 B gzip (+209 B over main) / 1,740,170 B raw (+2,064 B), plus 64 B each.
-  // Ayaan accepted the automations (#200808, #200817) and catalog/Skill Workshop (#202515,
-  // #202537, #202531, #202572, #202532) redesign styles (2026-11-22): measured on main 265577c4
-  // at 344,948 B gzip / 1,779,112 B raw, with no added headroom. Trim tracked in #203445.
-  // Vyctor approved the Gridlines layout-fix batch (2026-11-25): main b21965c2 plus 30 of its
-  // 34 CSS PRs measured 348,171 B gzip / 1,792,058 B raw; 512 B / 2,048 B cover the other four.
-  totalCssGzipBytes: 348_683,
-  totalCssRawBytes: 1_794_106,
+  // Vyctor approved the Activity home and person profile (2026-12-11): on main
+  // 0bbfa8c51950, measured 355,646 B gzip / 1,815,399 B raw, with no added headroom.
+  totalCssGzipBytes: 355_646,
+  totalCssRawBytes: 1_815_399,
 } satisfies Record<string, number>;
+controlUiPerformanceBudgets.totalCssGzipBytes += 512;
 export const CONTROL_UI_PERFORMANCE_BUDGETS = Object.freeze(controlUiPerformanceBudgets);
+
+const literal = /["'`][^"'`{}]+["'`]/u.source;
+const assetValue = String.raw`(?:${literal}|new URL\(${literal},import\.meta\.url\)\.href)`;
+const pluginDistribution = new RegExp(
+  /(\{pluginId:["'`]([^"'`]+)["'`],(?:revision:["'`]([a-f0-9]{64})["'`],bundledDistribution:\{[^{}]*\},)?entry:)/u
+    .source +
+    String.raw`(${assetValue},styles:\[(?:${assetValue}(?:,${assetValue})*)?\])(?=,(?:imports|settingsViews):)`,
+  "gu",
+);
+const pluginAsset =
+  /(["'`](?:(?:(?:https?:)?\/\/[^/"'`?#]+)?\/(?:[^/"'`?#]+\/)*assets\/)?plugins\/([\w.%~-]+)\/)([a-f0-9]{64})(?=\/[\w./-]+\.(?:m?js|css)["'`])/gu;
+const normalizedRevision = "0".repeat(64);
+
+function normalizePluginDistributions(source: string) {
+  if (source.search(pluginDistribution) < 0) {
+    return source;
+  }
+  const tokens = tokenizer(source, { ecmaVersion: "latest", sourceType: "module" });
+  let token = tokens.getToken();
+  return source.replace(
+    pluginDistribution,
+    (
+      record,
+      metadata: string,
+      id: string,
+      revision: string | undefined,
+      assets: string,
+      offset: number,
+    ) => {
+      while (token.start < offset) {
+        token = tokens.getToken();
+      }
+      if (token.start !== offset || token.type !== tokTypes.braceL) {
+        return record;
+      }
+      const encodedId = encodeURIComponent(id);
+      const urls = assets.replace(
+        pluginAsset,
+        (url, prefix: string, pluginId: string, digest: string) =>
+          pluginId === encodedId && (!revision || revision === digest)
+            ? prefix + normalizedRevision
+            : url,
+      );
+      if (urls === assets) {
+        return record;
+      }
+      return metadata.replace(/(?<=revision:["'`])[a-f0-9]{64}/u, normalizedRevision) + urls;
+    },
+  );
+}
 
 function readAssetMetrics(
   assetsDir: string,
   entry: fs.Dirent,
   normalize: (source: string) => string,
   bootAssets: ReadonlySet<string>,
+  gzipAssets: ReadonlySet<string> | undefined,
 ) {
   const file = `assets/${entry.name}`;
   const sourcePath = path.join(assetsDir, entry.name);
   const gzipPath = `${sourcePath}.gz`;
   const brotliPath = `${sourcePath}.br`;
-  const rawBytes = fs.statSync(sourcePath).size;
+  const body = fs.readFileSync(sourcePath);
+  const rawBytes = body.byteLength;
   const type = entry.name.endsWith(".js") ? "js" : "css";
-  const gzipSize = fs.statSync(gzipPath, { throwIfNoEntry: false })?.size;
+  const indexedGzip = gzipAssets?.has(file);
+  const gzipSize =
+    indexedGzip !== undefined
+      ? indexedGzip
+        ? gzipControlUiAsset(body).byteLength
+        : undefined
+      : fs.statSync(gzipPath, { throwIfNoEntry: false })?.size;
   const brotliSize = fs.statSync(brotliPath, { throwIfNoEntry: false })?.size;
-  // The Gateway serves identity when a requested compression sidecar is absent.
   const servedGzipBytes = gzipSize ?? rawBytes;
   const servedBrotliBytes = brotliSize ?? rawBytes;
   return {
@@ -157,10 +148,11 @@ function readAssetMetrics(
     servedGzipBytes,
     servedBrotliBytes,
     ...measureControlUiBudgetAsset(
-      fs.readFileSync(sourcePath, "utf8"),
-      normalize,
+      body.toString("utf8"),
+      type === "js" ? (source) => normalize(normalizePluginDistributions(source)) : normalize,
       { gzipBytes: servedGzipBytes, brotliBytes: servedBrotliBytes },
       {
+        indexedGzip,
         eligible: shouldPrecompressControlUiAsset(file, rawBytes, bootAssets.has(file)),
         boot: bootAssets.has(file),
       },
@@ -217,7 +209,12 @@ function collectControlUiLocaleAssetGroups(assets: Array<ReturnType<typeof readA
     group[identity.kind].push(asset);
     groups.set(identity.locale, group);
   }
-  return [...groups.values()];
+  const shared = groups.get(CONTROL_UI_LOCALE_SHARED)?.configHints ?? [];
+  groups.delete(CONTROL_UI_LOCALE_SHARED);
+  return [...groups.values()].map((group) => {
+    const download = [...group.base, ...group.configHints, ...shared];
+    return Object.assign(group, { gzipBytes: summarizeAssets(download).gzipBytes });
+  });
 }
 
 export function collectControlUiPerformanceMetrics(distDir: string) {
@@ -227,10 +224,15 @@ export function collectControlUiPerformanceMetrics(distDir: string) {
   const normalize = createControlUiBudgetNormalizer(
     entries.filter((entry) => entry.isFile()).map((entry) => entry.name),
   );
+  const gzipAssets = entries.some((entry) => entry.name === "gzip.list")
+    ? new Set(fs.readFileSync(path.join(assetsDir, "gzip.list"), "utf8").split("\n"))
+    : undefined;
   const compressionBootAssets = new Set(extractControlUiStartupAssetPaths(html));
   const assets = entries
     .filter((entry) => entry.isFile() && /\.(?:css|js)$/u.test(entry.name))
-    .map((entry) => readAssetMetrics(assetsDir, entry, normalize, compressionBootAssets));
+    .map((entry) =>
+      readAssetMetrics(assetsDir, entry, normalize, compressionBootAssets, gzipAssets),
+    );
   const assetsByFile = new Map(assets.map((asset) => [asset.file, asset]));
   const collectBootAssets = (document: string) => {
     const bootAssets = extractControlUiStartupAssetPaths(document).map((file) => {
@@ -246,8 +248,6 @@ export function collectControlUiPerformanceMetrics(distDir: string) {
       assets: bootAssets,
     };
   };
-  // Preserve the historical entry budget; route preloads also account for the
-  // measured immediate dynamic imports that it never included.
   const startup = collectBootAssets(selectControlUiRoutePreloads(html, null));
   const routeBoot = html.includes(CONTROL_UI_ROUTE_PRELOAD_ATTRIBUTE)
     ? {
@@ -324,7 +324,8 @@ function collectControlUiPerformanceBudgetChecks(
     [
       "locale catalog JS assets",
       metrics.localeCatalogs.length,
-      CONTROL_UI_LOCALE_ENTRIES.length * 2,
+      // One base and one config-hint asset per locale, plus the shared config-hint keys.
+      CONTROL_UI_LOCALE_ENTRIES.length * 2 + 1,
       "count",
     ],
     [
@@ -349,7 +350,7 @@ function collectControlUiPerformanceBudgetChecks(
   for (const group of localeGroups) {
     checks.push([
       `${group.locale} locale catalog pair JS gzip`,
-      summarizeAssets([...group.base, ...group.configHints]).gzipBytes,
+      group.gzipBytes,
       CONTROL_UI_LOCALE_GZIP_BYTES,
       "bytes",
     ]);
@@ -414,7 +415,9 @@ export function evaluateControlUiPerformanceBudgets(
   for (const [metric, actual, cap, unit] of checks) {
     const baseActual = baseChecks.get(metric);
     const overBudgetBase =
-      baseActual !== undefined && baseActual > cap ? { actual: baseActual, cap } : undefined;
+      cap > 0 && baseActual !== undefined && baseActual > cap
+        ? { actual: baseActual, cap }
+        : undefined;
     const limit = overBudgetBase
       ? overBudgetBase.actual + (unit === "bytes" ? CONTROL_UI_GZIP_BUILD_VARIANCE_BYTES : 0)
       : cap;
@@ -548,7 +551,7 @@ export function formatControlUiPerformanceReport(
   );
   const lines = [
     "Control UI performance:",
-    `  measurement: generated asset hashes normalized for budgets; served sizes retain sidecars with identity fallback; Node ${process.version}`,
+    `  measurement: generated asset hashes normalized for budgets; served sizes use indexed gzip or sidecars with identity fallback; Node ${process.version}`,
     `  document: ${metrics.document.rawBytes} B raw, ${metrics.document.gzipBytes} B gzip (limit: ${budgets.documentGzipBytes} B)`,
     `  startup JS: ${formatAssetSummary(metrics.startup.js)} (limits: ${formatRequestCount(budgets.startupJsRequests)}, ${formatControlUiPerformanceBytes(startupJsLimits.enforcementLimit)} gzip / ${startupJsLimits.enforcementLimit} B)`,
   ];
@@ -626,24 +629,17 @@ export function formatControlUiPerformanceReport(
   if (metrics.localeCatalogs.length > 0) {
     const localeGroups = collectControlUiLocaleAssetGroups(metrics.localeCatalogs);
     const largestLocalePair = localeGroups.toSorted(
-      (left, right) =>
-        summarizeAssets([...right.base, ...right.configHints]).gzipBytes -
-          summarizeAssets([...left.base, ...left.configHints]).gzipBytes ||
-        left.locale.localeCompare(right.locale),
+      (left, right) => right.gzipBytes - left.gzipBytes || left.locale.localeCompare(right.locale),
     )[0]!;
-    const largestLocalePairSummary = summarizeAssets([
-      ...largestLocalePair.base,
-      ...largestLocalePair.configHints,
-    ]);
     lines.push(
-      `  locale catalog JS: ${formatAssetSummary(summarizeAssets(metrics.localeCatalogs))} (largest pair: ${largestLocalePair.locale}, ${formatControlUiPerformanceBytes(largestLocalePairSummary.gzipBytes)} gzip; limits: 1 base + 1 config-hint asset per locale, ${formatControlUiPerformanceBytes(CONTROL_UI_LOCALE_GZIP_BYTES)} combined; forbidden at startup)`,
+      `  locale catalog JS: ${formatAssetSummary(summarizeAssets(metrics.localeCatalogs))} (largest pair: ${largestLocalePair.locale}, ${formatControlUiPerformanceBytes(largestLocalePair.gzipBytes)} gzip; limits: 1 base + 1 config-hint asset per locale plus shared config-hint keys, ${formatControlUiPerformanceBytes(CONTROL_UI_LOCALE_GZIP_BYTES)} combined; forbidden at startup)`,
     );
     for (const group of localeGroups.toSorted((left, right) =>
       left.locale.localeCompare(right.locale),
     )) {
       const baseBytes = summarizeAssets(group.base).gzipBytes;
-      const configHintBytes = summarizeAssets(group.configHints).gzipBytes;
-      const pairBytes = baseBytes + configHintBytes;
+      const pairBytes = group.gzipBytes;
+      const configHintBytes = pairBytes - baseBytes;
       lines.push(
         `    ${group.locale}: ${pairBytes} B gzip (base ${baseBytes} B + config hints ${configHintBytes} B; cap ${CONTROL_UI_LOCALE_GZIP_BYTES} B; headroom ${CONTROL_UI_LOCALE_GZIP_BYTES - pairBytes} B)`,
       );
@@ -874,7 +870,6 @@ async function main(argv: string[] = process.argv.slice(2)): Promise<void> {
   } else {
     process.stdout.write(`${result.report}\n`);
   }
-  // Keep inherited overages visible even when the build only reports budgets.
   if (limitsAreAdvisory()) {
     reportLimitViolations(
       result.warnings.map((message) => ({

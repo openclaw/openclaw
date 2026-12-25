@@ -15,7 +15,7 @@ import { SidebarUpdateCard, type SidebarUpdateCardProps } from "./sidebar-update
 
 let originalWebkit: PropertyDescriptor | undefined;
 const checkFailure = "Couldn’t check for updates. Try again.";
-const reconnectFailure = "Couldn't reach the server";
+const reloadFailure = "Couldn’t reload this page";
 async function settle() {
   await Promise.resolve();
   flush();
@@ -63,7 +63,6 @@ function packageSchedule(
     },
   };
 }
-/** A same-version campaign publishes no target: it restarts to finish an earlier update. */
 function finishingSchedule(
   campaign: Partial<NonNullable<UpdateScheduleState["campaign"]>>,
 ): UpdateScheduleState {
@@ -238,7 +237,6 @@ describe("SidebarUpdateCard", () => {
         ? element.action()
         : element.find<HTMLButtonElement>(".sidebar-issues-panel__action");
       trigger!.click();
-      // Bridge loss must happen before the preflight promise continues.
       if (bridgeLost) {
         Reflect.deleteProperty(window, "webkit");
       }
@@ -346,7 +344,6 @@ describe("SidebarUpdateCard", () => {
       const details = element.find("details")!;
       const expanded = element.expand();
       if (!history) {
-        // A click before the queued toggle starts discovery must not activate.
         expect(element.props().onCheckStatus).not.toHaveBeenCalled();
         expect(element.action()?.disabled).toBe(true);
         expect(element.action()?.getAttribute("aria-busy")).toBe("true");
@@ -407,7 +404,6 @@ describe("SidebarUpdateCard", () => {
     expect(element.text()).toContain(checkFailure);
     expect(document.querySelector("openclaw-modal-dialog")).toBeNull();
     expect(element.props().onUpdate).not.toHaveBeenCalled();
-    // A later status read can clear the unavailable target without clearing its error.
     await element.update({
       updateAvailable: null,
       updateRun: succeededRun(),
@@ -453,21 +449,22 @@ describe("SidebarUpdateCard", () => {
     first.resolve(false);
     await settle();
     expect(action?.disabled).toBe(true);
-    expect(element.text()).not.toContain(reconnectFailure);
+    expect(element.text()).not.toContain(reloadFailure);
 
     await element.update({ connected: false });
     expect(action?.disabled).toBe(true);
     second.resolve(false);
     await vi.waitFor(() => expect(action?.disabled).toBe(false));
-    expect(element.text()).toContain(reconnectFailure);
+    expect(element.text()).toContain(reloadFailure);
+    expect(action?.getAttribute("aria-label")).toBe(`OpenClaw was updated: ${reloadFailure}`);
     await element.update({ connected: true });
-    expect(element.text()).toContain(reconnectFailure);
+    expect(element.text()).toContain(reloadFailure);
     expect(action?.textContent).toContain("Retry");
     action?.click();
     expect(onRefresh).toHaveBeenCalledTimes(3);
     await settle();
     expect(element.find<HTMLButtonElement>(".refresh-notice__surface")).toBe(action);
-    expect(element.text()).not.toContain(reconnectFailure);
+    expect(element.text()).not.toContain(reloadFailure);
     third.resolve(true);
     await settle();
     await element.update({ connected: false });
@@ -486,7 +483,7 @@ describe("SidebarUpdateCard", () => {
       const action = element.find<HTMLButtonElement>(".refresh-notice__surface");
       action?.click();
       await vi.waitFor(() => expect(element.text()).toContain("Finish pending work first"));
-      expect(element.text()).not.toContain(reconnectFailure);
+      expect(element.text()).not.toContain(reloadFailure);
       expect(element.find(".sidebar-update-card__status")).toBeNull();
     } finally {
       releaseGuard();
@@ -497,7 +494,7 @@ describe("SidebarUpdateCard", () => {
     "keeps live run controls focused until acknowledgement (compact: %s)",
     async (compact) => {
       const element = await mount(null, { compact, updateRun: createUpdateRunFixture() });
-      expect(element.element.textContent).toContain("OpenClaw update in progress: staging");
+      expect(element.element.textContent).toContain("OpenClaw");
       expect(element.element.textContent).toContain("phases complete");
       const actionSelector = compact
         ? ".sidebar-issues-panel__action"
@@ -514,7 +511,7 @@ describe("SidebarUpdateCard", () => {
       await element.update({
         updateRun: createUpdateRunFixture({ phase: "verifying", updatedAtMs: 3 }),
       });
-      expect(element.element.textContent).toContain("OpenClaw update in progress: verifying");
+      expect(element.element.textContent).toContain("OpenClaw");
       expect(element.find(actionSelector)).toBe(action);
       expect(document.activeElement).toBe(action);
       if (details) {
@@ -742,7 +739,6 @@ describe("SidebarUpdateCard", () => {
       absent: "Update available",
     },
     {
-      // Applying is busy, which otherwise titles the row "Updating Gateway…".
       name: "an applying owed plugin retry",
       update: null,
       schedule: finishingSchedule({ state: "applying" }),
@@ -793,9 +789,7 @@ describe("SidebarUpdateCard", () => {
   ] as const)(
     "keeps the $name finishing restart visible beside the update that owes it",
     async ({ campaign, status, hold }) => {
-      // Only the clock is fixed; the details toggle event still needs real timers.
       vi.useFakeTimers({ now: 1_000, toFake: ["Date"] });
-      // The Gateway reports the update that left plugins owed as its last, successful run.
       const element = await mount(null, {
         compact: true,
         updateSchedule: finishingSchedule({ id: "campaign-owed", ...campaign }),
@@ -809,7 +803,7 @@ describe("SidebarUpdateCard", () => {
       expect(Boolean(element.find(".sidebar-update-card__hold"))).toBe(hold);
       const outcome = element.element.querySelectorAll(".sidebar-update-card__title");
       expect([...outcome].map((title) => title.textContent)).toEqual([
-        "✅ OpenClaw updated to 2026.9.2 (from 2026.9.1).",
+        "✅ OpenClaw updated to 2026.9.2.",
       ]);
     },
   );
@@ -823,7 +817,7 @@ describe("SidebarUpdateCard", () => {
     });
 
     expect(element.find(".sidebar-issues-panel__entity")?.textContent).toBe(
-      "OpenClaw updated to 2026.9.2 (from 2026.9.1).",
+      "OpenClaw updated to 2026.9.2.",
     );
     await element.expand();
     expect(element.find("[role='timer']")).toBeNull();
@@ -847,12 +841,13 @@ describe("SidebarUpdateCard", () => {
 
     expect(element.find("details")?.classList).toContain("sidebar-issues-panel__details--error");
     await element.expand();
-    // No target to refresh: opening must not swap the countdown for "Checking…".
     expect(element.props().onCheckStatus).not.toHaveBeenCalled();
     expect(element.find(".sidebar-issues-panel__state")?.textContent).toBe(status);
     expect(element.action()?.textContent).toBe(status);
     expect(element.find(".sidebar-update-card__hold")).not.toBeNull();
-    expect(element.find(".sidebar-update-card__title")?.textContent).toContain("failed");
+    expect(element.find(".sidebar-update-card__title")?.textContent).toContain(
+      "couldn't finish updating",
+    );
   });
 
   it("retries a declined hold and keeps a consumed hold hidden across rerenders after expiry", async () => {

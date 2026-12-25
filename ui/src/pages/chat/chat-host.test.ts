@@ -19,7 +19,6 @@ it("retires queued and committed fixture effects and rejects late scheduling", a
   const cancelFrame = vi.spyOn(globalThis, "cancelAnimationFrame");
   let queuedCommit: VoidFunction | undefined;
 
-  // Vitest retires fixtures in reverse registration order, before this verification.
   onTestFinished(async () => {
     expect(cleanup).toHaveBeenCalledOnce();
     expect(committedCancel).not.toHaveBeenCalled();

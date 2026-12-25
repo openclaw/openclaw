@@ -38,7 +38,6 @@ export class WorkerSessionToolOutcomeUnknownError extends Error {
   }
 }
 
-/** Retry only the same idempotent operation; callers revalidate authority on each attempt. */
 export async function executeWorkerSessionToolWithReplay<T>(
   execute: (replay: boolean) => Promise<T>,
 ): Promise<T> {
@@ -82,33 +81,8 @@ function fitsWorkerToolResponse(result: WorkerGatewayToolInvokeResult): boolean 
   );
 }
 
-export function boundWorkerMcpRefusal(
-  result: unknown,
-  reason: string,
-): WorkerGatewayToolInvokeResult {
-  const mcpBlockedReason = truncateUtf16Safe(reason, MAX_WORKER_TOOL_ERROR_LENGTH);
+function boundWorkerToolResult(result: unknown): WorkerGatewayToolInvokeResult {
   if (Value.Check(WorkerGatewayToolResultSchema, result)) {
-    const denied = { ...result, mcpBlockedReason };
-    if (fitsWorkerToolResponse(denied)) {
-      return denied;
-    }
-  }
-  // Even a large hook receipt must convey the trusted denial to the guest.
-  return { ...workerSessionToolErrorResult(new Error(mcpBlockedReason)), mcpBlockedReason };
-}
-
-export function boundWorkerToolResult(
-  result: unknown,
-  mcpGuestResult?: unknown,
-): WorkerGatewayToolInvokeResult {
-  if (Value.Check(WorkerGatewayToolResultSchema, result)) {
-    if (mcpGuestResult !== undefined) {
-      const payload = { ...result, mcpGuestResult };
-      if (fitsWorkerToolResponse(payload)) {
-        return payload;
-      }
-    }
-    // A large private snapshot must not hide an otherwise deliverable tool receipt.
     if (fitsWorkerToolResponse(result)) {
       return result;
     }

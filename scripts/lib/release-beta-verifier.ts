@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import {
   linkSync,
   lstatSync,
@@ -25,6 +25,11 @@ import {
 } from "./actions-artifact-archive.mjs";
 import { booleanFlag, parseFlagArgs, stringFlag } from "./arg-utils.mts";
 import { readBoundedResponseText } from "./bounded-response.mjs";
+import {
+  clawHubToolchainIdentity,
+  readClawHubProducerLock,
+  recoveryProducerRef,
+} from "./clawhub-bootstrap-artifact.mjs";
 import { collectPublishableCorePackages } from "./npm-core-release-packages.mjs";
 import { resolveNpmJsonEntries } from "./npm-json-output.mts";
 import { npmRegistryReadbackDeadline } from "./npm-publish-plan.mjs";
@@ -91,7 +96,6 @@ const CLAWHUB_BOOTSTRAP_READBACK_ARCHIVE_MAX_BYTES = 2 * 1024 * 1024;
 const COMMIT_SHA_PATTERN = /^[a-f0-9]{40}$/u;
 const SHA256_PATTERN = /^[a-f0-9]{64}$/u;
 const POSITIVE_INTEGER_PATTERN = /^[1-9][0-9]*$/u;
-const SHA512_INTEGRITY_PATTERN = /^sha512-[A-Za-z0-9+/]+={0,2}$/u;
 const TRUSTED_TOOLING_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const RELEASE_COMMAND_TIMEOUT_MS = 120_000;
 const RELEASE_COMMAND_MAX_BUFFER_BYTES = 4 * 1024 * 1024;
@@ -114,7 +118,6 @@ function diagnosticFailure(
 ): z.infer<typeof diagnosticError> {
   const code = isJsonRecord(error) ? error.code : undefined;
   const status = isJsonRecord(error) ? error.status : undefined;
-  // Classify locally, but never retain command text, URLs, stderr, or stack traces.
   const message = error instanceof Error ? error.message : "";
   const failureClass =
     stage === "evidence" || stage === "binding"
@@ -155,9 +158,7 @@ class PostpublishDiagnostics {
       toolingSha = runReleaseVerifierCommand("git", ["rev-parse", "HEAD"], {
         cwd: TRUSTED_TOOLING_ROOT,
       });
-    } catch {
-      // A diagnostic never substitutes a supplied workflow SHA for unread tooling.
-    }
+    } catch {}
     const env = process.env;
     const emptyStage = (): z.infer<typeof diagnosticStage> => ({
       state: "unattempted",
@@ -372,7 +373,6 @@ class PostpublishDiagnostics {
     this.packageName = undefined;
     this.data.currentStage = stage;
     this.data.stages[stage].state = "started";
-    // Collecting later observations must not erase an already observed failure.
     if (
       !["evidence", "binding", "assets"].includes(stage) &&
       this.data.verification !== "failure"
@@ -454,8 +454,6 @@ class PostpublishDiagnostics {
   }
 }
 
-// Called only by the existing publish helper. This records local observations;
-// it cannot invoke a registry, GitHub mutation, retry, or publication command.
 function recordReleasePublishDiagnostics(event: string): void {
   try {
     const env = process.env;
@@ -503,7 +501,6 @@ function recordReleasePublishDiagnostics(event: string): void {
         diagnosticValue(diagnosticOutcome, env.PUBLISH_JOB_STATUS) ?? "unknown";
       const stage = diagnostic.data.currentStage;
       if (stage && diagnostic.data.stages[stage].state === "started") {
-        // A failed parent cannot prove a registry check or publication failed.
         if (
           (stage === "binding" || stage === "assets") &&
           diagnostic.data.stepOutcomes.completion === "failure"
@@ -530,31 +527,6 @@ function requireString(value: unknown, label: string): string {
     throw new Error(`${label} is missing.`);
   }
   return stringValue;
-}
-
-function readTrustedClawHubToolchainIdentity() {
-  const lockPath = resolve(TRUSTED_TOOLING_ROOT, ".github/release/clawhub-cli/package-lock.json");
-  const lockBytes = readFileSync(lockPath);
-  const lock = parseJson(lockBytes.toString("utf8"), "trusted ClawHub CLI package-lock.json");
-  if (!isJsonRecord(lock) || !isJsonRecord(lock.packages)) {
-    throw new Error("Trusted ClawHub CLI package-lock.json is invalid.");
-  }
-  const clawhub = lock.packages["node_modules/clawhub"];
-  if (!isJsonRecord(clawhub)) {
-    throw new Error("Trusted ClawHub CLI package-lock.json is missing clawhub.");
-  }
-  const clawhubToolchainIntegrity = requireString(
-    clawhub.integrity,
-    "trusted ClawHub CLI integrity",
-  );
-  if (!SHA512_INTEGRITY_PATTERN.test(clawhubToolchainIntegrity)) {
-    throw new Error("Trusted ClawHub CLI integrity is invalid.");
-  }
-  return {
-    clawhubToolchainIntegrity,
-    clawhubToolchainSha256: createHash("sha256").update(lockBytes).digest("hex"),
-    clawhubToolchainVersion: requireString(clawhub.version, "trusted ClawHub CLI version"),
-  };
 }
 
 export function runReleaseVerifierCommand(
@@ -856,8 +828,6 @@ export async function fetchJsonWithRetry(
     await cancelResponseBody(reply);
     throw new Error(`${url} returned HTTP ${reply.status}. Retry readback, not publication.`);
   }
-  // Parsing belongs after transport recovery: a complete invalid document is
-  // terminal, not a reason to repeat publication or hide unaccepted evidence.
   return parseJson(text ?? "", url);
 }
 
@@ -887,7 +857,6 @@ async function readNpmBetaFloorError(
   if (!isJsonRecord(tags)) {
     throw new Error(`${packageName}: npm dist-tags returned an unsupported JSON shape.`);
   }
-  // A package published only to beta has no stable floor yet.
   if (tags.latest === undefined) {
     return undefined;
   }
@@ -1083,7 +1052,6 @@ function verifyWorkflowRun(params: {
   });
   const blockingFailedJobs = failedJobs.filter((job) => {
     const jobConclusion = normalizeOptionalString(job.conclusion);
-    // Job-level continue-on-error preserves raw failure conclusions in the API.
     if (
       workflowName === "OpenClaw NPM Release" &&
       job.name === "Notify Windows of published Gateway packages" &&
@@ -1192,7 +1160,7 @@ function requireStringArray(value: unknown, label: string): string[] {
 
 function requireArtifactWorkflowRun(
   artifact: JsonRecord,
-  params: { label: string; runId: string; headSha: string },
+  params: { label: string; runId: string; headSha: string; recoveryApproval?: string },
 ): void {
   if (artifact.expired !== false) {
     throw new Error(`${params.label} is expired or missing its immutable state.`);
@@ -1211,7 +1179,10 @@ function requireArtifactWorkflowRun(
   ) {
     throw new Error(`${params.label} belongs to a different workflow head SHA.`);
   }
-  if (requireString(workflowRun.head_branch, `${params.label} workflow head branch`) !== "main") {
+  const branch = requireString(workflowRun.head_branch, `${params.label} workflow head branch`);
+  if (params.recoveryApproval) {
+    recoveryProducerRef(branch, params.headSha, params.recoveryApproval);
+  } else if (branch !== "main") {
     throw new Error(`${params.label} was not produced by trusted main.`);
   }
 }
@@ -1224,7 +1195,12 @@ function requireClawHubBootstrapRunBinding(run: unknown, expectedRunId: string) 
   if (String(runId) !== expectedRunId) {
     throw new Error(`Plugin ClawHub New run id is ${runId}, expected ${expectedRunId}.`);
   }
-  if (run.name !== "Plugin ClawHub New") {
+  const recovery =
+    typeof run.display_title === "string" &&
+    /^plugin-clawhub-new\.yml \[v[0-9.-]+(?:beta\.[0-9]+)?\] readback=[1-9][0-9]*\/1 parent=[1-9][0-9]*\/[1-9][0-9]*$/u.test(
+      run.display_title,
+    );
+  if (run.name !== "Plugin ClawHub New" && !(recovery && run.name === run.display_title)) {
     throw new Error("Plugin ClawHub New run has an unexpected workflow name.");
   }
   if (run.event !== "workflow_dispatch") {
@@ -1250,6 +1226,7 @@ function requireClawHubBootstrapRunBinding(run: unknown, expectedRunId: string) 
     run,
     runAttempt,
     runId,
+    recovery,
     terminalRunAttempt: String(runAttempt),
     workflowPath,
   };
@@ -1359,6 +1336,7 @@ export function validateClawHubBootstrapEvidence(params: {
   readbackArtifact: unknown;
   readbackArchiveSha256: string;
   packageArtifact: unknown;
+  readProducerLock?: (sha: string) => Buffer;
   evidence: unknown;
 }) {
   const runBinding = requireClawHubBootstrapRunBinding(params.run, params.runId);
@@ -1383,7 +1361,10 @@ export function validateClawHubBootstrapEvidence(params: {
   if (!isJsonRecord(params.evidence)) {
     throw new Error("Plugin ClawHub New readback evidence is invalid.");
   }
-  if (params.evidence.schemaVersion !== 2 || params.evidence.verificationMode !== "postpublish") {
+  if (
+    params.evidence.schemaVersion !== (runBinding.recovery ? 3 : 2) ||
+    params.evidence.verificationMode !== "postpublish"
+  ) {
     throw new Error("Plugin ClawHub New readback evidence schema or mode is invalid.");
   }
   if (params.evidence.repository !== params.repo) {
@@ -1418,13 +1399,34 @@ export function validateClawHubBootstrapEvidence(params: {
   if (BigInt(producerRunAttempt) > BigInt(terminalRunAttempt)) {
     throw new Error("Plugin ClawHub New producer attempt is newer than its terminal attempt.");
   }
-  const expectedToolchain = readTrustedClawHubToolchainIdentity();
-  for (const [key, expected] of Object.entries(expectedToolchain)) {
-    if (params.evidence[key] !== expected) {
-      throw new Error(`Plugin ClawHub New ${key} mismatch.`);
+  let producerRunId = runId;
+  let producerWorkflowSha = headSha;
+  let recovery;
+  if (runBinding.recovery) {
+    producerRunId = requirePositiveIntegerString(
+      params.evidence.producerRunId,
+      "bootstrap producer run id",
+    );
+    producerWorkflowSha = requireCommitSha(
+      params.evidence.producerWorkflowSha,
+      "bootstrap producer workflow SHA",
+    );
+    const parent = requireString(params.evidence.parent, "bootstrap approval parent");
+    const approvedWorkflowSha = requireCommitSha(
+      params.evidence.approvedWorkflowSha,
+      "approved bootstrap workflow SHA",
+    );
+    if (
+      producerRunId === runId ||
+      producerRunAttempt !== "1" ||
+      terminalRunAttempt !== "1" ||
+      runBinding.run.display_title !==
+        `plugin-clawhub-new.yml [v${params.expectedVersion}] readback=${producerRunId}/1 parent=${parent}`
+    ) {
+      throw new Error("Plugin ClawHub New recovery tuple mismatch.");
     }
+    recovery = { producerRunId, producerWorkflowSha, parent, approvedWorkflowSha };
   }
-
   const expectedPackages = [...new Set(params.expectedPackages)].toSorted(compareCodeUnits);
   if (expectedPackages.length === 0) {
     throw new Error("Plugin ClawHub New expected package set is empty.");
@@ -1480,9 +1482,22 @@ export function validateClawHubBootstrapEvidence(params: {
   }
   requireArtifactWorkflowRun(params.packageArtifact, {
     label: "Plugin ClawHub New package artifact",
-    runId,
-    headSha,
+    runId: producerRunId,
+    headSha: producerWorkflowSha,
+    recoveryApproval: recovery?.approvedWorkflowSha,
   });
+  const expectedToolchain = clawHubToolchainIdentity(
+    recovery
+      ? (params.readProducerLock ?? readClawHubProducerLock)(producerWorkflowSha)
+      : readFileSync(
+          resolve(TRUSTED_TOOLING_ROOT, ".github/release/clawhub-cli/package-lock.json"),
+        ),
+  );
+  for (const [key, expected] of Object.entries(expectedToolchain)) {
+    if (params.evidence[key] !== expected) {
+      throw new Error(`Plugin ClawHub New ${key} mismatch.`);
+    }
+  }
   const packageArtifactDigest = requireArtifactDigest(
     params.packageArtifact.digest,
     "Plugin ClawHub New package artifact digest",
@@ -1496,7 +1511,7 @@ export function validateClawHubBootstrapEvidence(params: {
   ) {
     throw new Error("Plugin ClawHub New package artifact digest mismatch.");
   }
-  const expectedPackageArtifactName = `clawhub-bootstrap-${params.releaseSha.slice(0, 12)}-${runId}-${producerRunAttempt}`;
+  const expectedPackageArtifactName = `clawhub-bootstrap-${params.releaseSha.slice(0, 12)}-${producerRunId}-${producerRunAttempt}`;
   if (params.packageArtifact.name !== expectedPackageArtifactName) {
     throw new Error(
       "Plugin ClawHub New package artifact name does not bind the target and attempt.",
@@ -1526,6 +1541,7 @@ export function validateClawHubBootstrapEvidence(params: {
       packageArtifactId,
       packageArtifactDigest,
       packageCount: expectedPackages.length,
+      ...recovery,
       ...expectedToolchain,
     },
   };
@@ -1775,7 +1791,6 @@ export async function verifyBetaRelease(
     const openclawNpm = await verifyNpmPackage("openclaw", args.version, args.distTag);
     diagnostic.observeNpmPublication({ stage: "coreNpm" });
     const corePackages = collectPublishableCorePackages(rootDir);
-    // Core versions can be reused without retagging; only enforce their beta floor.
     for (const name of ["openclaw", ...corePackages.map((pkg) => pkg.name)]) {
       const error = await readNpmBetaFloorError(name, args.version);
       if (error !== undefined) {
@@ -1816,8 +1831,6 @@ export async function verifyBetaRelease(
     for (const plugin of npmPlugins) {
       diagnostic.package("pluginNpm", plugin.packageName, "started");
       let deferredAuth = false;
-      // Full publication owns tarball readback, including prior-parent publishes.
-      // Only standalone health checks retain metadata verification.
       if (options.pluginNpmReadback) {
         const readback = await options.pluginNpmReadback.verify(
           plugin.packageName,
@@ -1848,7 +1861,6 @@ export async function verifyBetaRelease(
     }
     const firstBetaFloorError = betaFloorErrors[0];
     if (firstBetaFloorError) {
-      // The final catch must not overwrite the last healthy package or stage.
       betaFloorFailureScope = firstBetaFloorError.scope;
       throw createNpmBetaFloorError(betaFloorErrors.map(({ message }) => message));
     }

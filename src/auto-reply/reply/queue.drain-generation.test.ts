@@ -62,7 +62,7 @@ describe.each(["followup", "collect"] as const)("queued %s", (mode) => {
         expect(finishCorrelation).toHaveBeenCalledTimes(custody === "unadopted" ? 1 : 0);
         expect(getExistingFollowupQueue(key)).toBeUndefined();
       } finally {
-        clearFollowupQueue(key);
+        clearFollowupQueue(key, "reset");
       }
     },
   );
@@ -119,7 +119,6 @@ describe.each(["followup", "collect"] as const)("queued %s", (mode) => {
           expect(enqueueFollowupRun(key, queued, { mode, debounceMs: 0, cap: 50 })).toBe(true);
           scheduleFollowupDrain(key, async (run) => {
             attempts += 1;
-            // Bound the broken implementation instead of letting its retry loop starve the test.
             if (attempts > (generic ? 20 : 1) && !settled) {
               return;
             }
@@ -170,7 +169,7 @@ describe.each(["followup", "collect"] as const)("queued %s", (mode) => {
       await vi.advanceTimersByTimeAsync(250);
       if (outcome === "shutdown") {
         expect(claim?.released).toBe(true);
-        clearFollowupQueue(key);
+        clearFollowupQueue(key, "reset");
         await vi.advanceTimersByTimeAsync(0);
       }
       await queued.controllerInput!.settlement.promise;
@@ -183,7 +182,7 @@ describe.each(["followup", "collect"] as const)("queued %s", (mode) => {
       expect(getExistingFollowupQueue(key)).toBeUndefined();
     } finally {
       release?.();
-      clearFollowupQueue(key);
+      clearFollowupQueue(key, "reset");
       await predecessor.dispose();
       restoreActivePluginRegistrySnapshot(original);
     }

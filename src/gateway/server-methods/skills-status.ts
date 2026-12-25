@@ -6,6 +6,7 @@ import {
 import type { SkillLibrarySelection } from "../../../packages/gateway-protocol/src/schema/skill-library.js";
 import { tryResolveAmbientOwnerAgentId } from "../../agents/agent-scope-config.js";
 import { resolveNodeExecEligibilityAsync } from "../../agents/exec-defaults.js";
+import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { prepareWorkspaceSkillStatus } from "../../skills/discovery/status.js";
 import { ensureSkillsWatcher, refreshSkillsDiscovery } from "../../skills/runtime/refresh.js";
 import { prepareRemoteSkillConnections } from "../../skills/runtime/remote-skills.js";
@@ -23,8 +24,6 @@ export async function buildRemoteAwareWorkspaceSkillStatus(
   skillCardKey?: string,
 ) {
   await prepareRemoteSkillConnections();
-  // Remote skill availability depends on the agent's executable-node surface,
-  // not only the workspace contents, so status reports include live eligibility.
   const nodeSkills = await resolveNodeExecEligibilityAsync({
     cfg: resolved.cfg,
     agentId: resolved.agentId,
@@ -45,8 +44,11 @@ export const handleSkillsStatus = defineValidatedGatewayHandler(
   "skills.status",
   validateSkillsStatusParams,
   async ({ params, respond, context, client, signal }) => {
-    const agentId = params.agentId ?? tryResolveAmbientOwnerAgentId(context.getRuntimeConfig());
-    const resolved = resolveSkillsAgentWorkspace({ ...params, agentId }, context);
+    const agentId =
+      params.agentId ??
+      parseAgentSessionKey(params.sessionKey)?.agentId ??
+      tryResolveAmbientOwnerAgentId(context.getRuntimeConfig());
+    const resolved = resolveSkillsAgentWorkspace({ agentId }, context);
     if (!resolved.ok) {
       respond(false, undefined, resolved.error);
       return;
@@ -74,7 +76,9 @@ export const handleSkillsStatus = defineValidatedGatewayHandler(
           resolved,
           entry?.skillLibrarySelections,
         );
-        return report;
+        return params.projection === "names"
+          ? { skills: report.skills.map(({ name }) => ({ name })) }
+          : report;
       },
     );
   },

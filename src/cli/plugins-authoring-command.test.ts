@@ -5,6 +5,7 @@ import path from "node:path";
 import { parseProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { Type } from "typebox";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { parse as parseYaml } from "yaml";
 import { publicPluginSdkSubpaths } from "../../scripts/lib/plugin-sdk-entries.mjs";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { defineToolPlugin, getToolPluginMetadata } from "../plugin-sdk/tool-plugin.js";
@@ -13,6 +14,7 @@ import { withEnvAsync } from "../test-utils/env.js";
 import { VERSION } from "../version.js";
 import { writeFixtureJsonSync } from "./cli-fixtures.test-support.js";
 import {
+  collectPluginsValidationResult,
   loadToolPlugin,
   runPluginsBuildCommand,
   runPluginsInitCommand,
@@ -23,6 +25,7 @@ import {
   buildToolPluginPackageManifest,
   validateToolPluginProject,
 } from "./plugins-authoring-metadata.js";
+import { runPluginsPackCommand } from "./plugins-feature-artifact.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.restoreAllMocks());
@@ -119,13 +122,15 @@ describe("plugin authoring commands", () => {
       id: "old-id",
       name: "Old name",
       uiHints: { apiKey: { secret: true } },
+      mcpServers: { notebook: { command: "node", args: ["server.js"] } },
       contracts: {
         tools: ["stale_tool"],
         agentToolResultMiddleware: ["existing-middleware"],
       },
       toolMetadata: {
         demo_optional_echo: structuredClone(signals),
-        stale_tool: { optional: true },
+        stale_tool: { optional: true, loading: "always" },
+        search: { loading: "always" },
       },
     };
 
@@ -145,9 +150,35 @@ describe("plugin authoring commands", () => {
       },
       toolMetadata: {
         demo_optional_echo: { optional: true, ...signals },
+        search: { loading: "always" },
       },
     });
     expect((manifest.toolMetadata as Record<string, unknown>).stale_tool).toBeUndefined();
+    expect(
+      validateToolPluginProject({
+        metadata,
+        entry: "./src/index.ts",
+        manifest,
+        packageManifest: { version: "1.2.3", openclaw: { extensions: ["./src/index.ts"] } },
+      }),
+    ).toEqual([]);
+  });
+
+  it("keeps the authored contracts.tools order and appends new tools", () => {
+    const demo = createDemoMetadata();
+    const metadata = {
+      ...demo,
+      tools: ["a_tool", "b_tool", "c_tool"].map((name) =>
+        Object.assign({}, demo.tools[0], { name }),
+      ),
+    };
+    const manifest = buildToolPluginManifest({
+      metadata,
+      packageManifest: { version: "1.2.3" },
+      existingManifest: { contracts: { tools: ["c_tool", "stale_tool", "a_tool"] } },
+    });
+
+    expect(manifest.contracts).toEqual({ tools: ["c_tool", "a_tool", "b_tool"] });
     expect(
       validateToolPluginProject({
         metadata,
@@ -283,7 +314,9 @@ describe("plugin authoring commands", () => {
       controlUi: {
         entry: "dist/control-ui/authored/index.js",
         activation: "settings-only",
-        settingsViews: [{ section: "channels", panel: "detail", channelId: "custom" }],
+        settingsViews: [
+          { section: "channels", panel: "detail", channelId: "custom", settings: {} },
+        ],
       },
     });
     await runPluginsBuildCommand({ root: rootDir, entry: entryPath });
@@ -687,7 +720,10 @@ describe("plugin authoring commands", () => {
     await expect(runPluginsInitCommand("Invalid_ID", opts)).rejects.toThrow("Feature plugin ids");
     expect(fs.existsSync(projectDir)).toBe(false);
     await runPluginsInitCommand("valid-feature", opts);
-    expect(readJson(projectDir, "openclaw.plugin.json").id).toBe("valid-feature");
+    expect(readJson(projectDir, "openclaw.plugin.json")).toMatchObject({
+      id: "valid-feature",
+      reload: { turnHandover: true },
+    });
   });
 
   it("finishes init with an absolute directory after the launch directory is removed", async () => {
@@ -700,6 +736,7 @@ describe("plugin authoring commands", () => {
 
     await runPluginsInitCommand("@acme/demo", { directory: projectDir });
     expect(readJson(projectDir, "package.json").name).toBe("@acme/openclaw-plugin-demo");
+    expect(readJson(projectDir, "openclaw.plugin.json").reload).toEqual({ turnHandover: true });
     expect(log).toHaveBeenCalledWith(`Created ${projectDir}`);
   });
 
@@ -748,6 +785,7 @@ describe("plugin authoring commands", () => {
       name: "Plugin Init Test",
       version: "0.1.0",
       providers: ["acme-plugin-init-test"],
+      reload: { turnHandover: true },
       setup: {
         providers: [{ id: "acme-plugin-init-test", envVars: ["ACME_PLUGIN_INIT_TEST_API_KEY"] }],
       },
@@ -771,13 +809,126 @@ describe("plugin authoring commands", () => {
     expect(readme).toContain("npm exec clawhub -- login");
     expect(readme).toContain("npm exec clawhub -- package publish .");
     expect(readme).toContain("npm exec clawhub -- package trusted-publisher set");
-
-    const workflow = readText(projectDir, ".github/workflows/clawhub-publish.yml");
-    expect(workflow).not.toContain("release:");
-    expect(workflow).not.toContain("secrets: inherit");
-    expect(workflow).toContain("workflow_dispatch:");
-    expect(workflow).toContain(
-      "openclaw/clawhub/.github/workflows/package-publish.yml@9d49df109d4ad3dc8a6ecf05d26b39f46d294721",
-    );
   });
+
+  it.each(["tool", "provider", "feature"])(
+    "prepares %s for ClawHub validation and publishing",
+    async (type) => {
+      const projectDir = path.join(tempDirs.make("openclaw-init-"), "demo");
+      const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+      await runPluginsInitCommand("demo", { directory: projectDir, type });
+      expect(log).toHaveBeenCalledTimes(1);
+      const pkg = readJson(projectDir, "package.json");
+      expect(pkg.files).toContain("assets/icon.png");
+      expect(pkg.devDependencies.clawhub).toBeTruthy();
+      expect(pkg.scripts.validate).toContain(
+        "clawhub package validate . --out .clawhub-validation",
+      );
+      if (type === "tool") {
+        expect(pkg.scripts.validate).toContain("npm run plugin:validate");
+        expect(pkg.scripts["plugin:validate"]).toContain(
+          "openclaw plugins validate --entry ./dist/index.js",
+        );
+      } else if (type === "feature") {
+        expect(pkg.scripts.validate).toContain("npm run build && openclaw plugins validate --json");
+        expect(readText(projectDir, "src/styles.d.ts")).toContain('declare module "*.css"');
+      }
+      const readme = readText(projectDir, "README.md");
+      for (const text of [
+        "assets/icon.png",
+        "512 KiB",
+        "npm run validate",
+        "npm pack",
+        "tar -tf",
+      ]) {
+        expect(readme).toContain(text);
+      }
+      const workflow = parseYaml(readText(projectDir, ".github/workflows/clawhub-publish.yml"));
+      expect(Object.keys(workflow.on)).toEqual(["workflow_dispatch"]);
+      expect(workflow.on.workflow_dispatch.inputs.dry_run).toMatchObject({
+        type: "boolean",
+        default: true,
+      });
+      const { pack, publish } = workflow.jobs;
+      expect(pack.permissions).toEqual({ contents: "read" });
+      expect(pack.steps).toContainEqual(expect.objectContaining({ run: "npm run build" }));
+      expect(pack.steps.at(-1).with.path).toBe("${{ runner.temp }}/plugin-package/*.tgz");
+      expect(pack.steps.at(-1).with.name).toBe("plugin-package");
+      expect(publish.uses).toMatch(
+        /^openclaw\/clawhub\/\.github\/workflows\/package-publish\.yml@[0-9a-f]{40}$/u,
+      );
+      expect(publish.needs).toBe("pack");
+      expect(publish.permissions).toEqual({
+        actions: "read",
+        contents: "read",
+        "id-token": "write",
+      });
+      expect(publish.secrets).toBeUndefined();
+      expect(publish.with).toEqual({
+        dry_run: "${{ inputs.dry_run }}",
+        package_artifact_name: pack.steps.at(-1).with.name,
+      });
+    },
+  );
+
+  it.each([
+    {
+      id: "native-channel",
+      manifest: { channels: ["native-channel"] },
+      source:
+        'export default { id: "native-channel", register(api) { new WeakSet().add(api); globalThis.__nativeRegistered = true; } };\n',
+    },
+    {
+      id: "native-memory",
+      manifest: { kind: "memory" },
+      source:
+        "export default function register(api) { new WeakSet().add(api); globalThis.__nativeRegistered = true; }\n",
+    },
+  ])(
+    "validates and packs native $id entries without registering",
+    async ({ id, manifest, source }) => {
+      const rootDir = tempDirs.make(`openclaw-${id}-`);
+      fs.mkdirSync(path.join(rootDir, "dist"));
+      fs.mkdirSync(path.join(rootDir, "node_modules"));
+      fs.symlinkSync(
+        path.resolve("node_modules/esbuild"),
+        path.join(rootDir, "node_modules/esbuild"),
+        "dir",
+      );
+      writeJsonFile(path.join(rootDir, "package.json"), {
+        name: id,
+        version: "1.0.0",
+        type: "module",
+        openclaw: { extensions: ["./dist/index.js"] },
+      });
+      writeJsonFile(path.join(rootDir, "openclaw.plugin.json"), {
+        id,
+        configSchema: { type: "object", additionalProperties: false, properties: {} },
+        ...manifest,
+      });
+      fs.writeFileSync(path.join(rootDir, "dist/index.js"), source);
+
+      expect(await collectPluginsValidationResult({ root: rootDir })).toEqual({
+        valid: true,
+        pluginId: id,
+        errors: [],
+      });
+      const out = path.join(tempDirs.make(`openclaw-${id}-out-`), `${id}.tgz`);
+      const writeJson = silenceRuntime("writeJson");
+      await runPluginsPackCommand({ root: rootDir, out, json: true });
+      expect(writeJson).toHaveBeenCalledWith(expect.objectContaining({ pluginId: id, path: out }));
+      expect(Reflect.get(globalThis, "__nativeRegistered")).toBeUndefined();
+
+      writeJsonFile(path.join(rootDir, "openclaw.plugin.json"), {
+        id: "renamed",
+        configSchema: { type: "object", additionalProperties: false, properties: {} },
+        ...manifest,
+      });
+      expect((await collectPluginsValidationResult({ root: rootDir })).errors).toEqual(
+        id === "native-channel"
+          ? ["openclaw.plugin.json id (renamed) must match entry id (native-channel)"]
+          : [],
+      );
+    },
+  );
 });

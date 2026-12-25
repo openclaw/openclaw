@@ -61,7 +61,6 @@ function normalizeLineConversationId(raw?: string | null): string | null {
 
 function normalizeLineDirectoryId(entry: string, kind: "direct" | "group"): string | null {
   const id = normalizeLineMessagingTarget(entry);
-  // Authorization symbols are not sendable addresses; reuse the outbound classifier.
   return id && inferLineTargetChatType(id) === kind ? id : null;
 }
 
@@ -174,7 +173,6 @@ export const linePlugin: LineChannelPlugin = createChatChannelPlugin({
     heartbeat: {
       sendTyping: async ({ cfg, to, accountId }) => {
         const chatId = normalizeLineMessagingTarget(to);
-        // LINE's loading indicator accepts user IDs only; group and room requests fail.
         if (!chatId || inferLineTargetChatType(chatId) !== "direct") {
           return;
         }
@@ -211,7 +209,6 @@ export const linePlugin: LineChannelPlugin = createChatChannelPlugin({
       defaultTopLevelPlacement: "current",
     },
     agentPrompt: {
-      // LINE always renders native buttons; it has no capability opt-in setting.
       messageToolCapabilities: () => ["inlineButtons"],
       messageToolHints: () => [
         "",

@@ -144,8 +144,6 @@ exec "$REAL_NODE" "$@"
     true,
   );
 
-  // Execute the actual container program. Only container /tmp paths are mapped
-  // into this test's directory; the shared consent/timeout/registry helpers run unchanged.
   const runner = readFileSync(runnerPath, "utf8");
   const containerScript = runner.match(/<<'EOF'; then\n([\s\S]*?)\nEOF\n/u)?.[1];
   if (!containerScript) {
@@ -331,7 +329,6 @@ it("uses its own mock listener when the former fixed port is occupied", async ()
   try {
     await new Promise<void>((resolve, reject) => {
       blocker.once("error", (error: NodeJS.ErrnoException) => {
-        // Another listener already establishes the occupied-port precondition.
         if (error.code === "EADDRINUSE") {
           resolve();
         } else {

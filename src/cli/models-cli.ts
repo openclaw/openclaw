@@ -1,10 +1,12 @@
 import { randomUUID } from "node:crypto";
 import type { Command } from "commander";
+import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
 import type { ModelsAuthSetApiKeyResult } from "../../packages/gateway-protocol/src/schema/models-auth.js";
 import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-capabilities.js";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import type { ModelsAccountsOptions } from "../commands/models/accounts.js";
 import { inheritOptionFromParent } from "./command-options.js";
+import { throwExpectedCliError } from "./expected-cli-error.js";
 import { formatDocsHelp } from "./help-format.js";
 import { runWithLocalStateOwner } from "./local-state-owner.js";
 import { isModelsStatusJsonOutput } from "./models-output-mode.js";
@@ -37,7 +39,6 @@ async function withModelsRuntime(
   return runtime.runModelsCommand(() => action(runtime));
 }
 
-// Ownership is selected before loading any mutation-capable auth runtime.
 export function runAuthModelCommand<T extends object>(
   command: Command,
   options: (agent: string | undefined) => T,
@@ -60,7 +61,6 @@ export function runAuthModelCommand<T extends object>(
       await runWithLocalStateOwner({
         method: "models.authLogin",
         params: async (signal) => {
-          // Load the plugin registry only after choosing the Gateway owner, not during CLI help.
           const { readGatewayLoginParams } =
             await import("../commands/models/auth-login-gateway.js");
           return readGatewayLoginParams(
@@ -80,6 +80,10 @@ export function runAuthModelCommand<T extends object>(
         target: "system/agent provider sign-in",
         requireLocalBackendSharedAuth: true,
         requiredCapabilities: [GATEWAY_SERVER_CAPS.MODELS_AUTH_LOGIN_OWNER],
+        clientCaps:
+          process.stdin.isTTY && process.stderr.isTTY
+            ? [GATEWAY_CLIENT_CAPS.OPTIONAL_AUTH_ACCOUNT_NAME]
+            : undefined,
         timeoutMs: 25 * 60_000,
         onForeignOwner: unsupported.length
           ? async () => {
@@ -89,7 +93,6 @@ export function runAuthModelCommand<T extends object>(
             }
           : undefined,
         onGatewayResponse: async (request, signal) => {
-          // Terminal auth runtime belongs to the accepted Gateway wizard, not CLI registration.
           const { runGatewayLoginWizard } =
             await import("../commands/models/auth-login-gateway.js");
           await runGatewayLoginWizard(request, sessionId, signal, defaultRuntime);
@@ -111,33 +114,64 @@ export function runAuthModelCommand<T extends object>(
       return;
     }
     const pasteApiKey = command.name() === "paste-api-key";
-    const { provider, profileId } = command.opts<{ provider?: string; profileId?: string }>();
+    const listProfiles = command.name() === "list";
+    const orderGet = command.name() === "get" && command.parent?.name() === "order";
+    const json = "json" in opts && opts.json === true;
+    const { provider, profileId } = command.opts<{
+      provider?: string;
+      profileId?: string;
+    }>();
+    const requestedProfileId = profileId?.trim() || undefined;
     const result = await runWithLocalStateOwner<ModelsAuthSetApiKeyResult | void>({
-      method: pasteApiKey ? "models.authSetApiKey" : "models.auth",
+      method: pasteApiKey
+        ? "models.authSetApiKey"
+        : listProfiles || orderGet
+          ? "models.authStatus"
+          : "models.auth",
       params: pasteApiKey
         ? async (signal) => {
-            // Read-only input collection stays behind Gateway owner selection.
             const { readGatewayApiKeyParams } = await import("../commands/models/auth-gateway.js");
-            return readGatewayApiKeyParams({ provider, agent }, signal);
+            return readGatewayApiKeyParams(
+              { provider, agent, profileId: requestedProfileId },
+              signal,
+            );
           }
         : {},
       target:
         command.name() === "paste-token"
           ? "token credentials (models.authSetApiKey cannot store token types or --expires-in)"
           : "system/agent credentials",
-      requireLocalBackendSharedAuth: pasteApiKey,
+      requireLocalBackendSharedAuth: pasteApiKey || listProfiles || orderGet,
       requiredCapabilities: pasteApiKey
-        ? [GATEWAY_SERVER_CAPS.MODELS_AUTH_SET_API_KEY_OWNER]
+        ? [
+            GATEWAY_SERVER_CAPS.MODELS_AUTH_SET_API_KEY_OWNER,
+            ...(requestedProfileId ? [GATEWAY_SERVER_CAPS.MODELS_AUTH_SET_API_KEY_PROFILE_ID] : []),
+          ]
         : undefined,
-      onForeignOwner: !pasteApiKey
-        ? "refuse"
-        : profileId?.trim()
-          ? async () => {
-              throw new Error(
-                "--profile-id is not supported by models.authSetApiKey. Omit --profile-id to use the Gateway's API-key profile, or stop the Gateway through its service owner and rerun this command.",
+      onForeignOwner: listProfiles
+        ? async ({ requestOwner }) => {
+            const status = await requestOwner<
+              import("../gateway/server-methods/models-auth-status.types.js").ModelAuthStatusResult
+            >("models.authStatus", agent ? { agentId: agent } : {});
+            const { renderGatewayModelsAuthList } = await import("../commands/models/auth-list.js");
+            renderGatewayModelsAuthList(status, { provider, agent, json }, defaultRuntime);
+          }
+        : orderGet
+          ? async ({ requestOwner }) => {
+              const status = await requestOwner<
+                import("../gateway/server-methods/models-auth-status.types.js").ModelAuthStatusResult
+              >("models.authStatus", agent ? { agentId: agent } : {});
+              const { renderGatewayModelsAuthOrderGet } =
+                await import("../commands/models/auth-order.js");
+              renderGatewayModelsAuthOrderGet(
+                status,
+                { provider: provider ?? "", agent, json },
+                defaultRuntime,
               );
             }
-          : undefined,
+          : !pasteApiKey
+            ? "refuse"
+            : undefined,
       runLocal: async () => {
         const run = await load();
         await run(opts, defaultRuntime);
@@ -147,6 +181,11 @@ export function runAuthModelCommand<T extends object>(
       if (result.warning) {
         defaultRuntime.error(sanitizeTerminalText(result.warning));
       }
+      for (const line of Array.isArray(result.billingRouteWarnings)
+        ? result.billingRouteWarnings
+        : []) {
+        defaultRuntime.error(sanitizeTerminalText(line));
+      }
       defaultRuntime.log(
         `Auth profile: ${sanitizeTerminalText(result.profileId)} (${sanitizeTerminalText(result.provider)}/api_key)`,
       );
@@ -154,7 +193,6 @@ export function runAuthModelCommand<T extends object>(
   });
 }
 
-/** Run a command that edits global defaults, rejecting the inherited `models --agent`. */
 async function withGlobalModelsRuntime(
   command: Command,
   commandName: Parameters<ModelsCliRuntime["rejectAgentScopedModelCommand"]>[1],
@@ -422,8 +460,8 @@ export function registerModelsCli(program: Command) {
       .description(`List ${noun} models`)
       .option("--json", "Output JSON", false)
       .option("--plain", "Plain output", false)
-      .action(async (opts) => {
-        await withModelsRuntime(async ({ defaultRuntime }) => {
+      .action(async (opts, command: Command) => {
+        await withGlobalModelsRuntime(command, `${name} list`, async ({ defaultRuntime }) => {
           const { listFallbacksCommand } = await import("../commands/models/fallbacks-shared.js");
           await listFallbacksCommand(
             params,
@@ -585,7 +623,7 @@ export function registerModelsCli(program: Command) {
     )
     .action(async ({ deviceCode, ...opts }: ModelsAuthLoginOptions, command) => {
       if (deviceCode && typeof opts.method === "string" && opts.method !== "device-code") {
-        throw new Error(
+        throwExpectedCliError(
           "--device-code cannot be combined with --method unless method is device-code.",
         );
       }

@@ -113,7 +113,6 @@ describe("listAgentsForGateway model identity", () => {
 });
 
 describe("thinking level an agent override falls back to", () => {
-  // Global Low, a shared per-model param of High, and coder's own Medium.
   const cfg: OpenClawConfig = {
     agents: {
       defaults: {
@@ -128,7 +127,6 @@ describe("thinking level an agent override falls back to", () => {
   test("is reported only for agents with their own thinkingDefault", async () => {
     const { agents } = await listAgentsForGateway(cfg);
     const row = (id: string) => agents.find((agent) => agent.id === id);
-    // Clearing coder's override resolves the per-model param before the global default.
     expect(row("coder")).toMatchObject({
       thinkingDefault: "medium",
       thinkingInheritedDefault: "high",
@@ -140,14 +138,12 @@ describe("thinking level an agent override falls back to", () => {
   test("is dropped by a model-restricted roster, which reports the override as thinkingDefault", async () => {
     const { agents } = await listAgentsForGateway(cfg);
     const coder = agents.find((agent) => agent.id === "coder")!;
-    // The policy permits the configured model; the projection still resolves its own defaults.
     const presentation = prepareOperatorModelPolicyPresentation({
       cfg,
       policy: { models: [], allows: () => true },
     })!;
     const projected = presentation.forAgent("coder").agent(coder);
     expect(projected).not.toHaveProperty("thinkingInheritedDefault");
-    // The UI receives the override here, so it must not read it as the inherited level.
     expect(projected.thinkingDefault).toBe("medium");
   });
 });

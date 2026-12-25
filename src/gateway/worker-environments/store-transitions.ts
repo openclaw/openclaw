@@ -82,7 +82,7 @@ export function createWorkerEnvironmentTransitionOps(db: EngineConnection, now: 
             .selectFrom("worker_session_placements")
             .selectAll()
             .where("environment_id", "=", environmentId)
-            .where("state", "=", input.expectedReclaimResult ? "draining" : "active"),
+            .where("state", "=", input.expectedRecoveryResult ? "draining" : "active"),
         ).rows;
         const placement = placements.length === 1 ? placements[0] : undefined;
         if (
@@ -102,14 +102,12 @@ export function createWorkerEnvironmentTransitionOps(db: EngineConnection, now: 
             .selectAll()
             .where("session_id", "=", placement.session_id),
         );
-        if (input.expectedReclaimResult) {
+        if (input.expectedRecoveryResult) {
           const retained = readWorkerWorkspaceReconciliationFacts(db, [placement.session_id]);
           const pending = retained.pendingResults.get(placement.session_id);
           if (
             !pending ||
-            pending.claimId !== pending.runId ||
-            !pending.claimId.startsWith("reclaim-") ||
-            !isDeepStrictEqual(pending, input.expectedReclaimResult) ||
+            !isDeepStrictEqual(pending, input.expectedRecoveryResult) ||
             !isCurrentWorkerWorkspacePendingResultOwner(
               retained.placements.get(placement.session_id),
               pending,
@@ -140,8 +138,6 @@ export function createWorkerEnvironmentTransitionOps(db: EngineConnection, now: 
             .where("session_id", "=", placement.session_id),
         );
       }
-      // The epoch also names the node workspace directory. Rotate executable authority
-      // through fresh credentials and turn claims without replacing that workspace owner.
       updateRow(db, environmentId, current.state, {
         bootstrap_bundle_hash: receipt.bundleHash,
         bootstrap_openclaw_version: receipt.openclawVersion,
@@ -188,8 +184,6 @@ export function createWorkerEnvironmentTransitionOps(db: EngineConnection, now: 
           assertPreparedEnvironmentAttachment(db, current, sessionId, input.placementBinding);
         }
       }
-      // Terminal bootstrap failure is valid only after the service proves teardown;
-      // explicit clearing prevents the state row from silently losing a paid lease.
       const clearsLeaseAfterTeardownFailure = to === "failed" && from === "destroying";
       if (
         clearsLeaseAfterTeardownFailure &&
@@ -255,8 +249,6 @@ export function createWorkerEnvironmentTransitionOps(db: EngineConnection, now: 
           `${to === "ready" ? "Ready" : "Attached"} worker transition requires a worker credential`,
         );
       }
-      // Rebootstrap invalidates the old admission proof before remote mutation;
-      // a crash therefore resumes in bootstrapping instead of advertising stale readiness.
       const clearsBootstrapReceipt =
         to === "bootstrapping" && (from === "ready" || from === "idle");
       const bootstrapReceipt = clearsBootstrapReceipt
@@ -285,8 +277,6 @@ export function createWorkerEnvironmentTransitionOps(db: EngineConnection, now: 
       });
       const [attachedSessionId] = attachedSessionIds;
       if (to === "attached" && attachedSessionId) {
-        // Destroy-requested attachments retain physical cleanup scope, not live ownership.
-        // Change session ownership atomically without discarding that old scope.
         const existingOwner = listRows(db).find(
           (record) =>
             record.environmentId !== environmentId &&

@@ -1,8 +1,3 @@
-/**
- * Sandbox registry pruning.
- *
- * Removes stale runtime containers and browser bridges on a best-effort schedule.
- */
 import { getRuntimeConfig } from "../../config/config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
@@ -12,6 +7,7 @@ import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contra
 import { getSandboxBackendManager, usesSandboxRuntimeReservations } from "./backend.js";
 import { stopCachedBrowserBridgesForContainer } from "./browser-bridges.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
+import { SandboxContainerEngineNotFoundError } from "./container-engine.js";
 import { withSandboxContainerLifecycle } from "./container-lifecycle.js";
 import { hasActiveContainerUsage } from "./container-usage.js";
 import { dockerSandboxBackendManager, podmanSandboxBackendManager } from "./docker-backend.js";
@@ -50,7 +46,6 @@ function shouldStopIdleContainer(entry: SandboxRegistryEntry, now: number): bool
   );
 }
 
-/** Removes expired registry entries and their backing runtime resources. */
 async function pruneSandboxRegistryEntries<TEntry extends SandboxRegistryEntry>(params: {
   config: OpenClawConfig;
   assertCurrent?: () => void;
@@ -71,7 +66,6 @@ async function pruneSandboxRegistryEntries<TEntry extends SandboxRegistryEntry>(
   const now = Date.now();
   params.assertCurrent?.();
   const startAfter = params.startAfter;
-  // Registry rows are name-ordered; resume even if the last attempted row was removed.
   const start = startAfter
     ? Math.max(
         0,
@@ -116,7 +110,6 @@ async function pruneSandboxRegistryEntries<TEntry extends SandboxRegistryEntry>(
   }
 }
 
-/** Prunes ordinary sandbox runtime containers from the configured backend manager. */
 async function pruneSandboxContainers(
   config: OpenClawConfig,
   guard: WorkspaceStateGuard,
@@ -125,6 +118,7 @@ async function pruneSandboxContainers(
 ) {
   const assertCurrent = guard.beforeLegacyApply;
   let idleStops = 0;
+  let dockerMissing = false;
   await pruneSandboxRegistryEntries({
     config,
     assertCurrent,
@@ -163,7 +157,6 @@ async function pruneSandboxContainers(
             current.backendId === "podman"
               ? podmanSandboxBackendManager
               : dockerSandboxBackendManager;
-          // Charge attempts, including failures, but not active/protected runtimes.
           idleStops++;
           cursor.afterContainerName = current.containerName;
           await manager.stopRuntime(current, assertStopCurrent, guard.prepareHost);
@@ -213,12 +206,25 @@ async function pruneSandboxContainers(
           guard: { ...guard, beforeLegacyApply: assertRemovalCurrent },
           preservePersistentExecs: true,
         },
-      );
+      ).catch((error: unknown) => {
+        if (
+          !(error instanceof SandboxContainerEngineNotFoundError) ||
+          error.engineId !== "docker"
+        ) {
+          throw error;
+        }
+        dockerMissing = true;
+      });
     },
   });
+  if (dockerMissing && !cursor.dockerCleanupDeferred) {
+    defaultRuntime.error?.(
+      'Sandbox maintenance deferred: Docker is not in PATH. Expired Docker containers remain registered; cleanup resumes when the "docker" command is available.',
+    );
+  }
+  cursor.dockerCleanupDeferred = dockerMissing;
 }
 
-/** Prunes browser bridge containers and closes matching in-process bridge servers. */
 async function pruneSandboxBrowsers(
   config: OpenClawConfig,
   assertCurrent?: () => void,
@@ -277,7 +283,6 @@ async function pruneSandboxBrowsers(
   });
 }
 
-/** Coalesced housekeeping belongs to the state owner, not the requesting turn. */
 export async function runSandboxPrune(
   assertHost: () => void,
   cursor: SandboxPruneCursor,

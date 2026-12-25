@@ -32,13 +32,18 @@ it.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
     const owned: Array<Awaited<ReturnType<typeof session.createPageViaPlaywright>>> = [];
     async function create(index: number) {
       const handle = await session.createPageViaPlaywright({
+        cdpPolicy: {},
         cdpUrl,
         url: `${url}session-context/${index}`,
         isolatedContext: true,
         ssrfPolicy: { allowPrivateNetwork: true },
       });
       owned.push(handle);
-      const page = await session.getPageForTargetId({ cdpUrl, targetId: handle.targetId });
+      const page = await session.getPageForTargetId({
+        cdpPolicy: {},
+        cdpUrl,
+        targetId: handle.targetId,
+      });
       return { handle, page };
     }
     try {

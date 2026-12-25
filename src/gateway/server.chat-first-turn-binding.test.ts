@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { createServer, type ServerResponse } from "node:http";
 import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -12,7 +14,9 @@ import {
   loadTranscriptEvents,
 } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { activeExecRequestOwners } from "../infra/exec-request-context.js";
+import * as execRequest from "../infra/exec-request-context.js";
+import { requireActivePluginRegistry } from "../plugins/runtime.js";
+import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { closeProvider, listenProvider } from "./gateway-provider-fixture.test-support.js";
 import { reportGitHubPublicationTranscript } from "./github-publication-transcript.js";
 import {
@@ -125,7 +129,7 @@ it("binds native chat.send through stop, resume, and completed-turn follow-up", 
     "native session",
   );
   expect(sessionId).not.toBe(runId);
-  const requestOwners = activeExecRequestOwners(
+  const requestOwners = execRequest.activeExecRequestOwners(
     { runId, sessionKey, sessionId, agentId: "main" },
     () => true,
   );
@@ -138,7 +142,7 @@ it("binds native chat.send through stop, resume, and completed-turn follow-up", 
       },
     },
   ]);
-  expect(activeExecRequestOwners({ runId, sessionId: runId }, () => true)).toEqual([]);
+  expect(execRequest.activeExecRequestOwners({ runId, sessionId: runId }, () => true)).toEqual([]);
   response.writeHead(200, { "content-type": "text/event-stream" });
   for (const event of [
     {
@@ -208,7 +212,7 @@ it("binds native chat.send through stop, resume, and completed-turn follow-up", 
   expect(events).toContainEqual(
     expect.objectContaining({
       message: expect.objectContaining({
-        content: [{ type: "text", text: partial }],
+        openclawDisplayContent: [{ type: "text", text: partial }],
         openclawAbort: { aborted: true, origin: "stop-command", runId },
       }),
     }),
@@ -251,6 +255,123 @@ it("binds native chat.send through stop, resume, and completed-turn follow-up", 
   expect(loadExactSessionEntryReadOnly({ sessionKey })?.entry).toMatchObject({ sessionId });
 });
 
+it("button and typed Stop reach native work from each agent's first chat and spare another chat's", async () => {
+  const state = await createProductState("first-chat-native-stop");
+  const providerErrors: unknown[] = [];
+  const providerServer = productProvider(providerErrors, (_body, response) => {
+    writeOpenAiResponsesText(response, {
+      text: "The server is running.",
+      messageId: randomUUID(),
+      responseId: randomUUID(),
+    });
+  });
+  await using cleanup = new AsyncDisposableStack();
+  cleanup.defer(() => state.cleanup());
+  cleanup.defer(() => closeProvider(providerServer));
+  const custody = new Map<string, execRequest.ExecRequestCustody>();
+  const originalTurn = execRequest.withExecRequestTurn;
+  const captureTurn = vi
+    .spyOn(execRequest, "withExecRequestTurn")
+    .mockImplementation(<T>(params: Parameters<typeof originalTurn>[0], run: () => Promise<T>) =>
+      originalTurn(params, async () => {
+        const captured = execRequest.captureExecRequestCustody(params.identity);
+        if (captured && params.identity.runId) {
+          custody.set(params.identity.runId, captured);
+        }
+        return run();
+      }),
+    );
+  cleanup.defer(() => captureTurn.mockRestore());
+  const model = productModelConfig(
+    state.workspaceDir,
+    buildMockOpenAiResponsesProvider(await listenProvider(providerServer), "first-chat-stop"),
+  );
+  const token = "first-chat-native-stop";
+  const { client, server } = await startGatewayWithClient({
+    cfg: {
+      cron: { enabled: false },
+      agents: {
+        ownership: "explicit",
+        defaults: model.defaults,
+        entries: { main: {}, helper: {} },
+      },
+      models: model.models,
+      plugins: { slots: { memory: "none" } },
+      tools: { profile: "minimal" },
+      // With the Control UI on, startup already creates each configured agent's database.
+      gateway: { auth: { mode: "token", token }, controlUi: { enabled: false } },
+    },
+    configPath: state.configPath,
+    token,
+    scopes: ["operator.admin", "operator.read", "operator.write"],
+  });
+  cleanup.defer(async () => {
+    await disconnectGatewayClient(client);
+    await server.close({ reason: "first chat native Stop test cleanup" });
+  });
+  const start = async (agentId: string, name: string) => {
+    const sessionKey = `agent:${agentId}:${name}-chat`;
+    const runId = `start-${agentId}-${name}`;
+    await client.request("chat.send", {
+      sessionKey,
+      message: `Start the ${name} server.`,
+      idempotencyKey: runId,
+    });
+    expect(await client.request("agent.wait", { runId })).toMatchObject({ status: "ok" });
+    return {
+      sessionKey,
+      requestCustody: expectDefined(custody.get(runId), `${name} request custody`),
+      cancel: vi.fn(),
+    };
+  };
+  const startFirst = async (agentId: string) => {
+    expect(existsSync(resolveOpenClawAgentSqlitePath({ agentId }))).toBe(false);
+    return start(agentId, "first");
+  };
+  const button = await startFirst("main");
+  const typed = await startFirst("helper");
+  const other = await start("main", "other");
+  const hooks = requireActivePluginRegistry().agentHarnesses;
+  const registration = {
+    pluginId: "core",
+    source: "runtime",
+    harness: {
+      id: "first-chat-native-stop",
+      label: "Native Stop fixture",
+      supports: () => ({ supported: false }),
+      runAttempt: async () => {
+        throw new Error("No inference in cancellation fixture");
+      },
+      withDescendantCancellation: (params, run) =>
+        run(async () => {
+          const selected = [button, typed, other].filter((work) =>
+            params.acceptsRequest(work.requestCustody),
+          );
+          selected.forEach((work) => work.cancel());
+          return { killed: selected.length, cancelledRequesters: [] };
+        }),
+    },
+  } satisfies (typeof hooks)[number];
+  hooks.push(registration);
+  cleanup.defer(() => {
+    hooks.splice(hooks.indexOf(registration), 1);
+  });
+
+  await client.request("sessions.abort", { key: button.sessionKey, userInitiated: true });
+  await vi.waitFor(() => expect(button.cancel).toHaveBeenCalledOnce(), { timeout: 10_000 });
+  expect(typed.cancel).not.toHaveBeenCalled();
+
+  await client.request("chat.send", {
+    sessionKey: typed.sessionKey,
+    message: "/stop",
+    idempotencyKey: "typed-stop",
+  });
+  await vi.waitFor(() => expect(typed.cancel).toHaveBeenCalledOnce(), { timeout: 10_000 });
+  expect(button.cancel).toHaveBeenCalledOnce();
+  expect(other.cancel).not.toHaveBeenCalled();
+  expect(providerErrors).toEqual([]);
+});
+
 it("answers a follow-up when a GitHub publication receipt arrives during startup", async () => {
   const state = await createProductState("publication-during-chat-startup");
   const sessionKey = "agent:main:publication-during-chat-startup";
@@ -273,6 +394,8 @@ it("answers a follow-up when a GitHub publication receipt arrives during startup
   );
   const model = productModelConfig(state.workspaceDir, provider);
   const token = "publication-startup-test";
+  const requestId = "publication-receipt-during-follow-up";
+  const liveReceipts: unknown[] = [];
   const { client, server } = await startGatewayWithClient({
     cfg: {
       cron: { enabled: false },
@@ -285,6 +408,16 @@ it("answers a follow-up when a GitHub publication receipt arrives during startup
     configPath: state.configPath,
     token,
     scopes: ["operator.admin", "operator.read", "operator.write"],
+    onEvent: ({ event, payload }) => {
+      if (
+        event === "session.message" &&
+        isRecord(payload) &&
+        isRecord(payload.message) &&
+        payload.message.responseId === `github-publication:${requestId}`
+      ) {
+        liveReceipts.push(payload);
+      }
+    },
   });
   cleanup.defer(async () => {
     await disconnectGatewayClient(client);
@@ -299,10 +432,9 @@ it("answers a follow-up when a GitHub publication receipt arrives during startup
   const initialRunId = "turn-that-requested-publication";
   expect(await send("Open a draft for the change.", initialRunId)).toMatchObject({ status: "ok" });
   const entry = expectDefined(loadExactSessionEntryReadOnly({ sessionKey })?.entry, "session");
-  const requestId = "publication-receipt-during-follow-up";
+  await client.request("sessions.messages.subscribe", { key: sessionKey });
   const receiptUrl = "https://github.com/example/repository/pull/1";
   const atReplay = createDeferred();
-  // Use the same independent writer as a real publication, not the follow-up's writer scope.
   const publication = atReplay.promise.then(() =>
     reportGitHubPublicationTranscript(
       () => import("./session-utils.js"),
@@ -341,6 +473,11 @@ it("answers a follow-up when a GitHub publication receipt arrives during startup
 
   const followUp = "Does this cover every case?";
   const outcome = await send(followUp, "follow-up-during-publication");
+  await vi.waitFor(() =>
+    expect(liveReceipts).toEqual([
+      expect.objectContaining({ sessionKey, runId: initialRunId, messageId: expect.any(String) }),
+    ]),
+  );
   const history = await client.request<{ messages: unknown[] }>("chat.history", { sessionKey });
   const messages = history.messages.map((message) => JSON.stringify(message));
   expect(messages.filter((message) => message.includes(receiptUrl))).toHaveLength(1);

@@ -39,6 +39,10 @@ inputs:
     description: Newline-delimited generator input paths that make an older run stale.
     required: false
     default: ""
+  mode:
+    description: Select permission preflight, stale reconciliation, or final publication.
+    required: false
+    default: publish
   working-directory:
     description: Repository root containing the generated files.
     required: false
@@ -52,12 +56,35 @@ inputs:
     required: false
     default: "false"
 
+outputs:
+  deferred-reason:
+    description: Stale input or owned-path overlap deferred publication.
+    value: ${{ steps.publish.outputs.deferred-reason }}
+
 runs:
   using: composite
   steps:
+    - name: Reserve Git owner directory
+      shell: bash
+      run: mkdir -- "${GITHUB_WORKSPACE:?}/.publisher-owner"
+
+    - name: Checkout pinned Git owner
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        repository: openclaw/openclaw
+        ref: 8743f1bfafa41aebdb3a33a7137eaa6d70bd0eb7
+        path: .publisher-owner
+        fetch-depth: 1
+        filter: blob:none
+        sparse-checkout: |
+          /.github/actions/git-owner/action.yml
+          /.github/actions/git-owner/owner.py
+        sparse-checkout-cone-mode: false
+        persist-credentials: false
+        submodules: false
+
     - name: Prepare Git owner
-      # policy.py requires this owner's lifetime_fds contract for child processes.
-      uses: openclaw/openclaw/.github/actions/git-owner@8743f1bfafa41aebdb3a33a7137eaa6d70bd0eb7
+      uses: ./.publisher-owner/.github/actions/git-owner
 
     - name: Create generated PR tokens
       id: tokens
@@ -71,6 +98,7 @@ runs:
         pull-request-contents-permission: ${{ inputs.auto-merge == 'true' && 'write' || '' }}
 
     - name: Publish generated pull request
+      id: publish
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       env:
@@ -85,6 +113,7 @@ runs:
         PR_BODY: ${{ inputs.pr-body }}
         GENERATED_PATHS: ${{ inputs.generated-paths }}
         INVALIDATION_PATHS: ${{ inputs.invalidation-paths }}
+        PUBLISH_MODE: ${{ inputs.mode }}
         OVERLAP_POLICY: ${{ inputs.overlap-policy }}
         AUTO_MERGE: ${{ inputs.auto-merge }}
       run: |
@@ -110,6 +139,13 @@ runs:
             exit 1
             ;;
         esac
+        case "${PUBLISH_MODE}" in
+          preflight | reconcile-stale | publish) ;;
+          *)
+            echo "Generated PR publication mode must be 'preflight', 'reconcile-stale', or 'publish'." >&2
+            exit 1
+            ;;
+        esac
         case "${AUTO_MERGE}" in
           true | false) ;;
           *)
@@ -125,17 +161,29 @@ runs:
             -f "head=${GITHUB_REPOSITORY_OWNER}:${HEAD_BRANCH}" \
             --jq '[.[] | select(.base.repo.full_name == env.PUBLISH_REPOSITORY and .head.repo.full_name == env.PUBLISH_REPOSITORY and .base.ref == env.BASE_BRANCH and .head.ref == env.HEAD_BRANCH)][0] | if . == null then "" else [.html_url, .head.sha] | @tsv end'
         }
+        read_repository_auto_merge() {
+          timeout --signal=TERM --kill-after=10s 60s \
+            gh api graphql \
+              -f query='query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { autoMergeAllowed } }' \
+              -f owner="${GITHUB_REPOSITORY_OWNER}" \
+              -f name="${PUBLISH_REPOSITORY#*/}" \
+              --jq '.data.repository.autoMergeAllowed'
+        }
 
         read_auto_merge_record_for_head() {
           local attempt auto_merge_record observed_head
           local expected_head="$1"
           local pr_url="$2"
+          local fields="autoMergeRequest,headRefOid,mergeStateStatus"
+          if [[ "${3:-}" = "intent" ]]; then
+            fields="autoMergeRequest,headRefOid"
+          fi
           for attempt in 1 2 3; do
             auto_merge_record="$(
               timeout --signal=TERM --kill-after=10s 60s \
                 gh pr view "${pr_url}" --repo "${PUBLISH_REPOSITORY}" \
-                  --json autoMergeRequest,headRefOid,mergeStateStatus \
-                  --jq '[.headRefOid, (.autoMergeRequest.mergeMethod // ""), .mergeStateStatus] | @tsv'
+                  --json "${fields}" \
+                  --jq '[.headRefOid, (.autoMergeRequest.mergeMethod // ""), (.mergeStateStatus // "")] | @tsv'
             )"
             observed_head="${auto_merge_record%%$'\t'*}"
             if [[ "${observed_head}" = "${expected_head}" && "${auto_merge_record##*$'\t'}" != "UNKNOWN" ]]; then
@@ -216,5 +264,6 @@ runs:
             gh pr merge "$1" --repo "${PUBLISH_REPOSITORY}" --disable-auto
         }
         export -f disable_auto_merge
-        export -f find_open_pr read_auto_merge_record_for_head ensure_auto_merge_compatible mutate_pr merge_pr
+        export -f find_open_pr read_repository_auto_merge read_auto_merge_record_for_head
+        export -f ensure_auto_merge_compatible mutate_pr merge_pr
         exec python3 -I -S "$CI_GIT_OWNER" --policy "$PUBLISH_ACTION_PATH/policy.py"

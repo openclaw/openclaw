@@ -2,6 +2,7 @@ import { WorkerTaskError } from "@openclaw/worker-runtime";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
 import type { SessionEntry } from "../config/sessions/types.js";
@@ -14,6 +15,7 @@ import { requestContext } from "./server-methods/sessions-read-cache.test-suppor
 import * as databaseFactsRead from "./session-row-database-facts.js";
 import type { SessionRowReadView } from "./session-row-prepared-read.js";
 import { bindSessionRowProjection } from "./session-row-projection-access.js";
+import { listRows } from "./session-row-projection-read-fixtures.test-support.js";
 import {
   seedRow,
   waitForRead,
@@ -30,7 +32,6 @@ import {
 } from "./worker-environments/placement-record.js";
 import { createWorkerSessionPlacementStore } from "./worker-environments/placement-store.js";
 
-// Hold GatewayScheduler timeouts so WAL maintenance stays outside the request SQL budget.
 beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }));
 afterEach(() => {
   vi.useRealTimers();
@@ -138,7 +139,6 @@ async function heldPlacementReads(
   let pendingBytes = 0;
   const readProjection = vi.fn(
     async (ids: readonly string[]): Promise<WorkerSessionPlacementProjection> => {
-      // A small admission budget reproduces the shared worker's bounded queue.
       const inputBytes = Buffer.byteLength(JSON.stringify(ids));
       if (
         pending >= 2 ||
@@ -236,7 +236,6 @@ it.for([
       }
     } else {
       describe(fixture.rows[0]!);
-      // Bind waits to the test signal so a stall still releases the held placement reads.
       await waitForRead(
         fixture.entered.promise,
         requests[0]!.completion,
@@ -278,6 +277,55 @@ it.for([
     expect(afterDrain.respond).toHaveBeenCalledExactlyOnceWith(true, {
       session: expect.objectContaining({ sessionId: afterDrain.row.sessionId }),
     });
+  });
+});
+
+it("selects a cold archived search page once more after row facts and placement are ready", async ({
+  signal,
+}) => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    await using fixture = await heldPlacementReads(3);
+    const selections = vi.fn();
+    const prepare = fixture.projection.withPreparedExactRows.bind(fixture.projection);
+    vi.spyOn(fixture.projection, "withPreparedExactRows").mockImplementation(
+      (queries, consume, options) =>
+        prepare(
+          (config) => {
+            const targets = queries(config);
+            selections(targets.map(({ key }) => key));
+            return targets;
+          },
+          consume,
+          options,
+        ),
+    );
+    const request = listRows(fixture.projection, {
+      archived: true,
+      search: "held-placement",
+      limit: 2,
+    });
+    try {
+      await waitForRead(fixture.entered.promise, request, signal, "Placement read did not enter");
+      fixture.release.resolve();
+      const result = await request;
+      const [first, second] = fixture.rows;
+      expect(result).toMatchObject({
+        count: 2,
+        totalCount: 3,
+        hasMore: true,
+        nextOffset: 2,
+        sessions: [first!, second!].map(({ key, placement }) =>
+          expect.objectContaining({ key, placement: projectWorkerSessionPlacement(placement) }),
+        ),
+      });
+      expect(selections.mock.calls).toEqual([
+        [[first!.key, second!.key]],
+        [[first!.key, second!.key]],
+      ]);
+    } finally {
+      fixture.release.resolve();
+      await Promise.allSettled([request]);
+    }
   });
 });
 
@@ -350,6 +398,47 @@ it.each(["stores", "config"] as const)(
   },
 );
 
+it.each(["first-local-turn", " first-local-turn "])(
+  "keeps a local turn placement across a store refresh during describe for %j",
+  async (sessionId) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const key = "agent:main:first-local-turn";
+      const placements = createWorkerSessionPlacementStore();
+      await using cleanup = new AsyncDisposableStack();
+      cleanup.use(holdForeground());
+      const projection = cleanup.use(
+        await createTestProjection({ cfg, placementFactsReader: placements }),
+      );
+      seedRow(key, { sessionId, updatedAt: 1 });
+      const read = placements.readProjection.bind(placements);
+      vi.spyOn(placements, "readProjection").mockImplementationOnce(async (ids) => {
+        const snapshot = await read(ids);
+        expect(snapshot.placements.has(sessionId)).toBe(false);
+        const claim = await placements.claimTurn({
+          agentId: "main",
+          sessionKey: key,
+          sessionId,
+          claimId: "claim",
+          runId: "run",
+          owner: { kind: "local" },
+        });
+        cleanup.defer(() => placements.releaseTurnIfOwned(claim));
+        expect((await placements.getAsync(sessionId))?.state).toBe("local");
+        sessionChanges.emit({ all: true, scope: "stores" });
+        return snapshot;
+      });
+      const context = bindSessionRowProjection(requestContext(cfg), () => projection);
+      const request = describeSession(context, key);
+      await request.completion;
+      expect(request.respond.mock.calls[0]?.[1]?.session).toMatchObject({
+        key,
+        sessionId,
+        placement: { state: "local" },
+      });
+    });
+  },
+);
+
 it("keeps exact category reads independent of bulk placement preparation", async ({ signal }) => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
     const placements = createWorkerSessionPlacementStore();
@@ -367,16 +456,14 @@ it("keeps exact category reads independent of bulk placement preparation", async
       });
       reportPlacementTransition(undefined, row.placement);
     };
-    const bulkEntered = createDeferredCore();
-    const releaseBulk = createDeferredCore();
+    const bulkGate = createEnteredGate();
     let holdBulk = false;
     const readProjection = async (
       ids: readonly string[],
     ): Promise<WorkerSessionPlacementProjection> => {
       const snapshot = placementSnapshot(rows, ids);
       if (holdBulk && ids.includes(bulkRow.sessionId)) {
-        bulkEntered.resolve();
-        await releaseBulk.promise;
+        await bulkGate.hold();
       }
       return snapshot;
     };
@@ -397,7 +484,7 @@ it("keeps exact category reads independent of bulk placement preparation", async
       await provision(bulkRow);
       const bulk = projection.ensureMaterialized();
       pending.push(Promise.allSettled([bulk]));
-      await waitForRead(bulkEntered.promise, bulk, signal, "Bulk placement refresh did not enter");
+      await waitForRead(bulkGate.entered, bulk, signal, "Bulk placement refresh did not enter");
       await provision(exactRow);
       const sql = observeHostDataSql();
       sessionChanges.emit({ sessionKey: exactRow.key, factsInvalidated: "category" });
@@ -419,13 +506,13 @@ it("keeps exact category reads independent of bulk placement preparation", async
         sql.restore();
       }
       expectPlacementResponse(respond, exactRow, { label: "Fresh exact description" });
-      releaseBulk.resolve();
+      bulkGate.release();
       await bulk;
       expect(projection.snapshot({ agentId: "main", key: bulkRow.key }).row?.placement).toEqual(
         projectWorkerSessionPlacement(bulkRow.placement),
       );
     } finally {
-      releaseBulk.resolve();
+      bulkGate.release();
       await Promise.all(pending);
     }
   });

@@ -1,9 +1,11 @@
+import { randomUUID } from "node:crypto";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import {
   calculateMulawRms,
   type RealtimeVoiceBridgeSession,
   type RealtimeVoiceSessionHarness,
 } from "openclaw/plugin-sdk/realtime-voice";
+import type { InternalRealtimeVoiceProviderCapabilities } from "openclaw/plugin-sdk/realtime-voice-provider";
 import { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import type { CallRecord } from "../types.js";
 import { RealtimeAudioPacer } from "./realtime-audio-pacer.js";
@@ -13,10 +15,15 @@ import {
   createRealtimeCallActivityController,
   REALTIME_MEDIA_INACTIVITY_TIMEOUT_MS,
   REALTIME_DISCONNECT_HANGUP_GRACE_MS,
+  REALTIME_HOST_SPEECH_TIMEOUT_MS,
+  type RealtimeCallIdleState,
+  type RealtimeCallCheckInDelivery,
 } from "./realtime-call-session-control.js";
 import type { StreamFrameAdapter } from "./stream-frame-adapter.js";
 
 const MAX_REALTIME_WS_BUFFERED_BYTES = 1024 * 1024;
+const HOST_SPEECH_QUIET_MS = 1_500;
+const isAudible = (audio: Buffer) => calculateMulawRms(audio) >= 0.035;
 
 export function createRealtimeCallPlayback(params: {
   ws: WebSocket;
@@ -24,11 +31,12 @@ export function createRealtimeCallPlayback(params: {
   callSid: string;
   adapter: StreamFrameAdapter;
   harness: RealtimeVoiceSessionHarness;
+  capabilities?: InternalRealtimeVoiceProviderCapabilities;
   initialGreetingInstructions?: string;
-  /** True when the host, not the bridge's ready trigger, decides when the opening is spoken. */
   hostOwnsOpening: boolean;
   holdOpeningMaxMs?: number;
   idleHangupMs?: number;
+  idleState: RealtimeCallIdleState;
   getSession: () => RealtimeVoiceBridgeSession | undefined;
   isClosed: () => boolean;
   closeForInactivity: () => void;
@@ -54,13 +62,14 @@ export function createRealtimeCallPlayback(params: {
   };
   const pendingMarkAcks = new Map<string, () => void>();
   const audioPacer = new RealtimeAudioPacer({
-    // Every pacer reset discards queued marks, so their stored provider
-    // acknowledgements can never fire and must be retired with them.
-    onPlaybackReset: () => pendingMarkAcks.clear(),
-    // Model audio can arrive long before the callee hears it; host speech and the
-    // speech-idle timer follow what is actually played out on the call.
+    getOutputAudioTargetMs: () => params.getSession()?.bridge.outputAudioTargetMs,
+    onPlaybackReset: () => {
+      pendingMarkAcks.clear();
+      hostSpeech.onPlaybackReset();
+    },
     onAudioSent: (audio) => {
-      if (calculateMulawRms(audio) >= 0.035) {
+      if (isAudible(audio)) {
+        outboundGreeting.claim();
         hostSpeech.noteAudibleOutput();
         activity.noteSpeech();
       }
@@ -77,54 +86,145 @@ export function createRealtimeCallPlayback(params: {
     },
   });
   const outboundGreeting = createOutboundGreetingController({
-    enabled: params.hostOwnsOpening,
+    deferOpening: params.hostOwnsOpening,
     instructions: initialGreetingInstructions,
     call: callRecord,
     holdOpeningMaxMs: params.holdOpeningMaxMs,
-    acknowledge: (instructions) => {
-      void hostSpeech.speak(instructions).catch((error: unknown) => {
-        console.warn("[voice-call] AMD acknowledgement failed:", formatErrorMessage(error));
-      });
-    },
+    acknowledge:
+      params.capabilities?.supportsPromptedSpeech === false
+        ? undefined
+        : (instructions) => {
+            void hostSpeech.speak(instructions).catch((error: unknown) => {
+              console.warn("[voice-call] AMD acknowledgement failed:", formatErrorMessage(error));
+            });
+          },
   });
-  // One host-requested utterance, completed by audible output rather than model receipts.
   const hostSpeech = (() => {
     let closed = false;
-    let pending: { resolve: () => void; reject: (error: Error) => void } | undefined;
+    let pending:
+      | {
+          resolve: () => void;
+          reject: (error: Error) => void;
+          checkIn?: RealtimeCallCheckInDelivery;
+          canRetry: boolean;
+          playbackMark?: { name: string; completed: boolean };
+        }
+      | undefined;
     let quietTimer: ReturnType<typeof setTimeout> | undefined;
     let deadline: ReturnType<typeof setTimeout> | undefined;
+    const hasResponseTurns = () =>
+      Boolean(pending?.checkIn) && params.getSession()?.bridge.outputAudioMode !== "continuous";
     const finish = (error?: Error) => {
       const current = pending;
       pending = undefined;
+      if (current?.playbackMark) {
+        pendingMarkAcks.delete(current.playbackMark.name);
+      }
       clearTimeout(quietTimer);
+      quietTimer = undefined;
       clearTimeout(deadline);
       if (error) {
         current?.reject(error);
       } else {
         current?.resolve();
       }
+      if (current) {
+        activity.noteSpeech();
+      }
+    };
+    const finishPlayback = () => {
+      if (pending?.playbackMark?.completed) {
+        params.idleState.checkIn = "awaiting-answer";
+      }
+      finish();
+    };
+    const onDeadline = () => {
+      const checkIn = pending?.checkIn;
+      if (!checkIn || (!checkIn.audible && !audioPacer.hasPendingAudio(isAudible))) {
+        finish(new Error("Realtime speech did not finish within 45 seconds"));
+      } else if (audioPacer.hasPlaybackAudio(HOST_SPEECH_QUIET_MS)) {
+        deadline = setTimeout(onDeadline, HOST_SPEECH_QUIET_MS).unref();
+      } else {
+        finishPlayback();
+      }
+    };
+    const markPlayback = (completed: boolean) => {
+      const current = pending;
+      if (!current?.checkIn || current.playbackMark) {
+        return;
+      }
+      audioPacer.sendMark(() => {
+        if (pending !== current || !current.checkIn?.audible || current.playbackMark) {
+          return undefined;
+        }
+        const name = `openclaw-host-speech-${randomUUID()}`;
+        current.playbackMark = { name, completed };
+        pendingMarkAcks.set(name, finishPlayback);
+        clearTimeout(deadline);
+        deadline = setTimeout(onDeadline, HOST_SPEECH_QUIET_MS).unref();
+        return name;
+      });
     };
     return {
       isActive: () => Boolean(pending),
-      speak(instructions: string): Promise<void> {
+      blocksInput: () => Boolean(pending && !pending.checkIn),
+      speak(
+        this: void,
+        instructions: string,
+        checkIn?: RealtimeCallCheckInDelivery,
+      ): Promise<void> {
         if (closed) {
           return Promise.reject(new Error("Realtime bridge is closed"));
+        }
+        const session = params.getSession();
+        const timeoutMs =
+          REALTIME_HOST_SPEECH_TIMEOUT_MS - (checkIn ? Date.now() - checkIn.startedAt : 0);
+        if (checkIn && pending?.checkIn === checkIn) {
+          if (pending.canRetry && idleHangupMs && hasResponseTurns() && !quietTimer) {
+            const current = pending;
+            quietTimer = setTimeout(
+              () => {
+                quietTimer = undefined;
+                if (
+                  !session?.bridge.isConnected() ||
+                  activity.isPaused() ||
+                  audioPacer.hasPlaybackAudio(0)
+                ) {
+                  return;
+                }
+                current.canRetry = false;
+                try {
+                  session.triggerGreeting(instructions);
+                } catch (error) {
+                  finish(error instanceof Error ? error : new Error(String(error)));
+                }
+              },
+              Math.min(idleHangupMs, timeoutMs / 2),
+            ).unref();
+          }
+          return Promise.resolve();
+        }
+        if (checkIn && !session?.bridge.isConnected()) {
+          activity.noteSpeech();
+          return Promise.resolve();
+        }
+        if (timeoutMs <= 0) {
+          return Promise.reject(new Error("Realtime speech did not finish within 45 seconds"));
+        }
+        if (!checkIn && typeof params.idleState.checkIn === "object") {
+          params.idleState.checkIn = "awaiting-answer";
         }
         finish(new Error("Host speech replaced"));
         return new Promise<void>((resolve, reject) => {
           try {
-            params.getSession()?.handleBargeIn({ audioPlaybackActive: true, force: true });
-            audioController.cancelOutputAudioForBargeIn("local");
+            session?.handleBargeIn({ audioPlaybackActive: true, force: true });
+            audioController.cancelOutputAudioForBargeIn("host");
             if (closed) {
               throw new Error("Realtime bridge is closed");
             }
-            pending = { resolve, reject };
-            deadline = setTimeout(
-              () => finish(new Error("Realtime speech did not finish within 45 seconds")),
-              45_000,
-            );
-            deadline.unref();
-            const session = params.getSession();
+            pending = { resolve, reject, checkIn, canRetry: Boolean(checkIn) };
+            activity.noteSpeech();
+            deadline = setTimeout(onDeadline, timeoutMs).unref();
             if (!session) {
               throw new Error("No active realtime bridge for call");
             }
@@ -136,12 +236,52 @@ export function createRealtimeCallPlayback(params: {
           }
         });
       },
+      noteCallerSpeech(this: void) {
+        if (pending?.checkIn) {
+          finish();
+        }
+      },
       noteAudibleOutput() {
         if (!pending) {
           return;
         }
-        clearTimeout(quietTimer);
-        quietTimer = setTimeout(() => finish(), 1_500).unref();
+        if (pending.checkIn) {
+          pending.checkIn.audible = true;
+        }
+        if (quietTimer) {
+          clearTimeout(quietTimer);
+          quietTimer = undefined;
+        }
+        if (!hasResponseTurns()) {
+          const current = pending;
+          if (current.playbackMark) {
+            pendingMarkAcks.delete(current.playbackMark.name);
+            current.playbackMark = undefined;
+            clearTimeout(deadline);
+          }
+          quietTimer = setTimeout(() => {
+            if (pending !== current) {
+              return;
+            }
+            if (current.checkIn) {
+              markPlayback(false);
+            } else {
+              finish();
+            }
+          }, HOST_SPEECH_QUIET_MS).unref();
+        }
+      },
+      onPlaybackReset() {
+        if (pending?.checkIn) {
+          finish();
+        }
+      },
+      onResponseDone(completed: boolean) {
+        if (pending && hasResponseTurns()) {
+          pending.canRetry = false;
+          clearTimeout(quietTimer);
+          markPlayback(completed);
+        }
       },
       close() {
         closed = true;
@@ -156,7 +296,6 @@ export function createRealtimeCallPlayback(params: {
     isOpen: () => !params.isClosed() && ws.readyState === WebSocket.OPEN,
     isBlocked: () => outboundGreeting.isBlocked() && !hostSpeech.isActive(),
     isOpening: () => Boolean(initialGreetingInstructions) && !outboundGreeting.isBlocked(),
-    onAudibleOutput: outboundGreeting.claim,
     pendingMarkAcks,
     providerCallId: callSid,
   });
@@ -165,6 +304,14 @@ export function createRealtimeCallPlayback(params: {
   const activity = createRealtimeCallActivityController({
     idleHangupMs,
     isPaused: () => outboundGreeting.isBlocked() || hostSpeech.isActive(),
+    checkIn: {
+      state: params.idleState,
+      canSpeak: () =>
+        params.capabilities?.supportsPromptedSpeech !== false &&
+        typeof params.getSession()?.bridge.triggerGreeting === "function",
+      speak: hostSpeech.speak,
+    },
+    onCallerSpeech: hostSpeech.noteCallerSpeech,
     onIdle: () => {
       console.warn(
         `[voice-call] Realtime speech idle timeout callId=${callId} providerCallId=${callSid} timeoutMs=${idleHangupMs}`,

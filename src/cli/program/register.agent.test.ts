@@ -16,7 +16,6 @@ const mocks = vi.hoisted(() => ({
   bind: vi.fn(),
   delete: vi.fn(),
   list: vi.fn(),
-  exit: vi.fn(),
   verbose: vi.fn(),
   runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },
 }));
@@ -46,7 +45,7 @@ vi.mock("../../runtime.js", async (importOriginal) => ({
 }));
 
 // mock-isolation: One-shot command output must not exit the test process.
-vi.mock("../one-shot-exit.js", () => ({ requestExitAfterOneShotOutput: mocks.exit }));
+vi.mock("../one-shot-exit.js", () => ({ requestExitAfterOneShotOutput: () => undefined }));
 
 const handlers = vi.hoisted(() => ({
   create: vi.fn(),
@@ -117,6 +116,14 @@ describe("agent command registration", () => {
       runtime,
     );
     expect(agent).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["agent exec fix", undefined],
+    ["agent --timeout 30 exec fix", "30"],
+  ])("resolves agent exec's deadline for %s", async (args, timeout) => {
+    await runCli(args.split(" "));
+    expect(exec).toHaveBeenCalledWith("fix", expect.objectContaining({ timeout }), runtime);
   });
 
   it("selects agent creation posture", async () => {
@@ -312,6 +319,13 @@ describe("registered migration routes", () => {
   it("inherits parent JSON into list", async () => {
     await runMigrate("--json list");
     expect(commands.migrateListCommand).toHaveBeenCalledExactlyOnceWith(runtime, { json: true });
+  });
+
+  it.each(["item", "skill", "plugin"])("rejects blank --%s before apply", async (flag) => {
+    await expect(runMigrate(`apply hermes --yes --overwrite --${flag}=`)).rejects.toThrow(
+      `--${flag} must not be blank`,
+    );
+    expect(commands.migrateApplyCommand).not.toHaveBeenCalled();
   });
 
   it("rejects a parent dry-run before apply can mutate", async () => {

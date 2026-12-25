@@ -13,8 +13,6 @@ function matchesWorkspaceResultGeneration(
   placement: WorkerSessionPlacementRecord,
   generation: number,
 ): boolean {
-  // Reclaim reserves after drain; ordinary turns reserve before it. Both exact
-  // durable result generations remain recoverable without restoring live authority.
   return (
     (placement.state === "active" || placement.state === "draining") &&
     (placement.generation === generation ||
@@ -35,8 +33,6 @@ export function isCurrentWorkerWorkspacePendingResultOwner(
     return false;
   }
   if (placement.turnClaim) {
-    // Reclaim claims after drain; worker turns claim before it. The exact live
-    // claim owns either generation shape without weakening claimless recovery.
     return isCurrentPlacementTurnClaim(placement, {
       sessionId: pending.sessionId,
       claimId: pending.claimId,
@@ -48,7 +44,6 @@ export function isCurrentWorkerWorkspacePendingResultOwner(
   return matchesWorkspaceResultGeneration(placement, pending.placementGeneration);
 }
 
-/** A Move may refresh only to export its original accepted disk, never to launch work. */
 export function isRepositoryDiskGatewayMoveResult(
   placement: WorkerSessionPlacementRecord | undefined,
   pending: WorkerWorkspacePendingResult | undefined,
@@ -97,7 +92,6 @@ export function matchesWorkspaceResultClaim(
     pending.claimId === claim.claimId &&
     pending.runId === claim.runId &&
     (isCurrentPlacementTurnClaim(placement, claim) ||
-      // Restart revokes local authority; only the exact durable result may finish.
       (matchesWorkspaceResultGeneration(placement, claim.placementGeneration) &&
         placement.turnClaim === null &&
         recoveryOwner?.kind === "local" &&

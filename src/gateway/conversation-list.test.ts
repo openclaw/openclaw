@@ -1,10 +1,10 @@
 import fs from "node:fs/promises";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import {
   emptySqliteCounts,
   observeParentSqlite,
 } from "../../test/helpers/sqlite-parent-observer.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import type { ChannelDirectoryAdapter } from "../channels/plugins/types.adapters.js";
 import type {
   ChannelDirectoryEntry,
@@ -325,7 +325,7 @@ describe("worker conversation reads", () => {
   });
 
   it("rechecks current route ownership after the worker reply is delayed", async () => {
-    const entered = createDeferredCore();
+    const entered = createTestCheckpoint();
     const release = createDeferredCore();
     const readDatabase = historyWorker.withSessionHistoryWorkerDatabase;
     vi.spyOn(historyWorker, "withSessionHistoryWorkerDatabase").mockImplementation(
@@ -354,11 +354,7 @@ describe("worker conversation reads", () => {
     });
     const outcome = pending.catch((error: unknown) => error);
     try {
-      await awaitGateBeforeSettlement(
-        entered.promise,
-        pending,
-        "Conversation read was not dispatched",
-      );
+      await entered.waitBefore(pending, "Conversation read was not dispatched");
       current = {
         ...current,
         bindings: [{ type: "route", agentId: "other", match: { channel: "reef" } }],

@@ -14,14 +14,6 @@ agent:
     mode: all
     scope: agent
     workspaceAccess: rw
-  tools:
-    allow:
-      - read
-      - write
-      - web_fetch
-    deny:
-      - exec
-      - browser
   heartbeat:
     every: 30m
     lightContext: true

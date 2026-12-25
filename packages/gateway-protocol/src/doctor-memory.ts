@@ -1,4 +1,3 @@
-/** Browser-safe wire values returned by doctor.memory.status. */
 export type DoctorMemoryEmbeddingRuntimePayload = {
   engine: "llama.cpp";
   state: "ready" | "failed";
@@ -35,6 +34,7 @@ type DoctorMemoryDreamingPhase = {
   nextRunAtMs?: number;
 };
 
+/** @deprecated Only for decoding status responses from older Gateways. */
 export type DoctorMemoryDreamingConfig = {
   enabled: boolean;
   timezone?: string;
@@ -54,6 +54,7 @@ export type DoctorMemoryDreamingConfig = {
   };
 };
 
+/** @deprecated Only for decoding status responses from older Gateways. */
 export type DoctorMemoryDreamingPayload = DoctorMemoryDreamingConfig & {
   shortTermCount: number;
   recallSignalCount: number;
@@ -93,5 +94,6 @@ export type DoctorMemoryStatusPayload = {
     cacheExpiresAtMs?: number;
   };
   embeddingRuntime?: DoctorMemoryEmbeddingRuntimePayload;
+  /** @deprecated Only older Gateways return this field. */
   dreaming?: DoctorMemoryDreamingPayload;
 };

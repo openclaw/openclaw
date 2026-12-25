@@ -8,6 +8,7 @@ import {
 import {
   type classifyToolUseResultPairing,
   extractToolCallsFromAssistant,
+  isToolUseResultPairingCanonical,
 } from "../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import {
   agentMessageToolReplayAdapter,
@@ -38,12 +39,11 @@ type ReplayToolPairingFrame<Message> = {
   failed: boolean;
 };
 
-export type ToolUseResultPairingAdapterOptions<Message> = {
+type ToolUseResultPairingAdapterOptions<Message> = {
   pairing?: ReplayToolPairingFrame<Message>[];
   erroredAssistantResultPolicy?: ErroredAssistantResultPolicy;
   missingToolResultText?: string;
   missingToolResultTimestamp?: "assistant";
-  // Only the Responses replay owner may retain unframed results across checkpoints.
   preserveUnframedToolResults?: boolean;
 };
 
@@ -114,8 +114,7 @@ export function collectFollowingToolResults(
   );
 }
 
-/** One filtering owner for payload arrays and row-local metadata inventories. */
-export function sanitizeToolCallInputsWithAdapter<Message, Block>(
+function sanitizeToolCallInputsWithAdapter<Message, Block>(
   messages: Message[],
   adapter: ToolReplayAdapter<Message, Block>,
   options?: ToolCallInputRepairOptions,
@@ -123,9 +122,15 @@ export function sanitizeToolCallInputsWithAdapter<Message, Block>(
   let changed = false;
   const out: Message[] = [];
   const allowedToolNames = normalizeAllowedToolNames(options?.allowedToolNames);
-  const isCompleted = createCompletedToolCallPredicateWithAdapter(messages, adapter);
+  let isCompleted: ((block: Block) => boolean) | undefined;
+  const isAllowedCall = (name: string | undefined, block: Block) =>
+    isAllowedToolCallName(name, allowedToolNames) ||
+    (isAllowedToolCallName(name, null) &&
+      (isCompleted ??= createCompletedToolCallPredicateWithAdapter(messages, adapter))(block));
   const preservedThinkingToolCallIds = new Set<string>();
-  const priorToolCallIds = new Set<string>();
+  const priorToolCallIds = options?.allowProviderOwnedThinkingReplay
+    ? new Set<string>()
+    : undefined;
 
   for (const [index, message] of messages.entries()) {
     if (!adapter.valid(message)) {
@@ -160,7 +165,7 @@ export function sanitizeToolCallInputsWithAdapter<Message, Block>(
           facts.hasPartialJson ||
           !id ||
           seen.has(id) ||
-          !isAllowedToolCallName(facts.name, isCompleted(block) ? null : allowedToolNames) ||
+          !isAllowedCall(facts.name, block) ||
           (Boolean(facts.name?.trim()) && facts.name !== facts.name?.trim())
         ) {
           return false;
@@ -168,19 +173,18 @@ export function sanitizeToolCallInputsWithAdapter<Message, Block>(
         seen.add(id);
         return true;
       });
-      // Provider-owned thinking content is immutable. Reject an unsafe turn as a unit.
       if (
         replaySafe &&
         toolCalls.every(
           (call) =>
             !preservedThinkingToolCallIds.has(call.id) &&
             (!hasSpawnAttachments || following.ids.has(call.id)) &&
-            (!following.displaced || !priorToolCallIds.has(call.id)),
+            (!following.displaced || !priorToolCallIds?.has(call.id)),
         )
       ) {
         for (const call of toolCalls) {
           preservedThinkingToolCallIds.add(call.id);
-          priorToolCallIds.add(call.id);
+          priorToolCallIds?.add(call.id);
         }
         changed ||= following.displaced;
         out.push(message);
@@ -201,7 +205,7 @@ export function sanitizeToolCallInputsWithAdapter<Message, Block>(
       if (
         !facts.hasInput ||
         !facts.hasIds ||
-        !isAllowedToolCallName(facts.name, isCompleted(block) ? null : allowedToolNames) ||
+        !isAllowedCall(facts.name, block) ||
         (facts.hasPartialJson && !facts.finalizedOpenAIResponses)
       ) {
         messageChanged = true;
@@ -225,13 +229,13 @@ export function sanitizeToolCallInputsWithAdapter<Message, Block>(
     if (messageChanged && nextContent.length === 0) {
       continue;
     }
-    const nextMessage = messageChanged
-      ? adapter.withContent(message, nextContent, "inputs")
-      : message;
-    const pairing = adapter.pairing(nextMessage);
-    if (pairing?.role === "assistant") {
-      for (const call of pairing.calls) {
-        priorToolCallIds.add(call.id);
+    const nextMessage = messageChanged ? adapter.withContent(message, nextContent) : message;
+    if (priorToolCallIds) {
+      const pairing = adapter.pairing(nextMessage);
+      if (pairing?.role === "assistant") {
+        for (const call of pairing.calls) {
+          priorToolCallIds.add(call.id);
+        }
       }
     }
     out.push(nextMessage);
@@ -246,7 +250,7 @@ export function sanitizeToolCallInputs(
   return sanitizeToolCallInputsWithAdapter(messages, agentMessageToolReplayAdapter, options);
 }
 
-export function sanitizeToolUseResultPairingWithAdapter<Message, Block>(
+function sanitizeToolUseResultPairingWithAdapter<Message, Block>(
   messages: Message[],
   adapter: ToolReplayAdapter<Message, Block>,
   options?: ToolUseResultPairingAdapterOptions<Message>,
@@ -269,6 +273,9 @@ export function sanitizeToolUseResultPairingForModel(
   isOpenAIResponsesApi: boolean,
   pairing?: ReturnType<typeof classifyToolUseResultPairing>,
 ): AgentMessage[] {
+  if (!pairing && isToolUseResultPairingCanonical(messages)) {
+    return messages;
+  }
   return sanitizeToolUseResultPairing(messages, {
     pairing,
     erroredAssistantResultPolicy: "drop",

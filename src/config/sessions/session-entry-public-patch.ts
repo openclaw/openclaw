@@ -1,8 +1,9 @@
+import type { SessionEntryWithForkRequesterInput } from "./session-entry-lineage.js";
 import { SESSION_ENTRY_PRIVATE_CLEAR_PATCH } from "./session-entry-projection.js";
 import type { InternalSessionEntry, SessionEntry } from "./types.js";
 
 function generationValidPrivateFieldsForSameSession(
-  existingEntry: InternalSessionEntry | undefined,
+  existingEntry: SessionEntryWithForkRequesterInput | undefined,
   nextSessionId: string | undefined,
   nextLifecycleRevision: string | undefined,
 ): Partial<InternalSessionEntry> | undefined {
@@ -13,7 +14,11 @@ function generationValidPrivateFieldsForSameSession(
   ) {
     return undefined;
   }
-  const state: Partial<InternalSessionEntry> = {
+  const state: Partial<SessionEntryWithForkRequesterInput> = {
+    ...(existingEntry.forkRequesterUserEntryId
+      ? { forkRequesterUserEntryId: existingEntry.forkRequesterUserEntryId }
+      : {}),
+    ...(existingEntry.titleFallbackReady ? { titleFallbackReady: true } : {}),
     ...(existingEntry.localWorkspaceHandoff
       ? { localWorkspaceHandoff: existingEntry.localWorkspaceHandoff }
       : {}),
@@ -33,6 +38,7 @@ function generationValidPrivateFieldsForSameSession(
     ...(existingEntry.lifecycleRunId !== undefined
       ? { lifecycleRunId: existingEntry.lifecycleRunId }
       : {}),
+    ...(existingEntry.pendingWorktree ? { pendingWorktree: existingEntry.pendingWorktree } : {}),
     ...(existingEntry.pendingProjectGitUrl !== undefined
       ? { pendingProjectGitUrl: existingEntry.pendingProjectGitUrl }
       : {}),
@@ -64,10 +70,36 @@ function clearGenerationPrivateFieldsForRotatedSessionPatch(
     : publicPatch;
 }
 
-export function preserveGenerationPrivateFields(
+/** Public reads omit the fork's recorded room; an echoed lineage must not erase it. */
+function preserveForkConversationScope(
   persistedEntry: InternalSessionEntry,
   publicPatch: Partial<SessionEntry>,
 ): Partial<InternalSessionEntry> {
+  const persisted = persistedEntry.forkSource;
+  const patched = publicPatch.forkSource;
+  if (
+    !persisted?.conversationScope ||
+    !patched ||
+    patched.sessionKey !== persisted.sessionKey ||
+    patched.sessionId !== persisted.sessionId
+  ) {
+    return publicPatch;
+  }
+  return {
+    ...publicPatch,
+    forkSource: { ...patched, conversationScope: persisted.conversationScope },
+  };
+}
+
+export function preserveGenerationPrivateFields(
+  persistedEntry: InternalSessionEntry,
+  inputPatch: Partial<SessionEntry>,
+): Partial<InternalSessionEntry> {
+  let publicPatch = preserveForkConversationScope(persistedEntry, inputPatch);
+  if (Object.hasOwn(publicPatch, "pendingWorktree")) {
+    publicPatch = { ...publicPatch };
+    delete publicPatch.pendingWorktree;
+  }
   const nextSessionId = Object.hasOwn(publicPatch, "sessionId")
     ? publicPatch.sessionId
     : persistedEntry.sessionId;

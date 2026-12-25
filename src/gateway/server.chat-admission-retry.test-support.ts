@@ -74,14 +74,13 @@ export function registerChatAdmissionRetryTests(harness: {
         admittedSource = activeRun;
         expect(
           abortChatRunById(createChatAbortOps(context), {
+            diagnosticReason: "rpc",
             runId,
-            sessionKey: scope.sessionKey,
             expectedEntry: activeRun,
             stopReason: "rpc",
           }),
         ).toEqual({ aborted: true });
       });
-      // The notification follows the atomic user-turn commit, before dispatch.
       const stopListening = onSessionTranscriptUpdate((update) => {
         if (
           update.target.sessionKey === scope.sessionKey &&
@@ -111,7 +110,6 @@ export function registerChatAdmissionRetryTests(harness: {
         await stopAgentEvents.drain();
         await settle(scope);
         const source = expectDefined(admittedSource, "expected captured aborted source");
-        // Event delivery returns before the lifecycle owner's terminal write settles.
         await waitForChatAbortTerminalPersistence(source);
         expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
         expect(loadSessionEntry(scope)).toMatchObject({

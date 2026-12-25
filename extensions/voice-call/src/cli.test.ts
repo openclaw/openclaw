@@ -394,7 +394,6 @@ describe("voice-call CLI status fallback", () => {
     async (subcommand) => {
       await withBriefPath(async (file) => {
         execFileSync("mkfifo", [file]);
-        // A writer lets the regressed reader finish without a timer or a stranded worker.
         const writer = spawn(
           process.execPath,
           [
@@ -489,6 +488,17 @@ describe("voice-call CLI status fallback", () => {
   }
   const continueTimeout = "voicecall continue timed out waiting for gateway operation";
 
+  it("starts a caller-first conversation through the Gateway without an opening message", async () => {
+    callGatewayFromCliMock.mockResolvedValue({ callId: "call-1" });
+    await run(["start", "--to", "+15550001111", "--mode", "conversation"]);
+    expect(callGatewayFromCliMock).toHaveBeenCalledWith(
+      "voicecall.start",
+      expect.anything(),
+      { to: "+15550001111", mode: "conversation" },
+      expect.anything(),
+    );
+  });
+
   it("caps oversized operation timeouts through the start command", async () => {
     callGatewayFromCliMock.mockResolvedValue({ callId: "call-1" });
     await run(["start", "--to", "+15550001111"], { ringTimeoutMs: Number.MAX_SAFE_INTEGER });
@@ -535,14 +545,11 @@ describe("voice-call CLI status fallback", () => {
 
     const execution = run(continueArgs, { transcriptTimeoutMs: 100 });
 
-    // Seed the monotonic deadline and complete the first poll/sleep.
     await vi.advanceTimersByTimeAsync(1_000);
 
-    // An NTP/resume wall-clock jump must not exhaust the monotonic budget.
     const wallClockSpy = vi.spyOn(Date, "now").mockReturnValue(300_000);
     await vi.advanceTimersByTimeAsync(1_000);
 
-    // The pre-fix wall-clock deadline settled here; the monotonic poll stays pending.
     const settled = await Promise.race([
       execution.then(
         () => "resolved",
@@ -553,7 +560,6 @@ describe("voice-call CLI status fallback", () => {
     expect(settled).toBe("pending");
     wallClockSpy.mockRestore();
 
-    // Draining the remaining monotonic budget (5000ms) finally times out.
     const rejected = expect(execution).rejects.toThrow(continueTimeout);
     await vi.advanceTimersByTimeAsync(5_000);
     await rejected;

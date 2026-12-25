@@ -5,6 +5,7 @@ import { createMockPluginRegistry } from "../../plugins/hooks.test-helpers.js";
 import { createOwnedTestInstance } from "../../plugins/plugin-instance.test-support.js";
 import { PluginInvocationScope } from "../../plugins/plugin-invocation-scope.js";
 import { forceFullGc } from "../../test-utils/retention.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 const log = vi.hoisted(() => ({ warn: vi.fn() }));
 vi.mock("../../logging/subsystem.js", () => ({ createSubsystemLogger: () => log }));
 import { runAgentEndSideEffectsAsync } from "./agent-end-side-effects.js";
@@ -71,13 +72,11 @@ describe("agent harness lifecycle hook helpers", () => {
   it.each(["agent_end", "before_agent_finalize"] as const)(
     "releases hydrated message-loader state while %s is still running",
     async (hook) => {
-      const entered = Promise.withResolvers<void>();
-      const pending = Promise.withResolvers<void>();
+      const gate = createEnteredGate();
       let receivedMessages: unknown[] | undefined;
       const dispatch = async (event: { messages: unknown[] }) => {
         receivedMessages = event.messages;
-        entered.resolve();
-        await pending.promise;
+        await gate.hold();
       };
       const hookRunner = {
         hasHooks: () => true,
@@ -102,7 +101,7 @@ describe("agent harness lifecycle hook helpers", () => {
       }
       const running = start();
       try {
-        await entered.promise;
+        await gate.entered;
         expect(receivedMessages).toEqual([{ role: "assistant", content: "completed" }]);
         const control = new WeakRef({});
         await setImmediate();
@@ -110,7 +109,7 @@ describe("agent harness lifecycle hook helpers", () => {
         expect(control.deref()).toBeUndefined();
         expect(running.reference.deref()).toBeUndefined();
       } finally {
-        pending.resolve();
+        gate.release();
         await running.completion;
       }
     },
@@ -134,7 +133,6 @@ describe("agent harness lifecycle hook helpers", () => {
       { logger: { warn: () => undefined, error: (message) => outcomes.push(message) } },
     );
     const evidence = [{ role: "custom", content: "nested tool activity" }];
-    // Nested tool activity hydrates from the transcript store after the turn's own work settles.
     const event = bindAgentHarnessHookMessages({ ...EVENT }, async () => {
       await setImmediate();
       return evidence;
@@ -142,8 +140,6 @@ describe("agent harness lifecycle hook helpers", () => {
     try {
       await scope.run(() => runAgentEndSideEffectsAsync({ event, ctx, hookRunner }));
     } finally {
-      // The foreground turn releases its prepared plugin scope once finalization returns;
-      // the late handler then takes ordinary counted admission on its live instance.
       scope.release();
     }
     await vi.waitFor(() => expect(outcomes).toHaveLength(1));
@@ -270,8 +266,6 @@ describe("agent harness lifecycle hook helpers", () => {
   });
 
   it("deduplicates malformed retry keys by full instruction without prefix collisions", async () => {
-    // Fallback keys include a digest of the full instruction. Prefix-only
-    // truncation would spend unrelated long retry requests together.
     const sharedPrefix = "x".repeat(180);
     const firstInstruction = `${sharedPrefix} first`;
     const secondInstruction = `${sharedPrefix} second`;

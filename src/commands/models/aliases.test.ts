@@ -14,10 +14,12 @@ import {
 const mocks = vi.hoisted(() => ({
   readConfigFileSnapshot: vi.fn(),
   replaceConfigFile: vi.fn(),
-  loadModelsConfig: vi.fn(),
+  readRuntimeConfig: vi.fn(),
 }));
 
-vi.mock("../../config/config.js", () => ({
+vi.mock("../../config/config.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../config/config.js")>()),
+  captureRuntimeConfigAsyncReader: () => mocks.readRuntimeConfig,
   readConfigFileSnapshot: (...args: unknown[]) => mocks.readConfigFileSnapshot(...args),
   transformConfigFile: async ({ transform }: TransformConfigFileParams<unknown>) => {
     const loaded = await mocks.readConfigFileSnapshot();
@@ -37,11 +39,6 @@ vi.mock("../../config/config.js", () => ({
   },
 }));
 
-vi.mock("./load-config.js", () => ({
-  loadModelsConfig: (...args: unknown[]) => mocks.loadModelsConfig(...args),
-}));
-
-// Real provider activation is covered by model-selection.runtime.test.ts.
 vi.mock("./model-selection.runtime.js", () => ({
   withModelCommandProviderRuntime: (_params: unknown, run: () => unknown) => run(),
 }));
@@ -73,7 +70,7 @@ function modelConfig(
 }
 
 function configure(cfg: OpenClawConfig) {
-  mocks.loadModelsConfig.mockResolvedValue(cfg);
+  mocks.readRuntimeConfig.mockResolvedValue(cfg);
   mocks.readConfigFileSnapshot.mockResolvedValue(snapshot(cfg));
 }
 
@@ -91,7 +88,7 @@ beforeEach(() => {
   runtime = makeRuntime();
   mocks.readConfigFileSnapshot.mockReset();
   mocks.replaceConfigFile.mockReset().mockResolvedValue(undefined);
-  mocks.loadModelsConfig.mockReset();
+  mocks.readRuntimeConfig.mockReset();
 });
 
 afterEach(() => vi.unstubAllEnvs());
@@ -138,6 +135,35 @@ it.each(["json", "plain", "text"] as const)(
   },
 );
 
+it("removes a configured slash-form alias while preserving model settings", async () => {
+  const params = { temperature: 0.2 };
+  configureModels({
+    "openai/fixture": { alias: "team/fast", params },
+    "openai/other": { alias: "steady" },
+  });
+  await modelsAliasesRemoveCommand(" Team/Fast ", runtime);
+  expect(writtenConfig().agents?.defaults?.models).toEqual({
+    "openai/fixture": { params },
+    "openai/other": { alias: "steady" },
+  });
+});
+
+it("rejects blank removal before opening a config write", async () => {
+  configureModels({ "openai/gpt-5.4": { alias: "" } });
+  await expect(modelsAliasesRemoveCommand("  ", runtime)).rejects.toThrow("Alias cannot be empty");
+  expect(mocks.readConfigFileSnapshot).not.toHaveBeenCalled();
+  expect(mocks.replaceConfigFile).not.toHaveBeenCalled();
+});
+
+it("rejects unmatched out-of-syntax removal before opening a config write", async () => {
+  configureModels({ "openai/fixture": { alias: "team/fast" } });
+  await expect(modelsAliasesRemoveCommand("team/missing", runtime)).rejects.toThrow(
+    "Alias must use letters, numbers, dots, underscores, colons, or dashes.",
+  );
+  expect(mocks.readConfigFileSnapshot).toHaveBeenCalledOnce();
+  expect(mocks.replaceConfigFile).not.toHaveBeenCalled();
+});
+
 it("removes every case-colliding user alias even when it shadows a built-in", async () => {
   configureModels({
     "openai/gpt-5.4-mini": { alias: "Gpt-Mini" },
@@ -155,7 +181,7 @@ it("removes every case-colliding user alias even when it shadows a built-in", as
 });
 
 it("reports removal of the last explicit alias even when a built-in alias still applies", async () => {
-  const target = "google/gemini-4-argon";
+  const target = "google/gemini-4-carbon";
   configureModels({ [target]: { alias: "Harbor" } });
   await modelsAliasesRemoveCommand("Harbor", runtime);
 
@@ -169,11 +195,11 @@ it.each([
   [
     "normalizes built-in keys",
     { "google/gemini-4": {} },
-    /built-in alias for "google\/gemini-4-argon"/,
+    /built-in alias for "google\/gemini-4-carbon"/,
   ],
   [
     "honors built-in opt-outs",
-    { "google/gemini-4-argon": { alias: "" } },
+    { "google/gemini-4-carbon": { alias: "" } },
     /Alias not found: gemini/,
   ],
 ])("rejects removal and %s", async (_label, models, error) => {
@@ -205,7 +231,7 @@ it("resolves alias targets from the CAS-fenced snapshot", async () => {
     "openai/gpt-5.6-sol": { params: { temperature: 0.2 } },
     "anthropic/claude-opus-5": { alias: "old-alias" },
   });
-  mocks.loadModelsConfig.mockResolvedValue(staleCfg);
+  mocks.readRuntimeConfig.mockResolvedValue(staleCfg);
   mocks.readConfigFileSnapshot.mockResolvedValue({
     ...snapshot(currentCfg),
     hash: "current-hash",

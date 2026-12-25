@@ -13,7 +13,7 @@ const session = harness.getPwToolsCoreSessionMocks();
 const complete = session.assertPageNavigationCompletedSafely;
 const checkFrame =
   harness.getPwToolsCoreNavigationGuardMocks().assertBrowserNavigationResultAllowed;
-const target = { cdpUrl: "http://127.0.0.1:18792", targetId: "T1" };
+const target = { cdpPolicy: {}, cdpUrl: "http://127.0.0.1:18792", targetId: "T1" };
 const strict = () => ({ ...target, ssrfPolicy: { allowPrivateNetwork: false } });
 const privateFrameUrl = "http://169.254.169.254/latest/meta-data/";
 const localPageUrl = "http://127.0.0.1:9222/json/version";
@@ -39,10 +39,20 @@ function installAt(url: string, locator: Record<string, unknown>) {
   return page;
 }
 function expectComplete(page: Record<string, unknown>) {
-  expect(complete).toHaveBeenCalledWith({ ...strict(), page, response: null });
+  expect(complete).toHaveBeenCalledWith({
+    cdpUrl: target.cdpUrl,
+    targetId: target.targetId,
+    ssrfPolicy: strict().ssrfPolicy,
+    page,
+    response: null,
+  });
 }
 function expectQuarantine(page: Record<string, unknown>) {
-  expect(session.quarantineBlockedNavigationTarget).toHaveBeenCalledWith({ ...target, page });
+  expect(session.quarantineBlockedNavigationTarget).toHaveBeenCalledWith({
+    cdpUrl: target.cdpUrl,
+    targetId: target.targetId,
+    page,
+  });
 }
 function captureDownloads(
   drain: ReturnType<typeof session.beginActionDownloadCaptureOnPage>["drain"],
@@ -63,7 +73,6 @@ function holdClick(options: Partial<Parameters<typeof mod.clickViaPlaywright>[0]
 }
 async function settle<T>(run: () => Promise<T>): Promise<T> {
   return await withFakeTimers(async () => {
-    // Handle rejection before advancing timers, including when a frame is denied early.
     const result = run().then(
       (value) => ({ ok: true as const, value }),
       (error: unknown) => ({ ok: false as const, error }),
@@ -210,11 +219,12 @@ describe("pw-tools-core interaction navigation guard", () => {
             runInNewContext(`(${fn.toString()})(element, args)`, {
               element: { textContent: "Ada" },
               args,
-              setTimeout: () => 0,
+              setTimeout,
+              clearTimeout,
             }),
           )
         : vi.fn(async (fn: (args: unknown) => unknown, args: unknown) =>
-            runInNewContext(`(${fn.toString()})(args)`, { args, setTimeout: () => 0 }),
+            runInNewContext(`(${fn.toString()})(args)`, { args, setTimeout, clearTimeout }),
           );
       install(
         { url: vi.fn(() => localPageUrl), ...(!ref && { evaluate }) },

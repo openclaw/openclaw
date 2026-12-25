@@ -5,12 +5,19 @@ import { bindTestChannelParticipantAdmissionEvidence } from "../../../test/helpe
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type { AcpInitializeSessionInput } from "../../acp/control-plane/manager.js";
 import { AcpRuntimeError } from "../../acp/runtime/errors.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { configureExecutionIdentityAdmissionSink } from "../../audit/execution-identity-admission.js";
+import {
+  copyConversationBindingRouteFacts,
+  resolveConversationBindingSelection,
+  withConversationBindingRouteFacts,
+} from "../../channels/conversation-binding-route-facts.js";
 import { createChannelAdmissionAudit } from "../../channels/message-access/admission-evidence.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import type { SessionAcpMeta } from "../../config/sessions/types.js";
 import type { SessionBindingRecord } from "../../infra/outbound/session-binding-service.js";
 import type { SessionBindingBindInput } from "../../infra/outbound/session-binding.types.js";
+import type { ToolGrant } from "../../shared/tool-grant.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { observeMainThreadFs } from "../../test-utils/main-thread-fs-spies.test-support.js";
 import { expectObjectFields, mockFirstObjectArg } from "../../test-utils/mock-call-assertions.js";
@@ -67,6 +74,7 @@ vi.mock("../../gateway/call.js", () => ({
 vi.mock("../../acp/runtime/registry.js", () => ({
   requireAcpRuntimeBackend: hoisted.requireAcpRuntimeBackendMock,
   getAcpRuntimeBackend: hoisted.getAcpRuntimeBackendMock,
+  resolveAcpRuntimeBackendOwner: () => undefined,
 }));
 
 vi.mock("../../acp/runtime/session-meta.js", async (importOriginal) => ({
@@ -102,6 +110,36 @@ vi.mock("../../infra/outbound/session-binding-service.js", async () => {
   } satisfies typeof actual;
 });
 
+const approvalChatGrants = vi.hoisted(() => [] as Array<boolean | undefined>);
+
+// mock-isolation: Records the chat grant decision; approval prompts need an operator Gateway.
+vi.mock("../../acp/turn-approvals.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../acp/turn-approvals.js")>();
+  return {
+    ...actual,
+    createAcpTurnApprovals: (params: Parameters<typeof actual.createAcpTurnApprovals>[0]) => {
+      approvalChatGrants.push(params.chatGrants);
+      return actual.createAcpTurnApprovals(params);
+    },
+  } satisfies typeof actual;
+});
+
+const toolLoopbackSelections = vi.hoisted(
+  () => [] as Array<ToolGrant<readonly string[]> | undefined>,
+);
+
+// mock-isolation: Records the tool selection limits; opening a loopback needs an operator Gateway.
+vi.mock("../../acp/turn-tool-loopback.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../acp/turn-tool-loopback.js")>();
+  return {
+    ...actual,
+    createAcpTurnToolLoopback: (params: Parameters<typeof actual.createAcpTurnToolLoopback>[0]) => {
+      toolLoopbackSelections.push(params.toolsAllow);
+      return actual.createAcpTurnToolLoopback(params);
+    },
+  } satisfies typeof actual;
+});
+
 const { handleAcpCommand } = await import("./commands-acp.js");
 const { buildCommandTestParams } = await import("./commands-spawn.test-harness.js");
 const { AcpSessionManager, testing: acpManagerTesting } =
@@ -134,6 +172,14 @@ function createParams(
   params.command.senderId = ctx.SenderId ?? "user-1";
   params.command.senderIsOwner = true;
   return params;
+}
+
+function mainAgentAuthority() {
+  return createTestOperatorAuthority({
+    profileId: "restricted-acp-operator",
+    scopes: ["operator.admin"],
+    rolePolicy: { sessionAccessCap: "write", sandboxRequired: false, agents: ["main"] },
+  });
 }
 
 const defaultAcpSessionKey = "agent:codex:acp:s1";
@@ -547,6 +593,46 @@ describe("/acp command", () => {
     expect(hoisted.sessionBindingBindMock).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { harness: "codex", configured: true, allowed: false },
+    { harness: "main", configured: true, allowed: true },
+    { harness: "codex", configured: false, allowed: true },
+  ])(
+    "applies the operator's agent limit to ACP spawn $harness (configured=$configured)",
+    async ({ harness, configured, allowed }) => {
+      const cfg: OpenClawConfig = {
+        ...baseCfg,
+        agents: {
+          ownership: "explicit",
+          entries: { main: {}, ...(configured ? { codex: {} } : {}) },
+        },
+      };
+      const params = createParams(`/acp spawn ${harness} --thread off`, cfg);
+      params.opts = { operatorAuthority: mainAgentAuthority() };
+      const result = await handleAcpCommand(params, true);
+      if (allowed) {
+        expect(result?.reply?.text).toContain("Spawned ACP session agent:main:acp:");
+        expect(hoisted.initializeSessionMock).toHaveBeenCalledOnce();
+      } else {
+        expect(result?.reply?.text).toContain("does not include this agent");
+        expect(hoisted.initializeSessionMock).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it("refuses an excluded ACP steering target before dispatch", async () => {
+    mockGatewaySessionResolution(defaultAcpSessionKey);
+    hoisted.readAcpSessionEntryMock.mockReturnValue(createAcpSessionEntry());
+    const params = createParams(`/acp steer --session ${defaultAcpSessionKey} tighten logging`, {
+      ...baseCfg,
+      agents: { ownership: "explicit", entries: { main: {}, codex: {} } },
+    });
+    params.opts = { operatorAuthority: mainAgentAuthority() };
+    const result = await handleAcpCommand(params, true);
+    expect(result?.reply?.text).toContain("does not include this agent");
+    expect(hoisted.runTurnMock).not.toHaveBeenCalled();
+  });
+
   it("rejects Matrix thread-bound ACP spawn when spawnSessions is disabled", async () => {
     const cfg = {
       ...baseCfg,
@@ -560,6 +646,89 @@ describe("/acp command", () => {
 
     expect(result?.reply?.text).toContain("spawnSessions=true");
     expect(hoisted.sessionBindingBindMock).not.toHaveBeenCalled();
+  });
+
+  it.each(["read-only", "guarded", "workspace", "full"] as const)(
+    "respects requester permission mode %s before starting ACP",
+    async (permissionMode) => {
+      const params = createParams("/acp spawn codex --thread off");
+      params.sessionEntry = { sessionId: "parent", updatedAt: 1, permissionMode };
+      const result = await handleAcpCommand(params, true);
+      if (permissionMode === "full") {
+        expect(result?.reply?.text).toContain("Spawned ACP session");
+        expect(hoisted.initializeSessionMock).toHaveBeenCalledTimes(1);
+      } else {
+        expect(result?.reply?.text).toContain("require Full access");
+        expect(hoisted.initializeSessionMock).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it.each([
+    { entry: { inheritedToolDeny: ["exec"] }, error: "denies exec" },
+    { entry: { inheritedToolAllow: ["read"] }, error: "does not allow" },
+  ])("refuses incompatible inherited tools: $error", async ({ entry, error }) => {
+    const params = createParams("/acp spawn codex --thread off");
+    params.sessionEntry = { sessionId: "parent", updatedAt: 1, ...entry };
+    const result = await handleAcpCommand(params, true);
+    expect(result?.reply?.text).toContain(error);
+    expect(hoisted.initializeSessionMock).not.toHaveBeenCalled();
+  });
+
+  it("checks the requester agent's tool denies before initializing ACP", async () => {
+    const params = createParams("/acp spawn codex --thread off", {
+      ...baseCfg,
+      agents: { entries: { research: { tools: { deny: ["exec"] } } } },
+    });
+    params.agentId = "research";
+    params.sessionKey = "agent:research:main";
+    const result = await handleAcpCommand(params, true);
+    expect(result?.reply?.text).toContain("denies exec");
+    expect(hoisted.initializeSessionMock).not.toHaveBeenCalled();
+  });
+
+  it("honors the inbound room policy when the requester uses the global session", async () => {
+    const params = createParams("/acp spawn codex --thread off", baseCfg, {
+      ChatType: "group",
+      From: "discord:channel:parent-1",
+      ConversationToolPolicy: { deny: ["exec"] },
+    });
+    params.sessionKey = "global";
+    const result = await handleAcpCommand(params, true);
+    expect(result?.reply?.text).toContain("denies exec");
+    expect(hoisted.initializeSessionMock).not.toHaveBeenCalled();
+  });
+
+  it("looks up the originating room's tools independently of the global session key", async () => {
+    const params = createParams(
+      "/acp spawn codex --thread off",
+      {
+        ...baseCfg,
+        session: { scope: "global" },
+        channels: { telegram: { groups: { dev: { tools: { deny: ["exec"] } } } } },
+      },
+      {
+        Provider: "telegram",
+        ChatType: "group",
+        From: "telegram:group:dev",
+        OriginatingTo: "telegram:group:dev",
+      },
+    );
+    params.sessionKey = "global";
+    const result = await handleAcpCommand(params, true);
+    expect(result?.reply?.text).toContain("denies exec");
+    expect(hoisted.initializeSessionMock).not.toHaveBeenCalled();
+  });
+
+  it("accepts a profile extended with the required ACP tools", async () => {
+    const params = createParams("/acp spawn codex --thread off", {
+      ...baseCfg,
+      tools: { profile: "minimal", alsoAllow: ["group:fs", "group:runtime", "sessions_spawn"] },
+    });
+    params.sessionEntry = { sessionId: "parent", updatedAt: 1, permissionMode: "full" };
+    const result = await handleAcpCommand(params, true);
+    expect(result?.reply?.text).toContain("Spawned ACP session");
+    expect(hoisted.initializeSessionMock).toHaveBeenCalledTimes(1);
   });
 
   it.each(["off", "all"] as const)(
@@ -644,6 +813,120 @@ describe("/acp command", () => {
       mode: "steer",
       text: "first line\n  second line\n\nfourth line",
     });
+  });
+
+  it("gives an ACP steer turn the approval broker for agent permission requests", async () => {
+    mockGatewaySessionResolution(defaultAcpSessionKey);
+    hoisted.readAcpSessionEntryMock.mockReturnValue(createAcpSessionEntry());
+
+    await runCommand(`/acp steer --session ${defaultAcpSessionKey} run the migration`);
+
+    expect(hoisted.runTurnMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        mode: "steer",
+        approvals: expect.objectContaining({ bind: expect.any(Function) }),
+      }),
+    );
+  });
+
+  it.each([
+    { name: "a plain steer from the chat bound to the session", bound: true, expected: true },
+    { name: "a plain steer redirected from an unbound chat", bound: false, expected: false },
+    { name: "an explicit cross-session steer", bound: false, token: true, expected: false },
+  ])(
+    "offers and reuses chat approval grants only for $name",
+    async ({ bound, token, expected }) => {
+      approvalChatGrants.length = 0;
+      mockGatewaySessionResolution(defaultAcpSessionKey);
+      hoisted.readAcpSessionEntryMock.mockReturnValue(createAcpSessionEntry());
+      const binding = bound ? createBoundThreadSession() : null;
+      hoisted.sessionBindingResolveByConversationMock.mockReturnValue(binding);
+      const params = createParams(
+        token ? `/acp steer --session ${defaultAcpSessionKey} run it` : "/acp steer run it",
+        baseCfg,
+        bound
+          ? { MessageThreadId: defaultThreadId }
+          : { CommandTargetSessionKey: defaultAcpSessionKey },
+      );
+      const route = withConversationBindingRouteFacts(
+        { sessionKey: params.sessionKey, agentId: "main" },
+        resolveConversationBindingSelection(binding),
+        "main",
+        {
+          channel: "discord",
+          accountId: "default",
+          conversationId: bound ? defaultThreadId : "parent-1",
+        },
+      );
+      params.ctx.SessionKey = params.sessionKey;
+      copyConversationBindingRouteFacts(route, Object.assign(params.ctx, { AgentId: "main" }));
+
+      await handleAcpCommand(params, true);
+
+      expectMockCallFields(hoisted.runTurnMock, { mode: "steer", text: "run it" });
+      expect(approvalChatGrants).toEqual([expected]);
+    },
+  );
+
+  it.each([
+    { name: "an unrestricted steer", opts: {}, expected: [undefined] },
+    {
+      name: "a steer limited to an allowlist",
+      opts: { toolsAllow: ["read"] },
+      expected: [["read"]],
+    },
+    { name: "a steer with tools disabled", opts: { disableTools: true }, expected: [] },
+  ])("keeps the caller's tool limits for $name", async ({ opts, expected }) => {
+    toolLoopbackSelections.length = 0;
+    mockGatewaySessionResolution(defaultAcpSessionKey);
+    hoisted.readAcpSessionEntryMock.mockReturnValue(createAcpSessionEntry());
+    hoisted.sessionBindingResolveByConversationMock.mockReturnValue(createBoundThreadSession());
+    const params = createParams("/acp steer run it", baseCfg, { MessageThreadId: defaultThreadId });
+    params.opts = { ...params.opts, ...opts };
+
+    await handleAcpCommand(params, true);
+
+    expectMockCallFields(hoisted.runTurnMock, { mode: "steer", text: "run it" });
+    expect(toolLoopbackSelections).toEqual(expected);
+  });
+
+  it("offers chat approval grants for a plain steer on another agent's bound global session", async () => {
+    approvalChatGrants.length = 0;
+    const cfg = {
+      ...baseCfg,
+      agents: { ownership: "explicit", entries: { main: {}, work: {} } },
+    } satisfies OpenClawConfig;
+    mockGatewaySessionResolution("global");
+    hoisted.readAcpSessionEntryMock.mockReturnValue(
+      createAcpSessionEntry({ sessionKey: "global" }),
+    );
+    const binding = createSessionBinding({
+      targetSessionKey: "global",
+      conversation: {
+        channel: "discord",
+        accountId: "default",
+        conversationId: defaultThreadId,
+        parentConversationId: "parent-1",
+      },
+      metadata: { agentId: "work", boundBy: "user-1" },
+    });
+    hoisted.sessionBindingResolveByConversationMock.mockReturnValue(binding);
+    const params = createParams("/acp steer run it", cfg, { MessageThreadId: defaultThreadId });
+    params.sessionKey = "global";
+    params.agentId = "work";
+    const route = withConversationBindingRouteFacts(
+      { sessionKey: "global", agentId: "work" },
+      resolveConversationBindingSelection(binding),
+      "work",
+      { channel: "discord", accountId: "default", conversationId: defaultThreadId },
+    );
+    params.ctx.SessionKey = "global";
+    copyConversationBindingRouteFacts(route, Object.assign(params.ctx, { AgentId: "work" }));
+
+    await handleAcpCommand(params, true);
+
+    expectMockCallFields(hoisted.runTurnMock, { mode: "steer", text: "run it" });
+    expect(approvalChatGrants).toEqual([true]);
   });
 
   it("keeps bounded ACP steer output UTF-16 safe", async () => {

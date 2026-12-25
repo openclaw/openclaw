@@ -7,14 +7,16 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parse } from "@babel/parser";
 import { withServer, withTempDir } from "openclaw/plugin-sdk/test-env";
-import { expect, test } from "vitest";
+import { beforeEach, expect, onTestFinished as afterPickerTest, test, vi } from "vitest";
 import { createQaGatewayChild, writeJson } from "../../../../extensions/qa-lab/api.js";
+import { qaGatewayPorts as gatewayPorts } from "../../../../extensions/qa-lab/test-api.js";
 import { createChannelIngressQueue } from "../../../../src/channels/message/ingress-queue.js";
 import type { ModelDefinitionConfig } from "../../../../src/config/types.models.js";
 import type { OpenClawConfig } from "../../../../src/config/types.openclaw.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../../../src/infra/kysely-sync.js";
 import type { DB } from "../../../../src/state/openclaw-state-db.generated.js";
 import { openExistingOpenClawStateDatabaseReadOnly } from "../../../../src/state/openclaw-state-db.js";
+import { reserveTestPortListener } from "../../../../src/test-utils/port-claims.js";
 import { withinTest, withTestTimeout } from "../../../helpers/promise.js";
 import { stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
 import { createNativeModelPickerCliFixture } from "./telegram-model-picker-native-cli-fixture.js";
@@ -195,30 +197,22 @@ async function readTelegramIngressStatuses(stateDir: string, eventIds: string[])
   }
 }
 
-async function reservePort(): Promise<number> {
-  const server = net.createServer();
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
+async function reservePickerPort() {
+  const { claim, releaseListener } = await reserveTestPortListener({
+    offsets: [0, 1, 2, 3, 4],
+    createListener: () => net.createServer().on("connection", (socket) => socket.destroy()),
   });
-  const address = server.address();
-  if (!address || typeof address === "string") {
-    server.close();
-    throw new Error("Could not reserve a source Gateway port");
-  }
-  await new Promise<void>((resolve, reject) => {
-    server.close((error) => {
-      if (error) {
-        reject(error);
-      } else {
-        resolve();
-      }
-    });
-  });
-  return address.port;
+  afterPickerTest(claim.release);
+  return { port: claim.port, release: releaseListener };
 }
 
-/** Finds a hashed chunk by the bindings it exports; bundler formatting is not a contract. */
+beforeEach(() => {
+  const reservation = vi
+    .spyOn(gatewayPorts, "reserveQaGatewayPort")
+    .mockImplementation(reservePickerPort);
+  return () => reservation.mockRestore();
+});
+
 async function resolveBuiltModule(params: {
   distDir: string;
   prefix: string;
@@ -230,7 +224,6 @@ async function resolveBuiltModule(params: {
     }
     const filePath = path.join(params.distDir, name);
     const source = await fs.readFile(filePath, "utf8");
-    // Every exported name appears in the module text, so most chunks never need parsing.
     if (!params.exports.every((binding) => source.includes(binding))) {
       continue;
     }
@@ -263,7 +256,8 @@ async function startControlledSourceGateway(params: {
   onTestFinished: (cleanup: () => Promise<void>) => void;
 }) {
   const bootstrapPath = path.join(params.fixtureRoot, "source-gateway-control.mjs");
-  const port = await reservePort();
+  const { port, release } = await reservePickerPort();
+  await release();
   const distDir = path.join(params.repoRoot, "dist");
   const [serverUrl, runtimeUrl] = await Promise.all([
     resolveBuiltModule({ distDir, prefix: "server-", exports: ["startGatewayServer"] }),
@@ -349,7 +343,6 @@ process.on("message", async (message) => {
     },
     stdio: ["ignore", "pipe", "pipe", "ipc"],
   });
-  // Retain exit before any control request or stop signal can settle the child.
   const exited = once(child, "exit");
   void exited.catch(() => {});
   let output = "";
@@ -425,8 +418,6 @@ process.on("message", async (message) => {
       }
       await exited;
     })());
-  // Vitest can finish its timeout wrapper while startup's catch is still joining
-  // the child. Share that join before the surrounding fixture removes its root.
   params.onTestFinished(close);
   try {
     await withinTest(ready, params.signal);
@@ -637,14 +628,17 @@ test("initializes unrestricted Telegram model browsing and reuses its prepared c
               timeout: 30_000,
             })
             .toBe("providers");
-          // Startup publishes a static owner; one explicit refresh owns live discovery.
-          await expect(
-            gateway.call("models.list", { view: "default", refresh: true }),
-          ).resolves.toMatchObject({
-            models: expect.arrayContaining([
-              expect.objectContaining({ provider: "ollama", id: DISCOVERED_MODEL }),
-            ]),
-          });
+          await gateway.call("models.list", { view: "default", refresh: true });
+          await expect
+            .poll(() => gateway.call("models.list", { view: "default", preparedOnly: true }), {
+              interval: 250,
+              timeout: 30_000,
+            })
+            .toMatchObject({
+              models: expect.arrayContaining([
+                expect.objectContaining({ provider: "ollama", id: DISCOVERED_MODEL }),
+              ]),
+            });
           queueCallback("mdl_prov");
 
           await expect
@@ -759,6 +753,7 @@ test("lists native CLI-bound models through Telegram polling and provider callba
             alternateModel: boundRef,
             runtimeEnvPatch: {
               PATH: `${fixtureRoot}${path.delimiter}${process.env.PATH ?? ""}`,
+              OPENCLAW_PATH_BOOTSTRAPPED: "1",
               ANTHROPIC_API_KEY: undefined,
               ANTHROPIC_AUTH_TOKEN: undefined,
               CLAUDE_CODE_OAUTH_TOKEN: undefined,
@@ -790,7 +785,6 @@ test("lists native CLI-bound models through Telegram polling and provider callba
             }),
           });
 
-          // Observe startup auth without warming provider discovery before the channel command.
           await expect
             .poll(() => gateway.call("models.list", { preparedOnly: true }), {
               interval: 50,
@@ -840,7 +834,6 @@ test("lists native CLI-bound models through Telegram polling and provider callba
               fixtureProviderRequests: providerRequests,
             }),
           );
-          // Published model rows can precede the asynchronous native initialization.
           await expect
             .poll(async () => (await fs.readFile(nativeRequestsPath, "utf8")).trim(), {
               interval: 50,
@@ -853,8 +846,8 @@ test("lists native CLI-bound models through Telegram polling and provider callba
             .map((line) => JSON.parse(line));
           console.info("MODEL_INVENTORY_AUTH_PROOF", JSON.stringify(cliCalls));
           expect(cliCalls.length).toBeGreaterThan(0);
-          expect(providerButton?.text).toBe("anthropic (2)");
-          expect(modelList?.body.text).toContain("Models (anthropic");
+          expect(providerButton?.text).toBe("Anthropic (2)");
+          expect(modelList?.body.text).toContain("Models (Anthropic");
           expect(keyboardCallbackData(modelList!)).toContain(`mdl_sel_${boundRef}`);
           expect(keyboardCallbackData(modelList!)).toContain(`mdl_sel_${primaryRef}`);
           expect(gatewayModels).toMatchObject({
@@ -946,8 +939,6 @@ test("recovers a replaced model catalog and drains the following Telegram callba
       if (pendingUpdates.length > 0) {
         succeed(res, pendingUpdates.splice(0));
       } else {
-        // Model Telegram's long poll so callbacks queued after an empty poll do not wait for
-        // grammY's idle backoff before reaching the durable ingress queue.
         pendingGetUpdatesResponse = res;
         res.once("close", () => {
           if (pendingGetUpdatesResponse === res) {
@@ -1007,7 +998,6 @@ test("recovers a replaced model catalog and drains the following Telegram callba
           await gateway.request("mark");
           queueCallback(10, `mdl_list_${REPLACEMENT_PROVIDER}_1`);
           queueCallback(11, "mdl_prov");
-          // A claimed callback waits for the pending publication instead of retrying stale data.
           await expect
             .poll(async () => (await readTelegramIngressStatuses(stateDir, eventIds))[0], {
               interval: 25,
