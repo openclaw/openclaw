@@ -424,7 +424,15 @@ function groupChatItemSegment(
     const runId =
       role === "assistant" || role === "tool" ? transcriptRunId(item.message) : undefined;
     const steerTarget = role === "user" ? persistedSteerTargetRunId(item.message) : null;
-    const userTurnIdentity = role === "user" ? (steerTarget ?? userTurnRunId(item.message)) : null;
+    // Keep a saved voice question in a row of its own. A live answer may
+    // still occupy the space between that question and the next typed turn.
+    const userId = role === "user" ? readChatThreadMessageIdentity(item.message)?.id : undefined;
+    const userTurnIdentity =
+      role === "user"
+        ? (steerTarget ??
+          userTurnRunId(item.message) ??
+          (userId?.startsWith("voice:") ? userId : null))
+        : null;
     const replyTargetKey =
       role === "assistant" ? JSON.stringify(normalized.replyTarget ?? null) : null;
     const shouldSplitBySender = role === "user" || role === "assistant";

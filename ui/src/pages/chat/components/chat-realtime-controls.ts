@@ -1,4 +1,5 @@
 import { createMemo } from "solid-js";
+import { resolveMessageRole } from "../../../lib/chat/message-normalizer.ts";
 import { createParkedProjection } from "../../../lib/reactive/parked-projection.ts";
 import { projectPresentation } from "../../../lib/reactive/presentation.ts";
 import {
@@ -21,6 +22,31 @@ const orderedTalkHistory = createTranscriptMemo<{
   messages: unknown[];
   afterAnswers?: ReadonlyMap<string, string>;
 }>();
+
+// A typed follow-up can reach history before a caption already visible above it.
+// Preserve that position in this pane without rewriting storage or crossing a divider.
+function beforeTypedFollowUp(
+  result: readonly unknown[],
+  from: number,
+  anchor: string | null,
+  anchors: ReadonlyMap<string, string | null>,
+) {
+  let to = from;
+  while (to > 0 && resolveMessageRole(result[to - 1]) === "user") {
+    const previous = persistedMessageEntryId(result[to - 1]);
+    if (
+      !previous ||
+      previous === anchor ||
+      previous.startsWith("voice:") ||
+      anchors.has(previous)
+    ) {
+      break;
+    }
+    to--;
+  }
+  const before = to ? persistedMessageEntryId(result[to - 1]) : null;
+  return before === anchor || (before && anchors.get(before) === anchor) ? to : from;
+}
 
 function savedMessageIds(messages: readonly unknown[]) {
   return persistedMessageIds(messages, [], () => new Set(messages.map(persistedMessageEntryId)));
@@ -99,22 +125,21 @@ export function placeTalkCaptions(
       const answerRun =
         previousId && isStandaloneTalkSpeech(result[from]) ? talkAnswerRunId(previous) : undefined;
       const runId = answerRun ?? talkProgressRunId(previous);
-      if (!runId) {
-        continue;
-      }
       const progressEnd = answerRun ? from - 1 : from;
-      let to = progressEnd;
-      while (
-        to > 0 &&
-        persistedMessageEntryId(result[to - 1]) !== anchor &&
-        talkProgressRunId(result[to - 1]) === runId
-      ) {
-        to--;
-      }
-      // A caption anchored inside an earlier run's activity follows the whole
-      // row, including tool results added while the caption was saving.
-      if (to < progressEnd && to > 0 && talkProgressRunId(result[to - 1]) === runId) {
-        continue;
+      let to = runId ? progressEnd : beforeTypedFollowUp(result, from, anchor, anchors);
+      if (runId) {
+        while (
+          to > 0 &&
+          persistedMessageEntryId(result[to - 1]) !== anchor &&
+          talkProgressRunId(result[to - 1]) === runId
+        ) {
+          to--;
+        }
+        // A caption anchored inside an earlier run's activity follows the whole
+        // row, including tool results added while the caption was saving.
+        if (to < progressEnd && to > 0 && talkProgressRunId(result[to - 1]) === runId) {
+          continue;
+        }
       }
       if (answerRun && previousId) {
         const before = to ? persistedMessageEntryId(result[to - 1]) : null;

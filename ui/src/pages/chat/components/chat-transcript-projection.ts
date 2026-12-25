@@ -235,9 +235,9 @@ export function projectChatTranscript(
     !state.talkStatusPlacement &&
     workingIndicator &&
     realtimeConversation.presented();
-  const separateStatus =
-    state.talkStatusPlacement?.standalone ??
-    (firstConsultStatus && realtimeConversation.hasEntries());
+  const separateStatus = state.talkStatusPlacement
+    ? !state.talkStatusPlacement.attachedTo
+    : firstConsultStatus && realtimeConversation.hasEntries();
   const transcriptChainOptions = {
     sessionKey: props.sessionKey,
     messages: props.messages,
@@ -249,6 +249,7 @@ export function projectChatTranscript(
     bubbleMode: props.chatBubbleMode === true,
     consultRunId: firstConsultStatus ? statusRunId : state.talkStatusPlacement?.runId,
     standaloneStatusRunId: separateStatus ? statusRunId : undefined,
+    attachedStatusKey: state.talkStatusPlacement?.attachedTo,
     session: props.transcriptMetadata ?? activeSession,
   };
   const transcriptChain = projectTranscriptChain(chatItems, transcriptChainOptions);
@@ -259,7 +260,7 @@ export function projectChatTranscript(
     state.talkStatusPlacement = {
       sessionKey: props.sessionKey,
       runId: statusRunId,
-      standalone: ![...continuations.values()].some((parts) => parts.includes(workingIndicator)),
+      attachedTo: [...continuations].find(([, parts]) => parts.includes(workingIndicator))?.[0],
     };
   }
   if (state.observedWorkRun?.sessionKey !== props.sessionKey) {

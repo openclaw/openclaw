@@ -162,11 +162,6 @@ export const TalkClientMutationResultSchema = closedObject({
   ok: Type.Literal(true),
 });
 
-export const TalkClientTranscriptResultSchema = closedObject({
-  ok: Type.Literal(true),
-  duplicateOf: Type.Optional(NonEmptyString),
-});
-
 export const TalkClientToolCallResultSchema = closedObject({
   runId: NonEmptyString,
   idempotencyKey: NonEmptyString,
@@ -678,7 +673,6 @@ export type TalkClientToolCallResult = Static<typeof TalkClientToolCallResultSch
 export type TalkClientTranscriptParams = Static<typeof TalkClientTranscriptParamsSchema>;
 export type TalkClientCloseParams = Static<typeof TalkClientCloseParamsSchema>;
 export type TalkClientMutationResult = Static<typeof TalkClientMutationResultSchema>;
-export type TalkClientTranscriptResult = Static<typeof TalkClientTranscriptResultSchema>;
 export type TalkSessionCreateParams = Static<typeof TalkSessionCreateParamsSchema>;
 export type TalkSessionCreateResult = Static<typeof TalkSessionCreateResultSchema>;
 export type TalkDictationRecoveryResult = Static<typeof TalkDictationRecoveryResultSchema>;

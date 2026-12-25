@@ -11,18 +11,19 @@ import { resolveToolDisplayIdentity } from "../../../lib/chat/tool-display-ident
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { PluginSurface } from "../../../plugins/control-ui-view.solid.tsx";
 import { ChatImportBoundary } from "./chat-import-boundary.tsx";
-import { ActivityOperation } from "./chat-message-activity-operation.tsx";
 import { OmittedMedia } from "./chat-message-attachment-status-solid.tsx";
 import type { ActivityOperationProps } from "./chat-message-bubble-options.ts";
 import type { MessageContentProps as ContentProps } from "./chat-message-bubble-presentation.ts";
 import {
+  ActivityOperation,
   ChatPermissionCard,
+  ChatToolCard,
+  ToolApprovalReviews,
   ExpandedToolCardContent,
   ToolPreview,
 } from "./chat-message-deferred.tsx";
 import { ChatToolIcon, LoadingToolRow } from "./chat-tool-card-chrome.tsx";
 import type { ToolCardOptions } from "./chat-tool-card-types.ts";
-import { ChatToolCard, ToolApprovalReviews } from "./chat-tool-cards.solid.tsx";
 import { toolResultSurfaceProps } from "./chat-tool-render-model.ts";
 
 registerEnglishCatalog(registerChatToolContentEnglish);

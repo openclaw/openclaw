@@ -80,7 +80,7 @@ async function prepareConsultTurn(label: string, agentStore = false) {
         ),
       ),
     );
-  return { appendConsultReply, scope, sessionKey, storePath };
+  return { appendConsultReply, scope, sessionKey, storePath, stateDir: dir };
 }
 
 afterEach(async () => {
@@ -431,6 +431,56 @@ describe("spoken copy of a consult reply", () => {
         ]);
       },
     );
+  });
+
+  it("reopens an existing Talk session and keeps its standalone speech beside a new readback", async () => {
+    const { appendConsultReply, scope, sessionKey, storePath, stateDir } = await prepareConsultTurn(
+      "voice-consult-reopen",
+      true,
+    );
+    const voiceSessionId = await createVoiceSession({
+      agentId,
+      sessionKey,
+      origin: "client",
+      provider: "realtime",
+    });
+    const target = {
+      agentId,
+      sessionKey,
+      voiceSessionId,
+      sessionTarget: { sessionKey, storePath },
+    };
+    const release = await registerClientVoiceConsultRun({ ...target, runId });
+    release();
+    const intro = "Let me check.";
+    await appendClientVoiceTranscript({ ...target, entryId: "1", role: "assistant", text: intro });
+    const messageId = appendConsultReply(reply, runId);
+    await cleanupSessionStateForTest({ stateDir });
+
+    const before = loadEvents(scope);
+    expect(readMessageTexts(scope)).toEqual(["earlier question", QUESTION, intro, reply]);
+    expect(before.at(-1)).not.toHaveProperty("message.__openclaw.spokenResponse");
+    const readback = {
+      ...target,
+      entryId: "2",
+      role: "assistant" as const,
+      text: spoken,
+      consultDelivery: { runId, messageId },
+      findConsultReply: findTalkConsultReply,
+    };
+    await expect(appendClientVoiceTranscript(readback)).resolves.toEqual({
+      duplicateOf: messageId,
+    });
+    await cleanupSessionStateForTest({ stateDir });
+    await expect(appendClientVoiceTranscript(readback)).resolves.toEqual({
+      duplicateOf: messageId,
+    });
+    await closeClientVoiceSession({ ...target, config });
+    const after = loadEvents(scope);
+    expect(after.slice(0, -1)).toEqual(before.slice(0, -1));
+    expect(after.at(-1)).toMatchObject({
+      message: { content: [{ type: "text", text: reply }], __openclaw: { spokenResponse: spoken } },
+    });
   });
 
   it("replays a duplicate receipt without looking up the consult again", async () => {

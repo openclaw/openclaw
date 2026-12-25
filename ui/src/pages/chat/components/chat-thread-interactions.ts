@@ -83,7 +83,7 @@ export type ChatThreadState = Parameters<typeof createAsyncQuestionPresentation>
   talkStatusPlacement?: {
     sessionKey: string;
     runId: string;
-    standalone: boolean;
+    attachedTo?: string;
   };
   readerExpandedWork?: { sessionKey: string; keys: ReadonlySet<string> };
   search: TranscriptSearchState;

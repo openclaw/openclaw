@@ -166,6 +166,7 @@ export function projectTranscriptChain(
     bubbleMode?: boolean;
     consultRunId?: string;
     standaloneStatusRunId?: string;
+    attachedStatusKey?: string;
     messages?: readonly unknown[];
     activeRunId?: string | null;
     activeRunIds?: readonly string[];
@@ -188,6 +189,7 @@ export function projectTranscriptChain(
     options.bubbleMode,
     options.consultRunId,
     options.standaloneStatusRunId,
+    options.attachedStatusKey,
     options.messages,
     options.activeRunId,
     JSON.stringify(options.activeRunIds),
@@ -274,7 +276,6 @@ export function projectTranscriptChain(
           ))
       );
     }
-    const previous = collapsedItems[index - 1];
     const activeStatusParts =
       item.kind === "stream-run" && item.parts.every((part) => part.kind === "reading-indicator")
         ? item.parts
@@ -287,6 +288,13 @@ export function projectTranscriptChain(
     const statusOwner =
       activeStatusRunId ??
       (options.activeRunIds?.length === 1 ? options.activeRunIds[0] : undefined);
+
+    // Tool rows may arrive between the original reply and its Working indicator.
+    const previous =
+      activeStatusParts && options.attachedStatusKey && statusOwner === options.consultRunId
+        ? (collapsedItems.find((candidate) => candidate.key === options.attachedStatusKey) ??
+          collapsedItems[index - 1])
+        : collapsedItems[index - 1];
     if (
       (options.standaloneStatusRunId !== undefined &&
         (statusOwner === options.standaloneStatusRunId ||
