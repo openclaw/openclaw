@@ -778,7 +778,13 @@ it("creates and detaches standalone automations only under the signed-in ownerâ€
           },
         );
         const { id } = linked;
-        const { configRevision } = await rpc("cron.get", { id });
+        const view = await rpc("cron.get", { id });
+        expect(view).toMatchObject({ canMakeStandalone: true });
+        expect(view).not.toHaveProperty("sourceConversation");
+        await expect(rpc("cron.get", { id }, other)).resolves.not.toHaveProperty(
+          "canMakeStandalone",
+        );
+        const { configRevision } = view;
         const detach = { id, standalone: true, patch: {}, expectedConfigRevision: configRevision };
         const before = await readJobs();
         await expect(rpc("cron.update", detach, other)).rejects.toThrow(/owner/);
@@ -804,6 +810,7 @@ it("creates and detaches standalone automations only under the signed-in ownerâ€
         });
         expect(stored?.sourceConversation).toBeUndefined();
         expect(stored?.sessionKey).toBeUndefined();
+        await expect(rpc("cron.get", { id })).resolves.not.toHaveProperty("canMakeStandalone");
       } finally {
         device.release();
         cron.stop();

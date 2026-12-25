@@ -11,8 +11,10 @@ import { parseCronDurationMs } from "../../lib/cron/decimal.ts";
 import {
   addCronJob,
   getCronFeedback,
+  makeCronStandalone,
   toggleCronJob,
   loadCronJobsPage,
+  loadCronStatus,
   removeCronJob,
   startCronEdit,
   startCronClone,
@@ -247,18 +249,191 @@ it.each([
   expect(alert).toMatchObject({ cooldownMs: undefined, threadId: 41 });
 });
 
-it("submits webhook delivery and resets the form", async () => {
-  const { state, submit } = newJob("Webhook", {
-    deliveryMode: "webhook",
-    deliveryTo: "https://example.invalid/cron",
-  });
-  const { call, result } = await submit();
-  expect(result).toEqual({ saved: true, jobId: "Webhook" });
-  expect(call.delivery).toMatchObject({ mode: "webhook", to: "https://example.invalid/cron" });
-  expect(state.cronForm.deliveryMode).toBe("none");
+it.each([undefined, false, true])(
+  "preserves explicit webhook delivery and opt-in on create with standalone=%s",
+  async (standalone) => {
+    const { state, submit } = newJob("standalone", {
+      ...(standalone === undefined ? {} : { standalone }),
+      sessionTarget: "isolated",
+      sessionKey: " ",
+      deliveryMode: "webhook",
+      deliveryTo: "https://example.invalid/cron",
+    });
+    const { call, result } = await submit();
+    expect(result).toEqual({ saved: true, jobId: "standalone" });
+    const serialized = JSON.stringify(call);
+    const wire: unknown = JSON.parse(serialized);
+    expect(validateCronAddParams(wire)).toBe(true);
+    expect(wire).toMatchObject({
+      sessionTarget: "isolated",
+      delivery: { mode: "webhook", to: "https://example.invalid/cron" },
+    });
+    if (standalone) {
+      expect(wire).toHaveProperty("standalone", true);
+    } else {
+      expect(wire).not.toHaveProperty("standalone");
+    }
+    expect(wire).not.toHaveProperty("sessionKey");
+    expect(state.cronForm).toMatchObject({ deliveryMode: "none" });
+    expect(state.cronForm).not.toHaveProperty("standalone");
+  },
+);
+
+it.each([
+  [{ sessionTarget: "current" }, "require an isolated session"],
+  [{ sessionKey: "agent:main:linked" }, "without a session key"],
+  [{ payloadKind: "script", deliveryMode: "announce" }, "Choose a delivery mode"],
+] as const)("rejects an incompatible standalone create: %j", async (form, message) => {
+  const { request, state } = newJob("standalone", { standalone: true, ...form });
+  await expect(addCronJob(state)).resolves.toEqual({ saved: false });
+  expect(getCronFeedback(state, "cronError")).toContain(message);
+  expect(request).not.toHaveBeenCalled();
+  expect(state.cronForm.standalone).toBe(true);
 });
 
-it("requires a loaded config revision before form saves and toggles", async () => {
+it("drops a dormant owner channel when a standalone job will not send results", async () => {
+  const { submit } = newJob("standalone", {
+    standalone: true,
+    deliveryMode: "none",
+    deliveryTarget: "owner",
+    deliveryChannel: "slack",
+    deliveryAccountId: "work",
+  });
+  const { call } = await submit();
+  expect(call.delivery).toEqual({ mode: "none" });
+});
+
+it.each(["changed", "failed"])("retires the detach option on a %s job read", async (scenario) => {
+  const job = makeJob({ configRevision: "linked", canMakeStandalone: true });
+  const request = createMethodRequest(
+    { "cron.status": { enabled: true, jobs: 1 } },
+    {
+      "cron.get": () => {
+        if (scenario === "failed") {
+          throw new Error("Refresh failed");
+        }
+        return { ...job, configRevision: "newer" };
+      },
+    },
+  );
+  const { state } = editJob(job, request);
+  await loadCronStatus(state);
+  expect(state.cronEditingJob?.id).toBe(job.id);
+  expect(state.cronEditingJob?.canMakeStandalone).toBeUndefined();
+});
+
+it("does not turn a normal edit into a detach", async () => {
+  const { state, submit } = editJob(makeJob());
+  state.cronForm.standalone = true;
+  const call = await submit();
+  expect(call).not.toHaveProperty("standalone");
+  expect(patchOf(call)).not.toHaveProperty("standalone");
+});
+
+it("detaches the reviewed revision with no other edits and refreshes the editor and list", async () => {
+  const job = makeJob({
+    configRevision: "linked-revision",
+    sessionTarget: "current",
+    sessionKey: "agent:main:linked",
+    enabled: false,
+    delivery: { mode: "none" },
+  });
+  const saved: CronJob = {
+    ...job,
+    configRevision: "detached-revision",
+    sessionTarget: "isolated",
+    sessionKey: undefined,
+  };
+  const request = createMethodRequest({
+    "cron.update": { ...saved, warning: "Standalone warning" },
+    "cron.get": saved,
+    "cron.list": jobsPage([saved]),
+    "cron.status": { enabled: true, jobs: 1 },
+  });
+  const { state } = editJob(job, request);
+  await expect(makeCronStandalone(state, job)).resolves.toBe(true);
+  const call = sent(request, "cron.update");
+  expect(validateCronUpdateParams(call)).toBe(true);
+  expect(call).toEqual({
+    id: job.id,
+    expectedConfigRevision: "linked-revision",
+    patch: {},
+    standalone: true,
+  });
+  expect(request.mock.calls.map(([method]) => method).toSorted()).toEqual([
+    "cron.get",
+    "cron.list",
+    "cron.status",
+    "cron.update",
+  ]);
+  expect(state.cronEditingJob).toEqual(saved);
+  expect(state.cronJobs).toEqual([saved]);
+  expect(state.cronForm).toMatchObject({
+    sessionTarget: "isolated",
+    sessionKey: "",
+    enabled: false,
+  });
+  expect(getCronFeedback(state, "cronNotice")).toBe("Standalone warning");
+  expect(state.cronMutations.size).toBe(0);
+});
+
+it.each([false, true])(
+  "reports stale detach and refreshes without retrying or overwriting a draft (dirty=%s)",
+  async (dirty) => {
+    const stale = makeJob({ configRevision: "stale" });
+    const current = { ...stale, name: "Latest", configRevision: "latest" };
+    const request = createMethodRequest(
+      {
+        "cron.get": current,
+        "cron.list": jobsPage([current]),
+        "cron.status": { enabled: true, jobs: 1 },
+      },
+      {
+        "cron.update": () => {
+          throw revisionConflict();
+        },
+      },
+    );
+    const { state } = editJob(stale, request);
+    if (dirty) {
+      state.cronForm.name = "Draft";
+      state.cronFormEdited = true;
+    }
+    await expect(makeCronStandalone(state, stale)).resolves.toBe(false);
+    expect(request.mock.calls.filter(([method]) => method === "cron.update")).toEqual([
+      [
+        "cron.update",
+        { id: stale.id, expectedConfigRevision: "stale", patch: {}, standalone: true },
+      ],
+    ]);
+    expect(state.cronJobs).toEqual([current]);
+    expect(state.cronEditingJob?.configRevision).toBe(dirty ? "stale" : "latest");
+    expect(state.cronForm.name).toBe(dirty ? "Draft" : "Latest");
+    expect(getCronFeedback(state, "cronError")).toContain("cron job definition changed");
+    expect(state.cronMutations.size).toBe(0);
+  },
+);
+
+it("reports a rejected detach without locally changing the job or replaying the write", async () => {
+  const job = makeJob();
+  const request = createMethodRequest(
+    {},
+    {
+      "cron.update": () => {
+        throw new Error("Sign in directly as the automation’s owner to detach it.");
+      },
+    },
+  );
+  const { state } = editJob(job, request);
+  await expect(makeCronStandalone(state, job)).resolves.toBe(false);
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(state.cronEditingJob).toBe(job);
+  expect(state.cronJobs).toEqual([job]);
+  expect(getCronFeedback(state, "cronError")).toContain("Sign in directly");
+  expect(state.cronMutations.size).toBe(0);
+});
+
+it("requires a loaded config revision before form saves, toggles, and detaches", async () => {
   const job = makeJob({ configRevision: undefined });
   const request = vi.fn(async () => {
     throw new Error("unguarded mutation should not be issued");
@@ -278,6 +453,11 @@ it("requires a loaded config revision before form saves and toggles", async () =
   const toggleState = createState(request, { cronJobs: [job] });
   await expect(toggleCronJob(toggleState, job, false)).resolves.toBe(false);
   expect(getCronFeedback(toggleState, "cronError")).toContain("configuration revision");
+  expect(request).not.toHaveBeenCalled();
+
+  const detachState = createState(request, { cronJobs: [job] });
+  await expect(makeCronStandalone(detachState, job)).resolves.toBe(false);
+  expect(getCronFeedback(detachState, "cronError")).toContain("configuration revision");
   expect(request).not.toHaveBeenCalled();
 });
 

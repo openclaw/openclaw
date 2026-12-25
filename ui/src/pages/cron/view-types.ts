@@ -18,6 +18,7 @@ type OptionalViewProp =
   | "onRunMount"
   | "transferConflict"
   | "sharedOwnerVerificationUnavailable"
+  | "onMakeStandalone"
   | "onAcceptTransfer";
 
 export type CronProps = Omit<CronViewProps, OptionalViewProp | "gateway"> &
@@ -41,5 +42,6 @@ export type CronJobActionProps = Pick<
   | "onRun"
   | "onToggle"
   | "onClone"
+  | "onMakeStandalone"
   | "onRemove"
 >;

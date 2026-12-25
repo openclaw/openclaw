@@ -1,5 +1,6 @@
 import { createDeferred, createMemo, createSignal, isPending, Show } from "solid-js";
 import { Picker } from "../../components/solid/select-picker.tsx";
+import { SettingsToggleRow } from "../../components/solid/settings-ui.tsx";
 import { createCronSessionTargetLabel } from "../../lib/cron/session-target-label.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { resolveSessionDisplayName } from "../../lib/session-display.ts";
@@ -13,10 +14,14 @@ import type { CronPanelMode, CronProps } from "./view-types.ts";
 
 export function ConversationFields(props: CronProps & { mode: CronPanelMode }) {
   const form = () => props.form;
-  const canContinue = createMemo(() => form().payloadKind === "agentTurn");
+  const standalone = () => props.mode === "create" && form().standalone === true;
+  const canContinue = createMemo(() => !standalone() && form().payloadKind === "agentTurn");
+  const needsOwnSession = () =>
+    form().sessionTarget !== "isolated" || Boolean(form().sessionKey.trim());
   const canChooseReport = createMemo(
     () =>
       props.mode === "create" &&
+      !standalone() &&
       props.canLinkReport &&
       form().sessionTarget !== "main" &&
       form().sessionTarget !== "current" &&
@@ -138,7 +143,10 @@ export function ConversationFields(props: CronProps & { mode: CronPanelMode }) {
   return (
     <>
       <input
-        hidden={!directory()?.result?.hasMore && !directory()?.failed && search() === undefined}
+        hidden={
+          standalone() ||
+          (!directory()?.result?.hasMore && !directory()?.failed && search() === undefined)
+        }
         type="search"
         class="settings-input"
         aria-label={t("cron.form.searchConversations")}
@@ -154,11 +162,29 @@ export function ConversationFields(props: CronProps & { mode: CronPanelMode }) {
       <CronSelect
         {...props}
         field="sessionTarget"
+        disabled={standalone()}
         label={t("cron.form.runsIn")}
         help={form().payloadKind === "script" ? undefined : t("cron.form.sessionHelp")}
         quietHelp
         options={executionOptions()}
       />
+      <Show
+        when={
+          props.mode === "create" &&
+          form().payloadKind === "agentTurn" &&
+          ["at", "every", "cron"].includes(form().scheduleKind)
+        }
+      >
+        <SettingsToggleRow
+          title={t("cron.form.standalone")}
+          description={t(
+            needsOwnSession() ? "cron.form.standaloneSession" : "cron.form.standaloneHelp",
+          )}
+          checked={standalone()}
+          disabled={!standalone() && needsOwnSession()}
+          onChange={(checked) => props.onFormChange({ standalone: checked })}
+        />
+      </Show>
       <Show
         when={
           choosesSource() ||

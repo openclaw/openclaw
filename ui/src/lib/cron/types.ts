@@ -29,6 +29,7 @@ export type CronFormState = {
   agentId: string;
   ownerProfileId: string;
   sessionKey: string;
+  standalone?: boolean;
   clearAgent: boolean;
   enabled: boolean;
   deleteAfterRun: boolean;

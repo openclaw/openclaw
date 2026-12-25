@@ -17,6 +17,60 @@ function isExternalAnnounce(route: { channel?: string; to?: string; accountId?: 
   );
 }
 
+function standaloneParent(job: CronStoredJob) {
+  const source = job.operatorSource?.source;
+  const sourceSession = source?.kind !== "gateway" ? source : undefined;
+  const parent =
+    job.sourceConversation ??
+    (sourceSession && {
+      sessionKey: sourceSession.sessionKey,
+      ...(sourceSession.sessionId ? { sessionId: sourceSession.sessionId } : {}),
+      ...(sourceSession.lifecycleRevision
+        ? { lifecycleRevision: sourceSession.lifecycleRevision }
+        : {}),
+    });
+  if (parent) {
+    return parent;
+  }
+  const sessionKey =
+    (job.scheduledToolPolicy?.mode === "account"
+      ? job.scheduledToolPolicy.ownerSessionKey
+      : undefined) ??
+    job.owner?.sessionKey ??
+    job.sessionKey;
+  return sessionKey ? { sessionKey } : undefined;
+}
+
+function supportsStandaloneRun(job: Pick<CronStoredJob, "payload" | "schedule" | "sessionTarget">) {
+  return (
+    ["at", "every", "cron"].includes(job.schedule.kind) &&
+    (job.payload.kind === "agentTurn" || job.payload.kind === "script") &&
+    (job.sessionTarget === "isolated" || job.sessionTarget === "current")
+  );
+}
+
+function hasRestrictedAuthority(job: CronStoredJob): boolean {
+  return Boolean(
+    job.operatorSource?.source.snapshot.participationCeiling ||
+    job.runtimeAuthority ||
+    job.runtimeAuthorityRecoveryRequired ||
+    job.inferenceBinding ||
+    job.toolsAllowExecTargetRequirement?.recoveryRequired,
+  );
+}
+
+export function canOfferStandalone(job: CronStoredJob): boolean {
+  return (
+    supportsStandaloneRun(job) &&
+    !job.pluginCommand &&
+    !job.openClawIdSuspension &&
+    !job.ownerTransferPending &&
+    !job.useTransferredOwnerAccount &&
+    !hasRestrictedAuthority(job) &&
+    (job.sessionTarget === "current" || Boolean(standaloneParent(job)))
+  );
+}
+
 export function assertStandaloneCronDefinition(
   job: Pick<
     CronStoredJob,
@@ -30,11 +84,7 @@ export function assertStandaloneCronDefinition(
   >,
   deps: Parameters<typeof resolveFailureAlert>[0]["deps"] = {},
 ): void {
-  if (
-    !["at", "every", "cron"].includes(job.schedule.kind) ||
-    (job.payload.kind !== "agentTurn" && job.payload.kind !== "script") ||
-    (job.sessionTarget !== "isolated" && job.sessionTarget !== "current")
-  ) {
+  if (!supportsStandaloneRun(job)) {
     throw new TypeError(
       "Standalone automations require a time-based script or agent turn in an isolated session.",
     );
@@ -91,40 +141,17 @@ export function applyStandaloneCronJob(
     );
   }
 
-  const source = job.operatorSource?.source;
-  if (
-    source?.snapshot.participationCeiling ||
-    job.runtimeAuthority ||
-    job.runtimeAuthorityRecoveryRequired ||
-    job.inferenceBinding ||
-    job.toolsAllowExecTargetRequirement?.recoveryRequired
-  ) {
+  if (hasRestrictedAuthority(job)) {
     throw new TypeError(
       "This automation has restricted execution authority that cannot be detached. Create a standalone automation and authorize it separately.",
     );
   }
-  const sourceSession = source?.kind !== "gateway" ? source : undefined;
-  const parent =
-    job.sourceConversation ??
-    (sourceSession && {
-      sessionKey: sourceSession.sessionKey,
-      ...(sourceSession.sessionId ? { sessionId: sourceSession.sessionId } : {}),
-      ...(sourceSession.lifecycleRevision
-        ? { lifecycleRevision: sourceSession.lifecycleRevision }
-        : {}),
-    });
-  const sessionKey =
-    parent?.sessionKey ??
-    (job.scheduledToolPolicy?.mode === "account"
-      ? job.scheduledToolPolicy.ownerSessionKey
-      : undefined) ??
-    job.owner?.sessionKey ??
-    job.sessionKey;
-  if (!sessionKey && job.sessionTarget !== "current") {
+  const parent = standaloneParent(job);
+  if (!parent && job.sessionTarget !== "current") {
     throw new TypeError("This automation is not linked to a conversation.");
   }
-  if (sessionKey) {
-    job.originalConversation ??= parent ? { ...parent } : { sessionKey };
+  if (parent) {
+    job.originalConversation ??= { ...parent };
   }
   const sessionAgentId = parseAgentSessionKey(job.sessionKey)?.agentId;
   if (!job.agentId && sessionAgentId) {

@@ -8,6 +8,7 @@ import {
   resolveCronJobConfigRevision,
 } from "../../cron/config-revision.js";
 import { resolveCronSessionTargetSessionKey } from "../../cron/session-target.js";
+import { canOfferStandalone } from "../../cron/standalone.js";
 import { cronUpdateRequiresStreamExecAuthority } from "../../cron/stream-exec-authority.js";
 import type { CronJob, CronJobPatch, CronStoredJob } from "../../cron/types.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
@@ -133,7 +134,13 @@ export function cronViewerAccess(
   const pending = view.pendingOwnerProfileId;
   const shared = pending === GATEWAY_OWNER_PROFILE_ID;
   if (!pending || (!shared && !current?.openClawIdSuspension)) {
-    return { canManage };
+    return current &&
+      !pending &&
+      human.directWriter &&
+      canOfferStandalone(current) &&
+      human.owns(current)
+      ? { canManage, canMakeStandalone: true }
+      : { canManage };
   }
   const offer =
     current &&

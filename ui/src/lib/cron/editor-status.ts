@@ -7,7 +7,7 @@ import {
   formatMissingOperatorReadScopeMessage,
   isMissingOperatorReadScopeError,
 } from "../gateway-errors.ts";
-import { retireSharedTransferAccess } from "./human-owner.ts";
+import { retireCronViewerActions } from "./human-owner.ts";
 import { readCronStatus } from "./state.ts";
 import type { CronState } from "./types.ts";
 
@@ -57,7 +57,7 @@ export function retainCronTransferDraft(
     state.cronTransferConflict = {
       status: missing ? "missing" : "unavailable",
       job: {
-        ...retireSharedTransferAccess(previous),
+        ...retireCronViewerActions(previous),
         configRevision: undefined,
         canManage: undefined,
         ...(missing
@@ -114,7 +114,7 @@ export async function loadCronStatus(
           if (ownsSelectedJob()) {
             if (fresh?.id !== selectedJob.id) {
               retainCronTransferDraft(state, null);
-              state.cronEditingJob = retireSharedTransferAccess(selectedJob);
+              state.cronEditingJob = retireCronViewerActions(selectedJob);
               return;
             }
             selectedJob.state = fresh.state;
@@ -125,7 +125,7 @@ export async function loadCronStatus(
               opts?.onDefinitionChanged?.(fresh);
               if (ownsSelectedJob()) {
                 retainCronTransferDraft(state, fresh);
-                state.cronEditingJob = retireSharedTransferAccess(selectedJob);
+                state.cronEditingJob = retireCronViewerActions(selectedJob);
               }
               return;
             }
@@ -135,6 +135,7 @@ export async function loadCronStatus(
             state.cronTransferConflict = undefined;
             if (
               fresh.canManage !== selectedJob.canManage ||
+              fresh.canMakeStandalone !== selectedJob.canMakeStandalone ||
               fresh.canAcceptTransfer !== selectedJob.canAcceptTransfer ||
               fresh.reauthorizationRequired !== selectedJob.reauthorizationRequired ||
               fresh.transferBlockedBySuspension !== selectedJob.transferBlockedBySuspension ||
@@ -143,6 +144,7 @@ export async function loadCronStatus(
               state.cronEditingJob = {
                 ...selectedJob,
                 canManage: fresh.canManage,
+                canMakeStandalone: fresh.canMakeStandalone,
                 canAcceptTransfer: fresh.canAcceptTransfer,
                 reauthorizationRequired: fresh.reauthorizationRequired,
                 transferBlockedBySuspension: fresh.transferBlockedBySuspension,
@@ -154,7 +156,7 @@ export async function loadCronStatus(
         (error: unknown) => {
           if (ownsSelectedJob()) {
             retainCronTransferDraft(state, null, error);
-            state.cronEditingJob = retireSharedTransferAccess(selectedJob);
+            state.cronEditingJob = retireCronViewerActions(selectedJob);
             if (
               state.cronTransferConflict?.status !== "missing" &&
               request.reportErrors &&

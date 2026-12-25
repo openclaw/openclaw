@@ -7,7 +7,11 @@ import { cronTestDeps, cronTestInput } from "./service.fixture-builders.test-sup
 import { CronService } from "./service.js";
 import { setupCronServiceSuite } from "./service.test-harness.js";
 import { resolveCronOperatorExecutionRevision } from "./service/jobs-tool-policy.js";
-import { applyStandaloneCronJob, assertStandaloneCronDefinition } from "./standalone.js";
+import {
+  applyStandaloneCronJob,
+  assertStandaloneCronDefinition,
+  canOfferStandalone,
+} from "./standalone.js";
 import { loadCronStore } from "./store.js";
 import type { CronDelivery, CronStoredJob } from "./types.js";
 
@@ -110,6 +114,8 @@ it.each([
     const delivery = { mode: "webhook", to: "https://example.invalid/report" } as const;
     const { service, id, read } = await createLinkedJob(delivery, enabled, payload);
     const previous = await read();
+    expect(canOfferStandalone(previous)).toBe(true);
+    expect(canOfferStandalone({ ...previous, runtimeAuthorityRecoveryRequired: true })).toBe(false);
     expect(previous.scheduledToolPolicy?.mode).toBe("account");
     const admit = (job: CronStoredJob) =>
       admitScheduledOccurrence({ cfg: {}, job, agentId: "main", trigger: "cron" });
