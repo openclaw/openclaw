@@ -102,9 +102,24 @@ it.each([4400, undefined])(
     const { renderGatewayPortHealthDiagnostics } = await import("./restart-health.js");
     const diagnostic = renderGatewayPortHealthDiagnostics(snapshot).join("\n");
     expect(diagnostic).toContain("could not verify listener ownership");
-    expect(diagnostic).toContain("openclaw gateway status --deep");
+    expect(diagnostic).toContain("openclaw gateway status --deep --no-probe --port 19773");
   },
 );
+
+it("follows a second supervised replacement after the first fails before readiness", async () => {
+  const previousLockIdentity = mockGatewayLockReplacement();
+  readActiveGatewayLockIdentity.mockReset();
+  readActiveGatewayLockIdentity
+    .mockResolvedValueOnce({ ...previousLockIdentity, pid: 4300, ownerId: "first" })
+    .mockResolvedValue({ ...previousLockIdentity, pid: 4400, ownerId: "second" });
+  inspectPortUsage.mockResolvedValueOnce(portUsage()).mockResolvedValue(listenerUsage(4400));
+
+  const snapshot = await waitForListener({ previousLockIdentity });
+
+  expect(snapshot.healthy).toBe(true);
+  expect(sleep).toHaveBeenCalledTimes(1);
+  expect(callGateway).toHaveBeenCalledTimes(1);
+});
 
 it("keeps the original port probe when listener details are missing", async () => {
   const previousLockIdentity = mockGatewayLockReplacement({ port: 18789 });

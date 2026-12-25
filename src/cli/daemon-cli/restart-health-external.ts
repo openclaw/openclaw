@@ -107,6 +107,14 @@ export async function waitForGatewayHealthyListener(params: {
     if (!snapshot.healthy && attempt < attempts) {
       attempt += 1;
       await sleep(delayMs, params.signal);
+      // A supervisor may replace a failed startup again within the same budget.
+      if (replacement && previousLockIdentity) {
+        params.signal?.throwIfAborted();
+        const current = await readActiveGatewayLockIdentity({ env: params.env }).catch(() => null);
+        if (current && !isSameGatewayLockIdentity(previousLockIdentity, current)) {
+          replacement = current;
+        }
+      }
       continue;
     }
     return snapshot;
