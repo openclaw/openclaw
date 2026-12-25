@@ -53,7 +53,8 @@ struct ChatMarkdownTableColumnWidthTests {
         HorizontalAlignment.leading, .center, .trailing,
     ])
     func `a scrolling table ends inside a column`(cardWidth: CGFloat, alignment: HorizontalAlignment) {
-        let columns = 6
+        let columns = 8
+        #expect(ChatMarkdownTableView.overflowsReplyWidth(cardWidth: cardWidth, columns: columns))
         let width = ChatMarkdownTableView.scrollingColumnWidth(
             cardWidth: cardWidth,
             alignments: Array(repeating: alignment, count: columns))
@@ -68,7 +69,7 @@ struct ChatMarkdownTableColumnWidthTests {
         }
         #expect(expected.contains(shown / width))
         let gridWidth = width * CGFloat(columns) + ChatMarkdownTableView.columnSpacing * CGFloat(columns - 1)
-        #expect(gridWidth > cardWidth)
+        #expect(gridWidth + 2 * ChatMarkdownTableView.cardPadding > cardWidth)
     }
 
     @Test func `a wide reply keeps every column bounded without scrolling`() {
