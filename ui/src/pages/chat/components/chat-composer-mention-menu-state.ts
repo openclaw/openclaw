@@ -5,6 +5,7 @@ import type { GatewayBrowserClient } from "../../../api/gateway.ts";
 import { handleComposerMenuKeydown } from "../../../components/composer-menu.ts";
 import type { HumanMention } from "../../../lib/chat/chat-types.ts";
 import { MAX_HUMAN_MENTIONS } from "../../../lib/chat/human-mentions.ts";
+import { composerInputHasFocus } from "../../../lib/composer-input.ts";
 import { createIdleImport } from "../../../lib/idle-import.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { paneDomId } from "./chat-composer-dom.ts";
@@ -18,6 +19,12 @@ export type HumanMentionDirectory = {
   inviteNew?: boolean;
   members?: readonly { identityId: string }[];
 };
+
+type MentionScope = Pick<HumanMentionDirectory, "ownerKey" | "params">;
+
+function sameMentionScope(a: MentionScope | undefined, b: MentionScope | undefined) {
+  return a?.ownerKey === b?.ownerKey && JSON.stringify(a?.params) === JSON.stringify(b?.params);
+}
 
 export type HumanMentionMenuHost = {
   paneId: string;
@@ -92,6 +99,7 @@ export type MentionMenuState = {
 
 export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => void) {
   let directory: HumanMentionDirectory | undefined;
+  let offline: (MentionScope & { start?: number }) | undefined;
   let generation = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const [state, setState] = createStore<MentionMenuState>({
@@ -141,23 +149,42 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
   function matchesDirectory(next: HumanMentionDirectory | undefined) {
     return (
       directory?.client === next?.client &&
-      directory?.ownerKey === next?.ownerKey &&
       directory?.connectionEpoch === next?.connectionEpoch &&
       directory?.inviteAccessAvailable === next?.inviteAccessAvailable &&
       directory?.inviteNew === next?.inviteNew &&
-      JSON.stringify(directory?.params) === JSON.stringify(next?.params)
+      sameMentionScope(directory, next)
     );
   }
 
-  function syncDirectory(next: HumanMentionDirectory | undefined) {
+  function syncDirectory(next: HumanMentionDirectory | undefined, connected = true) {
     if (matchesDirectory(next)) {
+      if (connected) {
+        offline = undefined;
+      }
       return;
     }
+    const resume =
+      next &&
+      offline?.start !== undefined &&
+      sameMentionScope(offline, next) &&
+      latestInput instanceof HTMLTextAreaElement &&
+      composerInputHasFocus(latestInput) &&
+      latestInput.selectionStart === latestInput.selectionEnd &&
+      findMentionTarget(latestInput.value, latestInput.selectionStart)?.start === offline.start
+        ? latestInput
+        : undefined;
     setState(close);
+    offline =
+      !connected && directory
+        ? { ownerKey: directory.ownerKey, params: directory.params }
+        : undefined;
     directory = next ? { ...next } : undefined;
     engine?.clear();
     selectedAvatars.clear();
     selectedInviteOptions.clear();
+    if (resume) {
+      setState((draft) => update(draft, resume, "trigger"));
+    }
   }
 
   function cancelSearch() {
@@ -167,6 +194,9 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
   }
 
   function close(draft: MentionMenuState) {
+    if (offline) {
+      offline.start = undefined;
+    }
     const wasOpen = draft.target !== null;
     cancelSearch();
     latestInput = undefined;
@@ -179,6 +209,7 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
   function dispose() {
     cancelSearch();
     directory = undefined;
+    offline = undefined;
     latestInput = undefined;
     engineImport.dispose();
     engine?.clear();
@@ -193,6 +224,11 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
   ) {
     latestInput = input;
     const { value, selectionStart: caret, selectionEnd } = input;
+    if (offline && (intent === "trigger" || offline.start !== undefined)) {
+      const start = caret === selectionEnd ? findMentionTarget(value, caret)?.start : undefined;
+      offline.start = intent === "trigger" || start === offline.start ? start : undefined;
+      return;
+    }
     const previous = draft.target;
     if (
       intent === "input" &&
@@ -296,6 +332,9 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
   }
 
   function handleKeydown(event: KeyboardEvent, host: HumanMentionMenuHost) {
+    if (offline && event.key === "Escape") {
+      offline.start = undefined;
+    }
     let handled = false;
     setState((draft) => {
       if (!draft.target || event.defaultPrevented || event.isComposing || event.keyCode === 229) {

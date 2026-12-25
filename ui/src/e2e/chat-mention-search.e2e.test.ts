@@ -57,6 +57,21 @@ function withMentions(
 }
 
 suite.define(() => {
+  it("opens the people picker after reconnecting when @ was typed offline", async () => {
+    await withMentions({}, async ({ page, input, menu, gateway }) => {
+      await input.waitFor();
+      await gateway.setOnline(false);
+      await page.waitForFunction(
+        () => window.openclawControlUi?.snapshot().gatewayPhase === "reconnecting",
+      );
+      await input.pressSequentially("@");
+      await gateway.setOnline(true);
+      await gateway.waitForRequest("connect", { after: 1 });
+      await expect.poll(() => menu.getByRole("option").count()).toBe(2);
+      expect(await gateway.getRequests("users.mentionable")).toHaveLength(1);
+    });
+  });
+
   for (const route of ["chat", "new"] as const) {
     it(route + " mentions a person after literal backticks in prose", async () => {
       await withMentions({ route }, async ({ page, input, rawValue, menu, gateway }) => {

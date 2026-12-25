@@ -159,7 +159,7 @@ function PaneComposer(props: ChatComposerProps & { questions: ComposerQuestions 
       commands: currentProps.getSkillCommands?.(),
     }),
     ({ context: current, predictions, commands }, previous) => {
-      state.mentionMenu.syncDirectory(current.mentionDirectory);
+      state.mentionMenu.syncDirectory(current.mentionDirectory, current.props.connected);
       const before = previous?.commands;
       if (
         previous &&
