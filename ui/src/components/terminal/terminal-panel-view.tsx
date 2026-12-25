@@ -140,7 +140,7 @@ function TerminalTouchControls(props: { state: TerminalPanelViewState }) {
   }
 
   return (
-    <div class="tp-touch-controls" onPointerDown={(event) => event.preventDefault()}>
+    <div class="tp-touch-controls" onMouseDown={(event) => event.preventDefault()}>
       <button
         type="button"
         aria-label={t("terminal.cursorLeft")}
@@ -165,7 +165,7 @@ function TerminalTouchControls(props: { state: TerminalPanelViewState }) {
       >
         <Icon name="arrowRight" />
       </button>
-      <button type="button" disabled={readingClipboard()} onClick={paste}>
+      <button type="button" disabled={readingClipboard()} onClick={() => void paste()}>
         {t("terminal.paste")}
       </button>
       <button
