@@ -10,6 +10,7 @@ import type {
   GatewayServiceCommandSnapshot,
   GatewayServiceEnv,
   GatewayServiceEnvironmentValueSource,
+  GatewayServiceMallocArenaMaxUnset,
 } from "./service-types.js";
 
 export type SystemdEnvironmentFileSpec = [pathname: string, optional: boolean];
@@ -233,16 +234,29 @@ export async function resolveSystemdEnvironmentFiles(
   return resolved;
 }
 
-export function isSystemdEnvironmentUnset(
-  unsetEnvironment: readonly string[] | undefined,
-  key: string,
+const MALLOC_ARENA_MAX_KEY = "MALLOC_ARENA_MAX";
+const MALLOC_ARENA_MAX_PREFIX = `${MALLOC_ARENA_MAX_KEY}=`;
+
+function extractMallocArenaMaxUnset(
+  unsetEnvironment: readonly string[],
+): GatewayServiceMallocArenaMaxUnset | undefined {
+  const values = new Set<string>();
+  for (const assignment of unsetEnvironment) {
+    if (assignment === MALLOC_ARENA_MAX_KEY) {
+      return "any";
+    }
+    if (assignment.startsWith(MALLOC_ARENA_MAX_PREFIX)) {
+      values.add(assignment.slice(MALLOC_ARENA_MAX_PREFIX.length));
+    }
+  }
+  return values.size > 0 ? [...values] : undefined;
+}
+
+export function isMallocArenaMaxUnset(
+  unset: GatewayServiceMallocArenaMaxUnset | undefined,
   value: string,
 ): boolean {
-  return (
-    unsetEnvironment?.some(
-      (assignment) => assignment === key || assignment === `${key}=${value}`,
-    ) ?? false
-  );
+  return unset === "any" || (unset?.includes(value) ?? false);
 }
 
 type SystemdCommandSnapshotParams = SystemdEnvironmentFilesParams & {
@@ -279,13 +293,12 @@ export async function buildSystemdCommandSnapshot(
       delete environmentValueSources[key];
     }
   }
+  const mallocArenaMaxUnset = extractMallocArenaMaxUnset(params.unsetEnvironment);
   return {
     programArguments: params.programArguments,
     ...(params.workingDirectory ? { workingDirectory: params.workingDirectory } : {}),
     ...(Object.keys(environment).length > 0 ? { environment, environmentValueSources } : {}),
-    ...(params.unsetEnvironment.length > 0
-      ? { unsetEnvironment: [...params.unsetEnvironment] }
-      : {}),
+    ...(mallocArenaMaxUnset ? { mallocArenaMaxUnset } : {}),
     ...(stateIdentityUnverified ? { stateIdentityUnverified: true } : {}),
   };
 }

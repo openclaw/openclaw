@@ -25,7 +25,6 @@ import {
   type GatewayServiceCommandConfig,
   type GatewayServiceInstallArgs,
 } from "../daemon/service-types.js";
-import { isSystemdEnvironmentUnset } from "../daemon/systemd-environment-files.js";
 import type { HealthFinding } from "../flows/health-checks.js";
 import type { RuntimeEnv } from "../runtime.js";
 import type { GatewayInstallPlan } from "./daemon-install-plan.shared.js";
@@ -255,7 +254,6 @@ export function isOperatorOwnedServiceIssue(
   issue: { code: string; environmentKeys?: readonly string[] },
   command: GatewayServiceCommandConfig,
   environmentValueSources: GatewayServiceInstallArgs["environmentValueSources"],
-  expectedEnvironment?: GatewayServiceInstallArgs["environment"],
 ): boolean {
   const hasOverride = (keys: readonly string[]) =>
     hasGatewayServiceEnvironmentOverride(command, keys, { environmentValueSources });
@@ -279,30 +277,6 @@ export function isOperatorOwnedServiceIssue(
       });
     case SERVICE_AUDIT_CODES.gatewayEgressProxyEnvEmbedded:
       return hasOverride(issue.environmentKeys ?? []);
-    case SERVICE_AUDIT_CODES.gatewayMallocArenaMaxMissing: {
-      const overrides = command.managedOverrides?.environment;
-      if (overrides === true) {
-        return true;
-      }
-      if (!overrides) {
-        return hasOverride(issue.environmentKeys ?? ["MALLOC_ARENA_MAX"]);
-      }
-      const keys = issue.environmentKeys ?? ["MALLOC_ARENA_MAX"];
-      const unsetOnly = new Set(overrides.unsetOnlyKeys ?? []);
-      const assignedKeys = keys.filter((key) => !unsetOnly.has(key));
-      if (assignedKeys.length > 0 && hasOverride(assignedKeys)) {
-        return true;
-      }
-      if (overrides.resetInline) {
-        return true;
-      }
-      return keys.some((key) => {
-        const plannedValue = expectedEnvironment?.[key];
-        return plannedValue !== undefined
-          ? isSystemdEnvironmentUnset(command.unsetEnvironment, key, plannedValue)
-          : unsetOnly.has(key);
-      });
-    }
     case SERVICE_AUDIT_CODES.gatewayProxyEnvEmbedded:
       return hasGatewayServiceEnvironmentOverride(
         command,

@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
 import { mockSystemAccountHome } from "../../daemon/service.test-helpers.js";
+import { buildSystemdCommandSnapshot } from "../../daemon/systemd-environment-files.js";
 import { applyCliProfileEnv } from "../profile.js";
 import {
   filterContainerGenericHints,
+  projectDaemonServiceForJson,
   renderGatewayServiceStartHints,
   resolveRuntimeStatusColor,
 } from "./shared.js";
@@ -82,5 +84,51 @@ describe("filterContainerGenericHints", () => {
         { OPENCLAW_CONTAINER_HINT: "openclaw-demo-container" } as NodeJS.ProcessEnv,
       ),
     ).toStrictEqual([]);
+  });
+});
+
+describe("projectDaemonServiceForJson", () => {
+  it("keeps raw systemd unset values and internal allocator unset metadata out of status JSON", async () => {
+    const snapshot = await buildSystemdCommandSnapshot({
+      programArguments: ["/usr/bin/node", "/opt/openclaw/dist/index.js", "gateway"],
+      workingDirectory: "/srv/openclaw",
+      inlineEnvironment: {
+        OPENCLAW_PROFILE: "work",
+        SYNTHETIC_TOKEN: "secret-value-123",
+      },
+      environmentFileSpecs: [],
+      unsetEnvironment: ["SYNTHETIC_TOKEN=secret-value-123", "MALLOC_ARENA_MAX=8"],
+    });
+
+    expect(snapshot.mallocArenaMaxUnset).toEqual(["8"]);
+    expect(JSON.stringify(snapshot)).not.toMatch(
+      /SYNTHETIC_TOKEN|secret-value-123|unsetEnvironment/,
+    );
+
+    const projected = projectDaemonServiceForJson(
+      {
+        command: {
+          ...snapshot,
+          managedDefinition: {
+            programArguments: snapshot.programArguments,
+            mallocArenaMaxUnset: "any",
+          },
+          managedOverrides: {
+            environment: { keys: ["MALLOC_ARENA_MAX"], unsetOnlyKeys: ["MALLOC_ARENA_MAX"] },
+          },
+          definitionPaths: ["/home/test/.config/systemd/user/openclaw-gateway.service"],
+        },
+      },
+      { includeDefinitionPaths: false },
+    );
+
+    expect(projected.command).not.toHaveProperty("mallocArenaMaxUnset");
+    expect(projected.command).not.toHaveProperty("unsetEnvironment");
+    expect(projected.command).not.toHaveProperty("managedDefinition");
+    expect(projected.command).not.toHaveProperty("managedOverrides");
+    expect(projected.command?.environment).toEqual({ OPENCLAW_PROFILE: "work" });
+    expect(JSON.stringify(projected)).not.toMatch(
+      /SYNTHETIC_TOKEN|secret-value-123|unsetEnvironment|mallocArenaMaxUnset/,
+    );
   });
 });

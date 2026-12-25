@@ -5,6 +5,10 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { buildGatewayInstallPlan } from "../commands/daemon-install-helpers.js";
+import {
+  hasRepairableServiceDefinitionDrift,
+  isServiceDefinitionOnlyRepair,
+} from "../commands/doctor-service-audit.js";
 import { execFileUtf8 } from "./exec-file.js";
 import { auditGatewayServiceConfig, SERVICE_AUDIT_CODES } from "./service-audit.js";
 import { resolveManagedGatewayServiceCommand } from "./service-types.js";
@@ -461,6 +465,7 @@ it.skipIf(process.platform === "win32").each([
     dropInLines: ["UnsetEnvironment=MALLOC_ARENA_MAX=8"],
     effectiveUnset: ["MALLOC_ARENA_MAX=8"],
     expectMissing: true,
+    expectRepairable: true,
   },
   {
     name: "drop-in bare UnsetEnvironment=MALLOC_ARENA_MAX",
@@ -468,6 +473,7 @@ it.skipIf(process.platform === "win32").each([
     dropInLines: ["UnsetEnvironment=MALLOC_ARENA_MAX"],
     effectiveUnset: ["MALLOC_ARENA_MAX"],
     expectMissing: false,
+    expectRepairable: false,
   },
   {
     name: "drop-in matching UnsetEnvironment=MALLOC_ARENA_MAX=2",
@@ -475,6 +481,7 @@ it.skipIf(process.platform === "win32").each([
     dropInLines: ["UnsetEnvironment=MALLOC_ARENA_MAX=2"],
     effectiveUnset: ["MALLOC_ARENA_MAX=2"],
     expectMissing: false,
+    expectRepairable: false,
   },
   {
     name: "base UnsetEnvironment=MALLOC_ARENA_MAX cleared by drop-in UnsetEnvironment=",
@@ -482,6 +489,7 @@ it.skipIf(process.platform === "win32").each([
     dropInLines: ["UnsetEnvironment="],
     effectiveUnset: [],
     expectMissing: true,
+    expectRepairable: false,
   },
   {
     name: "drop-in Environment=MALLOC_ARENA_MAX=8 combined with UnsetEnvironment=MALLOC_ARENA_MAX=8",
@@ -489,10 +497,11 @@ it.skipIf(process.platform === "win32").each([
     dropInLines: ["Environment=MALLOC_ARENA_MAX=8", "UnsetEnvironment=MALLOC_ARENA_MAX=8"],
     effectiveUnset: ["MALLOC_ARENA_MAX=8"],
     expectMissing: false,
+    expectRepairable: false,
   },
 ])(
   "evaluates effective systemd unset semantics for MALLOC_ARENA_MAX ($name)",
-  async ({ baseUnset, dropInLines, effectiveUnset, expectMissing }) => {
+  async ({ baseUnset, dropInLines, effectiveUnset, expectMissing, expectRepairable }) => {
     const home = await fs.realpath(tempDirs.make("systemd-malloc-unset-"));
     const stateDir = path.join(home, "state");
     const env = { HOME: home, OPENCLAW_STATE_DIR: stateDir };
@@ -517,7 +526,8 @@ it.skipIf(process.platform === "win32").each([
           )
         : baseUnit,
     );
-    await fs.writeFile(dropInPath, `[Service]\n${dropInLines.join("\n")}\n`);
+    const dropInContent = `[Service]\n${dropInLines.join("\n")}\n`;
+    await fs.writeFile(dropInPath, dropInContent);
     mockSystemdManagerSnapshot({
       programArguments,
       fragmentPath: unitPath,
@@ -528,7 +538,7 @@ it.skipIf(process.platform === "win32").each([
         ...(dropInLines.includes("Environment=MALLOC_ARENA_MAX=8") ? ["MALLOC_ARENA_MAX=8"] : []),
       ],
       environmentFiles: [],
-      unsetEnvironment: effectiveUnset,
+      unsetEnvironment: [...effectiveUnset, "SYNTHETIC_TOKEN=secret-value-123"],
     });
 
     const command = expectDefined(
@@ -536,6 +546,9 @@ it.skipIf(process.platform === "win32").each([
       "effective systemd command",
     );
     expect(command.environment?.MALLOC_ARENA_MAX).toBeUndefined();
+    expect(JSON.stringify(command)).not.toMatch(
+      /SYNTHETIC_TOKEN|secret-value-123|unsetEnvironment/,
+    );
     const audit = await auditGatewayServiceConfig({
       env,
       command,
@@ -550,5 +563,26 @@ it.skipIf(process.platform === "win32").each([
     expect(
       (audit.definitionDrift ?? []).some((fact) => fact.key === "Environment.MALLOC_ARENA_MAX"),
     ).toBe(expectMissing);
+    expect(hasRepairableServiceDefinitionDrift(audit)).toBe(expectRepairable);
+    if (expectRepairable) {
+      expect(isServiceDefinitionOnlyRepair(audit)).toBe(true);
+      const managed = expectDefined(resolveManagedGatewayServiceCommand(command), "managed base");
+      const plan = await buildGatewayInstallPlan({
+        env,
+        port: 18789,
+        runtime: "node",
+        platform: "linux",
+        runtimePath: "/usr/bin/node",
+        wrapperPath,
+        existingCommand: command,
+        existingEnvironment: managed.environment,
+        existingEnvironmentValueSources: managed.environmentValueSources,
+        authStore: { version: 1, profiles: {} },
+      });
+      await stageSystemdService({ env, stdout: new PassThrough(), ...plan });
+      const repairedUnit = await fs.readFile(unitPath, "utf8");
+      expect(parseSystemdInlineEnvironment(repairedUnit).MALLOC_ARENA_MAX).toBe("2");
+      await expect(fs.readFile(dropInPath, "utf8")).resolves.toBe(dropInContent);
+    }
   },
 );

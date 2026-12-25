@@ -422,6 +422,7 @@ describe("printDaemonStatus", () => {
         environment: { OPENCLAW_GATEWAY_TOKEN: "managed-base-gateway-token" },
       },
       managedOverrides: { launcher: "command", environment: { keys: ["OPENCLAW_GATEWAY_TOKEN"] } },
+      mallocArenaMaxUnset: ["2"],
       definitionPaths: ["/etc/systemd/user/private-definition.conf"],
       reloadPending: true,
     };
@@ -444,9 +445,11 @@ describe("printDaemonStatus", () => {
     expect(extraService.sourcePath).toBe("/etc/systemd/system/sibling.service");
     expect(payload).not.toHaveProperty("service.command.managedDefinition");
     expect(payload).not.toHaveProperty("service.command.managedOverrides");
+    expect(payload).not.toHaveProperty("service.command.mallocArenaMaxUnset");
     expect(payload).not.toHaveProperty("service.command.definitionPaths");
     expect(payload).toHaveProperty("service.command.reloadPending", true);
     expect(JSON.stringify(payload)).not.toContain("gateway-token");
+    expect(JSON.stringify(payload)).not.toContain("mallocArenaMaxUnset");
     expect(command).toEqual(original);
   });
 

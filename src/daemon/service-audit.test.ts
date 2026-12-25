@@ -695,7 +695,9 @@ describe("auditGatewayServiceConfig systemd", () => {
     expectIssue(result, codes.gatewayMallocArenaMaxMissing, {
       level: "recommended",
       environmentKeys: ["MALLOC_ARENA_MAX"],
-      message: expect.stringContaining("openclaw --profile test gateway install --force"),
+      message: expect.stringMatching(
+        /planned value 2 on Linux.*openclaw --profile test gateway install --force/,
+      ),
     });
     expect(result.definitionDrift).toContainEqual({
       kind: "outdated",
@@ -705,6 +707,35 @@ describe("auditGatewayServiceConfig systemd", () => {
       sourcePath: unitPath,
       message: expect.stringContaining("Environment.MALLOC_ARENA_MAX"),
     });
+  });
+
+  it("describes a configured allocator value as the planned value rather than default", async () => {
+    await drainingUnit();
+    manager([
+      "LoadState=loaded",
+      ...network.slice(0, 2),
+      "RestartUSec=5s",
+      "KillMode=mixed",
+      "TimeoutStopUSec=5min 30s",
+    ]);
+    const result = await audit(
+      {
+        sourcePath: unitPath,
+        definitionPaths: [unitPath],
+      },
+      {
+        env: env(),
+        expectedDurableEnvironment: { MALLOC_ARENA_MAX: "6" },
+      },
+    );
+    expectIssue(result, codes.gatewayMallocArenaMaxMissing, {
+      level: "recommended",
+      environmentKeys: ["MALLOC_ARENA_MAX"],
+      message: expect.stringContaining("planned value 6 on Linux"),
+    });
+    expect(findIssue(result, codes.gatewayMallocArenaMaxMissing)?.message).not.toContain(
+      "default 6",
+    );
   });
 
   it.each(["4", "8", "", "0"] as const)(
@@ -740,7 +771,7 @@ describe("auditGatewayServiceConfig systemd", () => {
     {
       name: "bare UnsetEnvironment",
       command: {
-        unsetEnvironment: ["MALLOC_ARENA_MAX"],
+        mallocArenaMaxUnset: "any" as const,
         managedOverrides: {
           environment: { keys: ["MALLOC_ARENA_MAX"], unsetOnlyKeys: ["MALLOC_ARENA_MAX"] },
         },
@@ -750,7 +781,7 @@ describe("auditGatewayServiceConfig systemd", () => {
     {
       name: "matching value-specific UnsetEnvironment",
       command: {
-        unsetEnvironment: ["MALLOC_ARENA_MAX=2"],
+        mallocArenaMaxUnset: ["2"],
         managedOverrides: {
           environment: { keys: ["MALLOC_ARENA_MAX"], unsetOnlyKeys: ["MALLOC_ARENA_MAX"] },
         },
@@ -765,19 +796,19 @@ describe("auditGatewayServiceConfig systemd", () => {
     {
       name: "drop-in assignment followed by matching value-specific UnsetEnvironment",
       command: {
-        unsetEnvironment: ["MALLOC_ARENA_MAX=8"],
+        mallocArenaMaxUnset: ["8"],
         managedOverrides: { environment: { keys: ["MALLOC_ARENA_MAX"] } },
       },
       unitLines: [],
     },
     {
       name: "base-unit bare UnsetEnvironment",
-      command: { unsetEnvironment: ["MALLOC_ARENA_MAX"] },
+      command: { mallocArenaMaxUnset: "any" as const },
       unitLines: ["UnsetEnvironment=MALLOC_ARENA_MAX"],
     },
     {
       name: "base-unit matching value-specific UnsetEnvironment",
-      command: { unsetEnvironment: ["MALLOC_ARENA_MAX=2"] },
+      command: { mallocArenaMaxUnset: ["2"] },
       unitLines: ["UnsetEnvironment=MALLOC_ARENA_MAX=2"],
     },
   ])("respects intentional MALLOC_ARENA_MAX unset via $name", async ({ command, unitLines }) => {
@@ -810,51 +841,77 @@ describe("auditGatewayServiceConfig systemd", () => {
     {
       name: "drop-in value-specific UnsetEnvironment for a different value",
       command: {
-        unsetEnvironment: ["MALLOC_ARENA_MAX=8"],
+        mallocArenaMaxUnset: ["8"],
+        managedDefinition: {
+          programArguments: ["/usr/bin/node", "/app/dist/index.js", "gateway"],
+          environment: { PATH: "/usr/local/bin:/usr/bin:/bin" },
+        },
         managedOverrides: {
           environment: { keys: ["MALLOC_ARENA_MAX"], unsetOnlyKeys: ["MALLOC_ARENA_MAX"] },
         },
       },
       unitLines: [],
+      dropInLines: ["UnsetEnvironment=MALLOC_ARENA_MAX=8"],
+      expectUnknownEdit: false,
     },
     {
       name: "base-unit value-specific UnsetEnvironment for a different value",
-      command: { unsetEnvironment: ["MALLOC_ARENA_MAX=8"] },
+      command: { mallocArenaMaxUnset: ["8"] },
       unitLines: ["UnsetEnvironment=MALLOC_ARENA_MAX=8"],
+      dropInLines: undefined,
+      expectUnknownEdit: true,
     },
     {
       name: "unrelated drop-in and unset",
       command: {
-        unsetEnvironment: ["OTHER_VAR"],
+        managedDefinition: {
+          programArguments: ["/usr/bin/node", "/app/dist/index.js", "gateway"],
+          environment: { PATH: "/usr/local/bin:/usr/bin:/bin" },
+        },
         managedOverrides: { environment: { keys: ["OTHER_VAR"], unsetOnlyKeys: ["OTHER_VAR"] } },
       },
-      unitLines: ["UnsetEnvironment=OTHER_VAR"],
+      unitLines: [],
+      dropInLines: ["UnsetEnvironment=OTHER_VAR"],
+      expectUnknownEdit: false,
     },
-  ])("still reports missing MALLOC_ARENA_MAX with $name", async ({ command, unitLines }) => {
-    await writeUnit([...network, "KillMode=mixed", "TimeoutStopSec=330", ...unitLines]);
-    manager([
-      "LoadState=loaded",
-      ...network.slice(0, 2),
-      "RestartUSec=5s",
-      "KillMode=mixed",
-      "TimeoutStopUSec=5min 30s",
-    ]);
-    const result = await audit(
-      {
-        ...command,
-        sourcePath: unitPath,
-        definitionPaths: [unitPath],
-      },
-      {
-        env: env(),
-        expectedDurableEnvironment: { MALLOC_ARENA_MAX: "2" },
-      },
-    );
-    expect(hasIssue(result, codes.gatewayMallocArenaMaxMissing)).toBe(true);
-    expect(result.definitionDrift).toContainEqual(
-      expect.objectContaining({ kind: "outdated", key: "Environment.MALLOC_ARENA_MAX" }),
-    );
-  });
+  ])(
+    "still reports missing MALLOC_ARENA_MAX with $name",
+    async ({ command, unitLines, dropInLines, expectUnknownEdit }) => {
+      await writeUnit([...network, "KillMode=mixed", "TimeoutStopSec=330", ...unitLines]);
+      const definitionPaths = [unitPath];
+      if (dropInLines) {
+        const dropInPath = `${unitPath}.d/override.conf`;
+        await fs.mkdir(path.dirname(dropInPath), { recursive: true });
+        await fs.writeFile(dropInPath, `[Service]\n${dropInLines.join("\n")}\n`);
+        definitionPaths.push(dropInPath);
+      }
+      manager([
+        "LoadState=loaded",
+        ...network.slice(0, 2),
+        "RestartUSec=5s",
+        "KillMode=mixed",
+        "TimeoutStopUSec=5min 30s",
+      ]);
+      const result = await audit(
+        {
+          ...command,
+          sourcePath: unitPath,
+          definitionPaths,
+        },
+        {
+          env: env(),
+          expectedDurableEnvironment: { MALLOC_ARENA_MAX: "2" },
+        },
+      );
+      expect(hasIssue(result, codes.gatewayMallocArenaMaxMissing)).toBe(true);
+      expect(result.definitionDrift).toContainEqual(
+        expect.objectContaining({ kind: "outdated", key: "Environment.MALLOC_ARENA_MAX" }),
+      );
+      expect((result.definitionDrift ?? []).some((fact) => fact.kind === "unknown-edit")).toBe(
+        expectUnknownEdit,
+      );
+    },
+  );
 
   it.each([
     {
@@ -862,7 +919,7 @@ describe("auditGatewayServiceConfig systemd", () => {
       command: (systemUnit: string) => ({
         sourcePath: systemUnit,
         definitionPaths: [systemUnit],
-        unsetEnvironment: ["MALLOC_ARENA_MAX"],
+        mallocArenaMaxUnset: "any" as const,
       }),
       expectUnmanaged: true,
     },

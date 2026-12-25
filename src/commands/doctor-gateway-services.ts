@@ -492,12 +492,7 @@ export async function maybeRepairGatewayServiceConfig(
         (isExecStartRepairIssue(issue) && hasGatewayServiceLauncherOverride(command)) ||
         (issue.code === SERVICE_AUDIT_CODES.gatewayPortMismatch &&
           hasGatewayServiceLauncherOverride(command, { includeWorkingDirectory: false })) ||
-        auditUi.isOperatorOwnedServiceIssue(
-          issue,
-          command,
-          expectedPlan.environmentValueSources,
-          expectedPlan.environment,
-        ),
+        auditUi.isOperatorOwnedServiceIssue(issue, command, expectedPlan.environmentValueSources),
     )
   ) {
     const unitName = resolveSystemdUnitNameFromServicePath(command.sourcePath);

@@ -225,15 +225,20 @@ export async function auditSystemdUnit(
               ),
             );
           }
+          const inspectedDropInEnvironmentOverride =
+            sourcePath !== unitPath &&
+            Boolean(
+              command?.managedDefinition &&
+              command.managedOverrides &&
+              command.managedOverrides.environment !== true &&
+              !command.reloadPending,
+            );
           if (
             preserved.has(key) ||
             (key === "Service.EnvironmentFile" &&
               (current?.every((value) => value === environmentFile) ||
-                (sourcePath !== unitPath &&
-                  command?.managedDefinition &&
-                  command.managedOverrides &&
-                  command.managedOverrides.environment !== true &&
-                  !command.reloadPending)))
+                inspectedDropInEnvironmentOverride)) ||
+            (key === "Service.UnsetEnvironment" && inspectedDropInEnvironmentOverride)
           ) {
             continue;
           }

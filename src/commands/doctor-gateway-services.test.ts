@@ -805,7 +805,7 @@ describe("maybeRepairGatewayServiceConfig", () => {
     });
   });
 
-  it.each(["standalone", "with-systemd-policy"] as const)(
+  it.each(["standalone", "with-systemd-policy", "with-nonmatching-unset-dropin"] as const)(
     "repairs missing MALLOC_ARENA_MAX in doctor --fix --non-interactive (%s)",
     async (scenario) => {
       mockProcessPlatform("linux");
@@ -814,6 +814,8 @@ describe("maybeRepairGatewayServiceConfig", () => {
         const pkgRoot = path.join(tmp, "pkg");
         const stateDir = path.join(tmp, "state");
         const unitPath = path.join(tmp, ".config/systemd/user/openclaw-gateway.service");
+        const dropInPath = `${unitPath}.d/override.conf`;
+        const dropInContent = "[Service]\nUnsetEnvironment=MALLOC_ARENA_MAX=8\n";
         await fs.mkdir(path.join(pkgRoot, "dist"), { recursive: true });
         await fs.mkdir(stateDir, { recursive: true });
         await fs.mkdir(path.dirname(unitPath), { recursive: true });
@@ -824,10 +826,28 @@ describe("maybeRepairGatewayServiceConfig", () => {
         const entrypoint = path.join(pkgRoot, "dist/index.js");
         await fs.writeFile(entrypoint, "export {};\n");
         await fs.writeFile(unitPath, "[Service]\nExecStart=/usr/bin/node gateway\n");
+        if (scenario === "with-nonmatching-unset-dropin") {
+          await fs.mkdir(path.dirname(dropInPath), { recursive: true });
+          await fs.writeFile(dropInPath, dropInContent);
+        }
+        const baseCommand = createGatewayCommand(entrypoint);
         const command = {
-          ...createGatewayCommand(entrypoint),
+          ...baseCommand,
           sourcePath: unitPath,
-          definitionPaths: [unitPath],
+          definitionPaths:
+            scenario === "with-nonmatching-unset-dropin" ? [unitPath, dropInPath] : [unitPath],
+          ...(scenario === "with-nonmatching-unset-dropin"
+            ? {
+                managedDefinition: baseCommand,
+                managedOverrides: {
+                  environment: {
+                    keys: ["MALLOC_ARENA_MAX"],
+                    unsetOnlyKeys: ["MALLOC_ARENA_MAX"],
+                  },
+                },
+                mallocArenaMaxUnset: ["8"],
+              }
+            : {}),
         };
         const plan = {
           ...createGatewayCommand(entrypoint),
@@ -845,7 +865,7 @@ describe("maybeRepairGatewayServiceConfig", () => {
             {
               code: "gateway-malloc-arena-max-missing",
               message:
-                "Gateway service does not set MALLOC_ARENA_MAX (default 2 on Linux); run `openclaw gateway install --force` or set it in the service environment.",
+                "Gateway service does not set MALLOC_ARENA_MAX (planned value 2 on Linux); run `openclaw gateway install --force` or set it in the service environment.",
               environmentKeys: ["MALLOC_ARENA_MAX"],
               level: "recommended",
             },
@@ -913,6 +933,9 @@ describe("maybeRepairGatewayServiceConfig", () => {
             environment: expect.objectContaining({ MALLOC_ARENA_MAX: "2" }),
           }),
         );
+        if (scenario === "with-nonmatching-unset-dropin") {
+          await expect(fs.readFile(dropInPath, "utf8")).resolves.toBe(dropInContent);
+        }
       });
     },
   );
@@ -934,7 +957,7 @@ describe("maybeRepairGatewayServiceConfig", () => {
           {
             code: "gateway-malloc-arena-max-missing",
             message:
-              "Gateway service does not set MALLOC_ARENA_MAX (default 2 on Linux); run `openclaw gateway install --force` or set it in the service environment.",
+              "Gateway service does not set MALLOC_ARENA_MAX (planned value 2 on Linux); run `openclaw gateway install --force` or set it in the service environment.",
             environmentKeys: ["MALLOC_ARENA_MAX"],
             level: "recommended",
           },

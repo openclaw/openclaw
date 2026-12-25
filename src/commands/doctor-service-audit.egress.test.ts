@@ -170,58 +170,18 @@ describe("Doctor systemd MALLOC_ARENA_MAX repair", () => {
     ).resolves.toBe(true);
   });
 
-  it("keeps operator MALLOC_ARENA_MAX drop-ins outside managed repair", () => {
+  it("relies on the native audit decision for allocator ownership", () => {
     expect(
       isOperatorOwnedServiceIssue(
         issue,
         {
           programArguments: ["node", "gateway"],
-          managedOverrides: { environment: { keys: ["MALLOC_ARENA_MAX"] } },
-        },
-        { MALLOC_ARENA_MAX: "inline" },
-        { MALLOC_ARENA_MAX: "2" },
-      ),
-    ).toBe(true);
-    expect(
-      isOperatorOwnedServiceIssue(
-        issue,
-        {
-          programArguments: ["node", "gateway"],
-          unsetEnvironment: ["MALLOC_ARENA_MAX"],
+          mallocArenaMaxUnset: ["8"],
           managedOverrides: {
             environment: { keys: ["MALLOC_ARENA_MAX"], unsetOnlyKeys: ["MALLOC_ARENA_MAX"] },
           },
         },
         { MALLOC_ARENA_MAX: "inline" },
-        { MALLOC_ARENA_MAX: "2" },
-      ),
-    ).toBe(true);
-    expect(
-      isOperatorOwnedServiceIssue(
-        issue,
-        {
-          programArguments: ["node", "gateway"],
-          unsetEnvironment: ["MALLOC_ARENA_MAX=2"],
-          managedOverrides: {
-            environment: { keys: ["MALLOC_ARENA_MAX"], unsetOnlyKeys: ["MALLOC_ARENA_MAX"] },
-          },
-        },
-        { MALLOC_ARENA_MAX: "inline" },
-        { MALLOC_ARENA_MAX: "2" },
-      ),
-    ).toBe(true);
-    expect(
-      isOperatorOwnedServiceIssue(
-        issue,
-        {
-          programArguments: ["node", "gateway"],
-          unsetEnvironment: ["MALLOC_ARENA_MAX=8"],
-          managedOverrides: {
-            environment: { keys: ["MALLOC_ARENA_MAX"], unsetOnlyKeys: ["MALLOC_ARENA_MAX"] },
-          },
-        },
-        { MALLOC_ARENA_MAX: "inline" },
-        { MALLOC_ARENA_MAX: "2" },
       ),
     ).toBe(false);
     expect(
@@ -232,7 +192,6 @@ describe("Doctor systemd MALLOC_ARENA_MAX repair", () => {
           managedOverrides: { environment: { keys: ["OTHER_KEY"] } },
         },
         { MALLOC_ARENA_MAX: "inline" },
-        { MALLOC_ARENA_MAX: "2" },
       ),
     ).toBe(false);
   });

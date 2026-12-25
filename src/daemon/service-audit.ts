@@ -44,7 +44,7 @@ import {
 } from "./service-managed-env.js";
 import { isNonMinimalServicePathEntry, normalizeServicePathEntry } from "./service-path-policy.js";
 import { resolveManagedGatewayServiceCommand } from "./service-types.js";
-import { isSystemdEnvironmentUnset } from "./systemd-environment-files.js";
+import { isMallocArenaMaxUnset } from "./systemd-environment-files.js";
 
 export type {
   GatewayServiceCommand,
@@ -422,7 +422,7 @@ function hasOperatorMallocArenaMaxReset(
   if (managedEnvironment && Object.hasOwn(managedEnvironment, "MALLOC_ARENA_MAX")) {
     return true;
   }
-  if (isSystemdEnvironmentUnset(command?.unsetEnvironment, "MALLOC_ARENA_MAX", expectedValue)) {
+  if (isMallocArenaMaxUnset(command?.mallocArenaMaxUnset, expectedValue)) {
     return true;
   }
   const overrides = command?.managedOverrides?.environment;
@@ -557,7 +557,7 @@ export async function auditGatewayServiceConfig(params: {
     ) {
       issues.push({
         code: SERVICE_AUDIT_CODES.gatewayMallocArenaMaxMissing,
-        message: `Gateway service does not set MALLOC_ARENA_MAX (default ${expectedMallocArenaMax} on Linux); run \`${formatCliCommand("openclaw gateway install --force", params.env)}\` or set it in the service environment.`,
+        message: `Gateway service does not set MALLOC_ARENA_MAX (planned value ${expectedMallocArenaMax} on Linux); run \`${formatCliCommand("openclaw gateway install --force", params.env)}\` or set it in the service environment.`,
         environmentKeys: ["MALLOC_ARENA_MAX"],
         level: "recommended",
       });

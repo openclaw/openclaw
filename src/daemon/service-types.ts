@@ -278,12 +278,14 @@ export function formatServiceDefinitionRefusal(
   return `${code}: [${reason}] The ${artifact}${location} ${SERVICE_DEFINITION_REASONS[reason]}`;
 }
 
+export type GatewayServiceMallocArenaMaxUnset = "any" | string[];
+
 export type GatewayServiceCommandSnapshot = {
   programArguments: string[];
   workingDirectory?: string;
   environment?: Record<string, string>;
   environmentValueSources?: Record<string, GatewayServiceEnvironmentValueSource>;
-  unsetEnvironment?: string[];
+  mallocArenaMaxUnset?: GatewayServiceMallocArenaMaxUnset;
   stateIdentityUnverified?: true;
 };
 
