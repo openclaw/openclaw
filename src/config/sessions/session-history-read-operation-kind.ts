@@ -24,6 +24,7 @@ const historyReadKinds = [
   "transcript-visible-delta",
   "transcript-replay-groups",
   "transcript-latest-assistant",
+  "parent-fork-copy-plan",
   "session-memory-capture",
   "session-pending-input-receipts",
   "session-pending-input-orphans",

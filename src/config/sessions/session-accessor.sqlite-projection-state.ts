@@ -33,9 +33,9 @@ import {
   emptySessionEntryMaintenancePlan,
 } from "./session-accessor.sqlite-maintenance-store.js";
 import { replaceSessionOwnerInTransaction } from "./session-accessor.sqlite-owner.js";
+import { appendPreparedTranscriptInTransaction } from "./session-accessor.sqlite-parent-fork-copy.js";
 import { appendSessionResetBoundary } from "./session-accessor.sqlite-reset-boundary.js";
 import type { ResolvedSqliteReadScope } from "./session-accessor.sqlite-scope.js";
-import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 import { commitSessionCreationReceipt } from "./session-creation-receipts.js";
 import type { SessionEntryWritePostimages } from "./session-entry-write-postimage.js";
 import { SessionEntryLifecycleUpsertConflictError } from "./session-mutation-conflict-error.js";
@@ -239,11 +239,11 @@ export function commitProjectedSessionEntryLifecycleMutationInDatabase(
     commitSessionCreationReceipt(database, operation, sessionKey, entry);
   }
   if (options.creation?.preparedTranscript) {
-    const { sessionKey, sessionId, events } = options.creation.preparedTranscript;
-    appendTranscriptEventsInTransaction(
+    const { sessionKey, sessionId } = options.creation.preparedTranscript;
+    appendPreparedTranscriptInTransaction(
       database,
       { ...options.resetScope, sessionKey, sessionId },
-      events,
+      options.creation.preparedTranscript,
     );
   }
   if (options.creation?.ownerAssignment) {

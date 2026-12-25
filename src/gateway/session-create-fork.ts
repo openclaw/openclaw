@@ -96,5 +96,10 @@ export async function prepareGatewaySessionFork(params: {
     entry.forkRequesterUserEntryId = requester?.userEntryId;
     rememberCliForkRequester(target, entry, requester);
   }
-  return { ok: true as const, transcriptEvents: fork.events, entry };
+  return {
+    ok: true as const,
+    transcriptEvents: fork.events,
+    ...(fork.inheritedTranscript ? { inheritedTranscript: fork.inheritedTranscript } : {}),
+    entry,
+  };
 }

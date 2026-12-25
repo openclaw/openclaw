@@ -9,12 +9,12 @@ import type {
 import type {
   SessionEntryCommitContext,
   SessionEntryReplacement,
-  TranscriptEvent,
 } from "./session-accessor.types.js";
 import type { SessionCreationOperation } from "./session-creation-operation.js";
 import type { SessionOwnerAssignment } from "./session-entry-provenance.js";
 import type { SessionEntrySnapshotField } from "./session-entry-snapshot-values.js";
 import type { SessionNativeBindingParticipants } from "./session-native-binding.types.js";
+import type { PreparedCreationTranscript } from "./session-parent-fork-copy.types.js";
 import type { SessionSourcePredicate } from "./session-source-authority.js";
 import type { SessionEntry } from "./types.js";
 
@@ -37,11 +37,7 @@ export type SessionEntryReplacementCommit = {
   labelOwnerKeys: string[];
   includeLabelOwners?: string;
   labelClaim?: { sessionKey: string; label: string };
-  preparedTranscript?: {
-    sessionKey: string;
-    sessionId: string;
-    events: readonly TranscriptEvent[];
-  };
+  preparedTranscript?: PreparedCreationTranscript;
   validationKeys: string[];
   skipChangedExactRows?: true;
   replacements: SqliteSessionEntryReplacement[];

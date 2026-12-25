@@ -194,6 +194,9 @@ export async function createSessionEntryWithTranscriptInScope<TError>(
               sessionKey: normalizedKey,
               sessionId: created.entry.sessionId,
               events: created.transcriptEvents,
+              ...(created.inheritedTranscript
+                ? { inheritedTranscript: created.inheritedTranscript }
+                : {}),
             }
           : undefined;
         const initialization = {

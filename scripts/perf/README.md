@@ -6215,3 +6215,22 @@ tsdown heap, host load, elapsed time, total child CPU and maximum process RSS.
 RSS is not aggregate VM memory. Summaries report median, p95 and min/max; with
 five samples, p95 is the observed maximum. Keep source and host limits fixed,
 run serially, and investigate any 20% regression before continuing.
+
+## Side Chat forks of a large parent
+
+`side-chat-fork-gateway.mts` seeds a synthetic parent offline, starts an isolated
+loopback Gateway from source, and times Side Chat `sessions.create` forks:
+
+```sh
+node --import ./scripts/tsx.mjs scripts/perf/side-chat-fork-gateway.mts \
+  --root /tmp/side-chat-fork-run --forks 3 --output /tmp/side-chat-fork.json
+```
+
+The default parent has 13,617 events and about 117 MB of payload: 3,404 turns of
+user question, tool call, roughly 33 KB tool result and answer. The first fork is a
+warm-up; the rest are measured. The driver checks that each child inherited every
+parent row. `storedPayloadReused` reports whether a deliberately pretty-printed
+parent row reached each child byte-for-byte, which only the bulk-copy path does.
+`slowHolds` lists writer transactions that held SQLite for at least one second,
+from the Gateway's own diagnostics. Compare revisions by running the same script
+from each checkout, alternating runs on a quiet host.

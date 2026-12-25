@@ -164,7 +164,7 @@ function createTranscriptGeneration(): string {
 }
 
 export function readTranscriptGenerationInTransaction(
-  database: OpenClawAgentDatabase,
+  database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
 ): string | undefined {
   const actor = readSessionActorTransactionState(database, { sessionId });

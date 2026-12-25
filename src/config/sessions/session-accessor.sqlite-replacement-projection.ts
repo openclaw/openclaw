@@ -147,10 +147,14 @@ async function applyMemorySessionEntryReplacementProjection<T, TReplacement>(
     if (replacement.previousSessionKeys?.some((key) => key !== replacement.sessionKey)) {
       throw new Error("Memory session replacement cannot retain legacy aliases");
     }
-    const transcript =
+    const preparedTranscript =
       params.preparedTranscript?.sessionKey === replacement.sessionKey
-        ? params.preparedTranscript.events
+        ? params.preparedTranscript
         : undefined;
+    if (preparedTranscript?.inheritedTranscript) {
+      throw new Error("Memory session replacement cannot copy inherited SQLite transcript rows");
+    }
+    const transcript = preparedTranscript?.events;
     return [
       {
         sessionKey: replacement.sessionKey,
