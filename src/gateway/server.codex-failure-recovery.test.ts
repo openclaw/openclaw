@@ -20,6 +20,13 @@ import { captureEnv } from "../test-utils/env.js";
 const requireHost = createRequire(import.meta.url);
 requireHost("../agents/prepared-model-runtime.ts");
 requireHost("./server-start.ts");
+// Load the native host's lazy RPC and reply modules before the first timed recovery run.
+requireHost("./server-methods/chat-send-external-entry.ts");
+requireHost("./server-methods/agent.ts");
+const { prewarmConfigDrivenReplyRuntime } = requireHost(
+  "../auto-reply/reply/get-reply-from-config.runtime.ts",
+) as typeof import("../auto-reply/reply/get-reply-from-config.runtime.js");
+await prewarmConfigDrivenReplyRuntime();
 const { createPluginStateKeyedStore } = requireHost(
   "../plugin-state/plugin-state-store.ts",
 ) as typeof import("../plugin-state/plugin-state-store.js");
