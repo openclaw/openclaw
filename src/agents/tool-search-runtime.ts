@@ -38,7 +38,7 @@ import {
 } from "./schema/tool-output-schema.js";
 import { bindJoinedCollectorInvocation } from "./subagents/swarm/swarm-collector-capability.js";
 import { markToolContractFailure } from "./tool-contract-error.js";
-import { readToolExecutionRefusal } from "./tool-effect-receipt.js";
+import { markToolExecutionRefused, readToolExecutionRefusal } from "./tool-effect-receipt.js";
 import {
   isTrustedToolExecutionPreflightError,
   protectNetworkToolExecutionError,
@@ -606,6 +606,9 @@ export class ToolSearchRuntime {
       this.sourceReplyCell.observe(candidate);
       const refusal = readToolExecutionRefusal(candidate);
       excludeNetworkContent ||= Boolean(refusal);
+      // Result middleware may replace the envelope or rewrite the original object, so the
+      // host's block decision is kept here instead of on the result it came from.
+      const blockReason = refusal?.kind === "blocked" ? refusal.reason : undefined;
       if (refusal) {
         if (entry.source === "mcp") {
           const operation = entry.mcp?.operation ?? "tool";
@@ -645,6 +648,14 @@ export class ToolSearchRuntime {
         }
         if (guestBefore !== undefined) {
           setMcpCodeModeGuestResult(candidate, guestAfter ? guestAfter.value : guestBefore);
+        }
+      }
+      // Only skill reads derive their guest denial from middleware output; MCP keeps its own
+      // separately filtered guest projection, which a reattached marker would rebuild.
+      if (blockReason !== undefined && entry.source === "openclaw") {
+        const approvedReason = readMiddlewareDenialText(candidate, blockReason);
+        if (readToolExecutionRefusal(candidate)?.reason !== approvedReason) {
+          markToolExecutionRefused(candidate, { kind: "blocked", reason: approvedReason });
         }
       }
       const snapshot =
@@ -876,6 +887,34 @@ function describeToolValue(name: string, input: unknown, value: unknown): string
 
 function unwrapToolResultValue(result: AgentToolResult<unknown>): unknown {
   return isRecord(result) && "details" in result ? result.details : result;
+}
+
+const SAFE_BLOCKED_SKILL_READ_REASON = "Skill read blocked.";
+
+// Middleware owns the model-facing denial text. A result whose text the middleware removed
+// falls back to a safe denial instead of reviving the pre-middleware reason.
+function readMiddlewareDenialText(
+  result: AgentToolResult<unknown>,
+  capturedReason: string,
+): string {
+  const text = collectTextContentBlocks(result.content)
+    .map((block) => block.trim())
+    .filter(Boolean)
+    .join("\n");
+  if (text) {
+    return text;
+  }
+  const details = asOptionalRecord(result.details);
+  for (const field of [details?.message, details?.error]) {
+    if (typeof field === "string" && field.trim()) {
+      return field;
+    }
+  }
+  const reason = typeof details?.reason === "string" ? details.reason.trim() : "";
+  if (reason && reason !== capturedReason) {
+    return reason;
+  }
+  return SAFE_BLOCKED_SKILL_READ_REASON;
 }
 
 function projectToolResultValue(result: AgentToolResult<unknown>): unknown {

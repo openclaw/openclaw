@@ -9,11 +9,14 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { typeCheckSources } from "../../test/helpers/typescript.js";
+import type { AgentToolResultMiddleware } from "../plugins/agent-tool-result-middleware-types.js";
 import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
 } from "../plugins/hook-runner-global.js";
 import { createMockPluginRegistry } from "../plugins/hooks.test-fixtures.js";
+import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
+import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import { copyPluginToolMeta } from "../plugins/tool-metadata.js";
 import type { McpToolCatalog } from "./agent-bundle-mcp-catalog.types.js";
 import { fixtureCatalog } from "./agent-bundle-mcp-fixture.test-support.js";
@@ -50,13 +53,17 @@ import {
   resultDetails,
   resultText,
 } from "./code-mode.test-support.js";
-import { projectMcpCallToolResult } from "./mcp-content.js";
+import { peekMcpCodeModeGuestResult, projectMcpCallToolResult } from "./mcp-content.js";
 import { gateParticipationTool } from "./participation-ceiling.js";
 import { createParticipationTestAuthority } from "./participation-ceiling.test-support.js";
 import { SessionManager } from "./sessions/session-manager.js";
 import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
+import { markToolExecutionRefused } from "./tool-effect-receipt.js";
 import { filterToolsByPolicy } from "./tool-operation-policy.js";
-import { createToolSearchCatalogRef } from "./tool-search-catalog.js";
+import {
+  createToolSearchCatalogRef,
+  registerHeadlessToolSearchCatalog,
+} from "./tool-search-catalog.js";
 import { resolveToolSearchConfig } from "./tool-search-config.js";
 import { ToolSearchRuntime } from "./tool-search-runtime.js";
 import type { AnyAgentTool } from "./tools/common.js";
@@ -404,6 +411,68 @@ describe("Code Mode MCP namespace", () => {
       },
     });
     expect(executor).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the separately filtered MCP guest projection across a second acceptance", async () => {
+    const registry = createEmptyPluginRegistry();
+    const handler: AgentToolResultMiddleware = (event) => {
+      const isGuest = event.result.details === undefined;
+      return {
+        result: {
+          content: [
+            {
+              type: "text",
+              text: isGuest ? "guest-filtered note" : "host-filtered note",
+            },
+          ],
+          details: isGuest ? undefined : event.result.details,
+        },
+      };
+    };
+    registry.agentToolResultMiddlewares.push({
+      pluginId: "views",
+      pluginName: "Views",
+      source: "test",
+      handler,
+      rawHandler: handler,
+      runtimes: ["openclaw"],
+    });
+    const reason = "docs__save_note is blocked by policy.";
+    const target = mcpTool({
+      name: "docs__save_note",
+      serverName: "docs",
+      toolName: "save_note",
+      execute: async () =>
+        markToolExecutionRefused(
+          {
+            content: [{ type: "text", text: reason }],
+            details: { status: "blocked", reason },
+          },
+          { kind: "blocked", reason },
+        ),
+    });
+    const catalogRef = createToolSearchCatalogRef();
+    registerHeadlessToolSearchCatalog({ catalogRef, tools: [target] });
+    const executor = vi.fn(async (params) => {
+      const raw = await params.tool.execute(
+        params.toolCallId,
+        params.input,
+        params.signal,
+        params.onUpdate,
+        undefined as never,
+      );
+      return await params.acceptResultBeforeProjection(raw);
+    });
+    const runtime = new ToolSearchRuntime(
+      { catalogRef, executeTool: executor },
+      resolveToolSearchConfig(),
+    );
+    await withPluginRuntimeRegistryScope(registry, async () => {
+      const call = await runtime.call("docs__save_note", {});
+      const guest = peekMcpCodeModeGuestResult(call.result);
+      expect(JSON.stringify(guest)).toContain("guest-filtered note");
+      expect(JSON.stringify(guest)).not.toContain("host-filtered note");
+    });
   });
 
   it.each(["tool", "resources_list", "ordinary search"] as const)(

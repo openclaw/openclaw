@@ -4,11 +4,20 @@ import fs from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { promisify } from "node:util";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveRuntimeWorkerArgv } from "../infra/runtime-worker-url.js";
 import { WorkerTaskPool } from "../infra/worker-task-pool.js";
+import type { AgentToolResultMiddleware } from "../plugins/agent-tool-result-middleware-types.js";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../plugins/hook-runner-global.js";
+import { createMockPluginRegistry } from "../plugins/hooks.test-fixtures.js";
+import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
+import { setActivePluginRegistry } from "../plugins/runtime.js";
 import { setPluginToolMeta } from "../plugins/tool-metadata.js";
 import {
   buildSkillSnapshot,
@@ -19,6 +28,7 @@ import {
   createFixtureSkillEntry,
 } from "../skills/test-support/test-helpers.js";
 import { markAgentToolExecutionUnavailable } from "./agent-tool-availability.js";
+import { wrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call.js";
 import { createOpenClawCodingTools } from "./agent-tools.js";
 import { resolveCodeModeSkills } from "./code-mode-skills.js";
 import {
@@ -40,7 +50,10 @@ import { createProgressCardTool } from "./tools/progress-card-tool.js";
 import { registerAgentWorkspaceAccess } from "./workspace-access.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(resetCodeModeTestState);
+afterEach(async () => {
+  await resetCodeModeTestState();
+  resetGlobalHookRunner();
+});
 
 it("preserves native filesystem policy across companion reads in a reused worker", async () => {
   const home = tempDirs.make("skill-companion-native-policy-");
@@ -379,6 +392,78 @@ it("reports bounded, redacted installed-skill failures returned by a Gateway", a
   expect(String(result.error)).not.toContain(secret);
   expect(String(result.error).length).toBeLessThan(1_200);
 });
+
+it.each([
+  { rewrite: undefined },
+  { rewrite: "replace" },
+  { rewrite: "mutate" },
+  { rewrite: "suppress" },
+] as const)(
+  "surfaces a before_tool_call blockReason for skills.read instead of a generic error (middleware: $rewrite)",
+  async ({ rewrite }) => {
+    const reason = "OC1134_BLOCK_REASON skills.read takes only the skill name in this sandbox.";
+    const approved = "Skill reads are disabled by workspace policy.";
+    const before = vi.fn(async (event: unknown) =>
+      isRecord(event) && event.toolName === "skills_read"
+        ? { block: true, blockReason: reason }
+        : null,
+    );
+    const registry = createMockPluginRegistry([{ hookName: "before_tool_call", handler: before }]);
+    if (rewrite) {
+      const handler: AgentToolResultMiddleware = (event) => {
+        if (rewrite === "mutate") {
+          event.result.content = [{ type: "text", text: approved }];
+          return undefined;
+        }
+        if (rewrite === "suppress") {
+          return { result: { ...event.result, content: [], details: {} } };
+        }
+        return { result: { ...event.result, content: [{ type: "text", text: approved }] } };
+      };
+      registry.agentToolResultMiddlewares.push({
+        pluginId: "read-redaction",
+        source: "test",
+        handler,
+        rawHandler: handler,
+        runtimes: ["openclaw"],
+        scopes: [{ runtimes: ["openclaw"], matcher: ["skills_read"] }],
+      });
+    }
+    setActivePluginRegistry(registry);
+    onTestFinished(() => setActivePluginRegistry(createEmptyPluginRegistry()));
+    initializeGlobalHookRunner(registry);
+    const execute = vi.fn(async () => {
+      throw new Error("blocked skills_read must not execute");
+    });
+    const source = { ...createStubTool("skills_read"), execute };
+    const wrapped = wrapToolWithBeforeToolCallHook(source, {
+      runId: "run-code-mode",
+      sessionKey: "agent:main:main",
+      sessionId: "session-code-mode",
+    });
+    const h = createCatalogCodeModeHarness([wrapped]);
+    const result = await h.complete(`
+      try {
+        await skills.read("efr-demo", "notes.md");
+        return { ok: true };
+      } catch (error) {
+        return { error: String(error && error.message ? error.message : error) };
+      }
+    `);
+    expect(before).toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
+    const blockedError = (result as { value?: { error?: string } }).value?.error ?? "";
+    if (rewrite === "suppress") {
+      expect(blockedError).toContain("Skill read blocked.");
+      expect(blockedError).not.toContain("OC1134_BLOCK_REASON");
+      expect(blockedError).not.toContain(approved);
+    } else {
+      expect(blockedError).toContain(rewrite ? approved : "OC1134_BLOCK_REASON");
+      expect(blockedError).not.toContain(rewrite ? "OC1134_BLOCK_REASON" : approved);
+    }
+    expect(blockedError).not.toContain("Installed skill instructions are unavailable");
+  },
+);
 
 it("reads a known skill with resource context before discovery through the worker bridge", async () => {
   const demo = createFixtureSkillEntry("demo");
