@@ -6,6 +6,7 @@ import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inb
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createTestPluginServiceScheduler } from "openclaw/plugin-sdk/plugin-test-api";
+import { cleanupSessionStateForTest } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, expect, vi } from "vitest";
 import { sendBuzzTextOneShot, startBuzzBus, type BuzzBus } from "./buzz-bus.js";
@@ -222,6 +223,7 @@ export function useBuzzBusLifecycleFixture() {
     } finally {
       vi.useRealTimers();
       vi.unstubAllEnvs();
+      await cleanupSessionStateForTest({ stateDir });
       rmSync(stateDir, { recursive: true, force: true });
     }
   });
