@@ -845,10 +845,10 @@ Other: reply with your own answer.`,
       ["Packing, how would that work?"],
     ],
     [
-      "a fixed choice is only partly matched",
+      "a question without its own answer is only partly matched",
       { isOther: false },
       "Packing, passport",
-      ["Packing, passport"],
+      ["Packing"],
     ],
     [
       "each line is its own value",
@@ -859,7 +859,6 @@ Other: reply with your own answer.`,
     [
       "options have their own values",
       {
-        isOther: false,
         options: [
           { label: "Packing", value: "pack" },
           { label: "Forecast check", value: "forecast" },

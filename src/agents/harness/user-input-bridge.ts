@@ -309,19 +309,19 @@ function normalizeAgentHarnessUserInputAnswers(
   if (declaredAnswer) {
     return [declaredAnswer];
   }
-  if (question.answerFormat !== "lines" && question.options?.length) {
-    const parts = answer
+  if (question.isOther && question.answerFormat !== "lines" && question.options?.length) {
+    const everyPartIsOption = answer
       .split(/[,;\n]/u)
       .map((part) => (question.presentation === "form" ? part : part.trim()))
-      .filter((part) => part.trim());
-    const matched = parts.filter(
-      (part) =>
-        normalizeAgentHarnessUserInputOption(part, question) ||
-        question.options?.some((option) => option.label === part) ||
-        (recommendedSuffixOptional && matchRecommendedOption(part, question)),
-    ).length;
-    if (matched < parts.length) {
-      const custom = normalize(answer) ?? (matched > 0 ? answer : undefined);
+      .filter((part) => part.trim())
+      .every(
+        (part) =>
+          normalizeAgentHarnessUserInputOption(part, question) ||
+          question.options?.some((option) => option.label === part) ||
+          (recommendedSuffixOptional && matchRecommendedOption(part, question)),
+      );
+    if (!everyPartIsOption) {
+      const custom = normalize(answer);
       return custom ? [custom] : [];
     }
   }
