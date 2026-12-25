@@ -1618,6 +1618,8 @@ extension OpenClawChatViewModel {
         let held = payload.heldInputRunIDs.intersection(asked)
         self.gatewayHeldInputRunIDs.subtract(asked)
         self.gatewayHeldInputRunIDs.formUnion(held)
+        self.gatewayObservedInputRunIDs.subtract(asked)
+        self.gatewayObservedInputRunIDs.formUnion(payload.observedInputRunIDs.intersection(asked))
     }
 
     func canRefreshInvalidatedHistory(_ request: HistoryRequest) -> Bool {

@@ -63,12 +63,23 @@ extension OpenClawChatViewModel {
             unsent.insert(id)
         }
         let inFlight = self.messages.filter { self.outboxStatesByMessageID[$0.id].map { !$0.isFailed } ?? false }
+        var releasedByGateway = Set<UUID>()
         for message in inFlight {
             let state = self.outboxStatesByMessageID[message.id]
             let context = self.outboxSendContextByMessageID[message.id]
-            if state == .queued { unsent.insert(message.id) }
+            let dispatched = self.outboxCommandIDsByMessageID[message.id]
+                .map(self.outboxDispatchedCommandIDs.contains) ?? false
+            if state == .queued || state == .sending && !dispatched { unsent.insert(message.id) }
+            if let run = message.workRunID, self.gatewayHeldInputRunIDs.contains(run) {
+                waiting.insert(message.id)
+                continue
+            }
+            if let run = message.workRunID, self.gatewayObservedInputRunIDs.contains(run) {
+                releasedByGateway.insert(message.id)
+                continue
+            }
             if state == .queued || context?.waitsForReply == true || message.workRunID.map({
-                self.gatewayHeldInputRunIDs.contains($0) || self.sendWaitsForReply(runID: $0, queueMode: context?.mode)
+                self.sendWaitsForReply(runID: $0, queueMode: context?.mode)
             }) == true {
                 waiting.insert(message.id)
             }
@@ -78,7 +89,7 @@ extension OpenClawChatViewModel {
         let sessionMode = self.currentSessionEntry()?.effectiveQueueMode
         waiting.formUnion(inFlight.dropFirst().filter {
             let mode = self.outboxSendContextByMessageID[$0.id]?.mode?.rawValue ?? sessionMode
-            return mode != "steer" && mode != "interrupt"
+            return mode != "steer" && mode != "interrupt" && !releasedByGateway.contains($0.id)
         }.map(\.id))
         guard !waiting.isEmpty else { return .empty }
         let rows = self.messages.filter { waiting.contains($0.id) }
@@ -315,6 +326,12 @@ struct ChatQueuedMessagesList: View {
 
     let viewModel: OpenClawChatViewModel
     let onEdit: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// The rows below a leaving one move up into place; Reduce Motion puts them there without moving.
+    static func layoutAnimation(reduceMotion: Bool) -> Animation? {
+        reduceMotion ? nil : .smooth(duration: 0.3)
+    }
 
     var body: some View {
         let held = self.viewModel.messageQueue.held
@@ -343,7 +360,7 @@ struct ChatQueuedMessagesList: View {
         }
         .padding(Self.padding)
         .frame(idealWidth: ChatQueuedMessagesMetrics.listWidth, maxHeight: ChatQueuedMessagesMetrics.listMaxHeight)
-        .animation(.smooth(duration: 0.3), value: held.map(\.id))
+        .animation(Self.layoutAnimation(reduceMotion: self.reduceMotion), value: held.map(\.id))
         .accessibilityIdentifier("chat-queued-messages-list")
     }
 }

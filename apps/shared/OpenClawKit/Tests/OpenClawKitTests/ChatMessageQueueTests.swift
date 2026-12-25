@@ -1,4 +1,5 @@
 import Foundation
+import OpenClawKit
 import Testing
 @testable import OpenClawChatUI
 
@@ -139,6 +140,54 @@ struct ChatMessageQueueViewModelTests {
         #expect(payload.heldInputRunIDs == ["b"])
         model.gatewayHeldInputRunIDs = payload.heldInputRunIDs
         #expect(model.messageQueue.held.map(\.id) == [message.id])
+    }
+
+    @Test func `a send still uploading waits until its chat request starts`() {
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: ToolResultIngestionTransport())
+        defer { model.detachTransport() }
+        let message = OpenClawChatMessage(
+            role: "user",
+            content: [.init(type: "text", text: "Here is the clip")],
+            timestamp: 1,
+            idempotencyKey: "v:user")
+        model.appendMessage(message)
+        model.healthOK = true
+        model.outboxCommandIDsByMessageID[message.id] = "v"
+        model.outboxStatesByMessageID = [message.id: .sending]
+        model.outboxSendContextByMessageID[message.id] = (mode: .followup, waitsForReply: true)
+        #expect(model.messageQueue.held.map(\.id) == [message.id])
+        model.outboxDispatchedCommandIDs.insert("v")
+        #expect(model.messageQueue.held.isEmpty)
+    }
+
+    @Test func `a Gateway receipt overrides the local estimate`() {
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: ToolResultIngestionTransport())
+        defer { model.detachTransport() }
+        let message = OpenClawChatMessage(
+            role: "user",
+            content: [.init(type: "text", text: "/steer Use the shorter title")],
+            timestamp: 1,
+            idempotencyKey: "b:user")
+        model.appendMessage(message)
+        model.healthOK = true
+        model.outboxStatesByMessageID = [message.id: .confirming]
+        model.outboxSendContextByMessageID[message.id] = (mode: nil, waitsForReply: true)
+        model.pendingRuns = ["a", "b"]
+        #expect(model.messageQueue.held.map(\.id) == [message.id])
+        model.gatewayObservedInputRunIDs = ["b"]
+        #expect(model.messageQueue.held.isEmpty)
+        model.gatewayHeldInputRunIDs = ["b"]
+        #expect(model.messageQueue.held.map(\.id) == [message.id])
+    }
+
+    @Test func `a refused delete says the message will still be sent`() {
+        let refused = GatewayResponseError(
+            method: "chat.abort", code: "INVALID_REQUEST", message: "not allowed", details: nil)
+        let dropped = GatewayResponseError(method: "chat.abort", code: "UNAVAILABLE", message: "busy", details: nil)
+        #expect(OpenClawChatViewModel.queuedDeleteFailure(refused) == String(
+            localized: "This message can’t be deleted from the queue. It will be sent when its turn comes."))
+        #expect(OpenClawChatViewModel.queuedDeleteFailure(dropped) ==
+            String(localized: "Couldn’t delete the message. Try again."))
     }
 
     @Test func `a send still preparing waits even after the reply ahead ends`() {

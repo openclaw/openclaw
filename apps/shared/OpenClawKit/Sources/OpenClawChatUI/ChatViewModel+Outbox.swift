@@ -406,9 +406,7 @@ extension OpenClawChatViewModel {
                 withdrawn = try await route.withdrawPendingInput(
                     sessionKey: command.deliverySessionKey, agentID: command.agentID, runID: commandID) ?? false
             } catch {
-                if self.sessionKey == origin {
-                    self.errorText = String(localized: "Couldn’t delete the message. Try again.")
-                }
+                if self.sessionKey == origin { self.errorText = Self.queuedDeleteFailure(error) }
                 return .unavailable
             }
             guard withdrawn else {
@@ -419,6 +417,15 @@ extension OpenClawChatViewModel {
             }
             return await outbox.confirmCancellation(id: commandID, attemptVersion: command.attemptVersion)
         }
+    }
+
+    /// A refusal from the Gateway won't change on retry; a dropped request might.
+    static func queuedDeleteFailure(_ error: Error) -> String {
+        if let response = error as? GatewayResponseError, response.code != "UNAVAILABLE", response.retryable != true {
+            return String(
+                localized: "This message can’t be deleted from the queue. It will be sent when its turn comes.")
+        }
+        return String(localized: "Couldn’t delete the message. Try again.")
     }
 
     public func canEditOutboxMessage(_ messageID: UUID) -> Bool {
@@ -1337,6 +1344,7 @@ extension OpenClawChatViewModel {
                 reason: OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError)
             return update == .updated ? .continueAndReconcile(Self.deliveryTarget(for: command)) : .stop
         }
+        self.outboxDispatchedCommandIDs.remove(command.id)
         self.setOutboxState(.sending, forCommandID: command.id)
         let attachments: [OpenClawChatAttachmentPayload]
         do {
@@ -1396,6 +1404,7 @@ extension OpenClawChatViewModel {
                 expectedSessionSettings: command.expectedSessionSettings,
                 queueMode: command.queueMode)
             target.replyToId = command.replyToId
+            self.outboxDispatchedCommandIDs.insert(command.id)
             let response = try await routeLease.sendMessage(
                 sessionKey: command.deliverySessionKey,
                 target: target,
@@ -1703,6 +1712,7 @@ extension OpenClawChatViewModel {
     }
 
     private func clearOutboxState(forCommandID commandID: String) {
+        self.outboxDispatchedCommandIDs.remove(commandID)
         guard let messageID = self.outboxMessageIDsByCommandID.removeValue(forKey: commandID) else { return }
         self.outboxCommandIDsByMessageID.removeValue(forKey: messageID)
         self.outboxStatesByMessageID.removeValue(forKey: messageID)
