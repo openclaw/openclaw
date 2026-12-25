@@ -29,6 +29,21 @@ struct ChatCodeReaderTests {
         #expect(abs(inner.headIndent - 3 * outer.headIndent) < 0.01)
     }
 
+    @MainActor
+    @Test func `copy takes every selected range without the marks`() throws {
+        guard #available(iOS 26.0, *) else { return }
+        let text = ChatCodeReaderText(code: "f(a,b)\ng(c)", language: nil, font: self.font)
+        try #require(text.hasMarks)
+        let view = ChatCodeReaderUITextView()
+        view.attributedText = text.value
+        view.hasMarks = true
+        let all = text.value.string as NSString
+        view.selectedRanges = [NSRange(location: 0, length: all.range(of: "b").location), all.range(of: "g(")]
+        try #require(view.selectedRanges.count == 2)
+        view.copy(nil)
+        #expect(UIPasteboard.general.string == "f(a,g(")
+    }
+
     @Test func `wrapped lines keep room to read at large text sizes`() throws {
         let large = UIFont.monospacedSystemFont(ofSize: 40, weight: .regular)
         let text = ChatCodeReaderText(code: String(repeating: " ", count: 16) + "b\n", language: nil, font: large).value

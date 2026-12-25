@@ -139,7 +139,7 @@ struct ChatCodeReaderText: @unchecked Sendable {
     }
 }
 
-private final class ChatCodeReaderUITextView: UITextView {
+final class ChatCodeReaderUITextView: UITextView {
     var hasMarks = false
 
     override func text(in range: UITextRange) -> String? {
@@ -147,8 +147,11 @@ private final class ChatCodeReaderUITextView: UITextView {
     }
 
     override func copy(_: Any?) {
-        guard let range = self.selectedTextRange, let text = self.text(in: range) else { return }
-        ChatPasteboard.copy(text)
+        var ranges = [self.selectedRange]
+        if #available(iOS 26.0, *) { ranges = self.selectedRanges }
+        let text = ranges.map { self.textStorage.attributedSubstring(from: $0).string }.joined()
+        guard !text.isEmpty else { return }
+        ChatPasteboard.copy(self.hasMarks ? ChatCodeReaderText.withoutMarks(text) : text)
     }
 }
 
