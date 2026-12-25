@@ -33,10 +33,10 @@ export function trajectoryWindowOwner(
 }
 
 type SessionWindow = { sessionKey?: string; facts: TrajectoryRuntimeWindowFacts };
-const windows = new Map<
-  string,
-  { identity: AgentDatabaseExecutionFileIdentity; sessions: Map<string, SessionWindow> }
->();
+const windows = new LruCache<{
+  identity: AgentDatabaseExecutionFileIdentity;
+  sessions: Map<string, SessionWindow>;
+}>(MAX_RETAINED_WINDOWS);
 
 function retainedWindows(identity: AgentDatabaseExecutionFileIdentity) {
   const retained = windows.get(identity.nativeLocation);
@@ -65,11 +65,15 @@ sessionChanges.subscribeFacts((change) => {
       return;
     }
   }
-  for (const { sessions } of windows.values()) {
+  for (const location of windows.keys()) {
+    const sessions = windows.peek(location)!.sessions;
     for (const [sessionId, { sessionKey }] of sessions) {
       if (sessionKey === undefined || sessionKey === change.sessionKey) {
         sessions.delete(sessionId);
       }
+    }
+    if (sessions.size === 0) {
+      windows.delete(location);
     }
   }
 });
@@ -111,5 +115,7 @@ export function clearTrajectoryRuntimeExpiry(
 export function invalidateTrajectoryRuntimeWindowFacts(
   identity: AgentDatabaseExecutionFileIdentity,
 ): void {
-  retainedWindows(identity)?.clear();
+  if (retainedWindows(identity)) {
+    windows.delete(identity.nativeLocation);
+  }
 }
