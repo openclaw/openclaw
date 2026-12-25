@@ -1595,7 +1595,10 @@ describe("gatherDaemonStatus", () => {
       );
       loadInstalledPluginIndexInstallRecords.mockResolvedValueOnce(officialPlugin());
 
-      const status = await gatherStatus({ pluginVersionTarget: "restart" });
+      const status = await gatherStatus({
+        pluginVersionTarget: "restart",
+        probeForPluginVersionOnly: true,
+      });
 
       expect(status.pluginVersionDrift).toBeUndefined();
       const drift = status.service.installationDrift;
@@ -1615,6 +1618,28 @@ describe("gatherDaemonStatus", () => {
     },
   );
 
+  it.each([
+    { purpose: "Doctor report", target: "restart", pluginOnly: true, probes: 0 },
+    { purpose: "ordinary status", target: "restart", pluginOnly: false, probes: 1 },
+    { purpose: "existing default", target: "restart", pluginOnly: undefined, probes: 1 },
+    { purpose: "running version", target: "running", pluginOnly: true, probes: 1 },
+  ] as const)(
+    "respects probe purpose for an absent service: $purpose",
+    async ({ target, pluginOnly, probes }) => {
+      serviceIsLoaded.mockResolvedValue(false);
+      serviceReadCommand.mockResolvedValue(null);
+      serviceReadRuntime.mockResolvedValue({ status: "stopped" });
+
+      const status = await gatherStatus({
+        pluginVersionTarget: target,
+        probeForPluginVersionOnly: pluginOnly,
+      });
+
+      expect(callGatewayStatusProbe).toHaveBeenCalledTimes(probes);
+      expect(status.pluginVersionRestartReadiness).toBeUndefined();
+    },
+  );
+
   it("reports unresolved restart readiness when the service package cannot be identified", async () => {
     loadInstalledPluginIndexInstallRecords.mockResolvedValueOnce(officialPlugin());
     const status = await gatherStatus({ pluginVersionTarget: "restart" });
@@ -1630,7 +1655,10 @@ describe("gatherDaemonStatus", () => {
     serviceReadCommand.mockResolvedValueOnce(null);
     loadInstalledPluginIndexInstallRecords.mockResolvedValueOnce(officialPlugin());
 
-    const status = await gatherStatus({ pluginVersionTarget: "restart" });
+    const status = await gatherStatus({
+      pluginVersionTarget: "restart",
+      probeForPluginVersionOnly: true,
+    });
 
     expect(status.pluginVersionRestartReadiness).toEqual({
       status: "unresolved",
