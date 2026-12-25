@@ -39,7 +39,9 @@ function pageOptions(mobile = false): BrowserContextOptions {
     locale: "en-US",
     serviceWorkers: "block",
     viewport,
-    ...(mobile ? { colorScheme: "dark", hasTouch: true, isMobile: true } : {}),
+    ...(mobile
+      ? { colorScheme: "dark", hasTouch: true, isMobile: true, reducedMotion: "reduce" }
+      : {}),
   };
 }
 function watchPageErrors(page: Page) {
