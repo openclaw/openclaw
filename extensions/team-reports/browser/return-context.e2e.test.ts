@@ -91,9 +91,12 @@ async function openDirectory(page: Page) {
 async function inFrame(frame: Frame, path: string) {
   await frame.waitForURL((url) => url.pathname + url.search === path);
   await frame.locator("html[data-js]").waitFor();
-  await frame.waitForFunction(
-    () => performance.getEntriesByName("first-contentful-paint").length > 0,
-  );
+  await expect
+    .poll(async () => {
+      await frame.page().mouse.move(195, 422);
+      return frame.locator("html:hover").count();
+    })
+    .toBe(1);
 }
 
 async function activeLink(frame: Frame) {
