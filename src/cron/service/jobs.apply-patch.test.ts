@@ -288,15 +288,14 @@ describe("applyJobPatch failure alert merge", () => {
 });
 
 describe("skill reference semantics marker", () => {
-  const createInput = (message: string) =>
-    ({
-      name: "Daily",
-      enabled: true,
-      schedule: { kind: "cron", expr: "0 9 * * *", tz: "UTC" },
-      sessionTarget: "isolated",
-      wakeMode: "now",
-      payload: { kind: "agentTurn", message },
-    }) as unknown as CronJobCreate;
+  const createInput = (message: string): CronJobCreate => ({
+    name: "Daily",
+    enabled: true,
+    schedule: { kind: "cron", expr: "0 9 * * *", tz: "UTC" },
+    sessionTarget: "isolated",
+    wakeMode: "now",
+    payload: { kind: "agentTurn", message },
+  });
 
   it("stamps newly created agentTurn jobs and survives the storage codec", () => {
     const job = createJob(

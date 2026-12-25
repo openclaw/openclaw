@@ -351,6 +351,7 @@ vi.mock("../plugins/plugin-metadata-snapshot.js", async (importOriginal) => {
   };
 });
 
+// mock-isolation: admitted-config assertions need deterministic skill discovery without workspace catalog state; the helper delegates to the recording mock.
 vi.mock("../skills/discovery/chat-commands.runtime.js", () => ({
   expandExplicitSkillReferences: ({ text }: { text: string }) => ({ body: text, skills: [] }),
   expandExplicitSkillReferencesForAgent: async (params: {
