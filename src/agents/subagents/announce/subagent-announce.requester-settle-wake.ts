@@ -525,14 +525,14 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
       deliveryRoute: normalizeDeliveryContext(params.requesterOrigin),
     });
     const wakeRows = [...completionRows, ...coveredBatches.flat()];
+    const wakeRunIds = [
+      ...new Set(wakeRows.flatMap((entry) => entry.requesterSettleWake?.batchRunIds ?? [])),
+    ];
+    const wakeMembers = readRequesterRuns(wakeRunIds);
     const readEarlier =
       pendingMembers.length > 0 || wakeRows.some(needsRequesterSettleFindings)
         ? []
-        : currentCompletionRows(
-            readRequesterRuns([
-              ...new Set(wakeRows.flatMap((entry) => entry.requesterSettleWake?.batchRunIds ?? [])),
-            ]),
-          ).filter(
+        : currentCompletionRows(wakeMembers).filter(
             (entry) =>
               entry.requesterSettleWake === undefined &&
               entry.expectsCompletionMessage === true &&
@@ -549,6 +549,9 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
       yieldedFinalDeliverable: admissionMarker.yieldedFinalDeliverable,
       descendantsUnsettled: !pauseNotice && currentDescendants.unsettled,
       children: [...wakeRows, ...readEarlier],
+      hasRemovedChildren: wakeRunIds.some(
+        (runId) => !wakeMembers.some((entry) => entry.runId === runId),
+      ),
       pendingMembers,
       requesterIsSubagent: requesterDepth >= 1,
       completionChannel: directOrigin?.channel,

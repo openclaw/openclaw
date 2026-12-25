@@ -28,6 +28,7 @@ export function buildRequesterSettleWakeMessage(params: {
   yieldedFinalDeliverable?: boolean;
   descendantsUnsettled?: boolean;
   children: readonly SubagentRunRecord[];
+  hasRemovedChildren?: boolean;
   pendingMembers?: readonly SubagentRunRecord[];
   requesterIsSubagent?: boolean;
   completionChannel?: string;
@@ -79,7 +80,9 @@ export function buildRequesterSettleWakeMessage(params: {
       pending.length > PENDING_ROSTER_MAX ? [`${pending.length - PENDING_ROSTER_MAX} more`] : [],
     );
   const coversOnlyReadResults =
-    pending.length === 0 && deliveredChildren.length === params.children.length;
+    pending.length === 0 &&
+    !params.hasRemovedChildren &&
+    deliveredChildren.length === params.children.length;
   return [
     ...(pending.length
       ? [

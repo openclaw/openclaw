@@ -281,29 +281,36 @@ describe("maybeWakeRequesterAfterAllChildrenSettled", () => {
     expect(many.length).toBeLessThan(10_000);
   });
 
-  it("names a result that was read while a sibling was still working", async () => {
-    const batch = ["run-a", "run-b"];
-    const [first, last] = batch.map((runId) =>
-      makeSettledChild({
-        runId,
-        task: `Task of ${runId}`,
-        delivery: { status: "delivered", deliveredAt: 4_000 },
-        requesterSettleWake: wakeState(batch),
-      }),
-    ) as [Child, Child];
-    const working: Child = {
-      ...last,
-      execution: { status: "running", startedAt: 2_000 },
-      delivery: { status: "pending" },
-    };
-    setChildren([first, working]);
-    await expectNoWake({ settledEntry: first });
-    expect(first.requesterSettleWake).toBeUndefined();
+  it.each([false, true])(
+    "covers a result read while a sibling was still working (record removed=%s)",
+    async (removed) => {
+      const batch = ["run-a", "run-b"];
+      const [first, last] = batch.map((runId) =>
+        makeSettledChild({
+          runId,
+          task: `Task of ${runId}`,
+          delivery: { status: "delivered", deliveredAt: 4_000 },
+          requesterSettleWake: wakeState(batch),
+        }),
+      ) as [Child, Child];
+      const working: Child = {
+        ...last,
+        execution: { status: "running", startedAt: 2_000 },
+        delivery: { status: "pending" },
+      };
+      setChildren([first, working]);
+      await expectNoWake({ settledEntry: first });
+      expect(first.requesterSettleWake).toBeUndefined();
 
-    setChildren([first, last]);
-    await expectWake({ settledEntry: last });
-    expectMessage(["- run-a: Task of run-a\n- run-b: Task of run-b\n"]);
-  });
+      setChildren(removed ? [last] : [first, last]);
+      await expectWake({ settledEntry: last });
+      if (removed) {
+        expectMessage(["continue any unfinished work"], ["Leave every other request alone"]);
+      } else {
+        expectMessage(["- run-a: Task of run-a\n- run-b: Task of run-b\n"]);
+      }
+    },
+  );
 
   it.each([
     [false, true],
