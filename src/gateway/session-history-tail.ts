@@ -15,6 +15,7 @@ import {
   projectChatDisplayMessagesWithState,
   type ChatDisplayProjectionOptions,
   createChatHistoryRecoveryProjection,
+  hasAssistantHistoryMaterial,
   isChatHistoryRecoveryUserBoundary,
 } from "./chat-display-projection.core.js";
 import {
@@ -65,13 +66,26 @@ export function buildPaginatedSessionHistory(params: {
   };
 }
 
+function fillsPageSlot(message: unknown): boolean {
+  const row = asOptionalRecord(message);
+  return row?.role !== "assistant" || hasAssistantHistoryMaterial(row);
+}
+
+function isPageFilled(messages: unknown[], limit: number): boolean {
+  return messages.filter(fillsPageSlot).length >= limit;
+}
+
 function resolveChatHistoryPageStart(
   messages: unknown[],
   limit: number,
   endExclusive = messages.length,
   sequence = readChatHistoryMessageSeq,
 ): number {
-  let start = Math.max(0, endExclusive - limit);
+  let start = endExclusive;
+  for (let slots = 0; start > 0 && slots < limit;) {
+    start -= 1;
+    slots += fillsPageSlot(messages[start]) ? 1 : 0;
+  }
   if (start > 0) {
     const pageSeqs = new Set<number>();
     let indexedStart = endExclusive;
@@ -568,7 +582,7 @@ async function readIncrementalChatHistoryTailAttempt(params: {
   while (rawPageMessages < availableMessages) {
     if (
       projectionDirty &&
-      (estimatedProjection.messages.length >= params.max ||
+      (isPageFilled(estimatedProjection.messages, params.max) ||
         params.isPageFull?.(estimatedProjection))
     ) {
       result = await projectWindow();
@@ -576,7 +590,7 @@ async function readIncrementalChatHistoryTailAttempt(params: {
       estimatedProjection = result.projection;
     }
     if (
-      result.projected.length >= params.max ||
+      isPageFilled(result.projected, params.max) ||
       (!projectionDirty && params.isPageFull?.(result.projection))
     ) {
       break;

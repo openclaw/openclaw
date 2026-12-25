@@ -16,6 +16,7 @@ import {
   messageEvent,
   withHistoryState,
 } from "./session-history-events.test-support.js";
+import { readSessionHistorySnapshotKernel } from "./session-history-snapshot.js";
 import {
   readChatHistoryMessageSeq,
   readIncrementalChatHistoryTail,
@@ -116,6 +117,48 @@ it.each([
     });
   },
 );
+
+it("fills a page with rows that show something and leaves empty thinking steps in it", async () => {
+  await withHistoryState(async (state) => {
+    const target = historyTarget(state, "empty-thinking-page");
+    const blank = { role: "assistant", content: [{ type: "thinking", thinking: "" }] };
+    const run = Array.from({ length: 150 }, (_, index) => `step-${index}`);
+    const ids = ["old", ...run, "question", "blank", "answer", "end"];
+    const rows: Record<string, Record<string, unknown>> = {
+      old: { role: "user", content: "Old question" },
+      question: { role: "user", content: "New question" },
+      answer: { role: "assistant", content: [{ type: "text", text: "New answer" }] },
+    };
+    await replaceTranscriptEvents(target, [
+      { type: "session", version: 3, id: target.sessionId },
+      ...ids.map((id, index) => messageEvent(id, rows[id] ?? blank, ids[index - 1] ?? null)),
+    ]);
+    await waitForSessionTranscriptProjection(target);
+    const newest = ["question", "blank", "answer", "end"];
+    for (const [max, expected] of [
+      [1, newest.slice(2)],
+      [2, newest],
+      [3, ids],
+    ] as const) {
+      const page = await readIncrementalChatHistoryTail({
+        ...tailDefaults,
+        readScope: target,
+        max,
+      });
+      expectMessageIds(page.projected, [...expected]);
+      expect(page.hasOlder).toBe(max < 3);
+    }
+    const snapshot = (cursor?: string) =>
+      readSessionHistorySnapshotKernel(
+        { target, limit: 2, cursor },
+        { readers: sessionTranscriptReaders, readOnly: true },
+      );
+    const { history } = await snapshot();
+    expectMessageIds(history.messages, newest);
+    expect(history.hasMore).toBe(true);
+    expectMessageIds((await snapshot(history.nextCursor)).history.messages, ["old", ...run]);
+  });
+});
 
 it("applies the head byte budget before loading an older malformed row", async () => {
   await withHistoryState(async (state) => {
