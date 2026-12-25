@@ -39,6 +39,12 @@ vi.mock("../agents/tools/in-process-gateway.js", async (importOriginal) => ({
   },
 }));
 
+const spawnSubagentDirect = vi.hoisted(() => vi.fn());
+vi.mock("../agents/subagents/spawn/subagent-spawn.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/subagents/spawn/subagent-spawn.js")>()),
+  spawnSubagentDirect,
+}));
+
 const { createOpenClawCodingToolsInternalAsync } = await import("../agents/agent-tools.js");
 const { resolveGatewayScopedTools } = await import("../gateway/tool-resolution.js");
 const { createAgentHarnessHostCapabilities } = await import("../agents/harness/host-capability.js");
@@ -310,6 +316,22 @@ describe("scheduled owner authority", () => {
       run.settle();
     },
   );
+
+  it("keeps the owner's extra tools from sub-agents of a scheduled run", async () => {
+    seedScheduledSessions();
+    const run = await admitRun(savedSignInJob(memberProfileId), ["operator.admin"]);
+    const tools = await embeddedTools(run);
+    const names = ["computer", "nodes", "portal", "screen", "terminal"];
+    expect(await callableOwnerOnly(tools)).toEqual(expect.arrayContaining(["nodes", "portal"]));
+    spawnSubagentDirect.mockResolvedValue({ status: "forbidden", error: "stopped by the test" });
+    const spawn = tools.find((tool) => tool.name === "sessions_spawn");
+    await spawn?.execute("spawn", { task: "work" }, undefined, undefined);
+    expect(spawnSubagentDirect).toHaveBeenCalledOnce();
+    const child = spawnSubagentDirect.mock.calls[0]?.[1];
+    expect(child.inheritedToolDenylist).toEqual(expect.arrayContaining(names));
+    expect(child.requesterToolDenylist).toEqual(expect.arrayContaining(names));
+    run.settle();
+  });
 
   it("does not extend an admin's saved sign-in to a job owned by someone else", async () => {
     seedScheduledSessions();
