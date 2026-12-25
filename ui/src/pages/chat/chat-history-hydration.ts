@@ -61,8 +61,9 @@ import {
   getChatPendingInputs,
   loadOwnCancelledInputs,
   mayRestoreOwnCancelledInputs,
+  loadPendingInputRuntime,
   readChatInputRunIds,
-  requestPendingInputPage,
+  reconcilePendingInputPage,
 } from "./chat-pending-inputs.ts";
 import { isContextCompactionMessage } from "./chat-progress.ts";
 import { observeReconnectHistoryIdentity } from "./chat-reconnect-reply.ts";
@@ -126,69 +127,26 @@ function confirmsCompletedTurn(
 function captureInputs(state: ChatHistoryHost) {
   const view = getChatPendingInputs(state);
   const request = view?.request;
-  const owned = () => view === getChatPendingInputs(state) && !view?.ownOnly;
-  const snapshot = (allowPaging = false) => {
+  const snapshot = (partial = false) => {
     const queued = view?.queuedInputs;
     const page = view?.page;
     return () =>
       view === getChatPendingInputs(state) &&
-      (!view?.request ||
-        view.request === request ||
-        (allowPaging && view.request.kind !== "refresh")) &&
+      (partial || !view?.request || view.request === request) &&
       ((view?.queuedInputs === queued && view?.page === page) ||
         (request?.accepted !== undefined &&
           view?.page === request.accepted.page &&
           view.queuedInputs === request.accepted.queuedInputs));
   };
-  let issued: ReturnType<typeof snapshot> | undefined;
+  let issued = () => false;
   return {
+    view,
+    request,
     current: snapshot(),
     issue: () => {
       issued = snapshot(true);
     },
-    partial: (result: ChatHistoryResult | ChatHistoryDeltaResult, ids: string[]) => {
-      const confirmed = owned()
-        ? result.inputReceipts?.filter(
-            (input) => (input.state === "consumed" || input.cancelled) && ids.includes(input.runId),
-          )
-        : undefined;
-      const receipts = confirmed?.filter((input) => input.state === "consumed");
-      return {
-        receipts,
-        apply(commit?: "foreground" | "recovered") {
-          if (!owned()) {
-            return;
-          }
-          const current = issued?.();
-          const page = current ? result.pendingInputs : undefined;
-          const navigating = current && view?.request?.kind === "navigation";
-          const items = page?.items.filter(
-            (input) => input.queued || (navigating && input.state === "cancelled"),
-          );
-          if (view && !navigating && (commit || current)) {
-            const conflicts = (input: (typeof view.page.items)[number]) =>
-              input.state === "queued" &&
-              (result.pendingInputs?.items.some(
-                (row) => row.state === "cancelled" && row.id === input.id,
-              ) ||
-                confirmed?.some(
-                  (receipt) => receipt.state === "pending" && receipt.runId === input.runId,
-                ));
-            if (
-              (commit === "foreground" && view.before !== undefined) ||
-              view.page.items.some(conflicts) ||
-              (view.before === undefined && view.queuedInputs.some(conflicts))
-            ) {
-              void requestPendingInputPage(state, view.before, "refresh");
-            }
-          }
-          applyChatPendingInputs(state, page && items?.length ? { ...page, items } : undefined, {
-            receipts: navigating ? confirmed : receipts,
-            merge: true,
-          });
-        },
-      };
-    },
+    issued: () => issued(),
   };
 }
 
@@ -520,23 +478,21 @@ export async function hydrateChatHistory(
       state.resetChatInputHistoryNavigation?.();
     }
     retireInitialChatSnapshot(state);
-    const previousMessages = state.chatMessages;
     const previousSessionId = state.currentSessionId ?? null;
-    const partial =
-      previousSessionId === nextSessionId && !inputSnapshot.current()
-        ? inputSnapshot.partial(response, inputRunIds)
-        : undefined;
-    if (partial) {
-      response = {
-        ...response,
-        pendingInputs: undefined,
-        inputReceipts: partial.receipts,
-        stateRevision: response.stateRevision && {
-          ...response.stateRevision,
-          pendingInputs: undefined,
-        },
-      };
+    let applyPartial:
+      | ReturnType<typeof import("./chat-pending-inputs.runtime.ts").preparePartialInputs>["apply"]
+      | undefined;
+    if (previousSessionId === nextSessionId && !inputSnapshot.current()) {
+      const { preparePartialInputs } =
+        loadPendingInputRuntime.peek() ?? (await loadPendingInputRuntime());
+      if (!isCurrent() || (state.currentSessionId ?? null) !== previousSessionId) {
+        return undefined;
+      }
+      const partial = preparePartialInputs(state, inputSnapshot, response, inputRunIds);
+      response = partial.response;
+      applyPartial = partial.apply;
     }
+    const previousMessages = state.chatMessages;
     const previousDisplayedLeafEntryId = state.chatDisplayedLeafEntryId;
     const previousHistoryState = readChatHistoryState(state, readChatHistoryCursor(state));
     const historyState = response.stateRevision
@@ -606,8 +562,8 @@ export async function hydrateChatHistory(
     const applyInputs = () => {
       state.chatQueueModeOverride = response.sessionInfo?.queueMode;
       state.chatEffectiveQueueMode = response.sessionInfo?.effectiveQueueMode;
-      if (partial) {
-        return partial.apply(recovered ? "recovered" : "foreground");
+      if (applyPartial) {
+        return applyPartial(recovered ? "recovered" : "foreground");
       }
       applyChatPendingInputs(state, response.pendingInputs, {
         queriedRunIds: inputRunIds,
@@ -822,7 +778,7 @@ export async function hydrateChatHistory(
       const ownsResult = () => requests.historyLoad === waiting && ownsTurn();
       void recovery
         .then(
-          (result) => {
+          async (result) => {
             if (!ownsResult() || !result.observation) {
               return;
             }
@@ -842,7 +798,28 @@ export async function hydrateChatHistory(
               if (page && !isHistoryCursor(page) && page.windowReset) {
                 beforeReset ??= getChatSessionProjection(state);
               } else if (page && !requiredReset) {
-                inputSnapshot.partial(page, inputRunIds).apply();
+                if (
+                  !page.pendingInputs?.items.length &&
+                  !inputSnapshot.view &&
+                  !getChatPendingInputs(state)
+                ) {
+                  const consumed = page.inputReceipts?.filter(
+                    (r) => r.state === "consumed" && inputRunIds.includes(r.runId),
+                  );
+                  if (consumed?.length) {
+                    reconcilePendingInputPage(state, undefined, consumed);
+                  }
+                } else if (page.pendingInputs?.items.length || page.inputReceipts?.length) {
+                  const pending =
+                    loadPendingInputRuntime.peek() ??
+                    (await loadPendingInputRuntime().catch((error: unknown) =>
+                      ownsResult() ? fail(error) : undefined,
+                    ));
+                  if (!pending || !ownsResult() || !settled()) {
+                    return;
+                  }
+                  pending.preparePartialInputs(state, inputSnapshot, page, inputRunIds).apply();
+                }
                 if (!suppressed) {
                   setChatHistoryLoad(state, { phase: "idle" });
                 }

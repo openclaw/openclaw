@@ -1,3 +1,4 @@
+import { lazyModule } from "solid-js";
 import {
   CHAT_INPUT_RECEIPT_MAX_RUN_IDS,
   CHAT_INPUT_RUN_ID_MAX_CHARS,
@@ -32,9 +33,11 @@ import { reconcileChatRunLifecycle } from "./run-lifecycle.ts";
 export type { PendingSteer } from "./chat-pending-input-display.ts";
 export { buildPendingInputQueueItems } from "./chat-pending-input-presentation.ts";
 
-function loadPendingInputRuntime() {
+function importPendingInputRuntime() {
   return import("./chat-pending-inputs.runtime.ts");
 }
+
+export const loadPendingInputRuntime = lazyModule(importPendingInputRuntime);
 
 export function isPendingInputDismissHidden(view: ChatPendingInputView, id: string): boolean {
   return Boolean(view.dismissing?.has(id) || view.dismissed?.has(id));
@@ -52,11 +55,19 @@ export function reconcileQueuedInputs(
     return [];
   }
   const completePage = !merge && page.nextBefore === undefined && page.items.length === page.total;
-  const observed = new Map(receipts?.map((receipt) => [receipt.runId, receipt]));
-  const queried = new Set(receipts === undefined ? [] : queriedRunIds);
+  const inactive = new Set(receipts && queriedRunIds);
+  for (const receipt of receipts ?? []) {
+    if (receipt.state === "pending" && receipt.queued) {
+      inactive.delete(receipt.runId);
+    } else {
+      inactive.add(receipt.runId);
+    }
+  }
   const current = new Map((completePage ? [] : queued).map((input) => [input.id, input]));
+  let updateWaitingFor = !merge;
   for (const input of page.items) {
     if (input.queued) {
+      updateWaitingFor = true;
       current.set(input.id, input);
     } else {
       current.delete(input.id);
@@ -64,16 +75,11 @@ export function reconcileQueuedInputs(
   }
   const retained: ChatPendingInputView["queuedInputs"] = [];
   for (const input of current.values()) {
-    const receipt = input.runId ? observed.get(input.runId) : undefined;
-    if (
-      receipt
-        ? receipt.state !== "pending" || !receipt.queued
-        : input.runId && queried.has(input.runId)
-    ) {
+    if (input.runId && inactive.has(input.runId)) {
       continue;
     }
     retained.push(
-      (merge && !page.items.length) || input.waitingFor === page.waitingFor
+      !updateWaitingFor || input.waitingFor === page.waitingFor
         ? input
         : { ...input, waitingFor: page.waitingFor },
     );
@@ -206,62 +212,54 @@ function ownsPendingInputRequest(
   );
 }
 
+export function createPendingInputView(
+  state: ChatState,
+  displayPage: ChatPendingInputsPage,
+  queuedInputs: ChatPendingInputView["queuedInputs"],
+) {
+  const view: ChatPendingInputView = {
+    sessionKey: state.sessionKey,
+    sessionId: state.currentSessionId ?? null,
+    agentId: resolveUiSelectedSessionAgentId(state),
+    page: displayPage,
+    queuedInputs,
+    receiptRunIds: [],
+    queuedCount: displayPage.queuedCount ?? 0,
+    queueBefore: displayPage.nextBefore,
+    get loading() {
+      return this.request?.kind === "navigation";
+    },
+  };
+  state.chatPendingInputs = view;
+  return view;
+}
+
 export function applyChatPendingInputs(
   state: ChatState,
   page: ChatPendingInputsPage | undefined,
   options: {
     receipts?: ChatInputReceipts;
     queriedRunIds?: readonly string[];
-    merge?: boolean;
   } = {},
 ): void {
-  const { receipts, merge } = options;
-  if (merge && !page && !receipts?.length) {
-    return;
-  }
+  const { receipts } = options;
   const displayPage = reconcilePendingInputPage(state, page, receipts);
   let view = getChatPendingInputs(state);
-  if (view?.ownOnly && !merge) {
+  if (view?.ownOnly) {
     view.ownOnly = undefined;
     view.request = undefined;
     view.before = undefined;
   }
-  const previous = view?.queuedInputs ?? [];
   const queuedInputs = reconcileQueuedInputs(
     state,
-    previous,
+    view?.queuedInputs ?? [],
     displayPage,
     receipts,
     options.queriedRunIds,
-    merge,
   );
-  const unchanged = merge && !page && queuedInputs.length === previous.length;
-  view?.request?.observeHistory?.(displayPage, options, unchanged ? previous : queuedInputs);
-  if (unchanged) {
-    return;
-  }
+  view?.request?.observeHistory?.(displayPage, options, queuedInputs);
   if (!view) {
-    view = {
-      sessionKey: state.sessionKey,
-      sessionId: state.currentSessionId ?? null,
-      agentId: resolveUiSelectedSessionAgentId(state),
-      page: displayPage,
-      queuedInputs,
-      receiptRunIds: [],
-      queuedCount: displayPage.queuedCount ?? 0,
-      queueBefore: displayPage.nextBefore,
-      get loading() {
-        return this.request?.kind === "navigation";
-      },
-    };
-    state.chatPendingInputs = view;
-  } else if (merge) {
-    view.queuedCount = Math.max(
-      queuedInputs.length,
-      page?.queuedCount ?? view.queuedCount - view.queuedInputs.length + queuedInputs.length,
-    );
-    view.queueBefore = page?.nextBefore ?? view.queueBefore;
-    view.queuedInputs = queuedInputs;
+    view = createPendingInputView(state, displayPage, queuedInputs);
   } else {
     view.queuedInputs = queuedInputs;
     view.queuedCount = displayPage.queuedCount ?? 0;
@@ -279,7 +277,15 @@ export function applyChatPendingInputs(
       void requestPendingInputPage(state, view.before, "refresh");
     }
   }
-  rotateInputReceipts(state, view, options.queriedRunIds);
+  publishPendingInputs(state, view, options.queriedRunIds);
+}
+
+export function publishPendingInputs(
+  state: ChatState,
+  view: ChatPendingInputView,
+  queriedRunIds?: readonly string[],
+) {
+  rotateInputReceipts(state, view, queriedRunIds);
   if (
     !view.request &&
     view.queuedInputs.length < view.queuedCount &&
@@ -367,7 +373,7 @@ export async function mutateChatPendingInput(
     chatRunPresentation(state).publish();
   }
   try {
-    const { executePendingInputAction } = await retryControlUiImport(loadPendingInputRuntime);
+    const { executePendingInputAction } = await retryControlUiImport(importPendingInputRuntime);
     if (current()) {
       await executePendingInputAction(
         { state, view, client, sessionId, current, connectionIsCurrent },

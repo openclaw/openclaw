@@ -16,6 +16,7 @@ import { handleChatGatewayEvent } from "./chat-gateway.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
 import { admitQueuedMessageForSession } from "./chat-outbox-admission.test-support.ts";
+import { buildPendingInputItems } from "./chat-pending-input-presentation.ts";
 import {
   input,
   makeChatPageHost,
@@ -1238,6 +1239,303 @@ describe("server-owned pending input pagination", () => {
         "chat.history",
         "chat.history",
       ]);
+    },
+  );
+
+  it.each([
+    "receipt",
+    "row",
+    "outbox",
+    "failed",
+    "updated",
+    "unqueried",
+    "unqueried row",
+    "new selection",
+    "refresh",
+    "discovery",
+  ] as const)(
+    "settles a late cancellation behind a live reply during a pending page read (%s)",
+    async (kind) => {
+      vi.useFakeTimers();
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+      const retry = createDeferred<unknown>();
+      const held = createDeferred<unknown>();
+      const read = vi
+        .fn()
+        .mockRejectedValueOnce(
+          new GatewayProtocolRequestTimeoutError({
+            method: "chat.history",
+            timeoutMs: 30_000,
+            requestSent: true,
+          }),
+        )
+        .mockReturnValueOnce(retry.promise);
+      const first = queuedInput("first-input", 1, undefined, "first-run");
+      const cancelled = { ...first, state: "cancelled" as const, queued: undefined };
+      const other = {
+        ...queuedInput("other", 2),
+        queued: undefined,
+        steerNow: { status: "available" as const, tools: [] },
+      };
+      const later = queuedInput("later", 3);
+      const discovery = kind === "discovery";
+      const outbox = kind === "outbox" || discovery;
+      const newer = kind === "new selection";
+      const initial = {
+        items: outbox ? [other] : [first, other],
+        total: 22,
+        queuedCount: kind === "outbox" ? 0 : 1,
+        nextBefore: 21,
+      };
+      const selected = { items: [first, other], total: 22, queuedCount: 1 };
+      let navigated = false;
+      const host = makeChatHost({
+        sessionKey,
+        currentSessionId: sessionId,
+        chatRunId: "run",
+        requestHandlers: {
+          "chat.history": (query: { limit: number; pendingBefore?: number }) => {
+            if (query.limit !== 20) {
+              return read();
+            }
+            if (newer && !navigated && query.pendingBefore === 21) {
+              navigated = true;
+              return { sessionId, pendingInputs: selected };
+            }
+            return held.promise;
+          },
+          "chat.steerNow": { status: "interrupted", tools: [] },
+        },
+      });
+      if (outbox) {
+        expect(
+          admitQueuedMessageForSession(
+            host,
+            captureChatOutboxAdmission(host, sessionKey),
+            retainedSource("source", "first-run"),
+          ),
+        ).toBe(true);
+      }
+      applyChatPendingInputs(host, initial);
+      await vi.dynamicImportSettled();
+      const loading = loadChatHistory(host, { deferBranches: true });
+      await vi.advanceTimersByTimeAsync(60_000);
+      await loading;
+      handleChatGatewayEvent(host, {
+        sessionKey,
+        runId: "run",
+        state: "final",
+        seq: 1,
+        message: { role: "assistant", content: "Live" },
+      });
+      if (newer) {
+        await loadChatPendingInputs(host, 21);
+      }
+      const steering = !discovery && kind !== "refresh";
+      const reading = steering
+        ? mutateChatPendingInput(host, { kind: "steer", runId: "other" })
+        : discovery
+          ? undefined
+          : requestPendingInputPage(host, undefined, "refresh");
+      await vi.dynamicImportSettled();
+      const methods = [
+        "chat.history",
+        "chat.history",
+        ...(newer ? ["chat.history"] : []),
+        ...(steering ? ["chat.steerNow"] : []),
+        "chat.history",
+      ];
+      const calls = () => host.request.mock.calls.map(([method]) => method);
+      expect(calls()).toEqual(methods);
+      const queries = host.request.mock.calls.filter(([method]) => method === "chat.history");
+      expect(queries[discovery ? 2 : 1]?.[1]).toMatchObject({
+        limit: 80,
+        inputRunIds: ["first-run"],
+      });
+      expect(queries.at(discovery ? 0 : -1)?.[1]).toMatchObject({
+        limit: 20,
+        inputRunIds: ["first-run"],
+      });
+      const keepFirst = newer || kind === "unqueried" || kind === "unqueried row";
+      const rowOnly = kind === "row" || kind === "unqueried row";
+      const row =
+        kind === "unqueried row" ? { ...later, state: "cancelled", queued: undefined } : cancelled;
+      retry.resolve({
+        sessionId,
+        sessionInfo: { key: sessionKey, sessionId, lastRunId: "run", status: "done" },
+        messages: [],
+        pendingInputs: rowOnly
+          ? { items: [row, queuedInput("stale", 4)], queuedCount: 1, total: 23, nextBefore: 17 }
+          : undefined,
+        inputReceipts: rowOnly
+          ? undefined
+          : [
+              {
+                runId: kind === "unqueried" ? "later" : "first-run",
+                state: "pending",
+                cancelled: true,
+              },
+            ],
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expectPage(host, newer ? selected : initial, newer ? 21 : undefined);
+      expect.soft(readChatInputRunIds(host)).toEqual(keepFirst ? ["first-run"] : []);
+      expect.soft(getChatPendingInputs(host)?.queuedCount).toBe(keepFirst || discovery ? 1 : 0);
+      expect(getChatPendingInputs(host)?.queueBefore).toBe(21);
+      if (kind === "failed") {
+        held.reject(new Error("Refresh failed"));
+      } else {
+        const updated = kind === "updated";
+        held.resolve({
+          sessionId,
+          pendingInputs: {
+            items: updated ? [later] : [first, later],
+            total: 22,
+            queuedCount: updated ? 1 : 2,
+          },
+          inputReceipts: updated ? [] : [{ runId: "first-run", state: "pending", queued: true }],
+        });
+      }
+      await reading;
+      await vi.dynamicImportSettled();
+      const expected = keepFirst ? ["first-input", "later"] : kind === "failed" ? [] : ["later"];
+      expect(await queueText(host)).toEqual(expected);
+      expect(getChatPendingInputs(host)?.queuedCount).toBe(expected.length);
+      expectPage(
+        host,
+        discovery || kind === "failed"
+          ? initial
+          : {
+              items: kind === "updated" ? [later] : [keepFirst ? first : cancelled, later],
+              total: 22,
+              queuedCount: expected.length,
+            },
+        newer ? 21 : undefined,
+      );
+      expect(host.chatMessages.at(-1)).toMatchObject({ content: "Live" });
+      expect(calls()).toEqual(methods);
+    },
+  );
+
+  it.each(["transcript", "chip", "unrelated", "superseded", "updated"] as const)(
+    "keeps late cancellation evidence and unrelated wait reasons across Send now (%s)",
+    async (kind) => {
+      vi.useFakeTimers();
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+      const retry = createDeferred<unknown>();
+      const refresh = createDeferred<unknown>();
+      const history = vi
+        .fn()
+        .mockRejectedValueOnce(
+          new GatewayProtocolRequestTimeoutError({
+            method: "chat.history",
+            timeoutMs: 30_000,
+            requestSent: true,
+          }),
+        )
+        .mockReturnValueOnce(retry.promise)
+        .mockReturnValueOnce(refresh.promise);
+      const host = makeChatHost({
+        sessionKey,
+        currentSessionId: sessionId,
+        chatRunId: "run",
+        requestHandlers: {
+          "chat.history": history,
+          "chat.steerNow": { status: "interrupted", tools: [] },
+        },
+      });
+      const first = {
+        ...queuedInput("first", 1),
+        queued: kind === "chip" ? (true as const) : undefined,
+      };
+      const steer = {
+        ...queuedInput("steer", 2),
+        queued: undefined,
+        steerNow: { status: "available" as const, tools: [] },
+      };
+      const waiting = queuedInput("waiting", 3);
+      const initial = {
+        items: [first, steer, waiting],
+        total: 23,
+        queuedCount: first.queued ? 2 : 1,
+        waitingFor: "automation" as const,
+        nextBefore: 21,
+      };
+      applyChatPendingInputs(host, initial);
+      const loading = loadChatHistory(host, { deferBranches: true });
+      await vi.advanceTimersByTimeAsync(60_000);
+      await loading;
+      handleChatGatewayEvent(host, {
+        sessionKey,
+        runId: "run",
+        state: "final",
+        seq: 1,
+        message: { role: "assistant", content: "Live" },
+      });
+      const steering = mutateChatPendingInput(host, { kind: "steer", runId: "steer" });
+      await vi.dynamicImportSettled();
+      expect(history.mock.calls.map(([query]) => query.limit)).toEqual([80, 80, 20]);
+      expect(history.mock.calls[1]?.[0].inputRunIds).toEqual(
+        first.queued ? ["first", "waiting"] : ["waiting"],
+      );
+      const cancelled = {
+        ...(kind === "unrelated" ? queuedInput("unknown", 4) : first),
+        queued: undefined,
+        state: "cancelled" as const,
+      };
+      retry.resolve({
+        sessionId,
+        sessionInfo: { key: sessionKey, sessionId, lastRunId: "run", status: "done" },
+        messages: [],
+        pendingInputs: { items: [cancelled], total: 1, queuedCount: 0 },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      const view = expectDefined(getChatPendingInputs(host), "selected page");
+      expect(view.page).toBe(initial);
+      expect.soft(view.queuedInputs).toEqual([{ ...waiting, waitingFor: "automation" }]);
+      const replacement = { items: [first, waiting], total: 24, nextBefore: 12, queuedCount: 1 };
+      if (kind === "superseded") {
+        applyChatPendingInputs(host, replacement);
+      }
+      if (kind === "updated") {
+        refresh.resolve({ sessionId, pendingInputs: { ...replacement, items: [waiting] } });
+      } else {
+        refresh.reject(new Error("Refresh failed"));
+      }
+      await steering;
+      expect(host.request.mock.calls.map(([method]) => method)).toEqual([
+        "chat.history",
+        "chat.history",
+        "chat.steerNow",
+        "chat.history",
+      ]);
+      expect(host.chatMessages.at(-1)).toMatchObject({ content: "Live" });
+      expect(await queueText(host)).toEqual(["waiting"]);
+      if (kind === "updated" || kind === "superseded") {
+        expect(view.error).toBeUndefined();
+        expect(view.queuedInputs[0]?.waitingFor).toBeUndefined();
+        expectPage(host, kind === "updated" ? { ...replacement, items: [waiting] } : replacement);
+        return;
+      }
+      expect(view.error).toBe("Refresh failed");
+      expect.soft(view.queuedInputs).toEqual([{ ...waiting, waitingFor: "automation" }]);
+      expect(view.queueBefore).toBe(21);
+      if (kind === "transcript") {
+        expect.soft(buildPendingInputItems(view.page.items)).toContainEqual(
+          expect.objectContaining({
+            kind: "notice",
+            key: "pending-input:first:state",
+            text: "Canceled",
+          }),
+        );
+        expectPage(host, { ...initial, items: [cancelled, steer, waiting] });
+      } else {
+        expect(view.page).toBe(initial);
+      }
     },
   );
 

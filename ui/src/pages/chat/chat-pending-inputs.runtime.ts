@@ -12,9 +12,12 @@ import {
   resolveStoredUiConversationIdentity,
   resolveUiSelectedSessionAgentId,
 } from "../../lib/sessions/session-key.ts";
+import type { ChatHistoryResult, ChatHistoryDeltaResult } from "./chat-history-snapshot.ts";
 import {
   applyChatPendingInputs,
   clearChatPendingInputs,
+  createPendingInputView,
+  publishPendingInputs,
   getChatPendingInputs,
   readChatInputRunIds,
   reconcilePendingInputPage,
@@ -128,6 +131,126 @@ export async function executePendingInputAction(
   }
 }
 
+export function preparePartialInputs<Response extends ChatHistoryResult | ChatHistoryDeltaResult>(
+  state: ChatState,
+  {
+    view,
+    request,
+    issued,
+  }: {
+    view: ChatPendingInputView | undefined;
+    request: PendingInputRequest | undefined;
+    issued: () => boolean;
+  },
+  result: Response,
+  ids: readonly string[],
+) {
+  const owned = () => view === getChatPendingInputs(state) && !view?.ownOnly;
+  const confirmed = owned()
+    ? result.inputReceipts?.filter(
+        (input) => (input.state === "consumed" || input.cancelled) && ids.includes(input.runId),
+      )
+    : undefined;
+  const receipts = confirmed?.filter((input) => input.state === "consumed");
+  return {
+    get response() {
+      return {
+        ...result,
+        pendingInputs: undefined,
+        inputReceipts: receipts,
+        stateRevision: result.stateRevision && {
+          ...result.stateRevision,
+          pendingInputs: undefined,
+        },
+      };
+    },
+    apply(commit?: "foreground" | "recovered") {
+      if (!owned()) {
+        return;
+      }
+      const current = issued();
+      const page = current ? result.pendingInputs : undefined;
+      const reader = current ? view?.request : undefined;
+      const additions = reader?.kind !== "refresh" || reader === request;
+      const pending = (
+        key: "id" | "runId",
+        value: string,
+        includeQueue = view?.before === undefined,
+      ) =>
+        view?.page.items.some((row) => row.state === "queued" && row[key] === value) ||
+        (includeQueue && view?.queuedInputs.some((row) => row[key] === value));
+      const items = page?.items.filter((input) =>
+        input.queued
+          ? additions
+          : reader &&
+            input.state === "cancelled" &&
+            ((input.runId && ids.includes(input.runId)) || pending("id", input.id, true)),
+      );
+      if (
+        view &&
+        (!reader || reader.kind === "discovery") &&
+        (commit || current) &&
+        ((commit === "foreground" && view.before !== undefined) ||
+          result.pendingInputs?.items.some(
+            (row) => row.state === "cancelled" && pending("id", row.id),
+          ) ||
+          confirmed?.some(
+            (receipt) => receipt.state === "pending" && pending("runId", receipt.runId),
+          ))
+      ) {
+        void requestPendingInputPage(state, view.before, "refresh");
+      }
+      mergePendingInputs(
+        state,
+        view,
+        page && items?.length
+          ? { ...(additions ? page : { total: items.length }), items }
+          : undefined,
+        reader ? confirmed : receipts,
+      );
+    },
+  };
+}
+
+function mergePendingInputs(
+  state: ChatState,
+  view: ChatPendingInputView | undefined,
+  page: ChatPendingInputsPage | undefined,
+  receipts?: ChatInputReceipts,
+) {
+  if (!page && !receipts?.length) {
+    return;
+  }
+  const displayPage = reconcilePendingInputPage(state, page, receipts);
+  const previous = view?.queuedInputs ?? [];
+  const queuedInputs = reconcileQueuedInputs(
+    state,
+    previous,
+    displayPage,
+    receipts,
+    undefined,
+    true,
+  );
+  const unchanged = !page && queuedInputs.length === previous.length;
+  view?.request?.observeHistory?.(
+    displayPage,
+    { receipts, merge: true },
+    unchanged ? previous : queuedInputs,
+  );
+  if (unchanged) {
+    return;
+  }
+  if (view) {
+    view.queuedCount = Math.max(
+      queuedInputs.length,
+      page?.queuedCount ?? view.queuedCount - view.queuedInputs.length + queuedInputs.length,
+    );
+    view.queueBefore = page?.nextBefore ?? view.queueBefore;
+    view.queuedInputs = queuedInputs;
+  }
+  publishPendingInputs(state, view ?? createPendingInputView(state, displayPage, queuedInputs));
+}
+
 type ObservedPendingInputs = {
   consumed?: Set<string>;
   cancelledRows?: Map<string, ChatPendingInputsPage["items"][number]>;
@@ -220,17 +343,15 @@ export async function fetchPendingInputPage(
       }
       if (receipt.state === "consumed") {
         (observed.consumed ??= new Set()).add(receipt.runId);
-      } else if (receipt.cancelled && request.kind === "navigation") {
+      } else if (receipt.cancelled) {
         (observed.cancelledRuns ??= new Set()).add(receipt.runId);
       }
     }
-    if (request.kind === "navigation") {
-      for (const row of displayPage.items) {
-        if (row.state === "cancelled") {
-          (observed.cancelledRows ??= new Map()).set(row.id, row);
-          if (row.runId) {
-            (observed.cancelledRuns ??= new Set()).add(row.runId);
-          }
+    for (const row of displayPage.items) {
+      if (row.state === "cancelled") {
+        (observed.cancelledRows ??= new Map()).set(row.id, row);
+        if (row.runId) {
+          (observed.cancelledRuns ??= new Set()).add(row.runId);
         }
       }
     }
@@ -239,9 +360,10 @@ export async function fetchPendingInputPage(
     }
   };
   while (current()) {
+    const selected = view.page;
     const queuedAtRequest = view.queuedInputs;
     const inputRunIds = readChatInputRunIds(state);
-    const result = await request.client.request<{
+    const response = request.client.request<{
       sessionId?: string;
       pendingInputs?: ChatPendingInputsPage;
       inputReceipts?: ChatInputReceipts;
@@ -253,6 +375,21 @@ export async function fetchPendingInputPage(
       ...(inputRunIds.length ? { inputRunIds } : {}),
       ...(request.before === undefined ? {} : { pendingBefore: request.before }),
     });
+    let result: Awaited<typeof response>;
+    try {
+      result = await response;
+    } catch (error) {
+      const { cancelledRows } = observed;
+      if (cancelledRows && request.kind === "refresh" && current() && view.page === selected) {
+        const items = selected.items.map((item) =>
+          !item.queued && item.state === "queued" ? (cancelledRows.get(item.id) ?? item) : item,
+        );
+        if (items.some((item, index) => item !== selected.items[index])) {
+          view.page = { ...selected, items };
+        }
+      }
+      throw error;
+    }
     if (!current() || result.sessionId !== view.sessionId) {
       return;
     }
