@@ -849,8 +849,12 @@ describe("canonical session message recovery", () => {
     expect(cached?.deltaCursor).toBe("new-page");
   });
 
-  it("refreshes a loaded reply outside the latest page without moving the chat cursor", async () => {
-    const answer = { ...textMessage("Linked answer"), __openclaw: { id: "early", seq: 1 } };
+  it("keeps an older reply capped and the cursor intact when Talk attaches speech", async () => {
+    const full = "x".repeat(12_000);
+    const answer = {
+      ...textMessage(full.slice(0, 8_000) + "\n...(truncated)..."),
+      __openclaw: { id: "early", seq: 1, truncated: true, reason: "display-cap" },
+    };
     const newer = Array.from({ length: 85 }, (_, index) => ({
       ...textMessage("Later reply"),
       __openclaw: { id: `later-${index}`, seq: index + 2 },
@@ -865,7 +869,13 @@ describe("canonical session message recovery", () => {
       ...answer,
       __openclaw: { ...answer["__openclaw"], spokenResponse: "Spoken only" },
     };
-    request.mockResolvedValueOnce({ ok: true, message: refreshed });
+    request.mockResolvedValueOnce({
+      ok: true,
+      message: {
+        ...textMessage(full),
+        __openclaw: { id: "early", seq: 1, spokenResponse: "Spoken only" },
+      },
+    });
     commitCurrentChatHistorySnapshot(state, "latest-page");
     emitGatewayEvent(state, "sessions.changed", {
       sessionKey: state.sessionKey,
@@ -874,13 +884,17 @@ describe("canonical session message recovery", () => {
       reason: "message.refresh",
       messageId: "early",
     });
-    await vi.waitFor(() => expect(state.chatMessages[0]).toEqual(refreshed));
+    await vi.waitFor(() =>
+      expect(state.chatMessages[0]).toHaveProperty("__openclaw.spokenResponse", "Spoken only"),
+    );
+    expect(state.chatMessages[0]).toEqual(refreshed);
     expect(request).toHaveBeenCalledExactlyOnceWith(
       "chat.message.get",
       expect.objectContaining({
         sessionKey: state.sessionKey,
         sessionId: state.currentSessionId,
         messageId: "early",
+        maxChars: 1,
       }),
     );
     expect(state.chatMessages.slice(1)).toEqual(newer);
