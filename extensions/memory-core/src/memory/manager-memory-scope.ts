@@ -41,14 +41,20 @@ export function createMemoryScopeMatcher(
   };
   return (indexedPath, size) => {
     const file = path.resolve(workspaceDir, indexedPath);
-    const markdown = path.extname(file).toLowerCase() === ".md";
+    const markdown = file.endsWith(".md");
     if (markdown && coreRoots.some((root) => reaches(root, file))) {
       return true;
     }
+    const explicitMarkdown =
+      markdown || (process.platform === "win32" && file.toLowerCase().endsWith(".md"));
     const media = !markdown && classifyMemoryMultimodalPath(file, settings.multimodal) !== null;
-    return (
-      (markdown || (media && !((size ?? 0) > settings.multimodal.maxFileBytes))) &&
-      extras.some((entry) => matchesExtraMemoryPathEntry(entry, file) && reaches(entry.path, file))
+    const admitted = (entry: (typeof extras)[number]) =>
+      markdown ||
+      (explicitMarkdown && isRoot(entry.path, file)) ||
+      (media && !((size ?? 0) > settings.multimodal.maxFileBytes));
+    return extras.some(
+      (entry) =>
+        admitted(entry) && matchesExtraMemoryPathEntry(entry, file) && reaches(entry.path, file),
     );
   };
 }
