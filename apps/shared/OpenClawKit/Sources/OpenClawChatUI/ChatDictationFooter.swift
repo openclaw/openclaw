@@ -80,15 +80,16 @@ struct ChatDictationFinishButton: View {
 
 /// The recent microphone level as rounded bars that scroll from the trailing edge.
 struct ChatDictationWaveform: View {
-    let control: OpenClawChatDictationControl
+    let phase: OpenClawChatDictationControl.Phase
+    let level: @MainActor () -> Double
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var history = ChatDictationLevelHistory()
 
     var body: some View {
-        let listening = self.control.phase == .listening
+        let listening = self.phase == .listening
         TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !listening)) { timeline in
             // Resolve the level only in this leaf, as the control asks.
-            let level = listening ? self.control.resolvedLevel : 0
+            let level = listening ? self.level() : 0
             let frame = self.history.advance(to: timeline.date, level: level, isRecording: listening)
             Canvas { context, size in
                 ChatDictationWaveformRenderer.draw(
@@ -96,7 +97,7 @@ struct ChatDictationWaveform: View {
                     size: size,
                     frame: frame,
                     currentLevel: level,
-                    phase: self.control.phase,
+                    phase: self.phase,
                     reduceMotion: self.reduceMotion)
             }
         }

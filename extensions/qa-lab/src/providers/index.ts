@@ -11,7 +11,9 @@ const PROVIDERS: readonly QaProviderDefinition[] = [
   liveFrontierProviderDefinition,
 ] as const;
 
-export const QA_DEFAULT_IMAGE_MODEL = "openai/gpt-image-1";
+export function defaultQaImageModel(kind: QaProviderDefinition["kind"]) {
+  return kind === "live" ? "openai/gpt-image-2" : "openai/gpt-image-1";
+}
 
 export const DEFAULT_QA_PROVIDER_MODE: QaProviderMode = "mock-openai";
 export const DEFAULT_QA_LIVE_PROVIDER_MODE: QaProviderMode = "live-frontier";

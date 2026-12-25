@@ -232,6 +232,9 @@ export async function installManagedPlugin(
             : {}),
         invalidateRuntimeCache: params.invalidateRuntimeCache ?? false,
         runtime: { log: () => {} },
+        ...(params.clawhubInstallSource && params.request.mode !== "update"
+          ? { clawhubInstallSource: params.clawhubInstallSource }
+          : {}),
       });
       if (!installed.ok) {
         return throwInstallFailure(installed);

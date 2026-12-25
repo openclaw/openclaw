@@ -12,6 +12,10 @@ import { createOperationalRunInstanceRef } from "../../agents/admitted-run-conte
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { withAgentDeletion } from "../../agents/agent-lifecycle-registry.js";
 import { captureRequesterOrigin, type RequesterOrigin } from "../../agents/requester-origin.js";
+import {
+  createAgentRunDirectAbortError,
+  createAgentRunRestartAbortError,
+} from "../../agents/run-termination.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
@@ -45,6 +49,7 @@ import {
   resetSystemEventsForTest,
 } from "../../infra/system-events.js";
 import * as gatewayWork from "../../process/gateway-work-admission.js";
+import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { persistUserTurnTranscript } from "../../sessions/user-turn-transcript.persistence.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
@@ -57,6 +62,7 @@ import {
 } from "../../test-utils/openclaw-test-state.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
+import type { GetReplyOptions } from "../get-reply-options.types.js";
 import { buildSessionEventContext } from "./session-event-context.js";
 import type { SessionEventOptions } from "./session-event-contract.js";
 import {
@@ -908,6 +914,65 @@ describe("session event target custody", () => {
     await check(internal, { execResultStored: true }, 1, false);
     await check(internal, {}, 2, false);
   });
+
+  it.for([
+    ["restart", "queued"],
+    ["read by the agent", "cancelled"],
+    ["stop", "cancelled"],
+  ] as const)(
+    "a waiting result without a running turn ends its row after %s as %s",
+    async ([ending, state], { receiptState: { env, storePath } }) => {
+      const target = await captureTarget("main", sessionKey, { env });
+      const waiting = new AbortController();
+      const queued = createDeferred<NonNullable<GetReplyOptions["turnAdoptionLifecycle"]>>();
+      dispatch.mockImplementationOnce(async ({ replyOptions }) => {
+        const lifecycle = replyOptions!.turnAdoptionLifecycle!;
+        lifecycle.onDeferred?.();
+        await replyOptions!.internalEventExecution!.prepareInput!(
+          createUserTurnTranscriptRecorder({
+            message: { role: "user", content: "Process completed", timestamp: 1 },
+            target: {
+              agentId: "main",
+              sessionId: "original-session",
+              sessionKey,
+              storePath,
+              sessionEntry: loadSessionEntry({ ...eventScope, storePath }),
+            },
+          }),
+          waiting.signal,
+        );
+        queued.resolve(lifecycle);
+        return {
+          queuedFinal: false,
+          counts: { tool: 0, block: 0, final: 0 },
+          deferredToActiveRun: "followup",
+        };
+      });
+      const rows = () =>
+        openOpenClawAgentDatabase({ agentId: "main", env })
+          .db.prepare("SELECT state FROM session_pending_inputs")
+          .all();
+      const receipt = enqueueCompletion(target, { execResultStored: true });
+      const lifecycle = await queued.promise;
+      await receipt.accepted;
+      expect(rows()).toEqual([{ state: "queued" }]);
+      if (ending === "read by the agent") {
+        receipt.cancel();
+      } else {
+        waiting.abort(
+          ending === "restart"
+            ? createAgentRunRestartAbortError()
+            : createAgentRunDirectAbortError("user-stop"),
+        );
+      }
+      await lifecycle.onAbandoned?.();
+      await lifecycle.onSettled?.();
+      await receipt.settled;
+      // The shutdown that follows must not bring a finished row back.
+      waiting.abort(createAgentRunRestartAbortError());
+      expect(rows()).toEqual([{ state }]);
+    },
+  );
 
   it.for(["reject", "cancel", "removed"] as const)(
     "preserves passive occurrences after %s settlement",

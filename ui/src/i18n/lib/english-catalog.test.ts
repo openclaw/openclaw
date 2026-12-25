@@ -26,8 +26,8 @@ it("registers shared session copy before optional copy while preserving namespac
     expect(t("chat.activityPills.label")).toBe("chat.activityPills.label");
 
     registerEnglishCatalog(registerChatSessionEnglish);
-    expect(t("chat.savedConversation", { status: "Reconnecting…" })).toBe(
-      "Reconnecting… · Saved conversation",
+    expect(t("chat.sessionAutomation.everyDuration", { duration: "5 minutes" })).toBe(
+      "Every 5 minutes",
     );
     expect(en).toMatchObject(registerChatSessionEnglish.catalog);
     expect(t("chat.activityPills.label")).toBe("chat.activityPills.label");

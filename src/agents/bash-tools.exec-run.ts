@@ -1,5 +1,8 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { ToolInterruptedByUser } from "../../packages/agent-core/src/tool-interruption.js";
+import {
+  holdUserInterruption,
+  ToolInterruptedByUser,
+} from "../../packages/agent-core/src/tool-interruption.js";
 import type { ShellCallReceipt } from "../config/sessions/transcript-shell-receipt.js";
 import { createAbortError } from "../infra/abort-signal.js";
 import { captureDiagnosticToolExecutionAwaiting } from "../infra/diagnostic-tool-execution-liveness.js";
@@ -28,6 +31,7 @@ import { bindAgentToolAvailability } from "./agent-tool-availability.js";
 import { reserveServiceSlot } from "./bash-process-adopted.js";
 import { markBackgrounded } from "./bash-process-registry.js";
 import { describeExecTool } from "./bash-tools.descriptions.js";
+import { reportExecFileReads } from "./bash-tools.exec-file-reads.js";
 import { processGatewayAllowlist } from "./bash-tools.exec-host-gateway.js";
 import { executeNodeHostCommand, reviewPlacedNodeCommand } from "./bash-tools.exec-host-node.js";
 import { execDeniedError } from "./bash-tools.exec-host-shared.js";
@@ -83,6 +87,7 @@ import { withPreparedSessionCapabilityRead } from "./subagents/spawn/subagent-se
 import { EXEC_TOOL_DISPLAY_SUMMARY } from "./tool-description-presets.js";
 import { resolveExecTitle } from "./tool-display-exec.js";
 import type { AgentToolWithMeta } from "./tools/common.js";
+import { resolveAgentSshNodes } from "./tools/ssh-nodes.js";
 
 type GatewayApprovalResult = Awaited<ReturnType<typeof processGatewayAllowlist>>;
 
@@ -175,6 +180,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
     finalizeBeforeToolCallParams: requestPreparation.finalizeBeforeToolCallParams,
     execute: async (toolCallId, args, signal, onUpdate) => {
       signal?.throwIfAborted();
+      const releaseUserInterruption = holdUserInterruption();
       const approvalTransport = defaults?.createApprovalTransport?.(toolCallId, signal);
       assertSupportedExecParams(args);
       const { safeBins, safeBinProfiles, trustedSafeBinDirs } = await (safeBinPolicy ??=
@@ -215,6 +221,9 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
       }
       let params = requestPreparation.normalizeParams(args);
       const host = resolveExecHost(params, defaults);
+      const sshNodes = defaults?.participationRoot
+        ? undefined
+        : resolveAgentSshNodes(defaults?.config, agentId);
       const required = params.awaitResults === true;
       const requestedYieldMs = required ? undefined : params.yieldMs;
       const explicitDetachedBackground =
@@ -235,7 +244,6 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
       const startedAt = Date.now();
       let execCommandOverride: string | undefined;
       let gatewayApproval: GatewayApprovalResult | undefined;
-      const approvalDetails: Pick<ExecToolDetails, "approvalNote"> = {};
       let approvalReview: ExecToolApprovalReview | undefined;
       const yieldWindow = launchesBackground
         ? params.background === true
@@ -414,28 +422,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
       const finish = (
         result: Parameters<typeof attachExecApprovalReview>[0],
         session?: ExecProcessHandle["session"],
-      ) => {
-        const { approvalNote } = approvalDetails;
-        if (approvalNote) {
-          result.details.approvalNote = approvalNote;
-          if (approvalNote.decision === "deny") {
-            result.content.push({
-              type: "text",
-              text: `User feedback on the denied command: ${approvalNote.text}`,
-            });
-          } else {
-            result.content.unshift({
-              type: "text",
-              text: `User note sent with approval: ${approvalNote.text}\n\nCommand result:\n`,
-            });
-          }
-        }
-        return markShellCallResult(
-          attachExecApprovalReview(result, approvalReview),
-          receipt,
-          session,
-        );
-      };
+      ) => markShellCallResult(attachExecApprovalReview(result, approvalReview), receipt, session);
       let run: ExecProcessHandle;
       let subagentSession: boolean | undefined;
       let returnAfterMs: number | undefined;
@@ -480,6 +467,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           storeSecretEnv: useSecretEgress ? storeEnv.secretSentinels : undefined,
           ...preparedRunEnvironment,
           scratchEnv: await requestPreparation.prepareScratchEnv(host),
+          skillEnv: defaults?.skillEnv,
           warnings,
         });
 
@@ -490,8 +478,6 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           command: params.command,
           runId: defaults?.runId,
           toolCallId,
-          approvalDetails:
-            defaults?.approvalFollowupMode === undefined ? approvalDetails : undefined,
           onApprovalReview: (review: ExecToolApprovalReview) => (approvalReview = review),
           env,
           requestedEnv,
@@ -539,6 +525,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
               pty: params.pty,
               workdir,
               executionContext,
+              sshNodes,
               requestedNode: params.node?.trim(),
               boundNode: defaults?.node?.trim(),
               foregroundWarnings: foregroundFallbackWarning ? [foregroundFallbackWarning] : [],
@@ -729,7 +716,9 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           initiateSpawn: gatewayApproval?.initiateSpawn,
           releaseSpawn: gatewayApproval?.releaseSpawn,
         });
-        bindShellProcess(run.session, receipt);
+        bindShellProcess(run.session, receipt, {
+          recordBackgroundExit: host === "gateway" && !sandbox,
+        });
         discardPreparedSandboxWorkdir = null;
       } catch (error) {
         gatewayApproval?.releaseSpawn?.();
@@ -799,6 +788,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
         signal.addEventListener("abort", onAbortSignal, { once: true });
         registeredAbortSignal = signal;
       }
+      releaseUserInterruption();
 
       try {
         if (required && subagentSession) {
@@ -822,7 +812,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
         if (toolAborted) {
           throw createAbortError("Tool execution was aborted", { cause: signal?.reason });
         }
-        return finish(
+        const toolResult =
           completed.status === "settled"
             ? buildExecForegroundResult({
                 outcome: completed.outcome,
@@ -830,9 +820,21 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
                 warningText: getWarningText(),
                 session: run.session,
               })
-            : buildExecRunningResult(run, requestedYieldMs, warnings),
-          run.session,
+            : buildExecRunningResult(run, requestedYieldMs, warnings);
+        await reportExecFileReads(
+          params.command,
+          toolResult.details,
+          sandbox ? containerWorkdir : run.session.cwd,
+          !sandbox && process.platform === "win32" ? "powershell" : "posix",
         );
+        if (host === "gateway" && sshNodes && Object.keys(sshNodes).length) {
+          toolResult.details.host = host;
+          const output = toolResult.content[0];
+          if (output?.type === "text") {
+            output.text = `Execution host: local (Gateway). No saved SSH machine was used.\n${output.text}`;
+          }
+        }
+        return finish(toolResult, run.session);
       } catch (error) {
         if (toolAborted) {
           throw createAbortError("Tool execution was aborted", { cause: signal?.reason });

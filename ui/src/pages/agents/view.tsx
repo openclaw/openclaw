@@ -201,7 +201,6 @@ export function Agents(props: AgentsProps) {
         <SettingsNavRow
           setting="agentsPage.defaults"
           title={t("agents.defaults.title")}
-          description={t("agents.defaults.description")}
           onClick={props.onOpenAgentDefaults}
         />
       </div>

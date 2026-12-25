@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import { withEnvAsync } from "../../test-utils/env.js";
+import { restoreTimersAndMocks } from "../../test-utils/mock-cleanup.js";
 import { DEFAULT_SANDBOX_IMAGE } from "./constants.js";
 
 type SpawnCall = {
@@ -169,10 +170,7 @@ describe("resolvePodmanSandboxRuntimeInfo", () => {
         return controller.signal;
       });
     });
-    afterEach(() => {
-      vi.useRealTimers();
-      vi.restoreAllMocks();
-    });
+    afterEach(restoreTimersAndMocks);
 
     it("shares one slow but healthy discovery across concurrent preparations", async () => {
       spawnState.podmanInfoDelayMs = 12_000;

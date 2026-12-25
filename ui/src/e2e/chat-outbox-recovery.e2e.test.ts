@@ -163,9 +163,9 @@ suite.define(() => {
         const first = await gateway.waitForRequest("chat.send");
         const firstParams = requireRecord(first.params);
         expect(firstParams).toMatchObject({ idempotencyKey: runId, sessionKey, sessionId });
-        const sending = status.getByRole("status").filter({ hasText: "Sending…" });
-        await expectBrowser(sending).toBeVisible();
-        await expectBrowser(row.locator("time, .chat-send-status button")).toHaveCount(0);
+        await expectBrowser(bubble).toHaveCSS("opacity", "1");
+        await expectBrowser(status).toHaveCount(0);
+        await expectBrowser(row.locator("time")).toHaveCount(1);
         if (outcome === "duplicate") {
           await composerFor(page).fill("Keep this next draft.");
         }
@@ -216,13 +216,14 @@ suite.define(() => {
           expect(nextParams).toEqual({ ...firstParams, __controlUiReconnectResume: true });
           expect(await page.locator(".chat-queue").count()).toBe(0);
           await expectBrowser(userFor(page, prompt, true)).toHaveCount(1);
-          await expectBrowser(sending).toBeVisible();
-          await expectBrowser(row.locator("time, .chat-send-status button")).toHaveCount(0);
+          await expectBrowser(bubble).toHaveCSS("opacity", "1");
+          await expectBrowser(status).toHaveCount(0);
+          await expectBrowser(row.locator("time")).toHaveCount(1);
           if (artifactDir && outcome === "duplicate") {
             const frame = await takeControlUiScreenshotFrame(
               page,
               page.locator("openclaw-chat-pane"),
-              [userFor(page, prompt, true), sending],
+              [userFor(page, prompt, true)],
               { animations: "disabled" },
             );
             await writeFile(path.join(artifactDir, "after-replaying-original-key.png"), frame.png);
@@ -234,6 +235,8 @@ suite.define(() => {
             });
             const failed = row.locator('.chat-send-status[data-send-state="failed"]');
             await expectBrowser(failed.getByRole("status")).toHaveText("Not sent");
+            await expectBrowser(bubble).not.toHaveAttribute("aria-busy", "true");
+            await expectBrowser(bubble).toHaveCSS("opacity", "1");
             await expectBrowser(row.locator("time")).toHaveCount(0);
             await expectBrowser(button(failed, "Discard")).toBeVisible();
             if (artifactDir) {
@@ -277,7 +280,7 @@ suite.define(() => {
             has: page.locator('.chat-bubble[data-entry-id="different-history-turn"]'),
           });
           await otherRow.waitFor();
-          await expectBrowser(sending).toBeVisible();
+          await expectBrowser(status).toHaveCount(0);
           await expectBrowser(otherRow.locator(".chat-send-status")).toHaveCount(0);
           await expectBrowser(otherRow.locator("time")).toHaveCount(1);
           await expectBrowser(userFor(page, prompt, true)).toHaveCount(2);

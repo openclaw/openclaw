@@ -164,6 +164,15 @@ final class ControlChannel {
         }
     }
 
+    private var browserRoute: GatewayConnection.BrowserOnly?
+
+    var gatewayStatus: ConnectionState {
+        guard let browserRoute, browserRoute.revision == self.gateway.selectedEndpointRevision else {
+            return self.state
+        }
+        return browserRoute.isConnected ? .connected : .disconnected
+    }
+
     private(set) var lastPingMs: Double?
     private(set) var authSourceLabel: String?
 
@@ -188,6 +197,7 @@ final class ControlChannel {
     private func synchronizeRouteGeneration() -> UInt64 {
         // Endpoint stream delivery can lag source adoption; fence UI publication directly.
         if self.compatibilityAlerts.observeEndpoint(revision: self.endpointRevision()) {
+            self.browserRoute = nil
             self.cancelPendingStateTask()
             self.cancelRecovery()
             self.retireEventState()
@@ -300,6 +310,10 @@ final class ControlChannel {
                   self.gateway.serverLeaseMatchesCurrentState(lease) else { return }
             self.authSourceLabel = Self.formatAuthSource(authSource, isRemote: CommandResolver.connectionModeIsRemote())
             PresenceReporter.shared.sendImmediate(reason: "connect")
+        } catch let route as GatewayConnection.BrowserOnly {
+            guard !Task.isCancelled, generation == self.synchronizeRouteGeneration() else { return }
+            self.browserRoute = route
+            self.setStateThrottled(.disconnected, generation: generation)
         } catch {
             guard !Task.isCancelled else { return }
             self.reportFailure(error, generation: generation)
@@ -308,6 +322,7 @@ final class ControlChannel {
 
     func disconnect() async {
         self.compatibilityAlerts.routeChanged()
+        self.browserRoute = nil
         self.cancelRecovery()
         self.eventTask?.cancel()
         self.eventTask = nil
@@ -391,6 +406,8 @@ final class ControlChannel {
             guard lease.map(self.gateway.serverLeaseMatchesCurrentState) != false else { throw CancellationError() }
             self.reconcileCurrentConnection(generation: generation)
             return data
+        } catch let route as GatewayConnection.BrowserOnly {
+            throw route
         } catch {
             // Closing a view cancels its requests, not the shared connection.
             // Only failures belonging to a live caller may trigger recovery.
@@ -439,8 +456,10 @@ final class ControlChannel {
         return message
     }
 
-    nonisolated static let storedGatewayTokenMessage = String(localized:
-        "OpenClaw can't connect because this app can't read its saved sign-in details. Choose Learn more for steps to reconnect.")
+    nonisolated static let storedGatewayTokenMessage = String(localized: """
+    OpenClaw can't connect because this app can't read its saved sign-in details. \
+    Choose Learn more for steps to reconnect.
+    """)
 
     static let tokenHelpURL =
         URL(string: "https://docs.openclaw.ai/platforms/mac/bundled-gateway#local-authentication")!
@@ -602,6 +621,11 @@ final class ControlChannel {
             // Explicit disconnect and route replacement retire recovery before it can manage a process or tunnel.
             guard !Task.isCancelled, generation == self.synchronizeRouteGeneration(),
                   AppStateStore.shared.connectionMode == mode, self.state != .connected else { return }
+            // A retired claw stays retired; saving a new pairing refreshes the endpoint itself.
+            guard !MacOpenClawIDJoinCompletion.primaryIsRetiredClaw() else {
+                self.logger.info("control channel recovery skipped: the OpenClaw ID claw is retired")
+                return
+            }
             // Starting a gateway or tunnel cannot fix a rejected token or password; new credentials
             // replace the channel and refresh the endpoint themselves.
             guard await !self.gateway.configuredClientRejectedCredentials() else {

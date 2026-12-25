@@ -55,6 +55,7 @@ export function createSessionRowRefresh(
       ) => boolean;
     };
     metadataReady: () => boolean;
+    configRefresh: () => boolean;
   },
 ) {
   const materializer = createSessionRowMaterializer({
@@ -269,6 +270,7 @@ export function createSessionRowRefresh(
         cfg: owner.state().cfg,
         env: owner.env,
         transcript: options.materialize !== false,
+        reusePreparedArchiveAcp: owner.configRefresh(),
       },
       {
         refreshPending: options.materialize === false ? () => false : materializer.refreshPending,
@@ -326,6 +328,28 @@ export function createSessionRowRefresh(
       }
     }
   }
+  async function prepareTopology() {
+    await owner.topology();
+    if (owner.configRefresh() && owner.rows.size > MAX_SESSION_ROW_FACTS_KEYS) {
+      await yieldSessionListWork();
+    }
+  }
+  function reconcileConfigMetadata(id: string) {
+    const row = owner.rows.get(id);
+    if (
+      row?.entryAcquisitionPending !== "config" ||
+      !row.storedEntry ||
+      row.sharingEntry !== row.storedEntry ||
+      row.unresolvedDatabaseFacts
+    ) {
+      return false;
+    }
+    const current = owner.acquireEntry(row, row.storedEntry);
+    if (current && records.hasCurrentUnmaterializedFacts(current)) {
+      owner.dirty.delete(id);
+    }
+    return true;
+  }
   function selectionNeedsPreparation(
     options: SessionRowSelectionPreparationOptions = {},
     exactRows?: readonly (records.Row | undefined)[],
@@ -347,7 +371,10 @@ export function createSessionRowRefresh(
       return (
         owner.membership.needsPreparationFor(exactRows, (row) =>
           row?.privateSource ? undefined : row,
-        ) || exactRows.some((row) => rowNeedsDatabaseRead(row, metadataOnly))
+        ) ||
+        exactRows.some((row) =>
+          rowNeedsDatabaseRead(row, metadataOnly, options.prepareArchivedFacts),
+        )
       );
     }
     const { keys } = options;
@@ -357,16 +384,28 @@ export function createSessionRowRefresh(
       return true;
     }
     for (const id of selectionDirtyIds(scope, candidateIds)) {
-      if (rowNeedsDatabaseRead(owner.rows.get(id), metadataOnly)) {
+      if (rowNeedsDatabaseRead(owner.rows.get(id), metadataOnly, options.prepareArchivedFacts)) {
         return true;
       }
     }
     return false;
   }
-  function rowNeedsDatabaseRead(row: records.Row | undefined, metadataOnly = false) {
-    if (metadataOnly) {
+  function rowNeedsDatabaseRead(
+    row: records.Row | undefined,
+    metadataOnly = false,
+    prepareArchivedFacts = false,
+  ) {
+    if (metadataOnly || row?.entryAcquisitionPending === "config") {
       return (
-        row && !row.privateSource && (!row.storedEntry || records.hasPendingSessionRowMetadata(row))
+        row &&
+        !row.privateSource &&
+        (!row.storedEntry ||
+          records.hasPendingSessionRowMetadata(row) ||
+          (prepareArchivedFacts &&
+            row.entry?.archivedAt !== undefined &&
+            (row.preparedAcpMeta === undefined ||
+              row.preparedRuntimeOwnership === undefined ||
+              row.hasBoard === undefined)))
       );
     }
     const facts = row?.retainedDatabaseFacts;
@@ -415,9 +454,10 @@ export function createSessionRowRefresh(
     const exactIds = exactRows?.flatMap((row) => (row ? [records.identity(row)] : []));
     const candidateIds = keys ? () => logicalIds(keys) : exactIds && (() => exactIds);
     const mode = metadataOnly ? (includeCatalog ? "metadata-catalog" : "metadata") : "full";
+    const preparationMode = options.prepareArchivedFacts ? `${mode}-archive` : mode;
     const preparationKey = options.scope
-      ? JSON.stringify([mode, options.scope.agentId, options.scope.configuredAgentsOnly])
-      : mode;
+      ? JSON.stringify([preparationMode, options.scope.agentId, options.scope.configuredAgentsOnly])
+      : preparationMode;
     const selectionPending = !candidateIds && selectionPreparations.get(preparationKey);
     if (selectionPending) {
       return selectionPending;
@@ -439,7 +479,7 @@ export function createSessionRowRefresh(
           }
           if (owner.state().topologyDirty) {
             candidates = undefined;
-            await owner.topology();
+            await prepareTopology();
           }
           if (owner.state().disposed || owner.state().topologyDirty) {
             continue;
@@ -451,7 +491,24 @@ export function createSessionRowRefresh(
           }
           if (!candidates) {
             if (owner.state().registryPrepared) {
+              const reconcile = owner.configRefresh();
+              if (reconcile) {
+                owner.prepare();
+              }
+              let inspected = 0;
               for (const id of selectionDirtyIds(scope, candidateIds)) {
+                if (reconcile && inspected++ === MAX_SESSION_ROW_FACTS_KEYS) {
+                  await yieldSessionListWork();
+                  const state = owner.state();
+                  if (state.disposed || state.topologyDirty || !state.registryPrepared) {
+                    break;
+                  }
+                  inspected = 1;
+                  owner.prepare();
+                }
+                if (reconcile && metadataOnly && reconcileConfigMetadata(id)) {
+                  continue;
+                }
                 const row = owner.rows.get(id);
                 if (
                   row?.entryAcquisitionPending &&
@@ -460,6 +517,12 @@ export function createSessionRowRefresh(
                   !row.unresolvedDatabaseFacts
                 ) {
                   owner.acquireEntry(row, row.storedEntry);
+                }
+              }
+              if (reconcile) {
+                const state = owner.state();
+                if (state.disposed || state.topologyDirty || !state.registryPrepared) {
+                  continue;
                 }
               }
             }
@@ -471,7 +534,10 @@ export function createSessionRowRefresh(
           const selected = new Set<string>();
           for (let next = candidates.next(); !next.done; next = candidates.next()) {
             const id = next.value;
-            if (attempted.has(id) || !rowNeedsDatabaseRead(owner.rows.get(id), metadataOnly)) {
+            if (
+              attempted.has(id) ||
+              !rowNeedsDatabaseRead(owner.rows.get(id), metadataOnly, options.prepareArchivedFacts)
+            ) {
               continue;
             }
             const pending = bulkReads.get(id) ?? exactReads.get(id)?.completion.promise;
@@ -528,7 +594,7 @@ export function createSessionRowRefresh(
       return;
     }
     if (owner.state().topologyDirty) {
-      await owner.topology();
+      await prepareTopology();
       if (owner.state().disposed || owner.state().topologyDirty) {
         return;
       }
@@ -553,18 +619,42 @@ export function createSessionRowRefresh(
     ) {
       return;
     }
+    // Cold archived rows only need entry, board, ACP and ownership facts here;
+    // accept() discards their transcript facts, so skip the transcript reads.
     const selected = new Set<string>();
+    const cold = new Set<string>();
     const held = new Set<Promise<void>>();
+    const reconcile = owner.configRefresh();
+    if (reconcile) {
+      owner.prepare();
+    }
+    let inspected = 0;
     for (const id of owner.dirty) {
+      if (reconcile) {
+        if (++inspected > MAX_SESSION_ROW_FACTS_KEYS) {
+          break;
+        }
+        if (reconcileConfigMetadata(id) && !owner.dirty.has(id)) {
+          continue;
+        }
+      }
       const exact = exactReads.get(id);
-      if (exact && !owner.rows.get(id)?.pendingDatabaseFacts) {
+      const row = owner.rows.get(id);
+      if (exact && !row?.pendingDatabaseFacts) {
         held.add(exact.completion.promise);
-      } else if (selected.add(id).size === MAX_SESSION_ROW_FACTS_KEYS) {
+      } else if (
+        (row && isCold(row) ? cold : selected).add(id).size === MAX_SESSION_ROW_FACTS_KEYS
+      ) {
         break;
       }
     }
-    await readSelectionBatch(selected);
-    if (selected.size === 0) {
+    if (selected.size > 0 || (!reconcile && cold.size === 0)) {
+      await readSelectionBatch(selected);
+    }
+    if (cold.size > 0) {
+      await readSelectionBatch(cold, false);
+    }
+    if (selected.size === 0 && cold.size === 0) {
       await Promise.allSettled(held);
       await yieldSessionListWork();
     }

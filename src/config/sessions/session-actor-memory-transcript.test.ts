@@ -11,7 +11,6 @@ import { isIndexedSessionEntry } from "./session-entry-codec.js";
 import type { SessionPendingInputWorkerFacts } from "./session-pending-input.types.js";
 import { buildSessionTranscriptTurnExpectedState } from "./session-transcript-turn-state.js";
 import type { SessionTurnPlan } from "./session-turn.types.js";
-import type { InternalSessionEntry } from "./types.js";
 
 const sessionKey = "agent:main:dashboard:incognito-transcript-test";
 const sessionId = "session-1";
@@ -97,7 +96,7 @@ function turn(
   };
 }
 
-async function fixture(initialEntry: Partial<InternalSessionEntry> = {}) {
+async function fixture() {
   const { actor, store } = await openFixture(sessionKey);
   committed(
     await actor.acceptInput(
@@ -117,7 +116,7 @@ async function fixture(initialEntry: Partial<InternalSessionEntry> = {}) {
               now: 1,
             },
             {
-              initialSessionEntry: { sessionId, incognito: true, updatedAt: 1, ...initialEntry },
+              initialSessionEntry: { sessionId, incognito: true, updatedAt: 1 },
             },
           ),
         },

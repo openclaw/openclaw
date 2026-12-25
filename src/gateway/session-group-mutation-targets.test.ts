@@ -71,7 +71,7 @@ test("discovers warm and cold groups above the handle cap without prompt decodin
       vi.spyOn(agentDatabaseLeases, "claimOpenClawAgentDatabaseLease"),
       vi.spyOn(agentDatabaseLeases, "releaseOpenClawAgentDatabaseLease"),
     ];
-    const wal = vi.spyOn(sqliteWal, "configureSqliteConnectionPragmas");
+    const wal = vi.spyOn(sqliteWal, "configureStateSqliteConnectionPragmas");
     expect(await readTargets()).toEqual(new Map([["Shared work", scopes]]));
     expect(maintenance.map((spy) => spy.mock.calls)).toEqual([[], [], []]);
     expect(

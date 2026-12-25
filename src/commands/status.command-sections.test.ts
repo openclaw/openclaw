@@ -77,6 +77,22 @@ it("prioritizes critical audit findings, caps warnings, and preserves remediatio
   expect(lines).toContain("Deep check: openclaw security audit --deep");
 });
 
+it("does not call additional automatic fallbacks pinned sessions", async () => {
+  const { summary } = createStatusCommandReportDataParams();
+  const recent = Array.from({ length: 4 }, (_, i) => ({
+    ...baseStatusSession,
+    key: `chat-${i}`,
+    configuredModel: "primary/a",
+    selectedModel: "secondary/b",
+    modelSelectionReason: "fallback selected" as const,
+  }));
+  const lines = await report({
+    summary: { ...summary, sessions: { ...summary.sessions, recent } },
+  });
+  expect(lines.join("\n")).toContain("+1 more session");
+  expect(lines.join("\n")).not.toContain("pinned");
+});
+
 it("distinguishes pinned sessions from automatic fallbacks in a session report", async () => {
   const params = createStatusCommandReportDataParams();
   const lines = await report({
@@ -131,6 +147,14 @@ it("classifies a mixed channel report through the real health formatter", async 
         failed: { ...account, probe: { ok: false, error: "sync rejected" } },
         unknown: { ...account, healthState: "unknown" },
         unconfigured: { ...account, configured: false },
+        explicit: { ...account, configured: false, statusState: "unconfigured" },
+        priorError: {
+          ...account,
+          configured: false,
+          statusState: "unconfigured",
+          lastError: "prior sync failure",
+        },
+        unconfiguredError: { ...account, statusState: "unconfigured-error" },
         disabled: { ...account, enabled: false, lastError: "previous start failed" },
         linked: { accountId: "default", linked: true },
         unlinked: { accountId: "default", linked: false },
@@ -146,6 +170,9 @@ it("classifies a mixed channel report through the real health formatter", async 
     { Item: "failed", Status: "WARN", Detail: "failed (unknown) - sync rejected" },
     { Item: "unknown", Status: "WARN", Detail: "unknown" },
     { Item: "unconfigured", Status: "OFF", Detail: "not configured" },
+    { Item: "explicit", Status: "OFF", Detail: "unconfigured" },
+    { Item: "priorError", Status: "OFF", Detail: "unconfigured (prior sync failure)" },
+    { Item: "unconfiguredError", Status: "WARN", Detail: "unconfigured-error" },
     { Item: "disabled", Status: "OFF", Detail: "disabled (previous start failed)" },
     { Item: "linked", Status: "LINKED", Detail: "linked" },
     { Item: "unlinked", Status: "UNLINKED", Detail: "not linked" },

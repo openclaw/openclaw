@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -9,6 +10,7 @@ import {
   type FixtureReceiptChannel,
 } from "../helpers/fixture-receipts.js";
 import { withinTest } from "../helpers/promise.js";
+import { packageContractTestFiles } from "../vitest/vitest.package-contract-paths.mjs";
 import { testRunnerFixtureEnv } from "./prepared-script-wrapper.test-support.js";
 
 const repoRoot = path.resolve(import.meta.dirname, "../..");
@@ -24,6 +26,10 @@ export const reportChunkTestFiles: readonly string[] = Array.from(
 export type ReportFixtureMode =
   | "overlap"
   | "serial"
+  | "file-list"
+  | "mixed-list"
+  | "invalid-list"
+  | "bench-filter"
   | "parallel"
   | "automatic"
   | "grouped"
@@ -42,6 +48,9 @@ export type ReportFixtureMode =
   | "unhandled"
   | "ignored-unhandled"
   | "empty"
+  | "empty-selection"
+  | "changed-selection"
+  | "changed-package"
   | "retry"
   | "watchdog"
   | "cancel"
@@ -129,11 +138,14 @@ export default config;`,
     mode: ReportFixtureMode,
     options: {
       nativeArgs?: string[];
+      implicitRun?: boolean;
+      wrapperArgs?: string[];
       entry?: "projects" | "batch-cli";
       report?: boolean;
       configOutput?: boolean;
       crashSignal?: "SIGABRT" | "SIGKILL";
       finalIndexFailure?: boolean;
+      validatorOutput?: boolean;
       env?: NodeJS.ProcessEnv;
     } = {},
   ) => {
@@ -229,7 +241,13 @@ if(output&&path.basename(path.dirname(output))==='1'&&process.argv.some(arg=>arg
             "src/utils.test.ts",
             "src/agents/embedded-agent-runner/model-resolution-consistency.test.ts",
           ]
-        : ["alpha.test.ts", "beta.test.ts"];
+        : mode === "changed-package"
+          ? packageContractTestFiles
+          : mode === "file-list" || mode === "changed-selection"
+            ? ["src/commands/models.set.e2e.test.ts", "beta.test.ts"]
+            : mode === "bench-filter"
+              ? ["bench.test.ts", "beta.test.ts"]
+              : ["alpha.test.ts", "beta.test.ts"];
     const mergeAfterJoins = path.join(evidence, "merge-after-joins");
     const asyncPlugin = mode.endsWith("async-plugin");
     if (asyncPlugin) {
@@ -294,8 +312,86 @@ ${index === 0 ? "test('alpha/two',()=>expect(2).toBe(2));" : "test.skip('beta/sk
       path.join(root, "covered.ts"),
       "export function classify(n:number){return n===0?'zero':'one'}",
     );
+    if (mode === "file-list" || mode === "changed-selection") {
+      write(
+        path.join(root, "test/vitest/vitest.e2e.config.ts"),
+        fs.readFileSync(path.join(root, configs[0]!), "utf8"),
+      );
+    }
+    if (mode === "mixed-list" || mode === "invalid-list") {
+      write(
+        path.join(root, "test/vitest/vitest.ui-e2e.config.ts"),
+        fs.readFileSync(path.join(root, configs[0]!), "utf8"),
+      );
+    }
     let targets =
-      mode === "automatic" ? testFiles : mode === "single" ? [configs[0]!] : [...configs];
+      mode === "automatic"
+        ? testFiles
+        : mode === "file-list"
+          ? [testFiles[0]!]
+          : mode === "single" || mode === "bench-filter"
+            ? [configs[0]!]
+            : [...configs];
+    if (mode === "mixed-list") {
+      targets.push("test/vitest/vitest.ui-e2e.config.ts");
+    }
+    if (mode === "invalid-list") {
+      targets = [configs[0]!, "test/vitest/vitest.ui-e2e.config.ts"];
+    }
+    if (mode === "empty-selection" || mode === "changed-selection" || mode === "changed-package") {
+      targets = [];
+      write(path.join(root, ".gitignore"), "*\n");
+      for (const gitArgs of [
+        ["init", "--quiet"],
+        ["add", "--force", ".gitignore", ...(mode === "empty-selection" ? [] : [testFiles[0]!])],
+        [
+          "-c",
+          "user.name=Fixture",
+          "-c",
+          "user.email=fixture@example.invalid",
+          "-c",
+          "commit.gpgsign=false",
+          "commit",
+          "--quiet",
+          "--allow-empty",
+          "-m",
+          "fixture",
+        ],
+      ]) {
+        const result = spawnSync("git", gitArgs, {
+          cwd: root,
+          env: { ...env, GIT_CONFIG_NOSYSTEM: "1" },
+          encoding: "utf8",
+        });
+        if (result.status !== 0) {
+          throw new Error(result.stderr || String(result.error));
+        }
+      }
+      if (mode !== "empty-selection") {
+        fs.appendFileSync(path.join(root, testFiles[0]!), "\n// changed fixture\n");
+        const config =
+          mode === "changed-package"
+            ? "test/vitest/vitest.package-contract.config.ts"
+            : "test/vitest/vitest.e2e.config.ts";
+        if (mode === "changed-selection") {
+          write(
+            path.join(root, "src/commands/unchanged.e2e.test.ts"),
+            "import {test} from 'vitest';test('unchanged',()=>{});",
+          );
+        }
+        for (const selectedConfig of mode === "changed-package"
+          ? ["test/vitest/vitest.e2e.config.ts", config]
+          : [config]) {
+          writeConfig(
+            path.join(root, selectedConfig),
+            path.basename(selectedConfig),
+            `import ownedConfig from ${JSON.stringify(pathToFileURL(path.join(repoRoot, selectedConfig)).href)};const config = {...ownedConfig,root:${JSON.stringify(root)},test:{...ownedConfig.test,root:${JSON.stringify(root)},dir:${JSON.stringify(root)},globalSetup:[],setupFiles:[],maxWorkers:1}};`,
+          );
+        }
+      }
+    }
+    const originalSource =
+      mode === "file-list" ? fs.readFileSync(path.join(root, testFiles[0]!)) : undefined;
     if (mode === "grouped" || mode === "grouped-conflict") {
       const leaf = "test/vitest/vitest.alpha.config.ts";
       writeConfig(
@@ -410,7 +506,33 @@ ${index === 0 ? "test('alpha/two',()=>expect(2).toBe(2));" : "test.skip('beta/sk
     ) {
       write(output, "old report");
     }
-    let command = [path.join(repoRoot, "scripts/run-vitest.mjs"), "run", ...targets, ...args];
+    if (options.validatorOutput) {
+      for (const relative of [
+        ".oxfmtrc.jsonc",
+        "pnpm-lock.yaml",
+        "packages/gateway-protocol/src/schema/protocol-schemas.ts",
+        "packages/normalization-core/src/index.ts",
+        "packages/plugin-package-contract/src/recommended-prompts.ts",
+        "scripts/lib/bundled-plugin-source-utils.mts",
+        "scripts/lib/generated-output-utils.mts",
+        "scripts/lib/typebox-standalone.mts",
+        "scripts/prepare-protocol-validators.mjs",
+        "scripts/runtime-postbuild-shared.mjs",
+        "scripts/tsx.mjs",
+      ]) {
+        write(path.join(root, relative), "");
+      }
+      write(
+        path.join(root, "scripts/generate-gateway-validators.mts"),
+        "import fs from 'node:fs';const out='packages/gateway-protocol/src/compiled/protocol.generated';fs.mkdirSync(out,{recursive:true});fs.writeFileSync(out+'/index.js','export {};');console.log('[gateway:validators] fixture generated');",
+      );
+    }
+    let command = [
+      path.join(repoRoot, "scripts/run-vitest.mjs"),
+      ...(options.implicitRun ? [] : ["run"]),
+      ...targets,
+      ...args,
+    ];
     if (options.entry === "projects" || mode === "overlap" || mode === "automatic") {
       if (mode === "overlap") {
         targets = [configs[0]!, `./${configs[0]}`];
@@ -420,6 +542,7 @@ ${index === 0 ? "test('alpha/two',()=>expect(2).toBe(2));" : "test.skip('beta/sk
         path.join(repoRoot, "node_modules/tsx/dist/loader.mjs"),
         path.join(repoRoot, "scripts/test-projects.mts"),
         ...targets,
+        ...(options.wrapperArgs ?? []),
         "--",
         ...args,
       ];
@@ -658,7 +781,7 @@ await import(${JSON.stringify(pathToFileURL(sourceEntry).href)});`,
         ),
       );
       const reportSet = stderr.match(/\[test\] native report set: (.+)/u)?.[1];
-      return { ...result, stdout, stderr, output, reportSet };
+      return { ...result, stdout, stderr, output, reportSet, originalSource };
     } finally {
       if (releaseAfterBeta) {
         observation.receipts.release(ready, "beta-done");

@@ -94,6 +94,7 @@ export function requestBytes(request: OpenClawStateReadRequest): number {
     pathBytes(request.location) +
     pathBytes(request.expectedIdentity) +
     pathBytes(request.snapshotRoot) +
-    pathBytes(request.postgresSnapshot)
+    pathBytes(request.postgresSnapshot) +
+    (request.postgresTrace ? estimateCapturedValueBytes(request.postgresTrace) : 0)
   );
 }

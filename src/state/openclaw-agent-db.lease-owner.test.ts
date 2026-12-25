@@ -1,6 +1,5 @@
 import fs from "node:fs";
 import path from "node:path";
-import type { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTempDirTracker, useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as databaseProcessRole from "../infra/database-engine/admission-scope.js";
@@ -50,17 +49,11 @@ import { claimOpenClawStateOwnership } from "./openclaw-state-ownership-operatio
 
 describe("agent database lease acquisition owner", () => {
   const tempDirs = createTempDirTracker();
-  const connections: DatabaseSync[] = [];
   const admitted: OpenClawAgentDatabaseWriteAdmission = async (run) => run(() => {});
 
   afterEach(() => {
     vi.restoreAllMocks();
     closeOpenClawAgentDatabasesForTest();
-    for (const connection of connections.splice(0)) {
-      if (connection.isOpen) {
-        connection.close();
-      }
-    }
     closeOpenClawStateDatabaseForTest();
     vi.unstubAllEnvs();
     tempDirs.cleanup();

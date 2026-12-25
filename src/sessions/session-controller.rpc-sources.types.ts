@@ -24,18 +24,19 @@ export type RpcSourceAdapter = SessionControllerSourceAdapter & {
   abortedPartialSave?: Promise<string | undefined>;
   lifecycleGeneration?: string;
   operationalRunInstance?: OperationalRunInstanceRef;
-  createSessionsAsUser?: { profileId: string; assertCurrent: () => void };
   questionRequester?: Readonly<{ agentId: string; sessionKey: string }>;
   agentRunDelegatedAuthority?: AgentRunDelegatedAuthority;
   providerId?: string;
   authProviderId?: string;
   abortStopReason?: string;
   abortDiagnosticReason?: ChatAbortDiagnosticReason;
+  sessionLifecycleState?: "queued-behind-writer" | "started" | "cancelled-while-queued";
   toolErrorSummary?: string;
   projectSessionTerminalPersisted?: boolean;
   terminalOutcomeObserved?: boolean;
   /** Bounded facts for the reply dispatcher that owns publication of this source's terminal. */
   terminalErrorDetail?: Extract<ChatEvent, { state: "error" }>["errorDetail"];
+  suppressErrorNotice?: true;
   chatErrorDispatchOwned?: true;
   chatFailurePresentation?: Deferred<string | null | undefined> & {
     event?: AgentEventRuntimePayload;

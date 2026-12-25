@@ -83,6 +83,8 @@ export function buildControlUiCspHeader(opts?: {
     "data:",
     "blob:",
     "https://api.openai.com",
+    // The Google WebRTC SDK exchanges SDP at an interaction-scoped HTTPS endpoint.
+    "https://generativelanguage.googleapis.com/v1beta/interactions/",
     "https://tweakcn.com",
   ];
   if (opts?.portalHost) {
@@ -124,6 +126,18 @@ export function buildPdfPreviewWorkerCspHeader(remote?: RemoteControlUiIngressCo
     "script-src 'none'",
     "connect-src 'none'",
     "worker-src 'none'",
+    "form-action 'none'",
+  ].join("; ");
+}
+
+export function buildMlDsaWorkerCspHeader(): string {
+  return [
+    "default-src 'none'",
+    "base-uri 'none'",
+    "object-src 'none'",
+    "frame-ancestors 'none'",
+    "script-src 'self' 'wasm-unsafe-eval'",
+    "connect-src 'self'",
     "form-action 'none'",
   ].join("; ");
 }

@@ -313,7 +313,7 @@ function copiedEntries(entries: CrabboxArtifactEntry[]) {
   return entries.filter((entry) => roots.has(entry.path.split("/")[0]));
 }
 
-function sameInventory(
+export function sameInventory(
   actual: CrabboxArtifactEntry[],
   expected: CrabboxArtifactEntry[],
   allowMissing = false,
@@ -453,6 +453,7 @@ export function preserveCrabboxArtifacts(
   repositoryRoot: string,
   expectedRepositoryIdentity?: CrabboxArtifactIdentity,
   legacyBeforeNs?: bigint,
+  previous?: CrabboxArtifactEvidence,
 ): CrabboxArtifactEvidence | undefined {
   if (sourceCheckout === repositoryRoot) {
     return undefined;
@@ -507,6 +508,9 @@ export function preserveCrabboxArtifacts(
       };
     });
     directory(source, sourceIdentity);
+    if (previous) {
+      sameInventory(entries, previous.entries);
+    }
     sameInventory(sourceInventory(source, sourceIdentity), entries);
     const copied = state.copied;
     if (!copied) {

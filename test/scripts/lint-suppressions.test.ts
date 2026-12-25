@@ -171,7 +171,6 @@ describe("production lint suppressions", () => {
         "scripts/perf/ci-observation-collection-measure.mjs|typescript/unbound-method|1",
         "scripts/perf/command-capture-pool-retention.ts|typescript/unbound-method|2",
         "scripts/perf/diagnostic-profile-measure.ts|typescript/unbound-method|1",
-        "scripts/perf/doctor-transcript-heap-probe.cjs|typescript/unbound-method|3",
         "scripts/perf/gateway-runtime-exit-listeners-preload.mjs|unicorn/require-post-message-target-origin|1",
         "scripts/perf/idle-gateway-measure-preload.mjs|no-underscore-dangle|2",
         "scripts/perf/idle-gateway-measure-preload.mjs|unicorn/require-post-message-target-origin|1",
@@ -341,6 +340,8 @@ describe("production lint suppressions", () => {
         "ui/src/app/native-bridge.ts|unicorn/require-post-message-target-origin|1",
         "ui/src/app/native-gateway-auth.ts|unicorn/prefer-add-event-listener|1",
         "ui/src/app/native-gateway-auth.ts|unicorn/require-post-message-target-origin|2",
+        // First-image readiness observes exact private instance names in the pinned noVNC 1.7.0 adapter.
+        "ui/src/components/desktop/novnc-first-image.ts|no-underscore-dangle|1",
         "ui/src/components/mascot-canvas.ts|unicorn/no-array-fill-with-reference-type|1",
         "ui/src/components/session-background.tsx|solid/reactivity|1",
         "ui/src/components/session-progress-card.test-support.tsx|no-underscore-dangle|2",

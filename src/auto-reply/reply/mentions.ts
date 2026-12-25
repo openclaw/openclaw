@@ -361,7 +361,11 @@ export function stripMentions(
       warnRejected: false,
     });
   for (const re of [...configRegexes, ...providerRegexes]) {
-    result = result.replace(re, " ");
+    result = result.replace(new RegExp(`(?:${re.source})(?:!(?=\\s|$))?`, re.flags), (match) =>
+      // A bang separated from the mention by whitespace the pattern itself
+      // consumed is a separately written command, not mention punctuation.
+      match.endsWith("!") && /\s!$/.test(match) ? " !" : " ",
+    );
   }
   if (providerMentions?.stripMentions) {
     result = providerMentions.stripMentions({
@@ -371,7 +375,7 @@ export function stripMentions(
       agentId,
     });
   }
-  result = result.replace(/@[0-9+]{5,}/g, " ");
+  result = result.replace(/@[0-9+]{5,}(?:!(?=\s|$))?/g, " ");
   const stripped = result.trim();
   return stripped.startsWith("/") ? stripped : stripped.replace(/\s+/g, " ");
 }

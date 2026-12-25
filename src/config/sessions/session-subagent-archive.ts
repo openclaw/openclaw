@@ -1,5 +1,6 @@
 import { listChatRunningSessions } from "../../agents/bash-process-registry.js";
 import { isSubagentSessionKey, parseAgentSessionKey } from "../../sessions/session-key-utils.js";
+import { isSubagentSessionRow } from "../../shared/session-list-visibility.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
 import { patchSessionEntryCore } from "./session-accessor.sqlite-entry.js";
 import type { SessionEntrySummary } from "./session-accessor.types.js";
@@ -28,7 +29,9 @@ function isSubagent(sessionKey: string, entry: SessionEntry): boolean {
   return (
     entry.createdIndependently !== true &&
     (isSubagentSessionKey(sessionKey) ||
-      (entry.createdVia === "spawn" && Boolean(entry.completionOwnerSessionKey)))
+      (entry.createdVia === "spawn" &&
+        Boolean(entry.completionOwnerSessionKey) &&
+        isSubagentSessionRow(sessionKey, entry)))
   );
 }
 

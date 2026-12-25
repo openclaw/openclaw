@@ -261,14 +261,16 @@ export function renderClaim(
         m?.due_at ? formatSourceDate(m.due_at) : t("knowledge.claim.noDeadline"),
       );
     }
-    field(
-      t("knowledge.claim.source"),
-      record.source
-        ? button(record.source.title, () => open(record.source!.id), "knowledge-inline-link")
-        : record.assertionOrigin === "user_belief"
-          ? t("knowledge.claim.sessionUnknown")
-          : t("knowledge.claim.sourceUnknown"),
-    );
+    const source = record.source;
+    const sourceLabel = t("knowledge.claim.source");
+    if (source) {
+      field(
+        sourceLabel,
+        button(source.title, () => open(source.id), "knowledge-inline-link"),
+      );
+    } else if (record.assertionOrigin !== "user_belief") {
+      field(sourceLabel, t("knowledge.claim.sourceUnknown"));
+    }
     const about = el("span", undefined, "knowledge-claim-about");
     for (const id of m?.entities ?? []) {
       const ref = loaded.references?.find((candidate) => candidate.id === id);

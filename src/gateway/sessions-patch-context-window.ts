@@ -9,6 +9,7 @@ import type { InternalSessionEntry as SessionEntry } from "../config/sessions.js
 
 export function* applySessionContextWindowPatch(params: {
   resolveDefaultModel: () => ModelRef | undefined;
+  modelSelection?: ModelRef;
   loadModelCatalog: () => Generator<
     void,
     ModelCatalogEntry[] | undefined,
@@ -46,8 +47,14 @@ export function* applySessionContextWindowPatch(params: {
     delete params.next.contextWindow;
     return { ok: true };
   }
-  const provider = params.next.providerOverride ?? params.resolveDefaultModel()?.provider;
-  const model = params.next.modelOverride ?? params.resolveDefaultModel()?.model;
+  const provider =
+    params.modelSelection?.provider ??
+    params.next.providerOverride ??
+    params.resolveDefaultModel()?.provider;
+  const model =
+    params.modelSelection?.model ??
+    params.next.modelOverride ??
+    params.resolveDefaultModel()?.model;
   if (!provider || !model) {
     return { ok: false, error: NO_MODEL_CONFIGURED_MESSAGE };
   }

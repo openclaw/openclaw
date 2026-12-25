@@ -1,12 +1,19 @@
+let hasServiceOrigin: ((origin: string) => boolean) | undefined;
 let managedProviderLocalServicesStop: (() => Promise<void>) | undefined;
 let providerTransportDispatcherPoolActive = false;
 
-export function setManagedProviderLocalServicesStop(stop: (() => Promise<void>) | undefined): void {
+export function setManagedProviderLocalServicesStop(
+  stop: (() => Promise<void>) | undefined,
+  hasOrigin?: (origin: string) => boolean,
+): void {
+  hasServiceOrigin = hasOrigin;
   managedProviderLocalServicesStop = stop;
 }
 
-export function hasManagedProviderLocalServices(): boolean {
-  return managedProviderLocalServicesStop !== undefined;
+export function hasManagedProviderLocalServices(origin?: string): boolean {
+  return origin === undefined
+    ? managedProviderLocalServicesStop !== undefined
+    : hasServiceOrigin?.(origin) === true;
 }
 
 export async function stopActiveManagedProviderLocalServices(): Promise<void> {

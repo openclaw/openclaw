@@ -42,6 +42,8 @@ if (request.op === "stage") {
 } else if (request.op === "snapshot") {
   let total = 0;
   function walk(relative) {
+    // Node renames live compile-cache files during snapshots. Keep this scratch on the candidate.
+    if (relative === "runtime/node-compile-cache") return;
     if (relative === "artifacts/profiling" && !request.profiles) return;
     const directory = contained(relative);
     if (!fs.existsSync(directory)) return;
@@ -59,7 +61,12 @@ if (request.op === "stage") {
       }
     }
   }
-  for (const relative of request.paths) walk(relative);
+  try {
+    for (const relative of request.paths) walk(relative);
+  } catch (error) {
+    if (error.code !== "ENOENT" || !request.retryOnRotation) throw error;
+    process.exitCode = 75;
+  }
 } else if (request.op === "signal") {
   if (!Number.isSafeInteger(request.pid) || request.pid < 2 || !["SIGUSR1"].includes(request.signal)) throw Error("invalid target signal");
   process.kill(request.pid, request.signal);
@@ -72,7 +79,10 @@ if (request.op === "stage") {
   child.stdin.end(request.input);
   for (const signal of ["SIGTERM","SIGINT","SIGHUP"]) process.on(signal, () => child.kill(signal));
   child.once("error", () => { process.exitCode = 1; });
-  child.once("exit", code => { process.exitCode = code ?? 1; });
+  child.once("exit", (code, signal) => {
+    if (signal !== null) process.stderr.write("\ncandidate process terminated by signal " + signal + "\n");
+    process.exitCode = code ?? 1;
+  });
 } else throw Error("invalid projection operation");
 `;
 
@@ -120,11 +130,17 @@ export class Transport {
       ...Object.entries(this.transport.env).map(([k,v]) => k+"="+v),
       this.transport.binary, "-e", this.worker];
   }
-  request(request, binary = false) {
+  request(request, binary = false, timeout = 150000) {
+    const started = performance.now();
     const result = spawnSync(this.transport.prefix[0], this.argv(), {
       env:{PATH:process.env.PATH}, input:JSON.stringify({root:this.remoteRoot,...request}),
-      encoding:binary ? null : "utf8", maxBuffer:1536*1024*1024, timeout:150000, killSignal:"SIGKILL"
+      encoding:binary ? null : "utf8", maxBuffer:1536*1024*1024, timeout, killSignal:"SIGKILL"
     });
+    if (!result.error && result.status === 75 && request.op === "snapshot" && request.retryOnRotation) {
+      const remaining = Math.floor(timeout - (performance.now() - started));
+      if (remaining <= 0) throw Error("candidate snapshot timed out during rotation");
+      return this.request({...request, retryOnRotation:false}, binary, remaining);
+    }
     if(result.error || result.status !== 0) throw Error("candidate transport operation failed: " + (result.error?.message ?? result.stderr));
     return result.stdout;
   }
@@ -158,7 +174,7 @@ export class Transport {
   }
   sync(paths = ["runtime", "artifacts"], profiles = false) {
     const state = this.state();
-    const snapshot = this.request({op:"snapshot",paths,profiles}, true);
+    const snapshot = this.request({op:"snapshot",paths,profiles,retryOnRotation:true}, true);
     for(let offset = 0; offset < snapshot.length;) {
       const end = snapshot.indexOf(10, offset);
       if (end < 0) throw Error("invalid candidate readback header");
@@ -223,7 +239,14 @@ export class Transport {
           timer = setTimeout(()=>{child.kill("SIGKILL"); reject(Error("candidate command timed out"));},150000);
         }
         child.once("error",reject);
-        child.once("close",code=>resolve(code ?? 1));
+        child.once("close",(code,signal)=>{
+          if(signal !== null) {
+            const diagnostic = "\ncandidate transport terminated by signal " + signal + "\n";
+            stderr += diagnostic;
+            if(this.relay) process.stderr.write(diagnostic);
+          }
+          resolve(code ?? 1);
+        });
       });
       this.sync();
       return {code,stdout,stderr};

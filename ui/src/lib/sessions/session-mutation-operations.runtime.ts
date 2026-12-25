@@ -99,7 +99,8 @@ export type SessionPlacement = {
 function createRootPreviews(host: SessionMutationsHost, placement: SessionPlacement) {
   const pending = new Map<string, { sessionId: string; uncertain: boolean }>();
   placement.rowPatches.push({
-    hasPending: () => pending.size > 0,
+    hasPending: (identity?: string) =>
+      identity === undefined ? pending.size > 0 : pending.has(identity),
     applyRow: (row) => row,
     clear: () => pending.clear(),
     observe(row, names, identity) {
@@ -116,6 +117,8 @@ function createRootPreviews(host: SessionMutationsHost, placement: SessionPlacem
     },
   });
   return {
+    /** Every fact preview() reads besides the row. */
+    facts: () => [...pending].map(([identity, entry]) => `root\0${identity}\0${entry.sessionId}`),
     preview(row: import("../../api/types.ts").GatewaySessionRow) {
       if (!pending.size) {
         return false;

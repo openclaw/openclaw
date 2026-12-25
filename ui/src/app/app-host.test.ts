@@ -15,6 +15,7 @@ import {
   UI_COMMAND_EVENT,
 } from "../components/panel-toggle-contract.ts";
 import { i18n } from "../i18n/index.ts";
+import { createAgentCapability } from "../lib/agents/index.ts";
 import { SESSION_FACE_PREFERENCE_PARAM } from "../lib/sessions/route-navigation.ts";
 import { createSessionCapabilityHarness } from "../lib/sessions/session-capability.test-support.ts";
 import { showToast } from "../lib/toast.ts";
@@ -22,6 +23,7 @@ import { setupSidebarTest } from "../test-helpers/app-sidebar-setup.ts";
 import { createApplicationGateway } from "../test-helpers/application-context-fixtures.ts";
 import { createTestGatewayClient } from "../test-helpers/gateway-client.ts";
 import { afterModalHidden, installDialogPolyfill } from "../test-helpers/modal-dialog.ts";
+import { holdReconnectReply } from "../test-helpers/reconnect-reply.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
 import { selectShellRouteState } from "./app-host-route-state.ts";
 import {
@@ -343,6 +345,34 @@ describe("OpenClaw shell source initialization", () => {
       lastWorkspaceLocation: null,
       activeSessionKey: "",
       commandPaletteTarget: undefined,
+    });
+  });
+
+  it("keeps a synchronous shell listener from loading agents before a queued send on wake", async () => {
+    const { gateway, publish } = createApplicationGateway();
+    const agents = createAgentCapability(gateway);
+    onTestFinished(() => agents.dispose());
+    const shell = testShell();
+    onTestFinished(agents.subscribe(() => shell.ensureAgentsList(gateway.snapshot, agents)));
+    const next = roster("main", [{ id: "main" }]);
+    const request = vi.fn(async () => next);
+    const client = createTestGatewayClient(request);
+    const release = holdReconnectReply(client);
+    publish({
+      ...gateway.snapshot,
+      phase: "connected",
+      client,
+      hello: {
+        type: "hello-ok",
+        protocol: 4,
+        auth: { role: "operator", scopes: ["operator.read"] },
+      },
+    });
+    expect(request).not.toHaveBeenCalled();
+    release();
+    await vi.waitFor(() => expect(agents.state.agentsList).toEqual(next));
+    expect(request).toHaveBeenCalledExactlyOnceWith("agents.list", {
+      includeSessionPlacement: true,
     });
   });
 
@@ -920,6 +950,31 @@ describe("OpenClaw shell keyboard shortcuts", () => {
     await vi.advanceTimersByTimeAsync(100);
 
     expect(harness.setSelection).toHaveBeenCalledExactlyOnceWith("main", { background: true });
+  });
+
+  it("coalesces automatic roster reads across a held reconnect without losing invalidations", async () => {
+    vi.useFakeTimers();
+    const harness = createRosterRefreshContext({
+      previous: roster("main", [{ id: "main" }, { id: "retired" }]),
+      next: roster("main", [{ id: "main" }]),
+      selectedId: "main",
+    });
+    const client = createTestGatewayClient(vi.fn());
+    const source = createApplicationGateway();
+    source.publish({ ...source.gateway.snapshot, client, phase: "connected" });
+    Object.assign(harness.context, { gateway: source.gateway });
+    Object.assign(harness.context.agents.state, { client, connected: true });
+    const shell = testShell(harness.context);
+    const release = holdReconnectReply(client);
+    for (const event of ["agent.identity.changed", "config.changed"]) {
+      shell.handleGatewayEvent({ event, payload: {} });
+      await vi.advanceTimersByTimeAsync(100);
+    }
+    expect(harness.refreshList).not.toHaveBeenCalled();
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(harness.refreshList).toHaveBeenCalledOnce();
+    expect(harness.invalidateIdentity).toHaveBeenCalledWith(["retired"]);
   });
 
   it("coalesces config.changed bursts into one roster refresh", async () => {

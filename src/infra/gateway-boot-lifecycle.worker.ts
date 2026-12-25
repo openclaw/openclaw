@@ -21,6 +21,7 @@ import {
   inspectGatewayCrashLoopBreakerInDatabase,
   readGatewayCrashStateInDatabase,
 } from "./gateway-boot-lifecycle.kernel.js";
+import { describeGatewayBootRestart, type GatewayBootRestart } from "./gateway-boot-restart.js";
 import {
   GATEWAY_CRASH_STATE_KEY,
   type GatewayCrashEvidence,
@@ -47,7 +48,10 @@ export const gatewayBootOperations = {
       previousOwner?: { pid: number; heartbeatAt?: number };
     },
     context,
-  ): GatewayBootLifecycleStart & { crashes?: GatewayCrashRecord[] } => {
+  ): GatewayBootLifecycleStart & {
+    crashes?: GatewayCrashRecord[];
+    restart?: GatewayBootRestart;
+  } => {
     const { nowMs, metadata, previousOwner } = input;
     let decision = buildGatewayCrashLoopBreakerDecision({ uncleanBoots: 0 });
     try {
@@ -171,6 +175,7 @@ export const gatewayBootOperations = {
           restartResumeWindow: window,
           restartResumeWindows,
           previousCrash,
+          restart: describeGatewayBootRestart(predecessor),
           crashes: crashState.recent,
         };
       }, context.stateOptions());

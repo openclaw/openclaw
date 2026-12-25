@@ -1,5 +1,6 @@
 import { resolveAgentEffectiveModelPrimary } from "../../agents/agent-scope.js";
 import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
+import { formatRecoveryCommand } from "../../cli/command-format.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { callGateway } from "../../gateway/call.js";
 import type { RuntimeEnv } from "../../runtime.js";
@@ -50,6 +51,6 @@ export async function modelsAuthActivateCommand(
   runtime.log(
     applied
       ? `Saved sign-in activated for ${agentId}: ${opts.profileId}`
-      : "Sign-in verified and saved. The running connection could not be confirmed. Run `openclaw gateway restart` to apply the saved settings.",
+      : `Sign-in verified and saved. The running connection could not be confirmed. Run \`${formatRecoveryCommand("openclaw gateway restart")}\` to apply the saved settings.`,
   );
 }

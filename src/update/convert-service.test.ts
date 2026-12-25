@@ -32,6 +32,7 @@ const mocks = vi.hoisted(() => {
     reconcile: vi.fn(),
     pin,
     task: vi.fn<() => boolean | null>(() => true),
+    capability: vi.fn(),
   };
 });
 vi.mock("../daemon/schtasks-state-probe.js", async (importOriginal) => ({
@@ -40,7 +41,11 @@ vi.mock("../daemon/schtasks-state-probe.js", async (importOriginal) => ({
 }));
 vi.mock("../daemon/service.js", async (importOriginal) => ({
   ...(await importOriginal<typeof Service>()),
-  resolveGatewayService: vi.fn(() => ({ readCommand: mocks.readCommand, stage: mocks.stage })),
+  resolveGatewayService: vi.fn(() => ({
+    readCommand: mocks.readCommand,
+    stage: mocks.stage,
+    readDefinitionMutationCapability: mocks.capability,
+  })),
 }));
 vi.mock("../daemon/runtime-pin-state.js", async (importOriginal) => ({
   ...(await importOriginal<typeof RuntimePinState>()),
@@ -87,6 +92,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.readCommand.mockResolvedValue(command);
   mocks.matches.mockResolvedValue(true);
+  mocks.capability.mockResolvedValue({ kind: "writable" });
   mocks.reconcile.mockImplementation(async (options) => {
     await options.install({ preservePolicy: ["Restart"] });
   });
@@ -185,6 +191,15 @@ it("leaves system-owned and foreign definitions on their forwarding entries", as
   await stageReleaseService(params);
   expect(mocks.reconcile).not.toHaveBeenCalled();
   expect(mocks.stage).not.toHaveBeenCalled();
+});
+
+it("keeps refusing a sealed named-profile user service that shares the package", async () => {
+  mocks.capability.mockResolvedValue({ kind: "sealed", reason: "foreign-owner" });
+  mocks.reconcile.mockRejectedValue(new Error("SERVICE_DEFINITION_UNKNOWN: sealed"));
+  await expect(
+    stageReleaseService({ ...params, env: { ...params.env, OPENCLAW_PROFILE: "work" } }),
+  ).rejects.toThrow("SERVICE_DEFINITION_UNKNOWN");
+  expect(mocks.reconcile).toHaveBeenCalledOnce();
 });
 
 const foreignMismatch = {

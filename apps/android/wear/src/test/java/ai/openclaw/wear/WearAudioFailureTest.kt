@@ -19,6 +19,7 @@ import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -83,8 +84,8 @@ class WearAudioFailureTest {
       assertFalse("failed restart must not report Listening", client.isCapturing.value)
       audioScheduler.runCurrent()
       testScheduler.runCurrent()
-      assertTrue("failed restart must signal the production error owner", client.channelFailed.value)
-      assertTrue(vm.state.value.realtimePlaybackFailed)
+      assertEquals(WearTalkAudioFailure.AUDIO, client.channelFailure.value)
+      assertEquals(WearTalkAudioFailure.AUDIO, vm.state.value.realtimePlaybackFailure)
       assertEquals(WearConversationFailure.INTERNAL_ERROR, vm.state.value.failure)
       assertEquals(2, FailingRestartAudioRecord.releases)
       assertEquals(0, FailingRestartAudioRecord.reads)
@@ -108,9 +109,8 @@ class WearAudioFailureTest {
       assertFalse(fixture.client.isCapturing.value)
       assertFalse(state.value.realtimeTalk.active)
       assertFalse(state.value.talkBusy)
-      assertTrue("failed initial start must signal the production error owner", fixture.client.channelFailed.value)
-      // Voice renders realtimePlaybackFailed, not the general failure field.
-      assertTrue("failed initial start must reach the Voice audio error", state.value.realtimePlaybackFailed)
+      assertEquals(WearTalkAudioFailure.AUDIO, fixture.client.channelFailure.value)
+      assertEquals(WearTalkAudioFailure.AUDIO, state.value.realtimePlaybackFailure)
       assertEquals(WearConversationFailure.INTERNAL_ERROR, state.value.failure)
       assertEquals(1, FailingRestartAudioRecord.releases)
       assertEquals(0, FailingRestartAudioRecord.reads)
@@ -132,14 +132,14 @@ class WearAudioFailureTest {
         FailingRestartAudioRecord.onRead = {
           if (FailingRestartAudioRecord.reads == 3) {
             assertTrue(client.isCapturing.value)
-            assertFalse(client.channelFailed.value)
+            assertNull(client.channelFailure.value)
             assertEquals(0, fixture.channelCloses.get())
             capture.cancel()
           }
         }
         testScheduler.runCurrent()
         assertEquals(3, FailingRestartAudioRecord.reads)
-        assertFalse(client.channelFailed.value)
+        assertNull(client.channelFailure.value)
         assertFalse(fixture.rpcEntered.isCompleted)
       } finally {
         client.shutdown()
@@ -160,7 +160,7 @@ class WearAudioFailureTest {
       FailingRestartAudioRecord.stayStopped = true
       try {
         client.callTalkTestMethod("clearOutput", fixture.attempt)
-        assertFalse(client.channelFailed.value)
+        assertNull(client.channelFailure.value)
         assertFalse(client.isCapturing.value)
         assertEquals(0, FailingRestartAudioRecord.starts)
         assertEquals(replacement, client.talkTestField("activeAttempt"))

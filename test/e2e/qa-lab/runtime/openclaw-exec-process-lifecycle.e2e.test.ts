@@ -106,7 +106,7 @@ test(
         for (const session of listRunningSessions().filter(
           (entry) => entry.scopeKey === scopeKey,
         )) {
-          await action("remove", session.id);
+          await action("kill", session.id);
         }
         for (const pid of cleanupPids) {
           if (isProcessPresent(pid)) {

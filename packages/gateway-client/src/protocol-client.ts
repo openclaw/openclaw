@@ -269,7 +269,7 @@ export class GatewayProtocolClient<TPlan> {
             return;
           }
           this.#socket = null;
-          this.#connectionAbort?.abort();
+          const closing = this.#connectionAbort;
           this.#clearHandshakeTimer();
           const context: GatewayProtocolCloseContext = {
             ...this.#closeContext(),
@@ -285,6 +285,8 @@ export class GatewayProtocolClient<TPlan> {
               new Error(`gateway closed (${code}): ${reason}`),
           );
           this.#invoke("close", () => this.opts.onClose?.(context, decision));
+          closing?.abort();
+          // A close callback can reconnect synchronously and already own the next socket or retry.
           if (decision.retry && !this.#stopped && !this.#socket && !this.#reconnectSignal) {
             const error = decision.pendingError ?? context.connectFailure?.error;
             const retryAfterMs =
@@ -411,6 +413,8 @@ export class GatewayProtocolClient<TPlan> {
         },
       })
       .then(async (hello) => {
+        // Closing transports remain current until their close callback runs;
+        // a late response must not publish readiness or reset reconnect backoff.
         if (!isCurrent()) {
           return;
         }
@@ -420,7 +424,6 @@ export class GatewayProtocolClient<TPlan> {
         this.#requests.setSuspensionPhase(hello.snapshot?.suspension?.phase);
         this.#clearHandshakeTimer();
         this.#connectFailure = undefined;
-        this.reconnectSupervisor.reset();
         this.recordTiming("hello", generation, plan);
         const accepted = this.opts.onConnectHello?.(hello, context);
         if (accepted instanceof Promise) {
@@ -429,7 +432,9 @@ export class GatewayProtocolClient<TPlan> {
         if (!isCurrent()) {
           return;
         }
+        this.reconnectSupervisor.reset();
         this.#invoke("hello", () => this.opts.onHello?.(hello));
+        // Keep reentrant hello/onSent requests behind earlier held work.
         this.#requests.releaseHeldRequests(isCurrent);
         if (isCurrent()) {
           this.#handshake = Handshake.Ready;

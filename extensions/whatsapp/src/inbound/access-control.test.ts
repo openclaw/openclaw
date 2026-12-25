@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
+import { getWhatsAppRuntime } from "../runtime.js";
 import {
   readAllowFromStoreMock,
   sendMessageMock,
@@ -115,6 +116,20 @@ describe("WhatsApp admission and command authorization", () => {
       accounts: { work: { allowFrom: [SELF], selfChatMode: false } },
     });
     expect(await access({ accountId: "work", ...samePhone, isFromMe: true })).toBeNull();
+    noPairing();
+  });
+  it("ignores outbound DMs even when pairing approvals cannot be read", async () => {
+    const ingress = getWhatsAppRuntime().channel.inbound.ingress;
+    const resolveStable = ingress.resolveStable;
+    vi.spyOn(ingress, "resolveStable").mockImplementationOnce((params) =>
+      resolveStable({
+        ...params,
+        readStoreAllowFrom: async () => {
+          throw new Error("approval list unavailable");
+        },
+      }),
+    );
+    expect(await access({ isFromMe: true })).toBeNull();
     noPairing();
   });
   it("does not grant group command ownership through implicit linked-phone access", async () => {

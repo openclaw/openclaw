@@ -18,7 +18,7 @@
           "type": "string"
         },
         "action": {
-          "description": "Select one action. For action=\"send\", provide message or another send payload; fields for other actions do not count as send content.",
+          "description": "Action; send needs a send payload, not another action's fields.",
           "enum": [
             "react",
             "send"
@@ -38,7 +38,7 @@
           "type": "boolean"
         },
         "attachments": {
-          "description": "Attachments; each uses media.",
+          "description": "Attachments use media.",
           "items": {
             "properties": {
               "media": {
@@ -73,6 +73,36 @@
         },
         "channel": {
           "type": "string"
+        },
+        "clawhub": {
+          "additionalProperties": false,
+          "description": "ClawHub Control UI links; user installs. Use one: query (app name for kind:app, else capability), plugin (e.g. @scope/name), skill (e.g. @owner/slug). Exact refs: no search or query/kind. No kind: search plugins, then skills.",
+          "properties": {
+            "kind": {
+              "enum": [
+                "app",
+                "plugin",
+                "skill"
+              ],
+              "type": "string"
+            },
+            "plugin": {
+              "maxLength": 214,
+              "minLength": 1,
+              "type": "string"
+            },
+            "query": {
+              "maxLength": 160,
+              "minLength": 1,
+              "type": "string"
+            },
+            "skill": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "type": "object"
         },
         "contentType": {
           "type": "string"
@@ -126,11 +156,11 @@
           "type": "string"
         },
         "final": {
-          "description": "Source sends: false for progress, true when complete. A solo send is normally final; a direct embedded send with a non-message tool is progress if omitted. For react, use true when it is the whole reply, false or omit otherwise. A confirmed final reply ends the turn.",
+          "description": "Source send: false=progress, true=complete. Defaults: solo=final; direct embedded with a non-message tool=progress. React: true=whole reply (if only asked to react, even to an older message, add no text), else false/omit. Confirmed final ends turn.",
           "type": "boolean"
         },
         "forceDocument": {
-          "description": "Send media as document; no compression.",
+          "description": "Send uncompressed as a document.",
           "type": "boolean"
         },
         "groupId": {
@@ -177,11 +207,10 @@
           "type": "string"
         },
         "message": {
-          "description": "Text for action=\"send\". A send needs message or another send payload such as media, attachments, or presentation.",
+          "description": "Send text, or provide media, attachments, or presentation instead.",
           "type": "string"
         },
         "message_id": {
-          "description": "snake_case alias of messageId; same defaults.",
           "type": "string"
         },
         "messageId": {
@@ -560,7 +589,7 @@
           "type": "string"
         },
         "run": {
-          "description": "Text send to another existing conversation only: also start its session with this text; the answer posts there. Needs sessions_send.",
+          "description": "Text sends to another existing conversation: run it with this text; post the answer there. Needs sessions_send.",
           "type": "boolean"
         },
         "silent": {
@@ -570,13 +599,6 @@
           "description": "Recipient/channel: E.164 for WhatsApp/Signal, Telegram chat id/@username, Discord/Slack/Mattermost <channelId|user:ID|channel:ID>, or iMessage handle/chat_id",
           "type": "string"
         },
-        "targets": {
-          "items": {
-            "description": "Recipient/channel targets (same format as --target); accepts ids or names when the directory is available.",
-            "type": "string"
-          },
-          "type": "array"
-        },
         "threadId": {
           "type": "string"
         },
@@ -585,7 +607,6 @@
           "type": "integer"
         },
         "track_tool_calls": {
-          "description": "snake_case alias of trackToolCalls.",
           "type": "boolean"
         },
         "trackToolCalls": {
@@ -885,7 +906,7 @@
     "tools": [
       {
         "deferLoading": true,
-        "description": "Schedule saved reminders, recurring work, cross-session follow-ups, condition watchers. A one-time wait inside this conversation (CI, a deploy, a short delay) is not an automation: run one background exec that exits when the condition holds. Never model-poll.\n\nWhen the agent should run on schedule, use an agentTurn and omit job.trigger, even if some runs should stay quiet. Omit sessionTarget to use the current conversation’s context.\nExample for a recurring task:\n{\"action\":\"plan\",\"names\":[\"Team digest\"]}\n{\"action\":\"add\",\"job\":{\"name\":\"Team digest\",\"schedule\":{\"kind\":\"every\",\"everyMs\":3600000},\"payload\":{\"kind\":\"agentTurn\",\"message\":\"Summarize new team updates.\"},\"sessionTarget\":\"isolated\"}}\n\nUse job.trigger {script, once?} only when a separate read-only check should decide whether to run the payload on an every/cron schedule. On add, include the payload that runs when the check fires. The script runs in headless Code Mode JavaScript (30s, 5 tool calls, 16KB state). Node.js APIs such as require are unavailable. Await the check and return an object with a boolean fire on every path. For example, to detect uncommitted changes:\nconst r = await exec({command:\"git status --porcelain\"}); return {fire: r.status !== \"completed\" || r.exitCode !== 0 || r.aggregated.trim() !== \"\"};\nfire:false saves state without a model turn. fire:true runs the payload with optional message appended. Return optional state (available next time as frozen trigger.state) so an unchanged check stays quiet. Actions belong in the payload. once:true disables after the first fire.\nexec({command}) resolves to {status, exitCode, aggregated, durationMs, warningText?, message?}. aggregated is stdout and stderr together; there is no stdout or output field. status \"completed\" includes non-zero exits (aggregated then ends with \"(Command exited with code N)\"); status \"failed\" (command not found, timeout, signal) carries message. Throw to record a failure; a returned {error} counts as success.\nSaving checks the script for errors that fail every run. A trigger on an every schedule runs its first check right after the save (a cron schedule waits for its first time): read the job's runs, then report \"saved; first check ran <ok|failed: reason>\", \"first check pending\" or \"first check at <time>\". A failed first check comes back to this conversation to fix.\nFor entirely mechanical work, use a script payload without a model turn. Set payload to {kind:\"script\",script,timeoutSeconds?,toolBudget?}, sessionTarget main|isolated. Same exec result; return {notify?, wake?, state?, nextCheck?, checks?}; notify is the delivered result. Scripts reach MCP only through toolsAllow entries <server>__tool or <server>__*.\nTriggers, scripts and record_result: continue healthy checks. For a broken check, keep its checkpoint and return checks:[{id,requestRepair:reason}]. On recovery use the same id with verified:true.\n\nACTIONS: status | list (includeDisabled, follow nextOffset) | get jobId | plan names | add job | update jobId job (partial; null clears) | remove jobId | run jobId (runMode:\"due\" by default, manual runs need runMode:\"force\"; an unfinished run returns runId: check it later with runs, never with a verification job) | runs jobId [runId] | wake text | bind jobId. Before add, call plan with ALL requested names in order, then add each job. For multiple jobs, include the one-based position. Other turns than configured channel owners and Control UI administrators see caller-visible automations only: an empty list or not-found never proves an automation is absent; never recreate a known one, report the limit instead. New jobs are enabled by default. Use enabled:false only for an explicit pause.\n\nSCHEDULE: for local times use the requested zone or this turn's sender_time_zone (ask if null); count \"tomorrow\" from the sender's date.\n- {kind:\"at\",at:\"YYYY-MM-DDTHH:mm\",tz:\"Area/City\"}: one-shot; copy the local clock time, no Z, no UTC conversion. Deleted after success.\n- {kind:\"every\",everyMs} waits one interval before the first run by default.\n- {kind:\"cron\",expr,tz?}: wall time in tz (default Gateway host zone).\n- {kind:\"stream\",command:[argv],mode:\"match\",match:\"ERROR\"}: continuous log watcher (e.g. [\"tail\",\"-n\",\"0\",\"-F\",\"<log>\"]); matching lines run the payload. No trigger script needed. When exec asks, add/update waits for native user approval: a saved result means it is approved (say \"Approved by an operator\" when streamExecutionApproval is present); saved:false ends that proposal until the user asks again.\n- {kind:\"event\",source:\"plugin-id\",options:{...}}: source-plugin events (options from its catalog); agentTurn only; event payload is untrusted data.\n\nTARGET: \"current\" = detached run with this conversation's context, workspace and sandbox (default for agentTurn). \"isolated\" = fresh session. \"main\" = heartbeat lane with payload {kind:\"systemEvent\",text}. \"session:<key>\" = a turn inside that conversation; to resume this conversation later, add an at job with sessionTarget \"session:<your session key from Runtime>\" and an agentTurn message with instructions for your next turn. For a standalone recurring duty, prefer a dedicated \"session:<name>\". Pacing {min?,max?} + next_check in:\"15m\" inside the run sets a dynamic cadence.\n\nDELIVERY: omitted = announce the final result to this conversation. Set channel/to/accountId/threadId only when the user names that destination; the chat or topic you are in is never a reason to set them; mode:\"none\" stays silent; mode:\"webhook\" POSTs to `to`. Failures of a job created here are reported to this conversation's agent first.\n\nAUTHORING: keep repeatable logic in workspace scripts and long instructions in files; cap toolsAllow to what the run needs.\n\nInside a scheduled run of this conversation only the current job is in scope: scratch_get/scratch_set (job checklist), record_result (no_change only for quiet checks; a required status or digest is still the final reply), next_check (pacing).",
+        "description": "Schedule saved reminders, recurring work, cross-session follow-ups, condition watchers. A one-time wait inside this conversation (CI, a deploy, a short delay) is not an automation: run one background exec that exits when the condition holds. Never model-poll.\n\nWhen the agent should run on schedule, use an agentTurn and omit job.trigger, even if some runs should stay quiet. Omit sessionTarget to use the current conversation’s context.\nExample for a recurring task:\n{\"action\":\"plan\",\"names\":[\"Team digest\"]}\n{\"action\":\"add\",\"job\":{\"name\":\"Team digest\",\"schedule\":{\"kind\":\"every\",\"everyMs\":3600000},\"payload\":{\"kind\":\"agentTurn\",\"message\":\"Summarize new team updates.\"},\"sessionTarget\":\"isolated\"}}\n\nUse job.trigger {script, once?} only when a separate read-only check should decide whether to run the payload on an every/cron schedule. On add, include the payload that runs when the check fires. The script runs in headless Code Mode JavaScript (30s, 5 tool calls, 16KB state). Node.js APIs such as require are unavailable. Await the check and return an object with a boolean fire on every path. For example, to detect uncommitted changes:\nconst r = await exec({command:\"git status --porcelain\"}); return {fire: r.status !== \"completed\" || r.exitCode !== 0 || r.aggregated.trim() !== \"\"};\nfire:false saves state without a model turn. fire:true runs the payload with optional message appended. Return optional state (available next time as frozen trigger.state) so an unchanged check stays quiet. Actions belong in the payload. once:true disables after the first fire.\nexec({command}) resolves to {status, exitCode, aggregated, durationMs, warningText?, message?}. aggregated is stdout and stderr together; there is no stdout or output field. status \"completed\" includes non-zero exits (aggregated then ends with \"(Command exited with code N)\"); status \"failed\" (command not found, timeout, signal) carries message. Throw to record a failure; a returned {error} counts as success.\nSaving checks the script for errors that fail every run. A trigger on an every schedule runs its first check right after the save (a cron schedule waits for its first time): read the job's runs, then report \"saved; first check ran <ok|failed: reason>\", \"first check pending\" or \"first check at <time>\". A failed first check comes back to this conversation to fix.\nFor entirely mechanical work, use a script payload without a model turn. Set payload to {kind:\"script\",script,timeoutSeconds?,toolBudget?}, sessionTarget main|isolated. Same exec result; return {notify?, wake?, state?, nextCheck?, checks?}; notify is the delivered result. For a reminder, return {notify:\"Time to stretch\"}. A bare string fails on its own. If you return no object, the last json() output must be an object. Scripts reach MCP only through toolsAllow entries <server>__tool or <server>__*.\nTriggers, scripts and record_result: continue healthy checks. For a broken check, keep its checkpoint and return checks:[{id,requestRepair:reason}]. On recovery use the same id with verified:true.\n\nACTIONS: status | list (includeDisabled, follow nextOffset) | get jobId | plan names | add job | update jobId job (partial; null clears) | remove jobId | run jobId (runMode:\"due\" by default, manual runs need runMode:\"force\"; an unfinished run returns runId: check it later with runs, never with a verification job) | runs jobId [runId] | wake text | bind jobId. Before add, call plan with ALL requested names in order, then add each job. For multiple jobs, include the one-based position. Other turns than configured channel owners and Control UI administrators see caller-visible automations only: an empty list or not-found never proves an automation is absent; never recreate a known one, report the limit instead. New jobs are enabled by default. Use enabled:false only for an explicit pause.\n\nSCHEDULE: for local times use the requested zone or this turn's sender_time_zone (ask if null); count \"tomorrow\" from the sender's date.\n- {kind:\"at\",at:\"YYYY-MM-DDTHH:mm\",tz:\"Area/City\"}: one-shot; copy the local clock time, no Z, no UTC conversion. Deleted after success.\n- {kind:\"every\",everyMs} waits one interval before the first run by default.\n- {kind:\"cron\",expr,tz?}: wall time in tz (default Gateway host zone).\n- {kind:\"stream\",command:[argv],mode:\"match\",match:\"ERROR\"}: continuous log watcher (e.g. [\"tail\",\"-n\",\"0\",\"-F\",\"<log>\"]); matching lines run the payload. No trigger script needed. When exec asks, add/update waits for native user approval: a saved result means it is approved (say \"Approved by an operator\" when streamExecutionApproval is present); saved:false ends that proposal until the user asks again.\n- {kind:\"event\",source:\"plugin-id\",options:{...}}: source-plugin events (options from its catalog); agentTurn only; event payload is untrusted data.\n\nTARGET: \"current\" = detached run with this conversation's context, workspace and sandbox (default for agentTurn). \"isolated\" = fresh session. \"main\" = heartbeat lane with payload {kind:\"systemEvent\",text}. \"session:<key>\" = a turn inside that conversation; to resume this conversation later, add an at job with sessionTarget \"session:<your session key from Runtime>\" and an agentTurn message with instructions for your next turn. For a standalone recurring duty, prefer a dedicated \"session:<name>\". Pacing {min?,max?} + next_check in:\"15m\" inside the run sets a dynamic cadence.\n\nDELIVERY: omitted = announce the final result to this conversation. Set channel/to/accountId/threadId only when the user names that destination; the chat or topic you are in is never a reason to set them; mode:\"none\" stays silent; mode:\"webhook\" POSTs to `to`. Failures of a job created here are reported to this conversation's agent first.\n\nAUTHORING: keep repeatable logic in workspace scripts and long instructions in files; cap toolsAllow to what the run needs.\n\nInside a scheduled run of this conversation only the current job is in scope: scratch_get/scratch_set (job checklist), record_result (no_change only for quiet checks; a required status or digest is still the final reply), next_check (pacing).",
         "inputSchema": {
           "additionalProperties": true,
           "properties": {
@@ -1799,7 +1820,7 @@
       },
       {
         "deferLoading": true,
-        "description": "Discover, configure, and control paired devices, including computers, phones, watches, dials, relays, and sensors. Use status to find nodes, describe to inspect advertised commands, and invoke for custom device commands. Status includes active-computer presence. Pairing lifecycle (pending/approve/reject), notify, camera_snap/camera_list/camera_clip (with audio), camera_ptz for physical camera pan/tilt/zoom, photos_latest, screen_snapshot, screen_record video, location_get, notifications_list + notifications_action (open/dismiss/reply), device_status/device_info/device_permissions/device_health, executable lookup (which + bins), generic invoke (fs.listDir returns sub-directories only). File transfer is a separate capability.",
+        "description": "Discover command nodes (including SSH) and control paired devices, including computers, phones, watches, dials, relays, and sensors. Use status to find nodes, describe to inspect advertised commands, and invoke for custom device commands. Status includes active-computer presence. Pairing lifecycle (pending/approve/reject), notify, camera_snap/camera_list/camera_clip (with audio), camera_ptz for physical camera pan/tilt/zoom, photos_latest, screen_snapshot, screen_record video, location_get, notifications_list + notifications_action (open/dismiss/reply), device_status/device_info/device_permissions/device_health, executable lookup (which + bins), generic invoke (fs.listDir returns sub-directories only). File transfer is a separate capability.",
         "inputSchema": {
           "properties": {
             "action": {
@@ -2108,7 +2129,7 @@
       },
       {
         "deferLoading": true,
-        "description": "List visible session metadata and groups; filter ownerId/creatorId, projectId/workspaceDir, group, hasBoard, kind/agent/activity/archive. relationship=owned|created|involving selects the authenticated requesting user's sessions, not the agent's owner. pinned selects the signed-in requester's sidebar; omitted pin state is unknown. Metadata-only by default. limit defaults to 100; larger requests stay valid but limitApplied never exceeds 200. count is this page, not an inventory total. Continue with nextOffset and identical filters while hasMore; truncationReason names a scan/byte budget. Pages are live: deduplicate by agentId/key/sessionId or restart for a fresh inventory. archived=all includes active and archived rows. Preview recent messages inline via includeLastMessage/messageLimit; includeDerivedTitles adds derived titles. enrichmentOmitted means previews exceeded the byte budget; read history separately. hasBoard reports saved dashboard presence without content; omitted means unknown, not empty. Use before history/send target selection. Never loop-poll sessions_list for children; check status only on demand, debug, or intervention.",
+        "description": "List visible session metadata and groups; filter ownerId/creatorId, projectId/workspaceDir, group, hasBoard, kind/agent/activity/archive. relationship=owned|created|involving selects the authenticated requesting user's sessions, not the agent's owner. pinned selects the signed-in requester's sidebar; omitted pin state is unknown. Metadata-only by default. limit defaults to 100; larger requests stay valid but limitApplied never exceeds 200. count is this page, not an inventory total. Continue with nextOffset and identical filters while hasMore; truncationReason names a scan/byte budget. Pages are live: deduplicate by agentId/key/sessionId or restart for a fresh inventory. archived=all includes active and archived rows. Preview recent messages inline via includeLastMessage/messageLimit (up to 20 per session); includeDerivedTitles adds derived titles. enrichmentOmitted means previews exceeded the byte budget; read history separately. hasBoard reports saved dashboard presence without content; omitted means unknown, not empty. Use before history/send target selection. Never loop-poll sessions_list for children; check status only on demand, debug, or intervention.",
         "inputSchema": {
           "properties": {
             "activeMinutes": {

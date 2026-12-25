@@ -11,6 +11,8 @@ import type {
 } from "../../api/types.ts";
 import { showToast } from "../../lib/toast.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
+import { gatewaySuccessFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { agentFileValues, setAgentFileValues } from "./agent-file-state.test-helpers.ts";
 import { createAgentFilePanel } from "./files.ts";
@@ -89,9 +91,7 @@ const writtenHash = "c".repeat(64);
 const operatorDraft = "original\noperator note";
 const appended = "original\nagent appended";
 const conflict = () =>
-  new GatewayRequestError({
-    code: "INVALID_REQUEST",
-    message: 'agent file "AGENTS.md" changed since it was read',
+  gatewayRequestError("INVALID_REQUEST", 'agent file "AGENTS.md" changed since it was read', {
     details: { type: "agent_file_conflict", name: "AGENTS.md", currentHash },
   });
 const setCall = (
@@ -150,12 +150,9 @@ describe("agent file requests", () => {
     const { state, actions, editor } = createFixture(request);
     try {
       const { ws, connectFrame } = await startConnect(transport);
-      ws.emitMessage({
-        type: "res",
-        id: connectFrame.id,
-        ok: true,
-        payload: gatewayHelloForMethods(["agents.files.set"]),
-      });
+      ws.emitMessage(
+        gatewaySuccessFrame(connectFrame.id, gatewayHelloForMethods(["agents.files.set"])),
+      );
       await vi.waitFor(() => expect(transport.connected).toBe(true));
       const rejectOnWire = () => {
         const frame = JSON.parse(ws.sent.at(-1) ?? "null") as { id: string; method: string };

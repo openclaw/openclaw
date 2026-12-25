@@ -48,6 +48,7 @@ import {
   getRpcSourceLifecycleGeneration,
   isRpcSourceExecuting,
   isRpcSourceRegistered,
+  isRpcSourceWaitingForTurn,
   listRpcSourceEntries,
   registerRpcSource,
   retireRpcSource,
@@ -91,6 +92,7 @@ type RegisteredChatAbortController = {
     timeoutMs?: number;
     now?: number;
     expiresAtMs?: number;
+    fixedDeadline?: boolean;
     onQueueTimeout?: (entry: RpcSourceRef) => void;
   }) => void;
   markExecutionStarted: () => boolean;
@@ -218,6 +220,10 @@ export function registerChatAbortController(params: {
       target,
       adapter,
     });
+  const writer = input.mailbox.claim;
+  if (!params.sourceInput && writer?.operation && !writer.released && !writer.operation.result) {
+    adapter.sessionLifecycleState = "queued-behind-writer";
+  }
   if (params.sourceInput) {
     if (target !== params.target) {
       retargetSessionControllerSource(input, target);
@@ -295,6 +301,7 @@ export function registerChatAbortController(params: {
         timeoutMs: options?.timeoutMs ?? params.timeoutMs,
         now: options?.now,
         expiresAtMs: options?.expiresAtMs,
+        fixedDeadline: options?.fixedDeadline,
         onQueueTimeout: onQueueTimeout ? () => onQueueTimeout(entry) : undefined,
       });
     },
@@ -408,6 +415,10 @@ export function abortChatRunById(
   const identity = getRpcSourceIdentity(active);
   const { sessionKey } = identity;
   const executionStarted = isRpcSourceExecuting(active);
+  const waitingForTurn =
+    isRpcSourceWaitingForTurn(active) &&
+    !active.input.putBack &&
+    getRpcSourceStartedAt(active) === undefined;
   const terminal = params.preserveTerminal
     ? undefined
     : reserveAgentTerminalEvent({
@@ -547,6 +558,9 @@ export function abortChatRunById(
     }
   }
   if (!params.preserveTerminal) {
+    if (waitingForTurn && active.adapter.sessionLifecycleState === "queued-behind-writer") {
+      active.adapter.sessionLifecycleState = "cancelled-while-queued";
+    }
     terminal?.publish({
       phase: "end",
       status: "cancelled",

@@ -814,7 +814,7 @@ describe("runEmbeddedAttemptSettledPhase", () => {
                   operation({
                     execute: async (command, options) => {
                       const selected =
-                        command.type === "database.domain.execute" &&
+                        command.type === "database.domain.publish" &&
                         isRecord(command.input) &&
                         isRecord(command.input.command) &&
                         command.input.command.type === "session.transcript.appendMessage";

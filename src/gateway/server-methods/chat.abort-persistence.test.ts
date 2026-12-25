@@ -14,6 +14,8 @@ import { createCanonicalAgentConfigFixture } from "../../test-utils/config-roste
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import * as sessionUtils from "../session-utils.js";
 import { handleChatAbortRequest } from "./chat-abort-handler.js";
+import { ABORTED_PARTIAL_PERSISTENCE_WARNING } from "./chat-aborted-partial.js";
+import { persistAbortedPartial } from "./chat-transcript-persistence.js";
 import {
   captureAbortedPartial,
   prepareChatAbortSessionSnapshot,
@@ -336,21 +338,51 @@ describe("chat abort transcript persistence", () => {
     ).rejects.toThrow("transcript session changed");
   });
 
+  async function changeRevisionAfterCapture(
+    lifecycleRevision: string | undefined,
+    abortOrigin: "placement-abandon" | "rpc",
+  ) {
+    const { readTranscript, sessionId, writeEntry } = await createTranscriptFixture();
+    await writeEntry({ lifecycleRevision });
+    sessionEntryState.lifecycleRevision = lifecycleRevision;
+    const snapshot = await partialSnapshot({
+      sessionId,
+      runId: `${abortOrigin}-revision`,
+      text: "obsolete partial",
+      abortOrigin,
+    });
+    await writeEntry({ lifecycleRevision: "next-revision" });
+    const before = await readTranscript();
+    return { before, readTranscript, snapshot };
+  }
+
   it.each([undefined, "original-revision"])(
     "rejects placement partials when captured revision %s changes without SID rotation",
     async (lifecycleRevision) => {
-      const { readTranscript, sessionId, writeEntry } = await createTranscriptFixture();
-      await writeEntry({ lifecycleRevision });
-      sessionEntryState.lifecycleRevision = lifecycleRevision;
-      const snapshot = await partialSnapshot({
-        sessionId,
-        runId: "placement-revision",
-        text: "obsolete placement partial",
-        abortOrigin: "placement-abandon",
-      });
-      await writeEntry({ lifecycleRevision: "next-revision" });
-      const before = await readTranscript();
+      const { before, readTranscript, snapshot } = await changeRevisionAfterCapture(
+        lifecycleRevision,
+        "placement-abandon",
+      );
       await expect(persistPartial(snapshot)).rejects.toThrow("session-rebound");
+      expect(await readTranscript()).toEqual(before);
+    },
+  );
+
+  it.each([undefined, "original-revision"])(
+    "rejects a settled RPC partial when revision %s changes under the same session ID",
+    async (lifecycleRevision) => {
+      const { before, readTranscript, snapshot } = await changeRevisionAfterCapture(
+        lifecycleRevision,
+        "rpc",
+      );
+      const warn = vi.fn();
+      const warning = await persistAbortedPartial({
+        context: { logGateway: { warn } },
+        snapshot,
+        producerSettled: true,
+      });
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("session writer claim changed"));
+      expect(warning).toBe(ABORTED_PARTIAL_PERSISTENCE_WARNING);
       expect(await readTranscript()).toEqual(before);
     },
   );

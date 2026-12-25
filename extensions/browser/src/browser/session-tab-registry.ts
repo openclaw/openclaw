@@ -1,4 +1,5 @@
 import {
+  browserLoginForTab,
   captureBrowserSessionTabAuthority,
   isBrowserStateRuntimeCurrent,
   type BrowserSessionTabAuthority,
@@ -48,7 +49,18 @@ function trackedTabIdentity(tab: TrackedTab): string {
     : `volatile:${tab.sessionKey}:${volatileSessionTabTargetKey(tab)}`;
 }
 
+function reservedForLogin(tab: TrackedTab, authority?: BrowserSessionTabAuthority) {
+  const localId =
+    tab.kind === "durable"
+      ? tab.nativeTargetId
+      : tab.route.kind === "browser-control" && !tab.route.baseUrl
+        ? tab.targetId
+        : undefined;
+  return localId && browserLoginForTab(localId, authority?.runtime);
+}
+
 function selectStaleTrackedTabs(params: {
+  authority: BrowserSessionTabAuthority;
   tabs: TrackedTab[];
   now: number;
   idleMs?: number;
@@ -117,21 +129,19 @@ function selectStaleTrackedTabs(params: {
       (left, right) =>
         effectiveLastUsedAt(left) - effectiveLastUsedAt(right) || left.trackedAt - right.trackedAt,
     );
-    if (params.idleMs && params.idleMs > 0) {
-      for (const tab of tabs) {
-        if (params.now - effectiveLastUsedAt(tab) >= params.idleMs) {
-          selected.set(trackedTabIdentity(tab), tab);
-        }
+    const limit = params.maxTabsPerSession;
+    let remaining = tabs.length;
+    for (const tab of tabs) {
+      const idle =
+        params.idleMs &&
+        params.idleMs > 0 &&
+        params.now - effectiveLastUsedAt(tab) >= params.idleMs;
+      if (!idle && !(limit && limit > 0 && remaining > limit)) {
+        break;
       }
-    }
-    const remaining = tabs.filter((tab) => !selected.has(trackedTabIdentity(tab)));
-    if (
-      params.maxTabsPerSession &&
-      params.maxTabsPerSession > 0 &&
-      remaining.length > params.maxTabsPerSession
-    ) {
-      for (const tab of remaining.slice(0, remaining.length - params.maxTabsPerSession)) {
+      if (!reservedForLogin(tab, params.authority)) {
         selected.set(trackedTabIdentity(tab), tab);
+        remaining--;
       }
     }
   }
@@ -280,6 +290,9 @@ async function closeTrackedTabs(
   let closed = 0;
   const now = params.now ?? Date.now();
   for (const tab of tabs) {
+    if (params.cleanupKind === "sweep" && reservedForLogin(tab, params.authority)) {
+      continue;
+    }
     closed +=
       tab.kind === "durable"
         ? await closeDurableTab(tab, params, now, params.cleanupKind)
@@ -393,6 +406,7 @@ export async function sweepTrackedBrowserTabs(
       ? durable.filter((tab) => !tab.dashboard && tab.cleanupKind === "lifecycle")
       : selectStaleTrackedTabs({
           tabs: [...durable, ...volatile],
+          authority: params.authority,
           now,
           idleMs: params.idleMs,
           maxTabsPerSession: params.maxTabsPerSession,

@@ -465,7 +465,7 @@ it("rejects invalid memory numeric options before acquisition", async () => {
 
 async function createWorkspace() {
   const workspaceDir = path.join(workspaceFixtureRoot, `case-${workspaceCaseId++}`);
-  await fs.mkdir(path.join(workspaceDir, "memory", ".dreams"), { recursive: true });
+  await fs.mkdir(path.join(workspaceDir, "memory"), { recursive: true });
   return workspaceDir;
 }
 
