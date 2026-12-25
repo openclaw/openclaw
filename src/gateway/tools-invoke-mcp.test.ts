@@ -4,6 +4,7 @@ import type { AnyAgentTool } from "../agents/tools/common.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import type { SessionToolOverrides } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import * as logger from "../logger.js";
 import { createPluginToolAllowlist } from "../plugins/tool-grant-allowlist.js";
 import { setPluginToolMeta } from "../plugins/tool-metadata.js";
 import { resolveGatewayScopedTools } from "./tool-resolution.js";
@@ -282,6 +283,22 @@ describe("tools.invoke configured MCP tools", () => {
         expect.objectContaining({ sessionId: acquisition.sessionId }),
       );
       expect(runtime.disposeMaterialized).toHaveBeenCalledOnce();
+    });
+  });
+
+  it("identifies the failing MCP server and tool only in the Gateway warning", async () => {
+    await withToolsInvokeTestState({ label: "mcp-invoke-failure" }, async () => {
+      using warn = vi.spyOn(logger, "logWarn").mockImplementation(() => {});
+      runtime.mcpExecute.mockRejectedValueOnce(new Error("missing required resultType"));
+
+      expect(await invoke("granola__list_meetings")).toMatchObject({
+        ok: false,
+        status: 500,
+        error: { type: "tool_error", message: "tool execution failed" },
+      });
+      expect(warn).toHaveBeenCalledWith(
+        'tools-invoke: tool execution failed (MCP server "granola", tool "list_meetings"): Error: missing required resultType',
+      );
     });
   });
 
