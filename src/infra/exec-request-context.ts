@@ -252,8 +252,10 @@ export function captureExecRequestCustodySelection(
     ) === true;
 }
 
+export type ExecRequestSelection = ExecRequestIdentity & { includeUnboundActions?: boolean };
+
 export function activeExecRequestOwners(
-  target: ExecRequestIdentity,
+  target: ExecRequestSelection,
   accept: (identity: ExecRequestIdentity) => boolean,
 ): ExecRequestOwner[] {
   return Array.from(
@@ -261,7 +263,14 @@ export function activeExecRequestOwners(
       [...state.turns].flatMap(({ identity, owners }) => {
         const active =
           (target.runId === undefined || identity.runId === target.runId) &&
-          matchesExecRequestSession(identity, target);
+          matchesExecRequestSession(
+            identity,
+            target.includeUnboundActions &&
+              identity.sessionAction &&
+              identity.sessionId === undefined
+              ? { ...target, sessionId: undefined }
+              : target,
+          );
         const hasBoundActor = Boolean(
           identity.ownerConnId?.trim() || identity.ownerDeviceId?.trim(),
         );

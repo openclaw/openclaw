@@ -6,6 +6,7 @@ import {
   readExecRequestOwners,
   type ExecRequestIdentity,
   type ExecRequestOwner,
+  type ExecRequestSelection,
 } from "../infra/exec-request-context.js";
 import {
   consumeSelectedSystemEventEntries,
@@ -265,7 +266,7 @@ export async function stopSessionExecProcesses(
 }
 
 function collectExecRequestOwners(
-  target: ExecRequestIdentity,
+  target: ExecRequestSelection,
   accept: (identity: ExecRequestIdentity) => boolean = () => true,
   options?: { includeIndependentServices?: boolean },
 ) {
@@ -323,7 +324,7 @@ export function captureExecRequestPresence() {
 }
 
 export function captureExecRequestCancellation(
-  target: ExecRequestIdentity,
+  target: ExecRequestSelection,
   accept?: (identity: ExecRequestIdentity) => boolean,
   options?: { includeIndependentServices?: boolean },
 ) {

@@ -89,19 +89,16 @@ export function prepareChatSessionAbort(
     (params.includeProtectedRuns === true ||
       (identity.controlUiVisible !== false &&
         !(params.preserveSideRuns && identity.turnKind === "btw")));
-  const includesUnboundActions =
-    params.stopSource === "client-session" || params.stopSource === "channel-user";
   const commands = captureExecRequestCancellation(
     {
       sessionKey: params.sessionKey,
-      sessionId: params.requiredSessionId,
+      sessionId: params.requiredSessionId ?? params.sessionId,
+      includeUnboundActions:
+        params.requiredSessionId === undefined &&
+        (params.stopSource === "client-session" || params.stopSource === "channel-user"),
       agentId: params.agentId,
     },
-    (identity) =>
-      (identity.sessionId !== undefined ||
-        params.sessionId === undefined ||
-        (includesUnboundActions && identity.sessionAction === true)) &&
-      acceptsRequest(identity),
+    acceptsRequest,
   );
   const waitingTurns = captureWaitingRestartTurns(
     {
