@@ -352,6 +352,15 @@ export async function finalizeSessionEntryMaintenancePlansAfterWriterReleaseBest
     ),
   };
   const entryRemovals = plans.flatMap((plan) => plan.entryRemovals);
+  const countRemoval = (reason: (typeof entryRemovals)[number]["maintenanceReason"]) => {
+    if (reason === "model-run-pruned") {
+      committedCounts.modelRunPruned += 1;
+    } else if (reason === "pruned") {
+      committedCounts.pruned += 1;
+    } else if (reason === "capped") {
+      committedCounts.capped += 1;
+    }
+  };
   let failure: Error | undefined;
   let archivePublicationError: Error | undefined;
   const finish = (
@@ -428,7 +437,7 @@ export async function finalizeSessionEntryMaintenancePlansAfterWriterReleaseBest
         const entries = entryRemovals.flatMap(({ expectedEntry, sessionKey }) =>
           expectedEntry ? [{ sessionKey, entry: expectedEntry }] : [],
         );
-        const removed = await withSqliteSessionDeletions(
+        await withSqliteSessionDeletions(
           { ...scope, agentId: memory.agentId, path: memory.path },
           entries,
           async (assertDeletionCurrent, capture) => {
@@ -478,22 +487,15 @@ export async function finalizeSessionEntryMaintenancePlansAfterWriterReleaseBest
               },
             );
             const result = readSessionActorStorageResult(outcome);
-            return new Set(result.removedSessionKeys);
+            const removed = new Set(result.removedSessionKeys);
+            for (const removal of entryRemovals) {
+              if (removed.has(removal.sessionKey)) {
+                countRemoval(removal.maintenanceReason);
+              }
+            }
           },
           { memory: owner },
         );
-        for (const removal of entryRemovals) {
-          if (!removed.has(removal.sessionKey)) {
-            continue;
-          }
-          if (removal.maintenanceReason === "model-run-pruned") {
-            committedCounts.modelRunPruned += 1;
-          } else if (removal.maintenanceReason === "pruned") {
-            committedCounts.pruned += 1;
-          } else if (removal.maintenanceReason === "capped") {
-            committedCounts.capped += 1;
-          }
-        }
       } finally {
         await actor.release();
       }
@@ -601,19 +603,13 @@ export async function finalizeSessionEntryMaintenancePlansAfterWriterReleaseBest
           changedEntryRemovals = removalOutcomes.flatMap(({ sessionKey }, index) =>
             committedIndices.has(index) ? [] : [sessionKey],
           );
-          const committedEntryRemovals = result.value.committedEntryIndices.map((index) =>
-            expectDefined(removalOutcomes[index], "Missing committed maintenance entry"),
-          );
-          deletedEntries +=
-            batch.workItems - (batch.entryRemovals.length - committedEntryRemovals.length);
-          for (const removal of committedEntryRemovals) {
-            if (removal.maintenanceReason === "model-run-pruned") {
-              committedCounts.modelRunPruned += 1;
-            } else if (removal.maintenanceReason === "pruned") {
-              committedCounts.pruned += 1;
-            } else if (removal.maintenanceReason === "capped") {
-              committedCounts.capped += 1;
-            }
+          deletedEntries += batch.workItems - changedEntryRemovals.length;
+          for (const index of result.value.committedEntryIndices) {
+            const removal = expectDefined(
+              removalOutcomes[index],
+              "Missing committed maintenance entry",
+            );
+            countRemoval(removal.maintenanceReason);
           }
           return result.value.archivedTranscripts;
         },
