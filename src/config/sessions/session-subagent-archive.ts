@@ -10,6 +10,7 @@ import {
   readSessionEntrySummariesInWorker,
   withSessionStoreReaderInWorker,
 } from "./session-entry-read-runtime.js";
+import { SqliteSessionMutationConflictError } from "./session-mutation-conflict-error.js";
 import { resolveSessionMaintenancePreserveKeys } from "./store-maintenance-preserve-snapshot.js";
 import { prepareSessionMaintenancePreservation } from "./store-maintenance-preserve.js";
 import { shouldPreserveMaintenanceEntry } from "./store-maintenance.js";
@@ -115,6 +116,14 @@ async function archiveSubagentEntries(scope: ArchiveScope, children: readonly Ar
   }
 }
 
+export function isSubagentArchiveProtectionConflict(error: unknown): boolean {
+  return (
+    error instanceof SqliteSessionMutationConflictError &&
+    (error.operationLabel === "personal session pins changed" ||
+      error.operationLabel === "unfinished GitHub publications changed")
+  );
+}
+
 export async function archiveSubagentDescendants(params: {
   cfg: OpenClawConfig;
   root: { agentId: string; sessionKey: string };
@@ -150,7 +159,15 @@ export async function archiveSubagentDescendants(params: {
         }
       }
       for (let start = 0; start < active.length; start += ARCHIVE_PAGE_SIZE) {
-        await archiveSubagentEntries(store, active.slice(start, start + ARCHIVE_PAGE_SIZE));
+        const page = active.slice(start, start + ARCHIVE_PAGE_SIZE);
+        try {
+          await archiveSubagentEntries(store, page);
+        } catch (error) {
+          if (!isSubagentArchiveProtectionConflict(error)) {
+            throw error;
+          }
+          await archiveSubagentEntries(store, page);
+        }
       }
     }
   }

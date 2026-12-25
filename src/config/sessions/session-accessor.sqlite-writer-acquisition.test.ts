@@ -8,11 +8,15 @@ import {
   openOpenClawAgentDatabase,
 } from "../../state/openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
+import { runOpenClawAgentWriteAdmission } from "../../state/openclaw-agent-write-admission.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
-import { applySessionEntryCanonicalReplacements } from "./session-accessor.sqlite-replacement-projection.js";
+import {
+  applySessionEntryCanonicalReplacements,
+  settleSessionEntryExactReplacements,
+} from "./session-accessor.sqlite-replacement-projection.js";
 import { withSessionEntryWorker } from "./session-accessor.sqlite-replacement-worker.js";
 import { resolveSqliteScope, toDatabaseOptions } from "./session-accessor.sqlite-scope.js";
 
@@ -21,6 +25,35 @@ const it = baseIt.extend<{ state: OpenClawTestState }>({
     async ({ task: _task }, use) => withOpenClawTestState({ scenario: "minimal" }, use),
     { auto: true },
   ],
+});
+
+it("cancels exact settlement before reading rows from a queued writer", async ({ state }) => {
+  const storePath = state.statePath("cancelled.sqlite");
+  const database = openOpenClawAgentDatabase({ agentId: "main", path: storePath, env: state.env });
+  const entered = createDeferred();
+  const release = createDeferred();
+  const hold = runOpenClawAgentWriteAdmission(database, async () => {
+    entered.resolve();
+    await release.promise;
+  });
+  await entered.promise;
+  const controller = new AbortController();
+  const update = vi.fn(() => []);
+  const reason = new Error("archive cancelled");
+  const pending = settleSessionEntryExactReplacements({
+    agentId: "main",
+    storePath,
+    env: state.env,
+    signal: controller.signal,
+    sessionKeys: ["agent:main:subagent:cancelled"],
+    assertCommitAllowed: () => controller.signal.throwIfAborted(),
+    update,
+  });
+  controller.abort(reason);
+  release.resolve();
+  await hold;
+  await expect(pending).rejects.toBe(reason);
+  expect(update).not.toHaveBeenCalled();
 });
 
 it("does not recapture synchronous filesystem identity during a public replacement", async ({
