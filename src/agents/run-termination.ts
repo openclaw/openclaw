@@ -92,16 +92,15 @@ export function readAgentRunAbortCause(reason: unknown): ChatAbortDiagnosticReas
   return isSignalTimeoutReason(reason) ? "timeout" : "external_signal";
 }
 
-/** These clear a chat's queue, but nobody stopped the results that wait in it. */
-const QUEUE_CLEARS_WITHOUT_STOP: readonly ChatAbortDiagnosticReason[] = [
+const QUEUE_CLEARS_WITHOUT_STOP: ReadonlySet<ChatAbortDiagnosticReason> = new Set([
   "reset",
   "provider-review",
   "placement-move",
   "interrupt",
-];
+]);
 
 export function isQueueClearedWithoutStop(reason: unknown): boolean {
-  return QUEUE_CLEARS_WITHOUT_STOP.includes(readAgentRunAbortCause(reason));
+  return QUEUE_CLEARS_WITHOUT_STOP.has(readAgentRunAbortCause(reason));
 }
 
 export function createAgentRunToolAbortError(reason: unknown): Error {

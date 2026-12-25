@@ -220,7 +220,6 @@ export function enqueueSessionEventForHost(
   let operation: ReplyOperation | undefined;
   let inputRecorder: UserTurnTranscriptRecorder | undefined;
   let queuedInputSignal: AbortSignal | undefined;
-  // The wake loop tries a stored result again, unless a saved reset has closed it by then.
   const staysOwed = () =>
     options.execResultStored === true &&
     !operation &&
@@ -456,7 +455,6 @@ export function enqueueSessionEventForHost(
         if (staysOwed()) {
           await leaveOwed(inputRecorder);
         }
-        // Stop clears the queue before it reaches the request that owns the result.
         const stopped = [signal, operation ? undefined : queuedInputSignal].find(
           (candidate) => candidate?.aborted,
         );

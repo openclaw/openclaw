@@ -76,7 +76,6 @@ export function resolvePendingInputEndCause(
   return reason === "restart" ? "restart-unrecoverable" : defaultEndCause;
 }
 
-/** Why a stopped command result ends. Without a known reason it counts as a person's Stop. */
 export function resolveStoppedResultEndCause(reason: unknown): "revoked" | "user-stop" | undefined {
   const cause = readAgentRunAbortCause(reason);
   if (cause === "restart") {
