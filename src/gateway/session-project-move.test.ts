@@ -12,8 +12,11 @@ import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-co
 import { createSessionProjectTool } from "../agents/tools/session-project-tool.js";
 import { requireGit } from "../agents/worktrees/git.js";
 import { ManagedWorktreeService, managedWorktrees } from "../agents/worktrees/service.js";
+import { buildInboundMediaNoteProjection } from "../auto-reply/media-note.js";
 import { createTestReplyOperation } from "../auto-reply/reply/reply-run-registry.test-helpers.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
+import { stageSandboxMedia } from "../auto-reply/reply/stage-sandbox-media.js";
+import type { RuntimeMsgContext, TemplateContext } from "../auto-reply/templating.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import {
@@ -22,6 +25,7 @@ import {
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolveInboundMediaReference } from "../media/media-reference.js";
 import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { registerProjectRegistry } from "../projects/project-registry.js";
 import { withSessionControllerOwner } from "../sessions/session-controller.context.js";
@@ -30,11 +34,35 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
+import {
+  attachmentParams,
+  prepareAttachmentFixture,
+} from "./server-methods/chat-send-attachments.test-support.js";
 import { withOperatorToolGatewayAuthority } from "./server-plugin-in-process-dispatch.js";
 import { moveSessionIntoProject } from "./session-project-move.js";
 import { listCarryCheckouts, type CarrySource } from "./session-workspace-carry.js";
 
 const commit = ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit"];
+
+async function stageUploadFixture(
+  cfg: OpenClawConfig,
+  target: { agentId: string; sessionKey: string; workspaceDir: string },
+  idempotencyKey: string,
+  files: readonly [name: string, content: string][],
+) {
+  const owner = { agentId: target.agentId, sessionKey: target.sessionKey };
+  const attachments = files.flatMap(
+    ([name, content]) => attachmentParams(idempotencyKey, name, content, owner).attachments,
+  );
+  const { result } = await prepareAttachmentFixture({
+    params: { ...attachmentParams(idempotencyKey, "x", "", owner), attachments },
+    session: { cfg },
+  });
+  assert(result.ok);
+  const ctx: RuntimeMsgContext = { media: result.value.mediaPathOffloads };
+  await stageSandboxMedia({ ctx, sessionCtx: ctx as TemplateContext, cfg, ...target });
+  return buildInboundMediaNoteProjection(ctx).media;
+}
 
 it.each([
   [{ session: { mainKey: "home" } }, "agent:qa:home"],
@@ -403,3 +431,110 @@ it.each([
     });
   },
 );
+
+it("re-stages host attachments to the moved worktree and preserves status=moved when an attachment expires", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const cfg: OpenClawConfig = {
+      agents: { entries: { main: { workspace: state.workspaceDir } } },
+      tools: { fs: { workspaceOnly: true } },
+    };
+    setRuntimeConfigSnapshot(cfg);
+    const repoRoot = path.join(state.root, "host-project");
+    await fs.mkdir(repoRoot);
+    await requireGit(repoRoot, ["init", "-b", "main"]);
+    await requireGit(repoRoot, [...commit, "--allow-empty", "-m", "Project base"]);
+    const project = await registerProjectRegistry({ path: repoRoot, name: "host-project" });
+    const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
+
+    const runHostMove = async (
+      name: string,
+      files: [string, string][] = [["note.txt", `HOST_${name}`]],
+      beforeMove?: (inputs: Awaited<ReturnType<typeof stageUploadFixture>>) => Promise<void>,
+    ) => {
+      const target = {
+        agentId: "main",
+        sessionKey: `agent:main:chat:${name}`,
+        storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+      };
+      await upsertSessionEntryCore(target, {
+        sessionId: name,
+        updatedAt: 1,
+        sessionRoot: state.workspaceDir,
+      });
+      const manager = await SessionManager.openAsync(
+        { ...target, sessionId: name },
+        state.workspaceDir,
+      );
+      await manager.appendMessageAsync(makeUserMessage("Move with attachment", 1));
+      const inputs = await stageUploadFixture(
+        cfg,
+        { ...target, workspaceDir: state.workspaceDir },
+        name,
+        files,
+      );
+      await beforeMove?.(inputs);
+      return {
+        target,
+        moved: await moveSessionIntoProject({
+          context,
+          session: target,
+          inputs,
+          carrySource: { kind: "host", workspaceDir: state.workspaceDir },
+          projectId: project.id,
+          requester: { kind: "operator", scopes: ["operator.admin"] },
+          assertCurrent() {},
+        }),
+      };
+    };
+
+    const { target, moved } = await runHostMove("host-ok");
+    const worktree = await managedWorktrees.findLiveByOwner("session", target.sessionKey);
+    assert(worktree);
+    const [staged] = moved.attachments ?? [];
+    assert(staged);
+    expect(moved.status).toBe("moved");
+    expect(staged.path.startsWith(worktree.path)).toBe(true);
+    expect(await fs.readFile(staged.path, "utf8")).toBe("HOST_host-ok");
+
+    const expired = await runHostMove("host-expired", undefined, async (inputs) => {
+      const ref = await resolveInboundMediaReference(inputs[0]?.url ?? "");
+      assert(ref);
+      await fs.unlink(ref.physicalPath);
+    });
+    expect(expired.moved).toMatchObject({
+      status: "moved",
+      projectId: project.id,
+      attachmentError: expect.stringContaining("Attach any missing files again"),
+    });
+    expect(expired.moved.attachments).toBeUndefined();
+
+    const mixed = await runHostMove(
+      "host-mixed",
+      [
+        ["report.txt", "VALID_REPORT"],
+        ["notes.txt", "EXPIRED_NOTES"],
+      ],
+      async (inputs) => {
+        const ref = await resolveInboundMediaReference(inputs[1]?.url ?? "");
+        assert(ref);
+        await fs.unlink(ref.physicalPath);
+      },
+    );
+    const mixedWorktree = await managedWorktrees.findLiveByOwner(
+      "session",
+      mixed.target.sessionKey,
+    );
+    assert(mixedWorktree);
+    expect(mixed.moved).toMatchObject({
+      status: "moved",
+      projectId: project.id,
+      attachmentError: expect.stringContaining("Attach any missing files again"),
+    });
+    expect(mixed.moved.attachments).toHaveLength(1);
+    const [kept] = mixed.moved.attachments ?? [];
+    assert(kept);
+    expect(kept.fileName).toBe("report.txt");
+    expect(kept.path.startsWith(mixedWorktree.path)).toBe(true);
+    expect(await fs.readFile(kept.path, "utf8")).toBe("VALID_REPORT");
+  });
+});

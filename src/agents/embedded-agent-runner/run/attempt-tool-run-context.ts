@@ -21,6 +21,7 @@ type AttemptToolRunFacts = Pick<
   | "toolBindings"
   | "chatType"
   | "agentAccountId"
+  | "media"
   | "messageTo"
   | "messageThreadId"
   | "chatId"
@@ -67,6 +68,7 @@ export function buildEmbeddedAttemptToolRunContext(
     forceMessageTool?: boolean;
     swarmCollector?: boolean;
     swarmOutputSchema?: Record<string, unknown>;
+    inputAttachmentMedia?: RunEmbeddedAgentParams["media"];
     conversationToolPolicy?: GroupToolPolicyConfig;
     trace?: DiagnosticTraceContext;
     currentInboundAudio?: boolean;
@@ -138,6 +140,7 @@ export function buildEmbeddedAttemptToolRunContext(
     memoryFlushTools: params.memoryFlushTools,
     swarmCollector: params.swarmCollector,
     swarmOutputSchema: params.swarmOutputSchema,
+    projectMoveMedia: params.inputAttachmentMedia ?? params.media,
     currentInboundAudio,
     hasCurrentInboundAudio: () =>
       currentInboundAudio === true || replyOperation?.acceptedSteeredInboundAudio === true,

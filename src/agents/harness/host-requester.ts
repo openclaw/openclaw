@@ -41,6 +41,7 @@ export function captureHarnessToolConstructionFacts(attempt: Partial<EmbeddedRun
     skipPreparedUserTurnMessage: attempt.skipPreparedUserTurnMessage,
     githubPublicationAvailable: attempt.githubPublicationAvailable,
     sessionProjectMoveEligible: attempt.sessionProjectMoveEligible,
+    projectMoveMedia: attempt.inputAttachmentMedia ?? attempt.media,
     recordedInputProvenance: attempt.inputProvenance
       ? undefined
       : readCurrentUserInputProvenance(attempt, attempt.skipPreparedUserTurnMessage),
