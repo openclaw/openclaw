@@ -307,6 +307,26 @@ suite.define(() => {
     );
   });
 
+  it("keeps both texts when an older history entry restores a different draft", async () => {
+    await suite.withPage({ viewport }, async ({ page }) => {
+      await bootGateway(page, []);
+      const chatUrl = controlUiSessionUrl(suite.server.baseUrl, sessionKey);
+      const composer = page.locator(".agent-chat__composer-combobox textarea");
+      await page.goto(chatUrl);
+      await composer.fill("Buy oat milk and eggs");
+      await expect.poll(() => storedDrafts(page)).toContain("Buy oat milk and eggs");
+      await page.goto(`${suite.server.baseUrl}favicon.svg`);
+      await page.goto(chatUrl);
+      await expect.poll(() => composer.inputValue()).toBe("Buy oat milk and eggs");
+      await composer.fill("Buy oat milk");
+      await expect.poll(() => storedDrafts(page)).not.toContain("Buy oat milk and eggs");
+
+      await page.goBack();
+      await page.goBack({ waitUntil: "domcontentloaded" });
+      await expect.poll(() => composer.inputValue()).toBe("Buy oat milk\nBuy oat milk and eggs");
+    });
+  });
+
   it("keeps each split pane's draft in its own chat when the browser restores the page", async () => {
     await suite.withPage({ viewport: { width: 1600, height: 900 } }, async ({ page }) => {
       const rows = ["alpha", "beta"].map((name, index) =>
