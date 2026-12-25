@@ -69,6 +69,9 @@ type WorkspaceConflictReport = Required<WorkerWorkspaceResultConflict> & {
   summary: string;
 };
 
+const OUTDATED_WORKSPACE_NOTE =
+  "OpenClaw could not sync this workspace with the Gateway before this turn. Files added or changed on the Gateway since the last sync may be missing or outdated here. If the user refers to such a file, tell them.";
+
 function workspaceError(error: unknown): string {
   const message = redactSensitiveText(formatErrorMessage(error), { mode: "tools" })
     .replace(/\s+/gu, " ")
@@ -115,9 +118,9 @@ export async function recoverWorkspaceBeforeTurn(params: {
   workspaceOperations: WorkerWorkspaceOperationCoordinator;
   workspace: WorkerSessionWorkspace;
   signal?: AbortSignal;
-}): Promise<void> {
+}): Promise<string | undefined> {
   if (params.workspace.kind !== "local") {
-    return;
+    return undefined;
   }
   const assertCurrent = () => {
     params.signal?.throwIfAborted();
@@ -140,6 +143,7 @@ export async function recoverWorkspaceBeforeTurn(params: {
       transcriptTarget: resolveWorkerTurnTranscriptTarget(params.turn),
       beforeTurn: true,
     });
+    return undefined;
   } catch (error) {
     const disconnected = collectNestedErrorCandidates(error).some(
       (cause) => cause instanceof WorkerTunnelOwnerDisconnectedError,
@@ -161,7 +165,7 @@ export async function recoverWorkspaceBeforeTurn(params: {
         )
       ) {
         await params.placements.abandonWorkspaceResult(pending, assertCurrent);
-        return;
+        return OUTDATED_WORKSPACE_NOTE;
       }
     }
     if (params.placements.validateWorkspaceResultClaim(params.turnClaim)) {
@@ -466,7 +470,11 @@ export async function executeRemoteExecTurn(params: {
     timeoutMs: params.turn.timeoutMs,
   });
   params.assertRunCurrent?.();
-  await recoverWorkspaceBeforeTurn({ ...params, tunnel, signal: params.turn.abortSignal });
+  const outdatedNote = await recoverWorkspaceBeforeTurn({
+    ...params,
+    tunnel,
+    signal: params.turn.abortSignal,
+  });
   params.assertRunCurrent?.();
   const transcriptTarget = resolveWorkerTurnTranscriptTarget(params.turn);
   const attachmentNote = await prepareWorkerTurnAttachments({
@@ -521,9 +529,10 @@ export async function executeRemoteExecTurn(params: {
         containedToolNames: computer ? ["computer"] : [],
       },
     );
-    if (attachmentNote) {
+    const notes = [outdatedNote, attachmentNote].filter(Boolean);
+    if (notes.length > 0) {
       params.turn.transcriptPrompt ??= originalPrompt;
-      params.turn.prompt = `${originalPrompt}\n\n${attachmentNote}`;
+      params.turn.prompt = [originalPrompt, ...notes].join("\n\n");
     }
     const childPlacement = params.childPlacement;
     const inheritedChildPlacement = childPlacement && {

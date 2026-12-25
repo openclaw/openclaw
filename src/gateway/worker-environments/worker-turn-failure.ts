@@ -13,7 +13,10 @@ import { matchesWorkerPlacementTarget } from "./placement-target.js";
 import { findPendingWorkerWorkspaceResult } from "./placement-workspace-result.js";
 import type { WorkerWorkspacePendingResult } from "./placement-workspace-result.types.js";
 import type { WorkerEnvironmentService } from "./service.js";
-import { holdsUnsavedDeviceWorkspace } from "./unsaved-workspace-retention.js";
+import {
+  holdsUnsavedDeviceWorkspace,
+  isPairedDeviceEnvironment,
+} from "./unsaved-workspace-retention.js";
 import { boundedWorkerError } from "./worker-error.js";
 import { releaseClaimIfOwned, type WorkerTurnAdmissionOptions } from "./worker-turn-admission.js";
 import { AcceptedWorkspacePublicationIndeterminateError } from "./workspace-accepted-publication.js";
@@ -61,14 +64,15 @@ async function releaseFailedWorkspaceSave(
   pending: WorkerWorkspacePendingResult,
   error: unknown,
 ): Promise<void> {
-  if (
-    holdsUnsavedDeviceWorkspace(
-      options.environments.get(placement.environmentId),
-      placement,
-      pending,
-    )
-  ) {
+  const environment = options.environments.get(placement.environmentId);
+  if (holdsUnsavedDeviceWorkspace(environment, placement, pending)) {
     await options.placements.cancelWorkspaceResultAndReleaseTurn(claim, { reason: "save-failed" });
+  } else if (
+    isPairedDeviceEnvironment(environment) &&
+    pending.stagedResultRef !== null &&
+    pending.workspaceAcceptedAtMs === null
+  ) {
+    await options.placements.handoffWorkspaceResultRecovery(claim);
   } else {
     await options.placements.failWorkspaceResultAndReleaseTurn(pending, error);
   }

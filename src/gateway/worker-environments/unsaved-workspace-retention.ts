@@ -60,7 +60,10 @@ export function holdsUnsavedDeviceWorkspace(
 ): boolean {
   return (
     placement.workspaceBaseManifestRef !== DEVICE_FOLDER_MANIFEST_REF &&
-    (!pending || (pending.workspaceAcceptedAtMs === null && !pending.repositoryDiskAuthority)) &&
+    (!pending ||
+      (pending.workspaceAcceptedAtMs === null &&
+        pending.stagedResultRef === null &&
+        !pending.repositoryDiskAuthority)) &&
     isPairedDeviceEnvironment(environment) &&
     isExactAttachedEnvironment(environment, placement)
   );

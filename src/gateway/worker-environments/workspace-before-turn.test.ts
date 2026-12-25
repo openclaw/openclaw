@@ -1,12 +1,14 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, assert, beforeEach, expect, it } from "vitest";
 import { requireGit } from "../../agents/worktrees/git.js";
+import { reportPendingWorkspaceResultFailure } from "./placement-dispatch-failure.js";
 import type { WorkerSessionTurnClaim } from "./placement-record.js";
 import {
   WorkerTunnelOwnerDisconnectedError,
   type WorkerWorkspaceTunnelHandle,
 } from "./tunnel-contract.js";
+import { prepareWorkerTurnFailure } from "./worker-turn-failure.js";
 import {
   cleanupWorkerTurnLauncherTest,
   ENVIRONMENT_ID,
@@ -19,6 +21,7 @@ import {
   sessionTarget,
   setupWorkerTurnLauncherTest,
   turn,
+  unusedEnvironments,
 } from "./worker-turn-launcher.test-support.js";
 import { withWorkerTurnTranscriptDatabase } from "./worker-turn-transcript-target.js";
 import { prepareLocalWorkspaceReconciliation } from "./workspace-local-reconciliation.js";
@@ -64,6 +67,7 @@ async function fixture(
   const base = await capture(local);
   const manifests = new Map([[base.manifestRef, base.manifest]]);
   let failPublication = false;
+  let failAfterPublication = false;
   const tunnel: WorkerWorkspaceTunnelHandle = {
     environmentId: ENVIRONMENT_ID,
     ownerEpoch: OWNER_EPOCH,
@@ -102,6 +106,9 @@ async function fixture(
         currentManifestRef: current.manifestRef,
         manifestRef: () => remoteRef,
         verifyStable: async () => {
+          if (failAfterPublication && remoteRef !== current.manifestRef) {
+            throw new Error("fixture device check failed");
+          }
           expect((await capture(remote)).manifestRef).toBe(remoteRef);
         },
         publishAcceptedManifest: async (accepted) => {
@@ -170,6 +177,9 @@ async function fixture(
     execute,
     interruptPublication() {
       failPublication = true;
+    },
+    interruptFinalCheck() {
+      failAfterPublication = true;
     },
     async stage() {
       await fs.mkdir(path.join(local, "incoming"));
@@ -247,6 +257,55 @@ it("retains recovery custody when input publication fails before execution", asy
   });
 });
 
+it("keeps a conflicting device edit recoverable when the check after the save fails", async () => {
+  const f = await fixture(undefined, "remote-exec");
+  await fs.writeFile(path.join(f.local, "prior.txt"), "Gateway edit\n");
+  await fs.writeFile(path.join(f.remote, "prior.txt"), "device edit\n");
+  const claim = await f.claim("late-failure");
+  f.interruptFinalCheck();
+  const error: unknown = await f.execute(claim, false).catch((caught: unknown) => caught);
+  expect(error).toMatchObject({ message: expect.stringContaining("fixture device check failed") });
+  expect(await fs.readFile(path.join(f.remote, "prior.txt"), "utf8")).toBe("Gateway edit\n");
+  const placement = placements.get(SESSION_ID);
+  assert(placement?.state === "active");
+  const environments = { ...unusedEnvironments(), get: pairedDeviceEnvironment };
+
+  await expect(
+    prepareWorkerTurnFailure(
+      {
+        placements,
+        environments,
+        reconcileActivePlacement: async () => {},
+        waitForAdmissionNode: async () => {},
+      },
+      placement,
+      { ...claim, sessionKey: placement.sessionKey, agentId: placement.agentId },
+      error,
+      () => {},
+      undefined,
+    ),
+  ).rejects.toBe(error);
+  const [pending] = await placements.listPendingWorkspaceResultsAsync();
+  assert(pending?.stagedResultRef);
+  await reportPendingWorkspaceResultFailure({
+    placements,
+    environments,
+    pending,
+    recovery: { reportFailure: async () => {}, assertCurrent: () => {} },
+    error,
+  });
+
+  expect(await placements.listPendingWorkspaceResultsAsync()).toMatchObject([
+    { stagedResultRef: pending.stagedResultRef, recoveryRequestedAtMs: expect.any(Number) },
+  ]);
+  await withStagedWorkerWorkspaceResult(
+    { root: f.local, stagedResultRef: pending.stagedResultRef },
+    async ({ stagingRoot }) => {
+      expect(await fs.readFile(path.join(stagingRoot, "prior.txt"), "utf8")).toBe("device edit\n");
+    },
+  );
+});
+
 it("reports an input refresh failure without claiming the turn ran", async () => {
   const f = await fixture(
     new Error("Workspace Git inspection is unavailable; update and reconnect the node host"),
@@ -265,7 +324,7 @@ it("reports an input refresh failure without claiming the turn ran", async () =>
 it("starts a device turn while the previous files still cannot be saved", async () => {
   const f = await fixture(new Error("permission denied, open 'private.txt'"), "remote-exec");
   const claim = await f.claim("repair-turn");
-  await expect(f.execute(claim, true)).resolves.toBeUndefined();
+  await expect(f.execute(claim, true)).resolves.toContain("may be missing or outdated here");
   expect(placements.validateTurnClaim(claim)).toBe(true);
   expect(await placements.listPendingWorkspaceResultsAsync()).toEqual([]);
 });
