@@ -781,8 +781,7 @@ describe("RealtimeCallHandler path routing", () => {
         providerCallId: "CA-echo-transcript",
         handlesProviderBargeIn: source === "provider",
       });
-      vi.useFakeTimers({ toFake: ["Date"] });
-      const startedAt = Date.now();
+      vi.useFakeTimers({ toFake: ["Date", "performance"] });
       const words = "Hello, how can I help you today?";
       callbacks.onTranscript?.("assistant", words, true);
       callbacks.onAudio(Buffer.alloc(160, 0x80));
@@ -794,10 +793,10 @@ describe("RealtimeCallHandler path routing", () => {
       expect(transcripts(processEvent)).toEqual([]);
 
       callbacks.onEvent?.({ direction: "server", type: "response.done" });
-      vi.setSystemTime(startedAt + 100);
+      vi.advanceTimersByTime(100);
       callbacks.onTranscript?.("user", words, true);
       expect(transcripts(processEvent)).toEqual([]);
-      vi.setSystemTime(startedAt + 421);
+      vi.advanceTimersByTime(321);
       callbacks.onTranscript?.("user", "A real question after playback", true);
       expect(transcripts(processEvent)).toEqual(["A real question after playback"]);
 

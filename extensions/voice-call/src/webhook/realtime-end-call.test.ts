@@ -53,6 +53,34 @@ describe("realtime end-call playback drain", () => {
     await expect(completion).resolves.toBe("played");
   });
 
+  it("does not stretch the wait when the system clock steps back during the farewell", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
+    const pacer = new RealtimeAudioPacer({
+      serializer: {
+        serializeMedia: () => "media",
+        serializeMark: (name) => `mark:${name}`,
+        serializeClear: () => "clear",
+      },
+      send: () => true,
+    });
+    const drain = createRealtimeEndCallDrain({
+      getEstimatedCarrierBufferedMs: () => pacer.getEstimatedCarrierBufferedMs(),
+      pendingMarkAcks: new Map(),
+      sendMark: (name, onSent) => pacer.sendMark(name, onSent),
+    });
+
+    pacer.sendAudio(Buffer.alloc(160 * 50, 0x7f));
+    const completed = vi.fn();
+    void drain.drainPlaybackBeforeEndCall().then(completed);
+    await vi.advanceTimersByTimeAsync(500);
+    vi.setSystemTime(Date.now() - 1_800);
+
+    await vi.advanceTimersByTimeAsync(2_400);
+    expect(completed).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(completed).toHaveBeenCalledWith("unconfirmed");
+  });
+
   it("reports an unconfirmed farewell when its mark cannot be sent", async () => {
     const drain = createRealtimeEndCallDrain({
       getEstimatedCarrierBufferedMs: () => 0,
