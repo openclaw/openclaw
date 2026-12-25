@@ -852,7 +852,6 @@ export async function hydrateChatHistory(
       ...(hasActiveLeafEntryId ? { activeLeafEntryId: nextDisplayedLeafEntryId } : {}),
     });
     state.chatSubmissions?.observeInitialSession(sessionKey, client, nextSessionId);
-    const visible = held?.visibility() ?? isVisibleChatHistoryMessage;
     const resetRunId = retriedRunId ?? turn?.runId;
     const displayed = resetRunId && resetBoundary && completedReply(previousMessages, resetRunId);
     const adoptsFinal =
@@ -877,12 +876,9 @@ export async function hydrateChatHistory(
         type: "snapshotLoaded",
         messages: authoritativeMessages,
         options: {
-          shouldIncludeMessage: displayed
-            ? (message) =>
-                message === displayed
-                  ? !adoptsFinal && isVisibleChatHistoryMessage(message)
-                  : visible(message)
-            : visible,
+          shouldIncludeMessage:
+            held?.prepareSnapshot(resetRunId, displayed, Boolean(adoptsFinal)) ??
+            isVisibleChatHistoryMessage,
         },
       },
       {

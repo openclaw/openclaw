@@ -270,6 +270,118 @@ describe("terminal reply recovery", () => {
     },
   );
 
+  it.each([
+    "late",
+    "manual",
+    "saved",
+    "other input",
+    "other run",
+    "other session",
+    "other leaf",
+    "root",
+  ] as const)("keeps a deferred final only on its own prompt leaf (%s)", async (kind) => {
+    vi.useFakeTimers();
+    try {
+      const runId = "bicycle";
+      const first = { role: "user", content: "Which pier?", __openclaw: { id: "pier", seq: 1 } };
+      const directions = {
+        ...assistant("North"),
+        __openclaw: { id: "north", seq: 2, runId: "directions" },
+      };
+      const prefix = kind === "root" ? [] : [first, directions];
+      const prompt = createRecoveryPrompt(runId, "Bike?", prefix.length + 1);
+      const { state, request } = fixture(runId, "Bike?", [], {
+        chatMessages: [...prefix, prompt],
+        chatDisplayedLeafEntryId: kind === "root" ? null : "north",
+        pendingSessionMessageReloadSessionKey: "agent:main:main",
+      });
+      setChatHistoryCursor(state, "prior");
+      const tail = createDeferred<unknown>();
+      request
+        .mockResolvedValueOnce({ kind: "reset" })
+        .mockRejectedValueOnce(
+          new GatewayProtocolRequestTimeoutError({
+            method: "chat.history",
+            timeoutMs: 30_000,
+            requestSent: true,
+          }),
+        )
+        .mockReturnValue(tail.promise);
+      event(state, { runId, state: "final", message: assistant("Lower deck") }, false)();
+      await vi.advanceTimersByTimeAsync(60_050);
+      expect(state.chatRunId).toBeNull();
+      expect(getChatHistoryLoadState(state)).toMatchObject({ phase: "failed", retryable: true });
+      expect(renderedTranscript(state).at(-1)).toEqual({ role: "assistant", text: "Lower deck" });
+      expect(state.chatDisplayedLeafEntryId).toBe(kind === "root" ? null : "north");
+      const manual =
+        kind === "manual" || kind === "other run" || kind === "other session"
+          ? loadChatHistory(state, { deferBranches: true })
+          : undefined;
+      const changed = kind === "other input" || kind === "other run";
+      const saved = changed
+        ? {
+            role: "user",
+            content: "Bike?",
+            __openclaw: {
+              id: kind === "other input" ? "other" : "prompt-1",
+              idempotencyKey: kind === "other run" ? "other:user" : runId + ":user",
+              seq: 3,
+            },
+          }
+        : prompt;
+      const leaf =
+        kind === "other leaf"
+          ? "sibling"
+          : kind === "saved"
+            ? "answer"
+            : kind === "other input"
+              ? "other"
+              : "prompt-1";
+      const rows: unknown[] = [...prefix, saved];
+      if (kind === "saved") {
+        rows.push({
+          ...assistant("Upper deck"),
+          stopReason: "stop",
+          __openclaw: { id: "answer", seq: 4, runId },
+        });
+      }
+      const page = createTerminalHistory(rows);
+      const sessionId = kind === "other session" ? "new-session" : state.currentSessionId;
+      tail.resolve({
+        ...page,
+        sessionId,
+        sessionInfo: {
+          ...page.sessionInfo,
+          sessionId,
+          lastRunId: kind === "other run" ? "other" : runId,
+          activeLeafEntryId: leaf,
+        },
+        hasMore: false,
+        completeSnapshot: true,
+        deltaCursor: "after",
+      });
+      await manual;
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.dynamicImportSettled();
+      expect(getChatHistoryLoadState(state).phase).toBe("committed");
+      expect(state.chatDisplayedLeafEntryId).toBe(leaf);
+      expect(getChatSessionProjection(state).scope.activeLeafEntryId).toBe(leaf);
+      expect(state.chatHistoryCursor?.cursor).toBe("after");
+      const expected =
+        kind === "saved" ? "Upper deck" : kind.startsWith("other ") ? undefined : "Lower deck";
+      expect(renderedTranscript(state)).toEqual([
+        ...(prefix.length ? transcript(["user", "Which pier?"], ["assistant", "North"]) : []),
+        ...transcript(["user", "Bike?"]),
+        ...(expected ? transcript(["assistant", expected]) : []),
+      ]);
+      expect(request.mock.calls.map(([method]) => method)).toEqual(
+        Array(manual ? 4 : 3).fill("chat.history"),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("hashes a delivered reply once without requesting recovery", () => {
     const runId = "delivered-final";
     const { state, request } = fixture(runId, "Finish", []);

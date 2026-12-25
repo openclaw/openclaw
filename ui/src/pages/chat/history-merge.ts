@@ -463,16 +463,17 @@ export function getChatSessionProjection(
 export function advanceProjectedInputLeaf(
   owner: ChatSessionProjectionOwner,
   entryId: string,
+  inputIndex = -1,
 ): boolean {
   const current = chatSessionProjections.get(owner);
   const projection = current?.projection;
-  const input = projection?.entries.at(-1);
+  const input = projection?.entries.at(inputIndex);
   if (
     !current ||
     !projection ||
     input?.pending ||
     input?.identity?.id !== entryId ||
-    input.message !== owner.chatMessages.at(-1)
+    input.message !== owner.chatMessages.at(inputIndex)
   ) {
     return false;
   }

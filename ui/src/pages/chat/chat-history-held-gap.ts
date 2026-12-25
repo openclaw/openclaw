@@ -44,7 +44,11 @@ import {
 } from "./chat-history-tool-reconciliation.ts";
 import { isChatRunRecoveryStatus, reconcileChatRunStartup } from "./chat-run-startup.ts";
 import type { ChatHistoryHost, ChatState } from "./chat-state-contract.ts";
-import { getChatSessionProjection, publishChatSessionProjectionMessages } from "./history-merge.ts";
+import {
+  advanceProjectedInputLeaf,
+  getChatSessionProjection,
+  publishChatSessionProjectionMessages,
+} from "./history-merge.ts";
 import { lastUserMessageIndex } from "./stream-causal-boundary.ts";
 import {
   hasAssistantStreamPartReplacement,
@@ -106,10 +110,48 @@ export function prepareHeldHistory(
     tail,
     replacesPrompt: () =>
       beforeReset && !nextPagination.hasMore && replacesHeldPrompt(beforeReset, visibleMessages),
-    visibility: () =>
-      beforeReset && heldSession && (res.windowReset || !nextPagination.hasMore)
-        ? resetHistoryVisibility(state, beforeReset, res, tail?.messages ?? visibleMessages)
-        : isVisibleChatHistoryMessage,
+    prepareSnapshot(runId: string | undefined, displayed: unknown, adoptsFinal: boolean) {
+      const visible =
+        beforeReset && heldSession && (res.windowReset || !nextPagination.hasMore)
+          ? resetHistoryVisibility(state, beforeReset, res, tail?.messages ?? visibleMessages)
+          : isVisibleChatHistoryMessage;
+      if (!displayed || !runId) {
+        return visible;
+      }
+      if (
+        !adoptsFinal &&
+        heldSession &&
+        heldSession === nextSessionId &&
+        nextDisplayedLeafEntryId &&
+        nextDisplayedLeafEntryId !== state.chatDisplayedLeafEntryId &&
+        res.sessionInfo?.lastRunId === runId &&
+        res.sessionInfo.status === "done" &&
+        !res.inFlightRun &&
+        !res.sessionInfo.hasActiveRun &&
+        !res.sessionInfo.activeRunIds?.length
+      ) {
+        const saved = readSessionMessageIdentity(visibleMessages.at(-1));
+        const index = lastUserMessageIndex(state.chatMessages);
+        const prompt = state.chatMessages[index];
+        const current = readSessionMessageIdentity(prompt);
+        if (
+          saved?.role === "user" &&
+          saved.id === nextDisplayedLeafEntryId &&
+          !saved.isImported &&
+          current &&
+          !current.isImported &&
+          current.runId === runId &&
+          (!saved.runId || saved.runId === runId) &&
+          extractText(prompt) === extractText(visibleMessages.at(-1))
+        ) {
+          advanceProjectedInputLeaf(state, nextDisplayedLeafEntryId, index);
+        }
+      }
+      return (message: unknown) =>
+        message === displayed
+          ? !adoptsFinal && isVisibleChatHistoryMessage(message)
+          : visible(message);
+    },
     reconcileStream: () => reconcileHistoryStream(state, res, retainsTranscriptIdentity),
   };
 }
