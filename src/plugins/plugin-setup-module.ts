@@ -1,4 +1,5 @@
 import { isMainThread } from "node:worker_threads";
+import { isEmbeddedStandaloneModule } from "../../cli-invocation.mjs";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import type { PluginManifestRecord } from "./manifest-registry.types.js";
 import {
@@ -72,7 +73,9 @@ export function getPluginSetupModuleLoader(
   source: string,
   rootDir: string,
   options: SetupOptions & {
-    preparedArtifact?: PreparedPluginGenerationArtifact;
+    // null means a bundled scan found no operation files. Bind without a
+    // second scan, but keep the caller's state-operations policy in the cache key.
+    preparedArtifact?: PreparedPluginGenerationArtifact | null;
   } = {},
 ) {
   const cache = getPluginCache();
@@ -87,10 +90,11 @@ export function getPluginSetupModuleLoader(
   if (
     !cached &&
     hasPluginGenerationSourceCustody() &&
-    !options.preparedArtifact &&
+    options.preparedArtifact === undefined &&
     isMainThread &&
     (record.origin !== "bundled" ||
       (options.stateOperations !== false &&
+        !isEmbeddedStandaloneModule(source) &&
         resolveBundledPluginStateOperationCapture({ rootDir, source })))
   ) {
     throw new PluginSetupPreparationRequiredError(
@@ -128,8 +132,8 @@ export function getPluginSetupModuleLoader(
         origin: record.origin,
         source,
         rootDir,
-        stateOperations: options.stateOperations,
-        preparedArtifact: options.preparedArtifact,
+        stateOperations: options.preparedArtifact === null ? false : options.stateOperations,
+        preparedArtifact: options.preparedArtifact ?? undefined,
       });
     });
   }
@@ -180,7 +184,7 @@ type PendingSetupModule = {
   source: string;
   rootDir: string;
   options: SetupOptions;
-  prepared?: PreparedPluginGenerationArtifact;
+  prepared?: PreparedPluginGenerationArtifact | null;
   failure?: Error;
 };
 
@@ -211,11 +215,15 @@ export class PluginSetupModuleBatch {
     this.#pending.set(key, entry);
     try {
       const bundled = record.origin === "bundled";
+      if (!isMainThread || (bundled && isEmbeddedStandaloneModule(source))) {
+        return;
+      }
       const capture =
         bundled && options.stateOperations !== false
           ? resolveBundledPluginStateOperationCapture({ rootDir, source })
           : undefined;
-      if (!isMainThread || (bundled && !capture)) {
+      if (bundled && !capture) {
+        entry.prepared = null;
         return;
       }
       const { preparePluginGenerationArtifact } = await import("./plugin-generation-worker.js");
