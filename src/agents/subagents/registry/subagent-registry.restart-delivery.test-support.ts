@@ -367,9 +367,6 @@ export function registerRequesterRestartDeliveryTests<Response>({
           batchRunIds: facts.sibling && index === 1 ? [child.runId, sibling.runId] : [child.runId],
           requesterYieldBatch: true,
           requesterRunId: `yielded-turn-${index}`,
-          ...(facts.followup && index === 0
-            ? { status: "pending" as const, nextAttemptAt: Date.now() + 30_000 }
-            : {}),
           ...(savedRunId
             ? {
                 privateInput: {
@@ -461,8 +458,21 @@ export function registerRequesterRestartDeliveryTests<Response>({
           custody,
         })
       : undefined;
+    const capacity = createDeferred();
+    let isWorkerBusy = true;
     if (followup) {
       onTestFinished(() => followup.close());
+      const wakeRequester = vi.mocked(maybeWakeRequesterAfterAllChildrenSettled);
+      const runWake = wakeRequester.getMockImplementation()!;
+      onTestFinished(() => void wakeRequester.mockImplementation(runWake));
+      wakeRequester.mockImplementation(async (params) => {
+        if (isWorkerBusy && params.settledEntry.runId === olderRunId) {
+          throw new WorkerTaskError("worker busy", "overloaded", {
+            capacityAvailable: capacity.promise,
+          });
+        }
+        return await runWake(params);
+      });
       followup.markAccepted("yielded-turn-0");
       promoteFollowupYield({
         requesterTurnRunId: "yielded-turn-0",
@@ -529,8 +539,10 @@ export function registerRequesterRestartDeliveryTests<Response>({
     await registry.testing.sweepOnceForTests();
     await flushOwnedWork();
     if (followup) {
-      await vi.advanceTimersByTimeAsync(30_000);
-      await registry.testing.sweepOnceForTests();
+      expect(getRequesterWakeCalls()).toHaveLength(1);
+      expect(getRequesterWakeCalls()[0]?.params?.idempotencyKey).toContain(newestRunId);
+      isWorkerBusy = false;
+      capacity.resolve();
       await flushOwnedWork();
       await expect(followup.take(0)).resolves.toMatchObject({ replyText: "Answer" });
     }
