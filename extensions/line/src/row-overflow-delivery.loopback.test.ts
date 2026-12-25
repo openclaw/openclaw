@@ -497,6 +497,11 @@ it("pushes a card, caption and image in one request with all three provider IDs"
     },
   });
   expect(result.receipt?.platformMessageIds).toEqual(["loopback-0", "loopback-1", "loopback-2"]);
+  expect(result.receipt?.parts).toMatchObject([
+    { platformMessageId: "loopback-0", index: 0, kind: "card" },
+    { platformMessageId: "loopback-1", index: 1, kind: "text" },
+    { platformMessageId: "loopback-2", index: 2, kind: "media" },
+  ]);
 });
 
 it("keeps rendered-code quick replies on final media on the actual LINE HTTP wire", async () => {

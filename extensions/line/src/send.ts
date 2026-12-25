@@ -234,21 +234,23 @@ function recordLineOutboundActivity(
   }
 }
 
-function resolveLineReceiptKind(messages: readonly Message[]) {
-  const types = new Set(messages.map((message) => message.type));
-  if (types.has("audio")) {
-    return "voice";
+function resolveLineReceiptKind(type: Message["type"] | undefined) {
+  switch (type) {
+    case "audio":
+      return "voice";
+    case "image":
+    case "video":
+      return "media";
+    case "flex":
+    case "template":
+    case "location":
+      return "card";
+    case "text":
+    case "textV2":
+      return "text";
+    default:
+      return "unknown";
   }
-  if (types.has("image") || types.has("video")) {
-    return "media";
-  }
-  if (types.has("flex") || types.has("template") || types.has("location")) {
-    return "card";
-  }
-  if (types.has("text")) {
-    return "text";
-  }
-  return "unknown";
 }
 
 export async function pushMessagesLine(
@@ -275,20 +277,20 @@ export async function pushMessagesLine(
     retryKey,
   );
   const { messageId, messageIds } = resolveLineProviderMessageIds(response, "push");
-  const result: LineSendResult = {
-    messageId,
-    chatId,
-    receipt: createMessageReceiptFromOutboundResults({
-      results: messageIds.map((providerMessageId) => ({
-        channel: "line",
-        messageId: providerMessageId,
-        chatId,
-        conversationId: chatId,
-        meta: { messageCount: messages.length },
-      })),
-      kind: resolveLineReceiptKind(messages),
-    }),
-  };
+  const receipt = createMessageReceiptFromOutboundResults({
+    results: messageIds.map((providerMessageId) => ({
+      channel: "line",
+      messageId: providerMessageId,
+      chatId,
+      conversationId: chatId,
+      meta: { messageCount: messages.length },
+    })),
+  });
+  for (const [index, part] of receipt.parts.entries()) {
+    const message = normalizedMessages[normalizedMessages.length === 1 ? 0 : index];
+    part.kind = resolveLineReceiptKind(message?.type);
+  }
+  const result: LineSendResult = { messageId, chatId, receipt };
 
   recordLineOutboundActivity(account.accountId, { messageIds, receipt: result.receipt });
 

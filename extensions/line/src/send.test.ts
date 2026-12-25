@@ -343,7 +343,7 @@ describe("LINE send helpers", () => {
       result.receipt?.parts.map(({ kind, platformMessageId }) => [kind, platformMessageId]),
     ).toEqual([
       ["media", "push-first"],
-      ["media", "push-second"],
+      ["text", "push-second"],
     ]);
   });
 
