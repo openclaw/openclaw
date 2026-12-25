@@ -1803,6 +1803,30 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       visible: "Now checking.",
     },
     {
+      name: "a blank continuation of identified narration across a tool start",
+      events: [
+        chunk("Visible.", "a"),
+        toolStart,
+        chunk(" ", "a"),
+        toolDone,
+        chunk("NO_REPLY", "b"),
+      ],
+      text: "NO_REPLY",
+      visible: "Visible. ",
+    },
+    {
+      name: "a blank continuation of identified narration after a tool completion",
+      events: [
+        chunk("Visible.", "a"),
+        toolStart,
+        toolDone,
+        chunk(" ", "a"),
+        chunk("NO_REPLY", "b"),
+      ],
+      text: "NO_REPLY",
+      visible: "Visible. ",
+    },
+    {
       name: "an identified token continued across a later tool start",
       events: [
         chunk("Visible.", "a"),

@@ -1849,7 +1849,7 @@ export async function runAcpHarnessAttempt(params: {
             ) {
               finishSegment();
             }
-            if (toolBoundaryPending) {
+            if (toolBoundaryPending && (event.text.trim() || !sameIdentifiedSegment)) {
               toolBoundaryPending = false;
               if (!sameIdentifiedSegment) {
                 preToolEmitted = false;
@@ -1875,7 +1875,9 @@ export async function runAcpHarnessAttempt(params: {
               segmentMayBeSilent = mayBecomeAcpSilentText(segmentText);
             }
             if (!segmentMayBeSilent) {
-              toolStartedSinceText = false;
+              if (event.text.trim()) {
+                toolStartedSinceText = false;
+              }
               await publishText(visibleText());
             }
           }
