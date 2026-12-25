@@ -98,7 +98,6 @@ it("keeps physical IDs, aliases, and requester/controller closures distinct thro
   ]);
   expect(lookup.selectRunIds(new Set(["slot"]))).toEqual(["slot", "second-cache-key"]);
   expect(lookup.selectRunIds(new Set(["physical"]))).toEqual(["slot"]);
-  expect([...lookup.controllerCacheKeys(root)]).toEqual(["second-cache-key"]);
   expect(lookup.selectControllers(new Set([root]))).toEqual(["second-cache-key"]);
   expect(lookup.selectControllers(new Set([root]), true)).toEqual(["slot", "second-cache-key"]);
   expect([...lookup.selectSessions([root], lookup).sessionKeys]).toEqual([
@@ -113,8 +112,6 @@ it("keeps physical IDs, aliases, and requester/controller closures distinct thro
     swarmRequesterSessionKey: controller,
   };
   lookup.set("slot", moved);
-  expect([...lookup.controllerCacheKeys(controller)]).toEqual([]);
-  expect(new Set(lookup.controllerCacheKeys(root))).toEqual(new Set(["slot", "second-cache-key"]));
   expect(lookup.selectControllers(new Set([controller]))).toEqual([]);
   expect(lookup.selectControllers(new Set([controller]), true)).toEqual(["slot"]);
   expect(lookup.selectControllers(new Set([root]))).toEqual(["slot", "second-cache-key"]);

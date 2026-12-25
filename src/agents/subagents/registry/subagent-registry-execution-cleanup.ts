@@ -590,7 +590,12 @@ export function captureSubagentRetainedWork() {
   const scanDescendants = (root: string) => {
     const parents = new Map<string, string[]>([[root, []]]);
     const live = new Set<string>();
-    const open = (key: string) => ({ key, rows: subagentRuns.readLookup.controllerCacheKeys(key) });
+    // Reindexing can move a steered run to the end of its bucket. Preserve registration
+    // order so an earlier live run still short-circuits later, potentially large subtrees.
+    const open = (key: string) => ({
+      key,
+      rows: subagentRuns.readLookup.selectControllers(new Set([key])).values(),
+    });
     const stack = [open(root)];
     while (stack.length) {
       const { key, rows } = stack.at(-1)!;

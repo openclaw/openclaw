@@ -173,18 +173,26 @@ function addHistoryRun(id: string, parent: string, status: "terminal" | "queued"
   return run;
 }
 
-it("stops at a live descendant and leaves later branches for their own selection", () => {
+it("stops at the first live descendant in registration order after requester adoption", () => {
   const root = addHistoryRun("root", "owner");
   addHistoryRun("first", "root");
   addHistoryRun("deeper", "first");
-  addHistoryRun("live", "deeper", "queued");
+  const live = addHistoryRun("live", "deeper", "queued");
+  addHistoryRun("after-live", "deeper");
+  addHistoryRun("inert", "after-live");
   const later = addHistoryRun("later", "root");
   addHistoryRun("other-live", "later", "queued");
+
+  // Steering changes turn membership without changing the live run's registration order.
+  subagentRuns.set(live.runId, { ...live, requesterTurnRunId: "adopted" });
+  expect(subagentRuns.readLookup.selectRequesterTurn("adopted")).toEqual(["live"]);
 
   using reads = vi.spyOn(subagentRuns, "get");
   const retained = captureSubagentRetainedWork();
   expect(retained(root)).toBe(true);
   expect(reads).toHaveBeenCalledWith("live");
+  expect(reads).not.toHaveBeenCalledWith("after-live");
+  expect(reads).not.toHaveBeenCalledWith("inert");
   expect(reads).not.toHaveBeenCalledWith("later");
   expect(reads).not.toHaveBeenCalledWith("other-live");
 

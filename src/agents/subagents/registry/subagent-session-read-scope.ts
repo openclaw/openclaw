@@ -319,14 +319,6 @@ export class SubagentSessionReadLookup {
     return this.#select(this.#sessions.byChild, childKeys, additionalCacheKeys);
   }
 
-  *controllerCacheKeys(key: string): IterableIterator<string> {
-    for (const row of this.#byControllerOrSwarmRequester.get(key) ?? []) {
-      if (row.controller === key && this.#memberships.get(row.cacheKey) === row) {
-        yield row.cacheKey;
-      }
-    }
-  }
-
   selectControllers(
     controllerKeys: ReadonlySet<string>,
     includeSwarmRequesters = false,
