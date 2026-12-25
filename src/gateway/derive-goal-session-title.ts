@@ -108,17 +108,35 @@ export function deriveTaskSessionTitle(task: string): string | undefined {
   return truncateTitle(next && /^\d+\.$/.test(opening) ? `${opening} ${next}` : opening);
 }
 
-export function deriveGoalSessionTitle(firstUserMessage?: string | null): string | undefined {
+const LITERAL_PLACEHOLDER = /\uE000(\d+)\uE001/g;
+
+function flattenTitleMarkdown(source: string): string {
+  const literals: string[] = [];
+  const protect = (literal: string) => {
+    literals.push(literal);
+    return `\uE000${literals.length - 1}\uE001`;
+  };
+  const protectedSource = source
+    .replace(/\\([\\`*_{}[\]()#+\-.!|~>])/g, (_match, punct: string) => protect(punct))
+    .replace(/(?<=[\w/.-])\*+(?=[\w/.-])/g, (run) => protect(run));
+  return flattenMarkdownToPlainText(protectedSource).replace(
+    LITERAL_PLACEHOLDER,
+    (_match, index: string) => literals[Number(index)] ?? "",
+  );
+}
+
+export function deriveGoalSessionTitle(
+  firstUserMessage?: string | null,
+  options?: { plainText?: boolean },
+): string | undefined {
   const source = firstUserMessage ? resolveSessionTitleSource(firstUserMessage) : null;
-  // sessionTitleText checks host envelopes against the raw text first; flattening
-  // first would strip markers like "# AGENTS.md" that the envelope check keys on.
   const text = sessionTitleText(source);
   if (!text || !source) {
     return undefined;
   }
-  // Sidebar titles render as plain text, so drop Markdown syntax. Flatten the
-  // unjoined source so list markers are still at line starts. Keep the raw
-  // text when flattening leaves nothing (e.g. a message that is only a code fence).
-  const flattened = flattenMarkdownToPlainText(source) || text;
+  if (!options?.plainText) {
+    return truncateTitle(toSentenceCase(pickGoalSentence(text)));
+  }
+  const flattened = flattenTitleMarkdown(source) || text;
   return truncateTitle(toSentenceCase(pickGoalSentence(flattened)));
 }
