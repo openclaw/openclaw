@@ -475,7 +475,13 @@ describe("runNodeDaemonInstall", () => {
     });
   });
 
-  it.each([
+  it.each<{
+    name: string;
+    service?: Record<string, string>;
+    shell?: Record<string, string>;
+    stops?: boolean;
+    force?: boolean;
+  }>([
     { name: "stops when only the shell has a home", shell: { OPENCLAW_HOME: "b" }, stops: true },
     {
       name: "stops when only the service has a home",
