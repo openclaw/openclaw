@@ -317,6 +317,8 @@ export async function loadSessionsUsageSnapshotCached(
   });
 }
 
+type ReadInterimCostSummary = () => CostUsageSummary | undefined;
+
 type CostUsageSummaryParams = {
   startMs: number;
   endMs: number;
@@ -353,22 +355,28 @@ export function readRetainedCostUsageSummary(
 
 export async function loadCostUsageSummaryCached(
   params: CostUsageSummaryParams,
-  onInterim?: (summary: CostUsageSummary | undefined) => void,
+  onInterim?: (read: ReadInterimCostSummary) => void,
 ): Promise<CostUsageSummary> {
   const { allAgents, agentId, entry } = costUsageCacheLookup(params);
   return await loadUsageResultCached({
     ...entry,
     shareInFlight: false,
     revisionOnly: true,
-    load: () =>
-      allAgents
-        ? loadAllAgentCostUsageSummary(params, onInterim)
-        : loadCostUsageSummaryFromCache({
-            ...params,
-            agentId: expectDefined(agentId, "non-aggregate usage agent id"),
-            requestRefresh: true,
-            onInterim,
-          }),
+    load: () => {
+      if (allAgents) {
+        return loadAllAgentCostUsageSummary(params, onInterim);
+      }
+      let interim: CostUsageSummary | undefined;
+      onInterim?.(() => interim);
+      return loadCostUsageSummaryFromCache({
+        ...params,
+        agentId: expectDefined(agentId, "non-aggregate usage agent id"),
+        requestRefresh: true,
+        onInterim: (summary) => {
+          interim = summary;
+        },
+      });
+    },
     isComplete: isCostUsageSummaryComplete,
   });
 }
@@ -380,38 +388,44 @@ async function loadAllAgentCostUsageSummary(
     dayBucket?: UsageDailyBucket;
     config: OpenClawConfig;
   },
-  onInterim?: (summary: CostUsageSummary | undefined) => void,
+  onInterim?: (read: ReadInterimCostSummary) => void,
 ): Promise<CostUsageSummary> {
-  let current: CostUsageSummary[] | undefined;
+  let attempt: object | undefined;
+  let interim: ReadInterimCostSummary | undefined;
+  onInterim?.(() => interim?.());
   const read = async () => {
-    const available: CostUsageSummary[] = [];
-    current = available;
+    const currentAttempt = {};
+    attempt = currentAttempt;
+    interim = undefined;
     const agentIds = (await listGatewayAgentsBasic(params.config)).agents.map((agent) =>
       normalizeAgentId(agent.id),
     );
-    const publish = (index: number, summary: CostUsageSummary) => {
-      available[index] = summary;
-      if (current === available && Object.keys(available).length === agentIds.length) {
-        onInterim?.(mergeAgentCostUsageSummaries(available));
-      }
-    };
+    const available: CostUsageSummary[] = [];
+    if (attempt === currentAttempt) {
+      interim = () =>
+        Object.keys(available).length === agentIds.length
+          ? mergeAgentCostUsageSummaries(available)
+          : undefined;
+    }
     const summaries = await runUsageAgentTasks(
       agentIds.map((agentId, index) => async () => {
         const summary = await loadCostUsageSummaryFromCache({
           ...params,
           agentId,
           requestRefresh: true,
-          onInterim: (interim) => publish(index, interim),
+          onInterim: (current) => {
+            available[index] = current;
+          },
         });
-        publish(index, summary);
+        available[index] = summary;
         return summary;
       }),
     );
     return mergeAgentCostUsageSummaries(summaries);
   };
   return readWithSessionStoreTopology(read, () => {
-    current = undefined;
-    onInterim?.(undefined);
+    attempt = undefined;
+    interim = undefined;
   });
 }
 

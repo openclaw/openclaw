@@ -137,14 +137,14 @@ export const usageCostHandler = withUsageRequestBudget(
       agentId: effectiveAgentId,
       agentScope,
     };
-    let interim: CostUsageSummary | undefined;
+    let readInterim: (() => CostUsageSummary | undefined) | undefined;
     const summary: CostUsageSummary | undefined = await budget.read(
       () =>
-        loadCostUsageSummaryCached(summaryParams, (current) => {
-          interim = current;
+        loadCostUsageSummaryCached(summaryParams, (read) => {
+          readInterim = read;
         }),
       () => {
-        const available = readRetainedCostUsageSummary(summaryParams) ?? interim;
+        const available = readRetainedCostUsageSummary(summaryParams) ?? readInterim?.();
         return available && !isCostUsageSummaryComplete(available)
           ? { ...available, partial: { reason: "time-budget", message: PARTIAL_COST_HINT } }
           : available;
