@@ -19,8 +19,8 @@ import {
   matchesSessionParticipationTarget,
 } from "../config/sessions/session-participation-source.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { readScheduledRequesterAccess } from "../cron/execution-context-registry.js";
+import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { intersectOperatorScopes, roleScopesAllow } from "../shared/operator-scope-compat.js";
 import {
@@ -296,11 +296,10 @@ export async function admitGitHubPublicationRequester(
       let grant: GitHubPublicationRequesterSnapshot["grant"] = null;
       let participation: GitHubPublicationRequesterSnapshot["participation"];
       if (person) {
-        assertIncognitoAccess(
-          { kind: "operator", profileId: person.profileId },
-          person.scopes,
-          [session.sessionKey, ceiling?.sessionKey],
-        );
+        assertIncognitoAccess({ kind: "operator", profileId: person.profileId }, person.scopes, [
+          session.sessionKey,
+          ceiling?.sessionKey,
+        ]);
         identity = await prepareUserProfileIdentity(person.profileId);
         releases.push(identity.release);
         if (person.gatewayAccessGrant) {
@@ -340,9 +339,7 @@ export async function admitGitHubPublicationRequester(
       snapshot = {
         version: 1,
         authenticationSource: principal?.kind === "member" ? "openclaw-id-member" : "non-member",
-        actor: person
-          ? { kind: "operator", profileId: person.profileId }
-          : { kind: "system" },
+        actor: person ? { kind: "operator", profileId: person.profileId } : { kind: "system" },
         scopes: [...(person?.scopes ?? request.client.connect.scopes ?? [])],
         ...(principal ? { openclawIdPrincipal: principal } : {}),
         grant: grant && Object.freeze(grant),

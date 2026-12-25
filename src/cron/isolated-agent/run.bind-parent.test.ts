@@ -101,11 +101,7 @@ async function bindFromParent(
   );
 }
 
-async function runOccurrence(
-  config: OpenClawConfig,
-  job: CronStoredJob,
-  context: never,
-) {
+async function runOccurrence(config: OpenClawConfig, job: CronStoredJob, context: never) {
   let memoryParent: ReturnType<typeof readScheduledMemoryParent>;
   let runRowParent: unknown;
   runEmbeddedAgentMock.mockImplementation(async (params: RunEmbeddedAgentParams) => {

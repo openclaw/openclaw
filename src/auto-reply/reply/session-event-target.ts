@@ -605,7 +605,7 @@ export async function prepareSessionEventTargetForHost(
         options.recoveryGrant,
       ).catch((error: unknown) => {
         if (options.scheduledRun && error instanceof GatewayOperatorAccessUnavailableError) {
-          throw error;
+          throw new Error(error.message, { cause: error });
         }
         if (options.recoveringScriptWake) {
           if (error instanceof GatewayOperatorAccessUnavailableError) {

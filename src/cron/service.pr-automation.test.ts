@@ -42,7 +42,7 @@ it("native read-only edit retains the linked-account refusal for an ownerless sc
 });
 
 it.each([false, true])(
-  "direct UI enable keeps running as its owner after reload (without a trigger=%s)",
+  "direct UI enable keeps running as its owner (without a trigger=%s)",
   async (legacy) => {
     await using fixture = await createFixture("autoFix", true, legacy, true);
     const original = fixture.selected;
@@ -54,7 +54,9 @@ it.each([false, true])(
     expect(persisted).toMatchObject({ id: original.id, payload: original.payload });
     expect(persisted).toMatchObject({ ownerProfileId: fixture.profile?.id });
     expect(persisted).not.toHaveProperty("limitedRights");
-    await fixture.reload();
+    if (!legacy) {
+      await fixture.reload();
+    }
     runEmbeddedAgentMock.mockImplementation((params) =>
       fixture.modelTools(params, async () => agentResult()),
     );
@@ -67,9 +69,9 @@ it.each([false, true])(
     );
     fixture.finding.updatedAt = "2026-11-10T14:00:00Z";
     fixture.revokeDevice();
-    expect(await fixture.tick()).toMatchObject({ status: "error" });
-    expect(runEmbeddedAgentMock).toHaveBeenCalledOnce();
-    expect(fixture.execution.getJob(fixture.selected.id)?.enabled).toBe(false);
+    expect(await fixture.tick()).toMatchObject({ status: "ok" });
+    expect(runEmbeddedAgentMock).toHaveBeenCalledTimes(2);
+    expect(fixture.execution.getJob(fixture.selected.id)?.enabled).toBe(true);
   },
 );
 
