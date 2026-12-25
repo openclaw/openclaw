@@ -92,17 +92,35 @@ describe("Telegram transcript echo durable ownership", () => {
   });
 
   it.each([
-    { name: "a peer binding", threadId: undefined },
-    { name: "the channel's own thread assignment", threadId: 77 },
-  ])("records the echo once under the receiving agent chosen by $name", async ({ threadId }) => {
+    { name: "a peer binding", threadId: undefined, kind: "direct" as const },
+    { name: "the channel's direct-thread assignment", threadId: 77, kind: "direct" as const },
+    { name: "the channel's group-topic assignment", threadId: 77, kind: "group" as const },
+  ])("records the echo once under the receiving agent chosen by $name", async (testCase) => {
+    const { threadId, kind } = testCase;
+    const to = kind === "group" ? "telegram:-100123:topic:77" : "telegram:123";
     const storePath = path.join(fixtures.tmpDir(), "agents", "{agentId}", "sessions.json");
     const thread = threadId === undefined ? "" : `:thread:123:${threadId}`;
-    const sessionKey = `agent:beta:telegram:account-fixture:direct:123${thread}`;
+    const sessionKey =
+      kind === "group"
+        ? "agent:beta:telegram:group:-100123:topic:77"
+        : `agent:beta:telegram:account-fixture:direct:123${thread}`;
     const cfg: OpenClawConfig = {
       session: { store: storePath, dmScope: "per-account-channel-peer" },
       agents: { ownership: "explicit", entries: { alpha: {}, beta: {} } },
       bindings: [
         { agentId: "alpha", match: { channel: "telegram", accountId: "account-fixture" } },
+        ...(kind === "group"
+          ? [
+              {
+                agentId: "alpha",
+                match: {
+                  channel: "telegram",
+                  accountId: "account-fixture",
+                  peer: { kind: "group" as const, id: "*" },
+                },
+              },
+            ]
+          : []),
         ...(threadId === undefined
           ? [
               {
@@ -126,29 +144,41 @@ describe("Telegram transcript echo durable ownership", () => {
           agentId: conversation.threadId === "77" ? "beta" : "alpha",
         })),
     };
-    const ctx = { OriginatingTo: "telegram:123", MessageThreadId: threadId };
+    const ctx = { OriginatingTo: to, MessageThreadId: threadId };
     const agentStore = resolveSessionStorePathCore(storePath, { agentId: "beta" });
     await replaceSessionEntry(
       { agentId: "beta", sessionKey, storePath: agentStore },
       {
         sessionId: "beta-session",
         updatedAt: 1,
-        chatType: "direct",
+        chatType: kind,
         delivery: {
           kind: "external",
           context: {
             channel: "telegram",
-            to: "telegram:123",
+            to,
             accountId: "account-fixture",
             threadId,
           },
           route: {
             channel: "telegram",
             accountId: "account-fixture",
-            target: { to: "telegram:123" },
+            target: { to },
+            ...(kind === "group"
+              ? [
+                  {
+                    agentId: "alpha",
+                    match: {
+                      channel: "telegram",
+                      accountId: "account-fixture",
+                      peer: { kind: "group" as const, id: "*" },
+                    },
+                  },
+                ]
+              : []),
             ...(threadId === undefined ? {} : { thread: { id: threadId } }),
           },
-          origin: { provider: "telegram", to: "telegram:123", accountId: "account-fixture" },
+          origin: { provider: "telegram", to, accountId: "account-fixture" },
         },
       },
     );

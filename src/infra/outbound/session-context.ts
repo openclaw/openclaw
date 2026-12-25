@@ -18,7 +18,6 @@ export type OutboundSessionContext = {
   requesterSenderE164?: string;
 };
 
-/** Core-only: names the history owner of a send that no session produced. Not in the plugin SDK. */
 export type HistoryOwnerSessionContext = OutboundSessionContext & { historyOwnerOnly: true };
 
 export function buildOutboundSessionContext(params: {

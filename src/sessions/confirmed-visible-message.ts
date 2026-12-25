@@ -309,7 +309,6 @@ async function belongsToAgent(
   if (!peer) {
     return false;
   }
-  // Bindings do not show every assignment. A channel can give one thread its own agent.
   const { resolveConversationRouteEligibilitiesForAgent } =
     await import("../gateway/conversation-route-ownership.js");
   const [eligibility] = await resolveConversationRouteEligibilitiesForAgent({
@@ -323,6 +322,7 @@ async function belongsToAgent(
         peerId: peer.id,
         target: params.to,
         ...(params.threadId == null ? {} : { threadId: String(params.threadId) }),
+        ...(peer.kind === "channel" ? {} : { routeContextObserved: true as const }),
       },
     ],
   });
