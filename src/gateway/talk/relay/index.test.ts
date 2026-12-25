@@ -3178,7 +3178,7 @@ describe("talk realtime gateway relay", () => {
     { label: "never when the provider rejects it", accepted: false, spoken: 0 },
   ])("speaks a result that is ready early $label", async ({ accepted, spoken }) => {
     const sendUserMessage = vi.fn();
-    const submission = createDeferred<void>();
+    const submission = createDeferred();
     const { captured, ...fixture } = await createRunRelay({
       sendUserMessage,
       submitToolResult: () => submission.promise,
