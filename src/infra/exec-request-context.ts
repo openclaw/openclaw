@@ -1,6 +1,7 @@
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import {
   isAgentRunDirectAbortReason,
+  isAgentRunResetAbortReason,
   isAgentRunRestartAbortReason,
 } from "../agents/run-termination.js";
 import { sameSessionTranscriptStorePath } from "../config/sessions/transcript-store-identity.js";
@@ -409,7 +410,7 @@ export async function withExecRequestTurn<T>(
     const reason: unknown = params.abortSignal?.reason;
     if (isAgentRunRestartAbortReason(reason)) {
       cancelExecRequestOwners(owners, reason);
-    } else if (isAgentRunDirectAbortReason(reason)) {
+    } else if (isAgentRunDirectAbortReason(reason) && !isAgentRunResetAbortReason(reason)) {
       cancelExecRequestOwners(owners);
     }
   };
