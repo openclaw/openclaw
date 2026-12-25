@@ -47,7 +47,10 @@ import {
   buildSyntheticTextMessage,
   resolveTelegramCallbackMessageStamp,
 } from "./bot-handlers.message-context.js";
-import type { RegisterTelegramHandlerParams } from "./bot-handlers.types.js";
+import type {
+  RegisterTelegramHandlerParams,
+  TelegramInboundPipeline,
+} from "./bot-handlers.types.js";
 import {
   isTelegramSpooledReplayUpdate,
   recordTelegramMessageProcessingResult,
@@ -84,6 +87,8 @@ import {
   hasTelegramOpaqueCallbackPrefix,
   parseTelegramAgentCallbackData,
   parseTelegramNativeCommandCallbackData,
+  liveTelegramStopButtons,
+  TELEGRAM_STOP_CALLBACK_DATA,
   parseTelegramOpaqueCallbackData,
 } from "./native-command-callback-data.js";
 import { isTelegramMessageNotModifiedError } from "./network-errors.js";
@@ -94,14 +99,20 @@ import {
 import { buildInlineKeyboard } from "./send.js";
 import { buildTelegramConversationId } from "./topic-conversation.js";
 
+const STOP_REFUSED_TEXT = "You are not authorized to stop this run.";
+const STOP_ENTITIES = [{ type: "bot_command" as const, offset: 0, length: "/stop".length }];
+const STOP_ENDED_TEXT = "This task has already ended.";
+
 export function createTelegramCallbackRouter({
   params: { accountId, bot, runtime, shouldSkipUpdate, nativeCommandCallbackDispatcher },
   message: messageRuntime,
   authorization: authorizationRuntime,
+  cancelPending,
 }: {
   params: RegisterTelegramHandlerParams;
   message: TelegramCallbackMessageRuntime;
   authorization: TelegramHandlerAuthorization;
+  cancelPending: TelegramInboundPipeline["cancelPending"];
 }) {
   const { processMessageWithReplyChain } = messageRuntime;
   const {
@@ -116,20 +127,23 @@ export function createTelegramCallbackRouter({
     if (!callback) {
       return;
     }
-    const answerCallbackQuery = async () => {
+    const answerCallbackQuery = async (text?: string) => {
       await withTelegramApiErrorLogging({
         operation: "answerCallbackQuery",
         runtime,
-        fn: () => startTelegramCallbackQueryAnswer(bot, callback.id, false),
+        fn: () => startTelegramCallbackQueryAnswer(bot, callback.id, false, text),
       }).catch(() => {});
     };
     const skipUpdate = shouldSkipUpdate(ctx);
     const data = (callback.data ?? "").trim();
+    const isStopCallback = data === TELEGRAM_STOP_CALLBACK_DATA;
+    let stopAnswer: string | undefined;
+    let stopAnswerPending = isStopCallback;
     const typedQuestionCallback = parseTelegramQuestionCallbackData(data);
     const earlyAnswerPromise = getTelegramCallbackQueryAnswerPromise(ctx);
     if (earlyAnswerPromise) {
-      await earlyAnswerPromise.catch(answerCallbackQuery);
-    } else {
+      await earlyAnswerPromise.catch(() => answerCallbackQuery());
+    } else if (skipUpdate || !isStopCallback) {
       await answerCallbackQuery();
     }
     if (skipUpdate) {
@@ -150,7 +164,9 @@ export function createTelegramCallbackRouter({
       const chatId = callbackMessage.chat.id;
       const isGroup =
         callbackMessage.chat.type === "group" || callbackMessage.chat.type === "supergroup";
-      const nativeCallbackCommand = parseTelegramNativeCommandCallbackData(data);
+      const nativeCallbackCommand = isStopCallback
+        ? "/stop"
+        : parseTelegramNativeCommandCallbackData(data);
       const hasReservedModelPrefix = data.startsWith("mdl1~");
       const hasReservedOpaquePrefix = hasTelegramOpaqueCallbackPrefix(data);
       const opaqueCallbackData = parseTelegramOpaqueCallbackData(callback.data?.trimStart());
@@ -206,6 +222,16 @@ export function createTelegramCallbackRouter({
         isGroup,
         senderId,
         threadSpec: resolveTelegramMessageThreadSpec(callbackMessage, isForum),
+        ...(isStopCallback
+          ? {
+              msg: buildSyntheticTextMessage({
+                base: callbackMessage,
+                from: callback.from,
+                text: "/stop",
+                entities: STOP_ENTITIES,
+              }),
+            }
+          : {}),
       });
       const threadSpec = eventAuthContext.threadSpec;
       const { dmThreadId, storeAllowFrom, groupConfig } = eventAuthContext;
@@ -279,6 +305,7 @@ export function createTelegramCallbackRouter({
         context: eventAuthContext,
       });
       if (!senderIngress) {
+        stopAnswer = STOP_REFUSED_TEXT;
         return;
       }
       if (unavailableTypedCallback) {
@@ -301,7 +328,29 @@ export function createTelegramCallbackRouter({
           isGroup,
           senderId,
           context: eventAuthContext,
+          asTypedCommand: isStopCallback,
         });
+      let cancelledQueuedCount = 0;
+      if (isStopCallback) {
+        if (!(await authorizeCallback())) {
+          stopAnswer = STOP_REFUSED_TEXT;
+          return;
+        }
+        const ended = !liveTelegramStopButtons.has(
+          `${accountId}:${chatId}:${callbackMessage.message_id}`,
+        );
+        if (!ended) {
+          cancelledQueuedCount = cancelPending({ chatId, threadSpec, senderId });
+        }
+        stopAnswerPending = false;
+        await answerCallbackQuery(ended ? STOP_ENDED_TEXT : undefined);
+        if (ended) {
+          await actions.clearCallbackButtons().catch((err: unknown) => {
+            logVerbose(`telegram: stop button cleanup failed: ${String(err)}`);
+          });
+          return;
+        }
+      }
       if (typedApprovalCallback) {
         await approvalRuntime.handleCanonical(typedApprovalCallback);
         return;
@@ -657,7 +706,7 @@ export function createTelegramCallbackRouter({
         return;
       }
 
-      if (callbackDataOnMessage) {
+      if (callbackDataOnMessage && !isStopCallback) {
         await clearRoutedCallbackButtons();
       }
       const stamp = resolveTelegramCallbackMessageStamp({
@@ -670,6 +719,7 @@ export function createTelegramCallbackRouter({
         base: withResolvedTelegramForumFlag(callbackMessage, isForum),
         from: callback.from,
         text: callbackCommandText,
+        ...(isStopCallback ? { entities: STOP_ENTITIES } : {}),
         date: stamp.date,
       });
       const syntheticCtx = buildSyntheticContext(ctx, syntheticMessage);
@@ -689,6 +739,7 @@ export function createTelegramCallbackRouter({
           ...(nativeCallbackCommand ? { commandSource: "native" as const } : {}),
           forceWasMentioned: true,
           messageIdOverride: stamp.messageId,
+          ...(cancelledQueuedCount > 0 ? { cancelledQueuedCount } : {}),
           channelIngressResolvers: [senderIngress],
         },
       });
@@ -705,6 +756,10 @@ export function createTelegramCallbackRouter({
       runtime.error?.(danger(`callback handler failed: ${String(err)}`));
       if (isTelegramSpooledReplayUpdate(ctx.update)) {
         recordTelegramMessageProcessingResult({ kind: "failed-retryable", error: err });
+      }
+    } finally {
+      if (stopAnswerPending) {
+        await answerCallbackQuery(stopAnswer);
       }
     }
   };

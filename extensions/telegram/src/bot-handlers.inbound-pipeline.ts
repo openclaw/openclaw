@@ -523,6 +523,7 @@ export function createTelegramInboundPipeline({
   };
 
   return {
+    cancelPending,
     handle: async (ctx) => {
       if (ctx.message) {
         return await handleMessage(ctx, "message");

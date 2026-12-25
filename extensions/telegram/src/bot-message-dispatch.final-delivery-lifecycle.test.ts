@@ -548,6 +548,8 @@ describeTelegramDispatch("dispatchTelegramMessage native questions", () => {
           visible.set(messageId, payload.text);
           if (payload.reply_markup !== undefined) {
             keyboards.set(messageId, payload.reply_markup);
+          } else {
+            keyboards.delete(messageId);
           }
           return ok(telegramMessage(messageId, payload.text));
         };

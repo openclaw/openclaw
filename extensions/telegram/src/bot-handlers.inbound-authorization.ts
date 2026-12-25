@@ -70,6 +70,7 @@ export interface TelegramHandlerAuthorization {
     isGroup: boolean;
     senderId: string;
     context: TelegramEventAuthorizationContext;
+    asTypedCommand?: boolean;
   }) => Promise<boolean>;
   authorizeInboundMessage: (params: {
     msg: Message;
@@ -215,11 +216,17 @@ export function createTelegramHandlerAuthorization({
       deniedDmReason,
       deniedGroupReason,
     } = authRules;
-    if (shouldSkipGroupMessage({ isGroup, chatId, chatTitle, senderId }, context)) {
+    const commandAuthorized = context.commandAuthorizedByConfig;
+    if (
+      shouldSkipGroupMessage({ isGroup, chatId, chatTitle, senderId, commandAuthorized }, context)
+    ) {
       return undefined;
     }
 
-    if (isGroup ? enforceGroupAllowlistAuthorization : enforceDirectAuthorization) {
+    if (
+      !commandAuthorized &&
+      (isGroup ? enforceGroupAllowlistAuthorization : enforceDirectAuthorization)
+    ) {
       const effectiveDmAllow = isGroup
         ? normalizeDmAllowFromWithStore({ allowFrom: [], dmPolicy })
         : await resolveEventDmAllow(context, senderId);
@@ -279,7 +286,15 @@ export function createTelegramHandlerAuthorization({
         senderId,
         effectiveDmAllow: dmAllow,
         effectiveGroupAllow: context.effectiveGroupAllow,
-        eventKind: "button",
+        ...(params.asTypedCommand
+          ? {
+              eventKind: "message" as const,
+              allowTextCommands: true,
+              hasControlCommand: true,
+              modeWhenAccessGroupsOff: "allow" as const,
+              includeDmAllowForGroupCommands: false,
+            }
+          : { eventKind: "button" as const }),
       })
     ).authorized;
   };
