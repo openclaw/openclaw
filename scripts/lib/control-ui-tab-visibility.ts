@@ -1,7 +1,7 @@
 import type { Page } from "playwright";
 
 type WebKitPageProxySession = {
-  send(method: "Emulation.setActiveAndFocused", parameters: { active?: boolean }): Promise<unknown>;
+  send(method: "Emulation.setActiveAndFocused", parameters: { active?: false }): Promise<unknown>;
 };
 
 type WebKitPage = {
@@ -18,7 +18,6 @@ export async function setControlUiWebKitTabVisibility(
   page: Page,
   visibility: "visible" | "hidden",
 ) {
-  // SAFETY: The pinned Playwright 1.64.1 bridge owns this existing native pipe.
   const { _connection: connection } = page as Page & WebKitPage;
   const { _pageProxySession: session } = connection?.toImpl?.(page).delegate ?? {};
   if (!session) {
