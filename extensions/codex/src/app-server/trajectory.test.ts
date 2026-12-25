@@ -149,18 +149,22 @@ describe("Codex trajectory recorder", () => {
     );
   });
 
+  const probe = (body: string) =>
+    `  TRAJECTORY_OUTPUT_PROBE_BEGIN\n${body}\nTRAJECTORY_OUTPUT_PROBE_END\n`;
   it.each([
-    { name: "complete output above the 10,000-char preview", body: "x".repeat(16_000) },
-    { name: "the preview above the recorder field limit", body: "x".repeat(70_000), preview: true },
+    { name: "a single newline", output: "\n" },
+    { name: "complete output above the 10,000-char preview", output: probe("x".repeat(16_000)) },
     {
-      name: "the preview when escaping exceeds the event limit",
-      body: "\0".repeat(50_000),
+      name: "the preview above the recorder field limit",
+      output: probe("x".repeat(70_000)),
       preview: true,
     },
-  ])("persists $name for native commands", async ({ body, preview }) => {
-    // Regression for #197352: the projector recorded the bounded preview, so
-    // the persisted tool.result lost everything past 10,000 chars.
-    const output = `  TRAJECTORY_OUTPUT_PROBE_BEGIN\n${body}\nTRAJECTORY_OUTPUT_PROBE_END\n`;
+    {
+      name: "the preview when escaping exceeds the event limit",
+      output: probe("\0".repeat(50_000)),
+      preview: true,
+    },
+  ])("persists $name for native commands", async ({ output, preview }) => {
     const { target, host, recorder } = await createSqliteCodexRecorder("session-output");
     try {
       const { events } = await createProjection(await createParams(), {
