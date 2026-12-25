@@ -2945,7 +2945,16 @@ describe("shared chat history transient recovery", () => {
     },
   );
 
-  it.each(["last chip", "other chip", "consumed", "unrelated receipt", "newer queue"] as const)(
+  it.each([
+    "last chip",
+    "other chip",
+    "consumed",
+    "unrelated receipt",
+    "newer queue",
+    "superseding read",
+    "partial retry",
+    "partial pair",
+  ] as const)(
     "preserves the invitee’s own message across an overlapping Earlier read (%s)",
     async (kind) => {
       const { client, socket, reads, reply } = await connectHistoryClient({ holdOwn: true });
@@ -2969,8 +2978,9 @@ describe("shared chat history transient recovery", () => {
         endCause: "user-stop",
       };
       const superseded = kind === "newer queue";
+      const partial = kind === "partial retry" || kind === "partial pair";
       const other = kind === "other chip";
-      const keep = other || superseded;
+      const keep = other || superseded || partial;
       const opening = loadChatHistory(state, { deferBranches: true });
       socket.emitMessage(
         gatewaySuccessFrame(history()[0].id, {
@@ -2986,7 +2996,7 @@ describe("shared chat history transient recovery", () => {
       );
       await opening;
       const view = getChatPendingInputs(state)!;
-      const loading = loadChatHistory(state, { deferBranches: true });
+      let loading = loadChatHistory(state, { deferBranches: true });
       await vi.advanceTimersByTimeAsync(31_000);
       reply(history()[1].id, []);
       const select = async () => {
@@ -2994,7 +3004,11 @@ describe("shared chat history transient recovery", () => {
         await vi.dynamicImportSettled();
         const request = history().at(-1)!;
         expect(request.params.pendingBefore).toBe(21);
-        expect(request.params.inputRunIds).toContain(first.runId);
+        if (partial) {
+          expect(request.params.inputRunIds).toEqual([later.runId]);
+        } else {
+          expect(request.params.inputRunIds).toContain(first.runId);
+        }
         return async () => {
           const receipt =
             kind === "consumed"
@@ -3008,14 +3022,16 @@ describe("shared chat history transient recovery", () => {
             gatewaySuccessFrame(request.id, {
               sessionId: "s",
               pendingInputs: {
-                items: [earlier],
+                items: partial ? [earlier, newer] : [earlier],
                 total: 22,
-                queuedCount: other ? 1 : 0,
+                queuedCount: partial ? 2 : other ? 1 : 0,
                 nextBefore: 10,
               },
               inputReceipts: [
-                receipt,
-                ...(other ? [{ runId: later.runId, state: "pending", queued: true }] : []),
+                ...(partial ? [] : [receipt]),
+                ...(other || partial
+                  ? [{ runId: later.runId, state: "pending", queued: true }]
+                  : []),
               ],
             }),
           );
@@ -3024,10 +3040,22 @@ describe("shared chat history transient recovery", () => {
           await read;
         };
       };
-      if (!superseded) {
+      if (!superseded && !partial) {
         const finish = await select();
         await finish();
         expect(view.queuedInputs.map((row) => row.id)).toEqual(other ? ["later"] : []);
+      }
+      if (kind === "superseding read") {
+        const count = history().length;
+        loading = loadChatHistory(state, { deferBranches: true, supersedeInFlight: true });
+        expect(history()).toHaveLength(count);
+        reply(history()[2].id, []);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(history()).toHaveLength(count + 1);
+        const next = history().at(-1)!;
+        expect(next.params.inputRunIds).toBeUndefined();
+        await vi.advanceTimersByTimeAsync(31_000);
+        reply(next.id, []);
       }
       await vi.advanceTimersByTimeAsync(29_000);
       await vi.dynamicImportSettled();
@@ -3035,7 +3063,9 @@ describe("shared chat history transient recovery", () => {
       const lookup = reads().filter((frame) => frame.method === own);
       const match = kind !== "consumed" && kind !== "unrelated receipt";
       expect(lookup).toHaveLength(match ? 1 : 0);
-      const finish = superseded ? await select() : undefined;
+      let finish = superseded ? await select() : undefined;
+      const retrying = partial ? loadChatHistory(state, { deferBranches: true }) : undefined;
+      const delayed = history().at(-1)!;
       if (superseded) {
         const retry = loadChatHistory(state, { deferBranches: true });
         const read = history().at(-1)!;
@@ -3069,6 +3099,31 @@ describe("shared chat history transient recovery", () => {
         await vi.advanceTimersByTimeAsync(0);
         expect(view.page.items.find((row) => row.id === first.id)?.endCause).toBe("revoked");
       }
+      if (retrying) {
+        finish = await select();
+        expect(delayed.params.inputRunIds).toEqual([first.runId, later.runId]);
+        socket.emitMessage(
+          gatewaySuccessFrame(delayed.id, {
+            sessionInfo: info,
+            messages: [],
+            pendingInputs: {
+              items: kind === "partial pair" ? [first, later] : [first],
+              total: 22,
+              queuedCount: 2,
+              nextBefore: 21,
+            },
+            inputReceipts: [first, later].map(({ runId }) => ({
+              runId,
+              state: "pending",
+              queued: true,
+            })),
+          }),
+        );
+        await retrying;
+        expect(view.request?.kind).toBe("navigation");
+        expect(view.queuedInputs.map((row) => row.id)).toEqual(["later"]);
+        expect(view.page.items.find((row) => row.id === first.id)?.endCause).toBe("revoked");
+      }
       await finish?.();
       expect(getChatPendingInputs(state)).toBe(view);
       expect(view.before).toBe(21);
@@ -3077,7 +3132,7 @@ describe("shared chat history transient recovery", () => {
       expect(
         view.page.items.filter((row) => row.endCause === "revoked").map((row) => row.id),
       ).toEqual(match ? ["first"] : []);
-      const expected = superseded ? ["later", "newer"] : other ? ["later"] : [];
+      const expected = superseded || partial ? ["later", "newer"] : other ? ["later"] : [];
       expect(view.queuedInputs.map((row) => row.id)).toEqual(expected);
       expect(view.queuedCount).toBe(expected.length);
       expect(view.queueBefore).toBe(superseded ? 20 : 21);

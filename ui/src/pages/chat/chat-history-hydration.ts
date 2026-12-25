@@ -331,8 +331,8 @@ export async function hydrateChatHistory(
   const invited = role === "member" || role === "viewer";
   const watching =
     !startup && invited && mayRestoreOwnCancelledInputs(state) ? inputSnapshot.view : undefined;
-  if (watching && !pendingOwn) {
-    watching.ownCancellationRuns = new Map();
+  if (watching) {
+    watching.ownCancellationRuns ??= new Map();
   }
   const ownsTarget = () =>
     (!recoveryScope ||
@@ -391,7 +391,11 @@ export async function hydrateChatHistory(
   const release = () => {
     if (requests.historyRead === read) {
       delete requests.historyRead;
-      if (watching) {
+      const refresh = requests.historyLoad.phase === "in-flight" && requests.historyLoad.refresh;
+      if (
+        watching &&
+        !(refresh && acceptsHistoryResult(state, { ...ownership, version: refresh.version }))
+      ) {
         delete watching.ownCancellationRuns;
       }
     }

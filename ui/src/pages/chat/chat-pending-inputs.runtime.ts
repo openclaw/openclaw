@@ -179,8 +179,9 @@ export function preparePartialInputs<Response extends ChatHistoryResult | ChatHi
       }
       const current = issued();
       let page = result.pendingInputs;
-      if (page && confirmed?.length) {
+      if (page) {
         const observed = observePendingInputs({ receipts: confirmed });
+        observeRevokedInputs(view, observed);
         page = settlePendingPage(observed, page, undefined).pending;
       }
       const reader = current ? view?.request : undefined;
@@ -431,6 +432,19 @@ function settleCancelledChips(
   }
 }
 
+function observeRevokedInputs(
+  view: ChatPendingInputView | undefined,
+  observed: ObservedPendingInputs,
+) {
+  const items =
+    view?.page.items.filter((row) => row.endCause === "revoked" && !view.dismissed?.has(row.id)) ??
+    [];
+  if (items.length) {
+    observePendingInputs({ page: { items, total: items.length } }, observed);
+  }
+  return items;
+}
+
 export function preparePendingInputPage(
   state: ChatState,
   view: ChatPendingInputView,
@@ -439,13 +453,8 @@ export function preparePendingInputPage(
   request?: PendingInputRequest,
   observed: ObservedPendingInputs = {},
 ) {
-  const revoked = view.page.items.filter(
-    (row) => row.endCause === "revoked" && !view.dismissed?.has(row.id),
-  );
+  const revoked = observeRevokedInputs(view, observed);
   const confirmed = confirmedInputReceipts(receipts, inputRunIds);
-  if (revoked.length) {
-    observePendingInputs({ page: { items: revoked, total: revoked.length } }, observed);
-  }
   if (!page || revoked.length || view.ownCancellationRuns) {
     observePendingInputs({ receipts: confirmed }, observed);
   }
@@ -501,7 +510,7 @@ export async function fetchPendingInputPage(
     if (
       merge &&
       view.queuedInputs === queuedAtRequest &&
-      !displayPage.items.some((item) => item.queued)
+      displayPage.items.every((item) => !item.queued || holdsQueuedInput(queuedAtRequest, item))
     ) {
       queuedAtRequest = queued;
     }
