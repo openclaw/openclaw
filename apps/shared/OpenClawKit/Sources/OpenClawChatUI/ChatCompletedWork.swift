@@ -108,7 +108,6 @@ extension ChatTranscriptRow {
         }
 
         return turns.enumerated().flatMap { index, turn -> [Self] in
-            let isFenced = ownership.fenced[index]
             // A handoff's closing line describes the whole request, not one run's work. Fold only
             // turns with a model author; the provider does not decide, so unlabelled text stays
             // where it was said for every model (web hasWorkAuthor, chat-turn-presentation.ts).
