@@ -221,6 +221,10 @@ export function showRemoteSetupDialog(options: Options) {
       const [matched, setMatched] = createSignal(false);
       const upgrade = () => status().upgrade;
       const local = () => status().channel === "local_operator";
+      const startingUp = () =>
+        status().protocol?.active === "v2" && status().link.linked && !upgrade()
+          ? connecting(status())
+          : null;
       const members = createMemo(() => distinguishMembers(upgrade()?.members ?? []));
       const eligible = createMemo(() =>
         members().flatMap(({ accountId, label, role }) =>
@@ -922,7 +926,6 @@ export function showRemoteSetupDialog(options: Options) {
           return;
         }
         checking = true;
-        checks++;
         const action = actions;
         const read = readStatus();
         const next = await read.catch(() => undefined);
@@ -937,7 +940,22 @@ export function showRemoteSetupDialog(options: Options) {
           await run(() => read.then((latest) => reconcile(latest, true)));
         }
       };
-      useVisiblePoll(PROGRESS_CHECK_MS, () => void checkProgress(), {
+      const waitForProgress = () => {
+        if (running) {
+          return;
+        }
+        checks++;
+        if (checks < PROGRESS_CHECKS) {
+          void checkProgress();
+          return;
+        }
+        const stopped = startingUp()?.stopped;
+        setStalled(true);
+        if (stopped) {
+          setMessage(t(stopped));
+        }
+      };
+      useVisiblePoll(PROGRESS_CHECK_MS, waitForProgress, {
         enabled: () => step() === "progress" && !stalled(),
       });
       useVisiblePoll(
@@ -1043,15 +1061,11 @@ export function showRemoteSetupDialog(options: Options) {
             } as const
           )[step()],
         );
-      const starting = () =>
-        status().protocol?.active === "v2" && status().link.linked && !upgrade()
-          ? connecting(status())?.waiting
-          : undefined;
       const progress = () =>
         t(
           loadingKit()
             ? "openclawId.remoteKitLoading"
-            : (starting() ??
+            : (startingUp()?.waiting ??
                 (upgrade()?.state === "retiring"
                   ? "openclawId.remoteRetiring"
                   : upgrade()?.state === "confirmed"

@@ -930,6 +930,18 @@ it("offers Refresh once a start takes too long", async () => {
   expect(refreshButton()).toBeUndefined();
 });
 
+it("offers Refresh on time when a status read hangs", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const { request } = open(startingStatus);
+  await shows("Starting remote access");
+  request.mockReturnValueOnce(new Promise(() => {}));
+  await vi.advanceTimersByTimeAsync(88_000);
+  expect(refreshButton()).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(2_000);
+  await click("Refresh");
+  await shows("Remote access is ready");
+});
+
 it("ignores a check that fails after a newer Refresh succeeded", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   const remote = {
