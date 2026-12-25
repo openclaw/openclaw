@@ -278,11 +278,41 @@ describe("browser Talk provider item ordering", () => {
     expect(call.writes()).toHaveLength(0);
   });
 
-  async function startHoursReadback(publicApi = false) {
-    const call = await start(undefined, publicApi ? "gpt-live-1" : "gpt-live-test");
-    if (publicApi) {
+  async function startHoursReadback(publicTiming?: "before" | "after" | "interrupted") {
+    const call = await start(undefined, publicTiming ? "gpt-live-1" : "gpt-live-test");
+    const sideband = (
+      type: string,
+      text: string,
+      consultDelivery?: { runId: string; messageId: string },
+    ) => {
+      const done = type.endsWith(".done");
+      call.dispatch({
+        event: "talk.event",
+        payload: {
+          voiceSessionId: "voice-1",
+          talkEvent: {
+            sessionId: "voice-1",
+            type,
+            final: done,
+            payload: {
+              text,
+              consultDelivery,
+              transcriptId: done ? "voice:voice-1:" + text : undefined,
+            },
+          },
+        },
+      });
+    };
+    if (publicTiming) {
       emit(call.peer, { type: "session.input_transcript.delta", delta: "Hours?" });
+      sideband("transcript.delta", "Hours?");
+      sideband("transcript.done", "Hours?");
       emit(call.peer, { type: "session.output_transcript.delta", delta: "Checking." });
+      sideband("output.text.delta", "Checking.");
+      sideband("output.text.done", "Checking.");
+      if (publicTiming === "before") {
+        emit(call.peer, { type: "session.output_transcript.delta", delta: "Open" });
+      }
     }
     const itemId = "item_hours";
     const binding = { runId: "consult-run", messageId: "consult-reply" };
@@ -299,45 +329,72 @@ describe("browser Talk provider item ordering", () => {
         },
       },
     });
-    if (!publicApi) {
+    if (!publicTiming) {
       emit(call.peer, { type: "delegation.context.appended", delegation_item_id: itemId });
     }
-    return { call, itemId, binding };
+    return { call, itemId, binding, sideband };
   }
 
-  it("pairs public Live speech with the verified answer until the next user delta", async () => {
-    const { call, binding } = await startHoursReadback(true);
-    const speak = (fragment: string) =>
-      emit(call.peer, { type: "session.output_transcript.delta", delta: fragment });
-    speak("Open");
-    expect(call.entryStates()[2]?.findConsultReply?.([], binding.runId)).toBeDefined();
-    speak(" on Sundays");
-    expect(call.entryStates()).toMatchObject([
-      { text: "Hours?", isStreaming: false },
-      { text: "Checking.", isStreaming: false },
-      { text: "Open on Sundays", isStreaming: true },
-    ]);
-    expect(call.entryStates()[1]?.findConsultReply).toBeUndefined();
-    emit(call.peer, { type: "session.input_transcript.delta", delta: "And Monday?" });
-    speak("Closed.");
-    expect(call.texts()).toEqual([
-      "Hours?",
-      "Checking.",
-      "Open on Sundays",
-      "And Monday?",
-      "Closed.",
-    ]);
-    expect(call.entryStates()[2]?.isStreaming).toBe(false);
-    expect(call.entryStates().at(-1)?.findConsultReply).toBeUndefined();
-    expect(call.writes()).toEqual([]);
-  });
+  it.each(["before", "after"] as const)(
+    "pairs all public speech when WebRTC starts %s the Gateway binding",
+    async (timing) => {
+      const { call, binding, sideband } = await startHoursReadback(timing);
+      if (timing === "after") {
+        emit(call.peer, { type: "session.output_transcript.delta", delta: "Open" });
+      }
+      sideband("output.text.delta", "Open", binding);
+      const readback = call.entryStates()[2];
+      expect(readback?.findConsultReply?.([], binding.runId)).toBeDefined();
+      emit(call.peer, { type: "session.output_transcript.delta", delta: " on Sundays" });
+      sideband("output.text.delta", " on Sundays", binding);
+      expect(call.entryStates()).toMatchObject([
+        { text: "Hours?", isStreaming: false },
+        { text: "Checking.", isStreaming: false },
+        { id: readback?.id, text: "Open on Sundays", isStreaming: true },
+      ]);
+      expect(call.entryStates()[1]?.findConsultReply).toBeUndefined();
+      emit(call.peer, { type: "session.input_transcript.delta", delta: "And Monday?" });
+      sideband("output.text.done", "Open on Sundays.", binding);
+      sideband("transcript.delta", "And Monday?");
+      sideband("output.text.delta", "Closed.");
+      expect(call.texts()).toEqual([
+        "Hours?",
+        "Checking.",
+        "Open on Sundays.",
+        "And Monday?",
+        "Closed.",
+      ]);
+      expect(call.entryStates()[2]).toMatchObject({
+        id: readback?.id,
+        isStreaming: false,
+        transcriptId: "voice:voice-1:Open on Sundays.",
+      });
+      expect(call.entryStates().at(-1)?.findConsultReply).toBeUndefined();
+      await call.session.stop();
+      expect(call.writes()).toEqual([]);
+    },
+  );
 
   it("drops a pending public readback if the listener speaks first", async () => {
-    const { call } = await startHoursReadback(true);
+    const { call, sideband, binding } = await startHoursReadback("interrupted");
+    // A whitespace-only sideband final has no stored message or done event.
+    sideband("output.text.delta", " ", binding);
+    expect(call.texts()).toEqual(["Hours?", "Checking."]);
     emit(call.peer, { type: "session.input_transcript.delta", delta: "Never mind." });
+    sideband("transcript.delta", "Never mind.");
     emit(call.peer, { type: "session.output_transcript.delta", delta: "Okay." });
+    sideband("output.text.delta", "Okay.");
     expect(call.entryStates().at(-1)?.text).toBe("Okay.");
     expect(call.entryStates().at(-1)?.findConsultReply).toBeUndefined();
+  });
+
+  it("saves a readback that has neither a turn ID nor final words", async () => {
+    const { call, itemId } = await startHoursReadback();
+    emit(call.peer, { type: "output_transcript.added", item: { text: "Open on Sundays" } });
+    emit(call.peer, { type: "turn.done", turn: { role: "assistant" } });
+    await call.session.stop();
+    expect(call.saved()).toEqual(["Open on Sundays"]);
+    expect(call.writes()[0]?.params.delegationItemId).toBe(itemId);
   });
 
   it.each([undefined, "", "  "])(

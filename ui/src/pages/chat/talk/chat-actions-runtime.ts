@@ -162,8 +162,11 @@ export async function switchRealtimeTalkCamera(state: ChatRealtimeState) {
   }
   state.realtimeTalk.update({ realtimeTalkVideoPending: true });
   try {
+    // Switching releases the live track first, so recheck cached cameras after discovery fails.
     const available =
-      devices.length >= 2 ? devices : await refreshCameraDevices(state, session, stream);
+      realtimeTalkCameraError === "discovery"
+        ? await refreshCameraDevices(state, session, stream)
+        : devices;
     if (!available || !isCurrentPreview(state, session, stream)) {
       return;
     }

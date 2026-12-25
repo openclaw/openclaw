@@ -31,6 +31,7 @@ import {
   handleRealtimeVoiceHarnessBridgeEvent,
 } from "../../talk/realtime-session-harness.js";
 import type { TalkEvent } from "../../talk/talk-events.js";
+import { voiceTranscriptEventId } from "../../talk/voice-transcript.js";
 import type {
   TalkClientGatewayControlOptions,
   ReusableTalkAgentConsult,
@@ -379,6 +380,10 @@ export function createTalkClientGatewayControlOwner(
       }
       return;
     }
+    // Publish the same binding on the first delta and the final. WebRTC
+    // delivery can race the earlier tool.result on the browser's other socket.
+    const consultDelivery = role === "assistant" ? pendingReadback : undefined;
+    const entryId = final ? `${entryPrefix}-${++transcriptSequence}` : undefined;
     if (!signal.aborted) {
       const turnId = harness.ensureTurn();
       harness.emit({
@@ -391,19 +396,23 @@ export function createTalkClientGatewayControlOwner(
               ? "transcript.done"
               : "transcript.delta",
         turnId,
-        payload: role === "assistant" ? { text } : { role, text },
+        payload: {
+          text,
+          ...(role === "user" ? { role } : {}),
+          ...(consultDelivery ? { consultDelivery } : {}),
+          ...(entryId && params.controlSource === "delegation"
+            ? { transcriptId: voiceTranscriptEventId(params.voiceSessionId, entryId) }
+            : {}),
+        },
         final,
       });
     }
-    if (!final || !acceptingProviderTranscripts) {
+    if (!entryId || !acceptingProviderTranscripts) {
       return;
     }
     // The sideband flushes pre-delivery speech before publishing the binding.
     // A user final interrupts it. Provider close can still drain the last reply.
-    const consultDelivery = role === "assistant" ? pendingReadback : undefined;
     pendingReadback = undefined;
-    transcriptSequence += 1;
-    const entryId = `${entryPrefix}-${transcriptSequence}`;
     void appendTranscript({
       entryId,
       role,

@@ -148,15 +148,21 @@ function applyRealtimeTalkTranscript(
   update: RealtimeTalkTranscriptUpdate,
 ): RealtimeTalkConversationState {
   const text = update.text;
+  // A whitespace-only readback has no saved final. Wait for its first word
+  // so an interruption cannot leave the next reply attached to this answer.
+  if (update.consultDelivery && !update.final && !state.assistantEntryId && !text.trim()) {
+    return state;
+  }
   if (update.final ? text.trim() === "" : text === "") {
     // An interrupted output can end with a whitespace-only snapshot. Keep
     // what was heard, but never append the next answer to the abandoned turn.
-    if (update.final && update.itemId === undefined && update.textMode === "snapshot") {
-      const finished = finishRealtimeConversationEntry(state, update.role);
-      // Public Live ends the question at delivery. It has no later ASR final.
-      return update.role === "user"
-        ? { ...finished, userEntryId: null, userEntryAwaitingFinalStartedAtMs: null }
-        : finished;
+    if (
+      update.final &&
+      update.itemId === undefined &&
+      update.textMode === "snapshot" &&
+      update.role === "assistant"
+    ) {
+      return finishRealtimeConversationEntry(state, "assistant");
     }
     if (update.final && update.itemId !== undefined && update.textMode === "snapshot") {
       const id = `item-${update.itemId}`;

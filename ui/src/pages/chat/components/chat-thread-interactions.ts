@@ -571,27 +571,27 @@ function savedCutPreview(paneId: string, entryId: string) {
   if (!history) {
     return undefined;
   }
-  const { saved, displayed } = history;
+  const visibleTurn = (row: unknown) => {
+    const id = persistedMessageEntryId(row);
+    return (
+      id &&
+      history.visible.has(id) &&
+      (isRealUserInput(row) || resolveMessageRole(row) === "assistant")
+    );
+  };
+  const saved = history.saved.filter(visibleTurn);
   const cut = saved.findIndex((row) => persistedMessageEntryId(row) === entryId);
-  const position = displayed.indexOf(saved[cut]);
+  const position = history.displayed.indexOf(saved[cut]);
   if (cut < 0 || position < 0) {
     return undefined;
   }
-  const above = new Set(displayed.slice(0, position));
+  const above = new Set(history.displayed.slice(0, position).filter(visibleTurn));
   const kept = saved.slice(0, cut);
   const omitted = saved.slice(cut).filter((row) => above.has(row));
   if (!omitted.length && above.size === cut) {
     return undefined;
   }
   const summary = (row: unknown) => {
-    const id = persistedMessageEntryId(row);
-    if (
-      !id ||
-      !history.visible.has(id) ||
-      (!isRealUserInput(row) && resolveMessageRole(row) !== "assistant")
-    ) {
-      return "";
-    }
     const text = extractTextCached(row)?.trim();
     return text
       ? text.length > 100
@@ -600,11 +600,11 @@ function savedCutPreview(paneId: string, entryId: string) {
       : t("chat.messages.message");
   };
   // Show the retained tail and every visible turn on the unexpected side.
-  const tail = kept.findLast((row) => summary(row));
+  const tail = kept.at(-1);
   const retained = kept.filter((row) => row === tail || !above.has(row));
   return {
-    kept: retained.map(summary).filter(Boolean),
-    excluded: [saved[cut], ...omitted].map(summary).filter(Boolean),
+    kept: retained.map(summary),
+    excluded: [saved[cut], ...omitted].map(summary),
   };
 }
 
