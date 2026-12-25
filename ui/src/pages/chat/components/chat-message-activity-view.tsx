@@ -46,7 +46,7 @@ import {
   ActivityOperation,
   PreparedActivityRow,
   LifecycleOperations,
-} from "./chat-message-deferred.tsx";
+} from "./chat-message-bubble-tools.tsx";
 import type { NativeMessageGroupOptions } from "./chat-message-group-options.ts";
 import { ChatStatusNote } from "./chat-status-note.tsx";
 import { syncToolDisclosureOverflow } from "./chat-tool-card-chrome.tsx";

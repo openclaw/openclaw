@@ -4,8 +4,9 @@ import { expect, it } from "vitest";
 import { mountSolid } from "../../../test-helpers/solid-render.tsx";
 import { flush } from "../../../test-helpers/solid-settle.ts";
 import type { RealtimeTalkConversationEntry } from "../talk/conversation-state.ts";
-import { projectRealtimeTalkConversation } from "./chat-realtime-controls.ts";
+import { placeTalkCaptions, projectRealtimeTalkConversation } from "./chat-realtime-controls.ts";
 import { RealtimeTalkConversation } from "./chat-realtime-controls.tsx";
+import { getTranscriptState } from "./chat-thread-interactions.ts";
 
 it("keeps voice rows keyed through streaming updates and reordered speaker turns", () => {
   const user: RealtimeTalkConversationEntry = {
@@ -98,4 +99,22 @@ it("keeps a retained answer subscribed after its transcript projection is replac
     { role: "assistant", content: "Here's the story.", __openclaw: { id: "voice:call:1" } },
   ];
   expect(read("answer")).toBeUndefined();
+});
+
+it("retires caption anchors once both the live turn and its saved row leave the pane", () => {
+  const state = getTranscriptState("retire-old-captions");
+  const messages = [{ role: "user", __openclaw: { id: "voice:q:1" }, content: "Old question." }];
+  const caption = {
+    id: "one",
+    role: "user" as const,
+    text: "Old question.",
+    isStreaming: false,
+    afterMessageId: null,
+    transcriptId: "voice:q:1",
+  };
+  placeTalkCaptions({ messages, readRealtimeTalkConversation: () => [caption] }, state);
+  placeTalkCaptions({ messages }, state);
+  expect(state.talkCaptionAnchors?.has("voice:q:1")).toBe(true);
+  placeTalkCaptions({ messages: [] }, state);
+  expect(state.talkCaptionAnchors?.size).toBe(0);
 });

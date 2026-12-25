@@ -42,14 +42,22 @@ function beforeTypedFollowUp(
     if (previous.startsWith("voice:") || anchors.has(previous)) {
       return from;
     }
+    if (isTalkConsultRun(transcriptRunId(row))) {
+      return from;
+    }
     const role = normalizeRoleForGrouping(resolveMessageRole(row));
     if (role !== "assistant" && role !== "tool" && !isRealUserInput(row)) {
       return from;
     }
     to--;
   }
-  // Cross replies and tool results only when the exchange starts with typed input.
-  return (to > 0 || anchor === null) && to < from && isRealUserInput(result[to]) ? to : from;
+  // The typed prompt may itself be the anchor. Its reply can finish while
+  // the new caption is already on screen.
+  return to > 0 || anchor === null ? to : from;
+}
+
+function savedMessageIds(messages: readonly unknown[]) {
+  return persistedMessageIds(messages, [], () => new Set(messages.map(persistedMessageEntryId)));
 }
 
 // An acknowledgement can finish saving in the middle of tool activity. Keep
@@ -59,6 +67,15 @@ export function placeTalkCaptions(
   state: ChatThreadState,
 ) {
   const { messages, readRealtimeTalkConversation } = props;
+  // Keep placements only while the saved row or the live caption is present.
+  if (state.talkCaptionAnchors?.size) {
+    const saved = savedMessageIds(messages);
+    for (const id of state.talkCaptionAnchors.keys()) {
+      if (!saved.has(id)) {
+        state.talkCaptionAnchors.delete(id);
+      }
+    }
+  }
   const captions = readRealtimeTalkConversation?.();
   // End Talk clears the call owner. Keep only row IDs for this session so
   // the next history update does not undo a placement the user already saw.
@@ -147,12 +164,7 @@ export function projectRealtimeTalkConversation(
 ) {
   const presentation = createMemo(() => projectPresentation(props.transcriptVisible ?? true));
   const presented = () => presentation().read();
-  const savedIds = () =>
-    persistedMessageIds(
-      props.messages,
-      [],
-      () => new Set(props.messages.map(persistedMessageEntryId)),
-    );
+  const savedIds = () => savedMessageIds(props.messages);
   // A virtualized answer can outlive the projection that created it. Read from
   // the call owner directly so a history refresh cannot freeze its caption.
   const { readRealtimeTalkConversation } = props;

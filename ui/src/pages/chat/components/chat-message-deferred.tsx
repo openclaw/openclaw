@@ -1,64 +1,8 @@
-import { lazy, Show, type Component } from "solid-js";
-import { readToolApprovalReviews } from "../../../lib/chat/tool-approval-reviews.ts";
-import { isRoutineWidgetReceipt } from "../../../lib/chat/tool-cards.ts";
+import { lazy, Show } from "solid-js";
 import { parseYouTubeVideoUrl } from "../../../lib/chat/youtube-video.ts";
-import { t } from "../../../lib/reactive/i18n.ts";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
-import { LoadingToolRow } from "./chat-tool-card-chrome.tsx";
-import { ToolCardRowPlaceholder } from "./chat-tool-card-placeholder.tsx";
-import type { ToolCardContentProps, ToolCardProps } from "./chat-tool-card-types.ts";
+import type { ToolCardContentProps } from "./chat-tool-card-types.ts";
 import { widgetPreviewHeight } from "./widget-preview-layout.ts";
-
-// Isolate row loading so a slow import cannot hide the live activity headline or its siblings.
-function activityRow<P extends object>(Row: Component<P>) {
-  return (props: P) => (
-    <ChatLazyBoundary
-      fallback={
-        <LoadingToolRow icon={null} running={false}>
-          {t("common.loading")}
-        </LoadingToolRow>
-      }
-    >
-      <Row {...props} />
-    </ChatLazyBoundary>
-  );
-}
-
-const loadActivity = () => import("./chat-message-activity-operation.tsx");
-export const ActivityOperation = activityRow(lazy(loadActivity, { export: "ActivityOperation" }));
-export const PreparedActivityRow = activityRow(
-  lazy(loadActivity, { export: "PreparedActivityRow" }),
-);
-export const LifecycleOperations = activityRow(
-  lazy(loadActivity, { export: "LifecycleOperations" }),
-);
-
-const loadToolCards = () => import("./chat-tool-cards.solid.tsx");
-const Card = lazy(loadToolCards, { export: "ChatToolCard" });
-export function ChatToolCard(props: ToolCardProps) {
-  return (
-    <ChatLazyBoundary
-      fallback={
-        <Show when={!isRoutineWidgetReceipt(props.card)}>
-          <ToolCardRowPlaceholder {...props} />
-        </Show>
-      }
-    >
-      <Card {...props} />
-    </ChatLazyBoundary>
-  );
-}
-
-const ApprovalReviews = lazy(loadToolCards, { export: "ToolApprovalReviews" });
-export function ToolApprovalReviews(props: Parameters<typeof ApprovalReviews>[0]) {
-  return (
-    <Show when={readToolApprovalReviews(props.card.details).length > 0}>
-      <ChatLazyBoundary>
-        <ApprovalReviews {...props} />
-      </ChatLazyBoundary>
-    </Show>
-  );
-}
 
 const Images = lazy(() => import("./chat-message-images-solid.tsx"), {
   export: "MessageImages",
