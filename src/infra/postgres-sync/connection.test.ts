@@ -25,6 +25,7 @@ import { PostgresSyncConnection } from "./connection.js";
 import { usePostgresFixture } from "./fixture.test-support.js";
 import type { BridgeReply, BridgeRequest, PostgresErrorData } from "./protocol.js";
 import { observeStatementEvents } from "./sql.test-support.js";
+import { beginPostgresReadOnlyTransaction } from "./transaction.js";
 
 const harness = usePostgresFixture();
 const writeBegin = "BEGIN ISOLATION LEVEL READ COMMITTED; SELECT pg_advisory_xact_lock(-42)";
@@ -557,14 +558,24 @@ it("runs the commit authority guard and rolls back when it refuses", () => {
   expect(db.isTransaction).toBe(false);
 });
 
-it("does not invalidate write state after losing a read-only COMMIT reply", () => {
-  const fixture = transportFixture("normal");
-  const before = readToken(fixture.db.anchor, "entry");
-  expect(() => fixture.db.runTransaction(fixture.dropReplies, undefined, true)).toThrow(
-    "PostgreSQL connection lost; read-only transaction close unconfirmed",
-  );
-  expect(readToken(fixture.db.anchor, "entry")).toBe(before);
-});
+it.each(["callback", "held", "stream"] as const)(
+  "reports a lost %s read-only COMMIT reply without invalidating write state",
+  (lifetime) => {
+    const fixture = transportFixture("normal");
+    const before = readToken(fixture.db.anchor, "entry");
+    expect(() => {
+      if (lifetime === "callback") {
+        fixture.db.runTransaction(fixture.dropReplies, undefined, true);
+        return;
+      }
+      const close = beginPostgresReadOnlyTransaction(fixture.db, lifetime);
+      fixture.dropReplies();
+      close(true);
+    }).toThrow("PostgreSQL connection lost; read-only transaction close unconfirmed");
+    expect(fixture.db.isOpen).toBe(false);
+    expect(readToken(fixture.db.anchor, "entry")).toBe(before);
+  },
+);
 
 it("invalidates staged authority after a lost COMMIT reply", () => {
   const fixture = transportFixture("normal");

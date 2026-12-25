@@ -129,12 +129,12 @@ export function beginPostgresReadOnlyTransaction(
         db.exec(success ? "COMMIT" : "ROLLBACK");
       }
     } catch (error) {
-      if (lifetime === "stream") {
-        throw error;
-      }
       try {
         db.close();
       } catch {}
+      if (success || lifetime === "stream") {
+        throw error;
+      }
     } finally {
       closeReadScope?.();
     }

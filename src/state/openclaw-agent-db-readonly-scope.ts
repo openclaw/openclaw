@@ -192,8 +192,11 @@ export class OpenClawAgentDatabaseReadOnlyScope {
     const { database, end } = hold;
     hold.database = hold.end = undefined;
     if (database) {
-      end?.(success);
-      this.releaseBorrow(database);
+      try {
+        end?.(success);
+      } finally {
+        this.releaseBorrow(database);
+      }
     }
   }
 
