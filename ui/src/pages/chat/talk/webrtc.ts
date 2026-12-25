@@ -380,6 +380,16 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
             event.turn?.id ?? (role === "assistant" ? this.assistantTurn?.id : undefined);
           const active = role === "assistant" ? this.assistantTurn : undefined;
           const text = event.turn?.transcript;
+          // An empty completion cannot start the pending readback. A known
+          // turn can still end without words when the listener interrupts.
+          if (
+            role === "assistant" &&
+            !active &&
+            this.pendingDelegationDeliveryId &&
+            (typeof text !== "string" || !text.trim())
+          ) {
+            return;
+          }
           // Before turn.created, a named final needs matching speech to claim
           // the readback. An empty final settles it only once the ID is known.
           const unrelated = active?.id
