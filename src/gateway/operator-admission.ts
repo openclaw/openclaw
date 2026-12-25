@@ -90,7 +90,7 @@ import { GatewaySecretChangedRefusal, OperatorRefusalError } from "./operator-re
 import { isOperatorRoleEnforcedFor, operatorRoleSubject } from "./operator-role-enforcement.js";
 import { resolveOperatorRolePolicyForAssignment } from "./operator-role-policy.js";
 import type { QueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
-import { isOperatorScope } from "./operator-scopes.js";
+import { isOperatorScope, type OperatorScope } from "./operator-scopes.js";
 import { getGatewayControlUiIngressHost } from "./remote-control-ui-ingress-host.js";
 import { restoreIngressPrincipalRecovery } from "./remote-ingress-principal-recovery.js";
 import type { ScheduledRequesterCeiling } from "./scheduled-requester-ceiling.types.js";
@@ -947,12 +947,34 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
   }
 }
 
+function limitScheduledRequester(
+  profileId: string,
+  gatewayAccessGrant: AdmittedRunOperatorAuthority["gatewayAccessGrant"],
+) {
+  const scopes: OperatorScope[] = ["operator.write"];
+  return {
+    grant: decideTurnGrant(scopes),
+    gatewayAccessGrant,
+    principal: { kind: "profile" as const, profileId },
+    ceiling: {
+      profileId,
+      scopes,
+      role: { sessions: { others: "write" as const }, agents: "*" as const, scopes },
+    },
+  };
+}
+
 export async function admitScheduledRequesterGrant(
   config: OpenClawConfig,
   agentId: string,
   requester:
-    | { kind: "channel"; requester: CronAuthenticatedChannelRequester; profileId?: string }
-    | { kind: "profile"; profileId: string },
+    | {
+        kind: "channel";
+        requester: CronAuthenticatedChannelRequester;
+        profileId?: string;
+        limited?: true;
+      }
+    | { kind: "profile"; profileId: string; limited?: true },
   recoveryGrant?: import("../plugins/gateway-access-policy.types.js").GatewayAccessGrantRef,
 ): Promise<
   | {
@@ -1005,6 +1027,9 @@ export async function admitScheduledRequesterGrant(
       const current = captureResidentUserProfileAccess(profileId).readCurrentFacts();
       enforced = isOperatorRoleEnforcedFor(config, operatorRoleSubject(current));
       if (!enforced && !recoveryGrant) {
+        if (requester.limited) {
+          return limitScheduledRequester(current.profileId, null);
+        }
         return {
           grant: decideTurnGrant(["operator.admin"]),
           gatewayAccessGrant: null,
@@ -1030,6 +1055,9 @@ export async function admitScheduledRequesterGrant(
     };
     const policy = admitted.authority.readCurrentRoleFacts?.().policy;
     if (grant.owner) {
+      if (requester.limited) {
+        return limitScheduledRequester(profileId, gatewayAccessGrant);
+      }
       return access;
     }
     const role = {

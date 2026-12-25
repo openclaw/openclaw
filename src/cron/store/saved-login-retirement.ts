@@ -40,6 +40,8 @@ export function retireSavedCronLogin(config: Record<string, unknown>): {
   const guest =
     snapshot?.participationCeiling !== undefined ||
     streamSnapshot?.participationCeiling !== undefined;
+  const scopes = snapshot?.scopes ?? streamSnapshot?.scopes;
+  const limited = Array.isArray(scopes) && !scopes.includes("operator.admin");
   const disabledError = guest
     ? GUEST_JOB_ERROR
     : !ownerProfileId && provenance?.channelRequester === undefined
@@ -49,6 +51,7 @@ export function retireSavedCronLogin(config: Record<string, unknown>): {
     config: {
       ...job,
       ...(ownerProfileId ? { ownerProfileId } : {}),
+      ...(limited ? { limitedRights: true } : {}),
       ...(disabledError ? { enabled: false } : {}),
     },
     ...(disabledError ? { disabledError } : {}),

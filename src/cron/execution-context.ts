@@ -32,8 +32,13 @@ type ScheduledParentRef = ScheduledParentLink &
 
 export type ScheduledRequesterRef =
   | Readonly<{ kind: "operator-source"; source: RestartRecoveryOperatorSource }>
-  | Readonly<{ kind: "channel"; requester: CronAuthenticatedChannelRequester; profileId?: string }>
-  | Readonly<{ kind: "profile"; profileId: string }>
+  | Readonly<{
+      kind: "channel";
+      requester: CronAuthenticatedChannelRequester;
+      profileId?: string;
+      limited?: true;
+    }>
+  | Readonly<{ kind: "profile"; profileId: string; limited?: true }>
   | Readonly<{ kind: "unknown" }>;
 
 type ParentlessScheduledPrincipal =
@@ -170,6 +175,7 @@ type BuilderJob = Pick<
   | "sourceConversation"
   | "ownerProfileId"
   | "createdActor"
+  | "limitedRights"
   | "toolsAllowProvenance"
   | "toolsAllowExecTarget"
   | "runtimeAuthority"
@@ -179,7 +185,7 @@ type BuilderJob = Pick<
 export function resolveScheduledRequester(
   job: Pick<
     CronStoredJob,
-    "operatorSource" | "toolsAllowProvenance" | "createdActor" | "ownerProfileId"
+    "operatorSource" | "toolsAllowProvenance" | "createdActor" | "ownerProfileId" | "limitedRights"
   >,
 ): ScheduledRequesterRef {
   if (job.operatorSource) {
@@ -189,11 +195,17 @@ export function resolveScheduledRequester(
     };
   }
   const profileId = job.ownerProfileId ?? profileIdOf(job.createdActor);
+  const limited = job.limitedRights ? { limited: true as const } : {};
   const channelRequester = job.toolsAllowProvenance?.channelRequester;
   if (channelRequester) {
-    return { kind: "channel", requester: channelRequester, ...(profileId ? { profileId } : {}) };
+    return {
+      kind: "channel",
+      requester: channelRequester,
+      ...(profileId ? { profileId } : {}),
+      ...limited,
+    };
   }
-  return profileId ? { kind: "profile", profileId } : { kind: "unknown" };
+  return profileId ? { kind: "profile", profileId, ...limited } : { kind: "unknown" };
 }
 
 function profileIdOf(actor: SessionCreatedActor | undefined) {

@@ -404,6 +404,7 @@ export type CronStoredJob = Omit<CronJob, "streamExecutionHost" | "payloadSource
   openClawIdSuspension?: import("../gateway/openclaw-id/schedule-lineage.js").ScheduleLineage & {
     wasEnabled: boolean;
   };
+  limitedRights?: true;
   requiresOperatorSource?: true;
   pluginCommand?: PluginCommandSchedule;
   operatorSource?: {

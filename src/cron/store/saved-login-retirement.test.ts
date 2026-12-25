@@ -61,3 +61,21 @@ it("keeps a job that records its chat sender", () => {
     retireSavedCronLogin({ ...job, toolsAllowProvenance, operatorSource: { source: "damaged" } }),
   ).toEqual({ config: { ...job, toolsAllowProvenance } });
 });
+
+it("remembers that a limited sign-in was not an owner", () => {
+  expect(
+    retireSavedCronLogin({
+      ...job,
+      operatorSource: login({ profileId: "alice", scopes: ["operator.cron"] }),
+    }).config,
+  ).toEqual({ ...job, ownerProfileId: "alice", limitedRights: true });
+});
+
+it("does not limit an owner's job", () => {
+  expect(
+    retireSavedCronLogin({
+      ...job,
+      operatorSource: login({ profileId: "alice", scopes: ["operator.admin"] }),
+    }).config,
+  ).toEqual({ ...job, ownerProfileId: "alice" });
+});
