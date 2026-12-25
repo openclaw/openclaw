@@ -18,6 +18,7 @@ import {
   isFileMissingError,
   runWithConcurrency,
   type MemorySessionSyncTarget,
+  type MemorySource,
   type MemorySyncParams,
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
@@ -29,7 +30,7 @@ import {
   selectRetainedChatWindows,
   type MemorySessionStartupFileState,
 } from "./manager-session-sync-state.js";
-import { inspectMemorySourceState } from "./manager-source-state.js";
+import { inspectMemorySourceState, type MemorySourceFileStateRow } from "./manager-source-state.js";
 import {
   hasTargetedSessionSyncParams,
   MemoryBackgroundRebuildInterruptedError,
@@ -56,6 +57,11 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
   private sessionRetryAt = 0;
   private sessionIndexRetryRequested = false;
   protected abstract syncPublishedIndexInBackground(params: { reason: string }): Promise<void>;
+  protected abstract deleteStaleSourceFiles(
+    source: MemorySource,
+    rows: MemorySourceFileStateRow[],
+    activePaths: Set<string> | null,
+  ): Promise<void>;
   protected async inspectDiagnosticSourceState(): Promise<void> {
     this.cliSignal?.throwIfAborted();
     if (this.sources.has("memory")) {
@@ -209,10 +215,20 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
   }
 
   protected async ensureSessionStartupCatchup(): Promise<void> {
-    if (!this.sources.has("sessions") || this.closing || this.closed) {
+    if (this.closing || this.closed) {
       return;
     }
     await this.withManagerOperation(() => this.runSessionStartupCatchup());
+  }
+
+  private async removeUnretainedSessionRows(): Promise<void> {
+    const rows = await this.database.readSourceState({ source: "sessions" });
+    if (rows.length === 0) {
+      return;
+    }
+    const entries = await this.listSessionCorpusEntries();
+    const retainedPaths = new Set(entries.map((entry) => this.sessionPathForCorpusEntry(entry)));
+    await this.deleteStaleSourceFiles("sessions", rows, retainedPaths);
   }
 
   protected async markSessionStartupCatchupDirtyFiles(
@@ -222,7 +238,11 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
       return this.closed;
     },
   ): Promise<string[]> {
-    if (!this.sources.has("sessions") || stopped()) {
+    if (stopped()) {
+      return [];
+    }
+    if (!this.sources.has("sessions")) {
+      await this.removeUnretainedSessionRows();
       return [];
     }
     const corpusEntries = await this.listSessionCorpusEntries();

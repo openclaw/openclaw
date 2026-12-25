@@ -1,4 +1,5 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawConfig } from "../config/config.js";
 import {
   normalizeConfiguredMemoryExtraPaths,
@@ -8,6 +9,10 @@ import {
   isMemoryMultimodalEnabled,
   normalizeMemoryMultimodalSettings,
 } from "../memory-host-sdk/multimodal.js";
+import {
+  normalizePluginsConfig,
+  resolveEffectivePluginActivationState,
+} from "../plugins/config-state.js";
 import { getMemoryEmbeddingProvider } from "../plugins/memory-embedding-provider-runtime.js";
 import { assertSecretOwnerAvailable } from "../secrets/runtime-degraded-state.js";
 import { runtimeMemorySecretOwnerId } from "../secrets/runtime-memory-secret-owner.js";
@@ -32,6 +37,25 @@ function normalizeSources(
     ),
   ];
   return normalized.length > 0 ? normalized : [...DEFAULT_SOURCES];
+}
+
+function hasCrossConversationReader(cfg: OpenClawConfig): boolean {
+  const plugins = normalizePluginsConfig(cfg.plugins);
+  const readEnabledConfig = (id: string, origin: "bundled" | "global") =>
+    resolveEffectivePluginActivationState({ id, origin, config: plugins, rootConfig: cfg }).enabled
+      ? (asOptionalRecord(plugins.entries[id]?.config) ?? {})
+      : undefined;
+  const activeMemory = readEnabledConfig("active-memory", "bundled");
+  if (activeMemory && activeMemory.enabled !== false && activeMemory.mode !== "off") {
+    return true;
+  }
+  const realtime = asOptionalRecord(readEnabledConfig("voice-call", "global")?.realtime);
+  const fastContext = asOptionalRecord(realtime?.fastContext);
+  return (
+    realtime?.enabled === true &&
+    fastContext?.enabled === true &&
+    (!Array.isArray(fastContext.sources) || fastContext.sources.includes("sessions"))
+  );
 }
 
 type ProducedMemorySearchConfig = NonNullable<ReturnType<typeof produceMemorySearchConfig>>;
@@ -121,7 +145,9 @@ export function resolveMemorySearchSourceConfig(cfg: OpenClawConfig, agentId: st
   const sessionMemory = rememberAcrossConversations || configuredSessionMemory;
   const searchSources = normalizeSources(configuredSources, sessionMemory);
   const sources = normalizeSources(
-    rememberAcrossConversations ? [...searchSources, "sessions"] : configuredSources,
+    rememberAcrossConversations && hasCrossConversationReader(cfg)
+      ? [...searchSources, "sessions"]
+      : searchSources,
     sessionMemory,
   );
   const sessionSourceExcluded =

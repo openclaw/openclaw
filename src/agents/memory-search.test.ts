@@ -156,6 +156,58 @@ describe("memory search config", () => {
     });
   });
 
+  it.each<[string, NonNullable<OpenClawConfig["plugins"]>, boolean]>([
+    ["a default install", {}, false],
+    ["Active Memory on", { entries: { "active-memory": { enabled: true } } }, true],
+    [
+      "Active Memory paused in its own settings",
+      { entries: { "active-memory": { enabled: true, config: { enabled: false } } } },
+      false,
+    ],
+    [
+      "Active Memory recall mode off",
+      { entries: { "active-memory": { enabled: true, config: { mode: "off" } } } },
+      false,
+    ],
+    [
+      "Active Memory denied",
+      { deny: ["active-memory"], entries: { "active-memory": { enabled: true } } },
+      false,
+    ],
+    [
+      "Voice Call fast context",
+      {
+        entries: {
+          "voice-call": {
+            enabled: true,
+            config: { realtime: { enabled: true, fastContext: { enabled: true } } },
+          },
+        },
+      },
+      true,
+    ],
+    [
+      "Voice Call fast context limited to notes",
+      {
+        entries: {
+          "voice-call": {
+            enabled: true,
+            config: {
+              realtime: { enabled: true, fastContext: { enabled: true, sources: ["memory"] } },
+            },
+          },
+        },
+      },
+      false,
+    ],
+  ])("indexes chats for recall with %s", (_name, plugins, indexed) => {
+    const resolved = resolveMemorySearchConfig(asConfig({ plugins }), "main");
+
+    expect(resolved?.rememberAcrossConversations).toBe(true);
+    expect(resolved?.searchSources).toEqual(["memory"]);
+    expect(resolved?.sources).toEqual(indexed ? ["memory", "sessions"] : ["memory"]);
+  });
+
   it.each<[string, Search, Search, Record<string, unknown>]>([
     [
       "agent transcript opt-in",

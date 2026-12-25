@@ -24,7 +24,6 @@ import { MemoryManagerReindexOps } from "./manager-reindex-ops.js";
 import {
   canRepairIndexConfiguration,
   canUpgradeMemoryIndexProviderKey,
-  resolveConfiguredSourcesForMeta,
   resolveMemoryIndexIdentityState,
 } from "./manager-reindex-state.js";
 import type { MemoryEmbeddingBatchConfig, MemorySyncProgressState } from "./manager-sync-base.js";
@@ -244,11 +243,11 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
         providerAliases: syncProviderIdentities.slice(1),
         providerRebuildFrom: this.syncProviderGeneration
           ? this.syncProviderGeneration.kind === "semantic"
-            ? this.syncProviderGeneration.runtime?.indexRebuildFrom
+            ? this.resolveIndexRebuildFrom(meta, this.syncProviderGeneration.runtime)
             : undefined
-          : this.providerRuntime?.indexRebuildFrom,
+          : this.resolveIndexRebuildFrom(meta, this.providerRuntime),
         documentPrefix: this.settings.inputFormat?.document,
-        configuredSources: resolveConfiguredSourcesForMeta(this.sources),
+        configuredSources: this.resolveIndexIdentitySources(meta),
         configuredScopeHash: this.resolveConfiguredMemoryScopeHash(),
         chunkTokens: this.settings.chunking.tokens,
         chunkOverlap: this.settings.chunking.overlap,

@@ -77,6 +77,7 @@ export class SessionStartupCatchupHarness extends MemorySyncTestHarness {
     extraPaths: [],
     multimodal: { enabled: false, modalities: [], maxFileBytes: 0 },
     provider: "none",
+    searchSources: ["memory", "sessions"],
     store: {
       databasePath: path.join(resolveStateDir(), "memory-index.sqlite"),
       fts: { tokenizer: "unicode61" },

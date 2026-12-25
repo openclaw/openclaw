@@ -52,6 +52,8 @@ function shouldPropagateSearchSyncError(error: unknown): boolean {
 }
 
 export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
+  private sessionBootstrapAttempted = false;
+
   async search(query: string, opts?: MemoryIndexSearchOptions): Promise<MemorySearchResult[]> {
     const normalizedQuery = query.trim();
     if (!normalizedQuery) {
@@ -135,12 +137,38 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
     );
   }
 
+  protected startSessionIndexing(): void {
+    this.ensureSessionListener();
+    void this.runInBackgroundContext(() => this.ensureSessionStartupCatchup()).catch(
+      (err: unknown) => {
+        log.warn("memory session startup catch-up failed: " + String(err));
+      },
+    );
+  }
+
+  private includeRequestedSessions(): void {
+    if (
+      this.sources.has("sessions") ||
+      !this.settings.rememberAcrossConversations ||
+      this.purpose === "status"
+    ) {
+      return;
+    }
+    this.sources.add("sessions");
+    if (this.purpose === "default") {
+      this.runInBackgroundContext(() => this.startSessionIndexing());
+    }
+  }
+
   private async searchCandidates(
     normalizedQuery: string,
     opts?: MemoryIndexSearchOptions,
   ): Promise<MemoryRetrievalResult[]> {
     const minScore = opts?.minScore ?? this.settings.query.minScore;
     const maxResults = opts?.maxResults ?? this.settings.query.maxResults;
+    if (opts?.sources?.includes("sessions")) {
+      this.includeRequestedSessions();
+    }
     const searchSources =
       opts?.sources && opts.sources.length > 0
         ? uniqueValues(opts.sources).filter((source) => this.sources.has(source))
@@ -175,6 +203,7 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
       }
     };
     let preparedKeyword: MemoryKeywordWorkerResult | undefined;
+    let needsSessionBootstrap = false;
     let releaseGeneration: (() => Promise<void>) | undefined;
     const releaseReadGeneration = async () => {
       const release = releaseGeneration;
@@ -189,14 +218,21 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
       );
       assertReadOwner();
       preparedKeyword = undefined;
-      const excluded =
+      const sessionRows =
         sourceFilterAllowed && sourceFilterList.includes("sessions")
-          ? await resolveActiveMemoryRecallSources({
-              rows: await database.readSourceState({ source: "sessions" }),
-              cfg: this.cfg,
-              agentId: this.agentId,
-            })
-          : [];
+          ? await database.readSourceState({ source: "sessions" })
+          : undefined;
+      needsSessionBootstrap =
+        sessionRows?.length === 0 &&
+        !this.settings.searchSources.includes("sessions") &&
+        !this.sessionBootstrapAttempted;
+      const excluded = sessionRows
+        ? await resolveActiveMemoryRecallSources({
+            rows: sessionRows,
+            cfg: this.cfg,
+            agentId: this.agentId,
+          })
+        : [];
       assertReadOwner();
       keywordOptions.excludedSessionPaths = excluded.map((row) => row.path);
       for (const row of excluded) {
@@ -256,7 +292,11 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
       let indexState: MemoryRetrievalIndexState & { hasTriggers?: boolean } =
         await readIndexState();
       let hasIndexedContent = this.hasIndexedContent(indexState);
-      if (!hasIndexedContent) {
+      if (
+        !hasIndexedContent ||
+        (needsSessionBootstrap && this.indexIdentityState.status === "valid")
+      ) {
+        this.sessionBootstrapAttempted ||= needsSessionBootstrap;
         await releaseReadGeneration();
         if (triggerRecall && (await this.canSkipTriggerBootstrap())) {
           return [];

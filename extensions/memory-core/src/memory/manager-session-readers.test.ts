@@ -1,0 +1,111 @@
+import path from "node:path";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
+import { resolveSessionTranscriptsDirForAgent } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
+import { deleteSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
+import { expect, it, vi } from "vitest";
+import {
+  countMemoryIndexFtsMatches,
+  createManagerIndexFixture,
+} from "./manager-index.test-support.js";
+
+const fixture = createManagerIndexFixture(await import("./index.js"));
+
+const recallConfig = (activeMemory: boolean): OpenClawConfig => ({
+  ...fixture.createConfig({
+    provider: "none",
+    rememberAcrossConversations: true,
+    vectorEnabled: false,
+    minScore: 0,
+  }),
+  plugins: { entries: { "active-memory": { enabled: activeMemory } } },
+});
+const seedChat = (sessionId: string, content: string) =>
+  fixture.seedSessionTranscript({
+    sessionId,
+    messages: [{ role: "user", timestamp: Date.now(), content }],
+  });
+
+it("pauses chat indexing without a reader and resumes when one is turned on", async () => {
+  await seedChat("before-pause", "The first canary is NEBULA-47.");
+  const reading = await fixture.getFreshManager(recallConfig(true));
+  await reading.sync({ reason: "test", force: true });
+  const chats = { minScore: 0, sources: ["sessions" as const] };
+  await expect(reading.search("NEBULA-47", chats)).resolves.toHaveLength(1);
+  await reading.close();
+
+  await seedChat("during-pause", "The second canary is QUASAR-52.");
+  const paused = await fixture.getFreshManager(recallConfig(false));
+  await paused.sync({ reason: "reconcile" });
+  expect(paused.status()).toMatchObject({
+    sources: ["memory"],
+    custom: { indexIdentity: { status: "valid" } },
+  });
+  expect((await paused.search("alpha", { minScore: 0 }))[0]?.source).toBe("memory");
+  await paused.close();
+
+  const resumed = await fixture.getFreshManager(recallConfig(true));
+  await expect(resumed.search("NEBULA-47", chats)).resolves.toHaveLength(1);
+  expect(resumed.status().custom).toMatchObject({ indexIdentity: { status: "valid" } });
+  await resumed.sync({ reason: "cli" });
+  await expect(resumed.search("QUASAR-52", chats)).resolves.toHaveLength(1);
+});
+
+it("indexes chats on the first request when notes were indexed without them", async () => {
+  await seedChat("earlier-chat", "The recall canary is NEBULA-47.");
+  const notesOnly = await fixture.getFreshManager(recallConfig(false));
+  await notesOnly.sync({ reason: "test", force: true });
+  expect(notesOnly.status().sources).toEqual(["memory"]);
+  await expect(notesOnly.search("NEBULA-47", { minScore: 0 })).resolves.toEqual([]);
+
+  await expect(
+    notesOnly.search("NEBULA-47", { minScore: 0, sources: ["sessions"] }),
+  ).resolves.toMatchObject([{ source: "sessions" }]);
+  await notesOnly.close();
+
+  const explicit = recallConfig(false);
+  explicit.memory!.search!.sources = ["memory", "sessions"];
+  const searchable = await fixture.getFreshManager(explicit);
+  await expect(searchable.search("NEBULA-47", { minScore: 0 })).resolves.toMatchObject([
+    { source: "sessions" },
+  ]);
+  expect(searchable.status().custom).toMatchObject({ indexIdentity: { status: "valid" } });
+});
+
+it("removes deleted chats from an index nothing reads", async () => {
+  await seedChat("deleted-while-closed", "The first canary is NEBULA-47.");
+  await seedChat("deleted-while-open", "The second canary is QUASAR-52.");
+  await seedChat("kept", "The third canary is PULSAR-63.");
+  const reading = await fixture.getFreshManager(recallConfig(true));
+  await reading.sync({ reason: "test", force: true });
+  const databasePath = reading.status().dbPath!;
+  const indexed = () =>
+    ["NEBULA-47", "QUASAR-52", "PULSAR-63", "COMET-74"].filter(
+      (canary) => countMemoryIndexFtsMatches(databasePath, canary) > 0,
+    );
+  expect(indexed()).toEqual(["NEBULA-47", "QUASAR-52", "PULSAR-63"]);
+  await reading.close();
+
+  const storePath = path.join(resolveSessionTranscriptsDirForAgent("main"), "sessions.json");
+  const deleteChat = (sessionId: string, archiveTranscript: boolean) =>
+    deleteSessionEntry({
+      agentId: "main",
+      sessionKey: `agent:main:memory:${sessionId}`,
+      storePath,
+      archiveTranscript,
+    });
+  await seedChat("never-indexed", "The fourth canary is COMET-74.");
+  await expect(deleteChat("deleted-while-closed", false)).resolves.toBe(true);
+  const paused = await fixture.getFreshManager(recallConfig(false));
+  await vi.waitFor(() => expect(indexed()).toEqual(["QUASAR-52", "PULSAR-63"]));
+
+  await expect(deleteChat("deleted-while-open", true)).resolves.toBe(true);
+  await paused.sync({ reason: "cli" });
+  expect(indexed()).toEqual(["PULSAR-63"]);
+  await paused.close();
+
+  await expect(deleteChat("kept", false)).resolves.toBe(true);
+  const optedOut = recallConfig(false);
+  optedOut.memory!.search!.rememberAcrossConversations = false;
+  await fixture.getFreshManager(optedOut);
+  await vi.waitFor(() => expect(indexed()).toEqual([]));
+});

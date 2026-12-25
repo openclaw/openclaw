@@ -116,7 +116,8 @@ chunks of 400 tokens with an 80-token overlap by default.
 | Memory files        | About 1.5 seconds after a change, by default                                                     |
 | Session transcripts | After the agent has been idle for 30 seconds, or between turns if it is busy for about 5 minutes |
 
-After a Gateway start, this begins when the agent first uses memory.
+After a Gateway start, this begins when the agent first uses memory. Session transcripts are
+indexed only while [a feature that reads them](/reference/memory-config#remember-across-conversations) is on.
 
 If results are out of date, search returns a warning. OpenClaw also checks for missed
 changes every five minutes. `openclaw memory search` updates the index before it returns.
