@@ -34,6 +34,7 @@ const enOpenClawIdDialogs = {
       "Keep this address and upgrade its security. When you switch, remote sessions end, old invitations and kits stop working, and devices must reconnect. Local access stays available.",
     remoteNew: "Choose an address and save a recovery kit so you can connect from other devices.",
     remoteSign: "Sign in to confirm your account.",
+    remoteKitLoading: "Getting this browser ready…",
     remoteKitInsecure:
       "Open this page over HTTPS, or on the computer that runs this claw, to make a recovery kit.",
     remoteKitBrowser:

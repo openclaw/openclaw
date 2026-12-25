@@ -168,6 +168,7 @@ export function showRemoteSetupDialog(options: Options) {
       const [awaitingPopup, setAwaitingPopup] = createSignal(false);
       const [profile, setProfile] = createSignal<ProfileNotice | null>(null);
       const [kitProblem, setKitProblem] = createSignal<OwnerKitProblem>("browser");
+      const [loadingKit, setLoadingKit] = createSignal(false);
       const [saved, setSaved] = createSignal(false);
       const [matched, setMatched] = createSignal(false);
       const upgrade = () => status().upgrade;
@@ -235,7 +236,10 @@ export function showRemoteSetupDialog(options: Options) {
       let kitProvider: Parameters<typeof prepareRemoteSetup>[1] | undefined;
       const canMakeKit = async () => {
         if (!kitProvider) {
-          const support = await openOwnerKitProvider(dialogLifetime.signal);
+          setLoadingKit(true);
+          const support = await openOwnerKitProvider(dialogLifetime.signal).finally(() =>
+            setLoadingKit(false),
+          );
           if ("problem" in support) {
             setKitProblem(support.problem);
             setStep("unsupported");
@@ -896,8 +900,9 @@ export function showRemoteSetupDialog(options: Options) {
             return 2;
           case "confirm":
           case "expired":
-          case "progress":
             return 3;
+          case "progress":
+            return loadingKit() ? 1 : 3;
           case "people":
             return 4;
           default:
@@ -947,13 +952,15 @@ export function showRemoteSetupDialog(options: Options) {
         );
       const progress = () =>
         t(
-          upgrade()?.state === "retiring"
-            ? "openclawId.remoteRetiring"
-            : upgrade()?.state === "confirmed"
-              ? "openclawId.remoteConfirmed"
-              : upgrade()?.state === "preparing"
-                ? "openclawId.remotePreparing"
-                : "openclawId.remoteSwitching",
+          loadingKit()
+            ? "openclawId.remoteKitLoading"
+            : upgrade()?.state === "retiring"
+              ? "openclawId.remoteRetiring"
+              : upgrade()?.state === "confirmed"
+                ? "openclawId.remoteConfirmed"
+                : upgrade()?.state === "preparing"
+                  ? "openclawId.remotePreparing"
+                  : "openclawId.remoteSwitching",
         );
       return (
         <openclaw-modal-dialog
@@ -1148,7 +1155,7 @@ export function showRemoteSetupDialog(options: Options) {
                   <Show when={!message()}>
                     <p role="status">{progress()}</p>
                   </Show>
-                  <Show when={upgrade()}>
+                  <Show when={upgrade() && !loadingKit()}>
                     <p>{t("openclawId.remoteDuring")}</p>
                   </Show>
                 </Match>

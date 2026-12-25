@@ -399,6 +399,17 @@ it.each([
   expect(request).not.toHaveBeenCalled();
   expect(account.signInWithOpenClawId).not.toHaveBeenCalled();
 });
+it("doesn't claim the upgrade is switching while the browser gets ready", async () => {
+  const loading =
+    Promise.withResolvers<Awaited<ReturnType<typeof ownerKit.openOwnerKitProvider>>>();
+  vi.mocked(ownerKit.openOwnerKitProvider).mockReturnValue(loading.promise);
+  open(upgrade("available"));
+  await shows("Getting this browser ready");
+  expect(document.body.textContent).toContain("Step 1 of 4");
+  expect(document.body.textContent).not.toContain("Switching remote access");
+  loading.resolve({ provider: { derive: vi.fn() } });
+  await shows("Morgan · operator");
+});
 it("shows the Discovery refusal when the saved setup remains pending", async () => {
   const { request } = open(pendingSetup, pendingSetup);
   request.mockRejectedValueOnce(discoveryUnavailable);
