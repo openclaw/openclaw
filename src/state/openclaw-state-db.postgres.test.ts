@@ -194,9 +194,10 @@ describe.skipIf(!connection)("PostgreSQL shared-state owner", () => {
       const directory = tempDirs.make("state-worker-reconnect-postgres-");
       const pathname = path.join(directory, "state.sqlite");
       const options = { path: pathname, env: { ...process.env, OPENCLAW_STATE_DIR: directory } };
-      const applicationName = path.basename(directory);
+      const label = path.basename(directory);
+      const applicationName = `${label}:state:${process.pid}`;
       const workerConnection = new URL(connection!);
-      workerConnection.searchParams.set("application_name", applicationName);
+      workerConnection.searchParams.set("application_name", label);
       installPostgresStateFixture(workerConnection.href, "state_worker_reconnect");
       const client = new pg.Client({ connectionString: connection });
       await client.connect();
@@ -288,6 +289,62 @@ describe.skipIf(!connection)("PostgreSQL shared-state owner", () => {
       }
     },
   );
+
+  it("keeps a guest hold across worker store reopen and settles its receipt once", async () => {
+    const directory = tempDirs.make("guest-ticket-postgres-");
+    const pathname = path.join(directory, "state.sqlite");
+    const options = { path: pathname, env: { ...process.env, OPENCLAW_STATE_DIR: directory } };
+    const client = new pg.Client({ connectionString: connection });
+    await client.connect();
+    installPostgresStateFixture(connection!, "guest_ticket");
+    let namespace: string | undefined;
+    let store: Awaited<ReturnType<typeof createWorkerEnvironmentStore>> | undefined;
+    try {
+      const database = withEngineStoreAdmission(() => openOpenClawStateDatabase(options));
+      namespace = expectDefined(
+        getPostgresPhysicalFacts(database.db),
+        "PostgreSQL fixture",
+      ).namespace;
+      const openStore = () => createWorkerEnvironmentStore({ database, now: () => 1_000 });
+      store = await openStore();
+      const job = {
+        operationId: "1000:held",
+        principalId: "guest",
+        chatDigest: "a".repeat(64),
+        intentDigest: "b".repeat(64),
+      };
+      const limits = { slots: 1, queueSeconds: 60, leaseSeconds: 30, dailySeconds: 30 };
+      const admit = () => {};
+      await store.guestTicket({ kind: "submit", job, queueSeconds: limits.queueSeconds }, admit);
+      await store.guestTicket({ kind: "grant", operationId: job.operationId, limits }, admit);
+      await store.close();
+      store = await openStore();
+      expect(await store.guestTicket({ kind: "sweep" }, admit)).toMatchObject([
+        { operationId: job.operationId, heldSeconds: 30, outcome: null },
+      ]);
+      const receipt = {
+        operationId: job.operationId,
+        receiptId: "done",
+        outcome: "destroyed",
+        chargedSeconds: 12,
+      } as const;
+      await store.guestTicket({ kind: "settle", receipt }, admit);
+      await store.guestTicket({ kind: "settle", receipt }, admit);
+      expect(
+        (
+          await client.query(
+            `SELECT operation_id, held_seconds::int, charged_seconds::int, receipt_id FROM "${namespace}".worker_guest_tickets`,
+          )
+        ).rows,
+      ).toEqual([
+        { operation_id: job.operationId, held_seconds: 0, charged_seconds: 12, receipt_id: "done" },
+      ]);
+    } finally {
+      await store?.close();
+      await closeOpenClawStateDatabaseAsync();
+      await cleanupPostgresStateFixture(client, pathname, namespace);
+    }
+  });
 
   it("prunes worker history with bounded UTF-8 ordering and placement protection", async () => {
     const directory = tempDirs.make("state-worker-retention-postgres-");

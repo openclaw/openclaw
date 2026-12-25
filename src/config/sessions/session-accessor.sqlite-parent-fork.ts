@@ -329,7 +329,7 @@ export function resolveParentForkSourceTranscript(
 }
 
 function findLastCompletedForkIndex(entries: readonly TranscriptEvent[]): number {
-  return entries.findLastIndex((entry) => {
+  let index = entries.findLastIndex((entry) => {
     if (!isRecord(entry)) {
       return false;
     }
@@ -344,6 +344,22 @@ function findLastCompletedForkIndex(entries: readonly TranscriptEvent[]): number
       message.stopReason !== "toolUse"
     );
   });
+  for (let i = index + 1; index >= 0 && i < entries.length; i++) {
+    const entry = entries[i];
+    if (!isIndexedSessionEntry(entry)) {
+      break;
+    }
+    if (entry.type === "compaction") {
+      index = i;
+    } else if (
+      entry.type !== "thinking_level_change" &&
+      entry.type !== "model_change" &&
+      !(entry.type === "custom" && entry.customType === "model-snapshot")
+    ) {
+      break;
+    }
+  }
+  return index;
 }
 
 function hasForkHistory(entries: readonly TranscriptEvent[], mode: "current" | "last-completed") {

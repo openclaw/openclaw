@@ -144,12 +144,17 @@ async function bindToRetiredLeasedOwner() {
     .mockResolvedValueOnce(owner.client)
     .mockResolvedValueOnce(healthy.client)
     .mockRejectedValue(new Error("unexpected replacement app-server"));
+  const onAgentEvent = vi.fn();
   const startOn = (harness: ClientHarness, signal?: AbortSignal, startupTimeoutMs = 5_000) =>
     startThreadWithHarness(startupTimeoutMs, signal, {
       paths,
       harness,
       skipStartSpy: true,
-      buildAttemptParams: () => ({ ...createAttemptParams(paths), disableTools: false }),
+      buildAttemptParams: () => ({
+        ...createAttemptParams(paths),
+        disableTools: false,
+        onAgentEvent,
+      }),
     }).run;
   const bound = await startOn(owner);
   expect(
@@ -177,6 +182,7 @@ async function bindToRetiredLeasedOwner() {
     start,
     startOn,
     ownerExitCodesAtResume,
+    onAgentEvent,
     exitWaitStarted: exitWaitStarted.promise,
     releaseOwnerPeer: () => releaseOwnerPeer?.(),
   };
@@ -366,12 +372,26 @@ describe("startCodexAttemptThread", () => {
       const outcome = readError(fixture.startOn(fixture.healthy, stop.signal, budget));
       try {
         await fixture.exitWaitStarted;
+        expect(fixture.onAgentEvent.mock.calls).toEqual([
+          [{ stream: "run_status", data: { phase: "waiting_for_state" } }],
+        ]);
         if (reason === "aborted") {
           stop.abort();
         } else {
           await vi.advanceTimersByTimeAsync(Math.min(budget, 10_000));
         }
-        expect(isCodexAppServerStartupError(await outcome, reason)).toBe(true);
+        const error = await outcome;
+        expect(isCodexAppServerStartupError(error, reason)).toBe(true);
+        if (reason === "timed_out") {
+          expect(error).toBeInstanceOf(AgentHarnessPreflightError);
+          expect(error).toMatchObject({
+            userMessage:
+              "Codex couldn't confirm that the previous turn had closed. Wait a moment, then continue in this chat.",
+            summaryAsTitle: true,
+          });
+        } else {
+          expect(error).not.toBeInstanceOf(AgentHarnessPreflightError);
+        }
         expect(fixture.owner.process.exitCode).toBeNull();
         expect(readHarnessRequestMethods(fixture.healthy)).not.toContain("thread/resume");
         expect(fixture.healthy.stdinDestroyed).toBe(false);
@@ -406,6 +426,10 @@ describe("startCodexAttemptThread", () => {
       expect(error).toBeUndefined();
       expect(resumed?.thread.threadId).toBe("bound-thread");
       expect(fixture.ownerExitCodesAtResume).toEqual([null]);
+      expect(fixture.onAgentEvent.mock.calls).toEqual([
+        [{ stream: "run_status", data: { phase: "waiting_for_state" } }],
+        [{ stream: "run_status", data: { phase: "preparing_context" } }],
+      ]);
       expect(fixture.healthy.stdinDestroyed).toBe(false);
       resumed?.turnRoute.release();
       resumed?.releaseSharedClientLease();

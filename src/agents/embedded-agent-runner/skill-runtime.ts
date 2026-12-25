@@ -6,20 +6,21 @@ import {
   resolveSkillsPrompt,
 } from "../../skills/loading/workspace-skill-prompt.js";
 import {
-  applySkillEnvOverrides,
-  applySkillEnvOverridesFromSnapshot,
+  resolveSkillEnv,
+  resolveSkillEnvFromSnapshot,
+  type SkillEnv,
 } from "../../skills/runtime/env-overrides.js";
 import { prepareSkillReadResources } from "../../skills/runtime/skill-read-index.js";
 import { hasAgentRosterProperty, resolveAgentWorkspaceDir } from "../agent-scope-config.js";
 import { prepareInstalledSkillCatalog } from "../installed-skill-runtime.js";
 import type { SandboxContext } from "../sandbox/types.js";
 import { resolveSessionSkillResourceSnapshot } from "../session-placement-skill-resources.js";
-import { isToolExecutionAllowed } from "../tool-policy-shared.js";
+import { canReadInstalledSkills } from "../tool-policy-shared.js";
 import type { EmbeddedRunAttemptParams } from "./run/types.js";
 import { prepareRuntimeSkillEntries } from "./skills-prompt.js";
 
 export async function prepareEmbeddedSkills(params: {
-  applySkillEnvironment?: boolean;
+  resolveSkillEnvironment?: boolean;
   assertCurrent?: () => void;
   attempt: Pick<
     EmbeddedRunAttemptParams,
@@ -39,16 +40,15 @@ export async function prepareEmbeddedSkills(params: {
   sessionAgentId: string;
   includeCodeModeSkills: boolean;
 }) {
-  const executionAllow = params.attempt.toolExecutionAllow;
   if (
     params.attempt.operation === "settled-tool-finalization" ||
     (params.attempt.sessionPersistence === "detached" &&
       params.attempt.disableTools === true &&
       (params.attempt.modelRun === true || params.attempt.promptMode === "none")) ||
-    (executionAllow && !isToolExecutionAllowed(executionAllow, "read"))
+    !canReadInstalledSkills(params.attempt.toolExecutionAllow)
   ) {
     return {
-      restoreSkillEnv: () => {},
+      skillEnv: undefined,
       skillUsagePaths: undefined,
       skillsPrompt: "",
       skillsSnapshotForRun: undefined,
@@ -80,76 +80,67 @@ export async function prepareEmbeddedSkills(params: {
     agentId: params.sessionAgentId,
     executionWorkspaceDir: params.effectiveWorkspace,
   });
-  let restoreSkillEnv = () => {};
-  try {
-    const promptSkillEntries = mapEntries(shouldLoadSkillEntries ? skillEntries : undefined);
-    const skillsSnapshot =
-      preparedSnapshot ??
-      (await buildSkillSnapshot(skillsPromptWorkspaceDir, {
-        entries: promptSkillEntries ?? [],
-        config: params.attempt.config,
-        agentId: params.sessionAgentId,
-        eligibility: skillsEligibility,
-        preserveEntryOrder,
-        assertCurrent: params.assertCurrent,
-      }));
-    const [skillsPrompt, libraryEntries] = await settleCurrentReadPreparations([
-      resolveSkillsPrompt({
-        assertCurrent: params.assertCurrent,
-        contextTokenBudget: params.attempt.contextTokenBudget,
-        skillsSnapshot,
-        entries: promptSkillEntries,
-        loadEntries: async () => mapEntries(await loadSkillEntries()) ?? [],
-        config: params.attempt.config,
-        workspaceDir: skillsPromptWorkspaceDir,
-        agentId: params.sessionAgentId,
-        eligibility: skillsEligibility,
-        preserveEntryOrder,
-      }),
-      params.sandbox?.enabled
-        ? []
-        : prepareSkillLibrarySelection(
-            skillsSnapshot.librarySelections ?? [],
-            {},
-            params.assertCurrent ?? (() => {}),
-          ),
-    ] as const);
-    params.assertCurrent?.();
-    restoreSkillEnv =
-      params.applySkillEnvironment === false
-        ? () => {}
-        : preparedSnapshot
-          ? applySkillEnvOverridesFromSnapshot({
-              snapshot: preparedSnapshot,
-              config: params.attempt.config,
-            })
-          : applySkillEnvOverrides({
-              skills: skillEntries,
-              config: params.attempt.config,
-            });
-    const installedSkills = prepareInstalledSkillCatalog({
-      snapshot: skillsSnapshot,
-      workspaceDir: skillsWorkspaceDir,
-      sandbox: params.sandbox,
+  const promptSkillEntries = mapEntries(shouldLoadSkillEntries ? skillEntries : undefined);
+  const skillsSnapshot =
+    preparedSnapshot ??
+    (await buildSkillSnapshot(skillsPromptWorkspaceDir, {
+      entries: promptSkillEntries ?? [],
+      config: params.attempt.config,
+      agentId: params.sessionAgentId,
+      eligibility: skillsEligibility,
+      preserveEntryOrder,
       assertCurrent: params.assertCurrent,
-    });
-    const codeModeSkills = params.includeCodeModeSkills ? installedSkills : [];
-    const skillReadResources = params.sandbox?.enabled
+    }));
+  const [skillsPrompt, libraryEntries] = await settleCurrentReadPreparations([
+    resolveSkillsPrompt({
+      assertCurrent: params.assertCurrent,
+      contextTokenBudget: params.attempt.contextTokenBudget,
+      skillsSnapshot,
+      entries: promptSkillEntries,
+      loadEntries: async () => mapEntries(await loadSkillEntries()) ?? [],
+      config: params.attempt.config,
+      workspaceDir: skillsPromptWorkspaceDir,
+      agentId: params.sessionAgentId,
+      eligibility: skillsEligibility,
+      preserveEntryOrder,
+    }),
+    params.sandbox?.enabled
+      ? []
+      : prepareSkillLibrarySelection(
+          skillsSnapshot.librarySelections ?? [],
+          {},
+          params.assertCurrent ?? (() => {}),
+        ),
+  ] as const);
+  params.assertCurrent?.();
+  const skillEnv: SkillEnv | undefined =
+    params.resolveSkillEnvironment === false
       ? undefined
-      : prepareSkillReadResources(skillsSnapshot, libraryEntries);
-    return {
-      restoreSkillEnv,
-      skillReadResources,
-      skillUsagePaths,
-      skillsPrompt,
-      skillsSnapshotForRun: skillsSnapshot,
-      codeModeSkills,
-      installedSkills,
-    };
-  } catch (error) {
-    restoreSkillEnv();
-    throw error;
-  }
+      : preparedSnapshot
+        ? resolveSkillEnvFromSnapshot({
+            snapshot: preparedSnapshot,
+            config: params.attempt.config,
+          })
+        : resolveSkillEnv({ skills: skillEntries, config: params.attempt.config });
+  const installedSkills = prepareInstalledSkillCatalog({
+    snapshot: skillsSnapshot,
+    workspaceDir: skillsWorkspaceDir,
+    sandbox: params.sandbox,
+    assertCurrent: params.assertCurrent,
+  });
+  const codeModeSkills = params.includeCodeModeSkills ? installedSkills : [];
+  const skillReadResources = params.sandbox?.enabled
+    ? undefined
+    : prepareSkillReadResources(skillsSnapshot, libraryEntries);
+  return {
+    skillEnv,
+    skillReadResources,
+    skillUsagePaths,
+    skillsPrompt,
+    skillsSnapshotForRun: skillsSnapshot,
+    codeModeSkills,
+    installedSkills,
+  };
 }
 
 export async function preparePluginHarnessSkills(
@@ -167,7 +158,7 @@ export async function preparePluginHarnessSkills(
   if (sandbox?.enabled && !sandbox.readOnlyResourceMounts?.length && skillsSnapshot) {
     const prepared = await prepareEmbeddedSkills({
       ...params,
-      applySkillEnvironment: false,
+      resolveSkillEnvironment: false,
       includeCodeModeSkills: false,
       attempt: { ...params.attempt, skillsSnapshot },
     });

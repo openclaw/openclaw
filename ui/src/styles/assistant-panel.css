@@ -75,15 +75,23 @@ openclaw-assistant-panel {
 }
 
 @media (max-width: 640px) {
-  :root {
-    --oc-assistant-sidebar-reserve-right: 0px;
-  }
-
   .assistant-panel--right {
     inset-inline: 0;
     bottom: 0;
     width: auto !important;
   }
+}
+
+.assistant-panel--sheet {
+  max-height: var(--shell-canvas-height);
+  padding: var(--safe-area-top) var(--safe-area-right) var(--shell-safe-area-bottom)
+    var(--safe-area-left);
+}
+
+[data-ipad-browser]
+  .shell
+  > :has(~ [data-assistant-sheet]):not(.nav-drawer, .shell-nav-backdrop, .sr-only) {
+  display: none;
 }
 
 .assistant-panel-tab {
@@ -164,12 +172,12 @@ openclaw-assistant-panel {
   }
 
   & > .assistant-panel-header::before {
+    background: color-mix(in srgb, var(--rail-header-background) 80%, transparent);
     backdrop-filter: blur(3px);
     mask-image: linear-gradient(black 60%, rgb(0 0 0 / 78%) 76%, transparent);
   }
 
   & > .assistant-panel-header::after {
-    background: color-mix(in srgb, var(--rail-header-background) 35%, transparent);
     backdrop-filter: blur(9px);
     mask-image: linear-gradient(black, transparent 95%);
   }

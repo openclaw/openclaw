@@ -2,8 +2,8 @@ import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
 import { isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { splitNullBuffer } from "../../agents/worktrees/git-path-inventory.js";
-import { requireGitBuffer } from "../../agents/worktrees/git.js";
-import { timeWorktreePreparationPhase } from "../../agents/worktrees/preparation-timing.js";
+import { requireGitBuffer, runGit } from "../../agents/worktrees/git.js";
+import { startWorktreePreparationPhase } from "../../agents/worktrees/preparation-timing.js";
 import type { ManagedWorktreeRecord } from "../../agents/worktrees/types.js";
 import type { LocalWorkspaceSyncTarget } from "./local-workspace-checkpoint.js";
 import type {
@@ -25,8 +25,10 @@ import {
 } from "./workspace-manifest.js";
 import { workspacePathAncestors } from "./workspace-path-ancestors.js";
 import {
+  BUN_CACHE_ROOT,
   buildCacheInputPaths,
   IGNORED_WORKSPACE_BUILD_OUTPUT_ROOTS,
+  isBunCacheFile,
 } from "./workspace-path-exclusions.js";
 
 export function createLocalWorkspaceManifestReader(params: {
@@ -61,28 +63,42 @@ export function createLocalWorkspaceManifestReader(params: {
     }
     params.current();
     let omissions: LocalWorkspaceStore["omissions"];
-    for (const target of targets) {
-      markProbe?.(target);
-      const selected = row;
-      const snapshot = await timeWorktreePreparationPhase(
-        target === "canonical" ? "synchronizeCanonical" : "synchronizeProjection",
-        async () => {
-          try {
-            return await params.store.manifest(selected, {
-              kind: "probe",
-              target,
-              omitOversizedFiles: target === "canonical" ? true : undefined,
-              canonicalRoot: params.owner.worktree.path,
-            });
-          } catch {
-            params.store.signal.throwIfAborted();
-            params.store.assertCurrent();
-            return undefined;
-          }
-        },
-      );
+    const pending = [...targets];
+    while (pending.length) {
+      const target = pending.shift()!;
+      let finish: (() => void) | undefined;
+      const probe = (direction: LocalWorkspaceSyncTarget): LocalWorkspaceManifestAction => {
+        finish?.();
+        markProbe?.(direction);
+        finish = startWorktreePreparationPhase(
+          direction === "canonical" ? "synchronizeCanonical" : "synchronizeProjection",
+        );
+        return {
+          kind: "probe",
+          target: direction,
+          omitOversizedFiles: direction === "canonical" ? true : undefined,
+          canonicalRoot: params.owner.worktree.path,
+        };
+      };
+      let snapshot: LocalWorkspaceManifestValue;
+      try {
+        snapshot = await params.store.manifest(
+          row,
+          probe(target),
+          undefined,
+          target === "canonical" && pending[0] === "projection"
+            ? () => probe(pending.shift()!)
+            : undefined,
+        );
+      } catch {
+        params.store.signal.throwIfAborted();
+        params.store.assertCurrent();
+        return undefined;
+      } finally {
+        finish?.();
+      }
       params.store.assertCurrent();
-      if (snapshot?.kind !== "scan" || snapshot.resultingRoot !== snapshot.previousRoot) {
+      if (snapshot.kind !== "scan" || snapshot.resultingRoot !== snapshot.previousRoot) {
         return undefined;
       }
       if (target === "canonical") {
@@ -151,6 +167,24 @@ export async function readLocalWorkspaceGitExclusions(
       : ["--", `:(literal)${selectedPath}`]),
   ]);
   return { paths: new Set(decodeLocalWorkspaceGitPaths(listed)), retainedPaths };
+}
+
+export function createRetiredBunCacheFilter(
+  repoRoot: string,
+  projection: string,
+  isSaved: (entryPath: string) => boolean,
+) {
+  let ignored: Promise<boolean> | undefined;
+  return (entryPath: string) =>
+    isBunCacheFile(entryPath) &&
+    !isSaved(entryPath) &&
+    (ignored ??= runGit(repoRoot, [
+      `--work-tree=${projection}`,
+      "check-ignore",
+      "--no-index",
+      "--quiet",
+      BUN_CACHE_ROOT,
+    ]).then((result) => result.termination === "exit" && result.code === 0));
 }
 
 export async function admitLocalWorkspaceSourcePaths(params: {

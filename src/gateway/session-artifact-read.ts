@@ -17,7 +17,6 @@ import {
 import { SessionTranscriptProjectionUnavailableError } from "../config/sessions/session-transcript-projection-error.js";
 import { resolveSessionTranscriptReadFence } from "../config/sessions/session-transcript-read-fence.js";
 import { LruCache } from "../infra/lru-cache.js";
-import type { EngineConnection } from "../infra/sql-connection.js";
 import { hasUncommittedSqliteWrites } from "../infra/sqlite-schema-facts.js";
 import { isImageMediaFact, readPersistedMediaFacts } from "../media/media-facts.js";
 import type { TranscriptReadWindow } from "../sessions/transcript-read-window.js";
@@ -25,6 +24,7 @@ import {
   ASSISTANT_DISPLAY_CONTENT_FIELD,
   readAssistantDisplayContent,
 } from "../shared/assistant-display-content.js";
+import { findOpenClawAgentDatabaseIdentity } from "../state/openclaw-agent-db-identity.js";
 import {
   type ArtifactDownloadResponse,
   type ArtifactDownloadResponseRequest,
@@ -377,12 +377,21 @@ function createArtifactListCollector(
     artifacts,
     attachments,
     visit,
+    isDone: () => !attachments && downloadArtifactIds?.size === 0,
     getState: () => ({ artifactCount: collection.count, metadataBytes }),
   };
 }
 
-type ArtifactSummaryCacheEntry = {
+const ARTIFACT_SUMMARY_CACHE_BYTES = 8 * 1024 * 1024;
+
+type ArtifactSummaryListQuery = Extract<SessionArtifactReadQuery, { kind: "list" }>;
+type ArtifactSummaryListResult = Extract<SessionArtifactReadResult, { kind: "list" }>;
+type ArtifactSummaryScope = { databasePath: string; agentId: string; sessionId: string };
+
+export type ArtifactSummaryExternalSeed = {
+  scopeToken: string;
   revision: string;
+  baseBytes: number;
   indexedSeq: number;
   boundaryActivePosition: number | undefined;
   postStart: number;
@@ -391,107 +400,531 @@ type ArtifactSummaryCacheEntry = {
   lastVisibleSeq: number | undefined;
   artifactCount: number;
   metadataBytes: number;
-  result: Extract<SessionArtifactReadResult, { kind: "list" }>;
+  attachmentsTruncated: boolean;
 };
 
-const summaryLists = new WeakMap<EngineConnection, LruCache<ArtifactSummaryCacheEntry>>();
+export type ArtifactSummarySyncPayload =
+  | { sync: "unchanged" }
+  | {
+      sync: "delta";
+      baseRevision: string;
+      deltaBytes: number;
+      artifacts: ArtifactRecord[];
+      attachments?: ArtifactsListResult["attachments"];
+      assistantMask?: Uint8Array;
+      filesTooBig?: true;
+      cursor: ArtifactSummaryExternalSeed;
+    }
+  | {
+      sync: "full";
+      payloadBytes: number;
+      assistantMask?: Uint8Array;
+      filesTooBig?: true;
+      cursor: ArtifactSummaryExternalSeed;
+    };
 
-function readVisibleBoundarySeq(
-  projection: CurrentTranscriptProjection,
-  position: number,
-): number | undefined {
-  for (const row of iterateVisibleMessageMetadata(projection, position, position + 1)) {
-    return row.event_seq;
-  }
-  return undefined;
+type ArtifactSummaryCacheEntry = {
+  cursor: ArtifactSummaryExternalSeed;
+  resultBytes: number;
+  assistantMask?: Uint8Array;
+  assistantResult?: ArtifactSummaryListResult;
+  result: ArtifactSummaryListResult;
+};
+
+const mainProcessSummaryLists = new LruCache<ArtifactSummaryCacheEntry>(512, {
+  maxBytes: ARTIFACT_SUMMARY_CACHE_BYTES,
+  sizeOf: (entry) => entry.resultBytes,
+});
+const oversizedFilesKeys = new LruCache<true>(512);
+
+export function isCacheableArtifactSummaryListQuery(
+  query: SessionArtifactReadQuery,
+): query is ArtifactSummaryListQuery {
+  return query.kind === "list" && query.includeDownloadData === false && !query.downloadArtifactIds;
 }
 
-export function readArtifactSummariesFromProjection(
-  projection: CurrentTranscriptProjection,
-  query: Extract<SessionArtifactReadQuery, { kind: "list" }>,
-  projectAttachment?: AttachmentProjector,
-): Extract<SessionArtifactReadResult, { kind: "list" }> {
-  const cacheable =
-    !hasUncommittedSqliteWrites(projection.database.db) &&
-    !resolveSessionTranscriptReadFence(projection.resolved);
-  let cache = summaryLists.get(projection.database.db);
-  if (!cache && cacheable) {
-    cache = new LruCache(32);
-    summaryLists.set(projection.database.db, cache);
-  }
-  const key = JSON.stringify([
-    projection.resolved.sessionId,
-    projection.generation,
+const mainSummaryCacheKey = (
+  scope: ArtifactSummaryScope,
+  query: Pick<
+    ArtifactSummaryListQuery,
+    "sessionKey" | "runId" | "messageRole" | "includeAttachments"
+  >,
+) =>
+  JSON.stringify([
+    scope.databasePath,
+    scope.agentId,
+    scope.sessionId,
     query.sessionKey,
     query.runId,
     query.messageRole,
     Boolean(query.includeAttachments),
+  ]);
+
+const isAssistantDerivedQuery = (query: ArtifactSummaryListQuery) =>
+  query.messageRole === "assistant" &&
+  !query.includeAttachments &&
+  !query.downloadArtifactIds &&
+  !query.runId;
+
+type PreparedArtifactSummaryWorkerSeed = {
+  workerQuery: ArtifactSummaryListQuery;
+  seed?: ArtifactSummaryExternalSeed;
+  baseEntry?: ArtifactSummaryCacheEntry;
+  derivedFromFiles: boolean;
+};
+
+export function prepareArtifactSummaryWorkerSeed(
+  scope: ArtifactSummaryScope,
+  query: ArtifactSummaryListQuery,
+): PreparedArtifactSummaryWorkerSeed {
+  if (isAssistantDerivedQuery(query)) {
+    const filesQuery: ArtifactSummaryListQuery = {
+      ...query,
+      messageRole: undefined,
+      includeAttachments: true,
+    };
+    const filesKey = mainSummaryCacheKey(scope, filesQuery);
+    if (!oversizedFilesKeys.get(filesKey)) {
+      const filesEntry = mainProcessSummaryLists.get(filesKey);
+      return {
+        workerQuery: filesQuery,
+        seed: filesEntry?.assistantMask
+          ? { ...filesEntry.cursor, baseBytes: filesEntry.resultBytes }
+          : undefined,
+        baseEntry: filesEntry?.assistantMask ? filesEntry : undefined,
+        derivedFromFiles: true,
+      };
+    }
+  }
+  const exact = mainProcessSummaryLists.get(mainSummaryCacheKey(scope, query));
+  return {
+    workerQuery: query,
+    seed: exact ? { ...exact.cursor, baseBytes: exact.resultBytes } : undefined,
+    baseEntry: exact,
+    derivedFromFiles: false,
+  };
+}
+
+function deriveAssistantSummaryResult(entry: ArtifactSummaryCacheEntry): ArtifactSummaryListResult {
+  entry.assistantResult ??= {
+    kind: "list",
+    artifacts: entry.result.artifacts.filter((_, index) => entry.assistantMask![index] === 1),
+  };
+  return entry.assistantResult;
+}
+
+function storeMainProcessSummaryEntry(
+  cacheKey: string,
+  cursor: ArtifactSummaryExternalSeed,
+  result: ArtifactSummaryListResult,
+  payloadBytes: number,
+  assistantMask?: Uint8Array,
+): ArtifactSummaryCacheEntry | undefined {
+  const resultBytes = payloadBytes + (assistantMask?.byteLength ?? 0);
+  if (resultBytes > ARTIFACT_SUMMARY_CACHE_BYTES) {
+    mainProcessSummaryLists.delete(cacheKey);
+    return undefined;
+  }
+  const entry: ArtifactSummaryCacheEntry = {
+    cursor: { ...cursor, baseBytes: resultBytes },
+    resultBytes,
+    assistantMask,
+    result,
+  };
+  mainProcessSummaryLists.set(cacheKey, entry);
+  return entry;
+}
+
+function mergeAttachmentDelta(
+  base: ArtifactsListResult["attachments"] | undefined,
+  delta: ArtifactsListResult["attachments"] | undefined,
+): ArtifactsListResult["attachments"] | undefined {
+  return base
+    ? {
+        sessionId: base.sessionId,
+        messages: [...base.messages, ...(delta?.messages ?? [])],
+        ...(base.truncated || delta?.truncated ? { truncated: true } : {}),
+      }
+    : delta;
+}
+
+export function applyArtifactSummaryWorkerSync(
+  scope: ArtifactSummaryScope,
+  query: ArtifactSummaryListQuery,
+  workerResult: ArtifactSummaryListResult,
+  sync: ArtifactSummarySyncPayload,
+  prepared?: PreparedArtifactSummaryWorkerSeed,
+): ArtifactSummaryListResult {
+  const exactKey = mainSummaryCacheKey(scope, query);
+  const derived = Boolean(prepared?.derivedFromFiles);
+  const filesKey = mainSummaryCacheKey(scope, {
+    ...query,
+    messageRole: undefined,
+    includeAttachments: true,
+  });
+  const cacheKey = derived ? filesKey : exactKey;
+  if (sync.sync === "unchanged") {
+    const base = prepared?.baseEntry ?? mainProcessSummaryLists.get(cacheKey);
+    return structuredClone(
+      !base
+        ? workerResult
+        : derived && base.assistantMask
+          ? deriveAssistantSummaryResult(base)
+          : base.result,
+    );
+  }
+  if (sync.filesTooBig) {
+    oversizedFilesKeys.set(filesKey, true);
+    mainProcessSummaryLists.delete(filesKey);
+    if (derived) {
+      if (sync.sync === "delta" && prepared?.baseEntry?.assistantMask) {
+        return structuredClone({
+          kind: "list",
+          artifacts: [
+            ...deriveAssistantSummaryResult(prepared.baseEntry).artifacts,
+            ...sync.artifacts,
+          ],
+        });
+      }
+      storeMainProcessSummaryEntry(
+        exactKey,
+        { ...sync.cursor, metadataBytes: 0, attachmentsTruncated: false },
+        workerResult,
+        sync.sync === "full" ? sync.payloadBytes : ARTIFACT_SUMMARY_CACHE_BYTES + 1,
+      );
+      return structuredClone(workerResult);
+    }
+    if (sync.sync === "delta" && prepared?.baseEntry) {
+      const base = prepared.baseEntry;
+      const attachments = mergeAttachmentDelta(base.result.attachments, sync.attachments);
+      return structuredClone({
+        kind: "list",
+        artifacts: [...base.result.artifacts, ...sync.artifacts],
+        ...(attachments ? { attachments } : {}),
+      });
+    }
+    return workerResult;
+  }
+  if (cacheKey === filesKey) {
+    oversizedFilesKeys.delete(filesKey);
+  }
+  if (sync.sync === "delta") {
+    const base = prepared?.baseEntry ?? mainProcessSummaryLists.get(cacheKey);
+    if (!base) {
+      return workerResult;
+    }
+    const attachments = mergeAttachmentDelta(base.result.attachments, sync.attachments);
+    const merged: ArtifactSummaryListResult = {
+      kind: "list",
+      artifacts: [...base.result.artifacts, ...sync.artifacts],
+      ...(attachments ? { attachments } : {}),
+    };
+    let mask: Uint8Array | undefined;
+    if (base.assistantMask && sync.assistantMask) {
+      mask = new Uint8Array(base.assistantMask.length + sync.assistantMask.length);
+      mask.set(base.assistantMask, 0);
+      mask.set(sync.assistantMask, base.assistantMask.length);
+    }
+    const payloadBytes =
+      base.resultBytes -
+      (base.assistantMask?.byteLength ?? 0) +
+      sync.deltaBytes +
+      (base.result.artifacts.length > 0 && sync.artifacts.length > 0 ? 1 : 0) +
+      ((base.result.attachments?.messages.length ?? 0) > 0 &&
+      (sync.attachments?.messages.length ?? 0) > 0
+        ? 1
+        : 0);
+    const current = mainProcessSummaryLists.get(cacheKey);
+    const stored =
+      !current ||
+      current.cursor.revision === sync.baseRevision ||
+      sync.cursor.indexedSeq > current.cursor.indexedSeq
+        ? storeMainProcessSummaryEntry(cacheKey, sync.cursor, merged, payloadBytes, mask)
+        : undefined;
+    return structuredClone(
+      derived && mask
+        ? stored
+          ? deriveAssistantSummaryResult(stored)
+          : { kind: "list", artifacts: merged.artifacts.filter((_, i) => mask[i] === 1) }
+        : merged,
+    );
+  }
+  const stored = storeMainProcessSummaryEntry(
+    cacheKey,
+    sync.cursor,
+    workerResult,
+    sync.payloadBytes,
+    sync.assistantMask,
+  );
+  if (derived && cacheKey !== exactKey) {
+    mainProcessSummaryLists.delete(exactKey);
+  }
+  return structuredClone(
+    derived && sync.assistantMask
+      ? stored
+        ? deriveAssistantSummaryResult(stored)
+        : {
+            kind: "list",
+            artifacts: workerResult.artifacts.filter((_, i) => sync.assistantMask![i] === 1),
+          }
+      : workerResult,
+  );
+}
+
+function canExtendSummaryCursor(
+  projection: CurrentTranscriptProjection,
+  visible: ReturnType<typeof resolveVisibleMessagePositions>,
+  cursor: ArtifactSummaryExternalSeed,
+): boolean {
+  if (
+    projection.state.indexedSeq < cursor.indexedSeq ||
+    visible.boundaryActivePosition !== cursor.boundaryActivePosition ||
+    visible.postStart !== cursor.postStart ||
+    visible.kept.length !== cursor.keptCount ||
+    visible.total < cursor.visibleTotal
+  ) {
+    return false;
+  }
+  if (cursor.visibleTotal === 0) {
+    return true;
+  }
+  if (cursor.lastVisibleSeq === undefined) {
+    return false;
+  }
+  for (const row of iterateVisibleMessageMetadata(
+    projection,
+    cursor.visibleTotal - 1,
+    cursor.visibleTotal,
+  )) {
+    return row.event_seq === cursor.lastVisibleSeq;
+  }
+  return false;
+}
+
+function collectArtifactSummaryRange(
+  projection: CurrentTranscriptProjection,
+  scanQuery: ArtifactSummaryListQuery,
+  projectAttachment: AttachmentProjector | undefined,
+  options: {
+    start: number;
+    endExclusive: number;
+    initialLastVisibleSeq: number | undefined;
+    seed?: ArtifactListCollectorSeed;
+    initialRoles?: number[];
+  },
+) {
+  const { artifacts, attachments, visit, getState } = createArtifactListCollector(
+    { ...scanQuery, includeDownloadData: false },
+    projection.resolved.sessionId,
+    scanQuery.includeAttachments ? projectAttachment : undefined,
+    options.seed,
+  );
+  let roles = options.initialRoles;
+  let lastVisibleSeq = options.initialLastVisibleSeq;
+  for (const row of iterateVisibleMessageRange(projection, options.start, options.endExclusive)) {
+    lastVisibleSeq = row.eventSeq;
+    const message = asOptionalRecord(row.event)?.message;
+    if (message !== undefined) {
+      visit(message, row.seq, row);
+      if (roles && artifacts.length > ARTIFACT_SUMMARY_CACHE_BYTES) {
+        roles = undefined;
+      } else if (roles && roles.length < artifacts.length) {
+        const role = asOptionalRecord(message)?.role === "assistant" ? 1 : 0;
+        while (roles.length < artifacts.length) {
+          roles.push(role);
+        }
+      }
+    }
+  }
+  return {
+    result: { kind: "list" as const, artifacts, ...(attachments ? { attachments } : {}) },
+    artifacts,
+    attachments,
+    roles,
+    lastVisibleSeq,
+    ...getState(),
+  };
+}
+
+export function readArtifactSummariesSyncFromProjection(
+  projection: CurrentTranscriptProjection,
+  query: ArtifactSummaryListQuery,
+  projectAttachment?: AttachmentProjector,
+  externalSeed?: ArtifactSummaryExternalSeed,
+  assistantFallback?: boolean,
+): { result: ArtifactSummaryListResult; summarySync?: ArtifactSummarySyncPayload } {
+  const cacheable =
+    !hasUncommittedSqliteWrites(projection.database.db) &&
+    !resolveSessionTranscriptReadFence(projection.resolved);
+  const scopeToken = JSON.stringify([
+    findOpenClawAgentDatabaseIdentity(projection.database)?.identity,
+    projection.generation,
   ]);
   const revision = JSON.stringify([
     projection.state.indexedSeq,
     projection.state.leafEventId,
     projection.state.activeMessageCount,
   ]);
-  const cached = cacheable ? cache?.get(key) : undefined;
-  if (cached?.revision === revision) {
-    return cached.result;
+  if (
+    cacheable &&
+    externalSeed &&
+    externalSeed.scopeToken === scopeToken &&
+    externalSeed.revision === revision
+  ) {
+    return { result: { kind: "list", artifacts: [] }, summarySync: { sync: "unchanged" } };
   }
   const visible = resolveVisibleMessagePositions(projection);
-  const canExtend =
-    cached !== undefined &&
-    projection.state.indexedSeq >= cached.indexedSeq &&
-    visible.boundaryActivePosition === cached.boundaryActivePosition &&
-    visible.postStart === cached.postStart &&
-    visible.kept.length === cached.keptCount &&
-    visible.total >= cached.visibleTotal &&
-    (cached.visibleTotal === 0 ||
-      (cached.lastVisibleSeq !== undefined &&
-        readVisibleBoundarySeq(projection, cached.visibleTotal - 1) === cached.lastVisibleSeq));
-  const { artifacts, attachments, visit, getState } = createArtifactListCollector(
-    {
-      ...query,
-      includeDownloadData: false,
+  const trackRoles =
+    cacheable &&
+    Boolean(query.includeAttachments) &&
+    !query.messageRole &&
+    !query.downloadArtifactIds;
+  const makeCursor = (
+    collected: Pick<
+      ReturnType<typeof collectArtifactSummaryRange>,
+      "lastVisibleSeq" | "artifactCount" | "metadataBytes" | "attachments"
+    >,
+    baseBytes = 0,
+  ): ArtifactSummaryExternalSeed => ({
+    scopeToken,
+    revision,
+    baseBytes,
+    indexedSeq: projection.state.indexedSeq,
+    boundaryActivePosition: visible.boundaryActivePosition,
+    postStart: visible.postStart,
+    keptCount: visible.kept.length,
+    visibleTotal: visible.total,
+    lastVisibleSeq: collected.lastVisibleSeq,
+    artifactCount: collected.artifactCount,
+    metadataBytes: collected.metadataBytes,
+    attachmentsTruncated: Boolean(collected.attachments?.truncated),
+  });
+  if (
+    cacheable &&
+    externalSeed &&
+    externalSeed.scopeToken === scopeToken &&
+    canExtendSummaryCursor(projection, visible, externalSeed)
+  ) {
+    const delta = collectArtifactSummaryRange(projection, query, projectAttachment, {
+      start: externalSeed.visibleTotal,
+      endExclusive: visible.total,
+      initialLastVisibleSeq: externalSeed.lastVisibleSeq,
+      initialRoles: trackRoles ? [] : undefined,
+      seed: {
+        artifacts: [],
+        artifactCount: externalSeed.artifactCount,
+        attachments: query.includeAttachments
+          ? {
+              sessionId: projection.resolved.sessionId,
+              messages: [],
+              ...(externalSeed.attachmentsTruncated ? { truncated: true } : {}),
+            }
+          : undefined,
+        metadataBytes: externalSeed.metadataBytes,
+      },
+    });
+    const deltaBytes =
+      (delta.artifacts.length > 0 ? Buffer.byteLength(JSON.stringify(delta.artifacts)) - 2 : 0) +
+      (delta.attachments && delta.attachments.messages.length > 0
+        ? Buffer.byteLength(JSON.stringify(delta.attachments.messages)) - 2
+        : 0) +
+      (!externalSeed.attachmentsTruncated && delta.attachments?.truncated
+        ? Buffer.byteLength(',"truncated":true')
+        : 0);
+    const tooBig =
+      trackRoles &&
+      (!delta.roles ||
+        externalSeed.baseBytes + deltaBytes + delta.roles.length + 2 >
+          ARTIFACT_SUMMARY_CACHE_BYTES);
+    if (tooBig && assistantFallback) {
+      return {
+        result: { kind: "list", artifacts: [] },
+        summarySync: {
+          sync: "delta",
+          baseRevision: externalSeed.revision,
+          deltaBytes: 0,
+          artifacts: delta.roles ? delta.artifacts.filter((_, i) => delta.roles![i] === 1) : [],
+          filesTooBig: true,
+          cursor: makeCursor(delta),
+        },
+      };
+    }
+    return {
+      result: { kind: "list", artifacts: [] },
+      summarySync: {
+        sync: "delta",
+        baseRevision: externalSeed.revision,
+        deltaBytes,
+        artifacts: delta.artifacts,
+        ...(delta.attachments ? { attachments: delta.attachments } : {}),
+        ...(!tooBig && delta.roles ? { assistantMask: Uint8Array.from(delta.roles) } : {}),
+        ...(tooBig ? { filesTooBig: true } : {}),
+        cursor: makeCursor(delta),
+      },
+    };
+  }
+  const scanQuery: ArtifactSummaryListQuery =
+    !cacheable && assistantFallback
+      ? { ...query, messageRole: "assistant", includeAttachments: false }
+      : query;
+  const collected = collectArtifactSummaryRange(projection, scanQuery, projectAttachment, {
+    start: 0,
+    endExclusive: visible.total,
+    initialLastVisibleSeq: undefined,
+    initialRoles: trackRoles ? [] : undefined,
+  });
+  if (!cacheable) {
+    return { result: collected.result };
+  }
+  const fullBytes = Buffer.byteLength(JSON.stringify(collected.result));
+  const tooBig =
+    fullBytes + (collected.roles?.length ?? 0) > ARTIFACT_SUMMARY_CACHE_BYTES ||
+    (trackRoles && !collected.roles);
+  if (tooBig) {
+    if (assistantFallback && collected.roles) {
+      const assistantResult: ArtifactSummaryListResult = {
+        kind: "list",
+        artifacts: collected.result.artifacts.filter((_, i) => collected.roles![i] === 1),
+      };
+      const assistantBytes = Buffer.byteLength(JSON.stringify(assistantResult));
+      return {
+        result: assistantResult,
+        summarySync: {
+          sync: "full",
+          payloadBytes: assistantBytes,
+          filesTooBig: true,
+          cursor: {
+            ...makeCursor(collected, assistantBytes),
+            metadataBytes: 0,
+            attachmentsTruncated: false,
+          },
+        },
+      };
+    }
+    return {
+      result: collected.result,
+      ...(trackRoles
+        ? {
+            summarySync: {
+              sync: "full",
+              payloadBytes: fullBytes,
+              filesTooBig: true,
+              cursor: makeCursor(collected, fullBytes),
+            },
+          }
+        : {}),
+    };
+  }
+  const assistantMask = collected.roles ? Uint8Array.from(collected.roles) : undefined;
+  return {
+    result: collected.result,
+    summarySync: {
+      sync: "full",
+      payloadBytes: fullBytes,
+      ...(assistantMask ? { assistantMask } : {}),
+      cursor: makeCursor(collected, fullBytes + (assistantMask?.byteLength ?? 0)),
     },
-    projection.resolved.sessionId,
-    projectAttachment,
-    canExtend
-      ? {
-          artifacts: cached.result.artifacts,
-          artifactCount: cached.artifactCount,
-          attachments: cached.result.attachments,
-          metadataBytes: cached.metadataBytes,
-        }
-      : undefined,
-  );
-  const start = canExtend ? cached.visibleTotal : 0;
-  let lastVisibleSeq = canExtend ? cached.lastVisibleSeq : undefined;
-  for (const entry of iterateVisibleMessageRange(projection, start, visible.total)) {
-    lastVisibleSeq = entry.eventSeq;
-    const message = asOptionalRecord(entry.event)?.message;
-    if (message !== undefined) {
-      visit(message, entry.seq, entry);
-    }
-  }
-  const result = { kind: "list" as const, artifacts, ...(attachments ? { attachments } : {}) };
-  if (cacheable && cache) {
-    cache.delete(key);
-    if (Buffer.byteLength(JSON.stringify(result)) <= 256 * 1024) {
-      const { artifactCount, metadataBytes } = getState();
-      cache.set(key, {
-        revision,
-        indexedSeq: projection.state.indexedSeq,
-        boundaryActivePosition: visible.boundaryActivePosition,
-        postStart: visible.postStart,
-        keptCount: visible.kept.length,
-        visibleTotal: visible.total,
-        lastVisibleSeq,
-        artifactCount,
-        metadataBytes,
-        result,
-      });
-    }
-  }
-  return result;
+  };
 }
 
 async function readArtifactList(
@@ -499,8 +932,8 @@ async function readArtifactList(
   query: Extract<SessionArtifactReadQuery, { kind: "list" }>,
   readers: ArtifactReaders,
 ): Promise<ArtifactRecord[]> {
-  const { artifacts, visit } = createArtifactListCollector(query);
-  await readers.visitSessionMessagesAsync(scope, visit);
+  const { artifacts, visit, isDone } = createArtifactListCollector(query);
+  await readers.visitSessionMessagesAsync(scope, visit, isDone);
   return artifacts;
 }
 
@@ -558,12 +991,12 @@ export async function selectSessionArtifacts(
     const projectAttachment = query.includeAttachments
       ? (await import("./session-file-attachment-message.js")).sessionFileAttachmentMessage
       : undefined;
-    const { artifacts, attachments, visit } = createArtifactListCollector(
+    const { artifacts, attachments, visit, isDone } = createArtifactListCollector(
       query,
       scope.sessionId,
       projectAttachment,
     );
-    await readers.visitSessionMessagesAsync(scope, visit);
+    await readers.visitSessionMessagesAsync(scope, visit, isDone);
     return { kind: "list", artifacts, ...(attachments ? { attachments } : {}) };
   }
   if (query.kind === "image-page") {

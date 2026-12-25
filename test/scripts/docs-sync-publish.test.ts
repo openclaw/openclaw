@@ -219,7 +219,7 @@ it("executes the copied MDX checker and shared anchor runtime closures", () => {
           assert.deepEqual(redirect(source, destination), [{ source, destination }]);
         }
         console.log(JSON.stringify(parseDocsDocument('## agents.defaults.cwd').ids));
-        console.log(resolveRedirects({redirects: [], pages: [], localeCodes: ['en'], prefixes: [], publicPath: x => x}).length);
+        console.log(JSON.stringify(resolveRedirects({redirects: [], pages: [], localeCodes: ['en'], prefixes: [], publicPath: x => x}).length));
       `,
   );
   expect(anchors).toBe('["agents.defaults.cwd","agents-defaults-cwd"]\n0\n');

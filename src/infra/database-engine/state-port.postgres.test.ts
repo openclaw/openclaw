@@ -52,6 +52,11 @@ describe.skipIf(!connection)("shared-state database port", () => {
     for (const fragment of descriptor.fragments ?? []) {
       source.exec(fragment.sqlite);
     }
+    const principalJson = JSON.stringify({
+      kind: "owner",
+      peerKey: `iroh:${"c".repeat(64)}`,
+      authority: { v: 2, clawId: "fixture", generation: "one", grantId: "test-grant" },
+    });
     source.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION};
       INSERT INTO schema_meta VALUES ('primary', 'global', ${OPENCLAW_STATE_SCHEMA_VERSION}, NULL, NULL, 1, 1);
       INSERT INTO config_machine_state VALUES ('state.schema.contentVersion', '${OPENCLAW_STATE_SCHEMA_VERSION - 1}', 1);
@@ -59,6 +64,9 @@ describe.skipIf(!connection)("shared-state database port", () => {
         ('alpha', 'deploy', 1794000000123), ('beta', 'deploy', 1794000000456);
       INSERT INTO session_inbox (target_agent_id, target_session_key, kind, idempotency_key, payload_json, state, created_at, updated_at)
         VALUES ('main', 'agent:main:main', 'subagent_completion', 'subagent:run-1:1', '{"text":"Café 🦞"}', 'pending', 1794000000123, 1794000000123);
+      INSERT INTO web_push_subscriptions
+        (endpoint_hash, subscription_id, endpoint, p256dh, auth, created_at_ms, updated_at_ms)
+        VALUES ('endpoint', 'subscription', 'https://push.example.test', 'synthetic-key', 'synthetic-auth', 1, 1);
       INSERT INTO worker_guest_tickets
         (operation_id, principal_id, chat_digest, intent_digest, expires_at_ms, granted_at_ms, held_seconds, stop_requested)
         VALUES ('1000:held', 'guest', '${"a".repeat(64)}', '${"b".repeat(64)}', 1801000, 2000, 1800, 1);
@@ -74,6 +82,11 @@ describe.skipIf(!connection)("shared-state database port", () => {
       VALUES (9007199254740999, 'deleted', 'deleted', 2, 1, 'test', 'test', 'ok', 'test', 'test');
       DELETE FROM audit_events WHERE event_id = 'deleted';
       INSERT INTO device_pairing_join_codes VALUES (NULL, NULL, NULL, NULL), ('same', '{}', 1, 2), ('same', '{}', 1, 2);`);
+    source
+      .prepare(
+        "INSERT INTO web_push_subscription_openclaw_id_grants (subscription_id, principal_json) VALUES (?, ?)",
+      )
+      .run("subscription", principalJson);
     for (const key of ["newline\n", 'quote"', "slash\\"]) {
       source.prepare("INSERT INTO user_preferences VALUES ('profile', ?, '{}', 1)").run(key);
     }
@@ -116,7 +129,11 @@ describe.skipIf(!connection)("shared-state database port", () => {
     expect(await rows(`SELECT sequence FROM "${namespace}".audit_events`)).toEqual([
       { sequence: "9007199254740993" },
     ]);
-    expect(Object.keys(staged.tables)).toHaveLength(140);
+    expect(Object.keys(staged.tables)).toHaveLength(141);
+    const grantQuery = (schema?: string) =>
+      `SELECT subscription_id, principal_json FROM ${schema ? `"${schema}".` : ""}web_push_subscription_openclaw_id_grants`;
+    const expectedGrants = [{ subscription_id: "subscription", principal_json: principalJson }];
+    expect(await rows(grantQuery(namespace))).toEqual(expectedGrants);
     const guestHoldQuery = (schema?: string) =>
       `SELECT operation_id, CAST(granted_at_ms AS TEXT) AS granted_at_ms,
               CAST(held_seconds AS TEXT) AS held_seconds, CAST(stop_requested AS TEXT) AS stop_requested,
@@ -175,6 +192,7 @@ describe.skipIf(!connection)("shared-state database port", () => {
       expect(destination.prepare(activityQuery()).all()).toEqual(expectedActivity);
       expect(destination.prepare(inboxQuery()).all()).toEqual(expectedInbox);
       expect(destination.prepare(guestHoldQuery()).all()).toEqual(guestHold);
+      expect(destination.prepare(grantQuery()).all()).toEqual(expectedGrants);
       expect(destination.prepare("SELECT display_name, avatar FROM user_profiles").get()).toEqual({
         display_name: "Café 🦞",
         avatar: Uint8Array.from([0, 255, 128]),
@@ -223,6 +241,7 @@ describe.skipIf(!connection)("shared-state database port", () => {
       expect(await plannerRows(restored.namespace)).toEqual([{ reltuples: 1 }]);
       expect(await rows(activityQuery(restored.namespace))).toEqual(expectedActivity);
       expect(await rows(guestHoldQuery(restored.namespace))).toEqual(guestHold);
+      expect(await rows(grantQuery(restored.namespace))).toEqual(expectedGrants);
       expect(readBackupEngine(restoredPath)).toEqual({
         engine: "postgres",
         storeId,

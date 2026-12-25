@@ -3,7 +3,10 @@ import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-w
 import { prepareRequesterCronAuthority } from "../requester-cron-authority.js";
 import { resolveRecordedRequester } from "./subagent-child-owner-match.js";
 import type { SubagentLifecycleController } from "./subagent-registry-lifecycle.js";
-import { getSubagentRunsForChildSession } from "./subagent-registry-memory.js";
+import {
+  getSubagentRunsForChildSession,
+  getSubagentSessionReadLookup,
+} from "./subagent-registry-memory.js";
 import {
   assertSubagentRegistryWriteSourceCurrent,
   mutateSubagentRuns,
@@ -24,6 +27,7 @@ import {
   countActiveSubagentRunsForSession,
   getSubagentRunsSnapshotForRead,
   getSubagentSessionListRunsSnapshotForRead,
+  getSubagentSwarmRequesterRunsForRead,
   withSubagentRunReadSnapshot,
   prepareSubagentRunsSnapshotForRunIds,
 } from "./subagent-registry-state.js";
@@ -38,12 +42,23 @@ export function createSubagentRegistryPublicApi(config: {
   markRequesterYielded: SubagentLifecycleController["markRequesterTurnYielded"];
 }) {
   const { runs, restoreOnce, settleRequesterTurn } = config;
-  const readRuns = () => getSubagentRunsSnapshotForRead(runs);
-  const findRunById = (records: Map<string, SubagentRunRecord>, runId: string) =>
-    records.get(runId) ?? [...records.values()].find((entry) => entry.swarmRunId === runId);
+  const findRunById = (records: Map<string, SubagentRunRecord>, runId: string) => {
+    const direct = records.get(runId);
+    if (direct) {
+      return direct;
+    }
+    for (const key of getSubagentSessionReadLookup(records).selectRunIds(new Set([runId]))) {
+      const entry = records.get(key);
+      if (entry?.swarmRunId === runId) {
+        return entry;
+      }
+    }
+    return undefined;
+  };
 
   function getSubagentRunByRunId(runId: string): SubagentRunRecord | undefined {
-    return findRunById(readRuns(), runId.trim());
+    const key = runId.trim();
+    return findRunById(getSubagentRunsSnapshotForRead(runs, key), key);
   }
 
   async function prepareSubagentRunsByRunIds(
@@ -165,8 +180,11 @@ export function createSubagentRegistryPublicApi(config: {
     requesterSessionKey?: string,
     requesterAgentId?: string,
   ): SubagentRunReadRecord[] {
+    const key = requesterSessionKey?.trim();
     return listSwarmRunsForGroupFromRuns(
-      getSubagentSessionListRunsSnapshotForRead(runs),
+      key
+        ? getSubagentSwarmRequesterRunsForRead(runs, key)
+        : getSubagentSessionListRunsSnapshotForRead(runs),
       groupId,
       requesterSessionKey,
       requesterAgentId,
@@ -197,7 +215,7 @@ export function createSubagentRegistryPublicApi(config: {
         listRunsForRequesterFromRuns(new Map(selected), params.sessionKey, {
           requesterAgentId: params.agentId,
         }),
-      "all",
+      { sessionKeys: [params.sessionKey], descendants: false },
     );
   }
 
@@ -246,7 +264,7 @@ export function createSubagentRegistryPublicApi(config: {
           ...(entry.label ? { label: entry.label } : {}),
         };
       },
-      "all",
+      requesterKey ? { swarmRequesterSessionKey: requesterKey } : "all",
     );
   }
 

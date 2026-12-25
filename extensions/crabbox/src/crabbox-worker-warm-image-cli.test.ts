@@ -125,6 +125,41 @@ it("recovers only the exact selected capture without clearing retained images or
   expect(openWarmImageStore().lookup("profile")).toEqual(replacement);
 });
 
+it("checks the source lease before warning about a missing allocation", async () => {
+  const original = pendingCapture();
+  const record = {
+    ...original,
+    operation: { ...original.operation, leaseId: "cbx_capture_source" },
+    allocations: { cbx_other: warmAllocation() },
+  };
+  const store = openWarmImageStore();
+  store.register("profile", record);
+
+  await runCli();
+  expectText(
+    output,
+    [
+      "still pending",
+      "no allocation for its source lease",
+      "warm-images --json",
+      "lease ID and start time",
+    ],
+    ["--recover", "paused", "cbx_capture_source"],
+  );
+  expect(store.lookup("profile")).toEqual(record);
+
+  store.register("profile", {
+    ...record,
+    allocations: { ...record.allocations, cbx_capture_source: warmAllocation() },
+  });
+  await runCli();
+  expectText(
+    output,
+    ["may still be preparing"],
+    ["no allocation for its source lease", "--recover"],
+  );
+});
+
 it.each(["scrubbing", "uncertain"] as const)(
   "prints guidance for an old %s capture and pending deletion",
   async (phase) => {
@@ -141,7 +176,11 @@ it.each(["scrubbing", "uncertain"] as const)(
         "chk_interrupted_b",
       ]);
     } else {
-      expectText(output, ["may still be"], ["paused", "--recover", "Stop the owning Gateway"]);
+      expectText(
+        output,
+        ["may still be preparing"],
+        ["paused", "--recover", "Stop the owning Gateway"],
+      );
     }
     expect(output).toContain("Checkpoint deletion pending: chk_predecessor");
     expect(openWarmImageStore().lookup("profile")).toEqual(record);

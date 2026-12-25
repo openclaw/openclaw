@@ -7,13 +7,19 @@ import {
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { projectAssistantDisplayContent } from "../../../../src/shared/assistant-display-content.js";
 import { resolveAssistantMessagePhase } from "../../../../src/shared/chat-message-content.js";
+import { readRunFailureCause } from "../../../../src/shared/run-failure-notice.js";
 import { t } from "../../i18n/index.ts";
+import { trimAccumulatedStreamPrefix } from "../../lib/chat/chat-types.ts";
 import { isAssistantHeartbeatAckForDisplay } from "../../lib/chat/heartbeat-display.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { isHiddenAssistantStreamText } from "../../lib/chat/message-visibility.ts";
 import { hasPrivateChatDisplay } from "../../lib/chat/private-command-display.ts";
-import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
-import { isUiGlobalSessionKey, resolveUiDefaultAgentId } from "../../lib/sessions/session-key.ts";
+import {
+  isUiGlobalSessionKey,
+  resolveUiDefaultAgentId,
+  uiConversationMatches,
+} from "../../lib/sessions/session-key.ts";
+import { hasTerminalRunOutcome } from "./chat-assistant-reply.ts";
 import { materializeVisibleAssistantStreamMessages } from "./chat-history-stream.ts";
 import type { ChatEventPayload } from "./chat-history.ts";
 import { withChatReasoning } from "./chat-reasoning.ts";
@@ -35,7 +41,11 @@ import {
   setChatRunError,
 } from "./run-lifecycle.ts";
 import { appendChatMessageToCache, readChatMessagesFromCache } from "./session-message-cache.ts";
-import { persistedSteerTargetRunId, replaceChatStream } from "./stream-causal-boundary.ts";
+import {
+  knownStreamCausalInterval,
+  persistedSteerTargetRunId,
+  replaceChatStream,
+} from "./stream-causal-boundary.ts";
 import {
   appendTerminalAssistantMessage,
   terminalMessageReplacesVisibleStream,
@@ -45,8 +55,17 @@ import {
   normalizeFinalAssistantMessage,
   rememberLiveTerminalRun,
 } from "./terminal-message-identity.ts";
+import { publishGuardianNotice } from "./tool-stream-state.ts";
 
 export type { ChatEventPayload } from "./chat-history.ts";
+
+export function readInjectedChatMessageId(payload?: ChatEventPayload): string | null {
+  // chat.inject emits a persisted assistant message with sequence zero. It has
+  // no outgoing user input to retire, even when browser storage is unavailable.
+  return payload?.state === "final" && payload.seq === 0 && payload.runId?.startsWith("inject-")
+    ? payload.runId.slice("inject-".length)
+    : null;
+}
 
 function isPendingLocalChatRun(state: ChatState, runId: string): boolean {
   return state.chatQueue.some((item) => item.sendRunId === runId && item.sendState === "sending");
@@ -82,6 +101,58 @@ function resolveGatewayErrorText(
   }
   const messageText = message ? extractText(message)?.trim() : null;
   return messageText || "chat error";
+}
+
+function provisionalReply(message: unknown, runId: string) {
+  const fallback = asRecord(asRecord(message)?.openclawStreamFallback);
+  return fallback?.runId === runId && !fallback.itemId ? fallback : null;
+}
+
+function replaceProvisionalReply(
+  messages: unknown[],
+  runId: string,
+  replacement: unknown,
+  final = false,
+) {
+  let tail = final ? extractText(replacement)?.trim() : null;
+  let insertion: number | undefined;
+  const retained = messages.filter((message, index) => {
+    const part = provisionalReply(message, runId);
+    if (!part) {
+      return true;
+    }
+    if (final && part.source !== "current") {
+      const text = extractText(message)?.trim();
+      if (!text || !tail?.startsWith(text)) {
+        return true;
+      }
+      tail = tail.slice(text.length).trimStart();
+    }
+    insertion ??= index;
+    return false;
+  });
+  if (replacement) {
+    const at = insertion ?? knownStreamCausalInterval(messages, runId)?.end ?? retained.length;
+    const steer = retained.findLastIndex((message) => persistedSteerTargetRunId(message) === runId);
+    retained.splice(Math.max(at, steer + 1), 0, replacement);
+  }
+  return retained;
+}
+
+function settlePendingHistoryNotice(state: ChatState, payload: ChatEventPayload): void {
+  const notice = state.pendingHistoryNotice;
+  if (!notice || notice.runId !== payload.runId) {
+    return;
+  }
+  if (
+    payload.state === "final" ||
+    (notice.message !== undefined && extractText(payload.message)?.includes(notice.message))
+  ) {
+    state.pendingHistoryNotice = null;
+  } else if (payload.state === "error" || payload.state === "aborted") {
+    state.pendingHistoryNotice = null;
+    publishGuardianNotice(state, notice);
+  }
 }
 
 export function handleChatGatewayEvent(
@@ -124,6 +195,10 @@ export function handleChatGatewayEvent(
           ? "auth_refresh"
           : chatgptUsageLimitKind;
   const recoveryProvider = errorKind === "auth_refresh" ? payload.errorDetail?.provider : undefined;
+  const failureCause =
+    !errorKind && payload.errorDetail?.failoverReason === "rate_limit"
+      ? readRunFailureCause(payload.errorDetail)
+      : undefined;
   const publishError = (message: Record<string, unknown> | null) =>
     setChatRunError(
       state,
@@ -131,12 +206,15 @@ export function handleChatGatewayEvent(
       payload.runId,
       errorKind,
       recoveryProvider,
+      failureCause,
     );
-  const injectedMessageId =
-    payload.state === "final" && payload.seq === 0 && payload.runId?.startsWith("inject-")
-      ? payload.runId.slice("inject-".length)
-      : null;
-  const sessionMatches = visibleSessionMatches(state, payload.sessionKey, payload.agentId);
+  const injectedMessageId = readInjectedChatMessageId(payload);
+  const sessionMatches = uiConversationMatches(
+    state,
+    state.sessionKey,
+    payload.sessionKey,
+    payload.agentId,
+  );
   const incomingFinalMessage =
     payload.state === "final"
       ? sessionMatches && (!state.chatRunId || payload.runId === state.chatRunId)
@@ -227,6 +305,7 @@ export function handleChatGatewayEvent(
     }
     return "injected";
   }
+  settlePendingHistoryNotice(state, payload);
   const scope = readChatSessionProjectionScope(state);
   const publishVisibleTerminal = (
     message: Record<string, unknown>,
@@ -331,7 +410,9 @@ export function handleChatGatewayEvent(
         payload.errorMessage?.trim() &&
         (projectedRun.currentRun?.errorMessage !== previousTerminalRun.errorMessage ||
           (errorKind && state.chatRunError?.kind !== errorKind) ||
-          (errorKind === "auth_refresh" && state.chatRunError?.provider !== recoveryProvider))
+          (errorKind === "auth_refresh" && state.chatRunError?.provider !== recoveryProvider) ||
+          (failureCause &&
+            JSON.stringify(state.chatRunError?.failureCause) !== JSON.stringify(failureCause)))
       ) {
         publishError(null);
       }
@@ -352,6 +433,74 @@ export function handleChatGatewayEvent(
       reconcileOwnedTerminalRun();
       return payload.state;
     }
+  }
+  if (
+    payload.state === "delta" &&
+    state.chatRunId !== payload.runId &&
+    payload.runId &&
+    state.lastLocalTerminalReconcile?.replyPrefix !== undefined &&
+    state.lastLocalTerminalReconcile.runId === payload.runId
+  ) {
+    const runId = payload.runId;
+    const index = state.chatMessages.findLastIndex(
+      (message) => provisionalReply(message, runId)?.source === "current",
+    );
+    const current = asRecord(state.chatMessages[index]);
+    const fallback = provisionalReply(current, runId);
+    if (
+      payload.replace &&
+      state.chatMessages.some((message) => provisionalReply(message, runId)?.source === "segment")
+    ) {
+      state.lastLocalTerminalReconcile.replyPrefix.current =
+        state.lastLocalTerminalReconcile.replyPrefix.saved;
+    }
+    const replacementText = extractText(payload.message) ?? "";
+    const text = trimAccumulatedStreamPrefix(
+      replacementText,
+      state.lastLocalTerminalReconcile.replyPrefix.current,
+    );
+    if (text.trim() && !isHiddenAssistantStreamText(text)) {
+      if (
+        index < 0 &&
+        state.chatMessages.some(
+          (message) => transcriptRunId(message) === runId && hasTerminalRunOutcome(message, runId),
+        )
+      ) {
+        return null;
+      }
+      const interval = index < 0 ? knownStreamCausalInterval(state.chatMessages, runId) : null;
+      if (index < 0 && state.chatRunId && !interval) {
+        return null;
+      }
+      const insertAt = index < 0 ? (interval?.end ?? state.chatMessages.length) : index;
+      let afterSequence = fallback?.afterSequence;
+      for (let i = insertAt - 1; i >= 0 && afterSequence == null; i--) {
+        afterSequence = readSessionMessageIdentity(state.chatMessages[i])?.sequence;
+      }
+      const updated = {
+        ...current,
+        role: "assistant",
+        content: [{ type: "text", text }],
+        openclawStreamFallback: {
+          ...fallback,
+          source: "current",
+          runId,
+          replacementText,
+          ...(afterSequence == null ? {} : { afterSequence }),
+        },
+      };
+      const messages = payload.replace
+        ? replaceProvisionalReply(state.chatMessages, runId, updated)
+        : state.chatMessages.toSpliced(insertAt, index < 0 ? 0 : 1, updated);
+      publishChatSessionProjectionMessages(state, messages, { scope });
+    } else if (payload.replace) {
+      publishChatSessionProjectionMessages(
+        state,
+        replaceProvisionalReply(state.chatMessages, runId, null),
+        { scope },
+      );
+    }
+    return "delta";
   }
   if (
     !state.chatRunId &&
@@ -375,7 +524,19 @@ export function handleChatGatewayEvent(
     if (payload.state === "final") {
       const finalMessage = normalizedFinalMessage;
       if (finalMessage && !isAssistantHeartbeatAckForDisplay(finalMessage)) {
-        publishVisibleTerminal(finalMessage, [...state.chatMessages, finalMessage], payload.runId);
+        const runId = payload.runId;
+        publishVisibleTerminal(
+          finalMessage,
+          runId
+            ? replaceProvisionalReply(
+                state.chatMessages,
+                runId,
+                rememberLiveTerminalRun(finalMessage, runId),
+                true,
+              )
+            : [...state.chatMessages, finalMessage],
+          runId,
+        );
         return null;
       }
       return "final";
@@ -474,7 +635,20 @@ export function handleChatGatewayEvent(
     if (!authoritativeTerminalMatches || hasPrivateDisplay) {
       const finalMessage = normalizedFinalMessage;
       if (finalMessage && !isAssistantHeartbeatAckForDisplay(finalMessage)) {
-        publishTerminalStream(finalMessage, materializeVisibleStream());
+        if (
+          payload.runId &&
+          state.lastLocalTerminalReconcile?.runId === payload.runId &&
+          state.lastLocalTerminalReconcile.replyPrefix !== undefined
+        ) {
+          const live = rememberLiveTerminalRun(finalMessage, payload.runId);
+          publishVisibleTerminal(
+            finalMessage,
+            replaceProvisionalReply(state.chatMessages, payload.runId, live, true),
+            payload.runId,
+          );
+        } else {
+          publishTerminalStream(finalMessage, materializeVisibleStream());
+        }
       } else {
         publishChatSessionProjectionMessages(state, materializeVisibleStream(), { scope });
       }

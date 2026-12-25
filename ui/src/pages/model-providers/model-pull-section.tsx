@@ -23,6 +23,8 @@ import {
   type ModelPullProvider,
   type ModelPullRun,
 } from "./model-pull.ts";
+import { ModelSearch } from "./model-search-list.tsx";
+import { MODEL_SEARCH_METHOD } from "./model-search.ts";
 
 registerEnglishCatalog(registerSettingsEnglish);
 
@@ -88,6 +90,9 @@ export function createModelPullSection(gateway: ApplicationGateway) {
   const gatewayState = projectGateway(gateway);
   const canPull = createMemo(() =>
     canCallGatewayMethod(gatewayState.read().snapshot, MODEL_PULL_START_METHOD, "operator.admin"),
+  );
+  const canSearch = createMemo(() =>
+    canCallGatewayMethod(gatewayState.read().snapshot, MODEL_SEARCH_METHOD, "operator.admin"),
   );
   const state = () => view.read();
   const run = () => state().run;
@@ -162,6 +167,20 @@ export function createModelPullSection(gateway: ApplicationGateway) {
               />
             }
           />
+          <Show when={selected() === "llmman" && canSearch()}>
+            <SettingsRow
+              info
+              stacked
+              title={t("modelProviders.pull.search")}
+              control={
+                <ModelSearch
+                  gateway={gateway}
+                  disabled={running()}
+                  onSelect={(name) => owner.setModel(name)}
+                />
+              }
+            />
+          </Show>
           <SettingsRow
             info
             stacked

@@ -14,6 +14,7 @@ import { normalizeWebSocketProtocol } from "../gateway/websocket-protocol.js";
 import { normalizeEnv } from "../infra/env.js";
 import {
   withGatewayServiceInstallation,
+  type GatewayServiceInstallation,
   type GatewayServiceInstallationContext,
 } from "../infra/gateway-service-installation-context.js";
 import type { ProxyHandle } from "../infra/net/proxy/proxy-lifecycle.js";
@@ -27,6 +28,7 @@ import {
   resolveCliArgvInvocation,
 } from "./argv-invocation.js";
 import {
+  hasFlag,
   normalizeRootLogLevelArgv,
   normalizeRootNoColorArgv,
   rewriteUpdateFlagArgv,
@@ -79,7 +81,7 @@ import {
   shouldUseRootHelpFastPath,
   shouldUseSetupOnboardConfigureHelpFastPath,
   requireInteractiveTty,
-  TUI_REQUIRES_TTY,
+  formatTuiRequiresTty,
 } from "./run-main-policy.js";
 import {
   bootstrapCliProxyBeforeDispatch,
@@ -607,7 +609,7 @@ export async function runCli(
           try {
             const invokeCommand = () =>
               withGatewayServiceInstallation(serviceInstallation, () =>
-                withSnapshotReuseForMaintenance(originalInvocation.primary, () =>
+                withCliStateReadScope(originalInvocation.primary, () =>
                   runCliWithPreparedOutputMode(originalArgv, {
                     ...options,
                     runtimeRecoveryEnv,
@@ -658,10 +660,14 @@ export async function runCli(
   return withCliFailureContext(() => withCliCaptureDeferral(originalArgv, invoke));
 }
 
-async function withSnapshotReuseForMaintenance<T>(
+async function withCliStateReadScope<T>(
   primary: string | null | undefined,
   run: () => Promise<T>,
 ): Promise<T> {
+  if (primary === "status") {
+    const { withLiveStateReads } = await import("../state/artifact-preserving-state-reads.js");
+    return withLiveStateReads(run);
+  }
   if (primary !== "doctor" && primary !== "update") {
     return run();
   }
@@ -808,10 +814,28 @@ async function runCliWithPreparedOutputMode(
   }
   if (!offlineSetup) {
     if (!isHelpOrVersionInvocation) {
-      const service = await import("./run-main-service-installation.js");
-      options.serviceInstallation.installation = await service.inspectCliGatewayServiceInstallation(
-        process.env,
-      );
+      const deferServiceInspection =
+        normalizedInvocation.primary === "tui" && !hasFlag(normalizedArgv, "--local");
+      if (deferServiceInspection) {
+        let pendingInspection: Promise<GatewayServiceInstallation | undefined> | undefined;
+        options.serviceInstallation.ensureReady = () => {
+          pendingInspection ??= import("./run-main-service-installation.js")
+            .then((service) => service.inspectCliGatewayServiceInstallation(process.env))
+            .then((installation) => {
+              options.serviceInstallation.installation = installation;
+              return installation;
+            })
+            .catch((error: unknown) => {
+              pendingInspection = undefined;
+              throw error;
+            });
+          return pendingInspection;
+        };
+      } else {
+        const service = await import("./run-main-service-installation.js");
+        options.serviceInstallation.installation =
+          await service.inspectCliGatewayServiceInstallation(process.env);
+      }
     }
     const db = await import("./database-engine-selection.js");
     if (
@@ -1043,7 +1067,7 @@ async function runCliWithPreparedOutputMode(
     await installConsoleCapture();
 
     if (bareSessionInvocation) {
-      if (!requireInteractiveTty(TUI_REQUIRES_TTY)) {
+      if (!requireInteractiveTty(formatTuiRequiresTty())) {
         return;
       }
       const { runTuiCliAction } = await import("./tui-cli.js");

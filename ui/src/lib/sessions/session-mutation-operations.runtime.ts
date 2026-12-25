@@ -12,12 +12,14 @@ import {
   type SessionCreateParams,
   type SessionCreateRequestOptions,
 } from "./create.ts";
-import type {
-  SessionPatch,
-  SessionPatchOptions,
-  SessionPatchResult,
-  SessionPatchRoute,
+import {
+  changesSessionPlacement,
+  type SessionPatch,
+  type SessionPatchOptions,
+  type SessionPatchResult,
+  type SessionPatchRoute,
 } from "./patch.ts";
+import { isPlacementExpectation } from "./placement-guards.ts";
 import { projectSessionArchiveFields } from "./session-archive-state.ts";
 import { resolveSessionCreateParams } from "./session-create-params.ts";
 import { releaseSessionPatchPreview, type SessionPatchPreview } from "./session-deferred-patch.ts";
@@ -97,7 +99,8 @@ export type SessionPlacement = {
 function createRootPreviews(host: SessionMutationsHost, placement: SessionPlacement) {
   const pending = new Map<string, { sessionId: string; uncertain: boolean }>();
   placement.rowPatches.push({
-    hasPending: () => pending.size > 0,
+    hasPending: (identity?: string) =>
+      identity === undefined ? pending.size > 0 : pending.has(identity),
     applyRow: (row) => row,
     clear: () => pending.clear(),
     observe(row, names, identity) {
@@ -114,6 +117,8 @@ function createRootPreviews(host: SessionMutationsHost, placement: SessionPlacem
     },
   });
   return {
+    /** Every fact preview() reads besides the row. */
+    facts: () => [...pending].map(([identity, entry]) => `root\0${identity}\0${entry.sessionId}`),
     preview(row: import("../../api/types.ts").GatewaySessionRow) {
       if (!pending.size) {
         return false;
@@ -248,7 +253,9 @@ export async function runSessionPatch(
       pendingTarget &&
       options.expectedSessionId === pendingTarget.sessionId &&
       patchParams.sidebarRoot === true &&
-      Object.keys(patchParams).length === 1
+      Object.keys(patchParams).every(
+        (field) => field === "sidebarRoot" || isPlacementExpectation(field),
+      )
     ) {
       const roots = (owner.placement.roots ??= createRootPreviews(host, owner.placement));
       finishPreview = roots.start(pendingTarget);
@@ -287,9 +294,6 @@ export async function runSessionPatch(
       const confirm = confirmFields ?? host.capturePatchFields(pendingTarget);
       const readCutoff = host.readRevision();
       const rowFields = projectSessionPatchRowFields(patchParams, result);
-      if (options.previewSidebarRoot && result.entry.sidebarRoot === true) {
-        rowFields.push({ sidebarRoot: true });
-      }
       for (const fields of rowFields) {
         confirm({
           key: pendingTarget.key,
@@ -325,7 +329,9 @@ export async function runSessionPatch(
     }
     if (
       patchParams.category !== undefined &&
-      Object.keys(patchParams).every((name) => name === "category" || name === "pinned")
+      Object.keys(patchParams).every(
+        (name) => name === "category" || name === "pinned" || isPlacementExpectation(name),
+      )
     ) {
       settleOptimisticPatch(true);
       if (!options.deferListRefresh) {
@@ -362,9 +368,7 @@ export async function runSessionPatch(
       : result;
   } catch (error) {
     const uncertainPlacement =
-      (patchParams.category !== undefined || options.previewSidebarRoot === true) &&
-      !writeConfirmed &&
-      !isRejectedSessionMutation(error);
+      changesSessionPlacement(patchParams) && !writeConfirmed && !isRejectedSessionMutation(error);
     if (uncertainPlacement) {
       finishPreview?.(true);
       finishPreview = undefined;

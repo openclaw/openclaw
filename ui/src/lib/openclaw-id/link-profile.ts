@@ -10,6 +10,7 @@ import type { OpenClawIdLinkOutcome } from "./device-sign-in.ts";
 
 export async function linkOpenClawIdToProfile(
   client: GatewayBrowserClient,
+  signal?: AbortSignal,
 ): Promise<OpenClawIdLinkOutcome | null> {
   const signedIn = openClawIdAccount();
   if (signedIn) {
@@ -41,6 +42,7 @@ export async function linkOpenClawIdToProfile(
     client,
     basePath: resolveControlUiPaths(window.location.pathname)[0],
     link: true,
+    signal,
   });
   return done ? (done.link ?? null) : null;
 }

@@ -17,7 +17,12 @@ import {
   TAILSCALE_EXPOSURE_OPTIONS,
   TAILSCALE_MISSING_BIN_NOTE_LINES,
 } from "../gateway/gateway-config-prompts.shared.js";
-import { isLoopbackAddress, isTrustedProxyAddress } from "../gateway/net.js";
+import {
+  defaultGatewayBindMode,
+  isLoopbackAddress,
+  isTrustedProxyAddress,
+  resolveGatewayBindHost,
+} from "../gateway/net.js";
 import { findTailscaleBinary } from "../infra/tailscale.js";
 import { parseTcpPort } from "../infra/tcp-port.js";
 import { createGatewayEnvSecretRef } from "../secrets/ref-contract.js";
@@ -32,7 +37,11 @@ import {
 type GatewayAuthChoice = "token" | "password" | "trusted-proxy";
 type GatewayTokenInputMode = "plaintext" | "ref";
 
-export async function promptGatewayConfig(cfg: OpenClawConfig): Promise<{
+export async function promptGatewayConfig(
+  cfg: OpenClawConfig,
+  /** The last saved local Gateway; omitted for first-time setup or a previously remote Gateway. */
+  options: { previousLocalGateway?: OpenClawConfig["gateway"] },
+): Promise<{
   config: OpenClawConfig;
   port: number;
 }> {
@@ -123,6 +132,25 @@ export async function promptGatewayConfig(cfg: OpenClawConfig): Promise<{
   if (tailscaleMode !== "off" && bind !== "loopback") {
     note("Tailscale requires bind=loopback. Adjusting bind to loopback.", "Note");
     bind = "loopback";
+  }
+
+  // Compare the listeners the Gateway would actually use, so auto on a host (already
+  // loopback) stays quiet and a custom 127.0.0.1 bind still warns.
+  const previous = options.previousLocalGateway;
+  const previousBind = previous?.bind ?? defaultGatewayBindMode(previous?.tailscale?.mode);
+  if (
+    previous &&
+    isLoopbackAddress(await resolveGatewayBindHost(bind, customBindHost)) &&
+    !isLoopbackAddress(await resolveGatewayBindHost(previousBind, previous.customBindHost))
+  ) {
+    note(
+      [
+        `Switching from ${previousBind} to a loopback-only bind stops direct network access to this Gateway.`,
+        "Remote nodes still pointed at the old address will disconnect, even though they stay paired.",
+        "Give them a reachable endpoint first: https://docs.openclaw.ai/gateway/remote",
+      ].join("\n"),
+      "Node reachability",
+    );
   }
 
   if (tailscaleMode === "funnel" && authMode !== "password") {

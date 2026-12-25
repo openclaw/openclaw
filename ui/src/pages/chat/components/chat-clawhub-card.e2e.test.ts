@@ -874,6 +874,8 @@ describeControlUiE2e("Chat plugin installation status", () => {
           stage: "download",
           status: "started",
         });
+        const status = surface.locator(".chat-clawhub-card__status");
+        await expect.poll(() => status.textContent()).toBe("Downloading plugin…");
         if (!attempt) {
           await capture("installing");
           await gateway.rejectDeferred("plugins.install", {
@@ -890,6 +892,20 @@ describeControlUiE2e("Chat plugin installation status", () => {
           );
           await capture("install-failed");
         } else {
+          await gateway.emitGatewayEvent("plugins.install.progress", {
+            requestId: request.id,
+            activityId: "download",
+            stage: "download",
+            status: "completed",
+          });
+          await expect.poll(() => status.textContent()).toBe("Plugin downloaded");
+          await gateway.emitGatewayEvent("plugins.install.progress", {
+            requestId: request.id,
+            activityId: "runtime",
+            stage: "runtime",
+            status: "started",
+          });
+          await expect.poll(() => status.textContent()).toBe("Applying plugin…");
           const installed = { ...calendarPlugin, catalogId: card.id };
           await gateway.setMethodResponse("plugins.list", inventory([installed]));
           await gateway.setMethodResponse("plugins.catalog.get", {
@@ -913,6 +929,13 @@ describeControlUiE2e("Chat plugin installation status", () => {
           await surface.getByRole("button", { name: "Manage", exact: true }).waitFor();
           expect(await surface.locator(".chat-clawhub-card__status").textContent()).toBe(
             "Installed",
+          );
+          const textColor = await status
+            .locator(".text-ellipsis")
+            .evaluate((el) => getComputedStyle(el).color);
+          expect(textColor).toBe(await status.evaluate((el) => getComputedStyle(el).color));
+          expect(await status.locator("svg").evaluate((el) => getComputedStyle(el).color)).not.toBe(
+            textColor,
           );
           await capture("install-recovered");
         }

@@ -17,7 +17,7 @@ export { DEFAULT_WORKER_BUNDLE_ARCHIVE_LIMITS } from "./worker-bundle-limits.js"
 
 const MAX_ENTRY_PATH_LENGTH = 1024;
 const MAX_ARCHIVE_DEPTH = 64;
-const MAX_DECOMPRESSION_RATIO = 64;
+export const MAX_WORKER_BUNDLE_DECOMPRESSION_RATIO = 64;
 
 type WorkerBundleArchiveLimits = {
   maxEntries: number;
@@ -74,7 +74,7 @@ export async function readWorkerBundleArchiveManifest(
   await tar.list({
     input: compressedInput(),
     strict: true,
-    maxDecompressionRatio: MAX_DECOMPRESSION_RATIO,
+    maxDecompressionRatio: MAX_WORKER_BUNDLE_DECOMPRESSION_RATIO,
     async onEntry(entry) {
       const entryPath = requireArchivePath(entry.path);
       if (paths.has(entryPath)) {
@@ -102,7 +102,7 @@ export async function readWorkerBundleArchiveManifest(
       pending.push(item);
       for await (const chunk of entry.body) {
         decompressedBytes += chunk.byteLength;
-        if (decompressedBytes > MAX_DECOMPRESSION_RATIO * compressedBytes) {
+        if (decompressedBytes > MAX_WORKER_BUNDLE_DECOMPRESSION_RATIO * compressedBytes) {
           throw new Error("Worker bundle archive exceeds its decompression ratio limit");
         }
         item.actualSize += chunk.byteLength;
@@ -212,7 +212,7 @@ export async function extractWorkerBundleArchive(params: {
     chmod: true,
     processUmask: 0o077,
     maxDepth: MAX_ARCHIVE_DEPTH,
-    maxDecompressionRatio: MAX_DECOMPRESSION_RATIO,
+    maxDecompressionRatio: MAX_WORKER_BUNDLE_DECOMPRESSION_RATIO,
     filter: (entryPath) => allowed.has(entryPath),
   });
   const extracted = await readWorkerBundleDirectoryManifest({

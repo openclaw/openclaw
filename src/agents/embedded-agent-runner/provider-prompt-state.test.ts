@@ -1,3 +1,4 @@
+import { deepStrictEqual } from "node:assert";
 import { hash } from "node:crypto";
 import { responsesPromptObserver } from "@openclaw/ai/internal/openai";
 import * as cjk from "@openclaw/normalization-core/cjk-chars";
@@ -17,16 +18,22 @@ import { freezeJsonSnapshot } from "../../shared/immutable-data.js";
 import { createZeroUsageFixture } from "../test-helpers/usage-fixtures.js";
 import { prepareProviderPrompt } from "./provider-prompt-serialization.js";
 import {
+  beginThinkingAttempt,
+  checkpointSummaryRequest,
   clearProviderPromptState,
   getProviderPromptState,
   markLastProviderPromptContextRejected,
+  markRejectedThinkingRequest,
   preparePromptCacheHistory,
+  readSessionForkContext,
+  readSettledTurnRequest,
   type PromptPreparationResult,
   type PromptPreparationTask,
   type ProviderPromptState,
   wrapStreamFnWithProviderPromptState,
 } from "./provider-prompt-state.js";
 import { estimateProjectedRequestTokenPressure } from "./run/preemptive-compaction.js";
+import { applySessionForkRequest } from "./session-fork-request.js";
 
 vi.mock("@openclaw/normalization-core/cjk-chars", async (importOriginal) => {
   const actual = await importOriginal<typeof cjk>();
@@ -425,6 +432,119 @@ describe("provider prompt state", () => {
     expect(transport).toHaveBeenCalledTimes(3);
   });
 
+  it.each([
+    ["identical body", {}, true],
+    ["new switch", { enable_thinking: false }, false],
+    ["new budget", { thinking: { budget_tokens: 256 } }, false],
+    ["tool change", { tools: [{ type: "web_search" }] }, false],
+    ["explicit none", { reasoning: { effort: "none" } }, false],
+    ["explicit off", { reasoning_effort: "off" }, false],
+  ] as const)("checks the finalized reasoning retry for %s", async (_label, patch, duplicate) => {
+    const runId = crypto.randomUUID();
+    const active = getProviderPromptState(runId);
+    const send = vi.fn();
+    const attempts = new Set<"high" | "low" | "medium">();
+    const request = (thinkLevel: "low" | "high" | "medium", final: object, route = model) => {
+      beginThinkingAttempt(runId, attempts, thinkLevel);
+      return wrapStreamFnWithProviderPromptState({
+        state: active,
+        effectiveContextTokenBudget: 128_000,
+        streamFn: async (target, _context, options) => {
+          const encode = prepareModelRequestBody(options, () => final);
+          const raw = { reasoning_effort: thinkLevel };
+          await options?.onPayload?.(raw, target);
+          await encode(raw);
+          send();
+        },
+      })(route, context);
+    };
+    const reject = (level: "low" | "medium" = "low") =>
+      markRejectedThinkingRequest({
+        runId,
+        route: attempts,
+        responseApi: model.api,
+        level,
+        message: "Unsupported reasoning effort",
+      });
+    try {
+      await request("high", {});
+      reject();
+      const retry = request("low", patch);
+      if (duplicate) {
+        await expect(retry).rejects.toThrow("Unsupported reasoning effort");
+        reject("medium");
+        await expect(request("medium", patch)).rejects.toThrow("Unsupported reasoning effort");
+        reject();
+        await request("low", { reasoning_effort: "low" });
+      } else {
+        await retry;
+      }
+      expect(send).toHaveBeenCalledTimes(2);
+      // An independent call at the same level has no pending rejection.
+      await request("low", {});
+      reject("medium");
+      await request("medium", {}, { ...model, baseUrl: "https://second.example.test" });
+      expect(send).toHaveBeenCalledTimes(4);
+    } finally {
+      clearProviderPromptState(runId);
+    }
+  });
+
+  it.each([200, 400])(
+    "uses the chat response (%i) for prompt failures even after a summary",
+    async (status) => {
+      const runId = crypto.randomUUID();
+      const active = getProviderPromptState(runId);
+      const route = new Set<"high" | "low" | "medium">();
+      const send = vi.fn();
+      const request = (code: number, body: string) =>
+        wrapStreamFnWithProviderPromptState({
+          state: active,
+          effectiveContextTokenBudget: 128_000,
+          streamFn: async (target, _context, options) => {
+            const encode = prepareModelRequestBody(options);
+            const payload = { input: body };
+            await options?.onPayload?.(payload, target);
+            await encode(payload);
+            send();
+            await options?.onResponse?.({ status: code, headers: {} }, target);
+          },
+        })(model, context);
+      const reject = (level: "low" | "medium" = "low") =>
+        markRejectedThinkingRequest({
+          runId,
+          route,
+          level,
+          message: "Unsupported reasoning effort",
+        });
+      try {
+        beginThinkingAttempt(runId, route, "high");
+        await request(status, "chat");
+        await checkpointSummaryRequest.run(true, () =>
+          request(status === 400 ? 200 : 400, "summary"),
+        );
+        reject();
+        beginThinkingAttempt(runId, route, "low");
+        if (status === 400) {
+          await expect(request(200, "chat")).rejects.toThrow("Unsupported reasoning effort");
+          reject("medium");
+          beginThinkingAttempt(runId, route, "medium");
+          await expect(request(200, "chat")).rejects.toThrow("Unsupported reasoning effort");
+        } else {
+          await request(200, "chat");
+        }
+        expect(send).toHaveBeenCalledTimes(status === 400 ? 2 : 3);
+        beginThinkingAttempt(runId, route, "high");
+        reject();
+        beginThinkingAttempt(runId, route, "low");
+        await request(200, "chat");
+        expect(send).toHaveBeenCalledTimes(status === 400 ? 3 : 4);
+      } finally {
+        clearProviderPromptState(runId);
+      }
+    },
+  );
+
   it("does not invent an identity for a custom transport without onPayload", async () => {
     const observed = observe(state, async (_model, _context, options) => {
       await options?.onPayload?.({ input: "observed" }, model);
@@ -470,6 +590,104 @@ describe("provider prompt state", () => {
 });
 
 describe("final model request gate", () => {
+  it.for([false, true])(
+    "keeps the replayable prefix before in-place policy edits (encoded=%s)",
+    async (encoded, { onTestFinished }) => {
+      const runId = "in-place-gate-" + encoded;
+      onTestFinished(() => clearProviderPromptState(runId));
+      const handle = new AbortController().signal;
+      const item = () => ({ role: "user", content: ["original"] });
+      const prepared = { instructions: "stable", input: [item()], config: { handle } };
+      let sent: unknown;
+      const observed = getProviderPromptState(runId);
+      const wrapped = wrapStreamFnWithProviderPromptState({
+        state: observed,
+        effectiveContextTokenBudget: 128000,
+        transformPayload: async (payload) => {
+          deepStrictEqual(payload, prepared);
+          expect(payload.config.handle).toBe(handle);
+          payload.input[0]!.content.push("policy");
+          return payload;
+        },
+        streamFn: async (_model, _context, options) => {
+          const encode = encoded ? prepareModelRequestBody(options) : undefined;
+          const body = await options?.onPayload?.(prepared, model);
+          sent = encode ? JSON.parse(new TextDecoder().decode((await encode(body)).body)) : body;
+          return createResultStream("stop");
+        },
+      });
+      await wrapped(model, context, {});
+      expect(sent).toMatchObject({ input: [{ content: ["original", "policy"] }] });
+      const live = readSessionForkContext({
+        modelId: "selected-alias",
+        model,
+        runId,
+        promptCacheKey: "parent",
+      });
+      expect(live).toMatchObject({
+        modelId: "selected-alias",
+        model: { id: model.id },
+        promptCacheKey: "parent",
+      });
+      const saved = live.preparedRequest?.body;
+      expect(saved?.input).toEqual([item()]);
+      expect(readSettledTurnRequest({ model, runId })).toBe(saved);
+      const child = {
+        instructions: "fresh",
+        input: [item(), { role: "user", content: ["follow up"] }],
+      };
+      applySessionForkRequest(
+        child,
+        { preparedRequest: saved, ownOutputLimit: false },
+        { api: model.api, allowedTools: [] },
+      );
+      expect(child.instructions).toBe("stable");
+      expect(child.input).toEqual([item(), { role: "user", content: ["follow up"] }]);
+      expect(prepared.input).toEqual([item()]);
+    },
+  );
+
+  it.for([false, true])(
+    "does not offer a refused request to a fork (encoded=%s)",
+    async (encoded, { onTestFinished }) => {
+      const runId = "refused-gate-" + encoded;
+      onTestFinished(() => clearProviderPromptState(runId));
+      const observed = getProviderPromptState(runId);
+      const lookup = () =>
+        readSessionForkContext({ modelId: model.id, model, runId }).preparedRequest;
+      let refuse = false;
+      const wrapped = wrapStreamFnWithProviderPromptState({
+        state: observed,
+        effectiveContextTokenBudget: 128000,
+        transformPayload: async (payload) => {
+          if (refuse) {
+            throw new Error("policy refused");
+          }
+          return payload;
+        },
+        streamFn: async (_model, _context, options) => {
+          const encode = encoded ? prepareModelRequestBody(options) : undefined;
+          const prepared = await options?.onPayload?.(
+            { input: [refuse ? "second" : "first"] },
+            model,
+          );
+          if (encode) {
+            await encode(prepared);
+          }
+          return createResultStream("stop");
+        },
+      });
+      await wrapped(model, context, {});
+      expect(lookup()?.body.input).toEqual(["first"]);
+      markLastProviderPromptContextRejected(observed);
+      expect(lookup()).toBeUndefined();
+      refuse = true;
+      await expect(wrapped(model, context, {})).rejects.toThrow("policy refused");
+      expect(lookup()).toBeUndefined();
+      expect(readSettledTurnRequest({ model, runId })).toBeUndefined();
+    },
+  );
+
   it.each([false, true])(
     "awaits one gate after provider transforms (encoded=%s)",
     async (encoded) => {

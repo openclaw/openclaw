@@ -107,6 +107,10 @@ export async function runQaGatewayCliCommand(params: {
     );
     child.once("exit", (code, signal) => {
       report("exit", { exitCode: code, signalled: signal !== null });
+      if (signal !== null) {
+        fail(`OpenClaw CLI terminated by signal ${signal}`);
+        return;
+      }
       finish(code ?? 1);
     });
     const onAbort = () => fail("qa gateway CLI cancelled: lifecycle is closed");

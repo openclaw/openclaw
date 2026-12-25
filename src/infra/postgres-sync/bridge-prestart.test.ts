@@ -1,9 +1,10 @@
 import { DatabaseSync } from "node:sqlite";
-import { MessagePort, type Worker } from "node:worker_threads";
+import { MessageChannel, MessagePort, type Worker } from "node:worker_threads";
 import { afterEach, expect, it, vi } from "vitest";
 import { withEngineStoreAdmission } from "../database-engine/admission-scope.js";
-import { preparePostgresBridge } from "./bridge-prestart.js";
+import { createPostgresBridge, preparePostgresBridge } from "./bridge-prestart.js";
 import { PostgresSyncConnection } from "./connection.js";
+import { bindPostgresPool, postgresPoolWorkerFailure } from "./pool-state.js";
 import { closePostgresPool } from "./pool.js";
 import type { BridgeWorkerData } from "./protocol.js";
 
@@ -112,5 +113,61 @@ it.each(["dispose", "abort"] as const)(
     expect(Atomics.load(observed.connections[0]!, 0)).toBe(0);
     expect(Atomics.load(observed.connections[1]!, 0)).toBe(1);
     expect(observed.workers).toHaveLength(4);
+  },
+);
+
+function bindPoolFixture(failed: boolean[], start: number, nextStep?: string) {
+  const channels = failed.map(() => new MessageChannel());
+  const services = channels.map(({ port1 }, index) => {
+    const signal = new SharedArrayBuffer(8);
+    if (failed[index]) {
+      Atomics.store(new Int32Array(signal), 1, 1);
+    }
+    return { port: port1, signal };
+  });
+  const allocation = new Uint32Array(new SharedArrayBuffer(4));
+  Atomics.store(allocation, 0, start);
+  bindPostgresPool({ services, allocation: allocation.buffer, nextStep });
+  return {
+    services,
+    [Symbol.dispose]() {
+      for (const { port1, port2 } of channels) {
+        port1.close();
+        port2.close();
+      }
+    },
+  };
+}
+
+it("wraps past failed I/O services and opens one fresh bridge on the healthy service", () => {
+  using pool = bindPoolFixture([true, false, true, true], 3);
+  const posts = pool.services.map(({ port }) => vi.spyOn(port, "postMessage"));
+  const bridge = createPostgresBridge(params);
+  try {
+    expect(posts.map((post) => post.mock.calls.length)).toEqual([0, 1, 0, 0]);
+    expect(bridge.service.buffer).toBe(pool.services[1]?.signal);
+    expect(bridge.requestId).toBe(0);
+    expect(Atomics.load(bridge.control, 0)).toBe(0);
+    expect(postgresPoolWorkerFailure()).toBeUndefined();
+  } finally {
+    bridge.port.close();
+  }
+});
+
+it.each([undefined, "openclaw update repair"])(
+  "fails before dispatch when all I/O services are flagged (recovery hint: %s)",
+  (nextStep) => {
+    using pool = bindPoolFixture([true, true, true, true], 2, nextStep);
+    const posts = pool.services.map(({ port }) => vi.spyOn(port, "postMessage"));
+    const message = nextStep
+      ? "PostgreSQL I/O service is unavailable. Run openclaw update repair."
+      : "PostgreSQL I/O service is unavailable.";
+    expect(() => createPostgresBridge(params)).toThrow(message);
+    expect(posts.map((post) => post.mock.calls.length)).toEqual([0, 0, 0, 0]);
+    if (nextStep) {
+      expect(postgresPoolWorkerFailure()).toBeUndefined();
+    } else {
+      expect(postgresPoolWorkerFailure()?.message).toBe(message);
+    }
   },
 );

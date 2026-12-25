@@ -440,7 +440,7 @@ suite.define(() => {
       });
       await gateway.setMethodResponse("users.channelIdentity", {
         status: "linked",
-        accounts: [{ ...account, senderIds: ["123456789012345678"] }],
+        accounts: [{ ...account, senderIds: ["123456789012345678"], roleDmAccess: true }],
       });
       await gateway.resolveDeferred("users.channelIdentity", {
         status: "pending",
@@ -450,7 +450,15 @@ suite.define(() => {
       await expect(discord).toContainText("Verified");
       await expect(discord).toContainText("123456789012345678");
       await expect(page.locator("#settings-profile-identity .settings-disclosure")).toHaveCount(0);
+      await expect(discord).toContainText("DMs allowed by role");
       await screenshot(page, "21-discord-linked.png");
+      await gateway.setMethodResponse("users.channelIdentity", {
+        status: "ready",
+        accounts: [{ ...account, senderIds: ["123456789012345678"], roleDmAccess: false }],
+      });
+      await gateway.emitGatewayEvent("sessions.changed", { reason: "profile-identity" });
+      await expect(discord).toContainText("Role doesn’t grant DMs");
+      await screenshot(page, "21-discord-no-role.png");
       await gateway.setMethodResponse("users.channelIdentity", {
         status: "ready",
         accounts: [account],

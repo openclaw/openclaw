@@ -137,6 +137,14 @@ describe("createPendingSettingsTarget", () => {
     expect(row.hasAttribute(ARRIVAL)).toBe(false);
   });
 
+  it.each([true, false])("follows the input permission link (separate row: %s)", (separate) => {
+    const { row: accessibility } = settingRow("device.permissions.accessibility");
+    const id = "device.permissions.eventPosting";
+    const target = separate ? settingRow(id).row : accessibility;
+    arrive(id).frames.run(6);
+    expect(document.activeElement).toBe(target);
+  });
+
   it("opens a closed disclosure around the setting", () => {
     const { row } = settingRow();
     const details = document.createElement("details");

@@ -8,7 +8,7 @@ vi.mock("../runtime.js", () => ({ defaultRuntime: { error: vi.fn(), exit: vi.fn(
 // mock-isolation: the TTY-guard path passes no target, so session resolution never runs.
 vi.mock("./session-target.js", () => ({ resolveSessionTarget: vi.fn(async () => undefined) }));
 
-import { TUI_REQUIRES_TTY } from "./run-main-policy.js";
+import { formatTuiRequiresTty } from "./run-main-policy.js";
 import { createCliTtyMock } from "./test-runtime-capture.js";
 import { runTuiCliAction } from "./tui-cli.js";
 
@@ -46,7 +46,7 @@ describe("runTuiCliAction interactive-TTY guard", () => {
   ] as const)("refuses when %s, before launching the TUI", async (_label, stdinTty, stdoutTty) => {
     await runChat(stdinTty, stdoutTty);
     expect(runTuiMock).not.toHaveBeenCalled();
-    expect(errorSpy).toHaveBeenCalledWith(TUI_REQUIRES_TTY);
+    expect(errorSpy).toHaveBeenCalledWith(formatTuiRequiresTty());
     expect(process.exitCode).toBe(1);
   });
 

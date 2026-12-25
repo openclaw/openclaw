@@ -19,23 +19,38 @@ afterEach(async () => {
 const fixture = (options: Parameters<typeof createResearchJobsFixture>[0] = {}) =>
   createResearchJobsFixture(options, (close) => cleanup.push(close));
 
+function recoverableSessionWork(
+  scheduler: ReturnType<typeof createTestPluginServiceScheduler>,
+  currentCheck: "noop" | "check-abort",
+): Omit<PluginServiceSessionWorkV1, "withCurrent"> {
+  const target = {
+    agentId: "main",
+    sessionKey: "agent:main:research-fixture",
+    sessionId: "generation-1",
+  };
+  return {
+    version: 1,
+    admit: async () => ({ recoverable: true, target }),
+    run: async (_id, work) => ({
+      status: "completed",
+      value: await work({
+        target,
+        signal: scheduler.signal,
+        assertCurrent() {
+          if (currentCheck === "check-abort") {
+            scheduler.signal.throwIfAborted();
+          }
+        },
+      }),
+    }),
+  };
+}
+
 describe("durable research wakes", () => {
   it.each([true, false])("re-arms an explicit resume (retained handle: %s)", async (hasHandle) => {
     const clock = createGatewaySchedulerClock(100);
     const scheduler = createTestPluginServiceScheduler(createTestGatewayScheduler(clock.clock));
-    const target = {
-      agentId: "main",
-      sessionKey: "agent:main:research-fixture",
-      sessionId: "generation-1",
-    };
-    const sessionWork: Omit<PluginServiceSessionWorkV1, "withCurrent"> = {
-      version: 1,
-      admit: async () => ({ recoverable: true, target }),
-      run: async (_id, work) => ({
-        status: "completed",
-        value: await work({ target, signal: scheduler.signal, assertCurrent() {} }),
-      }),
-    };
+    const sessionWork = recoverableSessionWork(scheduler, "noop");
     const { jobs, runtime, context, readStore, tool } = await fixture({ scheduler, sessionWork });
     let phase = "accept";
     let starts = 0;
@@ -188,23 +203,7 @@ describe("durable research wakes", () => {
     async ({ action, failures }) => {
       const clock = createGatewaySchedulerClock(Date.now());
       const scheduler = createTestPluginServiceScheduler(createTestGatewayScheduler(clock.clock));
-      const target = {
-        agentId: "main",
-        sessionKey: "agent:main:research-fixture",
-        sessionId: "generation-1",
-      };
-      const sessionWork: Omit<PluginServiceSessionWorkV1, "withCurrent"> = {
-        version: 1,
-        admit: async () => ({ recoverable: true, target }),
-        run: async (_id, work) => ({
-          status: "completed",
-          value: await work({
-            target,
-            signal: scheduler.signal,
-            assertCurrent: () => scheduler.signal.throwIfAborted(),
-          }),
-        }),
-      };
+      const sessionWork = recoverableSessionWork(scheduler, "check-abort");
       const { jobs, runtime, context, readStore } = await fixture({ scheduler, sessionWork });
       let attempts = 0;
       let submissions = 0;
@@ -312,23 +311,7 @@ describe("durable research wakes", () => {
     async (retryable) => {
       const clock = createGatewaySchedulerClock(Date.now());
       const scheduler = createTestPluginServiceScheduler(createTestGatewayScheduler(clock.clock));
-      const target = {
-        agentId: "main",
-        sessionKey: "agent:main:research-fixture",
-        sessionId: "generation-1",
-      };
-      const sessionWork: Omit<PluginServiceSessionWorkV1, "withCurrent"> = {
-        version: 1,
-        admit: async () => ({ recoverable: true, target }),
-        run: async (_id, work) => ({
-          status: "completed",
-          value: await work({
-            target,
-            signal: scheduler.signal,
-            assertCurrent: () => scheduler.signal.throwIfAborted(),
-          }),
-        }),
-      };
+      const sessionWork = recoverableSessionWork(scheduler, "check-abort");
       const { jobs, runtime, context, readStore } = await fixture({ scheduler, sessionWork });
       let submissions = 0;
       const polls: number[] = [];
@@ -488,23 +471,7 @@ describe("durable research wakes", () => {
       const occupied = Promise.withResolvers<void>();
       const release = Promise.withResolvers<void>();
       const scheduling = vi.spyOn(scheduler, "schedule");
-      const target = {
-        agentId: "main",
-        sessionKey: "agent:main:research-fixture",
-        sessionId: "generation-1",
-      };
-      const sessionWork: Omit<PluginServiceSessionWorkV1, "withCurrent"> = {
-        version: 1,
-        admit: async () => ({ recoverable: true, target }),
-        run: async (_id, work) => ({
-          status: "completed",
-          value: await work({
-            target,
-            signal: scheduler.signal,
-            assertCurrent: () => scheduler.signal.throwIfAborted(),
-          }),
-        }),
-      };
+      const sessionWork = recoverableSessionWork(scheduler, "check-abort");
       const run = vi.spyOn(sessionWork, "run");
       const { jobs, runtime, context, readStore } = await fixture({ scheduler, sessionWork });
       let submissions = 0;
@@ -768,19 +735,7 @@ describe("durable research wakes", () => {
 it("accepts duplicate UI starts without invoking a model in the request, survives restart, and keeps reads pure", async () => {
   const clock = createGatewaySchedulerClock(Date.now());
   const scheduler = createTestPluginServiceScheduler(createTestGatewayScheduler(clock.clock));
-  const target = {
-    agentId: "main",
-    sessionKey: "agent:main:research-fixture",
-    sessionId: "generation-1",
-  };
-  const sessionWork: Omit<PluginServiceSessionWorkV1, "withCurrent"> = {
-    version: 1,
-    admit: async () => ({ recoverable: true, target }),
-    run: async (_id, work) => ({
-      status: "completed",
-      value: await work({ target, signal: scheduler.signal, assertCurrent() {} }),
-    }),
-  };
+  const sessionWork = recoverableSessionWork(scheduler, "noop");
   const { jobs, context, runtime, readStore } = await fixture({ scheduler, sessionWork });
   const network = vi
     .mocked(runtime.gateway.request)
@@ -814,19 +769,7 @@ it("accepts duplicate UI starts without invoking a model in the request, survive
 it("retains concurrent UI cancellation requests until the service observes termination", async () => {
   const clock = createGatewaySchedulerClock(Date.now());
   const scheduler = createTestPluginServiceScheduler(createTestGatewayScheduler(clock.clock));
-  const target = {
-    agentId: "main",
-    sessionKey: "agent:main:research-fixture",
-    sessionId: "generation-1",
-  };
-  const sessionWork: Omit<PluginServiceSessionWorkV1, "withCurrent"> = {
-    version: 1,
-    admit: async () => ({ recoverable: true, target }),
-    run: async (_id, work) => ({
-      status: "completed",
-      value: await work({ target, signal: scheduler.signal, assertCurrent() {} }),
-    }),
-  };
+  const sessionWork = recoverableSessionWork(scheduler, "noop");
   const { jobs, context, runtime } = await fixture({ scheduler, sessionWork });
   const job = await jobs.start(
     { question: "Cancel before work begins" },

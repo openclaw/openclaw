@@ -18,6 +18,7 @@ import { resolveProjectedAgentRunModel } from "../infra/agent-run-registry.js";
 import type { PluginStateReadDependency } from "../plugin-state/plugin-state-publication.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
 import { resolveSessionPinnedHarnessId } from "../sessions/agent-harness-session-key.js";
+import { parseRawSessionConversationRef } from "../sessions/session-key-utils.js";
 import type { OpenClawAgentDatabaseIdentity } from "../state/openclaw-agent-db-identity.js";
 import type { SessionRepositoryWorkspaceRecord } from "../state/session-repository-workspaces.types.js";
 import type { readSessionRowFacts } from "./server-methods/session-placement-read-projection.js";
@@ -91,7 +92,8 @@ export type Row = Pick<GatewaySessionRow, "hasMessages"> & {
   agentId: string;
   storeTarget: SessionStoreTarget;
   storedEntry?: SessionEntry;
-  entryAcquisitionPending?: true;
+  entryAcquisitionPending?: true | "config";
+  configDependency?: "pinned" | "reconcile" | "stored-title";
   pendingDatabaseFacts?: PreparedSessionRowDatabaseFacts;
   retainedDatabaseFacts?: RetainedSessionRowDatabaseFacts;
   missingWorktree?: SessionWorktreeObservation;
@@ -186,7 +188,9 @@ export type Query = {
   label?: string;
   sessionIdOrKey?: string;
   candidateSessionIdsOrKeys?: ReadonlySet<string>;
+  usageOwnerCandidates?: { idsOrKeys: ReadonlySet<string>; includeHistory: boolean };
   parentSessionKey?: string | Pick<Row, "key" | "agentId">;
+  sidebarChildKeys?: ReadonlySet<string>;
   sortBy?: Parameters<typeof compareSessionEntryPairs>[2] | null;
 };
 export type Inputs = Parameters<typeof rowProjection.readSessionRowInputs>[0];
@@ -204,21 +208,46 @@ export type Lookup = { agentId: string; key: string; storePath?: string };
 type RowTarget = Pick<Row, "agentId" | "key" | "storeTarget">;
 export const identity = (row: RowTarget) =>
   `${row.agentId}\0${row.storeTarget.storePath}\0${row.key}`;
+export function readLinkedAncestorIds(
+  parents: (row: EntryRow) => EntryRow[],
+  pending: EntryRow[],
+): ReadonlySet<string> {
+  const ancestors = new Set<string>();
+  for (const child of pending) {
+    for (const parent of parents(child)) {
+      const id = identity(parent);
+      if (!ancestors.has(id)) {
+        ancestors.add(id);
+        pending.push(parent);
+      }
+    }
+  }
+  return ancestors;
+}
+
 export const physical = (storePath: string, key: string) => `physical:${storePath}\0${key}`;
 export const logicalSessionRowIdentity = (agentId: string, key: string) =>
   `logical:${agentId}\0${key}`;
+const noDependents: readonly string[] = [];
+/** References under which `byParent` indexes the children of `row`. */
+export function parentReferences(row: Row) {
+  const logicalRef = logicalSessionRowIdentity(row.agentId, row.key);
+  return row.key === "global" || row.key === "unknown"
+    ? [logicalRef, physical(row.storeTarget.storePath, row.key)]
+    : [logicalRef];
+}
 export function dependents(
   row: Row,
   byParent: ReadonlyMap<string, Set<string>>,
   referenced?: (reference: string) => Row | undefined,
 ): Iterable<string> {
-  const read = (ref: string) => {
+  const indexed = parentReferences(row).flatMap((ref) => {
     const children = byParent.get(ref);
-    return children && (!referenced || referenced(ref) === row) ? children : undefined;
-  };
-  const logical = read(logicalSessionRowIdentity(row.agentId, row.key));
-  const local = read(physical(row.storeTarget.storePath, row.key));
-  return logical && local ? new Set([...logical, ...local]) : (logical ?? local ?? []);
+    return children && (!referenced || referenced(ref) === row) ? [children] : [];
+  });
+  return indexed.length < 2
+    ? (indexed[0] ?? noDependents)
+    : new Set([...indexed[0]!, ...indexed[1]!]);
 }
 export type RelatedRows = "parents" | "children" | "all";
 
@@ -487,6 +516,7 @@ export function present(
   const active = options.active ?? live !== undefined;
   const row = rowProjection.presentSessionRow(record.materialized, {
     now,
+    active,
     subagentRuns: options.subagentRuns ?? context.subagentRuns.atTime(now),
     projectedAgentRuns: context.projectedAgentRuns,
     projectedSubagentActivity: context.projectedSubagentActivity,
@@ -528,7 +558,7 @@ export function isPrivateSourceCurrent(source: NonNullable<Row["privateSource"]>
   }
 }
 
-export function isCurrentGeneration(row: Row, current: Row | undefined): boolean {
+export function isCurrentGeneration(row: Row | SelectionRow, current: Row | undefined): boolean {
   return (
     current?.generation === row.generation &&
     ((current.entry?.sessionId === row.entry?.sessionId &&
@@ -600,10 +630,23 @@ export function readSessionRowParents(
       parents.add(parentReference(cfg, key, row.agentId, row.storeTarget.storePath, referenced));
     }
   };
-  addParent(storedEntry.parentSessionKey ?? resolveSessionParentSessionKey(row.key));
-  addParent(storedEntry.spawnedBy);
-  for (const run of context.subagentRunsByChildSessionKey.get(row.key) ?? []) {
-    addParent(run.controllerSessionKey || run.requesterSessionKey);
+  const parentKey = storedEntry.parentSessionKey ?? resolveSessionParentSessionKey(row.key);
+  const spawnedBy = storedEntry.spawnedBy;
+  addParent(parentKey);
+  if (spawnedBy !== parentKey) {
+    addParent(spawnedBy);
+  }
+  const runs = context.subagentRunsByChildSessionKey.get(row.key);
+  let seen: Set<string> | undefined;
+  for (const run of runs ?? []) {
+    const key = run.controllerSessionKey || run.requesterSessionKey;
+    if (!key || key === parentKey || key === spawnedBy || seen?.has(key)) {
+      continue;
+    }
+    if (runs && runs.length > 1) {
+      (seen ??= new Set()).add(key);
+    }
+    addParent(key);
   }
   if (parents.size !== row.parents.size) {
     return parents;
@@ -633,7 +676,7 @@ export function readSessionRowLineage(
     row.entry &&
     row.entry.parentSessionKey === projected.parentSessionKey &&
     row.entry.spawnedBy === projected.spawnedBy &&
-    ((!row.entryAcquisitionPending && row.storedEntry === storedEntry) ||
+    ((row.entryAcquisitionPending !== true && row.storedEntry === storedEntry) ||
       (Object.is(row.entry.updatedAt, projected.updatedAt) &&
         row.entry.label === projected.label &&
         isDeepStrictEqual(row.entry, projected)))
@@ -654,6 +697,31 @@ export function readSessionRowLineage(
         ? previous
         : selection,
   };
+}
+
+export function classifyConfigDependency(row: Row): Row["configDependency"] {
+  const entry = row.storedEntry;
+  if (!entry || resolveSessionPinnedHarnessId(entry)) {
+    return "pinned";
+  }
+  return entry.archivedAt !== undefined &&
+    (entry.label || entry.displayName) &&
+    !entry.parentSessionKey &&
+    !entry.spawnedBy &&
+    !parseRawSessionConversationRef(row.key)
+    ? "stored-title"
+    : "reconcile";
+}
+
+export function hasCurrentUnmaterializedFacts(row: Row) {
+  return (
+    !row.materialized &&
+    (row.entry?.archivedAt !== undefined
+      ? row.preparedAcpMeta !== undefined &&
+        row.preparedRuntimeOwnership !== undefined &&
+        row.hasBoard !== undefined
+      : isPreparedSessionRowDatabaseFacts(row.retainedDatabaseFacts))
+  );
 }
 
 export function acquireSessionRowEntry(params: {
@@ -681,7 +749,8 @@ export function acquireSessionRowEntry(params: {
     reparented ||
     storedEntry.parentSessionKey !== row.storedEntry?.parentSessionKey ||
     storedEntry.spawnedBy !== row.storedEntry?.spawnedBy;
-  if (!changed && row.sharingEntry === row.storedEntry && !row.entryAcquisitionPending) {
+  if (!changed && row.sharingEntry === row.storedEntry && row.entryAcquisitionPending !== true) {
+    row.entryAcquisitionPending = undefined;
     if (params.rows.get(identity(row)) !== row) {
       put(row);
     }
@@ -741,7 +810,10 @@ export function acquireSessionRowEntry(params: {
   put(next);
   if (entry.archivedAt !== undefined && row.entry?.archivedAt === undefined) {
     next = archive.demote(next);
-  } else if (entry.archivedAt === undefined) {
+  } else if (
+    !next.materialized ||
+    (entry.archivedAt === undefined && row.entry?.archivedAt !== undefined)
+  ) {
     archive.forget(identity(next));
   }
   if (reparented) {

@@ -80,7 +80,11 @@ export async function startOrResumeThread(
     authority,
   ) => {
     const assert = authority.assertCurrent;
-    const params: CodexStartOrResumeThreadParams = { ...input, assertCurrent: assert, authority };
+    const params: CodexStartOrResumeThreadParams = {
+      ...input,
+      assertCurrent: assert,
+      authority,
+    };
     const expectedOwnership = params.params.expectedSessionRuntimeOwnership;
     let binding = assertReviewedThread(params.params.providerReviewAcknowledgment, saved);
     let selectionBinding = binding;
@@ -170,13 +174,18 @@ export async function startOrResumeThread(
           : joinPresentSections(input.developerInstructions, turnContext);
       return context;
     };
-    const releaseRetainedThread = (
+    const releaseRetainedThread = async (
       threadId: string,
       ownerClientId = initialBoundClientId,
       assertCurrent?: () => void,
       phase: "release" | "resume" | "after-write" = "release",
-    ) =>
-      releaseCodexBoundLiveThread({
+    ) => {
+      const wait =
+        phase !== "after-write" && ownerClientId && ownerClientId !== clientId
+          ? params.onPrewriteHandoffWait
+          : undefined;
+      wait?.(true);
+      const released = await releaseCodexBoundLiveThread({
         client: params.client,
         clientId,
         ownerClientId,
@@ -189,6 +198,9 @@ export async function startOrResumeThread(
         onHandoffCancelled: phase === "after-write" ? undefined : params.onPrewriteHandoffCancelled,
         resumeStart: phase === "resume" ? params.appServer.start : undefined,
       });
+      wait?.(false);
+      return released;
+    };
     if (binding?.pendingSupervisionBranch) {
       if (params.params.providerReviewAcknowledgment) {
         assertReplacementAllowed("branching the reviewed native thread");

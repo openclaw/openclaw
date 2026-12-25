@@ -44,6 +44,9 @@ export function collectWorkspaceBackupTip(workspaceDir: string): string | null {
 }
 
 export async function shouldSuggestMemorySystem(workspaceDir: string): Promise<boolean> {
+  if (!(await statPathIfExists(workspaceDir))) {
+    return false;
+  }
   const entries = await listWorkspaceEntries(workspaceDir);
   if (entries.has(CANONICAL_ROOT_MEMORY_FILENAME)) {
     try {
@@ -267,7 +270,7 @@ export async function noteWorkspaceMemoryHealth(scope: WorkspaceMemoryDoctorScop
         `- current: ${shortenHomePath(detection.canonicalPath)} (${formatBytes(detection.canonicalBytes)})`,
         `- legacy: ${shortenHomePath(detection.legacyPath)} (${formatBytes(detection.legacyBytes)})`,
         `OpenClaw uses ${CANONICAL_ROOT_MEMORY_FILENAME} as the current durable memory file.`,
-        `Dreaming writes durable promotions to ${CANONICAL_ROOT_MEMORY_FILENAME}, so older facts in ${LEGACY_ROOT_MEMORY_FILENAME} can be shadowed.`,
+        `Memory writes use ${CANONICAL_ROOT_MEMORY_FILENAME}, so older facts in ${LEGACY_ROOT_MEMORY_FILENAME} can be shadowed.`,
         `Run "openclaw doctor --fix" to merge the legacy file into ${CANONICAL_ROOT_MEMORY_FILENAME} with a backup.`,
       ].join("\n");
       note(

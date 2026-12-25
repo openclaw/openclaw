@@ -407,6 +407,7 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
     getCurrentAttemptAssistant,
     getKeptAnswer: () => state.keptAnswer,
     hasSuccessfulModelResponse,
+    getLastAssistantMessageStartIndex: () => state.assistantMessageStartIndex,
     getLastAssistantTextMessageIndex: () =>
       state.lastAssistantTextMessageIndex >= 0 ? state.lastAssistantTextMessageIndex : undefined,
     toolMetas,

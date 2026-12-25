@@ -22,6 +22,7 @@ const OWNED_DATABASE_SELECTION = new Set([
   "gateway stability",
   "channels status",
   "agent remote",
+  "tui remote",
   "cron *",
   "automations *",
   "devices *",
@@ -47,12 +48,8 @@ const OWNED_DATABASE_SELECTION = new Set([
   "memory index",
   "memory reset",
   "memory search",
-  "memory forget",
-  "memory promote",
-  "memory promote-explain",
-  "memory rem-harness",
-  "memory rem-backfill",
   "memory session-backfill",
+  "memory forget",
   "gateway restart",
   "daemon restart",
   "node restart",
@@ -113,6 +110,9 @@ export async function prepareCliDatabaseEngine(argv: string[]): Promise<boolean>
     !hasFlag(argv, "--local")
   ) {
     command = "agent remote";
+  }
+  if (invocation.primary === "tui" && !hasFlag(argv, "--local")) {
+    command = "tui remote";
   }
   if (
     ["gateway status", "daemon status"].includes(command) &&
@@ -248,7 +248,7 @@ export async function prepareCliDatabaseEngine(argv: string[]): Promise<boolean>
     throw createConfigReadError(snapshot);
   }
   if (snapshot.issues.some((issue) => issue.errorCode === "CONFIG_SOURCE_INVALID")) {
-    if (command === "config schema") {
+    if (command === "config schema" || invocation.primary === "triage") {
       return false;
     }
     throw createInvalidConfigError(snapshot.path, formatInvalidConfigDetails(snapshot.issues));

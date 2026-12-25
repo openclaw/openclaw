@@ -1,3 +1,4 @@
+import path from "node:path";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { runGitReadOperation } from "../infra/git-read-cache.js";
 import type {
@@ -128,6 +129,7 @@ async function resolveSessionBranch(
   mergedHeads: readonly MergedPullHead[],
   refresh: boolean,
   refreshIndex: boolean,
+  sourceCwd?: string,
 ): Promise<ControlUiSessionBranch | undefined> {
   if (!context.branch || context.branch === context.defaultBranch) {
     return undefined;
@@ -141,11 +143,18 @@ async function resolveSessionBranch(
       createUrl: branchCreateUrl(context, context.branch),
     };
   }
+  const relativeBinding =
+    sourceCwd &&
+    sourceCwd !== root &&
+    [process.env.GIT_DIR, process.env.GIT_WORK_TREE].some(
+      (value) => value && !path.isAbsolute(value),
+    );
   const facts = await runGitReadOperation(
     {
       type: "pull-request.branch-facts",
       input: {
         root,
+        ...(relativeBinding ? { sourceCwd } : {}),
         branch: context.branch,
         defaultBranch: context.defaultBranch,
         mergedHeads,
@@ -545,19 +554,27 @@ async function loadControlUiSessionBranchPullRequests(
       }
     }
     const source = target.source;
+    const managed = target.readManaged
+      ? await target.readManaged(assertCurrent, deps.read.retainReadAuthority)
+      : undefined;
+    const assertCheckout = managed?.assertCurrent ?? assertCurrent;
     recordSessionPrDiagnostic("context-started", target);
     const context =
       typeof source === "string"
         ? await runGitReadOperation(
             {
               type: "checkout.context",
-              input: { root: source, githubHost: deps.read.target.githubHost },
+              input: {
+                root: source,
+                workspaceRoot: managed?.workspaceRoot ?? target.workspaceRoot,
+                githubHost: target.githubHost,
+              },
             },
             { refresh: request.refresh },
           )
         : source;
     recordSessionPrDiagnostic("context-returned", target);
-    assertCurrent();
+    assertCheckout();
     if (!context) {
       branchCache.release(deps.cacheSignal);
       return { pullRequests: [], rateLimited: false };
@@ -578,7 +595,7 @@ async function loadControlUiSessionBranchPullRequests(
       JSON.stringify([target.branchIdentity ?? target.identity, deps.read.sourceIdentity]),
     ).catch(() => null);
     recordSessionPrDiagnostic("branch-cache-returned", target);
-    assertCurrent();
+    assertCheckout();
     if (!result) {
       return {
         pullRequests: [],
@@ -603,9 +620,10 @@ async function loadControlUiSessionBranchPullRequests(
             mergedHeads,
             request.refresh === true,
             target.refreshIndex === true,
+            typeof source === "string" ? source : undefined,
           );
     recordSessionPrDiagnostic("branch-facts-returned", target);
-    assertCurrent();
+    assertCheckout();
     return {
       ...snapshot,
       pullRequests: projection === "publication" ? publicationCandidates : snapshot.pullRequests,

@@ -142,6 +142,55 @@ it("defers an oversized single thread for 15 minutes without repeated background
   expect((await control.listPage({})).sessions[0]?.fallbackName).toBe("Recovered");
 });
 
+it.each(["agent", "node"])(
+  "refreshes a resident %s home after a config reload without foreground rediscovery",
+  async (kind) => {
+    fakeClock();
+    let runtimeConfig = { ...config };
+    const factory = remoteCatalogFactory("reload", { getRuntimeConfig: () => runtimeConfig });
+    const control =
+      kind === "node"
+        ? (await factory.forNode("main")).control
+        : factory.forRequest("main", (await factory.homesForAgent("main"))[0]);
+    rpc.mockResolvedValue({ data: [] });
+    await control.initialize();
+    await control.archiveThread("archived");
+    rpc.mockClear();
+
+    runtimeConfig = { ...config };
+    await advanceIdle(factory);
+    expectCalls(1);
+    expect(rpc.mock.calls[0]?.[1]).toBe("thread/list");
+    expect(rpc.mock.calls[0]?.[3].config).toBe(runtimeConfig);
+    await expect(control.listPage({})).rejects.toThrow("configuration changed");
+  },
+);
+
+it("retires a replaced endpoint rather than refreshing it with a new config", async () => {
+  fakeClock();
+  let runtimeConfig = { ...config };
+  let url = "wss://before.example.test/codex";
+  const factory = catalogFactory({
+    getRuntimeConfig: () => runtimeConfig,
+    getPluginConfig: () => ({
+      appServer: { transport: "websocket", url, authToken: "synthetic-catalog-token" },
+    }),
+  });
+  const control = factory.forRequest("main", (await factory.homesForAgent("main"))[0]);
+  rpc.mockResolvedValue({ data: [] });
+  await control.initialize();
+  await control.archiveThread("archived");
+  rpc.mockClear();
+
+  runtimeConfig = { ...config };
+  url = "wss://after.example.test/codex";
+  await advanceIdle(factory);
+  expectCalls(0);
+  await factory.forRequest("main", (await factory.homesForAgent("main"))[0]).initialize();
+  expectCalls(1);
+  expect(rpc.mock.calls[0]?.[3].startOptions.url).toBe(url);
+});
+
 it("settles a successful prefix recovery probe before the next activity check", async () => {
   fakeClock();
   const native = Array.from({ length: 96 }, (_, i) =>

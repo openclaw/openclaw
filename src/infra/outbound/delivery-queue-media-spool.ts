@@ -76,6 +76,7 @@ type StageQueueMediaResult =
 export async function stageQueuePayloadMedia(
   params: {
     payloads: readonly ReplyPayload[];
+    forceDocument?: boolean;
     mediaAccess?: OutboundMediaAccess;
     maxBytes: number;
     stateDir?: string;
@@ -139,7 +140,7 @@ export async function stageQueuePayloadMedia(
       buildOutboundMediaLoadOptions({
         maxBytes: params.maxBytes,
         mediaAccess: params.mediaAccess,
-        ...(params.artifactFormat === "media-candidate-v1" ? { optimizeImages: false } : {}),
+        optimizeImages: !params.forceDocument && params.artifactFormat !== "media-candidate-v1",
         mediaLocalRoots: params.mediaAccess?.localRoots,
         mediaReadFile: params.mediaAccess?.readFile,
       }),

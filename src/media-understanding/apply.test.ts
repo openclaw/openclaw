@@ -11,6 +11,7 @@ import type {
   OpenClawConfig,
 } from "../config/types.js";
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
+import { formatAudioTranscriptForAgent } from "../shared/audio-transcript.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import type { MediaUnderstandingProvider } from "./provider-types.js";
 import { createSafeAudioFixtureBuffer } from "./runner.test-utils.js";
@@ -282,6 +283,8 @@ describe("applyMediaUnderstanding", () => {
     const cfg = createGroqAudioConfig({ echoTranscript: true, attachments });
     await applyAudio(ctx, async (req) => ({ text: `heard ${req.fileName}` }), { cfg });
     expect(ctx.Transcript).toContain("heard quoted.ogg");
+    expect(ctx.MediaUnderstandingTranscriptText).toBe("Transcript:\nheard now.ogg");
+    expect(ctx.BodyForAgent).toContain("heard quoted.ogg");
     expect(mockDeliverOutboundPayloads).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ accountId: "acc1", payloads: [{ text: '📝 "heard now.ogg"' }] }),
     );
@@ -551,28 +554,132 @@ describe("applyMediaUnderstanding", () => {
     });
     expect(tiny.Transcript).toBeTruthy();
     expect(tiny.media?.[0]?.transcribed).not.toBe(true);
+    expect(tiny.MediaUnderstandingTranscriptText).toBe("");
   });
 
-  it("skips audio STT for attachments marked transcribed by channel preflight", async () => {
-    const transcribeAudio = vi.fn(async () => ({ text: "duplicate transcript" }));
-    const ctx = await createAudioCtx({ fileName: "voice.ogg", body: "preflight transcript" });
-    ctx.Transcript = "preflight transcript";
-    ctx.media![0]!.transcribed = true;
-    await applyAudio(ctx, transcribeAudio, { cfg: createGroqAudioConfig({ maxBytes: undefined }) });
+  it.each([
+    ["quoted", undefined],
+    ["quoted", ""],
+    ["synthetic", undefined],
+    ["synthetic", ""],
+    ["current", ""],
+  ] as const)(
+    "retains a genuine caption with %s output and preflight presentation %j",
+    async (kind, preflightPresentation) => {
+      const caption = "    Keep **this** caption.";
+      const ctx = await createAudioCtx({ body: caption });
+      Object.assign(ctx, {
+        RawBody: caption,
+        CommandBody: caption,
+        MediaUnderstandingTranscriptText: preflightPresentation,
+      });
+      if (kind === "quoted") {
+        ctx.media![0]!.source = "quote";
+      }
+      const { MediaUnderstandingSkipError } =
+        await import("../../packages/media-understanding-common/src/errors.js");
+      await applyAudio(ctx, async () => {
+        if (kind === "synthetic") {
+          throw new MediaUnderstandingSkipError("tooSmall", "audio too small");
+        }
+        return { text: `${kind} speech` };
+      });
+      expect(ctx.MediaUnderstandingTranscriptText).toBe(
+        kind === "current" ? `Transcript:\ncurrent speech\n\n${caption}` : caption,
+      );
+      expect(ctx.BodyForAgent).toContain(caption.trim());
+      expect(ctx.BodyForAgent).toContain(
+        kind === "synthetic" ? "audio attachment was too small" : `${kind} speech`,
+      );
+    },
+  );
 
-    expect(transcribeAudio).not.toHaveBeenCalled();
-    expect(ctx.Transcript).toBe("preflight transcript");
-    const audioDecision = ctx.MediaUnderstandingDecisions?.find(
-      (decision) => decision.capability === "audio",
-    );
-    expect(audioDecision).toEqual({
-      capability: "audio",
-      outcome: "no-attachment",
-      attachments: [],
-      attachmentDispositions: {},
-      attachmentProcessing: {},
-    });
-  });
+  it.each([false, true])(
+    "keeps typed caption and speech separate from image descriptions with preflight=%s",
+    async (preflight) => {
+      const caption = "[Telegram example 2026-01-01T12:00Z] Keep **this** caption.";
+      const speech = 'Say "hello".\nThen show `the example`.';
+      const ctx = mediaCtx(
+        [
+          await attachment("voice.ogg", createSafeAudioFixtureBuffer(2048), "audio/ogg"),
+          await attachment("photo.jpg", "image-bytes", "image/jpeg"),
+        ],
+        caption,
+      );
+      Object.assign(ctx, { RawBody: caption, CommandBody: caption });
+      const transcribeAudio = vi.fn(async () => ({ text: speech }));
+      const providers = {
+        groq: { id: "groq", transcribeAudio },
+        ...imageProviders(async () => ({ text: "Generated image description" })),
+      };
+      const cfg = configuredMedia([
+        { provider: "groq", capabilities: ["audio"] },
+        { provider: "openai", model: "gpt-5.4", capabilities: ["image"] },
+      ]);
+      if (preflight) {
+        const { transcribeFirstAudio } = await import("./audio-preflight.js");
+        const transcript = await transcribeFirstAudio({ ctx, cfg, providers });
+        expect(transcript).toBe(speech);
+        ctx.Transcript = transcript;
+        ctx.agentText = `${caption}\n${formatAudioTranscriptForAgent(speech)}`;
+      }
+      await applyMediaUnderstanding({ ctx, cfg, providers, agentDir: "/tmp/openclaw-agent" });
+      expect(transcribeAudio).toHaveBeenCalledOnce();
+      expect(ctx.MediaUnderstandingTranscriptText).toBe(`Transcript:\n${speech}\n\n${caption}`);
+      expect(ctx.BodyForAgent).toContain("Generated image description");
+      expect(ctx.BodyForAgent).toContain(caption);
+      expect(ctx.BodyForAgent).toContain(
+        preflight ? formatAudioTranscriptForAgent(speech) : speech,
+      );
+      expect(ctx.media).toHaveLength(2);
+      expect(ctx.media?.[0]?.transcribed).toBe(true);
+    },
+  );
+
+  it.each(["current", "quote", "mixed"] as const)(
+    "skips repeated STT and respects %s audio provenance in the Transcript fallback",
+    async (source) => {
+      const caption = "Keep this caption.";
+      const transcript =
+        source === "mixed"
+          ? "Audio 1:\ncurrent speech\n\nAudio 2:\nquoted speech"
+          : "preflight transcript";
+      const modelBody = formatAudioTranscriptForAgent(transcript);
+      const transcribeAudio = vi.fn(async () => ({ text: "duplicate transcript" }));
+      const ctx = await createAudioCtx({ fileName: "voice.ogg", body: modelBody });
+      Object.assign(ctx, { RawBody: caption, CommandBody: caption, Transcript: transcript });
+      ctx.media![0]!.transcribed = true;
+      if (source === "quote") {
+        ctx.media![0]!.source = "quote";
+      } else if (source === "mixed") {
+        ctx.media!.push({
+          ...(await attachment("quoted.ogg", createSafeAudioFixtureBuffer(2048), "audio/ogg")),
+          source: "quote",
+          transcribed: true,
+        });
+      }
+      await applyAudio(ctx, transcribeAudio, {
+        cfg: createGroqAudioConfig({ maxBytes: undefined }),
+      });
+
+      expect(transcribeAudio).not.toHaveBeenCalled();
+      expect(ctx.Transcript).toBe(transcript);
+      expect(ctx.Body).toBe(modelBody);
+      expect(ctx.MediaUnderstandingTranscriptText).toBe(
+        source === "current" ? `Transcript:\n${transcript}\n\n${caption}` : caption,
+      );
+      const audioDecision = ctx.MediaUnderstandingDecisions?.find(
+        (decision) => decision.capability === "audio",
+      );
+      expect(audioDecision).toEqual({
+        capability: "audio",
+        outcome: "no-attachment",
+        attachments: [],
+        attachmentDispositions: {},
+        attachmentProcessing: {},
+      });
+    },
+  );
 
   it("orders real and too-small audio transcripts with last preference", async () => {
     const ctx = mediaCtx([
