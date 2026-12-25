@@ -37,6 +37,7 @@ async function requestChatSessionSnapshot(
   isCurrentConsumer: () => boolean,
   cursor?: string,
   signal?: AbortSignal,
+  prefetchKey?: string,
 ): Promise<ChatSessionSnapshotRequestResult> {
   const method = "chat.history";
   const requestModeKey = cursor === undefined ? "page" : `cursor:${cursor}`;
@@ -49,7 +50,7 @@ async function requestChatSessionSnapshot(
     sessionKey,
     undefined,
     consumerOwner,
-    { isCurrent: isCurrentConsumer, signal },
+    { isCurrent: isCurrentConsumer, signal, prefetchKey },
     cursor,
   );
   if (isHistoryCursor(result)) {
@@ -157,6 +158,7 @@ export async function prefetchSessionHistory({
       mayRequest,
       existing?.deltaCursor,
       signal,
+      existing ? undefined : snapshotKey,
     );
     if (handOff(result, existing?.deltaCursor) || !isCurrent()) {
       return;

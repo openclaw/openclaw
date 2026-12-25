@@ -1,3 +1,4 @@
+export const CHAT_HISTORY_COMPACT_LIMIT = 8;
 export const CHAT_HISTORY_MAX_ENTRIES = 1000;
 export const CHAT_MESSAGE_MAX_CHARS = 8_000_000;
 export const CHAT_PENDING_INPUT_MESSAGE_PREFIX = "pending:";

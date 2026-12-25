@@ -110,6 +110,7 @@ function serializedField(value: unknown): string | Uint8Array | readonly Uint8Ar
 export type SerializedJsonArrayIndex = {
   byteLength: number;
   rowCount: number;
+  compactTailStart?: number;
   ranges: number[];
 };
 

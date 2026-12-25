@@ -344,6 +344,7 @@ export const SessionsMessagesSubscribeParamsSchema = closedObject({
   includeLiveToolOutput: Type.Optional(Type.Literal(true)),
   initialHistory: Type.Optional(
     closedObject({
+      prefetchedRequestId: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
       cursor: ChatHistoryParamsSchema.properties.cursor,
       knownState: ChatHistoryParamsSchema.properties.knownState,
       limit: ChatHistoryParamsSchema.properties.limit,

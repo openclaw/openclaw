@@ -1,3 +1,4 @@
+import { CHAT_HISTORY_COMPACT_LIMIT } from "../../../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import type { ChatHistoryState } from "./chat-transcript-metadata.ts";
 
 export const CHAT_HISTORY_REQUEST_MAX_BYTES = 256 * 1024;
@@ -36,7 +37,7 @@ export function chatHistoryRequestParams(
     knownState,
     ...(requestAgentId ? { agentId: requestAgentId } : {}),
     ...(cursor !== undefined ? { cursor } : {}),
-    limit: compactPage ? 8 : 80,
+    limit: compactPage ? CHAT_HISTORY_COMPACT_LIMIT : 80,
     maxBytes: CHAT_HISTORY_REQUEST_MAX_BYTES,
     ...(inputRunIds.length ? { inputRunIds } : {}),
   };

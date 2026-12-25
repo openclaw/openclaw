@@ -33,6 +33,108 @@ afterEach(() => {
   clearRuntimeConfigSnapshot();
 });
 
+it("reuses only the same connection's matching history tail and keeps startup facts", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const cfg: OpenClawConfig = { agents: { entries: { main: {} } } };
+    await state.writeConfig(cfg);
+    setRuntimeConfigSnapshot(cfg);
+    const client = { ...sharingPolicyClient({ scopes: ["operator.admin"] }), connId: "reader" };
+    const scope = { agentId: "main", sessionKey: "agent:main:overlap", sessionId: "overlap" };
+    await upsertSessionEntryCore(scope, {
+      sessionId: scope.sessionId,
+      updatedAt: Date.now(),
+      visibility: "shared",
+      createdActor: { type: "human", source: "profile", id: "history-owner" },
+    });
+    await seedHistoryTranscript(
+      scope,
+      Array.from({ length: 12 }, (_, i) => [
+        `item-${i}`,
+        { role: "assistant", content: `Answer ${i}` },
+      ]),
+    );
+    const context = await createHistoryReadContext({
+      getRuntimeConfig: () => cfg,
+      subscribeSessionMessageEvents: createSessionMessageSubscriberRegistry().subscribe,
+    });
+    try {
+      const prefetch = () =>
+        requestHistory(
+          "chat.history",
+          {
+            sessionKey: scope.sessionKey,
+            limit: 80,
+            prefetchTail: 8,
+            knownState: {},
+          },
+          context,
+          client,
+          undefined,
+          false,
+          undefined,
+          true,
+        );
+      const materialize = vi.spyOn(SerializedJsonArray.prototype, "materialize");
+      try {
+        const [ok, page] = (await prefetch()).mock.calls[0]!;
+        expect(ok).toBe(true);
+        expect(page).toMatchObject({ messages: expect.any(SerializedJsonArray) });
+        expect(materialize).not.toHaveBeenCalled();
+      } finally {
+        materialize.mockRestore();
+      }
+      const open = async (reader: typeof client, limit: number) => {
+        const respond = vi.fn<RespondFn>();
+        await handleGatewayRequest({
+          req: {
+            type: "req",
+            id: "open",
+            method: "sessions.messages.subscribe",
+            params: {
+              key: scope.sessionKey,
+              initialHistory: { limit, knownState: {}, prefetchedRequestId: "history-test" },
+            },
+          },
+          client: reader,
+          context,
+          respond,
+          isWebchatConnect: () => false,
+          extraHandlers: sessionSubscriptionHandlers,
+        });
+        expect(respond.mock.calls[0]?.[0]).toBe(true);
+        return respond.mock.calls[0]?.[1];
+      };
+      for (const result of [await open({ ...client, connId: "other" }, 8), await open(client, 4)]) {
+        expect(result).toMatchObject({
+          initialHistory: { ok: true, payload: { messages: expect.any(Array) } },
+        });
+      }
+      const result = await open(client, 8);
+      expect(result).toMatchObject({
+        subscribed: true,
+        initialHistory: {
+          ok: true,
+          payload: {
+            prefetchedMessages: 8,
+            sessionInfo: { sessionId: scope.sessionId },
+            pendingInputs: expect.anything(),
+          },
+        },
+      });
+      expect(result).not.toHaveProperty("initialHistory.payload.messages");
+      expect((await prefetch()).mock.calls[0]?.[0]).toBe(true);
+      await seedHistoryTranscript(scope, [
+        ["replacement", { role: "assistant", content: "New answer" }],
+      ]);
+      expect(await open(client, 8)).toMatchObject({
+        initialHistory: { ok: true, payload: { messages: [{ content: "New answer" }] } },
+      });
+    } finally {
+      await disposeSessionReadContexts();
+    }
+  });
+});
+
 it.each(["ready", "busy", "failed"] as const)(
   "admits the observer before initial history and retains its receipt when history is %s",
   async (outcome) => {
