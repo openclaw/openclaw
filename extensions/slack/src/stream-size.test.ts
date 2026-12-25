@@ -213,4 +213,39 @@ describe("slack stream message age", () => {
       { type: "task_update", id: "step_3", title: "Step 3", status: "complete" },
     ]);
   });
+
+  it("closes pending rows in rollover closeout chunks while keeping pending in snapshot", async () => {
+    const { planSlackRolloverCloseout } =
+      await import("./monitor/message-handler/dispatch-progress-stream-rows.js");
+    const { EMPTY_SLACK_NATIVE_STREAM_SNAPSHOT } = await import("./streaming.js");
+    const plan = [
+      { type: "plan_update" as const, title: "Plan" },
+      { type: "task_update" as const, id: "plan_step_1", title: "One", status: "pending" as const },
+      {
+        type: "task_update" as const,
+        id: "plan_step_2",
+        title: "Two",
+        status: "in_progress" as const,
+      },
+    ];
+    const closeout = planSlackRolloverCloseout({
+      previous: EMPTY_SLACK_NATIVE_STREAM_SNAPSHOT,
+      full: plan,
+      admittedTaskIds: new Set(["plan_step_1", "plan_step_2"]),
+      title: "Thinking, continued below",
+    });
+    expect(closeout.chunks).toContainEqual({
+      type: "task_update",
+      id: "plan_step_1",
+      title: "One",
+      status: "complete",
+    });
+    expect(closeout.chunks).toContainEqual({
+      type: "task_update",
+      id: "plan_step_2",
+      title: "Two",
+      status: "complete",
+    });
+    expect(closeout.snapshot.tasks.get("plan_step_1")?.status).toBe("pending");
+  });
 });
