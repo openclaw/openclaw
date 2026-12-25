@@ -155,35 +155,6 @@ it("retains an existing in-session Scribe's binding and scheduled execution prov
   expect(ctx.BodyForAgent).toBe(text);
 });
 
-it.each([undefined, { version: 1 }, { version: 1, snapshot: null }])(
-  "refuses new-session context for an undecodable scheduled authority: %j",
-  (source) => {
-    expect(() =>
-      buildSessionEventContext({
-        cfg: {},
-        agentId: "main",
-        sessionKey: "agent:main:scheduled",
-        text: "work",
-        options: {
-          source: "cron",
-          scheduledAutomation: {
-            job: {
-              ...makeCronJob({}),
-              operatorSource: { executionRevision: "invalid", source } as never,
-            },
-            occurrence: TEST_SCHEDULED_OCCURRENCE,
-            admissionSource: "operator-schedule",
-            assertCurrent() {},
-          },
-        },
-        occurrenceId: "invalid-occurrence",
-        target: { sessionId: "", generation: "current" },
-        assertCurrent() {},
-      }),
-    ).toThrow("Restart recovery operator source");
-  },
-);
-
 it("runs a channel event under the group policy of the conversation its producer named", () => {
   const plugin: ChannelPlugin = {
     ...createChannelTestPluginBase({ id: "discord" }),

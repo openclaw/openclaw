@@ -1,7 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import { createParticipationTestAuthority } from "../../agents/participation-ceiling.test-support.js";
-import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { cronTestDeps } from "../../cron/service.fixture-builders.test-support.js";
 import { CronService } from "../../cron/service.js";
 import { createNoopLogger } from "../../cron/service.test-harness.js";
@@ -9,7 +8,7 @@ import { resolveCronOperatorExecutionRevision } from "../../cron/service/jobs-to
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
-import { assertValidCronUpdatePatch, captureCronCreatorSession } from "./cron-input-validation.js";
+import { assertValidCronUpdatePatch } from "./cron-input-validation.js";
 import { createHistoryJob } from "./cron-read.test-support.js";
 import { cronHandlers } from "./cron.js";
 import { createCronCallerClient } from "./cron.validation.test-support.js";
@@ -90,38 +89,42 @@ describe("cron request validation", () => {
   );
 });
 
-it.each([false, true])(
-  "refuses source-less participant system events, preserving ordinary creation (participant=%s)",
-  async (participant) => {
-    await withOpenClawTestState({ scenario: "minimal" }, async () => {
-      setRuntimeConfigSnapshot({});
-      const sessionKey = "agent:main:invited";
+it.each(["cron.add", "cron.update"] as const)("refuses a guest through %s", async (method) => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const sessionKey = "agent:main:invited";
+    const cron = new CronService(cronTestDeps({ storePath: state.path("cron", "jobs.json") }));
+    try {
+      const definition = {
+        ...createHistoryJob("main", sessionKey),
+        payload: { kind: "agentTurn" as const, message: "Must not outlive the invitation" },
+      };
+      const job = await cron.add(definition);
+      const before = structuredClone(await cron.readJob(job.id));
       const client = createCronCallerClient("main", undefined, sessionKey);
-      if (participant) {
-        client.internal!.operatorRunAuthority = createParticipationTestAuthority(
-          {
-            kind: "send",
-            profileId: "participant",
-            sessionKey,
-          },
-          ["operator.cron"],
-        );
-      }
-      const capture = captureCronCreatorSession(
-        {
-          ...createHistoryJob("main", sessionKey),
-          sessionTarget: "main",
-          payload: { kind: "systemEvent", text: "Must not escape the original invitation" },
-        },
-        undefined,
-        { client, context: createDirectChatContext({ getRuntimeConfig: () => ({}) }) },
-        {},
+      client.internal!.operatorRunAuthority = createParticipationTestAuthority(
+        { kind: "send", profileId: "participant", sessionKey },
+        ["operator.cron"],
       );
-      if (participant) {
-        await expect(capture).rejects.toThrow(/participant|participating/i);
-      } else {
-        expect((await capture).operatorSource).toBeUndefined();
-      }
-    });
-  },
-);
+      const params =
+        method === "cron.add" ? definition : { id: job.id, patch: { description: "guest edit" } };
+      const respond = vi.fn<RespondFn>();
+      await expectDefined(
+        cronHandlers[method],
+        "cron handler",
+      )({
+        req: { type: "req", id: "guest", method, params },
+        params,
+        respond,
+        context: createDirectChatContext({ cron, getRuntimeConfig: () => ({}) }),
+        client,
+        isWebchatConnect: () => false,
+      });
+      expect(respond.mock.calls[0]?.[0]).toBe(false);
+      expect(respond.mock.calls[0]?.[2]?.message).toMatch(/Guests cannot create or change/);
+      expect(await cron.readJob(job.id)).toEqual(before);
+      expect(await cron.list({ includeDisabled: true })).toHaveLength(1);
+    } finally {
+      cron.stop();
+    }
+  });
+});

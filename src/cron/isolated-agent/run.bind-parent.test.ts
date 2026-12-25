@@ -237,20 +237,9 @@ it.each([
       lifecycleRevision: recovery.entry.lifecycleRevision,
     });
   }
-  if (scenario.startsWith("control ui owner binds")) {
-    expect(job.operatorSource?.source).toMatchObject({
-      agentId: "main",
-      sessionKey: SESSION,
-      snapshot: { profileId: profile.id, device: { deviceId: DEVICE.deviceId } },
-    });
-    expect(job.operatorSource?.source).not.toHaveProperty("sessionId");
-  } else {
-    expect(job.operatorSource).toBeUndefined();
-  }
+  expect(job).not.toHaveProperty("operatorSource");
   if (scenario !== "unbound") {
-    expect(bindResult).toMatchObject({
-      details: { bound: { operatorSource: job.operatorSource !== undefined } },
-    });
+    expect(bindResult).toMatchObject({ details: { bound: { operatorSource: false } } });
   }
 
   if (scenario.endsWith("then the device is revoked")) {

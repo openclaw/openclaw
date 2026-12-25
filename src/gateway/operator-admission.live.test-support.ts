@@ -68,10 +68,7 @@ type History = {
 };
 
 async function prepareLiveProducer(
-  kind: Exclude<
-    LiveAdmissionKind,
-    "cron-standing-grant" | "cron-management-grant" | "cron-operator-source"
-  >,
+  kind: Exclude<LiveAdmissionKind, "cron-standing-grant" | "cron-management-grant" | "cron-owner">,
   fixture: AdmissionFixture,
 ): Promise<LiveAdmissionProducer> {
   if (isLiveCredentialKind(kind)) {
@@ -309,11 +306,7 @@ export async function runLiveAdmissionCase(
   const c = fixture.current;
   assert(c && fixture.kernel);
   const context = fixture.kernel.gatewayRequestContext;
-  if (
-    kind === "cron-standing-grant" ||
-    kind === "cron-management-grant" ||
-    kind === "cron-operator-source"
-  ) {
+  if (kind === "cron-standing-grant" || kind === "cron-management-grant" || kind === "cron-owner") {
     assert(scenario !== "secondary-email-removed" && scenario !== "profile-deleted");
     return await runCronAdmissionCase(kind, scenario, fixture);
   }

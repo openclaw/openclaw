@@ -51,7 +51,6 @@ it("requires the persisted sandbox discriminator and preserves the private targe
   const projected = project(job);
   expect(projected.streamSandbox).toEqual(target);
   expect(projected.streamSandbox).not.toBe(target);
-  expect(projected.streamSandbox?.operatorSource).not.toBe(target.operatorSource);
 });
 
 it("round-trips a paced stream without aliasing input config or runtime state", () => {

@@ -787,12 +787,9 @@ test.each(["now", "by an earlier version"])(
       });
       expect(added).toMatchObject({ ok: true });
       const { jobs } = await loadCronJobsStore(await resolveCronJobsStorePathAsync());
-      expect(
-        jobs.find((job) => job.id === added.payload?.id)?.operatorSource?.source.snapshot,
-      ).toMatchObject({
-        authPolicy: { authMethod: "trusted-proxy", verifiedIdentity: "operator@example.com" },
-        device: { deviceId },
-      });
+      const saved = jobs.find((job) => job.id === added.payload?.id);
+      expect(saved?.ownerProfileId).toEqual(expect.any(String));
+      expect(JSON.stringify(saved)).not.toContain(deviceId);
     });
     await closeSharedProxyGateway();
     await writeGatewayAuthConfig({

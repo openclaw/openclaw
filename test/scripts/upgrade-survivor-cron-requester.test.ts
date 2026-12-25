@@ -524,7 +524,7 @@ function click() {
       return;
     }
     enabled = next; revision = next ? "enabled" : "paused";
-    const job = { createdActor: { type: "human", source: "profile", id: "profile" }, ownerProfileId: "profile", ...(next ? { operatorSource: { source: { kind: "gateway", snapshot: { profileId: "profile", scopes } } } } : {}) };
+    const job = { createdActor: { type: "human", source: "profile", id: "profile" }, ownerProfileId: "profile" };
     db.prepare("UPDATE cron_jobs SET job_json = ?, enabled = ? WHERE job_id = ?").run(JSON.stringify(job), next ? 1 : 0, "saved-job");
     events.push({ event: "committed", enabled: next }); saveEvents();
     emit(uiSocket, "framereceived", { type: "res", id, ok: true, payload: get() });

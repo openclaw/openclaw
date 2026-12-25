@@ -6,23 +6,15 @@ import {
 } from "../../../test/helpers/cron/service-regression-fixtures.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
-import { restoreCronOperatorSource } from "../../gateway/cron-operator-source.js";
 import {
-  OperatorRefusalError,
   operatorRefusalText,
   refuseMissingCronPinnedAccount,
 } from "../../gateway/operator-refusal.js";
-import { recoveryFixture } from "../../gateway/operator-run-recovery.test-support.js";
-import { createReadService } from "../../gateway/server-methods/cron-read.test-support.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
-import { setUserProfileRole } from "../../state/user-profile-writes.worker.js";
-import { ensureProfileForEmail } from "../../state/user-profiles.js";
-import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { markCronJobActive } from "../active-jobs.js";
 import { CRON_AGENT_SELECTION_REQUIRED_MESSAGE } from "../agent-id.js";
-import { CronOperatorSourceError, cronOperatorSourceRefusal } from "../operator-source-error.js";
 import { readCronRunHistoryPageForTests } from "../run-history.test-support.js";
 import { cronScriptFailureMetadata, formatCronScriptFailure } from "../script-failure.js";
 import { loadCronStore, saveCronStore } from "../store.js";
@@ -36,7 +28,6 @@ import {
   finalizeAlertOutcome,
   type SendCronFailureAlert,
 } from "./failure-alerts.test-support.js";
-import { resolveCronOperatorExecutionRevision } from "./jobs-tool-policy.js";
 import { applyJobResultAndDrainNotifications } from "./notification.test-helpers.js";
 import { handOver, start as startCronService, stop as stopCronService } from "./ops-lifecycle.js";
 import { readJob as readCronJob } from "./ops-read.js";
@@ -54,153 +45,6 @@ const fixtures = setupCronRegressionFixtures({ prefix: "cron-failure-alert-outco
 describe("cron failure alert outcome write-back", () => {
   const dueAt = Date.parse("2026-08-01T15:00:00.000Z");
   const endedAt = dueAt + 10;
-
-  it("retains a stored operator-source incident when an authorized force run retries the refused source", () =>
-    withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
-      const store = fixtures.makeStorePath();
-      const profile = ensureProfileForEmail("fixture-operator-source@example.test");
-      setUserProfileRole(profile.id, "scheduler");
-      const fixture = await recoveryFixture(stateDir, profile.id, {
-        scopes: ["operator.read", "operator.cron"],
-        config: {
-          gateway: {
-            roles: {
-              default: "reader",
-              definitions: {
-                scheduler: {
-                  scopes: ["operator.read", "operator.cron"],
-                  agents: "*",
-                  sessions: { others: "none" },
-                },
-                reader: { scopes: ["operator.read"], agents: "*", sessions: { others: "none" } },
-              },
-            },
-          },
-        },
-      });
-      setUserProfileRole(profile.id, "reader");
-      const job: CronStoredJob = createAlertJob({ id: "stored-operator-envelope", dueAt });
-      delete job.state.runningAtMs;
-      job.delivery = { mode: "none" };
-      job.failureAlert = { after: 1, cooldownMs: 0, channel: "telegram", to: "19098680" };
-      job.operatorSource = {
-        source: {
-          kind: "gateway",
-          version: 1,
-          agentId: "main",
-          sourceRunId: "fixture-source",
-          snapshot: fixture.snapshot,
-        },
-        executionRevision: resolveCronOperatorExecutionRevision(job),
-      };
-      const refusal =
-        "Your role on this Gateway does not allow it. Ask a Gateway admin to do it, or to add the permission to your role.";
-      const legacy = new CronOperatorSourceError(
-        new Error(`I did not run this automation. ${refusal}`),
-      ).message;
-      const current = new CronOperatorSourceError(
-        new OperatorRefusalError("role-denies", { action: "run this automation" }),
-      ).message;
-      let now = dueAt - 1_000;
-      const makeState = (preUpgrade: boolean) => {
-        const send = vi.fn<SendCronFailureAlert>(async ({ onDeliverySettled }) => {
-          await onDeliverySettled({ delivered: true, status: "delivered" });
-        });
-        const state = createAlertState({
-          storePath: store.storePath,
-          nowMs: () => now,
-          sendCronFailureAlert: send,
-        });
-        state.deps.runIsolatedAgentJob = async ({ job: scheduled, abortSignal }) => {
-          const context = fixture.context;
-          const admitted = await restoreCronOperatorSource({
-            job: scheduled,
-            context,
-            signal: abortSignal,
-            deliveryAttemptFence: null,
-            sourceGuard() {},
-          }).catch((error: unknown) => error);
-          expect(admitted).toBeInstanceOf(CronOperatorSourceError);
-          expect(admitted).toMatchObject({ message: current, cause: { refusal: "role-denies" } });
-          const result = cronOperatorSourceRefusal(admitted);
-          return {
-            ...result,
-            error: preUpgrade ? legacy : result.error,
-            admissionDisposition: "rejected",
-          };
-        };
-        return { state, send };
-      };
-      const before = makeState(true);
-      let runtime = before;
-      const reads = createReadService({
-        storePath: store.storePath,
-        cronEnabled: false,
-        enqueueSystemEvent() {},
-        runIsolatedAgentJob: vi.fn(),
-      });
-      vi.spyOn(reads, "getDefaultAgentId").mockReturnValue("main");
-      vi.spyOn(reads, "getJob").mockImplementation((id) =>
-        runtime.state.store?.jobs.find((entry) => entry.id === id),
-      );
-      fixture.context.cron = reads;
-      const fail = async (at: number, expected: string) => {
-        now = at;
-        await expect(forceCronRun(runtime.state, job.id, "force")).resolves.toMatchObject({
-          ok: true,
-          ran: true,
-        });
-        await Promise.all(runtime.send.mock.results.map(({ value }) => value));
-        const saved = (await loadCronStore(store.storePath)).jobs[0]!;
-        expect(saved.enabled).toBe(false);
-        expect(saved.state.lastError).toBe(expected);
-        return saved.state;
-      };
-
-      await saveCronStore(store.storePath, { version: 1, jobs: [job] });
-      await startCronService(before.state);
-      await fail(endedAt, legacy);
-      const saved = await fail(endedAt + 60_000, legacy);
-      expect(before.send).toHaveBeenCalledOnce();
-      expect(saved.consecutiveErrors).toBe(2);
-      expect(saved.failureAlertIncident?.signature).toMatch(
-        new RegExp(`^[a-f0-9]{64}~${sha256Hex(legacy)}@0$`),
-      );
-      stopCronService(before.state);
-      await before.state.schedulerDrain;
-
-      const after = makeState(false);
-      runtime = after;
-      try {
-        await startCronService(after.state);
-        expect(after.state.store?.jobs[0]?.state).toMatchObject({
-          failureAlertIncident: saved.failureAlertIncident,
-          lastError: legacy,
-          lastFailureAlertAtMs: endedAt,
-          consecutiveErrors: 2,
-        });
-        const reminderAt = endedAt + 24 * 60 * 60_000;
-        const quiet = await fail(reminderAt - 1, current);
-        expect.soft(after.send).not.toHaveBeenCalled();
-        expect(quiet.lastFailureAlertAtMs).toBe(endedAt);
-        expect.soft(quiet.failureAlertIncident).toEqual(saved.failureAlertIncident);
-        await fail(reminderAt, current);
-        expect(after.send).toHaveBeenCalledOnce();
-        expect
-          .soft(after.send.mock.lastCall?.[0].payload.text)
-          .toContain("failed 4 times in a row");
-        expect(
-          readCronRunHistoryPageForTests({
-            storeKey: cronStoreKey(store.storePath),
-            jobId: job.id,
-            sortDir: "asc",
-          }).entries.map((entry) => entry.error),
-        ).toEqual([legacy, legacy, current, current]);
-      } finally {
-        stopCronService(after.state);
-        await after.state.schedulerDrain;
-      }
-    }));
 
   it.each(["trigger", "payload"] as const)(
     "continues a persisted sandbox refusal streak after restarting with new %s wording",

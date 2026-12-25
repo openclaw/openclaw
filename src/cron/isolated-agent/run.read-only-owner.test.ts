@@ -154,7 +154,6 @@ it.each([
     });
     const job = expectDefined((await fixture.read())[0], "persisted job");
     expect(job.scheduledToolPolicy).toMatchObject({ mode: "account", ownerSessionKey: SESSION });
-    expect(job.operatorSource).toBeUndefined();
     using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
     let seen: RunEmbeddedAgentParams | undefined;
     runEmbeddedAgentMock.mockImplementation(async (params: RunEmbeddedAgentParams) => {

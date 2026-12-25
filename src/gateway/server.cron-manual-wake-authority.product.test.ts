@@ -264,7 +264,10 @@ it(
       { timeoutMs: 35_000 },
     );
     await withinTest(finished.get("WAKE_SCHEDULED")!.promise, signal);
-    expect(ensureProfileForEmail("scheduled-target@wake.example.test").role).toBe("reader");
+    expect(outputs.get("WAKE_SCHEDULED")).toContain(
+      "Profile roles require an authenticated Gateway operator",
+    );
+    expect(ensureProfileForEmail("scheduled-target@wake.example.test").role).toBe("writer");
     const script = await writer.request<{ id: string }>("cron.add", {
       name: "Restricted script follow-up",
       agentId: "main",
@@ -339,7 +342,7 @@ it(
       followupOutput: outputs.get("SCRIPT_IMMEDIATE"),
     };
 
-    expect(evidence.scheduledRole).toBe("reader");
+    expect(evidence.scheduledRole).toBe("writer");
     expect(evidence.immediateOutput).toContain("needs the Gateway owner's authority");
     expect(evidence.followupRole).toBe("writer");
     expect(evidence.followupOutput).toContain("needs the Gateway owner's authority");

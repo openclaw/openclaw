@@ -206,9 +206,6 @@ it.each(["control-ui", "cli", "historical", "historical-channel"] as const)(
             payload: { kind: "agentTurn", message: "Unused", toolsAllow: ["probe"] },
             trigger: { script: "await probe({}); return {fire:false};" },
           });
-          expect((await cron.readJob(ordinary.id))?.operatorSource?.source.kind).toBe(
-            historical ? undefined : "gateway",
-          );
           if (transport === "historical-channel") {
             expect(
               (await cron.readJob(ordinary.id))?.toolsAllowProvenance?.channelRequester,

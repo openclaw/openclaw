@@ -8,10 +8,7 @@ import { setupCronServiceSuite } from "./service.test-harness.js";
 import { loadCronStore, saveCronStore } from "./store.js";
 import { cronStoreKey } from "./store/key.js";
 import { loadedCronStoreFromRows, loadCronRows } from "./store/row-codec.js";
-import {
-  makeCronStreamOperatorSnapshot,
-  makeCronStreamSandboxTarget,
-} from "./stream-sandbox.test-support.js";
+import { makeCronStreamSandboxTarget } from "./stream-sandbox.test-support.js";
 import type { CronJob, CronStoredJob } from "./types.js";
 
 const { makeStorePath } = setupCronServiceSuite({ prefix: "cron-config-revision-" });
@@ -36,15 +33,7 @@ it.each([
   { scopeKey: "different-sandbox" },
   { workspaceDir: "/other/workspace" },
   { configLabel: "changed-policy" },
-  {
-    operatorSource: {
-      kind: "gateway" as const,
-      snapshot: makeCronStreamOperatorSnapshot({
-        grant: { pluginId: "access", grantId: "replacement-grant" },
-      }),
-    },
-  },
-])("binds sandbox target and original authority changes: %j", (change) => {
+])("binds sandbox target changes: %j", (change) => {
   const job: CronStoredJob = {
     ...makeJob(),
     schedule: { kind: "stream", command: ["watch-source"] },

@@ -227,17 +227,4 @@ describe("scheduled-run access review", () => {
     ]);
     expect(formatScheduledContextReport(report)).toContain("no stored chat type");
   });
-
-  it("lists a job whose stored authority cannot be decoded", () => {
-    const job = storedJob({
-      operatorSource: { source: { version: 1 }, executionRevision: "x" } as never,
-    });
-    const report = classify(observe(job));
-    expect(report.failed).toEqual([
-      expect.objectContaining({
-        reason:
-          "stored operator source is invalid. Recreate the automation from a chat that still has access.",
-      }),
-    ]);
-  });
 });

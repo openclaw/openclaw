@@ -8,8 +8,6 @@ import * as configSnapshot from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createAgentRuntimeApprovalAuthorityValidator } from "../gateway/agent-runtime-approval-authority.js";
 import { createGatewayMethodRegistry } from "../gateway/methods/registry.js";
-import type { OperatorRunRecoverySnapshot } from "../gateway/operator-run-recovery-source.codec.js";
-import { recoveryFixture } from "../gateway/operator-run-recovery.test-support.js";
 import type { GatewayRequestContext } from "../gateway/server-methods/types.js";
 import { createTestPluginRegistry } from "../plugins/registry-runtime.test-helpers.js";
 import * as plugins from "../plugins/runtime.js";
@@ -18,9 +16,9 @@ import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { bindCronJobAdmittedRun, clearCronJobActive, markCronJobActive } from "./active-jobs.js";
 import { makeCronJob } from "./delivery.test-helpers.js";
+import { admitScheduledOccurrence } from "./execution-context-admission.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "./scheduled-occurrence.test-support.js";
 import type { CronScheduledToolCallerOrigin } from "./scheduled-tool-policy.js";
-import { resolveCronOperatorExecutionRevision } from "./service/jobs-tool-policy.js";
 import { withCronStore } from "./store.worker.test-support.js";
 import { cronJobNeedsCreatorReauthorization } from "./tools-allow.js";
 import { createCronScriptRuntime } from "./trigger-script.js";
@@ -261,10 +259,8 @@ it("uses the current account or cloner grant for scheduled writes across warm ca
       const invoke = async (
         callerOrigin?: CronScheduledToolCallerOrigin,
         copy?: {
-          snapshot?: OperatorRunRecoverySnapshot;
           toolsAllow: string[];
           script: string;
-          clonerId?: string;
         },
       ) => {
         const marker = markCronJobActive(jobId);
@@ -288,29 +284,23 @@ it("uses the current account or cloner grant for scheduled writes across warm ca
           };
         }
         if (copy) {
-          job.requiresOperatorSource = true;
           delete job.owner;
           delete job.scheduledToolPolicy;
           job.payload = { kind: "script", script: copy.script, toolsAllow: copy.toolsAllow };
-          job.ownerProfileId = copy.clonerId ?? profile.id;
+          job.ownerProfileId = profile.id;
           job.createdActor = { type: "human", source: "profile", id: job.ownerProfileId };
-          if (copy.snapshot) {
-            job.operatorSource = {
-              source: {
-                kind: "gateway",
-                version: 1,
-                agentId: "main",
-                sourceRunId: "save-copy",
-                snapshot: copy.snapshot,
-              },
-              executionRevision: resolveCronOperatorExecutionRevision(job),
-            };
-          }
           liveJob = job;
         }
         try {
           return await runtime.executePayload({
-            occurrence: TEST_SCHEDULED_OCCURRENCE,
+            occurrence: copy
+              ? await admitScheduledOccurrence({
+                  cfg: config,
+                  job,
+                  agentId: "main",
+                  trigger: "cron",
+                })
+              : TEST_SCHEDULED_OCCURRENCE,
             job,
             streamBatch: undefined,
             abortSignal: controller.signal,
@@ -355,12 +345,7 @@ it("uses the current account or cloner grant for scheduled writes across warm ca
       expect(restored, JSON.stringify(restored)).toMatchObject({ kind: "completed" });
       expect(handleAction).toHaveBeenCalledTimes(2);
 
-      const cloner = await recoveryFixture(state.stateDir, profile.id, {
-        context: gatewayContext,
-        config,
-      });
       const copy = {
-        snapshot: cloner.snapshot,
         toolsAllow: ["exec", "message"],
         script: [
           'const check = await exec({ command: "printf ready" });',
@@ -375,14 +360,6 @@ it("uses the current account or cloner grant for scheduled writes across warm ca
       expect(handoff?.conversationReadOrigin).toBe("direct-operator");
       expect(handoff?.requesterSenderId).toBeUndefined();
       expect(() => handoff?.assertDirectAdapterHandoff?.()).toThrow(/invocation ended/);
-
-      for (const saved of [
-        { ...copy, snapshot: undefined },
-        { ...copy, clonerId: ensureProfileForEmail("other-cloner@example.test").id },
-      ]) {
-        await expect(invoke(undefined, saved)).rejects.toThrow(/person who made it/);
-      }
-      expect(handleAction).toHaveBeenCalledTimes(3);
 
       const undeclared = await invoke(undefined, {
         ...copy,
@@ -399,7 +376,7 @@ it("uses the current account or cloner grant for scheduled writes across warm ca
         [["operator.cron"], ["exec"], "role"],
         [["operator.cron"], ["*"], "role"],
       ] as const) {
-        cloner.setConfig({
+        const roleConfig: OpenClawConfig = {
           ...config,
           gateway: {
             roles: {
@@ -409,7 +386,8 @@ it("uses the current account or cloner grant for scheduled writes across warm ca
               },
             },
           },
-        });
+        };
+        configSnapshot.setRuntimeConfigSnapshot(roleConfig, roleConfig);
         const denied = await invoke(undefined, { ...copy, toolsAllow: [...cap] });
         expect(denied, JSON.stringify(denied)).toMatchObject({
           kind: "error",

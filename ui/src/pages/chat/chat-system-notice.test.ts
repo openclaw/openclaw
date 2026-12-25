@@ -312,7 +312,7 @@ it("keeps ordinary automation output and presents marked alerts without a chat r
       ),
     },
   ]);
-  const stopped = operatorRefusalGuidance("automation-gateway-secret-changed");
+  const stopped = operatorRefusalGuidance("automation-owner-removed");
   expect(
     render(
       [{ ...alert, content: `Automation "Daily digest" failed\nCause: refused\n${stopped}` }],

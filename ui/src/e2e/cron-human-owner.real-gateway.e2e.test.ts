@@ -739,8 +739,8 @@ suite.define(() => {
     await withEnvAsync(instance.state.envVars, async () => {
       try {
         const stored = await loadCronStore(instance.state.statePath("cron", "jobs.json"));
-        expect(stored.jobs.find((entry) => entry.id === job.id)?.operatorSource).toMatchObject({
-          source: { kind: "gateway", snapshot: { profileId: profiles[2] } },
+        expect(stored.jobs.find((entry) => entry.id === job.id)).toMatchObject({
+          ownerProfileId: profiles[2],
         });
         for (const id of ["legacy-ui-edit", "legacy-agent-edit"]) {
           const saved = stored.jobs.find((entry) => entry.id === id)!;
@@ -750,13 +750,7 @@ suite.define(() => {
           expect(saved.sessionTarget).toBe("session:" + legacyRunKey);
           expect(saved.scheduledToolPolicy).toEqual({ version: 1, mode: "trusted" });
           expect(saved.toolsAllowProvenance).toBeUndefined();
-          if (id === "legacy-ui-edit") {
-            expect(saved.operatorSource).toMatchObject({
-              source: { kind: "gateway", snapshot: { profileId: profiles[0] } },
-            });
-          } else {
-            expect(saved.operatorSource).toBeUndefined();
-          }
+          expect(saved).not.toHaveProperty("operatorSource");
         }
       } finally {
         closeOpenClawStateDatabaseForTest();
