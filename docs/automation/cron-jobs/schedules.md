@@ -27,6 +27,8 @@ Timestamps without a timezone are treated as UTC. Add `--tz America/New_York` to
 
 The Control UI's **Run at** field uses your browser's local timezone. A time skipped by a daylight-saving transition is invalid; choose a time before or after the gap. A newly entered repeated fall-back time uses its first occurrence. Editing other fields preserves the existing one-shot instant, including its original offset and timestamp precision.
 
+For one-time Gateway reminders, set `schedule.tz` on `cron.add` or `patch.schedule.tz` on `cron.update` to interpret `at` in that zone. The Gateway rejects a skipped time and uses the first occurrence of a repeated time. Include an explicit offset in `at` to choose the other occurrence. An offset or `Z` takes precedence over `tz`.
+
 Recurring top-of-hour expressions (minute `0` with a wildcard hour field) are automatically staggered by up to 5 minutes to reduce load spikes. Use `--exact` to force precise timing, or `--stagger 30s` for an explicit window (cron schedules only).
 
 In the Control UI, enable **Exact timing** to disable staggering. For recurring top-of-hour expressions, turn it off and clear **Stagger window** to restore the default window of up to 5 minutes. For other expressions, clearing a saved window without changing the expression disables staggering and reopens with **Exact timing** enabled. A new schedule with a blank window keeps default timing when its expression changes.
