@@ -139,7 +139,7 @@
     }
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "0.137.0",
+    "@anthropic-ai/sdk": "1.22.0",
     "@google/genai": "3.9.0",
     "@opentelemetry/semantic-conventions": "1.44.0",
     "openai": "7.68.0",

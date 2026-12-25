@@ -2492,7 +2492,7 @@
   ],
   "dependencies": {
     "@agentclientprotocol/sdk": "2.1.0",
-    "@anthropic-ai/sdk": "0.137.0",
+    "@anthropic-ai/sdk": "1.22.0",
     "@babel/generator": "8.1.3",
     "@babel/parser": "8.1.3",
     "@babel/traverse": "8.1.3",
