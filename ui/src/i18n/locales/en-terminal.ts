@@ -13,7 +13,7 @@ const enTerminal = {
     cursorDown: "Move cursor down",
     paste: "Paste",
     returnKey: "Return",
-    nativePaste: "Hold to paste",
+    pasteFailed: "Couldn’t read the clipboard. Check clipboard access and try again.",
     closeSessionTitle: "Close this terminal session?",
     closeSessionMessage: "Its running process will end.",
     sessionsLabel: "Sessions",

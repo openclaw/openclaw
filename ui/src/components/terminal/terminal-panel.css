@@ -50,19 +50,6 @@ openclaw-terminal-panel {
       font-weight: 500;
       touch-action: manipulation;
     }
-    .tp-touch-controls textarea {
-      order: -1;
-      flex: 1 0 100%;
-      box-sizing: border-box;
-      padding: 10px 8px;
-      border: 1px solid var(--border);
-      border-radius: var(--radius-md);
-      background: var(--bg);
-      color: var(--text);
-      font: inherit;
-      font-size: 16px;
-      resize: none;
-    }
     .tp-touch-controls button:disabled {
       opacity: 0.5;
     }

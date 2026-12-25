@@ -1,8 +1,8 @@
 import { For, Show, createMemo, createSignal } from "solid-js";
-import { shellViewport } from "../../app/shell-viewport.ts";
 import { registerTerminalEnglish } from "../../i18n/locales/en-terminal.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { createTabFocus } from "../../lib/tabs.ts";
+import { showToast } from "../../lib/toast.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import { DockResizer } from "../dock-layout-solid.tsx";
 import { PanelTabStrip } from "../panel-tab-strip-solid.tsx";
@@ -111,7 +111,6 @@ const cursorKeyCodes = { up: "A", down: "B", right: "C", left: "D" };
 
 function TerminalTouchControls(props: { state: TerminalPanelViewState }) {
   const [readingClipboard, setReadingClipboard] = createSignal(false);
-  const [nativePaste, setNativePaste] = createSignal<"open" | "closed">();
 
   function move(direction: keyof typeof cursorKeyCodes) {
     const terminal = props.state.inputTerminal();
@@ -133,21 +132,14 @@ function TerminalTouchControls(props: { state: TerminalPanelViewState }) {
       return;
     }
     if (text === undefined) {
-      setNativePaste(shellViewport.snapshot?.keyboardVisible ? "open" : "closed");
+      showToast({ severity: "warning", message: t("terminal.pasteFailed") });
     } else if (text) {
       terminal.paste(text);
     }
   }
 
   return (
-    <div
-      class="tp-touch-controls"
-      onPointerDown={(event) => {
-        if (!(event.target instanceof HTMLTextAreaElement)) {
-          event.preventDefault();
-        }
-      }}
-    >
+    <div class="tp-touch-controls" onPointerDown={(event) => event.preventDefault()}>
       <button type="button" aria-label={t("terminal.cursorLeft")} onClick={() => move("left")}>
         <Icon name="arrowLeft" />
       </button>
@@ -160,45 +152,13 @@ function TerminalTouchControls(props: { state: TerminalPanelViewState }) {
       <button type="button" aria-label={t("terminal.cursorRight")} onClick={() => move("right")}>
         <Icon name="arrowRight" />
       </button>
-      <Show
-        when={nativePaste()}
-        fallback={
-          <button type="button" disabled={readingClipboard()} onClick={paste}>
-            {t("terminal.paste")}
-          </button>
-        }
-      >
-        <textarea
-          rows={1}
-          aria-label={t("terminal.nativePaste")}
-          placeholder={t("terminal.nativePaste")}
-          autocomplete="off"
-          autocapitalize="off"
-          spellcheck="false"
-          onInput={(event) => {
-            if (event.isComposing) {
-              return;
-            }
-            const text = event.currentTarget.value;
-            const terminal = props.state.inputTerminal();
-            const restoreFocus = nativePaste() === "open";
-            setNativePaste(undefined);
-            if (restoreFocus) {
-              terminal?.textarea?.focus({ preventScroll: true });
-            }
-            if (text) {
-              terminal?.paste(text);
-            }
-          }}
-        />
-        <button type="button" onClick={() => setNativePaste(undefined)}>
-          {t("common.cancel")}
-        </button>
-      </Show>
+      <button type="button" disabled={readingClipboard()} onClick={paste}>
+        {t("terminal.paste")}
+      </button>
       <button
         type="button"
         aria-label={t("terminal.returnKey")}
-        disabled={readingClipboard() || Boolean(nativePaste())}
+        disabled={readingClipboard()}
         onClick={() => props.state.inputTerminal()?.input("\r", true)}
       >
         <Icon name="cornerDownLeft" />
