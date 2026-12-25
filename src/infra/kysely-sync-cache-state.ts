@@ -33,6 +33,8 @@ const statementCacheEntryBytes = 64 * 1024;
 
 type SqliteAuthorizer = Parameters<DatabaseSync["setAuthorizer"]>[0];
 type SqliteDisposeReason = "close" | "replace";
+type SqliteDisposalPhase = "preflight" | "native";
+type SqliteDisposeGuard = (phase: SqliteDisposalPhase) => void;
 
 type StatementCache = {
   statements: Map<string, StatementSync>;
@@ -46,7 +48,7 @@ type StatementCacheOwner = DatabaseSync & {
   [statementCacheEnabledSymbol]?: true;
   [authorizerActiveSymbol]?: boolean;
   [disposeCallbacksSymbol]?: Set<(reason: SqliteDisposeReason) => void>;
-  [disposeGuardsSymbol]?: Set<() => void>;
+  [disposeGuardsSymbol]?: Set<SqliteDisposeGuard>;
 };
 
 /** Node 26.8+ can release bindings without waiting for an unrelated V8 collection. */
@@ -78,25 +80,30 @@ export function registerNodeSqliteDisposeCallback(
   return registerListener((owner[disposeCallbacksSymbol] ??= new Set()), callback);
 }
 
-/** Pending native work must settle before any dependent identity or lease is released. */
-export function registerNodeSqliteDisposeGuard(db: DatabaseSync, guard: () => void): () => void {
+export function registerNodeSqliteDisposeGuard(
+  db: DatabaseSync,
+  guard: SqliteDisposeGuard,
+): () => void {
   const owner: StatementCacheOwner = db;
   installStatementInvalidation(owner);
   return registerListener((owner[disposeGuardsSymbol] ??= new Set()), guard);
 }
 
-/** Lifecycle owners check before preparing cleanup that would revoke retained admission. */
-export function assertNodeSqliteDisposalAllowed(owner: StatementCacheOwner): void {
+export function assertNodeSqliteDisposalAllowed(
+  owner: StatementCacheOwner,
+  phase: SqliteDisposalPhase = "preflight",
+): void {
   for (const guard of owner[disposeGuardsSymbol] ?? []) {
-    guard();
+    guard(phase);
   }
 }
 
 export function disposeNodeSqliteDependents(
   owner: StatementCacheOwner,
   reason: SqliteDisposeReason = "close",
+  phase: SqliteDisposalPhase = "preflight",
 ): void {
-  assertNodeSqliteDisposalAllowed(owner);
+  assertNodeSqliteDisposalAllowed(owner, phase);
   for (const callback of owner[disposeCallbacksSymbol] ?? []) {
     callback(reason);
   }
@@ -143,7 +150,7 @@ export function installStatementInvalidation(owner: StatementCacheOwner): void {
       configurable: true,
       writable: true,
       value(this: StatementCacheOwner, ...args: Parameters<DatabaseSync["deserialize"]>): void {
-        disposeNodeSqliteDependents(this, "replace");
+        disposeNodeSqliteDependents(this, "replace", "native");
         try {
           deserialize(...args);
         } finally {
@@ -161,7 +168,7 @@ export function installStatementInvalidation(owner: StatementCacheOwner): void {
         configurable: true,
         writable: true,
         value(this: StatementCacheOwner): void {
-          disposeNodeSqliteDependents(this);
+          disposeNodeSqliteDependents(this, "close", "native");
           clearNodeSqliteKyselyCacheForDatabase(this);
           return dispose();
         },

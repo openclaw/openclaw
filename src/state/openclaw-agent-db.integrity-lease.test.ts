@@ -17,7 +17,7 @@ import { readSqliteDatabaseCleanClose } from "../infra/sqlite-database-admission
 import { resolveSqliteDatabaseFilePaths } from "../infra/sqlite-files.js";
 import type { SqliteIntegrityDiagnostics } from "../infra/sqlite-integrity.js";
 import { onSqliteWalCheckpoint } from "../infra/sqlite-wal-checkpoint.js";
-import { configureSqliteConnectionPragmas } from "../infra/sqlite-wal.js";
+import { configureStateSqliteConnectionPragmas } from "../infra/sqlite-wal.js";
 import { readDatabasePathIdentitySync } from "../infra/sqlite-worker-identity.js";
 import { discoverAgentDatabaseMigrationTargets } from "../infra/state-migrations.media-persistence-targets.js";
 import { createLegacyDatabaseFixture } from "../infra/state-migrations.media-persistence.test-support.js";
@@ -442,7 +442,7 @@ it.each(["idle-peer", "settled", "pinned", "checkpoint-error"] as const)(
     const database = {
       ...owner.database,
       db,
-      walMaintenance: configureSqliteConnectionPragmas(db, {
+      walMaintenance: configureStateSqliteConnectionPragmas(db, {
         databasePath: owner.database.path,
         busyTimeoutMs: 5_000,
         autoCheckpointPages: 0,

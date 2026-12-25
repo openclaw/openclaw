@@ -5,7 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { captureThrown } from "../../test/helpers/capture-thrown.js";
 import { withTestTimeout } from "../../test/helpers/promise.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
-import { registerNodeSqliteKyselyQueryErrorHandler } from "./kysely-sync-cache-state.js";
+import {
+  registerNodeSqliteDisposeGuard,
+  registerNodeSqliteKyselyQueryErrorHandler,
+} from "./kysely-sync-cache-state.js";
 import {
   clearNodeSqliteKyselyCacheForDatabase,
   compileSqliteQueryBindings,
@@ -547,7 +550,10 @@ describe("kysely sync helpers", () => {
     }
     const checkRows = cachedRows();
     checkRows(itemRows("Ada"), 2, 3);
+    const guard = vi.fn();
+    registerNodeSqliteDisposeGuard(database, guard);
     database.deserialize(replacementBytes);
+    expect(guard.mock.calls).toEqual([["native"]]);
     checkRows([{ id: 2, name: "Grace" }], 3);
   });
 

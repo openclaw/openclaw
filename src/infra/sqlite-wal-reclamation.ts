@@ -74,28 +74,34 @@ export function reclaimSqliteWalFreePages(
   database: DatabaseSync,
   runCheckpoint: (mode: SqliteWalCheckpointMode) => boolean,
   options: SqliteWalReclamationOptions,
+  beforeCheckpoint?: () => void,
 ): SqliteWalReclamationResult {
   const result = createSqliteWalReclamationResult();
   const checkpoint = () => {
-    options.beforeMutation?.();
-    const startedAt = performance.now();
+    let elapsed = 0;
+    const runTimedCheckpoint = (checkpointMode: SqliteWalCheckpointMode) => {
+      // Give fallback its own admission and inspection, outside SQL timing.
+      options.beforeMutation?.();
+      beforeCheckpoint?.();
+      const startedAt = performance.now();
+      try {
+        return runCheckpoint(checkpointMode);
+      } finally {
+        elapsed += performance.now() - startedAt;
+      }
+    };
     try {
       const mode = options.checkpointMode ?? "TRUNCATE";
-      let completed = runCheckpoint(mode);
+      let completed = runTimedCheckpoint(mode);
       result.checkpointCalls++;
       if (!completed && mode === "TRUNCATE") {
-        // Readers can prevent WAL reset after every frame has been copied.
-        // Require a fresh complete checkpoint, not an empty WAL file, before
-        // adding vacuum frames or letting disk-budget eviction proceed.
-        options.beforeMutation?.();
-        completed = runCheckpoint("PASSIVE");
+        completed = runTimedCheckpoint("PASSIVE");
         result.checkpointCalls++;
       }
       result.checkpointCompleted = completed;
       result.checkpointIncomplete += Number(!completed);
       return completed;
     } finally {
-      const elapsed = performance.now() - startedAt;
       result.checkpointMs += elapsed;
       result.checkpointMaxMs = Math.max(result.checkpointMaxMs, elapsed);
     }

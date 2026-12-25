@@ -12,6 +12,7 @@ import {
   sqliteExtendedResultCode,
 } from "../infra/sqlite-error-diagnostics.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
+import { guardSqliteWalWriteback } from "../infra/sqlite-wal.js";
 import { exchangeSqliteDatabaseAdmissions } from "../infra/sqlite-worker-database-admission-relay.js";
 import { assertExistingDatabaseIdentity } from "../infra/sqlite-worker-identity.js";
 import { serveWorkerMemorySamples } from "../infra/worker-memory.js";
@@ -115,6 +116,16 @@ async function startHeartbeat(
       existingOnly: true,
       expectedIdentity: params.expectedIdentity,
     });
+    try {
+      // This can be the last writer after Gateway drains the managed state handles.
+      guardSqliteWalWriteback(database, {
+        databasePath: params.path,
+        databaseLabel: "openclaw-state",
+      });
+    } catch (error) {
+      closeTrackedStateDatabase(database);
+      throw error;
+    }
     return { database, close: () => closeTrackedStateDatabase(database) };
   }
   function openHeartbeatDatabase() {
@@ -204,7 +215,7 @@ async function startHeartbeat(
         retainedDatabase = undefined;
       }
     } catch (error) {
-      port.postMessage({ startupError: coerceErrorMessage(error) }, []);
+      port.postMessage({ closeError: coerceErrorMessage(error) }, []);
       return;
     }
     closed = true;

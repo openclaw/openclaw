@@ -1,8 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
+import { createDeferredCore } from "../shared/deferred.js";
 import {
   sqliteMaintenanceFixture,
   sqliteSchedulerClock,
 } from "./sqlite-maintenance-fixture.test-support.js";
+import {
+  createSqliteWalMaintenanceScheduler,
+  registerDeferredSqliteWalWriteAdmission,
+} from "./sqlite-wal-write-admission.js";
 import { configureSqliteWalMaintenance } from "./sqlite-wal.js";
 
 const resources = sqliteMaintenanceFixture();
@@ -73,31 +78,31 @@ describe("idle WAL checkpoint ticks", () => {
   });
 
   it("skips completed idle ticks and resumes after writes on either connection", async () => {
-    vi.useFakeTimers();
+    const clock = sqliteSchedulerClock();
     let admitted = true;
     const { writer, maintenance, sibling } = fixture({
       autoCheckpointPages: 0,
       runMaintenance: (operation) => admitted && operation(),
     });
     const statements = countCheckpoints(writer);
-    await vi.advanceTimersByTimeAsync(10_000);
+    await clock.advanceBy(10_000);
     expect(maintenance.health?.state).toBe("complete");
     expect(statements.counts.checkpoint).toBe(1);
-    await vi.advanceTimersByTimeAsync(30_000);
+    await clock.advanceBy(30_000);
     expect(statements.counts.checkpoint).toBe(1);
 
     sibling.exec("INSERT INTO events VALUES ('sibling')");
     admitted = false;
-    await vi.advanceTimersByTimeAsync(10_000);
+    await clock.advanceBy(10_000);
     expect(statements.counts.checkpoint).toBe(1);
     admitted = true;
-    await vi.advanceTimersByTimeAsync(10_000);
+    await clock.advanceBy(10_000);
     expect(statements.counts.checkpoint).toBe(2);
     expect(maintenance.health?.state).toBe("complete");
     writer.exec("INSERT INTO events VALUES ('owner')");
-    await vi.advanceTimersByTimeAsync(10_000);
+    await clock.advanceBy(10_000);
     expect(statements.counts.checkpoint).toBe(3);
-    await vi.advanceTimersByTimeAsync(10_000);
+    await clock.advanceBy(10_000);
     expect(statements.counts.checkpoint).toBe(3);
     expect(sibling.prepare("SELECT value FROM events ORDER BY rowid").all()).toEqual([
       { value: "sibling" },
@@ -106,16 +111,16 @@ describe("idle WAL checkpoint ticks", () => {
   });
 
   it("retries a blocked checkpoint after its reader releases without another write", async () => {
-    vi.useFakeTimers();
+    const clock = sqliteSchedulerClock();
     const { writer, maintenance, sibling: reader } = fixture({ autoCheckpointPages: 0 });
-    await vi.advanceTimersByTimeAsync(10_000);
+    await clock.advanceBy(10_000);
     reader.exec("BEGIN");
     reader.prepare("SELECT value FROM events").all();
     writer.exec("INSERT INTO events VALUES ('retained')");
-    await vi.advanceTimersByTimeAsync(10_000);
+    await clock.advanceBy(10_000);
     expect(maintenance.health?.state).toBe("blocked");
     reader.exec("ROLLBACK");
-    await vi.advanceTimersByTimeAsync(10_000);
+    await clock.advanceBy(10_000);
     expect(maintenance.health?.state).toBe("complete");
     expect(maintenance.health?.checkpointedFrames).toBeGreaterThan(0);
   });
@@ -166,12 +171,150 @@ describe("idle WAL checkpoint ticks", () => {
   });
 
   it("keeps checkpointing untracked connections whose write revision is unknown", async () => {
-    vi.useFakeTimers();
+    const clock = sqliteSchedulerClock();
     const databasePath = resources.file();
     const writer = resources.open(databasePath);
     maintain(writer, { databasePath });
     const statements = countCheckpoints(writer);
-    await vi.advanceTimersByTimeAsync(30_000);
-    expect(statements.counts.checkpoint).toBe(3);
+    for (let count = 1; count <= 3; count++) {
+      await clock.advanceBy(10_000);
+      expect(statements.counts.checkpoint).toBe(count);
+    }
+  });
+  it("skips suspended short scans and rechecks eligibility without losing full inspection", async () => {
+    let suspended = true;
+    const checkpoint = vi.fn(() => ({ reclaimedPages: 0 }));
+    const inspect = vi.fn(() => Promise.resolve(true));
+    const { maintain: run } = createSqliteWalMaintenanceScheduler(
+      resources.open(),
+      checkpoint,
+      (maxPages) => (suspended ? undefined : { maxPages, checkpointMode: "PASSIVE" }),
+      () => {},
+      (error) => {
+        throw error;
+      },
+      inspect,
+      () => {},
+    );
+
+    await run();
+    expect(inspect).not.toHaveBeenCalled();
+    suspended = false;
+    const short = run();
+    suspended = true;
+    await short;
+    expect(checkpoint).not.toHaveBeenCalled();
+    suspended = false;
+    const joined = run();
+    suspended = true;
+    await Promise.all([joined, run(512)]);
+    expect(inspect.mock.calls).toEqual([["short"], ["short"], ["full"]]);
+    expect(checkpoint).not.toHaveBeenCalled();
+  });
+
+  it("inspects again before a full pass joining a short scan", async () => {
+    const inspected = createDeferredCore<boolean>();
+    const fullStarted = createDeferredCore();
+    const fullDone = createDeferredCore<boolean>();
+    const budgets: [number, boolean][] = [];
+    const scan = vi.fn((mode: string) => {
+      if (mode === "short") {
+        return inspected.promise;
+      }
+      fullStarted.resolve();
+      return fullDone.promise;
+    });
+    const { maintain: run } = createSqliteWalMaintenanceScheduler(
+      resources.open(),
+      (request, checked) => {
+        budgets.push([request.maxPages, checked]);
+        return { reclaimedPages: 0 };
+      },
+      (maxPages) => ({ maxPages, checkpointMode: "PASSIVE" }),
+      () => {},
+      (error) => {
+        throw error;
+      },
+      scan,
+      () => {},
+    );
+    const short = run();
+    expect(scan).toHaveBeenCalledOnce();
+    const periodic = run(512);
+    expect(budgets).toEqual([]);
+    inspected.resolve(true);
+    await Promise.race([fullStarted.promise, periodic]);
+    try {
+      expect(scan.mock.calls).toEqual([["short"], ["full"]]);
+      expect(budgets).toEqual([]);
+    } finally {
+      fullDone.resolve(false);
+      await Promise.all([short, periodic]);
+    }
+    expect(budgets).toEqual([[512, false]]);
+  });
+
+  it("uses each continuation's inspection result only for its own batch", async () => {
+    const observations: boolean[] = [];
+    const scan = vi
+      .fn(() => Promise.resolve(true))
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(false);
+    const { maintain: run } = createSqliteWalMaintenanceScheduler(
+      resources.open(),
+      (_, inspected) => {
+        observations.push(inspected);
+        return { reclaimedPages: 1 };
+      },
+      (maxPages) => ({ maxPages, checkpointMode: "PASSIVE" }),
+      () => {},
+      (error) => {
+        throw error;
+      },
+      scan,
+      () => {},
+    );
+    await run(3);
+    expect(observations).toEqual([true, false, true]);
+  });
+
+  it("defers a full pass to the next lease after a queued short tick", async () => {
+    const db = resources.open();
+    const flush = registerDeferredSqliteWalWriteAdmission(db);
+    const queued = createDeferredCore();
+    const budgets: number[] = [];
+    const scan = vi.fn(() => Promise.resolve(true));
+    const { maintain: run } = createSqliteWalMaintenanceScheduler(
+      db,
+      ({ maxPages }, inspected) => {
+        expect(inspected).toBe(false);
+        budgets.push(maxPages);
+        return { reclaimedPages: 0 };
+      },
+      (maxPages) => {
+        if (maxPages > 0) {
+          queued.resolve();
+        }
+        return { maxPages, checkpointMode: "PASSIVE" };
+      },
+      () => {},
+      (error) => {
+        throw error;
+      },
+      scan,
+      () => {},
+    );
+    const short = run();
+    await run(512);
+    await run(512);
+    expect(budgets).toEqual([]);
+    expect(scan.mock.calls).toEqual([["deferred"], ["deferred"]]);
+    flush(vi.fn());
+    await Promise.race([queued.promise, short]);
+    expect(budgets).toEqual([0]);
+    flush(vi.fn());
+    await short;
+    expect(budgets).toEqual([0, 512]);
+    expect(scan).toHaveBeenCalledTimes(2);
   });
 });

@@ -6,7 +6,7 @@ import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createGatewaySchedulerClock } from "../test-utils/gateway-scheduler-clock.js";
 import { GatewayScheduler } from "./gateway-scheduler.js";
 import { openNodeSqliteDatabase, requireNodeSqlite } from "./node-sqlite.js";
-import { configureSqliteWalMaintenance } from "./sqlite-wal.js";
+import { configureStateSqliteWalMaintenance } from "./sqlite-wal.js";
 
 /** File-local resources retire in reverse acquisition order, before removing their database files. */
 export function sqliteMaintenanceFixture() {
@@ -41,9 +41,9 @@ export function sqliteMaintenanceFixture() {
   };
   const maintain = (
     db: DatabaseSync,
-    options: Parameters<typeof configureSqliteWalMaintenance>[1] = {},
+    options: Parameters<typeof configureStateSqliteWalMaintenance>[1] = {},
   ) => {
-    const maintenance = configureSqliteWalMaintenance(db, options);
+    const maintenance = configureStateSqliteWalMaintenance(db, options);
     retain(async () => {
       await maintenance.stop();
       maintenance.close();
@@ -58,7 +58,7 @@ export function sqliteMaintenanceFixture() {
     return counter;
   };
   const wal = (
-    options: Parameters<typeof configureSqliteWalMaintenance>[1] = {},
+    options: Parameters<typeof configureStateSqliteWalMaintenance>[1] = {},
     nativeOptions?: DatabaseSyncOptions,
     tracked = false,
   ) => {

@@ -30,7 +30,7 @@ import { isSqliteSchemaVersionError } from "../infra/sqlite-user-version.js";
 import { prepareSqliteDatabaseDirectory } from "../infra/sqlite-wal-filesystem.js";
 import { createSqliteWalReclamationResult } from "../infra/sqlite-wal-reclamation.js";
 import {
-  configureSqliteConnectionPragmas,
+  configureStateSqliteConnectionPragmas,
   configureSqlitePreSchemaPragmas,
   type SqliteWalMaintenance,
 } from "../infra/sqlite-wal.js";
@@ -371,7 +371,7 @@ function* openNativeStateDatabase(
               assertSupportedStateSchemaVersion(db, params.pathname);
               assertStateDatabaseIntegrityBeforeMutation(db, params.pathname);
               configureSqlitePreSchemaPragmas(db, { busyTimeoutMs });
-              walMaintenance = configureSqliteConnectionPragmas(db, {
+              walMaintenance = configureStateSqliteConnectionPragmas(db, {
                 busyTimeoutMs,
                 databaseLabel: "openclaw-state",
                 databasePath: params.pathname,

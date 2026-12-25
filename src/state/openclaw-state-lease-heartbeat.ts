@@ -602,9 +602,6 @@ export function startOpenClawStateLeaseHeartbeat(
       fail(new Error(reply.startupError));
       return;
     }
-    if ("closed" in reply) {
-      return;
-    }
     if ("attempt" in reply) {
       renewalFailure ??= reply;
       return;
