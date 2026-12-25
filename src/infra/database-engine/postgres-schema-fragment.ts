@@ -31,13 +31,20 @@ export function installPostgresSchemaFragment(db: PostgresSqlConnection, id: str
     () => {
       // sqlite-allow-raw: Canonical first-use DDL declared by the store's schema owner.
       db.exec(fragment.sql);
+      const minReader = Math.max(facts.minReader, fragment.minReader ?? 0);
+      if (minReader > facts.minReader) {
+        db.prepare("UPDATE openclaw_schema_meta SET min_reader = ? WHERE store = ?").run(
+          minReader < facts.version ? minReader : null,
+          schema.id,
+        );
+      }
       const after = verifyAndRecordPostgresSchema(db, facts.namespace, schema);
       invalidateLocalSqliteSchemaAdmissions(db);
       stageSqliteTransactionState(db, {
         commit: () => publishSqliteDatabaseSchemaChange(db),
       });
       retainPostgresSchema(db, schema);
-      publishPostgresSchemaFacts(db, facts, after.catalog, schema);
+      publishPostgresSchemaFacts(db, { ...facts, minReader }, after.catalog, schema);
     },
     { maintenance: true },
   );

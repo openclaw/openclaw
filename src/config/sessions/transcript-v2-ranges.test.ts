@@ -3,9 +3,11 @@ import { sql as rawSql } from "kysely";
 import { beforeEach, afterEach, expect, it } from "vitest";
 import { engineIndexHint } from "../../infra/database-engine/index-hint.js";
 import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
+import { persistAgentSchemaMetadata } from "../../state/openclaw-agent-db-metadata-write.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "../../state/openclaw-agent-schema.js";
 import { ensureTranscriptV2Schema } from "../../state/openclaw-agent-transcript-v2-schema.js";
+import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../../state/openclaw-schema-versions.js";
 import { readSelectedSessionEntryRows } from "./session-accessor.sqlite-entry-select.js";
 import {
   isolateTranscriptEvents,
@@ -71,6 +73,7 @@ beforeEach(() => {
   db = new DatabaseSync(":memory:");
   db.exec("PRAGMA foreign_keys = ON");
   db.exec(OPENCLAW_AGENT_SCHEMA_SQL);
+  persistAgentSchemaMetadata(db, "main", OPENCLAW_AGENT_SCHEMA_VERSION);
   db.exec("BEGIN");
   ensureTranscriptV2Schema(db);
   session("parent");
@@ -483,6 +486,7 @@ it("rebuilds cached queries on an open connection when the first shared fork app
   const connection = new DatabaseSync(":memory:");
   try {
     connection.exec(OPENCLAW_AGENT_SCHEMA_SQL);
+    persistAgentSchemaMetadata(connection, "main", OPENCLAW_AGENT_SCHEMA_VERSION);
     const cached = createTranscriptQueryCache((database) => ({
       count: getTranscriptKysely<DB>(database)
         .selectFrom("transcript_events")

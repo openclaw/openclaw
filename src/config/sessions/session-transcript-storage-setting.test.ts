@@ -1,8 +1,10 @@
 import { afterEach, expect, it } from "vitest";
 import {
+  closeOpenClawAgentDatabasesAsync,
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
+import { TRANSCRIPT_V2_MIN_READER } from "../../state/openclaw-agent-transcript-v2-schema.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../runtime-snapshot.js";
 import {
   appendTranscriptMessage,
@@ -79,6 +81,27 @@ it("stores a chat that starts with a message in the configured format and never 
     await appendTranscriptMessage(fresh, { message: { role: "user", content: "still shared" } });
     expect([format(old), format(fresh)]).toEqual(["v1", "v2"]);
     expect(await loadTranscriptEvents(old)).toEqual(rewritten);
+  }));
+
+it("lets older builds open a database until it can hold V2 chats", () =>
+  withTranscriptDatabase("old", async ({ scope: old }) => {
+    const oldestReader = (path = old.storePath) => {
+      const row = openOpenClawAgentDatabase({ agentId: "main", path })
+        .db.prepare("SELECT coalesce(min_reader, schema_version) AS oldest FROM schema_meta")
+        .get();
+      return row?.oldest;
+    };
+    choose();
+    await startChat(old);
+    expect(oldestReader()).toBeLessThan(TRANSCRIPT_V2_MIN_READER);
+    choose("v2");
+    await startChat(transcriptScope(old.env, "fresh", old.storePath));
+    expect(oldestReader()).toBe(TRANSCRIPT_V2_MIN_READER);
+    choose("v1");
+    await closeOpenClawAgentDatabasesAsync();
+    expect(oldestReader()).toBe(TRANSCRIPT_V2_MIN_READER);
+    choose("v2");
+    expect(oldestReader(old.storePath + ".new.sqlite")).toBe(TRANSCRIPT_V2_MIN_READER);
   }));
 
 it("shares history through every fork route once new chats use V2", () =>

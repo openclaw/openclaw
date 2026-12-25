@@ -1,10 +1,14 @@
+import type { DatabaseSync } from "node:sqlite";
 import { newTranscriptStorage } from "../config/sessions/transcript-storage-policy.js";
 import type { PostgresSchemaFragment } from "../infra/database-engine/contract.js";
 import { installPostgresSchemaFragment } from "../infra/database-engine/postgres-schema-fragment.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
 import { createSqliteSchemaEnsurer } from "../infra/sqlite-schema-ensure.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
+import { persistAgentSchemaMetadata } from "./openclaw-agent-db-metadata-write.js";
+import { readExistingAgentSchemaMeta } from "./openclaw-agent-db-metadata.js";
 import { stageOpenClawAgentDatabaseSchemaExtension } from "./openclaw-agent-db-schema-extension.worker.js";
+import { agentReaderFloor } from "./openclaw-schema-versions.js";
 import { tableExists } from "./openclaw-state-db-schema-helpers.js";
 
 export type TranscriptV2Database = {
@@ -21,6 +25,9 @@ export type TranscriptV2Database = {
 };
 
 export const TRANSCRIPT_V2_HEADS = "transcript_v2_heads";
+
+/** The first agent schema version whose builds resolve shared transcript history. */
+export const TRANSCRIPT_V2_MIN_READER = 49;
 
 const TRANSCRIPT_V2_TABLES = [
   TRANSCRIPT_V2_HEADS,
@@ -102,8 +109,24 @@ export const TRANSCRIPT_V2_POSTGRES_FRAGMENT: PostgresSchemaFragment = {
   tables: TRANSCRIPT_V2_TABLES,
   dependencies: [],
   activation: "first-use",
+  minReader: TRANSCRIPT_V2_MIN_READER,
   sql: TRANSCRIPT_V2_POSTGRES_TABLES_SQL + TRANSCRIPT_V2_POSTGRES_KEYS_SQL,
 };
+
+function refuseOlderReaders(db: DatabaseSync): void {
+  const metadata = readExistingAgentSchemaMeta(db);
+  if (!metadata?.agentId || metadata.schemaVersion === null) {
+    throw new Error("Shared transcript storage requires an admitted agent database");
+  }
+  const { agentId, schemaVersion: version } = metadata;
+  const minReader = Math.max(metadata.minReader ?? version, TRANSCRIPT_V2_MIN_READER);
+  persistAgentSchemaMetadata(
+    db,
+    agentId,
+    version,
+    agentReaderFloor({ version, minReader }, version),
+  );
+}
 
 export function ensureTranscriptV2Schema(db: EngineConnection) {
   if (!db.isTransaction) {
@@ -115,6 +138,7 @@ export function ensureTranscriptV2Schema(db: EngineConnection) {
   }
   install(db, (apply) => {
     apply(db);
+    refuseOlderReaders(db);
     stageOpenClawAgentDatabaseSchemaExtension(db);
   });
 }

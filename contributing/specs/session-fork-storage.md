@@ -38,7 +38,7 @@ Side Chat inherits completed history. Forking at a user message excludes it and 
 
 **PostgreSQL.** Same tables and rules, installed as a first-use schema fragment. Databases with shared forks can move between SQLite and PostgreSQL in either direction.
 
-**Open: older versions.** An older OpenClaw version opens a V2 database but shows a fork without its inherited messages. The [creation policy](#creation-policy-and-mixed-stores) calls for a reader floor before that can happen. Raising it needs a schema version bump, which is waiting for an owner decision.
+**Older versions.** Creating the V2 tables raises the database's reader floor to agent schema 49 in the same transaction, on SQLite and PostgreSQL. Older builds then refuse to open it instead of showing forks without their inherited messages. The floor stays after a switch back to V1 and moves with a database port. Schema 49 is the right floor only while no release without V2 support uses it. If one ships first, V2 needs its own schema version.
 
 ## Evidence and alternatives
 

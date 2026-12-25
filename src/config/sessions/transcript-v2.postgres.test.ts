@@ -4,6 +4,7 @@ import {
   mixedAgentConnection,
   useMixedAgentPair,
 } from "../../infra/database-engine/mixed-agent.conformance.test-support.js";
+import { getPostgresPhysicalFacts } from "../../infra/database-engine/physical-facts.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import {
   closeOpenClawAgentDatabasesAsync,
@@ -11,6 +12,7 @@ import {
   runOpenClawAgentWriteTransaction,
   type OpenClawAgentDatabase,
 } from "../../state/openclaw-agent-db.js";
+import { TRANSCRIPT_V2_MIN_READER } from "../../state/openclaw-agent-transcript-v2-schema.js";
 import { writeSessionEntry } from "./session-accessor.sqlite-entry-store.js";
 import { deleteSqliteSessionStateRows } from "./session-accessor.sqlite-lifecycle-state.js";
 import { mutateSqliteSessionAtMessageInTransaction } from "./session-accessor.sqlite-message-cut.js";
@@ -50,16 +52,31 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL shared transcript storage", (
           );
         }, options),
       );
+    const oldestReader = () =>
+      admit(() => {
+        const { db } = openOpenClawAgentDatabase(options);
+        const row = db
+          .prepare(
+            "SELECT coalesce(min_reader, version) AS oldest FROM openclaw_schema_meta WHERE store = 'agent'",
+          )
+          .get();
+        expect.assert(isPostgresSqlConnection(db));
+        expect(getPostgresPhysicalFacts(db)?.minReader).toBe(Number(row?.oldest));
+        return Number(row?.oldest);
+      });
     const database = admit(() => openOpenClawAgentDatabase(options));
     expect(isPostgresSqlConnection(database.db)).toBe(true);
     write("plain");
+    expect(oldestReader()).toBeLessThan(TRANSCRIPT_V2_MIN_READER);
     expect(admit(() => hasTranscriptV2Storage(database.db))).toBe(false);
     write("first", "v2");
+    expect(oldestReader()).toBe(TRANSCRIPT_V2_MIN_READER);
     expect(admit(() => isTranscriptV2(database.db, "first"))).toBe(true);
     expect(admit(() => isTranscriptV2(database.db, "plain"))).toBe(false);
     expect(admit(() => loadTranscriptEventsFromDatabase(database, "first"))).toEqual(events);
     await closeOpenClawAgentDatabasesAsync();
     const reopened = admit(() => openOpenClawAgentDatabase(options));
+    expect(oldestReader()).toBe(TRANSCRIPT_V2_MIN_READER);
     expect(admit(() => isTranscriptV2(reopened.db, "first"))).toBe(true);
     expect(admit(() => loadTranscriptEventsFromDatabase(reopened, "first"))).toEqual(events);
     expect(admit(() => loadTranscriptEventsFromDatabase(reopened, "plain"))).toHaveLength(3);
