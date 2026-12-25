@@ -398,7 +398,7 @@ export function createSessionStoreRegistryMutationFilter(params: {
 
 function qualifySessionStoreTargetInventory(
   captured: CapturedSessionStoreTargetInventory,
-  requireComplete = false,
+  requireComplete = captured.requireComplete,
 ): Omit<SessionStoreTargetInventoryRequest, "registeredDatabases"> {
   const { selection, config, agentIds, env, paths, recoveryExclusions, roots } = captured;
   const excludedAgentIds = new Set(recoveryExclusions?.agentIds);
@@ -481,7 +481,6 @@ export function prepareSessionStoreTargetInventory(
   selection?: SessionStoreTargetInventoryRequest["selection"],
   admission: "read" | "write" = "write",
   exclusions?: SessionStoreInventoryExclusions,
-  requireComplete?: boolean,
 ): Omit<SessionStoreTargetInventoryRequest, "registeredDatabases"> {
   return qualifySessionStoreTargetInventory(
     captureSessionStoreTargetInventory(
@@ -492,7 +491,6 @@ export function prepareSessionStoreTargetInventory(
       admission,
       exclusions,
     ),
-    requireComplete,
   );
 }
 

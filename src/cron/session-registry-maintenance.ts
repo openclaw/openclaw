@@ -92,27 +92,25 @@ async function readRunningCronJobIds(cronStorePath: string): Promise<RunningCron
   }
 }
 
-export async function runSessionRegistryMaintenance(params: {
-  apply: boolean;
-  cronStorePath: string;
-  assertCurrent?: () => void;
-}): Promise<SessionRegistryMaintenanceSummary> {
-  params.assertCurrent?.();
-  const cfg = getRuntimeConfig();
-  const runningCronJobs = await readRunningCronJobIds(params.cronStorePath);
-  params.assertCurrent?.();
-  if (!runningCronJobs.ok) {
-    return {
-      retentionMs: SESSION_REGISTRY_RETENTION_MS,
-      runningCronJobs: 0,
-      pruned: 0,
-      skippedStores: 0,
-      stores: [],
-      nextSweepAtMs: Date.now() + 60_000,
-      skippedReason: `cron store unreadable: ${runningCronJobs.reason}`,
-    };
-  }
-  const env = process.env;
+type CronStoreInventory = {
+  stores: SessionRegistryMaintenanceStoreSummary[];
+  eligibleTargets: SessionRegistryMaintenanceStoreIdentity[];
+  incompleteInventory: boolean;
+  closing?: boolean;
+  deletedAgents: ReadonlyMap<string, string>;
+  assertCurrent: () => void;
+};
+
+export async function withCronStoreInventory<T>(
+  params: {
+    env: NodeJS.ProcessEnv;
+    cfg: ReturnType<typeof getRuntimeConfig>;
+    assertCurrent?: () => void;
+    requireComplete?: boolean;
+  },
+  consume: (inventory: CronStoreInventory) => Promise<T>,
+) {
+  const { env, cfg } = params;
   return await prepareAgentDatabaseDeletionSnapshotRead({ env }).withCurrentSnapshot(
     async (snapshot, assertSnapshotCurrent) => {
       const stores: SessionRegistryMaintenanceStoreSummary[] = listAgentDatabaseAdmissionRefusals({
@@ -144,15 +142,14 @@ export async function runSessionRegistryMaintenance(params: {
       );
       const closing = listClosingAgentDatabaseTargets();
       if (closing.hasGlobalFence || closing.rootPaths.size > 0) {
-        return {
-          nextSweepAtMs: Date.now() + 60_000,
-          skippedReason: "agent database closing",
-          retentionMs: SESSION_REGISTRY_RETENTION_MS,
-          runningCronJobs: runningCronJobs.count,
-          pruned: 0,
-          skippedStores: stores.length,
+        return consume({
           stores,
-        };
+          eligibleTargets: [],
+          incompleteInventory: true,
+          deletedAgents,
+          assertCurrent,
+          closing: true,
+        });
       }
       const excludeAgentIds = new Set<string>([...deletedAgents.keys(), ...closing.agentIds]);
       const excludeDatabasePaths = new Set<string>(closing.paths);
@@ -179,6 +176,7 @@ export async function runSessionRegistryMaintenance(params: {
         registeredDatabases,
         excludeAgentIds,
         excludeDatabasePaths,
+        requireComplete: params.requireComplete,
         assertCurrent,
       });
       const eligibleTargets: typeof targets = [];
@@ -224,6 +222,40 @@ export async function runSessionRegistryMaintenance(params: {
             store.skippedReason !== "agent-deletion-complete" &&
             !deletedAgents.has(store.agentId),
         );
+      return consume({
+        stores,
+        eligibleTargets,
+        incompleteInventory,
+        deletedAgents,
+        assertCurrent,
+      });
+    },
+  );
+}
+
+export async function runSessionRegistryMaintenance(params: {
+  apply: boolean;
+  cronStorePath: string;
+  assertCurrent?: () => void;
+}): Promise<SessionRegistryMaintenanceSummary> {
+  params.assertCurrent?.();
+  const cfg = getRuntimeConfig();
+  const runningCronJobs = await readRunningCronJobIds(params.cronStorePath);
+  params.assertCurrent?.();
+  if (!runningCronJobs.ok) {
+    return {
+      retentionMs: SESSION_REGISTRY_RETENTION_MS,
+      runningCronJobs: 0,
+      pruned: 0,
+      skippedStores: 0,
+      stores: [],
+      nextSweepAtMs: Date.now() + 60_000,
+      skippedReason: `cron store unreadable: ${runningCronJobs.reason}`,
+    };
+  }
+  return withCronStoreInventory(
+    { env: process.env, cfg, assertCurrent: params.assertCurrent },
+    async ({ stores, eligibleTargets, incompleteInventory, closing, assertCurrent }) => {
       for (const target of incompleteInventory ? [] : eligibleTargets) {
         assertCurrent();
         const result = await runSessionRegistryMaintenanceForStore({
@@ -257,7 +289,13 @@ export async function runSessionRegistryMaintenance(params: {
       }
       return {
         nextSweepAtMs: deadlines.length > 0 ? Math.min(...deadlines) : null,
-        ...(incompleteInventory ? { skippedReason: "session child inventory incomplete" } : {}),
+        ...(incompleteInventory
+          ? {
+              skippedReason: closing
+                ? "agent database closing"
+                : "session child inventory incomplete",
+            }
+          : {}),
         retentionMs: SESSION_REGISTRY_RETENTION_MS,
         runningCronJobs: runningCronJobs.count,
         pruned: stores.reduce((total, store) => total + ("pruned" in store ? store.pruned : 0), 0),

@@ -1,7 +1,9 @@
 import type { OpenClawConfig } from "../types.openclaw.js";
 import type { SessionStoreRegistryRead } from "./session-sqlite-target.js";
 import { prepareSessionStoreTargetInventory } from "./session-store-target-inventory.js";
+import { captureSessionStoreTargetInventory } from "./session-store-target-routing.js";
 import { prepareSessionStoreTargetInventoryRead } from "./session-store-target-runtime.js";
+import { prepareSessionStoreCandidatesInWorker } from "./session-transcript-worker-resources.js";
 import type { SessionStoreTarget } from "./targets-collision.js";
 import { listConfiguredSessionStoreAgentIds } from "./targets-configured-agents.js";
 
@@ -23,15 +25,29 @@ export async function resolveAllAgentSessionStoreTargetsAsync(
           databasePaths: options.excludeDatabasePaths,
         }
       : undefined;
-  const request = prepareSessionStoreTargetInventory(
+  const args = [
     cfg,
     listConfiguredSessionStoreAgentIds(cfg),
     options.env,
     "recovery",
     "write",
     exclusions,
-    options.requireComplete,
-  );
+  ] as const;
+  let request;
+  if (options.requireComplete) {
+    const captured = captureSessionStoreTargetInventory(...args);
+    const { inventory } = await prepareSessionStoreCandidatesInWorker({
+      inventory: true,
+      ...captured,
+      requireComplete: true,
+    });
+    if (!inventory) {
+      throw new Error("Session discovery worker did not return its prepared inventory");
+    }
+    request = { ...inventory, config: captured.config, env: captured.env };
+  } else {
+    request = prepareSessionStoreTargetInventory(...args);
+  }
   return prepareSessionStoreTargetInventoryRead(
     request,
     undefined,

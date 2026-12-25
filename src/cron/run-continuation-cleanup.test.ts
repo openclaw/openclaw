@@ -17,6 +17,7 @@ import {
 import * as sessionAccessor from "../config/sessions/session-accessor.js";
 import { loadSessionEntry, upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import * as childReads from "../config/sessions/session-entry-children-read.js";
+import * as preparation from "../config/sessions/session-transcript-worker-resources.js";
 import * as targets from "../config/sessions/targets-runtime.js";
 import { settleQueuedSessionDelivery } from "../gateway/server-restart-sentinel.js";
 import { REQUEST } from "../gateway/worker-environments/placement-dispatch-test-fixtures.js";
@@ -29,10 +30,12 @@ import { enqueueUnclaimedSessionDeliveryFixture } from "../infra/session-deliver
 import * as lifecycle from "../sessions/session-controller.lifecycle.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withAgentDatabaseCloseFence } from "../state/openclaw-agent-db-resources.js";
+import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { setCanonicalUserPreferences } from "../state/user-preferences.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
+import { beginAgentDeletionJournal } from "../test-utils/agent-deletion-journal.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { removeCronRunContinuationSessionIfIdle as removeIdle } from "./run-continuation-cleanup.js";
 
@@ -162,13 +165,41 @@ it("reports deletion failures after ancestry checks succeed", () =>
 it("does not treat a denied agents directory as an empty child inventory", () =>
   withContinuation(async (context) => {
     const dirs = vi
-      .spyOn(sessionDirs, "resolveAgentSessionDirsFromAgentsDirSync")
+      .spyOn(preparation, "prepareSessionStoreCandidatesInWorker")
       .mockImplementationOnce(() => {
         throw Object.assign(new Error("access denied"), { code: "EACCES" });
       });
     await removeIdle(exact.sessionKey, undefined, context);
     expect(dirs).toHaveBeenCalled();
     expect(loadSessionEntry(exact)?.sessionId).toBe("run-123");
+  }));
+
+it("settles a childless run without enumerating agent directories on the host", () =>
+  withContinuation(async (context) => {
+    const dirs = vi.spyOn(sessionDirs, "resolveAgentSessionDirsFromAgentsDirSync");
+    await removeIdle(exact.sessionKey, undefined, context);
+    expect(dirs).not.toHaveBeenCalled();
+    expect(loadSessionEntry(exact)).toBeUndefined();
+  }));
+
+it("cleans a childless run without host discovery while a deleted agent closes", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const context = await seedContinuation();
+    beginAgentDeletionJournal({
+      agentId: "detaching",
+      operationId: "detach-op",
+      agentDir: state.agentDir("detaching"),
+      workspaceDir: state.path("detaching-workspace"),
+      sessionsDir: state.sessionsDir("detaching"),
+      deleteFiles: false,
+    });
+    const dirs = vi.spyOn(sessionDirs, "resolveAgentSessionDirsFromAgentsDirSync");
+    await withAgentDatabaseCloseFence(
+      { agentId: "detaching", path: resolveOpenClawAgentSqlitePath({ agentId: "detaching" }) },
+      () => removeIdle(exact.sessionKey, undefined, context),
+    );
+    expect(dirs).not.toHaveBeenCalled();
+    expect(loadSessionEntry(exact)).toBeUndefined();
   }));
 
 it("defers idle deletion while a possible child store is closing", () =>
