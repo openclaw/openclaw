@@ -74,8 +74,8 @@ export function createPlacementRecoveryActions(
   );
   let orphanCleanupPending: PendingWorkspaceResultOrphanCleanup | undefined;
 
-  const retainDrainingWorkspace = async (
-    placement: Extract<WorkerDispatchPlacement, { state: "draining" }>,
+  const retainUnclaimedWorkspace = async (
+    placement: Extract<WorkerDispatchPlacement, { state: "active" | "draining" }>,
   ): Promise<boolean> => {
     if (!isExactAttachedEnvironment(environments.get(placement.environmentId), placement)) {
       return false;
@@ -118,15 +118,15 @@ export function createPlacementRecoveryActions(
     ) {
       return;
     }
-    const draining = await placements.transition({
+    const active = await placements.transition({
       sessionId: placement.sessionId,
       from: "failed",
-      to: "draining",
+      to: "active",
       expectedGeneration: placement.generation,
       patch: { recoveryError: null },
     });
-    if (draining.state === "draining") {
-      await retainDrainingWorkspace(draining);
+    if (active.state === "active") {
+      await retainUnclaimedWorkspace(active);
     }
   };
 
@@ -330,7 +330,7 @@ export function createPlacementRecoveryActions(
               ),
             );
           } else if (isExactAttachedEnvironment(environment, placement)) {
-            await retainDrainingWorkspace(placement);
+            await retainUnclaimedWorkspace(placement);
           }
         }
         continue;
@@ -363,7 +363,7 @@ export function createPlacementRecoveryActions(
       }
       const error = new Error(`Worker dispatch interrupted in ${placement.state}`);
       if (placement.state === "draining") {
-        if (await retainDrainingWorkspace(placement)) {
+        if (await retainUnclaimedWorkspace(placement)) {
           await recoverPendingWorkspaceResults(
             deps,
             await placements.readProjection([sessionId], { current: true }),
@@ -444,7 +444,7 @@ export function createPlacementRecoveryActions(
             return;
           }
           if (placement.state === "draining") {
-            await retainDrainingWorkspace(placement);
+            await retainUnclaimedWorkspace(placement);
           } else if (placement.state === "failed") {
             await resumeInterruptedStop(placement);
           }

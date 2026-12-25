@@ -218,7 +218,7 @@ describe("worker placement restart recovery", () => {
       }
       expect(await placements.listPendingWorkspaceResultsAsync()).toEqual(pending);
 
-      expectPlacement(placements, "draining", {
+      expectPlacement(placements, mode === "stop recorded as failed" ? "active" : "draining", {
         turnClaim: { claimId: expect.stringMatching(/^reclaim-/) },
       });
       expect(await placements.listPendingWorkspaceResultsAsync()).toHaveLength(1);
