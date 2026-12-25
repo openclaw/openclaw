@@ -425,21 +425,15 @@ describe("llama.cpp provider plugin", () => {
   });
 
   it.each([
-    ["a mutable file", "hf:owner/repo/model.gguf", "b".repeat(64), "b".repeat(64)],
-    ["a branch", "hf:owner/repo/model.gguf#v2", "b".repeat(64), "b".repeat(64)],
-    ["a pinned commit", `hf:owner/repo/model.gguf#${"c".repeat(40)}`, "b".repeat(64), undefined],
-    ["a copy of the built-in file", "hf:owner/repo/model.gguf", DEFAULT_SHA256, DEFAULT_SHA256],
-    ["the built-in model", DEFAULT_MODEL, DEFAULT_SHA256, undefined],
-    [
-      "the built-in model spelled differently",
-      DEFAULT_MODEL.replace("hf:", "huggingface://"),
-      DEFAULT_SHA256,
-      undefined,
-    ],
-  ])("ties the index to the weights of %s", async (_name, modelPath, digest, expected) => {
-    mocks.hashFile.mockResolvedValue(digest);
+    ["a mutable file", "hf:owner/repo/model.gguf", true],
+    ["a branch", "hf:owner/repo/model.gguf#v2", true],
+    ["a repository that picks its own file", `hf:owner/repo#${"c".repeat(40)}`, true],
+    ["a file at a pinned commit", `hf:owner/repo/model.gguf#${"c".repeat(40)}`, false],
+    ["the built-in model", DEFAULT_MODEL, false],
+  ])("ties the index to the weights of %s", async (_name, modelPath, tied) => {
+    mocks.hashFile.mockResolvedValue(DEFAULT_SHA256);
     const result = await createEmbedding({ ...fixture.options, local: { modelPath } });
-    expect(result.provider?.weightsSha256).toBe(expected);
+    expect(result.provider?.weightsSha256).toBe(tied ? DEFAULT_SHA256 : undefined);
   });
 
   it("reapplies embedding A to B to A and injects preset reconciliation", async () => {

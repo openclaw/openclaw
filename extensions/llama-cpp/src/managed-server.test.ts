@@ -565,16 +565,26 @@ it.each(["hf:", "huggingface://"])(
   },
 );
 
-it("accepts a Hugging Face file another process updated after this one read its digest", async () => {
+it("follows a Hugging Face file that changes while keeping the last verified digest", async () => {
   await withHuggingFaceMetadataFixture(
     { cacheDir: tempDirs.make("llama-cpp-hf-update-"), servers },
     "file",
-    async ({ cacheDir, setContents, source }) => {
+    async ({ cacheDir, pathInfoBodies, setContents, setMetadataAvailable, source }) => {
       const load = () => ensureLlamaCppModel({ source, cacheDir, download: true });
       const file = await load();
+
+      await fs.rm(file);
+      setMetadataAvailable(false);
+      await expect(load()).rejects.toThrow("download failed");
+      await fs.writeFile(file, "GGUF");
+      await expect(load()).resolves.toBe(file);
+
+      setMetadataAvailable(true);
       setContents("GGUF-updated");
       await fs.writeFile(file, "GGUF-updated");
-      await expect(load()).resolves.toBe(file);
+      const lookups = pathInfoBodies.length;
+      await expect(Promise.all([load(), load()])).resolves.toEqual([file, file]);
+      expect(pathInfoBodies).toHaveLength(lookups + 1);
     },
     "hf:owner/repo/model.gguf",
   );

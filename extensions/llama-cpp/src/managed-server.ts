@@ -156,6 +156,14 @@ function parseHuggingFaceSource(source: string) {
   };
 }
 
+export function isPinnedHuggingFaceFile(source: string): boolean {
+  if (!LLAMA_CPP_HF_PREFIX.test(source)) {
+    return false;
+  }
+  const { file, revision } = parseHuggingFaceSource(source);
+  return file !== undefined && /^[a-f\d]{40}$/iu.test(revision);
+}
+
 async function resolveHuggingFaceArtifact(
   source: string,
   signal?: AbortSignal,
@@ -384,28 +392,27 @@ export async function ensureLlamaCppModel(params: {
   }
   const key = modelArtifactKey(localSource, params.cacheDir);
   const remembered = resolvedModelArtifacts.has(key);
-  let artifact = await resolveCachedModelArtifact(localSource, params.cacheDir, params.signal);
-  let destination = path.join(params.cacheDir, artifact.fileName);
-  if (
-    remembered &&
-    params.download &&
-    artifact.expectedSha256 &&
-    !modelPromises.has(destination) &&
-    !(await racePromiseWithAbortSignal(hasVerifiedModel(destination, artifact), params.signal))
-  ) {
-    resolvedModelArtifacts.delete(key);
-    artifact = await resolveCachedModelArtifact(localSource, params.cacheDir, params.signal);
-    destination = path.join(params.cacheDir, artifact.fileName);
-  }
+  const resolved = await resolveCachedModelArtifact(localSource, params.cacheDir, params.signal);
+  const destination = path.join(params.cacheDir, resolved.fileName);
   let load = modelPromises.get(destination);
   if (!load) {
     const shared = (async () => {
+      let artifact = resolved;
+      let verified = await hasVerifiedModel(destination, artifact);
+      if (!verified && remembered && params.download && artifact.expectedSha256) {
+        const current = await resolveModelArtifact(localSource).catch(() => undefined);
+        if (current?.fileName === artifact.fileName) {
+          artifact = current;
+          verified = await hasVerifiedModel(destination, artifact);
+        }
+      }
       const exists = await fsp
         .stat(destination)
         .then((stat) => stat.isFile())
         .catch(() => false);
-      if (await hasVerifiedModel(destination, artifact)) {
+      if (verified) {
         await assertGguf(destination);
+        resolvedModelArtifacts.set(key, artifact);
         return destination;
       }
       if (exists && !artifact.expectedSha256) {
@@ -430,6 +437,7 @@ export async function ensureLlamaCppModel(params: {
         onProgress: params.onProgress,
       });
       await assertGguf(destination);
+      resolvedModelArtifacts.set(key, artifact);
       return destination;
     })();
     modelPromises.set(destination, shared);

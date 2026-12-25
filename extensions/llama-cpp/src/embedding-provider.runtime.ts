@@ -10,10 +10,7 @@ import { sanitizeAndNormalizeEmbedding } from "openclaw/plugin-sdk/memory-core-h
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import {
   DEFAULT_LLAMA_CPP_EMBEDDING_CONTEXT_SIZE,
-  DEFAULT_LLAMA_CPP_EMBEDDING_MODEL,
   DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID,
-  LEGACY_LLAMA_CPP_EMBEDDING_MODEL,
-  LLAMA_CPP_HF_PREFIX,
   LLAMA_CPP_PROVIDER_ID,
   resolveLlamaCppModelCacheDir,
 } from "./defaults.js";
@@ -22,6 +19,7 @@ import { resolveManagedLlamaCppProviderConfig } from "./managed-provider-config.
 import { inspectLlamaServerRuntime } from "./managed-server-inspection.js";
 import {
   ensureLlamaCppModel,
+  isPinnedHuggingFaceFile,
   prepareManagedLlamaServer,
   resolveKnownLlamaCppModelArtifact,
   reconcileManagedLlamaServer as reconcileLocalService,
@@ -38,10 +36,6 @@ function resolveProviderPort(provider: ModelProviderConfig): number {
     throw new Error("Managed llama.cpp provider baseUrl must include a loopback port.");
   }
   return port;
-}
-
-function huggingFaceFile(source: string): string {
-  return source.replace(LLAMA_CPP_HF_PREFIX, "").replace(/#main$/u, "");
 }
 
 async function prepareEmbeddingServer(
@@ -63,14 +57,11 @@ async function prepareEmbeddingServer(
     cacheDir,
     download: true,
   });
-  const huggingFace = LLAMA_CPP_HF_PREFIX.test(embeddingSource);
-  const immutable = huggingFace && /#[a-f\d]{40}$/iu.test(embeddingSource);
-  const builtInSource = [
-    DEFAULT_LLAMA_CPP_EMBEDDING_MODEL,
-    LEGACY_LLAMA_CPP_EMBEDDING_MODEL.source,
-  ].find((source) => huggingFace && huggingFaceFile(source) === huggingFaceFile(embeddingSource));
-  const pin = resolveKnownLlamaCppModelArtifact(builtInSource ?? canonicalSource)?.expectedSha256;
-  const sha256 = preset && (pin || !immutable) ? await sha256File(embeddingModelPath) : undefined;
+  const pin = resolveKnownLlamaCppModelArtifact(canonicalSource)?.expectedSha256;
+  const sha256 =
+    preset && (pin || !isPinnedHuggingFaceFile(embeddingSource))
+      ? await sha256File(embeddingModelPath)
+      : undefined;
   const server = await prepareManagedLlamaServer({
     chatModel: { mode: "preserve" },
     configuredChatModelIds: provider.models.map((model) => model.id),
