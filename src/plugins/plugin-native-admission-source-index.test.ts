@@ -9,6 +9,74 @@ import {
   overlayPluginNativeAdmissions,
 } from "./plugin-native-admission-state.js";
 import { createPluginNativeAdmission } from "./plugin-native-admission.js";
+import { hashPluginSourceFile } from "./plugin-source-file.js";
+
+it("shares native hashes with aliases before finish without scanning every file per result", async () => {
+  await withOpenClawTestState({ label: "native-hash-aliases" }, async (state) => {
+    const root = state.path("plugin");
+    const capture = state.path("capture");
+    fs.mkdirSync(root);
+    fs.mkdirSync(capture);
+    fs.writeFileSync(path.join(root, "package.json"), '{"name":"hash-aliases"}');
+    const names = Array.from({ length: 32 }, (_, i) => `${i}.bin`);
+    for (const [index, name] of names.entries()) {
+      fs.writeFileSync(path.join(root, name), Buffer.of(index));
+    }
+    const aliases = names.map((name) => `alias-${name}`);
+    for (const alias of aliases) {
+      fs.symlinkSync(path.join(root, "0.bin"), path.join(root, alias));
+    }
+    const cache = createPluginCache();
+    try {
+      withPluginCache(cache, () => {
+        const admission = createPluginNativeAdmission(root, capture);
+        const files = [...names, ...aliases].map((name) => {
+          const source = path.join(root, name);
+          return admission.materialize(
+            source,
+            root,
+            path.join(capture, name),
+            fs.statSync(source, { bigint: true }),
+          )!;
+        });
+        const namespace = [...nativeAdmissionStateFor().namespaces.values()][0]!;
+        const members = namespace.members;
+        let scans = 0;
+        let reads = 0;
+        namespace.members = new Proxy(members, {
+          get(target, key, receiver) {
+            reads++;
+            return Reflect.get(target, key, receiver);
+          },
+          ownKeys(target) {
+            scans++;
+            return Reflect.ownKeys(target);
+          },
+        });
+        try {
+          for (const file of files) {
+            file.record(hashPluginSourceFile(file.path, file.boundary));
+            if (file === files[0]) {
+              for (const alias of aliases) {
+                expect(members[alias]!.contentHash).toBe(file.fact.contentHash);
+              }
+              expect(members["1.bin"]!.contentHash).toBeUndefined();
+            }
+          }
+          expect(new Set(files.map((file) => file.fact.contentHash)).size).toBe(names.length);
+          expect(scans).toBeLessThanOrEqual(1);
+          // Each name can appear under its canonical source and its captured inode.
+          // Revisiting all resolved aliases for each result grows quadratically.
+          expect(reads).toBeLessThanOrEqual(8 * files.length);
+        } finally {
+          namespace.members = members;
+        }
+      });
+    } finally {
+      await retirePluginCache(cache);
+    }
+  });
+});
 
 it("bounds native source reads across capture misses and preserves canonical companion paths", async () => {
   await withOpenClawTestState({ label: "native-source-index" }, async (state) => {
