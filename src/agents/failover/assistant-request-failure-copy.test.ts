@@ -571,8 +571,10 @@ describe("renderAssistantRequestFailureCopy", () => {
       const inner = prefix + JSON.stringify({ ...payload, trace: "PRIVATE_TRACE" });
       for (const errorMessage of [
         inner,
-        ...[undefined, "reasoning", "think", "thinking"].map((param) =>
-          JSON.stringify({ error: { type: "invalid_request_error", param, message: inner } }),
+        ...[undefined, "reasoning", "think", "thinking"].map((parentParam) =>
+          JSON.stringify({
+            error: { type: "invalid_request_error", param: parentParam, message: inner },
+          }),
         ),
       ]) {
         const assistant = makeAssistant({ errorMessage });
