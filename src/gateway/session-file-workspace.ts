@@ -182,10 +182,20 @@ export async function prepareSessionFileWorkspace(
         ? async (assertCurrent: () => void) => {
             const { prepareSharedSandboxWorkspaceFileAccess } =
               await import("../agents/sandbox/workspace-layout.js");
-            await prepareSharedSandboxWorkspaceFileAccess(
+            const migration = await prepareSharedSandboxWorkspaceFileAccess(
               { config: cfg, workspaceDir: selected.roots.diffCwd, assertCurrent },
               sandbox,
             );
+            if (historical && migratedSharedRoot) {
+              if (!migration) {
+                throw sessionMutationForbiddenError(
+                  "The original file source is no longer admitted by this conversation's policy.",
+                );
+              }
+              const { createSharedWorkspaceOriginalPathCheck } =
+                await import("../agents/sandbox/shared-workspace-files.js");
+              return createSharedWorkspaceOriginalPathCheck(migration);
+            }
           }
         : undefined,
     unscopedHostRoot: isUnscopedSessionHostWorkspace(

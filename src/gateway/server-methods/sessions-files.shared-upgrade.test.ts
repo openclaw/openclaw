@@ -250,12 +250,17 @@ it("preserves released historical file links without reopening the shared parent
     const workspaceRoot = state.statePath("sandboxes");
     const projectRoot = state.path("project-checkout");
     const privateRoot = path.join(workspaceRoot, "agent-private-12345678");
+    const sharedRoot = path.join(workspaceRoot, "shared-a4d26868");
     await fs.mkdir(privateRoot, { recursive: true });
+    await fs.mkdir(sharedRoot);
+    await fs.chmod(sharedRoot, (await fs.stat(workspaceRoot)).mode & 0o7777);
     await fs.mkdir(projectRoot);
     await fs.writeFile(path.join(workspaceRoot, "notes.txt"), "existing shared work");
     const originalFile = await fs.stat(path.join(workspaceRoot, "notes.txt"));
     await fs.writeFile(path.join(privateRoot, "secret.txt"), "private work");
     await fs.writeFile(path.join(projectRoot, "notes.txt"), "current project work");
+    await fs.writeFile(path.join(workspaceRoot, "collision.css"), "original {}");
+    await fs.writeFile(path.join(sharedRoot, "collision.css"), "other {}");
     const cfg: OpenClawConfig = {
       agents: {
         defaults: {
@@ -303,14 +308,14 @@ it("preserves released historical file links without reopening the shared parent
     if (!later) {
       throw new Error("Current message is missing");
     }
-    const request = async (filePath: string, messageEntryId: string | undefined) => {
+    const request = async (method: string, params: Record<string, unknown>) => {
       const respond = vi.fn();
       await handleGatewayRequest({
         req: {
           type: "req",
           id: "historical-file",
-          method: "sessions.files.get",
-          params: { sessionKey: target.sessionKey, path: filePath, messageEntryId },
+          method: `sessions.files.${method}`,
+          params: { sessionKey: target.sessionKey, ...params },
         },
         client: null,
         context: createDirectChatContext({ getRuntimeConfig: () => cfg }),
@@ -321,18 +326,59 @@ it("preserves released historical file links without reopening the shared parent
       expect(respond).toHaveBeenCalledOnce();
       return respond.mock.calls[0]!;
     };
-    const historical = await request("notes.txt", earlier);
+    const read = (filePath: string, messageEntryId: string | undefined) =>
+      request("get", { path: filePath, messageEntryId });
+    const historical = await read("notes.txt", earlier);
     expect(historical).toMatchObject([true, { file: { content: "existing shared work" } }]);
     expect(historical[1].source).toBeUndefined();
     expect(historical[1].file.hash).toBeUndefined();
-    expect(await request("notes.txt", later)).toMatchObject([
+    expect(await read("notes.txt", later)).toMatchObject([
       true,
       {
         source: { workspaceId: priorWorkspace.worktreeId },
         file: { content: "current project work" },
       },
     ]);
-    const denied = await request("agent-private-12345678/secret.txt", earlier);
+    for (const method of ["get", "download", "preview"]) {
+      expect(
+        await request(method, {
+          path: "collision.css",
+          messageEntryId: earlier,
+          ...(method === "preview" ? { html: "<p>old preview</p>" } : {}),
+        }),
+      ).toMatchObject([false, undefined, { details: { reason: "outside_session_boundary" } }]);
+    }
+    expect(
+      await request("assets", {
+        path: "notes.txt",
+        messageEntryId: earlier,
+        refs: ["collision.css"],
+      }),
+    ).toMatchObject([
+      true,
+      { assets: [{ ref: "collision.css", error: "outside_session_boundary" }] },
+    ]);
+    expect(
+      await request("stat", {
+        files: [
+          { path: "./collision.css", messageEntryId: earlier },
+          { path: "notes.txt", messageEntryId: earlier },
+        ],
+      }),
+    ).toMatchObject([
+      true,
+      {
+        files: [
+          { path: "./collision.css", status: "missing" },
+          { path: "notes.txt", status: "file" },
+        ],
+      },
+    ]);
+    expect(await fs.readFile(path.join(workspaceRoot, "collision.css"), "utf8")).toBe(
+      "original {}",
+    );
+    expect(await fs.readFile(path.join(sharedRoot, "collision.css"), "utf8")).toBe("other {}");
+    const denied = await read("agent-private-12345678/secret.txt", earlier);
     expect(denied[1]?.file?.content).not.toBe("private work");
     await expect(
       fs.stat(path.join(workspaceRoot, "shared-a4d26868", "agent-private-12345678")),
@@ -341,7 +387,7 @@ it("preserves released historical file links without reopening the shared parent
       ...moved,
       priorWorkspace: { ...priorWorkspace, fileRoot: privateRoot },
     });
-    expect(await request("notes.txt", earlier)).toMatchObject([
+    expect(await read("notes.txt", earlier)).toMatchObject([
       false,
       undefined,
       { message: "The original file source is no longer admitted by this conversation's policy." },

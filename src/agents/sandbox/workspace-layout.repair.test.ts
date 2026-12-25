@@ -617,8 +617,32 @@ it("revisits a completed shared root when an overlapping retirement is pending",
     }),
   );
   expect(await inspectSharedSandboxWorkspaceRepair(config)).toEqual([rootDir]);
+  mocks.retire.mockRejectedValueOnce(new Error("Original engine is unavailable"));
+  await expect(
+    prepareSharedSandboxWorkspaceFileAccess(
+      { config, assertCurrent: owner.assertCurrent },
+      await selectSandbox(config),
+    ),
+  ).rejects.toThrow("Original engine is unavailable");
   expect(await run()).toMatchObject({ repaired: 1 });
-  expect(mocks.retire).toHaveBeenCalledTimes(2);
+  expect(mocks.retire).toHaveBeenCalledTimes(3);
+});
+
+it("checks a legacy shared registry row added after Files preparation", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  const rootDir = path.join(state.root, "sandboxes");
+  await fs.mkdir(rootDir);
+  const config: OpenClawConfig = { agents: { defaults: { sandbox: shared(rootDir) } } };
+  const params = { config, assertCurrent: owner.assertCurrent };
+  const selected = await selectSandbox(config);
+  await prepareSharedSandboxWorkspaceFileAccess(params, selected);
+  await prepareSharedSandboxWorkspaceFileAccess(params, selected);
+  expect(mocks.retire).toHaveBeenCalledTimes(1);
+  await registerRuntime({ containerName: "previous-shared", workspaceDir: rootDir });
+  mocks.retire.mockRejectedValueOnce(new Error("Legacy runtime still exposes the parent"));
+  await expect(prepareSharedSandboxWorkspaceFileAccess(params, selected)).rejects.toThrow(
+    "Legacy runtime still exposes the parent",
+  );
 });
 
 it("keeps a failed root pending while preparing another root", async () => {

@@ -40,7 +40,6 @@ import {
   readRegistry,
   readSharedWorkspaceFilesMigration,
   type SandboxRegistryEntry,
-  sharedWorkspaceFilesMigrated,
   writeSharedWorkspaceFilesMigration,
 } from "./registry.js";
 import type { SharedWorkspaceFilesMigration } from "./shared-workspace-migration.types.js";
@@ -132,16 +131,45 @@ function retainedRootWarning(rootDir: string, workspaceDir: string): string {
   return `Your existing workspace files remain at ${rootDir}. Recover any files needed by shared sandboxes into ${workspaceDir}.`;
 }
 
-export async function sharedWorkspaceFilesReady(params: {
-  rootDir: string;
-  workspaceDir: string;
-}): Promise<boolean> {
-  return sharedWorkspaceFilesMigrated(
+export async function readSharedWorkspaceFilePreparation(
+  params: { rootDir: string; workspaceDir: string },
+  checkLegacyRuntimes = false,
+  migrations?: readonly SharedWorkspaceFilesMigration[],
+): Promise<SharedWorkspaceFilesMigration | undefined> {
+  const migration = await readSharedWorkspaceFilesMigration(
     migrationTarget(
       resolveSandboxHostPathViaExistingAncestor(params.rootDir),
       resolveSandboxHostPathViaExistingAncestor(params.workspaceDir),
     ),
+    migrations,
+    checkLegacyRuntimes,
   );
+  return migration?.phase === "completed" ? migration : undefined;
+}
+
+export async function sharedWorkspaceFilesReady(params: {
+  rootDir: string;
+  workspaceDir: string;
+}): Promise<boolean> {
+  return Boolean(await readSharedWorkspaceFilePreparation(params));
+}
+
+export function createSharedWorkspaceOriginalPathCheck(migration: SharedWorkspaceFilesMigration) {
+  const key = (value: string) => getSandboxHostPathPolicyKey(value).normalize("NFC").toLowerCase();
+  const excluded = [
+    migration.workspaceDir,
+    path.join(migration.rootDir, LEGACY_WORKSPACE_STATE_CURRENT_FILENAME),
+    path.join(
+      migration.rootDir,
+      LEGACY_WORKSPACE_STATE_CURRENT_FILENAME + WORKSPACE_DOCTOR_CLAIM_SUFFIX,
+    ),
+    ...(migration.protectedPaths ?? []),
+    ...migration.skipped.map((relative) => path.resolve(migration.rootDir, relative)),
+  ].map(key);
+  return (relative: string) => {
+    const original = key(path.resolve(migration.rootDir, relative));
+    return !excluded.some((value) => isPathInside(value, original));
+  };
 }
 
 function fileRecoveryWarning(migration: {
@@ -161,14 +189,8 @@ export async function sharedWorkspaceFilesRecoveryWarning(
   params: { rootDir: string; workspaceDir: string },
   migrations?: readonly SharedWorkspaceFilesMigration[],
 ): Promise<string | undefined> {
-  const migration = await readSharedWorkspaceFilesMigration(
-    migrationTarget(
-      resolveSandboxHostPathViaExistingAncestor(params.rootDir),
-      resolveSandboxHostPathViaExistingAncestor(params.workspaceDir),
-    ),
-    migrations,
-  );
-  return migration && migration.phase !== "pending" ? fileRecoveryWarning(migration) : undefined;
+  const migration = await readSharedWorkspaceFilePreparation(params, false, migrations);
+  return migration && fileRecoveryWarning(migration);
 }
 
 type RecordedWorkspace = Pick<SandboxRegistryEntry, "sessionKey" | "workspaceDir">;
@@ -430,7 +452,7 @@ export async function migrateSharedWorkspaceFiles(params: {
     throw new Error("Shared workspace destination must be inside its managed root");
   }
   const filesTarget = migrationTarget(source.rootReal, workspaceDir);
-  if (await sharedWorkspaceFilesMigrated(filesTarget)) {
+  if ((await readSharedWorkspaceFilesMigration(filesTarget))?.phase === "completed") {
     await source.mkdir(destinationRelative, { mutationSymlinks: "reject" });
     return undefined;
   }
@@ -632,6 +654,7 @@ export async function migrateSharedWorkspaceFiles(params: {
               phase: "completed",
               rootDir: source.rootReal,
               workspaceDir,
+              protectedPaths: [sourceRoot],
               skipped: retained ? ["."] : [],
             },
             params.guard,
@@ -673,10 +696,14 @@ export async function migrateSharedWorkspaceFiles(params: {
               (kind === "directory" && protectedDirectories.size) ||
               (kind === "file" && protectedFiles.size)
             ) {
-              return readSandboxHostPathIdentity(path.resolve(source.rootReal, relative)).then(
-                (identity) =>
-                  identity && protectedIdentity(kind, identity) ? "skip-subtree" : "include",
-              );
+              const candidatePath = path.resolve(source.rootReal, relative);
+              return readSandboxHostPathIdentity(candidatePath).then((identity) => {
+                if (identity && protectedIdentity(kind, identity)) {
+                  protectedPaths.push(candidatePath);
+                  return "skip-subtree";
+                }
+                return "include";
+              });
             }
             return "include";
           },
@@ -794,6 +821,7 @@ export async function migrateSharedWorkspaceFiles(params: {
             phase: "completed",
             rootDir: source.rootReal,
             workspaceDir,
+            protectedPaths,
             skipped,
           },
           params.guard,

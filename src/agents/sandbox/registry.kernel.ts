@@ -749,14 +749,38 @@ function readSharedWorkspaceMigrationsInDatabase(
 }
 
 function readSharedWorkspaceFilesMigrationStatusInDatabase(
-  { key }: { key: string },
+  { key, checkLegacyRuntimes }: { key: string; checkLegacyRuntimes?: boolean },
   db: EngineConnection,
 ) {
   const migration = readSharedWorkspaceFilesMigrationInDatabase(db, key);
+  const legacyRoots: Array<string | null> = [];
+  if (checkLegacyRuntimes) {
+    for (const pending of readSharedWorkspaceMigrationsInDatabase(db)) {
+      legacyRoots.push(pending.rootDir);
+    }
+    const { rows } = executeSqliteQuerySync(
+      db,
+      getNodeSqliteKysely<SandboxRegistryDatabase>(db)
+        .selectFrom("sandbox_registry_entries")
+        .selectAll()
+        .where((eb) => eb.or([eb("session_key", "=", "shared"), eb("session_key", "is", null)])),
+    );
+    for (const row of rows) {
+      const entry = rowToContainerEntry(row) ?? rowToBrowserEntry(row);
+      if (
+        entry?.sessionKey === "shared" &&
+        entry.workspaceLayoutVersion !== 1 &&
+        (!("backendId" in entry) || entry.backendId === "docker" || entry.backendId === "podman")
+      ) {
+        legacyRoots.push(entry.workspaceDir ?? null);
+      }
+    }
+  }
   return {
     type: "sandboxRegistry.workspaceFilesMigrated" as const,
     migration,
     candidates: migration ? [] : readSharedWorkspaceFilesMigrationsInDatabase(db),
+    legacyRoots,
   };
 }
 

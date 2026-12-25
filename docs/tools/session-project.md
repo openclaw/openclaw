@@ -29,7 +29,8 @@ a separate session.
 - It gets a [managed worktree](/concepts/managed-worktrees). Repository setup on the Gateway
   host does not run.
 - Files from before the move stay in the original workspace, and earlier links still open them
-  there.
+  there. If sandbox preparation leaves a file behind for recovery, the earlier link becomes
+  unavailable. `openclaw doctor` shows where to recover it.
 - Without `checkout`, the new branch starts from the project's default branch.
 - With `checkout`, a folder in the workspace that holds a clone of the project, the new branch
   starts at that folder's commit. Unsaved changes come along, but ignored files stay behind.
