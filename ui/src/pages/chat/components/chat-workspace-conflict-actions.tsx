@@ -18,7 +18,7 @@ export function workspaceConflictGitCommands(
 ):
   | {
       inspect: string;
-      takeCloud: string;
+      saveCopy: string;
     }
   | undefined {
   const entryPath =
@@ -31,11 +31,23 @@ export function workspaceConflictGitCommands(
     return undefined;
   }
   const stagedPath = shellQuote(`${conflict.stagedResultRef}:${entryPath}`);
-  const stagedRef = shellQuote(conflict.stagedResultRef);
-  const literalPathspec = shellQuote(`:(top,literal)${entryPath}`);
+  const nameStart = entryPath.lastIndexOf("/") + 1;
+  const parent = entryPath.slice(0, Math.max(0, nameStart - 1));
+  const name = entryPath.slice(nameStart);
+  const folder = `${entryPath}.cloud-${conflict.stagedResultRef.slice(-8)}`;
+  const saveCopy = [
+    "export MSYS_NO_PATHCONV=1; root=$(git rev-parse --show-toplevel)",
+    'cd "$root"',
+    `git cat-file -e ${stagedPath}`,
+    `tree=$(git rev-parse --verify ${shellQuote(`${conflict.stagedResultRef}:${parent}`)})`,
+    ...(parent ? [`mkdir -p -- ${shellQuote(parent)}`] : []),
+    `mkdir -- ${shellQuote(folder)}`,
+    `GIT_INDEX_FILE="$root"/${shellQuote(`${folder}/.index`)} git -c core.autocrlf=false -c core.sparseCheckout=false -c core.hooksPath=/dev/null --work-tree=${shellQuote(folder)} restore --source="$tree" -- ${shellQuote(`:(literal)${name}`)}`,
+    `ls -d "$PWD"/${shellQuote(`${folder}/${name}`)}`,
+  ].join(" && ");
   return {
     inspect: `git show ${stagedPath}`,
-    takeCloud: `git checkout ${stagedRef} -- ${literalPathspec}`,
+    saveCopy: `(${saveCopy})`,
   };
 }
 
@@ -63,7 +75,6 @@ function ConflictCopyAction(props: { text: string; label: string }) {
 export function WorkspaceConflictPathActions(props: {
   conflict: WorkspaceResultConflict;
   path: string;
-  copyLabels?: boolean;
 }) {
   return (
     <Show when={workspaceConflictGitCommands(props.conflict, props.path)}>
@@ -71,19 +82,11 @@ export function WorkspaceConflictPathActions(props: {
         <span class="chat-workspace-conflict-path-actions">
           <ConflictCopyAction
             text={commands().inspect}
-            label={t(
-              props.copyLabels
-                ? "chat.workspaceConflict.copyInspectCommand"
-                : "chat.workspaceConflict.inspectCloud",
-            )}
+            label={t("chat.workspaceConflict.copyInspectCommand")}
           />
           <ConflictCopyAction
-            text={commands().takeCloud}
-            label={t(
-              props.copyLabels
-                ? "chat.workspaceConflict.copyTakeCommand"
-                : "chat.workspaceConflict.takeCloud",
-            )}
+            text={commands().saveCopy}
+            label={t("chat.workspaceConflict.copySaveCommand")}
           />
         </span>
       )}
@@ -124,7 +127,7 @@ export function WorkspaceConflictPaths(props: { conflict: WorkspaceResultConflic
               when={workspaceConflictGitCommands(props.conflict, entryPath)}
               fallback={<ConflictReference conflict={props.conflict} />}
             >
-              <WorkspaceConflictPathActions conflict={props.conflict} path={entryPath} copyLabels />
+              <WorkspaceConflictPathActions conflict={props.conflict} path={entryPath} />
             </Show>
           </li>
         )}

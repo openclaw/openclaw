@@ -262,7 +262,7 @@ suite.define(() => {
       await sessionRow.getByText("Cloud conflict cleared", { exact: true }).waitFor();
       expect(await page.locator(".chat-workspace-conflict-notice").count()).toBe(0);
       expect(await sessionRow.locator(".session-row-badge--cloud").count()).toBe(0);
-      await historyCard.getByRole("button", { name: "Copy take-cloud command" }).nth(1).waitFor();
+      await historyCard.getByRole("button", { name: "Copy keep-both command" }).nth(1).waitFor();
     });
   });
 

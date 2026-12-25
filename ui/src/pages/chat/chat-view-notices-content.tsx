@@ -146,7 +146,7 @@ function WorkspaceConflictNotice(props: {
                           each={
                             [
                               [command().inspect, "inspectCloud", "copyInspectCommand"],
-                              [command().takeCloud, "takeCloud", "copyTakeCommand"],
+                              [command().saveCopy, "saveCopy", "copySaveCommand"],
                             ] as const
                           }
                           keyed={(entry) => entry[1]}
