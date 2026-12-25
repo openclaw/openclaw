@@ -190,7 +190,7 @@ class WearTalkStartLifecycleTest {
 
   @Test
   fun endLiveFromTheNotificationStopsHiddenTalk() =
-    withLiveTalk(backgroundTalk = true) { controller, vm, client, fixture ->
+    withLiveTalk(backgroundTalk = true, delayStopReply = true) { controller, vm, client, fixture ->
       val service = deliverMicrophoneServiceStart()
       controller.pause()
       controller.stop()
@@ -209,7 +209,11 @@ class WearTalkStartLifecycleTest {
       assertFalse(vm.state.value.realtimeTalk.active)
       assertEquals(1, fixture.input.closes.get())
       assertTrue("the phone attempt is stopped too", fixture.rpcEntered.isCompleted)
+      assertTrue(vm.state.value.talkStopping)
       assertEquals(serviceName, shadowOf(app).nextStoppedService?.component?.className)
+      fixture.rpcReply.complete(Unit)
+      idle()
+      assertFalse(vm.state.value.talkStopping)
     }
 
   @Test
@@ -371,30 +375,26 @@ class WearTalkStartLifecycleTest {
   private fun withLiveTalk(
     backgroundTalk: Boolean,
     notificationsEnabled: Boolean = true,
+    delayStopReply: Boolean = false,
     test: (ActivityController<MainActivity>, WearViewModel, WearRealtimeTalkClient, WearTalkTestFixture) -> Unit,
   ) {
     WearSettingsStore(app).writeBackgroundTalk(backgroundTalk)
-    withLiveTalk(notificationsEnabled, test)
-  }
-
-  private fun withLiveTalk(
-    notificationsEnabled: Boolean,
-    test: (ActivityController<MainActivity>, WearViewModel, WearRealtimeTalkClient, WearTalkTestFixture) -> Unit,
-  ) = withActivity { controller, vm ->
-    shadowOf(notifications).setNotificationsEnabled(notificationsEnabled)
-    val client = vm.talkTestField("realtimeTalkClient") as WearRealtimeTalkClient
-    val fixture =
-      WearTalkTestFixture(controller.get(), client) { id ->
-        WearRealtimeTalkSnapshot(attemptId = id, active = true)
+    withActivity { controller, vm ->
+      shadowOf(notifications).setNotificationsEnabled(notificationsEnabled)
+      val client = vm.talkTestField("realtimeTalkClient") as WearRealtimeTalkClient
+      val fixture =
+        WearTalkTestFixture(controller.get(), client) { id ->
+          WearRealtimeTalkSnapshot(attemptId = id, active = true)
+        }
+      if (!delayStopReply) fixture.rpcReply.complete(Unit)
+      try {
+        vm.startRealtimeTalk()
+        idle()
+        assertTrue(client.isCapturing.value)
+        test(controller, vm, client, fixture)
+      } finally {
+        client.shutdown()
       }
-    fixture.rpcReply.complete(Unit)
-    try {
-      vm.startRealtimeTalk()
-      idle()
-      assertTrue(client.isCapturing.value)
-      test(controller, vm, client, fixture)
-    } finally {
-      client.shutdown()
     }
   }
 

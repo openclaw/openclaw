@@ -567,7 +567,7 @@ internal class WearViewModel(
     app.backgroundTalk.attach(endBackgroundTalk)
     viewModelScope.launch {
       mutableState
-        .map { it.talkBusy || it.realtimeTalk.active || it.realtimeCapturing }
+        .map { !it.talkStopping && (it.talkBusy || it.realtimeTalk.active || it.realtimeCapturing) }
         .distinctUntilChanged()
         .collect { live ->
           if (!live) {

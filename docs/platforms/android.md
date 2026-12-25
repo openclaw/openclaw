@@ -272,7 +272,7 @@ The Wear OS companion uses the paired phone's Gateway connection; the watch neve
 - **Reply not sent** on a notification offers **Send again**. If the phone could not confirm delivery, the first reply may still arrive.
 - An unconfirmed message stays in its original chat; reconnect, reopen it, and tap **Send again**. If the chat confirms that it failed, the text stays in an editable draft; tap **Send** to try again. A retry that confirms failure or cancellation starts a fresh attempt; otherwise the original request is retried and may still arrive. Pressing Stop during the retry prevents a replacement.
 - If a reply still shows as running after it ended elsewhere, refresh the chat.
-- Leaving the watch app ends Live unless **Background Live** is on in the watch's Controls. The call then continues with the display off behind an ongoing notification, and **End Live** on that notification ends it. If you block OpenClaw notifications or the Background Live category on the watch, or dismiss the notification, a call running in the background ends, and Controls shows **Needs notifications** until they are allowed again.
+- **Background Live** requires an ongoing microphone notification.
 
 ## Assistant entrypoints
 
