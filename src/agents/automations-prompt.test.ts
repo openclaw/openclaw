@@ -1,9 +1,16 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { SessionParticipant } from "../config/sessions/session-entry-provenance.js";
 import type { GatewayRequestContext } from "../gateway/server-methods/types.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { prepareAutomationsPrompt, preparePrivateChatAudience } from "./automations-prompt.js";
 import { promptDelta } from "./embedded-agent-runner/session-prompt-delta.js";
+
+vi.mock("../state/user-channel-identity-operations.js", () => ({
+  listCanonicalUserChannelIdentities: async (profileId: string) =>
+    profileId === "ana"
+      ? [{ profileId, identity: { channelId: "synology-chat", accountId: "home", senderId: "5" } }]
+      : [],
+}));
 
 const job = (id: string, createdAtMs: number, extra: Record<string, unknown> = {}) => ({
   id,
@@ -137,4 +144,14 @@ it("resends only the automation that changed", async () => {
     "## Automation: d job [d]\nPurpose: Task of d\n(Placed after ## Automation: c job [c].)",
     "## Automation: b job [b]\n(removed)",
   ]);
+});
+
+it.each([
+  ["home", ["## Automation: ana job [ana]", "Purpose: Task of ana"]],
+  ["office", undefined],
+])("counts a linked chat account only on its own bot account: %s", async (accountId, expected) => {
+  const sender = { type: "observation" as const, pluginId: "synology-chat", accountId, id: "5" };
+  const participants = [profile("ana"), { identity: { ...sender, senderKind: "human" as const } }];
+  const ana = job("ana", 1, { ownerProfileId: "ana" });
+  expect((await listed([ana], { participants }))?.split("\n").slice(2)).toEqual(expected);
 });

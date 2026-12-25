@@ -66,21 +66,24 @@ export async function preparePrivateChatAudience(params: {
   for (const sender of senders) {
     const channel = "pluginId" in sender ? sender.pluginId : undefined;
     const senderId = sender.id.toLowerCase();
+    const accountId =
+      "accountId" in sender
+        ? (sender.accountId ?? DEFAULT_ACCOUNT_ID)
+        : params.account?.channel === channel
+          ? (params.account?.accountId ?? DEFAULT_ACCOUNT_ID)
+          : "";
     const link = links.find(
       ({ identity }) =>
-        identity.channelId === channel && identity.senderId.toLowerCase() === senderId,
+        identity.channelId === channel &&
+        identity.senderId.toLowerCase() === senderId &&
+        (!("accountId" in sender) || identity.accountId === accountId),
     );
     if (
       channel === null ||
       (channel &&
         decideChannelOwnerPrincipal(params.config, {
           channelId: channel,
-          accountId:
-            "accountId" in sender
-              ? (sender.accountId ?? DEFAULT_ACCOUNT_ID)
-              : params.account?.channel === channel
-                ? (params.account.accountId ?? DEFAULT_ACCOUNT_ID)
-                : "",
+          accountId,
           senderId: sender.id,
         }))
     ) {
