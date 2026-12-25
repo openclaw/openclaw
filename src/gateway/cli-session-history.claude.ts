@@ -1,10 +1,9 @@
-// Converts Claude project JSONL into OpenClaw transcript-compatible messages.
 import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import {
-  asFiniteNumber,
+  asNonNegativeFiniteNumber,
   parseDateStringTimestampMs,
 } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -106,10 +105,10 @@ function resolveClaudeCliUsage(raw: ClaudeCliUsage) {
   if (!raw || typeof raw !== "object") {
     return undefined;
   }
-  const input = asFiniteNumber(raw.input_tokens);
-  const output = asFiniteNumber(raw.output_tokens);
-  const cacheRead = asFiniteNumber(raw.cache_read_input_tokens);
-  const cacheWrite = asFiniteNumber(raw.cache_creation_input_tokens);
+  const input = asNonNegativeFiniteNumber(raw.input_tokens);
+  const output = asNonNegativeFiniteNumber(raw.output_tokens);
+  const cacheRead = asNonNegativeFiniteNumber(raw.cache_read_input_tokens);
+  const cacheWrite = asNonNegativeFiniteNumber(raw.cache_creation_input_tokens);
   if (
     input === undefined &&
     output === undefined &&
@@ -121,7 +120,11 @@ function resolveClaudeCliUsage(raw: ClaudeCliUsage) {
   return {
     ...(input !== undefined ? { input } : {}),
     ...(output !== undefined ? { output } : {}),
-    ...(cacheRead !== undefined ? { cacheRead } : {}),
+    // Imported sessions bypass the live CLI recorder. Keep missing telemetry
+    // distinct from a measured miss when history is projected again.
+    ...(cacheRead !== undefined
+      ? { cacheRead }
+      : { cacheTelemetry: { state: "unavailable" as const } }),
     ...(cacheWrite !== undefined ? { cacheWrite } : {}),
   };
 }
@@ -143,12 +146,9 @@ function normalizeClaudeCliContent(
     if (!isRecord(item)) {
       return item;
     }
-    // Import owns decoded payloads; only normalization's top-level edits need a copy.
     const block = { ...item };
     const type = typeof block.type === "string" ? block.type : "";
     if (type === "tool_use") {
-      // Claude stores tool calls as `tool_use` with `input`; OpenClaw history
-      // expects `toolcall` plus `arguments` so replay remains provider-neutral.
       const id = normalizeOptionalString(block.id) ?? "";
       const name = normalizeOptionalString(block.name) ?? "";
       if (id && name) {
@@ -160,7 +160,6 @@ function normalizeClaudeCliContent(
       block.type = "toolcall";
       delete block.input;
     } else if (type === "tool_result") {
-      // Claude omits is_error on successful tool results; history must agree with live activity.
       block.is_error ??= false;
       const toolUseId = resolveToolUseId(block);
       if (!block.name && toolUseId) {
@@ -207,15 +206,11 @@ export function appendCoalescedClaudeCliToolMessage(
   messages.push(message);
 }
 
-// Claude keeps compact summaries and transcript-only rows as visible harness
-// context. isMeta rows are private injections and never reach this projection.
 function isClaudeCliVisibleHarnessContext(entry: ClaudeCliProjectEntry): boolean {
   return entry.isCompactSummary === true || entry.isVisibleInTranscriptOnly === true;
 }
 
 function isClaudeCliInterrupt(entry: ClaudeCliProjectEntry, content: string | unknown[]): boolean {
-  // Native interrupts have one text block and no prompt-origin fields. Human
-  // strings or attributed prompts with the same words must remain user turns.
   if (
     !Array.isArray(content) ||
     content.length !== 1 ||
@@ -239,7 +234,6 @@ function isClaudeCliTaskNotification(
   entry: ClaudeCliProjectEntry,
   content: string | unknown[],
 ): boolean {
-  // Native origin establishes authorship; operator-pasted XML must stay a user turn.
   return (
     isRecord(entry.origin) &&
     entry.origin.kind === "task-notification" &&
@@ -280,8 +274,6 @@ export function resolveClaudeCliPromptTextCandidates(
 }
 
 function resolveClaudeCliInternalSourceTool(text: string): string | undefined {
-  // OpenClaw sends its own turns as synthetic input, which Claude stores as meta rows.
-  // What remains are Claude's own command frames and a resume note sent without a prompt.
   if (stripCliSessionDriftNote(`${text}\n\n`) === "") {
     return "cli_session_resume";
   }
@@ -319,9 +311,6 @@ export function parseClaudeCliHistoryEntry(
   if ((type !== "user" && type !== "assistant") || role !== type) {
     return null;
   }
-  // Claude Code writes assistant-shaped lifecycle rows (aborted turns, harness
-  // errors) with a synthetic model marker. They are not replies: importing them
-  // renders them as assistant answers and feeds them back into resumed sessions.
   if (type === "assistant" && entry.message.model === "<synthetic>") {
     return null;
   }
@@ -344,11 +333,10 @@ export function parseClaudeCliHistoryEntry(
   }
 
   if (type === "user") {
-    // Omit before reseed inspection and indexing: a harness marker must neither
-    // consume a canonical human duplicate nor occupy a visible-history page.
     if (isClaudeCliInterrupt(entry, content)) {
       return null;
     }
+    let recoveredImageTurnKey: string | undefined;
     const reseedState = options.reseedState;
     const promptTextCandidates = resolveClaudeCliPromptTextCandidates(entry, content);
     if (
@@ -359,15 +347,12 @@ export function parseClaudeCliHistoryEntry(
     ) {
       reseedState.inspectedFirstUser = true;
       if (reseedState.receipt) {
-        // The binding is trusted state for this native session. Do not scan
-        // later rows or a repeated user message could be suppressed.
         const candidate = promptTextCandidates.length === 1 ? promptTextCandidates[0] : undefined;
         if (candidate && hashCliReseedPrompt(candidate.text) === reseedState.receipt.promptHash) {
           if (candidate.blockIndex === undefined || !Array.isArray(content)) {
             return null;
           }
-          // The receipt proves only the matching text block is synthetic.
-          // Preserve sibling images or other native content that has no local duplicate proof.
+          recoveredImageTurnKey = readCliImageTurnContext(candidate.text);
           const nextContent = removeContentBlock(content, candidate.blockIndex);
           if (!nextContent) {
             return null;
@@ -403,21 +388,26 @@ export function parseClaudeCliHistoryEntry(
       }
     }
     const candidates = resolveClaudeCliPromptTextCandidates(entry, content);
-    const internalSourceTool =
-      candidates.length === 1 ? resolveClaudeCliInternalSourceTool(candidates[0]!.text) : undefined;
+    const prompt = candidates.length === 1 ? candidates[0] : undefined;
+    const internalSourceTool = prompt ? resolveClaudeCliInternalSourceTool(prompt.text) : undefined;
     const cliImageTurnKey =
-      typeof content === "string" ? readCliImageTurnContext(content) : undefined;
-    if (cliImageTurnKey && typeof content === "string") {
-      content = stripCliImageTurnContext(content, cliImageTurnKey);
+      recoveredImageTurnKey ?? (prompt ? readCliImageTurnContext(prompt.text) : undefined);
+    if (prompt && cliImageTurnKey) {
+      const text = stripCliImageTurnContext(prompt.text, cliImageTurnKey);
+      if (typeof content === "string") {
+        content = text;
+      } else if (prompt.blockIndex !== undefined) {
+        const block = content[prompt.blockIndex];
+        if (isRecord(block)) {
+          block.text = text;
+        }
+      }
     }
-    // Record provenance here, where the native row shape is known, so downstream
-    // display never has to infer operator authorship from message text.
     const sourceTool = isClaudeCliTaskNotification(entry, content)
       ? "claude_cli_task_notification"
       : isClaudeCliVisibleHarnessContext(entry)
         ? "cli_harness_context"
         : internalSourceTool;
-    // Forwarded and host inputs are synthetic meta rows, which never reach this branch.
     const provenance = sourceTool ? { kind: "internal_system", sourceTool } : undefined;
     return attachOpenClawTranscriptMeta(
       {
@@ -439,8 +429,6 @@ export function parseClaudeCliHistoryEntry(
       api: "anthropic-messages",
       provider: CLAUDE_CLI_PROVIDER,
       ...(normalizeOptionalString(entry.message.model) ? { model: entry.message.model } : {}),
-      // Claude records `tool_use`; OpenClaw history uses the provider-neutral
-      // `toolUse`, which the Control UI reads to show narration as commentary.
       ...(normalizeOptionalString(entry.message.stop_reason)
         ? {
             stopReason:
@@ -456,7 +444,6 @@ export function parseClaudeCliHistoryEntry(
 
 export async function resolveClaudeCliSessionFilePathAsync(params: {
   cliSessionId: string;
-  /** Resolved by the caller when this process lacks the Gateway environment (history workers). */
   projectsDir?: string;
 }): Promise<string | undefined> {
   const sessionId = normalizeClaudeCliSessionId(params.cliSessionId);
@@ -471,7 +458,6 @@ export async function resolveClaudeCliSessionFilePathAsync(params: {
     return undefined;
   }
 
-  // Bound filesystem work while preserving the first match in directory order.
   const batchSize = 16;
   for (let offset = 0; offset < projectEntries.length; offset += batchSize) {
     const candidates = await Promise.all(
@@ -502,7 +488,6 @@ export async function resolveClaudeCliSessionFilePathAsync(params: {
   return undefined;
 }
 
-/** Visit accepted native history, using only evidence through the requested fork point. */
 export async function visitClaudeCliProjectEntries(
   filePath: string,
   throughCheckpointId: string | undefined,
@@ -513,7 +498,6 @@ export async function visitClaudeCliProjectEntries(
     return throughCheckpointId === undefined;
   }
   const file = await fs.promises.open(filePath, "r");
-  // Both cursors read the original opened file, even if the CLI replaces its path.
   const openCursor = () => {
     const input = file.createReadStream({
       start: 0,
@@ -537,7 +521,6 @@ export async function visitClaudeCliProjectEntries(
   let lineNumber = 0;
   let bytesSinceYield = 0;
   const draft = bufferClaudeStopHookDraft(visit, async (from, through) => {
-    // A lazy second cursor moves only forward, and decodes only accepted spilled ranges.
     replayCursor ??= openCursor();
     rewind ??= replayCursor.lines[Symbol.asyncIterator]();
     while (rewindLine < through) {
@@ -626,8 +609,6 @@ export async function readClaudeCliFallbackSeed(params: {
         }
 
         if (parsed.type === "system" && parsed.subtype === "compact_boundary") {
-          // Compact boundaries split Claude history into context windows. Keep the
-          // latest summary plus only post-boundary turns for fallback seeding.
           lastSummary = pendingSummary;
           pendingSummary = undefined;
           lastBoundaryFallback = normalizeOptionalString(parsed.content) ?? lastBoundaryFallback;

@@ -4,7 +4,6 @@ import type { PluginRuntime } from "openclaw/plugin-sdk/core";
 const INSTALLATION_NAMESPACE = "discussion-installation";
 const INSTALLATION_KEY = "current";
 
-/** Returns the durable installation namespace used in server-visible ownership refs. */
 export async function getClickClackDiscussionInstallationId(
   runtime: PluginRuntime,
 ): Promise<string> {

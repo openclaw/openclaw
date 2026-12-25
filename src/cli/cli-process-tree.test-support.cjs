@@ -1,4 +1,3 @@
-// Isolated observer: the parent bounds this entire probe, including native reads.
 const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const pid = Number(process.argv[2]);
@@ -19,7 +18,6 @@ function read(file) {
   }
 }
 
-// No argv or environment. Only fixed native thread roles are emitted below.
 const rows = execFileSync("ps", ["-axo", "pid=,ppid=,stat=,wchan="], {
   encoding: "utf8",
   timeout: 500,

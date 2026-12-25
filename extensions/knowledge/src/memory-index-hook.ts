@@ -3,13 +3,13 @@ import { isDeepStrictEqual } from "node:util";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { Check } from "typebox/value";
 import { memoryPrincipal } from "./access.js";
+import { parseKeywordQuery } from "./keyword-query.js";
 import type { MemoryCallerContext } from "./memory-provider-types.js";
 import { SearchInput } from "./retrieval-contract.js";
 import { digest } from "./scan-primitives.js";
 import type { Stores } from "./stores.js";
 
 type SessionAuthority = Extract<MemoryCallerContext["authority"], { kind: "session" }>;
-/** The before_prompt_build context fields the index reads. */
 export type HookContext = {
   agentId?: string;
   sessionKey?: string;
@@ -17,14 +17,9 @@ export type HookContext = {
   sandboxed?: boolean;
   memoryAudience?: SessionAuthority["audience"];
   assertMemoryAudienceCurrent?: () => void;
-  hookInvocation?: Readonly<{ assertActive(): void }>;
+  hookInvocation?: Readonly<{ assertActive(): void; cacheOnly?: boolean; signal?: AbortSignal }>;
 };
 
-/** The index cutoff: the first retained message's timestamp. It is the session's
- * first turn until compaction, then the compaction summary, so the rendered index
- * stays byte-stable between those points. A first turn with no history uses now;
- * its next turn moves the cutoff back to that turn's own message (accepted: a
- * record saved in that gap changes the index once). */
 export function memoryIndexCutoff(messages: readonly unknown[], now: number): number {
   const first = messages.find(
     (m): m is { timestamp: unknown } => typeof m === "object" && m !== null && "timestamp" in m,
@@ -38,13 +33,8 @@ export function memoryIndexCutoff(messages: readonly unknown[], now: number): nu
   return Number.isFinite(at) ? Math.min(at, now) : now;
 }
 
-// Rendered indexes pinned per session incarnation, store binding and cutoff.
-// Edits keep a record's recorded_at, so re-rendering current records could
-// change the system prompt between turns; the pin keeps it byte-stable until
-// compaction or a new session moves the cutoff. Authority is still checked live
-// on every turn before a pinned text is reused. A Gateway restart or plugin
-// reload starts with no pins and re-renders once, including mid-turn when a
-// reload hands a running turn over (accepted: one prefix change per reload).
+class IndexNotPinnedError extends Error {}
+
 const MAX_PINNED_INDEXES = 512;
 const pinnedIndexes = new Map<string, string>();
 
@@ -55,8 +45,7 @@ function pinIndex(key: string, text: string): void {
   }
 }
 
-// Builds the provider-style caller context from the host-resolved hook audience.
-function callerContext(ctx: HookContext): MemoryCallerContext | undefined {
+function callerContext(ctx: HookContext, signal?: AbortSignal): MemoryCallerContext | undefined {
   const audience = ctx.memoryAudience;
   if (!ctx.sessionKey || ctx.sandboxed || !audience) {
     return undefined;
@@ -69,6 +58,7 @@ function callerContext(ctx: HookContext): MemoryCallerContext | undefined {
       sandboxed: false,
       audience,
     },
+    signal,
     assertCurrent() {
       ctx.hookInvocation?.assertActive();
       ctx.assertMemoryAudienceCurrent?.();
@@ -76,38 +66,37 @@ function callerContext(ctx: HookContext): MemoryCallerContext | undefined {
   };
 }
 
-/** Opens the private partition for a session that reads it (the owner's audience,
- * or a conversation the owner granted read access), or undefined for any other
- * session or when the agent has no provisioned store. Shared by the standing
- * index and the recall gate. */
-export async function openPrivatePartition(stores: Stores, ctx: HookContext) {
-  const context = callerContext(ctx);
+export async function openPrivatePartition(
+  stores: Stores,
+  ctx: HookContext,
+  signal = ctx.hookInvocation?.signal,
+) {
+  const context = callerContext(ctx, signal);
   if (!context || !ctx.agentId) {
     return undefined;
   }
-  // Grants live in the registry; the first turn after a restart waits for it.
-  await stores.ensure();
+  const cacheOnly = ctx.hookInvocation?.cacheOnly;
+  if (cacheOnly) {
+    if (!stores.hasCurrentRegistry()) {
+      return undefined;
+    }
+  } else {
+    await stores.ensure(signal);
+  }
   const principal = memoryPrincipal(context, ctx.agentId, false, "default", stores.grantFor);
-  // An ungranted conversation gets nothing. A grant made or revoked mid-session
-  // changes the prompt on the next turn: the owner's change is the invalidation.
   if (!principal().sessionPrivate) {
     return undefined;
   }
-  // Reading never provisions: an agent without a store has nothing to read.
-  const opened = await stores.open(principal, { provision: false });
+  const opened = await stores.open(principal, { provision: false, cacheOnly });
   if (opened.kind !== "ready") {
     return undefined;
   }
-  // A grant revoked while the store opened pins a conversation principal; only
-  // a principal pinned to the private partition may read it here.
   if (opened.access.scope.visibility !== "private") {
     return undefined;
   }
-  return opened;
+  return { ...opened, access: { ...opened.access, signal } };
 }
 
-/** Reads the rendered standing index for a session that reads the private
- * partition, or "" otherwise. Conversation partitions have no standing index. */
 export async function readMemoryIndex(
   stores: Stores,
   ctx: HookContext,
@@ -118,8 +107,6 @@ export async function readMemoryIndex(
     return "";
   }
   const { runtime, access, binding } = opened;
-  // A binding can move to a different physical store (share, then use own), so the
-  // vault identity keys the pin too.
   const key = JSON.stringify([
     ctx.agentId,
     ctx.sessionKey,
@@ -133,16 +120,15 @@ export async function readMemoryIndex(
     access.assertCurrent();
     return pinned;
   }
-  const result = await runtime.enqueue(access.assertCurrent, () =>
-    runtime.client.call("memoryIndex", access, { asOf }),
-  );
+  if (ctx.hookInvocation?.cacheOnly) {
+    throw new IndexNotPinnedError("project memory budget exhausted; no pinned Knowledge index");
+  }
+  const result = await stores.recallRead(runtime.vaultId, "memoryIndex", access, { asOf });
   access.assertCurrent();
   pinIndex(key, result.text);
   return result.text;
 }
 
-/** Appends the standing Knowledge index to private-partition sessions' system prompt.
- * Failures omit the index; they never block the turn. */
 export function registerMemoryIndexHook(api: OpenClawPluginApi, stores: Stores): void {
   api.on(
     "before_prompt_build",
@@ -156,6 +142,7 @@ export function registerMemoryIndexHook(api: OpenClawPluginApi, stores: Stores):
         ctx.sandboxed ||
         !ctx.workspaceMemoryPath ||
         !Check(SearchInput.properties.query, query) ||
+        !parseKeywordQuery(query) ||
         !authority?.routeForPluginTool?.("knowledge", "knowledge_grep")
       ) {
         return undefined;
@@ -173,17 +160,14 @@ export function registerMemoryIndexHook(api: OpenClawPluginApi, stores: Stores):
         return undefined;
       }
       const { runtime, access } = opened;
-      const found = await runtime.enqueue(access.assertCurrent, () =>
-        runtime.client.call("search", access, {
-          query,
-          kind: "claim",
-          mode: "any",
-          timeField: "recorded_at",
-          since: file.mtime.toISOString(),
-          limit: 2,
-        }),
-      );
-      // A quoted passage may be supplied task material or the subject of factual recall.
+      const found = await stores.recallRead(runtime.vaultId, "search", access, {
+        query,
+        kind: "claim",
+        mode: "any",
+        timeField: "recorded_at",
+        since: file.mtime.toISOString(),
+        limit: 2,
+      });
       const passages = query.match(/"[^"]+"|“[^”]+”|«[^»]+»|‘[^’]+’|'[^']+'/gu) ?? [];
       const supplied = new Set(passages.map((passage) => digest(passage.slice(1, -1).trim())));
       const quotesSavedPassage = found.hits.some((hit) =>
@@ -242,19 +226,26 @@ export function registerMemoryIndexHook(api: OpenClawPluginApi, stores: Stores):
         appendContext: `${intro} both records ${ids.join(" and ")} before answering. ${read} ${compare} Compare the dates and changes described in the original sources. Use the saved correction when it updates the same fact in MEMORY.md. Use the workspace fact when the record concerns another subject or describes an earlier state the note explicitly replaces. Read existing claims without saving them again.`,
       };
     },
-    { requiresToolAuthority: "after-prefilter" },
+    { requiresToolAuthority: "after-prefilter", timeoutMs: 1_000, registrationId: "claim-search" },
   );
-  api.on("before_prompt_build", async (event, ctx) => {
-    try {
-      const text = await readMemoryIndex(
-        stores,
-        ctx,
-        memoryIndexCutoff(event.messages, Date.now()),
-      );
-      return text ? { appendSystemContext: text } : undefined;
-    } catch (error) {
-      api.logger?.debug?.(`knowledge index omitted: ${String(error)}`);
-      return undefined;
-    }
-  });
+  api.on(
+    "before_prompt_build",
+    async (event, ctx) => {
+      try {
+        const text = await readMemoryIndex(
+          stores,
+          ctx,
+          memoryIndexCutoff(event.messages, Date.now()),
+        );
+        return text ? { appendSystemContext: text } : undefined;
+      } catch (error) {
+        if (ctx.hookInvocation?.cacheOnly && !(error instanceof IndexNotPinnedError)) {
+          throw error;
+        }
+        api.logger?.debug?.(`knowledge index omitted: ${String(error)}`);
+        return undefined;
+      }
+    },
+    { timeoutMs: 1_000, registrationId: "standing-memory-index" },
+  );
 }

@@ -51,16 +51,16 @@ function mount(
     button.click();
     flush();
   };
-  const describe = (value: string) => {
+  const startGeneration = (value: string) => {
     click("Generate");
     const input = view.container.querySelector("textarea")!;
     input.value = value;
     input.dispatchEvent(new Event("input", { bubbles: true }));
     flush();
+    click("Generate");
   };
   if (prompt !== null) {
-    describe(prompt);
-    click("Generate");
+    startGeneration(prompt);
   }
   const finish = async () => {
     pending.resolve(generated);
@@ -68,7 +68,7 @@ function mount(
     await Promise.resolve();
     flush();
   };
-  return { ...view, props, click, text, query, finish, describe };
+  return { ...view, props, click, text, query, finish, startGeneration };
 }
 
 it("offers bundled character presets without a Lobsterdex collection", () => {
@@ -211,12 +211,10 @@ it.each(["success", "failure"] as const)(
     const replacement = { ...generated, name: "New garden keeper" };
     const generate = vi.fn().mockReturnValueOnce(retired.promise).mockResolvedValue(replacement);
     const view = mount(null, undefined, generate);
-    view.describe("Old explorer");
-    view.click("Generate");
+    view.startGeneration("Old explorer");
     view.click("Blobster");
-    view.describe("New gardener");
-    view.click("Generate");
-    await waitForFast(() => expect(view.container.textContent).toContain(replacement.name));
+    view.startGeneration("New gardener");
+    await waitForFast(() => expect(view.text()).toContain(replacement.name));
     if (outcome === "success") {
       retired.resolve(generated);
     } else {
@@ -225,8 +223,8 @@ it.each(["success", "failure"] as const)(
     await retired.promise.catch(() => undefined);
     await Promise.resolve();
     flush();
-    expect(view.container.textContent).toContain(replacement.name);
-    expect(view.container.querySelector('[role="alert"]')).toBeNull();
+    expect(view.text()).toContain(replacement.name);
+    expect(view.query('[role="alert"]')).toBeNull();
     expect(notify).not.toHaveBeenCalled();
     expect(view.props.onSelect).not.toHaveBeenCalled();
     view.click("Use avatar");
@@ -248,21 +246,20 @@ it("prepares a confirmed preset without publishing a retired preparation", async
     flush();
   };
   selectPreset();
-  expect(view.container.querySelector('[role="status"]')).not.toBeNull();
+  expect(view.query('[role="status"]')).not.toBeNull();
   expect(view.props.onSelect).not.toHaveBeenCalled();
   prepared.resolve(document.createElement("img"));
   await waitForFast(() => expect(view.props.onSelect).toHaveBeenCalledExactlyOnceWith(avatar));
   selectPreset();
-  view.describe("A gardener");
-  view.click("Generate");
+  view.startGeneration("A gardener");
   await view.finish();
-  await waitForFast(() => expect(view.container.textContent).toContain("Use avatar"));
+  await waitForFast(() => expect(view.text()).toContain("Use avatar"));
   retired.resolve(document.createElement("img"));
   await retired.promise;
   await Promise.resolve();
   flush();
   expect(view.props.onSelect).toHaveBeenCalledTimes(1);
-  expect(view.container.textContent).toContain(generated.name);
+  expect(view.text()).toContain(generated.name);
 });
 
 it("clears a failed preparation while a retry is pending and keeps its controls", async () => {
@@ -272,20 +269,17 @@ it("clears a failed preparation while a retry is pending and keeps its controls"
     .mockRejectedValueOnce(new Error("Synthetic failure."))
     .mockReturnValue(retry.promise);
   const view = mount(null, undefined, generate);
-  view.describe("A gardener");
-  view.click("Generate");
+  view.startGeneration("A gardener");
   await waitForFast(() =>
-    expect(view.container.querySelector('[role="alert"]')?.textContent).toContain(
-      "Synthetic failure",
-    ),
+    expect(view.query('[role="alert"]')?.textContent).toContain("Synthetic failure"),
   );
-  const prompt = view.container.querySelector("textarea");
+  const prompt = view.query("textarea");
   view.click("Generate");
-  expect(view.container.querySelector('[role="alert"]')).toBeNull();
-  expect(view.container.querySelector("textarea")).toBe(prompt);
-  expect(view.container.textContent).toContain("Generating…");
+  expect(view.query('[role="alert"]')).toBeNull();
+  expect(view.query("textarea")).toBe(prompt);
+  expect(view.text()).toContain("Generating…");
   retry.resolve(generated);
-  await waitForFast(() => expect(view.container.textContent).toContain("Use avatar"));
-  expect(view.container.querySelector('[role="alert"]')).toBeNull();
-  expect(view.container.querySelector("textarea")).toBe(prompt);
+  await waitForFast(() => expect(view.text()).toContain("Use avatar"));
+  expect(view.query('[role="alert"]')).toBeNull();
+  expect(view.query("textarea")).toBe(prompt);
 });

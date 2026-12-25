@@ -58,22 +58,12 @@ import { matchBrowserUrlPattern } from "./url-pattern.js";
 
 const DEFAULT_UPLOAD_MIME_TYPE = "application/octet-stream";
 const PLAYWRIGHT_FILE_PAYLOAD_SIZE_LIMIT_BYTES = 50 * 1024 * 1024;
-/**
- * Aggregate upload size below which the byte-payload branch is known to fit a
- * single extension-relay WebSocket message. Playwright delivers file payloads to
- * CDP-attached browsers as base64 inside an evaluate command, so the relay-safe
- * bound is three quarters of the relay's message cap, minus headroom for JSON
- * framing. Extension uploads at or above this bound take the local path handoff
- * so a file that the relay could not carry as bytes still uploads for extensions
- * with local file access.
- */
 const PLAYWRIGHT_RELAY_SAFE_PAYLOAD_SIZE_BYTES =
   Math.floor((EXTENSION_RELAY_MAX_PAYLOAD_BYTES * 3) / 4) - 1024 * 1024;
 
 async function toPlaywrightFilePayloads(paths: string[], fallbackOnPayloadLimit: boolean) {
   const stats = await Promise.all(paths.map(async (filePath) => await fs.stat(filePath)));
   const totalSize = stats.reduce((size, stat) => size + stat.size, 0);
-  // Local extension handoff avoids a base64 payload larger than the relay accepts.
   if (fallbackOnPayloadLimit && totalSize >= PLAYWRIGHT_RELAY_SAFE_PAYLOAD_SIZE_BYTES) {
     return paths;
   }
@@ -158,8 +148,6 @@ export async function waitForViaPlaywright(
     }
     const urlPattern = opts.url;
     if (urlPattern) {
-      // A string would reach Playwright's backtracking glob RegExp, which runs
-      // on this event loop against a URL the page chooses.
       await waitFor(
         page.waitForURL(
           (url) => matchBrowserUrlPattern(urlPattern, url.href, { playwright: true }),
@@ -178,8 +166,6 @@ export async function waitForViaPlaywright(
         }
         throwIfInteractionAborted(opts.signal);
       }
-      // Passing the live document handle makes Playwright fail instead of
-      // recreating this predicate in a replacement execution context.
       const documentHandle = await page.evaluateHandle(() => globalThis.document);
       try {
         const assertion = assertInteractionCurrent(opts);
@@ -205,11 +191,6 @@ export async function waitForViaPlaywright(
     }
   };
 
-  // Playwright exposes no per-wait cancellation; retiring the shared
-  // connection would disrupt sibling tabs. Only executable waits need the
-  // request guard, which must own the full sequence before their predicate.
-  // `fn` shares the explicit evaluateEnabled trust contract with evaluate;
-  // this guard owns navigation during the action, not jobs trusted JS schedules later.
   if (!fn) {
     await runWaitSequence(waitForStep);
     return;
@@ -222,7 +203,6 @@ type ScreenshotOptions = CurrentDocumentPolicy & {
   type?: "png" | "jpeg";
   timeoutMs?: number;
   signal?: AbortSignal;
-  /** Effective launch mode recorded on the owned Chrome process, when known. */
   headless?: boolean;
 };
 
@@ -286,9 +266,6 @@ async function capturePageScreenshot(
   if (locator && opts.fullPage) {
     throw new Error("fullPage is not supported for element screenshots");
   }
-  // Background tabs never produce a frame, so the native capture would never settle
-  // and keep this page's transition queue busy. Headless Chrome activates the tab, as
-  // the raw CDP path does; headed Chrome uses renderHiddenTab below without changing focus.
   if (opts.headless !== false) {
     await page.bringToFront().catch(() => {});
   }
@@ -299,13 +276,9 @@ async function capturePageScreenshot(
     timeout: opts.timeoutMs ?? DEFAULT_BROWSER_SCREENSHOT_TIMEOUT_MS,
     signal: opts.signal,
   };
-  // Resolve a fixed handle with a bounded wait: an unbounded Locator screenshot
-  // could keep retrying a missing selector after the caller has already timed out.
   const element = await locator?.elementHandle({ timeout: preparation.timeout });
   try {
     return await withPageDocumentRead(page, opts, async () => {
-      // A DevTools screencast makes Chromium render the hidden tab for this capture
-      // without activating it, so the user's visible tab and focus never change.
       const stopRendering = opts.headless === false ? await renderHiddenTab(page) : undefined;
       try {
         await element?.scrollIntoViewIfNeeded(preparation);
@@ -315,8 +288,6 @@ async function capturePageScreenshot(
             locator || opts.fullPage
               ? undefined
               : readScreenshotViewport(await page.evaluate(SCREENSHOT_VIEWPORT_EXPRESSION));
-          // The outer deadline owns cancellation. Playwright's timeout rejects
-          // before native capture/restoration finishes, releasing the queue too early.
           return {
             ...(viewport && { viewport }),
             buffer: await (element
@@ -358,8 +329,6 @@ async function capturePageScreenshot(
           (clip.width > owner.viewport.width || clip.height > owner.viewport.height),
         );
         opts.signal?.throwIfAborted();
-        // Chromium restores the capturing session's metrics. A new session or
-        // Playwright's own session would replace this device owner's DPR and screen.
         const result = await owner.session.send("Page.captureScreenshot", {
           format: type,
           clip,
@@ -373,8 +342,6 @@ async function capturePageScreenshot(
       } finally {
         try {
           if (emulation?.touch) {
-            // Full-page and oversized element captures can reset touch emulation.
-            // Both screenshot backends restore the value set by this page's owner.
             await emulation.touch.session.send("Emulation.setTouchEmulationEnabled", {
               enabled: emulation.touch.enabled,
             });
@@ -448,8 +415,6 @@ async function screenshotWithLabelsOnPage(page: Page, opts: LabeledScreenshotOpt
       ? "element"
       : "viewport";
 
-  // DOM boxes use the visual viewport, including pan during mobile zoom.
-  // Mixing the layout viewport here can produce negative element clips.
   const view = await page.evaluate(
     (viewportWidth) => ({
       x: window.visualViewport!.pageLeft,
@@ -481,7 +446,6 @@ async function screenshotWithLabelsOnPage(page: Page, opts: LabeledScreenshotOpt
         }`,
       );
     }
-    // Convert viewport-space bbox to document space.
     elementRect = {
       x: box.x + view.x,
       y: box.y + view.y,
@@ -500,7 +464,6 @@ async function screenshotWithLabelsOnPage(page: Page, opts: LabeledScreenshotOpt
       continue;
     }
     const target = refLocator(page, ref);
-    // Full-page tail refs cannot contribute annotations after the label budget fills.
     if (space === "fullpage" && inputs.length >= ANNOTATION_MAX_LABELS_DEFAULT) {
       skippedRefs += 1;
       continue;
@@ -540,8 +503,6 @@ async function screenshotWithLabelsOnPage(page: Page, opts: LabeledScreenshotOpt
       );
     }
     const capture = await capturePageScreenshot(page, opts, locator);
-    // Native viewport captures include classic scrollbars and use page scale;
-    // the visual viewport still owns element positioning and visibility.
     const clip =
       capture.clip ??
       (space === "viewport"
@@ -557,13 +518,8 @@ async function screenshotWithLabelsOnPage(page: Page, opts: LabeledScreenshotOpt
     if (!image) {
       throw new Error("Cannot determine screenshot dimensions for label annotations");
     }
-    // Attached Playwright sessions can capture at a different density from
-    // window.devicePixelRatio. The actual image and clip own this transform.
     const scale = image.width / clip.width;
     return {
-      // `labels` reports overlay boxes actually drawn on the captured image
-      // (in-viewport, within budget); off-viewport refs are surfaced via
-      // `annotations` but not drawn, and are reflected in `skipped`.
       buffer: capture.buffer,
       ...(capture.viewport && { viewport: capture.viewport }),
       labels: plan.overlayItems.length,

@@ -25,6 +25,11 @@ type ChatSessionSnapshotRequestResult =
   | (ChatHistoryDeltaResult & { sessionInfo: GatewaySessionRow })
   | ChatHistoryResetResult;
 
+export type PrefetchedChatHistory = Exclude<
+  ChatSessionSnapshotRequestResult,
+  ChatHistoryResetResult
+>;
+
 async function requestChatSessionSnapshot(
   client: GatewayBrowserClient,
   sessionKey: string,
@@ -91,6 +96,7 @@ export async function prefetchSessionHistory({
   isTargetCurrent,
   stillIntended,
   isOpen,
+  adoptOpened,
   noteAttempt,
 }: {
   client: GatewayBrowserClient;
@@ -104,26 +110,36 @@ export async function prefetchSessionHistory({
   isTargetCurrent: () => boolean;
   stillIntended: () => boolean;
   isOpen: () => boolean;
+  adoptOpened: (history: PrefetchedChatHistory, cursor?: string) => void;
   noteAttempt: () => void;
 }) {
-  // Hydration and cursor removal are synchronous owned writes. Renew
-  // only after checking the previous claim, before another await.
   let ownsCache = store.captureReadScope(snapshotKey);
   const isCurrent = () => !signal.aborted && isTargetCurrent() && ownsCache.isCurrent();
-  // Every network request re-reads readiness: a presented pane can start
-  // loading during the persisted snapshot read or between history pages.
-  const mayRequest = () => isCurrent() && stillIntended();
+  const mayRequest = () => isCurrent() && stillIntended() && !isOpen();
+  // An opened pane owns this cache entry, so it receives the reply instead.
+  const handOff = (
+    history: ChatSessionSnapshotRequestResult,
+    cursor: string | undefined,
+  ): boolean => {
+    if (!isOpen()) {
+      return false;
+    }
+    if (!signal.aborted && isTargetCurrent() && history.kind !== "reset") {
+      adoptOpened(history, cursor);
+    }
+    return true;
+  };
   const target = { sessionKey };
   const readSnapshot = () => readChatSessionSnapshot(cache, snapshotHost, target);
   const cacheSnapshot = (value: ChatSessionSnapshot) =>
     cacheChatSessionSnapshot(cache, snapshotHost, target, value);
   try {
-    if (!mayRequest() || isOpen()) {
+    if (!mayRequest()) {
       return;
     }
     let existing = readSnapshot();
     if (!existing && store.readSavedAt(snapshotKey) !== null) {
-      existing = await store.read(snapshotKey);
+      existing = await store.warm(snapshotKey);
       if (!mayRequest()) {
         return;
       }
@@ -133,8 +149,6 @@ export async function prefetchSessionHistory({
         ownsCache = store.captureReadScope(snapshotKey);
       }
     }
-    // The cooldown counts network attempts; a candidate yielded before its
-    // request stays eligible for the cycle after the presented transcript commits.
     noteAttempt();
     let result = await requestChatSessionSnapshot(
       client,
@@ -144,7 +158,7 @@ export async function prefetchSessionHistory({
       existing?.deltaCursor,
       signal,
     );
-    if (!isCurrent()) {
+    if (handOff(result, existing?.deltaCursor) || !isCurrent()) {
       return;
     }
     if (result.kind === "reset") {
@@ -166,12 +180,9 @@ export async function prefetchSessionHistory({
         undefined,
         signal,
       );
-      if (!isCurrent()) {
+      if (handOff(result, undefined) || !isCurrent()) {
         return;
       }
-    }
-    if (isOpen()) {
-      return;
     }
     let cached: ChatSessionSnapshot;
     if (result.kind === "delta") {
@@ -188,8 +199,6 @@ export async function prefetchSessionHistory({
       }
       cached = {
         ...updated,
-        // Prefetch does not own transient run replay. Keep the prior cursor
-        // so the opening pane can consume the same authoritative snapshot.
         ...(result.inFlightRun ? {} : { deltaCursor: result.deltaCursor }),
         ...(Object.hasOwn(result.sessionInfo, "activeLeafEntryId")
           ? { displayedLeafEntryId: result.sessionInfo.activeLeafEntryId?.trim() || null }

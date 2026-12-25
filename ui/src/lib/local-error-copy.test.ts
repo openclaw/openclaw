@@ -1,15 +1,13 @@
 // @vitest-environment jsdom
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { formatBrowserWebSocketConstructorError } from "../api/gateway-browser-socket.ts";
 import { createNativeGatewayConnectAuth } from "../app/native-gateway-auth.ts";
 import { subscribeToWebPush } from "../app/web-push.runtime.ts";
 import { i18n } from "../i18n/lib/translate.ts";
+import { useMockCleanup } from "../test-helpers/mock-cleanup.ts";
 import { formatMissingOperatorReadScopeMessage } from "./gateway-errors.ts";
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+useMockCleanup({ unstubGlobals: true });
 
 it("localizes permission copy and its feature label", async () => {
   const translate = vi

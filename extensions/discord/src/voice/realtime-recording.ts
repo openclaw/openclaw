@@ -10,7 +10,6 @@ type Capture = DiscordVoiceTranscriptCapture | undefined;
 const MAX_REALTIME_RECORDING_BYTES = 1024 * 1024;
 const MAX_REALTIME_RECORDING_FINALS = 1_000;
 
-/** One native input owns its submitted receipts and every batch job before it seals. */
 export class DiscordRealtimeRecordingInput {
   initialReceipt: DiscordVoiceAudioReceipt | undefined;
   capture: Capture;
@@ -78,7 +77,6 @@ export class DiscordRealtimeRecordingInput {
   }
 }
 
-/** Realtime text is usable only when the whole provider generation has one recording owner. */
 export class DiscordRealtimeRecording {
   private readonly inputs = new Set<DiscordRealtimeRecordingInput>();
   private capture: Capture;
@@ -165,7 +163,6 @@ export class DiscordRealtimeRecording {
     if (this.finishCompletion) {
       return this.finishCompletion.promise;
     }
-    // Only an active publication has passed the whole-generation recording eligibility gate.
     if (!this.publishing) {
       this.close();
       return;

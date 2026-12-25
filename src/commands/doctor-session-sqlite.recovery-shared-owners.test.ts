@@ -150,7 +150,6 @@ describe("runDoctorSessionSqlite", () => {
       let disappeared = false;
       const imported = await importAtCommittedOwner({ cfg, env }, lastOwner, () => {
         if (!disappeared) {
-          // Both owners committed the source; lose recovery input before archival.
           fs.unlinkSync(lostPath);
           disappeared = true;
         }
@@ -286,7 +285,6 @@ describe("runDoctorSessionSqlite", () => {
         containsObjects(report.targets[0]?.issues, { code: "transcript_archive_deferred" });
       }
       expect(report.targets[0]?.archivedUnreferencedJsonlFiles).toEqual([]);
-      // Keep the whole retained index usable; a direct retry must not orphan an earlier archive.
       if (coverage !== "distinct") {
         expect(fs.existsSync(siblingSource)).toBe(true);
       }
@@ -333,7 +331,6 @@ describe("runDoctorSessionSqlite", () => {
       for (const move of importedMoves(manifest, independent.storePath)) {
         expectOutcome(cleanup, move.archivePath, "removed");
       }
-      // Recovery and retry must remain usable with the failed owner's original index and bytes.
       await run({ cfg, env }, "restore");
       expectFiles(original, transcriptPath);
       expect(indexes.every((index) => fs.existsSync(index))).toBe(true);

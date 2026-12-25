@@ -1,20 +1,30 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
   getAdmittedRunDelegatedAuthority,
   prepareSystemAgentRunAdmission,
 } from "../agents/admitted-run-context.js";
 import { isAgentToolExecutionAvailable } from "../agents/agent-tool-availability.js";
+import { buildCliMcpGrantContext } from "../agents/cli-runner/mcp-grant-context.js";
+import type { RunCliAgentParams } from "../agents/cli-runner/types.js";
+import { createAdmittedHostCapabilityTestFixture } from "../agents/harness/host-capability.test-support.js";
+import { removeSpillFiles } from "../agents/sessions/tools/private-temp-file.js";
+import { resolveSpawnRequesterConversationTarget } from "../agents/spawn-requester-origin.js";
+import { createAgentToolsSandboxContext } from "../agents/test-helpers/agent-tools-sandbox-context.js";
+import { createHostSandboxFsBridge } from "../agents/test-helpers/host-sandbox-fs-bridge.js";
 import {
   getGatewayToolCallerIdentity,
   wrapToolWithGatewayCallerIdentity,
 } from "../agents/tools/gateway-caller-context.js";
 import * as gatewayTools from "../agents/tools/gateway.js";
+import * as inProcessGateway from "../agents/tools/in-process-gateway.js";
+import * as spawnTools from "../agents/tools/sessions-spawn-tool.js";
 import { setRuntimeConfigSnapshot } from "../config/io.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -45,9 +55,13 @@ import {
 import { registerGatewayToolFinalEffectTests } from "./tool-resolution.effects.test-support.js";
 import { resolveGatewayScopedTools } from "./tool-resolution.js";
 
-async function resolveTools(
-  overrides: Partial<Parameters<typeof resolveGatewayScopedTools>[0]> = {},
-) {
+const { guardedFetch } = vi.hoisted(() => ({ guardedFetch: vi.fn() }));
+vi.mock("../agents/tools/web-guarded-fetch.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/tools/web-guarded-fetch.js")>()),
+  fetchWithWebToolsNetworkGuard: guardedFetch,
+}));
+
+async function resolveTools(overrides: Partial<Parameters<typeof resolveGatewayScopedTools>[0]>) {
   return await resolveGatewayScopedTools({
     cfg: {},
     sessionKey: "agent:main:main",
@@ -76,7 +90,6 @@ it.each([
   });
   const askUser = result.tools.find((tool) => tool.name === "ask_user");
   if (expected === "absent") {
-    // Config policy still removes it; only per-turn facts keep a session's listing.
     expect(askUser).toBeUndefined();
     return;
   }
@@ -86,6 +99,47 @@ it.each([
     const refused = await askUser.execute("whatsapp-question", { question: "Which one?" });
     expect(JSON.stringify(refused.content)).toContain("Ask the question in your reply instead.");
   }
+});
+
+it("forwards CLI MCP progressCardVisibleInChat=false into the loopback progress_card tool", async () => {
+  vi.spyOn(inProcessGateway, "callInProcessGatewayTool").mockResolvedValueOnce({
+    card: {
+      sessionKey: "agent:main:main",
+      markdown: "Building",
+      steps: [{ step: "Run tests", status: "in_progress" }],
+      revision: 1,
+      updatedAt: 1,
+    },
+  });
+  const grant = buildCliMcpGrantContext({
+    run: {
+      sessionKey: "agent:main:main",
+      workspaceDir: "/workspace",
+      messageProvider: "whatsapp",
+      progressCardVisibleInChat: false,
+      senderIsOwner: true,
+    } as RunCliAgentParams,
+    config: {},
+    requireExplicitMessageTarget: false,
+    agentId: "main",
+    modelProvider: "anthropic",
+    modelId: "claude-opus-4-6",
+  });
+  const result = await resolveMcpLoopbackScopedTools({
+    cfg: {
+      plugins: { enabled: false },
+      tools: { allow: ["progress_card"] },
+    },
+    context: grant,
+  });
+  const progressCard = result.tools.find((tool) => tool.name === "progress_card");
+  assert(progressCard);
+  const receipt = await progressCard.execute("cli-whatsapp-card", {
+    markdown: "Building",
+    plan: [{ step: "Run tests", status: "in_progress" }],
+  });
+  expect(receipt.details).toMatchObject({ visibleInChat: false });
+  expect(JSON.stringify(receipt.content)).toContain("not visible in this chat surface");
 });
 
 it("retains a computer execution across MCP catalog rebuilds and releases it with its run", async () => {
@@ -174,7 +228,6 @@ it("retains a computer execution across MCP catalog rebuilds and releases it wit
       } else {
         throw new Error(`Unexpected Gateway method: ${method}`);
       }
-      // The fixture implements the generic Gateway wire response boundary.
       return response as T;
     });
   const expectOrdinaryActions = (parameters: unknown) => {
@@ -234,6 +287,20 @@ it("retains a computer execution across MCP catalog rebuilds and releases it wit
     await commands.get("screen.snapshot")?.onDisconnect?.();
     transport.mockRestore();
   }
+});
+
+it("keeps the parent room when spawning from a threaded CLI turn", async () => {
+  using spawn = vi.spyOn(spawnTools, "createSessionsSpawnTool");
+  await resolveTools({
+    messageProvider: "matrix",
+    currentConversationOrigin: "run-bound-grant",
+    currentChannelId: "!room:example.org",
+    currentThreadTs: "t-123",
+  });
+  expect(resolveSpawnRequesterConversationTarget(spawn.mock.calls[0]?.[0] ?? {})).toEqual({
+    to: "!room:example.org",
+    threadId: "t-123",
+  });
 });
 
 it("adds the message tool for Telegram room delivery", async () => {
@@ -401,7 +468,46 @@ it("applies sandbox tool denies to sandboxed loopback turns", async () => {
   expect(names).toContain("sessions_history");
 });
 
-// The Gateway runs a CLI chat's OpenClaw tools, so the session's mode bounds an owner's turn too.
+it("keeps mediated filesystem tools on the prepared sandbox bridge", async () => {
+  const host = tempDirs.make("openclaw-mediated-host-");
+  const root = tempDirs.make("openclaw-mediated-sandbox-");
+  const outside = path.join(host, "outside.txt");
+  await fs.writeFile(outside, "host-only-secret");
+  await fs.writeFile(path.join(root, "inside.txt"), "sandbox-content");
+  const cfg: OpenClawConfig = {
+    plugins: { enabled: false },
+    agents: { defaults: { sandbox: { mode: "all" } } },
+    tools: { profile: "coding" },
+  };
+  const scope = {
+    cfg,
+    context: { sessionKey: "agent:main:contained", workspaceDir: host, senderIsOwner: true },
+    defaultMediatedToolNames: ["read", "write", "ls"],
+  };
+  expect(toolNames(await resolveMcpLoopbackScopedTools(scope))).not.toContain("read");
+  const preparedSandbox = createAgentToolsSandboxContext({
+    workspaceDir: root,
+    fsBridge: createHostSandboxFsBridge(root),
+  });
+  const projected = await resolveMcpLoopbackScopedTools({ ...scope, preparedSandbox });
+  const granted = await resolveMcpLoopbackScopedTools({
+    ...scope,
+    preparedSandbox,
+    context: { ...scope.context, toolsAllow: toolNames(projected) },
+  });
+  const read = granted.tools.find((tool) => tool.name === "read");
+  const write = granted.tools.find((tool) => tool.name === "write");
+  assert(read);
+  assert(write);
+  expect(JSON.stringify(await read.execute("inside", { path: "inside.txt" }))).toContain(
+    "sandbox-content",
+  );
+  await expect(read.execute("outside", { path: outside })).rejects.toThrow();
+  await write.execute("allowed-write", { path: "created.txt", content: "allowed" });
+  expect(await fs.readFile(path.join(root, "created.txt"), "utf8")).toBe("allowed");
+  await expect(fs.stat(path.join(host, "created.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+});
+
 it("bounds an owner's loopback file tools to the session root of a mode-set session", async () => {
   const root = tempDirs.make("openclaw-mode-root-");
   const outside = path.join(tempDirs.make("openclaw-mode-out-"), "x.txt");
@@ -428,3 +534,111 @@ it("bounds an owner's loopback file tools to the session root of a mode-set sess
 });
 
 registerGatewayToolFinalEffectTests();
+
+it.runIf(process.platform !== "win32").each(["loopback", "harness"])(
+  "recovers a native session's exec output through its rebuilt %s read tool",
+  async (surface) => {
+    const root = tempDirs.make("openclaw-loopback-output-");
+    const sessionId = randomUUID();
+    const context = {
+      sessionKey: "agent:main:" + sessionId,
+      sessionId,
+      workspaceDir: root,
+      senderIsOwner: true,
+    };
+    const cfg: OpenClawConfig = {
+      plugins: { enabled: false },
+      tools: {
+        fs: { workspaceOnly: true },
+        exec: { host: "gateway", security: "full", ask: "off" },
+      },
+    };
+    const resolve = async (session = context) => {
+      if (surface === "harness") {
+        const host = await createAdmittedHostCapabilityTestFixture({
+          ...session,
+          agentId: "main",
+          runId: randomUUID(),
+          config: cfg,
+        });
+        onTestFinished(() => {
+          host.closeHost();
+          host.closeAdmission();
+        });
+        return {
+          tools: await host.hostCapabilities.createToolSurfaceAsync!({
+            ...session,
+            agentId: "main",
+            config: cfg,
+          }),
+        };
+      }
+      return resolveMcpLoopbackScopedTools({
+        cfg,
+        context: session,
+        defaultMediatedToolNames: ["exec", "read", "write"],
+      });
+    };
+    onTestFinished(() => removeSpillFiles({ agentId: "main", sessionId }));
+    const exec = (await resolve()).tools.find((tool) => tool.name === "exec");
+    assert(exec);
+    const output = await exec.execute("large-output", {
+      command: "seq 1 50000",
+      yieldMs: 10000,
+    });
+    const text = output.content
+      .flatMap((block) => (block.type === "text" ? [block.text] : []))
+      .join("\n");
+    const file = /Full output: (\S+)/.exec(text)?.[1];
+    assert(file, "large exec output advertises its full output file");
+    onTestFinished(() => fs.rm(file, { force: true }));
+    const tools = (await resolve()).tools;
+    const read = tools.find((tool) => tool.name === "read");
+    const write = tools.find((tool) => tool.name === "write");
+    assert(read);
+    assert(write);
+    const page = await read.execute("recover-output", { path: file, offset: 25000, limit: 2 });
+    expect(JSON.stringify(page.content)).toContain("25000\\n25001");
+    const peer = (
+      await resolve({ ...context, sessionKey: "agent:main:other", sessionId: randomUUID() })
+    ).tools.find((tool) => tool.name === "read");
+    assert(peer);
+    await expect(peer.execute("other-session", { path: file })).rejects.toThrow(/escapes/);
+    await expect(
+      write.execute("mutate-output", { path: file, content: "changed" }),
+    ).rejects.toThrow(/escapes/);
+  },
+);
+
+it.runIf(process.platform !== "win32")(
+  "recovers a native session's web_fetch output through its loopback read tool",
+  async () => {
+    const root = tempDirs.make("openclaw-loopback-fetch-");
+    const sessionId = randomUUID();
+    onTestFinished(() => removeSpillFiles({ agentId: "main", sessionId }));
+    guardedFetch.mockImplementation(async () => ({
+      response: new Response(`${"fetched line\n".repeat(2_000)}FETCH_TAIL\n`, {
+        headers: { "content-type": "text/plain" },
+      }),
+      finalUrl: "https://example.com/large",
+      release: async () => {},
+    }));
+    const { tools } = await resolveMcpLoopbackScopedTools({
+      cfg: {
+        plugins: { enabled: false },
+        tools: { fs: { workspaceOnly: true }, web: { fetch: { maxChars: 1_000 } } },
+      },
+      context: { sessionKey: `agent:main:${sessionId}`, sessionId, workspaceDir: root },
+      defaultMediatedToolNames: ["read"],
+    });
+    const fetched = await tools
+      .find((tool) => tool.name === "web_fetch")!
+      .execute("fetch", { url: "https://example.com/large" });
+    const file = (fetched.details as { spill?: { path: string } }).spill?.path;
+    assert(file);
+    const page = await tools
+      .find((tool) => tool.name === "read")!
+      .execute("read", { path: file, offset: 1_990, limit: 50 });
+    expect(JSON.stringify(page.content)).toContain("FETCH_TAIL");
+  },
+);

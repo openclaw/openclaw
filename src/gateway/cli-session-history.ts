@@ -1,7 +1,8 @@
+import { createHash } from "node:crypto";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
-// Claude's native transcript augments display history, never canonical model context.
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { readClaudeReplyContent } from "../agents/cli-output-claude-content.js";
 import type {
   ChatHistoryPage,
   ChatHistoryPageParams,
@@ -21,7 +22,10 @@ import {
   isPreSessionStartAssistantMessage,
 } from "./chat-display-projection.history.js";
 import { MemoryCliSessionHistoryIndex } from "./cli-session-history-index-memory.js";
-import type { CliHistoryIndex } from "./cli-session-history-index-policy.js";
+import {
+  resolveImportedExternalIdentityKey,
+  type CliHistoryIndex,
+} from "./cli-session-history-index-policy.js";
 import { CliSessionHistoryIndex } from "./cli-session-history-index.worker.js";
 import {
   resolveClaudeCliHistorySource,
@@ -49,7 +53,6 @@ export type CliHistoryRevision = {
   leafEventId: string | null;
 };
 export type CliHistoryReaders = SessionTranscriptPageReader & {
-  // Durable cache admission supplies a revision; uncached process-held reads use page fences.
   readHistoryRevision?: () => CliHistoryRevision | Promise<CliHistoryRevision>;
 };
 type Readers = CliHistoryReaders;
@@ -75,7 +78,91 @@ function retire(identity: string): void {
   cached.index.close();
 }
 
-/** Only this worker owns derived native history; requests receive selected rows. */
+function nativeAnswerCoverage() {
+  const groups = new Map<string, { indices: number[]; whole: string; tail?: string }>();
+  const covered = new Map<number, number>();
+  const hash = (text: string) => createHash("sha256").update(text, "utf16le");
+  let current:
+    | {
+        responseId: string;
+        key: string;
+        indices: number[];
+        text: string;
+        thinking: boolean;
+        prefix?: ReturnType<typeof hash>;
+      }
+    | undefined;
+  const flush = (end: number) => {
+    if (current && current.indices.length && current.indices[0]! < end) {
+      const { indices, text, prefix } = current;
+      const tail = hash(text.trimEnd()).digest("hex");
+      groups.set(current.key, {
+        indices,
+        whole: prefix ? prefix.update(text.trimEnd(), "utf16le").digest("hex") : tail,
+        tail: current.thinking ? undefined : tail,
+      });
+    }
+    current = undefined;
+  };
+  return {
+    covered,
+    flush,
+    observe(message: Record<string, unknown>, responseId: string | undefined, index: number) {
+      const key = resolveImportedExternalIdentityKey(asOptionalRecord(message["__openclaw"]));
+      if (!responseId || !key || message.role !== "assistant") {
+        flush(index - 1);
+        return;
+      }
+      const { text, thinking, supported } = readClaudeReplyContent(message.content);
+      if (current?.responseId !== responseId) {
+        flush(index - 1);
+      }
+      if (!supported || !text) {
+        if (current && supported && thinking) {
+          current.key = key;
+        } else {
+          flush(index - 1);
+        }
+        return;
+      }
+      if (current) {
+        current.prefix = current.prefix?.update(current.text, "utf16le") ?? hash(current.text);
+        current.key = key;
+        current.text = text;
+        current.thinking = thinking;
+      } else {
+        current = { responseId, key, indices: [], text, thinking };
+      }
+      if (!thinking) {
+        current.indices.push(index);
+      }
+    },
+    match(message: unknown, localId: number) {
+      if (!groups.size) {
+        return;
+      }
+      const row = asOptionalRecord(message);
+      if (row?.role !== "assistant") {
+        return;
+      }
+      const key = resolveImportedExternalIdentityKey(asOptionalRecord(row["__openclaw"]));
+      const group = key ? groups.get(key) : undefined;
+      const source = group && readClaudeReplyContent(row.content);
+      if (!group || !source?.text || !source.supported || source.thinking) {
+        return;
+      }
+      const digest = hash(source.text.trimEnd()).digest("hex");
+      if (digest === group.whole) {
+        for (const index of group.indices) {
+          covered.set(index, localId);
+        }
+      } else if (digest === group.tail) {
+        covered.set(group.indices.at(-1)!, localId);
+      }
+    },
+  };
+}
+
 export async function prepareCliSessionHistoryReader(
   params: ChatHistoryPageParams,
   readers: Readers,
@@ -108,7 +195,6 @@ export async function prepareCliSessionHistoryReader(
       offset: params.offset,
       readOnly: true,
       deferProfileDisplay: true,
-      // The history worker prepares current cron labels after selecting the page.
       resolveCronJobName: () => undefined,
     });
     if (tail.rawMessages.length) {
@@ -126,7 +212,6 @@ export async function prepareCliSessionHistoryReader(
     retire(identity);
     return undefined;
   }
-  // A confirmed steer can acquire native identity without appending or rotating admission.
   const revisionKey = (value: CliHistoryRevision) =>
     JSON.stringify([value.generation, value.updatedAt, value.indexedSeq, value.leafEventId]);
   const localRevision = revision ? revisionKey(revision) : undefined;
@@ -154,16 +239,21 @@ export async function prepareCliSessionHistoryReader(
         ? new MemoryCliSessionHistoryIndex()
         : new CliSessionHistoryIndex();
     try {
+      const coverage = nativeAnswerCoverage();
       const complete = await visitClaudeCliSessionMessages(
         source[0],
         native,
-        (message) => index.appendImported(message),
+        (message, responseId) => {
+          coverage.observe(message, responseId, index.importedCount);
+          index.appendImported(message);
+        },
         source[2],
       );
       if (!complete || !index.importedCount) {
         index.close();
         return undefined;
       }
+      coverage.flush(index.importedCount - 1);
       let beforeSeq: number | undefined;
       let readWindow: TranscriptReadWindow | undefined;
       let displaySource: string | undefined;
@@ -175,6 +265,7 @@ export async function prepareCliSessionHistoryReader(
         if (seq === undefined) {
           throw new Error("Indexed CLI history requires a canonical source sequence");
         }
+        coverage.match(message, seq - 1);
         return { message, seq };
       };
       for (;;) {
@@ -204,7 +295,6 @@ export async function prepareCliSessionHistoryReader(
         if (!page.messages.length) {
           break;
         }
-        // A preceding announce may live in the next older chunk. Defer one boundary row.
         const oldestMessage = page.messages[0];
         const filtered = dropPreSessionStartAnnouncePairs(
           boundaryMessage === undefined ? page.messages : [...page.messages, boundaryMessage],
@@ -227,7 +317,7 @@ export async function prepareCliSessionHistoryReader(
       }
       const currentSource = await resolveClaudeCliHistorySource(native);
       await assertCurrent();
-      index.finish();
+      index.finish(coverage.covered);
       if (activeSource && revision?.database && currentSource?.[1] === source[1]) {
         cached = {
           database: revision?.database,
@@ -252,16 +342,12 @@ export async function prepareCliSessionHistoryReader(
       throw error;
     }
   }
-  // Refresh LRU only after a completed admission.
   if (cached.database) {
     indexes.delete(identity);
     indexes.set(identity, cached);
   }
   const index = cached.index;
   const indexCursorSource = createTranscriptDisplaySource([key]);
-  // Set once this request reads a closed reset interval or archive through the
-  // canonical anchor reader. Every row on that page, including rows retained into
-  // the current window, then keeps its canonical sequence.
   let canonicalAnchorPage = false;
   const sequence = (message: unknown) => {
     const id = readChatHistoryMessageId(message);
@@ -416,11 +502,6 @@ export async function prepareCliSessionHistoryReader(
         options: Parameters<Readers["readSessionMessagesAroundIdWithStatsAsync"]>[1],
       ) => {
         const ordinal = index.ordinal(options.messageId);
-        // The index covers only the latest reset window, and reset clears CLI bindings.
-        // Closed reset intervals and archives keep the canonical anchor contract; rows
-        // indexed here stay subject to merge and display filtering. Cursors stay on the
-        // source that issued them, because a closed interval shares its retained rows
-        // and closing reset marker with the index.
         if (
           ordinal === undefined ||
           canonicalAnchorPage ||
@@ -455,7 +536,6 @@ async function readCanonicalOrImportedMessage(
   return local.found || local.historyHidden ? local : readImported(local);
 }
 
-/** Canonical IDs retain archive access; imported-only IDs use the page owner's admitted index. */
 export async function readChatHistoryMessageFromReaders(
   params: ChatHistoryMessageParams,
   readers: CliHistoryReaders,

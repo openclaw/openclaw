@@ -23,6 +23,7 @@ import { uploadsEnabled, uploadsDisabledMessage } from "../lib/uploads.ts";
 import type { ShellNavigationCapability } from "./app-shell-navigation.ts";
 import type { ApplicationContext } from "./context.ts";
 import { gatewayPresentationScope } from "./gateway-presentation-scope.ts";
+import { cancelControlUiPaletteOpen, notifyControlUiPaletteOpen } from "./interaction-timing.ts";
 import { lazyShellEvent, type LazyShellEvent } from "./lazy-shell-action.ts";
 
 type CommandPaletteShellHost = {
@@ -40,7 +41,6 @@ type CommandPaletteShellActions = {
   pending(): boolean;
 };
 
-/** Owns palette launch and dispatch; shared lazy-event persistence stays with shell chrome. */
 export class ShellCommandPaletteOwner {
   readonly loading: CommandPaletteLoadingState;
   #scope: ReturnType<typeof gatewayPresentationScope> | undefined;
@@ -60,12 +60,9 @@ export class ShellCommandPaletteOwner {
       this.loading.begin();
     }
     const palette = this.#host.elements.commandPalette;
-    // Opening is an intent, not a prompt transport. Never persist event detail.
     const descriptor = lazyShellEvent(COMMAND_PALETTE_OPEN_EVENT);
     if (palette?.isConnected) {
       this.loading.handoff(() => {
-        // The loader keeps keyboard custody until the replacement accepts focus.
-        // Read its final value and recheck ownership at that boundary.
         if (this.loading.active()) {
           const take = this.loading.captureHandoff();
           palette.openPalette(() => {
@@ -79,11 +76,13 @@ export class ShellCommandPaletteOwner {
       });
       return;
     }
+    notifyControlUiPaletteOpen();
     this.loading.begin();
     this.#actions.request(descriptor);
   };
 
   closePending(): void {
+    cancelControlUiPaletteOpen();
     this.#actions.cancel();
   }
 
@@ -118,7 +117,6 @@ export class ShellCommandPaletteOwner {
       chatHandler(command);
       return;
     }
-    // Chat can update its existing draft; other routes hand it through navigation.
     const navigation = host.shellNavigation.chatNavigationOptions("chat");
     const search = new URLSearchParams(navigation?.search ?? "");
     search.set("draft", command.endsWith(" ") ? command : `${command} `);
@@ -143,7 +141,6 @@ export class ShellCommandPaletteOwner {
   }
 }
 
-/** In-memory custody outlives the loading view, until the real palette accepts it. */
 function createCommandPaletteLoading(host: Pick<CommandPaletteShellHost, "context">) {
   type Presentation = {
     mode: CommandPaletteMode;
@@ -152,9 +149,7 @@ function createCommandPaletteLoading(host: Pick<CommandPaletteShellHost, "contex
     submitRequested: boolean;
   };
   let current: Presentation = { mode: "search", submitRequested: false };
-  // Reentrant shell events can publish during a rendering computation.
   const [read, write] = createSignal(current, { ownedWrite: true });
-  // Imperative custody reads the same receipt before Solid commits its publication.
   const presentation = () => {
     read();
     return current;
@@ -235,7 +230,6 @@ function createCommandPaletteLoading(host: Pick<CommandPaletteShellHost, "contex
     const files = attachmentFiles;
     const attachments = staged;
     const trigger = mentionTrigger;
-    // Transfer the original focus target without restoring it between the two inputs.
     input?.closest<OpenClawModalDialog>("openclaw-modal-dialog")?.setReturnFocusTarget(null);
     loading.clear();
     return {
@@ -297,7 +291,6 @@ function createCommandPaletteLoading(host: Pick<CommandPaletteShellHost, "contex
       ) {
         mentionTrigger = input.selectionStart - event.data.length + event.data.lastIndexOf("@");
       } else if (mentionTrigger !== undefined) {
-        // Pasting/replacing a token cannot reopen a picker as a typed mention.
         const end = mentionTrigger + 1;
         if (
           event?.inputType === "insertFromPaste" ||
@@ -307,7 +300,6 @@ function createCommandPaletteLoading(host: Pick<CommandPaletteShellHost, "contex
           mentionTrigger = undefined;
         }
       }
-      // The live field owns text and selection until replacement focus accepts it.
       publish({ ...current, draft: snapshot() });
       modes.follow();
     },
@@ -330,7 +322,6 @@ function createCommandPaletteLoading(host: Pick<CommandPaletteShellHost, "contex
       element
         .closest<OpenClawModalDialog>("openclaw-modal-dialog")
         ?.setReturnFocusTarget(current.returnFocus ?? null);
-      // Binding precedes the ref; selection restoration must not steal picker focus.
       if (draft && !composing) {
         element.setSelectionRange(
           draft.selectionStart,
@@ -353,7 +344,6 @@ function createCommandPaletteLoading(host: Pick<CommandPaletteShellHost, "contex
       }
       composing = false;
       cancelCompositionFrame();
-      // compositionend may precede final input; take only when replacement focus accepts it.
       compositionFrame = requestAnimationFrame(() => {
         compositionFrame = undefined;
         modes.follow();
@@ -409,7 +399,6 @@ function createCommandPaletteLoading(host: Pick<CommandPaletteShellHost, "contex
         showToast({ severity: "error", message: uploadsDisabledMessage() });
         return;
       }
-      // Keep raw Files in memory until the canonical draft owns admission/reads.
       attachmentFiles.push(...event.dataTransfer.files);
       modes.follow(true);
       publish({ ...current, mode: modes.current });
@@ -449,7 +438,6 @@ function createCommandPaletteLoading(host: Pick<CommandPaletteShellHost, "contex
         }
       }
     },
-    /** Excerpts stay in memory until the canonical draft adopts them; never persisted. */
     stage(attachments: readonly ChatAttachment[]): void {
       if (attachments.length) {
         staged.push(...attachments);
@@ -473,7 +461,6 @@ function createCommandPaletteLoading(host: Pick<CommandPaletteShellHost, "contex
       if (!active()) {
         return;
       }
-      // Keep the draft, never a queued Send or an unfinished handoff.
       const draft = current.mode === "compose" || loading.hasAttachments() ? snapshot() : undefined;
       const files = attachmentFiles;
       const attachments = staged;

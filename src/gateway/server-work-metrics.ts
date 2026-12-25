@@ -1,6 +1,6 @@
 import { areDiagnosticsEnabledForProcess } from "../infra/diagnostic-events.js";
 import {
-  createGatewayActiveWorkSnapshot,
+  readGatewayRunWork,
   type GatewayActiveWorkInspectors,
 } from "../infra/gateway-active-work.js";
 import { onGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
@@ -18,7 +18,6 @@ import type { GatewayRequestContext } from "./server-methods/types.js";
 import { createVisibleActiveSessionRunCounts } from "./session-active-run-counts.js";
 import { getSessionRowProjection } from "./session-row-projection-access.js";
 
-/** Share the server's activity view with maintenance and the lifetime-owned exporter source. */
 export function startGatewayActiveWork(
   runtime: {
     gatewayRequestContext: GatewayRequestContext;
@@ -32,7 +31,6 @@ export function startGatewayActiveWork(
   return inspectors;
 }
 
-/** Projects existing owner facts after changes; scraping never acquires session rows. */
 export function startGatewayWorkMetrics(params: {
   context: Pick<GatewayRequestContext, "sessionRowProjectionOwner" | "resolveGatewayContext">;
   inspectors: Partial<GatewayActiveWorkInspectors>;
@@ -64,10 +62,7 @@ export function startGatewayWorkMetrics(params: {
         }
       } while (projection.needsSelectionPreparation());
       const sessions = countRuns.read(projection);
-      const { agentRuns, chatRuns, queuedTurns } = createGatewayActiveWorkSnapshot(
-        params.inspectors,
-      ).counts;
-      publishGatewayWorkMetrics({ sessions, work: { agentRuns, chatRuns, queuedTurns } });
+      publishGatewayWorkMetrics({ sessions, work: readGatewayRunWork(params.inspectors) });
     });
   };
   const changed = () => {

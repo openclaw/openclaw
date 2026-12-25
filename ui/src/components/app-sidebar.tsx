@@ -27,6 +27,11 @@ import { PluginSurface } from "../plugins/control-ui-view.solid.tsx";
 import { navigationSectionForPage, pluginPageKeyForRoute } from "../plugins/navigation-sections.ts";
 import { appSidebarProperties, type AppSidebarProps } from "./app-sidebar-base.ts";
 import { AppSidebarOwner } from "./app-sidebar-owner.tsx";
+import {
+  NO_SIDEBAR_ROUTE_SELECTION,
+  type SidebarRouteRowFlags,
+} from "./app-sidebar-route-selection.ts";
+import { sameSidebarZone } from "./app-sidebar-session-navigation-logic.ts";
 import { createSessionPullRequestIndicators } from "./app-sidebar-session-pr-indicators.ts";
 import {
   loadStoredHiddenSessionCatalogIds,
@@ -45,7 +50,6 @@ const OpenClawIdNotifications = lazy(() => import("./openclaw-id/notifications.t
 export { AppSidebarOwner } from "./app-sidebar-owner.tsx";
 
 const sidebarOwners = new WeakMap<HTMLElement, AppSidebarOwner>();
-// Testing a projection's own keys would subscribe every reader to property presence.
 const sidebarPreferenceKeys = new Set<PropertyKey>([
   "sidebarAgentsMode",
   "sessionsGrouping",
@@ -63,7 +67,7 @@ export function dismissSidebarTransientMenus(host: HTMLElement): boolean {
   return sidebarOwners.get(host)?.dismissTransientMenus() ?? false;
 }
 
-export function promoteSidebarCreatedSession(host: HTMLElement, sessionKey: string): void {
+function promoteSidebarCreatedSession(host: HTMLElement, sessionKey: string): void {
   sidebarOwners.get(host)?.promoteCreatedSession(sessionKey);
 }
 
@@ -133,8 +137,6 @@ function AppSidebarContent(
     }
   };
   onSettled(() => {
-    // Observe each logical transition even when a cold destination keeps the current page.
-    // Navigation settlement repairs preview restoration; background revalidation keeps manual views.
     synchronizePage();
     const stops = [
       context.router.subscribe(synchronizePage),
@@ -148,6 +150,7 @@ function AppSidebarContent(
     owner.attentionQuestions,
     host,
     () => props.navigationVisible,
+    () => owner.sessionData.sidebarContinuation?.synchronize(true),
   );
   const scroll = (owner.scroll = createSidebarScroll(owner));
   const contextual = createMemo(() => {
@@ -185,7 +188,9 @@ function AppSidebarContent(
         const path = event.composedPath();
         if (
           path.some(
-            (node) => node instanceof Element && node.matches(':popover-open, [role="menu"]'),
+            (node) =>
+              node instanceof Element &&
+              node.matches(':popover-open, [role="menu"], .confirm-dialog'),
           )
         ) {
           return;
@@ -264,9 +269,7 @@ function AppSidebarContent(
       snapshotModel();
       Object.values(props);
       contextual()?.read();
-      // Arm presence deadlines before preparation can project a row.
       people.capture();
-      // Synchronous owners release boot snapshots and restore query state before row consumers read.
       snapshot.synchronize();
       owner.prepareRender();
       owner.sessionData.synchronize();
@@ -275,9 +278,29 @@ function AppSidebarContent(
     },
     { equals: false },
   );
+  // Route flags per row key, outside the row projection: a switch writes two keys, so only
+  // the rows leaving and entering the route update.
+  let appliedRoute = NO_SIDEBAR_ROUTE_SELECTION;
+  owner.routeFlags = createProjection<Record<string, SidebarRouteRowFlags>>((draft) => {
+    const selection = prepared().sidebarRouteSelection();
+    if (selection === appliedRoute) {
+      return;
+    }
+    for (const key of appliedRoute.rows.keys()) {
+      if (!selection.rows.has(key)) {
+        delete draft[key];
+      }
+    }
+    for (const [key, flags] of selection.rows) {
+      const current = draft[key];
+      if (current?.active !== flags.active || current?.highlighted !== flags.highlighted) {
+        draft[key] = flags;
+      }
+    }
+    appliedRoute = selection;
+  }, {});
   createSessionOwnerFilterQuery(owner.sessionOwnerFilter, prepared);
   const narrationEnabled = createMemo(() => {
-    // Preparation reads narration while synchronizing the session projection.
     projection.revision();
     snapshotModel();
     Object.values(props);
@@ -297,39 +320,48 @@ function AppSidebarContent(
     return source ? projectOwner(source, (current) => current.read()) : null;
   });
   const narrationState = createParkedProjection(
-    () => narrationProjection()?.read(),
+    () => {
+      const activity = narrationProjection()?.read();
+      owner.sessionProjection.refreshSubtitles(activity);
+      return activity;
+    },
     () => {
       projection.revision();
-      // Preserve live narration for reactivation without preparing hidden previews.
       return props.navigationVisible && owner.sessionsShowPreview;
     },
   );
   onSettled(() => context.gateway.subscribeEvents(owner.narrationLoader.handleEvent));
   const applicationConfig = projectApplicationConfig(context.config);
+  const presentationShell = () => [
+    props.connected,
+    props.router,
+    props.activeRouteId,
+    props.sessionKey,
+    props.navigationView,
+    props.sidebarAgentsMode,
+  ];
   const presentationRevision = createParkedProjection(
     () => {
       Object.values(props);
       snapshotPending();
       snapshotModel();
-      // Router context can reveal parked rows without an owner publication.
       contextual()?.read();
-      narrationState();
       owner.attention.resolve();
       return projection.revision();
     },
     () => props.navigationVisible,
-    // Connection and selection prepare a hidden view; cosmetic shell writes keep it parked.
-    () => [
-      props.connected,
-      props.router,
-      props.activeRouteId,
-      props.sessionKey,
-      props.navigationView,
-      props.sidebarAgentsMode,
-    ],
+    () => presentationShell(),
   );
+  // One zone per publication for the rail, page menus and pinned section, parked with the
+  // presentation while navigation is hidden. Switching between listed rows rebuilds it once,
+  // finds it unchanged and republishes nothing.
+  const parkedZone = createParkedProjection(
+    () => prepared().reconciledSidebarZone(),
+    () => props.navigationVisible,
+    () => presentationShell(),
+  );
+  owner.sidebarZone = createMemo(parkedZone, { equals: sameSidebarZone });
   const observed = new WeakMap<object, object>();
-  // Stable primitive preferences need one comparison, not one rerun per visible row.
   const preferences = createProjection(() => {
     presentationRevision();
     return {
@@ -361,7 +393,6 @@ function AppSidebarContent(
       mutationInputs();
       i18nRevision();
     }
-    // Only presentation dependencies are narrowed; actions still read the synchronous owner.
     return owner.readSessionMutationAccess(request);
   };
   const observe = <T extends object>(target: T): T => {
@@ -370,9 +401,16 @@ function AppSidebarContent(
         if (current === owner && key === "readSessionMutationAccess") {
           return readSessionMutationAccess;
         }
+        // Route flags are a keyed projection: each row tracks its own key, not the revision.
+        if (current === owner && key === "routeFlags") {
+          return owner.routeFlags;
+        }
         if (getObserver()) {
           if (current === owner && sidebarPreferenceKeys.has(key)) {
             return Reflect.get(preferences, key);
+          }
+          if (current === owner && key === "narration") {
+            narrationState();
           }
           presentationRevision();
         }
@@ -409,17 +447,29 @@ function AppSidebarContent(
       renderDefault={() => <SessionBody />}
     />
   );
-  const content = hostView.renderSidebar(Sessions, scroll, {
-    pending: snapshotPending,
-    saved: () => {
-      // Preparation can clear a receipt without publishing another model.
-      prepared();
-      return snapshotProjection.read().saved;
+  const content = hostView.renderSidebar(
+    Sessions,
+    scroll,
+    {
+      pending: snapshotPending,
+      saved: () => {
+        prepared();
+        return snapshotProjection.read().saved;
+      },
     },
-  });
+    <Show when={applicationConfig.read().openclawIdEnabled}>
+      <Loading>
+        <OpenClawIdNotifications />
+      </Loading>
+    </Show>,
+  );
   const subtitleRefresh = createTimeout(() => {
-    owner.sessionProjection.invalidate();
-    owner.invalidate();
+    const source = narration()?.();
+    if (source) {
+      source.refresh();
+    } else {
+      owner.invalidate();
+    }
   });
   createEffect(
     () => {
@@ -439,9 +489,8 @@ function AppSidebarContent(
       if (alongside !== previous) {
         synchronizePage();
       }
-      // The projection owns the display deadline; this mounted view owns its timer.
       const deadline = owner.sessionProjection.subtitleDeadline;
-      if (owner.isConnected && Number.isFinite(deadline)) {
+      if (owner.isConnected && owner.navigationVisible && Number.isFinite(deadline)) {
         subtitleRefresh.schedule(Math.max(0, deadline - Date.now()));
         return subtitleRefresh.cancel;
       }
@@ -463,16 +512,7 @@ function AppSidebarContent(
       disconnectSidebarOwner(host);
     };
   });
-  return (
-    <>
-      {content}
-      <Show when={applicationConfig.read().openclawIdEnabled}>
-        <Loading>
-          <OpenClawIdNotifications />
-        </Loading>
-      </Show>
-    </>
-  );
+  return content;
 }
 
 export type AppSidebarMethods = {
@@ -495,7 +535,6 @@ export const AppSidebar = defineSolidBridge<AppSidebarProps, AppSidebarMethods>(
     connected: (host) => sidebarOwners.get(host)?.attach(),
     disconnected: (host) => {
       dismissSidebarTransientMenus(host);
-      // Match the bridge's retained view when native layout reparents its host.
       queueMicrotask(() => {
         if (!host.isConnected) {
           sidebarOwners.get(host)?.detach();

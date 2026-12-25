@@ -6,6 +6,7 @@ import type { OpenClawConfig } from "../config/config.js";
 import { NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND } from "../infra/node-commands.js";
 import { setLoggerOverride } from "../logging/logger.js";
 import { createDiagnosticLogRecordCapture } from "../logging/test-helpers/diagnostic-log-capture.js";
+import { restoreTimersAndMocks } from "../test-utils/mock-cleanup.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import type { NodeHostClient } from "./client.js";
 import { NodeWorkerContainerContextMismatchError } from "./node-worker-container-lifecycle.js";
@@ -73,10 +74,7 @@ beforeEach(() => {
   mocks.initializeWorkerSupervisor.mockReset().mockResolvedValue(undefined);
 });
 
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+afterEach(restoreTimersAndMocks);
 
 function prepareWorkerRuntime(
   isolation?: "container",
@@ -182,7 +180,6 @@ describe("node-host worker manifest", () => {
     const prepared = await prepareNodeHostRuntime({
       config: { nodeHost: { skills: { enabled: false }, workerRuns } },
       ephemeral: true,
-      // Incomplete ambient transport must not be inspected outside dedicated native hosting.
       env: { PATH: "/usr/bin", IDENTITY_HEADER: "synthetic-unadmitted-header" },
     });
     const runtime = prepared.start({ client });

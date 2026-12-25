@@ -4,6 +4,7 @@ import type { SandboxBackendManager, SandboxBackendRuntimeInfo } from "./backend
 import {
   stopCachedBrowserBridgesForContainer,
   stopCachedBrowserBridge,
+  type BrowserBridgeKey,
   type CachedBrowserBridge,
 } from "./browser-bridges.js";
 import { SandboxContainerEngineNotFoundError } from "./container-engine.js";
@@ -56,7 +57,6 @@ async function listSandboxRuntimes<T extends SandboxRegistryEntry>(
   const registry = await read();
   const results: ListedRuntime<T>[] = [];
   for (const entry of registry.entries) {
-    // Select before probing: an unrelated backend may be unavailable or use another connection.
     if (matches && !matches(entry)) {
       continue;
     }
@@ -116,7 +116,6 @@ export async function listSandboxBrowsers(
   );
 }
 
-/** Retire only the physical generation fenced by local workspace settlement. */
 export async function removeSandboxRuntimeGeneration(params: {
   runtime:
     | { kind: "container"; entry: SandboxRegistryEntry }
@@ -124,7 +123,7 @@ export async function removeSandboxRuntimeGeneration(params: {
   database: { path: string; env: NodeJS.ProcessEnv; assertCurrent: () => void };
   engine: SandboxContainerEngine;
   id: string | null;
-  bridges: ReadonlyArray<readonly [string, CachedBrowserBridge]>;
+  bridges: ReadonlyArray<readonly [BrowserBridgeKey, CachedBrowserBridge]>;
   assertCurrent: () => void;
   assertGenerationCurrent?: () => void | Promise<void>;
   signal?: AbortSignal;
@@ -154,8 +153,6 @@ export async function removeSandboxRuntimeGeneration(params: {
     assertCurrent,
     signal: params.signal,
   });
-  // A name can be rebound without a registry update. Never forget its replacement's
-  // metadata or bridge merely because the old physical ID was already absent.
   const assertAbsent = async () => {
     const named = await execContainer(
       engine,
@@ -171,9 +168,9 @@ export async function removeSandboxRuntimeGeneration(params: {
     }
   };
   await assertAbsent();
-  for (const [sessionKey, bridge] of params.bridges) {
+  for (const [key, bridge] of params.bridges) {
     assertCurrent();
-    await stopCachedBrowserBridge(sessionKey, bridge, assertCurrent);
+    await stopCachedBrowserBridge(key, bridge, assertCurrent);
     await revalidateGeneration();
     assertCurrent();
   }

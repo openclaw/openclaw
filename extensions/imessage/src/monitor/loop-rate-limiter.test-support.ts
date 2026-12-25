@@ -1,4 +1,3 @@
-// Imessage test support covers loop rate limiter plugin behavior.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createLoopRateLimiter } from "./loop-rate-limiter.js";
 

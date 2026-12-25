@@ -46,6 +46,16 @@ function resolve(
   });
 }
 
+it.each([true, false])("takes required thinking from the final transport (%s)", (required) => {
+  const resolved = resolve({ reasoning: false }, undefined, {
+    applyProviderResolvedTransportWithPlugin: ({ context }) => ({
+      ...context.model,
+      compat: { ...context.model.compat, thinkingRequired: required },
+    }),
+  });
+  expect(resolved.reasoning).toBe(required);
+});
+
 it("marks an explicitly hosted relay on the resolved model", () => {
   const baseUrl = "http://localhost:8080/v1";
   const model = resolve(

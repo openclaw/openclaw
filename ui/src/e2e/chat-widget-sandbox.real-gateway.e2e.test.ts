@@ -148,7 +148,7 @@ suite.define(() => {
             type: "text",
             text:
               index === 8
-                ? `Cached warm connection transcript.\n\n| Item | Value |\n| --- | --- |\n${Array.from({ length: 24 }, (_, row) => `| Synthetic ${row} | Stored value |`).join("\n")}\n\n[Linked mission](/chat/main/d0effac9)\n\n![Synthetic image](/apple-touch-icon.png)`
+                ? `Cached warm connection transcript.\n\n| Item | Value |\n| --- | --- |\n${Array.from({ length: 24 }, (_, row) => `| Synthetic ${row} | Stored value |`).join("\n")}\n\n[Linked mission](/chat/main/3c4d5e6f)\n\n![Synthetic image](/apple-touch-icon.png)`
                 : `Synthetic tall row ${index}.\n\n${"Cached paragraph.\n\n".repeat(12)}`,
           },
         ]);
@@ -159,7 +159,6 @@ suite.define(() => {
         await page.addInitScript(installWarmConnectSocketTrace);
         await page.addInitScript(installWarmConnectIdentityGate);
         await page.goto(url);
-        // The entry probe reveals login or redirects into the app asynchronously.
         const login = page.getByRole("link", { name: "Log in", exact: true });
         await login.or(page.locator("openclaw-app")).first().waitFor();
         if (await login.isVisible()) {
@@ -280,7 +279,6 @@ suite.define(() => {
         });
       expect(await isOpaque()).toBe(true);
 
-      // Reload the outer document, not the chat or the iframe element.
       const retained = await outer.evaluateHandle((frame) => frame);
       await outer.evaluate(
         (frame: HTMLIFrameElement) =>

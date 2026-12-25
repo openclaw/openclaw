@@ -1,11 +1,9 @@
-/** Keep unused routing rows in image-backed text instead of every Worker's heap. */
 export function standaloneLookupExpression(record) {
   const rows = Object.entries(record).flatMap(([key, value]) => {
     const encoded = JSON.stringify(value);
     return encoded === undefined ? [] : [[JSON.stringify(key), encoded]];
   });
   rows.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
-  // Directory values can be large; search keys without traversing their payloads.
   let offset = 0;
   const index = rows
     .map(([key, value]) => {

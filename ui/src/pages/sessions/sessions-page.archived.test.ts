@@ -234,7 +234,10 @@ describe("sessions page archived deletion", () => {
     });
     await Promise.all([first, repeat]);
 
-    expect(list).toHaveBeenNthCalledWith(2, expect.objectContaining({ offset: 1, limit: 1000 }));
+    expect(list).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ offset: 1, limit: 1000, excludeSubagents: true }),
+    );
     expect(showConfirmDialog).toHaveBeenCalledOnce();
     expect(showConfirmDialog).toHaveBeenLastCalledWith(
       expect.objectContaining({ title: "Delete 2 archived sessions?" }),

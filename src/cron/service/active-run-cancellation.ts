@@ -1,5 +1,3 @@
-// Process-local cancellation handles for live cron task runs.
-
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
 import type { CronActiveJobMarker } from "../active-jobs.js";
 
@@ -9,10 +7,8 @@ const activeCronTaskRunsByRunId = new Map<
 >();
 const settlingCronTaskRuns = new Map<Promise<unknown>, { retirementTimer?: NodeJS.Timeout }>();
 const activeCronTaskRunDrainWaiters = new Set<() => void>();
-// Restart drain may retire an abort-ignoring core after a bounded grace, but a
-// host snapshot must keep refusing readiness until that core actually settles.
 const suspensionVisibleCronTaskRuns = new Map<Promise<unknown>, string | undefined>();
-const CRON_TASK_RUN_SETTLEMENT_TRACKING_MAX_MS = 60_000;
+export const CRON_TASK_RUN_SETTLEMENT_TRACKING_MAX_MS = 60_000;
 
 function notifyActiveCronTaskRunDrainWaitersIfEmpty(): void {
   if (activeCronTaskRunsByRunId.size > 0 || settlingCronTaskRuns.size > 0) {
@@ -51,10 +47,7 @@ export function registerActiveCronTaskRun(params: {
     onCancel: params.onCancel,
   };
   activeCronTaskRunsByRunId.set(runId, handle);
-  // A durable remove/disable can land after marker admission but before this
-  // controller exists; consume that exact marker's request before provider work.
   const cancelJobRun = (reason: string) => {
-    // The marker owns this exact run even after shutdown retires registry tracking.
     handle.controller.abort(reason);
     handle.onCancel?.(reason);
   };
@@ -89,7 +82,6 @@ export function abortActiveCronTaskRuns(
     handle.onCancel?.(typeof reason === "string" ? reason : reason.message);
     aborted += 1;
   }
-  // Shutdown also retires main-session runs without cancellation handles.
   for (const promise of settlingCronTaskRuns.keys()) {
     startActiveCronTaskRunSettlementGrace(promise);
   }
@@ -103,7 +95,6 @@ export function trackActiveCronTaskRunSettlement(
 ): void {
   settlingCronTaskRuns.set(promise, {});
   suspensionVisibleCronTaskRuns.set(promise, agentId);
-  // Cancellation belongs to this core only; sibling jobs must remain drain-visible.
   const startSettlementGrace = () => startActiveCronTaskRunSettlementGrace(promise);
   abortSignal?.addEventListener("abort", startSettlementGrace, { once: true });
   if (abortSignal?.aborted) {
@@ -123,14 +114,12 @@ export function trackActiveCronTaskRunSettlement(
     });
 }
 
-/** Cron cores that can still mutate state even after timeout/cancel returned. */
 export function getSuspensionVisibleCronTaskRunCount(scope?: { agentId: string }): number {
   if (!scope) {
     return suspensionVisibleCronTaskRuns.size;
   }
   let count = 0;
   for (const agentId of suspensionVisibleCronTaskRuns.values()) {
-    // An unclassified core cannot establish that an agent's filesystem is safe.
     if (!agentId || agentId === scope.agentId) {
       count += 1;
     }
@@ -138,7 +127,6 @@ export function getSuspensionVisibleCronTaskRunCount(scope?: { agentId: string }
   return count;
 }
 
-/** Retires restart-drain bookkeeping without hiding still-running cores from suspension. */
 export function retireActiveCronTaskRunTracking(): void {
   activeCronTaskRunsByRunId.clear();
   for (const entry of settlingCronTaskRuns.values()) {
@@ -161,7 +149,6 @@ export async function waitForActiveCronTaskRuns(timeoutMs: number): Promise<{
         clearTimeout(timeout);
         resolve();
       };
-      // A native timer bounds shutdown independently of wall-clock jumps.
       const timeout = setTimeout(() => {
         activeCronTaskRunDrainWaiters.delete(waiter);
         resolve();

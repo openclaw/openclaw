@@ -1,10 +1,6 @@
-// Build each revision in its own clean checkout with `pnpm build sourcePerformance`.
-// Run the same startup harness in each checkout, alternating cold boots:
-// node --import ./scripts/tsx.mjs scripts/bench-gateway-startup.ts --case fleetHistory \
-//   --entry dist/entry.js --runs 1 --warmup 0 --timeout-ms 600000
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { buildDeviceAuthPayloadV3 } from "../../packages/gateway-client/src/device-auth.ts";
 import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts";
@@ -39,7 +35,6 @@ export function writeFleetHistoryConfig(root: string) {
       },
       gateway: {
         ...BASE_GATEWAY_BENCH_CONFIG.gateway,
-        // The probe receives only its scoped device token. The Gateway keeps its bootstrap secret.
         auth: { mode: "token", token: randomBytes(32).toString("hex") },
       },
     },
@@ -94,9 +89,6 @@ export async function seedFleetHistory(root: string, env: NodeJS.ProcessEnv) {
           }
         }, options);
         await agentDb.closeOpenClawAgentDatabaseByPathAsync(database.path, agentId);
-        if (["fleet-000", "fleet-001", "fleet-569"].includes(agentId)) {
-          rmSync(`${database.path}.seal`, { force: true });
-        }
       }
       const identity = generateStoredDeviceIdentity();
       const publicKey = publicKeyRawBase64UrlFromEd25519Pem(identity.publicKeyPem);

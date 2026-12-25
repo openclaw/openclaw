@@ -57,8 +57,18 @@ function menuPosition(x: number, y: number, width: number, height: number): Menu
 
 export type SidebarFilterMenuView = "root" | "specific-owner";
 
-/** Sidebar header filters that open a positioned popover from their trigger. */
 export type SidebarFilterMenu = "peopleFilter" | "sessionSort" | "automationsFilter";
+
+export const SidebarMenuRenderer = lazy(
+  async () => {
+    const [renderer] = await Promise.all([
+      import("./sidebar-menus-render.tsx"),
+      PendingSessionCreate.preload(),
+    ]);
+    return renderer;
+  },
+  { export: "SidebarMenusRenderer" },
+);
 
 type SidebarMenusRenderer = typeof import("./sidebar-menus-render.tsx");
 type CatalogMenuView = ReturnType<ReturnType<typeof createSidebarCatalogMenu>["createView"]>;
@@ -79,7 +89,6 @@ type SidebarMenusState = {
   agentMenuPosition: { x: number; top: number; placement?: "right-start" } | null;
   agentMenuMode: "hover" | "click";
   agentCreateDialogOpen: boolean;
-  // Anchored by its bottom edge so the footer menu grows upward.
   identityMenuPosition: {
     x: number;
     bottom: number;
@@ -90,13 +99,11 @@ type SidebarMenusState = {
 
 export type SidebarMenus = ReturnType<typeof createSidebarMenus>;
 
-/** Presentation survives view replacement; attachment owns the external resources. */
 export function createSidebarMenus(deps: {
   host: SidebarMenusOwner;
-  element: HTMLElement;
   commit: () => Promise<boolean>;
 }) {
-  const { host, element, commit } = deps;
+  const { host, commit } = deps;
   const catalogMenu = createSidebarCatalogMenu(host, () => {
     menus.dismissTransientMenus();
     loadMenuRenderer();
@@ -129,18 +136,9 @@ export function createSidebarMenus(deps: {
   let pluginActionLifetime = new AbortController();
   let disposed = false;
   let catalogMenuView: CatalogMenuView | undefined;
-  const MenuRenderer = lazy(
-    async () => {
-      // A visible Create action can enter its pending chat synchronously.
-      const [{ SidebarMenusRenderer, CatalogSessionMenu, createSessionMenuWork }] =
-        await Promise.all([import("./sidebar-menus-render.tsx"), PendingSessionCreate.preload()]);
-      return { SidebarMenusRenderer, CatalogSessionMenu, createSessionMenuWork };
-    },
-    { export: "SidebarMenusRenderer" },
-  );
-  const LazyCatalogMenu = lazy(MenuRenderer.preload, { export: "CatalogSessionMenu" });
+  const LazyCatalogMenu = lazy(SidebarMenuRenderer.preload, { export: "CatalogSessionMenu" });
   const menuRendererImport = createSidebarRendererLoader(async () => {
-    const renderer = await MenuRenderer.preload();
+    const renderer = await SidebarMenuRenderer.preload();
     if (!disposed) {
       sessionMenuWork = renderer.createSessionMenuWork(host, (work) =>
         setField("sessionMenuWork", work),
@@ -198,7 +196,7 @@ export function createSidebarMenus(deps: {
       mode === "hover" && document.activeElement instanceof HTMLElement
         ? document.activeElement
         : null;
-    host.ensureAgentIdentities(host.activeChipAgent().agents.map((agent) => agent.id));
+    host.ensureAgentMenuIdentities();
     setField("agentMenuMode", mode);
     setField(
       "agentMenuPosition",
@@ -216,8 +214,6 @@ export function createSidebarMenus(deps: {
       return;
     }
     globalThis.clearTimeout(agentMenuHoverCloseTimer ?? undefined);
-    // The menu is top-layer content separated from its trigger by a gap.
-    // A short grace period keeps crossing that gap from collapsing the target.
     agentMenuHoverCloseTimer = globalThis.setTimeout(() => {
       agentMenuHoverCloseTimer = null;
       if (!state.agentMenuPosition || state.agentMenuMode !== "hover") {
@@ -259,7 +255,6 @@ export function createSidebarMenus(deps: {
     get catalogMenuView() {
       return catalogMenuView!;
     },
-    // Mounted rows bind before rendering; old cleanup cannot release their replacement.
     bindCatalogMenuView(view: CatalogMenuView) {
       catalogMenuView = view;
       return () => {
@@ -268,7 +263,6 @@ export function createSidebarMenus(deps: {
         }
       };
     },
-    element,
     triggers,
     railPins: new Map<string, HTMLElement>(),
     get focusAgentRoster() {
@@ -333,7 +327,6 @@ export function createSidebarMenus(deps: {
       };
     },
 
-    // Dismiss before CSS hides the panel, releasing document-level menu shortcuts.
     dismissTransientMenus(): boolean {
       const hadTransientMenu = Boolean(
         positionedMenus.some((menu) => state[`${menu}MenuPosition`]) ||
@@ -375,7 +368,6 @@ export function createSidebarMenus(deps: {
       if (menu === "peopleFilter") {
         host.peopleView?.dismiss();
       }
-      // Section filters share the Users filter's popover and size.
       const [width, height] = menu === "sessionSort" ? [200, 280] : [320, 160];
       openPositionedMenu(menu, menuPosition(rect.right, rect.bottom + 4, width, height), trigger);
     },
@@ -399,7 +391,6 @@ export function createSidebarMenus(deps: {
       );
     },
 
-    /** A row outside the current selection retargets before the menu opens. */
     openSessionMenu(
       session: SidebarRecentSession,
       x: number,
@@ -487,7 +478,6 @@ export function createSidebarMenus(deps: {
       if (state.agentMenuPosition && state.agentMenuMode === "hover") {
         agentMenuFocusBeforeHover = null;
         setField("agentMenuMode", "click");
-        // Promotion does not reopen the dropdown, so after-show will not move focus.
         void commit().then((committed) => {
           if (!committed) {
             return;
@@ -509,7 +499,6 @@ export function createSidebarMenus(deps: {
     scheduleAgentMenuHoverOpen(trigger: HTMLElement, event: PointerEvent) {
       globalThis.clearTimeout(agentMenuHoverCloseTimer ?? undefined);
       agentMenuHoverCloseTimer = null;
-      // Pointer motion establishes intent; layout-only entry must not open the menu.
       if (
         state.agentMenuPosition ||
         agentMenuHoverOpenTimer !== null ||
@@ -539,11 +528,11 @@ export function createSidebarMenus(deps: {
     handleAgentMenuPointerLeave: scheduleAgentMenuHoverClose,
 
     restoreFocusAfterAgentMenuHoverOpen() {
-      const chip = host.activeChipAgent();
+      // Selection can change during the opening animation, before the next sidebar render.
       const activeItem =
-        host.sidebarAgentsMode === "roster" && chip.agents.length > 1
+        host.sidebarAgentsMode === "roster" && host.selectableAgents().length > 1
           ? "scope:all"
-          : `agent:${encodeURIComponent(chip.activeId)}`;
+          : `agent:${encodeURIComponent(host.activeChipAgent().activeId)}`;
       menuHandles.get("agent")?.itemElement(activeItem)?.scrollIntoView?.({ block: "nearest" });
       if (!state.agentMenuPosition || state.agentMenuMode !== "hover") {
         return;
@@ -621,7 +610,7 @@ export function createSidebarMenus(deps: {
           }
         >
           <Boundary>
-            <MenuRenderer
+            <SidebarMenuRenderer
               menus={menus}
               host={view}
               avatars={agentMenuAvatars}
@@ -650,7 +639,6 @@ export function createSidebarMenus(deps: {
           ? sessionNavigationTarget({ context, face: routeId, sessionKey: routeSessionKey })
           : null;
       });
-      // Menus retain this anchor as their return-focus target across sidebar updates.
       const active = () => isSidebarRouteActive(view.activeRouteId, routeId);
       const opensSection =
         routeId === "cron" ||

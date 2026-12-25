@@ -99,7 +99,6 @@ function install(version: number) {
     throw new Error(`unprepared fixture ${version}`);
   }
   const tools = toolsFor(version);
-  // The key order is part of the scenario's surface hash.
   const surface: Record<string, string[]> = Object.fromEntries(
     "channels providers tools contracts hooks mcpServers cliCommands cliBackends skills dangerousConfigFlags"
       .split(" ")
@@ -124,8 +123,6 @@ function install(version: number) {
   saveConfig();
 }
 
-// The CLI and registry are test doubles; the complete exported scenario and all its
-// consent/payload assertions execute unchanged. No package install or service runs.
 function cliReply(args: string[], child: FixtureChild): string {
   if (args[0] === "update" && args.includes("--help")) {
     return "--accept-capabilities";

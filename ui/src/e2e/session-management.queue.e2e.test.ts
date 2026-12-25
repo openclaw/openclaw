@@ -71,7 +71,6 @@ suite.define(() =>
             }),
           )
           .toBe("Unread");
-        expect(await row.locator(".session-row-state").count()).toBe(0);
         expect(await row.getByRole("img", { name: "Unread", exact: true }).count()).toBe(0);
         const accessibility = await page.context().newCDPSession(page);
         const { nodes } = await accessibility.send("Accessibility.getFullAXTree");

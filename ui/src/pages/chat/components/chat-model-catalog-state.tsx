@@ -3,6 +3,7 @@ import { Icon } from "../../../components/solid/icon.tsx";
 import { registerModelControlsEnglish } from "../../../i18n/locales/en-model-controls.ts";
 import type { ChatModelCatalogState as ModelCatalogState } from "../../../lib/model-catalog-store.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
+import { isModelCatalogLoading } from "./chat-model-catalog-presentation.ts";
 
 registerEnglishCatalog(registerModelControlsEnglish);
 
@@ -15,15 +16,6 @@ type ChatModelCatalogStateProps = {
   retryTarget?: { disabled: boolean; groupId: string; onRetry: (groupId: string) => unknown };
   emptyLabel?: string;
 };
-
-export function isModelCatalogLoading(state: ModelCatalogState | undefined) {
-  return Boolean(
-    state &&
-    (state.status === "idle" ||
-      state.status === "loading" ||
-      (state.status === "ready" && state.pendingProviders?.length)),
-  );
-}
 
 function CatalogAction(props: ChatModelCatalogStateProps & { action: "retry" | "setup" }) {
   return (

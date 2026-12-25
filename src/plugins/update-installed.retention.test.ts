@@ -73,7 +73,9 @@ it.each([
     ]);
     if (retained) {
       expect(result.outcomes[0]?.message).toContain(coreVersion);
-      expect(result.outcomes[0]?.message).toContain("openclaw plugins update demo");
+      expect(result.outcomes[0]?.message).toContain(
+        "recovers: Stop the Gateway, run `openclaw plugins update demo`, then start the Gateway again",
+      );
       expect(warn).toHaveBeenCalledWith(result.outcomes[0]?.message);
     }
     expect(result.config).toBe(config);

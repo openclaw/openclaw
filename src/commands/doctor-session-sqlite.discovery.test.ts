@@ -124,7 +124,6 @@ async function publishArchive(
   };
   recordPlannedMigrationMoves(run, target, [move]);
   await moveMigrationArtifact(sourcePath, archivePath, move.artifact!.identity);
-  // Publish against the live device, then model the retained receipt's pre-remount identity.
   if (remounted) {
     move.artifact!.identity.dev = String(BigInt(move.artifact!.identity.dev) + 1n);
   }
@@ -305,7 +304,6 @@ it("recovers a completed old archive once, preserves bytes, and does not resurre
       deleteTranscriptWithoutArchive: true,
     });
     expect(search("archivedneedle")).toEqual([]);
-    // Keep the acknowledgment when a later unacknowledged move coalesces onto it.
     const duplicate = `${archive}.duplicate`;
     fs.copyFileSync(archive, duplicate);
     const acknowledged = {
@@ -356,7 +354,6 @@ it("recover settles identical repeated archives across retained manifests and na
       }
       completeRun(old, target);
     }
-    // Later retries retained both source claims; the latest failed run moved nothing.
     for (let attempt = 0; attempt < 3; attempt++) {
       const retry = createSessionSqliteMigrationRun(state.env, [target]);
       recordPlannedMigrationMoves(retry, target, attempt < 2 ? moves : []);
@@ -506,7 +503,6 @@ it.each(["device changed", "metadata changed", "legacy cron stub"])(
           ? { "agent:main:cron:legacy-stub": { updatedAt: 1, label: "Retained job" } }
           : {}),
       });
-      // v2026.9.4 wrote manifest v3 with the same dev/ino/mtimeNs/size/sha256 identity.
       const remounted = archiveState === "device changed";
       const saved = await retainSources(state, [store, original], {
         version: "2026.9.4",

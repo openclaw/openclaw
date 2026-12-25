@@ -7,12 +7,18 @@ import {
   callAgentToolGatewayRequest,
   runWithGatewayToolContinuationContext,
 } from "../agents/tools/in-process-gateway.js";
+import { prepareSessionsSendFollowup } from "../agents/tools/sessions-send-followup-custody.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { ensureProfileForEmail } from "../state/user-profiles.js";
+import { ensureGatewayOwnerProfile, ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import {
+  captureGatewayDeviceRevocation,
+  invalidateGatewayDeviceRevocation,
+} from "./device-revocation.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import * as operatorCapture from "./operator-run-authority.js";
 import { retainGatewayOperatorRun } from "./operator-run-cancellation.js";
 import { createOperatorRecoveryFixture } from "./operator-run-recovery.test-support.js";
@@ -82,6 +88,94 @@ describe("typed in-process agent continuation authorization", () => {
     startTurn.mockReset();
     waitForTurn.mockReset();
   });
+
+  it.each([
+    "current",
+    "revoked before admission",
+    "revoked after admission",
+    "attribution only",
+  ] as const)("applies the admitted owner followup lifetime: %s", (boundary) =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      setRuntimeConfigSnapshot({});
+      const owner = ensureGatewayOwnerProfile("Local Owner");
+      const client = createOperatorClient({
+        profileId: owner.id,
+        scopes: ["operator.read", "operator.write"],
+      });
+      if (boundary !== "attribution only") {
+        client.internal = { authenticatedOperator: true };
+      }
+      const context = createContext();
+      context.resolveGatewayContext = () => context;
+      const device = captureGatewayDeviceRevocation(
+        context,
+        { deviceId: "owner-followup-device", role: "operator" },
+        () => true,
+        undefined,
+        { isCurrent: () => true, subscribe: () => () => {} },
+      );
+      const requesterSessionKey = "agent:main:owner-requester";
+      const targetSessionKey = "agent:main:owner-child";
+      for (const sessionKey of [requesterSessionKey, targetSessionKey]) {
+        await putSession(sessionKey, {
+          sessionId: `${sessionKey}-id`,
+          updatedAt: 1,
+          createdActor: { type: "human", source: "profile", id: owner.id },
+        });
+      }
+      try {
+        await inScope(
+          {
+            client,
+            context,
+            resolveGatewayContext: () => context,
+            hasCurrentClientAuthority: device.isCurrent,
+          },
+          () =>
+            withGatewayToolCallerIdentity(
+              { agentId: "main", sessionKey: requesterSessionKey },
+              async () => {
+                if (boundary === "revoked before admission") {
+                  invalidateGatewayDeviceRevocation(context, "owner-followup-device", "operator");
+                }
+                const pending = prepareSessionsSendFollowup({
+                  runId: "owner-followup",
+                  requesterAgentId: "main",
+                  requesterSessionKey,
+                  targetAgentId: "main",
+                  targetSessionKey,
+                });
+                if (boundary === "revoked before admission") {
+                  await expect(pending).rejects.toThrow(
+                    "Gateway request could not start. Reconnect and try again.",
+                  );
+                  expect(startTurn).not.toHaveBeenCalled();
+                  return;
+                }
+                if (boundary === "attribution only") {
+                  await expect(pending).rejects.toThrow("no retained original caller policy");
+                  return;
+                }
+                const request = await pending;
+                assert(request, "Expected owner followup custody");
+                try {
+                  expect(() => request.custody.assertCurrent()).not.toThrow();
+                  if (boundary === "revoked after admission") {
+                    invalidateGatewayDeviceRevocation(context, "owner-followup-device", "operator");
+                    expect(() => request.custody.assertCurrent()).not.toThrow();
+                  }
+                } finally {
+                  request.custody.release();
+                }
+                expect(() => request.custody.assertCurrent()).toThrow();
+              },
+            ),
+        );
+      } finally {
+        device.release();
+      }
+    }),
+  );
 
   it("dispatches only the captured plugin reload once", () =>
     withOpenClawTestState({ scenario: "minimal" }, async () => {
@@ -168,7 +262,6 @@ describe("typed in-process agent continuation authorization", () => {
               ]);
               entered.resolve();
               await resume.promise;
-              // The execution boundary checks its facade binding before its admitted principal.
               assertGatewayLifetimeCurrent?.();
               effects += 1;
               io.emitFinal([true, { runId: request.idempotencyKey, status: "ok" }, undefined]);
@@ -190,7 +283,6 @@ describe("typed in-process agent continuation authorization", () => {
                 message: "Continue independently",
                 idempotencyKey: "accepted-recovered-facade-child",
               },
-              // The occurrence owns this dispatch, not the child's admitted operator policy.
               sessionMutationCommitGuard: fixture.assertCurrent,
             }),
           );
@@ -274,18 +366,11 @@ describe("typed in-process agent continuation authorization", () => {
         const context = createContext();
         context.getRuntimeConfig = () => ({
           agents: { entries: { main: {} } },
-          gateway: {
-            roles: {
-              default: "limited",
-              definitions: {
-                limited: {
-                  sessions: { others: "none" },
-                  agents: ["guest"],
-                  scopes: ["operator.write"],
-                },
-              },
-            },
-          },
+          gateway: gatewayWithRole("limited", {
+            sessions: { others: "none" },
+            agents: ["guest"],
+            scopes: ["operator.write"],
+          }),
         });
         setRuntimeConfigSnapshot(context.getRuntimeConfig());
         const sessionKey = "agent:main:requester";

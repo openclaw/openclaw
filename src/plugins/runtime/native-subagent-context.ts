@@ -7,12 +7,10 @@ export type NativeSubagentRuntimeGuard = {
   pluginId: string;
   assertCurrent: () => void;
   signal?: AbortSignal;
-  /** Host-selected command metadata, never plugin-supplied factory arguments. */
   command?: { requireAuth?: boolean; runtimeCapabilities?: readonly string[] };
 };
 type RuntimeGuard = NativeSubagentRuntimeGuard;
 
-/** Core-only command factory; plugins cannot supply a requester or operator authority. */
 export type NativeSubagentCommandFactory = (
   guard: NativeSubagentRuntimeGuard,
 ) => Promise<
@@ -88,7 +86,6 @@ async function currentRuntime(): Promise<NativeSubagentRuntime> {
   return prepared;
 }
 
-/** No session key or authority can be supplied by a plugin. */
 export const nativeSubagentRuntime: NativeSubagentRuntime = {
   async spawn(params) {
     return (await currentRuntime()).spawn(params);

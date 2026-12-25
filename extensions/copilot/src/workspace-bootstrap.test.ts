@@ -52,7 +52,6 @@ it("rewrites rendered context paths from host workspace to sandbox workspace whe
   const result = await load(workspaceDir, sandboxDir);
   expect(result).toContain("Soul voice from host.");
   expect(result).toContain(`## ${path.join(sandboxDir, "SOUL.md")}`);
-  // Missing-file bodies retain the canonical source path; only rendered headers remap.
   const headerLines = (result ?? "").split("\n").filter((line) => line.startsWith("## "));
   expect(headerLines.length).toBeGreaterThan(0);
   for (const line of headerLines) {

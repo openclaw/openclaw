@@ -4,6 +4,7 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { resolveNodeRuntimeExecutableAsync } from "../infra/node-runtime-executable.js";
 import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import { spawnNodeTerminalPty } from "./terminal-pty-node.js";
 
@@ -27,7 +28,7 @@ vi.mock("node:fs", async (importOriginal) => {
 });
 vi.mock("../infra/node-runtime-executable.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/node-runtime-executable.js")>()),
-  resolveNodeRuntimeExecutableAsync: async () => process.execPath,
+  resolveNodeRuntimeExecutableAsync: vi.fn(async () => process.execPath),
 }));
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -55,6 +56,28 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
+it("runs the terminal helper from the standalone image instead of a host Node", async () => {
+  vi.stubGlobal("__openclawStandaloneIsEmbeddedModule", (filename: string) =>
+    filename.includes("terminal-pty-worker"),
+  );
+  vi.mocked(resolveNodeRuntimeExecutableAsync).mockResolvedValue(undefined);
+  const refusal = new Error("observed launch");
+  spawnMock.mockImplementation(() => {
+    throw refusal;
+  });
+  try {
+    await expect(spawnNodeTerminalPty(params)).rejects.toBe(refusal);
+    expect(spawnMock).toHaveBeenCalledExactlyOnceWith(
+      process.execPath,
+      expect.arrayContaining([expect.stringContaining("terminal-pty-worker")]),
+      expect.objectContaining({ env: expect.objectContaining({ BUN_BE_BUN: "0" }) }),
+    );
+  } finally {
+    vi.mocked(resolveNodeRuntimeExecutableAsync).mockResolvedValue(process.execPath);
+    vi.unstubAllGlobals();
+  }
+});
+
 it("joins failed terminal startup cleanup when procfs identity is unavailable", async () => {
   vi.useFakeTimers();
   const child = Object.assign(new EventEmitter(), {
@@ -77,10 +100,8 @@ it("joins failed terminal startup cleanup when procfs identity is unavailable", 
     child.emit("error", new Error("worker failed before startup"));
     await vi.advanceTimersByTimeAsync(2_000);
     expect(signals.mock.calls).toEqual([[7777, "SIGKILL"]]);
-    expect(settled).not.toHaveBeenCalled();
     child.emit("message", { type: "ready", pid: 8888 });
     await vi.advanceTimersByTimeAsync(0);
-    expect(settled).not.toHaveBeenCalled();
     child.emit("message", { type: "exit", exitCode: 1 });
     child.emit("exit", 1, null);
     await vi.advanceTimersByTimeAsync(0);

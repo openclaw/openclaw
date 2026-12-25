@@ -31,8 +31,6 @@ vi.mock("node:http", async (importOriginal) => {
       if (typeof hostname !== "string" || typeof onListening !== "function") {
         throw new Error("Expected a TCP callback listener and readiness callback");
       }
-      // Bind once on the kernel-assigned port; a closed probe leaves a handoff race.
-      // Additional localhost addresses must keep that same port.
       return super.listen(callbackListener.port ?? 0, hostname, () => {
         const address = this.address();
         if (!address || typeof address === "string") {
@@ -91,7 +89,6 @@ function startCallback(
     },
   });
   callbacks.push({ controller, settled: callback.then(() => undefined, reject) });
-  // Cancellation does not await readiness; startup failure must still be observed.
   void ready.catch(() => undefined);
   return { callback, ready };
 }

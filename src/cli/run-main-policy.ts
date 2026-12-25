@@ -8,7 +8,9 @@ import {
 import { resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getCommandPositionalsWithRootOptions } from "../infra/cli-root-options.js";
+import { resolveGatewayDotEnvPath } from "../infra/dotenv-global-paths.js";
 import { isTruthyEnvValue } from "../infra/env.js";
+import { resolveEffectiveHomeDir } from "../infra/home-dir.js";
 import { PROXY_ENV_KEYS as CLI_PROXY_ENV_KEYS } from "../infra/net/proxy-env.js";
 import { tryProcessCwd } from "../infra/safe-cwd.js";
 import type {
@@ -18,6 +20,7 @@ import type {
 } from "../plugins/manifest-command-aliases.runtime.js";
 import { isRemoteAgentDispatchInvocation, resolveCliArgvInvocation } from "./argv-invocation.js";
 import { isSimpleCommandHelpInvocation, rewriteUpdateFlagArgv } from "./argv.js";
+import { formatRecoveryCommand } from "./command-format.js";
 import {
   resolveCliCommandPathPolicy,
   resolveCliNetworkProxyPolicy,
@@ -31,8 +34,8 @@ import { getCoreCliCommandDescriptors } from "./program/core-command-descriptors
 import { getSubCliCommandMetadata } from "./program/subcli-command-metadata.js";
 import type { BareRootLaunchTarget } from "./run-main.gateway-types.js";
 
-export const TUI_REQUIRES_TTY =
-  "OpenClaw TUI needs an interactive TTY. Use `openclaw agent --local ...` for automation.";
+export const formatTuiRequiresTty = () =>
+  `OpenClaw TUI needs an interactive TTY. Use \`${formatRecoveryCommand("openclaw agent --local ...")}\` for automation.`;
 
 export function requireInteractiveTty(message: string): boolean {
   if (process.stdin.isTTY && process.stdout.isTTY) {
@@ -71,7 +74,15 @@ export function shouldLoadCliDotEnv(loadGlobalEnv: boolean): boolean {
   if (cwd && existsSync(path.join(cwd, ".env"))) {
     return true;
   }
-  return loadGlobalEnv && existsSync(path.join(resolveStateDir(), ".env"));
+  if (!loadGlobalEnv) {
+    return false;
+  }
+  const stateEnvPath = path.join(resolveStateDir(), ".env");
+  if (existsSync(stateEnvPath)) {
+    return true;
+  }
+  const gatewayEnvPath = resolveGatewayDotEnvPath(stateEnvPath, resolveEffectiveHomeDir());
+  return gatewayEnvPath !== undefined && existsSync(gatewayEnvPath);
 }
 
 export function isGatewayRunFastPathArgv(argv: string[]): boolean {
@@ -186,30 +197,25 @@ export function shouldStartProxyForCli(argv: string[]): boolean {
   return resolveCliNetworkProxyPolicy(policyArgv) === "default";
 }
 
-/** Bare `openclaw` has no command path, so its launch target decides the TTY rule and proxy routing. */
 export function resolveBareRootLaunchPolicy(target: BareRootLaunchTarget): {
   ttyMessage: string;
   startProxy: boolean;
 } {
   if (target.kind === "remote-gateway-inference") {
     return {
-      ttyMessage:
-        "Remote Gateway inference setup needs an interactive TTY. Re-run `openclaw` in a terminal connected to this Gateway.",
+      ttyMessage: `Remote Gateway inference setup needs an interactive TTY. Re-run \`${formatRecoveryCommand("openclaw")}\` in a terminal connected to this Gateway.`,
       startProxy: false,
     };
   }
   if (target.kind === "onboarding") {
-    // Onboarding probes providers from this process, like `openclaw onboard`.
     return {
       ttyMessage: target.classic
-        ? "OpenClaw config is invalid. Run `openclaw doctor --fix` before onboarding."
-        : "Onboarding needs an interactive TTY. Use `openclaw onboard --non-interactive --accept-risk ...` for automation.",
+        ? `OpenClaw config is invalid. Run \`${formatRecoveryCommand("openclaw doctor --fix")}\` before onboarding.`
+        : `Onboarding needs an interactive TTY. Use \`${formatRecoveryCommand("openclaw onboard --non-interactive --accept-risk ...")}\` for automation.`,
       startProxy: true,
     };
   }
-  // The local TUI runs the agent here, like `tui --local`; a Gateway-bound TUI keeps
-  // its direct control-plane connection.
-  return { ttyMessage: TUI_REQUIRES_TTY, startProxy: target.local };
+  return { ttyMessage: formatTuiRequiresTty(), startProxy: target.local };
 }
 
 export function isDebugProxyCaptureEnvEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -282,12 +288,12 @@ export function resolveMissingPluginCommandMessage(
       return (
         `The \`openclaw ${normalizedPluginId}\` command is provided by the ` +
         `"${parentPluginId}" plugin, but that bundled plugin is disabled by default. Run ` +
-        `\`openclaw plugins enable ${parentPluginId}\` to enable that CLI surface.`
+        `\`${formatRecoveryCommand(`openclaw plugins enable ${parentPluginId}`)}\` to enable that CLI surface.`
       );
     }
     if (commandAlias.kind === "runtime-slash") {
       const cliHint = commandAlias.cliCommand
-        ? `Use \`openclaw ${commandAlias.cliCommand}\` for related CLI operations, or `
+        ? `Use \`${formatRecoveryCommand(`openclaw ${commandAlias.cliCommand}`)}\` for related CLI operations, or `
         : "Use ";
       return (
         `"${normalizedPluginId}" is a runtime slash command (/${normalizedPluginId}), not a CLI command. ` +
@@ -306,28 +312,21 @@ export function resolveMissingPluginCommandMessage(
     config,
   });
   if (toolOwner) {
-    // Availability metadata does not override the owning plugin's allowlist or disablement.
     const ownerEnabled =
       config?.plugins?.entries?.[toolOwner.pluginId]?.enabled !== false &&
       (allow.length === 0 || allow.includes(toolOwner.pluginId));
     if (ownerEnabled) {
-      // Per-account / per-tool runtime gates (e.g. Feishu's
-      // channels.feishu.enabled / tools.<x> toggles) are not declarable as
-      // manifest configSignals, so a positive manifest-availability signal
-      // proves "could be loaded if config permits", not "currently registered".
-      // Soften the wording when the runtime resolver could only prove
-      // manifest-level ownership.
       if (toolOwner.availability === "manifest-only") {
         return (
           `"${normalizedPluginId}" may be provided by the "${toolOwner.pluginId}" plugin ` +
           `as an agent tool, not a CLI subcommand. ` +
-          "Run `openclaw --help` to see available CLI subcommands."
+          `Run \`${formatRecoveryCommand("openclaw --help")}\` to see available CLI subcommands.`
         );
       }
       return (
         `"${normalizedPluginId}" is an agent tool available from the "${toolOwner.pluginId}" plugin, ` +
         `not a CLI subcommand. Use it from an agent turn (model tool-use), not the CLI. ` +
-        "Run `openclaw --help` to see available CLI subcommands."
+        `Run \`${formatRecoveryCommand("openclaw --help")}\` to see available CLI subcommands.`
       );
     }
   }

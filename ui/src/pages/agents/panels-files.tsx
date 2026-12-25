@@ -30,13 +30,15 @@ import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { formatBytes } from "../../lib/agents/display.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { formatRelativeTimestamp } from "../../lib/format.ts";
+import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import { pathDisplayName } from "../../lib/path-display.ts";
+import { useApplication, useOptionalApplication } from "../../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { AgentFilePreview } from "./agent-file-preview.tsx";
 import type { AgentsPageView } from "./agents-page-state.ts";
 import { hasAgentFileContent, isAgentFileDirty, type AgentFileOutcome } from "./files.ts";
 import { AgentPanelAction } from "./panel-ui.tsx";
-import { AgentReadNotice, createAgentReadPending } from "./read-status.tsx";
+import { AgentReadNotice } from "./read-status.tsx";
 
 registerEnglishCatalog(registerSettingsEnglish);
 
@@ -102,6 +104,183 @@ function renderPreviewFact(text: string, secondary = false) {
   );
 }
 
+function OptionalScripts(props: Pick<AgentsPageView, "readData"> & { agentId: string }) {
+  const app = useOptionalApplication();
+  const agent = createMemo(() =>
+    props.readData().agentsList?.agents.find((entry) => entry.id === props.agentId),
+  );
+  const scripts = createMemo(async () => {
+    const snapshot = app?.gateway.snapshot;
+    if (
+      !agent() ||
+      !snapshot?.client ||
+      !canCallGatewayMethod(snapshot, "templates.scripts.list", "operator.admin", {
+        requireAdvertisement: false,
+      })
+    ) {
+      return [];
+    }
+    const result = await snapshot.client.request<{ paths: string[] }>("templates.scripts.list", {
+      agentId: props.agentId,
+    });
+    return app?.gateway.snapshot.client === snapshot.client ? result.paths : [];
+  });
+  return (
+    <Errored
+      fallback={(_error, reset) => (
+        <InlineAlert
+          tone="danger"
+          role="alert"
+          action={
+            <button
+              class="btn btn--sm"
+              type="button"
+              aria-label={t("agents.files.retryScripts")}
+              onClick={() => reset()}
+            >
+              {t("common.retry")}
+            </button>
+          }
+        >
+          {t("agents.files.scriptListFailed")}
+        </InlineAlert>
+      )}
+    >
+      <Loading>
+        <Show when={scripts().length > 0}>
+          <SettingsSection
+            title={t("agents.files.scriptsTitle")}
+            description={t("agents.files.scriptsHint")}
+          >
+            <For each={scripts()}>
+              {(path) => <TemplateScript agentId={props.agentId} path={path} />}
+            </For>
+          </SettingsSection>
+        </Show>
+      </Loading>
+    </Errored>
+  );
+}
+
+type ScriptConflict = { conflict: true; blockingPath?: string };
+type ScriptProblem = ScriptConflict | { unavailable: true };
+type ScriptReview = { content: string; enabled: boolean; reviewToken?: string };
+function TemplateScript(props: { agentId: string; path: string }) {
+  const app = useApplication();
+  const [review, setReview] = createSignal<ScriptReview>();
+  const [problem, setProblem] = createSignal<string | ScriptConflict>();
+  const [busy, setBusy] = createSignal(false);
+  const request = async (reviewToken?: string) => {
+    const client = app.gateway.snapshot.client;
+    const target = { agentId: props.agentId, path: props.path };
+    setBusy(true);
+    setProblem(undefined);
+    try {
+      if (!client) {
+        throw new Error();
+      }
+      const result = reviewToken
+        ? await client.request<{ enabled: true } | ScriptProblem>("templates.scripts.enable", {
+            ...target,
+            reviewToken,
+          })
+        : await client.request<ScriptReview | ScriptProblem>("templates.scripts.review", target);
+      if (app.gateway.snapshot.client !== client) {
+        return;
+      }
+      if ("conflict" in result || "unavailable" in result) {
+        setReview(undefined);
+        setProblem("conflict" in result ? result : "agents.files.scriptUnavailable");
+      } else if ("content" in result) {
+        setReview(result);
+      } else {
+        setReview((current) => current && { content: current.content, enabled: true });
+      }
+    } catch {
+      setReview(undefined);
+      setProblem(reviewToken ? "agents.files.scriptEnableFailed" : "agents.files.scriptFailed");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div class="agents-panel-body">
+      <div class="row" style={{ "flex-wrap": "wrap", "justify-content": "space-between" }}>
+        <code style={{ "overflow-wrap": "anywhere" }}>{props.path}</code>
+        <Show when={!review() && problem() !== "agents.files.scriptUnavailable"}>
+          <button
+            type="button"
+            class="btn btn--sm"
+            disabled={busy()}
+            onClick={() => void request()}
+          >
+            {t("agents.files.scriptReview")}
+          </button>
+        </Show>
+        <Show when={review()?.enabled}>
+          <span class="chip chip-ok" role="status">
+            {t("agents.files.scriptEnabled")}
+          </span>
+        </Show>
+      </div>
+      <Show when={review()}>
+        {(value) => (
+          <>
+            <pre
+              dir="ltr"
+              style={{
+                "white-space": "pre-wrap",
+                "overflow-wrap": "anywhere",
+                "max-height": "40vh",
+                overflow: "auto",
+                margin: "0",
+                padding: "var(--space-3)",
+                background: "var(--bg)",
+                "border-radius": "var(--radius-md)",
+              }}
+            >
+              <code>{value().content}</code>
+            </pre>
+            <Show when={value().reviewToken}>
+              {(token) => (
+                <div class="agent-file-actions" style={{ "justify-content": "flex-end" }}>
+                  <button
+                    type="button"
+                    class="btn btn--sm"
+                    disabled={busy()}
+                    onClick={() => setReview(undefined)}
+                  >
+                    {t("common.cancel")}
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn--sm primary"
+                    disabled={busy()}
+                    onClick={() => void request(token())}
+                  >
+                    {t("agents.files.scriptEnable")}
+                  </button>
+                </div>
+              )}
+            </Show>
+          </>
+        )}
+      </Show>
+      <Show when={problem()} keyed>
+        {(issue) => (
+          <InlineAlert tone="danger" role="alert">
+            {typeof issue === "string"
+              ? t(issue)
+              : issue.blockingPath
+                ? t("agents.files.scriptFolderBlocked", { path: issue.blockingPath })
+                : t("agents.files.scriptConflict")}
+          </InlineAlert>
+        )}
+      </Show>
+    </div>
+  );
+}
+
 export function AgentFiles(
   params: AgentsPageView["agentFiles"] &
     Pick<AgentsPageView, "readData" | "presentationRetired"> & {
@@ -109,7 +288,6 @@ export function AgentFiles(
       canWrite: boolean;
     },
 ) {
-  const inventoryPending = createAgentReadPending(() => params.listRead);
   const contentRequest = createMemo(() => ({ request: params.readData().agentFileRead }), {
     equals: (previous, next) => previous.request === next.request,
   });
@@ -118,10 +296,9 @@ export function AgentFiles(
   });
   const loading = () =>
     params.readData().agentFilesLoading ||
-    inventoryPending() ||
+    params.listLoading ||
     (params.readData().agentFileRead !== null &&
       (isPending(contentRead) || latest(contentRead) === undefined));
-  // The owner admits writes synchronously, including overwrite's preceding hash read.
   const [optimisticSaving, setSaving] = createOptimistic(false);
   const saving = () => optimisticSaving() || params.readData().agentFileSaving;
   const savingAction = action(function* (completion: Promise<boolean>, retired: Promise<void>) {
@@ -148,7 +325,6 @@ export function AgentFiles(
       ? params.onFileOverwrite(name, onOverwrite)
       : params.onFileSave(name);
     if (completion) {
-      // Publish the admitted owner state before opening the optimistic transaction.
       onSettled(() => {
         void savingAction(completion, retired);
       });
@@ -160,8 +336,6 @@ export function AgentFiles(
       : null;
   const files = () => list()?.files ?? [];
   const active = createMemo(() => params.readData().agentFileActive ?? null);
-  // Files whose absence is a normal workspace state stay out of the tab strip until
-  // the operator picks them; only a genuinely faulty absence is badged as missing.
   const isCreatable = (file: AgentFileEntry) =>
     file.missing && file.expectedAbsent === true && file.name !== active();
   const tabFiles = createMemo(() => files().filter((file) => !isCreatable(file)));
@@ -272,7 +446,7 @@ export function AgentFiles(
       >
         {!list() ? (
           <Show
-            when={inventoryPending()}
+            when={params.listLoading}
             fallback={<SettingsEmpty message={t("agents.files.loadHint")} />}
           >
             <SettingsLoadingSkeleton rows={1} />
@@ -293,8 +467,6 @@ export function AgentFiles(
                       file.missing && file.expectedAbsent !== true && file.name !== conflictName()
                         ? t("agents.files.missing")
                         : undefined,
-                    // File reads are serialized; changing the active tab mid-read would
-                    // expose an editor whose content request was never accepted.
                     disabled: loading(),
                   })),
                   ariaLabel: t("agents.files.coreFilesTitle"),
@@ -365,14 +537,16 @@ export function AgentFiles(
                           </button>
                           <AgentPanelAction
                             label={t("common.reset")}
-                            disabled={!params.canWrite || !hasBase() || !isDirty()}
+                            disabled={!params.canWrite || loading() || !hasBase() || !isDirty()}
                             onClick={() => params.onFileReset(entry().name)}
                           />
                           <button
                             class="btn btn--sm primary"
                             ref={(element) => (saveButton = element)}
                             disabled={
-                              !params.canWrite || !hasContent() || (!saving() && !isDirty())
+                              !params.canWrite ||
+                              !hasContent() ||
+                              (!saving() && (loading() || !isDirty()))
                             }
                             aria-disabled={saving() ? "true" : undefined}
                             tabindex={saving() ? -1 : undefined}
@@ -571,6 +745,9 @@ export function AgentFiles(
           </div>
         )}
       </SettingsSection>
+      <Show when={params.canWrite && params.agentId} keyed>
+        {(agentId) => <OptionalScripts agentId={agentId} readData={params.readData} />}
+      </Show>
     </>
   );
 }

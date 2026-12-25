@@ -185,7 +185,6 @@ describe("queued turn steering", () => {
             },
             session: {
               ...target,
-              resolvedSessionModel: { provider: "anthropic", model: "claude" },
               cfg: {},
               entry: turn.session.current(),
               clientRunId,
@@ -425,7 +424,6 @@ describe("queued ingress acceptance", () => {
             expect(signals.map((signal) => signal.aborted)).toEqual([true, false]);
             await vi.advanceTimersByTimeAsync(250);
             expect(selectedGroups).toContainEqual(["Second request"]);
-            // The waiting input keeps its heartbeat until its own preparation fails.
             await vi.advanceTimersByTimeAsync(90);
             expect(signals.map((signal) => signal.aborted)).toEqual([true, true]);
           } else {
@@ -571,7 +569,7 @@ describe("queued ingress acceptance", () => {
           expect(replies).toEqual(
             failure === "user-abort"
               ? []
-              : [expect.objectContaining({ text: expect.stringContaining("⚠️") })],
+              : [expect.objectContaining({ text: "OpenClaw couldn’t finish this reply." })],
           );
           if (ingressFailed) {
             await expect(ingressFailed).resolves.toBe(true);

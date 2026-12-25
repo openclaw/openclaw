@@ -450,7 +450,6 @@ defineDiscordVoiceTests(
           await emitFinalRealtimeUserTranscript(original.bridgeParams, "First question.");
           original.bridgeParams.audioSink.sendAudio(Buffer.alloc(24_000));
           original.bridgeParams.onTranscript?.("assistant", "Earlier answer.", true);
-          // The owner either plays now or waits behind the guest's physical player request.
           expect(player.play).toHaveBeenCalledOnce();
           expect(
             sentUserMessages(original.session).some((text) => text.includes("Earlier answer.")),

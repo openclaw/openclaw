@@ -34,8 +34,6 @@ export function normalizeZalouserTarget(raw: string): string | undefined {
   return trimmed;
 }
 
-// Zalo thread ids do not encode the chat kind: a bare id is a user thread, and `group:`
-// is the only marker of a group. Every stored or reply address is built here.
 export function formatZalouserTarget(kind: "direct" | "group", id: string): string {
   return kind === "group" ? `zalouser:group:${id}` : `zalouser:${id}`;
 }
@@ -56,8 +54,6 @@ export function parseZalouserOutboundTarget(raw: string): {
     const threadId = normalized.slice("user:".length);
     return { threadId, isGroup: false };
   }
-  // Backward-compatible fallback for bare IDs.
-  // Group sends should use explicit `group:<id>` targets.
   return { threadId: normalized, isGroup: false };
 }
 

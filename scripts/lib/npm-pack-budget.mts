@@ -1,10 +1,6 @@
 import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts";
 import { resolveNpmJsonEntries } from "./npm-json-output.mts";
 
-// Both bundled fs-safe loader layouts need all native targets (~31 MiB),
-// alongside mirrored runtime dependencies, bundled documentation, the portable
-// cloud SQLite worker bundle (~46 MiB) and bundled chrome-devtools-mcp (~13 MiB).
-// Track remaining headroom so accidental build/pack duplication remains visible.
 const NPM_PACK_UNPACKED_SIZE_BUDGET_BYTES = 320 * 1024 * 1024;
 
 function formatMiB(bytes: number): string {

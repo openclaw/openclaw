@@ -1,4 +1,3 @@
-// Tracks uploaded mobile store builds with non-tag Git refs.
 import { execFileSync, type ExecFileSyncOptionsWithStringEncoding } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -91,7 +90,6 @@ function waitForGitRetry(
   process.stderr.write(
     `Transient Git failure while ${operation}; retrying in ${delayMs / 1_000}s (attempt ${retry + 2}/${GIT_RETRY_DELAYS_MS.length + 1}).\n`,
   );
-  // This one-shot CLI already performs Git operations synchronously.
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delayMs);
   return true;
 }
@@ -346,7 +344,6 @@ function createRemoteRef(
   deps: GitDeps,
 ): RemoteRefState & { status: "created" | "already-recorded" } {
   for (let retry = 0; ; retry += 1) {
-    // The empty lease atomically requires absence, including after a retry delay.
     const result = gitAllowFailure(
       [
         "push",
@@ -357,7 +354,6 @@ function createRemoteRef(
       options.rootDir,
       deps,
     );
-    // A transport failure can follow an accepted push. Reconcile before retrying.
     const recorded = readRemoteRef(options.remote, options.ref, options.rootDir, deps);
     if (recorded && (recorded.sha === options.sha || options.acceptExistingSha)) {
       return { ...recorded, status: result.ok ? "created" : "already-recorded" };
@@ -418,7 +414,6 @@ export function initializeAndroidStoreRelease(
     return { ...existing, status: "already-recorded" };
   }
   const result = createRemoteRef({ ...markerOptions, sha, acceptExistingSha: true }, deps);
-  // The maximum is immutable across releases, including a concurrent initializer.
   readAndroidCutoverMarker(markerOptions, deps);
   return result;
 }
