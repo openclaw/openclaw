@@ -565,13 +565,14 @@ it("bounds preempt settlement with a typed mutation timeout", async () => {
   expect(run).not.toHaveBeenCalled();
 });
 
-it("starts the preempt timeout after child stops finish", async () => {
+it.each([
+  { stuck: "a child stop", saveMs: 0, refusedAfterMs: 1_000 },
+  { stuck: "a child stop after a slow save", saveMs: 5_000, refusedAfterMs: 6_000 },
+])("limits reset when $stuck never ends", async ({ saveMs, refusedAfterMs }) => {
   vi.useFakeTimers();
-  const target = targetFixture("preempt-slow-stop", "preempt-slow-stop-session");
-  const childrenStopped = createDeferred();
-  const run = vi.fn(async () => "reset");
+  const run = vi.fn(async () => {});
   const mutation = mutate({
-    target,
+    target: targetFixture(`preempt-stuck-${saveMs}`, `preempt-stuck-${saveMs}-session`),
     kind: "reset",
     policy: "preempt",
     preempt: {
@@ -579,19 +580,27 @@ it("starts the preempt timeout after child stops finish", async () => {
       waitingInputs: "cancel",
       cause: "reset",
       settleTimeoutMs: 1_000,
-      stopChildren: async (applyParentStop) => {
+      stopChildren: async (applyParentStop, onSaveWait) => {
         await applyParentStop();
-        await childrenStopped.promise;
-        return { stopped: 0, failed: 0 };
+        if (saveMs > 0) {
+          onSaveWait(
+            new Promise<void>((resolve) => {
+              setTimeout(resolve, saveMs);
+            }),
+          );
+        }
+        return await new Promise<never>(() => {});
       },
     },
     run,
   });
-  void mutation.catch(() => {});
-  await vi.advanceTimersByTimeAsync(5_000);
+  const refused = vi.fn();
+  void mutation.catch(refused);
+  await vi.advanceTimersByTimeAsync(refusedAfterMs - 100);
+  expect(refused).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(200);
+  expect(refused).toHaveBeenCalledExactlyOnceWith(expect.any(SessionMutationPreemptTimeoutError));
   expect(run).not.toHaveBeenCalled();
-  childrenStopped.resolve();
-  await expect(mutation).resolves.toBe("reset");
 });
 
 it("reset preserves its effect source and cancels waiting input", async ({ signal }) => {

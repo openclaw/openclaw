@@ -7,7 +7,7 @@ import {
 import { ReplySessionInitConflictError } from "./session-init-conflict-retry.js";
 import { SessionResetCleanupConflictError } from "./session-reset-cleanup.js";
 
-type StopChildren = NonNullable<SessionMutationPreemptOptions["stopChildren"]>;
+export type StopChildren = NonNullable<SessionMutationPreemptOptions["stopChildren"]>;
 
 export async function runReplySessionRolloverMutation<T>(params: {
   storePath: string;

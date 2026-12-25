@@ -753,8 +753,16 @@ function assertHistoryDeliveryGeneration(
 
 const historySaves = createKeyedPendingPromiseTracker<unknown>();
 
-export async function waitForSubagentHistorySaves(runIds: Iterable<string>): Promise<void> {
-  await Promise.allSettled([...runIds].flatMap((runId) => historySaves.pending(runId)));
+export async function waitForSubagentHistorySaves(
+  runIds: Iterable<string>,
+  onWait?: (save: Promise<unknown>) => void,
+): Promise<void> {
+  const saves = [...runIds].flatMap((runId) => historySaves.pending(runId));
+  if (saves.length > 0) {
+    const settled = Promise.allSettled(saves);
+    onWait?.(settled);
+    await settled;
+  }
 }
 
 /** Returns "requesterBusy" while the requester runs; the child stays owed for a later retry. */

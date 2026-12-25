@@ -245,10 +245,12 @@ it("makes Stop wait for a result that is being saved, then leaves it out", () =>
     const save = settleSubagentCompletionInHistory({ subagent: child });
     await saving.promise;
     let stopped = false;
+    const onSaveWait = vi.fn();
     const stopping = killSessionSubagentRuns({
       cfg: {},
       sessionKey: scope.sessionKey,
       agentId: scope.agentId,
+      onSaveWait,
     }).finally(() => {
       stopped = true;
     });
@@ -260,6 +262,7 @@ it("makes Stop wait for a result that is being saved, then leaves it out", () =>
         setTimeout(resolve, 50);
       });
       expect(stopped).toBe(false);
+      expect(onSaveWait).toHaveBeenCalledOnce();
     } finally {
       releaseSave.resolve();
     }

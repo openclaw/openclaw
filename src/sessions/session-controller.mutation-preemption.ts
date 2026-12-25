@@ -26,7 +26,10 @@ export type SessionMutationPreemptOptions = Readonly<
     waitingInputs: "cancel" | "keep";
     shouldPreempt?: () => boolean;
     settleTimeoutMs?: number | null;
-    stopChildren?: (applyParentStop: () => Promise<boolean>) => Promise<SessionStopChildrenResult>;
+    stopChildren?: (
+      applyParentStop: () => Promise<boolean>,
+      onSaveWait: (save: Promise<unknown>) => void,
+    ) => Promise<SessionStopChildrenResult>;
   } & (
     | { reason: CausedAbortError; cause?: never }
     | { reason?: Error; cause: ChatAbortDiagnosticReason }
@@ -46,7 +49,7 @@ export type SessionMutationPolicy =
     };
 
 export type SessionMutationPreemption = {
-  stopped: Promise<unknown>;
+  saveWait: Promise<{ save: Promise<unknown> }>;
   settlement: Promise<void>;
   timeoutMs: number | null;
   sessionKey: string;
@@ -125,6 +128,7 @@ export async function prepareSessionMutationCompetition(params: {
         ? cancel()
         : false;
     const stopChildren = options.stopChildren;
+    const saveWait = createDeferredCore<{ save: Promise<unknown> }>();
     const stop = stopSession({
       source: "mutation",
       assertCurrent,
@@ -141,10 +145,13 @@ export async function prepareSessionMutationCompetition(params: {
       onError: (target) => (didMutationCancellationCommit(target) ? "continue" : undefined),
       stopChildren: stopChildren
         ? async (applyParentStop) =>
-            await stopChildren(async () => {
-              await applyParentStop();
-              return true;
-            })
+            await stopChildren(
+              async () => {
+                await applyParentStop();
+                return true;
+              },
+              (save) => saveWait.resolve({ save }),
+            )
         : undefined,
     });
     const settlement = stop.completed.then((outcome) => outcome.settled);
@@ -152,7 +159,7 @@ export async function prepareSessionMutationCompetition(params: {
     return {
       waitForCompetitors: true,
       preemption: {
-        stopped: stop.completed,
+        saveWait: saveWait.promise,
         settlement,
         timeoutMs:
           options.settleTimeoutMs === undefined
@@ -204,7 +211,11 @@ export async function runPreemptedSessionMutation<T>(params: {
     }, preemption.timeoutMs);
     timer.unref?.();
   };
-  void preemption.stopped.then(startTimeout, startTimeout);
+  startTimeout();
+  void preemption.saveWait.then(({ save }) => {
+    clearTimeout(timer);
+    void save.then(startTimeout, startTimeout);
+  });
   const task = (async () => {
     const settlements = await waitUnlessAborted(
       Promise.allSettled([preemption.settlement, params.effectsSettled]),

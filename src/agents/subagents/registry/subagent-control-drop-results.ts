@@ -122,10 +122,13 @@ export function holdWaitingSubagentResults(params: ResultSelection) {
   };
   return {
     release,
-    async drop() {
+    async drop(onSaveWait?: (save: Promise<unknown>) => void) {
       const first = await dropWaiting();
       let failures = first.failures;
-      await waitForSubagentHistorySaves([...first.waiting.keys(), ...select("waking").keys()]);
+      await waitForSubagentHistorySaves(
+        [...first.waiting.keys(), ...select("waking").keys()],
+        onSaveWait,
+      );
       const claimed = select("waiting");
       if (claimed.size > 0) {
         await cancelClaimedSubagentControllerInputs(

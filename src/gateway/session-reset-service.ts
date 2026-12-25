@@ -330,7 +330,7 @@ async function performPreparedGatewaySessionReset({
         waitingInputs: "cancel",
         reason: createAgentRunDirectAbortError("reset"),
         shouldPreempt: () => resetPreparationError === undefined,
-        stopChildren: async (applyParentStop) => {
+        stopChildren: async (applyParentStop, onSaveWait) => {
           const cleanup = await prepareSessionResetCleanupGuard({
             agentId: resetTarget.target.agentId,
             storePath: resetTarget.storePath,
@@ -345,6 +345,7 @@ async function performPreparedGatewaySessionReset({
               agentId: resetTarget.target.agentId,
               assertCurrent: cleanup.assertCurrent,
               beforeKill: applyParentStop,
+              onSaveWait,
             });
           } finally {
             cleanup.release();

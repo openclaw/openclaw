@@ -532,11 +532,13 @@ export async function killSessionSubagentRuns(params: {
   agentId: string;
   assertCurrent?: () => void;
   beforeKill?: () => boolean | Promise<boolean>;
+  onSaveWait?: (save: Promise<unknown>) => void;
 }) {
   return killSelectedSubagentRuns({
     ...(await prepareSessionSubagentKillSelection(params)),
     includeInteractive: "all",
     beforeKill: params.beforeKill,
+    onSaveWait: params.onSaveWait,
   });
 }
 
@@ -548,6 +550,7 @@ async function killSelectedSubagentRuns(
     stopParentAfterCapture?: boolean;
     onCancelled?: (entry: SubagentRunRecord) => void;
     beforeKill?: (sealRootSelection: () => void) => boolean | Promise<boolean>;
+    onSaveWait?: (save: Promise<unknown>) => void;
   },
 ) {
   let accepted = true;
@@ -562,7 +565,11 @@ async function killSelectedSubagentRuns(
     try {
       accepted = params.beforeKill ? await params.beforeKill(sealRootSelection) : true;
       if (accepted && waiting) {
-        ({ dropped: unaddedResults, waking, errors: dropErrors } = await waiting.drop());
+        ({
+          dropped: unaddedResults,
+          waking,
+          errors: dropErrors,
+        } = await waiting.drop(params.onSaveWait));
       }
     } finally {
       waiting?.release();
