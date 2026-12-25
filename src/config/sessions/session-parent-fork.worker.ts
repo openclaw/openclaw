@@ -20,6 +20,7 @@ import {
   resolveLifecyclePrimaryEntry,
   writeSessionEntry,
 } from "./session-accessor.sqlite-entry-store.js";
+import { decideSqliteParentForkFromTail } from "./session-accessor.sqlite-parent-fork-tail.worker.js";
 import {
   buildForkedChildTranscriptEvents,
   hasCommittedParentFork,
@@ -53,6 +54,7 @@ import type {
   ParentForkCommit,
   ParentForkEntryParams,
   ParentForkEntryPreparation,
+  SessionForkOperations,
 } from "./session-parent-fork.types.js";
 import { normalizeStoreSessionKey } from "./store-entry.js";
 import type { InternalSessionEntry, SessionEntry } from "./types.js";
@@ -74,10 +76,13 @@ export function prepareParentForkEntry(
 }
 
 export function readParentForkSource(
-  input: { sessionId: string; forkFrom?: "last-completed" },
+  input: SessionForkOperations["session.parentFork.source"]["input"],
   { open }: Pick<AgentWorkerOperationContext, "open">,
 ) {
   const database = open();
+  if (input.decideFor) {
+    return decideSqliteParentForkFromTail(database, input.decideFor, input) ?? null;
+  }
   return resolveParentForkSourceTranscript(
     loadTranscriptEventsFromDatabase(database, input.sessionId),
     input.forkFrom,
@@ -227,13 +232,18 @@ function forkSessionEntryInTransaction(
   const freshParent = prepared.parentEntry;
   const freshBase = prepared.base;
   assertModelSelectionUnlocked(freshParent, MODEL_SELECTION_LOCKED_PARENT_FORK_MESSAGE);
-  const source = planSqliteParentForkSource(writeDatabase, freshParent.sessionId);
-  const decision = planParentForkDecision(
-    freshParent,
-    estimateParentForkPromptTokens(source, (event) =>
-      hydrateSqliteParentForkEvent(writeDatabase, freshParent.sessionId, event),
-    ),
-  );
+  const tailDecision = decideSqliteParentForkFromTail(writeDatabase, freshParent);
+  const source = tailDecision
+    ? undefined
+    : planSqliteParentForkSource(writeDatabase, freshParent.sessionId);
+  const decision =
+    tailDecision ??
+    planParentForkDecision(
+      freshParent,
+      estimateParentForkPromptTokens(source ?? null, (event) =>
+        hydrateSqliteParentForkEvent(writeDatabase, freshParent.sessionId, event),
+      ),
+    );
   if (decision.status === "skip") {
     return { skip: { decision, base: freshBase, parentEntry: freshParent } };
   }
