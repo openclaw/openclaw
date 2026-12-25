@@ -396,7 +396,7 @@ async function runGuidedOnboardingFlow(
   let persistedConfig = persistedSnapshot.valid
     ? (persistedSnapshot.sourceConfig ?? persistedSnapshot.config)
     : acknowledgedConfig;
-  const importMemories = async () => {
+  const importMemories = async (agentId = handoffAgentId) => {
     const runMemoryImport =
       deps.runSetupMemoryImportStep ??
       (await import("../wizard/setup.memory-import.js")).runSetupMemoryImportStep;
@@ -404,7 +404,7 @@ async function runGuidedOnboardingFlow(
       config: persistedConfig,
       prompter,
       runtime,
-      ...(handoffAgentId ? { agentId: handoffAgentId } : {}),
+      ...(agentId ? { agentId } : {}),
     });
   };
   if (!custodianMode) {
@@ -626,7 +626,7 @@ async function runGuidedOnboardingFlow(
     );
   }
   if (wantsDiscovery && !quickstart && !setupOnly) {
-    await importMemories();
+    await importMemories(selectedAgentId);
     const { setupAppRecommendations } = await import("../wizard/setup.app-recommendations.js");
     const recommendationOutcome = await setupAppRecommendations({
       config: persistedConfig,

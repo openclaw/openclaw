@@ -94,6 +94,9 @@ describe("runGuidedOnboarding", () => {
         deps,
       );
       expect(authority).toHaveBeenCalledTimes(choice === "allow" ? 1 : 0);
+      expect(deps.runSetupMemoryImportStep).toHaveBeenCalledWith(
+        expect.objectContaining({ agentId: "coordinator" }),
+      );
       expect(prompter.select).toHaveBeenCalledWith(
         expect.objectContaining({ message: "Allow OpenClaw to see and control this computer?" }),
       );

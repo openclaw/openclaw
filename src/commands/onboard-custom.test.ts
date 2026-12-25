@@ -433,7 +433,7 @@ describe("promptCustomApiConfig", () => {
     stubFetchSequence([{ ok: true }]);
     const config = {
       agents: {
-        entries: { ops: { models: { "openai/ops": { alias: "Operations" } } } },
+        entries: { helper: {}, ops: { models: { "openai/ops": { alias: "Operations" } } } },
         defaults: {
           models: {
             "custom/latest": { alias: "Legacy" },
