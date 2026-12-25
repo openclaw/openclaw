@@ -298,7 +298,7 @@ describe("worker placement result recovery", () => {
       agentId: REQUEST.agentId,
       cleared: true,
     });
-    expect((await showWorkspaceRef(workspacePath, priorConflictRef)).code).not.toBe(0);
+    expect((await showWorkspaceRef(workspacePath, priorConflictRef)).code).toBe(0);
   });
 
   it.each(["retained", "removed-before-restart"] as const)(

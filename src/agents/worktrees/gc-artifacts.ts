@@ -213,9 +213,20 @@ export async function collectRetiredWorktreeArtifacts({
       ) {
         repositories.add(repoRoot);
       }
+      const { deleteExpiredReplacedWorkspaceResults } =
+        await import("../../gateway/worker-environments/workspace-result-staging.js");
+      await deleteExpiredReplacedWorkspaceResults({
+        root: repoRoot,
+        expiresBefore,
+        assertCurrent: () => {
+          context.admission.assertCurrent();
+          callerGuard.signal?.throwIfAborted();
+          callerGuard.commitGuard?.();
+        },
+      });
     } catch (error) {
       context.admission.assertCurrent();
-      log.warn(`managed branch scan skipped for ${repoRoot}: ${formatErrorMessage(error)}`);
+      log.warn(`managed ref cleanup skipped for ${repoRoot}: ${formatErrorMessage(error)}`);
     }
   }
   if (hasOrphanCandidates || expired.length > 0 || pending.length > 0 || repositories.size > 0) {
