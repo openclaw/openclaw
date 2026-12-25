@@ -55,17 +55,18 @@ it("keeps collection guidance in the automation message for an existing session"
 
 it("supplies the retained result as data without changing job instructions", () => {
   const result = { outcome: "blocked" as const, summary: "Approval still pending.", atMs: 1234 };
-  const { commandBody } = buildCronCommandBody({
-    job: {
-      id: "watch",
-      name: "Synthetic watch",
-      description: "So the owner knows when the queue drains. Pointless once it is empty.",
-      payload: { kind: "agentTurn", message: "Check queue." },
-      state: {
-        lastMeaningfulResult: result,
-        checkFailures: [{ id: "invoice-sync", reports: 1 }],
-      },
+  const job = {
+    id: "watch",
+    name: "Synthetic watch",
+    description: "For the board meeting on 14 October.",
+    payload: { kind: "agentTurn" as const, message: "Check queue." },
+    state: {
+      lastMeaningfulResult: result,
+      checkFailures: [{ id: "invoice-sync", reports: 1 }],
     },
+  };
+  const { commandBody } = buildCronCommandBody({
+    job,
     cfg: {},
     message: "Check queue.",
     baseSessionKey: "cron:watch",
@@ -74,7 +75,7 @@ it("supplies the retained result as data without changing job instructions", () 
   });
   expect(commandBody).toContain("Check queue.");
   expect(commandBody).toContain('["invoice-sync"]');
-  expect(commandBody).toContain("Pointless once it is empty.");
+  expect(commandBody).not.toContain("board meeting");
   expect(commandBody).toContain(
     "Previous meaningful automation result:\n" + JSON.stringify(result),
   );

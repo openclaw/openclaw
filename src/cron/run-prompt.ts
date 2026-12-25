@@ -43,7 +43,7 @@ function appendCronUnattendedRunPreamble(
 
 export function buildCronCommandBody(params: {
   job: Pick<CronJob, "id" | "name"> &
-    Partial<Pick<CronJob, "state" | "description" | "schedule" | "deleteAfterRun">> &
+    Partial<Pick<CronJob, "state" | "schedule" | "deleteAfterRun">> &
     Parameters<typeof resolveCronRunToolsAllow>[0];
   cfg: OpenClawConfig;
   message: string;
@@ -73,9 +73,6 @@ export function buildCronCommandBody(params: {
       `Job ID: ${job.id} | Received: ${params.formattedTime}\n\n${framed}\n\n${timeLine}`.trim();
   } else {
     commandBody = `${base}\n${timeLine}`.trim();
-    if (job.description?.trim()) {
-      commandBody += `\n\nWhy this automation exists: ${job.description.trim()}`;
-    }
   }
   const automationsAllowed = isRuntimeToolAllowed(
     AUTOMATIONS_TOOL_NAME,

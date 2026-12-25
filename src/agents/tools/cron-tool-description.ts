@@ -1,5 +1,8 @@
 import { buildCronSelfDescription } from "./cron-tool-presentation.js";
 
+export const AUTOMATION_END_GUIDANCE =
+  'Runs see the message, not the description. If the user says when a repeating job should end, put that in the message too: "Once <end>, say so and use record_result with stop:true." That turns it off and tells the user; never have a run remove or disable its job.';
+
 export function buildCronToolDescription(params: {
   triggersEnabled: boolean;
   callerScoped: boolean;
@@ -59,7 +62,7 @@ TARGET: "current" = detached run with this conversation's context, workspace and
 
 DELIVERY: omitted = announce the final result to ${resultRoute}. Set channel/to/accountId/threadId only when the user names that destination; the chat or topic you are in is never a reason to set them; mode:"none" stays silent; mode:"webhook" POSTs to \`to\`. Failures of a job created here are reported to this conversation's agent first.
 
-AUTHORING: always set description to why the user wants the job and what would make it pointless; every private chat with the user sees it. Keep repeatable logic in workspace scripts and long instructions in files; cap toolsAllow to what the run needs.
+AUTHORING: always set description to why the user wants the job and what would make it pointless; every private chat with the user sees it. ${AUTOMATION_END_GUIDANCE} Keep repeatable logic in workspace scripts and long instructions in files; cap toolsAllow to what the run needs.
 
 Inside a scheduled run of this conversation only the current job is in scope: scratch_get/scratch_set (job checklist), record_result (no_change only for quiet checks; a required status or digest is still the final reply), next_check (pacing).${commandPolicySuffix}`;
 }
