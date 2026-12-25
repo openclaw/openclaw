@@ -333,7 +333,7 @@ Extend or narrow the promotion through the setup adapter:
 
 Adapters that omit `singleAccountKeysToMove` still get legacy key promotion, which can be removed in any release.
 
-`openclaw channels add` promotes before it calls `applyAccountConfig`. If your adapter edits an existing account and the root values must stay in place, read them from `previousCfg`, the config before the promotion. Guided setup does not pass `previousCfg`.
+`openclaw channels add` promotes before it calls `applyAccountConfig`. If your adapter edits an existing account and the root values must stay in place, read them from `previousCfg`, the config before the promotion. Guided setup and older OpenClaw versions do not pass `previousCfg`.
 
 Declare `openclaw.setupFeatures.configPromotion` in `package.json` so Doctor can honor the choice for bundled, installed, and disabled plugins:
 

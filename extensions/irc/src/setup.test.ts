@@ -306,6 +306,24 @@ describe("irc setup", () => {
     );
   });
 
+  it("saves the port and TLS setting that are repeated for a named account", () => {
+    const cfg = ircConfig({ ...savedConnection, accounts: { work: { nick: "work" } } });
+    const input = { host: savedConnection.host, port: "6667", tls: false, nick: "work" };
+    expect(addAccountAgain(cfg, "work", input)).toEqual(
+      ircConfig({
+        ...savedConnection,
+        accounts: { work: { nick: "work", port: 6667, tls: false, enabled: true } },
+      }),
+    );
+  });
+
+  it("clears a moved password when OpenClaw does not pass the config from before the move", () => {
+    const input = { host: savedConnection.host, nick: "work" };
+    const cfg = ircConfig({ accounts: { work: savedConnection } });
+    const next: CoreConfig = ircSetupContract.applyAccountConfig({ cfg, accountId: "work", input });
+    expect(next.channels?.irc?.accounts?.work).toEqual({ ...input, enabled: true });
+  });
+
   it("does not give the shared password to a named account that moves to another server", () => {
     const cfg = ircConfig({ ...savedConnection, accounts: { work: { nick: "work" } } });
     const next = addAccountAgain(cfg, "work", { host: "irc.example.org", nick: "work" });

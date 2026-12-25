@@ -105,7 +105,7 @@ export const ircSetupAdapter: ChannelSetupAdapter = {
     }),
   validateInput: (params) =>
     validateIrcRequiredSetupInput(params) ?? validateIrcPortInput(params.input),
-  applyAccountConfig: ({ cfg, previousCfg = cfg, accountId, input }) => {
+  applyAccountConfig: ({ cfg, previousCfg, accountId, input }) => {
     const setupInput = input as IrcSetupInput;
     const namedConfig = applyAccountNameToChannelSection({
       cfg,
@@ -128,26 +128,26 @@ export const ircSetupAdapter: ChannelSetupAdapter = {
       password: setupInput.password?.trim(),
       channels: setupInput.channels,
     };
-    const { host, port, tls, ...settings }: Partial<IrcAccountConfig> = Object.fromEntries(
+    const { host, ...settings }: Partial<IrcAccountConfig> = Object.fromEntries(
       Object.entries(patch).filter(
         ([key]) => key === "enabled" || setupInput[key as keyof IrcSetupInput] !== undefined,
       ),
     );
-    const irc = previousCfg.channels?.irc;
+    const irc = previousCfg?.channels?.irc;
     const isDefault = accountId === DEFAULT_ACCOUNT_ID;
     const savedKey = isDefault
       ? undefined
       : resolveAccountKey(irc?.accounts, accountId, normalizeAccountId, undefined, {
           channelId: channel,
         });
-    const saved = isDefault ? irc : mergeIrcAccountConfig(previousCfg, accountId);
+    const saved = isDefault ? irc : previousCfg && mergeIrcAccountConfig(previousCfg, accountId);
     const keepsConnection =
       (isDefault || savedKey) &&
       !setupInput.useEnv &&
       host &&
       host.toLowerCase() === saved?.host?.trim().toLowerCase() &&
-      (setupInput.port === undefined || port === saved.port) &&
-      (tls === undefined || tls === saved.tls);
+      (setupInput.port === undefined || settings.port === saved.port) &&
+      (settings.tls === undefined || settings.tls === saved.tls);
     if (keepsConnection && savedKey) {
       const name = setupInput.name?.trim();
       const account = { ...irc?.accounts?.[savedKey], ...settings, ...(name && { name }) };
