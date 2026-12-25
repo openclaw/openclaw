@@ -9,7 +9,7 @@ import {
 } from "openclaw/plugin-sdk/process-runtime";
 import type { VaultAccess } from "./access.js";
 import type { LiveState } from "./live-state.js";
-import { dropWithdrawnMemoryIndexPins } from "./memory-index-hook.js";
+import { dropWithdrawnMemoryIndexPins } from "./memory-index-pins.js";
 import { pluginFilesLocation } from "./plugin-files.js";
 import type { StoreConfig } from "./real-vault.js";
 import { KnowledgeRestartError } from "./restart-error.js";

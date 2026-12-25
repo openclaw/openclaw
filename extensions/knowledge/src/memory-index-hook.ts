@@ -4,6 +4,7 @@ import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { Check } from "typebox/value";
 import { memoryPrincipal } from "./access.js";
 import { parseKeywordQuery } from "./keyword-query.js";
+import { pinIndex, pinnedIndexes } from "./memory-index-pins.js";
 import type { MemoryCallerContext } from "./memory-provider-types.js";
 import { SearchInput } from "./retrieval-contract.js";
 import { digest } from "./scan-primitives.js";
@@ -35,25 +36,6 @@ export function memoryIndexCutoff(messages: readonly unknown[], now: number): nu
 }
 
 class IndexNotPinnedError extends Error {}
-
-const MAX_PINNED_INDEXES = 512;
-type PinnedIndex = { vaultId: string; text: string; ids: string[] };
-const pinnedIndexes = new Map<string, PinnedIndex>();
-
-export function dropWithdrawnMemoryIndexPins(vaultId: string, id: string): void {
-  for (const [key, index] of pinnedIndexes) {
-    if (index.vaultId === vaultId && index.ids.includes(id)) {
-      pinnedIndexes.delete(key);
-    }
-  }
-}
-
-function pinIndex(key: string, index: PinnedIndex): void {
-  pinnedIndexes.set(key, index);
-  if (pinnedIndexes.size > MAX_PINNED_INDEXES) {
-    pinnedIndexes.delete(pinnedIndexes.keys().next().value!);
-  }
-}
 
 function callerContext(ctx: HookContext, signal?: AbortSignal): MemoryCallerContext | undefined {
   const audience = ctx.memoryAudience;
