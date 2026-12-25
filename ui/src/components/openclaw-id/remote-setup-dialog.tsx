@@ -237,6 +237,7 @@ export function showRemoteSetupDialog(options: Options) {
       const canMakeKit = async () => {
         if (!kitProvider) {
           setLoadingKit(true);
+          setStep("progress");
           const support = await openOwnerKitProvider(dialogLifetime.signal).finally(() =>
             setLoadingKit(false),
           );

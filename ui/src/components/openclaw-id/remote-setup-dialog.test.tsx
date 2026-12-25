@@ -410,6 +410,27 @@ it("doesn't claim the upgrade is switching while the browser gets ready", async 
   loading.resolve({ provider: { derive: vi.fn() } });
   await shows("Morgan · operator");
 });
+it.each([
+  ["setup", first],
+  ["upgrade", upgrade("available")],
+])("can be closed while the browser gets ready: %s", async (flow, status) => {
+  let lifetime: AbortSignal | undefined;
+  vi.mocked(ownerKit.openOwnerKitProvider).mockImplementation((signal) => {
+    lifetime = signal;
+    return new Promise((_, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason));
+    });
+  });
+  open(status);
+  if (flow === "setup") {
+    await click("Continue");
+  }
+  await shows("Getting this browser ready");
+  await click("Close");
+  await waitForSolid(() => expect(document.querySelector("[data-remote-step]")).toBeNull());
+  expect(lifetime?.aborted).toBe(true);
+  expect(account.signInWithOpenClawId).not.toHaveBeenCalled();
+});
 it("shows the Discovery refusal when the saved setup remains pending", async () => {
   const { request } = open(pendingSetup, pendingSetup);
   request.mockRejectedValueOnce(discoveryUnavailable);
