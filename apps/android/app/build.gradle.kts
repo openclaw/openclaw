@@ -350,9 +350,10 @@ android {
   // AndroidX Core 1.19 and Lifecycle 2.11 require API 37 compilation.
   // targetSdk stays separate so runtime behavior changes remain an explicit migration.
   compileSdk {
-    version = release(37) {
-      minorApiLevel = 1
-    }
+    version =
+      release(37) {
+        minorApiLevel = 1
+      }
   }
 
   // Release signing is local-only; keep the keystore path and passwords out of the repo.
