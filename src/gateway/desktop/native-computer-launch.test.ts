@@ -5,6 +5,7 @@ import {
   normalizeConfigIoDeps,
   resolveConfigIncludesForRead,
 } from "../../config/io.read-helpers.js";
+import { resolveConfigPath, resolveStateDir } from "../../config/paths.js";
 import * as roots from "../../infra/windows-install-roots.js";
 import { buildEncodedPowerShellArgs } from "../../infra/windows-powershell-spawn.js";
 import * as commands from "../../process/exec.js";
@@ -227,6 +228,16 @@ describe.runIf(process.platform === "linux")("native computer seat", () => {
     });
     expect(query).not.toHaveBeenCalled();
   });
+});
+
+it("resolves the Gateway home rather than the Windows worker account directory", () => {
+  vi.spyOn(roots, "getWindowsPowerShellExePath").mockReturnValue("powershell.exe");
+  const env = { HOME: path.resolve("Gateway Home"), USERPROFILE: path.resolve("User Profile") };
+  const { argv } = prepareWindowsComputerLaunch({ argv: launch.argv, env });
+  const script = Buffer.from(argv.at(-1) ?? "", "base64").toString("utf16le");
+  const worker = { USERPROFILE: env.USERPROFILE, ...windowsLaunchData(script).profile };
+  expect(resolveStateDir(worker)).toBe(resolveStateDir(env));
+  expect(resolveConfigPath(worker)).toBe(resolveConfigPath(env));
 });
 
 it("keeps Windows worker paths and profile selection as data, not shell text or a copy of the Gateway environment", async () => {

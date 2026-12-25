@@ -210,6 +210,7 @@ $source = $sink = $pipe
 export function computerWorkerProfileEnv(env: NodeJS.ProcessEnv) {
   return Object.fromEntries(
     [
+      "HOME",
       "OPENCLAW_HOME",
       "OPENCLAW_STATE_DIR",
       "OPENCLAW_CONFIG_PATH",
