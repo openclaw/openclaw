@@ -14,6 +14,7 @@ import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-ss
 import {
   awaitGateBeforeSettlement,
   createDeferred,
+  withinTest,
   withTestTimeout,
 } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -140,10 +141,10 @@ const cases: Array<{
   },
 ];
 
-it.each(cases)(
+it.for(cases)(
   "chat.send $name",
   { timeout: 180_000 },
-  async ({ healthy, activeSibling, idleSibling, shutdown }) => {
+  async ({ healthy, activeSibling, idleSibling, shutdown }, { signal }) => {
     const failFirst = !healthy;
     const dirs = useAutoCleanupTempDirTracker(onTestFinished);
     const root = await fs.realpath(dirs.make("gateway-native-recovery-"));
@@ -220,6 +221,7 @@ module.exports = {
     const requests: ProviderRequest[] = [];
     const idleSiblingRequests: ProviderRequest[] = [];
     const primaryRequests: ProviderRequest[] = [];
+    const firstPrimaryReceived = createDeferred();
     const siblingReceived = createDeferred<ProviderRequest>();
     const releaseSibling = createDeferred();
     const server = http.createServer((req, res) => {
@@ -244,6 +246,7 @@ module.exports = {
           return;
         }
         primaryRequests.push(request);
+        firstPrimaryReceived.resolve();
         if (failFirst && primaryRequests.length === 1) {
           res.writeHead(400, { "content-type": "application/json" }).end(
             JSON.stringify({
@@ -430,6 +433,8 @@ module.exports = {
       idleThread = await ready(idle.runId);
     }
     const first = await start("Remember HISTORY_ALPHA.", "first");
+    // Start the settlement budget after cold native startup reaches the controlled provider.
+    await withinTest(firstPrimaryReceived.promise, signal);
     const settled = await wait(first.runId);
     expect(settled).toMatchObject({ status: failFirst ? "error" : "ok" });
     if (failFirst) {
