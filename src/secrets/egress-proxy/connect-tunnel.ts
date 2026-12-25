@@ -9,6 +9,18 @@ export function connectTargetOrigin(
   return `${scheme}://${host}:${target.port}`;
 }
 
+export function resolveProxyRequestTarget(requestTarget: string, base?: URL): URL {
+  // Inside CONNECT even a leading double slash is a path, not a new authority.
+  const target = new URL(
+    base && requestTarget.startsWith("/") ? `${base.origin}${requestTarget}` : requestTarget,
+    base,
+  );
+  if (base && target.origin !== base.origin) {
+    throw new Error("Request target differs from CONNECT origin");
+  }
+  return target;
+}
+
 // Decide from the literal host, never DNS: remote names must not gain cleartext
 // forwarding just because an answer happens to be loopback.
 export function isLiteralLoopbackHost(host: string): boolean {

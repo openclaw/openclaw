@@ -28,6 +28,7 @@ import {
 import {
   connectTargetOrigin,
   isLiteralLoopbackHost,
+  resolveProxyRequestTarget,
   startsWithTlsHandshake,
 } from "./connect-tunnel.js";
 import { createSecretEgressProxyEnvironment } from "./environment.js";
@@ -366,12 +367,7 @@ export async function startSecretEgressProxyServer(params: {
     base?: URL,
   ): { target: URL; host: string } | undefined => {
     try {
-      const target = new URL(request.url ?? "/", base);
-      // Absolute and network-path targets must not escape a CONNECT origin,
-      // including from a cleartext tunnel into HTTPS secret substitution.
-      if (base && target.origin !== base.origin) {
-        throw new Error("Request target differs from CONNECT origin");
-      }
+      const target = resolveProxyRequestTarget(request.url ?? "/", base);
       return { target, host: normalizeHostname(target.hostname) };
     } catch {
       // URL accepts hostnames our exact-host policy rejects. Both checks must

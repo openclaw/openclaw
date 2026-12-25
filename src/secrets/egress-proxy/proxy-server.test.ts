@@ -931,7 +931,7 @@ describe("secret egress proxy", () => {
 
   it.each([
     ...(["tls", "plaintext"] as const).flatMap((mode) =>
-      (["host", "port", "scheme", "network-path"] as const).map((variant) => ({ mode, variant })),
+      (["host", "port", "scheme"] as const).map((variant) => ({ mode, variant })),
     ),
     { mode: "plaintext", variant: "allowed-https" } as const,
   ])("pins $mode tunnel for $variant targets before substitution", async ({ mode, variant }) => {
@@ -940,7 +940,7 @@ describe("secret egress proxy", () => {
     const port = mode === "tls" ? originPort : httpPort;
     const scheme = mode === "tls" ? "https" : "http";
     const alternatePort =
-      variant === "port" || variant === "network-path"
+      variant === "port"
         ? await listen(
             mode === "tls"
               ? createHttpsServer(originLeaf, recordOrigin)
@@ -954,9 +954,7 @@ describe("secret egress proxy", () => {
           ? `${scheme}://127.0.0.1:${port}/other-host`
           : variant === "scheme"
             ? `${mode === "tls" ? "http" : "https"}://localhost:${port}/other-scheme`
-            : variant === "network-path"
-              ? `//localhost:${alternatePort}/network-path`
-              : `${scheme}://localhost:${alternatePort}/other-port`;
+            : `${scheme}://localhost:${alternatePort}/other-port`;
     expect(
       await requestThroughProxy({
         mode,
