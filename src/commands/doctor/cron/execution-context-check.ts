@@ -224,7 +224,11 @@ async function reviewJob(
     entry = await readParentEntry(cfg, parent.agentId, parent.sessionKey);
     parentRow = parentRowFactsFromEntry(entry);
   }
-  const requester = parent || job.operatorSource ? readRequester(job) : undefined;
+  const requester = parent
+    ? resolveScheduledRequester(job)
+    : job.operatorSource
+      ? readRequester(job)
+      : undefined;
   if (requester) {
     const requesterProfileId =
       requester.kind === "operator-source"

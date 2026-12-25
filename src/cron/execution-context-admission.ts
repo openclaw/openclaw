@@ -302,7 +302,7 @@ export async function admitScheduledOccurrence(
           verifiedJobOwner = isJobOwnerSource(
             job.operatorSource.source.snapshot,
             job.ownerProfileId,
-            await captureRuntimeConfigAsyncReader()(),
+            run.cfg,
           );
         }
         if (

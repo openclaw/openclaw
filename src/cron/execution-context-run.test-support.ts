@@ -5,6 +5,7 @@ import type { GatewayContextResolver } from "../gateway/server-methods/types.js"
 import { makeCronJob } from "./delivery.test-helpers.js";
 import { admitScheduledOccurrence } from "./execution-context-admission.js";
 import { prepareCronRunAdmission } from "./run-admission.js";
+import type { ScheduledOccurrence } from "./scheduled-occurrence.js";
 import type { CronStoredJob } from "./types.js";
 
 export const PARENT_KEY = "agent:main:dashboard:parent";
@@ -41,10 +42,12 @@ export async function prepareScheduledTestRun(params: {
   toolsAllow: string[];
   operatorAuthority?: AdmittedRunOperatorAuthority;
   resolveGatewayContext?: GatewayContextResolver;
+  occurrence?: ScheduledOccurrence;
 }) {
   const { cfg, job, sessionKey, toolsAllow, operatorAuthority, resolveGatewayContext } = params;
   const owner = { cfg, agentId: "main" };
-  const occurrence = await admitScheduledOccurrence({ ...owner, job, trigger: "cron" });
+  const occurrence =
+    params.occurrence ?? (await admitScheduledOccurrence({ ...owner, job, trigger: "cron" }));
   const run = { ...owner, runId: "run-1" };
   const scheduledExecution = await occurrence.mint({
     ...run,

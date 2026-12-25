@@ -7,6 +7,7 @@ import type { AnyAgentTool } from "../agents/tools/common.js";
 import { useWidgetHarness } from "../canvas/widget-tool.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { OperatorScope } from "../gateway/operator-scopes.js";
 import { GATEWAY_OWNER_ONLY_CORE_TOOLS } from "../security/dangerous-tools.js";
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import { ensureGatewayOwnerProfile, ensureProfileForEmail } from "../state/user-profiles.js";
@@ -15,6 +16,7 @@ import type {
   ScheduledExecutionFacts,
 } from "./execution-context.js";
 import { createTestCronOperatorSource } from "./execution-context.test-support.js";
+import type { ScheduledOccurrence } from "./scheduled-occurrence.js";
 import type { CronStoredJob } from "./types.js";
 
 const intentTools = vi.hoisted(() => () => [
@@ -88,6 +90,16 @@ const accountPolicy = {
     ownerAccountId: "default",
   },
 } as Partial<CronStoredJob>;
+
+function withIdentityScopes(scopes: OperatorScope[]): OpenClawConfig {
+  return {
+    ...CFG,
+    gateway: {
+      ...CFG.gateway,
+      auth: { identityScopes: { "admin@example.test": scopes } },
+    },
+  };
+}
 
 function savedSignInJob(profileId: string, proxyIdentity?: string) {
   const operatorSource = createTestCronOperatorSource(PARENT_KEY);
@@ -173,9 +185,14 @@ afterEach(() => {
   releaseProfiles = undefined;
 });
 
-async function admitRun(stored: CronStoredJob, scopes?: readonly string[]) {
+async function admitRun(
+  stored: CronStoredJob,
+  scopes?: readonly string[],
+  admittedWith: { cfg?: OpenClawConfig; occurrence?: ScheduledOccurrence } = {},
+) {
   const { occurrence, scheduledExecution, admission } = await prepareScheduledTestRun({
-    cfg: CFG,
+    occurrence: admittedWith.occurrence,
+    cfg: admittedWith.cfg ?? CFG,
     job: stored,
     sessionKey: RUN_KEY,
     toolsAllow: TOOLS_ALLOW,
@@ -193,6 +210,7 @@ async function admitRun(stored: CronStoredJob, scopes?: readonly string[]) {
   }
   return {
     admitted,
+    occurrence,
     senderIsOwner: resolveScheduledSenderBit(result)?.senderIsOwner,
     settle: () => {
       admission.close();
@@ -201,7 +219,7 @@ async function admitRun(stored: CronStoredJob, scopes?: readonly string[]) {
   };
 }
 
-type Run = Omit<Awaited<ReturnType<typeof admitRun>>, "senderIsOwner"> & {
+type Run = Omit<Awaited<ReturnType<typeof admitRun>>, "senderIsOwner" | "occurrence"> & {
   senderIsOwner?: boolean;
 };
 
@@ -369,20 +387,41 @@ describe("scheduled owner authority", () => {
     async (_name, identityScopes, extended) => {
       seedScheduledSessions();
       const stored = savedSignInJob(memberProfileId, "admin@example.test");
-      setRuntimeConfigSnapshot({
-        ...CFG,
-        gateway: {
-          ...CFG.gateway,
-          auth: { identityScopes: { "admin@example.test": [...identityScopes] } },
-        },
+      const run = await admitRun(stored, ["operator.admin"], {
+        cfg: withIdentityScopes([...identityScopes]),
       });
-      const run = await admitRun(stored, ["operator.admin"]);
       const embedded = await callableOwnerOnly(await embeddedTools(run));
       expect(await codexOwnerOnly(run)).toEqual(embedded);
       expect(embedded).toContain("gateway");
       expect(embedded.includes("nodes")).toBe(extended);
       expect(await callableOwnerOnly(await cliTools(run))).toContain("nodes");
       run.settle();
+    },
+  );
+
+  it.each([
+    ["removed", true],
+    ["added", false],
+  ] as const)(
+    "keeps the admitted configuration's answer when the identity grant is %s mid-run",
+    async (_name, grantedAtStart) => {
+      seedScheduledSessions();
+      const stored = savedSignInJob(memberProfileId, "admin@example.test");
+      const grant = (granted: boolean) =>
+        withIdentityScopes([granted ? "operator.admin" : "operator.write"]);
+      const hasNodes = async (admittedWith: Parameters<typeof admitRun>[2]) => {
+        const run = await admitRun(stored, ["operator.admin"], admittedWith);
+        const names = await callableOwnerOnly(await embeddedTools(run));
+        run.settle();
+        return { nodes: names.includes("nodes"), occurrence: run.occurrence };
+      };
+      const admitted = grant(grantedAtStart);
+      const started = await hasNodes({ cfg: admitted });
+      expect(started.nodes).toBe(grantedAtStart);
+      setRuntimeConfigSnapshot(grant(!grantedAtStart));
+      const continued = { cfg: admitted, occurrence: started.occurrence };
+      expect((await hasNodes(continued)).nodes).toBe(grantedAtStart);
+      expect((await hasNodes({ cfg: grant(!grantedAtStart) })).nodes).toBe(!grantedAtStart);
     },
   );
 
