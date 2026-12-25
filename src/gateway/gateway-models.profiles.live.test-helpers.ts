@@ -25,15 +25,10 @@ import type { GatewayClient } from "./client.js";
 export function isolateLiveGatewayConfig(cfg: OpenClawConfig): OpenClawConfig {
   return {
     ...cfg,
-    discovery: { mdns: { mode: "off" } },
-    hooks: { enabled: false, internal: { enabled: false } },
     gateway: {
-      mode: "local",
-      bind: "loopback",
-      tls: { enabled: false },
-      tailscale: { mode: "off" },
+      ...cfg.gateway,
       controlUi: {
-        enabled: false,
+        ...cfg.gateway?.controlUi,
         sessionObserver: false,
       },
     },

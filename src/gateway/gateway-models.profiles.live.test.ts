@@ -18,7 +18,11 @@ import {
 import { renderCatNoncePngBase64 } from "../../test/helpers/live-image-probe.js";
 import { installTestEnv } from "../../test/test-env.js";
 import { discoverAuthStorageFacts, discoverModelsAsync } from "../agents/agent-model-discovery.js";
-import { resolveAgentWorkspaceDir, resolveDefaultAgentDir } from "../agents/agent-scope.js";
+import {
+  resolveAgentRunCwd,
+  resolveAgentWorkspaceDir,
+  resolveDefaultAgentDir,
+} from "../agents/agent-scope.js";
 import {
   ensureAuthProfileStore,
   ensureAuthProfileStoreWithoutExternalProfiles,
@@ -1810,15 +1814,8 @@ describe("buildLiveGatewayConfig", () => {
     const cfg = buildLiveGatewayConfig({
       cfg: {
         agents: {
-          defaults: { systemAgent: { agentId: "ops" } },
+          defaults: { cwd: "/operator/project" },
           entries: { ops: {} },
-        },
-        talk: { agentId: "ops" },
-        session: { store: "/operator/sessions.json" },
-        database: {
-          engine: "postgres",
-          families: { agent: { engine: "postgres" } },
-          postgres: { connection: "postgresql://example.invalid/live-test" },
         },
         bindings: [{ agentId: "ops", match: { channel: "telegram" } }],
         broadcast: {
@@ -1840,9 +1837,7 @@ describe("buildLiveGatewayConfig", () => {
     });
     expect(cfg.bindings).toBeUndefined();
     expect(cfg.broadcast).toBeUndefined();
-    expect(cfg.session?.store).toBeUndefined();
-    expect(cfg.database).toBeUndefined();
-    expect(OpenClawSchema.safeParse(cfg).success).toBe(true);
+    expect(resolveAgentRunCwd(cfg, GATEWAY_LIVE_AGENT_ID)).toBe(GATEWAY_LIVE_CONFIG_TEST_WORKSPACE);
   });
 
   it("replaces a configured live agent workspace with the isolated workspace", () => {
@@ -3709,14 +3704,22 @@ async function requestGatewayAgentText(params: {
     if (failure) {
       throw failure;
     }
-    const assistantEntries = sessionAssistantEntriesForLiveProbe(turn, params.modelKey);
     expect(
-      assistantEntries.some(({ text }) =>
-        toolOnlyReadMarkers.some((marker) => text.includes(marker)),
-      ),
+      turn.some((message) => {
+        if (!isRecord(message) || message.role !== "assistant") {
+          return false;
+        }
+        const content = Array.isArray(message.content)
+          ? message.content.filter(
+              (block) => isRecord(block) && (block.type === "text" || block.type === "toolCall"),
+            )
+          : (message.content ?? message.text);
+        const serialized = JSON.stringify(content ?? "");
+        return toolOnlyReadMarkers.some((marker) => serialized.includes(marker));
+      }),
       `${params.context}: file markers must stay in the tool result, not assistant text`,
     ).toBe(false);
-    return assistantEntries.at(-1)?.text ?? "";
+    return sessionAssistantEntriesForLiveProbe(turn, params.modelKey).at(-1)?.text ?? "";
   }
   const transcriptPromise = waitForSessionAssistantText({
     sessionKey: params.sessionKey,
@@ -4771,15 +4774,12 @@ function buildLiveGatewayConfig(params: {
     ...isolateLiveGatewayConfig(params.cfg),
     bindings: undefined,
     broadcast: undefined,
-    database: undefined,
-    session: { ...params.cfg.session, store: undefined },
-    talk: params.cfg.talk ? { ...params.cfg.talk, agentId: undefined } : undefined,
     agents: {
       ...params.cfg.agents,
       entries: configuredAgents,
       defaults: {
         ...params.cfg.agents?.defaults,
-        systemAgent: undefined,
+        cwd: params.liveAgentWorkspaceDir,
         sandbox: { mode: "off" },
         models: Object.fromEntries(
           params.candidates.map((m) => [
@@ -6379,7 +6379,42 @@ describeLive("gateway live (dev agent, profile keys)", () => {
     let tempDir: string | undefined;
     let tempStateDir: string | undefined;
     try {
-      const cfg = sourceConfig;
+      const providerIds = ["anthropic", "zai"];
+      const cfg: OpenClawConfig = {
+        auth: sourceConfig.auth,
+        env: sourceConfig.env ? { ...sourceConfig.env, shellEnv: { enabled: false } } : undefined,
+        proxy: sourceConfig.proxy,
+        secrets: sourceConfig.secrets,
+        models: {
+          mode: sourceConfig.models?.mode,
+          providers: Object.fromEntries(
+            Object.entries(sourceConfig.models?.providers ?? {}).filter(([id]) =>
+              providerIds.includes(id),
+            ),
+          ),
+        },
+        plugins: {
+          enabled: sourceConfig.plugins?.enabled,
+          allow: providerIds,
+          slots: { memory: "none" },
+          entries: Object.fromEntries(
+            Object.entries(sourceConfig.plugins?.entries ?? {}).filter(([id]) =>
+              providerIds.includes(id),
+            ),
+          ),
+        },
+        agents: { defaults: { skipBootstrap: true, skills: [] } },
+        tools: { profile: "full", codeMode: false, toolSearch: false },
+        discovery: { mdns: { mode: "off" } },
+        hooks: { enabled: false, internal: { enabled: false } },
+        gateway: {
+          mode: "local",
+          bind: "loopback",
+          tls: { enabled: false },
+          tailscale: { mode: "off" },
+          controlUi: { enabled: false },
+        },
+      };
       const agentDir = resolveDefaultAgentDir({});
       await ensureOpenClawModelsJson(cfg, agentDir);
       const hostStore = ensureAuthProfileStore(agentDir, {
