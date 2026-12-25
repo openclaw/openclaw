@@ -357,7 +357,10 @@ export const sendHandlers: GatewayRequestHandlers = {
                 payload = result.payload;
                 if (result.kind === "send" && result.deliveredPayloads?.length) {
                   deliveredPayloads = result.deliveredPayloads;
-                  sentPayloadScope.getStore()?.push(...deliveredPayloads);
+                  const posted = sentPayloadScope.getStore();
+                  if (posted && !posted.length) {
+                    posted.push(...deliveredPayloads);
+                  }
                 }
                 if (result.kind === "action") {
                   settleMutation?.(channel, accountId, result.toolResult);
@@ -661,6 +664,7 @@ export const sendHandlers: GatewayRequestHandlers = {
                   }
                 : {}),
               onDeliveryResult: commitOutboundSessionRoute,
+              onDeliveredPayload: (payload) => sentPayloadScope.getStore()?.push(payload),
               onPlatformSendDispatch,
               assertDirectAdapterHandoff,
               skipQueue: hasAgentRuntimeAuthority,

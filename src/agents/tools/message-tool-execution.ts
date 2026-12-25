@@ -649,10 +649,12 @@ function* createMessageToolSteps(
         async () => {
           let result: MessageActionResult;
           const digests = new Map<string, string>();
+          const runAction = (input: Parameters<typeof runMessageAction>[0]) =>
+            transcriptWrite.sentPayloadScope.run(posted, runMessageAction, input);
           try {
             result = await runWithAgentToolSourceExecutionScope(assertActionCurrent, () =>
               groupThread.run(() =>
-                sentMediaDigestScope.run(digests, runMessageAction, {
+                sentMediaDigestScope.run(digests, runAction, {
                   cfg,
                   action,
                   params: actionParams,
@@ -807,12 +809,9 @@ function* createMessageToolSteps(
                 storePath: resolveSessionStorePathCore(cfg.session?.store, { agentId }),
               };
               const recipient = await sentMessageRecipient(store, result).catch(() => undefined);
-              const payloads = result.deliveredPayloads ?? posted;
+              const payloads = posted.length ? posted : (result.deliveredPayloads ?? []);
               const names = payloads.flatMap(resolveOutboundMediaUrls).map(fileName);
-              const draft = normalizeOptionalString(params.message ?? params.caption);
-              const text =
-                result.deliveredText ??
-                (payloads.length ? payloads.map((p) => p.text).join("\n") : draft);
+              const text = payloads.map((p) => p.text).join("\n");
               const { channel } = result;
               const via =
                 findChatChannelLabel(channel) ?? channel.charAt(0).toUpperCase() + channel.slice(1);
@@ -825,7 +824,7 @@ function* createMessageToolSteps(
                 config: cfg,
                 ...transcriptWrite.ownedTranscriptAppendTarget(sessionKey, sessionId),
                 idempotencyKey: actionIdempotencyKey,
-                text: `**To ${to} · ${via}**\n\n${body}`,
+                text: [`**To ${to} · ${via}**`, body].filter(Boolean).join("\n\n"),
                 beforeMessageWrite: ({ message }) => ({
                   ...message,
                   provenance: { kind: "internal_system", sourceTool: "message" },

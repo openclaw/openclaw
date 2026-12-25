@@ -191,13 +191,16 @@ it("mirrors a Gateway WhatsApp reply once and keeps a cross-chat send private", 
         currentMessageId: "wa-run",
       },
     });
-    const tool = createMessageTool({
+    const owner = {
       config: cfg,
       agentId: "main",
       agentSessionKey: sourceSessionKey,
       runSessionKey: sourceSessionKey,
       sessionId,
       runId,
+    };
+    const tool = createMessageTool({
+      ...owner,
       agentAccountId: "default",
       currentChannelProvider: "whatsapp",
       currentChannelId: sourcePeer,
@@ -205,7 +208,7 @@ it("mirrors a Gateway WhatsApp reply once and keeps a cross-chat send private", 
       currentMessageId: "wa-run",
       messageActionTurnCapability: capability,
     });
-    const executeTool = (toolCallId: string, args: Record<string, unknown>) =>
+    const executeTool = (toolCallId: string, args: Record<string, unknown>, sender = tool) =>
       withGatewayToolCallerIdentity(
         {
           agentId: "main",
@@ -218,7 +221,7 @@ it("mirrors a Gateway WhatsApp reply once and keeps a cross-chat send private", 
             }
           },
         },
-        () => tool.execute(toolCallId, args),
+        () => sender.execute(toolCallId, args),
       );
     const runTurn = async (
       callId: string,
@@ -369,6 +372,24 @@ it("mirrors a Gateway WhatsApp reply once and keeps a cross-chat send private", 
         expect(rows.map((row) => row?.content)).toContainEqual([
           { type: "text", text: `**To another chat · WhatsApp**\n\n${text}` },
         ]);
+      }
+
+      const web = createMessageTool({ ...owner, currentChannelProvider: "webchat" });
+      const send = { action: "send", channel: "whatsapp", target: otherPeer };
+      const file = { buffer: "aGk=", filename: "report.txt", mimeType: "text/plain" };
+      await Promise.all([
+        executeTool("web-text", { ...send, message: "WA-DRAFT-web" }, web),
+        executeTool("web-file", { ...send, ...file }, web),
+      ]);
+      expect(await readAssistantMessages(otherSessionKey, otherEntry.sessionId)).toContainEqual(
+        expect.objectContaining({ content: [{ type: "text", text: "WA-APPROVED-web" }] }),
+      );
+      const sent = (await readAssistantMessages(sourceSessionKey, sessionId)).slice(5);
+      expect(sent).toHaveLength(2);
+      for (const text of ["WA-APPROVED-web", "report.txt"]) {
+        expect
+          .soft(sent.map((row) => row?.content))
+          .toContainEqual([{ type: "text", text: "**To another chat · WhatsApp**\n\n" + text }]);
       }
 
       const quote = { replyTo: "wa-steered" };
