@@ -455,9 +455,9 @@ checkouts discovered from visible sessions and managed worktrees.
 
 | Setting                                  | Purpose                                                                                      |
 | ---------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `gateway.controlUi.github.token`         | Non-native search/clones: SecretRef, else env tokens.                                        |
+| `gateway.controlUi.github.token`         | Gateway clones/default search: SecretRef, else github.com env.                               |
 | `gateway.controlUi.github.host`          | Enterprise host for that credential. Default `github.com`.                                   |
-| `gateway.projects.nativeGitHubSearch`    | Search; Gateway session clones: `tools.github` if none.                                      |
+| `gateway.projects.nativeGitHubSearch`    | Host auth search; sessions: `tools.github` if no token.                                      |
 | `gateway.github.host`                    | GitHub Enterprise host.                                                                      |
 | `gateway.github.apiBaseUrl`              | Enterprise API base, such as `https://HOSTNAME/api/v3`. GraphQL requests use `/api/graphql`. |
 | `gateway.projects.defaultRepository.url` | Repository preselected on New Session when the user has no saved choice.                     |
