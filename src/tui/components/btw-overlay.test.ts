@@ -105,6 +105,26 @@ describe("BtwOverlay", () => {
     expect(cursorRow(overlay)).toBe("Your btw answer: alpha bravo charlie delta echo");
   });
 
+  it("bounds a wrapped question and keeps focus visible on tiny terminals", async () => {
+    let height = 4;
+    const overlay = new BtwOverlay(
+      { question: "long question ".repeat(20), text: "one\ntwo\nthree" },
+      { close: vi.fn(), copy: async () => true, requestRender: vi.fn(), rows: () => height },
+    );
+    overlay.focused = true;
+    const frame = () => overlay.render(28);
+    expect(frame().length).toBeLessThanOrEqual(height);
+    expect(frame().some((line) => line.includes("Esc or Enter: close"))).toBe(true);
+    overlay.handleInput("\x1b[B");
+    expect(frame().find((line) => line.includes(CURSOR_MARKER))).toContain("two");
+    height = 1;
+    overlay.handleInput("c");
+    await vi.waitFor(() => expect(frame()).toEqual([`${CURSOR_MARKER}Copied to clipboard.`]));
+    overlay.handleInput("\x1b[B");
+    expect(frame().map(strip)).toEqual(["three"]);
+    expect(frame()[0]).toContain(CURSOR_MARKER);
+  });
+
   it("labels an error answer", () => {
     const { overlay } = make(undefined, true);
     expect(cursorRow(overlay)).toBe("btw error: It is 4.");
@@ -117,11 +137,11 @@ describe("BtwOverlay", () => {
     expect(close).toHaveBeenCalledTimes(2);
   });
 
-  it("copies on c, repaints, and moves the cursor to 'Copied to clipboard.'", async () => {
-    const { overlay, copy, requestRender } = make();
+  it("copies whitespace and RTL text without terminal controls or display isolation", async () => {
+    const { overlay, copy, requestRender } = make(undefined, false, "  \x1b[31mשלום\x1b[0m\n  x\n");
     overlay.handleInput("c");
     await vi.waitFor(() => expect(requestRender).toHaveBeenCalledTimes(1));
-    expect(copy).toHaveBeenCalledExactlyOnceWith("It is 4.");
+    expect(copy).toHaveBeenCalledExactlyOnceWith("  שלום\n  x\n");
     expect(cursorRow(overlay)).toBe("Copied to clipboard.");
   });
 

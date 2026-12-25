@@ -1,12 +1,17 @@
 import {
-  Container,
+  type Component,
   CURSOR_MARKER,
   matchesKey,
   Text,
   truncateToWidth,
   type Focusable,
+  wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
-import { sanitizeRenderableLine, sanitizeRenderableText } from "../tui-formatters.js";
+import {
+  sanitizeRenderableLine,
+  sanitizeRenderableText,
+  sanitizeTerminalControlsAndBinary,
+} from "../tui-formatters.js";
 import { stableWindowStart } from "./list-window.js";
 
 type BtwOverlayParams = { question: string; text: string; isError?: boolean };
@@ -14,12 +19,11 @@ type BtwOverlayParams = { question: string; text: string; isError?: boolean };
 const CLOSE_FOOTER = "Esc or Enter: close. c: copy answer.";
 const SCROLL_FOOTER = `${CLOSE_FOOTER} Up, Down, Page Up, Page Down: scroll.`;
 
-export class BtwOverlay extends Container implements Focusable {
+export class BtwOverlay implements Component, Focusable {
   focused = false;
-  private readonly notice = new Text("", 0, 0);
+  private readonly question: Text;
   private readonly answer: string;
   private readonly lead: Text;
-  private readonly footer = new Text("", 0, 0);
   private noticeText = "";
   private scroll = 0;
   private pageSize = 1;
@@ -35,31 +39,38 @@ export class BtwOverlay extends Container implements Focusable {
       rows?: () => number;
     },
   ) {
-    super();
-    this.answer = sanitizeRenderableText(params.text).trim() || "(no output)";
+    this.answer = sanitizeTerminalControlsAndBinary(params.text);
+    const display = sanitizeRenderableText(params.text).trim() || "(no output)";
     this.lead = new Text(
-      `${params.isError ? "btw error" : "Your btw answer"}: ${this.answer}`,
+      `${params.isError ? "btw error" : "Your btw answer"}: ${display}`,
       0,
       0,
     );
-    this.addChild(new Text(`Question: ${sanitizeRenderableLine(params.question)}`, 0, 0));
-    this.addChild(this.footer);
-    this.addChild(this.notice);
+    this.question = new Text(`Question: ${sanitizeRenderableLine(params.question)}`, 0, 0);
   }
 
-  override render(width: number): string[] {
+  invalidate() {
+    this.lead.invalidate();
+    this.question.invalidate();
+  }
+
+  render(width: number): string[] {
     const answerLines = this.lead.render(width);
-    this.footer.setText(answerLines.length > 1 ? SCROLL_FOOTER : CLOSE_FOOTER);
-    const rest = super.render(width);
-    const rows = this.actions.rows?.() ?? (process.stdout.rows || 24);
-    const room = Math.max(1, rows - rest.length - 2);
-    const overflow = answerLines.length > room;
+    const height = Math.max(1, this.actions.rows?.() ?? (process.stdout.rows || 24));
+    const notice = this.noticeText ? [truncateToWidth(this.noticeText, width, "")] : [];
+    const detailRoom = Math.max(0, height - notice.length - 1);
+    const controls = answerLines.length > 1 ? SCROLL_FOOTER : CLOSE_FOOTER;
+    const footer = wrapTextWithAnsi(controls, Math.max(1, width)).slice(0, detailRoom);
+    const question = this.question.render(width).slice(0, detailRoom - footer.length);
+    const available = height - notice.length - footer.length - question.length;
+    const showRange = answerLines.length > available && available > 1;
+    const room = Math.max(1, available - (showRange ? 1 : 0));
     this.pageSize = room;
     this.lastAnswerRow = Math.max(0, answerLines.length - 1);
     this.answerRow = Math.min(this.answerRow, this.lastAnswerRow);
     this.scroll = stableWindowStart(this.scroll, this.answerRow, answerLines.length, room);
-    const shown = overflow ? answerLines.slice(this.scroll, this.scroll + room) : answerLines;
-    const status = overflow
+    const shown = answerLines.slice(this.scroll, this.scroll + Math.min(room, available));
+    const status = showRange
       ? [
           truncateToWidth(
             `Lines ${this.scroll + 1}-${this.scroll + room} of ${answerLines.length}.`,
@@ -68,13 +79,11 @@ export class BtwOverlay extends Container implements Focusable {
           ),
         ]
       : [];
-    const lines = [...shown, ...status, ...rest];
+    const lines = [...shown, ...status, ...question, ...footer, ...notice];
     if (!this.focused) {
       return lines;
     }
-    const target = this.noticeText
-      ? lines.length - this.notice.render(width).length
-      : this.answerRow - this.scroll;
+    const target = notice.length ? lines.length - 1 : this.answerRow - this.scroll;
     return lines.map((line, index) => (index === target ? `${CURSOR_MARKER}${line}` : line));
   }
 
@@ -84,8 +93,6 @@ export class BtwOverlay extends Container implements Focusable {
     } else if (data === "c" || data === "C") {
       void this.actions.copy(this.answer).then((copied) => {
         this.noticeText = copied ? "Copied to clipboard." : "Copy failed.";
-        this.notice.setText(this.noticeText);
-        this.invalidate();
         this.actions.requestRender();
       });
     } else {
@@ -105,7 +112,6 @@ export class BtwOverlay extends Container implements Focusable {
         }
         this.answerRow = next;
         this.noticeText = "";
-        this.notice.setText("");
         this.actions.requestRender();
       }
     }
