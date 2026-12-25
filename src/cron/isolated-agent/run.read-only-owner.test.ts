@@ -23,6 +23,7 @@ import {
 } from "../../plugins/runtime/gateway-request-scope.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
+import { writeCronStoreSnapshot } from "../service.test-harness.js";
 import type { CronJobCreate } from "../types.js";
 import {
   createAuthorityCronService,
@@ -155,6 +156,12 @@ it.each([
     const job = expectDefined((await fixture.read())[0], "persisted job");
     expect(job.scheduledToolPolicy).toMatchObject({ mode: "account", ownerSessionKey: SESSION });
     expect(job.operatorSource).toBeUndefined();
+    if (agentId === "worker") {
+      await writeCronStoreSnapshot({
+        storePath: fixture.context.cronStorePath,
+        jobs: [{ ...job, agentId }],
+      });
+    }
     using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
     let seen: RunEmbeddedAgentParams | undefined;
     runEmbeddedAgentMock.mockImplementation(async (params: RunEmbeddedAgentParams) => {
@@ -165,9 +172,6 @@ it.each([
     const execution = createAuthorityCronService(config, runCronIsolatedAgentTurn);
     await execution.start();
     try {
-      if (agentId === "worker") {
-        await execution.update(job.id, { agentId });
-      }
       await execution.run(job.id, "force");
       const state = execution.getJob(job.id)?.state;
       expect(state?.lastRunStatus, state?.lastError).toBe("ok");
