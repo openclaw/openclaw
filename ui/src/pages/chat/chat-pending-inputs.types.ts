@@ -17,6 +17,7 @@ export type PendingInputRequest = {
   before?: number;
   kind: "navigation" | "refresh" | "discovery";
   refreshAfterRequest?: boolean;
+  recoveredRevocations?: ChatPendingInputsPage["items"];
   accepted?: Pick<ChatPendingInputView, "page" | "queuedInputs">;
   observeHistory?: (
     page: ChatPendingInputsPage,
@@ -34,6 +35,7 @@ export type ChatPendingInputView = {
   page: ChatPendingInputsPage;
   revision: number;
   ownOnly?: true;
+  ownCancellationRuns?: Set<string>;
   queuedInputs: Array<
     ChatPendingInputsPage["items"][number] & Pick<ChatPendingInputsPage, "waitingFor">
   >;

@@ -2959,6 +2959,10 @@ describe("shared chat history transient recovery", () => {
     "newer page",
     "pending navigation",
     "pending off page",
+    "receipt first",
+    "receipt consumed",
+    "omitted page",
+    "omitted first",
     "active navigation",
     "off page",
     "reconnected",
@@ -2995,21 +2999,28 @@ describe("shared chat history transient recovery", () => {
     await opening;
     const view = getChatPendingInputs(state)!;
     const newer = { ...later, id: "new", runId: "new" };
+    const receiptFirst = kind === "receipt first" || kind === "receipt consumed";
     const deliverPage = async (read: Promise<void>, items: (typeof first)[]) => {
       await vi.dynamicImportSettled();
       const request = history().at(-1)!;
       expect(request.params.pendingBefore).toBe(21);
+      expect(request.params.inputRunIds).toEqual([first.runId, later.runId]);
       socket.emitMessage(
         gatewaySuccessFrame(request.id, {
           sessionId: "s",
-          pendingInputs: { items, total: 22, queuedCount: kind === "newer page" ? 3 : 2 },
-          inputReceipts: [first, later].map(({ runId }) => ({
-            runId,
-            state: "pending",
-            queued: true,
-          })),
+          pendingInputs:
+            kind === "omitted page" || kind === "omitted first"
+              ? undefined
+              : { items, total: 22, queuedCount: receiptFirst ? 1 : kind === "newer page" ? 3 : 2 },
+          inputReceipts: [first, later].map(({ runId }) =>
+            receiptFirst && runId === first.runId
+              ? { runId, state: "pending", cancelled: true }
+              : { runId, state: "pending", queued: true },
+          ),
         }),
       );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(history().at(-1)?.id).toBe(request.id);
       await read;
     };
     if (kind === "off page") {
@@ -3027,12 +3038,36 @@ describe("shared chat history transient recovery", () => {
     expect(getChatHistoryLoadState(state)).toMatchObject({ phase: "failed", retryable: true });
     const requests = reads().filter((frame) => frame.method === own);
     expect(requests).toHaveLength(1);
-    if (kind === "pending navigation" || kind === "pending off page") {
+    if (kind === "pending navigation" || kind === "pending off page" || kind === "omitted page") {
       navigating = loadChatPendingInputs(state, 21);
       await vi.dynamicImportSettled();
     }
     if (kind === "newer page") {
       await deliverPage(loadChatPendingInputs(state, 21), [first, newer]);
+    }
+    if (kind === "omitted first") {
+      await deliverPage(loadChatPendingInputs(state, 21), []);
+      expect(view.queuedInputs.map((row) => row.id)).toEqual(["first", "later"]);
+    }
+    if (receiptFirst) {
+      const manual =
+        kind === "receipt consumed" ? loadChatHistory(state, { deferBranches: true }) : undefined;
+      const read = history().at(-1)!;
+      await deliverPage(loadChatPendingInputs(state, 21), [later]);
+      expect(view.queuedInputs.map((row) => row.id)).toEqual(["later"]);
+      expect(view.page.items.map((row) => row.id)).toEqual(["later"]);
+      if (manual) {
+        expect(read.params.inputRunIds).toEqual([first.runId, later.runId]);
+        socket.emitMessage(
+          gatewaySuccessFrame(read.id, {
+            sessionInfo: info,
+            messages: [],
+            inputReceipts: [{ runId: first.runId, state: "consumed", consumedByEventId: "saved" }],
+          }),
+        );
+        await manual;
+        await vi.dynamicImportSettled();
+      }
     }
     if (kind === "new queue") {
       applyChatPendingInputs(
@@ -3092,6 +3127,7 @@ describe("shared chat history transient recovery", () => {
     await vi.advanceTimersByTimeAsync(0);
     if (navigating) {
       expect(view.request?.kind).toBe("navigation");
+      expect(view.page.items.find((row) => row.id === first.id)?.endCause).toBe("revoked");
       await deliverPage(navigating, kind === "pending off page" ? [later] : [first, later]);
     }
     if (kind === "retained") {
@@ -3100,13 +3136,20 @@ describe("shared chat history transient recovery", () => {
     expect(getChatPendingInputs(state)).toBe(view);
     expect(state.currentSessionId).toBe("s");
     expect(view.ownOnly).toBeUndefined();
-    const selected = kind === "off page" || kind === "newer page" || Boolean(navigating);
-    const matched = selected || kind === "idle" || retained || kind === "viewer";
+    expect(view.ownCancellationRuns).toBeUndefined();
+    const selected =
+      receiptFirst ||
+      kind === "off page" ||
+      kind === "omitted first" ||
+      kind === "newer page" ||
+      Boolean(navigating);
+    const matched =
+      (selected && kind !== "receipt consumed") || kind === "idle" || retained || kind === "viewer";
     expect(view.before).toBe(selected ? 21 : undefined);
     const expected =
       kind === "new queue" || kind === "newer page"
         ? ["later", "new"]
-        : matched
+        : matched || receiptFirst
           ? ["later"]
           : ["first", "later"];
     expect(view.queuedInputs.map((row) => row.id)).toEqual(expected);

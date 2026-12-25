@@ -185,16 +185,16 @@ function restoreMissingOwnInputs(
   invited: boolean,
 ) {
   const view = getChatPendingInputs(state);
-  const queued = invited && view?.queuedInputs.length ? view.queuedInputs : undefined;
+  const queued = view?.queuedInputs.length ? view.queuedInputs : undefined;
   if (
     !mayRestoreOwnCancelledInputs(state) ||
-    (!queued &&
-      (view?.request ||
+    (queued
+      ? !invited
+      : view?.request ||
         view?.error ||
         view?.before !== undefined ||
         view?.page.total ||
-        view?.queuedCount ||
-        view?.queuedInputs.length))
+        view?.queuedCount)
   ) {
     return undefined;
   }

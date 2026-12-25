@@ -58,6 +58,20 @@ export function reconcileQueuedInputs(
   queriedRunIds: readonly string[] = [],
   merge = false,
 ): ChatPendingInputView["queuedInputs"] {
+  const recovering = getChatPendingInputs(state)?.ownCancellationRuns;
+  if (recovering && receipts) {
+    for (const receipt of receipts) {
+      if (receipt.state === "consumed") {
+        recovering.delete(receipt.runId);
+      } else if (
+        receipt.cancelled &&
+        (merge || queriedRunIds.includes(receipt.runId)) &&
+        queued.some((input) => input.runId === receipt.runId)
+      ) {
+        recovering.add(receipt.runId);
+      }
+    }
+  }
   if (!merge && page.queuedCount === 0) {
     return [];
   }
@@ -441,6 +455,11 @@ export async function loadOwnCancelledInputs(
   const connection = captureChatConnectionOwner(state);
   const { sessionKey, currentSessionId } = state;
   const agentId = resolveUiSelectedSessionAgentId(state);
+  const view = queued && getChatPendingInputs(state);
+  const observed = view && new Set<string>();
+  if (view) {
+    view.ownCancellationRuns = observed;
+  }
   try {
     const { restoreOwnCancelledInputs } = await loadPendingInputRuntime();
     await restoreOwnCancelledInputs(
@@ -452,5 +471,10 @@ export async function loadOwnCancelledInputs(
       onRestored,
       queued,
     );
-  } catch {}
+  } catch {
+  } finally {
+    if (view && view.ownCancellationRuns === observed) {
+      delete view.ownCancellationRuns;
+    }
+  }
 }
