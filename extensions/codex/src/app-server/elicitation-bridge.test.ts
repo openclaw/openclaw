@@ -512,6 +512,21 @@ describe("Codex app-server elicitation bridge", () => {
       verified: true,
     },
     {
+      name: "verified Boolean that grants this call and future calls",
+      schema: objectSchema(
+        {
+          approve: {
+            type: "boolean",
+            title: "Allow once",
+            description: "This approval applies to this call and future calls.",
+          },
+        },
+        ["approve"],
+      ),
+      content: undefined,
+      verified: true,
+    },
+    {
       name: "verified Boolean with an ambiguous scope",
       schema: objectSchema({ approve: { type: "boolean", title: "Allow access" } }, ["approve"]),
       content: undefined,
@@ -689,7 +704,11 @@ describe("Codex app-server elicitation bridge", () => {
     async (kind) => {
       const requestedSchema = objectSchema(
         {
-          approve: { type: "boolean", title: "Approve this app action" },
+          approve: {
+            type: "boolean",
+            title: "Allow once",
+            description: "This approval applies to this call only.",
+          },
           persist: { type: "string", enum: ["session", "always"], default: "always" },
           unrelated: { type: "boolean", default: true },
         },
@@ -713,7 +732,14 @@ describe("Codex app-server elicitation bridge", () => {
               }
             : kind === "native"
               ? {
-                  requestParams: buildPluginApprovalElicitation({ requestedSchema }),
+                  requestParams: buildPluginApprovalElicitation({
+                    _meta: approvalMeta({
+                      app_id: "google-calendar-app",
+                      tool_name: "edit",
+                      tool_params: { size: 1 },
+                    }),
+                    requestedSchema,
+                  }),
                   pluginAppPolicyContext: {
                     ...context,
                     nativeMcp: { plugins: [{ ...context.apps["google-calendar-app"]!, pluginId }] },

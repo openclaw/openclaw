@@ -1007,9 +1007,13 @@ function isOneTimeBooleanApproval(schema: JsonObject): boolean {
     return false;
   }
   const description = schema.description.trim().replace(/\.$/, "");
+  const scope = description.replace(
+    /^this (?:approval|consent|authorization|permission) (?:applies(?: only)? to|is limited to) /i,
+    "allow ",
+  );
   return (
     !description ||
-    isOneTimeApprovalText(description) ||
+    isOneTimeApprovalText(scope) ||
     /^(?:separate consent is required for future tool calls|future tool calls require separate consent|we require separate consent for future tool calls)$/i.test(
       description,
     )
