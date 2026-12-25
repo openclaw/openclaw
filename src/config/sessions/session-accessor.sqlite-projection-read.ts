@@ -1,7 +1,11 @@
 import { sql, type InferResult, type RawBuilder } from "kysely";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import type { TranscriptDisplayPosition } from "../../chat/transcript-display-position.js";
-import { jsonArrayElements, jsonPathValue } from "../../infra/database-engine/json-values.js";
+import {
+  jsonArrayElements,
+  jsonNativeFieldsValid,
+  jsonPathValue,
+} from "../../infra/database-engine/json-values.js";
 import {
   createSqliteQueryCache,
   executeSqliteQuerySync,
@@ -293,16 +297,14 @@ export function selectResetPlacementFactsSql(
     "transcript_events",
   );
   const type = transcriptPredicateSql(database.db, "navigation_type");
-  const customType = jsonPathValue(
-    database.db,
-    transcriptEventResetNavigationSql(database.db),
-    sql.lit("$.customType"),
-  );
+  const navigation = transcriptEventResetNavigationSql(database.db);
+  const customType = jsonPathValue(database.db, navigation, sql.lit("$.customType"));
   return /* kysely-allow-raw: facts row first, else the same bodiless projection the facts owner stores. */ sql<
     string | null
   >`CASE
     WHEN CASE ${type}
-      WHEN 'custom' THEN ${customType} = ${BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE}
+      WHEN 'custom' THEN CASE WHEN ${jsonNativeFieldsValid(database.db, navigation)}
+        THEN ${customType} = ${BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE} END
       WHEN 'message' THEN ${transcriptPredicateSql(database.db, "message_role")} = 'assistant'
         AND coalesce((${eligible}), 0) = 0 AND EXISTS ${marker} END
     THEN coalesce((${facts}), ${fallback}) END`;

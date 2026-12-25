@@ -94,4 +94,37 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL reset after a placed backgrou
     );
     expect(boundary).toMatchObject({ type: "reset", reason, firstKeptEntryId: `${reason}-ask` });
   });
+
+  it("resets a chat holding a custom entry PostgreSQL cannot read as jsonb", () => {
+    const options = { agentId: "main", env: process.env };
+    const sessionId = "raw-custom";
+    const scope = { ...options, sessionKey: `agent:main:${sessionId}`, sessionId };
+    const database = admit(() => openOpenClawAgentDatabase(options));
+    const timestamp = "2026-12-02T00:00:01.000Z";
+    admit(() =>
+      runOpenClawAgentWriteTransaction((writer) => {
+        appendTranscriptEventsInTransaction(writer, scope, [
+          {
+            type: "message",
+            id: "raw-ask",
+            parentId: null,
+            timestamp,
+            message: { role: "user", content: "hello", timestamp: 1 },
+          },
+          { type: "custom", timestamp, customType: "test.state", data: { text: "a\u0000b" } },
+        ]);
+        loadTranscriptEventsFromDatabase(writer, sessionId, { projection: "reset-boundary" });
+        appendSessionResetBoundary(
+          writer,
+          { ...scope, path: database.path },
+          { sessionId, updatedAt: 1 },
+          { context: "preserve-tail", reason: "daily", cwd: "/tmp" },
+        );
+      }, options),
+    );
+
+    expect(admit(() => loadTranscriptEventsFromDatabase(database, sessionId)).at(-1)).toMatchObject(
+      { type: "reset", reason: "daily", firstKeptEntryId: "raw-ask" },
+    );
+  });
 });
