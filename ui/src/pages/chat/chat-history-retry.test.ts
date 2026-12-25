@@ -35,6 +35,7 @@ import {
   clearChatPendingInputs,
   getChatPendingInputs,
   loadChatPendingInputs,
+  requestPendingInputPage,
   loadOwnCancelledInputs,
 } from "./chat-pending-inputs.ts";
 import { steerQueuedChatMessage } from "./chat-send-actions.ts";
@@ -2963,6 +2964,10 @@ describe("shared chat history transient recovery", () => {
     "receipt consumed",
     "omitted page",
     "omitted first",
+    "refresh before own",
+    "refresh after own",
+    "page consumed before own",
+    "page consumed after own",
     "active navigation",
     "off page",
     "reconnected",
@@ -2980,7 +2985,22 @@ describe("shared chat history transient recovery", () => {
     });
     const history = () => reads().filter((frame) => frame.method === "chat.history");
     const { first, later } = queuedPair();
-    const page = { items: [first, later], total: 22, queuedCount: 2, nextBefore: 21 };
+    const refresh = kind.startsWith("refresh ");
+    const consumedPage = kind.startsWith("page consumed ");
+    const stopped = {
+      ...later,
+      id: "stopped",
+      runId: "stopped",
+      queued: undefined,
+      state: "cancelled" as const,
+      endCause: "user-stop" as const,
+    };
+    const page = {
+      items: refresh ? [first, later, stopped] : [first, later],
+      total: 22,
+      queuedCount: 2,
+      nextBefore: 21,
+    };
     const info = {
       key: "main",
       sessionId: "s",
@@ -3003,19 +3023,25 @@ describe("shared chat history transient recovery", () => {
     const deliverPage = async (read: Promise<void>, items: (typeof first)[]) => {
       await vi.dynamicImportSettled();
       const request = history().at(-1)!;
-      expect(request.params.pendingBefore).toBe(21);
+      expect(request.params.pendingBefore).toBe(refresh ? undefined : 21);
       expect(request.params.inputRunIds).toEqual([first.runId, later.runId]);
       socket.emitMessage(
         gatewaySuccessFrame(request.id, {
           sessionId: "s",
           pendingInputs:
-            kind === "omitted page" || kind === "omitted first"
+            refresh || kind === "omitted page" || kind === "omitted first"
               ? undefined
-              : { items, total: 22, queuedCount: receiptFirst ? 1 : kind === "newer page" ? 3 : 2 },
+              : {
+                  items,
+                  total: 22,
+                  queuedCount: receiptFirst || consumedPage ? 1 : kind === "newer page" ? 3 : 2,
+                },
           inputReceipts: [first, later].map(({ runId }) =>
-            receiptFirst && runId === first.runId
-              ? { runId, state: "pending", cancelled: true }
-              : { runId, state: "pending", queued: true },
+            consumedPage && runId === first.runId
+              ? { runId, state: "consumed", consumedByEventId: "saved" }
+              : receiptFirst && runId === first.runId
+                ? { runId, state: "pending", cancelled: true }
+                : { runId, state: "pending", queued: true },
           ),
         }),
       );
@@ -3041,6 +3067,30 @@ describe("shared chat history transient recovery", () => {
     if (kind === "pending navigation" || kind === "pending off page" || kind === "omitted page") {
       navigating = loadChatPendingInputs(state, 21);
       await vi.dynamicImportSettled();
+    }
+    if (refresh || consumedPage) {
+      navigating = refresh
+        ? requestPendingInputPage(state, undefined, "refresh")
+        : loadChatPendingInputs(state, 21);
+      await vi.dynamicImportSettled();
+      if (kind === "page consumed before own") {
+        applyChatPendingInputs(
+          state,
+          { ...page, items: [later], queuedCount: 1 },
+          {
+            queriedRunIds: [first.runId, later.runId],
+            receipts: [
+              { runId: first.runId, state: "pending", cancelled: true },
+              { runId: later.runId, state: "pending", queued: true },
+            ],
+          },
+        );
+        expect(view.queuedInputs.map((row) => row.id)).toEqual(["later"]);
+      }
+      if (kind.endsWith("before own")) {
+        await deliverPage(navigating, [later]);
+        navigating = undefined;
+      }
     }
     if (kind === "newer page") {
       await deliverPage(loadChatPendingInputs(state, 21), [first, newer]);
@@ -3126,9 +3176,12 @@ describe("shared chat history transient recovery", () => {
     );
     await vi.advanceTimersByTimeAsync(0);
     if (navigating) {
-      expect(view.request?.kind).toBe("navigation");
+      expect(view.request?.kind).toBe(refresh ? "refresh" : "navigation");
       expect(view.page.items.find((row) => row.id === first.id)?.endCause).toBe("revoked");
-      await deliverPage(navigating, kind === "pending off page" ? [later] : [first, later]);
+      await deliverPage(
+        navigating,
+        consumedPage || kind === "pending off page" ? [later] : [first, later],
+      );
     }
     if (kind === "retained") {
       await deliverRetained();
@@ -3138,18 +3191,28 @@ describe("shared chat history transient recovery", () => {
     expect(view.ownOnly).toBeUndefined();
     expect(view.ownCancellationRuns).toBeUndefined();
     const selected =
-      receiptFirst ||
-      kind === "off page" ||
-      kind === "omitted first" ||
-      kind === "newer page" ||
-      Boolean(navigating);
+      !refresh &&
+      (consumedPage ||
+        receiptFirst ||
+        kind === "off page" ||
+        kind === "omitted first" ||
+        kind === "newer page" ||
+        Boolean(navigating));
     const matched =
-      (selected && kind !== "receipt consumed") || kind === "idle" || retained || kind === "viewer";
+      !consumedPage &&
+      (refresh ||
+        (selected && kind !== "receipt consumed") ||
+        kind === "idle" ||
+        retained ||
+        kind === "viewer");
+    if (refresh) {
+      expect(view.page.items).toContainEqual(stopped);
+    }
     expect(view.before).toBe(selected ? 21 : undefined);
     const expected =
       kind === "new queue" || kind === "newer page"
         ? ["later", "new"]
-        : matched || receiptFirst
+        : matched || receiptFirst || consumedPage
           ? ["later"]
           : ["first", "later"];
     expect(view.queuedInputs.map((row) => row.id)).toEqual(expected);

@@ -350,7 +350,10 @@ function settlePendingPage(
   const items: ChatPendingInputsPage["items"] = [];
   for (const item of pending.items) {
     const runId = item.state === "queued" && item.runId;
-    const removed = runId && consumed?.has(runId);
+    const removed =
+      item.runId &&
+      (awaitsCancellationRow(item) || item.endCause === "revoked") &&
+      consumed?.has(item.runId);
     const row = awaitsCancellationRow(item) && cancelledRows?.get(item.id);
     if (!removed && !row && !(runId && cancelledRuns?.has(runId))) {
       items.push(item);
@@ -477,11 +480,33 @@ export async function fetchPendingInputPage(
     if (!current() || result.sessionId !== view.sessionId) {
       return;
     }
-    const recovered = request.recoveredRevocations;
+    let recovered = request.recoveredRevocations;
+    if (recovered || view.ownCancellationRuns) {
+      const confirmed = confirmedInputReceipts(result.inputReceipts, inputRunIds);
+      observePendingInputs({ receipts: confirmed }, observed);
+      if (observed.consumed) {
+        for (const runId of observed.consumed) {
+          view.ownCancellationRuns?.delete(runId);
+        }
+        recovered = recovered?.filter((item) => !item.runId || !observed.consumed?.has(item.runId));
+      }
+      if (!result.pendingInputs) {
+        if (request.kind === "navigation" && request.before !== view.before) {
+          view.page = { items: recovered ?? [], total: view.page.total };
+          view.before = request.before;
+        } else if (confirmed?.length) {
+          view.page = settlePendingPage(observed, view.page, undefined).pending ?? view.page;
+        }
+        if (confirmed?.length) {
+          reconcilePendingInputPage(state, undefined, confirmed);
+          mergePendingInputs(state, view, undefined, confirmed);
+        }
+        return;
+      }
+    }
     const { pending, receipts } = settlePendingPage(
       observed,
-      result.pendingInputs ??
-        (recovered || view.ownCancellationRuns ? { items: [], total: view.page.total } : undefined),
+      result.pendingInputs,
       result.inputReceipts,
     );
     const page = keepRevokedInputs(reconcilePendingInputPage(state, pending, receipts), recovered);
