@@ -360,7 +360,9 @@ Metrics never contain prompts, replies, tool inputs or outputs, transcripts, aud
 
 ### Series cap and overflow
 
-The exporter keeps at most **16,576 label sets** in total, plus a limit per family listed in the [metric catalog](/gateway/prometheus-metrics). When a limit is reached, existing series keep updating and new ones are refused. `openclaw_prometheus_series_dropped_total` and `openclaw_prometheus_family_series_dropped_total{family}` count refused samples, and the Gateway log names the family once.
+The exporter has **16,576 shared label sets** and the per-family limits in the [metric catalog](/gateway/prometheus-metrics). Model calls with a `purpose` label have a separate allowance of 128 label sets for the counter and 128 for the histogram, shared across utility tasks. They cannot use up ordinary call capacity. This brings the maximum to 16,832 label sets.
+
+When a limit is reached, existing series keep updating and new ones are refused. `openclaw_prometheus_series_dropped_total` and `openclaw_prometheus_family_series_dropped_total{family}` count refused samples, and the Gateway log names the family once.
 
 ## PromQL recipes
 

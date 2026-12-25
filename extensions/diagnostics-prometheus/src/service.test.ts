@@ -157,6 +157,35 @@ ${metric}{api="unknown",error_category="none",model="small",observation_unit="re
     }
   });
 
+  it("keeps the last ordinary model-call slot available after recording a recap", () => {
+    using metrics = createMetricsHarness();
+    const call = {
+      type: "model.call.completed",
+      runId: "run",
+      callId: "call",
+      provider: "test",
+      model: "shared",
+      durationMs: 1,
+    } as const;
+    for (let i = 0; i < 127; i++) {
+      metrics.record({ ...call, model: `model-${i}` });
+    }
+    metrics.record({ ...call, purpose: "session-activity-summary" });
+    metrics.record(call);
+    const rendered = metrics.render();
+    for (const metric of [
+      "openclaw_model_call_total",
+      "openclaw_model_call_duration_seconds_count",
+    ]) {
+      const samples = rendered
+        .split("\n")
+        .filter((line) => line.startsWith(`${metric}{`) && line.includes('model="shared"'));
+      expect(samples).toHaveLength(2);
+      expect(samples.filter((line) => !line.includes("purpose="))).toHaveLength(1);
+    }
+    expectExcludes(rendered, "openclaw_prometheus_series_dropped_total");
+  });
+
   it("distinguishes long runs through one hour without changing shorter-duration histograms", () => {
     using metrics = createMetricsHarness();
     for (const durationMs of [30_000, 120_000, 900_000, 1_800_000, 3_600_000, 3_600_001]) {
