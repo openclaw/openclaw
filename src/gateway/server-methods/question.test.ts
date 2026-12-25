@@ -358,6 +358,7 @@ it("rejects duplicate ids and admits a bounded rich single-option question at th
   });
   const [event, payload, options] = broadcast.mock.lastCall ?? [];
   const notice = event ? resolveEventNotificationIntent(event, payload, options) : null;
+  expect(notice?.sessionKeys).toEqual([requestParams.sessionKey]);
   expect(notice?.questionPending?.()).toBe(true);
   expect(await call("question.get", { id: "rich-question" })).toEqual([
     true,

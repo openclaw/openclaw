@@ -311,13 +311,20 @@ describe("notification recipient recheck", () => {
     mocks.canReceive.mockReturnValue(true);
   });
 
-  it("checks session visibility against the snapshot for session events", () => {
+  it.each([
+    { roles: "off", cfg: {}, scope: {} },
+    {
+      roles: "on",
+      cfg: namedRoles,
+      scope: { agentId: "research", sessionKeys: ["agent:research:thread.1"] },
+    },
+  ])("checks a question's session visibility against the snapshot (named roles $roles)", (test) => {
     const intent = resolveEventNotificationIntent(
       "question.requested",
-      { id: "q1" },
-      { agentId: "research", sessionKeys: ["agent:research:thread.1"] },
+      { id: "q1", agentId: "research", sessionKey: "agent:research:thread.1" },
+      { ...test.scope, ordinaryQuestionNotice: true },
     )!;
-    const snapshot = { cfg: {}, sessions: new Map() };
+    const snapshot = { cfg: test.cfg, sessions: new Map() };
     expect(intent.sessionScoped).toBe(true);
 
     mocks.canReceive.mockReturnValueOnce(false);

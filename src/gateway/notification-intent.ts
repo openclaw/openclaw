@@ -149,7 +149,9 @@ export function resolveEventNotificationIntent(
     return null;
   }
   const agentId = normalizeOptionalString(opts?.agentId ?? value.agentId);
-  const sessionKeys = opts?.sessionKeys ?? [];
+  const sessionKey = normalizeOptionalString(value.sessionKey);
+  const sessionKeys =
+    opts?.sessionKeys ?? (opts?.ordinaryQuestionNotice && sessionKey ? [sessionKey] : []);
   const routing = {
     ...(agentId ? { agentId } : {}),
     sessionKeys,
@@ -163,7 +165,6 @@ export function resolveEventNotificationIntent(
       isRecord(question) && typeof question.question === "string" ? [question.question] : [],
     );
     const questionText = questions.join("\n").trim();
-    const sessionKey = normalizeOptionalString(value.sessionKey);
     return {
       category: "agent-question",
       title: "Agent question",
@@ -199,7 +200,6 @@ export function resolveEventNotificationIntent(
       opts?.notificationRun?.replied === true) &&
     !isTranscriptOnlyOpenClawAssistantMessage(value.message)
   ) {
-    const sessionKey = normalizeOptionalString(value.sessionKey);
     const run = opts?.notificationRun;
     if (!run || run.automation) {
       return null;

@@ -5,6 +5,7 @@ import type { BoundWebPushSubscription } from "../infra/push-web.js";
 import { createWebPushNotificationDestination } from "./event-web-push.js";
 import { makeSubscription, pairedOperator } from "./event-web-push.recipients.test-support.js";
 import { createNotificationDelivery } from "./notification-delivery.js";
+import type { GatewayBroadcastFn } from "./server-broadcast-types.js";
 import { startPeerApprovalForNotification } from "./session-communication-approval.test-support.js";
 
 const mocks = vi.hoisted(() => ({
@@ -78,28 +79,49 @@ function browser(
     label: "",
     detailLevel,
     sessionScope,
-    categories: { agentFinished: true, scheduledTaskFailed: true },
+    categories: { agentFinished: true, agentQuestion: true, scheduledTaskFailed: true },
   });
 }
 
 function setBrowsers(...subscriptions: BoundWebPushSubscription[]) {
   mocks.subscriptions.mockReturnValue(subscriptions);
   mocks.paired.mockReturnValue(
-    subscriptions.map(({ deviceId, devicePreferences }) => {
-      const scopes = ["operator.read"];
-      if (devicePreferences.categories?.agentQuestion) {
-        scopes.push("operator.questions");
-      }
-      return pairedOperator(deviceId, scopes);
-    }),
+    subscriptions.map(({ deviceId }) =>
+      pairedOperator(deviceId, ["operator.read", "operator.questions"]),
+    ),
+  );
+}
+
+const SESSION_KEY = "agent:research:main";
+const QUESTION = {
+  id: "q1",
+  agentId: "research",
+  questions: [{ questionId: "target", header: "Target", question: "Which one?", options: [] }],
+};
+
+function finishRun(broadcast: GatewayBroadcastFn) {
+  broadcast(
+    "chat",
+    {
+      state: "final",
+      runId: "run-1",
+      sessionKey: SESSION_KEY,
+      message: { role: "assistant", content: [{ type: "text", text: "Done." }] },
+    },
+    {
+      agentId: "research",
+      sessionKeys: [SESSION_KEY],
+      notificationRun: { automation: false },
+    },
   );
 }
 
 async function finish(
   summarize: () => Promise<string | undefined>,
   resident?: Record<string, unknown>,
+  publish: (broadcast: GatewayBroadcastFn) => void = finishRun,
 ) {
-  createNotificationDelivery(
+  const delivery = createNotificationDelivery(
     [
       createWebPushNotificationDestination(
         () => ({}) as OpenClawConfig,
@@ -109,20 +131,8 @@ async function finish(
       ),
     ],
     summarize,
-  ).handleEvent(
-    "chat",
-    {
-      state: "final",
-      runId: "run-1",
-      sessionKey: "agent:research:main",
-      message: { role: "assistant", content: [{ type: "text", text: "Done." }] },
-    },
-    {
-      agentId: "research",
-      sessionKeys: ["agent:research:main"],
-      notificationRun: { automation: false },
-    },
   );
+  publish((event, payload, opts) => delivery.handleEvent(event, payload, opts));
   await vi.waitFor(() => expect(mocks.send).toHaveBeenCalled());
   return mocks.send.mock.calls.map(([call]) => ({
     body: call.payload.body,
@@ -165,9 +175,7 @@ it.each([
   { state: "pending", send: true },
   { state: "answered", send: false },
 ])("only sends the detailed peer approval if it is still pending ($state)", async ({ send }) => {
-  const laptop = browser("laptop", "detailed");
-  laptop.devicePreferences.categories = { agentQuestion: true };
-  setBrowsers(laptop);
+  setBrowsers(browser("laptop", "detailed"));
   const preparing = createDeferred();
   const summary = createDeferred<string>();
   const published = createDeferred();
@@ -224,7 +232,43 @@ it("does not summarize without a detailed browser, and falls back when none arri
   ]);
 });
 
-it("sends agent finished for sessions involving each person unless they chose all", async () => {
+it.each<{
+  event: string;
+  publish: (broadcast: GatewayBroadcastFn) => void;
+  title: string;
+  devices: string[];
+}>([
+  {
+    event: "a finished run",
+    publish: finishRun,
+    title: "Launch",
+    devices: ["everything", "mentioned", "owner", "prompter"],
+  },
+  {
+    event: "a question",
+    publish: (broadcast) =>
+      broadcast(
+        "question.requested",
+        { ...QUESTION, sessionKey: SESSION_KEY },
+        { ordinaryQuestionNotice: true },
+      ),
+    title: "Launch",
+    devices: ["everything", "mentioned", "owner", "prompter"],
+  },
+  {
+    event: "a question without a session",
+    publish: (broadcast) =>
+      broadcast("question.requested", QUESTION, { ordinaryQuestionNotice: true }),
+    title: "research",
+    devices: ["everything"],
+  },
+  {
+    event: "a peer message approval",
+    publish: (broadcast) => void startPeerApprovalForNotification(broadcast),
+    title: "research",
+    devices: ["everything"],
+  },
+])("sends $event for sessions involving each person unless they chose all", async (testCase) => {
   mocks.target = {
     agentId: "research",
     storePath: "/sessions",
@@ -234,6 +278,7 @@ it("sends agent finished for sessions involving each person unless they chose al
   const mention = { generation: "g", sequence: 1, timestamp: 1 };
   const resident = {
     sessionId: "s1",
+    label: "Launch",
     owner: { actor: { type: "human", id: "owner" } },
     participants: [
       { identity: { type: "profile", id: "prompter" } },
@@ -255,8 +300,11 @@ it("sends agent finished for sessions involving each person unless they chose al
     browser("bystander", "identified", "bystander", "involving-me"),
     browser("everything", "identified", "everything", "all"),
   );
-  const [sent] = await finish(async () => undefined, resident);
-  expect(sent?.devices.toSorted()).toEqual(["everything", "mentioned", "owner", "prompter"]);
+
+  const sent = await finish(async () => undefined, resident, testCase.publish);
+
+  expect(sent.map(({ devices }) => devices.toSorted())).toEqual([testCase.devices]);
+  expect(mocks.send.mock.calls.map(([call]) => call.payload.title)).toEqual([testCase.title]);
 });
 
 it("escapes display labels but preserves the raw agent filter", async () => {
