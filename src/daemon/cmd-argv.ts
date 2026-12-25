@@ -14,9 +14,15 @@ export function quoteCmdScriptArg(
   return `"${escaped.replace(/(\\*)"/g, '$1$1\\"').replace(/\\+$/g, "$&$&")}"`;
 }
 
-export function parseCmdScriptCommandLine(value: string): string[] {
+export function parseCmdScriptCommandLine(
+  value: string,
+  options: { delayedExpansion?: boolean } = {},
+): string[] {
   return parseWindowsNativeArguments(value).map((argument) =>
-    argument.replace(/\^!/g, "!").replace(/%%/g, "%"),
+    (options.delayedExpansion === false ? argument : argument.replace(/\^!/g, "!")).replace(
+      /%%/g,
+      "%",
+    ),
   );
 }
 
