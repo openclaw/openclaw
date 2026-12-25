@@ -64,13 +64,15 @@ export type IncognitoEventOwner = ReturnType<typeof captureIncognitoEventOwner>;
 export function isCurrentIncognitoEvent(
   owner: NonNullable<IncognitoEventOwner>,
   projection: SessionRowProjection | undefined,
-  read: SessionRowReadView | undefined,
+  read: SessionRowReadView | undefined | "unprepared",
 ) {
   return Boolean(
     projection &&
     owner.projection === projection &&
     owner.record &&
     projection.isCurrent(owner.record) &&
-    read?.describe(owner.query, owner.record),
+    (read === "unprepared"
+      ? projection.captureIncognitoEvent(owner.query, owner.record)
+      : read?.describe(owner.query, owner.record)),
   );
 }

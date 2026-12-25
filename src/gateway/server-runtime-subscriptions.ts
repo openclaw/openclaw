@@ -89,9 +89,20 @@ import {
   tryResolveSessionCompatibilityOwnerAgentId,
   resolveSessionEventAgentScope,
 } from "./session-request-agent.js";
-import { captureIncognitoEventOwner } from "./session-row-projection-access.js";
+import {
+  captureIncognitoEventOwner,
+  type IncognitoEventOwner,
+  isCurrentIncognitoEvent,
+} from "./session-row-projection-access.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 import { captureRuntimeSessionTarget } from "./session-runtime-scope.js";
+
+function matchesAgentSession(
+  event: { sessionId?: string } | undefined,
+  sessionId: string | undefined,
+) {
+  return !event?.sessionId || event.sessionId === sessionId;
+}
 
 export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionParams) {
   const getScopedRpcSource = (runId: string) =>
@@ -202,7 +213,11 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
   const agentEventDispatches = new Set<Promise<void>>();
   const eventRowOwners = new WeakMap<
     AgentEventRuntimePayload,
-    { projection: SessionRowProjection; record: ReturnType<SessionRowProjection["capture"]> }
+    {
+      projection: SessionRowProjection;
+      record: ReturnType<SessionRowProjection["capture"]>;
+      incognito?: IncognitoEventOwner;
+    }
   >();
   const {
     trackedRunIds,
@@ -269,7 +284,7 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
                   ? { row: read.present(prepared), lifecycleRunId: prepared.entry.lifecycleRunId }
                   : { row: null }
                 : (projection?.snapshot(query) ?? { row: null });
-              return event?.sessionId && snapshot.row?.sessionId !== event.sessionId
+              return !matchesAgentSession(event, snapshot.row?.sessionId)
                 ? { row: null }
                 : {
                     ...snapshot,
@@ -553,34 +568,44 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
     const terminalDispatch: Pick<ChatAbortTerminalDispatch, "failure"> | undefined = terminalEntries
       ? {}
       : undefined;
-    const dispatch = dispatchEventHandler<AgentEventRuntimePayload>({
-      loadHandler: terminalPreparation
-        ? () => terminalPreparation.then(agentEventHandlerLoader.load)
-        : agentEventHandlerLoader.load,
-      isDeliveryCurrent,
-      event: evt,
-      log: params.log,
-      failureMessage: "Agent event dispatch failed",
-      context: { runId: evt.runId, stream: evt.stream },
-      onFailure:
-        lifecyclePhase === "end" || lifecyclePhase === "error"
-          ? (error) => {
-              if (terminalDispatch) {
-                terminalDispatch.failure = { error };
-                for (const [runId, entry] of terminalEntries ?? []) {
-                  if (
-                    isCurrentChatAbortTerminalDispatch(entry, terminalDispatch) &&
-                    entry.adapter.projectSessionTerminalPending === true &&
-                    !entry.adapter.projectSessionTerminalPersistence
-                  ) {
-                    settleTrackedTerminalEntry(runId, entry, false, error);
+    // Model events read parent lineage before snapshot publication. Recheck after
+    // loading the handler, outside the completed input's storage binding.
+    const sender = lifecyclePhase === "model" ? eventRowOwners.get(evt)?.incognito : undefined;
+    const deliver = () =>
+      dispatchEventHandler<AgentEventRuntimePayload>({
+        loadHandler: terminalPreparation
+          ? () => terminalPreparation.then(agentEventHandlerLoader.load)
+          : agentEventHandlerLoader.load,
+        isDeliveryCurrent: sender
+          ? () =>
+              isDeliveryCurrent() &&
+              matchesAgentSession(evt, sender.record?.entry?.sessionId) &&
+              isCurrentIncognitoEvent(sender, params.getSessionRowProjection?.(), "unprepared")
+          : isDeliveryCurrent,
+        event: evt,
+        log: params.log,
+        failureMessage: "Agent event dispatch failed",
+        context: { runId: evt.runId, stream: evt.stream },
+        onFailure:
+          lifecyclePhase === "end" || lifecyclePhase === "error"
+            ? (error) => {
+                if (terminalDispatch) {
+                  terminalDispatch.failure = { error };
+                  for (const [runId, entry] of terminalEntries ?? []) {
+                    if (
+                      isCurrentChatAbortTerminalDispatch(entry, terminalDispatch) &&
+                      entry.adapter.projectSessionTerminalPending === true &&
+                      !entry.adapter.projectSessionTerminalPersistence
+                    ) {
+                      settleTrackedTerminalEntry(runId, entry, false, error);
+                    }
                   }
                 }
+                failedDispatchCleanup?.();
               }
-              failedDispatchCleanup?.();
-            }
-          : undefined,
-    });
+            : undefined,
+      });
+    const dispatch = sender ? runWithoutSessionActorStorage(deliver) : deliver();
     bindChatAbortTerminalDispatch(
       terminalEntries ? [...terminalEntries.values()] : undefined,
       dispatch,
@@ -614,6 +639,7 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
         eventRowOwners.set(evt, {
           projection,
           record: incognito ? incognito.record : projection.capture(query),
+          incognito,
         });
       }
     }

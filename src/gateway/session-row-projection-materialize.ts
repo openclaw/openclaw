@@ -643,7 +643,7 @@ export function createSessionRowLookup(owner: {
         },
       };
     },
-    captureIncognitoEvent({ agentId, key }: records.Lookup) {
+    captureIncognitoEvent({ agentId, key }: records.Lookup, captured?: records.Row) {
       const { cfg, disposed } = owner.state();
       if (disposed) {
         return undefined;
@@ -660,7 +660,7 @@ export function createSessionRowLookup(owner: {
           return undefined;
         }
       }
-      return runWithoutSessionActorStorage(() =>
+      const row = runWithoutSessionActorStorage(() =>
         readIncognitoSessionRow({
           cfg,
           key,
@@ -669,6 +669,8 @@ export function createSessionRowLookup(owner: {
           assertCurrent: owner.assertCurrent,
         }),
       );
+      // A reset can reuse a session ID without retiring the memory actor.
+      return captured && !records.isCurrentGeneration(captured, row) ? undefined : row;
     },
     capture(query: records.Lookup) {
       const row = owner.lookup(query);

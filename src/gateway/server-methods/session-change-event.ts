@@ -333,10 +333,12 @@ async function publishSessionChange(context: SessionChangeContext, change: Sessi
   const { payload, scope, incognito } = change;
   const projection = getSessionRowProjection(context);
   const query = incognito?.query ?? snapshotTarget(payload, scope);
-  const invalidate = () =>
+  const invalidate = (currentOwner = false) =>
     broadcastSessionsChanged(
       context,
-      incognito ? { reason: "update", catalogChanged: payload.catalogChanged } : payload,
+      incognito && !currentOwner
+        ? { reason: "update", catalogChanged: payload.catalogChanged }
+        : payload,
       scope,
       "invalidate",
     );
@@ -373,7 +375,22 @@ async function publishSessionChange(context: SessionChangeContext, change: Sessi
       throw error;
     }
     log.warn("Session change preparation failed", { error: formatErrorMessageWithCode(error) });
-    invalidate();
+    // A live plugin still needs the keyed notice. Subscribers only get a refresh.
+    let currentOwner = false;
+    if (incognito) {
+      try {
+        currentOwner = isCurrentIncognitoEvent(
+          incognito,
+          getSessionRowProjection(context),
+          "unprepared",
+        );
+      } catch (ownerError) {
+        log.warn("Session change owner check failed", {
+          error: formatErrorMessageWithCode(ownerError),
+        });
+      }
+    }
+    invalidate(currentOwner);
   }
 }
 

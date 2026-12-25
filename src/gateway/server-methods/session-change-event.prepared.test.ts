@@ -61,6 +61,10 @@ it.each([
   "closed-before-emit",
   "replacement",
   "reset",
+  "failed-reset",
+  "failed-replacement",
+  "failed-close",
+  "failed-owner",
   "updated",
   "foreign",
   "other-projection",
@@ -121,13 +125,24 @@ it.each([
     const intercept = vi
       .spyOn(rows, "withPreparedExactRows")
       .mockImplementationOnce(async (queries, consume, options) => {
-        if (kind === "replacement" || kind === "coalesced") {
+        if (kind === "replacement" || kind === "coalesced" || kind === "failed-replacement") {
           input.closeSession();
           await write("replacement");
-        } else if (kind === "reset") {
+        } else if (kind === "failed-close") {
+          input.closeSession();
+        } else if (kind === "reset" || kind === "failed-reset") {
           await write("reset", path, "after");
         } else if (kind === "updated") {
           await write("updated");
+        }
+        if (kind === "failed-owner") {
+          const capture = vi.spyOn(rows, "captureIncognitoEvent").mockImplementationOnce(() => {
+            throw new Error("synthetic owner check failure");
+          });
+          cleanup.defer(() => capture.mockRestore());
+        }
+        if (kind.startsWith("failed-")) {
+          throw new Error("synthetic preparation failure");
         }
         return prepare(queries, consume, options);
       });
@@ -157,6 +172,9 @@ it.each([
     }
 
     await flushPendingSessionsChangedEvents(context);
+    if (kind.startsWith("failed-")) {
+      expect(intercept).toHaveBeenCalledOnce();
+    }
     const stale = kind !== "keyless" && kind !== "current" && kind !== "updated";
     expect(observedBindings).toEqual(kind === "coalesced" ? [undefined, undefined] : [undefined]);
     expect(broadcastToConnIds).toHaveBeenCalledWith(

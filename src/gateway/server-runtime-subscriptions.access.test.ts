@@ -42,6 +42,7 @@ import { readGatewayAccessRevision } from "./gateway-access-revision.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { handleChatMetadataRequest } from "./server-methods/chat-metadata-handler.js";
 import type { GatewayRequestContext, RespondFn } from "./server-methods/types.js";
+import * as runtimeDispatch from "./server-runtime-event-dispatch.js";
 import { startGatewayEventSubscriptions } from "./server-runtime-subscriptions.js";
 import {
   createSubscriptionTestFixture,
@@ -379,7 +380,7 @@ it("retires the identity listener with the Gateway lifecycle and installs one on
   });
 });
 
-it.each(["current", "closed", "replaced"])(
+it.each(["current", "closed", "replaced", "replaced-after-emit", "mismatched"])(
   "keeps lazy session and model events with the %s incognito sender",
   async (lifetime) => {
     await withAccessFixture(async ({ params, start }) => {
@@ -392,7 +393,13 @@ it.each(["current", "closed", "replaced"])(
       const storePath = resolveIncognitoOpenClawAgentSqlitePath({ agentId });
       const scope = { agentId, sessionKey, storePath };
       const write = (label: string) =>
-        replaceSessionEntry(scope, { sessionId, updatedAt: 1, label, incognito: true });
+        replaceSessionEntry(scope, {
+          sessionId: lifetime === "mismatched" ? "other-session" : sessionId,
+          updatedAt: 1,
+          label,
+          incognito: true,
+          spawnedBy: `agent:main:dashboard:incognito-parent-${label}`,
+        });
       using cleanup = new DisposableStack();
       cleanup.defer(() => memorySessionActorOwners.closeDatabase({ agentId, path: storePath }));
       await write("original");
@@ -408,6 +415,24 @@ it.each(["current", "closed", "replaced"])(
       params.getSessionRowProjection = () => rows;
       params.sessionEventSubscribers.subscribe("listener");
       const subscription = start();
+      const resume = createDeferred();
+      if (lifetime === "replaced-after-emit") {
+        // Keep the real handlers behind their lazy load until the new row exists.
+        const dispatch = runtimeDispatch.dispatchEventHandler;
+        const hold = vi
+          .spyOn(runtimeDispatch, "dispatchEventHandler")
+          .mockImplementation((options) =>
+            dispatch({
+              ...options,
+              loadHandler: async () => {
+                const handler = await options.loadHandler();
+                await resume.promise;
+                return handler;
+              },
+            }),
+          );
+        cleanup.defer(() => hold.mockRestore());
+      }
       const input = await acquireIncognitoInput(agentId, sessionKey, storePath);
       try {
         if (lifetime === "replaced") {
@@ -415,7 +440,9 @@ it.each(["current", "closed", "replaced"])(
           await write("replacement");
         }
         input.run(() => {
-          emitSessionLifecycleEvent({ agentId, sessionKey, reason: "agent.input.settled" });
+          if (lifetime !== "mismatched") {
+            emitSessionLifecycleEvent({ agentId, sessionKey, reason: "agent.input.settled" });
+          }
           expect(
             emitAgentEventForRunContext(
               {
@@ -431,25 +458,57 @@ it.each(["current", "closed", "replaced"])(
           ).toBe(true);
         });
       } finally {
-        if (lifetime === "closed") {
+        if (lifetime === "closed" || lifetime === "replaced-after-emit") {
           input.closeSession();
         }
-        await input.release();
+        try {
+          await input.release();
+          if (lifetime === "replaced-after-emit") {
+            expect(
+              vi
+                .mocked(runtimeDispatch.dispatchEventHandler)
+                .mock.calls.map(([options]) => options.failureMessage),
+            ).toEqual(
+              expect.arrayContaining([
+                "Agent event dispatch failed",
+                "Lifecycle event dispatch failed",
+              ]),
+            );
+            await write("replacement");
+          }
+        } finally {
+          resume.resolve();
+        }
       }
       await subscription.agentUnsub();
       await drainSessionEventPublications(rows);
-      expect(params.log.warn).not.toHaveBeenCalledWith(
-        expect.stringMatching(/^(?:Agent|Lifecycle) event dispatch failed$/),
-        expect.anything(),
-      );
+      expect(
+        vi
+          .mocked(params.log.warn)
+          .mock.calls.filter(([message]) =>
+            /^(?:Agent|Lifecycle) event dispatch failed$/.test(message),
+          ),
+      ).toEqual([]);
+      const agentEvents = vi
+        .mocked(params.broadcast)
+        .mock.calls.filter(([event]) => event === "agent")
+        .map(([, payload]) => payload);
       const changes = vi
         .mocked(params.broadcastToConnIds)
         .mock.calls.filter(([event]) => event === "sessions.changed")
         .map(([, payload]) => payload);
       if (lifetime !== "current") {
+        expect(agentEvents).toHaveLength(0);
         expect(changes).toHaveLength(0);
         return;
       }
+      expect(agentEvents).toEqual([
+        expect.objectContaining({
+          runId,
+          sessionKey,
+          spawnedBy: "agent:main:dashboard:incognito-parent-original",
+        }),
+      ]);
       const session = expect.objectContaining({ key: sessionKey, sessionId, label: "original" });
       expect(changes).toEqual(
         expect.arrayContaining([
