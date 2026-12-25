@@ -646,7 +646,7 @@ export async function pruneOrphanedPostgresCaptures(
           cleanupTarget = retired;
         }
         const anchor = { engine: "postgres" as const, namespace: schema, storeId: params.storeId };
-        let generation = capture.retirementGeneration;
+        let captureFingerprint = capture.retirementGeneration;
         if (params.selected || pending) {
           if (pending && !pending.isDirectory()) {
             throw new Error(`Unexpected PostgreSQL retirement path: ${retired}`);
@@ -661,7 +661,7 @@ export async function pruneOrphanedPostgresCaptures(
             if (!manifest || (await fs.readdir(retired)).includes(".pending")) {
               throw new Error("Staged PostgreSQL recovery files do not match the marked capture");
             }
-            generation = await fingerprintPostgresDatabase({ client, anchor });
+            captureFingerprint = await fingerprintPostgresDatabase({ client, anchor });
             await verifyPostgresCaptureOnConnection(client, manifest, config, params.signal);
           }
           await syncPostgresCaptureParent(parent);
@@ -672,7 +672,7 @@ export async function pruneOrphanedPostgresCaptures(
                 ...capture,
                 retiring: true,
                 storeId: params.storeId,
-                retirementGeneration: generation,
+                retirementGeneration: captureFingerprint,
               },
             });
             await commit(automatic, () =>
@@ -689,8 +689,8 @@ export async function pruneOrphanedPostgresCaptures(
           }
           await dropRetiredCapture(client, schema, assertCurrent, async () => {
             if (
-              typeof generation !== "string" ||
-              generation !==
+              typeof captureFingerprint !== "string" ||
+              captureFingerprint !==
                 fingerprintPostgresGeneration(
                   anchor,
                   await inspectPostgresGeneration(client, anchor),
