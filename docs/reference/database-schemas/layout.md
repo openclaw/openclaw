@@ -53,7 +53,7 @@ Use the settings of the existing Gateway container, which `docker inspect` shows
 5. In a one-off container, move `services.sqlite` and any `services.sqlite-wal`, `-shm`, or `-journal` files together to a new folder. Keep them until the repair is done.
 6. Put the backup of the file in the same place. The user that runs the Gateway must own it, with mode `0600`. If you continue without a backup, skip this step.
 7. In a one-off container, run `node dist/index.js doctor --fix` for the profile of the Gateway. Look at the Gateway's own command:
-   - If it has `--profile <name>`, before or after `gateway`, run `node dist/index.js --profile <name> doctor --fix`.
+   - If it has `--profile <name>` or `--profile=<name>`, before or after `gateway`, run `node dist/index.js --profile <name> doctor --fix`.
    - If it has `--dev` before `gateway`, run `node dist/index.js --dev doctor --fix`. After `gateway`, `--dev` is a different option and does not select a profile, so leave it out.
 8. Start the same Gateway container again with `docker start`, but only after Doctor succeeds.
 
