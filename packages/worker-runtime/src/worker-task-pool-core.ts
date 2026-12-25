@@ -768,7 +768,7 @@ export class WorkerTaskPoolCore<Input, Output> {
     } else if (slot.task) {
       this.finish(slot.task, error, undefined, nativeFailure ?? true);
     } else {
-      void this.retirement.retire(slot).catch(() => undefined);
+      void this.retirement.retire(slot, "failure").catch(() => undefined);
     }
   }
 

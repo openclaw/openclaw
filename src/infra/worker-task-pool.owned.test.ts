@@ -156,6 +156,15 @@ it("keeps the newest idle worker warm without renewing expired surplus workers",
   }
 });
 
+it("reports a failed prewarm once instead of a normal close", async () => {
+  const onWorkerRetiring = vi.fn();
+  const pool = createPool({ sharedCompute: true, onWorkerRetiring });
+  pool.prewarm("first");
+  workers[0]!.emit("error", new Error("prewarm failed"));
+  await pool.close();
+  expect(onWorkerRetiring.mock.calls.map(([, reason]) => reason)).toEqual(["failure"]);
+});
+
 it("drops expired affinity and reports idle and pressure retirement once", async () => {
   vi.useFakeTimers();
   const onWorkerRetiring = vi.fn();
