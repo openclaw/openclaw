@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { addSession } from "../../agents/bash-process-registry.js";
+import type { SessionsProcessesListResult } from "../../../packages/gateway-protocol/src/schema/session-processes.js";
+import { addSession, processSessionInstanceId } from "../../agents/bash-process-registry.js";
 import { createProcessSessionFixture } from "../../agents/bash-process-registry.test-helpers.js";
 import { resetProcessRegistryForTests } from "../../agents/bash-process-registry.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -75,6 +76,79 @@ it.each([
     });
   },
 );
+
+it("shows an automation's commands except from runs the viewer can't open", async () => {
+  await withOpenClawTestState(stateOptions, async (state) => {
+    const cfg = rolePolicyConfig();
+    await state.writeConfig(cfg);
+    setRuntimeConfigSnapshot(cfg);
+    const other = roleClient("write", "run-owner");
+    const viewer = roleClient("write", "automation-owner");
+    viewer.connect.scopes = ["operator.read", "operator.sessions.write"];
+    const key = "agent:main:cron:nightly";
+    const seed = async (
+      sessionKey: string,
+      owner?: typeof viewer,
+      visibility: "shared" | "draft" = "shared",
+    ) => {
+      const id = sessionKey.split(":").at(-1)!;
+      if (owner) {
+        await upsertSessionEntryCore(
+          { agentId: "main", sessionKey },
+          {
+            sessionId: id,
+            updatedAt: 1,
+            visibility,
+            createdActor: {
+              type: "human",
+              source: "profile",
+              id: owner.authenticatedUserProfile!.profileId,
+            },
+          },
+        );
+      }
+      const record = createProcessSessionFixture({ id: `${id}-command`, backgrounded: true });
+      record.scopeKey = sessionKey;
+      record.agentId = "main";
+      record.processActivity = { resultSettled: false, lastOutputAtMs: record.startedAt };
+      addSession(record);
+      return record;
+    };
+    await seed(key, viewer);
+    const unrecorded = await seed(`${key}:run:unrecorded`);
+    const shared = await seed(`${key}:run:shared`, other);
+    const draft = await seed(`${key}:run:draft`, other, "draft");
+    await seed("agent:main:cron:weekly:run:elsewhere");
+    const context = await createHistoryReadContext({ getRuntimeConfig: () => cfg });
+    const request = (client: typeof viewer, method: string, params: Record<string, unknown>) =>
+      dispatchAuthorizationRequest(method, params, {
+        context,
+        client,
+        extraHandlers: sessionProcessHandlers,
+      });
+    const list = async (client: typeof viewer) => {
+      const respond = await request(client, "sessions.processes.list", { key });
+      const result = respond.mock.calls[0]?.[1] as SessionsProcessesListResult;
+      return Object.fromEntries(result.processes.map((row) => [row.processId, row.canStop]));
+    };
+    expect(await list(viewer)).toEqual({
+      "nightly-command": true,
+      "unrecorded-command": true,
+      "shared-command": false,
+    });
+    expect(await list(other)).toMatchObject({ "shared-command": true, "draft-command": true });
+    for (const record of [unrecorded, shared, draft]) {
+      const respond = await request(viewer, "sessions.processes.stop", {
+        key,
+        sessionId: "nightly",
+        processId: record.id,
+        instanceId: processSessionInstanceId(record),
+      });
+      expect(respond).toHaveBeenCalledWith(true, { requested: record === unrecorded });
+      expect(record.cancellationRequested).toBe(record === unrecorded || undefined);
+    }
+  });
+});
 
 it("lists Gateway-side processes for an OpenClaw session placed on a remote host", async () => {
   await withOpenClawTestState(stateOptions, async () => {

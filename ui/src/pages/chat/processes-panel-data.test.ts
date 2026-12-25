@@ -176,9 +176,13 @@ describe("process panel observation ownership", () => {
 
   it("refreshes placement changes and rejects Stop callbacks for the previous process", async () => {
     let current = process();
-    const f = fixture((method) =>
-      method === "sessions.processes.list" ? page(current) : { requested: true },
-    );
+    const f = fixture((method) => {
+      if (method === "sessions.processes.list") {
+        return page(current);
+      }
+      current = { ...current, canStop: false };
+      return { requested: true };
+    });
     await f.load();
     const previous = f.data.snapshot.rows[0]!;
     current = process("replacement");
@@ -207,6 +211,25 @@ describe("process panel observation ownership", () => {
     await f.data.refresh();
     expect(f.data.snapshot.stopping.size).toBe(0);
     expect(second.snapshot.rows[0]?.status).toBe("killed");
+  });
+
+  it("offers Stop again once the Gateway reports it unconfirmed", async () => {
+    let current = process();
+    const f = fixture((method) => {
+      if (method === "sessions.processes.list") {
+        return page(current);
+      }
+      current = { ...current, canStop: false };
+      return { requested: true };
+    });
+    await f.load();
+    await f.data.stop(current);
+    expect(f.data.snapshot.stopping.has("first")).toBe(true);
+    current = { ...current, canStop: true };
+    await f.data.refresh();
+    expect(f.data.snapshot.stopping.size).toBe(0);
+    await f.data.stop(current);
+    expect(f.stopCalls()).toHaveLength(2);
   });
 
   it.each([false, true])(

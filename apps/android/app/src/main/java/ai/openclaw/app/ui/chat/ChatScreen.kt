@@ -175,6 +175,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Policy
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -1230,6 +1231,7 @@ internal fun ChatScreen(
         }
       },
       progressCard = progressCard,
+      progressCardPaused = progressCard?.let { progressCardIsPaused(it, selectedActiveRun.count, activeSession) } == true,
       readValue = { inputDrafts[composerOwner] },
       onValueChange = {
         if (!viewModel.isCurrentChatComposerOwner(composerOwner)) return@ChatComposer
@@ -3261,10 +3263,20 @@ internal fun progressCardIsComplete(
     card.steps.all { it.status == ChatPlanStepStatus.Completed }
   }
 
+internal fun progressCardIsPaused(
+  card: ChatProgressCard,
+  activeRunCount: Int,
+  session: ChatSessionEntry?,
+): Boolean =
+  card.steps.any { it.status == ChatPlanStepStatus.InProgress } &&
+    activeRunCount == 0 &&
+    session?.hasActiveSubagentRun != true
+
 @Composable
 private fun ProgressCardPill(
   card: ChatProgressCard,
   hasActiveRun: Boolean,
+  paused: Boolean,
   modifier: Modifier = Modifier,
   attachedToComposer: Boolean = false,
 ) {
@@ -3330,7 +3342,7 @@ private fun ProgressCardPill(
             }
 
             currentStep != null -> {
-              PlanStepMarker(status = currentStep.status)
+              PlanStepMarker(status = currentStep.status, paused = paused)
             }
 
             else -> {
@@ -3385,19 +3397,19 @@ private fun ProgressCardPill(
           val textColor =
             when (step.status) {
               ChatPlanStepStatus.Completed -> ClawTheme.colors.textMuted
-              ChatPlanStepStatus.InProgress -> ClawTheme.colors.text
+              ChatPlanStepStatus.InProgress -> if (paused) ClawTheme.colors.textMuted else ClawTheme.colors.text
               ChatPlanStepStatus.Pending -> ClawTheme.colors.textSubtle
             }
           val textStyle =
             when (step.status) {
-              ChatPlanStepStatus.InProgress -> ClawTheme.type.label
+              ChatPlanStepStatus.InProgress -> if (paused) ClawTheme.type.caption else ClawTheme.type.label
               else -> ClawTheme.type.caption
             }
           Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
           ) {
-            PlanStepMarker(status = step.status)
+            PlanStepMarker(status = step.status, paused = paused)
             Text(text = step.step, style = textStyle, color = textColor)
           }
         }
@@ -3407,13 +3419,23 @@ private fun ProgressCardPill(
 }
 
 @Composable
-private fun PlanStepMarker(status: ChatPlanStepStatus) {
+private fun PlanStepMarker(
+  status: ChatPlanStepStatus,
+  paused: Boolean,
+) {
   Box(modifier = Modifier.width(14.dp), contentAlignment = Alignment.Center) {
     if (status == ChatPlanStepStatus.Completed) {
       Text(
         text = "✓",
         style = ClawTheme.type.caption.copy(fontWeight = FontWeight.Bold),
         color = ClawTheme.colors.success,
+      )
+    } else if (status == ChatPlanStepStatus.InProgress && paused) {
+      Icon(
+        imageVector = Icons.Default.Pause,
+        contentDescription = nativeString("Paused"),
+        modifier = Modifier.size(14.dp),
+        tint = ClawTheme.colors.textMuted,
       )
     } else {
       Box(modifier = Modifier.size(8.dp).background(if (status == ChatPlanStepStatus.InProgress) ClawTheme.colors.primary else ClawTheme.colors.textSubtle, CircleShape))
@@ -3463,6 +3485,7 @@ private fun ChatComposer(
   conversationHeader: @Composable (() -> Unit) -> Unit,
   composerNotices: @Composable () -> Unit,
   progressCard: ChatProgressCard?,
+  progressCardPaused: Boolean,
   readValue: () -> String,
   onValueChange: (String) -> Unit,
   attachments: List<PendingAttachment>,
@@ -3573,7 +3596,7 @@ private fun ChatComposer(
       )
     }
     progressCard?.let { card ->
-      ProgressCardPill(card, activeRunCount > 0, Modifier.fillMaxWidth().heightIn(max = availableHeight), attachedProgress && !detailsExpanded)
+      ProgressCardPill(card, activeRunCount > 0, progressCardPaused, Modifier.fillMaxWidth().heightIn(max = availableHeight), attachedProgress && !detailsExpanded)
     }
   }
 

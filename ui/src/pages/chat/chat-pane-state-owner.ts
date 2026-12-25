@@ -656,7 +656,7 @@ export abstract class ChatPaneStateOwner {
         }
       | undefined;
   } = { pending: undefined };
-  protected readonly observedBoardPresence = new Map<string, boolean>();
+  protected readonly observedBoardPresence = new Map<string, boolean | "plugin-page">();
   protected dashboardPresentationActivation?: {
     client: ChatPageHost["client"];
     key: string;

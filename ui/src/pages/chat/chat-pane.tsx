@@ -17,6 +17,7 @@ import { getChatComposerState } from "./components/chat-composer-state.ts";
 export type { ChatPaneProps } from "./chat-pane-inputs.ts";
 type PaneMethods = Pick<
   ChatPaneRuntime,
+  | "adoptPrefetchedHistory"
   | "prepareForEviction"
   | "discardStagedAttachments"
   | "resumeStagedAttachments"
@@ -134,6 +135,8 @@ export const ChatPaneView = defineSolidBridge<ChatPaneProps, PaneMethods>(
       void runtime.awaitDomCommit();
     },
     methods: {
+      adoptPrefetchedHistory: (host, history, requestedCursor) =>
+        runtimes.get(host)?.adoptPrefetchedHistory(history, requestedCursor),
       prepareForEviction: (host) => runtimes.get(host)?.prepareForEviction(),
       discardStagedAttachments: (host) => runtimes.get(host)?.discardStagedAttachments(),
       resumeStagedAttachments: (host) => runtimes.get(host)?.resumeStagedAttachments(),
