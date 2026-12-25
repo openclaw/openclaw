@@ -159,15 +159,18 @@ function registerDetachedCompletion<Completion>(
     if (released || timer || !lifecycle.isCurrent()) {
       return;
     }
-    const retryCount = retiring ? retirementAttemptCount : attemptCount;
+    const consumed = isConsumed();
+    const retryCount = retiring && !consumed ? retirementAttemptCount : attemptCount;
     const delay =
       DETACHED_COMPLETION_RETRY_DELAYS_MS[
         Math.min(retryCount, DETACHED_COMPLETION_RETRY_DELAYS_MS.length - 1)
       ]!;
-    if (retiring) {
-      retirementAttemptCount += 1;
-    } else if (!isConsumed()) {
-      attemptCount += 1;
+    if (!consumed) {
+      if (retiring) {
+        retirementAttemptCount += 1;
+      } else {
+        attemptCount += 1;
+      }
     }
     timer = setTimeout(() => {
       timer = undefined;
@@ -198,7 +201,7 @@ function registerDetachedCompletion<Completion>(
         return;
       }
       lifecycle.onError(error);
-      if (retirementAttemptCount >= DETACHED_COMPLETION_RETRY_DELAYS_MS.length) {
+      if (!consumed && retirementAttemptCount >= DETACHED_COMPLETION_RETRY_DELAYS_MS.length) {
         shared.exhausted = true;
         try {
           await lifecycle.retire("unavailable", assertCurrent);
