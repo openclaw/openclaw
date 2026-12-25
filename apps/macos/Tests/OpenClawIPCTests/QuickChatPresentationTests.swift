@@ -127,7 +127,7 @@ struct QuickChatPresentationTests {
         controller.handleSendAcceptedForTesting(openChat: false)
         let reply = try #require(controller.replyBinding.viewModel)
         try await TestWait.observed("reply history and context") {
-            reply.messages.count == 4 && !reply.isLoading &&
+            reply.messages.count == 2 && !reply.isLoading &&
                 reply.contextUsage != nil && reply.progressCard?.steps?.count == 2
         }
         #expect(reply.contextUsage?.percentUsed == 46)
@@ -140,6 +140,12 @@ struct QuickChatPresentationTests {
         }
         let contextValue: Any? = contextControl.accessibilityValue?()
         #expect(contextValue as? String == "46 percent of the context window used")
+        try await self.waitForDisclosure(in: panel, expanded: true)
+        let scroll = try #require(self.overflowingTranscript(in: content))
+        let document = try #require(scroll.documentView)
+        let visible = scroll.documentVisibleRect
+        let below = document.isFlipped ? document.bounds.maxY - visible.maxY : visible.minY - document.bounds.minY
+        #expect(below <= 1, "Quick Chat must open at the end of the latest reply")
         model.text = "Can you show me what changed?"
         try await self.captureQuickChat(content, name: "expanded")
         #expect(self.composerCount(in: content) == 1, "Expanded Quick Chat must keep a single composer")
@@ -173,11 +179,6 @@ struct QuickChatPresentationTests {
             reply.streamingAssistantText == streamingText,
             "Reopening must retain the live reply while history is unavailable")
         #expect(!reply.isLoading, "Reopening must not restart history bootstrap")
-        let scroll = try #require(self.overflowingTranscript(in: content))
-        let document = try #require(scroll.documentView)
-        let visible = scroll.documentVisibleRect
-        let below = document.isFlipped ? document.bounds.maxY - visible.maxY : visible.minY - document.bounds.minY
-        #expect(below <= 1, "Quick Chat must keep the live reply in view")
         releaseHistory.open()
 
         try await self.captureQuickChat(content, name: "thinking")
@@ -459,15 +460,8 @@ private actor QuickChatPresentationTransport: OpenClawChatTransport {
         if let historyRelease = self.historyRelease {
             await historyRelease.wait()
         }
+        let summary = (1...12).map { "Session \($0) is still active." }.joined(separator: "\n\n")
         let messages = [
-            AnyCodable([
-                "role": "user", "content": [["type": "text", "text": "Which sessions can I remove?"]],
-                "timestamp": 1_789_859_540_000,
-            ]),
-            AnyCodable([
-                "role": "assistant", "content": [["type": "text", "text": "Both test sessions are inactive."]],
-                "timestamp": 1_789_859_545_000,
-            ]),
             AnyCodable([
                 "role": "user", "content": [["type": "text", "text": "Clean up the confirmed test sessions."]],
                 "timestamp": 1_789_859_600_000,
@@ -476,7 +470,7 @@ private actor QuickChatPresentationTransport: OpenClawChatTransport {
             AnyCodable([
                 "role": "assistant", "content": [[
                     "type": "text",
-                    "text": "Done. I removed the two confirmed test sessions and verified that your active conversations are untouched.",
+                    "text": "I removed both test sessions.\n\n\(summary)",
                 ]],
                 "timestamp": 1_789_859_605_000,
             ]),
