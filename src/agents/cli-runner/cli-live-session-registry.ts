@@ -322,7 +322,7 @@ async function waitForAdmission(
     waiters.push(entry);
     if (replace) {
       requiredCleanupWaits.set(signal, captureAgentCleanupScope());
-      await wait(() => restartCliLiveSession(context, signal));
+      await wait(() => Promise.race([entry.ready.promise, restartCliLiveSession(context, signal)]));
       requiredCleanupWaits.delete(signal);
     }
     await wait(() => {
@@ -722,7 +722,7 @@ export function createCliLiveSessionCapability(params: {
   onSlotWait?: (waiting: boolean) => void;
 }): CliBackendLiveSessionCapability {
   const ownerKey = buildCliLiveSessionKey(params.context);
-  const admittedWarmSession = liveSessions.has(ownerKey);
+  let canReserveOnRegister = liveSessions.has(ownerKey);
   let startedHandle: CliBackendLiveSessionHandle | undefined;
   const context = params.context;
   const managedGrant = context.preparedBackend.mcpClientGrantCapture;
@@ -873,6 +873,7 @@ export function createCliLiveSessionCapability(params: {
       if (params.requiredGeneration) {
         throw requiredSessionError("cli_live_session_changed");
       }
+      canReserveOnRegister = false;
       await prepareCliLiveSessionStart(context, params.abortSignal, params.onSlotWait, true);
     },
     register: (handle) => {
@@ -894,7 +895,7 @@ export function createCliLiveSessionCapability(params: {
       }
       if (
         !starting.has(params.abortSignal) &&
-        (admittedWarmSession || startedHandle) &&
+        canReserveOnRegister &&
         !waiters.some((entry) => entry.signal === params.abortSignal)
       ) {
         const reservation = tryReserveSlot(
@@ -928,6 +929,7 @@ export function createCliLiveSessionCapability(params: {
       };
       liveSessions.set(ownerKey, record);
       startedHandle = handle;
+      canReserveOnRegister = true;
       retainCleanup(params.context, record);
       cliBackendLog.info(
         `cli live session start: provider=${params.context.backendResolved.id} model=${params.context.normalizedModel} activeSessions=${liveSessions.size}`,

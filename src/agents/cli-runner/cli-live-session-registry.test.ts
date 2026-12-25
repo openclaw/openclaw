@@ -372,6 +372,33 @@ describe("generic plugin-owned live session registry", () => {
     },
   );
 
+  it("cancels a queued replacement during shutdown before predecessor exit", async () => {
+    const original = await registeredOwner({ deferExit: true });
+    const next = await createOwner({ sessionId: original.sessionId });
+    vi.useFakeTimers();
+    const settled = vi.fn();
+    const disposed = vi.fn();
+    const replacement = next.capability.restart().then(() => settled("started"), settled);
+    let shutdown: Promise<unknown> | undefined;
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      expect(original.close).toHaveBeenCalledWith("restart");
+      shutdown = disposeAllCliLiveSessions().then(disposed);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ message: "CLI live sessions are shutting down." }),
+      );
+      expect(disposed).not.toHaveBeenCalled();
+    } finally {
+      original.exited.resolve();
+      await Promise.all([replacement, shutdown]);
+      vi.useRealTimers();
+    }
+    expect(disposed).toHaveBeenCalledOnce();
+    expect(settled).toHaveBeenCalledOnce();
+    expect(() => next.register()).toThrow("requires a reserved slot");
+  });
+
   it.each(["retiring", "warm"] as const)(
     "counts %s replacement against the internal deadline without reserving a late slot",
     async (state) => {
