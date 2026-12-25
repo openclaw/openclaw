@@ -276,7 +276,11 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         observeSessionId(parsed);
       }
       for (const event of lifecycle.events) {
-        params.onCompaction?.(cliOutputLifecycle.projectCliBackendLifecycleEvent(event));
+        if (event.kind === "retry") {
+          params.onRetry?.(event);
+        } else {
+          params.onCompaction?.(cliOutputLifecycle.projectCliBackendCompactionEvent(event));
+        }
       }
     }
     for (const event of events) {

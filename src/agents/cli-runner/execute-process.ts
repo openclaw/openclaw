@@ -271,6 +271,7 @@ export async function executeCliProcess(params: {
         onThinkingDelta: params.events.emitCliThinkingDelta,
         onThinkingProgress: params.events.emitCliThinkingProgress,
         onCompaction: params.events.emitCliCompaction,
+        onRetry: params.events.emitCliRetry,
         onToolUseStart: (tool) => {
           if (webSearch) {
             searchCalls += 1;

@@ -3,6 +3,7 @@ import type {
   CliBackendJsonlUsage,
   CliBackendParseJsonlEvent,
   CliBackendParseJsonlLifecycleEvent,
+  CliBackendParsedJsonlLifecycleEvent,
   CliCompactionMeasurement,
 } from "../plugins/cli-backend.types.js";
 import type { AcceptedSessionSpawn } from "./accepted-session-spawn.js";
@@ -129,6 +130,8 @@ export type CliCompactionDelta =
   | { phase: "start" }
   | ({ phase: "end"; completed: boolean } & CliCompactionMeasurement);
 
+export type CliRetryEvent = Extract<CliBackendParsedJsonlLifecycleEvent, { kind: "retry" }>;
+
 export type CliToolUseStartDelta = {
   toolCallId: string;
   name: string;
@@ -167,6 +170,7 @@ export type CliJsonlStreamingParserOptions = CliNativeReplyCallbacks & {
   onThinkingDelta?: (delta: CliThinkingDelta) => void;
   onThinkingProgress?: (progress: CliThinkingProgress) => void;
   onCompaction?: (delta: CliCompactionDelta) => void;
+  onRetry?: (event: CliRetryEvent) => void;
   onToolUseStart?: (delta: CliToolUseStartDelta) => void;
   onToolInputDelta?: (delta: CliToolInputDelta) => void;
   onToolResult?: (delta: CliToolResultDelta) => void;

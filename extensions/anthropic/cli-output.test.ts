@@ -65,6 +65,48 @@ it("ends a native compaction at its boundary with the reported sizes", () => {
   }
 });
 
+const retryRecord = {
+  type: "system",
+  subtype: "api_retry",
+  attempt: 3,
+  max_retries: 10,
+  retry_delay_ms: 2_326,
+  error_status: 500,
+  error: "server_error",
+};
+const parseRetry = (fields: Record<string, unknown>) =>
+  backend.parseJsonlLifecycleEvent?.(JSON.stringify({ ...retryRecord, ...fields }), context);
+
+it.each([
+  [500, "server_error", "server_error"],
+  [503, "unknown", "server_error"],
+  [529, "overloaded", "overloaded"],
+  [429, "rate_limit", "rate_limit"],
+  [408, "unknown", "timeout"],
+  [null, "unknown", "timeout"],
+])("reports a Claude retry after status %s (%s) as %s", (error_status, error, reason) => {
+  expect(parseRetry({ error_status, error })).toEqual({
+    kind: "retry",
+    attempt: 3,
+    maxRetries: 10,
+    delayMs: 2_326,
+    reason,
+  });
+});
+
+it.each([
+  { error_status: 401, error: "authentication_failed" },
+  { error_status: null, error: "authentication_failed" },
+  { error_status: 402, error: "billing_error" },
+  { attempt: 0 },
+  { attempt: "3" },
+  { max_retries: null },
+  { retry_delay_ms: -1 },
+  { retry_delay_ms: null },
+])("does not report an outage countdown for %j", (fields) => {
+  expect(parseRetry(fields)).toBeNull();
+});
+
 it("rejects the escaped JSON form reported by upstream Claude Code", () => {
   const line = JSON.stringify({ type: "result", result: MOCK_RAW_TOOL_OUTPUT }).replaceAll(
     "<",

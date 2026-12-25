@@ -24,6 +24,7 @@ import { peekAdjustedParamsForToolCall } from "../agent-tools.before-tool-call.j
 import type {
   CliCompactionDelta,
   CliOutput,
+  CliRetryEvent,
   CliStreamingDelta,
   CliThinkingDelta,
   CliThinkingProgress,
@@ -45,6 +46,8 @@ import type { CliToolTracking } from "./execute-tool-tracking.js";
 import { normalizeCliToolName } from "./tool-policy.js";
 import { recordCliTrajectoryEvent } from "./trajectory.js";
 import type { PreparedCliRunContext } from "./types.js";
+
+const MAX_CHAT_RETRY_COUNT = 10;
 
 function resolveCliToolSource(name: string, kind?: CliToolUseStartDelta["kind"]): "core" | "mcp" {
   return kind === "mcp_tool_use" || name.startsWith("mcp__") ? "mcp" : "core";
@@ -515,6 +518,17 @@ export function createCliEventHandlers(params: {
     }
     emitLiveEvent("compaction", () => ({ ...event, backend: context.backendResolved.id }));
   };
+  const emitCliRetry = ({ attempt, maxRetries, delayMs, reason }: CliRetryEvent) => {
+    emitLiveEvent("run_status", () => ({
+      phase: "retrying",
+      message: `${reason === "rate_limit" ? "Waiting for rate limit" : "Provider temporarily unavailable"}. Retrying in ${Math.ceil(delayMs / 1_000)}s (${attempt}/${maxRetries}).`,
+      delayMs,
+      retryAt: Date.now() + delayMs,
+      attempt: Math.min(attempt, MAX_CHAT_RETRY_COUNT),
+      maxAttempts: Math.min(maxRetries, MAX_CHAT_RETRY_COUNT),
+      reason,
+    }));
+  };
   const finalizeParsedTools = () => {
     for (const [toolCallId, activeTool] of Array.from(activeParsedTools)) {
       emitParsedToolTerminal({
@@ -668,6 +682,7 @@ export function createCliEventHandlers(params: {
     emitParsedToolUseStart,
     emitParsedToolResult,
     emitCliCompaction,
+    emitCliRetry,
     finalizeParsedTools,
     emitCliCommentaryText,
     emitCliAssistantDelta,
