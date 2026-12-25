@@ -65,7 +65,10 @@ import {
   resolveReplyAgentScope,
 } from "./get-reply-preprocessing.js";
 import { runPreparedReply } from "./get-reply-run.js";
-import { resolveActiveMediaModel } from "./get-reply-turn-model.js";
+import {
+  resolveActiveMediaModel,
+  resolvePreprocessingReplyModels,
+} from "./get-reply-turn-model.js";
 import {
   prepareInternalGetReplyOptions,
   withExtractedFileImages,
@@ -424,6 +427,17 @@ async function resolveReplyFromConfig(
             optsWithSkillFilter?.userTurnTranscriptRecorder?.recordAudioApiKeyFailures,
           ...workspaceContext,
           activeModel: resolveActiveMediaModel(provider, model, preparedModelCatalog?.entries),
+          replyModels: resolvePreprocessingReplyModels({
+            cfg,
+            agentId,
+            sessionKey: preprocessingState?.sessionKey,
+            sessionEntry: preprocessingState?.sessionEntry,
+            ctx: finalized,
+            aliasIndex,
+            defaultProvider,
+            defaultModel,
+            turnModel: turnModelOverride?.ref ?? opts?.internalEventExecution?.producingRunModel,
+          }),
           selfServeLocalPaths: false,
           restrictToConfiguredAudio: utilityModelSelectionLocked,
         }),

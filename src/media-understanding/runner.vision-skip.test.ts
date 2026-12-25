@@ -23,6 +23,7 @@ import { withMediaFixture } from "./runner.test-utils.js";
 
 type TestCatalogEntry = Pick<ModelDefinitionConfig, "id" | "name" | "input"> & {
   provider: string;
+  api?: string;
   baseUrl?: string;
 };
 
@@ -293,16 +294,21 @@ describe("automatic media selection", () => {
       calls: 1,
     },
     { name: "keeps it when the video is too large to attach", size: 17, calls: 1 },
+    { name: "keeps it when a fallback model cannot receive video", fallback: "gpt-4.1", calls: 1 },
+    { name: "keeps it when the reply model is not settled", unsettled: true, calls: 1 },
+    { name: "keeps it when a video prompt is configured", prompt: "Count the cars.", calls: 1 },
   ] as const)("video description: $name", async ({ calls, ...options }) => {
     const model = "gemini-3.5-flash";
     catalog = [
       {
         ...catalogModel("google", model),
+        api: "google-interactions",
         baseUrl:
           "baseUrl" in options
             ? options.baseUrl
             : "https://generativelanguage.googleapis.com/v1beta",
       },
+      catalogModel("openai", "gpt-4.1"),
     ];
     const describeVideo = vi.fn(async () => ({ text: "description", model }));
     const providerRegistry = activateProvider(
@@ -327,6 +333,17 @@ describe("automatic media selection", () => {
           media,
           providerRegistry,
           activeModel: { provider: "google", model, api: "google-interactions" },
+          ...("prompt" in options ? { config: { prompt: options.prompt } } : {}),
+          ...("unsettled" in options
+            ? {}
+            : {
+                replyModels: [
+                  { provider: "google", model },
+                  ...("fallback" in options
+                    ? [{ provider: "openai", model: options.fallback ?? "" }]
+                    : []),
+                ],
+              }),
         })),
     );
     expect(describeVideo).toHaveBeenCalledTimes(calls);

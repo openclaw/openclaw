@@ -1,6 +1,20 @@
 import type { ActiveMediaModel } from "../../../packages/media-understanding-common/src/active-model.js";
 import { findModelInCatalog } from "../../agents/model-catalog-lookup.js";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
+import {
+  resolveEffectiveModelFallbacks,
+  sessionModelFallbackSelection,
+} from "../../agents/model-selection-config.js";
+import {
+  resolveModelRefFromString,
+  type ModelAliasIndex,
+  type ModelRef,
+} from "../../agents/model-selection.js";
+import { resolveSessionModelRef } from "../../agents/session-model-ref.js";
+import { resolveAgentModelFallbackValues } from "../../config/model-input.js";
+import type { SessionEntry } from "../../config/sessions/types.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { RuntimeMsgContext as MsgContext } from "../templating.js";
 
 export function resolveActiveMediaModel(
   provider: string,
@@ -10,4 +24,59 @@ export function resolveActiveMediaModel(
   return model
     ? { provider, model, api: findModelInCatalog(catalog ?? [], provider, model)?.api }
     : undefined;
+}
+
+export function resolvePreprocessingReplyModels(params: {
+  cfg: OpenClawConfig;
+  agentId: string;
+  sessionKey?: string;
+  sessionEntry?: SessionEntry;
+  ctx: Pick<MsgContext, "CommandBody" | "ModelParentSessionKey" | "ParentSessionKey">;
+  aliasIndex: ModelAliasIndex;
+  defaultProvider: string;
+  defaultModel?: string;
+  turnModel?: ModelRef;
+}): ModelRef[] | undefined {
+  const { cfg, agentId, sessionKey, sessionEntry, ctx, aliasIndex, defaultProvider } = params;
+  if (
+    cfg.channels?.modelByChannel ||
+    ctx.ModelParentSessionKey ||
+    ctx.ParentSessionKey ||
+    sessionEntry?.parentSessionKey ||
+    /(?:^|\s)\/\w/.test(ctx.CommandBody ?? "")
+  ) {
+    return undefined;
+  }
+  const override = sessionModelFallbackSelection(sessionEntry);
+  if (override.modelOverrideSource === "auto") {
+    return undefined;
+  }
+  const selected =
+    params.turnModel ??
+    (override.hasSessionModelOverride
+      ? resolveSessionModelRef(cfg, sessionEntry, agentId)
+      : params.defaultModel
+        ? { provider: defaultProvider, model: params.defaultModel }
+        : undefined);
+  if (!selected) {
+    return undefined;
+  }
+  const fallbacks =
+    resolveEffectiveModelFallbacks({
+      cfg,
+      agentId,
+      sessionKey,
+      selectedModel: selected,
+      ...sessionModelFallbackSelection(sessionEntry, selected),
+      modelSelectionLocked: sessionEntry?.modelSelectionLocked,
+    }) ?? resolveAgentModelFallbackValues(cfg.agents?.defaults?.model);
+  const models: ModelRef[] = [{ provider: selected.provider, model: selected.model }];
+  for (const raw of fallbacks) {
+    const ref = resolveModelRefFromString({ cfg, agentId, raw, defaultProvider, aliasIndex })?.ref;
+    if (!ref) {
+      return undefined;
+    }
+    models.push(ref);
+  }
+  return models;
 }

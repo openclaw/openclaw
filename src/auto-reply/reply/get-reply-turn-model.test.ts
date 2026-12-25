@@ -1,0 +1,47 @@
+import { expect, it } from "vitest";
+import type { SessionEntry } from "../../config/sessions/types.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolvePreprocessingReplyModels } from "./get-reply-turn-model.js";
+
+const gemini = { provider: "google", model: "gemini-3.5-flash" };
+
+function resolve(options: { cfg?: OpenClawConfig; entry?: Partial<SessionEntry>; body?: string }) {
+  return resolvePreprocessingReplyModels({
+    cfg: options.cfg ?? {},
+    agentId: "main",
+    ...(options.entry
+      ? { sessionEntry: { sessionId: "s", updatedAt: 1, ...options.entry } as SessionEntry }
+      : {}),
+    ctx: { CommandBody: options.body ?? "what is this?" },
+    aliasIndex: { byAlias: new Map(), byKey: new Map() },
+    defaultProvider: gemini.provider,
+    defaultModel: gemini.model,
+  });
+}
+
+it("lists the reply model with every configured fallback", () => {
+  expect(resolve({})).toEqual([gemini]);
+  const cfg = {
+    agents: {
+      defaults: { model: { primary: "google/gemini-3.5-flash", fallbacks: ["openai/gpt-4.1"] } },
+    },
+  };
+  expect(resolve({ cfg })).toEqual([gemini, { provider: "openai", model: "gpt-4.1" }]);
+});
+
+it("uses the model saved for the session", () => {
+  const entry = {
+    providerOverride: "openai",
+    modelOverride: "gpt-4.1",
+    modelOverrideSource: "user" as const,
+  };
+  expect(resolve({ entry })?.[0]).toEqual({ provider: "openai", model: "gpt-4.1" });
+});
+
+it.each([
+  { name: "a channel model mapping", cfg: { channels: { modelByChannel: {} } } },
+  { name: "a command in the message", body: "/model openai/gpt-4.1 look" },
+  { name: "a thread that may inherit its model", entry: { parentSessionKey: "agent:main:main" } },
+])("does not guess with $name", (options) => {
+  expect(resolve(options)).toBeUndefined();
+});

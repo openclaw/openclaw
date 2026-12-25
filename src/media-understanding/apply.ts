@@ -14,6 +14,7 @@ import type {
   MediaUnderstandingDecision,
   MediaUnderstandingOutput,
 } from "../../packages/media-understanding-common/src/types.js";
+import type { ModelRef } from "../agents/model-selection.js";
 import { finalizeInboundContext } from "../auto-reply/reply/inbound-context.js";
 import type { MsgContext } from "../auto-reply/templating.js";
 import type { OpenClawConfig } from "../config/types.js";
@@ -58,6 +59,7 @@ export async function applyMediaUnderstanding(params: {
   processingMode?: "audio-only" | "files-only" | "audio-and-files";
   selfServeLocalPaths?: boolean;
   deliveredImageIndexes?: ReadonlySet<number>;
+  replyModels?: readonly ModelRef[];
 }): Promise<ApplyMediaUnderstandingResult> {
   const { ctx, cfg } = params;
   const commandCandidates = [ctx.CommandBody, ctx.RawBody, ctx.Body];
@@ -103,6 +105,7 @@ export async function applyMediaUnderstanding(params: {
           config: cfg.tools?.media?.[capability],
           activeModel: params.activeModel,
           execution: params.execution,
+          replyModels: params.replyModels,
         };
         try {
           return await runCapability(request);

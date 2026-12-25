@@ -24,6 +24,7 @@ import type {
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import { isMinimaxVlmModel, isMinimaxVlmProvider } from "../agents/minimax-vlm.js";
 import { configuredModelSupportsNativeVideo } from "../agents/model-input.js";
+import type { ModelRef } from "../agents/model-selection.js";
 import {
   buildModelAliasIndex,
   inferUniqueProviderFromConfiguredModels,
@@ -46,6 +47,7 @@ import { classifyMediaReferenceSource } from "../media/media-reference.js";
 import { resolveBundledProviderPolicySurface } from "../plugins/provider-public-artifacts.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 import { MediaAttachmentCache } from "./attachments.cache.js";
+import { resolveAttachmentKind } from "./attachments.normalize.js";
 import { createAttachmentDispositions, selectAttachments } from "./attachments.select.js";
 import {
   matchesImageEntryCapability,
@@ -312,11 +314,10 @@ async function activeModelSupportsNativeVision(
   return modelSupportsVision(entry);
 }
 
-async function activeModelReceivesVideo(
-  params: RunCapabilityParams,
-  selected: readonly MediaAttachment[],
-): Promise<boolean> {
-  const provider = params.activeModel?.provider?.trim();
+async function replyModelsReceiveVideo(params: RunCapabilityParams): Promise<boolean> {
+  if (!params.replyModels?.length) {
+    return false;
+  }
   const { findModelInCatalog, readPreparedModelCatalog } = await loadPreparedModelCatalogApi();
   const catalog = await readPreparedModelCatalog({
     config: params.cfg,
@@ -324,23 +325,29 @@ async function activeModelReceivesVideo(
     ...(params.agentDir ? { agentDir: params.agentDir } : {}),
     ...(params.workspaceDir ? { workspaceDir: params.workspaceDir } : {}),
   });
-  const entry = findModelInCatalog(catalog, provider ?? "", params.activeModel?.model ?? "");
-  const api = params.activeModel?.api ?? entry?.api;
-  if (
-    !entry ||
-    !api ||
-    !resolveBundledProviderPolicySurface(entry.provider)?.supportsNativeVideoInput?.({
-      provider: entry.provider,
-      modelId: entry.id,
-      api,
-      baseUrl: entry.baseUrl,
-    })
-  ) {
+  const everyModelReceivesVideo = params.replyModels.every(({ provider, model }) => {
+    const entry = findModelInCatalog(catalog, provider, model);
+    return (
+      entry?.api !== undefined &&
+      resolveBundledProviderPolicySurface(entry.provider)?.supportsNativeVideoInput?.({
+        provider: entry.provider,
+        modelId: entry.id,
+        api: entry.api,
+        baseUrl: entry.baseUrl,
+      }) === true
+    );
+  });
+  if (!everyModelReceivesVideo) {
     return false;
   }
   let total = 0;
-  for (const { path } of selected) {
-    const stat = path ? await fs.stat(path).catch(() => undefined) : undefined;
+  for (const attachment of params.media) {
+    if (resolveAttachmentKind(attachment) !== "video") {
+      continue;
+    }
+    const stat = attachment.path
+      ? await fs.stat(attachment.path).catch(() => undefined)
+      : undefined;
     if (!stat?.isFile()) {
       return false;
     }
@@ -532,6 +539,7 @@ type RunCapabilityParams = Omit<AutoModelSelectionParams, "providerRegistry"> & 
   execution?: MediaExecutionContext;
   config?: MediaUnderstandingConfig;
   request?: MediaRequestOverrides;
+  replyModels?: readonly ModelRef[];
 };
 
 export async function runCapability(params: RunCapabilityParams): Promise<RunCapabilityResult> {
@@ -700,7 +708,8 @@ async function runCapabilityForAttachments(
     capability === "video" &&
     activeProvider &&
     resolvedEntries.length === 0 &&
-    (await activeModelReceivesVideo(params, selection.selected))
+    !config.prompt?.trim() &&
+    (await replyModelsReceiveVideo(params))
   ) {
     return await handOffToNativeModel(activeProvider);
   }
