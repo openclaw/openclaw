@@ -103,6 +103,7 @@ type SharedChatHistoryArgs = [
     "isCurrent" | "signal" | "onRetry" | "onDispatch"
   > & {
     captureRun?: (recovery?: ChatHistoryRecovery) => ChatHistoryRunObservation | undefined;
+    canReusePendingInputs?: () => boolean;
   },
   cursor?: string,
   inputRunIds?: string[],
@@ -227,9 +228,6 @@ export function requestSharedHistory(
         if (response.metadata && unchanged("commands")) {
           response.metadata.commands ??= historyState.commands;
         }
-        if (unchanged("pendingInputs")) {
-          response.pendingInputs ??= historyState.pendingInputs;
-        }
         if (unchanged("sessionInfo") && !response.sessionInfo && historyState.sessionInfo) {
           response.sessionInfo = {
             ...historyState.sessionInfo,
@@ -262,11 +260,20 @@ export function requestSharedHistory(
     if (pending.subscribers.size === 0) {
       release();
     }
-  }).then((response) =>
-    response.observation
-      ? { ...response, observation: { ...response.observation, run: consumer.run } }
-      : response,
-  );
+  }).then((response) => {
+    const payload =
+      historyState?.pendingInputs &&
+      !(isHistoryCursor(response) && response.kind === "reset") &&
+      !response.pendingInputs &&
+      response.stateRevision?.pendingInputs &&
+      response.stateRevision.pendingInputs === historyState.stateRevision.pendingInputs &&
+      consumerObservation.canReusePendingInputs?.() !== false
+        ? { ...response, pendingInputs: historyState.pendingInputs }
+        : response;
+    return payload.observation
+      ? { ...payload, observation: { ...payload.observation, run: consumer.run } }
+      : payload;
+  });
   if (pending.retry === "retained") {
     consumer.run = consumer.captureRun?.(true);
   }

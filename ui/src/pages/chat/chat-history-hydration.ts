@@ -201,10 +201,17 @@ function restoreMissingOwnInputs(
   }
   const sessionId = state.currentSessionId;
   const revision = view?.revision;
+  const runId = state.chatRunId;
+  const generation = state.chatRunLifecycleGeneration ?? 0;
+  const sameTurn = () =>
+    state.chatRunId
+      ? state.chatRunId === runId && (state.chatRunLifecycleGeneration ?? 0) === generation
+      : (state.chatRunLifecycleGeneration ?? 0) === generation + (runId ? 1 : 0);
   const owner = { isCurrent: ownsFailure, restored: onRestored };
   const current = (): boolean =>
     requests.ownInputLookup?.current === current &&
     owner.isCurrent() &&
+    sameTurn() &&
     state.currentSessionId === sessionId &&
     getChatPendingInputs(state) === view &&
     view?.revision === revision;
@@ -407,6 +414,8 @@ export async function hydrateChatHistory(
         isCurrent,
         signal: read.signal,
         onDispatch: inputSnapshot.issue,
+        canReusePendingInputs: () =>
+          !getChatPendingInputs(state)?.ownOnly && !requests.ownInputLookup?.current(),
         captureRun: (pending) => {
           retainedHistory = pending && ownsTurn() ? pending : undefined;
           return pending ? retainedHistory && turn : captureChatHistoryRun(state, isCurrent);
