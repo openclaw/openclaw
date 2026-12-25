@@ -34,7 +34,6 @@ const CODE_CAUSES: Readonly<Record<string, UpdateRunCause>> = {
   "config-read-failed": "config-invalid",
   "repair-requires-config-change": "config-invalid",
   "doctor-failed": "state-migration-failed",
-  "state-migrated-no-rollback": "state-migration-failed",
   "retired-state-format": "state-migration-failed",
   "step-refused": "state-migration-failed",
   "blocked-by-session-repair-failure": "state-migration-failed",
