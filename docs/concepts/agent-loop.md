@@ -191,6 +191,7 @@ again. Some results carry more detail:
 Model idle timeout details:
 
 - `models.providers.<id>.timeoutSeconds` sets the wait for the first data and for each gap. A lower agent or run timeout still applies.
+- `models.providers.<id>.firstEventTimeoutSeconds` replaces that wait for the first data only. Set it below `timeoutSeconds` to leave a silent provider sooner without shortening the gaps. Streams that send only SSE comment keepalives still time out. Use 30 seconds or more: much shorter values can stop the run before a [fallback](/concepts/model-failover) is tried.
 - A stream that sends data but makes no real progress stops after twice the idle time. For Responses this is 15 minutes, or the idle time if longer.
 - With an explicit cron timeout, cloud models stop after at most 60s of silence, so that fallbacks have time to run.
 - Cron runs on loopback or private addresses have no default idle limit.

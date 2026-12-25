@@ -1,16 +1,25 @@
-type ActivityListener = (progress: boolean, progressTimeoutMs?: number) => void;
+type ActivityListener = (
+  progress: boolean,
+  progressTimeoutMs?: number,
+  kind?: "sse-comment",
+) => void;
 const requestActivityListeners = new WeakMap<AbortSignal, Set<ActivityListener>>();
 
 export function notifyLlmRequestActivity(
   signal: AbortSignal | undefined,
   progress = true,
   progressTimeoutMs?: number,
+  kind?: "sse-comment",
 ): void {
   if (!signal) {
     return;
   }
   for (const listener of requestActivityListeners.get(signal) ?? []) {
-    listener(progress, progressTimeoutMs);
+    if (kind === undefined) {
+      listener(progress, progressTimeoutMs);
+    } else {
+      listener(progress, progressTimeoutMs, kind);
+    }
   }
 }
 

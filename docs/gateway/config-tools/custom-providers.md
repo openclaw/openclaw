@@ -114,6 +114,7 @@ Keys under `models.providers.<id>`:
 | `name`, `icon`                | per provider                                 | See [Provider names and icons](/gateway/config-tools/custom-providers#provider-names-and-icons). |
 | `maxTokens`                   | unset                                        | Output limit for models that do not set their own.                                               |
 | `timeoutSeconds`              | unset                                        | Timeout for the whole request.                                                                   |
+| `firstEventTimeoutSeconds`    | unset                                        | Limit on the wait for a response to start. Later pauses keep `timeoutSeconds`.                   |
 | `injectNumCtxForOpenAICompat` | `true`                                       | For Ollama with `openai-completions`, send the context size.                                     |
 
 `api` values: `openai-completions`, `openai-responses`, `openai-chatgpt-responses`, `azure-openai-responses`, `anthropic-messages`, `google-generative-ai`, `google-vertex`, `github-copilot`, `bedrock-converse-stream`, `ollama`, and `pi-messages` (for [Radius](/providers/radius)). Use `openai-responses` only when the server supports `/v1/responses`.

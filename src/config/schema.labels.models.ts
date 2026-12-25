@@ -19,6 +19,7 @@ export const MODEL_FIELD_LABELS: Record<string, string> = {
   "models.providers.*.api": "Model Provider API Adapter",
   "models.providers.*.maxTokens": "Model Provider Max Tokens",
   "models.providers.*.timeoutSeconds": "Model Provider Request Timeout",
+  "models.providers.*.firstEventTimeoutSeconds": "Model Provider First Event Timeout",
   "models.providers.*.region": "Model Provider Region",
   "models.providers.*.injectNumCtxForOpenAICompat": "Model Provider Inject num_ctx (OpenAI Compat)",
   "models.providers.*.params": "Model Provider Runtime Parameters",

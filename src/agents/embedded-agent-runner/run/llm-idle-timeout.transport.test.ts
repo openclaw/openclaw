@@ -1,21 +1,31 @@
 import { createServer, type ServerResponse } from "node:http";
+import { setTimeout as realDelay } from "node:timers/promises";
 import { streamSimpleAnthropic } from "@openclaw/ai/internal/anthropic";
 import {
   streamSimpleOpenAICompletions,
   streamSimpleOpenAIResponses,
 } from "@openclaw/ai/internal/openai";
-import type { FirstStreamEventInternalOptions } from "@openclaw/ai/internal/runtime";
+import {
+  onLlmRequestActivity,
+  type FirstStreamEventInternalOptions,
+} from "@openclaw/ai/internal/runtime";
+import {
+  createOpenAICompletionsTransportStreamFn,
+  createOpenAIResponsesTransportStreamFn,
+} from "@openclaw/ai/transports";
 import { afterAll, beforeAll, describe, expect, it as baseIt, vi } from "vitest";
 import {
   awaitGateBeforeSettlement,
   createDeferred,
   withinTest,
 } from "../../../../test/helpers/promise.js";
+import "../../../llm/ai-transport-host.js";
 import { loadBundledPluginFacade } from "../../../test-utils/bundled-plugin-public-surface.js";
 import { reserveTestPortListener } from "../../../test-utils/port-claims.js";
 import type { StreamFn } from "../../runtime/index.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import {
+  hasConfiguredFirstEventTimeout,
   resolveLlmFirstEventTimeoutMs,
   resolveLlmIdleTimeoutMs,
   streamWithIdleTimeout,
@@ -55,7 +65,12 @@ afterAll(async () => {
   await server.claim.release();
 });
 
-type WatchdogPolicy = { trigger?: "cron"; remote?: boolean };
+type WatchdogPolicy = {
+  trigger?: "cron";
+  remote?: boolean;
+  firstEventTimeoutSeconds?: number;
+  transport?: StreamFn;
+};
 
 async function openRequest(
   api: Api,
@@ -77,9 +92,16 @@ async function openRequest(
   };
   const controller = new AbortController();
   const accepted = createDeferred();
+  const activity = createDeferred();
   const firstText = createDeferred();
   const onTimeout = vi.fn<(error: Error) => void>();
-  const provider = { baseUrl: model.baseUrl, api, models: [], remote: policy.remote };
+  const provider = {
+    baseUrl: model.baseUrl,
+    api,
+    models: [],
+    remote: policy.remote,
+    firstEventTimeoutSeconds: policy.firstEventTimeoutSeconds,
+  };
   const cfg = { models: { providers: { [model.provider]: provider } } };
   const params = { cfg, trigger: policy.trigger, model, modelRequestTimeoutMs, runTimeoutMs };
   const idleMs = resolveLlmIdleTimeoutMs(params);
@@ -92,9 +114,23 @@ async function openRequest(
     onFirstEventTimeout: onTimeout,
     onResponse: () => accepted.resolve(),
   };
-  const stream = await streamWithIdleTimeout(providers[api], idleMs || firstMs, onTimeout, {
-    scope: idleMs ? "creation-and-gaps" : "creation-only",
-  })(model, { messages: [{ role: "user", content: "Hello", timestamp: 1 }] }, options);
+  const stream = await streamWithIdleTimeout(
+    (requestModel, context, requestOptions) => {
+      if (policy.transport && requestOptions?.signal) {
+        const unsubscribe = onLlmRequestActivity(requestOptions.signal, () => {
+          unsubscribe();
+          activity.resolve();
+        });
+      }
+      return (policy.transport ?? providers[api])(requestModel, context, requestOptions);
+    },
+    idleMs || firstMs,
+    onTimeout,
+    {
+      scope: idleMs ? "creation-and-gaps" : "creation-only",
+      guardFirstEvent: hasConfiguredFirstEventTimeout(params),
+    },
+  )(model, { messages: [{ role: "user", content: "Hello", timestamp: 1 }] }, options);
   const completion = (async () => {
     try {
       for await (const event of stream) {
@@ -110,7 +146,7 @@ async function openRequest(
       return error;
     }
   })();
-  return { request, closed, accepted, firstText, onTimeout, controller, completion };
+  return { request, closed, accepted, activity, firstText, onTimeout, controller, completion };
 }
 
 type Request = Awaited<ReturnType<typeof openRequest>>;
@@ -146,8 +182,13 @@ function received(stream: Request, signal: AbortSignal) {
   );
 }
 
-async function expectWatchdogTimeout(stream: Request, signal: AbortSignal, timeoutMs: number) {
-  await vi.advanceTimersByTimeAsync(timeoutMs - 1);
+async function expectWatchdogTimeout(
+  stream: Request,
+  signal: AbortSignal,
+  timeoutMs: number,
+  remainingMs = timeoutMs,
+) {
+  await vi.advanceTimersByTimeAsync(remainingMs - 1);
   expect(stream.onTimeout).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(1);
   expect(stream.onTimeout).toHaveBeenCalledExactlyOnceWith(
@@ -228,6 +269,94 @@ describe("provider watchdog deadlines", () => {
       await withinTest(stream.accepted.promise, signal);
       await vi.advanceTimersByTimeAsync(600_000);
       expect(stream.onTimeout).not.toHaveBeenCalled();
+    },
+  );
+
+  it.for([
+    ["openai-completions", 900_000],
+    ["openai-responses", 900_000],
+    ["anthropic-messages", 900_000],
+    ["anthropic-messages", undefined],
+    ["ollama", 900_000],
+  ] as const)(
+    "bounds %s silence after headers by firstEventTimeoutSeconds (provider %s)",
+    async ([api, providerMs], { signal, open }) => {
+      const stream = await open(api, providerMs, undefined, { firstEventTimeoutSeconds: 60 });
+      const response = await received(stream, signal);
+      await vi.advanceTimersByTimeAsync(59_000);
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.flushHeaders();
+      await withinTest(stream.accepted.promise, signal);
+      await expectWatchdogTimeout(stream, signal, 60_000, 1_000);
+    },
+  );
+
+  it("keeps the timeoutSeconds gap budget after a firstEventTimeoutSeconds stream starts", async ({
+    signal,
+    open,
+  }) => {
+    const stream = await open("openai-completions", 900_000, undefined, {
+      firstEventTimeoutSeconds: 60,
+    });
+    const response = await received(stream, signal);
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    response.write(
+      'data: {"choices":[{"index":0,"delta":{"content":"O"},"finish_reason":null}]}\n\n',
+    );
+    await withinTest(stream.firstText.promise, signal);
+    await expectWatchdogTimeout(stream, signal, 900_000);
+  });
+
+  it("honors a firstEventTimeoutSeconds budget above the idle budget", async ({ signal, open }) => {
+    const stream = await open("openai-completions", undefined, 600_000, {
+      remote: true,
+      firstEventTimeoutSeconds: 300,
+    });
+    const response = await received(stream, signal);
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(stream.onTimeout).not.toHaveBeenCalled();
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    response.write(
+      'data: {"choices":[{"index":0,"delta":{"content":"O"},"finish_reason":null}]}\n\n',
+    );
+    await withinTest(stream.firstText.promise, signal);
+    await expectWatchdogTimeout(stream, signal, 120_000);
+  });
+
+  it.for([
+    ["openai-completions", createOpenAICompletionsTransportStreamFn],
+    ["openai-responses", createOpenAIResponsesTransportStreamFn],
+  ] as const)(
+    "keeps the configured startup deadline after an SSE comment from %s",
+    async ([api, createTransport], { signal, open }) => {
+      const stream = await open(api, undefined, 600_000, {
+        remote: true,
+        firstEventTimeoutSeconds: 300,
+        transport: createTransport(),
+      });
+      const response = await received(stream, signal);
+      await vi.advanceTimersByTimeAsync(30_000);
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.write(": keepalive\n\n");
+      const deadline = new AbortController();
+      try {
+        await withinTest(
+          Promise.race([
+            awaitGateBeforeSettlement(
+              stream.activity.promise,
+              stream.completion,
+              "stream settled before reading the comment",
+            ),
+            realDelay(5_000, undefined, { signal: deadline.signal }).then(() => {
+              throw new Error("transport did not report the SSE comment");
+            }),
+          ]),
+          signal,
+        );
+      } finally {
+        deadline.abort();
+      }
+      await expectWatchdogTimeout(stream, signal, 300_000, 270_000);
     },
   );
 
