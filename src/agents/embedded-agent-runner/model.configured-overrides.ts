@@ -228,7 +228,6 @@ export function mergeCatalogInlineModel(
     catalogCompat: catalogModel.compat,
     configuredRoute: inlineModel,
     configuredCompat: inlineModel.compat,
-    provider: inlineModel.provider,
   });
   const mediaInput = mergeModelMediaInput(catalogModel.mediaInput, inlineModel.mediaInput);
   const params = mergeModelParams(

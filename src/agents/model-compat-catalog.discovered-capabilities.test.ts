@@ -1,4 +1,4 @@
-import { assert, describe, expect, it } from "vitest";
+import { assert, describe, expect, it, vi } from "vitest";
 import "../plugins/current-plugin-metadata-snapshot.js";
 import type { ModelDefinitionConfig } from "../config/types.models.js";
 import type { ModelCompatConfig } from "../config/zod-schema.model-compat.js";
@@ -61,10 +61,13 @@ type Resolve = (
 ) => ModelCompatConfig["supportsUsageInStreaming"];
 
 const entryPoints: Record<string, Resolve> = {
-  "inline registry resolution": (configuredModel, live) => {
+  "inline registry resolution": (configuredModel, live, owners) => {
     const { provider, api, baseUrl } = live;
     const { modelRegistry } = createEmptyAgentDiscoveryStores();
     modelRegistry.registerProvider(provider, { api, baseUrl, apiKey: "key", models: [live] });
+    if (owners) {
+      vi.spyOn(modelRegistry, "getProviderMetadataOwners").mockReturnValue(owners);
+    }
     const resolved = resolveExplicitModelWithRegistry({
       provider,
       modelId: listed.id,
@@ -164,11 +167,14 @@ describe("configured streaming usage with captured plugin metadata", () => {
   const optIn = configured({ supportsUsageInStreaming: true });
   const captured = snapshotHonoring([arcee.provider]).owners;
 
-  it("follows the captured owners in the discovered row override", () => {
-    const resolve = entryPoints["discovered row override"];
-    assert(resolve);
+  it.each(["inline registry resolution", "discovered row override"])(
+    "follows the captured owners in the %s",
+    (label) => {
+      const resolve = entryPoints[label];
+      assert(resolve);
 
-    expect(withCurrent(() => resolve(optIn, live, captured))).toBe(true);
-    expect(withCurrent(() => resolve(optIn, live))).not.toBe(true);
-  });
+      expect(withCurrent(() => resolve(optIn, live, captured))).toBe(true);
+      expect(withCurrent(() => resolve(optIn, live))).not.toBe(true);
+    },
+  );
 });
