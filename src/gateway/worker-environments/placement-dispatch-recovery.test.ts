@@ -159,9 +159,17 @@ describe("worker placement restart recovery", () => {
           recoveryError:
             "agent run aborted for restart; environment destroy: Worker environment service is stopping",
         });
+        support.testState.stateDb.db.exec(`
+          CREATE TEMP TABLE earlier_chat AS SELECT * FROM worker_session_placements;
+          UPDATE earlier_chat SET session_id = '0-earlier', session_key = 'agent:main:earlier',
+            environment_id = 'earlier-worker';
+          INSERT INTO worker_session_placements SELECT * FROM earlier_chat;
+          DROP TABLE earlier_chat;
+        `);
       }
       expect(await placements.listPendingWorkspaceResultsAsync()).toEqual([]);
 
+      const claim = vi.spyOn(placements, "claimReclaimWorkspaceResult");
       const restarted = await createHarness(support.testState.stateDb, placements, {
         workspacePath,
       });
@@ -201,10 +209,18 @@ describe("worker placement restart recovery", () => {
       );
 
       if (mode === "stop recorded as failed") {
-        vi.spyOn(placements, "claimReclaimWorkspaceResult").mockRejectedValueOnce(
-          new Error("database is locked"),
+        const attached = restarted.environments.get(active.environmentId);
+        assert(attached);
+        const getEnvironment = vi.mocked(restarted.environments.get);
+        const getOriginal = getEnvironment.getMockImplementation()!;
+        getEnvironment.mockImplementation((environmentId) =>
+          environmentId === "earlier-worker"
+            ? { ...attached, environmentId, attachedSessionIds: ["0-earlier"] }
+            : getOriginal(environmentId),
         );
+        claim.mockRejectedValueOnce(new Error("database is locked"));
         await expect(restarted.service.reconcile("startup")).rejects.toThrow("database is locked");
+        expect(claim.mock.calls.map(([input]) => input.sessionId)).toEqual(["0-earlier"]);
       }
       await restarted.service.reconcileActive(active.environmentId);
       const pending = await placements.listPendingWorkspaceResultsAsync();
@@ -228,7 +244,9 @@ describe("worker placement restart recovery", () => {
       await expect(fs.readFile(path.join(workspacePath, "result.txt"), "utf8")).resolves.toBe(
         "base\n",
       );
-      await restarted.service.reconcileActive();
+      await restarted.service.reconcileActive(
+        mode === "stop recorded as failed" ? active.environmentId : undefined,
+      );
       await expect(fs.readFile(path.join(workspacePath, "result.txt"), "utf8")).resolves.toBe(
         "unfinished worker edit\n",
       );
