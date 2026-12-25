@@ -143,7 +143,8 @@ suite.define(() => {
         await initialContext.dispose();
         expect(await gateway.getRequests("chat.startup")).toHaveLength(0);
         expect(await gateway.getRequests("sessions.messages.subscribe")).toHaveLength(0);
-        await button(page.locator(".model-setup-discovery"), "Close").click();
+        const discovery = page.locator('dialog[data-phase="open"] .model-setup-discovery');
+        await button(discovery, "Close").click();
         await page.getByRole("button", { name: "Back to app" }).click();
         await gateway.waitForRequest("sessions.messages.subscribe");
         await gateway.waitForRequest("models.authStatus");
@@ -159,7 +160,7 @@ suite.define(() => {
           .getByRole("button", { name: "Check again" })
           .waitFor();
         expect(await gateway.getRequests(rpc.detect)).toHaveLength(2);
-        await button(page.locator(".model-setup-discovery"), "Close").click();
+        await button(discovery, "Close").click();
         await page.getByRole("button", { name: "Back to app" }).click();
         await page.getByText(ready, { exact: true }).waitFor();
         const composer = page.locator(".agent-chat__composer-combobox textarea");
