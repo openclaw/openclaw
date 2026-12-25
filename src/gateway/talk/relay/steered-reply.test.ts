@@ -232,11 +232,29 @@ describe("steered realtime relay consults", () => {
     expect(results()).toEqual(expected);
   });
 
-  it("reports a failed run when no other consult does", async () => {
+  it.each([
+    [{ error: "boom" }, RUN_FAILURE_FALLBACK_SUMMARY],
+    [{ error: "late", timeoutPhase: "provider", providerStarted: true }, /timed out/],
+  ])("reports a failed run when no other consult does (%j)", async (data, error) => {
     voiceBound(false);
     steer("second");
-    await end({ phase: "error", error: "boom", executionSettled: true });
-    expect(results()).toEqual([["second", { error: RUN_FAILURE_FALLBACK_SUMMARY }]]);
+    await end({ phase: "error", executionSettled: true, ...data });
+    expect(results()).toEqual([["second", { error: expect.stringMatching(error) }]]);
+  });
+
+  it.each([true, false])("sends a rejected answer again at the end (bound: %s)", async (bound) => {
+    voiceBound(bound);
+    steer("second");
+    bridge.submitToolResult.mockImplementationOnce(() => {
+      throw new Error("provider rejected");
+    });
+    reply("The answer");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(relayErrors()).toEqual(["Realtime provider error."]);
+    await end();
+    await playResponse();
+    const answer = ["second", { result: "The answer" }];
+    expect(results()).toEqual([answer, answer]);
   });
 
   it.each([

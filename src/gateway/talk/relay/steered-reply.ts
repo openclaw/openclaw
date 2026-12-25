@@ -24,6 +24,7 @@ import {
 } from "./state.js";
 
 const MAX_WAITING_LATER_ENTRIES = 4;
+const TIMEOUT_TEXT = "Your request timed out. Try again with a smaller request.";
 const MORE_IN_CHAT_TEXT = "There are more messages in the chat.";
 
 type SubmitToolResult = (params: {
@@ -48,6 +49,7 @@ export class SteeredReplyFollower implements SteeredReplies {
   private lastReply: string | undefined;
   private waitingTexts: string[] | undefined;
   private readonly waitingAnswers = new Set<{ recipient?: string; callIds: string[] }>();
+  private readonly rejectedAnswers = new Map<string, unknown>();
   private waitingLaterEntries = 0;
   private preambleOpen = false;
   private ended = false;
@@ -237,7 +239,7 @@ export class SteeredReplyFollower implements SteeredReplies {
       this.session.speech.noteResponseExpected();
       return open.map((callId, index) =>
         index === open.length - 1
-          ? this.settle(callId, { result: texts.join("\n\n") })
+          ? this.answer(callId, { result: texts.join("\n\n") })
           : this.settle(callId, buildAlreadyDeliveredToolResult(), true),
       );
     }
@@ -247,6 +249,15 @@ export class SteeredReplyFollower implements SteeredReplies {
       this.session.bridge.sendUserMessage(buildLaterReplySpeechPrompt(text));
     }
     return [];
+  }
+
+  private async answer(callId: string, result: unknown): Promise<void> {
+    try {
+      await this.settle(callId, result);
+    } catch (error) {
+      this.rejectedAnswers.set(callId, result);
+      throw error;
+    }
   }
 
   private finish(job: Awaited<ReturnType<typeof waitForAgentJob>>): void {
@@ -259,7 +270,9 @@ export class SteeredReplyFollower implements SteeredReplies {
     const outcome = job
       ? classifyAgentRunTerminalOutcome(buildAgentRunTerminalOutcome(job))
       : "failure";
-    let result: unknown = { error: RUN_FAILURE_FALLBACK_SUMMARY };
+    let result: unknown = {
+      error: outcome === "timeout" ? TIMEOUT_TEXT : RUN_FAILURE_FALLBACK_SUMMARY,
+    };
     let silent = this.closingSpokenByCaller;
     if (outcome === "cancellation") {
       this.session.speech.drop(this);
@@ -280,11 +293,16 @@ export class SteeredReplyFollower implements SteeredReplies {
       run: () => {
         this.stop();
         const open = this.stillOpen(this.callIds);
-        if (open.length > 0 && !silent) {
+        const rejected = open.filter(
+          (callId) => outcome === "success" && this.rejectedAnswers.has(callId),
+        );
+        if (rejected.length > 0 || (open.length > 0 && !silent)) {
           this.session.speech.noteResponseExpected();
         }
         return open.map((callId, index) =>
-          this.settle(callId, result, silent || index < open.length - 1),
+          rejected.includes(callId)
+            ? this.settle(callId, this.rejectedAnswers.get(callId))
+            : this.settle(callId, result, silent || index < open.length - 1),
         );
       },
     });
