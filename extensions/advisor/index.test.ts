@@ -247,6 +247,18 @@ it.each([
   expect(run.steer).not.toHaveBeenCalled();
 });
 
+it("keeps account ids and tokens out of the failure warning", async () => {
+  const run = await startAdvisor();
+  run.forkSession.mockRejectedValueOnce(
+    new Error("Fork blew up for person@example.com while using token abcdef123456789"),
+  );
+  await run.tool(1);
+  const line = run.warn.mock.calls[0]?.[0] as string;
+  expect(line).not.toContain("person@example.com");
+  expect(line).not.toContain("abcdef123456789");
+  expect(line).toContain("<account>");
+  expect(line).toContain("token <redacted>");
+});
 it("reports the review deadline when the fork wraps the timeout in another error", async () => {
   const run = await startAdvisor();
   const deadline = new AbortController();

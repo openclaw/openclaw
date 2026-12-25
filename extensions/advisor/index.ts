@@ -109,7 +109,7 @@ function structuredRefusalReason(error: unknown): ReviewFailureReason | undefine
 function redactReviewDiagnostic(message: string): string {
   return message
     .replace(/[\w.+-]+@[\w.-]+\.\w+/gu, "<account>")
-    .replace(/(?:bearer|token|api[_-]?key|key)\s+[A-Za-z0-9._~+/-]{8,}/giu, "$1 <redacted>")
+    .replace(/(bearer|token|api[_-]?key|key)\s+[A-Za-z0-9._~+/-]{8,}/giu, "$1 <redacted>")
     .slice(0, 160)
     .replace(/\s+/gu, " ")
     .trim();
