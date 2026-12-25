@@ -43,6 +43,7 @@ import {
 import { registerOutboundQueueAckTests } from "./deliver.queue-ack.test-support.js";
 import { createOutboundPayloadPlan, projectOutboundPayloadPlanForOutbound } from "./payloads.js";
 import { createUnmodifiedPreparedOutboundBatch } from "./prepared-batch.js";
+import type { HistoryOwnerSessionContext } from "./session-context.js";
 
 type EnqueueDeliveryTestParams = Record<string, unknown> & {
   preparedBatch?: {
@@ -2565,10 +2566,12 @@ describe("deliverOutboundPayloads", () => {
     hookMocks.runner.hasHooks.mockImplementation((name?: string) => name === "message_sent");
     const sendMatrix = vi.fn().mockResolvedValue({ messageId: "m1", roomId: "!room:example" });
 
+    const session: HistoryOwnerSessionContext = { agentId: "beta", historyOwnerOnly: true };
+
     await deliverMatrix({
       payloads: [{ text: "echo" }],
       deps: { matrix: sendMatrix },
-      session: { agentId: "beta", historyOwnerOnly: true },
+      session,
     });
 
     expect(hookMocks.runner.runMessageSent).toHaveBeenCalledOnce();

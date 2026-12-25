@@ -128,7 +128,7 @@ describe("Telegram transcript echo durable ownership", () => {
                 match: {
                   channel: "telegram",
                   accountId: "account-fixture",
-                  peer: { kind: "direct", id: "123" },
+                  peer: { kind: "direct" as const, id: "123" },
                 },
               },
             ]
@@ -164,18 +164,6 @@ describe("Telegram transcript echo durable ownership", () => {
             channel: "telegram",
             accountId: "account-fixture",
             target: { to },
-            ...(kind === "group"
-              ? [
-                  {
-                    agentId: "alpha",
-                    match: {
-                      channel: "telegram",
-                      accountId: "account-fixture",
-                      peer: { kind: "group" as const, id: "*" },
-                    },
-                  },
-                ]
-              : []),
             ...(threadId === undefined ? {} : { thread: { id: threadId } }),
           },
           origin: { provider: "telegram", to, accountId: "account-fixture" },
