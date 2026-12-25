@@ -62,22 +62,32 @@ export async function hasComputerConsent(selection: string, configPath = resolve
   );
 }
 
+export async function hasStoredComputerConsent(configPath: string) {
+  const key = await localKey(configPath, false);
+  return key !== null && typeof (await readConfigMachineStateAsync<unknown>(key)) === "string";
+}
+
 export async function saveComputerConsent<T>(
   configPath: string,
   binding: string | null,
   scope: { signal: AbortSignal; assertCurrent: () => void },
-  save: (computer: string) => Promise<T>,
+  save: (computer: string, beforeCommit?: () => Promise<void>) => Promise<T>,
 ) {
   return withPluginLifecycleLeaseAsync(scope, async (lease) => {
     const key = await localKey(configPath, binding !== null);
-    const computer = binding === null ? "off" : randomUUID();
+    if (binding === null) {
+      return save("off", async () => {
+        if (key) {
+          lease.assertCurrent();
+          await writeConfigMachineStateAsync(key, null);
+        }
+      });
+    }
+    const computer = randomUUID();
     const result = await save(computer);
     if (key) {
       lease.assertCurrent();
-      await writeConfigMachineStateAsync(
-        key,
-        binding === null ? null : sha256Hex(binding + computer),
-      );
+      await writeConfigMachineStateAsync(key, sha256Hex(binding + computer));
     }
     return result;
   }).catch((error: unknown) => {

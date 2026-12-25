@@ -9,8 +9,13 @@ import { hasComputerConsent } from "../gateway/desktop/computer-consent.js";
 import * as computer from "../gateway/desktop/computer-process.js";
 import { resolveGatewayComputerTarget } from "../gateway/desktop/computer-target.js";
 import * as machine from "../infra/current-machine-identity.js";
+import { withEngineStoreAdmission } from "../infra/database-engine/admission-scope.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
-import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
+import {
+  closeOpenClawStateDatabaseAsync,
+  closeOpenClawStateDatabaseForTest,
+  openOpenClawStateDatabase,
+} from "../state/openclaw-state-db.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import { setupGatewayDesktop } from "../wizard/setup.desktop.js";
 import * as shared from "../wizard/setup.shared.js";
@@ -327,6 +332,141 @@ it("revokes the previous approval even after restoring manual provider settings"
     await attempt(["off"]);
     expect((await read()).desktop?.computer).toBe("off");
     expect(await hasComputerConsent(selection)).toBe(false);
+  });
+});
+
+it.each(["off", "test"])(
+  "cannot restore access after cancellation just after publishing %s",
+  async (choice) => {
+    await fixture(active, async ({ attempt, read, check, restore }) => {
+      check.mockResolvedValue();
+      if (choice === "off") {
+        await attempt(["test"]);
+      }
+      const prior = await read();
+      const work = new AsyncWorkScope();
+      const write = shared.writeWizardConfigFile;
+      using save = vi
+        .spyOn(shared, "writeWizardConfigFile")
+        .mockImplementationOnce(async (config, options) => {
+          const result = await write(config, options);
+          work.beginClose(new Error("cancelled after publication"));
+          return result;
+        });
+      await expect(work.run(() => attempt([choice]))).rejects.toThrow(
+        "cancelled after publication",
+      );
+      expect(save).toHaveBeenCalledOnce();
+      const published = await read();
+      if (choice === "off") {
+        expect(published.desktop?.computer).toBe("off");
+        await restore(prior);
+      }
+      await closeOpenClawStateDatabaseAsync();
+      resetConfigRuntimeState();
+      expect(await hasComputerConsent((await read()).desktop!.computer!)).toBe(false);
+    });
+  },
+);
+
+it("does not regrant a cleared approval when publication is cancelled", async () => {
+  await fixture(active, async ({ attempt, read, check }) => {
+    check.mockResolvedValueOnce();
+    await attempt(["test"]);
+    const approved = await read();
+    const work = new AsyncWorkScope();
+    const write = shared.writeWizardConfigFile;
+    using save = vi
+      .spyOn(shared, "writeWizardConfigFile")
+      .mockImplementationOnce((config, options) =>
+        write(config, {
+          ...options,
+          writeOptions: {
+            ...options?.writeOptions,
+            assertBeforePublish: () => {
+              options?.writeOptions?.assertBeforePublish?.();
+              work.beginClose(new Error("cancelled before publication"));
+              work.signal.throwIfAborted();
+            },
+          },
+        }),
+      );
+    await expect(work.run(() => attempt(["off"]))).rejects.toThrow("cancelled before publication");
+    expect(save).toHaveBeenCalledOnce();
+    expect(await read()).toEqual(approved);
+    expect(await hasComputerConsent(approved.desktop!.computer!)).toBe(false);
+    await attempt(["off"]);
+    expect((await read()).desktop?.computer).toBe("off");
+  });
+});
+
+it("refuses to publish Off if local revocation fails and allows a retry", async () => {
+  await fixture(active, async ({ attempt, read, check, restore }) => {
+    check.mockResolvedValueOnce();
+    await attempt(["test"]);
+    const approved = await read();
+    const { db } = openOpenClawStateDatabase();
+    withEngineStoreAdmission(() =>
+      db.exec(`CREATE TRIGGER refuse_desktop_clear BEFORE INSERT ON config_machine_state
+      WHEN NEW.state_key LIKE 'desktop.computer.%' AND NEW.value_json = 'null'
+      BEGIN SELECT RAISE(ABORT, 'fixture desktop clear refused'); END;`),
+    );
+    try {
+      await expect(attempt(["off"])).rejects.toThrow("fixture desktop clear refused");
+    } finally {
+      withEngineStoreAdmission(() => db.exec("DROP TRIGGER refuse_desktop_clear"));
+    }
+    expect(await read()).toEqual(approved);
+    await attempt(["off"]);
+    expect((await read()).desktop?.computer).toBe("off");
+    await restore(approved);
+    expect(await hasComputerConsent(approved.desktop!.computer!)).toBe(false);
+  });
+});
+
+it("can finish a previously interrupted Off without a desktop check", async () => {
+  await fixture(active, async ({ attempt, read, check, restore }) => {
+    check.mockResolvedValueOnce();
+    await attempt(["test"]);
+    const approved = await read();
+    const off = { ...approved, desktop: { computer: "off" } };
+    await restore(off);
+    await closeOpenClawStateDatabaseAsync();
+    resetConfigRuntimeState();
+    using save = vi.spyOn(shared, "writeWizardConfigFile");
+    const retry = await attempt(["off"]);
+    expect(retry.select).toHaveBeenCalledWith(
+      expect.objectContaining({
+        options: expect.arrayContaining([expect.objectContaining({ value: "off" })]),
+      }),
+    );
+    expect(await read()).toEqual(off);
+    expect(save).not.toHaveBeenCalled();
+    await restore(approved);
+    expect(await hasComputerConsent(approved.desktop!.computer!)).toBe(false);
+    expect(check).toHaveBeenCalledOnce();
+  });
+});
+
+it("does not clear a newer approval from a stale Off retry", async () => {
+  await fixture(active, async ({ attempt, read, check, restore }) => {
+    check.mockResolvedValue();
+    await attempt(["test"]);
+    const off = { ...active, desktop: { computer: "off" } };
+    await restore(off);
+    const prompter = createWizardPrompter({}, { selectValues: ["off"] });
+    vi.mocked(prompter.note).mockImplementationOnce(async () => {
+      await attempt(["allow"]);
+    });
+    await setupGatewayDesktop({
+      config: off,
+      configPath: process.env.OPENCLAW_CONFIG_PATH!,
+      manage: true,
+      prompter,
+    });
+    const winner = (await read()).desktop!.computer!;
+    expect(winner).not.toBe("off");
+    expect(await hasComputerConsent(winner)).toBe(true);
   });
 });
 

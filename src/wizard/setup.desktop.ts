@@ -72,15 +72,19 @@ async function readDesktopTarget(
         configPath,
         binding,
         { signal, assertCurrent: assertSetupCurrent },
-        async (computer) => {
+        async (computer, beforeCommit) => {
           effects.assertCurrent();
+          if (computer === "off" && selection === "off") {
+            await beforeCommit?.();
+            return current;
+          }
           const committed = await writeWizardConfigFile(
             { ...next, desktop: { ...current.desktop, computer } },
             {
               baseSnapshot: snapshot,
               mergeBase: current,
               allowConfigSizeDrop: false,
-              writeOptions: { assertConfigPathForWrite: assertSetupCurrent },
+              writeOptions: { assertConfigPathForWrite: assertSetupCurrent, beforeCommit },
             },
           );
           return committed.nextConfig;
@@ -119,7 +123,12 @@ export async function setupGatewayDesktop(params: {
   if (!manage && (enabled !== undefined || selection)) {
     return config;
   }
-  if (hasManagedComputerOverride(config) && (!selection || selection === "off")) {
+  let retryOff = false;
+  if (selection === "off") {
+    const { hasStoredComputerConsent } = await import("../gateway/desktop/computer-consent.js");
+    retryOff = await hasStoredComputerConsent(params.configPath);
+  }
+  if (hasManagedComputerOverride(config) && (!selection || (selection === "off" && !retryOff))) {
     if (manage) {
       await prompter.note(
         "This Gateway uses a managed desktop. It has not been switched to your signed-in desktop.",
@@ -137,6 +146,14 @@ export async function setupGatewayDesktop(params: {
     title,
   );
   const managing = enabled && selection !== "off";
+  const canTurnOff =
+    retryOff || (selection !== "off" && (enabled === true || selection !== undefined));
+  const offOption = {
+    value: "off",
+    label: retryOff
+      ? "Finish clearing the previous desktop approval"
+      : "Turn off Gateway desktop control",
+  };
   const choice = await prompter.select({
     message: managing
       ? "How should this Gateway use the signed-in desktop?"
@@ -146,18 +163,15 @@ export async function setupGatewayDesktop(params: {
       ? [
           { value: "skip", label: "Keep current settings" },
           { value: "test", label: `Allow and test the signed-in desktop on ${host}` },
-          { value: "off", label: "Turn off Gateway desktop control" },
+          offOption,
         ]
       : [
           { value: "skip", label: "Skip for now" },
           { value: "allow", label: `Allow and test on ${host}` },
-          ...(selection && selection !== "off"
-            ? [{ value: "off", label: "Turn off Gateway desktop control" }]
-            : []),
+          ...(canTurnOff ? [offOption] : []),
         ],
   });
-  const off =
-    selection !== "off" && (enabled === true || selection !== undefined) && choice === "off";
+  const off = choice === "off" && canTurnOff;
   if (!off && choice !== (managing ? "test" : "allow")) {
     return config;
   }
