@@ -278,6 +278,7 @@ it("starts the selected connector and keeps a usable link when the popup is bloc
   expect(card.querySelector('[aria-label="Sign in to docs"]')).toBeNull();
   openRow(card, "docs");
   await waitForFast(() => expectNamedAction(card, "Sign in to docs", "Sign in"));
+  expect(card.textContent).toContain("Anyone allowed to use this Gateway connection");
   actionButton(card, "Sign in").click();
   await waitForFast(() =>
     expect(open).toHaveBeenCalledWith(loginUrl, "_blank", "noopener,noreferrer"),

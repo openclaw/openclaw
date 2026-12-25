@@ -606,7 +606,7 @@ separate npm overrides retain the candidate-relative predecessor and previous
 scenario set. Published qualification does not prepare the registry required
 by the new operator-state scenario. Historical soak keeps every preexisting reported-issue
 fixture; it does not automatically enable frozen-target scenario omissions.
-See [release qualification](https://docs.openclaw.ai/ci/release-validation#suite-profiles) for the exact
+See [release qualification](../ci/release-validation.md#suite-profiles) for the exact
 boundary. The candidate remains the selected package-under-test tarball. The per-PR
 `docker-seed-e2e` tripwire stays limited to `latest` and `legacy-operator-state`
 and also runs on every upstream `main` push that runs CI. Docs-only pushes
@@ -739,4 +739,4 @@ rerunning the whole release umbrella.
 
 - [Tests](../reference/test.md) - index of the testing reference, one page per reader job
 - [Testing](testing.md) - the full testing kit: suites, live lanes, and Docker runners
-- [Release policy](https://docs.openclaw.ai/reference/RELEASING) - the release process this checklist gates
+- [Release policy](../reference/RELEASING.md) - the release process this checklist gates

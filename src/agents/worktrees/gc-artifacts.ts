@@ -3,9 +3,9 @@ import type { Dirent, Stats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { OpenClawConfig } from "../../config/config.js";
-import { createDedupeCache, type DedupeCache } from "../../infra/dedupe.js";
 import { materializeErrorStack } from "../../infra/error-graph-internal.js";
 import { formatErrorMessage, hasErrnoCode, isMissingPathError } from "../../infra/errors.js";
+import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import { lstatIfExists } from "../../infra/path-existence.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -45,11 +45,15 @@ import type { ManagedWorktreeRecord, WorktreeMutationGuard } from "./types.js";
 const log = createSubsystemLogger("agents/worktrees");
 
 const ARTIFACT_RETRY_DELAY_MS = 30 * 60_000;
+const MAX_SNAPSHOT_RETRY_DELAY_MS = 24 * 60 * 60_000;
 export type WorktreeOrphanCleanup = {
   failures: Map<string, { dev: number; ino: number; error: unknown; retryAt: number }>;
   nextRetirement?: string;
   nextSnapshotId?: string;
-  failedSnapshots?: DedupeCache;
+  failedSnapshots?: Map<
+    string,
+    Pick<ManagedWorktreeRecord, "removedAt" | "snapshotRef"> & { retryAt: number; delay: number }
+  >;
 };
 
 function customRetirementParents(
@@ -209,9 +213,20 @@ export async function collectRetiredWorktreeArtifacts({
       ) {
         repositories.add(repoRoot);
       }
+      const { deleteExpiredReplacedWorkspaceResults } =
+        await import("../../gateway/worker-environments/workspace-result-staging.js");
+      await deleteExpiredReplacedWorkspaceResults({
+        root: repoRoot,
+        expiresBefore,
+        assertCurrent: () => {
+          context.admission.assertCurrent();
+          callerGuard.signal?.throwIfAborted();
+          callerGuard.commitGuard?.();
+        },
+      });
     } catch (error) {
       context.admission.assertCurrent();
-      log.warn(`managed branch scan skipped for ${repoRoot}: ${formatErrorMessage(error)}`);
+      log.warn(`managed ref cleanup skipped for ${repoRoot}: ${formatErrorMessage(error)}`);
     }
   }
   if (hasOrphanCandidates || expired.length > 0 || pending.length > 0 || repositories.size > 0) {
@@ -309,7 +324,14 @@ export async function collectRetiredWorktreeArtifacts({
             );
             break;
           }
-          if (delayFailures && orphanCleanup.failedSnapshots?.peek(record.id, performance.now())) {
+          const failure = orphanCleanup.failedSnapshots?.get(record.id);
+          const previousFailure =
+            delayFailures &&
+            failure?.removedAt === record.removedAt &&
+            failure?.snapshotRef === record.snapshotRef
+              ? failure
+              : undefined;
+          if (previousFailure && performance.now() < previousFailure.retryAt) {
             progress.record(
               "snapshots",
               "deferred",
@@ -319,6 +341,9 @@ export async function collectRetiredWorktreeArtifacts({
             continue;
           }
           beforeRemoval();
+          if (delayFailures) {
+            orphanCleanup.failedSnapshots?.delete(record.id);
+          }
           try {
             const parent = worktreePathKey(path.dirname(record.path));
             if (!record.snapshotRef?.startsWith("refs/openclaw/snapshots/exact-")) {
@@ -399,11 +424,17 @@ export async function collectRetiredWorktreeArtifacts({
           } catch (error) {
             const outcome = progress.error("snapshots", error, record.id);
             if (delayFailures && outcome === "failed") {
-              orphanCleanup.failedSnapshots ??= createDedupeCache({
-                ttlMs: ARTIFACT_RETRY_DELAY_MS,
-                maxSize: 4096,
+              const delay = previousFailure
+                ? Math.min(2 * previousFailure.delay, MAX_SNAPSHOT_RETRY_DELAY_MS)
+                : ARTIFACT_RETRY_DELAY_MS;
+              orphanCleanup.failedSnapshots ??= new Map();
+              orphanCleanup.failedSnapshots.set(record.id, {
+                removedAt: record.removedAt,
+                snapshotRef: record.snapshotRef,
+                retryAt: performance.now() + delay,
+                delay,
               });
-              orphanCleanup.failedSnapshots.check(record.id, performance.now());
+              pruneMapToMaxSize(orphanCleanup.failedSnapshots, 4096);
             }
             log.warn(`snapshot retention failed for ${record.id}: ${String(error)}`);
           }
@@ -649,7 +680,7 @@ async function reconcileOrphans(
           const acceptRecord =
             retirement && captureWorktreeRegistryReadGuard(context, "record", retirement);
           const slots = await readPendingWorktrees(env);
-          const current = await readRegistryWorktrees(env);
+          const current = await readRegistryWorktrees(env, { unordered: true });
           const assertPathsCurrent = acceptPaths(undefined);
           const assertRecordCurrent = acceptRecord?.(retirement);
           const owners = await protection.refresh(

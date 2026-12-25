@@ -15,7 +15,7 @@ import { setupGatewaySessionsWorktreeTestHarness } from "./test/server-sessions.
 const { createArchiveWorktreeFixture } = setupGatewaySessionsWorktreeTestHarness();
 
 test.for([false, true])(
-  "inbound admission never allocates a removed workspace (explicitly restored=%s)",
+  "inbound admission reopens the session and leaves the checkout to its turn (already restored=%s)",
   async (alreadyRestored, { signal }) => {
     const fixture = await createArchiveWorktreeFixture();
     const { key, sessionId, storePath, worktree, workspace } = fixture;
@@ -83,16 +83,11 @@ test.for([false, true])(
     try {
       await waitForGate(entered.promise, allocation, "allocation lease was not acquired");
       admission = coordinator.ensureDispatchReplyOperation("pre_dispatch");
-      if (alreadyRestored) {
-        await expect(withinTest(admission, signal)).resolves.toEqual({ status: "ready" });
-      } else {
-        await expect(withinTest(admission, signal)).rejects.toThrow("worktree was removed");
-      }
+      await expect(withinTest(admission, signal)).resolves.toEqual({ status: "ready" });
       expect(restore).not.toHaveBeenCalled();
       independent = patch({ key: peerKey, label: "Independent inbound peer" });
       expect(await withinTest(independent, signal)).toMatchObject({ ok: true });
       if (!alreadyRestored) {
-        expect(entry()).toMatchObject({ archivedAt: expect.any(Number) });
         await expect(fs.access(worktree.path)).rejects.toThrow();
       }
     } finally {
@@ -103,8 +98,8 @@ test.for([false, true])(
     }
     await allocation;
     expect(entry(peerKey)).toMatchObject({ label: "Independent inbound peer" });
+    expect(entry()?.archivedAt).toBeUndefined();
     if (alreadyRestored) {
-      expect(entry()?.archivedAt).toBeUndefined();
       await expect(fs.readFile(path.join(worktree.path, "draft.txt"), "utf8")).resolves.toBe(
         "inbound restore preserves work\n",
       );

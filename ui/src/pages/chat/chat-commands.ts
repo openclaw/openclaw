@@ -9,7 +9,6 @@ import type { SessionCapability } from "../../lib/sessions/index.ts";
 import { scopedAgentIdForSession, visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import {
   areUiSessionKeysEquivalent,
-  resolveUiConversationIdentity,
   type UiSessionDefaultsHost,
 } from "../../lib/sessions/session-key.ts";
 import { generateUUID } from "../../lib/uuid.ts";
@@ -107,7 +106,7 @@ export function isChatCommandTargetCurrent(
   );
 }
 
-export function readChatResetTargetAccess(
+export function readChatCommandTargetAccess(
   host: ChatCommandHost,
   target: ChatCommandTarget,
 ): { allowed: true } | { allowed: false; reason: string } {
@@ -191,11 +190,7 @@ export async function dispatchChatSlashCommand(
   const runId = target && (name === "steer" || name === "redirect") ? generateUUID() : undefined;
   const request =
     target && runId
-      ? chatOutboxOwner(host).admissions.beginRequest(
-          host,
-          resolveUiConversationIdentity(host, target.sessionKey, target.agentId),
-          runId,
-        )
+      ? chatOutboxOwner(host).admissions.beginRequest(host, target, runId)
       : undefined;
   const requestOrder = name === "steer" ? reserveSteerOrder(host) : undefined;
   let runtimeOwnsRequest = false;

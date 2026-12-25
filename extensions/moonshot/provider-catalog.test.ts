@@ -36,11 +36,7 @@ function catalogContext(apiKey?: string): ProviderCatalogContext {
     config: {},
     env: {},
     resolveProviderApiKey: vi.fn(() => ({ apiKey })),
-    resolveProviderAuth: vi.fn<ProviderCatalogContext["resolveProviderAuth"]>(() => ({
-      apiKey: undefined,
-      mode: "none",
-      source: "none",
-    })),
+    resolveProviderAuth: vi.fn<ProviderCatalogContext["resolveProviderAuth"]>(),
     manifestModelDefaults: { models: [{ id: "kimi-k3", compat: captured }] },
   };
 }

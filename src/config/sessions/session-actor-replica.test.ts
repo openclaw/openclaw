@@ -10,6 +10,7 @@ import {
 } from "../../infra/sqlite-database-admission.js";
 import { runSqliteImmediateTransactionSync } from "../../infra/sqlite-transaction.js";
 import type { SqliteWorkerStore } from "../../infra/sqlite-worker-contract.js";
+import { readDatabasePathIdentitySync } from "../../infra/sqlite-worker-identity.js";
 import { patchSessionEntry as patchSdkSessionEntry } from "../../plugin-sdk/session-store-runtime.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
@@ -51,6 +52,7 @@ import { sampleSessionActorReplicaRetention } from "./session-actor-replica-pool
 import * as replicaReceipts from "./session-actor-replica-receipts.js";
 import {
   createSessionActorReplica,
+  readSessionActorEmptyPendingInputHistory,
   readSessionActorEntryFacts,
   readSessionActorRowFacts,
   readSessionActorTranscriptReplica,
@@ -903,9 +905,7 @@ it("bounds exact row lookups by matching keys while retaining physical store iso
   }, "agent:main:bounded-row-lookup");
 });
 
-it("invalidates pending custody for staging, promotion, terminal completion and withdrawal", ({
-  fixture,
-}) => {
+it("reports empty pending history only when no input lacks a consumed event", ({ fixture }) => {
   const { scope, database } = fixture;
   const options = { agentId: scope.agentId, path: database.path, env: scope.env };
   const mutate = (input: PendingInputMutation) =>
@@ -944,33 +944,51 @@ it("invalidates pending custody for staging, promotion, terminal completion and 
     return identity;
   };
 
+  const reportsEmpty = () => {
+    reloadInvalidated(fixture);
+    return readsEmpty();
+  };
+  const readsEmpty = () =>
+    readSessionActorEmptyPendingInputHistory(
+      readDatabasePathIdentitySync(database.path),
+      scope.sessionKey,
+      "replica-session",
+    ) !== undefined;
+  const consume = (inputId: string, sourceInputIds?: string[]) =>
+    runOpenClawAgentWriteTransaction(
+      (current) =>
+        consumeSessionPendingInput(current, {
+          inputId,
+          sourceInputIds,
+          message: { role: "user", content: inputId, timestamp: 1 },
+          alreadyPromoted: false,
+        }),
+      options,
+    );
+
   hydrate(fixture);
+  expect(readsEmpty()).toBe(true);
   stage("promote");
-  expect(reloadInvalidated(fixture).pendingInputs).toMatchObject([
-    { input_id: "promote", state: "queued" },
-  ]);
-  runOpenClawAgentWriteTransaction(
-    (current) =>
-      consumeSessionPendingInput(current, {
-        inputId: "promote",
-        message: { role: "user", content: "promote", timestamp: 1 },
-        alreadyPromoted: false,
-      }),
-    options,
-  );
-  expect(reloadInvalidated(fixture).pendingInputs).toEqual([]);
+  expect(reportsEmpty()).toBe(false);
+  consume("promote");
+  expect(reportsEmpty()).toBe(true);
+
+  stage("collected");
+  expect(reportsEmpty()).toBe(false);
+  consume("aggregate", ["collected"]);
+  expect(reportsEmpty()).toBe(true);
 
   const complete = stage("complete");
-  hydrate(fixture);
+  expect(reportsEmpty()).toBe(false);
   mutate({ ...complete, kind: "complete", outcome: { reason: "completed", status: "ok" } });
-  expect(reloadInvalidated(fixture).pendingInputs).toEqual([]);
+  expect(reportsEmpty()).toBe(true);
   expect(readSessionInputCompletion(database, complete)?.outcome).toMatchObject({
     reason: "completed",
     status: "ok",
   });
 
   const withdraw = stage("withdraw");
-  hydrate(fixture);
+  expect(reportsEmpty()).toBe(false);
   mutate({
     ...withdraw,
     kind: "finish",
@@ -978,9 +996,7 @@ it("invalidates pending custody for staging, promotion, terminal completion and 
     disposition: "cancelled",
     endCause: "failed",
   });
-  expect(reloadInvalidated(fixture).pendingInputs).toMatchObject([
-    { input_id: "withdraw", state: "cancelled", end_cause: "failed" },
-  ]);
+  expect(reportsEmpty()).toBe(false);
 });
 
 it("retires hot facts across the released SDK owner", async ({ fixture }) => {

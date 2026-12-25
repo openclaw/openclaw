@@ -276,10 +276,9 @@ export function findCronScriptDefect(
       !typeofNames.has(name) &&
       !CODE_MODE_RESERVED_GLOBAL_NAMES.has(name) &&
       !(name in globalThis) &&
-      !CORE_TOOL_NAMES.has(name) &&
       !reachable(name),
   );
   return unknown
-    ? `calls ${unknown}(), which is not a built-in tool or a tool in this job's payload.toolsAllow. Use a tool name from toolsAllow or add the tool to it.`
+    ? `calls ${unknown}(), which is not in this job's payload.toolsAllow. Use a tool name from toolsAllow or add the tool to it.`
     : undefined;
 }

@@ -197,10 +197,7 @@ describe("service environment", () => {
     ["/custom/launcher", ""],
   ])("retains only direct Bun's prior heap budget (wrapper=%s)", (wrapper, expected) => {
     vi.spyOn(os, "totalmem").mockReturnValue(65536 * 1024 ** 2);
-    vi.spyOn(hostMemory, "readProcessMemory").mockReturnValue({
-      limitBytes: 0,
-      availableBytes: undefined,
-    });
+    vi.spyOn(hostMemory, "readProcessMemoryLimitBytes").mockReturnValue(0);
     expect(serviceEnv({ OPENCLAW_WRAPPER: wrapper }, { runtime: "bun" }).NODE_OPTIONS).toBe(
       expected,
     );
@@ -228,6 +225,13 @@ describe("service environment", () => {
       undefined,
       undefined,
     ]);
+  });
+  it.each([
+    ["node-home", path.resolve("node-home")],
+    ["undefined", undefined],
+  ])("saves OPENCLAW_HOME=%s for the node service", (value, expected) => {
+    const environment = buildNodeServiceEnvironment({ env: { HOME: home, OPENCLAW_HOME: value } });
+    expect(environment.OPENCLAW_HOME).toBe(expected);
   });
 });
 

@@ -2,6 +2,7 @@ import vm from "node:vm";
 import { build, transform } from "esbuild";
 import { Type } from "typebox";
 import { Build, type XSchema } from "typebox/schema";
+import { Settings } from "typebox/system";
 import { describe, expect, it, vi } from "vitest";
 import {
   compileStandaloneValidators,
@@ -162,6 +163,103 @@ describe("standalone TypeBox checks", () => {
     }
     expect(source).toContain("check31");
     expect(graphWalks).toBeLessThanOrEqual(2);
+  });
+
+  it("keeps boolean additional properties on TypeBox's fast paths with immutable schemas", async () => {
+    const immutableTypes = Settings.Get().immutableTypes;
+    Settings.Set({ immutableTypes: true });
+    try {
+      const fields = { name: Type.String() };
+      const open = await standaloneCheck(
+        Type.Object(fields, { additionalProperties: true }),
+        sharedOptions,
+      );
+      const closed = await standaloneCheck(
+        Type.Object(fields, { additionalProperties: false }),
+        sharedOptions,
+      );
+      const ownKeys = vi.fn(Reflect.ownKeys);
+      const value = new Proxy(
+        {
+          name: "item",
+          get extra() {
+            throw new Error("unexpected read");
+          },
+        },
+        { ownKeys },
+      );
+      expect(open(value)).toBe(true);
+      expect(ownKeys).not.toHaveBeenCalled();
+      expect(closed(value)).toBe(false);
+      expect(closed({ name: "item" })).toBe(true);
+    } finally {
+      Settings.Set({ immutableTypes });
+    }
+  });
+
+  it("emits a shared resource definition once across named roots", async () => {
+    const marker = "shared-resource-value";
+    const uri = "https://example.test/word";
+    const context = { [uri]: { $id: uri, $defs: { value: { const: marker } } } };
+    const entries = ["first", "second"].map((name) => ({
+      name,
+      context,
+      schema: {
+        $id: `https://example.test/${name}`,
+        type: "array",
+        items: { $ref: "word#/$defs/value" },
+      },
+    }));
+    const independent = await compileStandaloneValidators(entries);
+    const shared = await compileStandaloneValidators(entries, sharedOptions);
+    expect(independent.split(marker)).toHaveLength(3);
+    expect(shared.split(marker)).toHaveLength(2);
+  });
+
+  it("rejects shared checks backed by different resource maps", async () => {
+    const name = "https://example.test/value";
+    const schema = { $ref: name };
+    await expect(
+      compileStandaloneValidators(
+        [
+          { name: "number", schema, context: { [name]: Type.Number() } },
+          { name: "string", schema, context: { [name]: Type.String() } },
+        ],
+        sharedOptions,
+      ),
+    ).rejects.toThrow("same schema context");
+  });
+
+  it("keeps lexical and dynamic references scoped to the calling root", async () => {
+    const context = {};
+    const reference = { $ref: "#/$defs/value" };
+    const anonymousRoots = [Type.String(), Type.Number()].map((value, index) => ({
+      name: `check${index}`,
+      context,
+      schema: {
+        $defs: { target: reference, value },
+        properties: { field: { $ref: "#/$defs/target" } },
+      },
+    }));
+    const tree = { $id: "https://example.test/tree", $dynamicRef: "#node" };
+    const resources = { [tree.$id]: tree };
+    const dynamicRoots = ["a", "b"].map((name) => ({
+      name,
+      context: resources,
+      schema: { $id: `https://example.test/${name}`, $dynamicAnchor: "node", $ref: tree.$id },
+    }));
+    const resource = { $id: "https://example.test/word", $defs: { target: { const: "word" } } };
+    const aliases = { "https://example.test/a": resource, "https://example.test/b": resource };
+    const aliasedRoots = Object.keys(aliases).map((uri, i) => ({
+      name: `check${i}`,
+      context: aliases,
+      schema: { $id: `https://example.test/root${i}`, $ref: uri + "#/$defs/target" },
+    }));
+    for (const entries of [anonymousRoots, dynamicRoots, aliasedRoots]) {
+      await expect(compileStandaloneValidators(entries, sharedOptions)).resolves.toBe(
+        await compileStandaloneValidators(entries),
+      );
+    }
   });
 
   it("emits the same shared module regardless of earlier compilations", async () => {

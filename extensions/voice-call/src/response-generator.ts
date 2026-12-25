@@ -31,6 +31,7 @@ type VoiceResponseParams = {
   senderIsOwner: boolean | undefined;
   agentId: string;
   sessionCreation?: CallSessionCreation;
+  toolPolicyCeilingSessionKey?: string;
   transcript: Array<{ speaker: "user" | "bot"; text: string }>;
   userMessage: string;
   onEarlyText?: (text: string) => Promise<boolean>;
@@ -249,6 +250,7 @@ export async function generateVoiceResponse(params: VoiceResponseParams) {
     from,
     senderIsOwner,
     sessionCreation,
+    toolPolicyCeilingSessionKey,
     transcript,
     userMessage,
     coreConfig: cfg,
@@ -422,6 +424,9 @@ export async function generateVoiceResponse(params: VoiceResponseParams) {
           extraSystemPrompt,
           agentDir,
           senderIsOwner,
+          toolPolicyCeilingSessionKey,
+          // Identifies the call this turn answers, so a call it places keeps that call's origin.
+          toolBindings: { voice_call: { kind: "call-turn", callId } },
           abortSignal,
           blockReplyBreak: "text_end",
           resolveReplyDelivery: async (minimumAssistantMessageIndex = 0) =>

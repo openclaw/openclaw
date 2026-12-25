@@ -331,6 +331,7 @@ export async function resolveMessageTarget(params: {
         cfg: params.cfg,
         channel: params.channel,
         input,
+        messageAction: params.action,
         accountId: params.accountId ?? undefined,
         plugin: params.plugin,
         ...(key === "channelId" ? { preferredKind: "group" as const } : {}),

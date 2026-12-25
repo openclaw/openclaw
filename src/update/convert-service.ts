@@ -1,4 +1,5 @@
 import path from "node:path";
+import { isNamedProfile } from "../config/paths.js";
 import {
   readDaemonRuntimePinForInstall,
   withDaemonRuntimePinMigration,
@@ -15,11 +16,16 @@ import { reconcileGatewayServiceDefinition } from "../daemon/service-reconciliat
 import { resolveManagedGatewayServiceCommand } from "../daemon/service-types.js";
 import { resolveGatewayService } from "../daemon/service.js";
 import { createNullWriter } from "../shared/null-writer.js";
+import { activeManagedNodePatch } from "./managed-node.js";
+
+export const isSystemServiceSource = (source = "") =>
+  /^\/(?:Library\/LaunchDaemons|etc\/systemd|usr\/lib\/systemd|lib\/systemd)\//.test(source);
 
 export async function stageReleaseService(params: {
   runningRoot: string;
   launcher: string;
   runtime?: string;
+  preferPatchedNode?: boolean;
   env: NodeJS.ProcessEnv;
   warn: (message: string) => void;
 }): Promise<void> {
@@ -50,16 +56,16 @@ export async function stageReleaseService(params: {
   if (!command || (await gatewayServiceCommandMatchesRoot(params.runningRoot, command)) !== true) {
     return;
   }
-  const source = command.sourcePath?.replaceAll("\\", "/");
   if (
     (process.platform === "win32" &&
       probeScheduledTaskExists(resolveTaskName(params.env)) === false) ||
-    source?.startsWith("/Library/LaunchDaemons/") ||
-    source?.startsWith("/etc/systemd/") ||
-    source?.startsWith("/usr/lib/systemd/") ||
-    source?.startsWith("/lib/systemd/")
+    isSystemServiceSource(command.sourcePath)
   ) {
     return;
+  }
+  const seal = await service.readDefinitionMutationCapability?.({ env: params.env });
+  if (seal?.kind === "sealed" && !isNamedProfile(params.env)) {
+    return params.warn("Sealed service definition left unchanged; it starts the new release.");
   }
   const managed = resolveManagedGatewayServiceCommand(command)!;
   const entry = resolveServiceEntrypointIndex(managed.programArguments);
@@ -77,6 +83,9 @@ export async function stageReleaseService(params: {
   const runtime = params.runtime && entry > 0 ? params.runtime : undefined;
   if (runtime) {
     programArguments[0] = runtime;
+  } else if (params.preferPatchedNode && !pin.pin && entry > 0) {
+    const previous = programArguments[0]!;
+    programArguments[0] = (await activeManagedNodePatch(previous, params.env)) ?? previous;
   }
   const expectedCommand = { ...managed, programArguments };
   await reconcileGatewayServiceDefinition({

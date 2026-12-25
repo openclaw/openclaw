@@ -1,6 +1,10 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { buildFallbackSlashCommands, replaceSlashCommands } from "../../lib/chat/commands.ts";
 import type { HumanMentionInput } from "../../lib/chat/human-mentions.ts";
-import { refreshSlashCommands } from "../../lib/chat/slash-command-catalog.ts";
+import {
+  invalidateSessionSlashCommands,
+  refreshSlashCommands,
+} from "../../lib/chat/slash-command-catalog.ts";
 import {
   disconnectTextareaOverflowObserver,
   observeTextareaOverflow,
@@ -57,10 +61,21 @@ export function createNewSessionComposerTextarea() {
       if (control.ownsSkillCommands(client, scope)) {
         return;
       }
+      if (
+        client &&
+        (skillCommandClient !== client ||
+          skillCommandAgentId !== scope.agentId.trim() ||
+          skillCommandDraftOwnerKey !== scope.draftOwnerKey)
+      ) {
+        invalidateSessionSlashCommands(client, { agentId: scope.agentId.trim() || undefined });
+      }
       skillCommandClient = client;
       skillCommandAgentId = scope.agentId.trim();
       skillCommandDraftOwnerKey = scope.draftOwnerKey;
       skillCommandProjectId = scope.commandProjectId?.trim() ?? "";
+      if (client) {
+        replaceSlashCommands(buildFallbackSlashCommands());
+      }
       control.emojiMenu.close();
       control.skillMenu.reset();
       control.slashMenu.dispose();
@@ -84,6 +99,7 @@ export function createNewSessionComposerTextarea() {
         client,
         agentId: scope.agentId,
         projectId: scope.commandProjectId,
+        sessionSkillScope: scope.draftOwnerKey,
         shouldApply: () => control.ownsSkillCommands(client, scope),
       });
     },

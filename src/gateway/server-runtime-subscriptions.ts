@@ -42,6 +42,7 @@ import {
   setRpcSourceTerminalProjection,
   type RpcSourceRef,
 } from "../sessions/session-controller.rpc-sources.js";
+import { parseCronRunScopeSuffix } from "../sessions/session-key-utils.js";
 import {
   onSessionIdentityMutation,
   onSessionLifecycleEvent,
@@ -75,7 +76,6 @@ import type { GatewayEventSubscriptionParams } from "./server-runtime-subscripti
 import { createGatewayTerminalTracking } from "./server-runtime-terminal-tracking.js";
 import { createSessionActivitySummaries } from "./session-activity-summaries.js";
 import { broadcastSessionActivitySummary } from "./session-activity-summary-events.js";
-import { defaultSessionCompanionContextReader } from "./session-companion-context.js";
 import { createSessionCompanion } from "./session-companion.js";
 import { createSessionLifecyclePersistenceOwner } from "./session-lifecycle-persistence-owner.js";
 import { createSessionObserverEventSink } from "./session-observer-events.js";
@@ -172,9 +172,7 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
   );
   const sessionCompanion = createSessionCompanion({
     scheduler: params.scheduler,
-    contextReader: defaultSessionCompanionContextReader,
     getConfig: getRuntimeConfig,
-    sessionObserver,
   });
   let sessionBackgroundStop: Promise<void> | undefined;
   const stopSessionBackgroundWork = (): void => {
@@ -407,6 +405,9 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
             lifecycleGeneration === eventLifecycleGeneration)
         ) {
           setRpcSourceTerminalProjection(entry, terminal);
+          if (!terminal) {
+            entry.adapter.sessionLifecycleState = "started";
+          }
           entry.adapter.projectSessionTerminalObservedAt = observedAt;
           if (
             definitiveTerminal &&
@@ -414,6 +415,8 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
             !isAgentLifecycleYieldedWaiting(evt.data)
           ) {
             markChatAbortTerminalOutcome(entry);
+            entry.adapter.suppressErrorNotice =
+              evt.data.suppressErrorNotice === true ? true : undefined;
             if (evt.data.completionSource === "reply-dispatch") {
               entry.adapter.terminalErrorDetail = projectLifecycleChatErrorDetail(evt.data);
             }
@@ -474,6 +477,7 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
           : {};
         const prepareLifecyclePersistence = (sessionKey: string, agentId = sessionAgentId) => {
           const presentation = trackedEntry?.adapter.chatFailurePresentation;
+          const terminalStatus = resolveSessionLifecycleTerminal(evt).status;
           if (
             presentation &&
             definitiveTerminal &&
@@ -491,7 +495,7 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
                 { sessionKey, agentId },
               ),
             ) === trackedEntry &&
-            resolveSessionLifecycleTerminal(evt).status === "failed" &&
+            (terminalStatus === "failed" || terminalStatus === "timeout") &&
             evt.data.suppressErrorNotice !== true &&
             evt.data.errorKind !== "state_contention" &&
             resolvePublicLifecycleErrorNotice(evt.data)?.source !== "policy" &&
@@ -502,6 +506,9 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
             presentation.event = evt;
           }
           const persistence = sessionLifecyclePersistence.observe({
+            queuedCancellation:
+              terminalEntries?.get(evt.runId)?.adapter.sessionLifecycleState ===
+                "cancelled-while-queued" && evt.data.startedAt === undefined,
             sessionKey,
             ...(agentId ? { agentId } : {}),
             event: evt,
@@ -643,6 +650,9 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
   };
 
   const transcriptUnsub = onInternalSessionTranscriptUpdate((evt) => {
+    if (evt.modelPromptProjectionOnly) {
+      return;
+    }
     const releaseRoot = retainGatewayRootWorkAdmissionContinuation();
     const agentHandler = agentEventHandlerLoader.peek();
     const sourcePublication = agentHandler ? createDeferredCore<boolean>() : undefined;
@@ -736,11 +746,27 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
   });
   const unsubscribeProcesses = onBackgroundProcessesChanged((target) => {
     if (!params.signal.aborted) {
+      const { sessionKey: key, agentId } = target;
       params.broadcast("sessions.processes.changed", target, {
-        sessionKeys: [target.sessionKey],
-        agentId: target.agentId,
+        sessionKeys: [key],
+        agentId,
         dropIfSlow: true,
       });
+      const { baseSessionKey, runId } = parseCronRunScopeSuffix(key);
+      if (baseSessionKey && runId) {
+        const unrecorded =
+          agentId !== undefined &&
+          params.getSessionRowProjection?.()?.isConfirmedAbsent({ key, agentId });
+        params.broadcast(
+          "sessions.processes.changed",
+          { ...target, sessionKey: baseSessionKey },
+          {
+            sessionKeys: unrecorded ? [baseSessionKey] : [key, baseSessionKey],
+            agentId,
+            dropIfSlow: true,
+          },
+        );
+      }
       const dispatch = dispatchEventHandler({
         loadHandler: getLifecycleEventHandler,
         event: { ...target, reason: "background-processes", scope: "runtime" },

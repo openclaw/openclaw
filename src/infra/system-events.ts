@@ -5,7 +5,6 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import type { SessionEntryCreationOperation } from "../config/sessions/session-accessor.sqlite-entry-cache.types.js";
 import type { CronJob } from "../cron/types.js";
-import { createSubsystemLogger } from "../logging/subsystem.js";
 import { channelRouteDedupeKey } from "../plugin-sdk/channel-route.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import type { InputProvenance } from "../sessions/input-provenance.js";
@@ -23,6 +22,12 @@ import {
 } from "./exec-request-context.js";
 import { scheduledNoticeBatches, scheduledNoticeStores } from "./scheduled-notice.js";
 import { generateSecureUuid } from "./secure-random.js";
+import {
+  recordSystemEventDeparture,
+  recordSystemEventRefusal,
+  type SystemEventCapacity,
+  type SystemEventDeparture,
+} from "./system-event-capacity.js";
 import {
   getSystemEventStorePath,
   isSystemEventStoreCurrent,
@@ -46,7 +51,6 @@ const AUTOMATION_NOTICE_PROMPT_CHARS = 2000;
 const AUTOMATION_NOTICE_PROMPT_LIMIT_ERROR =
   `Deferred automation notices for this scheduled occurrence exceed the prompt limit of ${AUTOMATION_NOTICE_PROMPT_CHARS} weighted characters. ` +
   'Shorten the notice or use mode "now".';
-const log = createSubsystemLogger("system-events");
 
 export class SystemEventQueueFullError extends Error {
   constructor() {
@@ -58,6 +62,7 @@ export class SystemEventQueueFullError extends Error {
 }
 
 type SessionQueue = {
+  saturation?: SystemEventCapacity;
   queue: SystemEvent[];
   lastContextKey: string | null;
 };
@@ -119,12 +124,19 @@ const turnOwners = resolveGlobalSingleton(
       const removed = entry.queue.filter((event) => owners.has(event));
       entry.queue = entry.queue.filter((event) => !owners.has(event));
       resetQueueState(key, entry);
-      retireSystemEvents(removed);
+      retireSystemEvents(removed, entry);
     }
   },
 );
 
-function retireSystemEvents(events: readonly SystemEvent[]): void {
+function retireSystemEvents(
+  events: readonly SystemEvent[],
+  entry?: SessionQueue,
+  reason: SystemEventDeparture = "retired",
+): void {
+  if (entry?.saturation) {
+    recordSystemEventDeparture(entry.saturation, events, wakeEvents, reason);
+  }
   for (const event of events) {
     settleSystemEventReceipt(event, false);
     const owner = turnOwners.get(event);
@@ -135,7 +147,11 @@ function retireSystemEvents(events: readonly SystemEvent[]): void {
 }
 
 function clearSystemEventQueues(value: Map<string, SessionQueue>) {
-  const removed = [...value.values()].flatMap((entry) => entry.queue.splice(0));
+  const removed = [...value.values()].flatMap((entry) => {
+    const events = entry.queue.splice(0);
+    recordSystemEventDeparture(entry.saturation, events, wakeEvents, "cancelled");
+    return events;
+  });
   value.clear();
   retireSystemEvents(removed);
 }
@@ -158,7 +174,7 @@ registerSystemEventStoreOwner(SYSTEM_EVENT_QUEUES_KEY, () => {
     }
     entry.queue = retained;
     resetQueueState(key, entry);
-    retireSystemEvents(removed);
+    retireSystemEvents(removed, entry);
     recordSystemEventStoreReplaced();
   }
 });
@@ -188,14 +204,6 @@ function normalizeContextKey(key?: string | null): string | null {
   return normalizeOptionalLowercaseString(key) ?? null;
 }
 
-function capacitySource(contextKey?: string | null): string {
-  return (
-    contextKey?.match(
-      /^(slack:(?:channel|interaction|member|message|pin|presence-active|reaction)|cron|exec|session-notify|session-state):/,
-    )?.[1] ?? "unknown"
-  );
-}
-
 function getSessionQueue(sessionKey: string): SessionQueue | undefined {
   const key = requireSessionKey(sessionKey);
   const entry = queues.get(key);
@@ -206,7 +214,7 @@ function getSessionQueue(sessionKey: string): SessionQueue | undefined {
     if (cancelled.length > 0) {
       entry.queue = entry.queue.filter((event) => !cancelled.includes(event));
       resetQueueState(key, entry);
-      retireSystemEvents(cancelled);
+      retireSystemEvents(cancelled, entry, "cancelled");
     }
   }
   return queues.get(key);
@@ -258,6 +266,13 @@ export function enqueueRequiredSystemEventEntry(
   return event ? cloneSystemEvent(event) : null;
 }
 
+function rejectDuplicate(trace: SystemEventCapacity["wake"]): null {
+  if (trace) {
+    trace.duplicate++;
+  }
+  return null;
+}
+
 function enqueueOwnedSystemEventEntry(
   text: string,
   options: SystemEventOptions,
@@ -288,6 +303,9 @@ function enqueueOwnedSystemEventEntry(
   if (!cleaned) {
     return null;
   }
+  const wake = receiptOptions?.wake === true;
+  const pool = wake ? "wake" : "passive";
+  const trace = entry.saturation?.[pool];
   const identity = options.dedupeText?.trim() || cleaned;
   const sameIdentity = (event: SystemEvent) =>
     (systemEventIdentities.get(event) ?? event.text) === identity;
@@ -295,7 +313,7 @@ function enqueueOwnedSystemEventEntry(
     receiptOptions?.occurrenceId &&
     entry.queue.some((event) => event.id === receiptOptions.occurrenceId)
   ) {
-    return null;
+    return rejectDuplicate(trace);
   }
   const normalizedContextKey = normalizeContextKey(options.contextKey);
   const normalizedDeliveryContext = normalizeDeliveryContext(options.deliveryContext);
@@ -308,7 +326,7 @@ function enqueueOwnedSystemEventEntry(
     }
     const matching = entry.queue.filter(matches);
     if (matching.length === 1 && matching[0] && sameIdentity(matching[0])) {
-      return null;
+      return rejectDuplicate(trace);
     }
   } else if (receiptOptions?.allowDuplicate !== true) {
     const duplicate = (event: SystemEvent | undefined) =>
@@ -319,26 +337,25 @@ function enqueueOwnedSystemEventEntry(
     if (
       normalizedContextKey === null ? duplicate(entry.queue.at(-1)) : entry.queue.some(duplicate)
     ) {
-      return null;
+      return rejectDuplicate(trace);
     }
   }
-  const wake = receiptOptions?.wake === true;
   const pooled = entry.queue.filter((event) => wakeEvents.has(event) === wake);
-  if (pooled.length >= MAX_EVENTS && !(options.replace && entry.queue.some(matches))) {
+  if (pooled.length >= MAX_EVENTS && !(options.replace && pooled.some(matches))) {
     if (receiptOptions?.deferWhenFull) {
       return null;
     }
     const error = new SystemEventQueueFullError();
-    const queuedSources: Record<string, number> = {};
-    for (const event of pooled) {
-      const source = capacitySource(event.contextKey);
-      queuedSources[source] = (queuedSources[source] ?? 0) + 1;
-    }
-    log.warn(error.message, {
+    recordSystemEventRefusal((entry.saturation ??= {}), pool, pooled, {
+      message: error.message,
+      occurrenceId: receiptOptions?.occurrenceId,
       sessionKey: key,
-      pool: wake ? "wake" : "passive",
-      refusedSource: capacitySource(normalizedContextKey),
-      queuedSources,
+      contextKey: normalizedContextKey,
+      deliveryKey: normalizedDeliveryContext
+        ? channelRouteDedupeKey(normalizedDeliveryContext)
+        : undefined,
+      replace: options.replace === true,
+      limit: MAX_EVENTS,
     });
     if (receiptOptions?.throwOnFull) {
       throw error;
@@ -371,7 +388,11 @@ function enqueueOwnedSystemEventEntry(
     systemEventIdentities.set(event, identity);
   }
   entry.queue.push(event);
-  retireSystemEvents(replaced);
+  if (trace) {
+    trace.accepted++;
+    trace.pending++;
+  }
+  retireSystemEvents(replaced, entry, "replaced");
   return event;
 }
 
@@ -440,7 +461,9 @@ export function claimSystemEventTurn(
       adopt(current);
     },
     settleStarted: () => adopt(currentEvents()),
-    cancel: () => consumeSelectedSystemEventEntries(key, currentEvents()).length > 0,
+    cancel: () =>
+      consumeSelectedSystemEventEntriesCore(key, currentEvents(), undefined, "cancelled").length >
+      0,
     release() {
       const current = currentEvents();
       for (const event of current) {
@@ -534,7 +557,7 @@ export function withdrawAutomationSystemEvents(field: "durableKey" | "receiverKe
   for (const [sessionKey, { queue }] of queues) {
     const notices = queue.filter((event) => turnOwners.get(event)?.automation?.[field] === key);
     if (notices.length) {
-      consumeSelectedSystemEventEntries(sessionKey, notices);
+      consumeSelectedSystemEventEntriesCore(sessionKey, notices, undefined, "cancelled");
     }
   }
 }
@@ -746,7 +769,7 @@ function drainSystemEventsWith<T>(sessionKey: string, project: (event: SystemEve
   const removed = entry.queue.splice(0);
   entry.lastContextKey = null;
   queues.delete(key);
-  retireSystemEvents(removed);
+  retireSystemEvents(removed, entry, "drained");
   return removed.map(project);
 }
 
@@ -787,21 +810,21 @@ export function consumeSelectedSystemEventEntries(
   consumedEntries: readonly SystemEvent[],
   options?: { deferredEventIds?: readonly string[] },
 ): SystemEvent[] {
-  return consumeSelectedSystemEventEntriesCore(sessionKey, consumedEntries, options, false);
+  return consumeSelectedSystemEventEntriesCore(sessionKey, consumedEntries, options, "retired");
 }
 
 export function adoptSelectedSystemEventEntries(
   sessionKey: string,
   consumedEntries: readonly SystemEvent[],
 ): SystemEvent[] {
-  return consumeSelectedSystemEventEntriesCore(sessionKey, consumedEntries, undefined, true);
+  return consumeSelectedSystemEventEntriesCore(sessionKey, consumedEntries, undefined, "adopted");
 }
 
 function consumeSelectedSystemEventEntriesCore(
   sessionKey: string,
   consumedEntries: readonly SystemEvent[],
   options: { deferredEventIds?: readonly string[] } | undefined,
-  adopted: boolean,
+  reason: "adopted" | "retired" | "cancelled",
 ): SystemEvent[] {
   const key = requireSessionKey(sessionKey);
   const entry = getSessionQueue(key);
@@ -818,7 +841,7 @@ function consumeSelectedSystemEventEntriesCore(
     }
     const event = entry.queue[index];
     if (event) {
-      if (adopted) {
+      if (reason === "adopted") {
         settleSystemEventReceipt(event, true);
       }
       if (!event.id || !deferredIds.has(event.id)) {
@@ -829,7 +852,7 @@ function consumeSelectedSystemEventEntriesCore(
     }
   }
   resetQueueState(key, entry);
-  retireSystemEvents(retired);
+  retireSystemEvents(retired, entry, reason);
   return selected;
 }
 

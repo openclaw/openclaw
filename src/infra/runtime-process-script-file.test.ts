@@ -6,6 +6,7 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, expect, it, vi } from "vitest";
 import { createRuntimeProcessScriptFile } from "../../runtime-process-scripts.generated.mjs";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { restoreMocksAndGlobals } from "../test-utils/mock-cleanup.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import { prepareRuntimeProcessScriptInvocation } from "./runtime-process-url.js";
 
@@ -18,10 +19,7 @@ const runScript = (url: URL, flag = "", input?: string) =>
     env: {},
     input,
   });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+afterEach(restoreMocksAndGlobals);
 
 it("runs and removes retained programs without source neighbors", async () => {
   const root = directories.make("runtime-script-bootstrap-");

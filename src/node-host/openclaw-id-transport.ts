@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import type { Connection } from "../../crates/openclaw-iroh-node/index.js";
 import {
   formatUnixGatewayUrl,
   isValidUnixGatewaySocketPath,
@@ -39,7 +40,13 @@ import {
   NodeDiscoveryError,
   OpenClawIdNodeRemovedError,
 } from "./openclaw-id-discovery.js";
-import type { NodeHostOpenClawIdTarget } from "./openclaw-id-target.js";
+import {
+  sameNodeHostOpenClawIdScope,
+  type NodeHostOpenClawIdTarget,
+} from "./openclaw-id-target.js";
+import { admitNodeV2 } from "./openclaw-id-v2-channel.js";
+import { refreshNodeV2Route } from "./openclaw-id-v2-enrollment.js";
+import { loadNodeV2Identity } from "./openclaw-id-v2-identity.js";
 
 export async function loadNodeTunnelKey(stateDir = resolveStateDir()): Promise<Buffer> {
   return (await loadOrCreateEndpointKey(path.join(stateDir, "node-openclaw-id", "endpoint.key")))
@@ -70,11 +77,15 @@ export async function startNodeTunnelTransport(options: {
     throw new Error("Labs OpenClaw ID node transport currently requires Unix sockets");
   }
   const binding = loadIrohBinding();
-  const key = await loadNodeTunnelKey(options.stateDir);
-  const signer = await ed25519SignerFromSeed(key).catch((error: unknown) => {
-    key.fill(0);
-    throw error;
-  });
+  const identity =
+    options.target.v === 2 ? await loadNodeV2Identity(options.target, options.stateDir) : undefined;
+  const key = identity ? await identity.endpointKey() : await loadNodeTunnelKey(options.stateDir);
+  const signer = identity
+    ? undefined
+    : await ed25519SignerFromSeed(key).catch((error: unknown) => {
+        key.fill(0);
+        throw error;
+      });
   const endpoint = await binding
     .bind({
       secretKey: key,
@@ -83,6 +94,10 @@ export async function startNodeTunnelTransport(options: {
       keepAliveMs: CLIENT_KEEP_ALIVE_MS,
     })
     .finally(() => key.fill(0));
+  if (identity && identity.peerKey !== `iroh:${endpoint.id()}`) {
+    await endpoint.close();
+    throw new Error("Unexpected OpenClaw ID node endpoint; re-join this node");
+  }
   let refresh = Promise.resolve();
   let persistenceFailure: Error | undefined;
   let lastRefusal: string | undefined;
@@ -95,6 +110,37 @@ export async function startNodeTunnelTransport(options: {
           throw persistenceFailure;
         }
         const target = await options.readTarget();
+        if (!sameNodeHostOpenClawIdScope(options.target, target)) {
+          throw new Error("OpenClaw ID node target changed; restart the node host");
+        }
+        const persist = async (next: NodeHostOpenClawIdTarget) => {
+          try {
+            await options.persistTarget(next, target);
+          } catch (error) {
+            persistenceFailure = new Error(
+              "Cannot save OpenClaw ID authority; repair node state and restart before reconnecting",
+              { cause: error },
+            );
+            options.onTerminal(persistenceFailure);
+            throw persistenceFailure;
+          }
+        };
+        if (target.v === 2 && identity) {
+          const verified = await refreshNodeV2Route(target, signal);
+          signal.throwIfAborted();
+          const next = { ...target, route: verified.route.checkpoint };
+          await persist(next);
+          signal.throwIfAborted();
+          return {
+            serverKey: verified.route.serverKey,
+            relayUrl: target.relayUrl,
+            admit: (conn: Connection, channelSignal: AbortSignal) =>
+              admitNodeV2(conn, channelSignal, identity, next, verified),
+          };
+        }
+        if (target.v === 2 || !signer) {
+          throw new Error("OpenClaw ID node target version changed");
+        }
         const raw = await nodeDiscoveryCall({
           origin: target.discoveryUrl,
           signer,
@@ -111,16 +157,7 @@ export async function startNodeTunnelTransport(options: {
           peerKey: `iroh:${endpoint.id()}`,
         });
         signal.throwIfAborted();
-        try {
-          await options.persistTarget(assessed.target, target);
-        } catch (error) {
-          persistenceFailure = new Error(
-            "Cannot save OpenClaw ID authority; repair node state and restart before reconnecting",
-            { cause: error },
-          );
-          options.onTerminal(persistenceFailure);
-          throw persistenceFailure;
-        }
+        await persist(assessed.target);
         if (assessed.error) {
           throw assessed.error;
         }

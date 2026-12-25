@@ -7,6 +7,7 @@ import type {
   ToolsSchema,
   ToolPolicySchema,
 } from "./zod-schema.agent-runtime.js";
+type SchemaAgentToolsConfig = NonNullable<z.input<typeof AgentEntrySchema>["tools"]>;
 type SchemaToolsConfig = NonNullable<z.input<typeof ToolsSchema>>;
 type ParsedToolsConfig = NonNullable<z.output<typeof ToolsSchema>>;
 type SchemaMediaConfig = NonNullable<SchemaToolsConfig["media"]>;
@@ -90,18 +91,20 @@ export function parseToolsBySenderTypedKey(
 
 export type GroupToolPolicyBySenderConfig = Record<string, GroupToolPolicyConfig>;
 
-export type ExecToolConfig = Omit<NonNullable<SchemaToolsConfig["exec"]>, "safeBinProfiles"> & {
+type WithExecProfiles<T> = Omit<NonNullable<T>, "safeBinProfiles"> & {
   safeBinProfiles?: Record<string, SafeBinProfileFixture>;
 };
+
+export type ExecToolConfig = WithExecProfiles<SchemaToolsConfig["exec"]>;
 
 export type GitHubToolIdentityConfig = NonNullable<SchemaToolsConfig["github"]>;
 
 export type AgentToolsConfig = Omit<
-  NonNullable<z.input<typeof AgentEntrySchema>["tools"]>,
+  SchemaAgentToolsConfig,
   "toolsBySender" | "exec" | "elevated"
 > & {
   toolsBySender?: GroupToolPolicyBySenderConfig;
-  exec?: ExecToolConfig;
+  exec?: WithExecProfiles<SchemaAgentToolsConfig["exec"]>;
   elevated?: {
     enabled?: boolean;
     allowFrom?: AgentElevatedAllowFromConfig;

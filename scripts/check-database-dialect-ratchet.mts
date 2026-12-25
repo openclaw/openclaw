@@ -8,6 +8,8 @@ import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import {
   compareRatchetCounts,
   parseRatchetArgs,
+  reportRatchetWarnings,
+  reportsMainRatchets,
   reportRatchetFailures,
   resolveRatchetBase,
 } from "./lib/shrink-ratchet.mts";
@@ -93,6 +95,9 @@ export function main(root = process.cwd(), argv = process.argv.slice(2)) {
     );
     for (const match of primitiveOwners) {
       console.log(match);
+    }
+    if (failures.length && reportsMainRatchets(args)) {
+      reportRatchetWarnings("scripts/check-database-dialect-ratchet.mts", failures);
     }
     if (
       reportRatchetFailures(

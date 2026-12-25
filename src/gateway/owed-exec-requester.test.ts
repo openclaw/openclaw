@@ -1,7 +1,8 @@
-import "../test-utils/prepare-compiled-subprocesses.js";
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
+import "../test-utils/prepare-compiled-subprocesses.js";
+import { captureExecRequestCancellation } from "../agents/bash-process-control.js";
 import { prepareAdoptedDurableProcessNotification } from "../agents/bash-process-durable-notify.js";
 import { addSession } from "../agents/bash-process-registry.js";
 import { createProcessSessionFixture } from "../agents/bash-process-registry.test-helpers.js";
@@ -9,8 +10,8 @@ import * as execNotify from "../agents/bash-tools.exec-notify.js";
 import type { ParticipationCeiling } from "../agents/participation-ceiling.js";
 import { seedSubagentRunForReadTest } from "../agents/subagents/registry/subagent-registry.test-helpers.js";
 import { admitReplyTurn } from "../auto-reply/reply/reply-turn-admission.js";
-import * as sessionEventBatch from "../auto-reply/reply/session-event-batch.js";
 import { buildSessionEventContext } from "../auto-reply/reply/session-event-context.js";
+import * as handoff from "../auto-reply/reply/session-event-handoff.js";
 import { readSessionEventTargetOperatorAuthority } from "../auto-reply/reply/session-event-target.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
@@ -19,22 +20,34 @@ import {
   replaceSessionEntry,
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
+import { stageSessionPendingInput } from "../config/sessions/session-accessor.pending-inputs.js";
 import { isIndexedSessionEntry } from "../config/sessions/session-entry-codec.js";
-import { listSessionPendingInputs } from "../config/sessions/session-pending-input-history.js";
+import * as pendingInputs from "../config/sessions/session-pending-input-history.js";
 import {
   addSessionMember,
   setSessionMemberAccess,
 } from "../config/sessions/session-sharing-store.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { rotateAgentEventLifecycleGeneration } from "../infra/agent-events.js";
+import { readExecRequestOwners } from "../infra/exec-request-context.js";
+import * as bootLifecycle from "../infra/gateway-boot-lifecycle.js";
+import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
+import { SqliteWorkerError } from "../infra/sqlite-worker-error.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
+import * as gatewayWork from "../process/gateway-work-admission.js";
 import { chatRef } from "../sessions/chat-ref.js";
-import { owe } from "../sessions/owed.js";
+import { owe, withhold } from "../sessions/owed.js";
+import { buildPersistedUserTurnMessage } from "../sessions/user-turn-transcript.message.js";
+import * as wakeOwner from "../sessions/wake.js";
+import { createAgentDatabaseStartupObservation } from "../state/agent-database-startup-observation.js";
 import { ensureCanonicalGatewayOwnerProfile } from "../state/user-profile-writes.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { captureGatewayAuthPolicy } from "./auth-policy.js";
 import { decideChannelOwnerPrincipal, readCommandSenderAdmission } from "./operator-admission.js";
+import { OperatorRefusalError } from "./operator-refusal.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import {
   captureChannelOperatorRunAuthority,
   prepareGatewayOperatorRunAuthority,
@@ -50,7 +63,9 @@ import {
   type RecoveryFixture,
 } from "./operator-run-recovery.test-support.js";
 import { continueSessionQueuedInputs } from "./queued-chat-inputs.js";
+import * as inProcess from "./server-in-process-dispatch.js";
 import { createOperatorClient } from "./server-plugin-in-process-dispatch.test-support.js";
+import { resumeMarkedSessions } from "./session-restart-resume.js";
 
 const owner = { channelId: "discord", accountId: "default", senderId: "111" };
 const ownerConfig = { commands: { ownerAllowFrom: ["discord:111"] } };
@@ -85,6 +100,20 @@ const woken = (
   return { profileId: authority.profileId, owner: answers.size === 1 ? owners.exec : owners };
 };
 
+/** Runs the real wake owner, but stops each turn before a model would run. */
+async function wakesDuring(run: () => Promise<unknown>) {
+  using turns = vi.spyOn(handoff, "enqueueSessionEventForHost").mockImplementation(() => ({
+    id: "stopped-turn",
+    cancel: () => false,
+    accepted: Promise.resolve({ ok: true }),
+    settled: Promise.resolve({ status: "cancelled", executionStarted: false, delivered: false }),
+  }));
+  using waiting = vi.spyOn(wakeOwner, "wakeForOwed");
+  await run();
+  await Promise.all(waiting.mock.results.map(({ value }) => value.settled));
+  return turns.mock.calls.map(([text, options]) => ({ text, target: options.expectedTarget }));
+}
+
 async function exitAfterRestart(
   exec: RecoveryFixture,
   operatorSource?: QueuedOperatorRecoverySource,
@@ -103,36 +132,28 @@ async function exitAfterRestart(
   });
   await prepareAdoptedDurableProcessNotification(process);
   addSession(process);
-  using enqueue = vi
-    .spyOn(sessionEventBatch, "enqueueBatchedSessionEventForHost")
-    .mockReturnValue({ cancel: () => false, settled: new Promise(() => {}) } as never);
-  await withPluginRuntimeGatewayContextResolver(exec.context.resolveGatewayContext, () =>
-    execNotify.maybeNotifyOnExit(process, "completed", false),
+  const wakes = await wakesDuring(() =>
+    withPluginRuntimeGatewayContextResolver(exec.context.resolveGatewayContext, () =>
+      execNotify.maybeNotifyOnExit(process, "completed", false),
+    ),
   );
-  return enqueue.mock.calls.map(([, options]) => woken(options.expectedTarget));
+  return wakes.map(({ target }) => woken(target));
 }
 
 describe("restored process exit after a restart", () => {
   it("keeps the original read-scoped invitation for adopted and queued child completions", () =>
     withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
       const config: OpenClawConfig = {
-        gateway: {
-          roles: {
-            default: "invited",
-            definitions: {
-              invited: {
-                agents: ["main"],
-                sandbox: "required",
-                scopes: ["operator.sessions.read"],
-                sessions: {
-                  others: "invited",
-                  maxInvitedAccess: "send",
-                  invitedTools: ["read", "exec"],
-                },
-              },
-            },
+        gateway: gatewayWithRole("invited", {
+          agents: ["main"],
+          sandbox: "required",
+          scopes: ["operator.sessions.read"],
+          sessions: {
+            others: "invited",
+            maxInvitedAccess: "send",
+            invitedTools: ["read", "exec"],
           },
-        },
+        }),
       };
       setRuntimeConfigSnapshot(config);
       const requester = ensureProfileForEmail("invited-exec@example.test");
@@ -220,43 +241,39 @@ describe("restored process exit after a restart", () => {
         cleanup: "keep",
         pauseReason: "sessions_yield",
       });
-      await exitAfterRestart({ ...exec, target: child }, source, "launch-A");
-      let admittedCompletion: ReturnType<typeof admitReplyTurn> | undefined;
-      using wake = vi
-        .spyOn(execNotify, "wakeOwedExec")
-        .mockImplementation(async (_owed, options) => {
-          const completionTarget = options?.expectedTarget;
-          if (!completionTarget) {
-            throw new Error("Missing recovered completion target");
-          }
-          admittedCompletion = admitReplyTurn({
-            ...child,
-            operatorAuthority: readSessionEventTargetOperatorAuthority(completionTarget),
-            kind: "queued_followup",
-            resetTriggered: false,
-            resolveGatewayContext: exec.context.resolveGatewayContext,
-          });
-          await admittedCompletion.then(
-            (admission) => {
-              if (admission.status === "owned") {
-                admission.operation.complete();
-              }
-            },
-            () => {},
-          );
-        });
+      await owe({
+        id: "exec:child-exit",
+        to: chatRef(child),
+        kind: "exec",
+        text: "Exec completed (child-exit, code 0)",
+        originFacts: { operatorSource: source, sourceRunId: "launch-A" },
+      });
+      using turns = vi.spyOn(wakeOwner, "wakeForOwed").mockReturnValue({
+        withdraw: () => false,
+        settled: new Promise(() => {}),
+      });
       await continueSessionQueuedInputs(exec.context, child, {
         signal: new AbortController().signal,
         assertCurrent() {},
       });
-      expect(wake).toHaveBeenCalledTimes(1);
-      expect(wake.mock.calls[0]?.[0].originFacts).toHaveProperty("sourceRunId", "launch-A");
-      await wake.mock.results[0]?.value;
-      expect((await admittedCompletion)?.status).toBe("owned");
-      const wakeTarget = wake.mock.calls[0]?.[1]?.expectedTarget;
-      expect(
-        wakeTarget && readSessionEventTargetOperatorAuthority(wakeTarget)?.participationCeiling,
-      ).toEqual(ceiling);
+      expect(turns).toHaveBeenCalledTimes(1);
+      const saved = turns.mock.calls[0]![0];
+      expect(saved.owed.originFacts).toHaveProperty("sourceRunId", "launch-A");
+      const childAdmission = await saved.admit();
+      const childAuthority = readSessionEventTargetOperatorAuthority(childAdmission.target);
+      expect(childAuthority?.participationCeiling).toEqual(ceiling);
+      const admittedCompletion = await admitReplyTurn({
+        ...child,
+        operatorAuthority: childAuthority,
+        kind: "queued_followup",
+        resetTriggered: false,
+        resolveGatewayContext: exec.context.resolveGatewayContext,
+      });
+      expect(admittedCompletion.status).toBe("owned");
+      if (admittedCompletion.status === "owned") {
+        admittedCompletion.operation.complete();
+      }
+      childAdmission.release?.();
       const unrelated = {
         ...child,
         sessionKey: "agent:main:unrelated-exec",
@@ -286,19 +303,12 @@ describe("restored process exit after a restart", () => {
   it("admits recovered exec work only in a target allowed by the requester's sandbox policy", () =>
     withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
       const config: OpenClawConfig = {
-        gateway: {
-          roles: {
-            default: "writer",
-            definitions: {
-              writer: {
-                scopes: ["operator.write"],
-                agents: "*",
-                sessions: { others: "none" },
-                sandbox: "required",
-              },
-            },
-          },
-        },
+        gateway: gatewayWithRole("writer", {
+          scopes: ["operator.write"],
+          agents: "*",
+          sessions: { others: "none" },
+          sandbox: "required",
+        }),
       };
       setRuntimeConfigSnapshot(config);
       const requester = ensureProfileForEmail("sandbox-exec@example.test");
@@ -330,10 +340,9 @@ describe("restored process exit after a restart", () => {
       for (const source of [undefined, { kind: "unavailable", reason: "decode-failed" } as const]) {
         expect(await exitAfterRestart(exec, source)).toEqual([]);
       }
-      expect((await listSessionPendingInputs(exec.target)).items.map((row) => row.state)).toEqual([
-        "cancelled",
-        "cancelled",
-      ]);
+      expect(
+        (await pendingInputs.listSessionPendingInputs(exec.target)).items.map((row) => row.state),
+      ).toEqual(["cancelled", "cancelled"]);
       const reports = (await loadTranscriptEvents(exec.target))
         .filter(isIndexedSessionEntry)
         .filter((event) => event.type === "custom_message");
@@ -374,7 +383,7 @@ describe("restored process exit after a restart", () => {
       expect(await exitAfterRestart(exec, source)).toEqual([
         { profileId: requester.id, owner: cell.owner },
       ]);
-      const [row] = (await listSessionPendingInputs(exec.target)).items;
+      const [row] = (await pendingInputs.listSessionPendingInputs(exec.target)).items;
       expect(row?.message).toMatchObject({ originFacts: { operatorSource: source } });
     }),
   );
@@ -389,7 +398,7 @@ describe("restored process exit after a restart", () => {
       });
       const source = captureQueuedOperatorRecoverySource(exec.sourceAuthority);
       expect(await exitAfterRestart(exec, source)).toEqual([]);
-      const [row] = (await listSessionPendingInputs(exec.target)).items;
+      const [row] = (await pendingInputs.listSessionPendingInputs(exec.target)).items;
       expect(row && { state: row.state, endCause: row.endCause }).toEqual({
         state: "cancelled",
         endCause: "revoked",
@@ -418,25 +427,390 @@ describe("configured channel owner's saved work after a restart", () => {
         ...(operatorSource ? { originFacts: { operatorSource } } : {}),
       });
     const replay = async () => {
-      using wake = vi.spyOn(execNotify, "wakeOwedExec").mockResolvedValue();
-      await continueSessionQueuedInputs(exec.context, exec.target, {
-        signal: new AbortController().signal,
-        assertCurrent: () => {},
-      });
-      return wake.mock.calls.map(([owed, options]) => [owed.id, woken(options?.expectedTarget)]);
+      const wakes = await wakesDuring(() => scan(exec));
+      return wakes.map(({ text, target }) => [text, woken(target)]);
     };
     return { exec, source, oweExec, replay };
   }
+
+  const scan = (exec: RecoveryFixture, context = exec.context, signal?: AbortSignal) =>
+    continueSessionQueuedInputs(context, exec.target, {
+      signal: signal ?? new AbortController().signal,
+      assertCurrent() {},
+    });
+  const text = (id: string) => `Exec completed (${id}, code 0)`;
+  const expectedOwner = { profileId: GATEWAY_OWNER_PROFILE_ID, owner: true };
+
+  it("checks permission again when a wake is retried", () =>
+    withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+      const { exec, source, oweExec } = await ownerFixture(stateDir);
+      await oweExec("exec:first", source);
+      using turns = vi.spyOn(handoff, "enqueueSessionEventForHost").mockImplementation(() => {
+        exec.setConfig({ commands: { ownerAllowFrom: ["discord:999"] } });
+        throw new Error("the first wake could not start");
+      });
+      using waiting = vi.spyOn(wakeOwner, "wakeForOwed");
+      await scan(exec);
+      expect(await waiting.mock.results[0]?.value.settled).toBe(false);
+      expect(turns).toHaveBeenCalledTimes(1);
+      const [row] = (await pendingInputs.listSessionPendingInputs(exec.target)).items;
+      expect(row).toMatchObject({ state: "cancelled", endCause: "revoked" });
+    }));
+
+  it("delivers saved exits together, in order, skipping withdrawals", () =>
+    withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+      const { exec, source, oweExec } = await ownerFixture(stateDir);
+      for (const id of ["exec:first", "exec:retry", "exec:withdrawn", "exec:last"]) {
+        await oweExec(id, source);
+      }
+      using admit = vi
+        .spyOn(execNotify, "captureOwedRequesterTarget")
+        .mockRejectedValueOnce(new GatewayOperatorAccessUnavailableError());
+      const wakes = await wakesDuring(async () => {
+        await scan(exec);
+        await withhold(
+          { id: "exec:withdrawn", to: chatRef(exec.target), kind: "exec", text: "" },
+          "user-stop",
+        );
+      });
+      expect(admit).toHaveBeenCalledTimes(2);
+      expect(wakes.map((wake) => woken(wake.target))).toEqual([expectedOwner]);
+      expect(wakes[0]?.text.split("\n")).toEqual(
+        ["exec:first", "exec:retry", "exec:last"].map(text),
+      );
+    }));
+
+  async function prepareSavedInputs(stateDir: string, inputs: string[]) {
+    const { exec, source, oweExec } = await ownerFixture(stateDir);
+    const id = exec.sourceAuthority.profileId;
+    const stored = [];
+    for (const input of inputs) {
+      if (input.startsWith("exec:")) {
+        await oweExec(input, source);
+        continue;
+      }
+      const automation = input.startsWith("automation:");
+      stored.push(
+        await stageSessionPendingInput(exec.target, {
+          runId: input,
+          ...(automation
+            ? {
+                scriptWakeOrigin: {
+                  kind: "script-wake" as const,
+                  jobId: input,
+                  jobRevision: "one",
+                  policy: "{}",
+                },
+              }
+            : { recoverySource: captureQueuedOperatorRecoverySource(exec.sourceAuthority) }),
+          message: buildPersistedUserTurnMessage({
+            text: `Text of ${input}`,
+            idempotencyKey: input,
+            ...(automation
+              ? { provenance: { kind: "internal_system" as const, sourceTool: "cron" } }
+              : { sender: { id, identity: { type: "profile" as const, id } } }),
+          }),
+          assertCurrent() {},
+          trackCompletion: false,
+        }),
+      );
+    }
+    const retained = await pendingInputs.captureSessionQueuedInputsForRestart(exec.target, [
+      exec.target,
+    ]);
+    retained.preserve();
+    rotateAgentEventLifecycleGeneration();
+    for (const input of stored) {
+      expect(input).toBeDefined();
+      input?.finish("interrupted", "failed");
+      await input?.settled?.();
+    }
+    return exec;
+  }
+  const prepareSavedFollowup = (stateDir: string, laterResults: string[] = []) =>
+    prepareSavedInputs(stateDir, ["exec:first", "exec:second", "saved-followup", ...laterResults]);
+
+  it.each(["ready", "refused", "unavailable"] as const)(
+    "sends a person's saved message without waiting when the command result is %s",
+    (result) =>
+      withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+        const exec = await prepareSavedFollowup(stateDir);
+        using requester = vi.spyOn(execNotify, "captureOwedRequesterTarget");
+        if (result !== "ready") {
+          requester.mockRejectedValueOnce(
+            result === "refused"
+              ? new OperatorRefusalError("sign-in-ended")
+              : new GatewayOperatorAccessUnavailableError(),
+          );
+        }
+        const order: string[] = [];
+        using send = vi
+          .spyOn(inProcess, "dispatchGatewayRequestInProcess")
+          .mockImplementation(async () => {
+            order.push(`message after ${requester.mock.calls.length} results`);
+          });
+        const wakes = await wakesDuring(() => scan(exec));
+        expect(send).toHaveBeenCalledOnce();
+        expect(send.mock.calls[0]?.[0]).toBe("chat.send");
+        expect(order).toEqual(["message after 0 results"]);
+        // Only the refused result ends; the others share the next turn.
+        expect(wakes).toHaveLength(1);
+        expect(wakes[0]?.text.split("\n")).toHaveLength(result === "refused" ? 1 : 2);
+      }),
+  );
+
+  it("keeps people and automation follow-ups in their saved order ahead of waiting results", () =>
+    withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+      const saved = [
+        "person:one",
+        "automation:one",
+        "person:two",
+        "automation:two",
+        "person:three",
+      ];
+      const exec = await prepareSavedInputs(stateDir, ["exec:first", "exec:second", ...saved]);
+      const order: string[] = [];
+      const readJob = vi.fn(async (id: string) => {
+        order.push(id);
+        return undefined;
+      });
+      using send = vi
+        .spyOn(inProcess, "dispatchGatewayRequestInProcess")
+        .mockImplementation(async (_method, params) => {
+          order.push((params as { idempotencyKey: string }).idempotencyKey);
+        });
+      const wakes = await wakesDuring(async () => {
+        await scan(exec, { ...exec.context, cron: { ...exec.context.cron, readJob } });
+        expect(order).toEqual(saved);
+      });
+      expect(send).toHaveBeenCalledTimes(3);
+      expect(wakes.map((wake) => wake.text)).toEqual([
+        `${text("exec:first")}\n${text("exec:second")}`,
+      ]);
+    }));
+
+  it("retries an automation follow-up by itself while a command result waits", ({ signal }) =>
+    withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+      const exec = await prepareSavedInputs(stateDir, [
+        "exec:first",
+        "automation:one",
+        "person:one",
+      ]);
+      const readJob = vi
+        .fn()
+        .mockRejectedValueOnce(new SqliteWorkerError("job store unavailable", "unavailable"))
+        .mockResolvedValue(undefined);
+      using send = vi
+        .spyOn(inProcess, "dispatchGatewayRequestInProcess")
+        .mockResolvedValue(undefined);
+      const wakes = await wakesDuring(async () => {
+        await resumeMarkedSessions({
+          context: {
+            ...exec.context,
+            cron: { ...exec.context.cron, readJob },
+            agentDatabaseStartup: createAgentDatabaseStartupObservation(new Map(), signal),
+          },
+          signal,
+          log: exec.context.logGateway,
+        });
+        // Nobody writes to the chat: startup has to come back by itself.
+        await vi.waitFor(() => expect(send).toHaveBeenCalledOnce(), { timeout: 10_000 });
+      });
+      expect(readJob).toHaveBeenCalledTimes(2);
+      expect(wakes.map((wake) => wake.text)).toEqual([text("exec:first")]);
+    }));
+
+  it("finds results again after another restart, though startup already finished", ({ signal }) =>
+    withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+      const { exec, source, oweExec } = await ownerFixture(stateDir);
+      await oweExec("exec:first", source);
+      using recovered = vi
+        .spyOn(bootLifecycle, "completeGatewayAgentRestartRecovery")
+        .mockResolvedValue();
+      const restart = async () => {
+        rotateAgentEventLifecycleGeneration();
+        const startup = createAgentDatabaseStartupObservation(new Map(), signal);
+        await resumeMarkedSessions({
+          context: {
+            ...exec.context,
+            agentDatabaseStartup: startup,
+            restartResumeWindows: { main: [{ startedAt: 100, endedAt: 200 }] },
+          },
+          signal,
+          log: exec.context.logGateway,
+        });
+        expect(startup.hasPendingAgents).toBe(false);
+      };
+      {
+        // The process dies before the wake owner starts a turn.
+        using lost = vi.spyOn(wakeOwner, "wakeForOwed").mockReturnValue({
+          withdraw: () => false,
+          settled: new Promise(() => {}),
+        });
+        await restart();
+        expect(lost).toHaveBeenCalledTimes(1);
+        expect(recovered).toHaveBeenCalledTimes(1);
+      }
+      const wakes = await wakesDuring(restart);
+      expect(wakes.map((wake) => wake.text)).toEqual([text("exec:first")]);
+    }));
+
+  it("checks permission for four chats at a time after a restart, not while turns run", ({
+    signal,
+  }) =>
+    withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+      const { exec, source } = await ownerFixture(stateDir);
+      for (let index = 0; index < 5; index++) {
+        const target = {
+          ...exec.target,
+          sessionKey: `agent:main:waiting-${index}`,
+          sessionId: `waiting-${index}`,
+        };
+        await replaceSessionEntry(target, {
+          ...exec.entry,
+          sessionId: target.sessionId,
+          updatedAt: Date.now(),
+          lifecycleRevision: `waiting-lifecycle-${index}`,
+        });
+        await owe({
+          id: `exec:${index}`,
+          to: chatRef(target),
+          kind: "exec",
+          text: `Exit ${index}`,
+          originFacts: { operatorSource: source },
+        });
+      }
+      rotateAgentEventLifecycleGeneration();
+      using recovered = vi
+        .spyOn(bootLifecycle, "completeGatewayAgentRestartRecovery")
+        .mockResolvedValue();
+      const checked = Promise.withResolvers<void>();
+      const finished = Promise.withResolvers<void>();
+      const capture = execNotify.captureOwedRequesterTarget;
+      using checks = vi
+        .spyOn(execNotify, "captureOwedRequesterTarget")
+        .mockImplementation(async (...args) => {
+          await checked.promise;
+          return capture(...args);
+        });
+      using turns = vi.spyOn(handoff, "enqueueSessionEventForHost").mockImplementation(() => ({
+        id: "running-turn",
+        cancel: () => false,
+        accepted: Promise.resolve({ ok: true }),
+        settled: finished.promise.then(() => ({
+          status: "cancelled" as const,
+          executionStarted: false,
+          delivered: false,
+        })),
+      }));
+      using waiting = vi.spyOn(wakeOwner, "wakeForOwed");
+      try {
+        await resumeMarkedSessions({
+          context: {
+            ...exec.context,
+            agentDatabaseStartup: createAgentDatabaseStartupObservation(new Map(), signal),
+            restartResumeWindows: { main: [{ startedAt: 100, endedAt: 200 }] },
+          },
+          signal,
+          log: exec.context.logGateway,
+        });
+        // Startup is done although every result still waits.
+        expect(recovered).toHaveBeenCalledTimes(1);
+        await vi.waitFor(() => expect(checks).toHaveBeenCalledTimes(4), { timeout: 10_000 });
+        // Every chat's settle time is over by now, so only the limit holds the fifth one back.
+        await new Promise((resolve) => {
+          setTimeout(resolve, 500);
+        });
+        expect(checks).toHaveBeenCalledTimes(4);
+        checked.resolve();
+        // All five turns run at once: a running turn holds no permit.
+        await vi.waitFor(() => expect(turns).toHaveBeenCalledTimes(5), { timeout: 10_000 });
+      } finally {
+        checked.resolve();
+        finished.resolve();
+      }
+      await Promise.all(waiting.mock.results.map(({ value }) => value.settled));
+    }));
+
+  it("lets Stop end a result that waits for its turn after a restart", () =>
+    withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+      const { exec, source, oweExec } = await ownerFixture(stateDir);
+      await oweExec("exec:first", source);
+      const wakes = await wakesDuring(async () => {
+        await scan(exec);
+        const { agentId, sessionKey } = exec.target;
+        const stop = captureExecRequestCancellation({ agentId, sessionKey });
+        expect(stop.cancel()).toBe(true);
+        await stop.settle();
+        const [row] = (await pendingInputs.listSessionPendingInputs(exec.target)).items;
+        expect(row).toMatchObject({ state: "cancelled", endCause: "user-stop" });
+      });
+      expect(wakes).toEqual([]);
+    }));
+
+  it("lets Stop find a recovered result by its run without giving the turn an owner", () =>
+    withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+      const { exec, source } = await ownerFixture(stateDir);
+      for (const sourceRunId of ["stopped-run", "kept-run"]) {
+        await owe({
+          id: `exec:${sourceRunId}`,
+          to: chatRef(exec.target),
+          kind: "exec",
+          text: text(sourceRunId),
+          originFacts: { operatorSource: source, sourceRunId },
+        });
+      }
+      using turns = vi.spyOn(handoff, "enqueueSessionEventForHost").mockImplementation(() => ({
+        id: "recovered-turn",
+        cancel: () => false,
+        accepted: Promise.resolve({ ok: true }),
+        settled: Promise.resolve({
+          status: "cancelled",
+          executionStarted: false,
+          delivered: false,
+        }),
+      }));
+      using waiting = vi.spyOn(wakeOwner, "wakeForOwed");
+      await scan(exec);
+      const { agentId, sessionKey } = exec.target;
+      const stop = captureExecRequestCancellation({ agentId, sessionKey, runId: "stopped-run" });
+      expect(stop.cancel()).toBe(true);
+      await stop.settle();
+      await Promise.all(waiting.mock.results.map(({ value }) => value.settled));
+      expect(turns.mock.calls.map(([message]) => message)).toEqual([text("kept-run")]);
+      // Without owners, the turn knows the run may have ended before it answered the user.
+      const options = turns.mock.calls[0]?.[1];
+      expect(options).toMatchObject({ sourceRunId: "kept-run", execResultStored: true });
+      expect(readExecRequestOwners(options ?? {})).toBeUndefined();
+    }));
+
+  it("leaves the result owed when the Gateway shuts down first", () =>
+    withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+      const { exec, source, oweExec } = await ownerFixture(stateDir);
+      await oweExec("exec:first", source);
+      const abort = new AbortController();
+      try {
+        const wakes = await wakesDuring(async () => {
+          await scan(exec, exec.context, abort.signal);
+          gatewayWork.markGatewayRestartDraining();
+          abort.abort();
+        });
+        expect(wakes).toEqual([]);
+      } finally {
+        gatewayWork.resetGatewayWorkAdmission();
+      }
+      expect((await pendingInputs.listSessionPendingInputs(exec.target)).items).toEqual([
+        expect.objectContaining({ state: "queued" }),
+      ]);
+    }));
 
   it("wakes the owner's result as the owner and saves missing-custody output without a turn", () =>
     withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
       const { exec, source, oweExec, replay } = await ownerFixture(stateDir);
       await oweExec("exec:owner-job", source);
       await oweExec("exec:member-job");
-      expect(await replay()).toEqual([
-        ["exec:owner-job", { profileId: GATEWAY_OWNER_PROFILE_ID, owner: true }],
-      ]);
-      expect((await listSessionPendingInputs(exec.target)).items).toEqual(
+      expect(await replay()).toEqual([[text("exec:owner-job"), expectedOwner]]);
+      expect((await pendingInputs.listSessionPendingInputs(exec.target)).items).toEqual(
         expect.arrayContaining([
           expect.objectContaining({
             message: expect.objectContaining({ idempotencyKey: "exec:member-job" }),
@@ -465,7 +839,7 @@ describe("configured channel owner's saved work after a restart", () => {
       await oweExec("exec:owner-job", source);
       exec.setConfig({ commands: { ownerAllowFrom: ["discord:999"] } });
       expect(await replay()).toEqual([]);
-      const [row] = (await listSessionPendingInputs(exec.target)).items;
+      const [row] = (await pendingInputs.listSessionPendingInputs(exec.target)).items;
       expect(row && { state: row.state, endCause: row.endCause }).toEqual({
         state: "cancelled",
         endCause: "revoked",

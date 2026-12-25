@@ -154,7 +154,6 @@ function createProjectsPage(
   );
   return {
     model,
-    context,
     element,
     toastHost,
     patches,

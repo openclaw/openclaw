@@ -4,29 +4,45 @@ import { serialize } from "node:v8";
 import { serializeModelRequestBody } from "@openclaw/ai/internal/shared";
 import { Type } from "typebox";
 import { afterEach, expect, it, vi } from "vitest";
+import { convertToLlm } from "../../../packages/agent-core/src/harness/messages.js";
+import { resolveAgentReasoningOption } from "../../../packages/agent-core/src/reasoning.js";
 import { configureAiTransportHost, getAiTransportHost } from "../../../packages/ai/src/host.js";
 import {
   modelRequestBodyState,
+  rejectedModelRequestError,
   prepareModelRequestBody,
   encodedModelRequestBodyStream,
   readSerializedModelRequestProperty,
 } from "../../../packages/ai/src/transports/model-request-body.js";
 import { createOpenAICompletionsTransportStreamFn } from "../../../packages/ai/src/transports/openai-completions-transport.js";
+import { createOpenAIResponsesTransportStreamFn } from "../../../packages/ai/src/transports/openai-responses-client.js";
+import * as fx from "../../../packages/ai/src/transports/openai-responses-prompt-observer.test-support.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import type { ThinkLevel } from "../../auto-reply/thinking.js";
 import {
   onInternalDiagnosticEvent,
   resetDiagnosticEventsForTest,
   type DiagnosticEventPayload,
 } from "../../infra/diagnostic-events.js";
 import { createDiagnosticTraceContext } from "../../infra/diagnostic-trace-context.js";
+import { registerSingleProviderPlugin } from "../../plugin-sdk/plugin-test-runtime.js";
+import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
+import { createColdCheckpointRequest } from "../sessions/compaction/checkpoint.js";
 import { makeProviderModelFixture } from "../test-helpers/provider-model-fixture.js";
 import { prepareProviderPrompt } from "./provider-prompt-serialization.js";
 import {
+  beginThinkingAttempt,
+  clearProviderPromptState,
+  getProviderPromptState,
+  readSessionForkContext,
   markLastProviderPromptContextRejected,
   wrapStreamFnWithProviderPromptState,
   type ProviderPromptState,
 } from "./provider-prompt-state.js";
+import { handleEmbeddedAssistantFailure } from "./run/assistant-failure.js";
+import { makeAssistantFailureInput } from "./run/assistant-failure.test-support.js";
 import { wrapStreamFnWithDiagnosticModelCallEvents } from "./run/attempt.model-diagnostic-events.js";
+import { applySessionForkRequest } from "./session-fork-request.js";
 
 const originalHost = getAiTransportHost();
 afterEach(() => {
@@ -78,6 +94,8 @@ it.each([0, 2])("rejects an encoder that applies its finalizer %i times", async 
   const finalize = vi.fn((payload: unknown) => payload);
   const onBytes = vi.fn();
   const state = modelRequestBodyState(options);
+  const digest = vi.fn();
+  state.onRequestDigest = digest;
   state.onBytes = onBytes;
   state.encode = async (payload, finalizer) => {
     for (let i = 0; i < count; i++) {
@@ -91,6 +109,7 @@ it.each([0, 2])("rejects an encoder that applies its finalizer %i times", async 
     prepareModelRequestBody(options, finalize)({ input: "synthetic" }),
   ).rejects.toThrow();
   expect(finalize).toHaveBeenCalledTimes(count === 0 ? 0 : 1);
+  expect(digest.mock.calls).toEqual([[]]);
   expect(onBytes).not.toHaveBeenCalled();
 });
 
@@ -179,6 +198,290 @@ it.each([undefined, null, false, 0])(
     expect(onBytes).not.toHaveBeenCalled();
   },
 );
+
+it.each([
+  ["clamped off", "openai-responses", "high", "off", "high", undefined],
+  ["clamped off", "openai-completions", "high", "off", "high", undefined],
+  ["mapped off", "openai-responses", "high", "off", "high", "max"],
+  ["mapped off", "openai-completions", "high", "off", "high", "max"],
+  ["web search", "openai-responses", "minimal", "low", "low", undefined],
+  ["no tools", "openai-responses", "minimal", "low", "minimal", "low"],
+  ["no scalar", "openai-completions", "high", "low", undefined, undefined],
+  ["scalar", "openai-completions", "high", "low", "high", "low"],
+  ["GLM 5.2", "openai-completions", "low", "high", "high", undefined],
+  ["GLM 5.2", "openai-completions", "low", "max", "high", "max"],
+] as const)(
+  "checks the final reasoning retry for %s on %s from %s to %s",
+  async (scenario, api, initial, retry, expected, changed) => {
+    const runId = crypto.randomUUID();
+    const glm = scenario === "GLM 5.2";
+    const model = fx.createModel<typeof api>({
+      id: glm ? "glm-5.2" : "effort-fixture",
+      provider: glm ? "zai" : "fixture",
+      api,
+      baseUrl: "https://provider.invalid/v1",
+      reasoning: true,
+      ...(retry === "off"
+        ? {
+            thinkingLevelMap: {
+              off: "max",
+              minimal: null,
+              low: null,
+              medium: null,
+              high: "high",
+              max: scenario === "mapped off" ? "max" : null,
+            },
+          }
+        : {}),
+      compat: { supportsReasoningEffort: scenario !== "no scalar" },
+    });
+    const provider = glm
+      ? await registerSingleProviderPlugin(
+          (
+            await loadBundledPluginFacade<{
+              default: Parameters<typeof registerSingleProviderPlugin>[0];
+            }>({ pluginId: "zai", artifactBasename: "index.js" })
+          ).default,
+        )
+      : undefined;
+    const message =
+      retry === "off"
+        ? "Think value is not supported"
+        : "Unsupported reasoning_effort. Supported values are: " + retry + ".";
+    const wire: Record<string, unknown>[] = [];
+    const send = vi.fn<typeof fetch>(async (_, init) => {
+      wire.push(await fx.requestBody(init));
+      return Response.json({ error: { message, type: "invalid_request_error" } }, { status: 400 });
+    });
+    configureAiTransportHost({ ...originalHost, buildModelFetch: () => send });
+    const streamFn =
+      api === "openai-responses"
+        ? createOpenAIResponsesTransportStreamFn()
+        : createOpenAICompletionsTransportStreamFn();
+    const state = getProviderPromptState(runId);
+    const transformPayload = vi.fn(async (body: unknown) => body);
+    const context = fx.createContext("fixture", {
+      tools:
+        scenario === "web search"
+          ? [{ name: "web_search", description: "search", parameters: Type.Object({}) }]
+          : [],
+    });
+    const account = new Set<ThinkLevel>([initial]);
+    const attempt = async (thinkLevel: typeof initial | typeof retry, route = account) => {
+      beginThinkingAttempt(runId, route, thinkLevel);
+      const wrapped = wrapStreamFnWithProviderPromptState({
+        state,
+        streamFn:
+          provider?.wrapStreamFn?.({
+            provider: model.provider,
+            modelId: model.id,
+            sourceApi: api,
+            model,
+            streamFn,
+            thinkingLevel: thinkLevel,
+          }) ?? streamFn,
+        transformPayload,
+        effectiveContextTokenBudget: 128_000,
+      });
+      const stream = await wrapped(model, context, {
+        apiKey: "synthetic",
+        transport: "sse",
+        reasoning: resolveAgentReasoningOption(model, thinkLevel),
+      });
+      const terminals: string[] = [];
+      for await (const event of stream) {
+        if (event.type === "error" || event.type === "done") {
+          terminals.push(event.type);
+        }
+      }
+      expect(terminals).toEqual(["error"]);
+      return stream.result();
+    };
+    const effort = (level: string) =>
+      api === "openai-responses" ? { reasoning: { effort: level } } : { reasoning_effort: level };
+    try {
+      const first = await attempt(initial);
+      expect(first.errorMessage).toContain(message);
+      if (expected === undefined) {
+        expect(wire[0]).not.toHaveProperty("reasoning_effort");
+      } else {
+        expect(wire[0]).toMatchObject(effort(expected));
+      }
+      const reject = async () => {
+        const input = makeAssistantFailureInput(first, { profileId: "first" });
+        input.runInput.runParams.runId = runId;
+        input.runtime.effectiveModel = model;
+        input.runtime.attemptedThinking = account;
+        input.runtime.thinkLevel = initial;
+        input.runtime.canRetryThinkingLevel = (level) => level === retry;
+        expect(await handleEmbeddedAssistantFailure(input)).toMatchObject({
+          action: "retry",
+          thinkLevel: retry,
+        });
+      };
+      await reject();
+      const second = await attempt(retry);
+      expect(transformPayload).toHaveBeenCalledTimes(2);
+      if (changed) {
+        expect(send).toHaveBeenCalledTimes(2);
+        expect(wire[1]).toMatchObject(effort(changed));
+        return;
+      }
+      expect(second.errorMessage).toBe(first.errorMessage);
+      expect(second.errorType).toBe(first.errorType);
+      expect(second.errorCode).toBe(first.errorCode);
+      expect(send).toHaveBeenCalledOnce();
+      expect(
+        readSessionForkContext({ modelId: model.id, model, runId }).preparedRequest,
+      ).toBeUndefined();
+      await attempt(initial);
+      await reject();
+      await attempt(retry, new Set());
+      expect(send).toHaveBeenCalledTimes(3);
+      expect(wire[2]).toEqual(wire[0]);
+    } finally {
+      clearProviderPromptState(runId);
+    }
+  },
+);
+
+it.each([
+  ["openai-responses", true],
+  ["openai-responses", false],
+  ["openai-completions", true],
+  ["openai-completions", false],
+] as const)(
+  "matches a cold summary on the responding API with %s configured (hook=%s)",
+  async (api, withHook) => {
+    const model = fx.createModel({ api, reasoning: true });
+    const message = "Unsupported reasoning effort";
+    const send = vi.fn<typeof fetch>(async () =>
+      Response.json({ error: { message, type: "invalid_request_error" } }, { status: 400 }),
+    );
+    configureAiTransportHost({ ...originalHost, buildModelFetch: () => send });
+    const rejectedRequests = new Map<string, Error>();
+    const transformPayload = vi.fn(async (body: unknown) =>
+      Object.assign({}, body, { reasoning: { effort: "low" } }),
+    );
+    const streamFn =
+      api === "openai-completions"
+        ? createOpenAICompletionsTransportStreamFn()
+        : createOpenAIResponsesTransportStreamFn();
+    const cold = (reasoning: "minimal" | "low") =>
+      createColdCheckpointRequest({
+        rejectedRequests,
+        pathEntries: [],
+        model,
+        tools: [
+          {
+            name: withHook ? "lookup" : "web_search",
+            description: "lookup",
+            parameters: Type.Object({}),
+          },
+        ],
+        streamFn: withHook
+          ? wrapStreamFnWithProviderPromptState({
+              streamFn,
+              state: {},
+              transformPayload,
+              effectiveContextTokenBudget: 128_000,
+            })
+          : streamFn,
+        convertToLlm,
+        options: { apiKey: "synthetic", transport: "sse", reasoning },
+        systemPrompt: "fixture",
+        promptTokens: 2048,
+      });
+    const { signal } = new AbortController();
+    const first = await cold("minimal")("summarize", signal);
+    expect(first.errorMessage).toContain(message);
+    expect(first.api).toBe("openai-responses");
+    expect(first.requestKey).toMatch(/^openai-responses\/[a-f0-9]{64}$/u);
+    expect(first.errorBody).toContain(message);
+    rejectedRequests.set(first.requestKey!, rejectedModelRequestError(first.errorMessage!, first));
+    const retry = cold("low");
+    expect(await retry("summarize", signal)).toMatchObject({
+      errorMessage: first.errorMessage,
+      errorBody: first.errorBody,
+      errorCode: first.errorCode,
+      errorType: first.errorType,
+    });
+    expect(send).toHaveBeenCalledOnce();
+    await retry("summarize in detail", signal);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(transformPayload).toHaveBeenCalledTimes(withHook ? 3 : 0);
+    const cancelled = await retry("summarize", AbortSignal.abort());
+    expect(cancelled.stopReason).toBe("aborted");
+    expect(cancelled.requestKey).toBeUndefined();
+    expect(send).toHaveBeenCalledTimes(2);
+  },
+);
+
+it("preserves the pre-policy tier retry for live forks", async () => {
+  const model = fx.createModel();
+  const runId = crypto.randomUUID();
+  const wire: Record<string, unknown>[] = [];
+  const send = vi.fn<typeof fetch>(async (_, init) => {
+    wire.push(await fx.requestBody(init));
+    const error = {
+      type: "invalid_request_error",
+      code: null,
+      param: "service_tier",
+      message: "Invalid service_tier argument",
+    };
+    if (wire.length === 1) {
+      return Response.json({ error }, { status: 400 });
+    }
+    if (wire.length === 2) {
+      return fx.sseResponse([{ type: "response.failed", response: { error, output: [] } }]);
+    }
+    return fx.sseResponse([fx.completedResponse("resp_ok")]);
+  });
+  configureAiTransportHost({ ...originalHost, buildModelFetch: () => send });
+  const parent = {
+    model: model.id,
+    stream: true,
+    input: [fx.inputMessage("parent")],
+    instructions: "prepared",
+    service_tier: "ultrafast",
+  };
+  const intermediate = { ...parent, service_tier: "priority" };
+  const retry = { ...parent, service_tier: "default" };
+  const onPayload = vi.fn(() => structuredClone(parent));
+  const before: unknown[] = [];
+  try {
+    const wrapped = wrapStreamFnWithProviderPromptState({
+      state: getProviderPromptState(runId),
+      effectiveContextTokenBudget: 128000,
+      streamFn: createOpenAIResponsesTransportStreamFn(),
+      transformPayload: async (body) => {
+        before.push(structuredClone(body));
+        return Object.assign({}, body, { instructions: "wire" });
+      },
+    });
+    const options = { apiKey: "synthetic", transport: "sse" as const, onPayload };
+    const stream = await wrapped(model, fx.createContext("raw"), options);
+    expect((await stream.result()).stopReason).toBe("stop");
+    expect(onPayload).toHaveBeenCalledTimes(1);
+    expect(before).toEqual([parent, intermediate, retry]);
+    expect(wire).toEqual(
+      [parent, intermediate, retry].map((body) =>
+        Object.assign({}, body, { instructions: "wire" }),
+      ),
+    );
+    const saved = readSessionForkContext({ modelId: model.id, model, runId }).preparedRequest?.body;
+    const child = { input: [...parent.input, fx.inputMessage("follow up")] };
+    applySessionForkRequest(
+      child,
+      { preparedRequest: saved, ownOutputLimit: false },
+      { api: model.api, allowedTools: [] },
+    );
+    expect(child).toEqual({ ...retry, input: [...retry.input, fx.inputMessage("follow up")] });
+    expect(saved).toEqual(retry);
+  } finally {
+    clearProviderPromptState(runId);
+  }
+});
 
 it("encodes the final large provider body off-thread and shares its exact bytes with diagnostics and retry admission", async () => {
   const model = makeProviderModelFixture<"openai-completions">({

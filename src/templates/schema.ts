@@ -142,6 +142,7 @@ const agentSettingsSchema = z
     tools: z
       .object({
         profile: z.enum(PROFILE_OPTIONS.map(({ id }) => id)).optional(),
+        toolSearch: z.boolean().optional(),
         allow: z
           .array(nonEmptyString.refine(isBoundedTemplateToolGrant, "Tool grants must be bounded."))
           .min(1)

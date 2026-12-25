@@ -1,10 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
 import * as roots from "../infra/openclaw-root.js";
 import * as admission from "../infra/sqlite-database-admission.js";
@@ -66,16 +63,14 @@ it("serves the sidebar while update.run waits for install-receipt admission", as
     spies.use(vi.spyOn(updater, "prepareUpdate").mockRejectedValue(new Error("Synthetic update")));
     await getOpenClawStateWorkerOwner().close();
     const databasePath = resolveOpenClawStateSqlitePath();
-    const entered = createDeferred();
-    const release = createDeferred();
+    const gate = createEnteredGate();
     const prepareDescriptor = admission.prepareSqliteDatabaseAdmissionAsync;
     spies.use(
       vi
         .spyOn(admission, "prepareSqliteDatabaseAdmissionAsync")
         .mockImplementation(async (params) => {
           if (params.location === databasePath) {
-            entered.resolve();
-            await release.promise;
+            await gate.hold();
           }
           return prepareDescriptor(params);
         }),
@@ -85,14 +80,7 @@ it("serves the sidebar while update.run waits for install-receipt admission", as
     });
     void update.catch(() => {});
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(
-          entered.promise,
-          update,
-          "Update returned before descriptor discovery",
-        ),
-        signal,
-      );
+      await gate.waitForEntry(update, "Update returned before descriptor discovery", signal);
       const query = {
         source: "sidebar",
         rowMode: "sidebar",
@@ -113,7 +101,7 @@ it("serves the sidebar while update.run waits for install-receipt admission", as
         expect(reply).toMatchObject({ ok: true, payload: { sessions: [{ key }] } });
       }
     } finally {
-      release.resolve();
+      gate.release();
       await update;
     }
   } finally {

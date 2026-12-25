@@ -513,7 +513,6 @@ test("concurrent and later release calls share the same failed owner result", as
   await started.promise;
   response.resolve();
   const failure = await first.catch((error) => error);
-  assert.equal(releases, 1);
   await assert.rejects(second, (error) => error === failure);
   await assert.rejects(lease.release(), (error) => error === failure);
   assert.equal(releases, 1);

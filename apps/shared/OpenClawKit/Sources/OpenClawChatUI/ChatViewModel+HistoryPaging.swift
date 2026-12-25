@@ -196,11 +196,27 @@ extension OpenClawChatViewModel {
         if updated != self.messages {
             if !finishing { self.olderHistoryWillPrepend?() }
             if !ids.isSubset(of: canonicalIDs) { self.readerHistoryDeletionRevision &+= 1 }
+            self.invalidateChangedFullMessages(provisional: provisional, canonical: canonical)
             self.replaceMessages(updated)
         } else {
             self.seedInputHistory(from: updated)
         }
         return finishing || !canonical.isEmpty
+    }
+
+    func invalidateChangedFullMessages(provisional: [OpenClawChatMessage], canonical: [OpenClawChatMessage]) {
+        let confirmed = Dictionary(canonical.compactMap { message in
+            ChatPayloadDecoding.trimmedNonEmptyString(message.transcriptMessageID).map { ($0, message) }
+        }, uniquingKeysWith: { first, _ in first })
+        for message in provisional where message.isTruncated {
+            guard let id = ChatPayloadDecoding.trimmedNonEmptyString(message.transcriptMessageID) else { continue }
+            if let current = confirmed[id], current.role == message.role, current.isTruncated == message.isTruncated,
+               ChatMessageVisibleText.visibleText(in: current) == ChatMessageVisibleText.visibleText(in: message)
+            {
+                continue
+            }
+            self.fullMessageRevisions[id] = UUID()
+        }
     }
 
     private func ownsOlderHistoryBoundary(_ cursor: String, session: SessionSnapshot) -> Bool {
@@ -277,7 +293,11 @@ extension OpenClawChatViewModel {
     {
         guard !isDelta else { return }
         if replacingCanonicalHistory, payload.hasMore == false { self.readerHistoryDeletionRevision &+= 1 }
-        if replacingCanonicalHistory { self.resetOlderHistory() }
+        if replacingCanonicalHistory {
+            self.fullMessageHistoryRevision = UUID()
+            self.fullMessageRevisions.removeAll()
+            self.resetOlderHistory()
+        }
         if !self.olderHistoryMessageIDs.isEmpty, self.retainOlderHistory(before: page, in: &nextMessages) {
             return
         }

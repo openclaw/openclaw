@@ -9,7 +9,7 @@ import {
 } from "../../lib/chat/outbox-store-scope.ts";
 import { parseStoredChatOutboxScope } from "../../lib/chat/outbox-store.ts";
 import {
-  resolveUiConversationIdentity,
+  resolveStoredUiConversationIdentity,
   hasUiSessionDefaults,
 } from "../../lib/sessions/session-key.ts";
 import { releaseDisplacedChatAttachmentPayloads } from "./attachment-payload-store.ts";
@@ -43,7 +43,7 @@ function resolveChatComposerMemoryFallback(
       source &&
       state.chatComposerFallbackByScope[key]?.awaitingDefaults &&
       storedChatOutboxScopeKey(
-        resolveUiConversationIdentity(state, source.sessionKey, source.agentId),
+        resolveStoredUiConversationIdentity(state, source.sessionKey, source.agentId),
       ) === scopeKey
     ) {
       fallbackSourceKeys.add(key);
@@ -181,15 +181,6 @@ export function captureChatComposerMemoryFallbackOwnership(
   return existing && fallbackMatches(existing, composer)
     ? { sequence: existing.sequence }
     : undefined;
-}
-
-export function ownsChatComposerMemoryFallback(
-  state: Pick<ChatPageHost, "chatComposerFallbackByScope">,
-  ownership: ChatComposerMemoryFallbackOwnership,
-): boolean {
-  return Object.values(state.chatComposerFallbackByScope).some(
-    (fallback) => fallback.sequence === ownership.sequence,
-  );
 }
 
 export function clearChatComposerMemoryFallback(

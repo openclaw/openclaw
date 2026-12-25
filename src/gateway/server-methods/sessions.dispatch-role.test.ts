@@ -1,16 +1,16 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
-import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { NODE_WORKER_SANDBOX_EXEC_VERSION } from "../../infra/node-runner-inventory.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import {
   getActivePluginRegistry,
   resetPluginRuntimeStateForTest,
   setActivePluginRegistry,
 } from "../../plugins/runtime.js";
-import { createDeferredCore } from "../../shared/deferred.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import {
   prepareUserProfileIdentity,
@@ -33,6 +33,7 @@ import { createWorkerEnvironmentService } from "../worker-environments/service.j
 import { BUNDLE_ARTIFACT, createProvider } from "../worker-environments/service.test-support.js";
 import { createWorkerEnvironmentStore } from "../worker-environments/store.js";
 import { environmentsHandlers } from "./environments.js";
+import { expectRpcError, expectRpcResult } from "./rpc-response.test-support.js";
 import {
   dispatchTestSessionId as sessionId,
   dispatchTestSessionKey as sessionKey,
@@ -122,14 +123,14 @@ it.each([
       const database = openOpenClawStateDatabase({ env: state.env });
       const store = await createWorkerEnvironmentStore({ database });
       const placements = createWorkerSessionPlacementStore({ database });
-      const entered = createDeferredCore();
-      const release = createDeferredCore();
-      const pause = async () => {
-        entered.resolve();
-        await release.promise;
-      };
+      const enteredGate = createEnteredGate();
+      const pause = enteredGate.wait;
       const node = createNodeWorkerBundleTestNode({
-        workerHost: { capturedExecPolicy: true, promptContext: 1 },
+        workerHost: {
+          capturedExecPolicy: true,
+          promptContext: 1,
+          sandboxExec: NODE_WORKER_SANDBOX_EXEC_VERSION,
+        },
       });
       const allocate = vi.fn(async () => ({
         leaseId: "synthetic-lease",
@@ -137,7 +138,7 @@ it.each([
       }));
       const destroy = vi.fn(async () => {});
       const provider = createProvider({
-        supportedExecutionModes: ["worker-turn"],
+        supportedExecutionModes: ["remote-exec"],
         prepareProvision: async () => {
           if (scenario === "provider preparation") {
             await pause();
@@ -237,11 +238,7 @@ it.each([
       );
       try {
         if (scenario === "installation" || scenario === "provider preparation") {
-          await awaitGateBeforeSettlement(
-            entered.promise,
-            dispatch,
-            "dispatch never reached preparation",
-          );
+          await enteredGate.waitForEntry(dispatch, "dispatch never reached preparation");
           expect(allocate).not.toHaveBeenCalled();
           cfg = {
             ...cfg,
@@ -257,15 +254,11 @@ it.each([
             },
           };
           setRuntimeConfigSnapshot(cfg);
-          release.resolve();
+          enteredGate.release();
         }
         const respond = await dispatch;
         if (scenario === "allowed" || scenario === "legacy admin") {
-          expect(respond).toHaveBeenCalledWith(
-            true,
-            expect.objectContaining({ ok: true }),
-            undefined,
-          );
+          expectRpcResult(respond, expect.objectContaining({ ok: true }));
           expect(allocate).toHaveBeenCalledOnce();
           expect(await placements.getAsync(sessionId)).toMatchObject({ state: "active" });
           if (scenario === "allowed") {
@@ -273,21 +266,16 @@ it.each([
               ["operator.write", ["test"]],
               ["operator.read", []],
             ] as const) {
-              expect(await request(scope, "environments.list")).toHaveBeenCalledWith(
-                true,
+              expectRpcResult(
+                await request(scope, "environments.list"),
                 expect.objectContaining({ dispatchableProfileIds }),
-                undefined,
               );
             }
           }
         } else {
           expect(allocate).not.toHaveBeenCalled();
           expect(destroy).not.toHaveBeenCalled();
-          expect(respond).toHaveBeenCalledWith(
-            false,
-            undefined,
-            expect.objectContaining({ code: ErrorCodes.FORBIDDEN }),
-          );
+          expectRpcError(respond, { code: ErrorCodes.FORBIDDEN });
         }
         if (
           scenario !== "ungranted" &&
@@ -303,7 +291,7 @@ it.each([
           expect(store.list()).toEqual([]);
         }
       } finally {
-        release.resolve();
+        enteredGate.release();
         await dispatch;
         await environmentService.stop();
       }

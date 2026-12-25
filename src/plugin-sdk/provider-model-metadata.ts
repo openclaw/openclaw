@@ -12,10 +12,10 @@ export {
   supportsOpenAIResponsesFastMode,
 } from "../llm/providers/openai-fast-mode.js";
 export {
-  isGpt5ModelId,
   resolveGpt5PromptOverlayMode,
   resolveGpt5SystemPromptContribution,
 } from "../agents/gpt5-prompt-overlay.js";
+export { isGpt5ModelId } from "../agents/model-selection-profile-classes.js";
 export {
   buildManifestModelProviderConfig,
   findCatalogTemplate,

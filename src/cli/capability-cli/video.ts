@@ -6,9 +6,9 @@ import {
   parseStrictFiniteNumber,
   parseStrictPositiveInteger,
 } from "@openclaw/normalization-core/number-coercion";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { Command } from "commander";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
-import { createEnumOptionParser } from "../../shared/enum-option.js";
 import { positiveDurationError } from "../../shared/positive-duration.js";
 import { registerMediaUnderstandingCommand } from "./media-understanding-command.js";
 import { formatEnvelopeForText } from "./output.js";
@@ -16,9 +16,6 @@ import { registerLocalProvidersCommand, runCapabilityCommand } from "./providers
 import type { CapabilityEnvelope } from "./result-types.js";
 
 const GENERATED_VIDEO_DOWNLOAD_TIMEOUT_MS = 120_000;
-
-const parseVideoOption = createEnumOptionParser();
-const VIDEO_RESOLUTIONS = ["360P", "480P", "540P", "720P", "768P", "1080P"] as const;
 
 export function registerVideoCapabilityCommands(capability: Command): void {
   const videoCommand = capability
@@ -33,7 +30,7 @@ export function registerVideoCapabilityCommands(capability: Command): void {
     .option("--model <provider/model>", "Model override")
     .option("--size <size>", "Size hint like 1280x720")
     .option("--aspect-ratio <ratio>", "Aspect ratio hint like 16:9")
-    .option("--resolution <value>", "Resolution hint: 360P, 480P, 540P, 720P, 768P, or 1080P")
+    .option("--resolution <value>", "Provider resolution hint, such as 720p or 4K")
     .option("--duration <seconds>", "Target duration in seconds")
     .option("--audio", "Enable generated audio when supported")
     .option("--watermark", "Request provider watermark when supported")
@@ -56,7 +53,11 @@ export function registerVideoCapabilityCommands(capability: Command): void {
         const agent = resolveCapabilityAgentOption(command, opts.agent);
         const model = opts.model as string | undefined;
         const output = opts.output as string | undefined;
-        const resolution = parseVideoOption(opts.resolution, VIDEO_RESOLUTIONS, "video resolution");
+        const rawResolution = normalizeOptionalString(opts.resolution);
+        const resolution =
+          rawResolution && /^\d+[pk]$/i.test(rawResolution)
+            ? rawResolution.toUpperCase()
+            : rawResolution;
         const durationSeconds = parseStrictFiniteNumber(opts.duration);
         if (
           opts.duration !== undefined &&
@@ -209,6 +210,7 @@ export function registerVideoCapabilityCommands(capability: Command): void {
           model: result.model,
           attempts: result.attempts,
           outputs,
+          normalization: result.normalization,
           ignoredOverrides: result.ignoredOverrides,
         } satisfies CapabilityEnvelope;
       }),

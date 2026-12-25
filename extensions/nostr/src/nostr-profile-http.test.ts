@@ -422,7 +422,6 @@ describe("nostr-profile-http", () => {
 
       const data = expectBadRequestResponse(res);
       expect(data.error).toBe("Validation failed");
-      expect(Array.isArray(data.details)).toBe(true);
       expect(data.details).toEqual(["picture: URL must use https:// protocol"]);
     });
 

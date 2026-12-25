@@ -298,6 +298,7 @@ export async function finishSessionsSendReply(params: {
   targetSession: GatewaySessionStoreTargetWithStore;
   cfg: OpenClawConfig;
   requesterAgentId: string;
+  workerMessageOwner?: string;
   promptedAt: number;
   timeoutSeconds: number;
   deadlineAtMs: number;
@@ -349,7 +350,9 @@ export async function finishSessionsSendReply(params: {
       throw new Error("Accepted Cron parent has no stored session entry.");
     }
     recordSessionParticipantBestEffort({
-      identity: { type: "agent", id: requesterAgentId },
+      identity: params.workerMessageOwner
+        ? { type: "profile", id: params.workerMessageOwner }
+        : { type: "agent", id: requesterAgentId },
       promptedAt,
       agentId: acceptedTarget.agentId,
       sessionKey: acceptedTarget.canonicalKey,

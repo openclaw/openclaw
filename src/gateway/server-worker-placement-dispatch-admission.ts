@@ -38,6 +38,10 @@ import {
   type WorkerPlacementSessionRuntime,
 } from "./server-worker-placement-session-target.js";
 import type { GatewaySessionStoreTarget } from "./session-utils-store.types.js";
+import {
+  isPairedDeviceDestination,
+  requiredSandboxDevicePlacementError,
+} from "./worker-environments/placement-destination.js";
 import type { WorkerSessionPlacementIdentity } from "./worker-environments/placement-record.js";
 import {
   WorkerPlacementAdmissionTargetError,
@@ -479,7 +483,23 @@ export function createGatewayWorkerDispatchAdmission(
             signal,
             retainEntryFields: ["agentRuntimeOverride", "execNode"],
           },
-          (source) => run(source.signal, source.assertCurrent),
+          (source) => {
+            const destination = identity.target
+              ? identity.target.kind === "gateway"
+                ? undefined
+                : identity.target
+              : identity;
+            const cfg = getRuntimeConfig();
+            const sandboxError = requiredSandboxDevicePlacementError(
+              source.entry.sandbox,
+              isPairedDeviceDestination(cfg, destination),
+              cfg.cloudWorkers?.requiredProfile,
+            );
+            if (sandboxError) {
+              throw new WorkerPlacementAdmissionTargetError(sandboxError);
+            }
+            return run(source.signal, source.assertCurrent);
+          },
         );
       };
       return await admit();

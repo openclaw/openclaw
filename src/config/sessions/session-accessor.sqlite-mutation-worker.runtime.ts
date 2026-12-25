@@ -105,7 +105,11 @@ export async function runColdMutationWorkerPort(
         },
         operationId,
       );
-      closeOpenClawStateDatabaseByPath(request.coordination.databasePath);
+      // A cold batch releases its own lease while other workers still use shared state.
+      // Leave WAL truncation to the shared database owner so writers can keep running.
+      closeOpenClawStateDatabaseByPath(request.coordination.databasePath, {
+        checkpointMode: "PASSIVE",
+      });
       return result;
     },
   );

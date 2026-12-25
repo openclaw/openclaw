@@ -1,7 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
-import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { SessionResetCommitContext } from "../../config/sessions/session-accessor.lifecycle-types.js";
 import {
@@ -186,7 +186,7 @@ it.each(["foreign-lifecycle", "pinned-lifecycle", "in-process-writer", "authorit
       const f = await fixture(state);
       const native = openOpenClawAgentDatabase({ ...f.source, env: state.env });
       await resetSessionEntryLifecycle(f.reset);
-      const reached = createDeferredCore();
+      const reached = createTestCheckpoint();
       const release = createDeferredCore();
       const intercepted = interceptAcpCommit(async (execute) => {
         reached.resolve();
@@ -209,11 +209,7 @@ it.each(["foreign-lifecycle", "pinned-lifecycle", "in-process-writer", "authorit
       const successor = { ...f.entry, lifecycleRevision: "foreign-successor" };
       const successorMeta = { ...META, runtimeSessionName: "foreign-runtime" };
       try {
-        await awaitGateBeforeSettlement(
-          reached.promise,
-          outcome,
-          "ACP reset settled before reaching the shared writer",
-        );
+        await reached.waitBefore(outcome, "ACP reset settled before reaching the shared writer");
         if (replacement === "authority") {
           live = false;
         } else if (replacement === "in-process-writer") {

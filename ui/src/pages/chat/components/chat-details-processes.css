@@ -104,7 +104,7 @@
   color: var(--accent);
   border-radius: 50%;
   corner-shape: round;
-  animation: btn-spinner-spin 1.5s linear infinite;
+  animation: run-breathe 4.8s ease-in-out infinite;
 
   @media (prefers-reduced-motion: reduce) {
     animation: none;
@@ -112,7 +112,12 @@
 }
 
 .chat-details-processes__stop .chat-details-processes__spinner {
+  --spinner-art: var(--spinner-mask);
   color: var(--muted);
+
+  @media (prefers-reduced-motion: no-preference) {
+    animation: btn-spinner-spin 1.5s linear infinite;
+  }
 }
 
 .chat-details-processes__name {

@@ -128,7 +128,10 @@ export function fromRow(row: PlacementRow): WorkerSessionPlacementRecord {
   normalizeNonNegativeInteger(row.updated_at_ms, "update timestamp");
   normalizeNonNegativeInteger(row.state_changed_at_ms, "state change timestamp");
   const state = parseWorkerSessionPlacementState(row.state);
-  const executionMode = normalizeWorkerPlacementExecutionMode(row.execution_mode);
+  const finished = (state === "reclaimed" || state === "failed") && row.turn_claim_owner === null;
+  const executionMode = finished
+    ? "remote-exec"
+    : normalizeWorkerPlacementExecutionMode(row.execution_mode);
   const parsed = {
     environmentId: nullableRequired(row.environment_id, "environment id"),
     activeOwnerEpoch:

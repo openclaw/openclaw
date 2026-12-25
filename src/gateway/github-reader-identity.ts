@@ -36,6 +36,7 @@ export async function prepareGitHubReaderIdentity(
     readNativeGitHubConfiguration("github.com") === "configured";
   assertActive();
   let identity: ControlUiGitHubPreviewIdentity | undefined;
+  let oauthCheckMs = 0;
   if (managed || native) {
     try {
       const prepared = await prepareGitHubReadIdentity({
@@ -45,7 +46,14 @@ export async function prepareGitHubReaderIdentity(
         allowStale: true,
         getCurrentConfig: () => context.getRuntimeConfig(),
         assertActive,
-        refresh: () => requestCurrentGitHubOAuthRefresh(agentId),
+        refresh: async () => {
+          const startedAt = performance.now();
+          try {
+            await requestCurrentGitHubOAuthRefresh(agentId);
+          } finally {
+            oauthCheckMs += performance.now() - startedAt;
+          }
+        },
       });
       identity = managed ? prepared : { ...prepared, optionalAuth: true };
     } catch (error) {
@@ -56,6 +64,7 @@ export async function prepareGitHubReaderIdentity(
   }
   return {
     identity,
+    oauthCheckMs: Math.round(oauthCheckMs),
     assertSelected:
       identity?.assertSelected ??
       (() => {
