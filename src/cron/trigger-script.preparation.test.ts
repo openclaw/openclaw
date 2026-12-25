@@ -192,28 +192,55 @@ it("borrows the current Gateway plugins for detached conditions before and after
   }
 });
 
-it("evaluates an agent-less condition as the configured system agent", async () => {
+it.each([
+  ["the system agent on an explicit roster", { ownership: "explicit" as const }, {}, {}, "other"],
+  ["the system agent, not the default agent", {}, { default: true }, {}, "other"],
+  [
+    "its session key's agent",
+    { ownership: "explicit" as const },
+    {},
+    { sessionKey: "agent:main:main" },
+    "main",
+  ],
+  [
+    "its session key's agent on a main-session target",
+    { ownership: "explicit" as const },
+    {},
+    { sessionKey: "agent:main:main", sessionTarget: "main" as const },
+    "main",
+  ],
+])("runs an agent-less condition and script as %s", async (_name, agents, main, job, owner) => {
   vi.useFakeTimers({ toFake: ["Date", "performance"] });
   config.agents = {
     ...config.agents,
-    ownership: "explicit",
+    ...agents,
     defaults: { ...config.agents?.defaults, systemAgent: { agentId: "other" } },
+    entries: {
+      ...config.agents?.entries,
+      main: { ...config.agents?.entries?.main, ...main },
+    },
   };
   setCurrentPluginMetadataSnapshot(
     loadPluginMetadataSnapshot({ config, workspaceDir: state.workspaceDir }),
     { config },
   );
+  let condition = true;
   const runtime = createCronScriptRuntime({
     config,
-    runHeadless: (params) => executeProbe(params, true),
+    runHeadless: (params) => executeProbe(params, condition),
   });
   await expect(
-    runtime.evaluateTrigger({ ...invocation("agentless"), agentId: undefined }),
+    runtime.evaluateTrigger({ ...invocation("agentless"), agentId: undefined, ...job }),
   ).resolves.toMatchObject({
     kind: "evaluated",
     fire: true,
-    state: { state: { agentId: "other", sessionKey: "agent:other:cron:agentless:trigger" } },
+    state: { state: { agentId: owner, sessionKey: `agent:${owner}:cron:agentless:trigger` } },
   });
+  condition = false;
+  await expectPayload(
+    runtime.executePayload({ ...invocation("agentless"), agentId: undefined, ...job }),
+    { agentId: owner },
+  );
 });
 
 it.each(["gateway", "standalone"] as const)(

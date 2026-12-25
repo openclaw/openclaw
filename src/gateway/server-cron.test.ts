@@ -718,6 +718,44 @@ describe("buildGatewayCronService", () => {
     }
   });
 
+  it.each([
+    ["session key", "main", undefined, "helper", "helper", undefined],
+    ["explicit agent", "main", "main", "helper", "main", undefined],
+    ["no system agent", undefined, undefined, "helper", "helper", undefined],
+    ["no owner", undefined, undefined, undefined, undefined, "no resolvable owner"],
+    ["unknown agent", "main", undefined, "ghost", undefined, "unavailable: ghost"],
+  ])(
+    "runs a fired agent-less condition and its turn by %s",
+    async (_name, systemAgent, agentId, sessionAgent, owner, error) => {
+      const cfg = createTriggerConfig("server-cron-session-key-owner");
+      cfg.agents = {
+        ownership: "explicit",
+        defaults: systemAgent ? { systemAgent: { agentId: systemAgent } } : {},
+        entries: { main: {}, helper: {} },
+      };
+      mocks.trigger.mockResolvedValue({ kind: "evaluated", fire: true });
+      await withCronService(cfg, async (state) => {
+        const outcome = await addAgentTurnJob(state, "session key owner", "run as owner", {
+          agentId,
+          sessionKey: sessionAgent && `agent:${sessionAgent}:main`,
+          schedule: { kind: "every", everyMs: 60_000 },
+          trigger: { script: "return { fire: true }" },
+        }).then(
+          async (job) => {
+            await state.cron.run(job.id, "force");
+            return state.cron.getJob(job.id)?.state.lastError ?? "";
+          },
+          (err: unknown) => String(err),
+        );
+        expect(outcome).toMatch(error ?? /^$/);
+        expect(mocks.trigger).toHaveBeenCalledTimes(error ? 0 : 1);
+        expect(mocks.runAgent.mock.calls.map(([run]) => run)).toEqual(
+          owner ? [expect.objectContaining({ agentId: owner })] : [],
+        );
+      });
+    },
+  );
+
   it("passes the persisted payload tool cap to trigger evaluation", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-07-14T12:00:00.000Z"));

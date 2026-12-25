@@ -14,6 +14,8 @@ type ScriptFixture = Omit<
 > & {
   script: string;
   state: unknown;
+  sessionKey?: string;
+  sessionTarget?: CronStoredJob["sessionTarget"];
   streamBatch?: string;
   timeoutSeconds?: number;
   toolBudget?: number;
@@ -29,6 +31,8 @@ export function createCronScriptRuntimeFixture(deps: RuntimeDeps) {
     ...makeCronJob({
       id: params.jobId,
       agentId: params.agentId,
+      ...(params.sessionKey ? { sessionKey: params.sessionKey } : {}),
+      ...(params.sessionTarget ? { sessionTarget: params.sessionTarget } : {}),
       payload: { ...payload, toolsAllow: toolGrantNames(params.toolsAllow) },
       state: { triggerState: params.state },
       ...(params.scheduledToolPolicy?.mode === "account"

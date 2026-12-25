@@ -59,7 +59,7 @@ import type { PluginRegistry } from "../plugins/registry-types.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { isExactToolGrant, type ToolGrant, toolGrantNames } from "../shared/tool-grant.js";
-import { resolveCronJobEffectiveAgentId } from "./agent-id.js";
+import { resolveCronJobEffectiveAgentId, tryResolveCronJobEffectiveAgentId } from "./agent-id.js";
 import { readScheduledScriptSenderBit } from "./execution-context-registry.js";
 import { resolveCronAgentConfig } from "./isolated-agent/run-config.js";
 import { resolveCronAgentSessionKey } from "./isolated-agent/session-key.js";
@@ -513,7 +513,7 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
       const request = {
         runtimeConfig: deps.config ? selectLiveRuntimeConfig(deps.config) : readRuntimeConfig(),
         jobId: job.id,
-        agentId: job.agentId,
+        agentId: tryResolveCronJobEffectiveAgentId(job),
         toolsAllow: toolsAllow ?? (activation ? ["*"] : undefined),
         scheduledToolPolicy: activation
           ? activation.scheduledToolPolicy
