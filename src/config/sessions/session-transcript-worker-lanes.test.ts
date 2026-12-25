@@ -826,37 +826,39 @@ it("releases pressure subscriptions after native settlement and rearms reopened 
   expect(pressure.hasSubscribers).toBe(false);
 });
 
-it("defers only store idle rotation until overlapping observer tails settle, including rejection", async () => {
-  const request = input();
-  observed.run.mockResolvedValue(absent);
-  const first = createDeferredCore();
-  const second = createDeferredCore();
-  markGatewayRestartDraining();
-  beginGatewayShutdownCleanup();
-  try {
-    deferSessionStoreIdleRetirementUntil(first.promise);
-    deferSessionStoreIdleRetirementUntil(second.promise);
-    await request.read(sessionStoreLane);
-    await request.read();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(historyLane.native).toBe(false);
-    expect(sessionStoreLane.native).toBe(true);
-    expect(observed.rotate).toHaveBeenCalledTimes(1);
-    first.resolve();
-    await vi.advanceTimersByTimeAsync(0);
-    await request.read(sessionStoreLane);
-    expect(sessionStoreLane.native).toBe(true);
-    second.reject(new Error("tail failed"));
-    await vi.advanceTimersByTimeAsync(0);
-    expect(sessionStoreLane.native).toBe(false);
-    expect(observed.rotate).toHaveBeenCalledTimes(2);
-  } finally {
-    first.resolve();
-    second.resolve();
-    await vi.advanceTimersByTimeAsync(0);
-    resetGatewayWorkAdmission();
-  }
-});
+it.each(["resolve", "reject"] as const)(
+  "defers store idle rotation until observer tail %s",
+  async (outcome) => {
+    const request = input();
+    observed.run.mockResolvedValue(absent);
+    const tail = createDeferredCore();
+    markGatewayRestartDraining();
+    beginGatewayShutdownCleanup();
+    try {
+      deferSessionStoreIdleRetirementUntil(tail.promise);
+      await request.read(sessionStoreLane);
+      await request.read();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(historyLane.native).toBe(false);
+      expect(sessionStoreLane.native).toBe(true);
+      expect(observed.rotate).toHaveBeenCalledTimes(1);
+      await request.read(sessionStoreLane);
+      expect(sessionStoreLane.native).toBe(true);
+      if (outcome === "reject") {
+        tail.reject(new Error("tail failed"));
+      } else {
+        tail.resolve();
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sessionStoreLane.native).toBe(false);
+      expect(observed.rotate).toHaveBeenCalledTimes(2);
+    } finally {
+      tail.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      resetGatewayWorkAdmission();
+    }
+  },
+);
 
 it("still revokes a store reader and releases native resources during an observer drain", async () => {
   const request = input();
