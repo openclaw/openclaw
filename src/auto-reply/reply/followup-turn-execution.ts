@@ -128,7 +128,11 @@ export async function executeFollowupTurn(params: {
   const { turn, defaults } = params;
   const sourceOpts = attachProgressNarratorToReplyOptions({
     run: turn.queued.run,
-    opts: defaults.opts,
+    opts: defaults.opts && {
+      ...defaults.opts,
+      operatorAuthority: turn.queued.operatorAuthority,
+      abortSignal: turn.operation.abortSignal,
+    },
   });
   const terminalReplyExpectation = resolveFollowupReplyExpectation(turn);
   turn.queued.run.terminalReplyExpectation = terminalReplyExpectation;
