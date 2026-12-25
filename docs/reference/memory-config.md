@@ -69,9 +69,9 @@ For [oMLX](/providers/omlx), set `provider: "omlx"` and an embedding model ID fr
 Changing the embedding provider, model, provider settings, sources, scope,
 chunking, or tokenizer can make the existing index incompatible.
 
-- **Scope-only change** (`extraPaths`, `excludePaths`): the next memory search starts
-  a rebuild in the background and returns notes that are already indexed and still in
-  scope. This can re-embed content and incur provider costs.
+- **Scope-only change:** the next memory search starts a background rebuild
+  and returns indexed notes that are still in scope. This can re-embed content
+  and incur provider costs.
 - **Any other change:** vector search pauses with a warning until you rebuild.
 
 Inspect with `openclaw memory status --index --agent <id>`. Rebuild with
@@ -467,7 +467,7 @@ Older versions reject the config.
 
 **`excludePaths`** globs match workspace-relative paths, including default memory files. Extra roots outside the workspace are not affected. `memory/archive/` equals `memory/archive/**`. Per-agent entries add to the global list.
 
-A change to `extraPaths` or `excludePaths` rebuilds the index in the background, starting at the next search or sync. This can incur provider costs. Exclusions do not delete files or block `memory_get`. Reports under `memory/dreaming/` are never indexed.
+A change to `excludePaths` rebuilds the index at the next search or sync, which can incur provider costs. Exclusions do not delete files or block `memory_get`. Reports under `memory/dreaming/` are never indexed.
 
 ### Doctor reports an unsafe Memory Core event source
 
