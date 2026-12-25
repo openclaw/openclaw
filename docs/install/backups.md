@@ -74,6 +74,12 @@ Each run writes one verified snapshot directory with `manifest.json` and
 `database.sqlite`. Check it later with `openclaw backup sqlite verify`. Snapshot
 repositories are local directories; you schedule, upload, and prune them yourself.
 
+<Warning>
+If an agent has a custom `agentDir`, or you set `session.store`, use `openclaw backup create`.
+`openclaw backup sqlite create --agent` saves only the database in the agent's `agentDir`.
+It has the model sign-ins, but current chats are in another file and are not saved.
+</Warning>
+
 This command refuses databases stored in PostgreSQL. Use `openclaw backup create` for those.
 
 ### Cold transcript backups
@@ -203,6 +209,12 @@ openclaw backup git log --repository ~/Backups/openclaw-git
 - You must own the repository directory, and nobody else may write to it. To fix this, run `chmod 700 <repository>`.
 - Keep the remote private. Backups include credentials unless you pass `--exclude-secrets`. See [what it leaves out](/cli/backup#versioned-git-backups).
 
+<Warning>
+If an agent has a custom `agentDir`, or you set `session.store`, use `openclaw backup create`.
+Git backups, including `--all` and scheduled ones, save only the database in each agent's
+`agentDir`. Current chats are in another file and are not saved.
+</Warning>
+
 Verify or restore one database from any commit:
 
 ```bash
@@ -238,8 +250,14 @@ dbs:
       - url: s3://openclaw-backups/agents/main
 ```
 
-For an agent with a custom `agentDir`, use `<agentDir>/openclaw-agent.sqlite`. Run
-`litestream replicate` under your process supervisor. To recover, restore to a new path,
+If an agent has a custom `agentDir`, or you set `session.store`, it has two databases. List both:
+
+- Chats: `~/.openclaw/agents/<agentId>/agent/openclaw-agent.sqlite`, or another path with
+  `session.store`. `openclaw sessions --all-agents --json` shows the path for each agent
+  under `stores`.
+- Model sign-ins: `<agentDir>/openclaw-agent.sqlite`
+
+Run `litestream replicate` under your process supervisor. To recover, restore to a new path,
 then follow [Restore a database](#restore-a-database):
 
 ```bash
