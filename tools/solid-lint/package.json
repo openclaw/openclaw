@@ -6,6 +6,6 @@
   "dependencies": {
     "eslint": "10.14.0",
     "eslint-plugin-solid": "0.18.1",
-    "typescript": "6.0.3"
+    "typescript": "7.0.2"
   }
 }
