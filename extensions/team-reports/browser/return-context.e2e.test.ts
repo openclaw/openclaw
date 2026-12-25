@@ -91,6 +91,9 @@ async function openDirectory(page: Page) {
 async function inFrame(frame: Frame, path: string) {
   await frame.waitForURL((url) => url.pathname + url.search === path);
   await frame.locator("html[data-js]").waitFor();
+  await frame.waitForFunction(
+    () => performance.getEntriesByName("first-contentful-paint").length > 0,
+  );
 }
 
 async function activeLink(frame: Frame) {
@@ -201,6 +204,7 @@ suite.define(() => {
       await inFrame(frame, directory);
       await expect.poll(() => frame.evaluate(() => document.activeElement?.tagName)).toBe("INPUT");
       await frame.goto(new URL(directory + "inbound/", frame.url()).href);
+      await inFrame(frame, directory + "inbound/");
       await breadcrumb.click();
       await inFrame(frame, directory);
       expect(await activeLink(frame)).toBeUndefined();
