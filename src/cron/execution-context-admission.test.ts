@@ -204,7 +204,7 @@ describe("admitScheduledOccurrence", () => {
         expect((await occurrence.mint({ ...RUN, cfg })).result).toMatchObject({
           status: "ready",
           facts: {
-            authority: { owner, basis: owner ? "channel-owner" : "none" },
+            authority: { owner, basis: "channel-owner" },
             resources: { memory: { source: "parent", owner } },
           },
         });
@@ -254,7 +254,11 @@ describe("admitScheduledOccurrence", () => {
           { status: "ready", facts: { authority: { owner: true, basis: "profile-role" } } },
         ],
         ["research-admin", cfg, { status: "fail", error: expect.stringContaining('agent "main"') }],
-        ["member", cfg, { status: "ready", facts: { authority: { owner: false, basis: "none" } } }],
+        [
+          "member",
+          cfg,
+          { status: "ready", facts: { authority: { owner: false, basis: "profile-role" } } },
+        ],
         [
           "member",
           {},

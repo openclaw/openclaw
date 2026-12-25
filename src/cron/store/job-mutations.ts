@@ -8,7 +8,11 @@ import { resolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { assertCronBindApplies } from "../bind-parent.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { cronDeclarationOwnedBy } from "../declaration-owner.js";
-import { clearCronOwnerAccountPins, retireTransferredCronAuthority } from "../human-owner.js";
+import {
+  clearCronOwnerAccountPins,
+  resolveCronOwnerTransferError,
+  retireTransferredCronAuthority,
+} from "../human-owner.js";
 import {
   decodePluginCommandSchedule,
   isPluginCommandScheduleCapPeer,
@@ -470,6 +474,13 @@ export function planCronJobMutation(
         nextJob.enabled = false;
         delete nextJob.state.nextRunAtMs;
       }
+    }
+    const transferError =
+      previousJob && !previousJob.enabled && nextJob.enabled
+        ? resolveCronOwnerTransferError(nextJob)
+        : undefined;
+    if (transferError) {
+      throw new TypeError(transferError);
     }
     if (
       nextJob.state.review?.offer &&

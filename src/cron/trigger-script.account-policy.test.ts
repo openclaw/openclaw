@@ -12,6 +12,7 @@ import type { GatewayRequestContext } from "../gateway/server-methods/types.js";
 import { createTestPluginRegistry } from "../plugins/registry-runtime.test-helpers.js";
 import * as plugins from "../plugins/runtime.js";
 import { createPluginRecord } from "../plugins/status.test-fixtures.js";
+import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { bindCronJobAdmittedRun, clearCronJobActive, markCronJobActive } from "./active-jobs.js";
@@ -256,6 +257,7 @@ it("uses the current account or cloner grant for scheduled writes across warm ca
       });
       const jobId = "script-delete-origin";
       const profile = ensureProfileForEmail("cloner@example.test");
+      using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
       const invoke = async (
         callerOrigin?: CronScheduledToolCallerOrigin,
         copy?: {

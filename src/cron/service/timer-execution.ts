@@ -4,7 +4,11 @@ import { isCronWithinActiveHours, OUTSIDE_CRON_ACTIVE_HOURS } from "../active-ho
 import { isCronActiveJobMarkerCurrent } from "../active-jobs.js";
 import { tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { cronHostRefusal } from "../host-refusal.js";
-import { assertCronOccurrenceHumanOwner, CronHumanOwnerUnavailableError } from "../human-owner.js";
+import {
+  assertCronOccurrenceHumanOwner,
+  CronHumanOwnerUnavailableError,
+  resolveCronOwnerTransferError,
+} from "../human-owner.js";
 import { readDefaultProactiveJobReceiptsByKeyAsync } from "../proactive-job-receipt.js";
 import { isProactiveJobMigrationPending } from "../proactive-job-receipt.kernel.js";
 import { resolveCronRunAdmissionSource } from "../run-authority.js";
@@ -55,6 +59,10 @@ export async function executeJobCore(
   });
   if (abortSignal?.aborted) {
     return resolveAbortError();
+  }
+  const transferError = resolveCronOwnerTransferError(job);
+  if (transferError) {
+    return { status: "error", error: transferError, executionStarted: false };
   }
   if (job.openClawIdSuspension) {
     return {

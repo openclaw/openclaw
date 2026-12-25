@@ -196,12 +196,12 @@ it("attaches deferred script follow-up only to an enabled ordinary scheduled ses
   expect(state.deps.deferSessionEvent).toHaveBeenCalledTimes(1);
 });
 
-it("refuses executable script follow-ups without saved requester custody", async () => {
+it("refuses executable script follow-ups for a job with no owner", async () => {
   const { state, job, execute } = scriptFixture("now");
   delete job.scheduledToolPolicy;
   expect(await execute()).toMatchObject({
     status: "error",
-    error: expect.stringContaining("no saved sign-in for a follow-up"),
+    error: expect.stringContaining("has no owner for a follow-up"),
   });
   expect(state.deps.enqueueSessionEvent).not.toHaveBeenCalled();
   expect(state.deps.deferSessionEvent).not.toHaveBeenCalled();

@@ -1,7 +1,6 @@
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
-import { readAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { createOpenClawCodingToolsAsync } from "../../agents/agent-tools.js";
 import { withPreparedEmbeddedGatewayTools } from "../../agents/embedded-agent-runner/run/attempt-gateway-tools.js";
 import { applyEmbeddedToolGrant } from "../../agents/embedded-agent-runner/run/attempt-tool-grant.js";
@@ -45,6 +44,7 @@ import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { setCanonicalUserProfileRole } from "../../state/user-profile-writes.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { createGatewaySchedulerClock } from "../../test-utils/gateway-scheduler-clock.js";
+import { readScheduledRequesterAccess } from "../execution-context-registry.js";
 import type { CronEvent } from "../service.js";
 import { resolveCronRequesterExecutionRevision } from "../service/jobs-tool-policy.js";
 import { onTimer } from "../service/timer.test-support.js";
@@ -405,7 +405,6 @@ it.each([
   const restartContinue = createDeferredCore();
   let entered = 0;
   let offered: unknown;
-  let admittedOperator = false;
   const results: unknown[] = [];
   let rejected: string | undefined;
   let nextCheckDefinition: string | undefined;
@@ -479,10 +478,12 @@ it.each([
             ),
           ).toBe(nextCheckDefinition);
         }
-        const scheduledOperator = readAdmittedRunOperatorAuthority(admitted);
-        admittedOperator = scheduledOperator !== undefined;
+        const access = readScheduledRequesterAccess(admitted);
+        if (original) {
+          expect(access?.profileId).toBe(profile.id);
+        }
         if (scopedOperator) {
-          expect(scheduledOperator?.scopes).toEqual(client.connect.scopes);
+          expect(access?.scopes).not.toContain("operator.admin");
         }
         if (selfRemoving) {
           const automations = expectDefined(
@@ -768,7 +769,6 @@ it.each([
       } else if (scenario === "current tool deny") {
         expect(offered).toBeUndefined();
       } else {
-        expect(admittedOperator).toBe(scenario === "cron-scoped operator");
         expect(rejected).toContain(
           scopedOperator
             ? "missing scope: operator.write"

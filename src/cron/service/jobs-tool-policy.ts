@@ -82,6 +82,7 @@ export function resolveCronRequesterExecutionRevision(job: CronStoredJob): strin
     openClawIdSuspension: _openClawIdSuspension,
     createdActor: _createdActor,
     ownerProfileId: _ownerProfileId,
+    ownerTransferPending: _ownerTransferPending,
     toolsAllowProvenance: _toolsAllowProvenance,
     ...executableJob
   } = job;
@@ -125,6 +126,7 @@ export function applyCronSaver(params: {
     delete job.openClawIdLineage;
     if (job.ownerProfileId && job.ownerProfileId !== saver?.profileId) {
       job.limitedRights = true;
+      job.ownerTransferPending = true;
     }
   }
   if (!saver) {
@@ -136,6 +138,7 @@ export function applyCronSaver(params: {
   if (job.ownerProfileId !== saver.profileId) {
     return;
   }
+  delete job.ownerTransferPending;
   const changed = !previousJob || transferred || cronTaskChanged(previousJob, job);
   if (saver.openClawIdLineage) {
     job.openClawIdLineage = saver.openClawIdLineage;

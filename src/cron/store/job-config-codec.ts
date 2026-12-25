@@ -80,6 +80,7 @@ export function resolveCronJobGrantDefinitionRevision(job: CronStoredJob): strin
     state: _state,
     ownerProfileId: _ownerProfileId,
     pendingOwnerProfileId: _offer,
+    ownerTransferPending: _ownerTransferPending,
     ...definition
   } = storedDefinition;
   return hashCronJobDefinition(definition);

@@ -1,3 +1,4 @@
+import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import { resolveSandboxConfigForAgent } from "../agents/sandbox/config.js";
 import { resolveScheduledToolPolicyContext } from "../agents/scheduled-tool-policy.js";
 import { resolveIngressWorkspaceOverrideForSessionRun } from "../agents/spawned-context.js";
@@ -246,6 +247,7 @@ export async function admitScheduledOccurrence(
       let result: ScheduledExecutionContextResult;
       let telegramPostingRestrictions: TelegramPostingRestriction[] | undefined;
       let requesterCeiling: ScheduledExecutionContext["requesterCeiling"];
+      let requesterAccess: ScheduledExecutionContext["requesterAccess"];
       try {
         const requesterAdmission = await admitRequester(run);
         if (
@@ -270,6 +272,19 @@ export async function admitScheduledOccurrence(
           requesterAdmission?.grant.owner,
         );
         requesterCeiling = requesterAdmission?.ceiling;
+        const profileId =
+          requesterAdmission?.principal.kind === "profile"
+            ? requesterAdmission.principal.profileId
+            : requester?.kind === "channel"
+              ? requester.profileId
+              : undefined;
+        if (requesterAdmission && profileId && profileId !== GATEWAY_OWNER_PROFILE_ID) {
+          requesterAccess = {
+            profileId,
+            scopes: requesterCeiling?.scopes ?? ["operator.admin"],
+            gatewayAccessGrant: requesterAdmission.gatewayAccessGrant,
+          };
+        }
         result = buildScheduledExecutionContext(
           job,
           run.operatorAuthority ? { ...facts, operatorGrant: run.operatorAuthority.grant } : facts,
@@ -313,6 +328,7 @@ export async function admitScheduledOccurrence(
             ...result.facts,
             telegramPostingRestrictions,
             ...(requesterCeiling ? { requesterCeiling } : {}),
+            ...(requesterAccess ? { requesterAccess } : {}),
             assertCurrent,
             ...(result.facts.authority.owner ? { assertOwnerCurrent: assertCurrent } : {}),
           };

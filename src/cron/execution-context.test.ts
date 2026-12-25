@@ -153,7 +153,7 @@ describe("buildScheduledExecutionContext principals", () => {
     expect(context.placement).toBe("detached");
     expect(context.authority).toEqual({
       owner: false,
-      basis: "none",
+      basis: "profile-role",
       admissionSource: "requester-schedule",
     });
     expect(context.toolPolicy.automations).toEqual({ scope: "self", jobId: "job-1" });
@@ -205,7 +205,7 @@ describe("buildScheduledExecutionContext principals", () => {
       job({ owner: KEY_OWNER, createdActor: PROFILE_ACTOR }),
       facts({ parentRow: LIVE_ROW, requesterCheck: { owner: false } }),
     );
-    expect(checked.authority).toMatchObject({ owner: false, basis: "none" });
+    expect(checked.authority).toMatchObject({ owner: false, basis: "profile-role" });
     expect(checked.resources.memory).toMatchObject({ source: "parent", owner: false });
   });
 

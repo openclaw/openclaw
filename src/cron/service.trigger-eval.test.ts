@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
+import { ensureProfileForEmail } from "../state/user-profiles.js";
 import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
+import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { readCronRunHistoryPageForTests } from "./run-history.test-support.js";
 import type { CronEvent } from "./service.js";
 import { CronService } from "./service.js";
@@ -28,6 +30,22 @@ import { inspectActiveCronRunReceipt } from "./store/run-receipt-store.test-supp
 import type { CronJobCreate, CronJobPatch, CronRunOutcome } from "./types.js";
 
 const { logger, makeStorePath } = setupCronServiceSuite({ prefix: "cron-trigger-eval-" });
+
+const profileCleanups: Array<() => Promise<void>> = [];
+afterEach(async () => {
+  for (const cleanup of profileCleanups.splice(0)) {
+    await cleanup();
+  }
+});
+
+async function createSaver(limited: boolean) {
+  const profiles = await createOpenClawTestState({
+    scenario: "minimal",
+    prepareProfileCatalog: true,
+  });
+  profileCleanups.push(() => profiles.cleanup());
+  return { profileId: ensureProfileForEmail("owner@example.test").id, limited };
+}
 
 type Evaluator = NonNullable<CronServiceDeps["evaluateCronTrigger"]>;
 type CronEventContext = Parameters<NonNullable<CronServiceDeps["onEvent"]>>[1];
@@ -560,7 +578,7 @@ describe("cron trigger evaluation", () => {
   });
 
   it.each(["attach", "renew"])("disarms after interval and label edits (%s)", async (source) => {
-    const saver = { profileId: "owner", limited: false } as const;
+    const saver = await createSaver(false);
     const pending = await pendingWatcher(
       { schedule: { kind: "every", everyMs: 30_000 } },
       source === "renew" ? { saver } : undefined,
@@ -679,6 +697,7 @@ describe("cron trigger evaluation", () => {
       const started = createDeferred();
       const completed = createDeferred();
       const models: Array<string | undefined> = [];
+      const saver = await createSaver(true);
       const h = await createHarness({
         evaluateCronTrigger: async () => evaluated(true),
         runIsolatedAgentJob: async ({ job }) => {
@@ -700,7 +719,7 @@ describe("cron trigger evaluation", () => {
           payload: { kind: "agentTurn", message: "base message", model: "fixture/old" },
           delivery: futureCheck ? { mode: "none" } : delivery,
         }),
-        { saver: writeSaver },
+        { saver },
       );
       const initialDue = job.state.nextRunAtMs!;
       expect(initialDue).toBeGreaterThan(Date.now());
@@ -718,7 +737,7 @@ describe("cron trigger evaluation", () => {
         payload: { kind: "agentTurn", model: "fixture/new" },
         ...(futureCheck ? { state: { nextRunAtMs: nextCheck } } : retarget),
       } satisfies CronJobPatch;
-      const edited = await h.cron.update(job.id, patch, { saver: writeSaver });
+      const edited = await h.cron.update(job.id, patch, { saver });
       expect(edited).toMatchObject(patch);
       expect(edited.state.nextRunAtMs).toBe(nextCheck);
       completed.resolve();
@@ -799,8 +818,6 @@ describe("cron trigger evaluation", () => {
     },
   );
 
-  const writeSaver = { profileId: "owner", limited: true } as const;
-
   async function finishAfterEdit(
     pending: Awaited<ReturnType<typeof pendingWatcher>>,
     patch:
@@ -808,9 +825,10 @@ describe("cron trigger evaluation", () => {
       | Pick<CronJobCreate, "delivery">
       | Pick<CronJobCreate, "payload">
       | Pick<CronJobCreate, "pacing">,
+    saver: Awaited<ReturnType<typeof createSaver>>,
   ) {
     const { h, jobId } = pending;
-    await h.cron.update(jobId, patch, { saver: writeSaver });
+    await h.cron.update(jobId, patch, { saver });
     await finishWatcherRun({ ...pending, recover: false });
     expect(readHistory(h.storePath, jobId)[0]?.completionStatus).toBe("succeeded");
     const saved = (await h.cron.readJob(jobId))!;
@@ -819,14 +837,15 @@ describe("cron trigger evaluation", () => {
   }
 
   async function expectOneCommandAfterScheduleEdit(schedule: CronJobCreate["schedule"]) {
+    const saver = await createSaver(true);
     const pending = await pendingWatcher(
       {
         schedule: { kind: "cron", expr: "* * * * *" },
         payload: { kind: "command", argv: ["check"] },
       },
-      { saver: writeSaver },
+      { saver },
     );
-    const saved = await finishAfterEdit(pending, { schedule, state: {} });
+    const saved = await finishAfterEdit(pending, { schedule, state: {} }, saver);
     expect(saved.enabled).toBe(false);
     expect(saved.state.nextRunAtMs).toBeUndefined();
     vi.setSystemTime(Date.now() + 30_000);
@@ -849,20 +868,24 @@ describe("cron trigger evaluation", () => {
   const retarget = { delivery: { ...delivery, to: "new-room" } };
 
   it("disarms after a destination-only save", async () => {
-    const pending = await pendingWatcher({ delivery }, { saver: writeSaver });
-    const saved = await finishAfterEdit(pending, retarget);
+    const saver = await createSaver(true);
+    const pending = await pendingWatcher({ delivery }, { saver });
+    const saved = await finishAfterEdit(pending, retarget, saver);
     expect(saved.enabled).toBe(false);
     expect(saved.state.nextRunAtMs).toBeUndefined();
   });
 
   it("keeps the watcher armed when a settings edit limits its rights", async () => {
+    const saver = await createSaver(false);
     const pending = await pendingWatcher(
       { delivery, schedule: { kind: "every", everyMs: 60_000 } },
-      { saver: { profileId: "owner", limited: false } },
+      { saver },
     );
-    const saved = await finishAfterEdit(pending, {
-      payload: { kind: "agentTurn", message: "base message", timeoutSeconds: 240 },
-    });
+    const saved = await finishAfterEdit(
+      pending,
+      { payload: { kind: "agentTurn", message: "base message", timeoutSeconds: 240 } },
+      { ...saver, limited: true },
+    );
     expect(saved.limitedRights).toBe(true);
     expect(saved.enabled).toBe(true);
     expect(saved.state.nextRunAtMs).toBeGreaterThan(Date.now());

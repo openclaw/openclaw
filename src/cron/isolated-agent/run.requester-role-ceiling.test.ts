@@ -105,6 +105,7 @@ vi.mock("../../state/user-profile-list.js", async (importOriginal) => {
     ) => {
       if (args[0] === failIdentity.profileId) {
         failIdentity.profileId = undefined;
+        console.log(`TRANSIENT_STACK ${new Error().stack}`);
         throw new GatewayOperatorAccessUnavailableError();
       }
       return await actual.prepareUserProfileIdentity(...args);

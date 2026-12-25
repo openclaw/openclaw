@@ -173,6 +173,13 @@ export function readScheduledScriptSenderBit(
   return context ? senderBitOf(context, false) : undefined;
 }
 
+export function readScheduledRequesterAccess(
+  owner: Readonly<{ operationalRunInstance?: OperationalRunInstanceRef }> | undefined,
+) {
+  const run = owner?.operationalRunInstance;
+  return run ? contextsByRun.get(run)?.requesterAccess : undefined;
+}
+
 export function readScheduledRequesterCeiling(
   owner: Readonly<{ operationalRunInstance?: OperationalRunInstanceRef }> | undefined,
 ) {

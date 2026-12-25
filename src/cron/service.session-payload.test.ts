@@ -101,11 +101,13 @@ describe("ordinary session agent turns", () => {
         createdActor: { type: "human", source: "profile", id: alice.id },
       });
       for (const ownerProfileId of [bob.id, alice.id]) {
-        await cron.update(job.id, { enabled: true });
         await cron.update(job.id, { ownerProfileId });
         expect(
           (await loadCronStore(storePath)).jobs.find((entry) => entry.id === job.id),
-        ).toMatchObject({ ownerProfileId, enabled: false });
+        ).toMatchObject({ ownerProfileId, enabled: false, ownerTransferPending: true });
+        await expect(cron.update(job.id, { enabled: true })).rejects.toThrow("has not accepted it");
+        await cron.run(job.id, "force");
+        expect(cron.getJob(job.id)?.state.lastError).toContain("has not accepted it");
       }
       expect(run).not.toHaveBeenCalled();
       await cron.update(

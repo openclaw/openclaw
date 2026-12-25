@@ -64,6 +64,14 @@ export function cronExecutionActor(
     : job.createdActor;
 }
 
+export function resolveCronOwnerTransferError(
+  job: Pick<CronStoredJob, "ownerTransferPending" | "payload" | "trigger">,
+): string | undefined {
+  return job.ownerTransferPending && (job.payload.kind !== "command" || job.trigger)
+    ? "This automation was given to a new owner who has not accepted it. The new owner must save or enable it before it can run."
+    : undefined;
+}
+
 export function clearCronOwnerAccountPins(job: CronStoredJob): void {
   delete job.inferenceBinding;
   delete job.systemEventAccount;

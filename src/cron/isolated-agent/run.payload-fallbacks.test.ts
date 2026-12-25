@@ -47,7 +47,7 @@ describe("runCronIsolatedAgentTurn — payload.fallbacks", () => {
       runtimeAuthorityRecoveryRequired: true,
     });
     expect(result.status).toBe("error");
-    expect(result.error).toContain("fresh execution authority");
+    expect(result.error).toContain("new owner who has not accepted it");
     expect(harness.runEmbeddedAgentMock).not.toHaveBeenCalled();
     expect(harness.runCliAgentMock).not.toHaveBeenCalled();
   });

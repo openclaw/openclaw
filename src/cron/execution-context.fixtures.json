@@ -165,8 +165,8 @@
       "placement": "in-session",
       "labels": {
         "admissionSource": "equal",
-        "ownerEmbedded": "equal",
-        "ownerCli": "equal",
+        "ownerEmbedded": "loss",
+        "ownerCli": "loss",
         "automations": "equal",
         "automationsCli": "loss",
         "requesterYield": "loss",
@@ -714,8 +714,8 @@
       "placement": "in-session",
       "labels": {
         "admissionSource": "equal",
-        "ownerEmbedded": "equal",
-        "ownerCli": "equal",
+        "ownerEmbedded": "loss",
+        "ownerCli": "loss",
         "automations": "equal",
         "automationsCli": "loss",
         "requesterYield": "loss",

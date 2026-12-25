@@ -65,7 +65,7 @@ export function retireSavedCronLogin(config: Record<string, unknown>): {
   } = sandbox ?? {};
   const saved = [operatorSource, streamOperatorSource, sandboxSource, sandboxOperator];
   if (
-    [...saved, requiresOperatorSource, ownerTransferPending, useTransferredOwnerAccount].every(
+    [...saved, requiresOperatorSource, useTransferredOwnerAccount].every(
       (value) => value === undefined,
     ) &&
     payload?.kind !== "operatorScript"
@@ -99,6 +99,9 @@ export function retireSavedCronLogin(config: Record<string, unknown>): {
       ...(payload?.kind === "operatorScript" ? { payload: { ...payload, kind: "script" } } : {}),
       ...(ownerProfileId ? { ownerProfileId } : {}),
       ...(limited ? { limitedRights: true } : {}),
+      ...(ownerTransferPending && !useTransferredOwnerAccount
+        ? { ownerTransferPending: true }
+        : {}),
       ...(dashboardOrigin
         ? { toolsAllowProvenance: { ...provenance, callerOrigin: { kind: "control-ui" } } }
         : {}),
