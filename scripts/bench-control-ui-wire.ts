@@ -822,7 +822,7 @@ async function runWorker() {
       const tokenStorageKey = `${CONTROL_UI_TOKEN_SESSION_KEY_PREFIX}${gatewayOriginScope(gatewayUrl.href)}`;
       const bootRecordStorageKey =
         values.auth === "token"
-          ? `openclaw.control.bootRecord.v1:${gatewayCredentialScope(gatewayUrl.href)}#token`
+          ? `openclaw.control.bootRecord.v1:${gatewayCredentialScope(gatewayUrl.href)}`
           : undefined;
       const seed = createHash("sha256").update("openclaw-wire-benchmark-synthetic-device").digest();
       const privateKey = createPrivateKey({
@@ -1605,7 +1605,11 @@ async function runWorker() {
             for (;;) {
               const persisted = await page.evaluate(
                 async ({ sessionKey, bootRecordKey }) => {
-                  if (bootRecordKey && localStorage.getItem(bootRecordKey) === null) {
+                  if (
+                    bootRecordKey &&
+                    localStorage.getItem(bootRecordKey) === null &&
+                    localStorage.getItem(`${bootRecordKey}#token`) === null
+                  ) {
                     return false;
                   }
                   const databases = await indexedDB.databases();

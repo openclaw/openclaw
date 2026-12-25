@@ -1142,8 +1142,12 @@ test("keeps a personal sign-in when the same browser signs in with the shared to
     const browser = { deviceId, role: "operator" };
 
     const beforeRotation = await saveWork(shared.ws);
-    const replaced = await ensureDeviceToken({ ...browser, scopes: UPGRADE_SCOPES });
-    expect(replaced?.token).not.toBe(personalToken);
+    const replaced = expectDefined(
+      await ensureDeviceToken({ ...browser, scopes: UPGRADE_SCOPES }),
+      "replaced browser token",
+    );
+    expect(replaced.person).toBeUndefined();
+    expect((await getPairedDevice(deviceId))?.tokens?.operator?.token).toBe(replaced.token);
     const renewed = await tailscale(login, { ...options, prePairDevice: false });
     expect(responseAuth(renewed.connected)?.deviceToken).toMatch(/^person\./);
     (await beforeRotation()).release();
