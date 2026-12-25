@@ -538,6 +538,30 @@ describe("formatAssistantErrorText", () => {
     }
   });
 
+  it.each(["", "Error Code "])("matches a status inside a Responses code prefix (%s)", (prefix) => {
+    const code = "invalid_value";
+    const offer = "Unsupported value. Supported values are: low.";
+    for (const [param, message, expected] of [
+      ["reasoning.summary", "Reasoning is required.", undefined],
+      ["service_tier", "Reasoning is required.", undefined],
+      ["reasoning.effort", offer, "low"],
+    ] as const) {
+      for (const status of ["", "400 ", "422: OpenAI API error (400): ", "429 ", "503 "]) {
+        const error = { code, param, type: "invalid_request_error", message: status + message };
+        const failure = projectProviderError({
+          code,
+          message: prefix + code + ": " + error.message,
+          ...(prefix ? { error } : { response: { error } }),
+        });
+        const captured = captureApiRejection(failure.errorMessage, failure);
+        expect(captured.rejection?.param).toBe(param);
+        expect(pickFallbackThinkingLevel({ ...captured, attempted: new Set(["high"]) })).toBe(
+          status === "429 " || status === "503 " ? undefined : expected,
+        );
+      }
+    }
+  });
+
   it("does not turn an explanation of the selected field into a separate effort offer", () => {
     const param = "reasoning.effort";
     for (const message of [

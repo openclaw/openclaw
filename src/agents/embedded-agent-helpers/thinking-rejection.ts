@@ -79,7 +79,7 @@ export function readSupportedThinkingValues(raw: string) {
 }
 
 type ThinkingRejection =
-  | { kind: "summary"; explanation?: "named" | "unnamed" }
+  | { kind: "summary" }
   | { kind: "unsupported-effort"; raw: string }
   | { kind: "effort"; raw: string; requiresReasoning: boolean };
 
@@ -216,7 +216,10 @@ function isItemConflict(code?: string, message?: string) {
 export type SelectedProviderRejection = {
   kind: "selected";
   message: string;
-  rejection?: ApiRejection["rejection"];
+  param?: string;
+  type?: string;
+  // A matched child can explain its parent without supplying an effort offer.
+  // Formatters must not reconstruct this from the text used for retry.
   explanation?: string;
   thinking?: ThinkingRejection;
 };
@@ -246,7 +249,9 @@ export function selectProviderRejection(
       message: failure.rejection?.codePrefixed
         ? failure.rejection.message
         : (failure.message ?? ""),
-      rejection: rejection && { ...rejection, message },
+      param: rejection?.param,
+      type: rejection?.type,
+      explanation: rejection && message,
       thinking: classifyThinkingRejection(message, rejection, rejectionLabels(failure, rejection)),
     };
   }
@@ -326,7 +331,7 @@ export function selectProviderRejection(
     }
     selected = {
       ...detail,
-      param: specific?.rejection?.param ?? detail.param,
+      param: specific?.param ?? detail.param,
       message: detail.message ?? "",
       additionalLabels: [
         ...(detail.additionalLabels ?? []),
@@ -356,6 +361,28 @@ function hasNonValidationError(values: (string | undefined)[]): boolean {
   );
 }
 
+export function classifySummaryExplanation(message: string) {
+  if (hasNonValidationError([message])) {
+    return undefined;
+  }
+  if (SUMMARY.test(message)) {
+    return "named";
+  }
+  // The field can identify a summary even if the prose only lists choices.
+  // Do not offer effort levels as summary modes. Switches and aliases like
+  // "off" and "auto" can be valid summary options in their own right.
+  const values = readSupportedThinkingValues(message);
+  const effortOnly =
+    values.length > 0 &&
+    values.every((value) =>
+      ALL_THINKING_LEVELS.some((level) => level !== "off" && level === value.toLowerCase()),
+    );
+  if (effortOnly || requiresReasoningInClause(message) || EFFORT_CONTROL.test(message)) {
+    return undefined;
+  }
+  return "unnamed";
+}
+
 function classifyThinkingRejection(
   message: string,
   error: ApiRejection["rejection"],
@@ -367,22 +394,7 @@ function classifyThinkingRejection(
   // Only a parent field or a missing field lets the message name the control.
   const param = error?.param;
   if (param && /^reasoning[._]summary$/i.test(param)) {
-    if (SUMMARY.test(message)) {
-      return { kind: "summary", explanation: "named" };
-    }
-    // The field can identify a summary even if the prose only lists choices.
-    // Do not offer effort levels as summary modes. Switches and aliases like
-    // "off" and "auto" can be valid summary options in their own right.
-    const values = readSupportedThinkingValues(message);
-    const effortOnly =
-      values.length > 0 &&
-      values.every((value) =>
-        ALL_THINKING_LEVELS.some((level) => level !== "off" && level === value.toLowerCase()),
-      );
-    if (effortOnly || requiresReasoningInClause(message) || EFFORT_CONTROL.test(message)) {
-      return { kind: "summary" };
-    }
-    return { kind: "summary", explanation: "unnamed" };
+    return { kind: "summary" };
   }
   const parent = !param || isThinkingParentField(param);
   // Scope the rejected control without rewriting an offer that mentions

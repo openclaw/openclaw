@@ -420,8 +420,15 @@ export function captureApiRejection(
     // Match only that diagnostic's code so a different error cannot supply the field.
     const detail = info.message && text(info.message);
     const matchesDetail = detail && (detail === actual || info.message === unwrapped);
-    const tagged = detail && info.code && `${info.code}: ${detail}`;
-    const matchesCode = tagged && (tagged === actual || `Error Code ${tagged}` === actual);
+    // A status inside the provider message follows the Responses code.
+    // Compare the intact explanation before stripping those inner statuses.
+    const matchesCode =
+      info.code &&
+      info.message &&
+      [stripRetryTiming(info.message), detail].some((value) => {
+        const tagged = `${info.code}: ${value}`;
+        return tagged === actual || `Error Code ${tagged}` === actual;
+      });
     const matched =
       body === rendered ||
       matchesDetail ||

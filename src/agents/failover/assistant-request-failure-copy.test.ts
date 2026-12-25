@@ -571,6 +571,11 @@ describe("renderAssistantRequestFailureCopy", () => {
         ["reasoning.summary", "Invalid summary value. Try concise.", "Try concise"],
         ["reasoning.summary", "Pick brief or extended mode.", "brief or extended"],
         ["reasoning.summary", "Supported values are: auto, off.", "auto"],
+        [
+          "reasoning.summary",
+          '400 Bad Request: {"error":{"param":"reasoning.summary","message":"Choose brief."}}',
+          "Choose brief",
+        ],
         ["reasoning.effort", "Unsupported value. Supported values are: low.", "Supported values"],
       ] as const) {
         const error = { code, message, param, type: "invalid_request_error" };
@@ -1018,6 +1023,60 @@ describe("renderAssistantRequestFailureCopy", () => {
         expect(hidden).not.toMatch(/selected tier|PRIVATE_TRACE/);
       } else {
         expect(hidden).toBe(expected);
+      }
+    }
+  });
+
+  it.each([
+    [
+      "reasoning.summary",
+      "400 Bad Request: ",
+      "Unsupported value. Supported values are: concise, detailed.",
+    ],
+    [
+      "reasoning_summary",
+      "422: OpenAI API error (400): ",
+      'Invalid summary value {"input":"PRIVATE"}. Try concise.',
+    ],
+  ] as const)("shows the matched child explanation for %s once", (param, prefix, message) => {
+    for (const field of [param, undefined]) {
+      const inner = { error: { param: field, message }, trace: "PRIVATE" };
+      const outer = {
+        type: "invalid_request_error",
+        param,
+        message: prefix + JSON.stringify(inner),
+      };
+      const error = Object.assign(new Error(JSON.stringify({ error: outer })), { status: 400 });
+      const projection = projectProviderError(error);
+      const assistant = makeAssistant(projection);
+      const saved = structuredClone(assistant);
+      for (const text of [
+        ...copies(assistant),
+        ...copies(saved),
+        resolveReplyFailoverFacts(error, projection.errorMessage).requestFailureText,
+      ]) {
+        expect(text?.match(/concise/g)).toHaveLength(1);
+        expect(text?.match(/summary/gi)).toHaveLength(1);
+        expect(text).not.toMatch(/PRIVATE|\/think|supportsReasoningEffort/);
+      }
+      const hidden = renderRecordedAssistantFailureCopy(saved, { includeRawFormatDetails: false });
+      expect(hidden).toContain("reasoning summary setting");
+      expect(hidden).not.toMatch(/concise|PRIVATE/);
+    }
+  });
+
+  it("does not show an unrelated choice or an effort offer inside a summary error", () => {
+    const param = "reasoning.summary";
+    for (const child of [
+      { param: "service_tier", message: "Try concise." },
+      { param, message: "Unsupported value. Supported values are: low." },
+      { param, message: "Reasoning is required." },
+    ]) {
+      const message = "422 " + JSON.stringify({ error: child });
+      const errorMessage = "400 " + JSON.stringify({ error: { param, message } });
+      for (const text of copies(makeAssistant({ errorMessage }))) {
+        expect(text).toContain("reasoning summary setting");
+        expect(text).not.toMatch(/concise|Supported values|Reasoning is required|\/think/);
       }
     }
   });

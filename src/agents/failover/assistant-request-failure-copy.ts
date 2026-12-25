@@ -36,6 +36,7 @@ import {
 } from "../../shared/run-failure-notice.js";
 import { escapeMarkdownText } from "../../shared/text/escape-markdown.js";
 import {
+  classifySummaryExplanation,
   isThinkingParentField,
   MAX_PROVIDER_ERROR_DEPTH,
   isValidationEnvelope,
@@ -301,7 +302,11 @@ function readProviderErrorMessage(
     (purpose === "validation" ? trimmed.replace(ERROR_PREFIX_RE, "").trim() : trimmed);
   let candidate = extractErrorHttpStatus(normalized)?.rest ?? normalized;
   for (let depth = 0; depth <= MAX_PROVIDER_ERROR_DEPTH; depth++) {
-    const content = extractErrorHttpStatus(candidate)?.rest ?? candidate;
+    // A nested rejection can carry both a proxy and a provider status. Compare
+    // the same public prose as the selector, even inside another envelope.
+    const content =
+      extractErrorHttpStatus(candidate, purpose === "validation" ? "rejection" : "display")?.rest ??
+      candidate;
     candidate = readValidationContent(content, purpose);
     if (depth === MAX_PROVIDER_ERROR_DEPTH) {
       break;
@@ -588,19 +593,21 @@ function renderThinkingFailureCopy(
   options?: FormatFailureOptions,
 ) {
   const rejection = failure.thinking;
-  const field = failure.rejection?.param;
+  const field = failure.param;
   if (rejection?.kind === "summary") {
-    const detail = failure.rejection?.message;
+    const detail = failure.explanation;
     if (
       options?.includeRawFormatDetails !== false &&
-      rejection.explanation &&
       detail &&
       !isValidationEnvelope(detail) &&
       detail === readProviderErrorMessage(failure.message)
     ) {
-      return renderRejectionDetail(
-        rejection.explanation === "named" ? detail : `Invalid reasoning summary setting. ${detail}`,
-      );
+      const kind = classifySummaryExplanation(detail);
+      if (kind) {
+        return renderRejectionDetail(
+          kind === "named" ? detail : `Invalid reasoning summary setting. ${detail}`,
+        );
+      }
     }
     return "The AI service rejected the reasoning summary setting. Use /model list to find another model, then try again.";
   }
@@ -677,7 +684,6 @@ export function renderAssistantFormatFailureCopy(
   if (thinking) {
     return thinking;
   }
-  const selected = failure.rejection;
   const status = extractErrorHttpStatus(raw)?.code ?? captured.status;
   if (
     reason !== "format" &&
@@ -685,13 +691,13 @@ export function renderAssistantFormatFailureCopy(
       typeof message.errorType === "string" &&
       message.errorType.toLowerCase().includes("invalid_request")
     ) &&
-    !selected?.type?.toLowerCase().includes("invalid_request") &&
+    !failure.type?.toLowerCase().includes("invalid_request") &&
     status !== 400 &&
     status !== 422
   ) {
     return undefined;
   }
-  const detail = failure.explanation ?? selected?.message;
+  const detail = failure.explanation;
   const visible =
     detail === undefined ||
     detail === raw ||
@@ -700,7 +706,7 @@ export function renderAssistantFormatFailureCopy(
   const copy = renderFormatErrorCopy(
     detail ?? raw,
     visible ? options : { includeRawFormatDetails: false },
-    selected?.param,
+    failure.param,
   );
   return copy === PROVIDER_SCHEMA_REJECTION_USER_TEXT ? undefined : copy;
 }
