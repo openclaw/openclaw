@@ -69,6 +69,10 @@ export async function ensureSessionRuntimeCleanup(params: {
       cfg: params.cfg,
       sessionKey: params.target.canonicalKey,
       agentId: params.target.agentId,
+      storePath: params.target.storePath,
+      transcript: params.sessionId
+        ? { sessionId: params.sessionId, lifecycleRevision: params.sessionLifecycleRevision }
+        : undefined,
       assertCurrent,
     });
     await stopSessionResetProcesses({ scopeKeys: [...queueKeys, params.key], assertCurrent });

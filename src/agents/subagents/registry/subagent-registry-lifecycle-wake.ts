@@ -133,6 +133,7 @@ export async function retireSubagentObligationsInContext(
     requesterNotified?: boolean;
     detachRequester?: boolean;
     retirePendingDelivery?: boolean;
+    keepUndeliveredResult?: boolean;
     retirementBatch?: SubagentRetirementBatch;
     withdrawal?: ReturnType<typeof captureSubagentControllerInputWithdrawal>;
   } = {},
@@ -237,7 +238,7 @@ export async function retireSubagentObligationsInContext(
         next.delivery = { ...next.delivery, status: "not_required", disposition: undefined };
       }
       if (
-        options.retirePendingDelivery &&
+        options.keepUndeliveredResult &&
         continuationRetired &&
         current.cleanup === "delete" &&
         current.endedReason !== SUBAGENT_ENDED_REASON_KILLED

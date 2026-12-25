@@ -1355,6 +1355,7 @@ describe("subagent registry lifecycle hardening", () => {
           await controller.retireSubagentObligations(readLifecycleRun(entry), () => {}, {
             requesterNotified: true,
             retirePendingDelivery: true,
+            keepUndeliveredResult: true,
           }),
         ).toBe(true);
         pending = pendingDescendants;

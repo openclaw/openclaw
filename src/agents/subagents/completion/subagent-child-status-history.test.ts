@@ -25,6 +25,7 @@ import { createSubagentRegistryRestorer } from "../registry/subagent-registry-re
 import {
   restoreSavedChildStatuses,
   settleSubagentCompletionInHistory,
+  waitForSubagentHistorySaves,
 } from "./subagent-completion-admission.store.js";
 import {
   armRequesterWake,
@@ -291,6 +292,38 @@ it.each(["write", "lookup"] as const)(
       expect(await customRows(scope, "subagent-completion")).toEqual([]);
     }),
 );
+
+it("waits for a result that a refused group delivery is still saving", () =>
+  withOpenClawTestState({ label: "child-status-group-save" }, async (state) => {
+    const scope = await seedRequester(state);
+    await SessionManager.openAsync(scope);
+    const child = completedChild(scope);
+    seedSubagentCompletionOwner(armRequesterWake({ subagent: child }));
+    const saving = createDeferred();
+    const releaseSave = createDeferred();
+    const append = sessionAccessor.appendSessionTranscriptReport;
+    using observer = vi.spyOn(sessionAccessor, "appendSessionTranscriptReport");
+    observer.mockImplementationOnce(async (...args) => {
+      saving.resolve();
+      await releaseSave.promise;
+      return append(...args);
+    });
+    const settling = settleRequesterCompletionBatch({
+      entries: [child],
+      outcome: { delivered: false, path: "direct", error: refusal },
+    });
+    await saving.promise;
+    let waited = false;
+    const waiting = waitForSubagentHistorySaves([child.runId]).then(() => {
+      waited = true;
+    });
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 50);
+    });
+    expect(waited).toBe(false);
+    releaseSave.resolve();
+    await Promise.all([settling, waiting]);
+  }));
 
 function setPendingGeneration(runId: string, generation: number) {
   return updateCompletionOwner(runId, (current) => ({

@@ -112,6 +112,7 @@ export function holdWaitingSubagentResults(params: ResultSelection) {
         const retired = await retireSubagentObligations(entry, () => params.assertCurrent?.(), {
           requesterNotified: true,
           retirePendingDelivery: true,
+          keepUndeliveredResult: true,
           retirementBatch,
           withdrawal,
         });

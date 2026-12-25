@@ -114,6 +114,7 @@ async function killLatestSubagentRun(params: {
   retirementBatch?: ReturnType<typeof createSubagentRetirementBatch>;
   exactRunSelection?: boolean;
   suppressTaskDelivery?: boolean;
+  keepUndeliveredResults?: boolean;
   beforeSessionKill?: () => boolean | Promise<boolean>;
   requiredSessionId?: string;
   expectedGeneration?: number;
@@ -251,6 +252,7 @@ type KillTraversal = {
   scope: KillScope;
   exactRunSelection?: boolean;
   suppressTaskDelivery?: boolean;
+  keepUndeliveredResults?: boolean;
   stopRequestCommands?: boolean;
   onCancelled?: (entry: SubagentRunRecord) => void;
 };
@@ -530,6 +532,7 @@ export async function killSessionSubagentRuns(params: {
   cfg: OpenClawConfig;
   sessionKey: string;
   agentId: string;
+  storePath?: string;
   assertCurrent?: () => void;
   beforeKill?: () => boolean | Promise<boolean>;
   onSaveWait?: (save: Promise<unknown>) => void;
@@ -586,6 +589,7 @@ async function killSelectedSubagentRuns(
     const acceptedTrees = accepted ? trees : [];
     const stopped = await killSubagentRunTree({
       suppressTaskDelivery: params.suppressTaskDelivery,
+      keepUndeliveredResults: true,
       onCancelled: (entry) => {
         if (waking.delete(entry.runId)) {
           unaddedResults += 1;

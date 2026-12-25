@@ -2140,6 +2140,39 @@ describe("killSubagentRunAdmin", () => {
     });
   });
 
+  it("leaves a result dropped by a timed-out local run to normal cleanup", async () => {
+    const { run, storePath, childSessionKey } = await storedRun("local-timeout", {
+      ...pendingCompletion(Date.now() - 1_000),
+      cleanup: "delete",
+      requesterSettleWake: { status: "pending", attemptCount: 0 },
+    });
+    expect(
+      await adminKill(childSessionKey, storePath, {
+        expectedRunId: run.runId,
+        suppressTaskDelivery: true,
+      }),
+    ).toMatchObject({ found: true, continuationRetired: true });
+    expect(subagentRuns.get(run.runId)?.delivery?.discardedAt).toBeUndefined();
+  });
+
+  it("drops only results of the store a reset was started on", async () => {
+    const { run, storePath } = await storedRun("reset-store", {
+      ...adminOwner,
+      ...pendingCompletion(Date.now() - 1_000),
+    });
+    const reset = (target: string) =>
+      killSessionSubagentRuns({
+        cfg: cfgWithSessionStore(storePath),
+        sessionKey: run.requesterSessionKey,
+        agentId: "main",
+        storePath: target,
+      });
+    await reset(path.join(path.dirname(storePath), "earlier.sqlite"));
+    expect(subagentRuns.get(run.runId)?.delivery?.status).toBe("pending");
+    await reset(run.requesterStorePath!);
+    expect(subagentRuns.get(run.runId)?.delivery?.status).toBe("not_required");
+  });
+
   it("retires a completed child’s pending delivery only when requested", async () => {
     const endedAt = Date.now() - 1_000;
     const { run, storePath, childSessionKey } = await storedRun("pending-completion", {

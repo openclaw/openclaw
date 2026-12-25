@@ -772,7 +772,7 @@ export async function waitForSubagentHistorySaves(
   if (writes.length > 0) {
     onWriteWait?.(Promise.allSettled(writes));
   }
-  await Promise.allSettled(ids.flatMap((runId) => historySaves.pending(runId)));
+  await Promise.allSettled([...writes, ...ids.flatMap((runId) => historySaves.pending(runId))]);
 }
 
 /** Returns "requesterBusy" while the requester runs; the child stays owed for a later retry. */
