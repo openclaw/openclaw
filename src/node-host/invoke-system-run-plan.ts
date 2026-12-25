@@ -85,7 +85,7 @@ export function getEnvAssignmentError(argv: string[]): string | undefined {
     const keys = envAssignmentDiagnostics.rejectedOverrideBlockedKeys;
     const guidance = keys.some((key) => key.toUpperCase() === "PYTHONPLATLIBDIR")
       ? " Remove the assignment and retry with a Python interpreter packaged for your library layout."
-      : "";
+      : " Remove the listed assignments and retry.";
     return `SYSTEM_RUN_DENIED: command env assignment rejected (blocked env assignment keys: ${keys.join(", ")})${guidance}`;
   }
   return undefined;

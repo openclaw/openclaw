@@ -705,6 +705,23 @@ describe("node host invoke", () => {
     },
   );
 
+  it.runIf(process.platform !== "win32")(
+    "explains how to retry a blocked PATH assignment before approval",
+    async () => {
+      const { result } = await invokeCommand("system.run.prepare", {
+        command: ["env", "PATH=/usr/bin", "echo", "ready"],
+      });
+      expect(result).toMatchObject({
+        ok: false,
+        error: {
+          message: expect.stringContaining(
+            "blocked env assignment keys: PATH) Remove the listed assignments and retry.",
+          ),
+        },
+      });
+    },
+  );
+
   it("wraps malformed paramsJSON for built-in commands", async () => {
     const { result } = await invokeCommand("system.run", undefined, { paramsJSON: "{not json" });
     expect(result).toMatchObject({

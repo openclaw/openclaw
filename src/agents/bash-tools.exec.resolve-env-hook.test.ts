@@ -155,18 +155,14 @@ it("preserves the configured Gateway layout when a hook contributes a conflictin
   const startup: NodeJS.ProcessEnv = {};
   applyConfigEnvVars({ env: { vars: { PYTHONPLATLIBDIR: "lib64" } } }, startup);
   vi.stubEnv("PYTHONPLATLIBDIR", startup.PYTHONPLATLIBDIR);
-  try {
-    installResolveExecEnvHook({ PYTHONPLATLIBDIR: "lib", PLUGIN_SAFE: "yes" });
-    const tool = createTestExecTool({ host: "gateway" });
-    await tool.execute("saved-layout", { command: "echo ready", yieldMs: 120_000 });
-    expect(mocks.gatewayParams[0]?.requestedEnv).not.toHaveProperty("PYTHONPLATLIBDIR");
-    expect(mocks.spawnInputs[0]?.env).toMatchObject({
-      PYTHONPLATLIBDIR: "lib64",
-      PLUGIN_SAFE: "yes",
-    });
-  } finally {
-    vi.unstubAllEnvs();
-  }
+  installResolveExecEnvHook({ PYTHONPLATLIBDIR: "lib", PLUGIN_SAFE: "yes" });
+  const tool = createTestExecTool({ host: "gateway" });
+  await tool.execute("saved-layout", { command: "echo ready", yieldMs: 120_000 });
+  expect(mocks.gatewayParams[0]?.requestedEnv).not.toHaveProperty("PYTHONPLATLIBDIR");
+  expect(mocks.spawnInputs[0]?.env).toMatchObject({
+    PYTHONPLATLIBDIR: "lib64",
+    PLUGIN_SAFE: "yes",
+  });
 });
 
 it("merges filtered plugin env into gateway execution and approval-visible requested env", async () => {
