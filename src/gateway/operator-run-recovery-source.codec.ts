@@ -138,8 +138,9 @@ const permissionCeiling = z.enum(["read-only", "guarded", "workspace", "full"]).
 // What a channel requester's message said beyond its sender id. A run resumed after a restart
 // restores it, so the same tool policy applies; it never decides who the requester is.
 const channelRequesterFactsSchema = z.strictObject({
-  // Alternate sender addresses (#222513), matched by toolsBySender.
-  senderAliases: z.array(boundedString).min(1).max(16).optional(),
+  // Alternate sender addresses (#222513), matched by toolsBySender. Channels report any number of
+  // them, so only the source's storage bound limits the list.
+  senderAliases: z.array(z.string()).min(1).optional(),
   // The direct chat the requester wrote from, read by direct-chat tool policy.
   conversationId: boundedString.optional(),
 });

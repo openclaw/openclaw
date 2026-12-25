@@ -789,7 +789,11 @@ it.each([
       const person = expectDefined(admins[0], "original requester");
       const other = expectDefined(admins[1], "other administrator");
       // A channel-agnostic alternate address, as Signal and WhatsApp report (#222513).
-      const alias = `alias:${person.identity.senderId}`;
+      // Channels may report any number of them.
+      const aliases = Array.from(
+        { length: 17 },
+        (_, index) => `alias:${index}:${person.identity.senderId}`,
+      );
       // The direct chat the requester wrote from, which a shared main session key does not name.
       const chat = `dm:${person.identity.senderId}`;
       const turn = await context(person.identity.senderId);
@@ -836,7 +840,7 @@ it.each([
               chatType: "direct",
               conversationId: chat,
               senderId: person.identity.senderId,
-              senderAliases: [alias],
+              senderAliases: aliases,
             }),
           },
           fingerprint: () => "restart-policy",
@@ -923,7 +927,7 @@ it.each([
                   ? ["operator.sessions.write"]
                   : ["operator.read", "operator.write"],
               sender: person.identity.senderId,
-              aliases: [alias],
+              aliases,
               chat,
             },
           ]);
