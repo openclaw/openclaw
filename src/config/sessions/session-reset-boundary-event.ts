@@ -99,13 +99,12 @@ export function buildSessionResetBoundaryEvent(
           ),
         )
       : [];
-  const ids = new Set(params.events.map(recordId));
   return createSessionResetBoundaryEvent({
     boundaryId: params.boundaryId,
     reason: params.reason,
     parentId: recordId(activeEntries.at(-1)) ?? null,
     firstKeptEntryId: recordId(keptEntries[0]),
-    hasEntry: (id) => ids.has(id),
+    hasEntry: (id) => params.events.some((event) => recordId(event) === id),
   });
 }
 

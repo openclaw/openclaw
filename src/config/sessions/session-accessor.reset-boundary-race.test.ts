@@ -176,6 +176,12 @@ it.each([
     "m398",
     500,
   ],
+  [
+    "under the last entry's exact ID",
+    [{ type: "custom", id: " last ", parentId: "m399", customType: "note" }],
+    " last ",
+    500,
+  ],
 ])("writes the /reset marker for a long chat %s", async (_name, last, parentId, maxRowsRead) => {
   const sessionId = "long-chat";
   const sessionKey = "agent:main:long-chat";
@@ -228,6 +234,9 @@ it.each([
   const boundary = (await loadTranscriptEvents({ sessionId, sessionKey, storePath })).at(-1);
   expect(boundary).toMatchObject({ type: "reset", id: "boundary", parentId });
   expect(boundary).not.toHaveProperty("firstKeptEntryId");
+  if (last.length > 0) {
+    await waitForSessionTranscriptProjection(scope);
+  }
   const database = agentDatabase.openOpenClawAgentDatabase(options);
   expect(sessionTranscriptIndexNeedsReconcile(database.db, sessionId)).toBe(false);
 });

@@ -1,3 +1,4 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { clearSessionProgressCardForReset } from "../../session-cards/progress-card-store.js";
 import { emitSessionLifecycleEvent } from "../../sessions/session-lifecycle-events.js";
 import {
@@ -13,6 +14,7 @@ import { loadTranscriptEventsFromDatabase } from "./session-accessor.sqlite-read
 import type { ResolvedTranscriptScope } from "./session-accessor.sqlite-scope.js";
 import { readActiveTranscriptEntryIdentityInSnapshot } from "./session-accessor.sqlite-transcript-anchor.js";
 import { ensureTranscriptHeader } from "./session-accessor.sqlite-transcript-header.js";
+import { readTranscriptEventAtSeqInTransaction } from "./session-accessor.sqlite-transcript-metadata-read.js";
 import { appendTranscriptEventInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 import {
   buildSessionResetBoundaryEvent,
@@ -36,6 +38,10 @@ function createIndexedClearBoundaryEvent(
       !leafEventId ||
       readActiveTranscriptEntryIdentityInSnapshot(projection, leafEventId)?.seq !== indexedSeq
     ) {
+      return undefined;
+    }
+    const last = readTranscriptEventAtSeqInTransaction(database, scope.sessionId, indexedSeq);
+    if (asOptionalRecord(last?.event)?.id !== leafEventId) {
       return undefined;
     }
     const readIdentity = createTranscriptIdentityReader(database, scope.sessionId);
