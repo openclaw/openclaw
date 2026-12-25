@@ -203,7 +203,7 @@ fun ShellScreen(
       val chatPresentation =
         when {
           nav.activeTab != Tab.Chat -> ChatPresentation.Closed
-          !permanentSidebar && sidebarDrawerState.isOpen -> ChatPresentation.Hidden
+          commandOpen || (!permanentSidebar && sidebarDrawerState.isOpen) -> ChatPresentation.Hidden
           else -> ChatPresentation.Visible
         }
       LifecycleStartEffect(viewModel, runtimeInitialized, chatPresentation) {

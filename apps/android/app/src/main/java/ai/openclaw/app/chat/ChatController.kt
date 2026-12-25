@@ -9249,7 +9249,7 @@ class ChatController internal constructor(
    * stamps lastReadAt server-side, which makes the exchange convergent).
    */
   private fun acknowledgeUnreadIfNeeded(entry: ChatSessionEntry) {
-    if (entry.unread == true && captureRequestLease(currentCacheScope()) == null) return
+    val connected = captureRequestLease(currentCacheScope()) != null
     synchronized(gatewayScopeApplyLock) {
       if (entry.key != _sessionKey.value) return
       if (!unreadActivationObserved) {
@@ -9263,7 +9263,7 @@ class ChatController internal constructor(
       }
       val markedUnreadAt = entry.markedUnreadAt
       if (markedUnreadAt != null && markedUnreadAt != unreadActivationMarkedUnreadAt) return
-      if (entry.unread != true || unreadPatchRequested || presentation != ChatPresentation.Visible) return
+      if (entry.unread != true || !connected || unreadPatchRequested || presentation != ChatPresentation.Visible) return
       unreadPatchRequested = true
     }
     // Native app and Gateway releases can skew. Only current Gateways accept

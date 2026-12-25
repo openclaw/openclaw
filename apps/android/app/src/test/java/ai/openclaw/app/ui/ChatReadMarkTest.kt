@@ -101,6 +101,17 @@ class ChatReadMarkTest {
     )
 
   @Test
+  fun answerBehindTheSearchScreenIsReadWhenItCloses() =
+    verifyReadOnReturn(
+      leave = {
+        open(HomeDestination.Connect)
+        click("Search")
+        open(HomeDestination.Chat)
+      },
+      comeBack = { click("Close search") },
+    )
+
+  @Test
   fun answerInANewChatIsReadOnScreen() {
     model.startNewChat()
     awaitSelected(NEW_CHAT)
