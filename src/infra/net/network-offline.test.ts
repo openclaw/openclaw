@@ -87,14 +87,19 @@ it.each([
     { dns: {}, hostsFile: { [MODEL]: "192.168.7.5" }, answering: [] },
     false,
   ],
+  [
+    "the local model's name has a local IPv6 address",
+    { hostsFile: { [MODEL]: "fd12:3456::5" }, answering: [] },
+    false,
+  ],
+  [
+    "a VPN gives every name a local IPv6 address of its own",
+    { dns: { "*": "fd12:3456::9" }, answering: [] },
+    true,
+  ],
 ])("judges the network when %s", async (_name, state, offline) => {
   Object.assign(network, state);
   await expect(isNetworkOffline(`https://${MODEL}/v1`)).resolves.toBe(offline);
-});
-
-it("does not take a sign-in page's answer for an unencrypted provider's", async () => {
-  network.answering = [MODEL];
-  await expect(isNetworkOffline(`http://${MODEL}/v1`)).resolves.toBe(true);
 });
 
 it("asks only for headers and sends nothing about the model request", async () => {
@@ -105,11 +110,14 @@ it("asks only for headers and sends nothing about the model request", async () =
   }
 });
 
-it.each(["http://127.0.0.1:11434", "http://localhost:11434", "http://192.168.7.5:8080"])(
-  "never contacts another host for a model at %s",
-  async (url) => {
-    Object.assign(network, { dns: {}, answering: [] });
-    await expect(isNetworkOffline(url)).resolves.toBe(false);
-    expect(request).not.toHaveBeenCalled();
-  },
-);
+it.each([
+  "https://127.0.0.1:11434",
+  "https://localhost:11434",
+  "https://192.168.7.5:8080",
+  "https://[fd12:3456::5]:8080",
+  `http://${MODEL}`,
+])("does not wait or contact another host for a model at %s", async (url) => {
+  Object.assign(network, { dns: {}, answering: [] });
+  await expect(isNetworkOffline(url)).resolves.toBe(false);
+  expect(request).not.toHaveBeenCalled();
+});

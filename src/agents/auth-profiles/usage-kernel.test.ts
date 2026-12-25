@@ -78,6 +78,15 @@ it.each(["agent", "shared-state"] as const)(
       });
       expect(readAuthProfileJsonCellText(database, "store", kind)).toBe(credentials);
     }
+    transact(() =>
+      writeAuthProfileJsonCell(database, "state", kind, {
+        usageStats: { [profileId]: { lastUsed: 2 } },
+      }),
+    );
+    transact(() => recordAuthProfileUsageInDatabase(database, databasePath, kind, input));
+    expect(JSON.parse(readAuthProfileJsonCellText(database, "state", kind)!)).toEqual({
+      usageStats: { [profileId]: { lastUsed: 2 } },
+    });
     const table = kind === "agent" ? "auth_profile_state" : "config_machine_state";
     const column = kind === "agent" ? "state_json" : "value_json";
     const key = kind === "agent" ? "primary" : "authProfiles.state";

@@ -7,6 +7,7 @@ import { isBlockedHostnameOrIp, isPrivateIpAddress } from "./ssrf.js";
 
 const ANSWER_TIMEOUT_MS = 3_000;
 const VPN_ADDRESSES = { allowRfc2544BenchmarkRange: true, allowIpv6UniqueLocalRange: true };
+const VPN_PLACEHOLDERS = { allowRfc2544BenchmarkRange: true };
 const INDEPENDENT_SITES = ["https://docs.openclaw.ai", "https://github.com"];
 
 const pendingSystemLookups = new Map<string, Promise<LookupAddress[]>>();
@@ -44,7 +45,7 @@ async function lookupModelHost(host: string): Promise<LookupAddress[]> {
 }
 
 const hasPrivateAddress = (addresses: LookupAddress[]) =>
-  addresses.some(({ address }) => isPrivateIpAddress(address, VPN_ADDRESSES));
+  addresses.some(({ address }) => isPrivateIpAddress(address, VPN_PLACEHOLDERS));
 
 async function answers(
   url: string,
@@ -80,7 +81,7 @@ export async function isNetworkOffline(baseUrl: string, signal?: AbortSignal): P
   signal?.throwIfAborted();
   const url = URL.parse(baseUrl);
   const host = url?.hostname.replace(/^\[|\]$/g, "");
-  if (!url || !host || isBlockedHostnameOrIp(host, VPN_ADDRESSES)) {
+  if (url?.protocol !== "https:" || !host || isBlockedHostnameOrIp(host, VPN_PLACEHOLDERS)) {
     return false;
   }
   if (
@@ -98,11 +99,10 @@ export async function isNetworkOffline(baseUrl: string, signal?: AbortSignal): P
   signal?.throwIfAborted();
   const settled = new AbortController();
   const attempt = signal ? AbortSignal.any([signal, settled.signal]) : settled.signal;
-  const checks = INDEPENDENT_SITES.map((site) => answers(site, lookupWithoutWorkerThread, attempt));
-  if (url.protocol === "https:") {
-    checks.push(answers(url.origin, lookupModelHost, attempt));
-  }
-  const offline = await Promise.any(checks).then(
+  const offline = await Promise.any([
+    answers(url.origin, lookupModelHost, attempt),
+    ...INDEPENDENT_SITES.map((site) => answers(site, lookupWithoutWorkerThread, attempt)),
+  ]).then(
     () => false,
     () => true,
   );

@@ -5,7 +5,7 @@ import { classifyFailoverSignalCore } from "../../failover/classify-core.js";
 const mocks = vi.hoisted(() => ({
   sleepWithAbort: vi.fn(async (_ms: number, _abortSignal?: AbortSignal): Promise<void> => {}),
   isNetworkOffline: vi.fn(async (): Promise<boolean> => false),
-  markAuthProfileFailure: vi.fn(async (): Promise<void> => {}),
+  markAuthProfileFailure: vi.fn(async (_failure: object): Promise<void> => {}),
 }));
 
 vi.mock("../../auth-profiles.js", async (importOriginal) => ({
@@ -816,11 +816,16 @@ it.each([true, false])(
       runParams: { timeoutMs: 2 },
     });
     await checkRetry({ reason: "timeout", failoverEligible: true }, false);
+    const advance = clock();
+    const observedAt = Date.now();
     await controller.maybeMarkAuthProfileFailure({ profileId: "demo:p1", reason: "timeout" });
+    advance(3_000);
     expect(mocks.markAuthProfileFailure).not.toHaveBeenCalled();
     check.resolve(offline);
     await vi.waitFor(() =>
-      expect(mocks.markAuthProfileFailure).toHaveBeenCalledTimes(offline ? 0 : 1),
+      expect(mocks.markAuthProfileFailure.mock.calls).toEqual(
+        offline ? [] : [[expect.objectContaining({ observedAt })]],
+      ),
     );
   },
 );

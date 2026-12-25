@@ -174,11 +174,13 @@ export function createEmbeddedRunFailoverRetryController(input: {
     modelId?: string;
     message?: string;
     retryAfterMs?: number;
+    observedAt?: number;
   };
   const maybeMarkAuthProfileFailure = async (failure: ProfileFailure): Promise<void> => {
     if (offlineCheck && failure.reason === "timeout") {
+      const observedAt = Date.now();
       void offlineCheck
-        .then((offline) => (offline ? undefined : markProfileFailure(failure)))
+        .then((offline) => (offline ? undefined : markProfileFailure({ ...failure, observedAt })))
         .catch((error: unknown) => log.warn(`profile failure mark failed: ${String(error)}`));
       return;
     }
@@ -216,6 +218,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
         ...failureParams,
         profileId,
         message,
+        observedAt: failure.observedAt,
         rejectedOAuthAccessHash:
           reason === "auth" && attemptedAuth?.profileId === profileId
             ? attemptedAuth[OAUTH_ACCESS_HASH]
