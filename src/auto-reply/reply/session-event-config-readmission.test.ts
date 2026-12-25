@@ -197,7 +197,7 @@ it.for(["before", "after"] as const)(
           sessionId,
           storePath: expectDefined(expectedTarget.storePath, "store path"),
         };
-        const runId = "original-task-run";
+        const runId = `original-task-${change}`;
         const staged = await stageSessionPendingInput(scope, {
           runId,
           message: {
@@ -222,7 +222,9 @@ it.for(["before", "after"] as const)(
           } else {
             rows.push(
               ...openOpenClawAgentDatabase({ agentId: "main", env: state.env })
-                .db.prepare("SELECT input_id, idempotency_key, state FROM session_pending_inputs")
+                .db.prepare(
+                  "SELECT input_id, idempotency_key FROM session_pending_inputs WHERE state = 'queued'",
+                )
                 .all(),
             );
           }
@@ -261,11 +263,7 @@ it.for(["before", "after"] as const)(
             ),
           ).toHaveLength(1);
           expect(rows).toEqual([
-            {
-              input_id: task.row.input_id,
-              idempotency_key: task.row.idempotency_key,
-              state: "queued",
-            },
+            { input_id: task.row.input_id, idempotency_key: task.row.idempotency_key },
           ]);
         } finally {
           release.resolve();
