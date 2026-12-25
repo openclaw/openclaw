@@ -82,6 +82,7 @@ Hosted providers with an OpenAI-compatible API share one setup flow: see
 - [OpenRouter](/providers/openrouter)
 - [Particle](/providers/particle)
 - [Perplexity (web search)](/providers/perplexity-provider)
+- [Plivo (Koyal text-to-speech)](/providers/plivo)
 - [Poolside (Laguna)](/providers/poolside)
 - [Qianfan](/providers/qianfan)
 - [Qwen Cloud](/providers/qwen)
