@@ -873,6 +873,13 @@ describe("auditGatewayServiceConfig systemd", () => {
       expectUnknownEdit: true,
     },
     {
+      name: "base-unit custom MemoryMax=1G",
+      command: {},
+      unitLines: ["MemoryMax=1G"],
+      dropInLines: undefined,
+      expectUnknownEdit: true,
+    },
+    {
       name: "unrelated drop-in and unset",
       command: {
         managedDefinition: {
@@ -905,7 +912,7 @@ describe("auditGatewayServiceConfig systemd", () => {
       expectUnknownEdit: true,
     },
   ])(
-    "still reports missing MALLOC_ARENA_MAX with $name",
+    "evaluates missing MALLOC_ARENA_MAX repairability with $name",
     async ({ command, unitLines, dropInLines, expectUnknownEdit }) => {
       await writeUnit([...network, "KillMode=mixed", "TimeoutStopSec=330", ...unitLines]);
       const definitionPaths = [unitPath];
@@ -933,15 +940,99 @@ describe("auditGatewayServiceConfig systemd", () => {
           expectedDurableEnvironment: { MALLOC_ARENA_MAX: "2" },
         },
       );
-      expect(hasIssue(result, codes.gatewayMallocArenaMaxMissing)).toBe(true);
-      expect(result.definitionDrift).toContainEqual(
-        expect.objectContaining({ kind: "outdated", key: "Environment.MALLOC_ARENA_MAX" }),
-      );
+      expect(hasIssue(result, codes.gatewayMallocArenaMaxMissing)).toBe(!expectUnknownEdit);
+      expect(
+        (result.definitionDrift ?? []).some(
+          (fact) => fact.kind === "outdated" && fact.key === "Environment.MALLOC_ARENA_MAX",
+        ),
+      ).toBe(!expectUnknownEdit);
       expect((result.definitionDrift ?? []).some((fact) => fact.kind === "unknown-edit")).toBe(
         expectUnknownEdit,
       );
+      expect(result.preserveMissingMallocArenaMax).toBeUndefined();
+      if (expectUnknownEdit) {
+        expect(result.ok).toBe(true);
+        expect(result.definitionNotes).toHaveLength(1);
+        expect(result.definitionNotes?.[0]).toMatch(
+          /does not set MALLOC_ARENA_MAX \(planned value 2 on Linux\)/,
+        );
+        expect(result.definitionNotes?.[0]).toMatch(/preserve custom systemd unit settings/i);
+        expect(result.definitionNotes?.[0]).toMatch(/MALLOC_ARENA_MAX=2/);
+        expect(result.definitionNotes?.[0]).toMatch(/openclaw gateway install --force/);
+      } else {
+        expect(result.definitionNotes).toBeUndefined();
+      }
     },
   );
+
+  it("keeps missing MALLOC_ARENA_MAX diagnostic-only for MemoryMax=1G with custom planned value and profile", async () => {
+    await writeUnit([...network, "KillMode=mixed", "TimeoutStopSec=330", "MemoryMax=1G"]);
+    manager([
+      "LoadState=loaded",
+      ...network.slice(0, 2),
+      "RestartUSec=5s",
+      "KillMode=mixed",
+      "TimeoutStopUSec=5min 30s",
+    ]);
+    const result = await audit(
+      {
+        sourcePath: unitPath,
+        definitionPaths: [unitPath],
+      },
+      {
+        env: { ...env(), OPENCLAW_PROFILE: "test" },
+        expectedDurableEnvironment: { MALLOC_ARENA_MAX: "6" },
+      },
+    );
+    expect(result.ok).toBe(true);
+    expect(result.issues).toEqual([]);
+    expect(result.definitionDrift).toContainEqual(
+      expect.objectContaining({
+        kind: "unknown-edit",
+        key: "Service.MemoryMax",
+        sourcePath: unitPath,
+        message: "Custom systemd Service.MemoryMax; not changed.",
+      }),
+    );
+    expect(result.definitionDrift).not.toContainEqual(
+      expect.objectContaining({ key: "Environment.MALLOC_ARENA_MAX" }),
+    );
+    expect(result.definitionNotes).toEqual([
+      expect.stringMatching(
+        /planned value 6 on Linux.*preserve custom systemd unit settings.*MALLOC_ARENA_MAX=6.*openclaw --profile test gateway install --force/,
+      ),
+    ]);
+    expect(result.preserveMissingMallocArenaMax).toBeUndefined();
+  });
+
+  it("keeps missing MALLOC_ARENA_MAX repairable when only preserved systemd policy differs", async () => {
+    await writeUnit([...network, "KillMode=mixed", "TimeoutStopSec=600"]);
+    manager([
+      "LoadState=loaded",
+      ...network.slice(0, 2),
+      "RestartUSec=5s",
+      "KillMode=mixed",
+      "TimeoutStopUSec=10min",
+    ]);
+    const result = await audit(
+      {
+        sourcePath: unitPath,
+        definitionPaths: [unitPath],
+      },
+      {
+        env: env(),
+        expectedDurableEnvironment: { MALLOC_ARENA_MAX: "2" },
+      },
+    );
+    expect(hasIssue(result, codes.gatewayMallocArenaMaxMissing)).toBe(true);
+    expect(result.definitionDrift).toContainEqual(
+      expect.objectContaining({ kind: "preserved", key: "Service.TimeoutStopSec" }),
+    );
+    expect(result.definitionDrift).toContainEqual(
+      expect.objectContaining({ kind: "outdated", key: "Environment.MALLOC_ARENA_MAX" }),
+    );
+    expect(result.definitionNotes).toBeUndefined();
+  });
 
   it.each([
     {

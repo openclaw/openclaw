@@ -1215,6 +1215,148 @@ describe("maybeRepairGatewayServiceConfig", () => {
       });
     },
   );
+
+  it.each([
+    {
+      mode: "doctor --non-interactive (diagnostic-only custom MemoryMax=1G)",
+      options: { nonInteractive: true },
+      isTTY: false,
+      withBlockedIssue: false,
+    },
+    {
+      mode: "doctor --fix --non-interactive (diagnostic-only custom MemoryMax=1G)",
+      options: { repair: true, nonInteractive: true },
+      isTTY: false,
+      withBlockedIssue: false,
+    },
+    {
+      mode: "interactive doctor (diagnostic-only custom MemoryMax=1G)",
+      options: {},
+      isTTY: true,
+      withBlockedIssue: false,
+    },
+    {
+      mode: "interactive doctor --fix (diagnostic-only custom MemoryMax=1G)",
+      options: { repair: true },
+      isTTY: true,
+      withBlockedIssue: false,
+    },
+    {
+      mode: "interactive doctor --fix (defense-in-depth blocked allocator issue with MemoryMax=1G)",
+      options: { repair: true },
+      isTTY: true,
+      withBlockedIssue: true,
+    },
+  ])(
+    "keeps custom MemoryMax=1G intact without prompting for allocator-only repair in $mode",
+    async ({ options, isTTY, withBlockedIssue }) => {
+      mockProcessPlatform("linux");
+      Object.defineProperty(process.stdin, "isTTY", { value: isTTY, configurable: true });
+      await withTempDir("openclaw-doctor-malloc-custom-unit-", async (tmp) => {
+        const pkgRoot = path.join(tmp, "pkg");
+        const stateDir = path.join(tmp, "state");
+        const unitPath = path.join(tmp, ".config/systemd/user/openclaw-gateway.service");
+        const originalUnit = "[Service]\nExecStart=/usr/bin/node gateway\nMemoryMax=1G\n";
+        await fs.mkdir(path.join(pkgRoot, "dist"), { recursive: true });
+        await fs.mkdir(stateDir, { recursive: true });
+        await fs.mkdir(path.dirname(unitPath), { recursive: true });
+        await fs.writeFile(
+          path.join(pkgRoot, "package.json"),
+          JSON.stringify({ name: "openclaw", version: "2026.12.25" }),
+        );
+        const entrypoint = path.join(pkgRoot, "dist/index.js");
+        await fs.writeFile(entrypoint, "export {};\n");
+        await fs.writeFile(unitPath, originalUnit);
+
+        const command = {
+          ...createGatewayCommand(entrypoint),
+          sourcePath: unitPath,
+          definitionPaths: [unitPath],
+        };
+        const plan = {
+          ...createGatewayCommand(entrypoint),
+          workingDirectory: tmp,
+          environment: { PATH: "/usr/bin:/bin", MALLOC_ARENA_MAX: "2" },
+          environmentValueSources: { PATH: "inline" as const, MALLOC_ARENA_MAX: "inline" as const },
+        };
+        const customAllocatorNote =
+          "Gateway service does not set MALLOC_ARENA_MAX (planned value 2 on Linux); Doctor left it unchanged to preserve custom systemd unit settings. Set MALLOC_ARENA_MAX=2 in the service environment or a systemd drop-in, or run `openclaw gateway install --force` to replace the unit.";
+        mocks.readCommand.mockResolvedValue(command);
+        mocks.readRuntime.mockResolvedValue({ status: "running" });
+        mocks.buildGatewayInstallPlan.mockResolvedValue(plan);
+        mocks.install.mockResolvedValue(undefined);
+        mocks.auditGatewayServiceConfig.mockResolvedValue({
+          ok: !withBlockedIssue,
+          issues: withBlockedIssue
+            ? [
+                {
+                  code: "gateway-malloc-arena-max-missing",
+                  message:
+                    "Gateway service does not set MALLOC_ARENA_MAX (planned value 2 on Linux); run `openclaw gateway install --force` or set it in the service environment.",
+                  environmentKeys: ["MALLOC_ARENA_MAX"],
+                  level: "recommended",
+                },
+              ]
+            : [],
+          definitionDrift: [
+            {
+              kind: "unknown-edit",
+              key: "Service.MemoryMax",
+              sourcePath: unitPath,
+              reason: "The installer would replace a custom directive in the managed unit.",
+              message: "Custom systemd Service.MemoryMax; not changed.",
+            },
+            ...(withBlockedIssue
+              ? [
+                  {
+                    kind: "outdated" as const,
+                    key: "Environment.MALLOC_ARENA_MAX",
+                    current: null,
+                    expected: "2",
+                    sourcePath: unitPath,
+                    message:
+                      "Gateway service Environment.MALLOC_ARENA_MAX is missing; installer sets 2.",
+                  },
+                ]
+              : []),
+          ],
+          ...(!withBlockedIssue ? { definitionNotes: [customAllocatorNote] } : {}),
+        });
+
+        const runtime = makeDoctorIo();
+        const prompter = createDoctorPrompter({ runtime, options });
+        const confirmSpy = vi.spyOn(prompter, "confirmRuntimeRepair").mockResolvedValue(true);
+        await withEnvAsync(
+          {
+            HOME: tmp,
+            XDG_CONFIG_HOME: undefined,
+            OPENCLAW_PROFILE: undefined,
+            OPENCLAW_SYSTEMD_UNIT: undefined,
+            OPENCLAW_STATE_DIR: stateDir,
+          },
+          async () => {
+            await maybeRepairGatewayServiceConfig({ gateway: {} }, "local", runtime, prompter, {
+              writeConfig: mocks.writeConfig,
+            });
+          },
+        );
+
+        expect(runtime.error).not.toHaveBeenCalled();
+        expectNoteContaining(
+          "Custom systemd Service.MemoryMax; not changed.",
+          "Gateway service definition",
+        );
+        if (withBlockedIssue) {
+          configNote("MALLOC_ARENA_MAX");
+        } else {
+          expectNoteContaining(customAllocatorNote, "Gateway service definition");
+        }
+        expect(confirmSpy).not.toHaveBeenCalled();
+        expectNoServiceWrite("stage", "install");
+        await expect(fs.readFile(unitPath, "utf8")).resolves.toBe(originalUnit);
+      });
+    },
+  );
 });
 
 describe("maybeResolveDuelingSystemdGatewayScopes", () => {

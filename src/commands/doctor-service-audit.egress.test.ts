@@ -7,6 +7,7 @@ import {
   applyServiceAuditToInstallPlan,
   canRepairRuntime,
   hasRepairableServiceDefinitionDrift,
+  isBlockedMallocArenaMaxWarning,
   isOperatorOwnedServiceIssue,
   isServiceDefinitionOnlyRepair,
   isServiceInstallationOnlyRepair,
@@ -257,5 +258,56 @@ describe("Doctor systemd MALLOC_ARENA_MAX repair", () => {
     expect(Object.hasOwn(preservedPlan.environment, "MALLOC_ARENA_MAX")).toBe(false);
     expect(preservedPlan.environmentValueSources).toEqual({ PATH: "inline" });
     expect(applyServiceAuditToInstallPlan(plan, {})).toBe(plan);
+  });
+
+  it("treats allocator-only warnings alongside unknown edits or inspection errors as blocked", () => {
+    const unknownEdit = {
+      kind: "unknown-edit" as const,
+      key: "Service.MemoryMax",
+      reason: "The installer would replace a custom directive in the managed unit.",
+      message: "Custom systemd Service.MemoryMax; not changed.",
+    };
+    expect(
+      isBlockedMallocArenaMaxWarning({
+        ok: false,
+        issues: [issue],
+        definitionDrift: [unknownEdit, drift],
+      }),
+    ).toBe(true);
+    expect(
+      isBlockedMallocArenaMaxWarning({
+        ok: false,
+        issues: [issue],
+        definitionDriftError: "Systemd definition inspection could not be completed.",
+      }),
+    ).toBe(true);
+    expect(
+      isBlockedMallocArenaMaxWarning({
+        ok: false,
+        issues: [issue],
+        definitionDrift: [drift],
+      }),
+    ).toBe(false);
+    expect(
+      isBlockedMallocArenaMaxWarning({
+        ok: false,
+        issues: [
+          issue,
+          {
+            code: SERVICE_AUDIT_CODES.systemdKillModeControlGroup,
+            message: "KillMode=mixed is required",
+            level: "recommended",
+          },
+        ],
+        definitionDrift: [unknownEdit, drift],
+      }),
+    ).toBe(false);
+    expect(
+      isBlockedMallocArenaMaxWarning({
+        ok: true,
+        issues: [],
+        definitionDrift: [unknownEdit],
+      }),
+    ).toBe(false);
   });
 });

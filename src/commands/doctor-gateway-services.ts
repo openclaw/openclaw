@@ -448,7 +448,12 @@ export async function maybeRepairGatewayServiceConfig(
   if (audit.issues.length === 0 && !definitionRepair) {
     return cfg;
   }
-  if (!definitionRepair && !installationDrift && auditUi.isPreservedLaunchdTimeoutWarning(audit)) {
+  if (
+    !definitionRepair &&
+    !installationDrift &&
+    (auditUi.isPreservedLaunchdTimeoutWarning(audit) ||
+      auditUi.isBlockedMallocArenaMaxWarning(audit))
+  ) {
     return cfg;
   }
   if (

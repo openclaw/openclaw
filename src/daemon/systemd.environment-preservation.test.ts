@@ -511,8 +511,9 @@ it.skipIf(process.platform === "win32").each([
     baseUnset: "MALLOC_ARENA_MAX",
     dropInLines: ["UnsetEnvironment="],
     effectiveUnset: [],
-    expectMissing: true,
+    expectMissing: false,
     expectRepairable: false,
+    expectCustomUnitDiagnostic: true,
   },
   {
     name: "drop-in Environment=MALLOC_ARENA_MAX=8 combined with UnsetEnvironment=MALLOC_ARENA_MAX=8",
@@ -579,9 +580,22 @@ it.skipIf(process.platform === "win32").each([
     dropInLines: ["UnsetEnvironment=OTHER_VAR"],
     effectiveUnset: ["OTHER_VAR"],
     managerEnvironment: undefined as string[] | undefined,
-    expectMissing: true,
+    expectMissing: false,
     expectRepairable: false,
     expectUnknownEdit: true,
+    expectCustomUnitDiagnostic: true,
+  },
+  {
+    name: "base unit custom MemoryMax=1G keeps missing MALLOC_ARENA_MAX diagnostic-only",
+    baseKillMode: undefined,
+    baseUnset: undefined,
+    baseExtraLines: ["MemoryMax=1G"],
+    dropInLines: undefined as string[] | undefined,
+    effectiveUnset: [],
+    managerEnvironment: undefined as string[] | undefined,
+    expectMissing: false,
+    expectRepairable: false,
+    expectCustomUnitDiagnostic: true,
   },
   {
     name: "unavailable manager environment reports unverified diagnostic without rewriting clean unit",
@@ -659,6 +673,7 @@ it.skipIf(process.platform === "win32").each([
   async ({
     baseKillMode,
     baseUnset,
+    baseExtraLines,
     dropInLines,
     effectiveUnset,
     managerEnvironment,
@@ -668,6 +683,7 @@ it.skipIf(process.platform === "win32").each([
     expectUnknownEdit,
     expectPreserveMissing,
     expectUnverifiedDiagnostic = false,
+    expectCustomUnitDiagnostic = false,
   }) => {
     const home = await fs.realpath(tempDirs.make("systemd-malloc-unset-"));
     const stateDir = path.join(home, "state");
@@ -684,12 +700,16 @@ it.skipIf(process.platform === "win32").each([
       programArguments,
       environment: { PATH: servicePath, OPENCLAW_STATE_DIR: stateDir },
     }).replace("KillMode=mixed", baseKillMode ? `KillMode=${baseKillMode}` : "KillMode=mixed");
+    const injectedBaseLines = [
+      ...(baseUnset ? [`UnsetEnvironment=${baseUnset}`] : []),
+      ...(baseExtraLines ?? []),
+    ];
     await fs.writeFile(
       unitPath,
-      baseUnset
+      injectedBaseLines.length > 0
         ? baseUnit.replace(
             `Environment=PATH=${servicePath}`,
-            `Environment=PATH=${servicePath}\nUnsetEnvironment=${baseUnset}`,
+            `Environment=PATH=${servicePath}\n${injectedBaseLines.join("\n")}`,
           )
         : baseUnit,
     );
@@ -757,6 +777,24 @@ it.skipIf(process.platform === "win32").each([
       expect(audit.definitionNotes?.[0]).toMatch(/user manager environment/i);
       expect(audit.definitionNotes?.[0]).toMatch(/running Gateway/i);
       expect(audit.definitionNotes?.[0]).not.toMatch(/OTHER_VAR/);
+    } else if (expectCustomUnitDiagnostic) {
+      expect(audit.definitionNotes).toHaveLength(1);
+      expect(audit.definitionNotes?.[0]).toMatch(
+        /does not set MALLOC_ARENA_MAX \(planned value 2 on Linux\)/,
+      );
+      expect(audit.definitionNotes?.[0]).toMatch(/preserve custom systemd unit settings/i);
+      expect(audit.definitionNotes?.[0]).toMatch(/MALLOC_ARENA_MAX=2/);
+      expect(audit.definitionNotes?.[0]).toMatch(/openclaw gateway install --force/);
+      if (baseExtraLines?.includes("MemoryMax=1G")) {
+        expect(audit.definitionDrift).toContainEqual(
+          expect.objectContaining({
+            kind: "unknown-edit",
+            key: "Service.MemoryMax",
+            sourcePath: unitPath,
+            message: "Custom systemd Service.MemoryMax; not changed.",
+          }),
+        );
+      }
     } else {
       expect(audit.definitionNotes).toBeUndefined();
     }

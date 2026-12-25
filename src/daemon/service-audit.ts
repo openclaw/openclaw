@@ -585,20 +585,26 @@ export async function auditGatewayServiceConfig(params: {
     ) {
       const inheritedState = await readInheritedMallocArenaMax();
       if (inheritedState === "absent") {
-        issues.push({
-          code: SERVICE_AUDIT_CODES.gatewayMallocArenaMaxMissing,
-          message: `Gateway service does not set MALLOC_ARENA_MAX (planned value ${expectedMallocArenaMax} on Linux); run \`${formatCliCommand("openclaw gateway install --force", params.env)}\` or set it in the service environment.`,
-          environmentKeys: ["MALLOC_ARENA_MAX"],
-          level: "recommended",
-        });
-        definitionDrift.push({
-          kind: "outdated",
-          key: "Environment.MALLOC_ARENA_MAX",
-          current: null,
-          expected: expectedMallocArenaMax,
-          sourcePath: params.command.sourcePath,
-          message: `Gateway service Environment.MALLOC_ARENA_MAX is missing; installer sets ${expectedMallocArenaMax}.`,
-        });
+        if (definitionDrift.some((finding) => finding.kind === "unknown-edit")) {
+          definitionNotes.push(
+            `Gateway service does not set MALLOC_ARENA_MAX (planned value ${expectedMallocArenaMax} on Linux); Doctor left it unchanged to preserve custom systemd unit settings. Set MALLOC_ARENA_MAX=${expectedMallocArenaMax} in the service environment or a systemd drop-in, or run \`${formatCliCommand("openclaw gateway install --force", params.env)}\` to replace the unit.`,
+          );
+        } else {
+          issues.push({
+            code: SERVICE_AUDIT_CODES.gatewayMallocArenaMaxMissing,
+            message: `Gateway service does not set MALLOC_ARENA_MAX (planned value ${expectedMallocArenaMax} on Linux); run \`${formatCliCommand("openclaw gateway install --force", params.env)}\` or set it in the service environment.`,
+            environmentKeys: ["MALLOC_ARENA_MAX"],
+            level: "recommended",
+          });
+          definitionDrift.push({
+            kind: "outdated",
+            key: "Environment.MALLOC_ARENA_MAX",
+            current: null,
+            expected: expectedMallocArenaMax,
+            sourcePath: params.command.sourcePath,
+            message: `Gateway service Environment.MALLOC_ARENA_MAX is missing; installer sets ${expectedMallocArenaMax}.`,
+          });
+        }
       } else {
         preserveMissingMallocArenaMax = true;
         if (inheritedState === "unavailable") {

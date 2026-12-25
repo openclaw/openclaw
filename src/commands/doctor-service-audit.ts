@@ -219,6 +219,17 @@ export function isPreservedLaunchdTimeoutWarning(audit: ServiceConfigAudit): boo
   );
 }
 
+export function isBlockedMallocArenaMaxWarning(audit: ServiceConfigAudit): boolean {
+  return (
+    audit.issues.length > 0 &&
+    audit.issues.every(
+      (issue) => issue.code === SERVICE_AUDIT_CODES.gatewayMallocArenaMaxMissing,
+    ) &&
+    (audit.definitionDriftError !== undefined ||
+      audit.definitionDrift?.some((finding) => finding.kind === "unknown-edit") === true)
+  );
+}
+
 export function isServiceDefinitionOnlyRepair(audit: ServiceConfigAudit): boolean {
   const policyCodes: ReadonlySet<string> = new Set([
     SERVICE_AUDIT_CODES.gatewayEgressProxyEnvEmbedded,
