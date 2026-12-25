@@ -1,3 +1,4 @@
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { isAgentLifecycleYieldedWaiting } from "../agents/agent-lifecycle-parent-state.js";
 import { isDefinitiveRunLifecycle } from "../agents/agent-run-terminal-outcome.js";
 import { onBackgroundProcessesChanged } from "../agents/bash-process-registry.js";
@@ -88,6 +89,7 @@ import {
   tryResolveSessionCompatibilityOwnerAgentId,
   resolveSessionEventAgentScope,
 } from "./session-request-agent.js";
+import { captureIncognitoEventOwner } from "./session-row-projection-access.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 import { captureRuntimeSessionTarget } from "./session-runtime-scope.js";
 
@@ -239,7 +241,9 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
               const projection = params.getSessionRowProjection?.();
               if (
                 event
-                  ? !owner?.record || !owner.projection.isCurrent(owner.record)
+                  ? !owner?.record ||
+                    owner.projection !== projection ||
+                    !owner.projection.isCurrent(owner.record)
                   : projection?.needsMaterialization
               ) {
                 return { row: null };
@@ -258,7 +262,7 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
               if (row && !row.materialized && !row.privateSource) {
                 return { row: null };
               }
-              const prepared = read?.describe(query);
+              const prepared = read?.describe(query, owner?.record);
               const record = read ? prepared : (owner?.record ?? row);
               const snapshot = read
                 ? prepared
@@ -347,28 +351,6 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
     evt: AgentEventRuntimePayload,
     isDeliveryCurrent = isNonLifecycleDeliveryCurrent,
   ) => {
-    if (evt.stream === "lifecycle") {
-      const projection = params.getSessionRowProjection?.();
-      if (projection) {
-        const link = params.chatRunState.registry.peek(evt.runId);
-        const run = getAgentRunContext(evt.runId);
-        const key = link?.sessionKey ?? evt.deliverySessionKey ?? evt.sessionKey ?? run?.sessionKey;
-        const scope = key
-          ? resolveSessionEventAgentScope(
-              getRuntimeConfig(),
-              key,
-              link?.agentId ?? evt.agentId ?? run?.agentId,
-            )
-          : undefined;
-        const agentId = scope?.[1];
-        if (key && agentId) {
-          eventRowOwners.set(evt, {
-            projection,
-            record: runWithoutSessionActorStorage(() => projection.capture({ key, agentId })),
-          });
-        }
-      }
-    }
     let failedDispatchCleanup: (() => void) | undefined;
     let terminalPreparation: Promise<void> | undefined;
     let terminalEntries: Map<string, RpcSourceRef> | undefined;
@@ -613,6 +595,28 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
     }
     const runId = evt.runId;
     const chatLink = params.chatRunState.registry.peek(runId);
+    const projection = params.getSessionRowProjection?.();
+    if (projection) {
+      const link = evt.contextClaimId ? undefined : chatLink;
+      const run = getAgentRunContext(evt.runId);
+      const key =
+        link?.sessionKey ??
+        evt.deliverySessionKey ??
+        normalizeOptionalString(evt.sessionKey) ??
+        run?.sessionKey;
+      const cfg = getRuntimeConfig();
+      const agentId = key
+        ? resolveSessionEventAgentScope(cfg, key, link?.agentId ?? evt.agentId)?.[1]
+        : undefined;
+      if (key && agentId) {
+        const query = { key, agentId };
+        const incognito = captureIncognitoEventOwner(cfg, projection, query);
+        eventRowOwners.set(evt, {
+          projection,
+          record: incognito ? incognito.record : projection.capture(query),
+        });
+      }
+    }
     const isRegistrationCurrent = captureChatAbortRegistrationGuard(
       trackedRunIds(runId, chatLink?.clientRunId ?? runId).map((candidateRunId) => ({
         runId: candidateRunId,
@@ -725,9 +729,26 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
     );
   });
   const dispatchLifecycle = (event: SessionLifecycleEvent, failureMessage: string) => {
+    const cfg = getRuntimeConfig();
+    const agentId = resolveSessionEventAgentScope(
+      cfg,
+      event.sessionKey,
+      normalizeOptionalString(event.agentId),
+      true,
+    )?.[1];
+    const incognito =
+      agentId && event.reason !== "delete" && event.reason !== "run-settled"
+        ? captureIncognitoEventOwner(cfg, params.getSessionRowProjection?.(), {
+            key: event.sessionKey,
+            agentId,
+          })
+        : undefined;
     const dispatch = runWithoutSessionActorStorage(() =>
-      dispatchEventHandler({
-        loadHandler: getLifecycleEventHandler,
+      dispatchEventHandler<SessionLifecycleEvent>({
+        loadHandler: async () => {
+          const handler = await getLifecycleEventHandler();
+          return (evt) => handler(evt, incognito);
+        },
         event,
         log: params.log,
         failureMessage,

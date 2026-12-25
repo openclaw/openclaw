@@ -7,23 +7,35 @@ import {
   applySessionEntryLifecycleMutation,
   loadSessionEntry,
   patchSessionEntryCore,
+  replaceSessionEntry,
   replaceSessionEntrySync,
   resetSessionEntryLifecycle,
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
+import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
 import {
   addSessionMember,
   readSessionMembersInWorker,
 } from "../config/sessions/session-sharing-store.js";
+import { emitAgentEventForRunContext } from "../infra/agent-events.js";
+import {
+  clearAgentRunContext,
+  getAgentRunContext,
+  registerAgentRunContext,
+} from "../infra/agent-run-registry.js";
 import { heartbeatNotifications } from "../infra/heartbeat-events.js";
 import { captureSessionTarget } from "../sessions/session-controller.lifecycle.js";
 import { requestRpcSourceCancellation } from "../sessions/session-controller.rpc-sources.js";
 import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-support.js";
-import { onSessionIdentityMutation } from "../sessions/session-lifecycle-events.js";
+import {
+  emitSessionLifecycleEvent,
+  onSessionIdentityMutation,
+} from "../sessions/session-lifecycle-events.js";
 import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../state/openclaw-agent-db.js";
+import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { forgetActiveSessionForShutdown } from "./active-sessions-shutdown-tracker.js";
 import { readGatewayAccessRevision } from "./gateway-access-revision.js";
@@ -35,6 +47,11 @@ import {
   createSubscriptionTestFixture,
   registerSubscriptionChatRun,
 } from "./server-runtime-subscriptions.test-support.js";
+import { drainSessionEventPublications } from "./session-event-prepared-row.js";
+import {
+  acquireIncognitoInput,
+  createTestProjection,
+} from "./session-row-projection.read-fixture.test-support.js";
 
 vi.mock("../audit/audit-recorder.js", () => ({
   createAuditEventRecorder: () => ({
@@ -361,3 +378,85 @@ it("retires the identity listener with the Gateway lifecycle and installs one on
     expect(readGatewayAccessRevision()).toBe(stopped + 1);
   });
 });
+
+it.each(["current", "closed", "replaced"])(
+  "keeps lazy session and model events with the %s incognito sender",
+  async (lifetime) => {
+    await withAccessFixture(async ({ params, start }) => {
+      const cfg = { agents: { entries: { main: {} } } };
+      setRuntimeConfigSnapshot(cfg);
+      const agentId = "main";
+      const sessionKey = "agent:main:dashboard:incognito-publication";
+      const sessionId = "private-session";
+      const runId = "private-model-change";
+      const storePath = resolveIncognitoOpenClawAgentSqlitePath({ agentId });
+      const scope = { agentId, sessionKey, storePath };
+      const write = (label: string) =>
+        replaceSessionEntry(scope, { sessionId, updatedAt: 1, label, incognito: true });
+      using cleanup = new DisposableStack();
+      cleanup.defer(() => memorySessionActorOwners.closeDatabase({ agentId, path: storePath }));
+      await write("original");
+      using rows = await createTestProjection({ cfg, modelCatalog: [] });
+      await rows.ensureMaterialized();
+      registerAgentRunContext(runId, {
+        agentId,
+        sessionKey,
+        sessionId,
+        projectSessionActive: true,
+      });
+      cleanup.defer(() => clearAgentRunContext(runId));
+      params.getSessionRowProjection = () => rows;
+      params.sessionEventSubscribers.subscribe("listener");
+      const subscription = start();
+      const input = await acquireIncognitoInput(agentId, sessionKey, storePath);
+      try {
+        if (lifetime === "replaced") {
+          input.closeSession();
+          await write("replacement");
+        }
+        input.run(() => {
+          emitSessionLifecycleEvent({ agentId, sessionKey, reason: "agent.input.settled" });
+          expect(
+            emitAgentEventForRunContext(
+              {
+                runId,
+                agentId,
+                sessionKey,
+                sessionId,
+                stream: "lifecycle",
+                data: { phase: "model", provider: "test", model: "selected" },
+              },
+              getAgentRunContext(runId)!,
+            ),
+          ).toBe(true);
+        });
+      } finally {
+        if (lifetime === "closed") {
+          input.closeSession();
+        }
+        await input.release();
+      }
+      await subscription.agentUnsub();
+      await drainSessionEventPublications(rows);
+      expect(params.log.warn).not.toHaveBeenCalledWith(
+        expect.stringMatching(/^(?:Agent|Lifecycle) event dispatch failed$/),
+        expect.anything(),
+      );
+      const changes = vi
+        .mocked(params.broadcastToConnIds)
+        .mock.calls.filter(([event]) => event === "sessions.changed")
+        .map(([, payload]) => payload);
+      if (lifetime !== "current") {
+        expect(changes).toHaveLength(0);
+        return;
+      }
+      const session = expect.objectContaining({ key: sessionKey, sessionId, label: "original" });
+      expect(changes).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ reason: "agent.input.settled", session }),
+          expect.objectContaining({ phase: "model", runId, session }),
+        ]),
+      );
+    });
+  },
+);

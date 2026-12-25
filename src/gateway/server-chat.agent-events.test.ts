@@ -2983,6 +2983,19 @@ describe("agent event handler", () => {
       expect(changes()[1]).toMatchObject({ session: { activeModel: "fallback" } });
     });
 
+    it("retries an unchanged incognito model when the first snapshot had no row", () => {
+      const { changes, observe, sessionEventSubscribers } = createModelHarness();
+      const sessionKey = "agent:main:dashboard:incognito-model";
+      sessionEventSubscribers.subscribe("conn-model");
+      loadGatewaySessionLifecycleSnapshotMock.mockReturnValueOnce({ row: null });
+      observe(PRIMARY_MODEL, sessionKey);
+      expect(changes()).toHaveLength(0);
+      observe(PRIMARY_MODEL, sessionKey);
+      observe(PRIMARY_MODEL, sessionKey);
+      expect(changes()).toHaveLength(1);
+      expect(changes()[0]).toMatchObject({ session: { key: sessionKey, activeModel: "primary" } });
+    });
+
     it("retries an unchanged model snapshot after publication fails", async () => {
       const { broadcastToConnIds, changes, observe, sessionEventSubscribers } =
         createModelHarness();

@@ -1,3 +1,4 @@
+import { getRuntimeConfig } from "../config/io.js";
 import { runWithoutSessionActorStorage } from "../config/sessions/session-actor-storage-binding.js";
 import type { AgentEventPayload, AgentEventRuntimePayload } from "../infra/agent-events.js";
 import { projectedAgentRunInputKey } from "../infra/agent-run-projection.js";
@@ -13,8 +14,10 @@ import { buildGatewaySessionSnapshot } from "./session-event-payload.js";
 import { withPreparedSessionEventRow } from "./session-event-prepared-row.js";
 import { prepareSessionEventProjection } from "./session-event-projection.js";
 import type { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
+import { resolveSessionEventAgentScope } from "./session-request-agent.js";
 import type { SessionRowReadView } from "./session-row-prepared-read.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
+import { resolveIncognitoSessionStoreKey } from "./session-store-key.js";
 import { resolveSessionSubscriptionKey } from "./session-subscription-keys.js";
 import type { GatewaySessionRow } from "./session-utils.js";
 import { formatForLog } from "./ws-log.js";
@@ -134,7 +137,23 @@ export function createSessionLifecyclePublisher(
       projection: SessionRowProjection | undefined,
       read?: SessionRowReadView,
       ancestors?: ReturnType<SessionRowProjection["ancestorRows"]>,
-    ) =>
+    ) => {
+      const snapshot = buildSnapshot(
+        sessionKey,
+        snapshotEvent,
+        agentId,
+        true,
+        phase !== "model",
+        event,
+        read,
+      );
+      if (!snapshot.session) {
+        const cfg = getRuntimeConfig();
+        const owner = resolveSessionEventAgentScope(cfg, sessionKey, agentId)?.[1];
+        if (owner && resolveIncognitoSessionStoreKey(cfg, owner, sessionKey)) {
+          return false;
+        }
+      }
       deps.broadcastToConnIds(
         "sessions.changed",
         {
@@ -144,15 +163,7 @@ export function createSessionLifecyclePublisher(
           runId: event.runId,
           ...(clientRunId !== event.runId ? { clientRunId } : {}),
           ts: event.ts,
-          ...buildSnapshot(
-            sessionKey,
-            snapshotEvent,
-            agentId,
-            true,
-            phase !== "model",
-            event,
-            read,
-          ),
+          ...snapshot,
         },
         sessionEventConnIds,
         {
@@ -170,6 +181,8 @@ export function createSessionLifecyclePublisher(
             : {}),
         },
       );
+      return true;
+    };
     switch (params.phase) {
       case "end":
       case "error": {
@@ -244,8 +257,14 @@ export function createSessionLifecyclePublisher(
           if (runContext && modelInput && publishedModelInputs.get(runContext) === modelInput) {
             return;
           }
-          broadcastSnapshot(event, sessionEventConnIds, projection, read, ancestors);
-          if (runContext && modelInput) {
+          const published = broadcastSnapshot(
+            event,
+            sessionEventConnIds,
+            projection,
+            read,
+            ancestors,
+          );
+          if (published && runContext && modelInput) {
             publishedModelInputs.set(runContext, modelInput);
           }
         };

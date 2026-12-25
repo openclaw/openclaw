@@ -2,16 +2,16 @@ import { afterEach, expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { memorySessionActorOwners } from "../../config/sessions/session-actor-memory-owner.js";
-import {
-  getSessionActorStorageBinding,
-  runWithSessionActorStorage,
-} from "../../config/sessions/session-actor-storage-binding.js";
+import { getSessionActorStorageBinding } from "../../config/sessions/session-actor-storage-binding.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { readGatewayAccessRevision } from "../gateway-access-revision.js";
 import { bindSessionRowProjection } from "../session-row-projection-access.js";
-import { createTestProjection } from "../session-row-projection.read-fixture.test-support.js";
+import {
+  acquireIncognitoInput,
+  createTestProjection,
+} from "../session-row-projection.read-fixture.test-support.js";
 import { emitSessionsChanged, flushPendingSessionsChangedEvents } from "./session-change-event.js";
 
 afterEach(async () => {
@@ -54,82 +54,132 @@ it.each([
   },
 );
 
-it.each(["keyless", "current", "closed"])(
-  "drains %s changes outside the completed input's session binding",
-  async (kind) => {
-    await withOpenClawTestState({ scenario: "minimal" }, async () => {
-      const cfg = { agents: { entries: { main: {} } } };
-      setRuntimeConfigSnapshot(cfg);
-      const agentId = "main";
-      const sessionKey = "agent:main:dashboard:incognito-test";
-      const sessionId = "private-original";
-      const path = resolveIncognitoOpenClawAgentSqlitePath({ agentId });
-      using cleanup = new DisposableStack();
-      cleanup.defer(() => memorySessionActorOwners.closeDatabase({ agentId, path }));
-      await replaceSessionEntry(
-        { agentId, sessionKey, storePath: path },
-        { sessionId, updatedAt: 1, incognito: true },
-      );
-      using rows = await createTestProjection({ cfg, modelCatalog: [] });
-      const observedBindings: unknown[] = [];
-      const broadcastToConnIds = vi.fn((_event: string, _payload: unknown) => {
-        observedBindings.push(getSessionActorStorageBinding({}));
-      });
-      const context = bindSessionRowProjection(
+it.each([
+  "keyless",
+  "current",
+  "closed",
+  "closed-before-emit",
+  "replacement",
+  "reset",
+  "updated",
+  "foreign",
+  "other-projection",
+  "coalesced",
+])("drains %s changes outside the completed input's session binding", async (kind) => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const cfg = { agents: { entries: { main: {} } } };
+    setRuntimeConfigSnapshot(cfg);
+    const agentId = "main";
+    const sessionKey = "agent:main:dashboard:incognito-test";
+    const sessionId = "private-original";
+    const local = resolveIncognitoOpenClawAgentSqlitePath({ agentId });
+    const path =
+      kind === "foreign"
+        ? resolveIncognitoOpenClawAgentSqlitePath({
+            agentId,
+            env: { OPENCLAW_STATE_DIR: state.path("other") },
+          })
+        : local;
+    using cleanup = new DisposableStack();
+    const write = (label: string, storePath = path, lifecycleRevision = "before") =>
+      replaceSessionEntry(
+        { agentId, sessionKey, storePath },
         {
-          getRuntimeConfig: () => cfg,
-          getSessionEventSubscriberConnIds: () => new Set(["listener"]),
-          broadcastToConnIds,
+          sessionId,
+          label,
+          updatedAt: label === "original" ? 1 : 2,
+          lifecycleRevision,
+          incognito: true,
         },
-        () => rows,
       );
-      const owner = memorySessionActorOwners.read({ agentId, path })!;
-      const actor = (await owner.acquireExisting(sessionKey, {
-        assertCurrent() {},
-        assertReadable() {},
-      }))!;
-      let retired = false;
-      const authority = {
-        assertCurrent() {
-          if (retired) {
-            throw new Error("agent input admission no longer owns this run");
-          }
-        },
-        authorize() {},
-      };
-      const binding = { actor, agentId, path, authority };
-      try {
-        runWithSessionActorStorage(binding, () => {
-          if (kind === "keyless") {
-            emitSessionsChanged(context, { reason: "end" }, { preparedPublication: true });
-          } else {
-            emitSessionsChanged(context, { reason: "end", sessionKey, agentId, sessionId });
-          }
-          expect(getSessionActorStorageBinding({ sessionKey })).toBe(binding);
-        });
-      } finally {
-        // Retire the input before the queued publication gets its first microtask.
-        retired = true;
-        if (kind === "closed") {
-          owner.closeSession(sessionKey);
-        }
-        await actor.release();
-      }
-
-      await flushPendingSessionsChangedEvents(context);
-      expect(observedBindings).toEqual([undefined]);
-      expect(broadcastToConnIds).toHaveBeenCalledWith(
-        "sessions.changed",
-        expect.objectContaining({ reason: "end" }),
-        new Set(["listener"]),
-        expect.any(Object),
-      );
-      const payload = broadcastToConnIds.mock.calls[0]?.[1];
-      if (kind === "current") {
-        expect(payload).toMatchObject({ session: { key: sessionKey, sessionId } });
-      } else {
-        expect(payload).not.toHaveProperty("session");
-      }
+    cleanup.defer(() => memorySessionActorOwners.closeDatabase({ agentId, path }));
+    if (kind === "foreign") {
+      cleanup.defer(() => memorySessionActorOwners.closeDatabase({ agentId, path: local }));
+      await write("different root", local);
+    }
+    await write("original");
+    using rows = await createTestProjection({ cfg, modelCatalog: [] });
+    using replacement =
+      kind === "other-projection"
+        ? await createTestProjection({ cfg, modelCatalog: [] })
+        : undefined;
+    let current = rows;
+    const observedBindings: unknown[] = [];
+    const broadcastToConnIds = vi.fn((_event: string, _payload: unknown) => {
+      observedBindings.push(getSessionActorStorageBinding({}));
     });
-  },
-);
+    const context = bindSessionRowProjection(
+      {
+        getRuntimeConfig: () => cfg,
+        getSessionEventSubscriberConnIds: () => new Set(["listener"]),
+        broadcastToConnIds,
+      },
+      () => current,
+    );
+    const input = await acquireIncognitoInput(agentId, sessionKey, path);
+    const prepare = rows.withPreparedExactRows.bind(rows);
+    const intercept = vi
+      .spyOn(rows, "withPreparedExactRows")
+      .mockImplementationOnce(async (queries, consume, options) => {
+        if (kind === "replacement" || kind === "coalesced") {
+          input.closeSession();
+          await write("replacement");
+        } else if (kind === "reset") {
+          await write("reset", path, "after");
+        } else if (kind === "updated") {
+          await write("updated");
+        }
+        return prepare(queries, consume, options);
+      });
+    cleanup.defer(() => intercept.mockRestore());
+    try {
+      if (kind === "closed-before-emit") {
+        input.closeSession();
+        await write("replacement");
+      }
+      input.run(() => {
+        if (kind === "keyless") {
+          emitSessionsChanged(context, { reason: "end" }, { preparedPublication: true });
+        } else {
+          emitSessionsChanged(context, { reason: "end", sessionKey, agentId, sessionId });
+          if (kind === "coalesced") {
+            emitSessionsChanged(context, { reason: "reset", sessionKey, agentId, sessionId });
+          }
+        }
+        expect(getSessionActorStorageBinding({ sessionKey })).toBe(input.binding);
+      });
+    } finally {
+      current = replacement ?? rows;
+      if (kind === "closed") {
+        input.closeSession();
+      }
+      await input.release();
+    }
+
+    await flushPendingSessionsChangedEvents(context);
+    const stale = kind !== "keyless" && kind !== "current" && kind !== "updated";
+    expect(observedBindings).toEqual(kind === "coalesced" ? [undefined, undefined] : [undefined]);
+    expect(broadcastToConnIds).toHaveBeenCalledWith(
+      "sessions.changed",
+      expect.objectContaining({ reason: stale ? "update" : "end" }),
+      new Set(["listener"]),
+      expect.any(Object),
+    );
+    for (const [event, payload] of broadcastToConnIds.mock.calls) {
+      expect(event).toBe("sessions.changed");
+      expect(payload).toMatchObject({ reason: stale ? "update" : "end" });
+      if (stale || kind === "keyless") {
+        expect(payload).not.toHaveProperty("session");
+        expect(payload).not.toHaveProperty("sessionKey");
+      } else {
+        expect(payload).toMatchObject({
+          session: {
+            key: sessionKey,
+            sessionId,
+            label: kind === "updated" ? "updated" : "original",
+          },
+        });
+      }
+    }
+  });
+});
