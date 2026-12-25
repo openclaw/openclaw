@@ -16,7 +16,6 @@ const registry = vi.hoisted(() => ({
   listSharedWorkspaceFilesRecoveryMigrations: async () => [],
   readSharedWorkspaceMigrations: async () => [],
   readSharedWorkspaceFilesMigration: async () => undefined,
-  sharedWorkspaceFilesMigrated: async () => false,
   writeSharedWorkspaceFilesMigration: vi.fn(),
   readRegisteredSandboxRuntimeIds: vi.fn<() => Promise<string[]>>(),
   updateRegistry: vi.fn(),

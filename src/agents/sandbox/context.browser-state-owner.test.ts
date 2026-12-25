@@ -25,7 +25,6 @@ vi.mock("./registry.js", () => ({
   listSharedWorkspaceFilesRecoveryMigrations: async () => [],
   readSharedWorkspaceMigrations: async () => [],
   readSharedWorkspaceFilesMigration: async () => undefined,
-  sharedWorkspaceFilesMigrated: async () => false,
   writeSharedWorkspaceFilesMigration: vi.fn(),
   updateBrowserRegistry: vi.fn(),
 }));

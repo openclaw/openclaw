@@ -120,6 +120,7 @@ export async function handleSessionFilesStat(
             const prepared = await prepareSessionFileReadPath({
               root: source.root,
               fileRoot: source.fileRoot,
+              admitOriginalPath: loaded.admitOriginalPath,
               filePath: path,
               sandboxWorkspace: source.fileWorkspace?.sandboxWorkspace,
               historical: source.fileWorkspace?.historical,

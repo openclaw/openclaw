@@ -29,6 +29,7 @@ import {
 import type { resolveSandboxSession } from "./session-selection.js";
 import {
   migrateSharedWorkspaceFiles,
+  readSharedWorkspaceFilePreparation,
   sharedWorkspaceFilesReady,
   sharedWorkspaceFilesRecoveryWarning,
 } from "./shared-workspace-files.js";
@@ -476,7 +477,7 @@ export async function prepareSharedSandboxWorkspaceFileAccess(
     assertCurrent: () => void;
   },
   selected: WorkspaceSelection,
-): Promise<void> {
+) {
   const paths = resolveSandboxWorkspaceLayoutPaths({
     cfg: selected.cfg,
     rawSessionKey: selected.rawSessionKey,
@@ -489,9 +490,10 @@ export async function prepareSharedSandboxWorkspaceFileAccess(
   }
   const files = { rootDir: paths.workspaceRoot, workspaceDir: paths.sandboxWorkspaceDir };
   params.assertCurrent();
-  if (await sharedWorkspaceFilesReady(files)) {
+  const prepared = await readSharedWorkspaceFilePreparation(files, true);
+  if (prepared) {
     params.assertCurrent();
-    return;
+    return prepared;
   }
   const owner = await captureSandboxStateOwner();
   const assertCurrent = () => {
@@ -515,6 +517,7 @@ export async function prepareSharedSandboxWorkspaceFileAccess(
   });
   await completeReplacement();
   assertCurrent();
+  return await readSharedWorkspaceFilePreparation(files);
 }
 
 export async function admitSandboxWorkspaceLayout(

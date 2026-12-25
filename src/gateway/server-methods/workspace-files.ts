@@ -186,12 +186,19 @@ async function toSessionFileEntry(
     readFileConflict?: ReadFileConflict;
     assertCurrent?: () => void;
     authorizeHostRead?: () => Promise<boolean>;
+    admitOriginalPath?: SessionFileReadBoundary["admitOriginalPath"];
     onOutsideBoundary?: () => void;
     resolvedPath?: string;
   } = {},
 ): Promise<SessionFileEntry | undefined> {
   const candidate = await resolveSessionFileReadCandidate(
-    { root, fileRoot, readRoot: opts.readRoot, authorizeHostRead: opts.authorizeHostRead },
+    {
+      root,
+      fileRoot,
+      readRoot: opts.readRoot,
+      authorizeHostRead: opts.authorizeHostRead,
+      admitOriginalPath: opts.admitOriginalPath,
+    },
     opts.resolvedPath ?? touched.path,
   );
   const base = {
@@ -545,6 +552,7 @@ export async function getSessionWorkspaceFile(
     admitRead: params.admitRead,
     assertCurrent: params.assertCurrent,
     authorizeHostRead: params.authorizeHostRead,
+    admitOriginalPath: params.admitOriginalPath,
     onOutsideBoundary: () => {
       outsideBoundary = true;
     },

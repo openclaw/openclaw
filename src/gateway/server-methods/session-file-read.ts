@@ -15,6 +15,7 @@ export type SessionFileReadBoundary = {
   fileRoot?: string;
   readRoot?: string;
   authorizeHostRead?: () => Promise<boolean>;
+  admitOriginalPath?: (relative: string) => boolean;
 };
 
 export async function prepareSessionFileReadPath(
@@ -41,6 +42,16 @@ export async function prepareSessionFileReadPath(
     absolute && params.root && sandbox && !isPathInside(params.root, absolute)
       ? resolveSandboxPathMapping([sandbox], absolute)
       : null;
+  const candidate = mapped?.hostPath ?? absolute;
+  if (
+    candidate &&
+    params.root &&
+    params.admitOriginalPath &&
+    isPathInside(params.root, candidate) &&
+    !params.admitOriginalPath(path.relative(params.root, candidate))
+  ) {
+    return { path: null };
+  }
   let assertWorkspaceCurrent: (() => void) | undefined;
   const assertCurrent = () => {
     assertWorkspaceCurrent?.();
@@ -121,9 +132,13 @@ export async function resolveSessionFileReadCandidate(
   }
   const absolutePath = resolveToCwd(filePath, boundary.fileRoot ?? boundary.root);
   if (isPathInside(boundary.root, absolutePath)) {
+    const relative = path.relative(boundary.root, absolutePath);
+    if (boundary.admitOriginalPath && !boundary.admitOriginalPath(relative)) {
+      return "outside_session_boundary";
+    }
     return {
       root: boundary.readRoot ?? boundary.root,
-      path: literalHomeRelativePath(path.relative(boundary.root, absolutePath)),
+      path: literalHomeRelativePath(relative),
       absolutePath,
       outside: false,
     };

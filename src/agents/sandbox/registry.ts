@@ -14,7 +14,12 @@ import {
 } from "../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
-import { sameSandboxHostPath } from "./host-paths.js";
+import {
+  createSandboxHostPathIdentityReader,
+  isSandboxHostPathInside,
+  resolveSandboxHostPathViaExistingAncestor,
+  sameSandboxHostPath,
+} from "./host-paths.js";
 import {
   assertSandboxRegistryFactsCurrent,
   captureSandboxRegistryFacts,
@@ -104,22 +109,40 @@ export async function writeSharedWorkspaceFilesMigration(
 
 type WorkspaceFilesTarget = Pick<SharedWorkspaceFilesMigration, "key" | "rootDir" | "workspaceDir">;
 
-export async function sharedWorkspaceFilesMigrated(target: WorkspaceFilesTarget): Promise<boolean> {
-  const migration = await readSharedWorkspaceFilesMigration(target);
-  return migration !== undefined && migration.phase !== "pending";
-}
-
 export async function readSharedWorkspaceFilesMigration(
   target: WorkspaceFilesTarget,
   migrations?: readonly SharedWorkspaceFilesMigration[],
+  checkLegacyRuntimes = false,
 ): Promise<SharedWorkspaceFilesMigration | undefined> {
   const reply = migrations
-    ? { migration: migrations.find((item) => item.key === target.key), candidates: migrations }
+    ? {
+        migration: migrations.find((item) => item.key === target.key),
+        candidates: migrations,
+        legacyRoots: [],
+      }
     : await executeExistingOpenClawStateRead(
         {},
-        { type: "sandboxRegistry.workspaceFilesMigrated", input: { key: target.key } },
-        { context: captureOpenClawStateReadWorkerContext() },
+        {
+          type: "sandboxRegistry.workspaceFilesMigrated",
+          input: { key: target.key, checkLegacyRuntimes },
+        },
+        { context: captureOpenClawStateReadWorkerContext(), current: checkLegacyRuntimes },
       );
+  if (reply?.legacyRoots.length) {
+    const readIdentity = createSandboxHostPathIdentityReader();
+    for (const root of reply.legacyRoots) {
+      if (root === null) {
+        return undefined;
+      }
+      const canonical = resolveSandboxHostPathViaExistingAncestor(root);
+      if (
+        (await isSandboxHostPathInside(target.rootDir, canonical, undefined, readIdentity)) ||
+        (await isSandboxHostPathInside(canonical, target.rootDir, undefined, readIdentity))
+      ) {
+        return undefined;
+      }
+    }
+  }
   if (reply?.migration) {
     return reply.migration;
   }
