@@ -15,42 +15,56 @@ import {
 } from "./chat-message.test-support.ts";
 import { settleToolBridges } from "./chat-tool-render.test-support.ts";
 
-it("loads the review panel only when a standalone result gains a valid review", async () => {
+it("shows reviews for separate results from the same tool without loading the card module", async () => {
   const load = vi.fn(() => {
-    throw new Error("Review panel unavailable");
+    throw new Error("Tool cards unavailable");
   });
-  // mock-isolation: Simulate a failed download without loading the real review module.
+  // mock-isolation: standalone reviews must survive a failed tool-card download.
   vi.doMock("./chat-tool-cards.solid.tsx", load);
   onTestFinished(() => vi.doUnmock("./chat-tool-cards.solid.tsx"));
-  const result = (details?: unknown) =>
-    prepareChatMessageRender(createToolResultMessage("call", "exec", "hello", { details }));
-  const [message, setMessage] = createSignal(result());
+  const result = (id: string, details?: unknown) =>
+    prepareChatMessageRender(createToolResultMessage(id, "exec", "hello", { details }));
+  const [message, setMessage] = createSignal(result("first"));
+  const second = result("second", {
+    approvalReviews: [
+      { id: "b", label: "Guardian", status: "timed_out", rationale: "Second result" },
+    ],
+  });
+  const options = { isStreaming: false, showReasoning: false };
   const view = mountSolid(() => (
-    <GroupedMessage
-      preparation={message()}
-      messageKey="tool-result"
-      options={{ isStreaming: false, showReasoning: false }}
-    />
+    <>
+      <GroupedMessage preparation={message()} messageKey="first" options={options} />
+      <GroupedMessage preparation={second} messageKey="second" options={options} />
+    </>
   ));
   onTestFinished(view.unmount);
   await settleToolBridges(view.container);
-  expect(view.getByText("Tool output")).toBeTruthy();
-  setMessage(result({ approvalReviews: [{}] }));
+  expect(view.getAllByText("Tool output")).toHaveLength(2);
+  setMessage(result("first", { approvalReviews: [{}] }));
   await settleToolBridges(view.container);
-  expect(load).not.toHaveBeenCalled();
-  expect(view.queryByRole("alert")).toBeNull();
+  const initialReviews = view.queryAllByText("Review by Guardian timed out");
 
   setMessage(
-    result({ approvalReviews: [{ id: "review", label: "Guardian", status: "timed_out" }] }),
+    result("first", {
+      approvalReviews: [
+        { id: "a", label: "Guardian", status: "timed_out", rationale: "First result" },
+      ],
+    }),
   );
-  await waitForSolid(() => expect(view.getByRole("alert")).toBeTruthy());
-  const retry = view.getByRole("button", { name: "Retry · Exec (1) · Guardian" });
-  vi.doUnmock("./chat-tool-cards.solid.tsx");
-  retry.click();
-  await waitForSolid(() => expect(view.getByText("Review by Guardian timed out")).toBeTruthy());
-  setMessage(result());
+  await settleToolBridges(view.container);
+  expect(view.queryAllByRole("button", { name: /Retry/ }).map((item) => item.textContent)).toEqual(
+    [],
+  );
+  expect(initialReviews).toHaveLength(1);
+  expect(view.queryByRole("alert")).toBeNull();
+  expect(view.getAllByText("Review by Guardian timed out")).toHaveLength(2);
+  expect(view.getByText("First result")).toBeTruthy();
+  expect(view.getByText("Second result")).toBeTruthy();
+  expect(load).not.toHaveBeenCalled();
+  setMessage(result("first"));
   flush();
-  expect(view.queryByText("Review by Guardian timed out")).toBeNull();
+  expect(view.queryByText("First result")).toBeNull();
+  expect(view.getByText("Second result")).toBeTruthy();
 });
 
 it("identifies each failed activity row even when the same tool runs twice", async () => {
