@@ -664,7 +664,13 @@ export function createDiagnosticsOtelService(
               const spanContext =
                 (dispatch && trace.getSpanContext(dispatch)) ??
                 diagnosticsTrace.exportedSpanContextForDiagnosticTraceContext(traceContext) ??
-                (retained && trace.getSpanContext(retained));
+                (retained && trace.getSpanContext(retained)) ??
+                (purpose === "postgres" && traceContext.parentSpanId
+                  ? diagnosticsTrace.exportedSpanContextForDiagnosticTraceContext({
+                      traceId: traceContext.traceId,
+                      spanId: traceContext.parentSpanId,
+                    })
+                  : undefined);
               return spanContext
                 ? {
                     traceId: spanContext.traceId,

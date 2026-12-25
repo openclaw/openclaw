@@ -71,7 +71,7 @@ function menus() {
 }
 
 describe("registered native command routing through the message pipeline", () => {
-  it("preserves the canonical export command with a colliding workspace skill", async () => {
+  it("pins a skill to the menu without replacing the built-in command it collides with", async () => {
     const workspace = commandCollisionDirs.make("telegram-command-collision-");
     await writeSkill({
       dir: path.join(workspace, "skills", "export-session"),
@@ -85,6 +85,10 @@ describe("registered native command routing through the message pipeline", () =>
       channels: {
         telegram: {
           commands: { native: true, nativeSkills: true },
+          customCommands: [
+            { command: "export_session_2", description: "My export skill" },
+            { command: "export_session", description: "Must lose" },
+          ],
           dmPolicy: "open",
           allowFrom: ["*"],
           streaming: { mode: "off" },
@@ -94,7 +98,9 @@ describe("registered native command routing through the message pipeline", () =>
     const bot = await createBot(true, true, cfg);
     await settleMenuSyncs();
     const commands = menus().find((menu) => !menu.language_code)?.commands ?? [];
+    expect(commands[0]).toEqual({ command: "export_session_2", description: "My export skill" });
     expect(commands.map(({ command }) => command)).toEqual([
+      "export_session_2",
       "new",
       "stop",
       "status",
