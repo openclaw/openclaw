@@ -63,6 +63,7 @@ export function menuRenderInputs(
         skill.enabled,
         skill.missingDeps,
         skill.blocked,
+        skill.learned,
       );
     }
   } else if (view === "connectors") {

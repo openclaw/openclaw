@@ -848,6 +848,17 @@ const reviewedOperations = new Map([
     ],
   ],
   [
+    "src/config/sessions/session-accessor.sqlite-model-context.ts",
+    [
+      {
+        tier: "T3",
+        operations: ["readSessionForkTurnEntries"],
+        evidence:
+          "Only session-history-read-operation.worker.ts calls this ancestor walk, for a fork whose bounded context no longer holds the turn's input.",
+      },
+    ],
+  ],
+  [
     "src/config/sessions/session-accessor.sqlite-active-events.ts",
     [
       {
@@ -855,8 +866,9 @@ const reviewedOperations = new Map([
         operations: [
           "readSessionTranscriptVisibleMessageDeltaCore",
           "resolveVisibleDeltaRange",
+          "readTouchedFilesVisibleDeltaPage",
           "readVisibleDeltaMetadata",
-          "readVisibleDeltaPayload",
+          "readVisibleDeltaPayloadRows",
         ],
         evidence:
           "Visible delta has only session-history-read-operation.worker.ts and the registered execution-worker visibleDelta operation as callers; the accessor reexport adds no native value caller. Its private range, metadata, and payload helpers are called only by the visible delta core.",
@@ -909,10 +921,13 @@ const reviewedOperations = new Map([
     [
       {
         tier: "W",
-        operations: ["readUnconditionalReportParent"],
-        binding: "tail",
+        operations: [
+          "readIndexedTranscriptHeader",
+          "readIndexedTranscriptReport",
+          "readIndexedCustomBranchSequences",
+        ],
         evidence:
-          "Only the prepare command in session-accessor.sqlite-transcript-reports.worker.ts reaches this lookup through prepareTranscriptReportSelection with an empty customTypes list. The assistant path and the typed legacy output path skip it.",
+          "Three worker paths reach readIndexedTranscriptReport (session-accessor.sqlite-transcript-reports.worker.ts, session-cold-storage-read.worker.ts, and legacy owed output recovery through session-pending-input-legacy-output.kernel.ts). readIndexedCustomBranchSequences is called only by readSessionTranscriptMaintenance in session-transcript-hydration-read.worker.ts, and readIndexedTranscriptHeader is shared exclusively by those two indexed readers.",
       },
       {
         tier: "W",
@@ -3699,6 +3714,7 @@ const workerModules = new Set([
   "src/config/sessions/session-transcript-replay.kernel.ts",
   "src/plugins/installed-plugin-snapshot-candidates.kernel.ts",
   "src/config/sessions/session-accessor.sqlite-compaction.ts",
+  "src/config/sessions/session-accessor.sqlite-parent-fork-read.ts",
   "src/agents/sandbox/persistent-exec-store.kernel.ts",
   "src/state/openclaw-agent-execution-maintenance.ts",
   "src/config/sessions/session-accessor.sqlite-entry-identity.ts",

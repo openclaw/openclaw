@@ -153,6 +153,21 @@ it.each([39, 40, 41, 42, 43, 44, 45])(
   },
 );
 
+it("backs up schema 48 with its archive tables and pre-projection cache indexes", async () => {
+  const previous = await loadAgentPortDescriptor(48);
+  const current = await loadAgentPortDescriptor();
+  for (const descriptor of [previous, current]) {
+    expect(
+      descriptor.tables
+        .find(({ name }) => name === "cache_entries")
+        ?.columns.map(({ name }) => name),
+    ).toEqual(["scope", "key", "value_json", "blob", "expires_at", "updated_at"]);
+  }
+  expect(previous.postData).toContain('"idx_agent_cache_updated"');
+  expect(previous.preData + previous.postData).not.toContain("open_voice_updated_at");
+  expect(current.postData).not.toContain('"idx_agent_cache_updated"');
+});
+
 it.each([21, currentVersion])(
   "migrates only the private v%s copy, retiring legacy usage partitions",
   async (version) => {
@@ -308,14 +323,17 @@ it("ports retained cold navigation without decoding absent payloads", async () =
   expect(inspected.tables.session_transcript_active_event_facts).toBeUndefined();
 });
 
-it.each([45, 47, currentVersion])("projects the archive catalog at schema %i", async (version) => {
-  const descriptor = await loadAgentPortDescriptor(version);
-  const expected = version === currentVersion;
-  for (const name of ["trajectory_archive_runs", "trajectory_archive_state"]) {
-    expect(descriptor.tables.some((table) => table.name === name)).toBe(expected);
-    expect(descriptor.expectedCatalog.some((fact) => fact.table === name)).toBe(expected);
-    expect(descriptor.preData.includes(name)).toBe(expected);
-    expect(descriptor.sqlite.includes(name)).toBe(expected);
-  }
-  expect(descriptor.postData.includes("idx_agent_trajectory_archive_cursor")).toBe(expected);
-});
+it.each([45, 47, 48, currentVersion])(
+  "projects the archive catalog at schema %i",
+  async (version) => {
+    const descriptor = await loadAgentPortDescriptor(version);
+    const expected = version >= 48;
+    for (const name of ["trajectory_archive_runs", "trajectory_archive_state"]) {
+      expect(descriptor.tables.some((table) => table.name === name)).toBe(expected);
+      expect(descriptor.expectedCatalog.some((fact) => fact.table === name)).toBe(expected);
+      expect(descriptor.preData.includes(name)).toBe(expected);
+      expect(descriptor.sqlite.includes(name)).toBe(expected);
+    }
+    expect(descriptor.postData.includes("idx_agent_trajectory_archive_cursor")).toBe(expected);
+  },
+);

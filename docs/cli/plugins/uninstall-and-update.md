@@ -28,7 +28,7 @@ The command shows what it will remove and asks you to confirm.
 
 Uninstall removes:
 
-- the plugin's config and its `plugins.allow` and `plugins.deny` entries
+- the plugin's config and its `plugins.allow` and `plugins.deny` entries. For a channel plugin this includes the channel's `channels.<channel-id>` section, such as account settings and allowlists; reinstalling the plugin does not restore it
 - its install record and the `plugins.load.paths` entry that points to it
 - its installed files, unless you linked them or pass `--keep-files`
 - saved OAuth sign-ins for the plugin's MCP servers

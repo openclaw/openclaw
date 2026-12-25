@@ -246,5 +246,5 @@ export async function prepareWorkerTurnAttachments(params: {
     }
     throw error;
   }
-  return `Current attachment originals are available in this execution workspace at ${JSON.stringify(directory + "/")}. List that directory to find the attached files by name; use these copies when earlier attachment markers refer to Gateway-local storage.`;
+  return `Current attachment originals are available in this execution workspace at ${JSON.stringify(directory + "/")}. List that directory to find the attached files by name; use these copies when earlier attachment markers refer to Gateway-local storage. Edits inside that directory are not saved to the session workspace; write changed files elsewhere in this workspace.`;
 }

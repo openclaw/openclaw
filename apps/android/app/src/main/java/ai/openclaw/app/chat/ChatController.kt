@@ -3915,15 +3915,37 @@ class ChatController internal constructor(
     pendingRunTimeoutJobs[runId] =
       scope.launch {
         delay(pendingRunTimeoutMs)
+        val history = hiddenRunHistory(runId)
         synchronized(gatewayScopeApplyLock) {
           if (synchronized(pendingRuns) { runId in pendingRuns }) return@launch
           if (!pendingRunProjectionsByRunId.containsKey(runId)) return@launch
+          if (history?.inFlightRun?.runId == runId || history?.pendingInputIds?.contains(runId) == true) {
+            armPendingRunProjectionDeadline(runId)
+            return@launch
+          }
           // Retire ownership without cancelling this job before its durable parking completes.
           pendingRunTimeoutJobs.remove(runId)
           clearPendingRun(runId)
         }
-        parkUnconfirmedDurableSend(runId)
+        if (history?.consumedInputIds?.contains(runId) == true) {
+          // Orphan recovery records branch continuity before it retires the delivered row.
+          kickFlushForRoutedBacklog()
+        } else {
+          parkUnconfirmedDurableSend(runId)
+        }
       }
+  }
+
+  private suspend fun hiddenRunHistory(runId: String): ChatHistory? {
+    if (restoreRunStateOnReconnect) return null
+    val owner = pendingRunProjectionsByRunId[runId]?.owner ?: return null
+    return runCatchingCancellable {
+      val historyJson =
+        requestInputHistory(sessionRequestParams(owner.sessionKey, owner.agentId), setOf(runId)) { params ->
+          requestGatewayBound(owner.gatewayStableId, "chat.history", params)
+        }
+      parseHistory(historyJson, sessionKey = owner.sessionKey, previousMessages = emptyList())
+    }.getOrNull()
   }
 
   private fun restorePendingRunProjectionsForCurrentOwner() {
@@ -6847,12 +6869,15 @@ class ChatController internal constructor(
           }
           return OutboxSendOutcome.Sent
         }
+        if (accepted && ack.isTerminalSuccess) {
+          settleOutboxRun(checkNotNull(ackRunId), projection.owner, terminalSuccess = true)
+        }
         if (persisted == null) {
           _healthOk.value = false
           return OutboxSendOutcome.Stop
         }
         if (!accepted) return OutboxSendOutcome.Continue
-        if (persisted > 0) adoptFlushedSend(projection, checkNotNull(ackRunId))
+        if (persisted > 0 && !ack.isTerminal) adoptFlushedSend(projection, checkNotNull(ackRunId))
         return OutboxSendOutcome.Sent
       }
     }
@@ -7414,6 +7439,7 @@ class ChatController internal constructor(
         if (eventKey == _sessionKey.value && "label" in eventObject) rememberSelectedManualTitle(entry, entry.key, eventOwner)
         upsertSessionEntry(
           entry = if (ownedEntry.ownerAgentId == eventOwner) ownedEntry else ownedEntry.copy(ownerAgentId = eventOwner),
+          replaceRunActivity = authoritativeSessionSettings && (isFullSessionSnapshot(payload) || isFullSessionSnapshot(eventObject)),
           clearedFields = parseExplicitSessionClears(eventObject),
           authoritativeSessionSettings = authoritativeSessionSettings,
           publishRunState = !settlesSelectedRun,
@@ -7437,13 +7463,15 @@ class ChatController internal constructor(
         else -> false
       }
 
+  private fun isFullSessionSnapshot(value: JsonObject): Boolean = "permissionMode" in value && "permissionModePending" in value
+
   private fun eventSessionObject(payload: JsonObject): JsonObject? =
     payload["session"].asObjectOrNull()
       ?: payload.takeIf {
         it["key"].asStringOrNull() != null ||
           // Full flattened snapshots carry both fields; identity-only invalidations
           // must still refresh instead of clearing omitted settings.
-          (it["sessionKey"].asStringOrNull() != null && "permissionMode" in it && "permissionModePending" in it)
+          (it["sessionKey"].asStringOrNull() != null && isFullSessionSnapshot(it))
       }
 
   // The gateway sends explicit JSON null for cleared display metadata on session
@@ -9152,7 +9180,7 @@ class ChatController internal constructor(
     return upsertSessionEntry(
       info.copy(ownerAgentId = ownerAgentId, thinkingLevel = thinkingLevel ?: info.thinkingLevel),
       preserveExistingContextUsageWithoutTotal = true,
-      replaceActiveRunIds = includeSessionInfo && history.sessionInfo != null,
+      replaceRunActivity = includeSessionInfo && history.sessionInfo != null,
       publishRunState = publishRunState,
       preserveSessionSettings = preserveSessionSettings,
     )
@@ -9161,7 +9189,7 @@ class ChatController internal constructor(
   private fun upsertSessionEntry(
     entry: ChatSessionEntry,
     preserveExistingContextUsageWithoutTotal: Boolean = false,
-    replaceActiveRunIds: Boolean = false,
+    replaceRunActivity: Boolean = false,
     clearedFields: Set<String> = emptySet(),
     authoritativeSessionSettings: Boolean = false,
     publishRunState: Boolean = true,
@@ -9181,7 +9209,7 @@ class ChatController internal constructor(
           existing = existing ?: ChatSessionEntry(key = entry.key, updatedAtMs = null),
           next = entry,
           preserveExistingContextUsageWithoutTotal = preserveExistingContextUsageWithoutTotal,
-          replaceActiveRunIds = replaceActiveRunIds,
+          replaceRunActivity = replaceRunActivity,
           authoritativeSessionSettings = authoritativeSessionSettings,
           preserveSessionSettings = preserveSessionSettings,
         )
@@ -10274,7 +10302,7 @@ internal fun mergeChatSessionEntry(
   existing: ChatSessionEntry,
   next: ChatSessionEntry,
   preserveExistingContextUsageWithoutTotal: Boolean = false,
-  replaceActiveRunIds: Boolean = false,
+  replaceRunActivity: Boolean = false,
   authoritativeSessionSettings: Boolean = false,
   preserveSessionSettings: Boolean = false,
 ): ChatSessionEntry {
@@ -10287,7 +10315,7 @@ internal fun mergeChatSessionEntry(
   val replaceSessionUsage = next.hasSessionUsageMetadata || authoritativeUsageReset
   val hasActiveRun = if (next.hasActiveRunMetadata) next.hasActiveRun else existing.hasActiveRun
   val activeRunIds =
-    if (replaceActiveRunIds || next.hasActiveRunIdsMetadata) next.activeRunIds else existing.activeRunIds
+    if (replaceRunActivity || next.hasActiveRunIdsMetadata) next.activeRunIds else existing.activeRunIds
   val observerDigest =
     reconcileSessionObserverDigest(
       existing = existing.observerDigest,
@@ -10376,7 +10404,7 @@ internal fun mergeChatSessionEntry(
     activeRunIds = activeRunIds,
     hasActiveRunMetadata = existing.hasActiveRunMetadata || next.hasActiveRunMetadata,
     hasActiveRunIdsMetadata =
-      if (replaceActiveRunIds) {
+      if (replaceRunActivity) {
         next.hasActiveRunIdsMetadata
       } else {
         existing.hasActiveRunIdsMetadata || next.hasActiveRunIdsMetadata
@@ -10388,8 +10416,8 @@ internal fun mergeChatSessionEntry(
     spawnDepth = next.spawnDepth ?: existing.spawnDepth,
     forkedFromParent = next.forkedFromParent ?: existing.forkedFromParent,
     spawnedBy = next.spawnedBy ?: existing.spawnedBy,
-    hasActiveSubagentRun = next.hasActiveSubagentRun ?: existing.hasActiveSubagentRun,
-    subagentRunState = next.subagentRunState ?: existing.subagentRunState,
+    hasActiveSubagentRun = if (replaceRunActivity) next.hasActiveSubagentRun else next.hasActiveSubagentRun ?: existing.hasActiveSubagentRun,
+    subagentRunState = if (replaceRunActivity) next.subagentRunState else next.subagentRunState ?: existing.subagentRunState,
     swarmGroupId = next.swarmGroupId ?: existing.swarmGroupId,
     swarmPhase = next.swarmPhase ?: existing.swarmPhase,
     swarmPhaseRank = next.swarmPhaseRank ?: existing.swarmPhaseRank,

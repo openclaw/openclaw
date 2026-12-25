@@ -148,7 +148,7 @@ export function createWorkerRuntimeRefresher(options: WorkerRuntimeRefreshOption
             ? {
                 expectedState: record.state,
                 expectedPlacementGeneration: placementAuthority!.generation,
-                expectedReclaimResult: placementAuthority!.reclaimResult,
+                expectedRecoveryResult: placementAuthority!.recoveryResult,
               }
             : { expectedState: record.state }),
           expectedOwnerEpoch: record.ownerEpoch,

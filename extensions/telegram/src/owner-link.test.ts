@@ -244,4 +244,17 @@ describe("connecting your own Telegram account during setup", () => {
     const { offsets } = await runSetup({ messages: () => [] });
     expect(offsets).toEqual([]);
   });
+
+  it("finishes setup without the offer when paired people cannot be read", async () => {
+    vi.mocked(readChannelAllowFromStore).mockRejectedValueOnce(new Error("database unreadable"));
+    const { telegram, offsets, prompter } = await runSetup({ messages: () => [] });
+    expect(telegram?.botToken).toBe("new-token");
+    expect(telegram?.allowFrom).toBeUndefined();
+    expect(telegram?.dmPolicy).not.toBe("allowlist");
+    expect(offsets).toEqual([]);
+    expect(prompter.note).toHaveBeenCalledWith(
+      expect.stringContaining("database unreadable"),
+      "Connect your Telegram account",
+    );
+  });
 });

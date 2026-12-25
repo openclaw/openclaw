@@ -69,7 +69,7 @@ if (!isMainThread) {
     const stats = summary || /^select\\b(?:(?!\\bfrom\\b)[\\s\\S])*\\bfrom\\s+["\\x60]?transcript_events["\\x60]?/i.test(sql);
     const watermark = sql.includes('as "is_cold"') && sql.includes('"transcript_rewrite_watermarks"');
     const cache = /^select\\b.*\\bfrom\\s+["\\x60]?cache_entries["\\x60]?/is.test(sql);
-    const archives = sql.startsWith('select "rollup_key", "rollup_updated_at" from "session_usage_sources"') && !sql.includes("json_extract");
+    const archives = /^select "rollup_key", "rollup_updated_at"(?:, "rollup_facts")? from "session_usage_sources"/.test(sql) && !sql.includes("json_extract");
     if (stats || watermark || cache || archives) {
       for (const method of ["all", "get", "iterate"]) {
         const original = statement[method];

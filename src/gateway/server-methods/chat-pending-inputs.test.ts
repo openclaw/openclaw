@@ -9,6 +9,8 @@ import {
   observeHostDataSql,
   trackSqliteStatementExecutions,
 } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
+import { callGatewayTool } from "../../agents/tools/gateway.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import {
   appendTranscriptMessage,
@@ -235,7 +237,7 @@ describe("pending input read boundary", () => {
       expect(warmLegacy.pendingInputs).toBeUndefined();
     }));
 
-  it.each(["durable", "incognito"])(
+  it.each(["durable", "incognito", "plugin"])(
     "reports %s queued work outside the displayed history page",
     (backend) =>
       withOpenClawTestState({ scenario: "minimal" }, async () => {
@@ -254,19 +256,24 @@ describe("pending input read boundary", () => {
         newer.finish("cancelled", "failed");
         await newer.settled?.();
         const context = await createHistoryReadContext();
-        const page = () =>
-          read(
-            context,
-            { sessionKey: scope.sessionKey, limit: 1 },
-            "chat.history",
-            queueObservationClient(true),
-          );
+        const { agentId, sessionKey } = scope;
+        const params = { sessionKey, limit: 1 };
+        const page = (method: "chat.history" | "chat.startup" = "chat.history") =>
+          backend === "plugin"
+            ? withGatewayToolCallerIdentity(
+                { agentId, sessionKey, gatewayContextResolver: () => context },
+                () => callGatewayTool(method, {}, params),
+              )
+            : read(context, params, method, queueObservationClient(true));
         const displayed = {
           total: 2,
           queuedCount: 0,
           items: [{ id: newer.inputId, state: "cancelled" }],
         };
         expect((await page()).pendingInputs).toMatchObject({ ...displayed, hasQueuedInput: true });
+        if (backend === "plugin") {
+          expect((await page("chat.startup")).pendingInputs).not.toHaveProperty("hasQueuedInput");
+        }
         older.finish("cancelled", "failed");
         await older.settled?.();
         expect((await page()).pendingInputs).toMatchObject({ ...displayed, hasQueuedInput: false });
@@ -665,6 +672,59 @@ describe("pending input read boundary", () => {
           },
         ],
       });
+    }));
+
+  it("reports a held command result without its command or output", () =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const scope = await createScope("held-results", "held-session");
+      await using inputs = pendingInputs(scope);
+      const stage = async (
+        sourceTool: string,
+        endCause: Parameters<Awaited<ReturnType<typeof inputs.stage>>["finish"]>[1] | undefined,
+      ) => {
+        const receipt = await inputs.stage(`${sourceTool}-${endCause ?? "waiting"}`, {
+          content: "Exec completed (SECRET_COMMAND, code 0) :: SECRET_OUTPUT",
+          provenance: { kind: "internal_system", sourceTool },
+        });
+        if (endCause) {
+          receipt.finish("cancelled", endCause);
+          await receipt.settled?.();
+        }
+        return receipt.inputId;
+      };
+      const held = [await stage("exec", "revoked"), await stage("exec", "policy-refused")];
+      const hidden = [
+        await stage("exec", "restart-unrecoverable"),
+        await stage("exec", "user-stop"),
+        await stage("exec", "failed"),
+        await stage("exec", undefined),
+        await stage("restart", "revoked"),
+        await stage("cron_failure_repair", "revoked"),
+        await stage("tool_handoff", "revoked"),
+      ];
+      const context = await createHistoryReadContext();
+      const history = await read(context, { sessionKey: scope.sessionKey }, "chat.history");
+      expect(history).toMatchObject({ pendingInputs: { total: held.length + hidden.length } });
+      const { items } = (
+        history as { pendingInputs: { items: { id: string; endCause?: string }[] } }
+      ).pendingInputs;
+      expect(new Map(items.map(({ id, endCause }) => [id, endCause]))).toEqual(
+        new Map([
+          [held[0], "revoked"],
+          [held[1], "policy-refused"],
+        ]),
+      );
+      expect(JSON.stringify(history)).not.toContain("SECRET_");
+      const [id] = held;
+      expect(
+        JSON.stringify(
+          await read(
+            context,
+            { sessionKey: scope.sessionKey, messageId: `pending:${id}` },
+            "chat.message.get",
+          ),
+        ),
+      ).not.toContain("SECRET_");
     }));
 
   it("does not reveal an input hidden by the canonical history visibility policy", () =>

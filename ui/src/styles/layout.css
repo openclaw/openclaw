@@ -1604,6 +1604,7 @@ div.shell.shell--onboarding {
 }
 
 [data-session-section^="catalog:"] > .sidebar-recent-sessions__head:hover .session-run-spinner {
+  animation: none;
   opacity: 0;
 }
 
@@ -2478,7 +2479,6 @@ div.shell.shell--onboarding {
 }
 
 .sidebar-online__running .session-run-spinner {
-  --spinner-art: var(--spinner-mask-small);
   width: calc(9px * var(--control-ui-text-scale));
   height: calc(9px * var(--control-ui-text-scale));
   margin-inline-end: 4px;
