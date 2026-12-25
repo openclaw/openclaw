@@ -578,7 +578,12 @@ describe("plugin authoring commands", () => {
     const parent = tempDirs.make("openclaw-plugin-space-root-parent-");
     const spaceRoot = path.join(parent, "   ");
     sourceProject("space-root", spaceRoot, "space_root_echo");
-    await runPluginsBuildCommand({ root: spaceRoot });
+    const cwdSpy = vi.spyOn(process, "cwd").mockReturnValue(parent);
+    try {
+      await runPluginsBuildCommand({ root: "   " });
+    } finally {
+      cwdSpy.mockRestore();
+    }
     expect(fs.existsSync(path.join(spaceRoot, "openclaw.plugin.json"))).toBe(true);
     expect(readJson(spaceRoot, "openclaw.plugin.json")).toMatchObject({
       id: "space-root",
