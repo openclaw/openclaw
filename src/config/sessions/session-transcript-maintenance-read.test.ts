@@ -4,6 +4,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
+import { collectCodeModeStoreWrites } from "../../agents/code-mode-session-store-replay.js";
 import {
   bindCodeModeSessionStore,
   createCodeModeSessionStoreAccess,
@@ -27,6 +28,7 @@ import type {
 } from "./session-transcript-hydration.types.js";
 import { readSessionTranscriptMaintenance } from "./session-transcript-maintenance-read.js";
 import { runWithSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
+import * as reportReader from "./session-transcript-report-read.js";
 import { messageEvent } from "./transcript-message.test-support.js";
 import { createTranscriptPayloadUpdater, prepareTranscriptPayload } from "./transcript-payload.js";
 
@@ -484,4 +486,511 @@ it("reads only append work and rejects later checkpoints across branches and adm
     } finally {
       reads.restore();
     }
+  }));
+
+it("reads active-branch custom-branch and code-mode-store entries via index without full transcript scans", () =>
+  withSessionState("indexed-custom-branch-maintenance", async ({ scope }) => {
+    const events: Record<string, unknown>[] = [
+      { type: "session", id: scope.sessionId, version: 3 },
+      { type: "custom", id: "c1", parentId: null, customType, data: storeWrite("first") },
+      { type: "custom", id: "other", parentId: "c1", customType: "other.custom", data: { ok: 1 } },
+    ];
+    let parentId = "other";
+    for (let i = 0; i < 60; i++) {
+      const id = `msg-${i}`;
+      events.push(
+        messageEvent(id, parentId, {
+          role: "toolResult",
+          toolCallId: `call-${i}`,
+          toolName: "exec",
+          isError: false,
+          content: [{ type: "text", text: `unrelated payload ${i} `.repeat(1024) }],
+        }),
+      );
+      parentId = id;
+    }
+    events.push({ type: "custom", id: "c2", parentId, customType, data: storeWrite("second") });
+    const leafId = "leaf-msg";
+    events.push(messageEvent(leafId, "c2", makeUserMessage("done", 1)));
+    await replaceTranscriptEvents(scope, events);
+    const database = openOpenClawAgentDatabase({ agentId: scope.agentId, path: scope.storePath });
+    const navigationSpy = vi.spyOn(reportReader, "readTranscriptReportNavigation");
+    try {
+      const storeResult = readSessionTranscriptMaintenance(database, scope, {
+        operation: "code-mode-store",
+        leafEntryId: leafId,
+      });
+      expect(storeResult.store?.writes.get(null)?.get("key")?.value).toBe("second");
+      expect(navigationSpy).not.toHaveBeenCalled();
+
+      const branchResult = readSessionTranscriptMaintenance(database, scope, {
+        operation: "custom-branch",
+        leafEntryId: leafId,
+        customType,
+      });
+      expect(branchResult.events?.map((entry) => (isRecord(entry) ? entry.id : undefined))).toEqual(
+        ["c1", "c2"],
+      );
+      expect(navigationSpy).not.toHaveBeenCalled();
+
+      const nullResult = readSessionTranscriptMaintenance(database, scope, {
+        operation: "custom-branch",
+        leafEntryId: null,
+        customType,
+      });
+      expect(nullResult.events).toEqual([]);
+      expect(navigationSpy).not.toHaveBeenCalled();
+
+      // Forked transcript falls back to full navigation and returns the sibling branch.
+      await replaceTranscriptEvents(scope, [
+        ...events.slice(0, 3),
+        { type: "custom", id: "off-path", parentId: "c1", customType, data: storeWrite("off") },
+        ...events.slice(3),
+      ]);
+      const offPathResult = readSessionTranscriptMaintenance(database, scope, {
+        operation: "custom-branch",
+        leafEntryId: "off-path",
+        customType,
+      });
+      expect(
+        offPathResult.events?.map((entry) => (isRecord(entry) ? entry.id : undefined)),
+      ).toEqual(["c1", "off-path"]);
+      expect(navigationSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      navigationSpy.mockRestore();
+    }
+  }));
+
+it("falls back when an active custom-branch prefix crosses a missing parent", () =>
+  withSessionState("indexed-custom-branch-missing-parent", async ({ scope }) => {
+    await replaceTranscriptEvents(scope, [
+      { type: "session", id: scope.sessionId, version: 3 },
+      { type: "custom", id: "c1", parentId: null, customType, data: storeWrite("first") },
+      messageEvent("orphan", "missing-parent", makeUserMessage("detached", 1)),
+    ]);
+    const database = openOpenClawAgentDatabase({ agentId: scope.agentId, path: scope.storePath });
+    const storeResult = readSessionTranscriptMaintenance(database, scope, {
+      operation: "code-mode-store",
+      leafEntryId: "orphan",
+    });
+    expect(storeResult.store?.writes.size).toBe(0);
+    const branchResult = readSessionTranscriptMaintenance(database, scope, {
+      operation: "custom-branch",
+      leafEntryId: "orphan",
+      customType,
+    });
+    expect(branchResult.events).toEqual([]);
+  }));
+
+it("defers decoding hintless compressed custom entries until ordered replay", () =>
+  withSessionState("indexed-custom-branch-hintless-defer", async ({ scope }) => {
+    const body = "durable Code Mode value ".repeat(512);
+    const first = {
+      type: "custom",
+      id: "first",
+      parentId: null,
+      timestamp: "2026-01-01T00:00:00.000Z",
+      customType,
+      data: storeWrite(body),
+    };
+    const hintlessOther = {
+      type: "custom",
+      id: "hintless-other",
+      parentId: first.id,
+      timestamp: "2026-01-01T00:00:00.000Z",
+      customType: "other.custom",
+      data: { body },
+    };
+    const hintlessCorrupt = {
+      type: "custom",
+      id: "hintless-corrupt",
+      parentId: hintlessOther.id,
+      timestamp: "2026-01-01T00:00:00.000Z",
+      customType: "other.custom",
+      data: { body },
+    };
+    const leaf = messageEvent("leaf", hintlessCorrupt.id, makeUserMessage("done", 1));
+    await replaceTranscriptEvents(scope, [
+      { type: "session", id: scope.sessionId, version: 3 },
+      first,
+      hintlessOther,
+      hintlessCorrupt,
+      leaf,
+    ]);
+    const database = openOpenClawAgentDatabase({ agentId: scope.agentId, path: scope.storePath });
+    const update = createTranscriptPayloadUpdater(database.db, scope.sessionId);
+    const stripHint = (event: unknown) => {
+      const payload = prepareTranscriptPayload(database.db, JSON.stringify(event));
+      expect(payload.event_json).toBeNull();
+      assert(payload.navigation_json);
+      const nav: unknown = JSON.parse(payload.navigation_json);
+      assert(isRecord(nav) && isRecord(nav.navigation));
+      delete nav.navigation.customType;
+      return { ...payload, navigation_json: JSON.stringify(nav) };
+    };
+    update({
+      ...prepareTranscriptPayload(
+        database.db,
+        JSON.stringify({
+          ...first,
+          data: { ...first.data, networkContent: { key: "invalid" } },
+        }),
+      ),
+      seq: 1,
+    });
+    update({ ...stripHint(hintlessOther), seq: 2 });
+    update({ ...stripHint(hintlessCorrupt), event_zstd: Buffer.from([1, 2, 3]), seq: 3 });
+
+    const reads = trackSqliteStatementExecutions(
+      requireNativeSqliteDatabase(database.db),
+      ["bodies"],
+      (sql) => (sql.includes("openclaw_transcript_payload_decode") ? "bodies" : null),
+    );
+    try {
+      expect(() =>
+        readSessionTranscriptMaintenance(database, scope, {
+          operation: "code-mode-store",
+          leafEntryId: leaf.id,
+        }),
+      ).toThrow("invalid content provenance");
+      expect(reads.counts.bodies).toBe(1);
+      expect(reads.rowCounts.bodies).toBe(1);
+
+      update({ ...prepareTranscriptPayload(database.db, JSON.stringify(first)), seq: 1 });
+      reads.counts.bodies = 0;
+      reads.rowCounts.bodies = 0;
+      const branchResult = readSessionTranscriptMaintenance(database, scope, {
+        operation: "custom-branch",
+        leafEntryId: hintlessOther.id,
+        customType,
+      });
+      expect(branchResult.events).toEqual([first]);
+      expect(reads.rowCounts.bodies).toBe(2);
+    } finally {
+      reads.restore();
+    }
+  }));
+
+it("ignores opaque numeric-timestamp custom records during indexed replay", () =>
+  withSessionState("indexed-custom-branch-opaque-record", async ({ scope }) => {
+    const valid = {
+      type: "custom",
+      id: "c1",
+      parentId: null,
+      timestamp: "2026-01-01T00:00:00.000Z",
+      customType,
+      data: storeWrite("first"),
+    };
+    const opaque = {
+      type: "custom",
+      id: "opaque-custom",
+      parentId: valid.id,
+      timestamp: 25,
+      customType,
+      data: storeWrite("second"),
+    };
+    const leaf = messageEvent("leaf", opaque.id, makeUserMessage("done", 1));
+    await replaceTranscriptEvents(scope, [
+      { type: "session", id: scope.sessionId, version: 3 },
+      valid,
+      opaque,
+      leaf,
+    ]);
+    const database = openOpenClawAgentDatabase({ agentId: scope.agentId, path: scope.storePath });
+    const storeResult = readSessionTranscriptMaintenance(database, scope, {
+      operation: "code-mode-store",
+      leafEntryId: leaf.id,
+    });
+    expect(storeResult.store?.writes.get(null)?.get("key")?.value).toBe("first");
+    const branchResult = readSessionTranscriptMaintenance(database, scope, {
+      operation: "custom-branch",
+      leafEntryId: leaf.id,
+      customType,
+    });
+    expect(branchResult.events).toEqual([valid]);
+  }));
+
+it("falls back when an opaque reset hides a raw parent fork on the active projection", () =>
+  withSessionState("indexed-custom-branch-opaque-reset-fork", async ({ scope }) => {
+    const first = {
+      type: "custom",
+      id: "A",
+      parentId: null,
+      timestamp: "2026-01-01T00:00:00.000Z",
+      customType,
+      data: storeWrite("first"),
+    };
+    const second = {
+      type: "custom",
+      id: "B",
+      parentId: first.id,
+      timestamp: "2026-01-01T00:00:00.000Z",
+      customType,
+      data: storeWrite("second"),
+    };
+    const opaqueReset = {
+      type: "reset",
+      id: "R",
+      parentId: second.id,
+      timestamp: "2026-01-01T00:00:00.000Z",
+    };
+    const leaf = messageEvent("M", first.id, makeUserMessage("forked", 1));
+    await replaceTranscriptEvents(scope, [
+      { type: "session", id: scope.sessionId, version: 3 },
+      first,
+      second,
+      opaqueReset,
+      leaf,
+    ]);
+    const database = openOpenClawAgentDatabase({ agentId: scope.agentId, path: scope.storePath });
+    const storeResult = readSessionTranscriptMaintenance(database, scope, {
+      operation: "code-mode-store",
+      leafEntryId: leaf.id,
+    });
+    expect(storeResult.store?.writes.get(null)?.get("key")?.value).toBe("first");
+    const branchResult = readSessionTranscriptMaintenance(database, scope, {
+      operation: "custom-branch",
+      leafEntryId: leaf.id,
+      customType,
+    });
+    expect(branchResult.events).toEqual([first]);
+  }));
+
+it("matches full-navigation replay across generated chats with opaque entries, missing parents, forks, resets, and hintless compressed entries", () =>
+  withSessionState("indexed-custom-branch-parity-fuzz", async ({ scope }) => {
+    const database = openOpenClawAgentDatabase({ agentId: scope.agentId, path: scope.storePath });
+    const update = createTranscriptPayloadUpdater(database.db, scope.sessionId);
+
+    const readMainWalk = (leafEntryId: string | null) => {
+      const candidates = new Set<number>();
+      const navigation = reportReader.readTranscriptReportNavigation(
+        database,
+        scope.sessionId,
+        undefined,
+        { type: customType, candidates },
+      );
+      const storeSeqs = navigation.customBranchSequences(leafEntryId, candidates);
+      const storeEvents = storeSeqs
+        ? reportReader.readTranscriptReportEvents(database, scope.sessionId, storeSeqs)
+        : undefined;
+      const storeWrites = storeEvents ? collectCodeModeStoreWrites(storeEvents, false) : undefined;
+      const branchEvents = navigation.readCustomBranch(leafEntryId, customType, (seq) =>
+        candidates.has(seq)
+          ? reportReader.readTranscriptReportEvent(database, scope.sessionId, seq)
+          : undefined,
+      );
+      return {
+        storeWrites,
+        branchIds: branchEvents
+          ? [...branchEvents].map((entry) => (isRecord(entry) ? entry.id : undefined))
+          : undefined,
+      };
+    };
+
+    // Seeded deterministic PRNG (mulberry32) so every case is reproducible.
+    const makeRng = (seed: number) => {
+      let state = seed >>> 0;
+      return () => {
+        state = (state + 0x6d2b79f5) >>> 0;
+        let t = Math.imul(state ^ (state >>> 15), 1 | state);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    };
+
+    const bigBody = "compressed payload ".repeat(512);
+    const mismatches: string[] = [];
+
+    for (let seed = 1; seed <= 80; seed++) {
+      const rand = makeRng(seed);
+      const events: Record<string, unknown>[] = [
+        { type: "session", id: scope.sessionId, version: 3 },
+      ];
+      const knownIds: string[] = [];
+      const hintlessSeqs: number[] = [];
+      let prevId: string | null = null;
+
+      const count = 8 + Math.floor(rand() * 14);
+      for (let i = 0; i < count; i++) {
+        const id = `e${seed}_${i}`;
+        const pickParent = (): string | null => {
+          const r = rand();
+          if (knownIds.length === 0 || r < 0.08) {
+            return null;
+          }
+          if (r < 0.16) {
+            return `missing-${seed}-${i}`;
+          }
+          if (r < 0.42) {
+            return knownIds[Math.floor(rand() * knownIds.length)]!;
+          }
+          return prevId;
+        };
+        const parentId = pickParent();
+        const kindRoll = rand();
+        let entry: Record<string, unknown>;
+        if (kindRoll < 0.24) {
+          // Canonical Code Mode custom write (sometimes large/compressed + hintless)
+          const large = rand() < 0.25;
+          entry = {
+            type: "custom",
+            id,
+            parentId,
+            timestamp: "2026-01-01T00:00:00.000Z",
+            customType,
+            data: {
+              set: { [`k${i}`]: large ? `${bigBody}${id}` : id },
+              delete: [],
+              networkContent: { [`k${i}`]: false },
+            },
+          };
+          if (large && rand() < 0.5) {
+            hintlessSeqs.push(events.length);
+          }
+        } else if (kindRoll < 0.34) {
+          // Canonical other custom entry (sometimes large/compressed + hintless)
+          const large = rand() < 0.3;
+          entry = {
+            type: "custom",
+            id,
+            parentId,
+            timestamp: "2026-01-01T00:00:00.000Z",
+            customType: "other.custom",
+            data: { value: large ? bigBody : id },
+          };
+          if (large && rand() < 0.5) {
+            hintlessSeqs.push(events.length);
+          }
+        } else if (kindRoll < 0.52) {
+          // Canonical user message
+          entry = messageEvent(id, parentId, makeUserMessage(`msg ${i}`, i + 1));
+        } else if (kindRoll < 0.64) {
+          // Opaque incomplete toolResult (missing toolCallId/toolName/isError)
+          entry = messageEvent(id, parentId, {
+            role: "toolResult",
+            content: [{ type: "text", text: `opaque tool ${i}` }],
+          });
+        } else if (kindRoll < 0.72) {
+          // Opaque numeric-timestamp custom record
+          entry = {
+            type: "custom",
+            id,
+            parentId,
+            timestamp: 25 + i,
+            customType,
+            data: {
+              set: { [`opaque_${i}`]: id },
+              delete: [],
+              networkContent: { [`opaque_${i}`]: false },
+            },
+          };
+        } else if (kindRoll < 0.8) {
+          // Canonical or opaque reset entry
+          entry = {
+            type: "reset",
+            id,
+            parentId,
+            timestamp: "2026-01-01T00:00:00.000Z",
+            ...(rand() < 0.7 ? { reason: "new" } : {}),
+            firstKeptEntryId: knownIds.length > 0 ? knownIds[knownIds.length - 1] : id,
+          };
+        } else if (kindRoll < 0.88) {
+          // Leaf control (valid or invalid target)
+          const targetId =
+            knownIds.length === 0 || rand() < 0.2
+              ? null
+              : rand() < 0.2
+                ? `missing-target-${i}`
+                : knownIds[Math.floor(rand() * knownIds.length)]!;
+          entry = {
+            type: "leaf",
+            id,
+            parentId,
+            timestamp: "2026-01-01T00:00:00.000Z",
+            targetId,
+          };
+        } else if (kindRoll < 0.94) {
+          // Orphan or valid label
+          const targetId =
+            knownIds.length > 0 && rand() < 0.5
+              ? knownIds[Math.floor(rand() * knownIds.length)]!
+              : `missing-label-${i}`;
+          entry = {
+            type: "label",
+            id,
+            parentId,
+            timestamp: "2026-01-01T00:00:00.000Z",
+            targetId,
+            label: `lbl-${i}`,
+          };
+        } else {
+          // Side-append custom write
+          entry = {
+            type: "custom",
+            id,
+            parentId,
+            timestamp: "2026-01-01T00:00:00.000Z",
+            appendMode: "side",
+            customType,
+            data: {
+              set: { [`side_${i}`]: id },
+              delete: [],
+              networkContent: { [`side_${i}`]: false },
+            },
+          };
+        }
+        events.push(entry);
+        knownIds.push(id);
+        prevId = id;
+      }
+
+      await replaceTranscriptEvents(scope, events);
+      for (const seq of hintlessSeqs) {
+        const payload = prepareTranscriptPayload(database.db, JSON.stringify(events[seq]));
+        if (payload.event_json === null && payload.navigation_json) {
+          const nav: unknown = JSON.parse(payload.navigation_json);
+          if (isRecord(nav) && isRecord(nav.navigation)) {
+            delete nav.navigation.customType;
+            update({ ...payload, navigation_json: JSON.stringify(nav), seq });
+          }
+        }
+      }
+
+      const testLeaves: Array<string | null> = [
+        null,
+        knownIds[knownIds.length - 1] ?? null,
+        knownIds[Math.floor(knownIds.length / 2)] ?? null,
+      ];
+      for (const leafId of testLeaves) {
+        const expected = readMainWalk(leafId);
+        const actualStore = readSessionTranscriptMaintenance(database, scope, {
+          operation: "code-mode-store",
+          leafEntryId: leafId,
+        }).store?.writes;
+        const actualBranch = readSessionTranscriptMaintenance(database, scope, {
+          operation: "custom-branch",
+          leafEntryId: leafId,
+          customType,
+        }).events?.map((entry) => (isRecord(entry) ? entry.id : undefined));
+
+        const expectedStoreJson = JSON.stringify(
+          expected.storeWrites
+            ? [...expected.storeWrites.entries()].map(([k, v]) => [k, [...v.entries()]])
+            : null,
+        );
+        const actualStoreJson = JSON.stringify(
+          actualStore ? [...actualStore.entries()].map(([k, v]) => [k, [...v.entries()]]) : null,
+        );
+        if (
+          expectedStoreJson !== actualStoreJson ||
+          JSON.stringify(expected.branchIds ?? null) !== JSON.stringify(actualBranch ?? null)
+        ) {
+          mismatches.push(
+            `seed=${seed} leaf=${String(leafId)} storeExpected=${expectedStoreJson} storeActual=${actualStoreJson} branchExpected=${JSON.stringify(expected.branchIds)} branchActual=${JSON.stringify(actualBranch)}`,
+          );
+          break;
+        }
+      }
+    }
+    expect(mismatches).toEqual([]);
   }));

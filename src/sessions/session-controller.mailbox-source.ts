@@ -12,6 +12,7 @@ import {
   type SessionControllerSourceCustody,
   type SessionControllerSourceInjection,
   type SessionControllerWithdrawalHold,
+  holdsSessionControllerTurnOrder,
   inputCancellation,
   replyMessageInjectionTargetOwner,
 } from "./session-controller.contracts.js";
@@ -21,6 +22,7 @@ import {
   isReplyOperationAbortable,
   sessionControllers,
 } from "./session-controller.state.js";
+import { unindexProtocolInput } from "./session-controller.storage.js";
 import { emitSessionLifecycleEvent } from "./session-lifecycle-events.js";
 
 export function bindSessionControllerSource(
@@ -59,6 +61,15 @@ export function hasEarlierWaitingInput(input: SessionControllerInput): boolean {
       !earlier.injection?.accepted &&
       !earlier.retirementRequested &&
       !earlier.abortSignal.aborted,
+  );
+}
+
+export function hasEarlierTurnInput(input: SessionControllerInput): boolean {
+  return input.mailbox.entries.some(
+    (earlier) =>
+      earlier.sequence < input.sequence &&
+      earlier.phase !== "consumed" &&
+      holdsSessionControllerTurnOrder(earlier),
   );
 }
 
@@ -423,6 +434,7 @@ export function retireSessionControllerInput(input: SessionControllerInput): voi
     const index = input.mailbox.entries.indexOf(input);
     if (index >= 0) {
       input.mailbox.entries.splice(index, 1);
+      unindexProtocolInput(input);
       notifyGatewayWorkMetricsChanged(input.mailbox.owner.aliases);
     }
     if (error !== undefined) {

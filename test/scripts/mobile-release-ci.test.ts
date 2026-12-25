@@ -728,7 +728,14 @@ describe("mobile release CI tools", () => {
     const installerPath = ".github/actions/setup-android-toolchain/install-packages.sh";
     const trustedAction = "name: fixture\nruns:\n  using: composite\n  steps: []\n";
     const runParityGate = (
-      candidate: "matching" | "modified" | "symlink" | "helper-modified" | "helper-missing",
+      candidate:
+        | "matching"
+        | "modified"
+        | "symlink"
+        | "helper-modified"
+        | "helper-missing"
+        | "java-modified"
+        | "key-modified",
     ) => {
       const root = tempRoots.make("openclaw-android-emulator-diagnostic-parity-");
       const trusted = path.join(root, ".mobile-release-tooling");
@@ -739,6 +746,16 @@ describe("mobile release CI tools", () => {
       for (const repository of [trusted, target]) {
         initGit(repository, { name: "OpenClaw Test", email: "test@openclaw.invalid" });
         git(repository, "config", "core.filemode", "true");
+        for (const [file, changed] of [
+          ["setup-java.sh", "java-modified"],
+          ["adoptium.asc", "key-modified"],
+        ]) {
+          writeFile(
+            repository,
+            `.github/actions/setup-android-toolchain/${file}`,
+            repository === target && candidate === changed ? "substituted\n" : "trusted\n",
+          );
+        }
         if (repository !== target || candidate !== "helper-missing") {
           writeFile(
             repository,
@@ -781,7 +798,14 @@ describe("mobile release CI tools", () => {
     const matching = runParityGate("matching");
     expect(matching.result.status, matching.result.stderr).toBe(0);
     expect(readText(matching.sentinel)).toBe("setup\n");
-    for (const candidate of ["modified", "symlink", "helper-modified", "helper-missing"] as const) {
+    for (const candidate of [
+      "modified",
+      "symlink",
+      "helper-modified",
+      "helper-missing",
+      "java-modified",
+      "key-modified",
+    ] as const) {
       const rejected = runParityGate(candidate);
       expect(rejected.result.status).not.toBe(0);
       expect(fs.existsSync(rejected.sentinel)).toBe(false);
@@ -1116,7 +1140,9 @@ describe("mobile release CI tools", () => {
     });
     expect(source).not.toMatch(/\$\{\{\s*secrets\./u);
     expect(source).not.toContain("environment:");
-    expect(source).not.toMatch(/\b(?:pnpm|gradle|fastlane)\b/iu);
+    expect(source.replace(/^ +gradle-java-version: "21"$/mu, "")).not.toMatch(
+      /\b(?:pnpm|gradle|fastlane)\b/iu,
+    );
     expect(source).not.toMatch(/apps-signing|MATCH_PASSWORD|GOOGLE_PLAY|upload-and-record/iu);
   });
 

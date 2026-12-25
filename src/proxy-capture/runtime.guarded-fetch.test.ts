@@ -14,13 +14,15 @@ import { finalizeDebugProxyCaptureAsync, initializeDebugProxyCaptureAsync } from
 import { createDebugProxyCaptureReaderAsync } from "./store-readonly.async.js";
 import { acquireDebugProxyCaptureStoreAsync } from "./store.async.js";
 
-afterEach(async () => {
-  await closeOpenClawStateDatabaseAsync();
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-  vi.unstubAllGlobals();
-});
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
+  afterEach(async () => {
+    await closeOpenClawStateDatabaseAsync();
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+    cleanup();
+  }),
+);
 
 async function captureRoots() {
   const roots = [tempDirs.make("capture-guard-a-"), tempDirs.make("capture-guard-b-")];

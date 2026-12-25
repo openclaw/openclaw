@@ -50,6 +50,7 @@ export type AssistantPanelProps = {
   firstUse: boolean;
   pageSessionKey: string;
   onNavigate?: ApplicationContext["navigate"];
+  onSheetOpen?: () => () => void;
   getPrimaryChatPane?: (sessionKey: string) => ChatPaneElement | undefined;
   pageAgentId: string;
   pageRouteId: RouteId;
@@ -84,7 +85,10 @@ export function createAssistantPanel(
   const narrowDock = matchMedia(
     `(${ASSISTANT_SHEET_MAX_WIDTH}px < width < ${MIN_PAGE_WIDTH + sidebars.home.minWidth}px)`,
   );
-  const homeAsPage = () => props.pageRouteId === "chat" && narrowDock.matches;
+  const sheet = document.documentElement.hasAttribute("data-ipad-browser");
+  const homeAsPage = () => !sheet && props.pageRouteId === "chat" && narrowDock.matches;
+  let surface: HTMLElement;
+  let returnFocus: (() => void) | undefined;
   let targetScope = "";
   let refreshing = false;
   let homeDefaults: {
@@ -98,6 +102,7 @@ export function createAssistantPanel(
   const dockLayout = createDockLayout({
     layout: assistantPanelLayout,
     reservationPrefix: "assistant",
+    sheet,
     rightSidebar: () => (typeof destination === "string" ? sidebars[destination] : undefined),
     isAvailable: available,
     notify,
@@ -152,6 +157,7 @@ export function createAssistantPanel(
       ) {
         handledMinimizeRequestId = props.minimizeRequestId;
         if (
+          !sheet &&
           firstUseHold !== "held" &&
           typeof destination === "string" &&
           props.store.hasRealUserTurn()
@@ -169,6 +175,9 @@ export function createAssistantPanel(
       }
       startHomeAfterPrimaryChat();
       dockLayout.syncReservation();
+      if (sheet) {
+        element.toggleAttribute("data-assistant-sheet", dockLayout.open);
+      }
       if (mounted) {
         subscribeSources();
       }
@@ -294,7 +303,7 @@ export function createAssistantPanel(
   }
 
   function persistTarget(): void {
-    if (typeof destination !== "string") {
+    if (sheet || typeof destination !== "string") {
       return;
     }
     try {
@@ -420,6 +429,7 @@ export function createAssistantPanel(
     if (activation && (typeof destination === "string" || destination.activation !== activation)) {
       return;
     }
+    returnFocus = undefined;
     setOpen(false);
   }
 
@@ -492,7 +502,7 @@ export function createAssistantPanel(
   }
 
   function resolveHomePageSelection(source: Node) {
-    if (!homeAsPage() || !props.homeAvailable || !primaryPane()?.contains(source)) {
+    if ((!sheet && !homeAsPage()) || !props.homeAvailable || !primaryPane()?.contains(source)) {
       return undefined;
     }
     const target = homePage();
@@ -557,6 +567,10 @@ export function createAssistantPanel(
       homeStarted = true;
     }
     persistTarget();
+    const entering = sheet && open && !dockLayout.open;
+    if (entering) {
+      returnFocus = props.onSheetOpen?.();
+    }
     dockLayout.setOpen(open);
     claimInput(open ? "dock" : "page");
     if (!open && typeof destination !== "string") {
@@ -564,6 +578,12 @@ export function createAssistantPanel(
     }
     publishDockState();
     refresh();
+    if (entering) {
+      scheduleAfterRender(() => surface.focus({ preventScroll: true }));
+    } else if (!open) {
+      returnFocus?.();
+      returnFocus = undefined;
+    }
   }
 
   function toggle(): void {
@@ -616,6 +636,9 @@ export function createAssistantPanel(
     dockLayout,
     availableFor,
     claimInput,
+    surfaceRef: (node: HTMLElement) => {
+      surface = node;
+    },
     openSession,
     closeSession,
     openDestination,

@@ -106,9 +106,10 @@ it("retains the WAL commit from a shipped interrupted plan before the startup gu
     expect(fs.statSync(path.join(root, "source.sqlite-wal")).size).toBeGreaterThan(0);
     fs.copyFileSync(path.join(root, "source.sqlite"), live);
     source.exec(`ALTER TABLE worker_session_placements ADD COLUMN confirmed_loss_recovery_json TEXT;
-      PRAGMA user_version = 42;
-      UPDATE schema_meta SET schema_version = 42 WHERE meta_key = 'primary';
-      UPDATE config_machine_state SET value_json = '42'
+      DROP INDEX idx_meeting_transcript_sessions_id;
+      PRAGMA user_version = 43;
+      UPDATE schema_meta SET schema_version = 43 WHERE meta_key = 'primary';
+      UPDATE config_machine_state SET value_json = '43'
         WHERE state_key = 'state.schema.contentVersion';`);
     source.prepare("VACUUM INTO ?").run(next);
     for (const suffix of ["-wal", "-shm"]) {

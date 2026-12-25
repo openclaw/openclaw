@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { createAdmittedHostCapabilityTestFixture } from "openclaw/plugin-sdk/plugin-test-runtime";
+import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readCodexEffectiveConfig } from "./config-layer-policy.js";
@@ -40,7 +41,12 @@ describe.skipIf(process.platform === "win32")("native Codex tool PATH", () => {
     { timeout: 90_000 },
     async ({ configured, loginAllowed, snapshots, filters }, context) => {
       const expectPrefix = configured && (snapshots || !loginAllowed);
-      const tempDirs = useAutoCleanupTempDirTracker(context.onTestFinished);
+      const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
+        context.onTestFinished(async () => {
+          await closeOpenClawStateDatabaseAsync();
+          cleanup();
+        }),
+      );
       const root = await fs.realpath(tempDirs.make("codex-tool-path-"));
       const native = await createCodexNativeTestState(root);
       vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));

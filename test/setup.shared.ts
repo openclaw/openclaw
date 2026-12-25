@@ -64,15 +64,11 @@ type SharedTestSetupOptions = {
 
 const SHARED_TEST_SETUP = Symbol.for("openclaw.sharedTestSetup");
 
-type SharedTestSetupHandle = {
-  cleanup: () => void;
-  tempHome: string;
-};
+type SharedTestSetupHandle = Awaited<ReturnType<typeof withIsolatedTestHome>>;
 
-export async function installSharedTestSetup(options?: SharedTestSetupOptions): Promise<{
-  cleanup: () => void;
-  tempHome: string;
-}> {
+export async function installSharedTestSetup(
+  options?: SharedTestSetupOptions,
+): Promise<SharedTestSetupHandle> {
   const globalState = globalThis as typeof globalThis & {
     [SHARED_TEST_SETUP]?: SharedTestSetupHandle;
   };
@@ -87,19 +83,23 @@ export async function installSharedTestSetup(options?: SharedTestSetupOptions): 
   installProcessWarningFilter();
 
   let cleaned = false;
+  const onExit = () => handle.cleanup();
   const handle: SharedTestSetupHandle = {
     tempHome: testEnv.tempHome,
-    cleanup: () => {
+    cleanup: (cleanupOptions) => {
       if (cleaned) {
         return;
       }
       cleaned = true;
-      process.removeListener("exit", handle.cleanup);
-      testEnv.cleanup();
-      delete globalState[SHARED_TEST_SETUP];
+      process.removeListener("exit", onExit);
+      try {
+        testEnv.cleanup(cleanupOptions);
+      } finally {
+        delete globalState[SHARED_TEST_SETUP];
+      }
     },
   };
-  process.once("exit", handle.cleanup);
+  process.once("exit", onExit);
   globalState[SHARED_TEST_SETUP] = handle;
   return handle;
 }

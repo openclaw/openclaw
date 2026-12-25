@@ -704,7 +704,9 @@ function buildFailureAlertPayload(params: {
       ? [ONE_TIME_RUN_ENDED]
       : []),
     ...(nextRunTimestamp ? [`Next run: ${nextRunTimestamp}`] : []),
-    ...(params.status === "error" && params.route.mode !== "webhook"
+    ...(params.status === "error" &&
+    params.route.mode !== "webhook" &&
+    refusal !== "automation-gateway-secret-changed"
       ? deliveryOutcomeLine(params.job.state, params.delivery)
       : []),
   ].join("\n");
