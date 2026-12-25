@@ -2236,13 +2236,14 @@ describe("capability cli", () => {
       outputs: [{ result: { text: expect.stringContaining("Direct article") } }],
     });
     order.length = 0;
+    mocks.runtime.error.mockClear();
     vi.mocked(globalThis.fetch).mockImplementationOnce(async () => {
       order.push("GET");
       return new Response(null, { status: 503 });
     });
     await expect(runCapability(...args)).rejects.toThrow("exit 1");
     expect(order).toEqual(["GET", "credential"]);
-    expectRuntimeErrorContains("Fetch provider firecrawl credential could not be resolved");
+    expect(runtimeErrorMessages()).toEqual(["missing credential fixture"]);
   });
 
   it("gives the terminal user the recovery for an unreadable document", async () => {
