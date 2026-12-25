@@ -8,6 +8,7 @@ import {
 } from "../chat-assistant-reply.ts";
 import type { ChatAvatarProps } from "../chat-avatar-view.tsx";
 import { resolveTalkRowAnchor, savedMessageAnchors } from "../chat-talk-anchors.ts";
+import { displayChatHistory } from "../chat-thread-facts.ts";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
 import { isTalkConsultRun, transcriptRunId } from "../chat-thread-run-identity.ts";
 import type { RealtimeTalkConversationEntry } from "../talk/conversation-state.ts";
@@ -132,7 +133,14 @@ export function placeTalkCaptions(
     // Resolve siblings against their displayed positions without mutating the call's IDs.
     const anchors = new Map(savedAnchors);
     const positions = new Map(Array.from(anchors.keys(), (id, index) => [id, index]));
-    let result = messages;
+    // Gateway activity placement needs the original sequence. Moving a saved
+    // caption first can make an entire source look out of order.
+    const result = displayChatHistory({ messages });
+    for (const [id, anchor] of anchors) {
+      if (anchor) {
+        anchors.set(id, visibleTalkAnchor(messages, anchor) ?? null);
+      }
+    }
     const displayedTails = new Map<string, string>();
     for (let from = 1; from < result.length; from++) {
       const id = persistedMessageEntryId(result[from]);
@@ -192,9 +200,6 @@ export function placeTalkCaptions(
         to--;
       }
       if (to !== from) {
-        if (result === messages) {
-          result = messages.slice();
-        }
         // New captions reference the raw history tail. If this row moved up,
         // later speech follows the row that was already visible below it.
         const tail = persistedMessageEntryId(result[from - 1]);
@@ -204,7 +209,7 @@ export function placeTalkCaptions(
         result.splice(to, 0, ...result.splice(from, 1));
       }
     }
-    return { messages: result, displayedTails };
+    return displayedTails.size ? { messages: result, displayedTails } : { messages };
   });
 }
 
