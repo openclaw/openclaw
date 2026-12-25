@@ -563,7 +563,10 @@ it(
         expect(before).toContain(retired.trim());
         expect(before).toContain(recent);
         expect(before).not.toMatch(/LedgerDigest814|AfterDigest815/u);
-        expect(texts(await page(gateway, nested))).toContain(opening);
+        const carried = texts(await page(gateway, nested)).join("\n");
+        expect(carried).toContain(recent);
+        expect(carried).toContain("AfterDigest815");
+        expect(carried).not.toContain(opening);
         await turn(gateway, parent, "PostSummary817");
         const continued = "agent:qa:dashboard:continued";
         await fork(gateway, parent, continued);
