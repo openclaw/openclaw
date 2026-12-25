@@ -1469,7 +1469,7 @@ describe("mutable file operand binding", () => {
         const plain = command("node ./job.mjs blue");
         await expect(
           prepareSystemRunMutableFileBinding({ command: plain, cwd, env }),
-        ).resolves.toMatchObject(unresolved);
+        ).resolves.toMatchObject(unresolvedLauncher);
         await fsp.symlink("/usr/bin/env", path.join(cwd, launcher));
         await expect(
           prepareSystemRunMutableFileBinding({
@@ -2659,6 +2659,11 @@ const unresolved = {
   ok: false,
   message: "SYSTEM_RUN_DENIED: approval requires a resolved executable",
 };
+const unresolvedLauncher = {
+  ok: false,
+  message:
+    "SYSTEM_RUN_DENIED: OpenClaw couldn't find the launcher. Retry with the correct launcher path. Run the program directly only if it has the same effect.",
+};
 const bindShell = (text: string, cwd?: string, env = { PATH: systemPath }) =>
   bind({ kind: "shell", text }, cwd, env);
 
@@ -2803,14 +2808,15 @@ describe.runIf(process.platform !== "win32")("dispatch wrapper executable bindin
       await expectRevalidation(binding, cwd, false);
     }));
 
-  it("rejects an unresolved original external wrapper token", () =>
+  it("distinguishes a missing launcher from a missing program", () =>
     withTempDir("openclaw-wrapper-missing-", async (cwd) => {
-      await expect(
+      const prepare = (text: string) =>
         prepareSystemRunMutableFileBinding({
-          command: { kind: "shell", text: "./missing/env ls" },
+          command: { kind: "shell", text },
           cwd,
           env: { PATH: systemPath },
-        }),
-      ).resolves.toEqual(unresolved);
+        });
+      await expect(prepare("./missing/env ls")).resolves.toEqual(unresolvedLauncher);
+      await expect(prepare("env missing-child-program")).resolves.toEqual(unresolved);
     }));
 });

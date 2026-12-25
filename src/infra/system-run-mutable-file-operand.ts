@@ -108,8 +108,6 @@ const GENERIC_MUTABLE_SCRIPT_RUNNERS = new Set([
 const OPAQUE_MUTABLE_SCRIPT_RUNNERS = new Set(["busybox", "toybox"]);
 export const APPROVAL_DISPATCH_CWD_MESSAGE =
   "SYSTEM_RUN_DENIED: approval cannot safely bind dispatch cwd options. Retry the executable directly by absolute path with an explicit working directory.";
-export const APPROVAL_UNRESOLVED_EXECUTABLE_MESSAGE =
-  "SYSTEM_RUN_DENIED: approval requires a resolved executable";
 export const APPROVAL_UNBOUND_LAUNCHER_MESSAGE =
   "SYSTEM_RUN_DENIED: approval cannot verify the shell launcher or its environment. Retry the executable directly by absolute path with an explicit working directory. No approval request was created.";
 
@@ -945,7 +943,11 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
         useCache: false,
       });
       if (!resolvedPath || !resolvedRealPath) {
-        return { ok: false, message: APPROVAL_UNRESOLVED_EXECUTABLE_MESSAGE };
+        return {
+          ok: false,
+          message:
+            "SYSTEM_RUN_DENIED: OpenClaw couldn't find the launcher. Retry with the correct launcher path. Run the program directly only if it has the same effect.",
+        };
       }
       if (dispatchLauncherName(resolvedRealPath) !== launcher) {
         return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };

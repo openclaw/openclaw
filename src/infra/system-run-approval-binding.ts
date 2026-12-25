@@ -31,7 +31,6 @@ import { snapshotFileOperandAtPath } from "./system-run-file-snapshot.js";
 import {
   APPROVAL_DISPATCH_CWD_MESSAGE,
   APPROVAL_UNBOUND_LAUNCHER_MESSAGE,
-  APPROVAL_UNRESOLVED_EXECUTABLE_MESSAGE,
   PROGRAM_SEARCH_DENIED,
   UNBOUND_INTERPRETER,
   resolveMutableShellStep,
@@ -67,6 +66,8 @@ const UNBOUND_LOOKUP = {
   ok: false,
   message: "SYSTEM_RUN_DENIED: " + APPROVAL_EXECUTABLE_LOOKUP_DENIED_MESSAGE,
 } as const;
+const APPROVAL_UNRESOLVED_EXECUTABLE_MESSAGE =
+  "SYSTEM_RUN_DENIED: approval requires a resolved executable";
 const APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE =
   "SYSTEM_RUN_DENIED: approval cannot safely bind this command";
 const APPROVAL_UNBOUND_WINDOWS_SHELL_DENIED_MESSAGE =

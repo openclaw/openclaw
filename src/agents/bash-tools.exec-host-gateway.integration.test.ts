@@ -779,6 +779,23 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     expect(spawn).not.toHaveBeenCalled();
   });
 
+  it("explains a missing launcher before approval and accepts the corrected path after consent", async () => {
+    const tool = makeTool("ask");
+    const denied = await tool.execute("missing-launcher", { command: "./missing/env ls" });
+    expect(denied.details).toMatchObject({ status: "failed", code: "SYSTEM_RUN_DENIED" });
+    expect(callGatewayTool).not.toHaveBeenCalled();
+    expect(spawn).not.toHaveBeenCalled();
+    expect(denied.content[0]).toMatchObject({
+      text: expect.stringMatching(/correct launcher path.*directly only if/),
+    });
+
+    vi.mocked(callGatewayTool).mockResolvedValue({ decision: "allow-once" });
+    const retry = await tool.execute("correct-launcher", { command: "/usr/bin/env ls" });
+    expect(retry.details.status).toBe("completed");
+    expect(callGatewayTool).toHaveBeenCalledOnce();
+    expect(spawn).toHaveBeenCalledOnce();
+  });
+
   it("explains how to retry a script refused for an expanding option", async () => {
     fs.writeFileSync(path.join(root, "stable"), "true\n");
     const denied = await makeTool("ask").execute("script-option", {
