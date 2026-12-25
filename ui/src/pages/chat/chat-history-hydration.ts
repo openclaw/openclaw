@@ -877,8 +877,11 @@ export async function hydrateChatHistory(
         type: "snapshotLoaded",
         messages: authoritativeMessages,
         options: {
-          shouldIncludeMessage: adoptsFinal
-            ? (message) => message !== displayed && visible(message)
+          shouldIncludeMessage: displayed
+            ? (message) =>
+                message === displayed
+                  ? !adoptsFinal && isVisibleChatHistoryMessage(message)
+                  : visible(message)
             : visible,
         },
       },

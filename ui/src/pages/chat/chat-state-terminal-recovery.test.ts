@@ -107,6 +107,10 @@ describe("terminal reply recovery", () => {
     "thinking final",
     "thinking denied",
     "thinking reset",
+    "reset manual",
+    "reset saved",
+    "reset replacement",
+    "window omission",
     "queued",
     "ordinary",
     "denied",
@@ -127,7 +131,8 @@ describe("terminal reply recovery", () => {
           request.mockReturnValueOnce(prior.promise);
           void loadChatHistory(state, { deferBranches: true });
         }
-        const reset = kind === "reset" || kind === "thinking reset";
+        const reset = kind.startsWith("reset") || kind === "thinking reset";
+        const windowReset = kind === "window omission";
         const denied = kind === "denied" || kind === "thinking denied";
         const thinking = kind.startsWith("thinking");
         if (reset) {
@@ -209,7 +214,11 @@ describe("terminal reply recovery", () => {
           expect(renderedTranscript(state)).toContainEqual({ role: "assistant", text: "Done" });
         }
         const suppressed =
-          kind === "final" || kind === "thinking final" || denied || kind === "queued";
+          kind === "final" ||
+          kind === "thinking final" ||
+          denied ||
+          kind === "queued" ||
+          windowReset;
         expect(getChatHistoryLoadState(state).phase).toBe(suppressed ? "idle" : "failed");
         if (denied) {
           held.reject(new GatewayRequestError({ code: "FORBIDDEN", message: "History denied" }));
@@ -218,6 +227,40 @@ describe("terminal reply recovery", () => {
             phase: "failed",
             message: "History denied",
           });
+        } else if (reset || windowReset) {
+          const replaced = kind === "reset replacement";
+          const saved = kind === "reset saved";
+          const nextRun = replaced ? "correction" : runId;
+          const question = replaced ? createRecoveryPrompt(nextRun, "Revised") : prompt;
+          const answer = replaced ? "Updated" : "Done";
+          const page = createTerminalHistory(
+            replaced || saved ? [question, reply(nextRun, assistant(answer).content)] : [question],
+          );
+          const manual =
+            kind === "reset manual" ? loadChatHistory(state, { deferBranches: true }) : undefined;
+          held.resolve({
+            ...page,
+            sessionInfo: {
+              ...page.sessionInfo,
+              sessionId: state.currentSessionId,
+              lastRunId: nextRun,
+            },
+            hasMore: false,
+            completeSnapshot: true,
+            windowReset,
+            deltaCursor: "after",
+          });
+          await manual;
+          await vi.advanceTimersByTimeAsync(0);
+          await vi.dynamicImportSettled();
+          expect(getChatHistoryLoadState(state).phase).toBe("committed");
+          expect(state.chatHistoryCursor?.cursor).toBe("after");
+          expect(renderedTranscript(state)).toEqual(
+            transcript(["user", replaced ? "Revised" : "Finish"], ["assistant", answer]),
+          );
+          expect(request.mock.calls.map(([method]) => method)).toEqual(
+            Array(2 + Number(reset) + Number(Boolean(manual))).fill("chat.history"),
+          );
         } else {
           held.resolve(createTerminalHistory([]));
         }
