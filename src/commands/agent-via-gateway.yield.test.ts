@@ -194,8 +194,17 @@ it("prints the reply of a turn that yielded to wait for a background command", a
     },
   };
   mockYieldedGatewayTurn(
-    [lifecycle("turn-1", main, "start"), lifecycle("turn-1", main, "end")],
-    { "wake-1": { runId: "wake-1", status: "ok" } },
+    [
+      lifecycle("earlier", main, "start"),
+      chatFinal("earlier", main, "An earlier turn's answer."),
+      lifecycle("earlier", main, "end"),
+      lifecycle("turn-1", main, "start"),
+      lifecycle("turn-1", main, "end"),
+    ],
+    {
+      earlier: { runId: "earlier", status: "ok" },
+      "wake-1": { runId: "wake-1", status: "ok" },
+    },
     [
       lifecycle("wake-1", main, "start"),
       chatFinal("wake-1", main, "RESULT=42"),

@@ -186,20 +186,25 @@ export function createYieldFollower(params: {
       progress?: ProgressReporter;
       outstandingChildRunIds?: readonly string[];
     }): Promise<boolean> {
-      if (
-        !input.sessionKey ||
-        (input.turn.meta?.yielded !== true && !input.outstandingChildRunIds?.length)
-      ) {
+      const yielded = input.turn.meta?.yielded === true;
+      const spawnRunIds = (input.turn.acceptedSessionSpawns ?? [])
+        .filter((spawn) => spawn.expectsCompletionMessage)
+        .map((spawn) => spawn.runId);
+      const outstanding = input.outstandingChildRunIds ?? [];
+      const childRunIds =
+        (yielded && spawnRunIds.length > 0) || outstanding.length > 0
+          ? [...spawnRunIds, ...outstanding]
+          : [];
+      const children = new Set(
+        childRunIds.length === 0 && yielded && input.gatewayRunId
+          ? [input.gatewayRunId]
+          : childRunIds,
+      );
+      if (!input.sessionKey || children.size === 0) {
         buffered.length = 0;
         return false;
       }
-      const children = new Set([
-        ...(input.turn.acceptedSessionSpawns ?? [])
-          .filter((spawn) => spawn.expectsCompletionMessage)
-          .map((s) => s.runId),
-        ...(input.outstandingChildRunIds ?? []),
-      ]);
-      awaitsChildren = children.size > 0;
+      awaitsChildren = childRunIds.length > 0;
       envelope = input.envelope;
       gatewayRunId = input.gatewayRunId;
       input.progress?.done();
@@ -250,7 +255,7 @@ export function createYieldFollower(params: {
             : { kind: "reply" },
         );
       };
-      let childEnded = !awaitsChildren;
+      let childEnded = false;
       const followUp = new Set<string>();
       observe = (event) => {
         const runId = String(event.runId);
@@ -280,7 +285,6 @@ export function createYieldFollower(params: {
         } else if (
           phase === "start" &&
           childEnded &&
-          runId !== yieldedRunId &&
           followUp.size === 0 &&
           event.sessionKey === input.sessionKey
         ) {
