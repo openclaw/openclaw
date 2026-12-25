@@ -932,6 +932,9 @@ type RejectedInstall = {
   missing?: "package" | "version";
   version?: string;
   spec?: string;
+  name?: string;
+  env?: Record<string, string>;
+  platform?: NodeJS.Platform;
 };
 it.each<[(typeof errors)[keyof typeof errors], string, RejectedInstall]>([
   [
@@ -979,7 +982,31 @@ it.each<[(typeof errors)[keyof typeof errors], string, RejectedInstall]>([
       metadata: { compatibility: undefined },
     },
   ],
-  [errors.PACKAGE_NOT_FOUND, "Package not found on ClawHub.", { missing: "package" }],
+  [
+    errors.PACKAGE_NOT_FOUND,
+    "Package not found on ClawHub: demo. Run `openclaw plugins search --help` to see how to search for the right plugin reference.",
+    { missing: "package" },
+  ],
+  [
+    errors.PACKAGE_NOT_FOUND,
+    "Package not found on ClawHub: o'brien-demo. Run `openclaw plugins search --help` to see how to search for the right plugin reference.",
+    { missing: "package", spec: "clawhub:o'brien-demo", name: "o'brien-demo" },
+  ],
+  [
+    errors.PACKAGE_NOT_FOUND,
+    "Package not found on ClawHub: demo. Run `openclaw --profile team plugins search --help` to see how to search for the right plugin reference.",
+    { missing: "package", env: { OPENCLAW_PROFILE: "team" } },
+  ],
+  [
+    errors.PACKAGE_NOT_FOUND,
+    "Package not found on ClawHub: o'brien-demo. Run `openclaw plugins search --help` to see how to search for the right plugin reference.",
+    {
+      missing: "package",
+      spec: "clawhub:o'brien-demo",
+      name: "o'brien-demo",
+      platform: "win32",
+    },
+  ],
   [
     errors.VERSION_NOT_FOUND,
     "Version not found on ClawHub: demo@9.9.9.",
@@ -987,7 +1014,20 @@ it.each<[(typeof errors)[keyof typeof errors], string, RejectedInstall]>([
   ],
 ])(
   "returns %s: %s",
-  async (code, error, { metadata, detail, host, missing, version, spec = "clawhub:demo" }) => {
+  async (
+    code,
+    error,
+    { metadata, detail, host, missing, version, spec = "clawhub:demo", name, env, platform },
+  ) => {
+    vi.stubEnv("OPENCLAW_PROFILE", undefined);
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+    for (const [key, value] of Object.entries(env ?? {})) {
+      vi.stubEnv(key, value);
+    }
+    onTestFinished(() => vi.unstubAllEnvs());
+    if (platform) {
+      vi.spyOn(process, "platform", "get").mockReturnValue(platform);
+    }
     if (metadata) {
       mockVersion(metadata);
     }
@@ -996,6 +1036,9 @@ it.each<[(typeof errors)[keyof typeof errors], string, RejectedInstall]>([
     }
     if (host) {
       mocks.hostVersion.mockReturnValueOnce(host);
+    }
+    if (name) {
+      mocks.parseSpec.mockReturnValueOnce({ name });
     }
     if (version) {
       mocks.parseSpec.mockReturnValueOnce({ name: "demo", version });
