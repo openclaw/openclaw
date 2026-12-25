@@ -54,6 +54,8 @@ See [Inbound debouncing](/concepts/messages#inbound-debouncing).
     | `partial`, `block`   | Answer text appears in a preview message, which becomes the final reply                        |
     | `progress` (default) | One silent status draft while the agent works, then the answer as a normal message             |
 
+    While the agent works, the live message has a **⏹ Stop** button that does the same as `/stop`, for people allowed to use that command. It disappears when the task ends. There is no button when streaming is `off`, before the first live message appears, or when `capabilities.inlineButtons` turns buttons off for the chat.
+
     By default the progress draft shows a status headline, plan steps, and approval requests. Failed tool calls along the way are hidden; errors that end the task are still reported.
 
     | Key under `channels.telegram.streaming`       | Default  | Description                                                       |

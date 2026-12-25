@@ -37,9 +37,22 @@ export function prepareMessageToolGroupThread(
     catalog?: PreparedMessageToolCatalog;
   },
 ) {
-  const { action, channel, accountId, currentAccountId, toolContext, catalog } = options;
-  const currentThreadTs = toolContext?.currentThreadTs;
+  const { action, channel, accountId, currentAccountId, catalog } = options;
   const sentThreadId = normalizeOptionalStringifiedId(args.threadId ?? args.messageThreadId);
+  const threadAddressing = resolveChannelThreadAddressing(channel);
+  const currentMessageId = normalizeOptionalStringifiedId(options.toolContext?.currentMessageId);
+  const startsSourceThread =
+    action !== "edit" &&
+    threadAddressing === "message" &&
+    options.toolContext?.replyToMode === "off" &&
+    !options.toolContext.currentThreadTs &&
+    args.topLevel !== true &&
+    currentMessageId !== undefined &&
+    (sentThreadId ?? normalizeOptionalStringifiedId(args.replyTo)) === currentMessageId;
+  const toolContext = startsSourceThread
+    ? { ...options.toolContext, currentThreadTs: currentMessageId }
+    : options.toolContext;
+  const currentThreadTs = toolContext?.currentThreadTs;
   const currentTarget = toolContext?.currentMessagingTarget ?? toolContext?.currentChannelId;
   const sourceAction =
     getGroupThreadTurn() &&
@@ -110,7 +123,6 @@ export function prepareMessageToolGroupThread(
     }
   }
   let capturedReply: { observed: boolean; text?: string } | undefined;
-  const threadAddressing = sourceAction ? resolveChannelThreadAddressing(channel) : undefined;
   return {
     async run(runAction: () => Promise<MessageActionResult>): Promise<MessageActionResult> {
       const captured = await captureGroupThreadToolReply(
@@ -157,7 +169,8 @@ export function prepareMessageToolGroupThread(
       const delivery =
         reply &&
         (currentSourceReply ||
-          (action === "edit" && isDeliveredCurrentSourceReply({ ...sourceReply, action: "send" })))
+          ((action === "edit" || startsSourceThread) &&
+            isDeliveredCurrentSourceReply({ ...sourceReply, toolContext, action: "send" })))
           ? projectEmbeddedMessageDeliveryFact(result, true)
           : undefined;
       if (

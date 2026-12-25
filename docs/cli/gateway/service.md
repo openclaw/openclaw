@@ -36,6 +36,8 @@ openclaw gateway uninstall   # keeps config, plugins, sessions, and workspaces
 Install notes:
 
 - `--force` reinstalls an existing service and may restart a running Gateway.
+- `--port` also saves a new port as `gateway.port`, so other commands find the Gateway.
+  `OPENCLAW_GATEWAY_PORT` still takes precedence.
 - If you move a Windows Gateway to a port that is in use, the install fails and the
   current Gateway keeps running.
 - From `npx`, `pnpm dlx`, or another temporary copy, the service uses a permanent
