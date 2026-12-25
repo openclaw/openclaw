@@ -98,8 +98,22 @@ function describePendingInputPreview(
     : compact;
 }
 
-function isDismissablePendingInput(input: ChatPendingInputsPage["items"][number]): boolean {
-  return !input.queued && input.state === "cancelled" && input.endCause !== "user-stop";
+type PendingInput = ChatPendingInputsPage["items"][number];
+const receiptOnlyCancellations = new WeakSet<PendingInput>();
+
+export function isReceiptOnlyCancellation(input: PendingInput): boolean {
+  return receiptOnlyCancellations.has(input);
+}
+
+export function cancelledInputFromReceipt({
+  id,
+  runId,
+  acceptedAt,
+  message,
+}: PendingInput): PendingInput {
+  const input: PendingInput = { id, runId, acceptedAt, message, state: "cancelled" };
+  receiptOnlyCancellations.add(input);
+  return input;
 }
 
 export type PendingInputDisplayOptions = {
@@ -139,8 +153,13 @@ export function preparePendingInputItems(
     ) {
       continue;
     }
+    const receiptOnly = isReceiptOnlyCancellation(input);
     const retired =
-      human && isDismissablePendingInput(input)
+      human &&
+      !input.queued &&
+      state === "cancelled" &&
+      input.endCause !== "user-stop" &&
+      !receiptOnly
         ? {
             id: input.id,
             preview: describePendingInputPreview(input.message, preparation),
@@ -149,7 +168,7 @@ export function preparePendingInputItems(
     const pending: Parameters<PendingInputPreparation["projectChatSystemNotice"]>[2] = human
       ? {
           status: pendingInputSetupStatus(input, options) ?? state,
-          canResend: options.canResend,
+          canResend: !receiptOnly && options.canResend,
           key: `pending-input:${input.id}:state`,
           timestamp: input.acceptedAt,
           endCause: input.endCause,
@@ -172,7 +191,6 @@ export function preparePendingInputItems(
   return items;
 }
 
-type PendingInput = ChatPendingInputsPage["items"][number];
 export type PendingSteer = PendingInput & { sendNow?: true };
 const sendableSteers = new WeakMap<PendingInput, PendingSteer>();
 

@@ -175,6 +175,31 @@ test("a result stays owed through any number of failed wakes", async () => {
   await expect(result.settled).resolves.toBe(true);
 });
 
+test("a result keeps the Gateway busy until its turn takes over, but not between retries", async () => {
+  const busyWith = gatewayWork.getActiveGatewayRootWorkHolders;
+  const running = createDeferredCore<SessionEventOutcome>();
+  let busyAtHandover: string[] = [];
+  mocks.enqueue
+    .mockImplementationOnce((text: string, options: SessionEventOptions) => {
+      busyAtHandover = busyWith();
+      return { ...readsRow(text, options), settled: running.promise };
+    })
+    .mockImplementationOnce(notStarted);
+  const first = owed("a");
+  expect(busyWith()).toEqual(["session:wake"]);
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(turns()).toEqual(["a"]);
+  expect(busyAtHandover).toEqual(["session:wake"]);
+  expect(busyWith()).toEqual([]);
+
+  running.resolve({ status: "completed", executionStarted: true, delivered: true });
+  await expect(first.settled).resolves.toBe(true);
+  owed("b");
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(turns()).toEqual(["a", "b"]);
+  expect(busyWith()).toEqual([]);
+});
+
 test("a saved result that cannot be read right now is tried again", async () => {
   vi.mocked(owedStore.readPendingOwed).mockRejectedValueOnce(new Error("read interrupted"));
   const result = owed("a");
