@@ -12,7 +12,8 @@ import urllib.request
 product = pathlib.Path(sys.argv[1]).resolve()
 output = product / "proof"
 output.mkdir(mode=0o700)
-home, state, checkout, sandbox = (output / name for name in ("home", "state", "checkout", "sandboxes"))
+home, state, checkout = (output / name for name in ("home", "state", "checkout"))
+sandbox = state / "sandboxes"
 for directory in (home, state, checkout, sandbox):
     directory.mkdir(mode=0o750)
 windows = os.name == "nt"
@@ -38,7 +39,7 @@ token = "synthetic-native-upgrade-token"
 config = {
     "gateway": {"mode": "local", "port": port, "bind": "loopback", "auth": {"mode": "token", "token": token}},
     "agents": {"defaults": {"workspace": str(checkout), "skipBootstrap": True, "sandbox": {
-        "mode": "all", "scope": "shared", "workspaceAccess": "none", "workspaceRoot": str(sandbox),
+        "mode": "all", "scope": "shared", "workspaceAccess": "none",
     }}},
 }
 config_path.write_text(json.dumps(config), encoding="utf-8")
