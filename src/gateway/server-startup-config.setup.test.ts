@@ -9,6 +9,7 @@ import {
   createPluginGenerationMetrics,
   withPluginGenerationMetrics,
 } from "../plugins/plugin-generation-metrics.js";
+import * as preparation from "../plugins/plugin-generation-worker.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { resolveGatewayReloadPluginActivationCandidate } from "./plugin-activation-runtime-config.js";
@@ -16,28 +17,31 @@ import { loadGatewayStartupConfigSnapshot } from "./server-startup-config-helper
 
 const id = "probe-owner";
 
-function createProbe(
-  rootDir: string,
-  cache: ReturnType<typeof createPluginCache>,
-  reason = "probe is configured",
-  marker?: string,
-) {
+function writeProbe(rootDir: string, pluginId: string, reason: string, marker?: string) {
   const source = path.join(rootDir, "setup-api.cjs");
   fs.mkdirSync(rootDir, { recursive: true });
-  fs.writeFileSync(path.join(rootDir, "package.json"), JSON.stringify({ name: id }));
+  fs.writeFileSync(path.join(rootDir, "package.json"), JSON.stringify({ name: pluginId }));
   fs.writeFileSync(
     source,
-    `module.exports = { id: "${id}", register(api) {
+    `module.exports = { id: "${pluginId}", register(api) {
       api.registerAutoEnableProbe(() => {
         const marker = ${JSON.stringify(marker)};
-        if (marker) require("node:fs").appendFileSync(marker, "probe");
+        if (marker) require("node:fs").appendFileSync(marker, "${pluginId}\\n");
         return ${JSON.stringify(reason)};
       });
     } };`,
   );
+  return { id: pluginId, origin: "config" as const, rootDir, source, setupSource: source };
+}
+
+function createProbe(
+  rootDir: string,
+  cache: ReturnType<typeof createPluginCache>,
+  reason = "probe is configured",
+) {
   return withPluginCache(cache, () =>
     createPluginMetadataSnapshotFixture({
-      plugins: [{ id, origin: "config", rootDir, source, setupSource: source }],
+      plugins: [writeProbe(rootDir, id, reason)],
     }),
   );
 }
@@ -115,21 +119,28 @@ it("uses the replacement inventory and cache for the next config edit", async ()
   });
 });
 
-it("discards a cancelled reload after capture and lets the next one run the probe", async () => {
-  await withOpenClawTestState({ label: "gateway-cancelled-probe" }, async (state) => {
-    await using cache = createPluginCache();
-    const marker = state.path("calls");
-    const metadataSnapshot = createProbe(state.path("plugin"), cache, "configured", marker);
-    const sourceConfig: OpenClawConfig = {
-      plugins: { allow: [id], entries: { [id]: { config: {} } } },
-    };
-    const params = { sourceConfig, env: state.env, metadataSnapshot };
-    const metrics = createPluginGenerationMetrics();
-    await withPluginGenerationMetrics(metrics, async () => {
+it.each([1, 2])(
+  "discards a cancelled reload after capture %i and retries both cold probes",
+  async (cancelAfter) => {
+    await withOpenClawTestState({ label: "gateway-cancelled-probe" }, async (state) => {
+      await using cache = createPluginCache();
+      const marker = state.path("calls");
+      const allow = [id, "second-owner"];
+      const plugins = allow.map((name) => writeProbe(state.path(name), name, "configured", marker));
+      const metadataSnapshot = withPluginCache(cache, () =>
+        createPluginMetadataSnapshotFixture({ plugins }),
+      );
+      const entries = Object.fromEntries(allow.map((name) => [name, { config: {} }]));
+      const params = {
+        sourceConfig: { plugins: { allow, entries } },
+        env: state.env,
+        metadataSnapshot,
+      };
+      using prepare = vi.spyOn(preparation, "preparePluginGenerationArtifact");
       const cancelled = resolveGatewayReloadPluginActivationCandidate({
         ...params,
         assertCurrent() {
-          if (metrics.captures > 0) {
+          if (prepare.mock.calls.length === cancelAfter) {
             throw new Error("invoker closed after capture");
           }
         },
@@ -137,9 +148,22 @@ it("discards a cancelled reload after capture and lets the next one run the prob
       await expect(cancelled).rejects.toThrow("invoker closed after capture");
       expect(cache.setupModules.size).toBe(0);
       expect(fs.existsSync(marker)).toBe(false);
+      for (const capture of prepare.mock.results) {
+        if (capture.type !== "return") {
+          throw new Error("worker did not return a capture");
+        }
+        expect(fs.existsSync((await capture.value).artifact.boundaryRoot)).toBe(false);
+      }
       const next = await resolveGatewayReloadPluginActivationCandidate(params);
-      expect(next.plugins?.entries?.[id]?.enabled).toBe(true);
-      expect(fs.readFileSync(marker, "utf8")).toBe("probe");
+      for (const name of allow) {
+        expect(next.plugins?.entries?.[name]?.enabled).toBe(true);
+      }
+      const roots = plugins.map((record) => record.rootDir);
+      expect(prepare.mock.calls.map(([input]) => input.rootDir)).toEqual([
+        ...roots.slice(0, cancelAfter),
+        ...roots,
+      ]);
+      expect(fs.readFileSync(marker, "utf8").trim().split("\n")).toEqual(allow);
     });
-  });
-});
+  },
+);

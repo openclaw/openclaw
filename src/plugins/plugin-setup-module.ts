@@ -175,18 +175,40 @@ export async function withPluginSetupPreparation<T>(
   }
 }
 
-export async function preparePluginSetupModuleLoader(
-  record: PluginManifestRecord,
-  source: string,
-  rootDir: string,
-  options: SetupOptions & { assertCurrent?: () => void; signal?: AbortSignal } = {},
-): Promise<void> {
-  return await withPluginSetupPreparation(options, async ({ cache, assertCurrent }) => {
+type PendingSetupModule = {
+  record: PluginManifestRecord;
+  source: string;
+  rootDir: string;
+  options: SetupOptions;
+  prepared?: PreparedPluginGenerationArtifact;
+  failure?: Error;
+};
+
+// A registry can lose its caller between captures. Keep the whole cold set private
+// until registration so cancellation never has to evict another reader's loader.
+export class PluginSetupModuleBatch {
+  readonly #pending = new Map<string, PendingSetupModule>();
+
+  readonly #cache: PluginCache;
+  readonly #assertCurrent: () => void;
+
+  constructor(cache: PluginCache, assertCurrent: () => void) {
+    this.#cache = cache;
+    this.#assertCurrent = assertCurrent;
+  }
+
+  async prepare(
+    record: PluginManifestRecord,
+    source: string,
+    rootDir: string,
+    options: SetupOptions = {},
+  ): Promise<void> {
     const key = setupKey(record, source, options);
-    if (cache.setupModules.has(key)) {
+    if (this.#cache.setupModules.has(key) || this.#pending.has(key)) {
       return;
     }
-    let prepared: PreparedPluginGenerationArtifact | undefined;
+    const entry: PendingSetupModule = { record, source, rootDir, options };
+    this.#pending.set(key, entry);
     try {
       const bundled = record.origin === "bundled";
       const capture =
@@ -194,11 +216,10 @@ export async function preparePluginSetupModuleLoader(
           ? resolveBundledPluginStateOperationCapture({ rootDir, source })
           : undefined;
       if (!isMainThread || (bundled && !capture)) {
-        getPluginSetupModuleLoader(record, source, rootDir, options);
         return;
       }
       const { preparePluginGenerationArtifact } = await import("./plugin-generation-worker.js");
-      assertCurrent();
+      this.#assertCurrent();
       const hostRoot =
         preparePluginLoaderAliases({
           modulePath: source,
@@ -206,61 +227,92 @@ export async function preparePluginSetupModuleLoader(
         }).packageRoot ?? undefined;
       if (options.configRepairOnly) {
         const { isPackageLocalConfigRepair } = await import("./doctor-config-repair-source.js");
-        assertCurrent();
-        prepared = await preparePluginGenerationArtifact({
+        this.#assertCurrent();
+        entry.prepared = await preparePluginGenerationArtifact({
           rootDir,
           source: rootDir,
           standalone: true,
           hostRoot,
         });
-        assertCurrent();
-        if (!isPackageLocalConfigRepair(prepared.artifact, source)) {
-          const discard = prepared;
-          prepared = undefined;
+        this.#assertCurrent();
+        if (!isPackageLocalConfigRepair(entry.prepared.artifact, source)) {
+          const discard = entry.prepared;
+          entry.prepared = undefined;
           await discard.artifact.disposeAsync();
-          assertCurrent();
+          this.#assertCurrent();
         }
       }
-      prepared ??= await preparePluginGenerationArtifact({
+      entry.prepared ??= await preparePluginGenerationArtifact({
         ...(capture ??
           (options.stateOperations === false
             ? { rootDir, source: [source, rootDir], standalone: true }
             : { rootDir, source })),
         hostRoot,
       });
-      assertCurrent();
-      if (cache.setupModules.has(key)) {
-        await prepared.artifact.disposeAsync();
-        assertCurrent();
-      } else {
-        getPluginSetupModuleLoader(record, source, rootDir, {
-          ...options,
-          preparedArtifact: prepared,
-        });
-      }
-      prepared = undefined;
+      this.#assertCurrent();
     } catch (error) {
-      if (prepared) {
-        try {
-          await prepared.artifact.disposeAsync();
-        } catch (cleanupError) {
-          throw new AggregateError(
-            [error, cleanupError],
-            "Plugin setup preparation and cleanup failed",
-            { cause: cleanupError },
-          );
-        }
+      this.#assertCurrent();
+      if (!isPluginSourceAcquisitionError(error)) {
+        throw error;
       }
-      assertCurrent();
-      if (isPluginSourceAcquisitionError(error)) {
-        if (!cache.setupModules.has(key)) {
-          const failed = new PluginInstance(record.id, { cache });
-          failed.setupPreparationFailure = error;
-          cache.setupModules.set(key, failed);
-        }
-        return;
-      }
-      throw error;
+      entry.failure = error;
     }
+  }
+
+  publish(): void {
+    this.#assertCurrent();
+    for (const [key, entry] of this.#pending) {
+      // A concurrent reader may have finished while we were capturing. Its
+      // loader wins and the unused copy stays in this batch for disposal.
+      if (this.#cache.setupModules.has(key)) {
+        continue;
+      }
+      const { record, source, rootDir, options, prepared } = entry;
+      if (!entry.failure) {
+        try {
+          getPluginSetupModuleLoader(record, source, rootDir, {
+            ...options,
+            preparedArtifact: prepared,
+          });
+          this.#pending.delete(key);
+          continue;
+        } catch (error) {
+          if (!isPluginSourceAcquisitionError(error)) {
+            throw error;
+          }
+          entry.failure = error;
+        }
+      }
+      const failed = new PluginInstance(record.id, { cache: this.#cache });
+      failed.setupPreparationFailure = entry.failure;
+      this.#cache.setupModules.set(key, failed);
+    }
+  }
+
+  async [Symbol.asyncDispose]() {
+    const failures: unknown[] = [];
+    for (const { prepared } of this.#pending.values()) {
+      try {
+        await prepared?.artifact.disposeAsync();
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    if (failures.length) {
+      throw new AggregateError(failures, "Plugin setup cleanup failed");
+    }
+  }
+}
+
+export async function preparePluginSetupModuleLoader(
+  record: PluginManifestRecord,
+  source: string,
+  rootDir: string,
+  options: SetupOptions & { assertCurrent?: () => void; signal?: AbortSignal } = {},
+): Promise<void> {
+  return await withPluginSetupPreparation(options, async ({ cache, assertCurrent }) => {
+    await using batch = new PluginSetupModuleBatch(cache, assertCurrent);
+    await batch.prepare(record, source, rootDir, options);
+    batch.publish();
   });
 }
