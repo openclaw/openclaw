@@ -265,6 +265,23 @@ describe("ask_user", () => {
     await expect(pending).resolves.toMatchObject({ details: { status: "answered" } });
   });
 
+  it.each([
+    { answer: "Production", typed: false },
+    { answer: "Production, how would that work?", typed: true },
+  ])("tells the agent whether $answer was typed or picked", async ({ answer, typed }) => {
+    const answers = { answers: { deploy_target: [answer] } };
+    gatewayStub({
+      "question.request": async (params) => ({ id: params.id, expiresAtMs: Date.now() + 30_000 }),
+      "question.waitAnswer": async () => ({ status: "answered", answers }),
+    });
+    const tool = createAskUserTool({ sessionKey: "agent:main:main", runId: "run-typed" });
+
+    const result = await tool.execute("call-typed", validArgs);
+
+    expect(result.details).toEqual({ status: "answered", answers });
+    expect(JSON.stringify(result.content).includes("selected no option")).toBe(typed);
+  });
+
   it("returns answered details plus readable answer lines", async () => {
     const answers = { answers: { deploy_target: ["Staging (Recommended)"] } };
     const gateway = gatewayStub({
