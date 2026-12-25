@@ -165,6 +165,29 @@ suite.define(() => {
             { animations: "disabled", elements: [section], scrollTo: section },
           );
           await saveFrame(status.state, page, frame);
+          if (status.state === "running") {
+            const after = await gateway.deferNext("status", { includeChannelSummary: false });
+            await page.clock.fastForward(5_001);
+            await gateway.waitForRequest("status", {
+              after,
+              match: { includeChannelSummary: false },
+            });
+            await gateway.rejectDeferred("status", {
+              code: "UNAVAILABLE",
+              message: "Temporary status error",
+            });
+            await page.clock.runFor(50);
+            const updates = page.locator("#config-section-update");
+            const refreshFrame = await takeControlUiScreenshotFrame(page, updates, [], {
+              animations: "disabled",
+              elements: [updates],
+              scrollTo: updates,
+            });
+            await saveFrame("transient-status-error", page, refreshFrame);
+            await expect
+              .poll(() => section.allTextContents())
+              .toEqual([expect.stringContaining("1 ready, 2 remaining")]);
+          }
         }
         expect(await section.textContent()).toContain("doctor --fix");
         await gateway.setMethodResponse("status", {

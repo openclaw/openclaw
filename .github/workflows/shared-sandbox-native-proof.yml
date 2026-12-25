@@ -163,6 +163,39 @@ jobs:
         run: |
           if command -v colima >/dev/null; then colima stop --profile qualification --force || true; fi
 
+  historical-links:
+    name: Historical file links on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      NODE_OPTIONS: --max-old-space-size=8192
+      OPENCLAW_VITEST_MAX_WORKERS: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Select the exact product commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          product_commit="$(git rev-parse HEAD^2)"
+          git switch --detach "$product_commit"
+          test "$(git rev-parse HEAD)" = "$product_commit"
+          test -z "$(git status --porcelain)"
+      - uses: ./.github/actions/setup-node-env
+        with:
+          cache-mode: "off"
+          install-bun: "false"
+      - name: Check retained and moved historical paths
+        shell: bash
+        run: |
+          node scripts/run-vitest.mjs src/gateway/server-methods/sessions-files.shared-upgrade.test.ts --maxWorkers=1 -t 'preserves released historical file links'
+
   focused:
     name: Run focused source and dependency proofs
     runs-on: ubuntu-latest
@@ -183,7 +216,7 @@ jobs:
           set -euo pipefail
           product_commit="$(git rev-parse HEAD^2)"
           test -z "$(git diff --name-only "$product_commit" HEAD -- . ':(exclude).github/workflows/shared-sandbox-native-proof.yml' ':(exclude)scripts/ci/shared-sandbox-native-proof.mjs' ':(exclude)scripts/ci/shared-sandbox-native-upgrade.py')"
-          base=dd426381a79c30ce20202e23973d502f637a6ebe
+          base=4b79bcae645ef8eda85bc1b79cf11ddad434c50b
           git cat-file -e "$base^{commit}" || git fetch --no-tags --depth=1 origin "$base"
           mapfile -t source_files < <(git diff --name-only "$base" "$product_commit" -- '*.ts' '*.mts')
           mapfile -t format_files < <(git diff --name-only "$base" "$product_commit" -- '*.ts' '*.mts' '*.md')
@@ -201,7 +234,7 @@ jobs:
           node scripts/run-vitest.mjs src/agents/worktrees/service.gc-performance.test.ts --maxWorkers=1 -t 'defers an oversized fold independently until explicitly retried'
           node scripts/run-vitest.mjs src/agents/sandbox/local-workspace.preparation.test.ts --maxWorkers=1
           node scripts/run-vitest.mjs src/gateway/worker-environments/local-workspace-template.test.ts --maxWorkers=1 -t 'applies idempotent fetch defaults from a reused template'
-          main=dd426381a79c30ce20202e23973d502f637a6ebe
+          main=4b79bcae645ef8eda85bc1b79cf11ddad434c50b
           git cat-file -e "$main^{commit}" || git fetch --no-tags --depth=1 origin "$main"
           pnpm check:updater-size --base "$main" --no-merge-base
           pnpm check:database-worker-ratchet --base "$main" --no-merge-base

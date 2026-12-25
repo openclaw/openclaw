@@ -1,4 +1,4 @@
-import { Show } from "solid-js";
+import { createMemo, Show } from "solid-js";
 import type { SandboxWorkspacePreparation } from "../../../../src/shared/sandbox-workspace-preparation.ts";
 import type { ApplicationContext } from "../../app/context-types.ts";
 import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
@@ -19,8 +19,11 @@ export function createSandboxWorkspacePreparationStatus(context: ApplicationCont
     access: hasOperatorAdminAccess,
     configHash: "appliedConfigHash",
   });
-  const preparation = () =>
-    status.client() ? status.result()?.status.sandboxWorkspacePreparation : undefined;
+  const lastResult = createMemo<ReturnType<typeof status.result>>((previous) => {
+    const current = status.result() ?? previous;
+    return status.client() && current?.isCurrent() ? current : undefined;
+  });
+  const preparation = () => lastResult()?.status.sandboxWorkspacePreparation;
   useVisiblePoll(
     5_000,
     () => {
