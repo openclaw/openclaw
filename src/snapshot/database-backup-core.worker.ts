@@ -322,18 +322,21 @@ export type PostgresCleanupRetry = "capture" | "retirement" | "both";
 
 type RetirementDeferral = "capacity" | "update";
 
+const retirementDeferrals = {
+  capacity:
+    "Automatic PostgreSQL retirement deferred: a second connection is required for cancellation",
+  update: "Automatic PostgreSQL retirement deferred during an update",
+  standby:
+    "Automatic PostgreSQL retirement deferred: check synchronous standby availability before retrying",
+  "track-counts-disabled": "Enable PostgreSQL track_counts before retiring recovery captures",
+};
+
 export class PostgresRetirementDeferredError extends Error {
   constructor(
-    reason: RetirementDeferral | "standby" = "capacity",
+    readonly reason: keyof typeof retirementDeferrals = "capacity",
     readonly retirementPath?: string,
   ) {
-    super(
-      reason === "standby"
-        ? "Automatic PostgreSQL retirement deferred: check synchronous standby availability before retrying"
-        : reason === "update"
-          ? "Automatic PostgreSQL retirement deferred during an update"
-          : "Automatic PostgreSQL retirement deferred: a second connection is required for cancellation",
-    );
+    super(retirementDeferrals[reason]);
   }
 }
 
@@ -530,7 +533,7 @@ async function checkRetirementDurability(client: Client) {
     "SELECT current_setting('track_counts') AS track_counts, current_setting('synchronous_standby_names') AS standbys",
   );
   if (rows[0]?.track_counts !== "on") {
-    throw new Error("Enable PostgreSQL track_counts before retiring recovery captures");
+    throw new PostgresRetirementDeferredError("track-counts-disabled");
   }
   if (!rows[0].standbys) {
     return false;

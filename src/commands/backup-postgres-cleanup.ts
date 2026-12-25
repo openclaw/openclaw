@@ -1,10 +1,11 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
+import { resolveSharedMainAuthAgentDir } from "../agents/auth-profiles/shared-main-dir.js";
 import { throwExpectedCliError } from "../cli/expected-cli-error.js";
 import { createConfigIO, resolveStateDir } from "../config/config.js";
+import { resolveConfiguredAgentDatabaseCandidatePaths } from "../config/sessions/targets.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { resolveAgentPortRoots } from "../infra/database-engine/agent-port.js";
 import { resolveDatabaseEngineSelection } from "../infra/database-engine/config.js";
 import {
   getDatabaseEngineInput,
@@ -39,6 +40,8 @@ import {
   prunePostgresSchemaCaptures,
   verifyMatchedPostgresBackup,
 } from "../snapshot/database-backup.js";
+import { listDefaultAgentDatabasePaths } from "../state/agent-database-path-discovery.js";
+import { inspectOpenClawRegisteredAgentDatabases } from "../state/openclaw-agent-db-registry-listing.js";
 import { withArtifactPreservingStateReads } from "../state/openclaw-state-db-readonly.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { assertOpenClawStateWriteAllowedAtPath } from "../state/openclaw-state-ownership-preflight.js";
@@ -81,22 +84,39 @@ async function readStores(config: OpenClawConfig, env: NodeJS.ProcessEnv) {
     paths.add(resolveOpenClawStateSqlitePath(env));
   }
   if (getDatabaseEngineInput("agent")) {
-    for (const file of await resolveAgentPortRoots({ config, env, stateDir })) {
+    const registered = await inspectOpenClawRegisteredAgentDatabases({
+      env,
+      includeIncompatibleSchemaVersions: true,
+    });
+    paths.add(path.join(resolveSharedMainAuthAgentDir(env), "openclaw-agent.sqlite"));
+    for (const file of resolveConfiguredAgentDatabaseCandidatePaths(config, { env })) {
       paths.add(file);
+    }
+    for (const entry of [...registered, ...(await listDefaultAgentDatabasePaths(stateDir))]) {
+      paths.add(entry.path);
     }
   }
   const stores: Store[] = [];
+  const excludedStores: string[] = [];
+  const live = new Set<string>();
   for (const file of paths) {
     if (!(await fs.lstat(file).catch(ignoreMissingPath))) {
       continue;
     }
-    if (!isPathInside(stateDir, file)) {
-      throw new Error("Cannot manage PostgreSQL recovery outside the selected state directory.");
-    }
-    assertDoctorSqliteMaintenancePathsNotAliased("PostgreSQL recovery cleanup", [file], [stateDir]);
+    const owned = isPathInside(stateDir, file);
+    assertDoctorSqliteMaintenancePathsNotAliased(
+      "PostgreSQL recovery cleanup",
+      [file],
+      [owned ? stateDir : path.parse(file).root],
+    );
     const anchor = await readBackupEngineInProcess(file, true);
     if (anchor.engine !== "postgres") {
       throw new Error("Configured PostgreSQL store has no matching anchor.");
+    }
+    live.add(anchor.namespace);
+    if (!owned) {
+      excludedStores.push(file);
+      continue;
     }
     stores.push({
       ...anchor,
@@ -105,8 +125,10 @@ async function readStores(config: OpenClawConfig, env: NodeJS.ProcessEnv) {
       family: file === resolveOpenClawStateSqlitePath(env) ? "state" : "agent",
     });
   }
-  return stores;
+  return { stores, live, excludedStores };
 }
+
+type StoreInventory = Awaited<ReturnType<typeof readStores>>;
 
 async function recoveryBlock(env: NodeJS.ProcessEnv) {
   await assertUpdateRecoveryAdmission({ env });
@@ -135,14 +157,13 @@ async function recoveryBlock(env: NodeJS.ProcessEnv) {
 
 async function inventory(
   config: OpenClawConfig,
-  stores: Store[],
+  { stores, live }: StoreInventory,
   block: string | undefined,
   signal: AbortSignal,
 ) {
   if (!stores.length) {
     return [];
   }
-  const live = new Set(stores.map((store) => store.namespace));
   return withDatabasePortConnection(
     config,
     async (client, reserveControl) => {
@@ -211,9 +232,10 @@ async function inventory(
               [path.dirname(store.path)],
             );
             await assertDatabasePortNamespaceOwner(client, schema);
-            const manifest = await verifyMatchedPostgresBackup(directory, "exact", store);
+            const manifest = await verifyMatchedPostgresBackup(directory, "exact");
             if (
               manifest.schema !== schema ||
+              manifest.source.storeId !== store.storeId ||
               manifest.carrier !== "postgres-schema" ||
               manifest.source.owner !== metadata.store
             ) {
@@ -259,13 +281,13 @@ async function inventory(
 
 async function removeSelected(
   config: OpenClawConfig,
-  stores: Store[],
+  { stores, live }: StoreInventory,
   selected: Copy[],
   authority: { assertCurrent(): void },
   signal: AbortSignal,
   env: NodeJS.ProcessEnv,
 ) {
-  const protectedSchemas = stores.map((store) => store.namespace);
+  const protectedSchemas = [...live];
   const retrySelection = "Preview again, then retry the explicit --remove selection with --yes.";
   const retired: string[] = [];
   for (const copy of selected) {
@@ -322,9 +344,16 @@ async function removeSelected(
     }
     return undefined;
   } catch (error) {
-    return error instanceof PostgresRetirementDeferredError
-      ? error.message
-      : "Cleanup stopped. Verify the remaining copies and maintenance ownership before retrying.";
+    if (error instanceof PostgresRetirementDeferredError) {
+      for (const copy of selected) {
+        if (copy.status === "not-removed" && !retired.includes(copy.directory)) {
+          copy.reason = error.reason;
+          copy.nextStep = error.message + ". " + retrySelection;
+        }
+      }
+      return error.message;
+    }
+    return "Cleanup stopped. Verify the remaining copies and maintenance ownership before retrying.";
   } finally {
     for (const copy of selected) {
       if (retired.includes(copy.directory)) {
@@ -397,11 +426,11 @@ export async function backupPostgresCleanupCommand(
   return withDatabaseEngineSelection(selection, async () => {
     const run = async (authority?: { assertCurrent(): void }) => {
       authority?.assertCurrent();
-      const stores = await readStores(config, env);
+      const scope = await readStores(config, env);
       const block = selection.postgres?.serverRecoveryCaptures
         ? await recoveryBlock(env)
         : "server-captures-disabled";
-      const copies = await inventory(config, stores, block, signal);
+      const copies = await inventory(config, scope, block, signal);
       const selected = copies.filter((copy) => ids.has(copy.captureId));
       for (const id of ids) {
         const matches = selected.filter((copy) => copy.captureId === id);
@@ -420,7 +449,7 @@ export async function backupPostgresCleanupCommand(
         0,
       );
       const error = authority
-        ? await removeSelected(config, stores, selected, authority, signal, env)
+        ? await removeSelected(config, scope, selected, authority, signal, env)
         : undefined;
       const removedBytes = selected.reduce(
         (sum, copy) => sum + (copy.status === "removed" ? (copy.bytes ?? 0) : 0),
@@ -430,6 +459,7 @@ export async function backupPostgresCleanupCommand(
         !error && (!authority || selected.every((copy) => copy.status === "removed"));
       const report = {
         stateDir,
+        excludedStores: scope.excludedStores,
         dryRun: !authority,
         complete,
         ...(error ? { error } : {}),
@@ -441,6 +471,11 @@ export async function backupPostgresCleanupCommand(
         writeRuntimeJson(runtime, report);
       } else {
         runtime.log(sanitizeTerminalText("PostgreSQL recovery copies: " + stateDir));
+        for (const file of scope.excludedStores) {
+          runtime.log(
+            sanitizeTerminalText("Excluded store outside the selected state directory: " + file),
+          );
+        }
         for (const copy of copies) {
           runtime.log(
             sanitizeTerminalText(

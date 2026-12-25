@@ -43,7 +43,7 @@ openclaw backup cleanup-postgres --dry-run
 openclaw backup cleanup-postgres --dry-run --json
 ```
 
-Preview is the default. It lists capture IDs, stores, ages, sizes and protection reasons. Estimated reclaimable bytes include table and index space, not a guarantee of disk space returned. Verification reads the copies and can take time. It doesn’t retire anything.
+Preview lists IDs, stores, ages, sizes and protection reasons. It reports stores outside the state directory but excludes their copies. Verification can take time. Estimated reclaimable bytes include tables and indexes, not guaranteed free space.
 
 Before removing a copy, verify an independent backup and stop the Gateway and other writers. Use the same profile and state directory. Keep server captures enabled. Replace the ID below with one from the preview:
 

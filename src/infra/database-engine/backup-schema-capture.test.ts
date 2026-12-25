@@ -2699,10 +2699,109 @@ it.skipIf(!connection)(
     ),
 );
 
+async function legacyAgentCapture(
+  seeded: Pick<Seeded, "client" | "namespaces"> & { agentPath: string },
+  date: string,
+) {
+  const saved = await captureDoctorServer({
+    anchorPath: seeded.agentPath,
+    namespaces: seeded.namespaces,
+  });
+  await dateCapture(saved.directory, date);
+  const id = await omitCaptureOrigin(seeded.client, saved.schema);
+  return { ...saved, id };
+}
+
+it.skipIf(!connection)(
+  "keeps owned legacy PostgreSQL copies selectable beside a configured external store",
+  () =>
+    withSeededAgent(async (seeded) => {
+      const { state, client, config, storeId, agentPath, namespaces } = seeded;
+      const old = await legacyAgentCapture(seeded, "2000-01-01T00:00:00.000Z");
+      const live = await legacyAgentCapture(seeded, "2000-02-01T00:00:00.000Z");
+      const keep = await captureDoctorServer({ anchorPath: agentPath, namespaces });
+      const external = path.join(state.home, "external.sqlite");
+      writePortAnchor(external, storeId, live.schema);
+      const original = await fs.readFile(external);
+      await state.writeConfig({
+        session: { store: external },
+        database: {
+          ...config.database,
+          postgres: { ...config.database?.postgres, recoveryCaptures: "server" },
+        },
+      });
+      const runtime = createTestRuntime();
+      const preview = await backupPostgresCleanupCommand(runtime, {}, state.env);
+      expect(preview).toMatchObject({ excludedStores: [external] });
+      expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining(external));
+      expect(preview.copies.find((copy) => copy.captureId === live.id)?.reason).toBe("live-store");
+      expect(preview.copies.find((copy) => copy.captureId === old.id)?.status).toBe("candidate");
+      await expect(
+        backupPostgresCleanupCommand(runtime, { remove: [live.id], yes: true }, state.env),
+      ).rejects.toThrow("protected");
+      const result = await backupPostgresCleanupCommand(
+        runtime,
+        { remove: [old.id], yes: true, json: true },
+        state.env,
+      );
+      expect(result.complete).toBe(true);
+      expect(await schemaExists(client, old.schema)).toBe(false);
+      expect(await schemaExists(client, live.schema)).toBe(true);
+      expect(await schemaExists(client, keep.schema)).toBe(true);
+      expect(await fs.readFile(external)).toEqual(original);
+    }),
+);
+
+it.skipIf(!connection)(
+  "reports the required track_counts setting for blocked legacy PostgreSQL copies",
+  (context) =>
+    withSeededAgent(async (seeded) => {
+      const { client, state, config, agentPath, namespaces } = seeded;
+      assert(connection);
+      if ((await client.query("SHOW is_superuser")).rows[0].is_superuser !== "on") {
+        context.skip("Disabling PostgreSQL track_counts requires a superuser");
+      }
+      const old = await legacyAgentCapture(seeded, "2000-01-01T00:00:00.000Z");
+      await captureDoctorServer({ anchorPath: agentPath, namespaces });
+      const url = new URL(connection);
+      url.searchParams.set("options", "-c track_counts=off");
+      await state.writeConfig({
+        database: {
+          ...config.database,
+          postgres: {
+            ...config.database?.postgres,
+            connection: url.toString(),
+            recoveryCaptures: "server",
+          },
+        },
+      });
+      for (const json of [true, false]) {
+        const runtime = createTestRuntime();
+        const result = await backupPostgresCleanupCommand(
+          runtime,
+          { json, yes: true, remove: [old.id] },
+          state.env,
+        );
+        expect(result.complete).toBe(false);
+        expect(result.error).toContain("track_counts");
+        expect(result.copies.find((copy) => copy.captureId === old.id)).toMatchObject({
+          status: "not-removed",
+          reason: "track-counts-disabled",
+          nextStep: expect.stringContaining("track_counts"),
+        });
+        expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining("track_counts"));
+        expect(runtime.exit).toHaveBeenCalledWith(1);
+        expect(await present(old.directory)).toBe(true);
+        expect(await schemaExists(client, old.schema)).toBe(true);
+      }
+    }),
+);
+
 it.skipIf(!connection)(
   "previews legacy PostgreSQL copies and retires only confirmed, verified IDs",
   () =>
-    withSeededAgent(async ({ state, client, namespace, namespaces, agentPath, config }) => {
+    withSeededAgent(async (seeded) => {
+      const { state, client, namespace, namespaces, agentPath, config } = seeded;
       await state.writeConfig({
         database: {
           ...config.database,
@@ -2710,13 +2809,13 @@ it.skipIf(!connection)(
         },
       });
       const capture = () => captureDoctorServer({ anchorPath: agentPath, namespaces });
-      const legacy = async (date: string) => {
-        const saved = await capture();
-        await dateCapture(saved.directory, date);
-        const id = await omitCaptureOrigin(client, saved.schema);
-        return { ...saved, id };
-      };
+      const legacy = (date: string) => legacyAgentCapture(seeded, date);
       const old = await legacy("2000-01-01T00:00:00.000Z");
+      const shadow = agentPath + ".upgrade";
+      const clone = await databaseBackup.clonePostgresUpgrade(agentPath, shadow, config);
+      namespaces.add(clone.namespace);
+      expect(clone.namespace).not.toBe(namespace);
+      await fs.rename(shadow, agentPath);
       const keep = await legacy("2001-01-01T00:00:00.000Z");
       const broken = await legacy("2000-02-01T00:00:00.000Z");
       await fs.writeFile(path.join(broken.directory, ".pending"), "");
@@ -2824,6 +2923,7 @@ it.skipIf(!connection)(
         expect(await schemaExists(client, copy.schema)).toBe(true);
       }
       expect(await schemaExists(client, namespace)).toBe(true);
+      expect(await schemaExists(client, clone.namespace)).toBe(true);
       expect((await cleanup({})).reclaimableBytes).toBe(0);
     }),
 );
