@@ -464,6 +464,10 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
             abortSignal: params.deferredLifecycle?.signal ?? params.opts.abortSignal,
             onExecutionStarted: waitsForLiveSlot ? assertSettlementCurrent : publishStart,
             onCommandStart: waitsForLiveSlot ? publishStart : undefined,
+            getFallbackQueueDeadlineAtMs:
+              params.isFinalFallbackAttempt === false
+                ? params.opts.getQueueDeadlineAtMs
+                : undefined,
             cronCreatorCallerOrigin: params.opts.cronCreatorAuthorityCapability?.callerOrigin,
             requireExplicitMessageTarget:
               params.opts.requireExplicitMessageTarget ?? isSubagentSessionKey(params.sessionKey),

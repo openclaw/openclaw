@@ -170,11 +170,11 @@ Managed Claude CLI turns use OpenClaw's `exec` and `process` for shell work; nat
 
 ### Claude CLI specifics
 
-OpenClaw talks directly to the installed Claude Code executable. Claude Code owns its login and subscription. Agent turns never read or forward its tokens. Usage polling is separate; see [Usage tracking](/concepts/usage-tracking).
+OpenClaw runs Claude Code directly. Claude Code manages login and subscriptions. Agent turns never read or forward tokens. See [Usage tracking](/concepts/usage-tracking) for separate polling.
 
 - **Version.** OpenClaw-managed Claude runs require Claude Code 2.1.299 or newer. Run `claude --version` and `claude update` on the execution host, then restart the Gateway.
-- **Capacity.** The Gateway allows 16–64 live sessions, using the lower of two per CPU and one per 2 GiB. Above 16, the last slot is for users.
-- **When busy.** User messages go first and resume automatically. **Stop** cancels the wait. CLI fallbacks cannot restart an expired wait. Users keep the turn deadline. Internal turns share 10 seconds.
+- **Capacity.** The Gateway allows 16–64 sessions: two per CPU or one per 2 GiB, whichever is lower. Above 16, users get the last slot.
+- **When busy.** User messages resume automatically, ahead of internal turns. **Stop** cancels waiting. Internal turns share 10 seconds. For `agent` RPCs, a busy CLI leaves half the remaining queue time for a configured fallback. Expired waits never restart.
 - **Memory.** OpenClaw closes idle sessions to keep 1024 MiB free. Above 16, allow another 2 GiB per starting process. Lower `agents.defaults.cliLiveSessionMinFreeMiB` or disable the check (`0`) at greater risk of running out of memory.
 - **Tool names.** Claude Code sees OpenClaw tools as `mcp__openclaw__<name>` and can load a deferred one with `select:mcp__openclaw__<name>`.
 - **Permissions.** OpenClaw always uses Claude Code's default permission mode and checks that each native tool is available to the run, even when Claude settings would preapprove it. OpenClaw's exec policy does not gate Claude's own tools or third-party MCP tools Claude calls.

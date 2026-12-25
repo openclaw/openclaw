@@ -1092,6 +1092,57 @@ describe("plugin-owned CLI execution host boundary", () => {
     expect(execute).not.toHaveBeenCalled();
   });
 
+  it.each(["release", "fallback", "stop"] as const)(
+    "leaves time for a Gateway fallback after preparation: %s",
+    async (outcome) => {
+      vi.useFakeTimers();
+      const { context: owner } = await createExecution();
+      const [first] = await fillLiveSessions(owner);
+      assert(first);
+      const controller = new AbortController();
+      const { context } = await createExecution({
+        timeoutMs: 30_000,
+        abortSignal: controller.signal,
+      });
+      context.params.trigger = "user";
+      const deadline = performance.now() + 30_000;
+      context.params.getFallbackQueueDeadlineAtMs = () => deadline;
+      await vi.advanceTimersByTimeAsync(6_000);
+      const submitted = vi.fn();
+      const refused = vi.fn();
+      const pending = runTurn(context, submitted, { liveSession: true }).catch(refused);
+      await vi.advanceTimersByTimeAsync(11_999);
+      expect(submitted).not.toHaveBeenCalled();
+      expect(refused).not.toHaveBeenCalled();
+      if (outcome === "release") {
+        first.handle.close("idle");
+      } else if (outcome === "stop") {
+        controller.abort();
+      }
+      try {
+        await vi.advanceTimersByTimeAsync(1);
+        if (outcome === "fallback") {
+          expect(refused).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ code: CLI_LIVE_SESSION_LIMIT_ERROR_CODE }),
+          );
+        } else if (outcome === "stop") {
+          expect(refused).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ name: "AbortError" }),
+          );
+        } else {
+          expect(refused).not.toHaveBeenCalled();
+        }
+      } finally {
+        if (outcome !== "release") {
+          first.handle.close("idle");
+        }
+        await vi.advanceTimersByTimeAsync(1);
+        await pending;
+      }
+      expect(submitted).toHaveBeenCalledTimes(outcome === "release" ? 1 : 0);
+    },
+  );
+
   it("shares an expired foreground wait across CLI candidates but not across turns", async () => {
     vi.useFakeTimers();
     const { context: owner } = await createExecution();

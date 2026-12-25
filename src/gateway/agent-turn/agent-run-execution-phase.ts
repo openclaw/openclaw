@@ -590,6 +590,10 @@ async function executeAgentRun(
                 cleanupBundleMcpOnRunEnd: params.request.cleanupBundleMcpOnRunEnd,
                 abortSignal: prepared.activeRunAbort.controller.signal,
                 lifecycleGeneration: params.lifecycleGeneration,
+                getQueueDeadlineAtMs: () => {
+                  const timing = prepared.activeRunAbort.entry?.adapter.timing;
+                  return timing?.startedAtMs === undefined ? timing?.queueDeadlineAtMs : undefined;
+                },
                 onExecutionStarted: () => {
                   if (!prepared.activeRunAbort.markExecutionStarted()) {
                     return;

@@ -136,6 +136,7 @@ export type RunCliAgentParams = Pick<
   mapOperatorAuthorizationError?: (error: unknown) => Error;
   onExecutionStarted?: () => unknown;
   onCommandStart?: () => Promise<void>;
+  getFallbackQueueDeadlineAtMs?: () => number | undefined;
   beforePrompt?: () => Promise<void>;
   onExecutionPhase?: (info: {
     phase: EmbeddedAgentExecutionPhase;
