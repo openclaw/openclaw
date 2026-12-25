@@ -47,6 +47,7 @@ import type {
 } from "../../daemon/service-stage.js";
 import {
   assertServiceDefinitionWritable,
+  hasGatewayServiceLauncherOverride,
   resolveManagedGatewayServiceCommand,
 } from "../../daemon/service-types.js";
 import {
@@ -764,12 +765,21 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
     return previousPort;
   };
   const installWithSavedPort = async (installService: () => Promise<void>) => {
-    const servicePort = existingServiceCommand?.foreignServiceAccount
-      ? null
-      : parseTcpPortFromArgs(existingServiceCommand?.programArguments);
-    if (portOverride === null || portOverride === servicePort) {
+    const installed = existingServiceCommand?.foreignServiceAccount ? null : existingServiceCommand;
+    const servicePort = parseTcpPortFromArgs(installed?.programArguments);
+    const portPinned =
+      servicePort !== null &&
+      !installed?.reloadPending &&
+      hasGatewayServiceLauncherOverride(installed, { includeWorkingDirectory: false });
+    if (opts.stageOnly || portOverride === null || portOverride === servicePort || portPinned) {
       await installService();
       return;
+    }
+    const activePort = resolveGatewayPort({ gateway: { port: portOverride } });
+    if (activePort !== portOverride) {
+      warn(
+        `OPENCLAW_GATEWAY_PORT currently selects port ${activePort}; set it to ${portOverride} so other commands find this Gateway.`,
+      );
     }
     let restorePort: (() => Promise<unknown>) | undefined;
     try {
