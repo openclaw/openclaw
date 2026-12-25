@@ -230,6 +230,10 @@ describe("skills cli commands", () => {
           "",
           "Read `./既存.md`, `./資料/手順.md`, `{baseDir}/cafe\u0301.md`, and src/résumé.ts.",
           "Save the output to `./結果.md` or `./report.md`.",
+          "请阅读 ./SKILL.md中的说明",
+          "詳細は ./既存.mdを参照してください",
+          "次に src/present.tsを参照",
+          "Read ./手順-v2.md, then `./手順.md日本語`.",
         ].join("\r\n"),
       );
       await expectFailure(["lint", "--agent", "reader", "--json"]);
@@ -249,6 +253,8 @@ describe("skills cli commands", () => {
           { skill: "sample", file, line: 18, target: "./資料/手順.md" },
           { skill: "sample", file, line: 18, target: "{baseDir}/cafe\u0301.md" },
           { skill: "sample", file, line: 18, target: "src/résumé.ts" },
+          { skill: "sample", file, line: 23, target: "./手順-v2.md" },
+          { skill: "sample", file, line: 23, target: "./手順.md日本語" },
         ],
       });
     });
