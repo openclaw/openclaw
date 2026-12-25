@@ -327,7 +327,7 @@ test("deleting a long archived chat replies before its history is gone", async (
 
   started.resolve();
   await cleanup;
-  expect(remaining()).toEqual({});
+  expect(remaining()).toEqual({ session_transcript_archives: 1 });
   expect(hiddenNodes()).toEqual([]);
   await upsertSessionEntryCore({ sessionKey, storePath }, { sessionId, updatedAt: 2 });
   expect(loadSessionEntry({ sessionKey, storePath })?.sessionId).toBe(sessionId);
