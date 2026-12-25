@@ -5691,7 +5691,12 @@ describe("runAcpHarnessAttempt before_agent_finalize", () => {
       input: { beforeAgentFinalizeRevisionAttempts: 3, maxBeforeAgentFinalizeRevisions: 3 },
     },
     { name: "the turn was cancelled", text: "Partial", status: "cancelled" as const, input: {} },
-    { name: "the reply is silent", text: "NO_REPLY", status: "completed" as const, input: {} },
+    {
+      name: "the reply is silent on a turn that only requires a reply",
+      text: "NO_REPLY",
+      status: "completed" as const,
+      input: { terminalReplyExpectation: "required" },
+    },
     {
       name: "the reply is tagged silent",
       text: "<final>NO_REPLY</final>",
@@ -5707,6 +5712,23 @@ describe("runAcpHarnessAttempt before_agent_finalize", () => {
     expect(beforeFinalize).not.toHaveBeenCalled();
     expect(result.beforeAgentFinalizeRevisionReason).toBeUndefined();
   });
+
+  it.each(["NO_REPLY", "<final>NO_REPLY</final>"])(
+    "asks the hook about the silent reply %s when the turn requires a result",
+    async (text) => {
+      replyStream(text);
+      const { beforeFinalize } = installFinalizeHook({ action: "revise", reason: "Answer it." });
+
+      const result = await runAttempt(makeInput({ terminalReplyExpectation: "result-required" }));
+
+      expect(beforeFinalize).toHaveBeenCalledWith(
+        expect.objectContaining({ lastAssistantMessage: text }),
+        expect.anything(),
+      );
+      expect(result.beforeAgentFinalizeRevisionReason).toBe("Answer it.");
+      expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+    },
+  );
 
   it("keeps a reply the message tool already delivered", async () => {
     replyStream("Already sent.");
@@ -6207,18 +6229,30 @@ describe("runAcpHarnessAttempt before_agent_finalize", () => {
     expect(result.assistantTexts).toEqual(["Done."]);
   });
 
-  it("does not ask the hook to review the failed-tool notice", async () => {
-    failedToolStream();
-    const { beforeFinalize } = installFinalizeHook({ action: "revise", reason: "Revise." });
+  it.each([
+    { name: "no answer came back", final: undefined, input: {}, facts: undefined },
+    {
+      name: "a silent cron reply on a result-required turn was replaced",
+      final: "NO_REPLY",
+      input: { trigger: "cron", terminalReplyExpectation: "result-required" },
+      facts: { didSendViaMessagingTool: true },
+    },
+  ])(
+    "does not ask the hook to review the failed-tool notice when $name",
+    async ({ final, input, facts }) => {
+      toolsMock.close.mockResolvedValue(facts);
+      failedToolStream(final);
+      const { beforeFinalize } = installFinalizeHook({ action: "revise", reason: "Revise." });
 
-    const result = await runToolsTurn();
+      const result = await runToolsTurn(makeInput(input));
 
-    expect(beforeFinalize).not.toHaveBeenCalled();
-    expect(result.beforeAgentFinalizeRevisionReason).toBeUndefined();
-    expect(result.assistantTexts).toEqual([
-      "Fixture ACP reported a failed tool operation and did not return an answer.",
-    ]);
-  });
+      expect(beforeFinalize).not.toHaveBeenCalled();
+      expect(result.beforeAgentFinalizeRevisionReason).toBeUndefined();
+      expect(result.assistantTexts).toEqual([
+        "Fixture ACP reported a failed tool operation and did not return an answer.",
+      ]);
+    },
+  );
 
   // Stops the turn while the hook still holds its verdict; the caller decides when it answers.
   async function stopDuringVerdict(input: Record<string, unknown> = {}) {

@@ -2216,8 +2216,10 @@ export async function runAcpHarnessAttempt(params: {
       finalizeHookRunner &&
       !cancelled &&
       answer.trim() &&
+      text === answer &&
       !toolFacts?.didDeliverSourceReplyViaMessageTool &&
-      prepareAgentRunTerminalReply({ rawText: answer }).terminalReply.disposition !== "silent"
+      (input.terminalReplyExpectation === "result-required" ||
+        prepareAgentRunTerminalReply({ rawText: answer }).terminalReply.disposition !== "silent")
     ) {
       const seenInputEntryIds = new Set(entries.map((entry) => entry.id));
       const seenInputKeys = new Set(
