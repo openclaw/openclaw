@@ -200,6 +200,24 @@ test("Stop finds a waiting result whose process record is gone", async () => {
   expect(captureExecRequestCancellation({ agentId: "main", sessionKey }).owners).toEqual([]);
 });
 
+test("a restart right after Stop does not bring the result back", async () => {
+  const request = createExecRequestOwner({ runId: "first", agentId: "main", sessionKey });
+  const admit = async () => {
+    throw new Error("not ready");
+  };
+  const result = owed("a", { admit, request });
+  await vi.advanceTimersByTimeAsync(1_000);
+
+  const stop = captureExecRequestCancellation({ agentId: "main", sessionKey });
+  stop.cancel();
+  await stop.settle();
+  gatewayWork.markGatewayRestartDraining();
+  await vi.advanceTimersByTimeAsync(0);
+  await expect(result.settled).resolves.toBe(false);
+  expect(withheld).toEqual([["a", "user-stop"]]);
+  expect([...rows.keys()]).toEqual([]);
+});
+
 test("a result the agent already read starts no turn", async () => {
   const first = owed("a");
   owed("b");

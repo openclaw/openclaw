@@ -98,7 +98,10 @@ export function wakeForOwed(wake: OwedWake): OwedWakeReceipt {
     waiting.push({
       ...wake,
       parts: [part],
-      releaseRequest: holdExecRequestOwners(readExecRequestOwners(wake.options ?? {}) ?? []),
+      // Stop saves its decision at once; the loop may be asleep and only tidies up afterwards.
+      releaseRequest: holdExecRequestOwners(readExecRequestOwners(wake.options ?? {}) ?? [], () =>
+        withhold(wake.owed, "user-stop"),
+      ),
     });
   }
   if (!chats.has(key)) {

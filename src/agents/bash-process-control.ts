@@ -5,6 +5,7 @@ import {
   execRequestMatches,
   readExecRequestOwners,
   waitingExecRequestOwners,
+  withholdWaitingResults,
   type ExecRequestIdentity,
   type ExecRequestOwner,
 } from "../infra/exec-request-context.js";
@@ -381,6 +382,7 @@ export function captureExecRequestCancellation(
       if (stoppedOwners.size === 0) {
         return;
       }
+      const waitingResults = Promise.allSettled(withholdWaitingResults(stoppedOwners));
       const belongsToStop = (session: ProcessSession) =>
         sessionOwners(session).some((owner) => stoppedOwners.has(owner));
       const sessions = [
@@ -398,6 +400,7 @@ export function captureExecRequestCancellation(
         }
       }
       await Promise.all(pending);
+      throwIfSettledRejected(await waitingResults, "Could not cancel waiting command results");
       if (wakeSettlement) {
         throwIfSettledRejected(await wakeSettlement, "Could not retire service notifications");
       }
