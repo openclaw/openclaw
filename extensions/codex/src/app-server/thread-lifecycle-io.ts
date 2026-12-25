@@ -523,12 +523,19 @@ export async function startFreshCodexThread(
     rotatedContextEngineBinding,
     replacementPredecessor,
   } = context;
-  const pluginThreadConfig = params.pluginThreadConfig?.enabled
-    ? (prebuiltPluginThreadConfig ??
-      (await lifecycleTiming.measure("plugin-config-build", () =>
-        params.pluginThreadConfig?.build(),
-      )))
-    : undefined;
+  const lostApps =
+    prebuiltPluginThreadConfig &&
+    !prebuiltPluginThreadConfig.diagnostics.some((item) => item.code === "plugin_config_timeout") &&
+    Object.keys(replacementPredecessor?.pluginAppPolicyContext?.apps ?? {}).some(
+      (id) => !Object.hasOwn(prebuiltPluginThreadConfig.policyContext.apps, id),
+    );
+  const provider = params.pluginThreadConfig;
+  let pluginThreadConfig = provider?.enabled ? prebuiltPluginThreadConfig : undefined;
+  if (provider?.enabled && (!pluginThreadConfig || lostApps)) {
+    pluginThreadConfig = await lifecycleTiming.measure("plugin-config-build", () =>
+      provider.build(lostApps ? { freshInventory: true } : undefined),
+    );
+  }
   const finalConfigPatch = await prepareCodexThreadFinalConfigPatch(
     params,
     context.nativeModelInputTools,

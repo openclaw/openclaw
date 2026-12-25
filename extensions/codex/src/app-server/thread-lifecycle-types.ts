@@ -59,7 +59,10 @@ export type CodexPluginThreadConfigProvider = {
   enabledPluginConfigKeys?: readonly string[];
   recoverablePluginConfigKeys?: readonly string[];
   accountAppRecoveryEnabled?: boolean;
-  build: (options?: { threadId?: string }) => Promise<CodexPluginThreadConfig>;
+  build: (options?: {
+    threadId?: string;
+    freshInventory?: boolean;
+  }) => Promise<CodexPluginThreadConfig>;
 };
 
 export type CodexStartOrResumeThreadParams = Omit<

@@ -141,6 +141,7 @@ describe("Codex app inventory across physical process restart", () => {
       const disabledThreadApps = new Set<string>();
       const abort = new AbortController();
       const faults: {
+        missingInventoryThreadId?: string;
         beforeInventory?: () => Promise<void>;
         beforeMcpAttestation?: () => Promise<void>;
         activeInheritedMcp?: boolean;
@@ -250,17 +251,18 @@ describe("Codex app inventory across physical process restart", () => {
                 },
               ],
             };
+            const rows = threadId && threadId === faults.missingInventoryThreadId ? [] : [row];
             if (method === "app/installed") {
               return codexAppInventoryResponse(
                 method,
-                [row],
+                rows,
                 {
                   forceRefresh: requestParams.forceRefresh === true,
                 },
                 { callableByAppId: { [appId]: !accountRevoked && row.isEnabled } },
               );
             }
-            return codexAppInventoryResponse(method, [row], {
+            return codexAppInventoryResponse(method, rows, {
               appIds: Array.isArray(requestParams.appIds)
                 ? requestParams.appIds.filter((value): value is string => typeof value === "string")
                 : [],
@@ -670,20 +672,41 @@ describe("Codex app inventory across physical process restart", () => {
     },
   );
 
-  it("keeps revoked account apps unavailable after a cold process restart", async () => {
-    const f = await continuation(false, "cold");
-    f.revokeAccount();
-    const boundary = f.calls.length;
-    const second = await f.process.run();
-    expect(second.pluginAppPolicyContext?.apps).not.toHaveProperty(appId);
-    expect(f.readBinding()?.pluginAppPolicyContext?.apps).not.toHaveProperty(appId);
-    const reads = f.calls
-      .slice(boundary)
-      .filter((call) => ["app/installed", "app/read"].includes(call.method));
-    expect(reads.length).toBeGreaterThan(0);
-    expect(reads.some((call) => call.params.threadId && call.loaded)).toBe(true);
-    expect(reads.every((call) => !call.params.threadId || call.loaded)).toBe(true);
-  });
+  it.each(["warm", "cold"])(
+    "checks the account when only the %s predecessor has lost its app inventory",
+    async (lifecycle) => {
+      const f = await continuation(false, lifecycle);
+      f.process.faults.missingInventoryThreadId = f.first.threadId;
+      const boundary = f.calls.length;
+      const second = await f.process.run();
+      expect(second.threadId).not.toBe(f.first.threadId);
+      expect(f.readBinding()?.pluginAppPolicyContext?.apps[appId]).toBeDefined();
+      expect(f.process.loadedThreads.get(second.threadId)).toMatchObject({
+        apps: { [appId]: { enabled: true } },
+      });
+      const reads = f.calls.slice(boundary).filter((call) => call.method === "app/installed");
+      expect(reads.some((call) => !call.params.threadId)).toBe(true);
+      expect(reads.some((call) => call.params.threadId === second.threadId)).toBe(true);
+    },
+  );
+
+  it.each(["cold", "warm"])(
+    "keeps revoked account apps unavailable on %s recovery",
+    async (lifecycle) => {
+      const f = await continuation(false, lifecycle);
+      f.revokeAccount();
+      const boundary = f.calls.length;
+      const second = await f.process.run();
+      expect(second.pluginAppPolicyContext?.apps).not.toHaveProperty(appId);
+      expect(f.readBinding()?.pluginAppPolicyContext?.apps).not.toHaveProperty(appId);
+      const reads = f.calls
+        .slice(boundary)
+        .filter((call) => ["app/installed", "app/read"].includes(call.method));
+      expect(reads.length).toBeGreaterThan(0);
+      expect(reads.some((call) => call.params.threadId && call.loaded)).toBe(true);
+      expect(reads.every((call) => !call.params.threadId || call.loaded)).toBe(true);
+    },
+  );
 
   it.each(["cold"])(
     "rejects active inherited MCP servers on a scheduled %s continuation",

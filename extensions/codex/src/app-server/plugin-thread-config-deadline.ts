@@ -5,7 +5,7 @@ import {
 import {
   defaultCodexAppInventoryCache,
   resolveCodexPluginThreadAppCacheKey,
-  type CodexAppInventoryCache,
+  CodexAppInventoryCache,
 } from "./app-inventory-cache.js";
 import type { CodexAppServerClient } from "./client.js";
 import {
@@ -34,6 +34,7 @@ import {
   intersectCodexPluginThreadConfigWithScheduledAuthority,
   readCurrentCodexScheduledAppPolicy,
 } from "./scheduled-app-authority.js";
+import type { CodexPluginThreadConfigProvider } from "./thread-lifecycle-types.js";
 import { withAbortableTimeout } from "./timeout.js";
 
 const CODEX_PLUGIN_THREAD_CONFIG_MAX_TIMEOUT_MS = 60_000;
@@ -200,14 +201,17 @@ export function prepareCodexPluginThreadConfigStartupProvider(prepared: {
         appCacheKey,
         configCwd: params.configCwd,
       }),
-      build: async (buildOptions?: { threadId?: string }) => {
+      build: async (buildOptions) => {
+        const inventory = buildOptions?.freshInventory
+          ? new CodexAppInventoryCache()
+          : (appCache ?? defaultCodexAppInventoryCache);
         const config = await buildCodexPluginThreadConfigWithinDeadline({
           ...buildParams,
           pluginConfig,
           policy,
           appCacheKey,
           threadId: buildOptions?.threadId,
-          appCache: appCache ?? defaultCodexAppInventoryCache,
+          appCache: inventory,
           metadataCache,
           failClosedOnTimeout: Boolean(params.scheduledRuntimeAuthority),
           transform: params.scheduledRuntimeAuthority
@@ -219,7 +223,7 @@ export function prepareCodexPluginThreadConfigStartupProvider(prepared: {
                     request,
                     configCwd: params.configCwd,
                     threadId: buildOptions?.threadId,
-                    appInventory: (appCache ?? defaultCodexAppInventoryCache).read({
+                    appInventory: inventory.read({
                       key: resolveCodexPluginThreadAppCacheKey({
                         appCacheKey,
                         threadId: buildOptions?.threadId,
@@ -240,7 +244,7 @@ export function prepareCodexPluginThreadConfigStartupProvider(prepared: {
           ? { ...config, inputFingerprint }
           : config;
       },
-    };
+    } satisfies CodexPluginThreadConfigProvider;
   };
 }
 
