@@ -27,6 +27,8 @@ type TranscriptExportSliceParams<Snapshot> = {
   readHead: (database: ExportDatabase, slicing?: { deferAboveBytes: number }) => Snapshot | "cold";
   batchHead?: Snapshot;
   projectEvent?: (event: TranscriptEvent) => TranscriptEvent;
+  /** Finish the fixed row range after appends and metadata edits. Raw event readers must not set it. */
+  allowAppends?: boolean;
 };
 
 export class SessionTranscriptExportChangedError extends Error {
@@ -38,8 +40,11 @@ export class SessionTranscriptExportChangedError extends Error {
 
 export function openTranscriptExportInSlices<
   Snapshot extends DeferredTranscriptRows & { events: TranscriptEvent[] },
->(params: TranscriptExportSliceParams<Snapshot>, isUnchanged = isSameTranscriptHistory) {
+>(params: TranscriptExportSliceParams<Snapshot>) {
   const { sessionId, transaction, batchHead, projectEvent } = params;
+  const isUnchanged = params.allowAppends
+    ? isSameTranscriptHistory
+    : isSameTranscriptContextVersion;
   const first = transaction((database) => {
     const snapshot =
       batchHead?.deferred &&
@@ -110,7 +115,7 @@ export function readTranscriptExportInSlices<
   if (params.projection === "reset-boundary") {
     return readWhole();
   }
-  const opened = openTranscriptExportInSlices(params, isSameTranscriptContextVersion);
+  const opened = openTranscriptExportInSlices(params);
   if (!opened) {
     return undefined;
   }

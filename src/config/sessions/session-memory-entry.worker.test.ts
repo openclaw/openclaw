@@ -1,5 +1,6 @@
 import { channel } from "node:diagnostics_channel";
 import path from "node:path";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { assert, expect, it } from "vitest";
 import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import { observeSqliteReadSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
@@ -202,16 +203,22 @@ const sliceRows = () =>
 function recordModelPrompt(scope: ReturnType<typeof scopeFor>, eventId: string) {
   const resolved = resolveSqliteTranscriptScope(scope);
   const generation = runOpenClawAgentWriteTransaction((database) => {
-    const row = readTranscriptEventRows(database, scope.sessionId).at(-1)!;
-    const event = JSON.parse(row.eventJson);
-    expect(event.id).toBe(eventId);
-    event.message["__openclaw"] = {
-      ...event.message["__openclaw"],
-      modelPromptProjection: { version: 1, text: "Concurrent question." },
-    };
-    return rewriteSqliteTranscriptEventRowsInTransaction(database, resolved, [
-      { seq: row.seq, event, expectedEventJson: row.eventJson },
-    ]);
+    for (const row of readTranscriptEventRows(database, scope.sessionId)) {
+      const event: unknown = JSON.parse(row.eventJson);
+      if (!isRecord(event) || event.id !== eventId) {
+        continue;
+      }
+      assert(isRecord(event.message) && event.message.role === "user");
+      const text = event.message.content;
+      const message = {
+        ...event.message,
+        __openclaw: { modelPromptProjection: { version: 1, text } },
+      };
+      return rewriteSqliteTranscriptEventRowsInTransaction(database, resolved, [
+        { seq: row.seq, event: { ...event, message }, expectedEventJson: row.eventJson },
+      ]);
+    }
+    return assert.fail(`Missing transcript event ${eventId}`);
   }, toDatabaseOptions(resolved));
   expect(generation).toBeUndefined();
 }
@@ -242,6 +249,31 @@ it("finishes a sliced export while the chat keeps receiving messages", async () 
     expect(after.entry.content).toBe(
       during.entry.content + "\nUser: Concurrent question.".repeat(appends),
     );
+  });
+});
+
+it("resets a raw message export when a read row gets its model prompt", async () => {
+  await withOpenClawTestState({ label: "session-memory-entry-raw" }, async (state) => {
+    const scope = scopeFor(path.join(state.sessionsDir(), "sessions.json"), "raw");
+    replaceSessionEntrySync(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+    replace(scope, sliceRows());
+    let resets = 0;
+    let messages: unknown[] = [];
+    const request = { absPath: scope.sessionKey, options: scope, pages: false, messages: true };
+    await collectSessionMemoryEntries([request], undefined, (_index, update) => {
+      if ("reset" in update) {
+        resets++;
+        messages = [];
+        return;
+      }
+      messages.push(...(update.page.messages ?? []).map(({ message }) => message));
+      if (resets === 0 && messages.length === 1) {
+        recordModelPrompt(scope, "row-0");
+      }
+    });
+    expect(resets).toBe(1);
+    expect(messages).toHaveLength(6);
+    expect(messages[0]).toHaveProperty("__openclaw.modelPromptProjection.version", 1);
   });
 });
 

@@ -120,6 +120,7 @@ async function streamSessionMemoryEntries(
           admission: request.admission,
           options: {
             projectEvent: request.messages ? undefined : projectEvent,
+            allowAppends: !request.messages,
             previous:
               previous?.generation != null && previous.throughSeq !== undefined
                 ? {
