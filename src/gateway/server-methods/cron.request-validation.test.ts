@@ -4,7 +4,6 @@ import { tryResolveAmbientOwnerAgentId } from "../../agents/agent-scope.js";
 import { createParticipationTestAuthority } from "../../agents/participation-ceiling.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { CRON_AGENT_SELECTION_REQUIRED_MESSAGE } from "../../cron/agent-id.js";
 import { cronTestDeps } from "../../cron/service.fixture-builders.test-support.js";
 import { CronService } from "../../cron/service.js";
 import { createNoopLogger } from "../../cron/service.test-harness.js";
@@ -185,7 +184,7 @@ it("tells operators how to select an agent when a new job has no owner", async (
       });
       expect(respond.mock.calls[0]?.[2]).toMatchObject({
         code: "INVALID_REQUEST",
-        message: `invalid cron.add params: ${CRON_AGENT_SELECTION_REQUIRED_MESSAGE}`,
+        message: expect.stringContaining("Choose an agent for it (CLI: --agent <id>)"),
       });
       expect(await cron.list({ includeDisabled: true })).toEqual([]);
     } finally {

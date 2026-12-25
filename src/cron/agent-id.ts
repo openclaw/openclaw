@@ -2,7 +2,7 @@ import { normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.j
 import type { CronAgentScope } from "./types-shared.js";
 
 export const CRON_AGENT_SELECTION_REQUIRED_MESSAGE =
-  "Agent-less cron job has no resolvable owner. Choose an agent for the job (CLI: --agent <id>), or set agents.defaults.systemAgent.agentId.";
+  "Agent-less cron job has no resolvable owner. Pass --agent <id> when creating or editing the job, or set agents.defaults.systemAgent.agentId.";
 
 export class CronAgentSelectionRequiredError extends Error {
   readonly code = "AGENT_SELECTION_REQUIRED";
