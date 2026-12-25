@@ -489,12 +489,12 @@ async function resolveInsertTarget(client: Lark.Client, docToken: string, afterB
   };
 }
 
-function checkTableValues(values: string[][], rows: number, cols: number) {
+function checkTableValues(values: string[][], rows: number, cols: number, id = "requested") {
   if (!values.length || !values[0]?.length) {
     throw new Error("values must be a non-empty 2D array");
   }
   if (values.length > rows || values.some((row) => row.length > cols)) {
-    throw new Error(`values exceed the ${rows}x${cols} table. Supply fewer values.`);
+    throw new Error(`values exceed ${rows}x${cols} for table ${id}. Supply fewer values.`);
   }
 }
 
@@ -591,12 +591,14 @@ async function writeTableCells(
     );
   }
 
-  checkTableValues(values, rows, cols);
+  checkTableValues(values, rows, cols, tableBlockId);
   const targets = values.map((row, r) =>
     row.map((value, c) => {
       const cellId = cellIds[r * cols + c];
       if (!cellId) {
-        throw new Error(`Missing cell ID at row ${r + 1}, column ${c + 1}. Check get_block.`);
+        throw new Error(
+          `Missing cell ID at row ${r + 1}, column ${c + 1}. Use get_block on ${tableBlockId}.`,
+        );
       }
       return { cellId, value };
     }),

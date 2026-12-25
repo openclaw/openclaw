@@ -159,6 +159,33 @@ describe("registered feishu_doc table patches", () => {
     },
   );
 
+  it("identifies a created table with an unavailable second cell so it can be inspected", async () => {
+    const client = createTableCellClient();
+    const create = vi
+      .spyOn(client.docx.documentBlockChildren, "create")
+      .mockResolvedValue({ code: 0, data: { children: [block] } });
+    vi.mocked(client.docx.documentBlock.get).mockResolvedValue({
+      code: 0,
+      data: {
+        block: {
+          block_type: 31,
+          table: { property: { row_size: 1, column_size: 2 }, cells: ["first"] },
+        },
+      },
+    });
+    const result = await resolveTool(client).execute("create", {
+      action: "create_table_with_values",
+      doc_token: "doc_table",
+      row_size: 1,
+      column_size: 2,
+      values: [["A", "B"]],
+    });
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(result.details).toMatchObject({
+      error: expect.stringContaining("get_block on table_reply"),
+    });
+  });
+
   it("preserves existing table cell content when replacement Markdown conversion fails", async () => {
     const client = createTableCellClient();
     vi.spyOn(client.docx.documentBlockChildren, "get").mockResolvedValue({
