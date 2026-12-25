@@ -143,6 +143,11 @@ export function markChannelIngressSourceTurn<T extends object>(
     : ctx;
 }
 
+export function clearChannelIngressSourceTurn(ctx: object): void {
+  const { sourceTurnId: _omitted, ...rest } = readPluginHookRunSource(ctx);
+  setPluginHookRunSource(ctx, rest);
+}
+
 export function carryChannelIngressSourceTurn<T extends object>(target: T, source: object): T {
   return markChannelIngressSourceTurn(target, readRunSourceCarrier(source)?.sourceTurnId);
 }

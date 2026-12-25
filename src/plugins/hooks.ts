@@ -440,10 +440,9 @@ export function createHookRunner(
         const projected = projectContext?.(current, ctx);
         try {
           const invoke = () =>
-            (current.handler as (event: unknown, ctx: unknown) => Promise<void> | void)(
-              event,
-              projectHookTurnTaint(hookName, projected?.context ?? ctx),
-            );
+            (current.handler as (event: unknown, ctx: unknown) => Promise<void> | void)(event, {
+              ...projectHookTurnTaint(hookName, projected?.context ?? ctx),
+            });
           const handlerPromise =
             hookName === "gateway_stop"
               ? Promise.resolve(runPluginCleanup(current.handler, invoke))
@@ -565,7 +564,7 @@ export function createHookRunner(
               selection.invoke(current, () =>
                 (current.handler as (event: unknown, ctx: unknown) => Promise<HookResult<K>>)(
                   handlerEvent,
-                  projectHookTurnTaint(hookName, handlerContext(cacheOnly)),
+                  { ...projectHookTurnTaint(hookName, handlerContext(cacheOnly)) },
                 ),
               );
             outcome = budget
@@ -703,7 +702,7 @@ export function createHookRunner(
               const promise = selection.invoke(current, () =>
                 (current.handler as (event: unknown, ctx: unknown) => Promise<TResult | void>)(
                   event,
-                  handlerContext,
+                  hookName === "before_dispatch" ? { ...handlerContext } : handlerContext,
                 ),
               );
               const outcome = await awaitHook(current, promise);

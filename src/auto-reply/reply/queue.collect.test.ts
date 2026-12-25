@@ -48,6 +48,8 @@ import {
   type QueuedFollowupReplyBatch,
 } from "./queue/types.js";
 import type { ReplyOperationRunState } from "./reply-operation-run-state.js";
+import { markChannelIngressSourceTurn, readPluginHookRunSource } from "./source-turn-id.js";
+
 const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-overflow-session-");
 installQueueRuntimeErrorSilencer();
 
@@ -79,6 +81,25 @@ function enqueuePriorityRun(key: string, settings: QueueSettings) {
 }
 
 describe("followup queue collect routing", () => {
+  it.each([1, 2])("reports a channel source only for a single input (count %i)", async (count) => {
+    const q = createQueueCase();
+    const inputs = ["first", "second"]
+      .slice(0, count)
+      .map((messageId) =>
+        markChannelIngressSourceTurn(createRun({ prompt: messageId, messageId }), messageId),
+      );
+    for (const input of inputs) {
+      q.add(input);
+    }
+    await q.drain();
+    expect(q.calls.map(readPluginHookRunSource)).toEqual([
+      count === 1 ? { sourceTurnId: "first" } : {},
+    ]);
+    expect(inputs.map((input) => readPluginHookRunSource(input).sourceTurnId)).toEqual(
+      ["first", "second"].slice(0, count),
+    );
+  });
+
   it("settles every collected source while publishing content once", async () => {
     const q = createQueueCase();
     const first = vi.fn();

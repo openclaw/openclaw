@@ -83,8 +83,10 @@ has visibility-filtered quoted message data: `replyToId`, `replyToIdFull`,
 
 `before_dispatch` receives the assigned inbound `messageId` in both its event
 and context. For messages that arrive on a messaging channel, its context also
-carries `ctx.sourceTurnId`, the same id later shown to the run's agent and
-tool hooks; see [run source ids](/plugins/hooks#run-source-ids).
+carries `ctx.sourceTurnId` when the platform supplies an id. The agent and
+tool hooks receive that id when the message starts its own run. A collected
+batch has no single message id, and steering does not replace an active run's
+starting id. See [run source ids](/plugins/hooks#run-source-ids).
 
 Inbound claim and message-received events expose `media?:
 PluginHookMediaFact[]` as the standard attachment API. Each fact can carry

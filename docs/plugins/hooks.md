@@ -159,10 +159,11 @@ not receive `event.context.pluginConfig`. In hybrid reload mode, editing
 
 Agent-run hooks of the built-in agent runtime (such as `before_agent_run`,
 `before_prompt_build`, and `llm_input`), `before_tool_call`, and
-`before_dispatch` can also receive a read-only id for what started the run. Use it to tie a run, and each of its tool calls, to the
-exact trigger: for example, to record an approval or audit entry against one
-inbound message, or to make a side effect idempotent across retries of the
-same webhook request. At most one of these is normally set:
+`before_dispatch` can receive an opaque, read-only id for the trigger that
+started a run. Use it to correlate audit entries or recognize retries.
+The id does not grant permission, prove a request is still current, or
+guarantee single use. Keep using the existing authorization, approval,
+and request lifecycle checks. Usually only one field is present.
 
 | Field                    | Set for                                                                                               | Value                                                                        |
 | ------------------------ | ----------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
@@ -174,7 +175,12 @@ The host sets these ids itself; message text, tool arguments, and plugin
 return values cannot set them:
 
 - `sourceTurnId` is minted only at channel ingress, from the platform's own
-  message id. Turns from the internal Gateway channel (for example
+  message id. Each eligible message has its own id at `before_dispatch`.
+  An immediate or individually queued run keeps that id. When `collect`
+  combines multiple messages, the batch has no single `sourceTurnId`.
+  Steering an active run adds input without replacing its starting id.
+  A later tool call can therefore reflect input beyond the original message.
+  Turns from the internal Gateway channel (for example
   `chat.send` from the Control UI) carry a caller-chosen run id instead, so
   they never show a `sourceTurnId`, even when they later run as a channel.
 - `hookIdempotencyKey` is a SHA-256 digest of the request's

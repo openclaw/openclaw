@@ -37,6 +37,7 @@ import {
 import { AgentDatabaseExecutionAdmissionClosedError } from "../../../state/agent-database-admission-error.js";
 import { buildCollectPrompt } from "../../../utils/queue-helpers.js";
 import { bindCommandOwnerAuthority } from "../../command-owner-authority.js";
+import { clearChannelIngressSourceTurn } from "../source-turn-id.js";
 import { attachAmbientOverflowContext, attachPendingGroupHistory } from "./ambient-context.js";
 import { collectRuntimeMetadata, resolveFollowupReplyDeliveryKey } from "./delivery-context.js";
 import { runOutsideAdmittedTurnScopes } from "./drain-admission-scope.js";
@@ -209,6 +210,7 @@ async function executeClaim(
         onSettled: () => settleSources("consumed"),
       },
     };
+    clearChannelIngressSourceTurn(run);
   }
   let adoptionRefused = false;
   let waitForFreshKick = false;

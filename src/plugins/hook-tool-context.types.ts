@@ -19,9 +19,9 @@ export type PluginHookToolContext = {
   sessionKey?: string;
   sessionId?: string;
   runId?: string;
-  sourceTurnId?: string;
-  hookIdempotencyKey?: string;
-  cronOccurrenceId?: string;
+  readonly sourceTurnId?: string;
+  readonly hookIdempotencyKey?: string;
+  readonly cronOccurrenceId?: string;
   abortSignal?: AbortSignal;
   trace?: DiagnosticTraceContext;
   toolName: string;
