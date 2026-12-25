@@ -408,9 +408,12 @@ export async function withExecRequestTurn<T>(
   };
   const stop = () => {
     const reason: unknown = params.abortSignal?.reason;
+    if (isAgentRunResetAbortReason(reason)) {
+      return;
+    }
     if (isAgentRunRestartAbortReason(reason)) {
       cancelExecRequestOwners(owners, reason);
-    } else if (isAgentRunDirectAbortReason(reason) && !isAgentRunResetAbortReason(reason)) {
+    } else if (isAgentRunDirectAbortReason(reason)) {
       cancelExecRequestOwners(owners);
     }
   };
