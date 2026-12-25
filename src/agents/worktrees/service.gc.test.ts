@@ -1189,6 +1189,7 @@ describe("ManagedWorktreeService garbage collection", () => {
   it.each([
     ["moved", "parent"],
     ["previous", "Git marker"],
+    ["alias-first", "Git marker"],
     ["markerless", "Git marker"],
   ])("reports a %s custom retirement without removing it", async (layout, reason) => {
     const worktreeRoot = path.join(root, "custom");
@@ -1204,11 +1205,17 @@ describe("ManagedWorktreeService garbage collection", () => {
         removedAt: now,
       }),
     );
+    const alias = path.join(root, "a-mount");
+    using _ = layout === "alias-first" ? await mountAlias(worktreeRoot, alias) : undefined;
+    const current =
+      layout === "previous"
+        ? path.join(root, "new")
+        : layout === "alias-first"
+          ? alias
+          : worktreeRoot;
     const result = await new ManagedWorktreeService({
       env,
-      getConfig: () => ({
-        worktreeRoot: layout === "previous" ? path.join(root, "new") : worktreeRoot,
-      }),
+      getConfig: () => ({ worktreeRoot: current }),
     }).gc({ retryDeferred: true });
     expect(result.retiredCheckoutPaths).toEqual([retired]);
     expect(result.issues).toContainEqual(
@@ -1220,6 +1227,42 @@ describe("ManagedWorktreeService garbage collection", () => {
     );
     expect(await fs.readFile(path.join(retired, "edits"), "utf8")).toBe("unverified");
   });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "reports readable retirements but defers deletion when a registered path is unreadable",
+    async () => {
+      const worktreeRoot = path.join(root, "custom");
+      const retired = await leaveRetirement(worktreeRoot);
+      const blocked = path.join(root, "old", "0123456789abcdef");
+      await fs.mkdir(blocked, { recursive: true });
+      await insertRegistryWorktree(
+        env,
+        makeWorktreeRecord(repo, "blocked", {
+          path: path.join(blocked, "checkout"),
+          removedAt: now,
+        }),
+      );
+      const ordinary = path.join(stateDir, "worktrees", "other", "ordinary");
+      await fs.mkdir(ordinary, { recursive: true });
+      service = new ManagedWorktreeService({ env, getConfig: () => ({ worktreeRoot }) });
+      await fs.chmod(blocked, 0o000);
+      try {
+        const result = await service.gc({ retryDeferred: true });
+        expect(result).toMatchObject({
+          outcome: "deferred",
+          orphansDeleted: 0,
+          retiredCheckoutPaths: [retired],
+        });
+        expect(result.issues).toContainEqual(
+          expect.objectContaining({ stage: "orphans", id: "blocked", outcome: "deferred" }),
+        );
+        expect(await fs.readdir(ordinary)).toEqual([]);
+      } finally {
+        await fs.chmod(blocked, 0o700);
+      }
+      expect((await service.gc()).orphansDeleted).toBe(1);
+    },
+  );
 
   it.skipIf(process.platform === "win32")(
     "reports but does not remove orphans when the configured root cannot be resolved",

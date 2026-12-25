@@ -97,6 +97,7 @@ export function createOrphanPathProtection(
   ) {
     const next = new Map<string, ManagedWorktreeRecord>();
     const roots = new Set([configuredRoot]);
+    let unreadable: ManagedWorktreeRecord | undefined;
     for (const record of [...records, ...pending]) {
       next.set(record.id, record);
       const previous = observed.get(record.id);
@@ -113,7 +114,8 @@ export function createOrphanPathProtection(
         managedPaths.add(await canonicalPathKey(record.path));
       } catch (error) {
         if (isWorktreePermissionError(error)) {
-          return undefined;
+          unreadable ??= record;
+          continue;
         }
         if (!isMissingPathError(error)) {
           throw error;
@@ -121,7 +123,11 @@ export function createOrphanPathProtection(
       }
     }
     for (const root of roots) {
-      if (!root || worktreePathKey(root) === defaultPath) {
+      if (
+        !root ||
+        worktreePathKey(root) === defaultPath ||
+        (unreadable && root !== configuredRoot)
+      ) {
         continue;
       }
       const canonical = await existingCanonicalPathKey(root);
@@ -130,8 +136,10 @@ export function createOrphanPathProtection(
         storageRoots.add(canonical);
       }
     }
-    observed = next;
-    return next;
+    if (!unreadable) {
+      observed = next;
+    }
+    return { byId: next, unreadable };
   }
 
   async function protects(target: string, customParent?: string): Promise<boolean> {

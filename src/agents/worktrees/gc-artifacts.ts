@@ -34,7 +34,11 @@ import {
 import { readPendingWorktrees } from "./pending-slots.js";
 import { captureWorktreeRegistryReadGuard, readRegistryWorktrees } from "./registry-read.js";
 import { worktreeGcRevision } from "./registry-read.kernel.js";
-import { RetiredCheckoutInUseError, RetiredCheckoutPressureError } from "./removal-errors.js";
+import {
+  isWorktreePermissionError,
+  RetiredCheckoutInUseError,
+  RetiredCheckoutPressureError,
+} from "./removal-errors.js";
 import { deleteRetiredCheckout, isRetiredCheckoutDeletionPending } from "./removal-git.js";
 import {
   isRetiredCheckoutName,
@@ -488,7 +492,7 @@ async function reconcileOrphans(
     inspectionPaths,
     listed,
     complete,
-    reportOnly,
+    reportOnly: unresolvedRoot,
     retryDeferred,
   }: {
     defaultRoot?: string;
@@ -513,20 +517,25 @@ async function reconcileOrphans(
   const protection = createOrphanPathProtection(
     env,
     defaultRoot,
-    reportOnly ? undefined : configuredRoot,
+    unresolvedRoot ? undefined : configuredRoot,
   );
-  const byId = await protection.refresh(records, pendingRecords);
-  if (!byId) {
-    log.info(
-      "Retired checkout deletion batch deleted=0 remaining=unknown skipped=registered path could not be resolved",
-    );
-    return 0;
+  const { byId, unreadable } = await protection.refresh(records, pendingRecords);
+  const reportOnly = unresolvedRoot || unreadable !== undefined;
+  if (unreadable) {
+    if (!progress.result.issues.some((issue) => issue.id === unreadable.id)) {
+      progress.record(
+        "orphans",
+        "deferred",
+        `Cannot resolve registered worktree path ${unreadable.path}; check access before retrying orphan cleanup`,
+        unreadable.id,
+      );
+    }
   }
-  const parents = retirementParents(byId.values(), defaultRoot, listed);
+  const parents = unreadable ? listed : retirementParents(byId.values(), defaultRoot, listed);
   let deleted = 0;
   const remaining = new Map<
     string,
-    { directory: string; reason: string; formerOwner?: string } | undefined
+    { directory: string; reason: string; recordedId?: string } | undefined
   >();
   const recovered = new Set<string>();
   const candidates = new Set<string>();
@@ -535,7 +544,7 @@ async function reconcileOrphans(
   const otherOrphans: Candidate[] = [];
   const skipped = new Map<string, string>();
   const deadlineReached = new Error("Retired checkout sweep time budget reached");
-  let inventoryComplete = complete;
+  let inventoryComplete = complete && !unreadable;
   const assertCurrent = () => {
     guard.signal?.throwIfAborted();
     guard.commitGuard?.();
@@ -563,7 +572,7 @@ async function reconcileOrphans(
       }
       names = await fs.readdir(fingerprintPath, { withFileTypes: true });
     } catch (error) {
-      if (isMissingPathError(error)) {
+      if (isMissingPathError(error) || (unreadable && isWorktreePermissionError(error))) {
         continue;
       }
       progress.error("orphans", error, fingerprintPath);
@@ -639,12 +648,17 @@ async function reconcileOrphans(
       let key = entry.inventoryKey ?? entry.path;
       const skip = (reason: string) => {
         if (remaining.has(key)) {
-          skipped.set(key, reason);
+          const notice = remaining.get(key);
+          skipped.set(key, notice?.recordedId ? notice.reason : reason);
         }
       };
-      const preserve = (reason: string, formerOwner?: string) => {
-        if (remaining.has(key) && (!custom || !remaining.get(key))) {
-          remaining.set(key, { directory: entry.path, reason, formerOwner });
+      const preserve = (reason: string, recordedId?: string) => {
+        const previous = remaining.get(key);
+        if (
+          remaining.has(key) &&
+          (!previous || (!previous.recordedId && (recordedId || !custom)))
+        ) {
+          remaining.set(key, { directory: entry.path, reason, recordedId });
         }
       };
       const forget = () => {
@@ -670,8 +684,9 @@ async function reconcileOrphans(
         }
         continue;
       }
-      const wrongParent =
-        custom && retirement && worktreePathKey(path.dirname(retirement.path)) !== fingerprintPath;
+      const recordedParent =
+        retirement && worktreePathKey(path.dirname(retirement.path)) === fingerprintPath;
+      const wrongParent = custom && retirement && !recordedParent;
       if (wrongParent || ((custom || recordId !== undefined) && !retirement)) {
         skip(wrongParent ? "recorded parent differs" : "missing registry record");
         preserve(
@@ -759,11 +774,11 @@ async function reconcileOrphans(
             current,
             slots.map(({ record }) => record),
           );
-          if (!owners) {
+          if (owners.unreadable) {
             return undefined;
           }
           if (retirement) {
-            const latest = owners.get(retirement.id);
+            const latest = owners.byId.get(retirement.id);
             if (
               !latest ||
               latest.gcProtection !== retirement.gcProtection ||
@@ -794,10 +809,7 @@ async function reconcileOrphans(
             });
             if (reason) {
               protectionReason = reason;
-              preserve(
-                reason,
-                custom && path.dirname(fingerprintPath) !== customRoot ? retirement.id : undefined,
-              );
+              preserve(reason, recordedParent ? retirement.id : undefined);
               return null;
             }
           } else if (await worktreePathExists(path.join(original, ".git"))) {
@@ -868,7 +880,7 @@ async function reconcileOrphans(
         orphanFailures.delete(candidate);
         deleted += 1;
         if (alreadyRetired) {
-          if (retirement) {
+          if (retirement && custom && path.dirname(fingerprintPath) !== customRoot) {
             recovered.add(retirement.id);
           }
           batchDeleted += 1;
@@ -937,7 +949,7 @@ async function reconcileOrphans(
     report();
     for (const preserved of remaining.values()) {
       if (preserved) {
-        if (!preserved.formerOwner || !recovered.has(preserved.formerOwner)) {
+        if (!preserved.recordedId || !recovered.has(preserved.recordedId)) {
           inspectionPaths.add(preserved.directory);
         }
         progress.record("orphans", "deferred", preserved.reason, preserved.directory);
@@ -945,7 +957,7 @@ async function reconcileOrphans(
     }
   }
   for (const candidate of orphanFailures.keys()) {
-    if (complete && !candidates.has(candidate)) {
+    if (complete && !unreadable && !candidates.has(candidate)) {
       orphanFailures.delete(candidate);
     }
   }
