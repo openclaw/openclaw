@@ -152,11 +152,39 @@ it("leaves out withdrawn, superseded, evidence-less and edited records at once",
     outside.raw!.replace("Edited outside Knowledge", "New outside title"),
   );
   const edits = await newChat(f);
-  expect(edits).toContain(RECENT);
-  expect(edits).not.toContain("outside title");
+  expect(edits).toContain(FULL);
+  expect(edits).toContain("New outside title");
   expect(edits).not.toContain("Edited outside Knowledge");
-  await f.current(replacement.id);
-  expect(await newChat(f)).toContain("New outside title");
+});
+
+it("remembers a withdrawal made in the page file after the file is restored", async () => {
+  const f = await memoryFixture(tempDirs);
+  await f.save("Healthy page");
+  const saved = await f.current((await f.save("Harbour plan")).id, { view: "raw" });
+  await search(f);
+  const file = path.join(f.root, "private", saved.path);
+  const withdrawn = saved.raw!.replace(/^("?lifecycle"?:\s*"?)active/mu, "$1withdrawn");
+  expect(withdrawn).not.toBe(saved.raw);
+  await writeFile(file, withdrawn);
+  expect(await newChat(f)).not.toContain("Harbour plan");
+  await writeFile(file, saved.raw!);
+  const index = await newChat(f);
+  expect(index).toContain("Healthy page");
+  expect(index).not.toContain("Harbour plan");
+});
+
+it("lists a claim again once its evidence is restored", async () => {
+  const f = await memoryFixture(tempDirs);
+  await f.save("Healthy page");
+  const saved = await claim(f, "The harbour opens in May.");
+  const { metadata } = await f.current(saved.id, { metadataView: "full" });
+  const evidence = path.join(f.root, "private", metadata!.evidence![0]!.path);
+  const original = await readFile(evidence);
+  await writeFile(evidence, "changed evidence");
+  await search(f);
+  expect(await newChat(f)).not.toContain("The harbour opens in May.");
+  await writeFile(evidence, original);
+  expect(await newChat(f)).toContain("The harbour opens in May.");
 });
 
 it("lists a page copied outside Knowledge only until the next scan, while lookup rejects it", async () => {
@@ -304,7 +332,7 @@ it("leaves out a claim whose source page is gone", async () => {
   expect(await newChat(f)).toContain("The harbour opens in May.");
   await rm(path.join(f.root, "private", source.path));
   const index = await newChat(f);
-  expect(index).toContain(RECENT);
+  expect(index).toContain(FULL);
   expect(index).toContain("Healthy page");
   expect(index).not.toContain("The harbour opens in May.");
 });
@@ -473,7 +501,7 @@ it("takes a page's type from its folder when the page names none", async () => {
   );
   await search(f);
   const index = await newChat(f);
-  expect(index).toContain(RECENT);
+  expect(index).toContain(FULL);
   expect(index).toContain("- person: Alex Rivera");
 });
 

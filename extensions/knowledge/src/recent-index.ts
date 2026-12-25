@@ -1,4 +1,4 @@
-import { lstatSync, readdirSync, readFileSync } from "node:fs";
+import { lstatSync } from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { tableExists } from "openclaw/plugin-sdk/sqlite-worker-runtime";
@@ -8,8 +8,6 @@ import { EXTERNAL_OBSERVATION } from "./git-history.js";
 import { EXCLUDED_PAGE_TYPES, renderRecentIndex } from "./memory-index.js";
 import { MAX_MERGE_HOPS, referenceIds } from "./merge.js";
 import type { LoadedRecord, Scope } from "./model.js";
-import { inferType, parseOntology, resolveOntology } from "./ontology.js";
-import { ontologyRoot } from "./plugin-files.js";
 import type { PublicationFiles } from "./publication-files.js";
 import { parseRecord } from "./record-parse.js";
 import { digest } from "./scan-primitives.js";
@@ -29,33 +27,6 @@ class ScanRequired extends Error {}
 
 type Entry = { record: LoadedRecord; label: LoadedRecord };
 
-function loadOntology(files: PublicationFiles, scope: string) {
-  const name = "knowledge-default.yaml";
-  const sources = [
-    parseOntology(`bundled:${name}`, readFileSync(path.join(ontologyRoot(), name), "utf8"), []),
-  ];
-  const add = (file: string) => {
-    const raw = files.read(`${scope}/${file}`);
-    if (raw !== null) {
-      sources.push(parseOntology(file, raw, []));
-    }
-  };
-  add("ontology.yaml");
-  const directory = files.guard(`${scope}/ontologies`);
-  const extra = lstatSync(directory, { throwIfNoEntry: false })
-    ? readdirSync(directory, { withFileTypes: true })
-    : [];
-  for (const entry of extra) {
-    if (!entry.isFile()) {
-      throw new ScanRequired();
-    }
-    if (/\.ya?ml$/.test(entry.name)) {
-      add(`ontologies/${entry.name}`);
-    }
-  }
-  return resolveOntology(sources, []);
-}
-
 class RecentRecords {
   private readonly loaded = new Map<string, LoadedRecord | undefined>();
   private readonly present = new Map<string, LoadedRecord | undefined>();
@@ -65,7 +36,6 @@ class RecentRecords {
   private readonly observed;
   private readonly admitted;
   private readonly published;
-  private ontology?: ReturnType<typeof resolveOntology>;
   private evidenceBytes = 0;
   constructor(
     db: DatabaseSync,
@@ -101,8 +71,7 @@ class RecentRecords {
         readSourceDescriptor(this.scopedRoot, descriptor),
       );
       if (record?.kind === "page" && !record.metadata.type) {
-        this.ontology ??= loadOntology(this.files, scopeKey(this.scope));
-        record.type = inferType(this.ontology, file) ?? "";
+        throw new ScanRequired();
       }
       return record;
     } catch (error) {
@@ -148,10 +117,10 @@ class RecentRecords {
     }
     const scope = scopeKey(this.scope);
     const row = this.observed.get(scope, id);
-    const record =
-      row && this.isUnchanged(`${scope}/${String(row.path)}`, String(row.raw))
-        ? this.parse(String(row.path), String(row.raw))
-        : undefined;
+    if (row && !this.isUnchanged(`${scope}/${String(row.path)}`, String(row.raw))) {
+      throw new ScanRequired();
+    }
+    const record = row && this.parse(String(row.path), String(row.raw));
     this.present.set(id, record);
     return record;
   }
@@ -177,8 +146,8 @@ class RecentRecords {
     if (row.proven || record.lifecycle === "merged") {
       return record;
     }
-    const { valid_from: validFrom } = record.metadata;
-    if (validFrom && Date.parse(validFrom) > Date.parse(this.indexedAt) && usable(record)) {
+    // The last search left out a record that looks valid now. Only a scan can tell why.
+    if (usable(record)) {
       throw new ScanRequired();
     }
     return undefined;
