@@ -326,6 +326,7 @@ openclaw channels capabilities --channel discord --target channel:123
 
 Notes:
 
+- Disabled or unconfigured accounts show status, not a live check.
 - `--channel` is optional; omit it to list every channel (including plugin-provided channels).
 - `--account` is only valid with `--channel`.
 - Each account check and diagnostics step has its own timeout. A stalled step is reported in both text and JSON output, and the command continues with the remaining accounts.
