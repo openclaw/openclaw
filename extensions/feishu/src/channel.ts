@@ -402,7 +402,7 @@ function buildFeishuSendReplyAnchor(
       ? undefined
       : ctx.reply.replyToId
     : readFirstString(ctx.params, ["replyTo", "reply_to"]);
-  if (ctx.action !== "send" || parseFeishuCommentTarget(target)) {
+  if (parseFeishuCommentTarget(target)) {
     return resolveFeishuReplyMode({ replyToId, threadId });
   }
   const nativeReplyToId = normalizeFeishuNativeMessageId(replyToId);

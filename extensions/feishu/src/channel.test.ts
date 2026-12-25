@@ -421,6 +421,12 @@ describe("Feishu stickers", () => {
       replyToMessageId: "om_inbound",
       replyInThread: true,
     },
+    {
+      name: "inherited thread with a synthetic reply ID",
+      params: { fileId: "file_sticker", replyTo: "855a9b56-ced7-4627-b9ca-454c30a91f9d" },
+      replyToMessageId: "om_inbound",
+      replyInThread: true,
+    },
   ])(
     "dispatches stickers: $name",
     async ({ accountId = "work", lookup, params, replyToMessageId, replyInThread }) => {
