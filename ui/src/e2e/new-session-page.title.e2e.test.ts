@@ -24,7 +24,11 @@ suite.define(() => {
       const message = page.locator(".new-session-page__message");
       const opening = "review the release checklist ".repeat(40);
       await message.fill(opening);
-      await page.clock.runFor(1_000);
+      await page.clock.runFor(600);
+      await message.fill(`${opening} and the mobile app`);
+      await page.clock.runFor(400);
+      expect(await gateway.getRequests(titleMethod)).toHaveLength(0);
+      await page.clock.runFor(600);
       const prepared = await gateway.waitForRequest(titleMethod);
       expect(prepared.params).toMatchObject({ message: opening.slice(0, 1_000) });
       await message.fill(`${opening} and the desktop app`);

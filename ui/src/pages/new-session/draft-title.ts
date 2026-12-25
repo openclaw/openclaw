@@ -39,6 +39,7 @@ export function createNewSessionTitle(
   },
 ) {
   let current: DraftTitleInput | null = null;
+  let lastObserved: DraftTitleInput | null = null;
   let title: string | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let active = false;
@@ -69,6 +70,8 @@ export function createNewSessionTitle(
   };
 
   function sync(input: DraftTitleInput | null) {
+    const messageChanged = lastObserved?.message !== input?.message;
+    lastObserved = input;
     const next =
       input &&
       input.message.length >= 12 &&
@@ -77,6 +80,11 @@ export function createNewSessionTitle(
         ? input
         : null;
     if (sameDraft(current, next)) {
+      if (pending && messageChanged) {
+        clearTimeout(timer);
+        readyAt = Date.now() + 1_000;
+        schedule();
+      }
       return;
     }
     clearTimeout(timer);

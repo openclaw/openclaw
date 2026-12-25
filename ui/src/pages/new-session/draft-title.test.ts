@@ -84,6 +84,34 @@ it("retains a prepared title when edits only change text beyond the request cap"
   expect(titles.takePreparedTitle()).toBe("Prepared");
 });
 
+it("waits a full idle second after tail edits before sending the first request", async () => {
+  const { edit, prepare } = fixture();
+  const opening = "review the release checklist ".repeat(40);
+  edit(opening);
+  await vi.advanceTimersByTimeAsync(600);
+  edit(`${opening} and the desktop app`);
+  await vi.advanceTimersByTimeAsync(400);
+  expect(prepare).not.toHaveBeenCalled();
+  edit(opening);
+  await vi.advanceTimersByTimeAsync(999);
+  expect(prepare).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(prepare).toHaveBeenCalledOnce();
+});
+
+it("does not send a pending long draft after switching to incognito", async () => {
+  const { edit, flow, prepare, synchronizeTitles } = fixture();
+  const opening = "review the release checklist ".repeat(40);
+  edit(opening);
+  await vi.advanceTimersByTimeAsync(600);
+  edit(`${opening} and the desktop app`);
+  await vi.advanceTimersByTimeAsync(400);
+  flow.setVisibility("incognito");
+  synchronizeTitles();
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(prepare).not.toHaveBeenCalled();
+});
+
 it("keeps an in-flight title when edits do not alter the capped request", async () => {
   const { edit, prepare, titles, finish } = fixture(true);
   const opening = "review the release checklist ".repeat(40);
