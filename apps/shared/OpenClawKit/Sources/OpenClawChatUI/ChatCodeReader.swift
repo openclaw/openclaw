@@ -38,6 +38,7 @@ struct ChatCodeReaderText: @unchecked Sendable {
     static let tabWidth = 4
     private static let continuationIndent = 2
     private static let maxIndent = 16
+    static let maxHeadIndent: CGFloat = 150
 
     let value: NSAttributedString
     let hasMarks: Bool
@@ -129,7 +130,7 @@ struct ChatCodeReaderText: @unchecked Sendable {
 
     private static func style(indent: Int, continues: Bool, column: CGFloat, font: UIFont) -> NSParagraphStyle {
         let style = NSMutableParagraphStyle()
-        style.headIndent = CGFloat(indent + self.continuationIndent) * column
+        style.headIndent = min(CGFloat(indent + self.continuationIndent) * column, self.maxHeadIndent)
         style.firstLineHeadIndent = continues ? style.headIndent : 0
         style.defaultTabInterval = CGFloat(self.tabWidth) * column
         style.tabStops = []

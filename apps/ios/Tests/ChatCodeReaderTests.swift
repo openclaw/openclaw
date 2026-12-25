@@ -29,6 +29,13 @@ struct ChatCodeReaderTests {
         #expect(abs(inner.headIndent - 3 * outer.headIndent) < 0.01)
     }
 
+    @Test func `wrapped lines keep room to read at large text sizes`() throws {
+        let large = UIFont.monospacedSystemFont(ofSize: 40, weight: .regular)
+        let text = ChatCodeReaderText(code: String(repeating: " ", count: 16) + "b\n", language: nil, font: large).value
+        let style = try #require(text.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
+        #expect(style.headIndent == ChatCodeReaderText.maxHeadIndent)
+    }
+
     @Test func `a minified file is laid out in short paragraphs`() {
         let code = String(repeating: #"{"id":1,"name":"photo"},"#, count: 5000)
         let text = ChatCodeReaderText(code: code, language: "json", font: self.font).value.string
