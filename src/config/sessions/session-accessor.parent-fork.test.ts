@@ -29,7 +29,10 @@ import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-wr
 import { isIndexedSessionEntry } from "./session-entry-codec.js";
 import * as storeTargetRuntime from "./session-store-target-runtime.js";
 import { messageEvent as createMessageEvent } from "./transcript-message.test-support.js";
-import { resolveSessionTranscriptActiveLeafEntryId } from "./transcript-tree.js";
+import {
+  scanSessionTranscriptTree,
+  selectSessionTranscriptTreePathNodes,
+} from "./transcript-tree.js";
 import { SESSION_TOTAL_TOKENS_VERSION } from "./types.js";
 
 const forkableClaudeCliBackend = {
@@ -645,11 +648,14 @@ async function prepareContext(
     ...(forkFrom ? { forkFrom } : {}),
   });
   assert(fork.status === "prepared");
+  const tree = scanSessionTranscriptTree(fork.events);
+  const path = selectSessionTranscriptTreePathNodes(tree, tree.leafId);
   return {
     header: fork.events[0],
-    leaf: resolveSessionTranscriptActiveLeafEntryId(fork.events),
+    leaf: tree.leafId,
+    path: path.map((node) => node.id),
     ids: fork.events.slice(1).map((entry) => (entry as { id: string }).id),
-    context: buildSessionContext(fork.events.filter(isIndexedSessionEntry)),
+    context: buildSessionContext(path.map((node) => node.entry).filter(isIndexedSessionEntry)),
   };
 }
 
@@ -809,7 +815,6 @@ it.each([undefined, "last-completed"] as const)(
     const sessionId = "parent-imported";
     const [question, answer] = turn("imported");
     const [nextQuestion, nextAnswer] = turn("next");
-    const [busyQuestion, busyCall] = turn("busy", "toolUse");
     const rows: Record<string, unknown>[] = [
       messageEvent("first", null, "user", "first question"),
       { ...answer, parentId: "imported-user", appendMode: "side" },
@@ -820,24 +825,24 @@ it.each([undefined, "last-completed"] as const)(
       { ...compaction("cut", "imported-user"), parentId: "imported-reply" },
       { ...nextQuestion, parentId: "cut" },
       { ...nextAnswer, parentId: "next-user" },
-      { ...busyQuestion, parentId: "next-reply" },
-      { ...busyCall, parentId: "busy-user" },
+      messageEvent("busy-user", "next-reply", "user", "busy question"),
     ];
-    await seedParentTranscript(storePath, sessionId, [
-      header(sessionId, root),
-      ...rows.map((row) => ({ timestamp: "2026-06-15T00:00:01.000Z", ...row })),
-    ]);
+    for (const row of rows) {
+      row.timestamp ??= "2026-06-15T00:00:01.000Z";
+    }
+    await seedParentTranscript(storePath, sessionId, [header(sessionId, root), ...rows]);
     const side = await prepareContext(storePath, sessionId, true, forkFrom);
     const full = await prepareContext(storePath, sessionId, false, forkFrom);
-    expect(side.ids.slice(0, 6)).toEqual([
+    expect(side.path).toEqual([
       "first",
       "imported-user",
       "imported-reply",
       "cut",
       "next-user",
       "next-reply",
+      ...(forkFrom ? [] : ["busy-user"]),
     ]);
-    expect([side.ids, side.leaf]).toEqual([full.ids, full.leaf]);
+    expect(side.path).toEqual(full.path);
     expect(side.context).toEqual(full.context);
   },
 );
