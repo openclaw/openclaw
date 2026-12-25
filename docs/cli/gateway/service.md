@@ -34,6 +34,8 @@ before stopping or removal. Unrelated or unverifiable jobs remain unchanged. Bun
 working-directory dotenv installation selectors must be pinned in the service
 environment, or automatic dotenv loading disabled.
 
+`gateway install --port` also saves a new port as `gateway.port`, so other commands find the Gateway. `OPENCLAW_GATEWAY_PORT` still takes precedence.
+
 On Windows, if you use `gateway install --force --port` to move a Scheduled Task Gateway
 to a port already in use, the install returns an error and leaves the existing Gateway running.
 
