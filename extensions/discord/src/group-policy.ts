@@ -14,6 +14,7 @@ import {
   findDiscordGuildPolicyKey,
   getDiscordChannelPolicyBinding,
 } from "./channel-policy-state.js";
+import { discordChannelInfoCacheState } from "./monitor/message-channel-info-state.js";
 
 function resolveDiscordGuildKey(
   guilds: DiscordConfig["guilds"],
@@ -87,7 +88,12 @@ function resolveDiscordPolicyScope(params: ChannelGroupContext): {
   // A thread's own entry wins, then its parent channel's, then an unresolved name key.
   let channelKey = findIdKey(params.groupId) ?? findIdKey(params.groupParentId);
   if (channelKey === undefined) {
-    const nameKey = resolveDiscordChannelNameKey(channels, params.groupChannel);
+    // Members choose a thread's title, so a thread matches name keys by its parent's name, as
+    // ingress does. The last name Discord reported stays usable after its cache entry expires.
+    const parentName = params.groupParentId
+      ? discordChannelInfoCacheState.entries.get(params.groupParentId)?.value?.name
+      : undefined;
+    const nameKey = resolveDiscordChannelNameKey(channels, parentName ?? params.groupChannel);
     channelKey =
       nameKey !== undefined &&
       getDiscordChannelPolicyBinding(params.accountId, guildKey, nameKey) === undefined

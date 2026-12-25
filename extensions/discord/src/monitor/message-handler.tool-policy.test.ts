@@ -113,6 +113,61 @@ it.each([
   });
 });
 
+// A background completion resolves the thread from its recorded facts, without the snapshot.
+it("applies an unresolved parent name entry to a thread's later turns", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const channels = {
+      general: { tools: { deny: ["exec"] } },
+      // Named like the thread's title, which any member can choose.
+      focus: { tools: { allow: ["exec"] } },
+    };
+    const cfg: OpenClawConfig = {
+      session: { store: state.path("sessions.json") },
+      channels: { discord: { guilds: { "145": { requireMention: false, channels } } } },
+    };
+    const message = createDiscordMessage({
+      id: "1002",
+      channelId: "357",
+      content: "Please run this.",
+      author: { id: "111", username: "member", bot: false },
+    });
+    const preflight = await preflightDiscordMessage({
+      ...createDiscordPreflightArgs({
+        cfg,
+        discordConfig: cfg.channels?.discord,
+        client: createThreadClient({ threadId: "357", parentId: "246" }),
+        data: createGuildEvent({
+          channelId: "357",
+          guildId: "145",
+          author: message.author,
+          message,
+        }),
+      }),
+      guildEntries: cfg.channels?.discord?.guilds,
+      groupPolicy: "allowlist",
+    });
+    expect(preflight).not.toBeNull();
+    const result = await buildDiscordMessageProcessContext({
+      ctx: preflight!,
+      text: preflight!.messageText,
+      mediaList: [],
+    });
+    const payload = result!.ctxPayload;
+    expect(payload).toMatchObject({ ThreadParentId: "246", GroupChannel: "#focus" });
+    expect(
+      resolveDiscordGroupToolPolicy({
+        cfg,
+        accountId: payload.AccountId,
+        groupId: "357",
+        groupParentId: payload.ThreadParentId,
+        groupChannel: payload.GroupChannel,
+        groupSpace: payload.GroupSpace,
+        senderId: payload.SenderId,
+      }),
+    ).toEqual({ deny: ["exec"] });
+  });
+});
+
 type ThreadOpenerCase = {
   name: string;
   arrival: Record<string, DiscordGuildChannelConfig>;

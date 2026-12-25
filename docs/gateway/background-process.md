@@ -70,7 +70,7 @@ When a background command exits, OpenClaw continues the conversation that starte
 - Isolated cron runs are woken only while the run is active. Jobs with `delivery.mode: "none"` are never woken.
 - Subagents and isolated cron runs end with their final reply. They must call `sessions_yield` to wait for a command.
 - A hidden subagent's final reply also stops its commands. If it already yielded for a command that is still running, a plain reply keeps the task open instead. The command's exit wakes it, and its parent receives that reply together with the final one. Services never keep a task open.
-- The turn runs with the permissions of the person who started the command, checked again at that time. If they lost access, the completion is shown as not run. It also applies that sender's current `toolsBySender` entry and the current tool policy of the DM or group they wrote in, so a policy change made before the completion runs takes effect.
+- The turn runs with the permissions of the person who started the command, checked again at that time. If they lost access, the completion is shown as not run. It also applies that sender's current `toolsBySender` entry and the current tool policy of the DM or group they wrote in, as the Gateway has them applied when the turn starts. A config change that is still waiting to be applied does not affect it.
 
 To wait for a condition, run one background command that loops until it holds and exits non-zero on failure. Use [cron](/automation/cron-jobs) for reminders and recurring work.
 
