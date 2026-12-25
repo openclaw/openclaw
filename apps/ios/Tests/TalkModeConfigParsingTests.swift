@@ -813,6 +813,33 @@ struct TalkModeManagerTests {
         #expect(manager.isListening)
     }
 
+    @Test func `Talk that connects during an audio interruption waits for it to end`() {
+        let manager = TalkModeManager(allowSimulatorCapture: true)
+        manager._test_handleRealtimeRelayStatus("Waiting for realtime…")
+
+        manager.handleRealtimeRelayInterruption(true)
+        manager._test_handleRealtimeRelayStatus("Listening (Realtime)", interrupted: true)
+        manager.handleRealtimeRelayStarted(interrupted: true)
+        #expect(manager.phase == .connecting)
+        #expect(!manager.isListening)
+
+        manager.handleRealtimeRelayInterruption(false)
+        #expect(manager.phase == .listening)
+        #expect(manager.isListening)
+    }
+
+    @Test func `relay that closes after becoming ready during an audio interruption restarts`() {
+        let manager = TalkModeManager(allowSimulatorCapture: true)
+        defer { manager.stop() }
+        manager._test_prepareEnabledRealtimeSessionForClose()
+
+        manager.handleRealtimeRelayInterruption(true)
+        manager._test_handleRealtimeRelayStatus("Listening (Realtime)", interrupted: true)
+        manager._test_handleRealtimeRelayTermination()
+
+        #expect(manager._test_rapidRealtimeRestartCount() == 1)
+    }
+
     @Test func `reply playback state survives an audio interruption`() {
         let manager = TalkModeManager(allowSimulatorCapture: true)
         manager._test_handleRealtimeRelayStatus("Thinking…")

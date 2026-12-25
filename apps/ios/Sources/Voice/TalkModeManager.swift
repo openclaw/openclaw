@@ -409,8 +409,13 @@ final class TalkModeManager {
     private var realtimeRelaySession: RealtimeTalkRelaySession?
     private var realtimeRelayStartGeneration: UInt64?
     private var realtimeRelayGeneration: UInt64 = 0
+    private weak var realtimeRelayCapture: IOSRealtimeTalkAudioCapture?
     private var realtimeRelayStatus = ""
     private var isRealtimeRelaySpeaking = false
+    private var isRealtimeRelayInterrupted: Bool {
+        self.realtimeRelayCapture?.isInterrupted == true
+    }
+
     private var prefetchedRealtimeSession: TalkRealtimeClientSession?
     private var realtimePrefetchTask: Task<Void, Never>?
     private var realtimeSessionIdentity: TalkModeGatewayConfigState.RealtimeSessionIdentity?
@@ -2757,7 +2762,7 @@ final class TalkModeManager {
             guard self.realtimeRelaySession === relaySession, self.isCurrentStartAttempt(attemptID) else {
                 return .ignored
             }
-            self.markRealtimeSessionReady()
+            self.handleRealtimeRelayStarted(interrupted: self.isRealtimeRelayInterrupted)
             self.realtimeRelayStartIssue = nil
             GatewayDiagnostics.log("talk realtime relay started")
             return .started
@@ -2796,10 +2801,11 @@ final class TalkModeManager {
         GatewayDiagnostics.log("talk realtime audio: voiceProcessing=\(voiceProcessing)")
         let audioCapture = IOSRealtimeTalkAudioCapture(voiceProcessing: voiceProcessing)
         audioCapture.activateAudioSession = { [weak self] in try self?.configureOwnedRealtimeAudioSession() }
+        self.realtimeRelayCapture = audioCapture
         self.isRealtimeRelaySpeaking = false
-        audioCapture.onInterruptionChanged = { [weak self, weak audioCapture] in
-            guard let self, let audioCapture, self.realtimeRelayGeneration == relayGeneration else { return }
-            self.handleRealtimeRelayInterruption(audioCapture.isInterrupted)
+        audioCapture.onInterruptionChanged = { [weak self] in
+            guard let self, self.realtimeRelayGeneration == relayGeneration else { return }
+            self.handleRealtimeRelayInterruption(self.isRealtimeRelayInterrupted)
         }
         let pcmPlayer: RealtimePCMStreamingAudioPlayer
         if voiceProcessing {
@@ -2819,9 +2825,9 @@ final class TalkModeManager {
                 voiceChangeId: voiceChange?.changeid),
             audioCapture: audioCapture,
             pcmPlayer: pcmPlayer,
-            onStatus: { [weak self, weak audioCapture] status in
+            onStatus: { [weak self] status in
                 guard let self, self.realtimeRelayGeneration == relayGeneration else { return }
-                self.handleRealtimeRelayStatus(status, interrupted: audioCapture?.isInterrupted == true)
+                self.handleRealtimeRelayStatus(status, interrupted: self.isRealtimeRelayInterrupted)
             },
             onIssue: { [weak self] relayIssue in
                 guard let self, self.realtimeRelayGeneration == relayGeneration else { return }
@@ -2833,9 +2839,9 @@ final class TalkModeManager {
                 guard let self, self.realtimeRelayGeneration == relayGeneration else { return }
                 self.handleRealtimeRelayTermination(termination)
             },
-            onSpeakingChanged: { [weak self, weak audioCapture] speaking in
+            onSpeakingChanged: { [weak self] speaking in
                 guard let self, self.realtimeRelayGeneration == relayGeneration else { return }
-                self.handleRealtimeRelaySpeaking(speaking, interrupted: audioCapture?.isInterrupted == true)
+                self.handleRealtimeRelaySpeaking(speaking, interrupted: self.isRealtimeRelayInterrupted)
             },
             onInputLevel: { [weak self] level in
                 guard let self,
@@ -4340,12 +4346,21 @@ extension TalkModeManager {
         return presentation.phase
     }
 
-    private func handleRealtimeRelayStatus(_ status: String, interrupted: Bool = false) {
+    private func handleRealtimeRelayStatus(_ status: String, interrupted: Bool) {
         self.realtimeRelayStatus = status
         guard self.captureMode != .pushToTalk else { return }
-        _ = self.updateRealtimeStatus(
-            interrupted ? "Reconnecting" : status,
-            readyStatus: "Listening (Realtime)")
+        let readyStatus = "Listening (Realtime)"
+        if interrupted, status == readyStatus {
+            self.markRealtimeSessionReady()
+        }
+        _ = self.updateRealtimeStatus(interrupted ? "Reconnecting" : status, readyStatus: readyStatus)
+    }
+
+    func handleRealtimeRelayStarted(interrupted: Bool) {
+        self.markRealtimeSessionReady()
+        if interrupted {
+            self.handleRealtimeRelayInterruption(true)
+        }
     }
 
     func handleRealtimeRelaySpeaking(_ speaking: Bool, interrupted: Bool) {
@@ -5116,7 +5131,7 @@ extension TalkModeManager {
         self.captureMode = .pushToTalk
         self.isListening = false
         self.setStatus(String(localized: "Listening (PTT)"), phase: .listening)
-        self.handleRealtimeRelayStatus("Listening (Realtime)")
+        self.handleRealtimeRelayStatus("Listening (Realtime)", interrupted: false)
         return self.captureMode == .pushToTalk &&
             !self.isListening &&
             self.phase == .listening
