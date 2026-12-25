@@ -1,6 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
-import { writeAcpSessionMetaForMigration } from "../../acp/runtime/session-meta.js";
+import { seedCanonicalAcpSessionMeta } from "../../acp/runtime/session-meta-fixture.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
   appendTranscriptMessageSync,
@@ -106,8 +106,10 @@ async function withInventory(
         replaceSessionEntrySync(scope, entry);
       }
       if (acp) {
-        writeAcpSessionMetaForMigration({
+        seedCanonicalAcpSessionMeta({
+          agentId: scope.agentId,
           sessionKey: scope.sessionKey,
+          sessionId: scope.sessionId,
           meta: {
             backend: "fixture",
             agent: scope.agentId,
@@ -185,6 +187,19 @@ async function withInventory(
           );
         },
       });
+      for (const [index, definition] of definitions.entries()) {
+        if (definition.acp) {
+          const { agentId, sessionKey } = scopes[index]!;
+          expect(
+            projection.describe({ agentId, key: sessionKey })?.materialized.source
+              .thinkingProjection.acpMeta,
+          ).toMatchObject({
+            agent: agentId,
+            backend: "fixture",
+            runtimeSessionName: "historical",
+          });
+        }
+      }
       expect(persisted()).toEqual(before);
     } finally {
       reads.mockRestore();
