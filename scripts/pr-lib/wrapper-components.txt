@@ -2859,6 +2859,7 @@ packages/ai/src/utils/oauth/openai-chatgpt-jwt.ts
 packages/ai/src/utils/overflow.ts
 packages/ai/src/utils/prompt-cache-stability.ts
 packages/ai/src/utils/provider-error.ts
+packages/ai/src/utils/provider-failure.ts
 packages/ai/src/utils/reasoning-tag-text-partitioner.ts
 packages/ai/src/utils/retryable-network-errors.ts
 packages/ai/src/utils/sanitize-unicode.ts

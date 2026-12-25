@@ -671,6 +671,19 @@ describe("handleEmbeddedAssistantFailure", () => {
     });
   });
 
+  it.each([{ errorCode: "server_error" }, { errorType: "overloaded_error" }])(
+    "preserves normal failover for a transient assistant offer (%j)",
+    async (labels) => {
+      const input = makeAssistantFailureInput({
+        errorMessage: "400 Unsupported reasoning_effort. Supported values are: low.",
+        ...labels,
+      });
+      await expect(handleEmbeddedAssistantFailure(input)).rejects.toMatchObject({
+        name: "FailoverError",
+      });
+    },
+  );
+
   it("uses the prepared OpenAI owner for structured Responses failures", async () => {
     const fixture = makeExhaustedCredentialFailureInput();
     const assistant = buildEmbeddedRunnerAssistant({
