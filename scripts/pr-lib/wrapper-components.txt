@@ -2933,6 +2933,7 @@ src/agents/bash-tools.exec-output.ts
 src/agents/bash-tools.process-actions.ts
 src/agents/embedded-agent-helpers/image-errors.ts
 src/agents/embedded-agent-helpers/sanitize-user-facing-text.ts
+src/agents/embedded-agent-helpers/thinking-rejection.ts
 src/agents/embedded-agent-helpers/user-facing-text.ts
 src/agents/embedded-agent-runner/cache-ttl-checkpoint.ts
 src/agents/exec-approval-result.ts
