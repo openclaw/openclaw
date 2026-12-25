@@ -104,6 +104,20 @@ it.each([
     retarget: true,
     workerMain: "read-only",
   },
+  {
+    target: "session:daily",
+    mode: "read-only",
+    expected: "read-only",
+    global: true,
+    qualifiedMode: "workspace",
+  },
+  {
+    target: "session:daily",
+    mode: "workspace",
+    expected: "workspace",
+    global: true,
+    qualifiedMode: "read-only",
+  },
   { target: "current", mode: "read-only", expected: "read-only" },
   { target: "isolated", mode: "workspace", expected: undefined },
   { target: "isolated", mode: undefined, expected: undefined },
@@ -256,6 +270,17 @@ it.each([
       await params.onAgentEvent?.({ stream: "lifecycle", data: { phase: "start" } });
       return { payloads: [{ text: "done" }], meta: { agentMeta: {} } };
     });
+    if ("qualifiedMode" in scenario) {
+      config.session = { ...config.session, scope: "per-sender" };
+      replaceSessionEntrySync(
+        { agentId: "main", sessionKey: "agent:main:global" },
+        {
+          sessionId: "qualified-global",
+          updatedAt: Date.now(),
+          permissionMode: scenario.qualifiedMode,
+        },
+      );
+    }
     const execution = createAuthorityCronService(config, runCronIsolatedAgentTurn);
     await execution.start();
     try {
