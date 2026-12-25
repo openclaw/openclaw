@@ -246,6 +246,12 @@ function appendCronFailureAlertDetails(
   return text;
 }
 
+function redactWebhookAccounts(text: string): string {
+  return text
+    .replace(/`openclaw models auth order set [^`\r\n]*`/gu, "`openclaw models auth order set`")
+    .replace(/\b[a-z][a-z0-9-]*:(?:[a-z0-9_-]|\\_)+/giu, "your account");
+}
+
 function cronErrorWithoutProviderDetails(text: string, agentTurn: boolean): string {
   const stripped = stripProviderErrorDetails(text);
   return !agentTurn || stripped !== text || text.startsWith("cron: ")
@@ -280,13 +286,20 @@ function cronAlertWithoutProviderDetails(text: string, agentTurn: boolean): stri
 
 function buildCronFinishedWebhookPayload(event: CronEvent, job = event.job) {
   let evt = event;
-  if (!isProviderErrorDetailsEnabled(getRuntimeConfigSnapshot() ?? undefined, "cronWebhooks")) {
+  const details = isProviderErrorDetailsEnabled(
+    getRuntimeConfigSnapshot() ?? undefined,
+    "cronWebhooks",
+  );
+  const agentTurn = job?.payload.kind === "agentTurn";
+  if (!details || agentTurn || !job) {
     const externalError = (text: string) =>
-      cronErrorWithoutProviderDetails(text, job?.payload.kind === "agentTurn");
+      redactWebhookAccounts(details ? text : cronErrorWithoutProviderDetails(text, agentTurn));
     evt = {
       ...evt,
       ...(evt.error ? { error: externalError(evt.error) } : {}),
-      ...(evt.deliveryError ? { deliveryError: stripProviderErrorDetails(evt.deliveryError) } : {}),
+      ...(!details && evt.deliveryError
+        ? { deliveryError: stripProviderErrorDetails(evt.deliveryError) }
+        : {}),
       ...(evt.job
         ? {
             job: {
@@ -296,7 +309,7 @@ function buildCronFinishedWebhookPayload(event: CronEvent, job = event.job) {
                 ...(evt.job.state.lastError
                   ? { lastError: externalError(evt.job.state.lastError) }
                   : {}),
-                ...(evt.job.state.lastDeliveryError
+                ...(!details && evt.job.state.lastDeliveryError
                   ? {
                       lastDeliveryError: stripProviderErrorDetails(evt.job.state.lastDeliveryError),
                     }
@@ -531,7 +544,7 @@ async function sendGatewayCronFailureAlertUnderAdmission(
           jobId: params.job.id,
           jobName: params.job.name,
           message: isProviderErrorDetailsEnabled(runtimeConfig, "cronWebhooks")
-            ? (params.payload.text ?? "")
+            ? redactWebhookAccounts(params.payload.text ?? "")
             : cronAlertWithoutProviderDetails(
                 params.payload.text ?? "",
                 params.job.payloadKind === "agentTurn",

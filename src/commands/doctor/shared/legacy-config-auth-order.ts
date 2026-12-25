@@ -29,7 +29,7 @@ export async function rememberGeneratedAuthOrders(snapshot: ConfigFileSnapshot) 
     ([, ids]) =>
       ids[0] !== undefined &&
       profiles[ids[0]]?.mode === "api_key" &&
-      ids.some((id) => profiles[id]?.mode !== "api_key"),
+      ids.some((id) => profiles[id]?.mode === "oauth" || profiles[id]?.mode === "token"),
   );
   if (!mixed.length) {
     return;
@@ -46,8 +46,10 @@ export async function rememberGeneratedAuthOrders(snapshot: ConfigFileSnapshot) 
           ),
         ]
       : undefined;
+  const chosen = new Set<string>();
   const generated = mixed.filter(([provider, ids]) => {
     if (offline && changesOrder(offline, provider)) {
+      chosen.add(provider);
       return false;
     }
     let hash = offline ? prior?.rawHash : snapshot.hash;
@@ -62,7 +64,11 @@ export async function rememberGeneratedAuthOrders(snapshot: ConfigFileSnapshot) 
       }
       const paths = record.changedPaths;
       if (record.event === "config.external") {
-        if (!record.valid || !paths || changesOrder(paths, provider)) {
+        if (!record.valid || !paths) {
+          return false;
+        }
+        if (changesOrder(paths, provider)) {
+          chosen.add(provider);
           return false;
         }
       } else {
@@ -73,6 +79,10 @@ export async function rememberGeneratedAuthOrders(snapshot: ConfigFileSnapshot) 
           return false;
         }
         if (changesOrder(paths, provider)) {
+          if (record.origin === "config-rpc" || record.origin === "cli") {
+            chosen.add(provider);
+            return false;
+          }
           return (
             paths.includes("auth.profiles." + ids[0]) &&
             record.argv.some((arg) =>
@@ -85,13 +95,19 @@ export async function rememberGeneratedAuthOrders(snapshot: ConfigFileSnapshot) 
     }
     return false;
   });
-  if (!generated.length) {
+  if (!generated.length && !chosen.size) {
     return;
   }
   const result = await updateAuthProfileStoreWithLock({
     sharedStoreWrite: true,
     updater: (store) => {
       let changed = false;
+      for (const provider of chosen) {
+        if (store.generatedOrder?.[provider]) {
+          delete store.generatedOrder[provider];
+          changed = true;
+        }
+      }
       for (const [provider, ids] of generated) {
         const source = JSON.stringify(ids);
         if (store.generatedOrder?.[provider] !== source) {

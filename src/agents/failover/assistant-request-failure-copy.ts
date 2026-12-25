@@ -487,6 +487,7 @@ export function appendFailoverErrorDetail(text: string, error: unknown, shared =
     }
     return appendSanitizedErrorDetail(text, parts.join("; ") + ".", shared);
   }
+  let message = text;
   const account = error.profileId;
   if (
     !shared &&
@@ -497,9 +498,9 @@ export function appendFailoverErrorDetail(text: string, error: unknown, shared =
   ) {
     const label = escapeMarkdownText(describeSignInAccount(account, error.provider));
     if (error.reason === "rate_limit") {
-      text += ` Wait for the limit on ${label} to reset or choose another account.`;
+      message += ` Wait for the limit on ${label} to reset or choose another account.`;
     } else if (error.reason === "auth" || error.reason === "auth_permanent") {
-      text += ` Sign in to ${label} again or choose another account.`;
+      message += ` Sign in to ${label} again or choose another account.`;
     }
   }
   if (
@@ -507,12 +508,12 @@ export function appendFailoverErrorDetail(text: string, error: unknown, shared =
     error.confirmation &&
     (error.reason === "auth" || error.reason === "auth_permanent" || error.reason === "rate_limit")
   ) {
-    text +=
+    message +=
       error.confirmation === "openclaw models auth order set"
         ? " To allow the paid API key, run `openclaw models auth order set` with your provider and account IDs in the order you want."
         : ` To allow the paid API key, confirm the account order with \`${error.confirmation}\`.`;
   }
-  return appendProviderErrorDetail(text, raw, selected.reason, selected.code, shared);
+  return appendProviderErrorDetail(message, raw, selected.reason, selected.code, shared);
 }
 
 export function renderFormatErrorCopy(raw: string, options?: FailureCopyOptions): string {

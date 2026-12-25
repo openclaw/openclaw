@@ -32,6 +32,11 @@ it("defers setup resolution until a prepared profile attempt fails", async () =>
   const profileId = "anthropic-vertex:missing";
   const config = {
     auth: { order: { "anthropic-vertex": [profileId] } },
+    models: {
+      providers: {
+        "anthropic-vertex": { auth: "api-key" as const, baseUrl: "", models: [] },
+      },
+    },
   };
   const store = authStore(
     { [profileId]: oauth({ provider: "anthropic-vertex", expires: 0 }) },

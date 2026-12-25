@@ -2,7 +2,9 @@ import {
   findNormalizedProviderValue,
   normalizeProviderId,
 } from "@openclaw/model-catalog-core/provider-id";
+import { resolveMergedModelProviderConfig } from "../../config/model-provider-config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolveProviderModelAuthPolicy } from "../model-auth-policy.js";
 import {
   type ProviderAuthAliasLookupParams,
   resolveProviderIdForAuth,
@@ -145,6 +147,7 @@ type ResolveAuthProfileOrderParams = {
   provider: string;
   authAliasLookupParams?: ProviderAuthAliasLookupParams;
   preferredProfile?: string;
+  inheritedProfile?: string;
   forModel?: string;
   cooldownScope?: "all-models";
   readinessMode?: "execution" | "read-only";
@@ -174,7 +177,7 @@ export function prependAuthProfilePin(
 function resolveAuthProfileCandidateOrder(
   params: Pick<
     ResolveAuthProfileOrderParams,
-    "cfg" | "store" | "provider" | "authAliasLookupParams" | "forModel"
+    "cfg" | "store" | "provider" | "authAliasLookupParams" | "forModel" | "inheritedProfile"
   >,
 ) {
   const { cfg, store, provider } = params;
@@ -207,12 +210,22 @@ function resolveAuthProfileCandidateOrder(
   let profileIds = candidates;
   let subscriptionProfileId: string | undefined;
   let pendingKeyOrder: string[] | undefined;
-  if (params.forModel !== undefined) {
+  if (
+    params.forModel !== undefined &&
+    resolveMergedModelProviderConfig(cfg, provider)?.auth !== "api-key"
+  ) {
     const isSignIn = (profileId: string) => {
       const credential = store.profiles[profileId];
       return (
         (credential?.type === "oauth" || credential?.type === "token") &&
-        isSetupCredentialAccessible({ profileId, credential })
+        isSetupCredentialAccessible({ profileId, credential }) &&
+        (credential.type !== "oauth" ||
+          !credential.authFlow ||
+          resolveProviderModelAuthPolicy({
+            provider,
+            mode: credential.type,
+            authFlow: credential.authFlow,
+          }).authRequirement !== null)
       );
     };
     let signIns = candidates.filter(isSignIn);
@@ -239,7 +252,11 @@ function resolveAuthProfileCandidateOrder(
       }
       const local = store.runtimeLocalProfileIds;
       if (signIns.length) {
-        profileIds = signIns;
+        const pin = params.inheritedProfile;
+        profileIds =
+          automatic && pin && storeProfiles.includes(pin) && store.profiles[pin]?.type === "api_key"
+            ? [pin, ...signIns]
+            : signIns;
       } else if (local?.length && storeProfiles.some((id) => !local.includes(id))) {
         const ownKeys = storeProfiles.filter(
           (id) =>

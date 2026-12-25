@@ -101,6 +101,18 @@ vi.mock("../../plugins/provider-runtime.js", () => ({
 
 it.each([
   [
+    "an identity-only login leaves the inference key available",
+    () => ({
+      ...platform,
+      modelId: "chat-latest",
+      profiles: {
+        "openai:identity": oauth({ authFlow: "chatgpt-identity" }),
+        "openai:platform": apiKey(),
+      },
+    }),
+    { forwardedAuthProfileId: "openai:platform" },
+  ],
+  [
     "token-sharing OAuth uses public Responses",
     () => ({
       ...platform,

@@ -73,7 +73,7 @@ import { resolveSelectedModelCredential } from "./model-auth-selected-credential
 import { hasAuthoredProviderRequestParams } from "./model-extra-params.js";
 import { resolveNativeCommandAuthRoute } from "./model-native-command-auth.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
-import { resolveModelRuntimePolicy } from "./model-runtime-policy.js";
+import { resolveModelRuntimePolicy, resolvePrimaryModelSelection } from "./model-runtime-policy.js";
 import { resolveDefaultModelForAgent } from "./model-selection-config.js";
 import {
   buildProviderModelAuthDirectSource,
@@ -201,15 +201,20 @@ export function createModelAuthAvailabilityResolver(
   const resolveOpenAIProviderRoutes =
     params.resolveOpenAIProviderRoutes ??
     createProviderModelRoutesResolver({ provider: OPENAI_PROVIDER_ID, config: params.cfg, env });
+  const primaryModel = resolveDefaultModelForAgent({
+    cfg: params.cfg,
+    agentId: params.agentId,
+    allowManifestNormalization: false,
+    allowPluginNormalization: false,
+  });
+  const inherited =
+    primaryModel?.provider === OPENAI_PROVIDER_ID
+      ? resolvePrimaryModelSelection({ config: params.cfg, agentId: params.agentId })?.profile
+      : undefined;
   const resolveRoutes = createProviderModelAuthRoutesResolver({
     config: params.cfg,
     agentId: params.agentId,
-    primaryModel: resolveDefaultModelForAgent({
-      cfg: params.cfg,
-      agentId: params.agentId,
-      allowManifestNormalization: false,
-      allowPluginNormalization: false,
-    }),
+    primaryModel,
     resolveProfileAuthMode: (profileId) => store.profiles[profileId]?.type,
     resolveProfileAuthFlow: (profileId) => {
       const credential = runtimeCredentials.orderStore.profiles[profileId];
@@ -278,6 +283,8 @@ export function createModelAuthAvailabilityResolver(
         store: runtimeCredentials.orderStore,
         provider: normalized,
         preferredProfile: preferredProfileId,
+        inheritedProfile:
+          !pinnedProfileId && normalized === OPENAI_PROVIDER_ID ? inherited : undefined,
         forModel,
         readinessMode: "read-only",
       }),

@@ -336,7 +336,9 @@ it.each([
       const store = fixtureStore("fixture-original");
       const fallbackProfileId = `${PROVIDER}:fallback`;
       store.profiles[fallbackProfileId] = tokenProfile("fixture-fallback");
-      store.order = { [PROVIDER]: [PROFILE_ID, fallbackProfileId] };
+      const order = [PROFILE_ID, fallbackProfileId];
+      store.order = { [PROVIDER]: order };
+      store.confirmedOrder = { [PROVIDER]: JSON.stringify(order) };
       await state.writeAuthProfiles(store);
       if (change === "unrelated-order") {
         await state.writeAuthProfiles(store, "other");

@@ -34,6 +34,7 @@ import {
 } from "../model-auth-provider-config.js";
 import { resolveModelProviderAuthConfig } from "../model-auth-provider-route.js";
 import { prepareNativeCommandAuth } from "../model-native-command-auth.js";
+import { resolvePrimaryModelSelection } from "../model-runtime-policy.js";
 import { resolveDefaultModelForAgent } from "../model-selection-config.js";
 import { resolveProviderIdForAuth } from "../provider-auth-aliases.js";
 import {
@@ -395,6 +396,15 @@ export function prepareAgentRuntimeAuth(
     params.requiredAuthProfileId ??
     boundProfileId ??
     (params.allowAuthProfileFallback === false ? lockedProfileId : undefined);
+  const primaryModel =
+    normalizeProviderId(params.provider) === "openai" && !params.routeIntent && params.config
+      ? resolveDefaultModelForAgent({
+          cfg: params.config,
+          agentId: params.agentId,
+          allowManifestNormalization: false,
+          allowPluginNormalization: false,
+        })
+      : undefined;
   const resolvedAutomaticOrder =
     !harnessAllowsAuthProfileForwarding ||
     selectedProfileId ||
@@ -411,20 +421,17 @@ export function prepareAgentRuntimeAuth(
           store,
           provider: authProfileSelectionProvider,
           preferredProfile: requestedProfileId,
+          inheritedProfile:
+            !lockedProfileId && primaryModel?.provider === "openai"
+              ? resolvePrimaryModelSelection({ config: params.config, agentId: params.agentId })
+                  ?.profile
+              : undefined,
           forModel: params.modelId,
           readinessMode: "read-only",
           includePendingOAuthRefresh: true,
         });
   const automaticOrderResolution = prependAuthProfilePin(resolvedAutomaticOrder, lockedProfileId);
   const { subscriptionProfileId } = automaticOrderResolution;
-  if (subscriptionProfileId && !automaticOrderResolution.profileIds.length) {
-    throw createSelectedAuthProfileUnavailableError({
-      profileId: subscriptionProfileId,
-      provider: authProfileSelectionProvider,
-      modelId: params.modelId,
-      authMode: store?.profiles[subscriptionProfileId]?.type,
-    });
-  }
   const providerPreferredProfileId =
     harnessAllowsAuthProfileForwarding &&
     !selectedProfileId &&
@@ -544,15 +551,7 @@ export function prepareAgentRuntimeAuth(
     observedRoutes: params.observedRoutes,
     config: params.config,
     agentId: params.agentId,
-    primaryModel:
-      normalizeProviderId(params.provider) === "openai" && !params.routeIntent && params.config
-        ? resolveDefaultModelForAgent({
-            cfg: params.config,
-            agentId: params.agentId,
-            allowManifestNormalization: false,
-            allowPluginNormalization: false,
-          })
-        : undefined,
+    primaryModel,
     resolveProfileAuthMode: (profileId: string) =>
       params.authProfileStore?.profiles[profileId]?.type,
     resolveProfileAuthFlow: (profileId: string) => {
@@ -580,6 +579,18 @@ export function prepareAgentRuntimeAuth(
     authAliasLookupParams: params,
     resolveProfile: (profileId) => resolveProfile(params, profileId),
   });
+  if (
+    subscriptionProfileId &&
+    sourcePlan.kind === "automatic" &&
+    !sourcePlan.orderedProfiles.length
+  ) {
+    throw createSelectedAuthProfileUnavailableError({
+      profileId: subscriptionProfileId,
+      provider: authProfileSelectionProvider,
+      modelId: params.modelId,
+      authMode: store?.profiles[subscriptionProfileId]?.type,
+    });
+  }
   const authPlanParams = {
     provider: params.provider,
     modelId: params.modelId,

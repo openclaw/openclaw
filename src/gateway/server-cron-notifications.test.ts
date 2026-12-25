@@ -683,6 +683,7 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
         "Failed.\n\nError details: Upstream refused this request",
         "Failed.\n\nError details: Execution time limit reached; elapsed: 1200.004s; limit: 1200s; pending stage: saving conversation progress.",
         "Upstream refused synthetic-private-reason",
+        "Sign in to openai:private again. Confirm with `openclaw models auth order set --provider openai --agent home openai:private openai:key`.",
         setupTimeoutErrorMessage(),
       ]) {
         for (const enabled of [undefined, false]) {
@@ -695,7 +696,9 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
               ? detail.startsWith("Failed.")
                 ? "Failed."
                 : "Your request couldn't be completed."
-              : detail;
+              : detail.startsWith("Sign in to ")
+                ? "Sign in to your account again. Confirm with `openclaw models auth order set`."
+                : detail;
           const job = createCompletionWebhookJob();
           job.state.lastError = detail;
           const evt = {
