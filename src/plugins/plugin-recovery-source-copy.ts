@@ -32,6 +32,7 @@ export type PluginRecoveryCaptureInput = PluginRecoveryCopyInput & {
   storage: PluginSourceCaptureStorage;
   directory?: ReturnType<typeof pluginSourceCaptureDirectory.getStore>;
 };
+
 function copySmallFile(from: string, to: string, mode: number): void {
   const source = fs.openSync(from, "r");
   try {
@@ -49,6 +50,15 @@ function copySmallFile(from: string, to: string, mode: number): void {
   }
 }
 
+function tryCloneFile(from: string, to: string): boolean {
+  try {
+    fs.copyFileSync(from, to, fs.constants.COPYFILE_EXCL | fs.constants.COPYFILE_FICLONE_FORCE);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function* copyPluginRecoveryFiles(
   input: PluginRecoveryCopyInput,
   directory: string,
@@ -60,6 +70,7 @@ export function* copyPluginRecoveryFiles(
   const { rootDir, boundaryRoot, references, namespaces } = input;
   const fileReferenceTargets = new Map<string, PluginNativeArtifactFact>();
   let copiedBytes = 0;
+  let sharesBlocks = true;
   yield [
     boundaryRoot,
     directory,
@@ -92,7 +103,10 @@ export function* copyPluginRecoveryFiles(
             }
           }
           if (entry.isFile() && entry.size <= SMALL_SOURCE_COPY_BYTES) {
-            copySmallFile(from, to, entry.mode & 0o777);
+            sharesBlocks &&= tryCloneFile(from, to);
+            if (!sharesBlocks) {
+              copySmallFile(from, to, entry.mode & 0o777);
+            }
             return false;
           }
           return true;

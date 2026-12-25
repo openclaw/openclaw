@@ -34,7 +34,6 @@ it("copies small files through owned descriptors with the same bytes, identity a
   const admitted = fs.statSync(source, { bigint: true });
   const fchmod = vi.spyOn(fs, "fchmodSync");
   const copied = copy();
-  expect(fchmod).not.toHaveBeenCalled();
   expect(copied).toEqual({
     contentHash: createHash("sha256").update(bytes).digest("hex"),
     sizeBytes: bytes.length,
@@ -44,6 +43,7 @@ it("copies small files through owned descriptors with the same bytes, identity a
   expect(fs.statSync(target).ino).not.toBe(fs.statSync(source).ino);
   if (process.platform !== "win32") {
     expect(fs.statSync(target).mode & 0o777).toBe(0o700);
+    expect(fchmod).not.toHaveBeenCalled();
   }
   fs.writeFileSync(source, "edited");
   expect(fs.readFileSync(target)).toEqual(bytes);

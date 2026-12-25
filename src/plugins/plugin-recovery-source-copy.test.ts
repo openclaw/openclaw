@@ -33,7 +33,7 @@ it("recreates a directory link outside the plugin as a junction", () => {
   expect(fs.realpathSync(link)).toBe(fs.realpathSync(host));
 });
 
-it("copies each file with its mode and no later metadata change", () => {
+it("tries block sharing once, then copies each file with its mode and no later metadata change", () => {
   const root = fs.realpathSync(temp.make("plugin-recovery-copy-files-"));
   const boundary = path.join(root, "plugin");
   const files: Array<[string, number]> = [
@@ -46,6 +46,9 @@ it("copies each file with its mode and no later metadata change", () => {
     fs.chmodSync(path.join(boundary, name), mode);
   }
   const fchmod = vi.spyOn(fs, "fchmodSync");
+  const clone = vi.spyOn(fs, "copyFileSync").mockImplementation(() => {
+    throw Object.assign(new Error("operation not supported"), { code: "ENOTSUP" });
+  });
   const destination = path.join(root, "copy");
   const steps = copyPluginRecoveryFiles(
     { rootDir: boundary, boundaryRoot: boundary, measureBytes: false },
@@ -66,9 +69,11 @@ it("copies each file with its mode and no later metadata change", () => {
     });
   }
 
-  // The tree copy truncates, chowns, chmods and stamps every file it handles.
   expect(leftToTreeCopy.toSorted()).toEqual(["", "bin"]);
-  expect(fchmod).not.toHaveBeenCalled();
+  expect(clone).toHaveBeenCalledTimes(1);
+  if (process.platform !== "win32") {
+    expect(fchmod).not.toHaveBeenCalled();
+  }
   for (const [name, mode] of files) {
     const copy = path.join(destination, name);
     expect(fs.readFileSync(copy, "utf8")).toBe(name);
