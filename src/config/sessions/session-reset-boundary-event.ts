@@ -33,11 +33,10 @@ function recordId(record: unknown): string | undefined {
   return readNonBlankString(asOptionalRecord(record)?.id);
 }
 
-function uniqueBoundaryId(records: readonly unknown[]): string {
-  const ids = new Set(records.flatMap((record) => (recordId(record) ? [recordId(record)!] : [])));
+function uniqueBoundaryId(hasEntry: (id: string) => boolean): string {
   for (;;) {
     const id = randomUUID().slice(0, 8);
-    if (!ids.has(id)) {
+    if (!hasEntry(id)) {
       return id;
     }
   }
@@ -47,11 +46,11 @@ export function createSessionResetBoundaryId(): string {
   return randomUUID();
 }
 
-function projectLatestBoundaryWindow(
+export function projectResetTailEntries(
   entries: readonly unknown[],
-  currentSessionOnly: boolean,
+  reason: SessionResetBoundaryReason,
 ): unknown[] {
-  const currentEntryIds = currentSessionOnly
+  const currentEntryIds = resetKeepsCurrentSessionOnly(reason)
     ? new Set(
         entries
           .slice(entries.findLastIndex((entry) => asOptionalRecord(entry)?.type === "reset") + 1)
@@ -83,6 +82,10 @@ function projectLatestBoundaryWindow(
     : projected;
 }
 
+export function resetKeepsCurrentSessionOnly(reason: SessionResetBoundaryReason): boolean {
+  return reason === "idle" || reason === "daily";
+}
+
 export function buildSessionResetBoundaryEvent(
   params: {
     events: readonly unknown[];
@@ -91,24 +94,38 @@ export function buildSessionResetBoundaryEvent(
 ): SessionResetBoundaryEvent {
   const entries = params.events.filter((event) => isRecord(event) && event.type !== "session");
   const activeEntries = selectSessionTranscriptLeafControlledPath(entries) ?? entries;
+  const ids = new Set(params.events.map(recordId));
+  return createSessionResetBoundaryEvent({
+    ...params,
+    activeEntries,
+    parentId: recordId(activeEntries.at(-1)) ?? null,
+    hasEntry: (id) => ids.has(id),
+  });
+}
+
+export function createSessionResetBoundaryEvent(
+  params: {
+    activeEntries: readonly unknown[];
+    parentId: string | null;
+    hasEntry: (id: string) => boolean;
+    boundaryId?: string;
+  } & SessionResetBoundaryRequest,
+): SessionResetBoundaryEvent {
   const keptEntries =
     params.context === "preserve-tail"
       ? selectRecentUserAssistantReplayRecords(
-          projectLatestBoundaryWindow(
-            activeEntries,
-            params.reason === "idle" || params.reason === "daily",
-          ),
+          projectResetTailEntries(params.activeEntries, params.reason),
         )
       : [];
   const firstKeptEntryId = recordId(keptEntries[0]);
-  const boundaryId = params.boundaryId?.trim() || uniqueBoundaryId(params.events);
-  if (params.events.some((event) => recordId(event) === boundaryId)) {
+  const boundaryId = params.boundaryId?.trim() || uniqueBoundaryId(params.hasEntry);
+  if (params.hasEntry(boundaryId)) {
     throw new Error(`Reset boundary ID already exists: ${boundaryId}`);
   }
   return {
     type: "reset",
     id: boundaryId,
-    parentId: recordId(activeEntries.at(-1)) ?? null,
+    parentId: params.parentId,
     timestamp: new Date().toISOString(),
     reason: params.reason,
     ...(firstKeptEntryId ? { firstKeptEntryId } : {}),

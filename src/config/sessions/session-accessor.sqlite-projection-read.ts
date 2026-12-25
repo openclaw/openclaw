@@ -293,10 +293,18 @@ export function selectResetPlacementFactsSql(
     "transcript_events",
   );
   const type = transcriptPredicateSql(database.db, "navigation_type");
+  const customType = jsonPathValue(
+    database.db,
+    transcriptEventResetNavigationSql(database.db),
+    sql.lit("$.customType"),
+  );
   return /* kysely-allow-raw: facts row first, else the same bodiless projection the facts owner stores. */ sql<
     string | null
-  >`CASE WHEN EXISTS ${marker} AND (${type} = 'custom'
-      OR (${type} = 'message' AND ${transcriptPredicateSql(database.db, "message_role")} = 'assistant' AND coalesce((${eligible}), 0) = 0))
+  >`CASE
+    WHEN CASE ${type}
+      WHEN 'custom' THEN ${customType} = ${BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE}
+      WHEN 'message' THEN ${transcriptPredicateSql(database.db, "message_role")} = 'assistant'
+        AND coalesce((${eligible}), 0) = 0 AND EXISTS ${marker} END
     THEN coalesce((${facts}), ${fallback}) END`;
 }
 
