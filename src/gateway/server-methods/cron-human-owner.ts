@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   GATEWAY_CLIENT_CAPS,
   hasGatewayClientCap,
@@ -17,6 +18,7 @@ import {
   cronJobRequiresHostAdmin,
   resolveCronOwnerAccountReplacementRefusal,
 } from "../../cron/human-owner.js";
+import { normalizeCronJobPatch } from "../../cron/normalize.js";
 import { cronPersonalProfileMatchesOwner } from "../../cron/operator-source-retention.js";
 import {
   cronJobUsesCurrentOwnerAccount,
@@ -25,7 +27,7 @@ import {
 import { resolveCronSessionTargetSessionKey } from "../../cron/session-target.js";
 import { cronUpdateRequiresStreamExecAuthority } from "../../cron/stream-exec-authority.js";
 import type { CronJob, CronJobPatch, CronStoredJob } from "../../cron/types.js";
-import { parseAgentSessionKey } from "../../routing/session-key.js";
+import { normalizeOptionalAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
 import { isOpenClawIdEnabled } from "../../shared/openclaw-id-policy.js";
 import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
 import { prepareUserProfileSelectionAuthority } from "../../state/user-channel-identity-operations.js";
@@ -176,7 +178,10 @@ export function captureHumanCronAccess(client: GatewayClient | null | undefined)
 
 export type HumanCronAccess = ReturnType<typeof captureHumanCronAccess>;
 
-export async function prepareCronAccountViewer(options: GatewayRequestHandlerOptions) {
+export async function prepareCronAccountViewer(
+  options: GatewayRequestHandlerOptions,
+  accountTarget?: Pick<CronJobPatch, "agentId" | "sessionKey" | "sessionTarget">,
+) {
   const human = captureHumanCronAccess(options.client);
   if (!human.supportsOwnAccount || !human.canSupplyAccount || !options.hasCurrentClientAuthority) {
     return undefined;
@@ -185,6 +190,28 @@ export async function prepareCronAccountViewer(options: GatewayRequestHandlerOpt
   if (!prepared) {
     return undefined;
   }
+  let target: CronJobPatch | null | undefined;
+  if (accountTarget) {
+    try {
+      target = normalizeCronJobPatch(accountTarget);
+    } catch {
+      target = null;
+    }
+  }
+  const accountJob = (job: CronStoredJob): CronStoredJob | undefined => {
+    if (target === undefined) {
+      return job;
+    }
+    if (!target) {
+      return undefined;
+    }
+    return {
+      ...job,
+      ...("agentId" in target ? { agentId: normalizeOptionalAgentId(target.agentId) } : {}),
+      ...("sessionKey" in target ? { sessionKey: normalizeOptionalString(target.sessionKey) } : {}),
+      ...(target.sessionTarget ? { sessionTarget: target.sessionTarget } : {}),
+    };
+  };
   const currentSource = (job: CronStoredJob) => {
     try {
       if (prepared.authority.signal?.aborted) {
@@ -201,7 +228,7 @@ export async function prepareCronAccountViewer(options: GatewayRequestHandlerOpt
     }
   };
   const checked = new Map<string, boolean>();
-  const allowedTargets = new Map<string, string>();
+  const allowedTargets = new Map<string, { revision: string; saved: boolean; account: boolean }>();
   const needsRecovery = (job: CronStoredJob) =>
     job.operatorSource !== undefined &&
     checked.get(JSON.stringify(job.operatorSource.source.snapshot)) === true;
@@ -212,19 +239,42 @@ export async function prepareCronAccountViewer(options: GatewayRequestHandlerOpt
       throw new Error("Cron account viewer authority closed");
     }
   };
+  const canAccess = async (job: CronStoredJob, next: CronStoredJob) => {
+    try {
+      await assertHumanCronTargetAccess(
+        options.client,
+        human,
+        options.context.getRuntimeConfig(),
+        job,
+        next,
+        options.context.cron.getDefaultAgentId(),
+        true,
+      );
+      assertCurrent();
+      return true;
+    } catch {
+      assertCurrent();
+      return false;
+    }
+  };
   return {
     release: prepared.release,
     prepare: human.admin
       ? undefined
       : async (jobs: readonly CronStoredJob[]) => {
           for (const job of jobs) {
-            const canRecover = human.canUseOwnAccount(job, true);
-            const canAuthorize = human.canAuthorizeOwnerExecution(job);
-            if (!canRecover && !canAuthorize) {
+            const eligible = human.canUseOwnAccount(job, true);
+            const pending = human.canAuthorizeOwnerExecution(job);
+            if (!eligible && !pending) {
               continue;
             }
             const fresh = currentSource(job);
-            if (!isCronReceivingOwnerSource(fresh, human.profileId, job)) {
+            const next = accountJob(job);
+            const replacement = next === job ? fresh : next && currentSource(next);
+            const canRecover =
+              eligible && isCronReceivingOwnerSource(replacement, human.profileId, job);
+            const canAuthorize = pending && isCronReceivingOwnerSource(fresh, human.profileId, job);
+            if (!canRecover && !canAuthorize) {
               continue;
             }
             const snapshot = job.operatorSource?.source.snapshot;
@@ -232,7 +282,7 @@ export async function prepareCronAccountViewer(options: GatewayRequestHandlerOpt
               snapshot &&
               canRecover &&
               !human.canUseOwnAccount(job) &&
-              !isDeepStrictEqual(snapshot, fresh?.snapshot)
+              !isDeepStrictEqual(snapshot, replacement?.snapshot)
             ) {
               const key = JSON.stringify(snapshot);
               if (!checked.has(key)) {
@@ -252,35 +302,37 @@ export async function prepareCronAccountViewer(options: GatewayRequestHandlerOpt
                 }
               }
             }
-            if (
-              !canAuthorize &&
-              (!human.canUseOwnAccount(job, needsRecovery(job)) ||
-                cronJobUsesCurrentOwnerAccount(job, fresh))
-            ) {
+            const offerAccount =
+              canRecover &&
+              human.canUseOwnAccount(job, needsRecovery(job)) &&
+              !cronJobUsesCurrentOwnerAccount(job, fresh);
+            if (!canAuthorize && !offerAccount) {
               continue;
             }
             const revision = resolveCronJobConfigRevision(job);
-            try {
-              await assertHumanCronTargetAccess(
-                options.client,
-                human,
-                options.context.getRuntimeConfig(),
-                job,
-                job,
-                options.context.cron.getDefaultAgentId(),
-                true,
-              );
-              assertCurrent();
-              allowedTargets.set(job.id, revision);
-            } catch {
-              assertCurrent();
+            const saved =
+              (canAuthorize || (offerAccount && next === job)) && (await canAccess(job, job));
+            const account = Boolean(
+              offerAccount && next && (next === job ? saved : await canAccess(job, next)),
+            );
+            if (saved || account) {
+              allowedTargets.set(job.id, { revision, saved, account });
             }
           }
         },
-    canAccessTarget: (job: CronStoredJob) =>
-      human.admin || allowedTargets.get(job.id) === resolveCronJobConfigRevision(job),
+    canAccessTarget: (job: CronStoredJob, action: "saved" | "account") => {
+      const allowed = allowedTargets.get(job.id);
+      return (
+        human.admin ||
+        Boolean(allowed?.[action] && allowed.revision === resolveCronJobConfigRevision(job))
+      );
+    },
     needsRecovery,
     currentSource,
+    accountSource: (job: CronStoredJob, saved: ReturnType<typeof currentSource>) => {
+      const next = accountJob(job);
+      return next === job ? saved : next && currentSource(next);
+    },
   };
 }
 
@@ -307,15 +359,21 @@ export function cronViewerAccess(
       view.pendingOwnerProfileId) &&
     resolveCronJobConfigRevision(current) === view.configRevision;
   const source = current && currentRevision ? accountViewer?.currentSource(current) : undefined;
+  const replacement =
+    current && currentRevision ? accountViewer?.accountSource(current, source) : undefined;
   const canAuthorize = Boolean(
     current &&
     isCronReceivingOwnerSource(source, human.profileId, current) &&
-    accountViewer?.canAccessTarget(current),
+    accountViewer?.canAccessTarget(current, "saved"),
   );
   const ownAccount = human.supportsOwnAccount
     ? {
         canUseOwnAccount: Boolean(
-          eligible && canAuthorize && current && !cronJobUsesCurrentOwnerAccount(current, source),
+          eligible &&
+          current &&
+          isCronReceivingOwnerSource(replacement, human.profileId, current) &&
+          accountViewer?.canAccessTarget(current, "account") &&
+          !cronJobUsesCurrentOwnerAccount(current, source),
         ),
         ...(current &&
         currentRevision &&

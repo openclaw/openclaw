@@ -1107,7 +1107,7 @@ suite.define(() => {
     expect(handoffRequests).toHaveLength(requestsBefore);
   });
 
-  it("withholds account actions when a member cannot access the automation’s agent", async () => {
+  it("offers account recovery after choosing an accessible target and checks paused authorization against the saved target", async () => {
     const context = await suite.newBrowserContext(createControlUiE2eContextOptions());
     const member = await context.newPage();
     await member.goto(
@@ -1117,7 +1117,8 @@ suite.define(() => {
     await member.locator("#cron-payload-text").waitFor();
     const recovery = await rpc<CronJob>(member, "cron.get", { id: restrictedRecoveryJobId });
     expect(recovery).toMatchObject({ canManage: true, canUseOwnAccount: false });
-    expect(await member.locator('[data-test-id="cron-save-own-account"]').count()).toBe(0);
+    const account = member.locator('[data-test-id="cron-save-own-account"]');
+    expect(await account.count()).toBe(0);
     await expect(
       rpc(member, "cron.update", {
         id: restrictedRecoveryJobId,
@@ -1135,12 +1136,44 @@ suite.define(() => {
       sortDir: "asc",
     });
     expect(page.jobs).toMatchObject([{ id: restrictedRecoveryJobId, canUseOwnAccount: false }]);
+    const placement = member.locator(".cron-editor-placement openclaw-agent-select");
+    await placement.locator(".agent-select__trigger").click();
+    await member.getByRole("option", { name: "Automation Test", exact: true }).click();
+    await account.waitFor();
+    const session = member.locator("#cron-session-key");
+    if (!(await session.isVisible())) {
+      await member.locator('[data-test-id="cron-advanced"]').click();
+    }
+    await session.fill("agent:restricted:private");
+    await expect.poll(() => account.count()).toBe(0);
+    await session.fill("");
+    await account.waitFor();
+    const requestsBefore = handoffRequests.length;
+    await account.click();
+    await expect
+      .poll(
+        async () =>
+          (await rpc<CronJob>(member, "cron.get", { id: restrictedRecoveryJobId })).agentId,
+      )
+      .toBe("main");
+    expect(await rpc<CronJob>(member, "cron.get", { id: restrictedRecoveryJobId })).toMatchObject({
+      agentId: "main",
+      ownerProfileId: profiles[1],
+      enabled: false,
+      canUseOwnAccount: false,
+    });
+    expect(handoffRequests).toHaveLength(requestsBefore);
     await member.goto(
       new URL("automations?job=" + restrictedPendingJobId + "&tab=settings", urls[1]).toString(),
     );
     await waitForControlUiGatewayReady(member);
     await member.locator("#cron-payload-text").waitFor();
-    expect(await rpc<CronJob>(member, "cron.get", { id: restrictedPendingJobId })).toMatchObject({
+    expect(
+      await rpc<CronJob>(member, "cron.get", {
+        id: restrictedPendingJobId,
+        accountTarget: { agentId: "main" },
+      }),
+    ).toMatchObject({
       canManage: true,
       pendingOwnerAuthorization: { canAuthorize: false },
     });

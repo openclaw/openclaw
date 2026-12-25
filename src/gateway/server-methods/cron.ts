@@ -162,6 +162,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       allowCurrentJob: true,
       checkVisibility: true,
       preserveCronGetWireMessage: true,
+      accountTarget: (params) => params.accountTarget,
     },
   ),
   "cron.acknowledgeFailure": cronAcknowledgeFailureHandler,

@@ -583,7 +583,15 @@ export const CronListParamsSchema = closedObject({
 
 export const CronStatusParamsSchema = closedObject({});
 
-export const CronGetParamsSchema = cronIdOrJobIdParams({});
+export const CronGetParamsSchema = cronIdOrJobIdParams({
+  accountTarget: Type.Optional(
+    closedObject({
+      agentId: CronCommonOptionalFields.agentId,
+      sessionKey: CronCommonOptionalFields.sessionKey,
+      sessionTarget: Type.Optional(CronSessionTargetSchema),
+    }),
+  ),
+});
 
 export const CronAcknowledgeFailureParamsSchema = Type.Union([
   closedObject({ id: NonEmptyString, failedAtMs: Type.Integer({ minimum: 0 }) }),

@@ -14,7 +14,9 @@ export type GatewayPreparedRead = {
 
 export function runPreparedRead(read: GatewayPreparedRead, respond: PreparedReadRespond) {
   if (!read.prepareResponse) {
-    return read.run(respond);
+    return read.run((...response) => {
+      void respond(...response);
+    });
   }
   let result: Parameters<RespondFn> | undefined;
   return Promise.resolve(

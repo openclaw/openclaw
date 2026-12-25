@@ -2221,6 +2221,16 @@ it("requires target access to offer account recovery and paused execution author
       });
     };
     await expectEligibility(true);
+    const mainOnly = {
+      ...cfg,
+      gateway: { ...cfg.gateway, roles: rolePolicyConfig(["main"]).gateway?.roles },
+    };
+    context.getRuntimeConfig = () => mainOnly;
+    setRuntimeConfigSnapshot(mainOnly);
+    await expect(
+      rpc(client, { id: own.id, accountTarget: { agentId: "other" } }, "cron.get"),
+    ).resolves.toMatchObject({ id: own.id, canManage: true, canUseOwnAccount: false });
+    await expectEligibility(true);
     const restricted = {
       ...cfg,
       gateway: { ...cfg.gateway, roles: rolePolicyConfig(["other"]).gateway?.roles },
@@ -2236,6 +2246,32 @@ it("requires target access to offer account recovery and paused execution author
       }),
     ).rejects.toThrow(/agent|role/i);
     await expectEligibility(false);
+    const revision = resolveCronJobConfigRevision(own);
+    await expect(
+      rpc(client, { id: own.id, accountTarget: { agentId: "other" } }, "cron.get"),
+    ).resolves.toMatchObject({
+      id: own.id,
+      agentId: own.agentId,
+      configRevision: revision,
+      canManage: true,
+      canUseOwnAccount: true,
+    });
+    await expect(
+      rpc(
+        client,
+        {
+          id: own.id,
+          accountTarget: { agentId: "other", sessionTarget: "session:agent:main:private" },
+        },
+        "cron.get",
+      ),
+    ).resolves.toMatchObject({ id: own.id, canUseOwnAccount: false });
+    await expect(
+      rpc(client, { id: pending.id, accountTarget: { agentId: "other" } }, "cron.get"),
+    ).resolves.toMatchObject({
+      id: pending.id,
+      pendingOwnerAuthorization: { canAuthorize: false },
+    });
     await expect(
       rpc(client, {
         id: retarget.id,

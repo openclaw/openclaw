@@ -4,6 +4,7 @@ import {
   errorShape,
   GatewayErrorDetailCodes,
 } from "../../../packages/gateway-protocol/src/index.js";
+import type { CronGetParams } from "../../../packages/gateway-protocol/src/schema/cron.types.js";
 import { cronJobUsesToolRuntime } from "../../cron/tools-allow.js";
 import type { CronJob, CronJobPatch, CronStoredJob } from "../../cron/types.js";
 import {
@@ -208,6 +209,7 @@ export function scopedCronJobHandler<P extends CronJobIdParams>(
     allowCurrentJob?: boolean;
     checkVisibility?: boolean;
     preserveCronGetWireMessage?: boolean;
+    accountTarget?: (params: P) => CronGetParams["accountTarget"];
   } = {},
 ): GatewayRequestHandler {
   return defineValidatedGatewayHandler(method, validate, async (options) => {
@@ -224,7 +226,9 @@ export function scopedCronJobHandler<P extends CronJobIdParams>(
     const admitted = isHumanCronMutation(method) ? readAccess() : undefined;
     const visibilityRead = createCronSessionVisibility(client, context);
     const accountViewer =
-      method === "cron.get" ? await prepareCronAccountViewer(options) : undefined;
+      method === "cron.get"
+        ? await prepareCronAccountViewer(options, scope.accountTarget?.(params))
+        : undefined;
     try {
       const loaded = await context.cron.readJob(jobId);
       if (loaded) {

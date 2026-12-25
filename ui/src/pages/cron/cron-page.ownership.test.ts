@@ -69,6 +69,63 @@ it.each([true, false])(
   },
 );
 
+it("uses only the current draft target's account eligibility", async () => {
+  const job = scheduledJob("retarget", {
+    agentId: "restricted",
+    ownerProfileId: "alice",
+    configRevision: "reviewed-revision",
+    canManage: true,
+    canUseOwnAccount: false,
+  });
+  const slow = Promise.withResolvers<CronJob>();
+  let allowMain = true;
+  const request = cronRpc({
+    "cron.list": () => cronListResponse([job]),
+    "cron.get": (params) => {
+      const target = (params as { accountTarget?: { agentId?: string; sessionKey?: string } })
+        .accountTarget;
+      if (target?.agentId === "slow") {
+        return slow.promise;
+      }
+      return target
+        ? { ...job, canUseOwnAccount: allowMain && target.agentId === "main" && !target.sessionKey }
+        : job;
+    },
+  });
+  const { gateway, page } = await mountOwner(request, "alice", 1, [
+    "operator.read",
+    "operator.write",
+  ]);
+  page.selectJob(job, undefined, true);
+  await page.settle();
+  const accountButton = () => page.querySelector('[data-test-id="cron-save-own-account"]');
+  expect(accountButton()).toBeNull();
+  page.patchForm({ name: "Local draft", agentId: "slow" });
+  await waitForCronPage(() =>
+    expect(request).toHaveBeenCalledWith("cron.get", {
+      id: job.id,
+      accountTarget: expect.objectContaining({ agentId: "slow" }),
+    }),
+  );
+  page.patchForm({ agentId: "main" });
+  await waitForCronPage(() => expect(accountButton()).not.toBeNull());
+  page.patchForm({ sessionKey: "agent:restricted:private" });
+  await waitForCronPage(() => expect(accountButton()).toBeNull());
+  slow.resolve({ ...job, canUseOwnAccount: true });
+  await page.settle();
+  expect(accountButton()).toBeNull();
+  page.patchForm({ sessionKey: "" });
+  await waitForCronPage(() => expect(accountButton()).not.toBeNull());
+  allowMain = false;
+  emitEvent(gateway);
+  await waitForCronPage(() => expect(accountButton()).toBeNull());
+  expect(page.cron.cronForm.name).toBe("Local draft");
+  expect(page.cron.cronEditingJob).toMatchObject({
+    agentId: "restricted",
+    canUseOwnAccount: false,
+  });
+});
+
 it("refreshes account eligibility after a toggle and a same-revision viewer change", async () => {
   const initial = scheduledJob("eligibility", {
     ownerProfileId: "alice",

@@ -10,7 +10,7 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { createCoreGatewayMethodDescriptors } from "./methods/core-method-policy.js";
 import { createPluginGatewayMethodDescriptor } from "./methods/descriptor.js";
 import { createGatewayMethodRegistry } from "./methods/registry.js";
-import { serializeGatewayFrame } from "./serialized-json.js";
+import { SerializedJsonPayload, serializeGatewayFrame } from "./serialized-json.js";
 import { handleGatewayRequest } from "./server-methods.js";
 import { createPreparedReadHandler } from "./server-methods/prepared-read.js";
 import type {
@@ -420,7 +420,7 @@ describe("shared read response dispatch", () => {
       createPreparedReadHandler(({ req }) => ({
         run: produce,
         async prepareResponse(payload) {
-          prepared(req.id, JSON.parse(JSON.stringify(payload)));
+          prepared(req.id, payload instanceof SerializedJsonPayload ? payload.toJSON() : payload);
           if (req.id === "slow") {
             waiting.resolve();
             await release.promise;

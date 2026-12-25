@@ -208,6 +208,8 @@ Declare what your client supports in `connect.params.caps`. Unknown entries are 
 | `model-run-output`                   | For `agent` with `modelRun: true`. If `hello-ok.features.events` also lists it, each `model-run-output` event (`{ requestId }`) means the run is alive, so restart your idle timer.       |
 | `model-catalog-snapshot`             | Sends the model list after hello. See below.                                                                                                                                              |
 
+To preview account recovery for an edited target, pass optional `accountTarget` to `cron.get` with the proposed `agentId`, `sessionKey` and `sessionTarget`. The response keeps the saved job definition. The preview changes only `canUseOwnAccount`. Paused authorization uses the saved target.
+
 The assigned automation owner can submit `cron.update` with `authorizeOwnerExecution: true`, the current `expectedConfigRevision`, and an empty `patch` to authorize future runs while keeping a job paused.
 
 Tools that need a client capability, such as `screen`, stay in the tool list on every turn. A call fails when the current client lacks the capability or has disconnected.

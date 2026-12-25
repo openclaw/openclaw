@@ -27,6 +27,7 @@ import { hasUnchangedCronSchedule, buildCronSchedule } from "./form-schedule.ts"
 import {
   alertChannel,
   alertChannelChanged,
+  cronFormTarget,
   hasCronFormErrors,
   isReadOnlyCronPayload,
   jobToForm,
@@ -413,9 +414,6 @@ export async function addCronJob(
       : editingJob?.trigger
         ? null
         : undefined;
-    const agentId = form.clearAgent ? null : form.agentId.trim();
-    const sessionKeyRaw = form.sessionKey.trim();
-    const sessionKey = sessionKeyRaw || (editingJob?.sessionKey ? null : undefined);
     const hostCommand = editingJob && !canExecuteCronJob(null, editingJob);
     const name = form.name.trim() || undefined;
     const controls = {
@@ -435,14 +433,12 @@ export async function addCronJob(
     };
     const job: Record<string, unknown> = {
       ...controls,
-      agentId: agentId === null ? null : agentId || undefined,
-      sessionKey,
+      ...cronFormTarget(form, editingJob),
       ...(editingJob && form.enabled && !hostCommand ? { enabled: true } : {}),
       ...(state.cronCloningJob?.payload.kind === "script" ? { activationPending: true } : {}),
       ...(form.scheduleKind === "at" || form.scheduleKind === "on-exit"
         ? { deleteAfterRun: form.deleteAfterRun }
         : {}),
-      sessionTarget: form.sessionTarget,
       wakeMode: form.wakeMode,
       trigger,
       activeHours: form.activeHoursEnabled

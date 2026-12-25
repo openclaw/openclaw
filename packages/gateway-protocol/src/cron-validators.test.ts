@@ -307,6 +307,28 @@ describe("cron protocol validators", () => {
   it.each([
     ["get", get, { id: "job-1" }, true],
     ["get legacy id", get, { jobId: "job-2" }, true],
+    [
+      "get proposed account target",
+      get,
+      {
+        id: "job-1",
+        accountTarget: { agentId: "other", sessionKey: null, sessionTarget: "isolated" },
+      },
+      true,
+    ],
+    ["get cleared account agent", get, { jobId: "job-2", accountTarget: { agentId: null } }, true],
+    [
+      "get account target rejects owner",
+      get,
+      { id: "job-1", accountTarget: { ownerProfileId: "alice" } },
+      false,
+    ],
+    [
+      "get account target rejects invalid session",
+      get,
+      { id: "job-1", accountTarget: { sessionTarget: "unknown" } },
+      false,
+    ],
     ["get missing id", get, {}, false],
     ["get empty id", get, { id: "" }, false],
     ["remove", remove, { id: "job-1" }, true],

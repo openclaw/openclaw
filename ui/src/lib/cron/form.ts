@@ -18,6 +18,14 @@ import { resolveCronWebhookDeliveryError } from "./webhook-url.ts";
 
 const CRON_CHANNEL_LAST = "last";
 
+export function cronFormTarget(form: CronFormState, editingJob?: CronJob | null) {
+  return {
+    agentId: form.clearAgent ? null : form.agentId.trim() || undefined,
+    sessionKey: form.sessionKey.trim() || (editingJob?.sessionKey ? null : undefined),
+    sessionTarget: form.sessionTarget,
+  };
+}
+
 function isCronFormSessionTarget(value: string): value is CronFormState["sessionTarget"] {
   return (
     value === "main" ||

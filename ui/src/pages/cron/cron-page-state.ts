@@ -12,7 +12,7 @@ import { watchAgentScope } from "../../lib/agents/index.ts";
 import { createChannelCapability } from "../../lib/channels/index.ts";
 import { currentDisplayConfig } from "../../lib/config/config-state-model.ts";
 import { retainCronTransferDraft } from "../../lib/cron/editor-status.ts";
-import { hasCronFormErrors, validateCronForm } from "../../lib/cron/form.ts";
+import { cronFormTarget, hasCronFormErrors, validateCronForm } from "../../lib/cron/form.ts";
 import {
   canManageCronJob,
   canAcceptCronTransfer,
@@ -47,7 +47,10 @@ import {
 } from "../../lib/cron/runs.ts";
 import type { CronFormState, CronState } from "../../lib/cron/types.ts";
 import { isGatewayAvailable } from "../../lib/gateway-availability.ts";
-import { createGatewayConnectionLifecycle } from "../../lib/gateway-connection-lifecycle.ts";
+import {
+  createGatewayConnectionLifecycle,
+  type GatewayConnectionScope,
+} from "../../lib/gateway-connection-lifecycle.ts";
 import { formatMissingOperatorReadScopeMessage } from "../../lib/permission-error.ts";
 import { profileDirectory } from "../../lib/profile-directory.ts";
 import { registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
@@ -131,9 +134,74 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
   }
   const canManageCron = (): boolean =>
     cron.cronEditingJob ? canManageJob(cron.cronEditingJob) : canCreateCron();
+  let draftAccountCheck:
+    | { job: CronJob; target: string; scope: GatewayConnectionScope; allowed: boolean }
+    | undefined;
+  function draftAccountTarget(job: CronJob) {
+    if (!cron.cronFormEdited || !isEditorOpen()) {
+      return undefined;
+    }
+    const target = cronFormTarget(cron.cronForm, job);
+    const agentId = target.agentId === undefined ? job.agentId : (target.agentId ?? undefined);
+    const sessionKey =
+      target.sessionKey === undefined ? job.sessionKey : (target.sessionKey ?? undefined);
+    return agentId !== job.agentId ||
+      sessionKey !== job.sessionKey ||
+      target.sessionTarget !== job.sessionTarget
+      ? target
+      : undefined;
+  }
+  function syncDraftAccount(job: CronJob | null) {
+    const scope = gateway.capture();
+    const target =
+      job?.configRevision && job.canUseOwnAccount !== undefined && canManageJob(job)
+        ? draftAccountTarget(job)
+        : undefined;
+    if (!scope || !job || !target || cron.cronTransferConflict) {
+      draftAccountCheck = undefined;
+      return;
+    }
+    const key = JSON.stringify(target);
+    if (
+      draftAccountCheck?.job === job &&
+      draftAccountCheck.target === key &&
+      gateway.isCurrent(draftAccountCheck.scope)
+    ) {
+      return;
+    }
+    const check = { job, target: key, scope, allowed: false };
+    draftAccountCheck = check;
+    void scope.client
+      .request<CronJob>("cron.get", { id: job.id, accountTarget: target })
+      .then(
+        (fresh) =>
+          fresh?.id === job.id &&
+          fresh.configRevision === job.configRevision &&
+          fresh.canManage === true &&
+          fresh.canUseOwnAccount === true,
+        () => false,
+      )
+      .then((allowed) => {
+        if (draftAccountCheck === check && gateway.isCurrent(scope)) {
+          check.allowed = allowed;
+          publish();
+        }
+      });
+  }
   const canUseOwnAccount = (): boolean => {
     const job = cron.cronEditingJob;
-    return Boolean(job?.configRevision && job.canUseOwnAccount === true && canManageJob(job));
+    if (!job?.configRevision || !canManageJob(job) || cron.cronTransferConflict) {
+      return false;
+    }
+    const target = draftAccountTarget(job);
+    return target
+      ? Boolean(
+          draftAccountCheck?.job === job &&
+          draftAccountCheck.target === JSON.stringify(target) &&
+          gateway.isCurrent(draftAccountCheck.scope) &&
+          draftAccountCheck.allowed,
+        )
+      : job.canUseOwnAccount === true;
   };
   const deliveryDirectory = createDeliveryConversations({
     context,
@@ -303,6 +371,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     eventSource.sync();
     const opened = cron.cronEditingJob;
     checkTransferRecipient(opened);
+    syncDraftAccount(opened);
     const resultAtMs = opened?.state.lastMeaningfulResult?.atMs;
     if (opened && resultAtMs !== undefined) {
       context().sidebarAttention.markAutomationResultRead(opened.id, resultAtMs);
@@ -513,6 +582,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
   async function refreshCron(
     options: { coalesce?: boolean; event?: unknown; refresh?: boolean } = {},
   ) {
+    const accountCheck = draftAccountCheck;
     if (sharedOwner === "unavailable" && !options.event) {
       sharedOwner = undefined;
     }
@@ -521,6 +591,10 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
       presentation.refreshStatus(options),
       presentation.runTask((state) => loadCronJobsPage(state, { ...options, tableFilters: true })),
     ]);
+    if (accountCheck && draftAccountCheck === accountCheck) {
+      draftAccountCheck = undefined;
+      publish();
+    }
   }
 
   function toggle(job: CronJob, enabled: boolean): void {
