@@ -257,7 +257,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     fail(
       `The node service uses the pairing in ${serviceState}, but this shell uses ${shellState}. The service was not changed.`,
       [
-        `To use ${shellState} instead, ${paired ? "" : "pair a node from this shell and "}run ${formatCliCommand("openclaw node uninstall")}. Once that succeeds, run ${formatCliCommand("openclaw node install")}.`,
+        `If the Gateway uses Cloudflare Access, first set its variables in this shell. To use ${shellState} instead, ${paired ? "" : "pair a node from this shell and "}run ${formatCliCommand("openclaw node uninstall")}. Once that succeeds, run ${formatCliCommand("openclaw node install")}.`,
       ],
     );
     return;
