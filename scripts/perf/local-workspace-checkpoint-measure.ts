@@ -1185,29 +1185,27 @@ ${anchor}
     }
     if (relative === "src/gateway/worker-environments/local-workspace-store.ts") {
       code ??= fs.readFileSync(path.join(root, relative), "utf8");
-      const anchor =
-        'const readManifest: LocalWorkspaceStore["manifest"] = async (previous, action) => {';
+      const anchor = "const requested = !firstRead && nextProbe ? nextProbe() : action;";
       assert(code.includes(anchor));
       code = code.replace(
         "const env = params.env ?? process.env;",
         "globalThis.__checkpointMeasure();\nconst env = params.env ?? process.env;",
       );
-      code = code.replace(anchor, anchor + "\nglobalThis.__checkpointMeasure(action.kind);");
+      code = code.replace(anchor, anchor + "\nglobalThis.__checkpointMeasure(requested.kind);");
       if (turnLoop) {
         const manifestOwner = "manifest: readManifest,";
         assert(code.includes(manifestOwner));
         code = code.replace(
           manifestOwner,
-          'manifest: (previous, action) => globalThis.__checkpointPhase("localWorkspace.manifest:" + action.kind, () => readManifest(previous, action)),',
+          'manifest: (...args) => globalThis.__checkpointPhase("localWorkspace.manifest:" + args[1].kind, () => readManifest(...args)),',
         );
       }
-      const snapshotAnchor = code.includes("return result.snapshot;")
-        ? "return result.snapshot;"
-        : "const value = await computeWorkspaceManifest(";
+      const snapshotAnchor = "return result.snapshot;";
       assert(code.includes(snapshotAnchor));
       code = code.replace(
         snapshotAnchor,
-        "globalThis.__manifestReadMeasure(action, result.snapshot.byteLength);\n" + snapshotAnchor,
+        "globalThis.__manifestReadMeasure(requested, result.snapshot.byteLength);\n" +
+          snapshotAnchor,
       );
       assert(code.includes("(lease) => {") && code.includes("row = undefined;"));
       code = code.replace(

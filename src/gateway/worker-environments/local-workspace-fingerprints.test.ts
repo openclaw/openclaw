@@ -12,6 +12,7 @@ import {
 } from "./local-workspace-fingerprints.js";
 import {
   createLocalWorkspaceManifestTree,
+  updateLocalWorkspaceManifestTree,
   type LocalWorkspaceManifestNode,
   type LocalWorkspaceManifestRecord,
 } from "./local-workspace-manifest-tree.js";
@@ -145,6 +146,34 @@ it("reuses unchanged file hashes with old identical ctimes after restart", async
   expect(unchanged.treeRoot).toBe(baseline.treeRoot);
   expect(compress).not.toHaveBeenCalled();
   expect(unchanged.blob).toBe(baseline.blob);
+});
+
+it("indexes file slots once per resident tree and rebuilds them after a rename", async () => {
+  const { root, baseline } = await fixture();
+  const other = { ...baseline, records: new Map(baseline.records) };
+  const walks = vi.spyOn(baseline.records, "values");
+  const otherWalks = vi.spyOn(other.records, "values");
+  for (const source of [baseline, other, baseline, other]) {
+    const current = await capture(root, source);
+    expect(current.metrics.contentHashCount).toBe(0);
+    expect(current.blob).toBe(source.blob);
+  }
+  expect(walks).toHaveBeenCalledTimes(1);
+  expect(otherWalks).toHaveBeenCalledTimes(1);
+
+  await fs.rename(path.join(root, "a/file.txt"), path.join(root, "a/new.txt"));
+  const file = baseline.records.get("a/file.txt")!.node;
+  updateLocalWorkspaceManifestTree(baseline.records, [
+    { path: file.path },
+    { path: "a/new.txt", node: { ...file, path: "a/new.txt" } },
+  ]);
+  baseline.treeRoot = baseline.records.get("")!.treeRef;
+  const changed = await capture(root, baseline);
+  expect(changed.metrics.contentHashCount).toBe(2);
+  expect(changed.treeRoot).toBe(baseline.treeRoot);
+  expect(walks).toHaveBeenCalledTimes(2);
+  const settled = await capture(root, { ...baseline, blob: changed.blob });
+  expect(settled.metrics.contentHashCount).toBe(0);
 });
 
 it("keeps snapshot fingerprints usable by the live source after changed-file acceptance", async () => {
