@@ -118,7 +118,7 @@ selector chooses **Utility model** (default), **Session model**, or **Default mo
 
 The **+** menu lists attachment choices first, then session capability controls:
 
-- **Skills** enables or disables individual skills for this session.
+- **Skills** toggles skills for this session, except [learned skills](/tools/skill-workshop).
 - **Plugins** enables or disables configured MCP servers for this session. Select a server marked **Needs attention**, then **Show details**, to read the error. Expand a server to turn individual tools on or off. Tools in Codex sessions do not appear here.
 - **Web search** toggles managed web search plus native OpenAI and Codex search. When `tools.web.search.enabled` is `false`, it stays off.
 - **Plugins → Manage plugins** opens the Plugins page. Administrators can select **Add MCP server**: **This session** saves the definition globally but disabled, enabled only here; **Everywhere** saves it enabled globally. See [Connect MCP servers](/tools/mcp).
@@ -401,7 +401,7 @@ Omit `channel` and `target` to reply to the current conversation.
 
 Side chat lets you ask a question beside the conversation without interrupting it. Open it from **Panels**, with Shift-Command-S (Apple) or Ctrl-Shift-S, or by typing `/btw` or `/side`. Add a question to send it in Side chat.
 
-Side chat starts with the conversation so far, through the last completed reply if the agent is busy. It uses that history as background and answers your question rather than continuing the original task. The original chat keeps its draft and never sees the side exchange. Select **Show context** to read the earlier messages.
+Side chat copies the agent's current context, through the last completed reply if it is busy, as background for your question. Messages that a compaction or reset dropped [usually stay](/reference/session-management-compaction/schema#forks) in the original chat, which keeps its draft and never sees the side exchange. Select **Show context** to read the copy.
 
 Sent side chats stay in the sidebar after closing. Empty ones from wide, non-incognito chats start on first send.
 

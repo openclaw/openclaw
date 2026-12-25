@@ -4,9 +4,10 @@ import {
   cancelExecRequestOwners,
   execRequestMatches,
   readExecRequestOwners,
+  waitingExecRequestOwners,
+  withholdWaitingResults,
   type ExecRequestIdentity,
   type ExecRequestOwner,
-  type ExecRequestSelection,
 } from "../infra/exec-request-context.js";
 import {
   consumeSelectedSystemEventEntries,
@@ -266,7 +267,7 @@ export async function stopSessionExecProcesses(
 }
 
 function collectExecRequestOwners(
-  target: ExecRequestSelection,
+  target: ExecRequestIdentity,
   accept: (identity: ExecRequestIdentity) => boolean = () => true,
   options?: { includeIndependentServices?: boolean },
 ) {
@@ -299,6 +300,7 @@ function collectExecRequestOwners(
     ...queued.flatMap(({ events }) =>
       events.flatMap((event) => readExecRequestOwners(event) ?? []),
     ),
+    ...waitingExecRequestOwners(),
   ].filter((owner) => execRequestMatches(owner, target) && accept(owner.identity));
   const owners = new Set([...activeExecRequestOwners(target, accept), ...residualOwners]);
   return { owners, queued, initialSessions, sessionOwners, serviceWakes };
@@ -324,7 +326,7 @@ export function captureExecRequestPresence() {
 }
 
 export function captureExecRequestCancellation(
-  target: ExecRequestSelection,
+  target: ExecRequestIdentity,
   accept?: (identity: ExecRequestIdentity) => boolean,
   options?: { includeIndependentServices?: boolean },
 ) {
@@ -397,6 +399,11 @@ export function captureExecRequestCancellation(
         }
       }
       await Promise.all(pending);
+      // Last, because a command that is still finishing can add its result until here.
+      throwIfSettledRejected(
+        await Promise.allSettled(withholdWaitingResults(stoppedOwners)),
+        "Could not cancel waiting command results",
+      );
       if (wakeSettlement) {
         throwIfSettledRejected(await wakeSettlement, "Could not retire service notifications");
       }

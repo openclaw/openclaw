@@ -175,10 +175,10 @@ export async function runConfigOperations(params: {
       ].join("\n"),
     );
   }
-  const mutationStart = await loadValidConfigForWrite(
-    runtime,
-    params.databaseOnly ? { databaseOnly: true } : undefined,
-  );
+  const mutationStart = await loadValidConfigForWrite(runtime, {
+    ...(params.databaseOnly ? { databaseOnly: true } : {}),
+    ...(options.dryRun && options.json ? { dryRunJson: true } : {}),
+  });
   const { snapshot } = mutationStart;
   const currentExpectation = params.currentExpectation;
   let assertCurrentExpectation: (() => void) | undefined;
