@@ -49,7 +49,7 @@ import {
 } from "./session-event-target.js";
 import { setChannelSourceTurnId } from "./source-turn-id.js";
 
-export function prepareSessionEventInput(text: string, options: SessionEventOptions) {
+function prepareSessionEventInput(text: string, options: SessionEventOptions) {
   const operatorAuthority = options.expectedTarget
     ? readSessionEventTargetOperatorAuthority(options.expectedTarget)
     : undefined;
@@ -152,7 +152,7 @@ export async function stageSessionEventInput(
   }
 }
 
-export function claimSessionEventOccurrenceInput(params: {
+function claimSessionEventOccurrenceInput(params: {
   text: string;
   options: SessionEventOptions;
   sessionKey: string;

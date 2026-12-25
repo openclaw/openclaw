@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { expect, it, vi } from "vitest";
-import { prepareSessionEventInput } from "../../auto-reply/reply/session-event-context.js";
 import * as sessionEvents from "../../auto-reply/reply/session-event-handoff.js";
+import { readSessionEventTargetOperatorAuthority } from "../../auto-reply/reply/session-event-target.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { loadSessionEntry } from "../../config/sessions/session-accessor.js";
 import * as sessionWriter from "../../config/sessions/session-accessor.sqlite-entry.js";
@@ -54,10 +54,11 @@ it.for(["fresh", "failed-clear"] as const)(
       }));
       using admission = vi
         .spyOn(sessionEvents, "enqueueSessionEventForHost")
-        .mockImplementation((text, options) => {
+        .mockImplementation((_text, options) => {
           expect(
             captureQueuedOperatorRecoverySource(
-              prepareSessionEventInput(text, options).operatorAuthority,
+              options.expectedTarget &&
+                readSessionEventTargetOperatorAuthority(options.expectedTarget),
             ),
           ).toEqual(operatorSource);
           return {
