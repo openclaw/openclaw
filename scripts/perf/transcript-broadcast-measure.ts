@@ -7817,16 +7817,12 @@ try {
       : undefined;
     if (
       values["cron-operator-turn"] &&
-      (!authorityCounts?.resume ||
-        (values["authority-counts"] &&
-          (!authorityCounts.host?.counts["cron-operator-source.assertCurrent"] ||
-            !authorityCounts.host?.counts["server-cron.isAgentAvailable"])))
+      values["authority-counts"] &&
+      !authorityCounts?.host?.counts["server-cron.isAgentAvailable"]
     ) {
       throw new Error(
-        `Scheduled turn did not restore its captured operator source: ${JSON.stringify({
+        `Scheduled turn did not check its agent: ${JSON.stringify({
           round,
-          resumes: authorityCounts?.resume,
-          sourceAssertions: authorityCounts?.host?.counts["cron-operator-source.assertCurrent"],
           availabilityChecks: authorityCounts?.host?.counts["server-cron.isAgentAvailable"],
         })}`,
       );

@@ -31,7 +31,7 @@ import { matchesSessionGeneration } from "../config/sessions/session-delivery-ge
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { activeCronJobNoticeIds, isCronJobActive } from "../cron/active-jobs.js";
 import { resolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
-import type { ScheduledRequesterRef } from "../cron/execution-context.js";
+import type { SavedScheduledRequesterRef } from "../cron/execution-context.js";
 import { readNoticeRefusal } from "../cron/notice-refusal.js";
 import { isJobEnabled, isRecurringTimeSchedule } from "../cron/service/jobs-scheduling.js";
 import type { CronServiceDeps, DeferredNoticePickup } from "../cron/service/state.js";
@@ -90,7 +90,7 @@ type Notice = {
   custody?:
     | { kind: "scheduled"; pendingHandoff?: true; transportAtMs?: number }
     | { kind: "manual"; source: QueuedOperatorRecoverySource }
-    | { kind: "requester"; requester: Exclude<ScheduledRequesterRef, { kind: "unknown" }> };
+    | { kind: "requester"; requester: SavedScheduledRequesterRef };
 };
 type Defer = NonNullable<CronServiceDeps["deferSessionEvent"]>;
 

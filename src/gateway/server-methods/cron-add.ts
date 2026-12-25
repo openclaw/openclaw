@@ -5,7 +5,6 @@ import {
   errorShape,
   validateCronAddParams,
 } from "../../../packages/gateway-protocol/src/index.js";
-import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { captureCronStreamSandboxTarget } from "../../agents/sandbox/stream-context.js";
 import { sessionCreatorProfileId } from "../../config/sessions/session-entry-provenance.js";
 import {
@@ -39,6 +38,7 @@ import {
 import { prepareCronCreatorSession } from "./cron-creator-session.js";
 import { isCronInvalidRequestError } from "./cron-error-classification.js";
 import {
+  assertNotCronGuest,
   captureCronCreatorSession,
   requiresExplicitAgentRuntimeToolsAllow,
   normalizeCronAddRequest,
@@ -83,6 +83,7 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
   let candidate: unknown;
   let enabledExplicit: boolean;
   try {
+    assertNotCronGuest(client);
     ({ candidate, enabledExplicit } = normalizeCronAddRequest(params));
   } catch (err) {
     respondInvalidCronParams(respond, "cron.add", formatErrorMessage(err));
@@ -171,7 +172,6 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
     return;
   }
   let creatorOptions: Awaited<ReturnType<typeof captureCronCreatorSession>> | undefined;
-  let creatorAuthority: AdmittedRunOperatorAuthority | undefined;
   let assertPersonalModelSelectionCurrent: (() => void) | undefined;
   const commitGuard = () => {
     commandCreation.creation?.assertCurrent();
@@ -195,13 +195,7 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
       {
         client,
         context,
-        signal,
         hasCurrentClientAuthority,
-        captureNativeStreamSource:
-          jobCreate.schedule.kind === "stream" && !execPolicy?.sandboxContext ? true : undefined,
-        onOperatorAuthority: (authority) => {
-          creatorAuthority = authority;
-        },
       },
       cfg,
     );
@@ -212,10 +206,16 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
       context.cron.getDefaultAgentId(),
     );
   } catch (err) {
-    creatorOptions?.disposeOperatorSource?.();
+    creatorOptions?.release?.();
     respondInvalidCronParams(respond, "cron.add", formatErrorMessage(err));
     return;
   }
+  const {
+    operatorAuthority: creatorAuthority,
+    release,
+    admin: _admin,
+    ...jobOptions
+  } = creatorOptions;
   const namingAgentId = tryResolveCronJobEffectiveAgentId(
     jobCreate,
     context.cron.getDefaultAgentId(),
@@ -322,7 +322,7 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
 
           enabledExplicit,
           keepDeclarationFor,
-          ...creatorOptions,
+          ...jobOptions,
           ...(commandCreation.creation
             ? {
                 pluginCommand: commandCreation.creation.envelope,
@@ -375,7 +375,7 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
     respondInvalidCronParams(respond, "cron.add", formatErrorMessage(err));
     return;
   } finally {
-    creatorOptions.disposeOperatorSource?.();
+    release?.();
   }
   const job = "job" in result ? result.job : result;
   commandCreation.creation?.record(job);
@@ -394,12 +394,6 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
             ? await resolveCronDeliveryPreview({ ...previewContext, job })
             : deliveryPreview,
       }),
-      ...(creatorOptions?.operatorSourceUnavailable && !job.operatorSource
-        ? {
-            warning:
-              "This automation cannot retain the initiating operator grant. Protected operator actions require an interactive turn; its ingress owner must support principal recovery to run them unattended.",
-          }
-        : {}),
     },
     undefined,
   );

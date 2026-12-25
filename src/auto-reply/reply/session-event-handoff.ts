@@ -789,7 +789,7 @@ export function enqueueSessionEventForHost(
           },
         ),
         ...resolveSessionEventReplyOptions(options),
-        operatorAuthority: options.scheduledAutomation?.operatorAuthority ?? operatorAuthority,
+        operatorAuthority: options.scheduledAutomation ? undefined : operatorAuthority,
         admittedSessionSettings: settings,
         senderPermissionMode: readSessionEventTargetPermissionCeiling(target),
         ...projectToolGrant(toolsAllow),

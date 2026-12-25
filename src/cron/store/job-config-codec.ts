@@ -3,7 +3,6 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { hashCronJobDefinition } from "../definition-hash.js";
 import { PLUGIN_COMMAND_SCHEDULE_MESSAGE } from "../plugin-command-schedule.types.js";
 import { stripCronPinnedExecGrant } from "../scheduled-tool-policy.js";
-import { decodeCronStreamOperatorSource } from "../stream-operator-source.js";
 import { parseCronStreamSandboxTarget } from "../stream-sandbox-target.js";
 import type { CronStoredJob, CronStoreFile } from "../types.js";
 import {
@@ -15,9 +14,7 @@ import { retireSavedCronLogin } from "./saved-login-retirement.js";
 
 export function stripJobRuntimeFields(job: CronStoreFile["jobs"][number]): Record<string, unknown> {
   const {
-    requiresOperatorSource,
     streamSandbox: rawStreamSandbox,
-    streamOperatorSource: rawStreamOperatorSource,
     runtimeAuthority: _runtimeAuthority,
     runtimeAuthorityRecoveryRequired: _runtimeAuthorityRecoveryRequired,
     state: _state,
@@ -46,18 +43,11 @@ export function stripJobRuntimeFields(job: CronStoreFile["jobs"][number]): Recor
   }
   return {
     ...rest,
-    ...(rest.useTransferredOwnerAccount ? { ownerTransferPending: true } : {}),
-    ...(rawStreamOperatorSource !== undefined
-      ? { streamOperatorSource: decodeCronStreamOperatorSource(rawStreamOperatorSource) }
-      : {}),
     ...(streamSandbox
       ? { streamSandbox, schedule: { ...job.schedule, kind: "sandbox-stream" } }
       : {}),
     ...(payload && storedToolsAllow
       ? { payload: { ...payload, toolsAllow: storedToolsAllow } }
-      : {}),
-    ...(requiresOperatorSource && payload
-      ? { payload: { ...payload, kind: "operatorScript", toolsAllow: storedToolsAllow } }
       : {}),
     ...(rest.cyberAccessProgram !== undefined &&
     payload?.kind === "agentTurn" &&
@@ -90,7 +80,6 @@ export function resolveCronJobGrantDefinitionRevision(job: CronStoredJob): strin
     state: _state,
     ownerProfileId: _ownerProfileId,
     pendingOwnerProfileId: _offer,
-    ownerTransferPending: _ownerTransferPending,
     ...definition
   } = storedDefinition;
   return hashCronJobDefinition(definition);
@@ -103,17 +92,9 @@ export function decodeStoredCronJobConfig(
   const payload = isRecord(jobJson.payload) ? jobJson.payload : undefined;
   const streamSandbox = parseCronStreamSandboxTarget(jobJson.streamSandbox);
   const config = decodeDeliveryConfig(jobJson);
-  if (jobJson.useTransferredOwnerAccount === true) {
-    delete config.ownerTransferPending;
-  }
   return {
     ...config,
-    ...(jobJson.streamOperatorSource !== undefined
-      ? { streamOperatorSource: decodeCronStreamOperatorSource(jobJson.streamOperatorSource) }
-      : {}),
-    ...(payload?.kind === "operatorScript"
-      ? { payload: { ...payload, kind: "script" }, requiresOperatorSource: true }
-      : {}),
+    ...(payload?.kind === "operatorScript" ? { payload: { ...payload, kind: "script" } } : {}),
     ...(schedule?.kind === "sandbox-stream" && streamSandbox
       ? { schedule: { ...schedule, kind: "stream" }, streamSandbox }
       : {}),
@@ -136,7 +117,8 @@ export function decodeRuntimeCronJobConfig(jobJson: Record<string, unknown>): {
   config: Record<string, unknown>;
   disabledError?: string;
 } {
-  const { config, disabledError } = retireSavedCronLogin(decodeStoredCronJobConfig(jobJson));
+  const { config: retired, disabledError } = retireSavedCronLogin(jobJson);
+  const config = decodeStoredCronJobConfig(retired);
   const actor = isRecord(config.createdActor) ? config.createdActor : undefined;
   if (
     config.ownerProfileId == null &&

@@ -39,7 +39,10 @@ import {
 } from "../../config/sessions/session-source-authority.js";
 import { sessionToolOverridesEqual } from "../../config/sessions/session-tool-overrides.js";
 import { parseToolsBySenderTypedKey } from "../../config/types.tools.js";
-import type { ScheduledRequesterRef } from "../../cron/execution-context.js";
+import type {
+  SavedScheduledRequesterRef,
+  ScheduledRequesterRef,
+} from "../../cron/execution-context.js";
 import {
   admitScheduledRequesterGrant,
   decideChannelOwnerPrincipal,
@@ -882,7 +885,7 @@ export async function reauthorizeSessionEventInteraction(
 
 export function readSessionEventTargetScheduledRequesterRef(
   target: SessionEventTarget,
-): Exclude<ScheduledRequesterRef, { kind: "unknown" }> | undefined {
+): SavedScheduledRequesterRef | undefined {
   const scope = targetScopes.get(target);
   return scope?.operatorSource
     ? { kind: "operator-source", source: scope.operatorSource }

@@ -1,4 +1,3 @@
-import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { tryResolveAmbientOwnerAgentId } from "../../agents/agent-scope.js";
 import type { LiveSessionModelSelection } from "../../agents/live-model-switch.js";
 import { findModelInCatalog } from "../../agents/model-catalog-lookup.js";
@@ -34,7 +33,7 @@ import {
   isMissingCronPinnedProfile,
   resolveCronLegacyPinnedProfileId,
 } from "../inference-binding.js";
-import { transferredCronAuthContext } from "../owner-transfer-account.js";
+import { cronOwnerAuthContext } from "../owner-account.js";
 import { CronSessionLifecycleClaimError } from "../run-authority.js";
 import { createCronRunDiagnosticsFromError } from "../run-diagnostics.js";
 import type { CronWorkspaceLease } from "../run-workspace.js";
@@ -190,14 +189,8 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
     prepare: prepareAdmittedSession,
   };
 
-  async function prepareAdmittedSession(
-    signal: AbortSignal,
-    admitOperator: (
-      wait?: () => Promise<void>,
-    ) => Promise<AdmittedRunOperatorAuthority | undefined>,
-  ) {
+  async function prepareAdmittedSession(signal: AbortSignal) {
     input = { ...input, abortSignal: signal };
-    let operatorAuthority = await admitOperator();
     const now = Date.now();
     const usesExactRunSession = usesDetachedRunSession || baseSessionKey.startsWith("cron:");
     const retry = input.job.state?.restartRetryConsumed;
@@ -331,22 +324,12 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
       const { provider, model, modelFallbacksOverride, runtimePluginCandidates } = preflight;
       const providerRunSlot = input.providerRunSlot;
       if (providerRunSlot?.tryStart(provider) === false) {
-        operatorAuthority = await admitOperator(async () => {
-          await providerRunSlot.wait(provider, signal);
-          input.assertCurrent?.();
-        });
+        await providerRunSlot.wait(provider, signal);
+        input.assertCurrent?.();
       }
-      const creatorSandbox = operatorAuthority
-        ? operatorAuthority.rolePolicy?.sandboxRequired
-          ? "required"
-          : undefined
-        : resolveCreatorSandbox(runtimeCfg, {
-            actor: await resolveCronCreatorActor(
-              runtimeCfg,
-              input.job,
-              cronExecutionActor(input.job),
-            ),
-          });
+      const creatorSandbox = resolveCreatorSandbox(runtimeCfg, {
+        actor: await resolveCronCreatorActor(runtimeCfg, input.job, cronExecutionActor(input.job)),
+      });
       const sandbox = creatorSandbox ?? input.occurrence.childParent?.sandbox;
       const selectedWorkspace = await prepareCronSessionWorkspace({
         cfg: runtimeCfg,
@@ -360,7 +343,7 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
         sessionPreparationEffect,
         isFastTestEnv: params.isFastTestEnv,
         childParent: input.occurrence.childParent,
-        admitRequester: () => input.occurrence.admitRequester({ agentId, operatorAuthority }),
+        admitRequester: () => input.occurrence.admitRequester({ agentId }),
       });
       workspaceLease = selectedWorkspace.lease;
       const workspaceDir = selectedWorkspace.workspaceDir;
@@ -613,9 +596,8 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
             cronSession,
             sessionKey: agentSessionKey,
             isNewSession: cronSession.isNewSession && input.job.sessionTarget !== "isolated",
-            transferAuth: transferredCronAuthContext(
+            ownerAuth: cronOwnerAuthContext(
               input.job,
-              operatorAuthority,
               cronSession.sessionEntry,
               agentSessionKey,
               configuredProfileId,
@@ -675,7 +657,6 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
           ok: true as const,
           context: {
             input,
-            operatorAuthority,
             cfgWithAgentDefaults: admittedConfig,
             agentId,
             agentCfg,

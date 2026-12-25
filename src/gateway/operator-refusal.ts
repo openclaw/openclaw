@@ -12,8 +12,6 @@ export function gatewayInputOriginScopeError(
     : `${fields} fields require admin scope`;
 }
 
-const makeNewScriptCopy = "Choose Clone from the menu to run a new copy with your permissions.";
-
 const refusalCauses = {
   "access-ended": {
     why: "Your access to this Gateway has ended.",
@@ -104,21 +102,9 @@ const refusalCauses = {
     nextStep:
       "Link it once in the Control UI under Settings → Profile → Identity, on the configured GitHub host, then ask again.",
   },
-  "automation-script-source-required": {
-    why: "This copy needs the permissions of the person who made it.",
-    nextStep: makeNewScriptCopy,
-  },
-  "automation-script-sign-in-ended": {
-    why: "The sign-in used to make this copy is no longer valid.",
-    nextStep: makeNewScriptCopy,
-  },
   "automation-script-source-unsupported": {
     why: "This script runs outside a chat and cannot use the restricted environment your session requires.",
     nextStep: "Use a conversation automation that supports these restrictions instead.",
-  },
-  "automation-gateway-secret-changed": {
-    why: "OpenClaw's sign-in token or password changed, which stops automations approved before then.",
-    nextStep: "Its owner needs to sign in with the new one, then turn this automation on again.",
   },
   "automation-channel-settings": {
     why: "An agent created this automation in a conversation, so it cannot change channel settings.",
@@ -254,25 +240,6 @@ export function operatorRefusalHashInput(error: string | undefined): string | un
 
 function isOperatorRefusalCause(cause: string): cause is OperatorRefusalCause {
   return Object.hasOwn(refusalCauses, cause);
-}
-
-const automationEditMessages = {
-  reviewHere:
-    "This automation is paused because your previous sign-in ended. Choose Edit to review and save it on this device.",
-  askOwner:
-    "This automation is paused because the owner’s sign-in ended. Ask the owner to review and save it again.",
-  transfer:
-    "This automation is paused until the new owner accepts it. Ask them to choose “Accept and use my account”.",
-  changed:
-    "This automation changed after it was approved. Create a new one with the instructions you want.",
-  device:
-    "You can’t save this automation on this device. Open it on a device signed in to the owner’s account.",
-};
-
-export class AutomationEditError extends TypeError {
-  constructor(reason: keyof typeof automationEditMessages) {
-    super(automationEditMessages[reason]);
-  }
 }
 
 export function accessLossStopText(runs: number, name: string): string {

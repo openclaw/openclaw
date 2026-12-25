@@ -67,15 +67,13 @@ export function matchesSharedCronOwner(
   job: CronStoredJob,
   authority: OpenClawIdTunnelPrincipal["authority"],
 ): boolean {
-  const source = job.operatorSource?.source.snapshot;
-  const saved = source?.openclawIdPrincipal;
+  const saved = job.openClawIdLineage;
   return Boolean(
     authority &&
     job.ownerProfileId === GATEWAY_OWNER_PROFILE_ID &&
-    source?.profileId === GATEWAY_OWNER_PROFILE_ID &&
-    saved?.kind === "owner" &&
-    saved.authority &&
-    sameScheduleLineage(saved.authority, authority),
+    saved &&
+    saved !== "unknown" &&
+    sameScheduleLineage(saved, authority),
   );
 }
 

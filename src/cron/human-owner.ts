@@ -56,47 +56,12 @@ export async function assertCronOccurrenceHumanOwner(job: RecordedJobOwner): Pro
   requireExistingOwner(profile?.profileId);
 }
 
-export function isCronScriptClonerSource(
-  job: Pick<CronStoredJob, "createdActor" | "ownerProfileId">,
-  source: NonNullable<CronStoredJob["operatorSource"]>["source"] | undefined,
-): boolean {
-  return (
-    source?.kind === "gateway" &&
-    job.createdActor?.type === "human" &&
-    job.createdActor.source === "profile" &&
-    job.createdActor.id === source.snapshot.profileId &&
-    job.ownerProfileId === source.snapshot.profileId
-  );
-}
-
 export function cronExecutionActor(
   job: Pick<CronStoredJob, "ownerProfileId" | "createdActor">,
 ): SessionCreatedActor | undefined {
   return job.ownerProfileId
     ? { type: "human", source: "profile", id: job.ownerProfileId }
     : job.createdActor;
-}
-
-export function resolveCronOwnerTransferRecoveryError(
-  job: Pick<
-    CronStoredJob,
-    | "ownerTransferPending"
-    | "useTransferredOwnerAccount"
-    | "operatorSource"
-    | "ownerProfileId"
-    | "payload"
-  >,
-): string | undefined {
-  if (
-    (job.ownerTransferPending ||
-      (job.useTransferredOwnerAccount &&
-        (!job.ownerProfileId ||
-          job.operatorSource?.source.snapshot.profileId !== job.ownerProfileId))) &&
-    (job.payload.kind === "agentTurn" || job.payload.kind === "systemEvent")
-  ) {
-    return "This automation needs fresh execution authority. Reauthorize it from an authenticated owner turn before running it.";
-  }
-  return undefined;
 }
 
 export function clearCronOwnerAccountPins(job: CronStoredJob): void {
@@ -116,11 +81,10 @@ export function clearCronOwnerAccountPins(job: CronStoredJob): void {
 }
 
 export function retireTransferredCronAuthority(job: CronStoredJob): void {
-  job.ownerTransferPending = true;
-  delete job.useTransferredOwnerAccount;
-  delete job.operatorSource;
+  if (job.runtimeAuthority) {
+    job.runtimeAuthorityRecoveryRequired = true;
+  }
   delete job.inferenceBinding;
   delete job.runtimeAuthority;
-  job.runtimeAuthorityRecoveryRequired = true;
   delete job.toolsAllowProvenance;
 }

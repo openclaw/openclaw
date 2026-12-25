@@ -1,4 +1,3 @@
-import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { resolveSandboxConfigForAgent } from "../agents/sandbox/config.js";
 import { resolveScheduledToolPolicyContext } from "../agents/scheduled-tool-policy.js";
 import { resolveIngressWorkspaceOverrideForSessionRun } from "../agents/spawned-context.js";
@@ -16,6 +15,7 @@ import {
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { admitScheduledRequesterGrant } from "../gateway/operator-admission.js";
+import { resolveCreatorSandbox } from "../gateway/operator-role-policy.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import type { ToolGrant } from "../shared/tool-grant.js";
 import { hasExternalDeliveryTarget } from "../utils/delivery-context.shared.js";
@@ -32,7 +32,6 @@ import {
   type ScheduledRequesterRef,
 } from "./execution-context.js";
 import { cronExecutionActor } from "./human-owner.js";
-import { readCronOperatorSnapshot, resolveCronCreatorSandbox } from "./operator-source-snapshot.js";
 import { type ParentResetWatch, watchParentReset } from "./parent-reset-watch.js";
 import {
   failedScheduledExecution,
@@ -127,33 +126,21 @@ export function assembleScheduledAdmissionFacts(
     toolsAllow?: ToolGrant<readonly string[]>;
     creatorRoleSandbox?: "required" | "none";
     creatorActor?: SessionCreatedActor;
-    operatorAuthority?: AdmittedRunOperatorAuthority;
   },
   parentRow: ScheduledAdmissionFacts["parentRow"],
   owner: boolean | undefined,
 ): ScheduledAdmissionFacts {
-  let operatorSnapshot: ReturnType<typeof readCronOperatorSnapshot>;
-  try {
-    operatorSnapshot = readCronOperatorSnapshot(params.job);
-  } catch {
-    operatorSnapshot = undefined;
-  }
   return {
     trigger: params.trigger,
     ...(params.trigger === "event" ? { ingress: ingressFor(params.ingressBoundary) } : {}),
-    occurrence: {
-      runId: params.runId,
-      executionRevision: params.job.operatorSource?.executionRevision ?? "",
-    },
+    occurrence: { runId: params.runId },
     agentId: params.agentId,
     runSessionKey: params.runSessionKey,
     agentMainSessionKey: resolveAgentMainSessionKey({ cfg: params.cfg, agentId: params.agentId }),
     agentSandboxMode: resolveSandboxConfigForAgent(params.cfg, params.agentId).mode,
     ...((params.creatorRoleSandbox ??
-      resolveCronCreatorSandbox(params.cfg, {
+      resolveCreatorSandbox(params.cfg, {
         actor: "creatorActor" in params ? params.creatorActor : cronExecutionActor(params.job),
-        snapshot: operatorSnapshot,
-        operatorAuthority: params.operatorAuthority,
       })) === "required"
       ? { creatorRoleSandbox: "required" as const }
       : {}),
@@ -179,7 +166,7 @@ export async function admitScheduledOccurrence(
   let childParent: ScheduledOccurrence["childParent"];
   let parentWatch: ParentResetWatch | undefined;
   try {
-    if (params.trigger === "cron" && !job.operatorSource) {
+    if (params.trigger === "cron") {
       requester = resolveScheduledRequester(job);
     }
     const ownRunSession =
@@ -234,14 +221,8 @@ export async function admitScheduledOccurrence(
     generation?.release();
     return unadmittedScheduledOccurrence(error instanceof Error ? error.message : String(error));
   }
-  const operatorSourceRequester =
-    params.trigger === "cron" && !("error" in principal) && job.operatorSource !== undefined;
   const admitRequester = async (run: Parameters<ScheduledOccurrence["admitRequester"]>[0]) => {
-    if (
-      operatorSourceRequester ||
-      run.operatorAuthority ||
-      (requester?.kind !== "channel" && requester?.kind !== "profile")
-    ) {
+    if (run.operatorAuthority || (requester?.kind !== "channel" && requester?.kind !== "profile")) {
       return undefined;
     }
     const admission = await admitScheduledRequesterGrant(
@@ -283,13 +264,10 @@ export async function admitScheduledOccurrence(
             agentId: run.agentId,
             runSessionKey: run.runSessionKey,
             toolsAllow: run.toolsAllow,
-            operatorAuthority: operatorSourceRequester ? run.operatorAuthority : undefined,
             creatorActor: await resolveCronCreatorActor(run.cfg, job, cronExecutionActor(job)),
           },
           parentRow,
-          operatorSourceRequester
-            ? run.operatorAuthority?.grant.owner === true
-            : requesterAdmission?.grant.owner,
+          requesterAdmission?.grant.owner,
         );
         requesterCeiling = requesterAdmission?.ceiling;
         result = buildScheduledExecutionContext(

@@ -982,6 +982,7 @@ export async function admitScheduledRequesterGrant(
       gatewayAccessGrant: AdmittedRunOperatorAuthority["gatewayAccessGrant"];
       principal: { kind: "profile"; profileId: string } | { kind: "channel-owner" };
       ceiling?: ScheduledRequesterCeiling;
+      sandboxRequired?: true;
     }
   | undefined
 > {
@@ -993,6 +994,9 @@ export async function admitScheduledRequesterGrant(
       const sender = { channelId: channel, accountId, senderId };
       const owner = decideChannelOwnerPrincipal(config, sender);
       if (owner) {
+        if (requester.limited) {
+          return limitScheduledRequester(requester.profileId ?? owner.profileId, null);
+        }
         return {
           grant: decideTurnGrant(owner.scopes),
           gatewayAccessGrant: null,
@@ -1052,11 +1056,12 @@ export async function admitScheduledRequesterGrant(
       grant,
       gatewayAccessGrant,
       principal: { kind: "profile" as const, profileId },
+      ...(admitted.authority.rolePolicy?.sandboxRequired ? { sandboxRequired: true as const } : {}),
     };
     const policy = admitted.authority.readCurrentRoleFacts?.().policy;
     if (grant.owner) {
       if (requester.limited) {
-        return limitScheduledRequester(profileId, gatewayAccessGrant);
+        return { ...access, ...limitScheduledRequester(profileId, gatewayAccessGrant) };
       }
       return access;
     }

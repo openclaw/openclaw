@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { ScheduleLineage } from "../../gateway/openclaw-id/schedule-lineage.js";
 
 const GUEST_JOB_ERROR =
   "This automation was created by a guest. Guests can no longer run automations. An owner can review and enable it.";
@@ -15,34 +16,78 @@ function humanProfileId(actor: unknown): string | undefined {
     : undefined;
 }
 
+function savedSnapshot(value: unknown): Record<string, unknown> | undefined {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  if (isRecord(value.source)) {
+    return savedSnapshot(value.source);
+  }
+  return isRecord(value.snapshot) ? value.snapshot : value;
+}
+
+function savedLineage(snapshot: Record<string, unknown>): ScheduleLineage | "unknown" | undefined {
+  const principal = snapshot.openclawIdPrincipal;
+  if (isRecord(principal)) {
+    const authority = isRecord(principal.authority) ? principal.authority : {};
+    const clawId = text(authority.clawId);
+    const generation = text(authority.generation);
+    const rootPub = text(authority.rootPub);
+    if (clawId && generation && authority.v === 2) {
+      return { v: 2, clawId, generation };
+    }
+    return clawId && rootPub ? { clawId, rootPub } : "unknown";
+  }
+  const policy = isRecord(snapshot.authPolicy) ? snapshot.authPolicy : undefined;
+  return isRecord(policy?.browserOrigin) && policy.browserOrigin.openclawIdTunnel
+    ? "unknown"
+    : undefined;
+}
+
 export function retireSavedCronLogin(config: Record<string, unknown>): {
   config: Record<string, unknown>;
   disabledError?: string;
 } {
-  const { operatorSource, streamOperatorSource, requiresOperatorSource, ...job } = config;
+  const {
+    operatorSource,
+    streamOperatorSource,
+    requiresOperatorSource,
+    ownerTransferPending,
+    useTransferredOwnerAccount,
+    ...job
+  } = config;
+  const payload = isRecord(job.payload) ? job.payload : undefined;
+  const sandbox = isRecord(job.streamSandbox) ? job.streamSandbox : undefined;
+  const {
+    operatorSource: sandboxSource,
+    operator: sandboxOperator,
+    ...streamSandbox
+  } = sandbox ?? {};
+  const saved = [operatorSource, streamOperatorSource, sandboxSource, sandboxOperator];
   if (
-    operatorSource === undefined &&
-    streamOperatorSource === undefined &&
-    requiresOperatorSource === undefined
+    [...saved, requiresOperatorSource, ownerTransferPending, useTransferredOwnerAccount].every(
+      (value) => value === undefined,
+    ) &&
+    payload?.kind !== "operatorScript"
   ) {
     return { config };
   }
-  const source = isRecord(operatorSource) ? operatorSource.source : undefined;
-  const snapshot = isRecord(source) && isRecord(source.snapshot) ? source.snapshot : undefined;
-  const stream = isRecord(streamOperatorSource) ? streamOperatorSource : undefined;
-  const streamSnapshot = isRecord(stream?.snapshot) ? stream.snapshot : stream;
+  const snapshots = saved.map(savedSnapshot).filter((value) => value !== undefined);
   const ownerProfileId =
     text(job.ownerProfileId) ??
     humanProfileId(job.createdActor) ??
-    text(snapshot?.profileId) ??
-    text(streamSnapshot?.profileId);
+    snapshots.map((snapshot) => text(snapshot.profileId)).find(Boolean);
   const provenance = isRecord(job.toolsAllowProvenance) ? job.toolsAllowProvenance : undefined;
-  const guest =
-    snapshot?.participationCeiling !== undefined ||
-    streamSnapshot?.participationCeiling !== undefined;
-  const scopes = snapshot?.scopes ?? streamSnapshot?.scopes;
-  const limited = Array.isArray(scopes) && !scopes.includes("operator.admin");
-  const disabledError = guest
+  const origin = isRecord(provenance?.callerOrigin) ? provenance.callerOrigin : undefined;
+  const dashboardOrigin =
+    provenance !== undefined &&
+    snapshots.some((snapshot) => snapshot.sourceIngress === "control-ui") &&
+    (!origin || origin.kind === "unknown" || origin.channel === "webchat");
+  const lineage = snapshots.map(savedLineage).find(Boolean);
+  const limited = snapshots.some(
+    ({ scopes }) => Array.isArray(scopes) && !scopes.includes("operator.admin"),
+  );
+  const disabledError = snapshots.some((snapshot) => snapshot.participationCeiling !== undefined)
     ? GUEST_JOB_ERROR
     : !ownerProfileId && provenance?.channelRequester === undefined
       ? UNKNOWN_PERSON_ERROR
@@ -50,8 +95,14 @@ export function retireSavedCronLogin(config: Record<string, unknown>): {
   return {
     config: {
       ...job,
+      ...(sandbox ? { streamSandbox } : {}),
+      ...(payload?.kind === "operatorScript" ? { payload: { ...payload, kind: "script" } } : {}),
       ...(ownerProfileId ? { ownerProfileId } : {}),
       ...(limited ? { limitedRights: true } : {}),
+      ...(dashboardOrigin
+        ? { toolsAllowProvenance: { ...provenance, callerOrigin: { kind: "control-ui" } } }
+        : {}),
+      ...(lineage ? { openClawIdLineage: lineage } : {}),
       ...(disabledError ? { enabled: false } : {}),
     },
     ...(disabledError ? { disabledError } : {}),

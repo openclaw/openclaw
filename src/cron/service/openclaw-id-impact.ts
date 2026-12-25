@@ -2,10 +2,6 @@ import {
   sameScheduleLineage,
   type ScheduleLineage,
 } from "../../gateway/openclaw-id/schedule-lineage.js";
-import {
-  decodeGatewayOperatorRecoverySource,
-  type OperatorRunRecoverySnapshot,
-} from "../../gateway/operator-run-recovery-source.codec.js";
 import type { CronStoredJob } from "../types.js";
 import { isJobEnabled } from "./jobs-scheduling.js";
 
@@ -14,65 +10,17 @@ export type ScheduledWorkImpact = (
   lineage: OpenClawIdScheduleLineage,
 ) => { enabled: number; disabled: number } | null;
 
-function cronStreamRequester(job: CronStoredJob) {
-  const source = job.streamSandbox?.operatorSource ?? job.streamOperatorSource;
-  if (!source || !("kind" in source)) {
-    return source;
-  }
-  return source.kind === "gateway" ? source.snapshot : source;
-}
-
 export function requiresCronRecreation(job: CronStoredJob) {
   return Boolean(job.streamSandbox);
 }
 
 export function suspendedCronProfile(job: CronStoredJob) {
-  if (!job.openClawIdSuspension) {
-    return undefined;
-  }
-  const stream = cronStreamRequester(job);
-  const streamProfile = stream && !("kind" in stream) ? stream.profileId : undefined;
-  const profile = job.operatorSource?.source.snapshot.profileId ?? streamProfile;
-  if (
-    (streamProfile && streamProfile !== profile) ||
-    (job.ownerProfileId && job.ownerProfileId !== profile)
-  ) {
-    return undefined;
-  }
-  return profile;
+  return job.openClawIdSuspension ? job.ownerProfileId : undefined;
 }
 
 export function matchesOpenClawIdJob(job: CronStoredJob, lineage: OpenClawIdScheduleLineage) {
-  function matches(snapshot: OperatorRunRecoverySnapshot) {
-    const authority = snapshot.openclawIdPrincipal?.authority;
-    if (authority) {
-      return sameScheduleLineage(authority, lineage);
-    }
-    return snapshot.authPolicy?.browserOrigin?.openclawIdTunnel ? null : false;
-  }
-  function matchesExecution() {
-    if (job.operatorSource === undefined) {
-      return job.requiresOperatorSource ? null : false;
-    }
-    try {
-      return matches(decodeGatewayOperatorRecoverySource(job.operatorSource.source).snapshot);
-    } catch {
-      return null;
-    }
-  }
-  function matchesStream() {
-    const source = cronStreamRequester(job);
-    if (!source) {
-      return job.schedule.kind === "stream" ? null : false;
-    }
-    if (!("kind" in source)) {
-      return matches(source);
-    }
-    return source.kind === "unavailable" ? null : false;
-  }
-  const execution = matchesExecution();
-  const stream = matchesStream();
-  return execution || stream ? true : execution === null || stream === null ? null : false;
+  const own = job.openClawIdLineage;
+  return own === "unknown" ? null : own !== undefined && sameScheduleLineage(own, lineage);
 }
 
 export function blockedByOpenClawIdReset(

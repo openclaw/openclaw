@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { assertOperatorModelAllowed } from "../agents/admitted-run-context.js";
 import { resolveAgentEffectiveModelPrimary } from "../agents/agent-scope.js";
 import { listReadOnlyCoreToolIds } from "../agents/core-tool-facts.js";
 import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
@@ -40,7 +39,6 @@ export function startCronRunReview(
   resolveGatewayContext: GatewayContextResolver | undefined,
 ): void {
   if (reviewingAgents.has(run.agentId)) {
-    run.release();
     return;
   }
   reviewingAgents.add(run.agentId);
@@ -53,7 +51,6 @@ export function startCronRunReview(
     })
     .finally(() => {
       reviewingAgents.delete(run.agentId);
-      run.release();
     });
 }
 
@@ -102,9 +99,8 @@ async function reviewCronRun(
   if (!runs) {
     return;
   }
-  const { cfg, agentId, operatorAuthority } = run;
+  const { cfg, agentId } = run;
   const assertCurrent = () => {
-    operatorAuthority?.signal?.throwIfAborted();
     if (context.cron.getJob(job.id)?.createdAtMs !== job.createdAtMs) {
       throw new Error("The reviewed automation no longer exists.");
     }
@@ -151,11 +147,12 @@ async function reviewCronRun(
             },
           }
         : {}),
-      authorizeModelOverride: (selected) => assertOperatorModelAllowed(operatorAuthority, selected),
-      operatorAuthority,
+      authorizeModelOverride: () => {},
+      senderIsOwner: run.senderIsOwner,
+      operatorAuthority: undefined,
       runId: randomUUID(),
       timeoutMs: resolveAgentTimeoutMs({ cfg }),
-      abortSignal: operatorAuthority?.signal ?? new AbortController().signal,
+      abortSignal: new AbortController().signal,
       assertCurrent,
       run: (work) => work(),
       onSettled: (outcome) => (outcome.ok ? { text: outcome.text } : { error: outcome.error }),

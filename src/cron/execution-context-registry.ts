@@ -141,7 +141,8 @@ function senderBitOf(
   facts: Pick<ScheduledExecutionFacts, "authority" | "placement" | "principal">,
   sessionTurn = true,
 ): Readonly<{ senderIsOwner?: false }> | undefined {
-  if (facts.authority.basis === "operator-source" && !facts.authority.owner) {
+  const { basis, owner } = facts.authority;
+  if ((basis === "profile-role" || basis === "channel-owner") && !owner) {
     return { senderIsOwner: false };
   }
   if ((sessionTurn && facts.placement === "in-session") || facts.principal.kind === "ingress") {

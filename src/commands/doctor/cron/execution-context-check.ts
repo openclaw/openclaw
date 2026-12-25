@@ -129,8 +129,6 @@ function checkRequesterOwnerReadOnly(
       );
       return { owner: false, check: linkable ? "unverified" : "checked" };
     }
-    case "operator-source":
-      return { owner: false, check: "unverified" };
   }
   return { owner: false, check: "unverified" };
 }

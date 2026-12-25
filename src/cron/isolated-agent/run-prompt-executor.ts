@@ -196,12 +196,12 @@ export function createCronPromptExecutor(
       runSessionKey: params.runSessionKey,
       executionSessionDelivery: deliveryContextFromSession(params.cronSession.sessionEntry),
       toolsAllow: params.agentPayload?.toolsAllow,
-      operatorAuthority: params.operatorAuthority,
     });
+    const { result: scheduled } = scheduledExecution;
+    const senderIsOwner = scheduled.status === "ready" && scheduled.facts.authority.owner;
     const cronAdmission = prepareCronRunAdmission({
       storeAdmission: params.preRunSessionPersisted ? params.cronSession : undefined,
       scheduledExecution,
-      operatorAuthority: params.operatorAuthority,
       // A read-only ceiling inherited from the scheduling conversation applies to this run.
       executionGrant:
         params.cronSession.sessionEntry.permissionMode === "read-only"
@@ -654,6 +654,7 @@ export function createCronPromptExecutor(
     });
     const completed = {
       runResult: fallbackResult.result,
+      senderIsOwner,
       currentContextSnapshot,
       fallbackProvider: fallbackResult.provider,
       fallbackModel: fallbackResult.model,
