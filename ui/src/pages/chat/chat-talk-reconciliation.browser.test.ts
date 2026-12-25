@@ -8,6 +8,7 @@ import { createComposerContainer } from "./chat-composer.test-support.ts";
 import { nativeMessage, toolResult } from "./chat-thread-fixtures.test-support.ts";
 import { compileTranscriptSearch } from "./chat-transcript-query.ts";
 import { createChatProps, disposeChatView, renderChatPropsInto } from "./chat-view.test-helpers.ts";
+import { resolveChatCommentAnchor } from "./components/chat-comment-anchor.ts";
 import { getTranscriptState } from "./components/chat-thread-interactions.ts";
 import { createChatTranscript } from "./components/chat-transcript-controller.ts";
 import { TranscriptLayoutOwner } from "./components/chat-transcript-layout-owner.ts";
@@ -96,6 +97,34 @@ it("reconciles persisted voice while preserving the live tail", async () => {
   expect(fixture.querySelector(".agent-chat__voice-turn")?.textContent).toContain(
     "Now check the room temperature.",
   );
+});
+
+it("restores a comment on rendered Markdown from a saved standalone Talk turn", async () => {
+  fixture = createComposerContainer();
+  document.body.append(fixture);
+  renderChatPropsInto(
+    fixture,
+    createChatProps({
+      chatBubbleMode: true,
+      messages: [
+        {
+          role: "assistant",
+          content: "Open **today**.",
+          api: "realtime",
+          model: "realtime-voice",
+          provenance: { kind: "realtime_voice", sourceChannel: "talk" },
+          __openclaw: { id: "voice:call:2" },
+        },
+      ],
+    }),
+  );
+  const source = { entryId: "voice:call:2", text: "today", start: 5, end: 10 };
+  const saved = () => fixture!.querySelectorAll<HTMLElement>(".chat-spoken-response");
+  await expect.poll(() => saved()[0]?.dataset.entryId).toBe(source.entryId);
+  await expect
+    .poll(() => resolveChatCommentAnchor(saved(), source)?.range.toString())
+    .toBe("today");
+  expect(saved()[0]?.querySelector("strong")?.textContent).toBe("today");
 });
 
 it.each([440, 1280])(
@@ -330,6 +359,7 @@ it.each([320, 390, 1280])("keeps a spoken response stable at %i px", async (widt
   await expect.poll(() => fixture!.querySelectorAll(".chat-text a").length).toBe(2);
   expect(speech()).toHaveLength(0);
   const announcement = fixture.querySelector(".chat-spoken-announcement");
+  expect(fixture.querySelectorAll('[role="log"]')).toHaveLength(1);
   expect(announcement?.getAttribute("aria-live")).toBe("polite");
   expect(announcement?.textContent).toBe("");
   const delivery = {

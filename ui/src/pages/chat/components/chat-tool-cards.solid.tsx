@@ -100,11 +100,7 @@ function ToolCardView(props: ToolCardProps & { output?: ToolCardOutput }) {
                 connected={() => Boolean(host?.isConnected)}
                 fallback={() => (
                   <Show when={!props.options.hideSummary}>
-                    <ToolCardRowPlaceholder
-                      card={card()}
-                      options={props.options}
-                      hasChildren={props.hasChildren}
-                    />
+                    <ToolCardRowPlaceholder card={card()} options={props.options} />
                   </Show>
                 )}
               >

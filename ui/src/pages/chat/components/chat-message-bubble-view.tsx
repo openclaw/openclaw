@@ -189,10 +189,6 @@ export function GroupedMessage(props: {
                           />
                         </ForwardedDescriptionDisclosure>
                       </Match>
-                      <Match when={state().standaloneSpeech}>
-                        <ChatSpokenResponseLabel />
-                        <SavedSpeech text={state().markdown} />
-                      </Match>
                       <Match when={state().voiceTranscript || state().talkProgress}>
                         <ChatBubbleActivity
                           label={
@@ -224,7 +220,9 @@ export function GroupedMessage(props: {
                         />
                       </Match>
                       <Match when={true}>
-                        {}
+                        <Show when={state().standaloneSpeech}>
+                          <ChatSpokenResponseLabel />
+                        </Show>
                         <BubbleContents
                           state={state}
                           messageKey={props.messageKey}

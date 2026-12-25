@@ -13,7 +13,13 @@ import { createToolOperationCopy } from "./chat-tool-operation-copy-loader.ts";
 import { ToolOutcomeSummary } from "./chat-tool-outcome-summary.solid.tsx";
 import { resolveToolRowVerb } from "./chat-tool-row-presentation.ts";
 
-export function ToolCardRowPlaceholder(props: ToolCardProps) {
+export function ToolCardRowPlaceholder(props: {
+  card: ToolCardProps["card"];
+  options: Pick<
+    ToolCardProps["options"],
+    "runActive" | "pluginToolIcons" | "subagents" | "activityCards"
+  > & { expanded?: boolean };
+}) {
   const operationCopy = createToolOperationCopy();
   const display = () => resolveToolDisplayIdentity(unwrapToolCallForDisplay(props.card).name);
   const input = createMemo(() => {
