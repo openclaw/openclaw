@@ -41,6 +41,7 @@ import {
   captureAsyncWorkTracker,
   getAsyncWorkSignal,
 } from "../../shared/async-work-scope.js";
+import { closeAgentAndStateDatabasesForTest } from "../../state/openclaw-agent-db-lifecycle.test-support.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { LegacyPluginSdkResourceHost } from "../legacy-sdk-resource-host.js";
 import { resetPluginLoaderTestStateForTest } from "../loader.test-fixtures.js";
@@ -791,6 +792,7 @@ it.each([
     });
   } finally {
     await server[Symbol.asyncDispose]();
+    await closeAgentAndStateDatabasesForTest();
     roots.cleanup();
   }
 });
