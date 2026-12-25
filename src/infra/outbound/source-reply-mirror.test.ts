@@ -156,6 +156,14 @@ it.each([
   expect(isDeliveredCurrentSourceReply(params)).toBe(expected);
 });
 
+function installDirectQuotePlugin() {
+  channelPluginMocks.getChannelPlugin.mockReturnValue({
+    threading: { directReplyToPreservesRecipient: true } satisfies NonNullable<
+      ChannelPlugin["threading"]
+    >,
+  });
+}
+
 type QuotedReplyCase = {
   quoted?: string;
   chatType?: "direct" | "group";
@@ -163,14 +171,20 @@ type QuotedReplyCase = {
   deliveredTo?: string;
   channel?: string;
   threadsOff?: boolean;
+  withoutTurn?: boolean;
+  poll?: boolean;
+  requestedThread?: string;
 };
 it.each<[string, QuotedReplyCase, { answers: boolean; saved: boolean }]>([
   ["direct chat quoting a steered message", {}, { answers: false, saved: true }],
+  ["direct chat without a source turn", { withoutTurn: true }, { answers: false, saved: true }],
   [
     "direct chat quoting the run's own message",
     { quoted: "wa-run" },
     { answers: true, saved: true },
   ],
+  ["a poll with a quote receipt", { poll: true }, { answers: false, saved: false }],
+  ["explicit thread", { requestedThread: "thread-2" }, { answers: false, saved: false }],
   ["group quoting another message", { chatType: "group" }, { answers: false, saved: false }],
   ["direct chat inside a thread", { threadTs: "thread-1" }, { answers: false, saved: false }],
   [
@@ -189,24 +203,41 @@ it.each<[string, QuotedReplyCase, { answers: boolean; saved: boolean }]>([
   "keeps saving separate from answering the turn: %s",
   async (_name, variant, { answers, saved }) => {
     const { quoted = "wa-steered", chatType = "direct", threadTs, deliveredTo } = variant;
-    const params = source(variant.channel ?? "whatsapp", "+15550001111", {
-      sourceReplyFinal: true,
+    if (!variant.channel) {
+      installDirectQuotePlugin();
+    } else {
+      // A process-wide registration must not override the request's routing policy.
+      channelPluginMocks.getLoadedChannelPlugin.mockReturnValue({
+        threading: { directReplyToPreservesRecipient: true },
+      });
+      channelPluginMocks.getChannelPlugin.mockReturnValue({ threading: {} });
+    }
+    const params = source(variant.channel ?? "testchat", "+15550001111", {
+      action: variant.poll ? "poll" : "send",
+      sourceReplyFinal: variant.withoutTurn ? undefined : true,
       idempotencyKey: "send-1",
-      actionParams: { target: "+15550001111", message: "answer", replyTo: quoted },
+      actionParams: {
+        target: "+15550001111",
+        message: "answer",
+        replyTo: quoted,
+        threadId: variant.requestedThread,
+      },
       toolContext: {
         currentChatType: chatType,
         currentMessageId: "wa-run",
-        currentSourceTurnId: "turn-1",
+        currentSourceTurnId: variant.withoutTurn ? undefined : "turn-1",
         ...(threadTs ? { currentThreadTs: threadTs } : {}),
         ...(variant.threadsOff
           ? { currentThreadTs: "wa-run", replyToMode: "off", sameChannelThreadRequired: false }
           : {}),
       },
       deliveredPayload: {
-        ok: true,
-        messageId: "wa-out",
-        ...(deliveredTo ? { toJid: deliveredTo, channelId: deliveredTo } : {}),
-        receipt: { replyToId: quoted, parts: [{ replyToId: quoted }] },
+        deliveryStatus: "sent",
+        result: {
+          messageId: "wa-out",
+          toJid: deliveredTo ?? "+15550001111",
+          receipt: { replyToId: quoted, parts: [{ replyToId: quoted }] },
+        },
       },
     });
     expect(isDeliveredCurrentSourceReply(params)).toBe(answers);
@@ -217,12 +248,34 @@ it.each<[string, QuotedReplyCase, { answers: boolean; saved: boolean }]>([
         expect.objectContaining({
           sessionKey: params.sessionKey,
           text: "answer",
+          idempotencyKey: answers ? "send-1:terminal-receipt:turn-1" : "send-1",
           deliveryMirror: expect.objectContaining({ final: answers }),
         }),
       );
     }
   },
 );
+
+const quoteReceipt = { replyToId: "steered" };
+const sentQuote = { messageId: "sent-id", toJid: "peer", receipt: quoteReceipt };
+
+it.each([
+  ["missing delivery", { receipt: quoteReceipt }],
+  ["missing message ID", { ok: true, toJid: "peer", receipt: quoteReceipt }],
+  ["missing recipient", { messageId: "sent-id", receipt: quoteReceipt }],
+  ["mixed recipients", { ...sentQuote, receipt: { ...quoteReceipt, parts: [{ toJid: "other" }] } }],
+  ["another thread", { ...sentQuote, threadId: "another" }],
+  ["partial send", { ...sentQuote, ...partial }],
+  ["failed send", { ...sentQuote, ...failed }],
+] as const)("does not save a quoted reply with %s", async (_name, deliveredPayload) => {
+  installDirectQuotePlugin();
+  const params = source("testchat", "peer", {
+    toolContext: { currentChatType: "direct", currentMessageId: "original" },
+    deliveredPayload,
+  });
+  await expect(mirrorDeliveredSourceReplyToTranscript(params)).resolves.toBe(false);
+  expect(transcriptMocks.append).not.toHaveBeenCalled();
+});
 
 it("keeps a non-send action outside transcript ownership", async () => {
   const params = source("testchat", "direct:user-1", {

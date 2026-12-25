@@ -106,7 +106,7 @@ it("mirrors a Gateway-delivered WhatsApp DM message-tool reply once without leak
     });
     initializeGlobalHookRunner(pluginRegistry);
 
-    const deliveries: Array<{ to: string; text: string }> = [];
+    const deliveries: Array<{ to: string; text: string; quoteId?: string }> = [];
     const listenerLease = registerChannelRuntimeContext({
       channelRuntime: runtime.channel,
       channelId: "whatsapp",
@@ -114,8 +114,15 @@ it("mirrors a Gateway-delivered WhatsApp DM message-tool reply once without leak
       capability: "connection-controller",
       context: {
         getActiveListener: () => ({
-          sendMessage: async (to: string, text: string) => {
-            deliveries.push({ to, text });
+          sendMessage: async (
+            to: string,
+            text: string,
+            _buffer?: Buffer,
+            _mime?: string,
+            options?: { quotedMessageKey?: { id: string } },
+          ) => {
+            const quoteId = options?.quotedMessageKey?.id;
+            deliveries.push({ to, text, ...(quoteId ? { quoteId } : {}) });
             const messageId = `wamid-${deliveries.length}`;
             return {
               kind: "text" as const,
@@ -352,6 +359,7 @@ it("mirrors a Gateway-delivered WhatsApp DM message-tool reply once without leak
         ["quote-elsewhere", { ...quote, to: otherPeer }, {}, true, false, undefined],
         ["quote-no-route", quote, { route: false }, true, false, false],
       ] as const) {
+        const before = deliveries.length;
         const turn = await runTurn(message, { message, ...args }, options);
         expect(turn.continued, message).toBe(continued);
         if (answersTurn) {
@@ -361,6 +369,9 @@ it("mirrors a Gateway-delivered WhatsApp DM message-tool reply once without leak
           expect(turn.details, message).not.toHaveProperty("messageDelivery.sourceReplyDelivered");
         }
         await executeTool(message, { action: "send", message, ...args });
+        expect(deliveries.slice(before), message).toEqual([
+          { to: "to" in args ? args.to : sourcePeer, text: message, quoteId: args.replyTo },
+        ]);
         const saved = (await readAssistantMessages(sourceSessionKey, sessionId)).filter((entry) =>
           JSON.stringify(entry).includes(`"text":"${message}"`),
         );
