@@ -211,11 +211,21 @@ export async function resolveEmbeddedRunTerminal(input: {
     replyExpectation === "result-required" &&
     !collectorResultRecorded &&
     classifyAssistantTurn(terminalFacts).silent;
+  const pendingFinalizeRevision =
+    !settledTurnFinalizationAttempted &&
+    !terminalInterrupted &&
+    !promptError &&
+    !attempt.clientToolCalls &&
+    !attempt.yieldDetected &&
+    !emptyAssistantReplyIsSilent
+      ? attempt.beforeAgentFinalizeRevisionReason
+      : undefined;
   const continuationPending =
     hasPendingSessionToolHandoff(runParams.replyOperation) ||
     shouldContinueInteractiveAcceptedSessionSpawns({ attempt, run: runParams });
   const replyRecoverySuppressed =
     continuationPending ||
+    (authoredSilenceRequiresResult && Boolean(pendingFinalizeRevision)) ||
     input.prepared.replyDeliveryState !== "missing" ||
     collectorResultRecorded ||
     (!authoredSilenceRequiresResult &&
@@ -397,19 +407,10 @@ export async function resolveEmbeddedRunTerminal(input: {
     });
   }
 
-  const beforeFinalizeRevisionReason = attempt.beforeAgentFinalizeRevisionReason;
-  if (
-    beforeFinalizeRevisionReason &&
-    !settledTurnFinalizationAttempted &&
-    !terminalInterrupted &&
-    !promptError &&
-    !attempt.clientToolCalls &&
-    !attempt.yieldDetected &&
-    !emptyAssistantReplyIsSilent
-  ) {
+  if (pendingFinalizeRevision) {
     retryState.beforeFinalizeRevisionAttempts += 1;
     sessionPromptState.activateInternalPrompt(
-      `${BEFORE_AGENT_FINALIZE_RETRY_PROMPT_PREFIX}\n\n${beforeFinalizeRevisionReason}`,
+      `${BEFORE_AGENT_FINALIZE_RETRY_PROMPT_PREFIX}\n\n${pendingFinalizeRevision}`,
     );
     sessionPromptState.markOwnedTranscriptRetry();
     log.warn(

@@ -10,6 +10,7 @@ import {
   createSharedRunIntegrationSession,
   loadSharedRunIntegrationHarness,
 } from "./run.shared-integration-harness.test-support.js";
+import { MAX_BEFORE_AGENT_FINALIZE_REVISIONS } from "./run/terminal-retry-state.js";
 import type { EmbeddedRunAttemptResult } from "./run/types.js";
 
 const REASONING_ONLY_RETRY_INSTRUCTION =
@@ -35,6 +36,42 @@ function finalAnswer(text: string, overrides?: Partial<EmbeddedRunAttemptResult>
 
 function runFinalize(runId: string) {
   return runEmbeddedAgent({ ...session.runParams, provider: "openai", model: "gpt-5.5", runId });
+}
+
+const SILENT_ROUTES = [
+  { provider: "acp-opencode", model: "test-model", api: "openai-responses" as const },
+  { provider: "anthropic", model: "test-model", api: "google-generative-ai" as const },
+] as const;
+type SilentRoute = (typeof SILENT_ROUTES)[number];
+
+function silentAnswer(route: SilentRoute, beforeAgentFinalizeRevisionReason?: string) {
+  const assistant = makeAssistantMessageFixture({
+    stopReason: "stop",
+    errorMessage: undefined,
+    ...route,
+    content: [{ type: "text", text: "NO_REPLY" }],
+  });
+  return session.makeAttemptResult({
+    assistantTexts: ["NO_REPLY"],
+    lastAssistant: assistant,
+    currentAttemptAssistant: assistant,
+    messagesSnapshot: [assistant],
+    beforeAgentFinalizeRevisionReason,
+  });
+}
+
+function runRequiredResultTurn({ provider, model, api }: SilentRoute) {
+  return runEmbeddedAgent({
+    ...session.runParams,
+    provider,
+    model,
+    runId: `run-before-finalize-silent-${provider}`,
+    terminalReplyExpectation: "result-required",
+    config: {
+      ...session.runParams.config,
+      models: { providers: { [provider]: { api, baseUrl: "https://model.test", models: [] } } },
+    },
+  });
 }
 
 describe("runEmbeddedAgent before_agent_finalize", () => {
@@ -83,6 +120,42 @@ describe("runEmbeddedAgent before_agent_finalize", () => {
     const prompts = attempt.mock.calls.map(([params]) => params.prompt);
     expect(prompts[1]).toBe(REASONING_ONLY_RETRY_INSTRUCTION);
     expect(prompts[2]).toContain("Tighten the recovered answer.");
+  });
+
+  it.each(SILENT_ROUTES)(
+    "prefers a finalize revision over silent required-result recovery on $api",
+    async (route) => {
+      attempt
+        .mockResolvedValueOnce(silentAnswer(route, "Report the task result."))
+        .mockResolvedValue(finalAnswer("Task result."));
+
+      await runRequiredResultTurn(route);
+
+      expect(attempt).toHaveBeenCalledTimes(2);
+      expect(attempt.mock.calls[1]?.[0].prompt).toContain("Report the task result.");
+    },
+  );
+
+  it("ends once when the plugin keeps revising a silent required result", async () => {
+    attempt.mockImplementation(async (params) =>
+      silentAnswer(
+        SILENT_ROUTES[0],
+        (params.beforeAgentFinalizeRevisionAttempts ?? 0) <
+          (params.maxBeforeAgentFinalizeRevisions ?? 0)
+          ? "Report the task result."
+          : undefined,
+      ),
+    );
+
+    const result = await runRequiredResultTurn(SILENT_ROUTES[0]);
+
+    const revised = attempt.mock.calls.filter(([params]) =>
+      params.prompt.includes("Report the task result."),
+    );
+    expect(revised).toHaveLength(MAX_BEFORE_AGENT_FINALIZE_REVISIONS);
+    expect(attempt).toHaveBeenCalledTimes(MAX_BEFORE_AGENT_FINALIZE_REVISIONS + 2);
+    expect(result.meta.error).toMatchObject({ kind: "incomplete_turn" });
+    expect(result.payloads).toBeUndefined();
   });
 
   it("does not retry finalize revisions after a timed-out attempt", async () => {
