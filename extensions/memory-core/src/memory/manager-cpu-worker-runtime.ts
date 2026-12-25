@@ -7,7 +7,6 @@ import type {
 } from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
 import { DatabaseSearchCapabilityUnavailableError } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import type { readTranscriptStatsBatchReadOnlySync } from "openclaw/plugin-sdk/memory-core-host-transcript-stats";
-import { MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";
 import { resolveRuntimeWorkerUrl, WorkerTaskPool } from "openclaw/plugin-sdk/process-runtime";
 import type {
   MemoryOriginReadFilters,
@@ -15,7 +14,6 @@ import type {
 } from "../memory-entry-origins-task.js";
 import type { ForgetIndexReadInput } from "../memory-forget-index-task.js";
 import type { QuotationCandidate } from "../session-quotation-match.js";
-import { searchWorkers } from "./lifecycle.js";
 import type { IndexedMemoryChunk } from "./manager-chunk-writer.js";
 import { memoryCpuProcessEntrypoints } from "./manager-cpu-entrypoints.js";
 import type {
@@ -55,10 +53,7 @@ const retrieval = new WorkerTaskPool<MemorySearchWorkerInput, MemorySearchWorker
   workerUrl: resolveRuntimeWorkerUrl(memoryCpuProcessEntrypoints.search),
   workerClass: "reader",
   sharedCompute: true,
-  idleTimeoutMs: MAX_TIMER_TIMEOUT_MS,
-  burstIdleTimeoutMs: 60_000,
 });
-searchWorkers.retire = () => retrieval.rotate();
 const indexing = new WorkerTaskPool<MemoryIndexTask, MemoryIndexTaskResult>({
   workerUrl: resolveRuntimeWorkerUrl(memoryCpuProcessEntrypoints.index),
   workerClass: "compute",

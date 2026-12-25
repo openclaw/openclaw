@@ -293,7 +293,14 @@ async function loadLegacyTriggerRecallCandidates(params: TriggerLookupParams) {
   if (!lookup.manager?.listTriggerCandidates) {
     return [];
   }
-  const lookupWork = Promise.all([
+  const triggerCandidates = await racePromiseWithAbortSignal(
+    lookup.manager
+      .listTriggerCandidates({ activeProjectKeys: [...activeProjectKeys] })
+      .catch(() => []),
+    params.signal,
+    (signal) => signal.reason,
+  );
+  const retrieved = await racePromiseWithAbortSignal(
     lookup.manager
       .search(params.query, {
         maxResults: TRIGGER_CANDIDATE_LIMIT,
@@ -305,12 +312,6 @@ async function loadLegacyTriggerRecallCandidates(params: TriggerLookupParams) {
         activeProjectKeys: [...activeProjectKeys],
       })
       .catch(() => []),
-    lookup.manager
-      .listTriggerCandidates({ activeProjectKeys: [...activeProjectKeys] })
-      .catch(() => []),
-  ]);
-  const [retrieved, triggerCandidates] = await racePromiseWithAbortSignal(
-    lookupWork,
     params.signal,
     (signal) => signal.reason,
   );

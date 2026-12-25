@@ -19,11 +19,6 @@ const lifecycleStore = createPluginRuntimeStore<MemoryManagerLifecycle>({
   errorMessage: "Memory manager lifecycle is not initialized",
 });
 
-export const searchWorkers = resolveGlobalSingleton(
-  Symbol.for("openclaw.memoryCore.searchWorkers"),
-  (): { retire?: () => Promise<void> } => ({}),
-);
-
 const liveIndexing = resolveGlobalSingleton(
   Symbol.for("openclaw.memoryCore.liveIndexing"),
   () => new Set<string>(),

@@ -15,7 +15,6 @@ import {
 import { WorkerTaskError } from "openclaw/plugin-sdk/process-runtime";
 import { redactSensitiveText } from "openclaw/plugin-sdk/security-runtime";
 import { uniqueValues } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import { resolveActiveMemoryRecallSources } from "./active-memory-session-sources.js";
 import { mergeHybridResults, selectHybridSearchResults } from "./hybrid.js";
 import { tokenizeFtsQuery } from "./keyword-query.js";
@@ -204,12 +203,6 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
         excludedSources.set(row.path, row);
       }
       if (triggerRecall) {
-        await racePromiseWithAbortSignal(
-          this.triggerCandidateRead,
-          opts.signal,
-          (signal) => signal.reason,
-        );
-        assertReadOwner();
         return runMemoryIndexState(
           {
             agentId: this.agentId,

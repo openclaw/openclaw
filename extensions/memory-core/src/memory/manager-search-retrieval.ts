@@ -108,18 +108,11 @@ function compareKeywordSearchHits(
 }
 
 export abstract class MemorySearchRetrieval extends MemoryProviderLifecycle {
-  protected triggerCandidateRead: Promise<void> = Promise.resolve();
-
   async listTriggerCandidates(opts?: {
     limit?: number;
     activeProjectKeys?: string[];
   }): Promise<MemorySearchResult[]> {
-    const read = this.readCuratedMemoryCandidates(opts, false);
-    this.triggerCandidateRead = read.then(
-      () => {},
-      () => {},
-    );
-    return await read;
+    return await this.readCuratedMemoryCandidates(opts, false);
   }
 
   async listCuratedProjectCandidates(opts: {
