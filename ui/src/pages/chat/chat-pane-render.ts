@@ -530,6 +530,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       sendShortcut: state.settings.chatSendShortcut,
       followUpMode: steersPastQuestion ? "steer" : state.chatFollowUpMode,
       steersPastQuestion,
+      ownsRouteComposer: () => this.ownsRouteComposer,
       draft: state.chatMessage,
       draftSource: this.chatState.composerDraft,
       composerPredictions: {

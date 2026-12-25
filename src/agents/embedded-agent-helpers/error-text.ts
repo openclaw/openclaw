@@ -27,6 +27,7 @@ import {
   isKnownTransportErrorCode,
   parseApiErrorInfo,
 } from "../../shared/assistant-error-format.js";
+import { plainTextProviderRejection } from "../../shared/provider-rejection-text.js";
 import { refusedProviderRoutePresentation } from "../../shared/provider-run-failure-presentation.js";
 import { formatRunFailurePresentationText } from "../../shared/run-failure-notice.js";
 import {
@@ -34,7 +35,6 @@ import {
   appendProviderErrorDetail,
   renderAssistantFormatFailureCopy,
   renderAssistantRequestFailureCopy,
-  renderFormatErrorCopy,
   renderModelLoadFailureCopy,
   renderSpecificProviderAccessFailureCopy,
 } from "../failover/assistant-request-failure-copy.js";
@@ -47,7 +47,6 @@ import {
   isProviderCompletedErrorFinishReasonMessage,
   isTimeoutErrorMessage,
 } from "../failover/classify.js";
-import { isReasoningConstraintErrorMessage } from "../failover/context-overflow-tables.js";
 import { resolveExecutionApprovalFailureMessage } from "../failover/message-patterns.js";
 import { classifySpecificProviderAccessFailure } from "../failover/provider-access-failure.js";
 import type { PreparedProviderFailoverOwner } from "../failover/provider-patterns.js";
@@ -159,7 +158,6 @@ export function formatAssistantErrorText(
   if (providerRefusalText) {
     return providerRefusalText;
   }
-  const formatCopy = renderFormatErrorCopy(raw);
   const classifiedFacts = facts ?? classifyAssistantErrorFacts(msg, opts);
   if (classifiedFacts.storageFailure) {
     return renderAssistantRequestFailureCopy(classifiedFacts);
@@ -231,21 +229,19 @@ export function formatAssistantErrorText(
     return transientCopy;
   }
 
-  if (
-    (formatStatus === 400 || formatStatus === 422) &&
-    formatCopy !== PROVIDER_SCHEMA_REJECTION_USER_TEXT &&
-    !formatCopy.startsWith("LLM request rejected:")
-  ) {
-    return formatCopy;
-  }
   if (failoverReason === "context_overflow") {
     return CONTEXT_OVERFLOW_ERROR_MESSAGE;
   }
-  if (isReasoningConstraintErrorMessage(raw)) {
-    return (
-      "Reasoning is required for this model endpoint. " +
-      "Use /think minimal (or any non-off level) and try again."
-    );
+  if (providerRuntimeFailureKind === "schema" && failoverReason && failoverReason !== "format") {
+    return renderAssistantRequestFailureCopy(classifiedFacts);
+  }
+  const formatCopy = renderAssistantFormatFailureCopy(
+    msg,
+    failoverReason ?? (providerRuntimeFailureKind === "schema" ? "format" : undefined),
+    { liveAssistant: true },
+  );
+  if (formatCopy && !formatCopy.startsWith("LLM request rejected:")) {
+    return formatCopy;
   }
 
   if (isInvalidStreamingEventOrderError(raw)) {
@@ -278,7 +274,7 @@ export function formatAssistantErrorText(
     apiError?.type?.toLowerCase().includes("invalid_request") &&
     apiError.message?.trim()
   ) {
-    return `LLM request rejected: ${apiError.message.trim()}`;
+    return plainTextProviderRejection(formatCopy ?? PROVIDER_SCHEMA_REJECTION_USER_TEXT);
   }
 
   if (isGenericProviderInternalError(raw)) {
@@ -300,8 +296,10 @@ export function formatAssistantErrorText(
     return SYNTHESIZED_TIMEOUT_ERROR_TEXT;
   }
 
-  if (providerRuntimeFailureKind === "schema" || failoverReason === "format") {
-    return formatCopy;
+  // A flat Responses event can name a rejected field without a validation type.
+  // Keep the sanitized explanation instead of falling through to its raw payload.
+  if (formatCopy || providerRuntimeFailureKind === "schema" || failoverReason === "format") {
+    return formatCopy ?? PROVIDER_SCHEMA_REJECTION_USER_TEXT;
   }
 
   if (!raw) {
@@ -437,7 +435,9 @@ export function formatUserFacingAssistantError(
     friendlyError === PROVIDER_SCHEMA_REJECTION_USER_TEXT ||
     friendlyError?.startsWith("LLM request rejected:");
   const safeFriendlyError =
-    (schemaFriendlyError ? renderAssistantFormatFailureCopy(msg, facts.reason) : undefined) ??
+    (schemaFriendlyError
+      ? renderAssistantFormatFailureCopy(msg, facts.reason, { liveAssistant: true })
+      : undefined) ??
     (rawPassthrough
       ? schemaFriendlyError
         ? PROVIDER_SCHEMA_REJECTION_USER_TEXT
