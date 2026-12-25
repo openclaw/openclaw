@@ -25,7 +25,7 @@ import { admitCronHostRun } from "./cron-owner-admission.js";
 import { cronHandlers } from "./server-methods/cron.js";
 import { createCronCallerClient } from "./server-methods/cron.validation.test-support.js";
 import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
-import { gatewayProfile } from "./server/client-fixtures.test-support.js";
+import { gatewayConnect, gatewayProfile } from "./server/client-fixtures.test-support.js";
 
 const silent = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
 const hourly = { kind: "every", everyMs: 3_600_000 } as const;
@@ -323,3 +323,65 @@ it.each([
     );
   },
 );
+
+it("leaves an old disabled job without a login or person off until an owner enables it", async () => {
+  await withOpenClawTestState(
+    { scenario: "minimal", prepareProfileCatalog: true },
+    async ({ stateDir }) => {
+      const { id: profileId } = await ensureCanonicalUserProfileForEmail("owner@example.test");
+      const { context, runs, start } = createHarness(stateDir);
+      const before = start();
+      const { id } = await before.add({
+        name: "Report",
+        enabled: false,
+        schedule: hourly,
+        sessionTarget: "isolated",
+        wakeMode: "next-heartbeat",
+        payload: turn,
+      });
+      before.stop();
+      await before.waitForIdle();
+      const row = readRow(id);
+      expect(row).not.toHaveProperty("ownerProfileId");
+      expect(row).not.toHaveProperty("createdActor");
+
+      const cron = start();
+      try {
+        const loaded = await cron.readJob(id);
+        expect(loaded?.enabled).toBe(false);
+        expect(loaded?.state.lastError).toBeUndefined();
+        expect(loaded?.state.lastRunStatus).toBeUndefined();
+
+        const params = {
+          id,
+          patch: { enabled: true, payload: { kind: "agentTurn", message: "Write it again" } },
+        };
+        const respond = vi.fn();
+        await cronHandlers["cron.update"]!({
+          req: { type: "req", id: "edit", method: "cron.update", params },
+          params,
+          respond,
+          context,
+          client: {
+            connect: gatewayConnect(["operator.admin"]),
+            authenticatedUserProfile: gatewayProfile(profileId),
+          },
+          isWebchatConnect: () => false,
+        });
+        expect(respond.mock.calls[0]?.[2]).toBeUndefined();
+        expect(respond.mock.calls[0]?.[0]).toBe(true);
+        await cron.run(id, "force");
+        expect(cron.getJob(id)).toMatchObject({
+          enabled: true,
+          ownerProfileId: profileId,
+          payload: { message: "Write it again" },
+          state: { lastRunStatus: "ok" },
+        });
+        expect(runs).toEqual([{ owner: true, scopes: ["operator.admin"] }]);
+      } finally {
+        cron.stop();
+        await cron.waitForIdle();
+      }
+    },
+  );
+});
