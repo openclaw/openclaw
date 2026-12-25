@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../../../talk/agent-consult-tool.js";
 import {
   buildRealtimeVoiceAgentCancelProviderResult,
-  resolveRealtimeVoiceAgentControlIntent,
+  isRealtimeVoiceAgentCancelRequest,
 } from "../../../talk/agent-run-control-shared.js";
 import { createClientVoiceTranscriptReadiness } from "../../../talk/client-voice-transcript-readiness.js";
 import {
@@ -479,7 +479,7 @@ export function createTalkRealtimeRelaySession(
         if (relay.harness.isLikelyAssistantEchoTranscript(question)) {
           return;
         }
-        if (resolveRealtimeVoiceAgentControlIntent({ text: question }).mode === "cancel") {
+        if (isRealtimeVoiceAgentCancelRequest(question)) {
           relay.lateResults.discard();
         }
         if (runControl.handleSpoken(question)) {

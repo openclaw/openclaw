@@ -4,6 +4,8 @@ import { hasPendingExecResultFromRun } from "../../../agents/bash-process-regist
 import { getAgentRunContext } from "../../../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { pruneMapToMaxSize } from "../../../infra/map-size.js";
+import { onSessionIdentityMutation } from "../../../sessions/session-lifecycle-events.js";
+import { onSessionRunStopped } from "../../../sessions/session-run-stopped.js";
 import {
   onInternalSessionTranscriptUpdate,
   readSessionTranscriptRunId,
@@ -36,6 +38,30 @@ export class RelayLateResults {
   private readonly unsubscribe = onInternalSessionTranscriptUpdate((update) =>
     this.observe(update),
   );
+  private readonly unsubscribeStop = onSessionRunStopped(({ sessions }) => {
+    const target = this.getSession()?.sessionTarget;
+    if (
+      sessions.some(
+        ({ agentId, sessionKey }) =>
+          agentId === target?.agentId && sessionKey === target?.canonicalKey,
+      )
+    ) {
+      this.discard();
+    }
+  });
+
+  private readonly unsubscribeReplaced = onSessionIdentityMutation(
+    ({ agentId, kind, previous }) => {
+      const target = this.getSession()?.sessionTarget;
+      if (
+        (kind === "reset" || kind === "delete") &&
+        agentId === target?.agentId &&
+        previous.sessionKeys.includes(target.canonicalKey)
+      ) {
+        this.discardOwed();
+      }
+    },
+  );
 
   constructor(private readonly getSession: () => RelaySession | undefined) {}
 
@@ -51,8 +77,19 @@ export class RelayLateResults {
     this.speaking = false;
   }
 
+  private discardOwed(): void {
+    this.waiting = [];
+    for (const [runId, run] of this.runs) {
+      if (run.answered || run.late) {
+        this.runs.delete(runId);
+      }
+    }
+  }
+
   close(): void {
     this.unsubscribe();
+    this.unsubscribeStop();
+    this.unsubscribeReplaced();
     this.discard();
   }
 
@@ -76,7 +113,9 @@ export class RelayLateResults {
       REALTIME_VOICE_AGENT_CONSULT_EMPTY_TEXT;
     const late =
       !run.reply &&
-      (failed ? registration.isRunning() : !answered && hasPendingExecResultFromRun(runId));
+      (failed
+        ? registration.isRunning()
+        : !answered && [...this.runs.keys()].some(hasPendingExecResultFromRun));
     const answer = failed && run.reply ? { result: run.reply } : result;
     return {
       result: late ? REALTIME_VOICE_AGENT_CONSULT_STILL_WORKING_RESULT : answer,

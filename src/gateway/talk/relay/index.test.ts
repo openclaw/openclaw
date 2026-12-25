@@ -25,6 +25,8 @@ import {
 import type { RealtimeVoiceProviderPlugin } from "../../../plugins/types.js";
 import { requestRpcSourceCancellation } from "../../../sessions/session-controller.rpc-sources.js";
 import { rpcSourceTesting } from "../../../sessions/session-lifecycle-admission.test-support.js";
+import { emitSessionIdentityMutation } from "../../../sessions/session-lifecycle-events.js";
+import { notifySessionRunStopped } from "../../../sessions/session-run-stopped.js";
 import { emitSessionTranscriptUpdate } from "../../../sessions/transcript-events.js";
 import { drainGlobalSingletonLifecycleState } from "../../../shared/global-singleton.js";
 import { captureOpenClawStateDatabaseReadAdmission } from "../../../state/openclaw-state-db-cache.js";
@@ -3119,8 +3121,13 @@ describe("talk realtime gateway relay", () => {
     { label: "after the person talks over it", action: "barge-in", spoken: 1 },
     { label: "never after Stop", action: "user", spoken: 0 },
     { label: "after a Stop for an older turn", action: "stale-stop", spoken: 1 },
+    { label: "never after Stop in its chat", action: "chat-stop", spoken: 0 },
+    { label: "after Stop in another chat", action: "other-chat-stop", spoken: 1 },
     { label: "never after a voice cancel", action: "voice-cancel", spoken: 0 },
     { label: "never after a spoken cancel", action: "spoken-cancel", spoken: 0 },
+    { label: "after a question that mentions stopping", action: "stop-question", spoken: 1 },
+    { label: "never after its chat is reset", action: "chat-reset", spoken: 0 },
+    { label: "after another chat is reset", action: "other-chat-reset", spoken: 1 },
     { label: "never after the call ends", action: "close", spoken: 0 },
   ])("handles a result past the voice time limit: $label", async ({ action, spoken }) => {
     const sendUserMessage = vi.fn();
@@ -3147,6 +3154,29 @@ describe("talk realtime gateway relay", () => {
         cancelled = cancelTurn(fixture.session, "older-turn", "user");
       } else if (action === "spoken-cancel") {
         captured.request?.onTranscript?.("user", "never mind", true);
+      } else if (action === "stop-question") {
+        await relayRunSettlements.at(-1)?.();
+        captured.request?.onTranscript?.(
+          "user",
+          "What happens if we stop the task tomorrow?",
+          true,
+        );
+      } else if (action === "chat-reset" || action === "other-chat-reset") {
+        const sessionKeys = [action === "chat-reset" ? "agent:main:main" : "agent:main:other"];
+        emitSessionIdentityMutation({
+          agentId: "main",
+          databaseIdentity: "test",
+          kind: "reset",
+          previous: { sessionId: "session-1", sessionKeys },
+          current: { sessionId: "session-1", sessionKeys },
+        });
+      } else if (action === "chat-stop" || action === "other-chat-stop") {
+        const sessionKey = action === "chat-stop" ? "agent:main:main" : "agent:main:other";
+        notifySessionRunStopped({
+          source: "client-session",
+          sessions: [{ agentId: "main", sessionKey }],
+          runIds: ["run-1"],
+        });
       } else if (action) {
         cancelled = fixture.cancel(action);
       }
@@ -3208,6 +3238,14 @@ describe("talk realtime gateway relay", () => {
       promised: true,
     },
     {
+      label: "an earlier request's command still has to report",
+      startedByRunId: "run-0",
+      exited: false,
+      notifyOnExit: true,
+      text: "",
+      promised: true,
+    },
+    {
       label: "its running command will not report",
       exited: false,
       notifyOnExit: false,
@@ -3230,8 +3268,9 @@ describe("talk realtime gateway relay", () => {
     askForTests(captured.request);
     const command = Object.assign(
       createProcessSessionFixture({ id: "late-result-command", backgrounded: true }),
-      { startedByRunId: "run-1", notifyOnExit: row.notifyOnExit },
+      { startedByRunId: row.startedByRunId ?? "run-1", notifyOnExit: row.notifyOnExit },
     );
+    relaySessions.get(fixture.session.relaySessionId)?.lateResults.follow("run-0");
     addSession(command);
     if (row.exited) {
       markExited(command, 0, null, "completed");
@@ -3270,6 +3309,7 @@ describe("talk realtime gateway relay", () => {
 
   it.each([
     { action: "nothing", spoken: ["12 tests passed", "42 tests passed"] },
+    { action: "a refusal", spoken: ["12 tests passed", "42 tests passed"] },
     { action: "Stop", spoken: ["12 tests passed"] },
   ])("hands over one late result at a time, then $action", async ({ action, spoken }) => {
     const sendUserMessage = vi.fn();
@@ -3279,13 +3319,18 @@ describe("talk realtime gateway relay", () => {
     commitAnswer("run-1", "12 tests passed");
     commitAnswer("run-1", "42 tests passed");
     expect(sendUserMessage).toHaveBeenCalledTimes(1);
-    providerEvent(captured.request, "response.created", { responseId: "speech-1" });
-    const stopped = action === "Stop" ? fixture.cancel("user") : undefined;
-    captured.request?.onResponseDone?.({
-      status: stopped ? "cancelled" : "completed",
-      responseId: "speech-1",
-    });
-    await stopped;
+    if (action === "a refusal") {
+      captured.request?.onEvent?.({ direction: "client", type: "response.create" });
+      captured.request?.onResponseDone?.({ status: "failed" });
+    } else {
+      providerEvent(captured.request, "response.created", { responseId: "speech-1" });
+      const stopped = action === "Stop" ? fixture.cancel("user") : undefined;
+      captured.request?.onResponseDone?.({
+        status: stopped ? "cancelled" : "completed",
+        responseId: "speech-1",
+      });
+      await stopped;
+    }
     await nextEventLoopTurn();
     expect(sendUserMessage.mock.calls.map(([text]) => text.split("\n").at(-1))).toEqual(spoken);
   });

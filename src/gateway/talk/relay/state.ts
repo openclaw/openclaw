@@ -188,6 +188,9 @@ export class TalkRealtimeRelayOutputOwnership {
       (this.mode === "exact-response" &&
         (this.phase === "unowned" || this.responseId !== responseId))
     ) {
+      if (!cancellationEvent && this.phase === "unowned" && !responseId) {
+        queueMicrotask(() => this.onIdle?.());
+      }
       return "ignore";
     }
     this.drain?.resolve();
