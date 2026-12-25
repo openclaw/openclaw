@@ -33,7 +33,7 @@ In chat apps such as Telegram and WhatsApp, the transcript stays in the message 
 
 In the OpenClaw apps and the Control UI, `"all"` sends the recording when the selected model accepts audio. Set `echoTranscript: true` to keep the transcript in the conversation too, for example to switch to a text-only model later. If the model does not accept audio, the recording is transcribed as usual.
 
-OpenClaw converts formats such as OGG/Opus and M4A with `ffmpeg`. Without `ffmpeg`, or when the recordings in a message exceed 12 MiB after conversion, OpenClaw handles those recordings as if the option were off. In chat apps, a recording is sent only with the message it belongs to. To ask about it later, reply to it. A Codex thread keeps its own history, which can include recordings already sent to it; start a new session to drop them. In the OpenClaw apps and the Control UI, recordings stay in the conversation like other audio uploads and can be sent again on later turns. The provider of the reply model receives the audio.
+OpenClaw converts formats such as OGG/Opus and M4A with `ffmpeg`. Without `ffmpeg`, or when the recordings in a message exceed 12 MiB after conversion, OpenClaw handles those recordings as if the option were off. In chat apps, a recording is sent only with the message it belongs to. To ask about it later, reply to it. A Codex thread keeps recordings in its own history. When you change `native` or the audio `scope`, OpenClaw starts a new Codex thread on the next message, without those recordings. In the OpenClaw apps and the Control UI, recordings stay in the conversation like other audio uploads and can be sent again on later turns. The provider of the reply model receives the audio.
 
 ## Auto-detection (default)
 

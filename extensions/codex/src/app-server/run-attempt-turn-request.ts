@@ -62,6 +62,7 @@ import type { StartedCodexAttemptResources } from "./run-attempt-start.js";
 import { prependCurrentInboundContext } from "./run-attempt-state.js";
 import type { CodexAttemptTurnState } from "./run-attempt-turn-state.js";
 import { captureSharedCodexAppServerCatalogLifetime } from "./shared-client.js";
+import { fingerprintNativeAudioPolicy } from "./thread-fingerprints.js";
 import {
   assertCodexNativeContextFallbackAllowed,
   renderCodexRelayRefreshableFallback,
@@ -568,6 +569,18 @@ export async function prepareCodexAttemptTurnRequest(
         }
       };
       assertRecordingDestination();
+      if (hasAudio) {
+        const nativeAudioPolicyFingerprint = fingerprintNativeAudioPolicy(params.config);
+        await connection.bindingStore.mutate(
+          connection.bindingIdentity,
+          { kind: "patch", threadId, patch: { nativeAudioPolicyFingerprint } },
+          connection.assertCurrent,
+          connection.authority,
+        );
+        resourceState.thread.nativeAudioPolicyFingerprint = nativeAudioPolicyFingerprint;
+        assertTurnCurrent();
+        assertRecordingDestination();
+      }
       const startedTurn = assertCodexTurnStartResponse(
         await turnClient.request("turn/start", turnStartParams, {
           timeoutMs: params.timeoutMs,

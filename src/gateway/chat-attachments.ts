@@ -316,6 +316,8 @@ function normalizeAttachment(att: ChatAttachment, idx: number): NormalizedAttach
 
 class RecordingInputError extends Error {}
 
+type ConvertedAudio = Awaited<ReturnType<typeof transcodeAudioBufferForModel>>;
+
 function createAttachmentPreparer(
   attachments: readonly ChatAttachment[],
   maxBytes: number,
@@ -447,7 +449,8 @@ export async function parseMessageWithAttachments(
     maxBytes,
     opts?.signal,
   );
-  let hasConvertibleAudio = false;
+  const conversions: { index: number; source: () => Buffer; mime?: string }[] = [];
+  let convertedAudio: Map<number, ConvertedAudio> | undefined;
   const savedMediaIds: string[] = [];
   const commits: ((sendAudio: boolean) => Promise<void>)[] = [];
 
@@ -513,7 +516,20 @@ export async function parseMessageWithAttachments(
         !recording &&
         !audioInput &&
         kindFromMime(finalMime) === "audio";
-      hasConvertibleAudio ||= convertibleAudio;
+      if (convertibleAudio) {
+        conversions.push({
+          index: idx,
+          mime: prepared.byteMime,
+          source: () =>
+            prepared.buffer
+              ? Buffer.from(
+                  prepared.buffer.buffer,
+                  prepared.buffer.byteOffset,
+                  prepared.buffer.byteLength,
+                )
+              : Buffer.from(b64, "base64"),
+        });
+      }
       const shouldForceImageOffload = isImage && !(await resolveSupportsImages());
       opts?.signal?.throwIfAborted();
       opts?.assertCurrent?.();
@@ -616,30 +632,12 @@ export async function parseMessageWithAttachments(
           : Buffer.from(b64, "base64");
         let storedMime = finalMime;
         let storedLabel = label;
-        if (convertibleAudio && sendAudio) {
-          try {
-            const clip = isNativeAudioMime(prepared.byteMime)
-              ? { buffer, contentType: prepared.byteMime }
-              : await transcodeAudioBufferForModel({
-                  audioBuffer: buffer,
-                  maxBytes: Math.min(MAX_CONVERTED_AUDIO_BYTES, maxBytes),
-                  signal: opts?.signal,
-                });
-            opts?.signal?.throwIfAborted();
-            opts?.assertCurrent?.();
-            if (reserveAudio(clip.buffer.length)) {
-              buffer = clip.buffer;
-              storedMime = clip.contentType;
-              storedLabel = `${path.parse(label).name}${extensionForMime(storedMime) ?? ""}`;
-              nativeAudio = true;
-            }
-          } catch (error) {
-            opts?.signal?.throwIfAborted();
-            opts?.assertCurrent?.();
-            log?.warn(
-              `attachment ${label}: could not prepare original audio: ${formatErrorMessage(error)}`,
-            );
-          }
+        const clip = sendAudio ? convertedAudio?.get(idx) : undefined;
+        if (clip) {
+          buffer = clip.buffer;
+          storedMime = clip.contentType;
+          storedLabel = `${path.parse(label).name}${extensionForMime(storedMime) ?? ""}`;
+          nativeAudio = true;
         }
 
         let savedMedia: SavedMedia;
@@ -706,9 +704,36 @@ export async function parseMessageWithAttachments(
         }
       });
     }
-    const sendAudio = canSendAudio(hasConvertibleAudio) && (await opts?.supportsAudio?.()) === true;
+    const sendAudio =
+      canSendAudio(conversions.length > 0) && (await opts?.supportsAudio?.()) === true;
     opts?.signal?.throwIfAborted();
     opts?.assertCurrent?.();
+    if (sendAudio && conversions.length > 0) {
+      const batch = new Map<number, ConvertedAudio>();
+      try {
+        for (const { index, source, mime } of conversions) {
+          const audioBuffer = source();
+          const clip = isNativeAudioMime(mime)
+            ? { buffer: audioBuffer, contentType: mime }
+            : await transcodeAudioBufferForModel({
+                audioBuffer,
+                maxBytes: Math.min(MAX_CONVERTED_AUDIO_BYTES, maxBytes),
+                signal: opts?.signal,
+              });
+          opts?.signal?.throwIfAborted();
+          opts?.assertCurrent?.();
+          if (!reserveAudio(clip.buffer.length)) {
+            throw new Error("the recordings exceed the audio input limit");
+          }
+          batch.set(index, clip);
+        }
+        convertedAudio = batch;
+      } catch (error) {
+        opts?.signal?.throwIfAborted();
+        opts?.assertCurrent?.();
+        log?.warn(`could not prepare original audio: ${formatErrorMessage(error)}`);
+      }
+    }
     for (const commit of commits) {
       await commit(sendAudio);
     }

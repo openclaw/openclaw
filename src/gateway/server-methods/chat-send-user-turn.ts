@@ -99,12 +99,12 @@ async function prepareChatUiAudio(params: {
     return undefined;
   }
   params.assertCurrent();
+  const transcriptCtx: MsgContext = keepUploadTranscript
+    ? { ...params.ctx, media: sources.map(asOrdinaryAudioUpload) }
+    : params.ctx;
   const transcript = await audioPreflightLoader
     .load()
     .then(async (preflight) => {
-      const transcriptCtx: MsgContext = keepUploadTranscript
-        ? { ...params.ctx, media: sources.map(asOrdinaryAudioUpload) }
-        : params.ctx;
       const request = {
         ctx: transcriptCtx,
         ...(params.cfg
@@ -179,8 +179,19 @@ async function prepareChatUiAudio(params: {
   }
   params.ctx.Transcript = transcript;
   if (keepUploadTranscript) {
-    for (const fact of [...sources, ...params.media]) {
-      if (fact.nativeAudio && fact.audioUpload) {
+    const transcribedPaths = new Set(
+      (transcriptCtx.media ?? []).flatMap((fact) =>
+        fact.transcribed && fact.path ? [fact.path] : [],
+      ),
+    );
+    for (const [index, entry] of params.entries.entries()) {
+      const fact = params.media[index];
+      if (fact?.audioUpload && transcribedPaths.has(entry.path)) {
+        fact.transcribed = true;
+      }
+    }
+    for (const fact of sources) {
+      if (fact.audioUpload && fact.path && transcribedPaths.has(fact.path)) {
         fact.transcribed = true;
       }
     }
