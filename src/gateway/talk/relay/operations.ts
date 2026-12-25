@@ -665,6 +665,7 @@ export async function cancelTalkRealtimeRelayTurn(params: {
     }
   }
   const terminalEpoch = ++session.toolResultEpoch;
+  session.outputOwnership.discardQueuedSpeech();
   session.forcedTerminalProviderResults.clear();
   if (!session.toolCalls.markCancelled([...rootCallIds, ...forcedNativeCallIds], turnId)) {
     throw new Error("Realtime relay cancellation could not record tool state");

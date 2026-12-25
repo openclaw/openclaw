@@ -127,6 +127,10 @@ export class TalkRealtimeRelayOutputOwnership {
     this.orderedSpeech = true;
   }
 
+  discardQueuedSpeech(): void {
+    this.speechQueue = [];
+  }
+
   speak(send: () => void, isCurrent: () => boolean = () => true): void {
     if (!this.orderedSpeech) {
       this.speechPending = true;

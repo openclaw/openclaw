@@ -1623,6 +1623,7 @@ describe("talk realtime gateway relay", () => {
     async function createSteered(
       start: "forced" | "native",
       overrides: Partial<RealtimeVoiceBridge> = {},
+      backend?: Parameters<typeof attachActiveEmbeddedRun>[1],
     ) {
       vi.useFakeTimers();
       const spoken: string[] = [];
@@ -1646,7 +1647,7 @@ describe("talk realtime gateway relay", () => {
           sendUserMessage,
           ...overrides,
         },
-        { register: false, forceAgentConsult: true },
+        { register: false, forceAgentConsult: true, backend },
       );
       const request = fixture.captured.request;
       request?.onTranscript?.("user", "Start the original task", true);
@@ -1691,6 +1692,29 @@ describe("talk realtime gateway relay", () => {
           submitResult(fixture.session, callId, { result }),
       };
     }
+
+    it("does not speak queued status after output Stop", async () => {
+      const fixture = await createSteered("forced", {}, embeddedBackend());
+      fixture.followUp();
+      fixture.reply("Checking");
+      fixture.request?.onTranscript?.("user", "status", true);
+      await vi.waitFor(() =>
+        expect(fixture.eventsOf("toolProgress").at(-1)?.result).toMatchObject({
+          mode: "status",
+          active: true,
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      const sent = () => fixture.sendUserMessage.mock.calls.map(([text]) => text);
+      const beforeStop = sent();
+      expect(beforeStop).toEqual([expect.stringContaining("Checking")]);
+      const cancelled = fixture.cancel("user");
+      await fixture.finishSpeaking("cancelled");
+      await cancelled;
+      await fixture.finishSpeaking();
+      expect(fixture.abortController.signal.aborted).toBe(true);
+      expect(sent()).toEqual(beforeStop);
+    });
 
     it.each([
       "online",
