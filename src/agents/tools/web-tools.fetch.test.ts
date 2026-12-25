@@ -440,23 +440,29 @@ describe("web_fetch extraction fallbacks", () => {
       },
     );
 
-    it("does not swap in a provider copy when operator headers shaped the direct fetch", async () => {
-      installResponse(SPA_SHELL, "text/html");
-      mockReadability("Loading...");
-      const providerExecute = vi.fn(async () => ({ text: ARTICLE }));
-      mockProvider(providerExecute);
+    it.each([
+      ["text/html", SPA_SHELL, "readability", "appears to need JavaScript"],
+      ["text/plain", "", "raw", "no readable text"],
+    ])(
+      "keeps the header-routed %s representation",
+      async (contentType, body, extractor, warning) => {
+        installResponse(body, contentType);
+        mockReadability("Loading...");
+        const providerExecute = vi.fn(async () => ({ text: ARTICLE }));
+        mockProvider(providerExecute);
 
-      const { details } = await fetchPage("thin-with-headers", {
-        headers: { "X-Route": "internal" },
-      });
+        const { details } = await fetchPage("thin-with-headers", {
+          headers: { "X-Route": "internal" },
+        });
 
-      expect(providerExecute).not.toHaveBeenCalled();
-      expect(details).toMatchObject({
-        extractor: "readability",
-        warning: expect.stringContaining("appears to need JavaScript"),
-        nextStep: DIRECT_NEXT_STEP,
-      });
-    });
+        expect(providerExecute).not.toHaveBeenCalled();
+        expect(details).toMatchObject({
+          extractor,
+          warning: expect.stringContaining(warning),
+          nextStep: DIRECT_NEXT_STEP,
+        });
+      },
+    );
 
     it("tries the provider for short text but does not warn when it cannot help", async () => {
       installResponse(SHORT_PAGE, "text/html");

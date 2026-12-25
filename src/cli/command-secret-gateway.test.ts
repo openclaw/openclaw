@@ -420,9 +420,9 @@ it.for([
     /firecrawl credential could not be resolved.*check Gateway access/is,
   ],
   [
-    "empty HTML",
-    "connection refused at /private/fixture/hidden",
-    /firecrawl credential could not be resolved.*check Gateway access/is,
+    "terminal empty HTML",
+    "connection refused for the test Gateway",
+    /active gateway snapshot.*connection refused for the test Gateway.*Local resolution also failed/is,
   ],
 ] as const)(
   "preserves a redacted Gateway remedy for %s when flagless fetch needs its credential",
@@ -433,7 +433,7 @@ it.for([
     callGateway.mockRejectedValueOnce(new Error(detail));
     const cfg = { tools: { web: { fetch: { provider: "firecrawl", cacheTtlMinutes: 0 } } } };
     const direct = vi.fn(async () =>
-      kind === "empty HTML"
+      kind === "terminal empty HTML"
         ? new Response("<!doctype html><html><body></body></html>", {
             headers: { "content-type": "text/html" },
           })
@@ -445,6 +445,7 @@ it.for([
     });
     const tool = createWebFetchTool({
       config: cfg,
+      terminal: kind === "terminal empty HTML",
       resolveFallbackConfig: async () =>
         (
           await resolveWeb("firecrawl", "webFetch", "FIRECRAWL_API_KEY", cfg.tools.web, {

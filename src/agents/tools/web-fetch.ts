@@ -771,10 +771,14 @@ export function createWebFetchTool(options?: {
                       : error instanceof UnsupportedGatewaySecretResolutionError
                         ? "Update the Gateway or rerun this command where the credential can be resolved locally."
                         : "Repair the selected provider's credential and run openclaw secrets reload.";
-                  deferredCredentialError = new Error(
-                    `Fetch provider ${explicitProvider} credential could not be resolved. ${action}`,
-                  );
-                  unavailableFallbackHint = ` ${deferredCredentialError.message}`;
+                  const remedy = `Fetch provider ${explicitProvider} credential could not be resolved. ${action}`;
+                  unavailableFallbackHint = ` ${remedy}`;
+                  deferredCredentialError =
+                    options?.terminal &&
+                    (error instanceof GatewayAccessSecretResolutionError ||
+                      error instanceof UnsupportedGatewaySecretResolutionError)
+                      ? error
+                      : new Error(remedy);
                   throw deferredCredentialError;
                 },
               );
@@ -1082,7 +1086,7 @@ export function createWebFetchTool(options?: {
             }
 
             if (!text.trim()) {
-              const payload = await fetchProviderPayload(finalUrl);
+              const payload = headers ? null : await fetchProviderPayload(finalUrl);
               if (payload) {
                 return payload;
               }
