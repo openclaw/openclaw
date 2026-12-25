@@ -540,6 +540,30 @@ it("shares the checkpoint retry allowance between reclamation calls", async () =
   }
 });
 
+it("waits for a checkpoint running on another connection instead of giving up", async () => {
+  const { options, database } = await fixture();
+  traffic(database).run(Buffer.of(1), 1);
+  const complete = database.walMaintenance.reclaimFreePages();
+  assert(complete.checkpoint);
+  const running = {
+    ...complete,
+    checkpointCompleted: false,
+    checkpoint: {
+      observedAtNs: complete.checkpoint.observedAtNs,
+      health: {
+        ...complete.checkpoint.health,
+        state: "blocked" as const,
+        logFrames: -1,
+        checkpointedFrames: -1,
+      },
+    },
+  };
+  let attempts = 0;
+  const reclaimPages = async () => (++attempts <= 6 ? running : complete);
+  await expect(reclaimSqliteFreePages(options, undefined, { reclaimPages })).resolves.toBe(true);
+  expect(attempts).toBe(7);
+});
+
 it.each(["brief", "held"] as const)(
   "waits for a complete checkpoint between archive removals with a %s reader",
   async (kind) => {

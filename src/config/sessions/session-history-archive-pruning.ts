@@ -29,6 +29,8 @@ import type { SessionArchivePruningOperations } from "./session-history-archive-
 import type { SessionHistoryCheckpointGate } from "./session-history-budget-state.js";
 
 const CHECKPOINT_RETRY_DELAYS_MS = [5, 10, 20, 40] as const;
+const RUNNING_CHECKPOINT_WAIT_MS = 30_000;
+const RUNNING_CHECKPOINT_RETRY_MS = 100;
 
 type PageReclamation = {
   reclaimPages?: SqliteSessionPageReclaimer;
@@ -84,6 +86,7 @@ export async function reclaimSqliteFreePages(
   }
   let remaining = limits?.maxPages;
   let retries = 0;
+  let runningCheckpointSince: number | undefined;
   if (remaining === undefined || remaining > 0) {
     await flushLargeSqliteWal(resolveOpenClawAgentSqlitePath(databaseOptions));
   }
@@ -126,6 +129,14 @@ export async function reclaimSqliteFreePages(
       diagnostics.checkpointIncomplete ??= 0;
     }
     if (!checkpointCompleted) {
+      // SQLite reports -1 frames when another connection is running a checkpoint.
+      if (result.checkpoint?.health.logFrames === -1) {
+        runningCheckpointSince ??= performance.now();
+        if (performance.now() - runningCheckpointSince < RUNNING_CHECKPOINT_WAIT_MS) {
+          await delay(RUNNING_CHECKPOINT_RETRY_MS);
+          continue;
+        }
+      }
       const budget = limits?.checkpointRetry;
       const waitMs = CHECKPOINT_RETRY_DELAYS_MS[retries];
       if (
@@ -147,6 +158,7 @@ export async function reclaimSqliteFreePages(
       return false;
     }
     retries = 0;
+    runningCheckpointSince = undefined;
     const before = result.freePagesBefore;
     const after = result.remainingFreePages;
     if (before === null || after === null || before <= 0 || after >= before) {
