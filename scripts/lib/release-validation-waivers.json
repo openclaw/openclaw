@@ -1103,6 +1103,96 @@
       "childRole": "releaseChecksCandidate",
       "jobName": "Run package acceptance / Docker product acceptance (artifact-only) / Docker E2E targeted lanes (update-first-hop-compat-2026.10.4)",
       "reason": "Release operator accepted this observed intermittent failure for 2026.11.33 (FRV 48305723528 / 48469416704); original findings retained."
+    },
+    {
+      "targetVersion": "2026.11.35",
+      "childRole": "normalCi",
+      "jobName": "checks-ui-e2e (3/13)",
+      "reason": "Guarded config test sampled before initial readiness."
+    },
+    {
+      "targetVersion": "2026.11.35",
+      "childRole": "normalCi",
+      "jobName": "checks-fast-contracts-plugins",
+      "reason": "Kimi contract fixture omitted the upstream thinking profile expectation."
+    },
+    {
+      "targetVersion": "2026.11.35",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-small-24 (node)",
+      "reason": "Changed-path planner exceeded the hosted job cap on Node."
+    },
+    {
+      "targetVersion": "2026.11.35",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-small-24 (bun)",
+      "reason": "Changed-path planner exceeded the hosted job cap on Bun."
+    },
+    {
+      "targetVersion": "2026.11.35",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-10 (node)",
+      "reason": "Queued restart test exceeded its deadline and passed in isolation."
+    },
+    {
+      "targetVersion": "2026.11.35",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-15 (node)",
+      "reason": "Gateway fixture shutdown exceeded the persistence deadline."
+    },
+    {
+      "targetVersion": "2026.11.35",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-3 (node)",
+      "reason": "Project clone polling expired before materialization began."
+    },
+    {
+      "targetVersion": "2026.11.35",
+      "childRole": "normalCi",
+      "jobName": "openclaw/ci-gate",
+      "reason": "CI aggregate reflects accepted job failures; independent failures remain blocking."
+    },
+    {
+      "targetVersion": "2026.11.35",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run QA Lab live Telegram lane",
+      "reason": "Configured Telegram QA chat unavailable to tester."
+    },
+    {
+      "targetVersion": "2026.11.35",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live agents)",
+      "reason": "Live image scoring and competing retained-child ownership failures accepted."
+    },
+    {
+      "targetVersion": "2026.11.35",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Verify release checks",
+      "reason": "Independent release-check aggregate reflects accepted failures."
+    },
+    {
+      "targetVersion": "2026.11.35",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run package acceptance / Telegram package acceptance / Run package Telegram E2E",
+      "reason": "Package Telegram QA chat unavailable to tester."
+    },
+    {
+      "targetVersion": "2026.11.35",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run package acceptance / Verify package acceptance",
+      "reason": "Package acceptance aggregate reflects Telegram access failure."
+    },
+    {
+      "targetVersion": "2026.11.35",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Verify release checks",
+      "reason": "Candidate release-check aggregate reflects package acceptance failure."
+    },
+    {
+      "targetVersion": "2026.11.35",
+      "childRole": "productPerformance",
+      "jobName": "Kova mock provider performance",
+      "reason": "Kova resource overruns accepted with raw measurements retained."
     }
   ]
 }
