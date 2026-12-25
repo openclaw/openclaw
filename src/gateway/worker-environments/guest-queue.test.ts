@@ -1,11 +1,22 @@
 import { setImmediate } from "node:timers/promises";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
-import { chatRef } from "../../sessions/chat-ref.js";
+import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
+import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
+import { sqliteWorkerOwnerProbe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
+import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.js";
+import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
 } from "../../test-utils/gateway-scheduler-clock.js";
+import {
+  createContext,
+  createOperatorClient,
+} from "../server-plugin-in-process-dispatch.test-support.js";
+import { prepareGatewaySessionAccessAuthority } from "../session-access-authority.js";
+import { bindSessionRowProjection } from "../session-row-projection-access.js";
+import { createSessionRowProjection } from "../session-row-projection.js";
 import type { GuestWorkerRequest, GuestWorkerRoute } from "./guest-queue.js";
 import type { GuestWorkerTicket } from "./guest-ticket.js";
 import {
@@ -17,15 +28,21 @@ import {
 } from "./service.test-support.js";
 
 const day = 86_400_000;
-function job(index: number, principal = index): GuestWorkerRequest {
+function job(index: number, principal = index) {
   return {
     operationId: testState.nowMs + ":job-" + index,
-    principalId: "person-" + principal,
-    sessionId: "session-id-" + index,
-    lifecycleRevision: "revision-1",
-    chat: chatRef({ agentId: "agent", storePath: "/state/agent", sessionKey: "session-" + index }),
+    authority: {
+      creator: { profileId: "person-" + principal, storePath: "/state/agent" },
+      target: {
+        agentId: "agent",
+        sessionKey: "session-" + index,
+        sessionId: "session-id-" + index,
+        lifecycleRevision: "revision-1",
+      },
+      assertCurrent: () => {},
+    },
     intentDigest: "a".repeat(64),
-  };
+  } satisfies GuestWorkerRequest;
 }
 function receipt(ticket: { operationId: string }, seconds: number) {
   return {
@@ -195,13 +212,20 @@ describe("guest worker queue", () => {
       }
       return result;
     });
-    const submit = queue.submit(job(2));
+    const second = job(2);
+    const revoked = new AbortController();
+    const request = {
+      ...second,
+      authority: { ...second.authority, assertCurrent: () => revoked.signal.throwIfAborted() },
+    };
+    const submit = queue.submit(request);
     try {
       await committed.promise;
+      revoked.abort(new Error("revoked"));
       service.beginClose();
     } finally {
       release.resolve();
-      await submit;
+      await expect(submit).resolves.toMatchObject({ operationId: request.operationId });
     }
     expect(launch).toHaveBeenCalledTimes(1);
   });
@@ -800,6 +824,202 @@ describe("guest worker queue", () => {
   it("leaves ordinary worker profiles outside guest admission", () => {
     expect(createService(createProvider()).guestQueue).toBeUndefined();
   });
+  it("uses the authenticated creator and current stored session, never an ordinary write grant", async () => {
+    const { queue } = setup();
+    const owner = ensureProfileForEmail("creator@example.test");
+    const other = ensureProfileForEmail("reader@example.test");
+    const storePath = resolveOpenClawAgentSqlitePath({ agentId: "main" });
+    const sessionKey = "agent:main:creator-job";
+    const scope = { agentId: "main", storePath, sessionKey };
+    const entry = {
+      sessionId: "first-session",
+      lifecycleRevision: "first-revision",
+      updatedAt: 1,
+      visibility: "shared" as const,
+      createdActor: { type: "human" as const, source: "profile" as const, id: owner.id },
+    };
+    const cfg = {
+      ...testState.config,
+      agents: { entries: { main: {} } },
+      session: { store: storePath },
+    };
+    await replaceSessionEntry(scope, entry);
+    const projection = await createSessionRowProjection({ cfg, modelCatalog: [] });
+    const context = bindSessionRowProjection(
+      createContext([], () => cfg),
+      () => projection,
+    );
+    const releases: Array<() => void> = [];
+    const revoked = new AbortController();
+    const prepare = async (profileId: string, ownSessionOnly: boolean) => {
+      const client = createOperatorClient({
+        profileId,
+        scopes: [ownSessionOnly ? "operator.sessions.write" : "operator.write"],
+      });
+      client.internal = { ...client.internal, authenticatedOperator: true };
+      const result = await prepareGatewaySessionAccessAuthority({
+        policy: { mode: "write", allowOwnSessionScope: true },
+        ownSessionOnly,
+        context,
+        client,
+        requestParams: { sessionKey },
+        assertInvocationCurrent: () => revoked.signal.throwIfAborted(),
+      });
+      releases.push(result.authority.release);
+      return result.creatorAccess;
+    };
+    try {
+      await projection.ensureMaterialized();
+      const request = {
+        operationId: testState.nowMs + ":creator-job",
+        intentDigest: "a".repeat(64),
+        authority: await prepare(owner.id, true),
+      };
+      expect(await queue.submit(request)).toMatchObject({ principalId: owner.id });
+      expect(await queue.status(request)).toMatchObject({ outcome: null });
+      await expect(prepare(other.id, true)).rejects.toThrow();
+      const broad = await prepare(owner.id, false);
+      await expect(queue.status({ ...request, authority: broad })).rejects.toThrow(
+        /authenticated session creator/,
+      );
+      expect(await queue.cancel(request)).toMatchObject({ outcome: "cancelled" });
+      await replaceSessionEntry(scope, {
+        ...entry,
+        sessionId: "next-session",
+        lifecycleRevision: "next-revision",
+      });
+      await projection.ensureMaterialized();
+      await expect(queue.status(request)).rejects.toThrow();
+      const replacement = { ...request, authority: await prepare(owner.id, true) };
+      expect(await queue.status(replacement)).toBeUndefined();
+      revoked.abort(new Error("revoked"));
+      await expect(queue.status(replacement)).rejects.toThrow("revoked");
+    } finally {
+      for (const release of releases) {
+        release();
+      }
+      projection.dispose();
+    }
+  });
+  it("reads only the requested creator ticket without admitting or expiring work", async () => {
+    const { queue, launch } = setup();
+    const first = job(1);
+    const missing = job(2, 1);
+    const db = testState.stateDb.db;
+    const table = () =>
+      db.prepare("SELECT name FROM sqlite_schema WHERE name = 'worker_guest_tickets'").all();
+    const version = () => db.prepare("PRAGMA data_version").get();
+    const before = version();
+    expect(table()).toEqual([]);
+    expect(await queue.status(missing)).toBeUndefined();
+    expect(table()).toEqual([]);
+    expect(version()).toEqual(before);
+    const submitted = await queue.submit(first);
+    const written = version();
+    expect(await queue.status(first)).toEqual(submitted);
+    testState.nowMs += 1_801_000;
+    expect(await queue.status(missing)).toBeUndefined();
+    expect(await queue.status(first)).toEqual(submitted);
+    expect(version()).toEqual(written);
+    expect(launch).not.toHaveBeenCalled();
+  });
+  it("checks the captured creator at write commit without repeating route admission", async () => {
+    const isCurrent = vi.fn(() => true);
+    const { queue } = setup({ isCurrent });
+    let atCommit = false;
+    const observer = sqliteWorkerOwnerProbe.admission(workerAdmission, (request, grant, admit) => {
+      atCommit = request.stage === "commit";
+      try {
+        admit(request, grant);
+      } finally {
+        atCommit = false;
+      }
+    });
+    onTestFinished(() => observer.mockRestore());
+    const checkCommit = vi.fn<() => void>();
+    const scoped = (index: number) => {
+      const request = job(index);
+      return {
+        ...request,
+        authority: {
+          ...request.authority,
+          assertCurrent() {
+            if (atCommit) {
+              checkCommit();
+            }
+          },
+        },
+      };
+    };
+    const existing = scoped(1);
+    await queue.submit(existing);
+    expect(checkCommit).toHaveBeenCalled();
+    expect(isCurrent).toHaveBeenCalledTimes(1);
+
+    const rows = () =>
+      testState.stateDb.db.prepare("SELECT * FROM worker_guest_tickets ORDER BY sequence").all();
+    const before = rows();
+    expect(before).toHaveLength(1);
+    checkCommit.mockImplementation(() => {
+      throw new Error("Creator grant is no longer current");
+    });
+    for (const [method, request] of [
+      ["submit", scoped(2)],
+      ["cancel", existing],
+    ] as const) {
+      isCurrent.mockClear();
+      await expect(queue[method](request)).rejects.toThrow("Creator grant is no longer current");
+      expect(isCurrent).toHaveBeenCalledTimes(1);
+      expect(rows()).toEqual(before);
+    }
+  });
+  it("requires a current creator at submission, cancellation and status delivery", async () => {
+    const { queue } = setup();
+    const request = job(1);
+    const other = { ...request, authority: undefined };
+    for (const method of ["submit", "cancel", "status"] as const) {
+      await expect(queue[method](other)).rejects.toThrow(/authenticated session creator/);
+    }
+    await queue.submit(request);
+    const revoked = new AbortController();
+    const scoped = {
+      ...request,
+      authority: { ...request.authority, assertCurrent: () => revoked.signal.throwIfAborted() },
+    };
+    const reading = queue.status(scoped);
+    revoked.abort(new Error("revoked"));
+    await expect(reading).rejects.toThrow("revoked");
+    await expect(queue.cancel(scoped)).rejects.toThrow("revoked");
+    expect(await queue.status(request)).toMatchObject({ outcome: null });
+  });
+  it.each([
+    [1, "revision-1", "380dddc59cc022d84d1806371d4a7075c0dc1bb3d7794b0252b3e3f0cd2b42f8"],
+    [2, undefined, "6aea6c416f8495c7395fc32aa2dccac195c166b13ea180c749dd3bdc1ea6b5d9"],
+  ] as const)(
+    "replays, reads and cancels a previously issued ticket (%i)",
+    async (index, lifecycleRevision, chatDigest) => {
+      const { queue } = setup();
+      const original = job(index);
+      const authority = {
+        ...original.authority,
+        target: { ...original.authority.target, lifecycleRevision },
+      };
+      const request = { ...original, authority };
+      const persisted = {
+        operationId: original.operationId,
+        intentDigest: original.intentDigest,
+        principalId: authority.creator.profileId,
+        chatDigest,
+      };
+      await testState.store.guestTicket(
+        { kind: "submit", job: persisted, queueSeconds: 1800 },
+        () => {},
+      );
+      expect(await queue.status(request)).toMatchObject(persisted);
+      expect(await queue.submit(request)).toMatchObject(persisted);
+      expect(await queue.cancel(request)).toMatchObject({ ...persisted, outcome: "cancelled" });
+    },
+  );
   it("binds independent tickets to each distinct session incarnation", async () => {
     const { queue } = setup();
     const original = job(1);
@@ -810,7 +1030,14 @@ describe("guest worker queue", () => {
       { sessionId: "original", lifecycleRevision: "two" },
       { sessionId: "original", lifecycleRevision: undefined },
     ].entries()) {
-      const request = { ...original, ...incarnation, operationId: job(index).operationId };
+      const request = {
+        ...original,
+        operationId: job(index).operationId,
+        authority: {
+          ...original.authority,
+          target: { ...original.authority.target, ...incarnation },
+        },
+      };
       bindings.add((await queue.submit(request))!.chatDigest);
       await queue.cancel(request);
     }
@@ -931,7 +1158,7 @@ describe("guest worker queue", () => {
       await queue.submit(request);
     }
     await queue.reconcile();
-    revoked.add(requests[3].principalId);
+    revoked.add(requests[3].authority.creator.profileId);
     await queue.reconcile();
     revoked.clear();
     expect(await queue.submit(requests[2])).toMatchObject({ grantedAtMs: null, outcome: null });
@@ -956,22 +1183,29 @@ describe("guest worker queue", () => {
     });
     for (const changed of [
       { agentId: "other" },
-      { storePath: "/state/other" },
+      { sessionId: "recreated" },
+      { lifecycleRevision: "new-revision" },
+      { lifecycleRevision: undefined },
       { sessionKey: "other" },
     ]) {
-      const foreign = { ...first, chat: chatRef({ ...first.chat, ...changed }) };
+      const foreign = {
+        ...first,
+        authority: { ...first.authority, target: { ...first.authority.target, ...changed } },
+      };
+      expect(await queue.status(foreign)).toBeUndefined();
       await expect(queue.submit(foreign)).rejects.toThrow(/another request/);
       await expect(queue.cancel(foreign)).rejects.toThrow(/another request/);
     }
-    for (const incarnation of [
-      { sessionId: first.sessionId + "-new" },
-      { lifecycleRevision: "revision-2" },
-      { lifecycleRevision: undefined },
+    for (const creator of [
+      { profileId: "person-2", storePath: "/state/agent" },
+      { profileId: "person-1", storePath: "/state/other" },
     ]) {
-      const different = { ...first, ...incarnation };
-      await expect(queue.submit(different)).rejects.toThrow(/another request/);
-      await expect(queue.cancel(different)).rejects.toThrow(/another request/);
+      const other = { ...first, authority: { ...first.authority, creator } };
+      expect(await queue.status(other)).toBeUndefined();
+      await expect(queue.submit(other)).rejects.toThrow(/another request/);
+      await expect(queue.cancel(other)).rejects.toThrow(/another request/);
     }
+    expect(await queue.status({ ...first, intentDigest: "b".repeat(64) })).toBeUndefined();
     await expect(queue.submit({ ...first, intentDigest: "b".repeat(64) })).rejects.toThrow(
       /another request/,
     );
@@ -1005,14 +1239,17 @@ describe("guest worker queue", () => {
     await queue.submit(first);
     await queue.submit(second);
     await queue.submit(third);
-    await expect(queue.cancel({ ...second, principalId: first.principalId })).rejects.toThrow(
-      /another request/,
-    );
+    await expect(
+      queue.cancel({
+        ...second,
+        authority: { ...second.authority, creator: first.authority.creator },
+      }),
+    ).rejects.toThrow(/another request/);
     expect(await queue.cancel(second)).toMatchObject({
       outcome: "cancelled",
       chargedSeconds: 0,
     });
-    revoked.add(third.principalId);
+    revoked.add(third.authority.creator.profileId);
     testState.nowMs += 1800 * 1000;
     await queue.reconcile();
     expect(await queue.submit(first)).toMatchObject({ outcome: "expired", chargedSeconds: 0 });
@@ -1101,7 +1338,7 @@ describe("guest worker queue", () => {
     await queue.submit(second);
     await service.reconcileOnce();
     await vi.waitFor(() => expect(launch).toHaveBeenCalledTimes(2));
-    revoked.add(second.principalId);
+    revoked.add(second.authority.creator.profileId);
     await expect(queue.reconcile()).rejects.toThrow(/lookup failed/);
     expect(observed).toMatchObject([{ operationId: second.operationId, stopRequested: true }]);
     revoked.clear();
