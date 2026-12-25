@@ -16,6 +16,7 @@ import type { BlockReplyPayload } from "./embedded-agent-payloads.js";
 import { createEmbeddedRunReplayState } from "./embedded-agent-runner/replay-state.js";
 import type { EmbeddedRunAttemptResult } from "./embedded-agent-runner/run/types.js";
 import type { EmbeddedRunLivenessState } from "./embedded-agent-runner/types.js";
+import { restorePendingToolMediaReply } from "./embedded-agent-subscribe.handlers.messages.replies.js";
 import type { SubscribeEmbeddedAgentSessionParams } from "./embedded-agent-subscribe.types.js";
 import {
   createAssistantStreamBlockState,
@@ -267,6 +268,7 @@ export class EmbeddedAgentSubscribeState {
       | "onBeforeTerminalDelivery"
       | "deferTerminalDelivery"
       | "initialReplayState"
+      | "afterRevisionRewind"
     >,
   ) {
     const reasoningMode = params.reasoningMode ?? "off";
@@ -289,5 +291,12 @@ export class EmbeddedAgentSubscribeState {
     this.pendingToolMediaUrls = initialPendingToolMedia.mediaUrls;
     this.pendingToolMediaAttachments = initialPendingToolMedia.attachments;
     this.pendingToolMediaTrustByUrl = initialPendingToolMedia.trustByUrl;
+    const revised = params.afterRevisionRewind;
+    this.lastToolError = revised?.lastToolError;
+    if (revised?.pendingToolMedia) {
+      restorePendingToolMediaReply(this, revised.pendingToolMedia);
+      this.pendingToolMediaDeliveryFailed = false;
+      this.toolAutoDeliveryMediaUrls = new Set(revised.toolAutoDeliveryMediaUrls);
+    }
   }
 }

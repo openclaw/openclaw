@@ -40,7 +40,11 @@ const assistantMessage = (
   stopReason: AssistantMessage["stopReason"] = "stop",
 ) => makeAgentAssistantMessage({ content, stopReason });
 
-function setup({ deferred = false, ...options }: Partial<Options> & { deferred?: boolean } = {}) {
+function setup({
+  deferred = false,
+  blockHandler = true,
+  ...options
+}: Partial<Options> & { deferred?: boolean; blockHandler?: boolean } = {}) {
   const onBlockReply = vi.fn(options.onBlockReply);
   const onPartialReply = vi.fn(options.onPartialReply);
   const onAgentEvent = vi.fn(options.onAgentEvent);
@@ -49,7 +53,7 @@ function setup({ deferred = false, ...options }: Partial<Options> & { deferred?:
     blockReplyBreak: "message_end",
     ...(deferred ? { onBeforeTerminalDelivery: async () => undefined } : {}),
     ...options,
-    onBlockReply,
+    ...(blockHandler ? { onBlockReply } : { onBlockReply: undefined }),
     onPartialReply,
     onAgentEvent,
   });
@@ -203,6 +207,27 @@ it.each(["suppress", "reject"] as const)(
     }
   },
 );
+it.each([
+  { toolName: "exec", hadSideEffect: true },
+  { toolName: "read", hadSideEffect: false },
+])(
+  "reports the side effect of $toolName to the gate and keeps it in the replay state",
+  async ({ toolName, hadSideEffect }) => {
+    const onBeforeTerminalDelivery = vi.fn(async () => ({
+      suppressTerminalDelivery: true as const,
+    }));
+    const h = setup({ onBeforeTerminalDelivery, replaySafeToolNames: new Set(["read"]) });
+    h.tool(toolName);
+    const message = answer("Draft answer.");
+    h.message(message);
+    h.end([message]);
+    await h.drain();
+    expect(onBeforeTerminalDelivery).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ hadDeterministicSideEffect: hadSideEffect }),
+    );
+    expect(h.subscription.getReplayState().hadPotentialSideEffects).toBe(hadSideEffect);
+  },
+);
 it.each(["synchronous", "deferred"] as const)(
   "preserves media ownership after %s delivery failures",
   async (kind) => {
@@ -233,6 +258,249 @@ it.each(["synchronous", "deferred"] as const)(
     expectMediaState(h, media, 0);
   },
 );
+
+const earlierTurns = {
+  "text then a tool-only message": [
+    assistantMessage([{ type: "text", text: "Checking the file." }, readCall()], "toolUse"),
+    assistantMessage([readCall()], "toolUse"),
+  ],
+  "a caption-less attachment": [
+    assistantMessage(
+      [{ type: "text", text: "MEDIA:/tmp/earlier-chart.png" }, readCall()],
+      "toolUse",
+    ),
+  ],
+  "a caption-less attachment then a tool-only message": [
+    assistantMessage(
+      [{ type: "text", text: "MEDIA:/tmp/earlier-chart.png" }, readCall()],
+      "toolUse",
+    ),
+    assistantMessage([readCall()], "toolUse"),
+  ],
+  "a reply then a silent tail": [answer("File saved."), answer("NO_REPLY")],
+  "a tool call only": [assistantMessage([readCall()], "toolUse")],
+  "a silent reply": [assistantMessage([{ type: "text", text: "NO_REPLY" }, readCall()], "toolUse")],
+  "a visible reply": [
+    assistantMessage([{ type: "text", text: "Earlier reply." }, readCall()], "toolUse"),
+  ],
+};
+const earlierReplyAfterSteer: Record<
+  keyof typeof earlierTurns,
+  Record<"handler" | "none", boolean>
+> = {
+  "text then a tool-only message": { handler: false, none: false },
+  "a caption-less attachment": { handler: true, none: true },
+  "a caption-less attachment then a tool-only message": { handler: true, none: false },
+  "a reply then a silent tail": { handler: true, none: true },
+  "a tool call only": { handler: false, none: false },
+  "a silent reply": { handler: false, none: false },
+  "a visible reply": { handler: true, none: true },
+};
+
+const revisionCases = Object.keys(earlierTurns).flatMap((earlier) =>
+  [true, false].map((steered) => ({ earlier: earlier as keyof typeof earlierTurns, steered })),
+);
+
+it.each(
+  revisionCases.flatMap((testCase) =>
+    (["handler", "none"] as const).map((mode) => Object.assign({ mode }, testCase)),
+  ),
+)(
+  "reports an earlier reply after $earlier only when a steer closed it ($mode, steered: $steered)",
+  async ({ earlier, steered, mode }) => {
+    const reported = vi.fn();
+    const h = setup({
+      onBeforeTerminalDelivery: async (event) => {
+        await Promise.resolve();
+        reported(event.hasEarlierAnswerSegment());
+      },
+      blockHandler: mode === "handler",
+    });
+    for (const [index, turn] of earlierTurns[earlier].entries()) {
+      h.message(turn);
+      h.tool("read", undefined, false, `read-${index}`);
+    }
+    if (steered) {
+      h.rawMessage(user("Steered follow-up."));
+    }
+    const draft = answer("Draft answer.");
+    h.message(draft);
+    await h.finish([draft]);
+    expect(reported).toHaveBeenCalledExactlyOnceWith(
+      steered && earlierReplyAfterSteer[earlier][mode],
+    );
+  },
+);
+
+it.each(revisionCases)(
+  "sends only the draft segment's earlier media when the draft after $earlier is revised (steered: $steered)",
+  async ({ earlier, steered }) => {
+    const h = setup({
+      onBeforeTerminalDelivery: async () => ({
+        suppressTerminalDelivery: true as const,
+        revisingDraft: true as const,
+      }),
+    });
+    for (const [index, turn] of earlierTurns[earlier].entries()) {
+      h.message(turn);
+      h.tool("read", undefined, false, `read-${index}`);
+    }
+    if (steered) {
+      h.rawMessage(user("Steered follow-up."));
+    }
+    const draft = answer("Draft answer.");
+    h.message(draft);
+    await h.finish([draft]);
+    expect({
+      texts: visibleTexts(h.replies()),
+      media: h.replies().flatMap((payload) => payload.mediaUrls ?? []),
+    }).toEqual({
+      texts: [],
+      media:
+        !steered && earlier.startsWith("a caption-less attachment")
+          ? ["/tmp/earlier-chart.png"]
+          : [],
+    });
+  },
+);
+
+const revisedDraft = { suppressTerminalDelivery: true as const, revisingDraft: true as const };
+const failedCheck = { suppressTerminalDelivery: true as const };
+
+it.each(
+  [
+    { outcome: "released", decision: undefined, media: ["/tmp/earlier-chart.png"] },
+    { outcome: "revised", decision: revisedDraft, media: ["/tmp/earlier-chart.png"] },
+    { outcome: "failed", decision: failedCheck, media: [] },
+  ].flatMap(({ outcome, decision, media }) =>
+    [false, true].map((steered) => ({ outcome, decision, media, steered })),
+  ),
+)(
+  "sends an earlier assistant attachment when the final draft is $outcome (steered: $steered)",
+  async (testCase) => {
+    const h = setup({ onBeforeTerminalDelivery: async () => testCase.decision });
+    const toolTurn = assistantMessage(
+      [{ type: "text", text: "MEDIA:/tmp/earlier-chart.png" }, readCall()],
+      "toolUse",
+    );
+    h.message(toolTurn);
+    h.tool("read");
+    if (testCase.steered) {
+      h.rawMessage(user("Steered follow-up."));
+    }
+    const draft = answer("Draft answer.");
+    h.message(draft);
+    await h.finish([draft]);
+    const media = h.replies().flatMap((payload) => payload.mediaUrls ?? []);
+    const pending = h.subscription.getPendingToolMediaReply()?.mediaUrls ?? [];
+    expect({ media, pending, texts: visibleTexts(h.replies()) }).toEqual({
+      media: testCase.steered && testCase.decision ? [] : testCase.media,
+      pending: [],
+      texts: testCase.decision ? [] : ["Draft answer."],
+    });
+  },
+);
+
+it.each([
+  { outcome: "revised", decision: revisedDraft, pending: voiceMedia },
+  { outcome: "failed", decision: failedCheck, pending: null },
+])("keeps queued tool media only when the deferred draft is $outcome", async (testCase) => {
+  const h = setup({
+    builtinToolNames: new Set(["tts"]),
+    onBeforeTerminalDelivery: async () => testCase.decision,
+  });
+  h.tool("tts", voiceResult);
+  await h.drain();
+  const draft = answer("Rejected draft.");
+  h.message(draft);
+  expect(h.subscription.getPendingToolMediaReply()).toBeNull();
+  await h.finish([draft]);
+  expectNoReplies(h);
+  expectMediaState(h, testCase.pending, 0);
+});
+
+it.each([
+  { revisions: 1, outcome: "accepted" },
+  { revisions: 3, outcome: "accepted" },
+  { revisions: 1, outcome: "failed" },
+])("delivers held tool files like one turn: $revisions revisions, $outcome", async (testCase) => {
+  const video = {
+    type: "video" as const,
+    path: "/tmp/friendly.mp4",
+    name: "friendly-video.mp4",
+    mimeType: "video/mp4",
+    sizeBytes: 42,
+    durationMs: 900,
+    width: 640,
+    height: 360,
+  };
+  const report = { url: "https://example.test/report.pdf", name: "Quarterly report.pdf" };
+  const tools = [
+    { attachments: [video], trustedLocalMedia: true },
+    { attachments: [report], audioAsVoice: true },
+  ];
+  let revised: Options["afterRevisionRewind"];
+  const pass = async (outcome: "accepted" | "rejected" | "failed", media: unknown[]) => {
+    const h = setup({
+      builtinToolNames: new Set(["video_generate"]),
+      afterRevisionRewind: revised,
+      onBeforeTerminalDelivery: async () => (outcome === "rejected" ? revisedDraft : undefined),
+    });
+    for (const [index, item] of media.entries()) {
+      const name = index === 0 ? "video_generate" : "report";
+      h.tool(name, { details: { media: item } }, false, `tool-${index}`);
+    }
+    await h.drain();
+    const message = answer(
+      outcome === "rejected" ? "Rejected draft." : "Accepted answer.",
+      outcome === "failed" ? "error" : "stop",
+    );
+    h.message(message);
+    await h.finish([message]);
+    revised = { pendingToolMedia: h.subscription.getPendingToolMediaReply() };
+    return h.replies();
+  };
+  const expected = await pass(testCase.outcome as "accepted" | "failed", tools);
+  expect(expected.flatMap((payload) => payload.attachments ?? [])).toEqual([
+    { ...video, trustedLocalMedia: true },
+    report,
+  ]);
+  revised = undefined;
+  for (let index = 0; index < testCase.revisions; index += 1) {
+    expect(await pass("rejected", index === 0 ? tools : [tools[index % 2]])).toEqual([]);
+  }
+  expect(await pass(testCase.outcome as "accepted" | "failed", [])).toEqual(expected);
+});
+
+it("waits for a retained block's late delivery failure before the revision reads its tool media", async () => {
+  const delivery = createDeferred();
+  const onBlockReply = vi.fn(() => delivery.promise);
+  const h = setup({
+    builtinToolNames: new Set(["tts"]),
+    onBlockReply,
+    onBeforeTerminalDelivery: async () => revisedDraft,
+  });
+  h.tool("tts", voiceResult);
+  await h.drain();
+  h.message(
+    assistantMessage([{ type: "text", text: "Here is the audio." }, readCall()], "toolUse"),
+  );
+  h.tool("read");
+  const draft = answer("Rejected draft.");
+  h.message(draft);
+  h.end([draft]);
+  const drained = vi.fn();
+  const draining = h.drain().then(drained);
+  await new Promise((resolve) => {
+    setImmediate(resolve);
+  });
+  expect(drained).not.toHaveBeenCalled();
+  delivery.reject(new Error("send failed"));
+  await draining;
+  expect(onBlockReply).toHaveBeenCalledOnce();
+  expect(h.replies()[0]).toMatchObject({ mediaUrls: voiceMedia.mediaUrls });
+  expect(h.subscription.getPendingToolMediaReply()).toEqual(voiceMedia);
+});
 
 it("delivers queued media after a rejected reasoning reply", async () => {
   const callback = vi

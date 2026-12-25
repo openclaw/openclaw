@@ -163,6 +163,7 @@ export async function runPreparedEmbeddedLoop(
   const usageAccumulator = createUsageAccumulator();
   let lastRunPromptUsage: ReturnType<typeof normalizeUsage> | undefined;
   let overloadProfileRotations = 0;
+  const work = params.modelWorkState ?? refresh.providerRetries;
   const terminalRetryState = createEmbeddedRunTerminalRetryState(
     params.toolBindings?.knowledge_scribe,
   );
@@ -171,7 +172,6 @@ export async function runPreparedEmbeddedLoop(
     params.toolBindings?.knowledge_scribe === "conversations" &&
     sessionKey
   ) {
-    const work = params.modelWorkState ?? refresh.providerRetries;
     work.conversationScribe ??= ConversationScribeWork.fromPrompt(
       sessionKey,
       params.pluginRuntimeRefreshUserPrompt ?? params.prompt,
@@ -355,6 +355,7 @@ export async function runPreparedEmbeddedLoop(
               contextEngine,
               sessionPromptState,
               terminalRetryState,
+              revision: work.revision,
               replayState: accumulatedReplayState,
               startupStagesEmitted,
               bootstrapPromptWarningSignaturesSeen,
@@ -468,6 +469,17 @@ export async function runPreparedEmbeddedLoop(
         }
         const rawAttempt = refresh.applyDeliveryState(dispatchedAttempt.rawAttempt);
         attemptCarryover.apply(rawAttempt);
+        if (work.revision || rawAttempt.beforeAgentFinalizeRevisionReason) {
+          work.revision = {
+            attempts: 0,
+            ...work.revision,
+            ...refresh.carryAttempt(rawAttempt),
+            lastToolError: rawAttempt.lastToolError,
+            observeToolTerminal: dispatchedAttempt.preparedAttempt.observeToolTerminal,
+            ...rawAttempt.heldToolMedia,
+          };
+          params = refresh.withDeliveryCallbacks(params);
+        }
         rawAttempt.sourceReplyDeliveryState = resolveSourceReplyDelivery(
           rawAttempt,
           params.replyOperation?.sourceReplyDelivered ? "delivered" : "missing",
@@ -688,6 +700,7 @@ export async function runPreparedEmbeddedLoop(
           ...finalizedTerminal,
           runParams: params,
           retryState: terminalRetryState,
+          revision: work.revision,
           activeErrorContext,
           modelApi: effectiveModel.api,
           executionContract,

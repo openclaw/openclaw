@@ -27,6 +27,7 @@ export type EmbeddedAttemptSessionPreparationInput = {
 
 type SessionBoundaryAttempt = Pick<
   EmbeddedRunAttemptParams,
+  | "afterRevisionRewind"
   | "config"
   | "inputProvenance"
   | "onUserMessagePersistenceInvalidated"

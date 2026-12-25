@@ -404,3 +404,53 @@ it("keeps the repetition reminder in place for the rest of the attempt", async (
   expect(resultRequest.slice(0, toolRequest.length)).toEqual(toolRequest);
   expect(occurrences(resultRequest, REPETITION_REMINDER)).toBe(1);
 });
+
+it.each([
+  { source: "restores", prompt: TRANSCRIPT_CONTINUATION_PROMPT },
+  { source: "does not repeat", prompt: 'Revise the answer.\n\nSplit "it" into lines.' },
+])("$source a plugin's revision request across retries", async ({ prompt }) => {
+  const instruction = 'Revise the answer.\n\nSplit "it" into lines.';
+  const requests: Context["messages"][] = [];
+  streamMocks.streamSimple.mockImplementation((model, context) => {
+    requests.push(structuredClone(context.messages));
+    return createAssistantResultStream(createAssistant(model, "Revised."));
+  });
+  await withInterruptedTurn(
+    true,
+    async (fixture) => {
+      Object.assign(fixture.attempt, {
+        prompt,
+        skipPreparedUserTurnMessage: true,
+        suppressNextUserMessagePersistence: true,
+        afterRevisionRewind: { instruction },
+      });
+      await withReplaySession(
+        fixture,
+        async (session, submit) => {
+          const call = { type: "toolCall" as const, id: "quote", name: "read", arguments: {} };
+          session.agent.state.messages = [
+            ...session.messages,
+            createAssistant(session.model!, [call], "toolUse"),
+            {
+              role: "toolResult",
+              toolCallId: "quote",
+              toolName: "read",
+              content: [{ type: "text", text: `Quoted: ${instruction} End.` }],
+              isError: false,
+              timestamp: 2,
+            },
+          ];
+          await submit();
+          fixture.attempt.prompt = TRANSCRIPT_CONTINUATION_PROMPT;
+          await submit();
+        },
+        { withoutPendingInput: true },
+      );
+    },
+    { interruptedTurn: false, admittedReceipt: true },
+  );
+  const escaped = JSON.stringify(instruction).slice(1, -1);
+  const own = requests.map((request) => request.filter((message) => message.role !== "toolResult"));
+  expect(own.map((request) => occurrences(request, escaped))).toEqual([1, 1]);
+  expect(requests.map((request) => occurrences(request, escaped))).toEqual([2, 2]);
+});

@@ -18,6 +18,7 @@ export type SubscribeEmbeddedAgentSessionParams = Pick<
   | "clientCaps"
   | "lifecycleGeneration"
   | "messageChannel"
+  | "afterRevisionRewind"
   | "initialReplayState"
   | "assistantErrorTranscript"
   | "verboseLevel"
@@ -90,9 +91,11 @@ export type SubscribeEmbeddedAgentSessionParams = Pick<
     isError: boolean;
     incompleteTerminalAssistant: boolean;
     hadDeterministicSideEffect: boolean;
+    hasEarlierAnswerSegment: () => boolean;
     hasPendingContinuation: boolean;
   }) => void | Promise<void | {
     suppressTerminalDelivery?: boolean;
+    revisingDraft?: boolean;
     continueCurrentTurn?: boolean;
   }>;
   onBeforeLifecycleTerminal?: () => void | Promise<void>;

@@ -87,6 +87,7 @@ import {
   shouldRetryMissingAssistantTurn,
 } from "./incomplete-turn-resolution.js";
 import type { SourceReplyRunParams } from "./internal-params.js";
+import type { RunModelWorkState } from "./retry-budget.js";
 import { resolveSuccessfulToolNames } from "./run-attempt-result.js";
 import type { createEmbeddedRunSessionPromptState } from "./session-prompt-state.js";
 import { createTruncatedReplyNotice, isTruncatedPartialReply } from "./terminal-notices.js";
@@ -117,6 +118,7 @@ export async function resolveEmbeddedRunTerminal(input: {
   runParams: SourceReplyRunParams;
   prepared: ReturnType<typeof prepareEmbeddedRunTerminal>;
   retryState: EmbeddedRunTerminalRetryState;
+  revision?: RunModelWorkState["revision"];
   attempt: EmbeddedRunAttemptResult;
   attemptAssistant?: AssistantHistoryMessage;
   activeErrorContext: { provider: string; model: string };
@@ -397,9 +399,11 @@ export async function resolveEmbeddedRunTerminal(input: {
     });
   }
 
+  const { revision } = input;
   const beforeFinalizeRevisionReason = attempt.beforeAgentFinalizeRevisionReason;
   if (
     beforeFinalizeRevisionReason &&
+    revision &&
     !settledTurnFinalizationAttempted &&
     !terminalInterrupted &&
     !promptError &&
@@ -407,14 +411,13 @@ export async function resolveEmbeddedRunTerminal(input: {
     !attempt.yieldDetected &&
     !emptyAssistantReplyIsSilent
   ) {
-    retryState.beforeFinalizeRevisionAttempts += 1;
-    sessionPromptState.activateInternalPrompt(
-      `${BEFORE_AGENT_FINALIZE_RETRY_PROMPT_PREFIX}\n\n${beforeFinalizeRevisionReason}`,
-    );
+    revision.attempts += 1;
+    revision.instruction = `${BEFORE_AGENT_FINALIZE_RETRY_PROMPT_PREFIX}\n\n${beforeFinalizeRevisionReason}`;
+    sessionPromptState.activateInternalPrompt(revision.instruction);
     sessionPromptState.markOwnedTranscriptRetry();
     log.warn(
       `before_agent_finalize requested one more pass: ${runLogContext} ` +
-        `attempt=${retryState.beforeFinalizeRevisionAttempts}/${MAX_BEFORE_AGENT_FINALIZE_REVISIONS}`,
+        `attempt=${revision.attempts}/${MAX_BEFORE_AGENT_FINALIZE_REVISIONS}`,
     );
     return { action: "retry" };
   }

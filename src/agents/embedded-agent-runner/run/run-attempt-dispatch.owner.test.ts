@@ -654,7 +654,7 @@ it.each(dispatchCases)(
           }),
           suppressNextUserMessagePersistence: false,
         },
-        terminalRetryState: { beforeFinalizeRevisionAttempts: 0 },
+        terminalRetryState: {},
         replayState: { replayInvalid: false, hadPotentialSideEffects: false },
         startupStagesEmitted: false,
         bootstrapPromptWarningSignaturesSeen: [],

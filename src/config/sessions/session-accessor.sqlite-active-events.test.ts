@@ -23,6 +23,7 @@ import {
   appendTranscriptEvent,
   persistSessionTranscriptTurn,
   readActiveTranscriptEntryAnchor as readAnchor,
+  upsertSessionEntryCore,
 } from "./session-accessor.js";
 import { readSessionTranscriptBoundedActiveContextCore as readContext } from "./session-accessor.sqlite-active-context.js";
 import {
@@ -42,6 +43,7 @@ import {
 } from "./session-accessor.sqlite-history.test-support.js";
 import { readPreviousIndexedTranscriptEventSync as readPrevious } from "./session-accessor.sqlite-suffix-read.js";
 import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
+import { createTranscriptIndexAppenderInTransaction } from "./session-transcript-index.js";
 import { runWithSessionTranscriptReadFence as withReadFence } from "./session-transcript-read-fence.js";
 import {
   startSessionTranscriptIndexReconcile,
@@ -703,6 +705,23 @@ describe("SQLite active transcript event projection", () => {
     expect(
       await append({ type: "leaf", id: "select", parentId: null, targetId: "second" }),
     ).toEqual([1]);
+  });
+
+  it("keeps every entry of a chat without a branch while its rows are unwritten", async () => {
+    await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+    runOpenClawAgentWriteTransaction(({ db }) => {
+      const entries = ["first", "second"].map((id) =>
+        Object.assign(toolEvent(id, null, id), { appendMode: "side" }),
+      );
+      createTranscriptEventInserter(db, scope.sessionId).batch(
+        entries.map((event, seq) => ({ seq, eventJson: JSON.stringify(event), createdAt: seq })),
+      );
+      const index = createTranscriptIndexAppenderInTransaction(db, scope.sessionId);
+      const dirty = entries.map((event, seq) =>
+        index.append({ seq, event, eventId: event.id, createdAt: seq }),
+      );
+      expect(dirty).toEqual([false, true]);
+    }, agentOptions());
   });
 
   it.each([

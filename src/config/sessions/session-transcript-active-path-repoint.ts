@@ -11,6 +11,7 @@ import type { DB as OpenClawAgentKyselyDatabase } from "../../state/openclaw-age
 import { readSessionActorTransactionState } from "./session-actor-transaction.js";
 import {
   isUnreadableTranscriptError,
+  readActiveEventPosition,
   replaceSessionTranscriptIndexSuffixInTransaction,
   SYNC_REBUILD_MAX_BYTES,
   type SessionTranscriptIndexProjection,
@@ -128,15 +129,7 @@ function prepareSessionTranscriptActivePathRepoint(
   readBranchPath: SessionTranscriptBranchPathReader,
 ): SessionTranscriptActivePathRepoint | undefined {
   const db2 = kysely(db);
-  const readActivePosition = (eventSeq: number) =>
-    executeSqliteQueryTakeFirstSync(
-      db,
-      db2
-        .selectFrom("session_transcript_active_events")
-        .select("active_position")
-        .where("session_id", "=", sessionId)
-        .where("event_seq", "=", eventSeq),
-    )?.active_position ?? null;
+  const readActivePosition = (eventSeq: number) => readActiveEventPosition(db, sessionId, eventSeq);
   const readLeafSeq = (eventId: string) =>
     executeSqliteQueryTakeFirstSync(
       db,

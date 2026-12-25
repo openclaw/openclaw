@@ -195,7 +195,7 @@ function makeDispatchInput(
       activePrompt: { persisted: false, internal: false },
       settleOwnedTranscriptProjection: vi.fn(),
     },
-    terminalRetryState: { beforeFinalizeRevisionAttempts: 0 },
+    terminalRetryState: {},
     replayState,
     startupStagesEmitted: false,
     bootstrapPromptWarningSignaturesSeen: [],

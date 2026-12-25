@@ -31,6 +31,7 @@ import {
 } from "./session-transcript-index-postgres.js";
 import {
   prepareSessionTranscriptProjectionAppend,
+  shouldProjectActiveEvent,
   type SessionTranscriptProjectionState,
   type TranscriptIndexAppend,
   type TranscriptIndexEntry,
@@ -320,13 +321,14 @@ function createActiveEventInserter(db: EngineConnection, sessionId: string) {
   };
 }
 
-function deleteActiveEventRows(db: EngineConnection, sessionId: string): void {
+function deleteActiveEventRows(db: EngineConnection, sessionId: string, fromPosition = 0): void {
   withSqliteDatabaseWriteScope(db, [sqliteSessionIdWriteScope(sessionId)], () =>
     executeSqliteQuerySync(
       db,
       getIndexKysely(db)
         .deleteFrom("session_transcript_active_events")
-        .where("session_id", "=", sessionId),
+        .where("session_id", "=", sessionId)
+        .where("active_position", ">=", fromPosition),
     ),
   );
 }
@@ -340,23 +342,52 @@ export function isUnreadableTranscriptError(error: unknown): boolean {
   );
 }
 
-function firstEntrySelectsPath(db: EngineConnection, sessionId: string): boolean {
+export function readActiveEventPosition(
+  db: EngineConnection,
+  sessionId: string,
+  eventSeq: number,
+): number | null {
+  return (
+    executeSqliteQueryTakeFirstSync(
+      db,
+      getIndexKysely(db)
+        .selectFrom("session_transcript_active_events")
+        .select("active_position")
+        .where("session_id", "=", sessionId)
+        .where("event_seq", "=", eventSeq),
+    )?.active_position ?? null
+  );
+}
+
+function indexSelectsPath(
+  db: EngineConnection,
+  sessionId: string,
+  hasPendingRows: boolean,
+): boolean {
   const readEvent = (seq: number) =>
     readTranscriptEventAtSeqInTransaction({ db }, sessionId, seq)?.event;
-  let first: unknown;
   try {
     const opening = readEvent(0);
-    first = isRecord(opening) && opening.type === "session" ? readEvent(1) : opening;
+    const seq = isRecord(opening) && opening.type === "session" ? 1 : 0;
+    const first = seq === 1 ? readEvent(1) : opening;
+    if (
+      isCanonicalSessionTranscriptEntry(first) &&
+      parseSessionTranscriptTreeEntry(first)?.leafId !== undefined
+    ) {
+      return true;
+    }
+    // A rebuild that found a selected path has left a hidden first entry out of the index.
+    return (
+      !hasPendingRows &&
+      shouldProjectActiveEvent(first) &&
+      readActiveEventPosition(db, sessionId, seq) === null
+    );
   } catch (error) {
     if (isUnreadableTranscriptError(error)) {
       return false;
     }
     throw error;
   }
-  return (
-    isCanonicalSessionTranscriptEntry(first) &&
-    parseSessionTranscriptTreeEntry(first)?.leafId !== undefined
-  );
 }
 
 function prepareSideEntryAppend(
@@ -397,7 +428,8 @@ export function createTranscriptIndexAppenderInTransaction(
   let persisted = initial !== undefined;
   let pendingUpdatedAt: number | undefined;
   let forward = true;
-  const hasSelectedPath = () => (pathSelection.selected ??= firstEntrySelectsPath(db, sessionId));
+  const hasSelectedPath = () =>
+    (pathSelection.selected ??= indexSelectsPath(db, sessionId, pendingActiveRows.length > 0));
   const pendingActiveRows: PreparedSessionTranscriptProjection["activeRows"] = [];
   const pendingFtsRows: TranscriptIndexEntry[] = [];
   const flushPostgres = isPostgresSqlConnection(db)
@@ -608,7 +640,6 @@ export function replaceSessionTranscriptIndexSuffixInTransaction(
     retainedActiveCount?: number;
   },
 ): SessionTranscriptProjectionState {
-  const kysely = getIndexKysely(db);
   const incremental = params.retainedActiveCount !== undefined;
   let retainedCount: number;
   if (incremental) {
@@ -657,15 +688,7 @@ export function replaceSessionTranscriptIndexSuffixInTransaction(
   if (removedMessageIds.length > 0) {
     deleteSessionTranscriptFtsRowsInTransaction(db, sessionId, { messageIds: removedMessageIds });
   }
-  withSqliteDatabaseWriteScope(db, [sqliteSessionIdWriteScope(sessionId)], () =>
-    executeSqliteQuerySync(
-      db,
-      kysely
-        .deleteFrom("session_transcript_active_events")
-        .where("session_id", "=", sessionId)
-        .where("active_position", ">=", retainedCount),
-    ),
-  );
+  deleteActiveEventRows(db, sessionId, retainedCount);
 
   const insertActive = createActiveEventInserter(db, sessionId);
   const insertFts = createSessionTranscriptFtsInserter(db, sessionId);

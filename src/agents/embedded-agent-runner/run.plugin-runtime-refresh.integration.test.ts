@@ -5,6 +5,10 @@ import { expectCallCount as expectCalls } from "../../test-utils/mock-call-asser
 import type { OpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { estimateAggregateUsageCost } from "../../utils/usage-format.js";
 import type { BlockReplyPayload } from "../embedded-agent-payloads.js";
+import {
+  createSubscribedSessionHarness,
+  emitToolRun,
+} from "../embedded-agent-subscribe.e2e-harness.js";
 import type { AgentHarness } from "../harness/types.js";
 import { captureAgentPluginRuntimeRefresh } from "../plugin-runtime-refresh.js";
 import type { PreparedModelRuntimePluginGeneration } from "../prepared-model-runtime.types.js";
@@ -23,6 +27,7 @@ import {
   loadSharedRunIntegrationHarness,
 } from "./run.shared-integration-harness.test-support.js";
 import type { CompactionAccountingFact } from "./run/internal-params.js";
+import { readSubscriptionCompletionEvidence } from "./run/subscription-completion-evidence.js";
 import type { EmbeddedRunAttemptResult } from "./run/types.js";
 
 let state: OpenClawTestState;
@@ -638,6 +643,308 @@ it.each(["generated", "host-owned", "tts", "foreign-tts"])(
     }
   },
 );
+it("hands a revised draft's tool media and sends to the revision until it settles", async () => {
+  const heldToolMedia = {
+    pendingToolMedia: { mediaUrls: ["https://example.test/voice.opus"], audioAsVoice: true },
+    toolAutoDeliveryMediaUrls: [],
+  };
+  const sent = delivered({ text: "Progress sent with the message tool." });
+  attempt.mockResolvedValueOnce(
+    makeAttemptResult({
+      assistantTexts: ["Rejected draft."],
+      ...sent,
+      toolMetas: succeeded("tts", "message"),
+      replayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+      heldToolMedia,
+      beforeAgentFinalizeRevisionReason: "Split the reply into short lines.",
+    } as Parameters<typeof makeAttemptResult>[0]),
+  );
+  attempt.mockResolvedValueOnce(
+    makeAttemptResult({
+      assistantTexts: [],
+      heldToolMedia,
+      requestBoundaryCompacted: true,
+      promptError: new Error("compacted"),
+      promptErrorSource: "precheck",
+    } as Parameters<typeof makeAttemptResult>[0]),
+  );
+  finalAttempt("Corrected reply.");
+  buildPayloads.mockImplementation(textPayloads);
+  const result = await run({ onContextEngineTurnCandidate: () => {} });
+  expect(attempt).toHaveBeenCalledTimes(3);
+  for (const [params] of attempt.mock.calls.slice(1)) {
+    expect(params).toMatchObject({ preserveActiveTurn: true, afterRevisionRewind: heldToolMedia });
+  }
+  expect(attempt.mock.calls[0]?.[0].afterRevisionRewind).toBeUndefined();
+  const payloads = result.payloads ?? [];
+  expect(payloads.map((payload) => payload.text).filter(Boolean)).toEqual(["Corrected reply."]);
+  expect(result).toMatchObject({
+    didSendViaMessagingTool: true,
+    messagingToolSentTexts: sent.messagingToolSentTexts,
+  });
+  expect(result.meta.agentMeta?.terminalReceipt?.successfulToolNames).toEqual(
+    expect.arrayContaining(["tts", "message"]),
+  );
+});
+it.each([
+  { route: "same", to: "telegram:123" },
+  { route: "other", to: "telegram:999" },
+])(
+  "filters a revision pass's replies against the rejected attempt's $route-route message-tool post",
+  async ({ route, to }) => {
+    const text = "Report uploaded.";
+    const media = "https://example.test/report.pdf";
+    const partials: string[] = [];
+    const blocks: BlockReplyPayload[] = [];
+    attempt.mockResolvedValueOnce(
+      makeAttemptResult({
+        assistantTexts: ["Rejected draft."],
+        ...delivered({ text, mediaUrls: [media] }, to),
+        replayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+        beforeAgentFinalizeRevisionReason: "Split the reply into short lines.",
+      }),
+    );
+    attempt.mockImplementationOnce(async (params) => {
+      await params.onPartialReply?.({ text });
+      await params.onBlockReply?.({ text });
+      await params.onBlockReply?.({ mediaUrls: [media] });
+      await params.onBlockReply?.({ text: "Something new." });
+      return makeAttemptResult({ assistantTexts: [text] });
+    });
+    buildPayloads.mockImplementation(textPayloads);
+    const result = await run({
+      messageChannel: "telegram",
+      messageProvider: "telegram",
+      messageTo: "telegram:123",
+      currentChannelId: "telegram:123",
+      currentMessagingTarget: "telegram:123",
+      onPartialReply: ({ text: partialText }) => {
+        partials.push(partialText ?? "");
+        return true;
+      },
+      onBlockReply: (payload) => {
+        blocks.push(payload);
+      },
+    });
+    expect(attempt).toHaveBeenCalledTimes(2);
+    const final = await buildReplyPayloads({
+      payloads: result.payloads ?? [],
+      messagingToolSentTexts: result.messagingToolSentTexts,
+      messagingToolSentMediaUrls: result.messagingToolSentMediaUrls,
+      messagingToolSentTargets: result.messagingToolSentTargets,
+      messageProvider: "telegram",
+      originatingTo: "telegram:123",
+      blockStreamingEnabled: false,
+      blockReplyPipeline: null,
+      replyToMode: "off",
+    });
+    const same = route === "same";
+    expect({
+      partials,
+      blocks: blocks.map((payload) => payload.text ?? payload.mediaUrls?.[0]),
+      final: final.replyPayloads.map((payload) => payload.text),
+    }).toEqual({
+      partials: same ? [] : [text],
+      blocks: same ? ["Something new."] : [text, media, "Something new."],
+      final: same ? [] : [text],
+    });
+  },
+);
+type ObservedTool = { name: string; denied?: true };
+const observedAttempt = (
+  text: string,
+  tool?: ObservedTool,
+  overrides: Parameters<typeof makeAttemptResult>[0] = {},
+  before?: typeof requestRefresh,
+) =>
+  attempt.mockImplementationOnce(async (params) => {
+    before?.(params);
+    const { emit, subscription } = createSubscribedSessionHarness({
+      runId: params.runId,
+      observeToolTerminal: params.observeToolTerminal,
+      afterRevisionRewind: params.afterRevisionRewind,
+    });
+    if (tool) {
+      emitToolRun({
+        emit,
+        toolName: tool.name,
+        toolCallId: `${tool.name}-${text}`,
+        args: {},
+        isError: tool.denied === true,
+        result: tool.denied
+          ? { details: { status: "failed", error: "Denied", code: "SYSTEM_RUN_DENIED" } }
+          : { content: [{ type: "text", text: "done" }] },
+      });
+    }
+    await subscription.waitForPendingEvents();
+    const { lastToolError, toolMetas } = readSubscriptionCompletionEvidence(subscription);
+    subscription.unsubscribe();
+    return makeAttemptResult({
+      assistantTexts: text ? [text] : [],
+      lastToolError,
+      toolMetas,
+      ...overrides,
+    });
+  });
+const overloaded = buildEmbeddedRunnerAssistant({
+  stopReason: "error",
+  errorMessage: "503 server overloaded",
+});
+const rejected = { beforeAgentFinalizeRevisionReason: "Split the reply into short lines." };
+const interruptions = {
+  none: () => {},
+  "a compaction": () =>
+    observedAttempt("", undefined, {
+      requestBoundaryCompacted: true,
+      promptError: new Error("compacted"),
+      promptErrorSource: "precheck",
+    }),
+  "a provider error": () =>
+    observedAttempt("", undefined, {
+      lastAssistant: overloaded,
+      currentAttemptAssistant: overloaded,
+    }),
+  "a plugin reload": () => observedAttempt("", undefined, {}, requestRefresh),
+  "a second rejection": () => observedAttempt("Rejected again.", undefined, rejected),
+  "a settled command": () => observedAttempt("Rejected again.", { name: "exec" }, rejected),
+};
+it.each(
+  (Object.keys(interruptions) as Array<keyof typeof interruptions>).flatMap((interruption) => [
+    { interruption, next: undefined, denied: interruption !== "a settled command" },
+    { interruption, next: "read", denied: interruption !== "a settled command" },
+    { interruption, next: "exec", denied: false },
+  ]),
+)("settles a denied command like one turn: $interruption, then $next", async (testCase) => {
+  observedAttempt("Rejected draft.", { name: "exec", denied: true }, rejected);
+  interruptions[testCase.interruption]();
+  observedAttempt("Corrected reply.", testCase.next ? { name: testCase.next } : undefined);
+  buildPayloads.mockImplementation(textPayloads);
+  const result = await run({ trigger: "cron" });
+  expect(attempt).toHaveBeenCalledTimes(testCase.interruption === "none" ? 2 : 3);
+  expect(result.meta.failureSignal?.code).toBe(testCase.denied ? "SYSTEM_RUN_DENIED" : undefined);
+});
+const refused = buildEmbeddedRunnerAssistant({ stopReason: "error", errorMessage: "400 refused" });
+const recoveries = {
+  "no recovery": undefined,
+  compaction: {
+    requestBoundaryCompacted: true,
+    promptError: new Error("compacted"),
+    promptErrorSource: "precheck",
+  },
+  "a provider error": { lastAssistant: overloaded, currentAttemptAssistant: overloaded },
+  "a plugin reload": {},
+  "a model fallback": { lastAssistant: refused, currentAttemptAssistant: refused },
+} as const;
+it.each(
+  [1, 2, 3].flatMap((revision) =>
+    (Object.keys(recoveries) as Array<keyof typeof recoveries>).flatMap((recovery) =>
+      (recovery === "no recovery" ? [undefined] : [undefined, "read"]).map((answered) => ({
+        revision,
+        recovery,
+        answered,
+      })),
+    ),
+  ),
+)("revision $revision keeps its state through $recovery (tool first: $answered)", async (cell) => {
+  const heldToolMedia = {
+    pendingToolMedia: { mediaUrls: ["https://example.test/voice.opus"], audioAsVoice: true },
+    toolAutoDeliveryMediaUrls: [],
+  };
+  const post = "Progress sent with the message tool.";
+  const draft = (index: number) => ({
+    beforeAgentFinalizeRevisionReason: `CORRECTION ${index}`,
+    replayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+    heldToolMedia,
+  });
+  for (let index = 1; index <= cell.revision; index++) {
+    observedAttempt(
+      `Rejected ${index}.`,
+      index === 1 ? { name: "exec", denied: true } : undefined,
+      {
+        ...draft(index),
+        ...(index === 1 ? { ...delivered({ text: post }), toolMetas: succeeded("message") } : {}),
+      },
+    );
+  }
+  const interruption = recoveries[cell.recovery];
+  if (interruption) {
+    observedAttempt(
+      "",
+      cell.answered ? { name: cell.answered } : undefined,
+      { ...interruption, heldToolMedia } as Parameters<typeof makeAttemptResult>[0],
+      cell.recovery === "a plugin reload" ? requestRefresh : undefined,
+    );
+  }
+  observedAttempt("Corrected reply.", { name: "read" });
+  buildPayloads.mockImplementation(textPayloads);
+  const blocks: Array<string | undefined> = [];
+  const shared = {
+    trigger: "cron" as const,
+    modelWorkState: { hasModelWork: false },
+    onContextEngineTurnCandidate: () => {},
+    messageChannel: "telegram",
+    messageProvider: "telegram",
+    messageTo: "telegram:123",
+    currentChannelId: "telegram:123",
+    currentMessagingTarget: "telegram:123",
+    onBlockReply: (payload: BlockReplyPayload) => {
+      blocks.push(payload.text);
+    },
+  };
+  const attempts = cell.revision + (interruption ? 2 : 1);
+  if (cell.recovery === "a model fallback") {
+    await run(shared);
+    expect(attempt).toHaveBeenCalledTimes(attempts - 1);
+  }
+  const result = await run(shared);
+  expect(attempt).toHaveBeenCalledTimes(attempts);
+  const last = attempt.mock.calls.at(-1)![0];
+  await last.onBlockReply?.({ text: post });
+  await last.onBlockReply?.({ text: "Something new." });
+  expect({
+    corrections: last.afterRevisionRewind?.instruction?.match(/CORRECTION \d/g),
+    revisions: last.beforeAgentFinalizeRevisionAttempts,
+    blocks,
+    sent: result.messagingToolSentTexts,
+    tools: result.meta.agentMeta?.terminalReceipt?.successfulToolNames.toSorted(),
+    failure: result.meta.failureSignal?.code,
+    media: last.afterRevisionRewind?.pendingToolMedia,
+    preserveActiveTurn: (last as { preserveActiveTurn?: boolean }).preserveActiveTurn,
+  }).toEqual({
+    corrections: [`CORRECTION ${cell.revision}`],
+    revisions: cell.revision,
+    blocks: ["Something new."],
+    sent: [post],
+    tools: ["message", "read"],
+    failure: "SYSTEM_RUN_DENIED",
+    media: heldToolMedia.pendingToolMedia,
+    preserveActiveTurn: true,
+  });
+});
+it("keeps an earlier segment's reply out of the revision's own result", async () => {
+  const { setReplyPayloadMetadata } = await import("../../auto-reply/reply-payload.js");
+  attempt.mockResolvedValueOnce(
+    makeAttemptResult({
+      assistantTexts: ["File saved.", "Rejected draft."],
+      toolMetas: succeeded("read"),
+      replayMetadata: { hadPotentialSideEffects: false, replaySafe: true },
+      beforeAgentFinalizeRevisionReason: "Split the reply into short lines.",
+    }),
+  );
+  finalAttempt("Corrected reply.");
+  buildPayloads
+    .mockImplementationOnce(() => [
+      setReplyPayloadMetadata(
+        { text: "File saved." },
+        { precedingInputAnswer: true, assistantMessageIndex: 0 },
+      ),
+      { text: "Rejected draft." },
+    ])
+    .mockImplementation(textPayloads);
+  const result = await run();
+  expect(attempt).toHaveBeenCalledTimes(2);
+  expect((result.payloads ?? []).map((payload) => payload.text)).toEqual(["Corrected reply."]);
+});
 it("does not readmit completed work after a provider-shaped handoff failure", async () => {
   const onAgentEvent = vi.fn();
   const completedEffect = vi.fn();

@@ -44,6 +44,7 @@ import { createAttemptContinuationRetryCount } from "./attempt-continuation-retr
 import { withPreparedEmbeddedGatewayTools } from "./attempt-gateway-tools.js";
 import { resolveEmbeddedAttemptMemoryAudience } from "./attempt-memory-audience.js";
 import { applyResolvedToolPromptFinalizer } from "./attempt-prompt-support.js";
+import type { EmbeddedRunAttemptWithReceiptEvidence } from "./attempt-result.js";
 import { createPreparedSessionTargetAssertion } from "./attempt-session-target.js";
 import { EMBEDDED_RUN_ATTEMPT_DISPATCH_STAGE } from "./attempt-stage-timing.js";
 import { prepareAttemptSystemPromptAdditions } from "./attempt-system-prompt-additions.js";
@@ -61,11 +62,7 @@ import { prepareEmbeddedAttemptPromptExecution } from "./prompt-image-preparatio
 import { appendWorkspaceDependencyNotice } from "./runtime-context-prompt.js";
 import { projectEmbeddedMessageContext } from "./shared-run-context.js";
 import { MAX_BEFORE_AGENT_FINALIZE_REVISIONS } from "./terminal-retry-state.js";
-import type {
-  EmbeddedRunAttemptParams,
-  EmbeddedRunAttemptResult,
-  NativeAwareEmbeddedRunAttemptParams,
-} from "./types.js";
+import type { EmbeddedRunAttemptParams, NativeAwareEmbeddedRunAttemptParams } from "./types.js";
 
 const resolveStableEmbeddedSkillAuthoring = createStableSkillAuthoring();
 
@@ -107,7 +104,11 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     runtime.providerRuntimeHandle,
   );
 
-  const { preserveActiveTurn, afterRepetition } = sessionPromptState.activePrompt;
+  const { afterRepetition } = sessionPromptState.activePrompt;
+  const { revision } = input;
+  const preserveActiveTurn =
+    sessionPromptState.activePrompt.preserveActiveTurn ||
+    (revision && params.onContextEngineTurnCandidate ? true : undefined);
   delete sessionPromptState.activePrompt.preserveActiveTurn;
   delete sessionPromptState.activePrompt.afterRepetition;
 
@@ -251,7 +252,6 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     ? attemptAuthProfileStore
     : undefined;
   const captureRuntimeArtifact = Boolean(params.onSuccessfulAuthBinding || expectedArtifact);
-  const beforeAgentFinalizeRevisionAttempts = terminalRetryState.beforeFinalizeRevisionAttempts;
   const fallbackActive =
     modelId !== requestedModelId ||
     params.modelRoutingProvenance?.stage === "fallback" ||
@@ -564,6 +564,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     onContextEngineTurnCandidate: params.onContextEngineTurnCandidate,
     skipPreparedUserTurnMessage,
     afterRepetition,
+    ...(revision ? { afterRevisionRewind: revision } : {}),
     replayCurrentTranscript: sessionPromptState.activePrompt.replayCurrentTranscript,
     currentInboundEventKind: params.currentInboundEventKind,
     currentInboundContext,
@@ -607,7 +608,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
         }
       : {}),
     runtimePlan,
-    observeToolTerminal: createToolTerminalObserver(params.runId),
+    observeToolTerminal: revision?.observeToolTerminal ?? createToolTerminalObserver(params.runId),
     model: applyAuthHeaderOverride(
       applyLocalNoAuthHeaderOverride(
         effectiveModel,
@@ -746,7 +747,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     bootstrapPromptWarningSignaturesSeen: input.bootstrapPromptWarningSignaturesSeen,
     bootstrapPromptWarningSignature: input.bootstrapPromptWarningSignaturesSeen.at(-1),
     suppressNextUserMessagePersistence,
-    beforeAgentFinalizeRevisionAttempts,
+    beforeAgentFinalizeRevisionAttempts: revision?.attempts ?? 0,
     completionCheck: terminalRetryState.completionCheck,
     maxBeforeAgentFinalizeRevisions: MAX_BEFORE_AGENT_FINALIZE_REVISIONS,
     suppressTranscriptOnlyAssistantPersistence: params.suppressTranscriptOnlyAssistantPersistence,
@@ -801,7 +802,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
             : {}),
         };
   sourceTurn.copyChannelSourceTurnContext(attemptParams, params);
-  let rawAttempt: EmbeddedRunAttemptResult;
+  let rawAttempt: EmbeddedRunAttemptWithReceiptEvidence;
   try {
     rawAttempt = await withPreparedEmbeddedGatewayTools(attemptParams, () => {
       assertActiveRun();

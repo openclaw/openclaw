@@ -22,11 +22,9 @@ import {
   type PluginRuntimeRefreshSource,
 } from "../plugin-runtime-refresh.js";
 import { TOOL_FAILURE_INSTRUCTION } from "../tool-outcome-instructions.js";
-import {
-  copyAttemptDeliveryState,
-  type AttemptDeliveryState,
-} from "./run/attempt-delivery-state.js";
+import { copyAttemptDeliveryState } from "./run/attempt-delivery-state.js";
 import type { normalizeEmbeddedRunAttempt } from "./run/attempt-normalization.js";
+import type { EmbeddedRunAttemptWithReceiptEvidence } from "./run/attempt-result.js";
 import type { RunEmbeddedAgentParamsWithSessionFile } from "./run/internal-params.js";
 import { createProviderRetryState } from "./run/retry-budget.js";
 import {
@@ -58,8 +56,8 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
   callbacks: RunEmbeddedAgentParamsWithSessionFile,
 ) {
   const pendingToolMedia = createPendingToolMediaCarry();
-  const successfulToolNames = new Set<string>();
-  let delivered: AttemptDeliveryState | undefined;
+  const successfulToolNames = new Set(callbacks.modelWorkState?.revision?.successfulToolNames);
+  let delivered = callbacks.modelWorkState?.revision?.delivered;
   let continuation: RunEmbeddedAgentParamsWithSessionFile | undefined;
   let supersededRuntimeRetries = 0;
   const refresh = createAgentPluginRuntimeRefresh({
@@ -68,6 +66,14 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
   const closeGeneration = () => {
     continuation = undefined;
     refresh.close();
+  };
+  const carryAttempt = (rawAttempt: EmbeddedRunAttemptWithReceiptEvidence) => {
+    const attempt = normalizeEmbeddedRunAttemptResult(rawAttempt);
+    for (const name of resolveSuccessfulToolNames(attempt)) {
+      successfulToolNames.add(name);
+    }
+    delivered = copyAttemptDeliveryState(attempt);
+    return { delivered, successfulToolNames: [...successfulToolNames] };
   };
 
   function buildContinuation(
@@ -84,11 +90,10 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
       input.dispatchedAttempt &&
       normalizeEmbeddedRunAttemptResult(input.dispatchedAttempt.rawAttempt);
     if (attempt) {
-      for (const name of resolveSuccessfulToolNames(attempt)) {
-        successfulToolNames.add(name);
+      carryAttempt(attempt);
+      if (!attempt.heldToolMedia) {
+        pendingToolMedia.capture(attempt);
       }
-      delivered = copyAttemptDeliveryState(attempt);
-      pendingToolMedia.capture(attempt);
     }
     const { runInput, sessionPromptState: session, usageAccumulator: usage } = input;
     const params = runInput.runParams;
@@ -185,6 +190,7 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
     },
     continueAfterAttempt,
     continueAfterSupersededRuntime,
+    carryAttempt,
     mergeToolMedia: pendingToolMedia.merge,
     applyDeliveryState: <T extends Parameters<typeof copyAttemptDeliveryState>[0]>(
       attempt: T,

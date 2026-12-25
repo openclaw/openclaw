@@ -119,7 +119,11 @@ function prepareStream(
     shouldRunBeforeAgentFinalize || completionCheck
       ? async (
           event,
-        ): Promise<void | { continueCurrentTurn: true } | { suppressTerminalDelivery: true }> => {
+        ): Promise<
+          | void
+          | { continueCurrentTurn: true }
+          | { suppressTerminalDelivery: true; revisingDraft?: true }
+        > => {
           finalPresentationCandidate = undefined;
           if (
             beforeAgentFinalizeRevisionReason ||
@@ -265,21 +269,21 @@ function prepareStream(
               return;
             }
             if (outcome.action === "revise") {
-              if (event.hadDeterministicSideEffect) {
-                log.warn(
-                  `before_agent_finalize requested revision after potential side effects; not rewinding ` +
-                    `runId=${attempt.runId} sessionId=${attempt.sessionId}`,
-                );
-              } else if (!event.assistantEntryId) {
+              if (!event.assistantEntryId) {
                 log.warn(
                   `before_agent_finalize revision lacks a persisted assistant entry; not rewinding ` +
+                    `runId=${attempt.runId} sessionId=${attempt.sessionId}`,
+                );
+              } else if (event.hadDeterministicSideEffect && event.hasEarlierAnswerSegment()) {
+                log.warn(
+                  `before_agent_finalize revision follows an answer to an earlier message; not rewinding ` +
                     `runId=${attempt.runId} sessionId=${attempt.sessionId}`,
                 );
               } else {
                 keepAdmissionClosed = true;
                 beforeAgentFinalizeRevisionEntryId = event.assistantEntryId;
                 beforeAgentFinalizeRevisionReason = outcome.reason;
-                return { suppressTerminalDelivery: true };
+                return { suppressTerminalDelivery: true, revisingDraft: true };
               }
             }
             const currentState = input.getRunState();
@@ -393,6 +397,7 @@ function prepareStream(
     onToolResult: attempt.onToolResult,
     onAgentToolResult: completionCheck?.onAgentToolResult ?? attempt.onAgentToolResult,
     observeToolTerminal: attempt.observeToolTerminal,
+    afterRevisionRewind: attempt.afterRevisionRewind,
     onReasoningStream: attempt.onReasoningStream,
     streamReasoningInNonStreamModes: attempt.streamReasoningInNonStreamModes,
     onReasoningEnd: attempt.onReasoningEnd,

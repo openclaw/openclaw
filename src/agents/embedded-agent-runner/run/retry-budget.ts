@@ -1,4 +1,6 @@
 import type { ConversationScribeWork } from "../../knowledge-conversation-scribe.js";
+import type { AttemptDeliveryState } from "./attempt-delivery-state.js";
+import type { RevisedAttemptState } from "./types.js";
 
 export type RunRetryKind = "progress_continuation" | "recovery";
 
@@ -32,6 +34,12 @@ export function recordRunRetry(budget: RunRetryBudget, kind: RunRetryKind): void
 }
 
 export type RunModelWorkState = {
+  /** What a requested revision needs until the run ends, whichever attempt or model finishes it. */
+  revision?: RevisedAttemptState & {
+    attempts: number;
+    delivered: AttemptDeliveryState;
+    successfulToolNames: string[];
+  };
   conversationScribe?: ConversationScribeWork;
   hasModelWork: boolean;
   offline?: Promise<boolean>;

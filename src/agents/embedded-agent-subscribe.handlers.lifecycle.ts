@@ -1,5 +1,6 @@
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { projectChatErrorDetail } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
+import { getReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
 import { DEGENERATE_OUTPUT_ERROR_CODE } from "../llm/types.js";
 import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
@@ -31,6 +32,7 @@ import {
 } from "./embedded-agent-runner/run/attempt-terminal-evidence.js";
 import { resolveFinalAssistantVisibleText } from "./embedded-agent-runner/run/helpers.js";
 import { isIncompleteTerminalAssistantTurn } from "./embedded-agent-runner/run/incomplete-turn-classification.js";
+import { buildEmbeddedRunPayloads } from "./embedded-agent-runner/run/payloads.js";
 import { isRequestBoundaryCompactedMessage } from "./embedded-agent-runner/run/request-boundary-signal.js";
 import { runBestEffortCallback } from "./embedded-agent-subscribe.callback.js";
 import {
@@ -283,6 +285,26 @@ function emitLifecycleAgentEvent(
   });
 }
 
+function hasEarlierSegmentReply(ctx: EmbeddedAgentSubscribeContext) {
+  return (
+    ctx.holdsEarlierSegmentRelease() ||
+    buildEmbeddedRunPayloads({
+      assistantTexts: ctx.state.assistantTexts,
+      answerSegments: ctx.state.answerSegments,
+      lastAssistant: undefined,
+      currentAssistant: null,
+      sessionKey: ctx.params.sessionKey ?? "",
+      sourceReplyDeliveryMode: ctx.params.sourceReplyDeliveryMode,
+    }).some(
+      (payload) =>
+        getReplyPayloadMetadata(payload)?.precedingInputAnswer === true &&
+        !payload.isError &&
+        !payload.isReasoning &&
+        hasAssistantVisibleReply(payload),
+    )
+  );
+}
+
 export function handleAgentStart(ctx: EmbeddedAgentSubscribeContext) {
   ctx.state.deferBlockReplyDelivery =
     typeof ctx.params.onBeforeTerminalDelivery === "function" &&
@@ -297,6 +319,7 @@ export function handleAgentEnd(
   ctx.state.liveEditDiffStateById.clear();
   type BeforeTerminalDeliveryDecision = void | {
     suppressTerminalDelivery?: boolean;
+    revisingDraft?: boolean;
     continueCurrentTurn?: boolean;
   };
   const lastAssistant = ctx.state.lastAssistant;
@@ -516,9 +539,9 @@ export function handleAgentEnd(
   const applyBeforeTerminalDecision = (decision: BeforeTerminalDeliveryDecision) => {
     if (decision?.suppressTerminalDelivery === true) {
       ctx.clearAssistantStream();
-      ctx.clearDeferredBlockReplies();
+      const released = ctx.clearDeferredBlockReplies({ keepToolMedia: decision.revisingDraft });
       finalizeAgentEnd();
-      return undefined;
+      return released;
     }
     if (decision?.continueCurrentTurn === true) {
       ctx.releaseDeferredReplies();
@@ -558,6 +581,7 @@ export function handleAgentEnd(
         isError,
         incompleteTerminalAssistant,
         hadDeterministicSideEffect: hadBeforeFinalizeSideEffect,
+        hasEarlierAnswerSegment: () => hasEarlierSegmentReply(ctx),
         hasPendingContinuation:
           ctx.state.yielded ||
           ctx.state.deterministicApprovalPromptPending ||

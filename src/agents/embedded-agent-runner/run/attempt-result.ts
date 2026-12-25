@@ -41,7 +41,7 @@ import { hasComposedVisibleAnswerAfterSettledTools } from "./incomplete-turn-cla
 import { shouldTreatEmptyAssistantReplyAsSilent } from "./incomplete-turn-recovery.js";
 import { readSubscriptionCompletionEvidence } from "./subscription-completion-evidence.js";
 import { shouldDeferHooksForSupersededPreparedRuntime } from "./superseded-runtime-recovery.js";
-import type { EmbeddedRunAttemptResult } from "./types.js";
+import type { EmbeddedRunAttemptResult, RevisedAttemptState } from "./types.js";
 
 type EmbeddedAttemptSubscription = ReturnType<typeof subscribeEmbeddedAgentSession>;
 
@@ -73,6 +73,7 @@ export type EmbeddedRunAttemptWithReceiptEvidence = EmbeddedRunAttemptResult & {
   lastAssistantMessageStartIndex?: number;
   keptAnswer?: CompletedAssistantAnswer;
   successfulNestedToolNames?: string[];
+  heldToolMedia?: Pick<RevisedAttemptState, "pendingToolMedia" | "toolAutoDeliveryMediaUrls">;
   ultrafastFallback?: UltrafastFallback;
 };
 
@@ -165,6 +166,12 @@ export function completeEmbeddedAttemptResult(
     ...(prompt.beforeAgentFinalizeRevisionReason
       ? { beforeAgentFinalizeRevisionReason: prompt.beforeAgentFinalizeRevisionReason }
       : {}),
+    ...((prompt.beforeAgentFinalizeRevisionReason || attempt.afterRevisionRewind) && {
+      heldToolMedia: {
+        pendingToolMedia: subscription.getPendingToolMediaReply(),
+        toolAutoDeliveryMediaUrls: subscription.getToolAutoDeliveryMediaUrls(),
+      },
+    }),
     lastAssistant: settled.lastAssistant,
     currentAttemptAssistant: settled.currentAttemptAssistant,
     currentAttemptCompletedAssistant: settled.currentAttemptCompletedAssistant,

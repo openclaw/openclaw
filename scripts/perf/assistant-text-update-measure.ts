@@ -153,6 +153,7 @@ function createReplay(emitAssistantStreamData: Context["emitAssistantStreamData"
     releaseDeferredReplies: unused,
     clearAssistantStream: unused,
     clearDeferredBlockReplies: unused,
+    holdsEarlierSegmentRelease: unused,
   };
 }
 

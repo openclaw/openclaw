@@ -503,14 +503,24 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
     }
     emitBlockReplySafely(taggedPayload, { pendingToolMedia, autoDeliveryMediaUrls });
   };
+  const isSuperseded = (index: number | undefined) => {
+    if (index === undefined) {
+      return false;
+    }
+    const segment = state.answerSegments.find((candidate) => index <= candidate.messageEnd);
+    return index < (segment?.finalMessageStart ?? state.assistantMessageStartIndex);
+  };
+  const holdsEarlierSegmentRelease = () =>
+    state.deferredBlockReplies.some((payload) => {
+      const index = getReplyPayloadMetadata(payload)?.assistantMessageIndex;
+      return (
+        !payload.isReasoning &&
+        index !== undefined &&
+        index <= (state.answerSegments.at(-1)?.messageEnd ?? -1) &&
+        hasAssistantVisibleReply(isSuperseded(index) ? { ...payload, text: undefined } : payload)
+      );
+    });
   const releaseDeferredReplies = () => {
-    const isSuperseded = (index: number | undefined) => {
-      if (index === undefined) {
-        return false;
-      }
-      const segment = state.answerSegments.find((candidate) => index <= candidate.messageEnd);
-      return index < (segment?.finalMessageStart ?? state.assistantMessageStartIndex);
-    };
     for (const scope of deferredAssistantScopes) {
       const delivery = scope.delivery;
       if (delivery && isSuperseded(delivery.blockIndex)) {
@@ -549,8 +559,41 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
       emitBlockReplySafely(payload, deferredToolMedia);
     }
   };
-  const clearDeferredBlockReplies = () => {
-    state.deferredBlockReplies.length = 0;
+  const clearDeferredBlockReplies = (options?: {
+    keepToolMedia?: boolean;
+  }): void | Promise<void> => {
+    const replies = state.deferredBlockReplies.splice(0);
+    if (!options?.keepToolMedia) {
+      return undefined;
+    }
+    const earlier: BlockReplyPayload[] = [];
+    for (const payload of replies.toReversed()) {
+      const index = getReplyPayloadMetadata(payload)?.assistantMessageIndex;
+      if (
+        !payload.isReasoning &&
+        index !== undefined &&
+        index > (state.answerSegments.at(-1)?.messageEnd ?? -1) &&
+        index < state.assistantMessageStartIndex &&
+        payload.mediaUrls?.length
+      ) {
+        payload.text = undefined;
+        setReplyPayloadMetadata(payload, { blockSourceText: undefined });
+        earlier.unshift(payload);
+        continue;
+      }
+      const deferred = deferredToolMediaReplies.get(payload);
+      if (deferred) {
+        restorePendingToolMediaReply(state, deferred.pendingToolMedia);
+      }
+    }
+    for (const payload of earlier) {
+      emitBlockReplySafely(payload, deferredToolMediaReplies.get(payload));
+    }
+    const settle = (): void | Promise<void> =>
+      pendingBlockReplyTasks.size > 0
+        ? Promise.allSettled(pendingBlockReplyTasks).then(settle)
+        : undefined;
+    return settle();
   };
 
   const rememberAssistantText = (text: string, normalizedText?: string) => {
@@ -634,6 +677,7 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
     assistantTexts,
     clearAssistantStream,
     clearDeferredBlockReplies,
+    holdsEarlierSegmentRelease,
     emitAssistantStreamData,
     emitBlockReply,
     finalizeAssistantTexts,

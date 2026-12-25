@@ -24,6 +24,7 @@ import type {
   MessagingToolSend,
   MessagingToolSourceReplyPayload,
 } from "../../embedded-agent-messaging.types.js";
+import type { BlockReplyPayload } from "../../embedded-agent-payloads.js";
 import type { FailoverError } from "../../failover/error.js";
 import type { AgentHarnessRuntimeArtifactBinding } from "../../harness/runtime-artifact.types.js";
 import type { McpConnectAction } from "../../mcp-connect-action.js";
@@ -108,6 +109,14 @@ export type EmbeddedRunAttemptTrajectoryRecorder = {
   flush: () => Promise<void>;
 };
 
+export type RevisedAttemptState = {
+  instruction?: string;
+  lastToolError?: ToolErrorSummary;
+  observeToolTerminal?: EmbeddedRunAttemptParams["observeToolTerminal"];
+  pendingToolMedia?: BlockReplyPayload | null;
+  toolAutoDeliveryMediaUrls?: string[];
+};
+
 type HarnessAttemptBase = Omit<EmbeddedRunAttemptBase, "toolsAllow"> & ToolGrantOptions;
 
 export type EmbeddedRunAttemptParams = HarnessAttemptBase & {
@@ -116,6 +125,7 @@ export type EmbeddedRunAttemptParams = HarnessAttemptBase & {
   };
   replayCurrentTranscript?: true | "with_tool_failure_instruction";
   afterRepetition?: true;
+  afterRevisionRewind?: RevisedAttemptState;
   inputAlreadyDelivered?: true;
   transportConfig?: RunEmbeddedAgentParams["config"];
   modelCallSequence?: { value: number };

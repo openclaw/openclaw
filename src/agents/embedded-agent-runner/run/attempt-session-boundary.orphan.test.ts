@@ -833,6 +833,52 @@ describe("prepareEmbeddedAttemptSessionBoundary orphan recovery", () => {
     },
   );
 
+  it.each([false, true])(
+    "keeps a steered user message unchanged after a finalize revision rewind (%s)",
+    async (afterRevisionRewind) => {
+      await withPersistedOrphanBoundary(
+        {
+          parent: true,
+          metadata: true,
+          suppressNextUserMessagePersistence: true,
+          history: [
+            { role: "user", content: "original request", timestamp: 0 },
+            makeAssistantMessageFixture({
+              content: [{ type: "toolCall", id: "read", name: "read", arguments: {} }],
+              stopReason: "toolUse",
+              timestamp: 0,
+            }),
+            {
+              role: "toolResult",
+              toolCallId: "read",
+              toolName: "read",
+              content: [{ type: "text", text: "read done" }],
+              isError: false,
+              timestamp: 0,
+            },
+          ],
+        },
+        async ({ input, manager }) => {
+          input.attempt.prompt = "revise the rejected draft";
+          Object.assign(input.attempt, {
+            skipPreparedUserTurnMessage: true,
+            ...(afterRevisionRewind ? { afterRevisionRewind: {} } : {}),
+          });
+          const boundary = await prepareEmbeddedAttemptSessionBoundary(input);
+          if (afterRevisionRewind) {
+            expect(boundary.orphanRepair).toBeUndefined();
+          } else {
+            expect(boundary.orphanRepair?.contextEnginePrompt).toContain("orphan wake");
+          }
+          expect(manager.buildSessionContext().messages.at(-1)).toMatchObject({
+            role: "user",
+            content: "orphan wake",
+          });
+        },
+      );
+    },
+  );
+
   it("keeps one canonical user turn through an internal retry", async () => {
     await withPersistedOrphanBoundary(
       {

@@ -20,6 +20,7 @@ import { readSessionTranscriptBoundedActiveContextCore } from "../../config/sess
 import { replaceTranscriptEventsSync } from "../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { resolveSessionTranscriptDatabasePath } from "../../config/sessions/session-accessor.transcript-target.js";
 import {
+  markSessionTranscriptIndexDirtyInTransaction,
   SYNC_REBUILD_MAX_BYTES,
   SYNC_REBUILD_MAX_ROWS,
 } from "../../config/sessions/session-transcript-index.js";
@@ -835,6 +836,79 @@ it.each(["a revised answer", "rejected thinking"])(
       }),
     ).toEqual(cause === "rejected thinking" ? [[{ type: "text", text: "answer" }]] : []);
     expect(context.activeLeafEntryId).toBe(manager.getLeafId());
+  },
+);
+
+it.each(["a revised answer", "an unanswered retry", "rejected thinking"])(
+  "keeps a large chat that began with a captured reply readable after %s",
+  async (cause) => {
+    const { dir, scope, openDatabase } = await createSessionScope("captured-go-back");
+    const state = () =>
+      openDatabase()
+        .db.prepare("SELECT * FROM session_transcript_index_state WHERE session_id = ?")
+        .get(scope.sessionId);
+    const active = () =>
+      openDatabase()
+        .db.prepare(
+          "SELECT active_position, event_seq, message_position FROM session_transcript_active_events WHERE session_id = ? ORDER BY active_position",
+        )
+        .all(scope.sessionId);
+    // Doctor rewrites such a chat with the header it needs before an agent can continue it.
+    replaceTranscriptEventsSync(scope, [
+      { type: "session", version: 3, id: scope.sessionId, timestamp: "2026-01-01", cwd: dir },
+      { type: "custom", id: "captured", appendMode: "side", customType: "captured-reply" },
+      {
+        type: "message",
+        id: "question",
+        parentId: "captured",
+        timestamp: "2026-01-01",
+        message: { role: "user", content: "x".repeat(SYNC_REBUILD_MAX_BYTES + 1) },
+      },
+    ]);
+    await reconcile(scope);
+    const limits = { maxBytes: 2 * SYNC_REBUILD_MAX_BYTES, maxEvents: 10 };
+    const manager = await SessionManager.openAsync(scope, dir, limits);
+    const call = { type: "toolCall" as const, id: "call", name: "exec", arguments: {} };
+    await manager.appendMessageAsync({ ...buildAssistantMessage(""), content: [call] });
+    const result = await manager.appendMessageAsync({
+      role: "toolResult",
+      toolCallId: "call",
+      toolName: "exec",
+      content: [{ type: "text", text: "done" }],
+      isError: false,
+      timestamp: 3,
+    });
+    assert(result);
+    if (cause === "an unanswered retry") {
+      await manager.appendMessageAsync(makeUserMessage("taken back", 4));
+    } else {
+      await manager.appendMessageAsync({
+        ...buildAssistantMessage("taken back"),
+        content: [
+          { type: "thinking", thinking: "private", thinkingSignature: "sig_bad" },
+          { type: "text", text: "taken back" },
+        ],
+      });
+    }
+    if (cause === "rejected thinking") {
+      expect(
+        await repairRejectedThinkingReplayInSessionManager({ sessionManager: manager }),
+      ).toEqual({ repaired: true });
+    } else {
+      await manager.appendLeafControlAsync({ targetId: result, appendParentId: result });
+    }
+
+    expect(state()).toMatchObject({ needs_rebuild: 0, leaf_event_id: manager.getLeafId() });
+    expect(readSessionTranscriptBoundedActiveContextCore(scope, limits).activeLeafEntryId).toBe(
+      manager.getLeafId(),
+    );
+    const direct = active();
+    runOpenClawAgentWriteTransaction(
+      ({ db }) => markSessionTranscriptIndexDirtyInTransaction(db, scope.sessionId),
+      { agentId: scope.agentId, path: resolveSessionTranscriptDatabasePath(scope) },
+    );
+    await reconcile(scope);
+    expect(active()).toEqual(direct);
   },
 );
 

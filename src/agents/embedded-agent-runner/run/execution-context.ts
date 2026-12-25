@@ -12,6 +12,7 @@ import type { RunEmbeddedAgentParamsWithSessionFile, SummaryFallback } from "./i
 import type { createEmbeddedRunLaneController } from "./lane-controller.js";
 import type { RunEmbeddedAgentParams } from "./params.js";
 import type { createEmbeddedRunProgressController } from "./progress-controller.js";
+import type { RunModelWorkState } from "./retry-budget.js";
 import type { prepareEmbeddedRunRuntime } from "./runtime.js";
 import type { assertAgentHarnessRunAdmission } from "./session-bootstrap.js";
 import type { createEmbeddedRunSessionPromptState } from "./session-prompt-state.js";
@@ -65,4 +66,5 @@ export type PreparedEmbeddedAttemptDispatchInput = {
   allocateToolOutcomeOrdinal: NonNullable<EmbeddedRunAttemptParams["allocateToolOutcomeOrdinal"]>;
   permissionChange?: EmbeddedRunAttemptParams["permissionChange"];
   summaryFallback?: SummaryFallback | undefined;
+  revision?: RunModelWorkState["revision"];
 };
