@@ -199,7 +199,7 @@ const sliceRows = () =>
     userEvent(`row-${index}`, `row${index} `.repeat(200_000)),
   );
 
-function recordModelPrompt(scope: Scope, eventId: string) {
+function recordModelPrompt(scope: ReturnType<typeof scopeFor>, eventId: string) {
   const resolved = resolveSqliteTranscriptScope(scope);
   const generation = runOpenClawAgentWriteTransaction((database) => {
     const row = readTranscriptEventRows(database, scope.sessionId).at(-1)!;
