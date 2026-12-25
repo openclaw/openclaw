@@ -1894,6 +1894,8 @@ describe("buildLiveGatewayConfig", () => {
                   contextWindow: 1_000,
                   maxTokens: 100,
                   reasoning: false,
+                  headers: { "x-model-route": "preserved" },
+                  params: { canonicalModelId: "gemini-3-flash-preview" },
                 }),
               ],
             },
@@ -1905,7 +1907,11 @@ describe("buildLiveGatewayConfig", () => {
       liveAgentWorkspaceDir: GATEWAY_LIVE_CONFIG_TEST_WORKSPACE,
     });
 
-    expect(cfg.models?.providers?.google?.models?.[0]?.contextWindow).toBe(128_000);
+    expect(cfg.models?.providers?.google?.models?.[0]).toMatchObject({
+      contextWindow: 128_000,
+      headers: { "x-model-route": "preserved" },
+      params: { canonicalModelId: "gemini-3-flash-preview" },
+    });
   });
 
   it("keeps live provider request timeout aligned with the harness model budget", () => {
@@ -4655,7 +4661,12 @@ function mergeLiveProviderConfig(params: {
   }
   for (const model of discoveredModels) {
     if (model.id) {
-      mergedModels.set(model.id, model);
+      const configured = mergedModels.get(model.id);
+      mergedModels.set(model.id, {
+        ...model,
+        ...(configured?.headers ? { headers: configured.headers } : {}),
+        ...(configured?.params ? { params: configured.params } : {}),
+      });
     }
   }
   const useDiscoveredRuntime = normalizeProviderId(params.provider) === "amazon-bedrock";
@@ -6415,6 +6426,9 @@ describeLive("gateway live (dev agent, profile keys)", () => {
     let tempStateDir: string | undefined;
     try {
       const providerIds = ["anthropic", "zai"];
+      if (PROVIDERS && providerIds.some((id) => !PROVIDERS.has(id))) {
+        throw new Error("z.ai fallback requires both providers in the live provider allowlist");
+      }
       const sourcePlugins = normalizePluginsConfig(sourceConfig.plugins);
       if (
         !sourcePlugins.enabled ||
