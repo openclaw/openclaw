@@ -650,6 +650,7 @@ export async function pruneOrphanedPostgresCaptures(
     pendingOnly?: boolean;
     selected?: ReadonlyMap<string, string>;
     legacySelection?: ReadonlyMap<string, string>;
+    onLegacyAttempt?: (directory: string) => void;
     dropped?: string[];
     retired?: string[];
     retained?: Map<string, { schema: string; excluded: boolean }>;
@@ -720,6 +721,9 @@ export async function pruneOrphanedPostgresCaptures(
     }
     if (selected && selected.get(directory) !== schema) {
       continue;
+    }
+    if (params.legacySelection) {
+      params.onLegacyAttempt?.(directory);
     }
     let cleanupTarget = directory;
     try {

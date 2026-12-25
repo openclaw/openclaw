@@ -2769,26 +2769,56 @@ it.skipIf(!connection)(
       await expect(cleanup({ yes: true, remove: [old.id] })).rejects.toThrow("protected");
       expect(await schemaExists(client, old.schema)).toBe(true);
       await fs.unlink(pending);
+      const batch = [
+        old,
+        await legacy("2000-03-01T00:00:00.000Z"),
+        await legacy("2000-04-01T00:00:00.000Z"),
+      ];
+      const attempted: string[] = [];
+      const rename = fs.rename;
       {
-        using prune = vi
-          .spyOn(databaseBackup, "prunePostgresSchemaCaptures")
-          .mockRejectedValueOnce(new databaseBackup.PostgresRetirementDeferredError());
-        const deferred = await cleanup({ yes: true, remove: [old.id] });
-        expect(prune).toHaveBeenCalledOnce();
-        expect(deferred.copies.find((copy) => copy.captureId === old.id)).toMatchObject({
+        using failure = vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
+          if (batch.some((copy) => copy.directory === from)) {
+            attempted.push(String(from));
+            if (attempted.length === 2) {
+              throw new Error("staging unavailable");
+            }
+          }
+          return rename(from, to);
+        });
+        const partial = await cleanup({ yes: true, remove: batch.map((copy) => copy.id) });
+        expect(failure).toHaveBeenCalled();
+        expect(attempted).toHaveLength(2);
+        expect(partial.complete).toBe(false);
+        expect(runtime.exit).toHaveBeenCalledWith(1);
+        const removed = partial.copies.find((copy) => copy.directory === attempted[0]);
+        expect(removed?.status).toBe("removed");
+        expect(partial.removedBytes).toBe(removed?.bytes);
+        expect(partial.copies.find((copy) => copy.directory === attempted[1])).toMatchObject({
           status: "not-removed",
           nextStep: expect.stringContaining("--remove"),
         });
-        expect(deferred.complete).toBe(false);
-        expect(runtime.exit).toHaveBeenCalledWith(1);
-        expect(await present(old.directory)).toBe(true);
+        expect(partial.copies.filter((copy) => copy.status === "not-attempted")).toHaveLength(1);
+        for (const copy of batch) {
+          expect(await present(copy.directory)).toBe(copy.directory !== attempted[0]);
+          expect(await schemaExists(client, copy.schema)).toBe(copy.directory !== attempted[0]);
+        }
       }
-      const result = await cleanup({ yes: true, remove: [old.id] });
+      const remaining = batch
+        .filter((copy) => copy.directory !== attempted[0])
+        .map((copy) => copy.id);
+      const result = await cleanup({ yes: true, remove: remaining });
+      expect(result.complete).toBe(true);
       expect(
-        result.copies.filter((copy) => copy.status === "removed").map((copy) => copy.captureId),
-      ).toEqual([old.id]);
-      expect(await present(old.directory)).toBe(false);
-      expect(await schemaExists(client, old.schema)).toBe(false);
+        result.copies
+          .filter((copy) => copy.status === "removed")
+          .map((copy) => copy.captureId)
+          .toSorted(),
+      ).toEqual(remaining.toSorted());
+      for (const copy of batch) {
+        expect(await present(copy.directory)).toBe(false);
+        expect(await schemaExists(client, copy.schema)).toBe(false);
+      }
       for (const copy of [keep, broken, update]) {
         expect(await present(copy.directory)).toBe(true);
         expect(await schemaExists(client, copy.schema)).toBe(true);

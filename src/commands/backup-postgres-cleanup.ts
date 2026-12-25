@@ -62,7 +62,14 @@ type Copy = {
   createdAt?: string;
   ageMs?: number;
   bytes?: number;
-  status: "protected" | "candidate" | "removed" | "not-removed" | "pending" | "unconfirmed";
+  status:
+    | "protected"
+    | "candidate"
+    | "removed"
+    | "not-attempted"
+    | "not-removed"
+    | "pending"
+    | "unconfirmed";
   reason: string;
   nextStep?: string;
 };
@@ -258,33 +265,40 @@ async function removeSelected(
   signal: AbortSignal,
   env: NodeJS.ProcessEnv,
 ) {
-  await assertDoctorAgentLeaseAdmission(env, signal);
   const protectedSchemas = stores.map((store) => store.namespace);
-  for (const store of stores) {
-    const targets = selected.filter((copy) => copy.store === store.path);
-    if (!targets.length) {
-      continue;
-    }
-    if (await recoveryBlock(env)) {
-      throwExpectedCliError("Update recovery must be settled before removing historical copies.");
-    }
-    const assertCurrent = async () => {
-      authority.assertCurrent();
-      signal.throwIfAborted();
-      const current = await readBackupEngineInProcess(store.path, true);
-      if (
-        current.engine !== "postgres" ||
-        current.storeId !== store.storeId ||
-        current.namespace !== store.namespace
-      ) {
-        throw new Error("PostgreSQL anchor changed during cleanup.");
+  const retrySelection = "Preview again, then retry the explicit --remove selection with --yes.";
+  const retired: string[] = [];
+  for (const copy of selected) {
+    copy.status = "not-attempted";
+    copy.reason = "batch-stopped";
+    copy.nextStep = retrySelection;
+  }
+  try {
+    await assertDoctorAgentLeaseAdmission(env, signal);
+    for (const store of stores) {
+      const targets = selected.filter((copy) => copy.store === store.path);
+      if (!targets.length) {
+        continue;
       }
-      authority.assertCurrent();
-      signal.throwIfAborted();
-    };
-    await assertCurrent();
-    const retired: string[] = [];
-    try {
+      if (await recoveryBlock(env)) {
+        return "Update recovery must be settled before removing historical copies.";
+      }
+      const assertCurrent = async () => {
+        authority.assertCurrent();
+        signal.throwIfAborted();
+        const current = await readBackupEngineInProcess(store.path, true);
+        if (
+          current.engine !== "postgres" ||
+          current.storeId !== store.storeId ||
+          current.namespace !== store.namespace
+        ) {
+          throw new Error("PostgreSQL anchor changed during cleanup.");
+        }
+        authority.assertCurrent();
+        signal.throwIfAborted();
+      };
+      await assertCurrent();
+      const previous = retired.length;
       await prunePostgresSchemaCaptures(config, {
         storeId: store.storeId,
         namespace: store.namespace,
@@ -292,33 +306,51 @@ async function removeSelected(
         signal,
         assertCurrent,
         legacySelection: new Map(targets.map((copy) => [copy.directory, copy.schema])),
+        onLegacyAttempt(directory) {
+          const copy = targets.find((item) => item.directory === directory);
+          if (copy) {
+            copy.status = "not-removed";
+            copy.reason = "not-staged";
+          }
+        },
         protectedSchemas,
         retired,
       });
-    } catch (error) {
-      signal.throwIfAborted();
-      authority.assertCurrent();
-      if (!(error instanceof PostgresRetirementDeferredError)) {
-        throw error;
+      if (retired.length - previous !== targets.length) {
+        return "Selection changed during cleanup. Preview again.";
       }
     }
-    for (const copy of targets) {
+    return undefined;
+  } catch (error) {
+    return error instanceof PostgresRetirementDeferredError
+      ? error.message
+      : "Cleanup stopped. Verify the remaining copies and maintenance ownership before retrying.";
+  } finally {
+    for (const copy of selected) {
       if (retired.includes(copy.directory)) {
         copy.status = "removed";
         copy.reason = "explicitly-selected";
-      } else if (await fs.lstat(copy.directory).catch(ignoreMissingPath)) {
-        copy.status = "not-removed";
-        copy.reason = "not-staged";
-        copy.nextStep = "Preview again, then retry the explicit --remove selection with --yes.";
-      } else if (
-        await fs.lstat(copy.directory + ".retiring-" + copy.schema).catch(ignoreMissingPath)
-      ) {
-        copy.status = "pending";
-        copy.reason = "retirement-interrupted";
-        copy.nextStep = "Resolve the cause and run openclaw doctor --fix.";
-      } else {
+        delete copy.nextStep;
+      } else if (copy.status === "not-removed") {
+        try {
+          if (await fs.lstat(copy.directory).catch(ignoreMissingPath)) {
+            continue;
+          }
+          if (
+            await fs.lstat(copy.directory + ".retiring-" + copy.schema).catch(ignoreMissingPath)
+          ) {
+            copy.status = "pending";
+            copy.reason = "retirement-interrupted";
+            copy.nextStep = "Resolve the cause and run openclaw doctor --fix.";
+            continue;
+          }
+        } catch {
+          copy.reason = "path-unreadable";
+        }
         copy.status = "unconfirmed";
-        copy.reason = "retirement-unconfirmed";
+        if (copy.reason !== "path-unreadable") {
+          copy.reason = "retirement-unconfirmed";
+        }
         copy.nextStep =
           "After replication recovers, check the schema and run openclaw doctor --fix for any remaining marker.";
       }
@@ -387,18 +419,20 @@ export async function backupPostgresCleanupCommand(
             : 0),
         0,
       );
-      if (authority) {
-        await removeSelected(config, stores, selected, authority, signal, env);
-      }
+      const error = authority
+        ? await removeSelected(config, stores, selected, authority, signal, env)
+        : undefined;
       const removedBytes = selected.reduce(
         (sum, copy) => sum + (copy.status === "removed" ? (copy.bytes ?? 0) : 0),
         0,
       );
-      const complete = !authority || selected.every((copy) => copy.status === "removed");
+      const complete =
+        !error && (!authority || selected.every((copy) => copy.status === "removed"));
       const report = {
         stateDir,
         dryRun: !authority,
         complete,
+        ...(error ? { error } : {}),
         reclaimableBytes,
         removedBytes,
         copies,
@@ -430,6 +464,9 @@ export async function backupPostgresCleanupCommand(
             : "Estimated reclaimable space: " + reclaimableBytes) +
             " bytes. Actual space can differ.",
         );
+        if (error) {
+          runtime.error(sanitizeTerminalText(error));
+        }
         if (!authority) {
           runtime.log(
             "Nothing removed. Legacy copies may be rollback points. Keep an independent backup. To permanently remove a reviewed copy, stop the Gateway and use --remove <capture-id> --yes.",
